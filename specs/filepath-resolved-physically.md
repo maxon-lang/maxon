@@ -16,7 +16,8 @@ spellings of one file answer the same path, which is what makes the result a key
 and blind to links — is not.
 
 The path has to exist. A path that names nothing throws `PathResolveError.notFound`; one the process may not
-look up throws `accessDenied`; any other refusal (a link loop, a name too long for the host) is `failed`.
+look up throws `accessDenied`; any other refusal (a link loop, a name too long for the host) is `failed`. On Linux
+the path is walked name by name, so no `/proc` is needed, and at most 255 links are followed.
 
 ## Tests
 
@@ -29,7 +30,7 @@ through a link does not matter.
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 function main() returns ExitCode
-	let base = (FilePath from "resolved-physically-links").resolve(Directory.currentPath())
+	let base = (FilePath from "resolved-physically-links").resolve(try Directory.currentPath() otherwise panic("no working directory"))
 	let inner = base.join("real").join("inner")
 	try Directory.createAll(inner) otherwise 'noDirectory'
 		return 1
@@ -76,7 +77,7 @@ a drive letter and no `\\?\` prefix. The junction is made with `mklink /J`, whic
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 function main() returns ExitCode
-	let base = (FilePath from "resolved-physically-junction").resolve(Directory.currentPath())
+	let base = (FilePath from "resolved-physically-junction").resolve(try Directory.currentPath() otherwise panic("no working directory"))
 	let inner = base.join("real").join("inner")
 	try Directory.createAll(inner) otherwise 'noDirectory'
 		return 1
@@ -125,7 +126,7 @@ Values the caller holds across several `resolvedPhysically` calls are still inta
 begins a resolve passes stack arguments, and the frame has to reserve room for them.
 ```maxon
 function main() returns ExitCode
-	let base = Directory.currentPath().join("resolved-physically-registers")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("resolved-physically-registers")
 	let inner = base.join("inner")
 	try Directory.createAll(inner) otherwise 'noDirectory'
 		return 1
@@ -153,7 +154,7 @@ true
 A path that names nothing throws `notFound`, whether its last component or an earlier one is missing.
 ```maxon
 function main() returns ExitCode
-	let here = Directory.currentPath()
+	let here = try Directory.currentPath() otherwise panic("no working directory")
 	let missing = here.join("resolved-physically-no-such-entry")
 	let beneath = missing.join("deeper")
 	try missing.resolvedPhysically() otherwise (e) 'refused'
@@ -178,7 +179,7 @@ A path that runs through a regular file, as if it were a directory, names nothin
 missing name, so a walk that ascends on `notFound` alone treats both as absence.
 ```maxon
 function main() returns ExitCode
-	let file = Directory.currentPath().join("resolved-physically-a-regular-file.txt")
+	let file = (try Directory.currentPath() otherwise panic("no working directory")).join("resolved-physically-a-regular-file.txt")
 	try File.writeText(file, content: "x") otherwise return 1
 	try file.join("beneath").resolvedPhysically() otherwise (e) 'refused'
 		print("{e.name}\n")
@@ -212,4 +213,142 @@ end 'main'
 ```stdout
 true
 true
+```
+
+<!-- test: resolved-physically-of-a-removed-working-directory-is-not-found -->
+<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+A relative path taken against a working directory that has been removed names nothing: `notFound`. The program runs
+itself as a child whose working directory is a fresh temporary directory, and the child removes that directory before
+it resolves `.`.
+```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() == 2 'child'
+		let removed = try FilePath.from(args.get(1)) otherwise return 10
+		try Directory.delete(removed) otherwise return 11
+		try (FilePath from ".").resolvedPhysically() otherwise (e) 'refused'
+			print("{e.name}\n")
+			return 0
+		end 'refused'
+		return 12
+	end 'child'
+	let me = try Process.executablePath() otherwise return 2
+	let scratch = try Directory.createTemporary("resolved-physically-removed") otherwise return 3
+	let child = try MxSubprocess.run(Executable.path(me), arguments: [scratch.path.clone()], deadline: childRunDeadlineMs, workingDirectory: WorkingDirectory.at(scratch)) otherwise return 4
+	print(child.stdout)
+	if not child.succeeded() 'childFailed'
+		print("the child ended with {child.status.exitCode().unwrap()}: {child.stderr}\n")
+		return 5
+	end 'childFailed'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+notFound
+```
+
+<!-- test: resolved-physically-follows-absolute-and-climbing-link-targets -->
+<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+A link whose target is absolute starts again at the root, and one whose target begins with `..` climbs from the
+directory that holds the link. A `..` above the root stays at the root, and a `..` after a regular file names nothing.
+```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+function main() returns ExitCode
+	let scratch = try Directory.createTemporary("resolved-physically-targets") otherwise return 1
+	let root = try scratch.resolvedPhysically() otherwise return 2
+	let inner = root.join("real").join("inner")
+	try Directory.createAll(inner) otherwise return 3
+	try Directory.createAll(root.join("sub")) otherwise return 4
+	let file = inner.join("f.txt")
+	try File.writeText(file, content: "x") otherwise return 5
+	let shell = try FilePath.from("/bin/sh") otherwise return 6
+	let script = "cd '{root.path}' && ln -s '{root.path}/real' absolute && ln -s ../real/inner sub/climbing"
+	let made = try MxSubprocess.run(Executable.path(shell.clone()), arguments: ["-c", script], deadline: childRunDeadlineMs) otherwise return 7
+	if not made.succeeded() then return 8
+	let viaAbsolute = try root.join("absolute").join("inner").join("f.txt").resolvedPhysically() otherwise return 9
+	let viaClimbing = try root.join("sub").join("climbing").join("f.txt").resolvedPhysically() otherwise return 10
+	let aboveTheRoot = try (FilePath from "/..").resolvedPhysically() otherwise return 11
+	print("{viaAbsolute.equals(file)}\n")
+	print("{viaClimbing.equals(file)}\n")
+	print("{aboveTheRoot.path}\n")
+	try file.join("..").resolvedPhysically() otherwise (e) 'refused'
+		print("{e.name}\n")
+	end 'refused'
+	let cleaned = try MxSubprocess.run(Executable.path(shell), arguments: ["-c", "rm -rf '{root.path}'"], deadline: childRunDeadlineMs) otherwise return 12
+	if not cleaned.succeeded() then return 13
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+true
+true
+/
+notFound
+```
+
+<!-- test: resolved-physically-refuses-a-loop-of-links -->
+<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+Two links that name each other are followed until the bound on links is met: `failed`.
+```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+function main() returns ExitCode
+	let scratch = try Directory.createTemporary("resolved-physically-loop") otherwise return 1
+	let shell = try FilePath.from("/bin/sh") otherwise return 2
+	let made = try MxSubprocess.run(Executable.path(shell.clone()), arguments: ["-c", "cd '{scratch.path}' && ln -s b a && ln -s a b"], deadline: childRunDeadlineMs) otherwise return 3
+	if not made.succeeded() then return 4
+	try scratch.join("a").resolvedPhysically() otherwise (e) 'refused'
+		print("{e.name}\n")
+	end 'refused'
+	let cleaned = try MxSubprocess.run(Executable.path(shell), arguments: ["-c", "rm -rf '{scratch.path}'"], deadline: childRunDeadlineMs) otherwise return 5
+	if not cleaned.succeeded() then return 6
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+failed
+```
+
+<!-- test: resolved-physically-follows-255-links-and-no-more -->
+<!-- unsupported-targets: x64-windows, arm64-macos, wasm32-wasi -->
+Linux walks the path itself and follows 255 links, past the 40 that its kernel follows in one lookup: a chain of 255
+links resolves, and one of 256 is `failed`.
+```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+function main() returns ExitCode
+	let scratch = try Directory.createTemporary("resolved-physically-chain") otherwise return 1
+	let root = try scratch.resolvedPhysically() otherwise return 2
+	let shell = try FilePath.from("/bin/sh") otherwise return 3
+	let script = "cd '{root.path}' && echo x > 0 && i=0 && while [ $i -lt 256 ]; do ln -s $i $((i+1)) || exit 1; i=$((i+1)); done"
+	let made = try MxSubprocess.run(Executable.path(shell.clone()), arguments: ["-c", script], deadline: childRunDeadlineMs) otherwise return 4
+	if not made.succeeded() then return 5
+	let followed = try root.join("255").resolvedPhysically() otherwise return 6
+	print("{followed.equals(root.join("0"))}\n")
+	try root.join("256").resolvedPhysically() otherwise (e) 'refused'
+		print("{e.name}\n")
+	end 'refused'
+	let cleaned = try MxSubprocess.run(Executable.path(shell), arguments: ["-c", "rm -rf '{root.path}'"], deadline: childRunDeadlineMs) otherwise return 7
+	if not cleaned.succeeded() then return 8
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+true
+failed
 ```

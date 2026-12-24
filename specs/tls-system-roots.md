@@ -158,11 +158,11 @@ function childMain(rootsPath FilePath) returns ExitCode
 end 'childMain'
 
 function main() returns ExitCode
-	let rootsPath = Directory.currentPath().join("system-roots-once.pem")
+	let rootsPath = (try Directory.currentPath() otherwise panic("no working directory")).join("system-roots-once.pem")
 	if CommandLine.args().count() > 1 'child'
 		return childMain(rootsPath)
 	end 'child'
-	let empty = Directory.currentPath().join("system-roots-once-empty")
+	let empty = (try Directory.currentPath() otherwise panic("no working directory")).join("system-roots-once-empty")
 	try Directory.createAll(empty) otherwise panic("cannot make the directory")
 	writeRoots(rootsPath)
 	print(runChild(rootsPath.path.clone(), directory: empty.path.clone()))
@@ -461,11 +461,11 @@ function childMain(rootsPath FilePath) returns ExitCode
 end 'childMain'
 
 function main() returns ExitCode
-	let rootsPath = Directory.currentPath().join("system-roots-kept.pem")
+	let rootsPath = (try Directory.currentPath() otherwise panic("no working directory")).join("system-roots-kept.pem")
 	if CommandLine.args().count() > 1 'child'
 		return childMain(rootsPath)
 	end 'child'
-	let empty = Directory.currentPath().join("system-roots-kept-empty")
+	let empty = (try Directory.currentPath() otherwise panic("no working directory")).join("system-roots-kept-empty")
 	try Directory.createAll(empty) otherwise panic("cannot make the directory")
 	print(runChild(rootsPath.path.clone(), directory: empty.path.clone()))
 	try File.delete(rootsPath) otherwise ignore

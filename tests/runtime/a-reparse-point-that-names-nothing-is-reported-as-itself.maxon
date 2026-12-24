@@ -1,0 +1,106 @@
+// A reparse point that is no link (an app execution alias, a cloud file, a tag of a third party's) names nothing else, so
+// File.info, File.mode and File.linkMode report it as itself, as Go's os.Stat does (stat_windows.go, stat): an open that follows it
+// fails where no filter driver of its tag answers. The test gives a file and a directory a tag of its own, which needs no privilege,
+// and asks the runtime's doors of those functions, since a program of the library may set none.
+// wasm32-wasi has nothing of Windows.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> the file: size 5, a directory false, read-only false; mode irregular, link mode irregular
+//> the file: exists true, is a directory false, a link false, read false
+//> the directory: a directory true, read-only false; mode directory, link mode directory
+//> the directory: exists true, is a directory true, a link false
+
+// fsctlSetReparsePoint is FSCTL_SET_REPARSE_POINT, which DeviceIoControl gives a REPARSE_GUID_DATA_BUFFER.
+let fsctlSetReparsePoint = 0x000900A4 as Count
+
+// thirdPartyTag has neither the bit of a tag of Microsoft's nor that of a name surrogate.
+let thirdPartyTag = 0x00000713 as Count
+
+// Where a REPARSE_GUID_DATA_BUFFER holds the length of its data, the two words of the GUID of the tag's owner and the data, which
+// is a word here.
+let reparseDataLengthOffset = 4 as Count
+
+let reparseGuidLowOffset = 8 as Count
+
+let reparseGuidHighOffset = 16 as Count
+
+let reparseDataOffset = 24 as Count
+
+let reparseBytes = 32 as Count
+
+let ownerGuidWord = 0x713713713713 as Count
+
+let modeKindMask = 7 as Count
+
+// tagged makes the file or the directory at a path a reparse point of thirdPartyTag.
+function tagged(path String)
+	var win32 = 0 as Count
+	let file = openWide(widePathOf(path), access: genericWrite, disposition: openExisting, flags: fileFlagOpenReparsePoint or fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
+	if file == invalidHandle then panic("{path} could not be opened: Win32 error {itoa(win32, unsigned: true)}")
+	let point = __Raw.frameBuffer(reparseBytes)
+	__Raw.storeWord(point, offset: 0, value: thirdPartyTag)
+	__Raw.storeWord32(point, offset: reparseDataLengthOffset, value: wordBytes)
+	__Raw.storeWord(point, offset: reparseGuidLowOffset, value: ownerGuidWord)
+	__Raw.storeWord(point, offset: reparseGuidHighOffset, value: ownerGuidWord)
+	__Raw.storeWord(point, offset: reparseDataOffset, value: 0)
+	var returned = 0 as Count
+	win32 = win32ErrorUnless(__Raw.callImport8("DeviceIoControl", arg1: file, arg2: fsctlSetReparsePoint, arg3: point, arg4: reparseBytes, arg5: 0, arg6: 0, arg7: __Raw.addressOf(returned), arg8: 0))
+	closeHandle(file)
+	if win32 != 0 then panic("{path} could not be made a reparse point: Win32 error {itoa(win32, unsigned: true)}")
+end 'tagged'
+
+// kindOf is the name of the kind that File.mode, or with no link followed File.linkMode, gives a path, or the case of their refusal.
+function kindOf(path String, followLinks bool) returns String
+	var refused = 0 as Count
+	let word = osFileMode(path, followLinks: followLinks, errorAddress: __Raw.addressOf(refused))
+	if refused != 0 then return "refused with case {itoa(refused - 1, unsigned: true)}"
+	let kind = (word shr modeKindShift) and modeKindMask
+	if kind == modeKindRegular then return "regular"
+	if kind == modeKindDirectory then return "directory"
+	if kind == modeKindIrregular then return "irregular"
+	return "kind {itoa(kind, unsigned: true)}"
+end 'kindOf'
+
+// infoOf is what File.info gives a path of its size, where sized asks for it, and its attributes, or the case of its refusal.
+function infoOf(path String, sized bool) returns String
+	var refused = 0 as Count
+	var size = 0 as Count
+	var attributes = 0 as Count
+	var ignored = 0 as Count
+	let unread = __Raw.addressOf(ignored)
+	_ = osFileStat(path, size: __Raw.addressOf(size), created: unread, createdNanos: unread, accessed: unread, accessedNanos: unread, modifiedNanos: unread, attributes: __Raw.addressOf(attributes), errorAddress: __Raw.addressOf(refused))
+	if refused != 0 then return "refused with case {itoa(refused - 1, unsigned: true)}"
+	let flags = "a directory {(attributes and infoDirectoryFlag) != 0}, read-only {(attributes and infoReadOnlyFlag) != 0}"
+	if sized then return "size {itoa(size, unsigned: true)}, {flags}"
+	return flags
+end 'infoOf'
+
+// thereOf is what File.exists, Directory.isDirectory and File.readLink say of a path.
+function thereOf(path String) returns String
+	var refused = 0 as Count
+	_ = osReadLink(path, errorAddress: __Raw.addressOf(refused))
+	return "exists {osExists(path)}, is a directory {osIsDirectory(path)}, a link {refused == 0}"
+end 'thereOf'
+
+function main() returns ExitCode
+	var refused = 0 as Count
+	let refusal = __Raw.addressOf(refused)
+	let base = "{osTemporaryPath(refusal)}\\maxon-reparse-point-{itoa(osProcessId(), unsigned: true)}"
+	let file = "{base}\\file"
+	let directory = "{base}\\directory"
+	if not osCreateDirectory(base) or not osCreateDirectory(directory) then panic("the directories could not be made")
+	osWriteTextMode(file, content: "bytes", executable: false, errorAddress: refusal)
+	if refused != 0 then panic("the file could not be made")
+	tagged(file)
+	tagged(directory)
+	var read = 0 as Count
+	_ = osReadText(file, errorAddress: __Raw.addressOf(read))
+	write(standardOutputStream, text: "the file: {infoOf(file, sized: true)}; mode {kindOf(file, followLinks: true)}, link mode {kindOf(file, followLinks: false)}\n")
+	write(standardOutputStream, text: "the file: {thereOf(file)}, read {read == 0}\n")
+	write(standardOutputStream, text: "the directory: {infoOf(directory, sized: false)}; mode {kindOf(directory, followLinks: true)}, link mode {kindOf(directory, followLinks: false)}\n")
+	write(standardOutputStream, text: "the directory: {thereOf(directory)}\n")
+	osDelete(file, errorAddress: refusal)
+	if refused == 0 then osDeleteDirectory(directory, errorAddress: refusal)
+	if refused == 0 then osDeleteDirectory(base, errorAddress: refusal)
+	if refused != 0 then panic("{base} could not be deleted")
+	return 0
+end 'main'

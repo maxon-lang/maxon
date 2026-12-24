@@ -1,0 +1,100 @@
+// A read of a variable takes a copy of a value that stood at one moment, although each set gives back the text it replaces: while a
+// service sets the variable to one long value and then another, every read, snapshot and child sees one of the two, whole.
+//> reads by name are whole: true
+//> snapshots are whole: true
+//> children see it whole: true
+
+let probe = "MX_REPLACED_PROBE"
+
+let doneVariable = "MX_REPLACED_DONE"
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let childRuns = 2 as Count
+
+let reads = 60 as Count
+
+let valueBytes = 400 as Count
+
+function valueOf(digit String) returns String
+	return digit.repeated(valueBytes)
+end 'valueOf'
+
+function setVariable(name String, value String)
+	try Process.setEnvironmentVariable(name, value: value) otherwise panic("{name} cannot be set")
+end 'setVariable'
+
+function isWhole(value String) returns bool
+	return value == valueOf("a") or value == valueOf("b")
+end 'isWhole'
+
+function isSet(name String) returns bool
+	_ = try Process.environmentVariable(name) otherwise return false
+	return true
+end 'isSet'
+
+service Setter has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function run()
+		let first = valueOf("a")
+		let second = valueOf("b")
+		while not isSet(doneVariable) 'sets'
+			setVariable(probe, value: first)
+			setVariable(probe, value: second)
+		end 'sets'
+	end 'run'
+end 'Setter'
+
+function probeOfSnapshot() returns String
+	let entries = try Process.currentEnvironmentEntries() otherwise panic("the environment cannot be read")
+	for entry in entries 'each'
+		if Process.envEntryName(entry) == probe then return Process.envEntryValue(entry)
+	end 'each'
+	return "absent"
+end 'probeOfSnapshot'
+
+function childSeesWhole(executable Executable) returns bool
+	var configuration = Configuration.create(executable, deadline: childRunDeadlineMs)
+	configuration.arguments.push("child")
+	let out = try configuration.run() otherwise (e) 'failed'
+		panic("the child did not run: {e.displayReason()}")
+	end 'failed'
+	return out.stdout == "whole"
+end 'childSeesWhole'
+
+function probeOrAbsent() returns String
+	return try Process.environmentVariable(probe) otherwise "absent"
+end 'probeOrAbsent'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'child'
+		print("whole" if isWhole(probeOrAbsent()) else "torn")
+		return 0
+	end 'child'
+	let own = try Process.executablePath() otherwise panic("the executable has no path")
+	let executable = Executable.path(own)
+	setVariable(probe, value: valueOf("a"))
+	let setter = spawn Setter.create()
+	try setter.run() otherwise panic("the setter takes no message")
+	var named = true
+	var listed = true
+	for _ in 0 upto reads 'reads'
+		if not isWhole(probeOrAbsent()) then named = false
+		if not isWhole(probeOfSnapshot()) then listed = false
+	end 'reads'
+	var inherited = true
+	for _ in 0 upto childRuns 'children'
+		if not childSeesWhole(executable.clone()) then inherited = false
+	end 'children'
+	setVariable(doneVariable, value: "1")
+	setter.stop()
+	print("reads by name are whole: {named}\n")
+	print("snapshots are whole: {listed}\n")
+	print("children see it whole: {inherited}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

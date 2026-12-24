@@ -1,0 +1,36 @@
+// A process whose command line holds no unit (NtCreateUserProcess and RtlCreateProcessParametersEx hand a child one;
+// CreateProcessW fills one in) has one argument, the program's path, as Go's os package gives it. The program empties its own
+// command line, the buffer that GetCommandLineW gives, and reads both doors to the arguments before it puts the unit back.
+// Windows alone has a command line to split.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> arguments: 1
+//> the argument is the program's path: true
+//> the argument at index 0 is the program's path: true
+
+#if os(Windows)
+	function reportOfAnEmptyCommandLine(path String)
+		let commandLine = __Raw.callImport0("GetCommandLineW")
+		let first = __Raw.loadWord16(commandLine, offset: 0)
+		__Raw.storeWord16(commandLine, offset: 0, value: 0)
+		let args = CommandLine.args()
+		let single = String.init(__Builtins.commandLineArg(0))
+		__Raw.storeWord16(commandLine, offset: 0, value: first)
+		print("arguments: {args.count()}\n")
+		var named = false
+		if args.count() == 1 'alone'
+			named = args.get(0) == path
+		end 'alone'
+		print("the argument is the program's path: {named}\n")
+		print("the argument at index 0 is the program's path: {single == path}\n")
+	end 'reportOfAnEmptyCommandLine'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows)
+		var unset = 0 as Count
+		let path = osExecutablePath(__Raw.addressOf(unset))
+		if unset != 0 then panic("the program's own path is unknown")
+		reportOfAnEmptyCommandLine(path)
+	#endif
+	return 0
+end 'main'

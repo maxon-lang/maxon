@@ -54,7 +54,7 @@ end 'main'
 A throwing method called without `try` is refused at the call: `parent` of a path throws.
 ```maxon
 function main() returns ExitCode
-	let here = Directory.currentPath()
+	let here = try Directory.currentPath() otherwise panic("no working directory")
 	_ = here.parent()
 	return 0
 end 'main'

@@ -29,14 +29,22 @@ function setVariable(mutates b Fn, name String, value String)
 	_ = b.runtime(ir.Rt.rtOsSetEnvironmentVariable, kind: ir.IrKind.kindScalar, args: ir.regs2(key, b: text))
 end 'setVariable'
 
-// reportEntry writes the entry of an index, as text, and a space.
-function reportEntry(mutates b Fn, index ir.Word, symbol ir.Rt = ir.Rt.rtOsEnvironmentEntry)
-	let at = b.konst(index)
-	let entry = b.runtime(symbol, kind: ir.IrKind.kindManaged, args: ir.regs1(at))
-	writeByteText(b, bytes: entry)
-	b.write(" ")
-	b.drop(entry)
-end 'reportEntry'
+// reportEntries calls the entry that gives the whole environment, and writes the error word that it set, how many strings it gave and
+// the first count of them, each with a space after it.
+function reportEntries(mutates net Net, count ir.Word)
+	let entries = net.entry(ir.Rt.rtOsEnvironmentEntries, args: ir.RegList.create(0), kind: ir.IrKind.kindManaged)
+	net.reportError()
+	let held = net.b.runtime(ir.Rt.rtArrayLen, kind: ir.IrKind.kindScalar, args: ir.regs1(entries))
+	net.b.writeAnswer(held)
+	for i in 0 upto count 'entries'
+		let index = net.b.konst(i)
+		let place = net.b.runtime(ir.Rt.rtArrayElem, kind: ir.IrKind.kindScalar, args: ir.regs2(entries, b: index))
+		let entry = net.b.loadAt(place, kind: ir.IrKind.kindManaged)
+		net.b.writeTo(ir.standardOutputStream as ir.Word, text: entry)
+		net.b.write(" ")
+	end 'entries'
+	net.b.drop(entries)
+end 'reportEntries'
 
 // A variable that a program sets is the run's: the next run of the same program, in the same process, finds it unset, and so does
 // the process that interprets them.
@@ -60,29 +68,23 @@ end 'a variable that one run sets is not seen by the next run or by the process'
 test 'a POSIX machine starts with PATH and PWD and a Windows one with Path and TMP, whose names fold case'
 	var posix = ir.irProject(target: ast.Target.linuxX64())
 	var net = Net.over(Fn.main(posix))
-	reportEntry(net.b, index: 0)
-	reportEntry(net.b, index: 1)
-	reportEntry(net.b, index: 2)
+	reportEntries(net, count: 2)
 	setVariable(net.b, name: "path", value: "1")
 	setVariable(net.b, name: "PATH", value: "2")
-	reportEntry(net.b, index: 0)
-	reportEntry(net.b, index: 2)
-	reportEntry(net.b, index: 3)
-	expectOutput("posix", out: runMain(posix, main: net.b.idle()), wanted: "PATH=/usr/bin PWD=/work  PATH=2 path=1  ")
+	reportEntries(net, count: 3)
+	expectOutput("posix", out: runMain(posix, main: net.b.idle()), wanted: "0 2 PATH=/usr/bin PWD=/work 0 3 PATH=2 PWD=/work path=1 ")
 	var windows = ir.irProject(target: ast.Target.windowsX64())
 	var machine = Net.over(Fn.main(windows))
-	reportEntry(machine.b, index: 0)
-	reportEntry(machine.b, index: 1)
-	reportEntry(machine.b, index: 2)
+	reportEntries(machine, count: 2)
 	reportGiven(machine, entry: ir.Rt.rtOsEnvironmentVariable, argument: "path", given: true)
 	reportGiven(machine, entry: ir.Rt.rtOsEnvironmentVariable, argument: "tmp", given: true)
 	setVariable(machine.b, name: "Tmp", value: "X:\\Elsewhere")
 	setVariable(machine.b, name: "PATH", value: "Z:\\Tools")
-	reportEntry(machine.b, index: 0)
-	reportEntry(machine.b, index: 1)
+	reportEntries(machine, count: 2)
 	removeVariable(machine.b, name: "TMP")
-	reportEntry(machine.b, index: 1)
-	let wanted = "Path=C:\\Windows\\system32;C:\\Windows {windowsTemporaryEntry}  0 C:\\Windows\\system32;C:\\Windows 0 C:\\Temp Path=Z:\\Tools TMP=X:\\Elsewhere  "
+	reportEntries(machine, count: 1)
+	let first = "0 2 Path=C:\\Windows\\system32;C:\\Windows {windowsTemporaryEntry} "
+	let wanted = "{first}0 C:\\Windows\\system32;C:\\Windows 0 C:\\Temp 0 2 Path=Z:\\Tools TMP=X:\\Elsewhere 0 1 Path=Z:\\Tools "
 	expectOutput("windows", out: runMain(windows, main: machine.b.idle()), wanted: wanted)
 end 'a POSIX machine starts with PATH and PWD and a Windows one with Path and TMP, whose names fold case'
 

@@ -1,0 +1,93 @@
+// A start hands its child a copy of the process's environment of that moment and gives the copy back once the child has executed, and
+// where it did not: with a big environment, neither starts that work nor starts that fail, attached or detached, add to the memory of
+// the program.
+// native-only: hostProcesses
+//> children that ran: 40
+//> starts of a missing program that worked: 0
+//> detached starts of a missing program that worked: 0
+//> the resident memory grew by under 8 MB: true
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let starts = 40 as Count
+
+// 40 copies of the big entries are 9.6 MB, and each entry and all of them are under what each system takes.
+let bigEntries = 8 as Count
+
+let bigEntryDigits = "0123456789"
+
+let bigEntryRepeats = 3000 as Count
+
+let mostGrowth = 8388608 as ByteCount
+
+// How a child is started: run to its end, or left to itself.
+enum StartKind
+	attached
+	detached
+end 'StartKind'
+
+function residentBytes() returns ByteCount
+	let handle = try Process.open(Process.id()) otherwise panic("this process cannot be opened")
+	let details = try handle.details() otherwise (e) 'unread'
+		handle.close()
+		panic("this process cannot be read")
+	end 'unread'
+	handle.close()
+	return match details.resident 'resident'
+		value(bytes) gives bytes
+		unsupported or
+		denied or
+		ended panic("this process has no resident memory to read")
+	end 'resident'
+end 'residentBytes'
+
+// runs is whether the program at a path runs as a child to its end.
+function runs(path FilePath) returns bool
+	var configuration = Configuration.create(Executable.path(path.clone()), deadline: childRunDeadlineMs)
+	configuration.arguments.push("child")
+	let out = try configuration.run() otherwise return false
+	return out.stdout == "ran"
+end 'runs'
+
+// startsDetached is whether the program at a path starts as a detached child.
+function startsDetached(path FilePath) returns bool
+	let handle = try Configuration.create(Executable.path(path.clone()), deadline: childRunDeadlineMs).runDetached() otherwise return false
+	handle.close()
+	return true
+end 'startsDetached'
+
+// startedTimes is how many starts of the program at a path succeed.
+function startedTimes(path FilePath, kind StartKind) returns Count
+	var started = 0 as Count
+	for _ in 0 upto starts 'starts'
+		let one = match kind 'kind'
+			attached gives runs(path)
+			detached gives startsDetached(path)
+		end 'kind'
+		if one then started = started + 1
+	end 'starts'
+	return started
+end 'startedTimes'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'child'
+		print("ran")
+		return 0
+	end 'child'
+	let value = bigEntryDigits.repeated(bigEntryRepeats)
+	for i in 0 upto bigEntries 'entries'
+		try Process.setEnvironmentVariable("MX_BIG_{i}", value: value) otherwise panic("the environment takes no big entry")
+	end 'entries'
+	let own = try Process.executablePath() otherwise panic("the executable has no path")
+	let missing = try FilePath.from("{own.path}-missing") otherwise panic("not a path")
+	if not runs(own) or runs(missing) or startsDetached(missing) then panic("a first start ended other than those that follow")
+	let before = residentBytes()
+	print("children that ran: {startedTimes(own, kind: StartKind.attached)}\n")
+	print("starts of a missing program that worked: {startedTimes(missing, kind: StartKind.attached)}\n")
+	print("detached starts of a missing program that worked: {startedTimes(missing, kind: StartKind.detached)}\n")
+	let growth = try residentBytes() - before otherwise 0
+	print("the resident memory grew by under 8 MB: {growth < mostGrowth}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -283,7 +283,7 @@ function removeTree(base FilePath)
 end 'removeTree'
 
 function main() returns ExitCode
-	let base = Directory.currentPath().join("wide_text_maxon_names_a_file")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("wide_text_maxon_names_a_file")
 	removeTree(base)
 	try Directory.createAll(base) otherwise panic("cannot make the directory")
 	try File.writeText(base.join("日本.txt"), content: "ok") otherwise 'writeFailed'
@@ -341,7 +341,7 @@ function removeTree(base FilePath)
 end 'removeTree'
 
 function main() returns ExitCode
-	let base = Directory.currentPath().join("wide_text_disk_names_a_file")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("wide_text_disk_names_a_file")
 	removeTree(base)
 	printLines(powershell("$w = [string]([char]0x65E5) + [char]0x672C; New-Item -ItemType Directory -Force -Path (Join-Path '{base.path}' $w) | Out-Null; Set-Content -LiteralPath (Join-Path '{base.path}' ($w + '.txt')) -Value 'ok' -NoNewline"))
 	let entries = try Directory.list(base) otherwise return 2
@@ -418,7 +418,7 @@ function removeTree(base FilePath)
 end 'removeTree'
 
 function main() returns ExitCode
-	let base = Directory.currentPath().join("wide_text_maxon_names_a_directory")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("wide_text_maxon_names_a_directory")
 	removeTree(base)
 	let directory = base.join("日本")
 	try Directory.createAll(directory) otherwise panic("cannot make the directory")
@@ -509,12 +509,12 @@ function main() returns ExitCode
 		end 'found' else 'unavailable'
 			print("executable path unavailable\n")
 		end 'unavailable'
-		let current = Directory.currentPath().filename()
+		let current = (try Directory.currentPath() otherwise panic("no working directory")).filename()
 		print("current directory {codepointsOf(current)} {current.byteLength()}\n")
 		return 0
 	end 'child'
 	let me = try Process.executablePath() otherwise return 2
-	let base = Directory.currentPath().join("wide_text_current_directory")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("wide_text_current_directory")
 	removeTree(base)
 	printLines(powershell("$d = Join-Path '{base.path}' ([string]([char]0x65E5) + [char]0x672C); New-Item -ItemType Directory -Force -Path $d | Out-Null; $copy = Join-Path $d 'copy.exe'; Copy-Item -LiteralPath '{me.path}' -Destination $copy; Set-Location -LiteralPath $d; & $copy child"))
 	removeTree(base)
@@ -569,7 +569,7 @@ function powershell(script String, workingDirectory FilePath) returns String
 end 'powershell'
 
 function main() returns ExitCode
-	let here = Directory.currentPath()
+	let here = try Directory.currentPath() otherwise panic("no working directory")
 	let base = here.join("wide_text_child_working_directory")
 	let cleanup = "if (Test-Path -LiteralPath '{base.path}') \{ Remove-Item -LiteralPath '{base.path}' -Recurse -Force \}"
 	printLines(powershell(cleanup, workingDirectory: here))
@@ -701,7 +701,7 @@ function removeTree(base FilePath)
 end 'removeTree'
 
 function main() returns ExitCode
-	let base = Directory.currentPath().join("wide_text_lone_surrogate")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("wide_text_lone_surrogate")
 	removeTree(base)
 	printLines(powershell("New-Item -ItemType Directory -Force -Path '{base.path}' | Out-Null; [System.IO.File]::WriteAllText((Join-Path '{base.path}' ('a' + [char]0xD800 + 'b.txt')), 'ok')"))
 	let entries = try Directory.list(base) otherwise return 2
@@ -761,7 +761,7 @@ function removeTree(base FilePath)
 end 'removeTree'
 
 function main() returns ExitCode
-	let base = Directory.currentPath().join("wide_text_longest_component")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("wide_text_longest_component")
 	removeTree(base)
 	printLines(powershell("New-Item -ItemType Directory -Force -Path '{base.path}' | Out-Null; [System.IO.File]::WriteAllText('\\\\?\\{base.path}\\' + ([string][char]0x65E5 * 255), 'ok')"))
 	let entries = try Directory.list(base) otherwise return 2
@@ -849,7 +849,7 @@ function main() returns ExitCode
 		return 0
 	end 'child'
 	let me = try Process.executablePath() otherwise return 2
-	let base = Directory.currentPath().join("wide_text_path_search")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("wide_text_path_search")
 	let directory = base.join("日本")
 	removeTree(base)
 	printLines(powershell("$d = Join-Path '{base.path}' ([string]([char]0x65E5) + [char]0x672C); New-Item -ItemType Directory -Force -Path $d | Out-Null; Copy-Item -LiteralPath '{me.path}' -Destination (Join-Path $d 'maxon-wide-probe.exe')"))
@@ -926,7 +926,7 @@ function removeTree(base FilePath)
 end 'removeTree'
 
 function main() returns ExitCode
-	let base = Directory.currentPath().join("wide_text_redirect_files")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("wide_text_redirect_files")
 	removeTree(base)
 	printLines(powershell("New-Item -ItemType Directory -Force -Path '{base.path}' | Out-Null; Set-Content -LiteralPath (Join-Path '{base.path}' ([string]([char]0x672C) + [char]0x65E5 + '.txt')) -Value 'ping' -NoNewline"))
 	var copier = powershellConfiguration("[Console]::Out.Write([Console]::In.ReadToEnd())")
@@ -1000,7 +1000,7 @@ function removeTree(base FilePath)
 end 'removeTree'
 
 function main() returns ExitCode
-	let base = Directory.currentPath().join("wide_text_redirect_refused")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("wide_text_redirect_refused")
 	let directory = base.join("日本")
 	removeTree(base)
 	printLines(powershell("$d = Join-Path '{base.path}' ([string]([char]0x65E5) + [char]0x672C); New-Item -ItemType Directory -Force -Path (Join-Path $d 'in.txt') | Out-Null; New-Item -ItemType Directory -Force -Path (Join-Path $d 'out.txt') | Out-Null"))

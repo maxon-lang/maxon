@@ -1,31 +1,14 @@
-// The process's environment, an entry at a time, as maxon's runtime answers `__Builtins.osEnvironmentEntry`
-// (Compiler/Runtime/EnvironmentRuntime.maxon): a fresh byte array of the NAME=VALUE entry at an index, in the order the system
-// reports them, which is empty past the last entry and one NUL byte where the system handed over no environment. Neither of
-// those two is an entry a real environment holds, since every entry has a name and no entry is a lone NUL, so a reader tells
-// the three answers apart by what it is given and needs no count. Each system walks its own structure (appendEnvironmentEntry):
-// Windows a UTF-16 block that it is handed a copy of, Linux and macOS the process's vector of entries (processStart), which
-// this file owns there with the arguments, and which the changes of the environment publish, and wasm32-wasi the same vector,
-// made on the first read from the host's lists.
+// The process's environment and its arguments. Windows keeps the environment itself, and every read asks it. Linux, macOS and
+// wasm32-wasi hand it over once, in the words the process starts with (processStart), and this file keeps it from then on as Go's
+// syscall/env_unix.go does (envLock, envs): one store (g.environment), a vector of `NAME=value` texts under a runtime lock. Go's
+// readers share the old strings with a collector; here a change frees the text it replaces, so nothing outside the lock may hold an
+// address into the store, and every read gives a copy. The lock is a runtime lock (lock), so that it works before the scheduler is
+// made and in a program without one: its holder searches, copies and allocates, calls nothing that blocks, and takes no lock but the
+// heap's, whose holders never read the environment. No fault handler, signal handler or fatal end reads it, since the thread that
+// it runs on may hold the lock.
 
-// The three ways an entry's walk ends.
-let environmentEntryFound = 0 as Count
-
-let environmentPastTheEnd = 1 as Count
-
-let environmentUnreadable = 2 as Count
-
-// environmentUnreadableByte is the byte of the answer for no environment at all, which `Process.currentEnvironmentEntries`
-// holds a failure to be.
-let environmentUnreadableByte = 0 as Byte
-
-// osEnvironmentEntry is a new byte array of the entry of the environment at an index.
-function osEnvironmentEntry(index Count) returns Count
-	let bytes = bytesNew()
-	if appendEnvironmentEntry(bytes, index: index) == environmentUnreadable 'unreadable'
-		bytesInsert(bytes, index: 0, value: environmentUnreadableByte)
-	end 'unreadable'
-	return bytes
-end 'osEnvironmentEntry'
+// The case of a ProcessIntrospectionError by its position, thrown where the system hands over no environment.
+let environmentUnreadable = 2
 
 // osCommandLineArg is a new byte array of the program's argument at an index, the program's own name first, empty past the
 // last: maxon's __Builtins.commandLineArg.
@@ -46,15 +29,16 @@ end 'appendBytesOf'
 
 	let equalsByte = 0x3D as Byte
 
+	// The bytes of an entry that are neither its name's nor its value's: the '=' and the zero.
+	let entryFrameBytes = 2 as Count
+
 	// The argument count and the null after the arguments, the words of the start that are not arguments before the environment.
 	let argumentFrameWords = 2 as Count
 
-	// processStart is the copy of the words the process started with that is the process's now: the argument count, the
-	// arguments, a null, the environment's entries, each `NAME=value`, a null, and what the system put after it
-	// (startTailWords). Every reader of the environment reads it through this one word, and a change publishes a whole new
-	// copy there (publishEnvironment); no copy is ever given back, so a reader on any thread reads the copy it took whole
-	// however many changes are published meanwhile. A wasm program has no start but the host's arguments and environment, which
-	// the first read makes into the same words (wasiProcessStart).
+	// processStart is the words the process started with, which stay as the system gave them: the argument count, the arguments, a
+	// null, the environment's entries of that moment, each `NAME=value`, a null, and what the system put after it, on Linux the
+	// auxiliary vector. A wasm program has no start but the host's arguments and environment, which the first read makes into the same
+	// words (wasiProcessStart).
 	function processStart() returns Count
 		let start = __Raw.loadAcquire(__Raw.processStartAddress(), offset: 0)
 		#if os(Wasi)
@@ -84,24 +68,26 @@ end 'appendBytesOf'
 
 	// osArgs is the program's arguments, the program's own name first, as the system gives them.
 	function osArgs() returns Count
-		let count = startWord(0)
-		let args = arrayNew()
-		for i in 0 upto count 'each'
-			let arg = startWord(i + 1)
-			pushBytes(args, address: arg, length: cLength(arg))
-		end 'each'
-		return args
+		return stringsOfVector(__Raw.wrappingAdd(processStart(), right: wordBytes))
 	end 'osArgs'
 
-	// environmentOf is the address of the first of the environment's entries in a copy of the words the process started with.
-	function environmentOf(start Count) returns Count
-		return __Raw.wrappingAdd(start, right: wordsBytes(__Raw.wrappingAdd(__Raw.loadWord(start, offset: 0), right: argumentFrameWords)))
-	end 'environmentOf'
+	// stringsOfVector is a new array of a string of each zero-terminated text of a vector, which a null ends.
+	function stringsOfVector(vector Count) returns Count
+		let strings = arrayNew()
+		var at = vector
+		while __Raw.loadWord(at, offset: 0) != terminatorWord 'each'
+			let text = __Raw.loadWord(at, offset: 0)
+			pushBytes(strings, address: text, length: cLength(text))
+			at = __Raw.wrappingAdd(at, right: wordBytes)
+		end 'each'
+		return strings
+	end 'stringsOfVector'
 
-	// environment is the address of the first of the process's environment's entries, each `NAME=value`, which a null ends.
-	function environment() returns Count
-		return environmentOf(processStart())
-	end 'environment'
+	// startEnvironment is the address of the first of the entries the process started with, which a null ends.
+	function startEnvironment() returns Count
+		let start = processStart()
+		return __Raw.wrappingAdd(start, right: wordsBytes(__Raw.wrappingAdd(__Raw.loadWord(start, offset: 0), right: argumentFrameWords)))
+	end 'startEnvironment'
 
 	// environmentEnd is the address of the null that ends the entries of an environment.
 	function environmentEnd(first Count) returns Count
@@ -133,68 +119,127 @@ end 'appendBytesOf'
 		return false
 	end 'namesNoEntry'
 
-	// environmentValueOf is the address of the zero-terminated value of a variable of the process's environment, or noBox for a
-	// variable that is not set.
-	function environmentValueOf(name String) returns Count
-		let length = __Raw.stringLength(name)
-		if namesNoEntry(__Raw.stringBytes(name), length: length) then return noBox
-		var at = environment()
+	// lockEnvironment takes the store's lock, which unlockEnvironment gives up.
+	function lockEnvironment()
+		lock(__Raw.environmentAddress(), offset: environmentLockOffset)
+	end 'lockEnvironment'
+
+	function unlockEnvironment()
+		unlock(__Raw.environmentAddress(), offset: environmentLockOffset)
+	end 'unlockEnvironment'
+
+	// heldEntries is the address of the first of the environment's entries, which a null ends: the store's vector, or until the first
+	// change the start's. The caller holds the store's lock, and what it finds there stands only until it gives it up.
+	function heldEntries() returns Count
+		let owned = __Raw.loadWord(__Raw.environmentAddress(), offset: environmentEntriesOffset)
+		if owned == noBox then return startEnvironment()
+		return owned
+	end 'heldEntries'
+
+	// entryPlace is the word of a vector, from one on, that holds the first entry of a name, or the null that ends it.
+	function entryPlace(from Count, name Count, length Count) returns Count
+		var at = from
 		while __Raw.loadWord(at, offset: 0) != terminatorWord 'entries'
-			let entry = __Raw.loadWord(at, offset: 0)
-			if namesEntry(entry, name: __Raw.stringBytes(name), length: length) 'found'
-				return __Raw.wrappingAdd(entry, right: __Raw.wrappingAdd(length, right: 1))
-			end 'found'
+			if namesEntry(__Raw.loadWord(at, offset: 0), name: name, length: length) then break 'entries'
 			at = __Raw.wrappingAdd(at, right: wordBytes)
 		end 'entries'
-		return noBox
-	end 'environmentValueOf'
+		return at
+	end 'entryPlace'
+
+	// heldValue is the address of the zero-terminated value of a variable in the store, or noBox for a variable that is not set, as
+	// heldEntries is.
+	function heldValue(name String) returns Count
+		let length = __Raw.stringLength(name)
+		if namesNoEntry(__Raw.stringBytes(name), length: length) then return noBox
+		let entry = __Raw.loadWord(entryPlace(heldEntries(), name: __Raw.stringBytes(name), length: length), offset: 0)
+		if entry == terminatorWord then return noBox
+		return __Raw.wrappingAdd(entry, right: __Raw.wrappingAdd(length, right: 1))
+	end 'heldValue'
+
+	// environmentText is the value of a variable as a new zero-terminated text, which the caller frees with freeUncounted, or noBox
+	// for a variable that is not set: Go's Getenv.
+	function environmentText(name String) returns Count
+		lockEnvironment()
+		let value = heldValue(name)
+		var text = noBox
+		if value != noBox then text = cStringOfBytes(value, length: cLength(value))
+		unlockEnvironment()
+		return text
+	end 'environmentText'
 
 	// osEnvironmentVariable is the value of a variable of the process's environment, which a variable that is not set has none
 	// of.
 	function osEnvironmentVariable(name String, errorAddress Count) returns String
-		let value = environmentValueOf(name)
-		if value == noBox 'unset'
+		let text = environmentText(name)
+		if text == noBox 'unset'
 			failWith(errorAddress, errorCase: variableUnset)
 			return noString()
 		end 'unset'
 		succeed(errorAddress)
-		return stringOfBytes(value, length: cLength(value))
+		let value = stringOfBytes(text, length: cLength(text))
+		freeUncounted(text)
+		return value
 	end 'osEnvironmentVariable'
 
 	// environmentIsSet is whether the process's environment holds a variable, an empty one among them.
 	function environmentIsSet(name String) returns bool
-		return environmentValueOf(name) != noBox
+		lockEnvironment()
+		let found = heldValue(name) != noBox
+		unlockEnvironment()
+		return found
 	end 'environmentIsSet'
 
 	// osEnvironmentBytes writes the first bytes of the value of a variable to room, at most capacity of them, and gives how
-	// many: 0 for a variable that is not set and for an empty one. Unlike osEnvironmentVariable it allocates nothing from
-	// the program's heap.
+	// many: 0 for a variable that is not set and for an empty one. Unlike osEnvironmentVariable it allocates nothing.
 	function osEnvironmentBytes(name String, room Count, capacity Count) returns Count
-		let value = environmentValueOf(name)
-		if value == noBox then return 0
-		var length = cLength(value)
+		lockEnvironment()
+		let value = heldValue(name)
+		var length = 0 as Count
+		if value != noBox then length = cLength(value)
 		if length > capacity then length = capacity
 		if length != 0 then copyBytes(value, target: room, count: length)
+		unlockEnvironment()
 		return length
 	end 'osEnvironmentBytes'
 
-	// startTailWords is the count of the words after the environment's null in the words the process started with, their own end
-	// among them, which a copy of the words carries: Linux's auxiliary vector, pairs that the pair of AT_NULL ends, and macOS's
-	// apple strings, which a null ends.
-	function startTailWords(tail Count) returns Count
-		var words = 0 as Count
-		#if os(Linux)
-			while __Raw.loadWord(tail, offset: wordsBytes(words)) != auxiliaryEnd 'pairs'
-				words = __Raw.wrappingAdd(words, right: auxiliaryPairWords)
-			end 'pairs'
-			return __Raw.wrappingAdd(words, right: auxiliaryPairWords)
-		#else
-			while __Raw.loadWord(tail, offset: wordsBytes(words)) != terminatorWord 'strings'
-				words = __Raw.wrappingAdd(words, right: 1)
-			end 'strings'
-			return __Raw.wrappingAdd(words, right: 1)
-		#endif
-	end 'startTailWords'
+	// environmentSnapshot is the environment of this moment in a new block, which the caller frees with freeUncounted: a vector of the
+	// addresses of the entries' texts, which a null ends, and the texts after it. A start hands it to its child and frees it once the
+	// child has executed or did not start, so that no change of the environment reaches a child on its way, and the child of a clone
+	// takes no lock (Go's forkExec takes its copy, envv, before the fork).
+	function environmentSnapshot() returns Count
+		lockEnvironment()
+		let entries = heldEntries()
+		let vectorBytes = __Raw.wrappingAdd(__Raw.wrappingSub(environmentEnd(entries), right: entries), right: wordBytes)
+		var textBytes = 0 as Count
+		var at = 0 as Count
+		while __Raw.loadWord(entries, offset: at) != terminatorWord 'measured'
+			textBytes = __Raw.wrappingAdd(textBytes, right: __Raw.wrappingAdd(cLength(__Raw.loadWord(entries, offset: at)), right: 1))
+			at = __Raw.wrappingAdd(at, right: wordBytes)
+		end 'measured'
+		let block = allocUncounted(__Raw.wrappingAdd(vectorBytes, right: textBytes))
+		var text = __Raw.wrappingAdd(block, right: vectorBytes)
+		at = 0
+		while __Raw.loadWord(entries, offset: at) != terminatorWord 'copied'
+			let entry = __Raw.loadWord(entries, offset: at)
+			let bytes = __Raw.wrappingAdd(cLength(entry), right: 1)
+			copyBytes(entry, target: text, count: bytes)
+			__Raw.storeWord(block, offset: at, value: text)
+			text = __Raw.wrappingAdd(text, right: bytes)
+			at = __Raw.wrappingAdd(at, right: wordBytes)
+		end 'copied'
+		__Raw.storeWord(block, offset: at, value: terminatorWord)
+		unlockEnvironment()
+		return block
+	end 'environmentSnapshot'
+
+	// osEnvironmentEntries is a new array of the environment's entries as they are at one moment, Go's Environ. It never fails.
+	function osEnvironmentEntries(errorAddress Count) returns Count
+		let snapshot = environmentSnapshot()
+		let entries = stringsOfVector(snapshot)
+		freeUncounted(snapshot)
+		succeed(errorAddress)
+		return entries
+	end 'osEnvironmentEntries'
 
 	#if os(Linux)
 		// The end of the auxiliary vector's pairs: the type 0, AT_NULL.
@@ -202,10 +247,10 @@ end 'appendBytesOf'
 
 		let auxiliaryPairWords = 2 as Count
 
-		// auxiliaryValue is the value that the kernel gave this process for a type of its auxiliary vector, which follows the
-		// environment's null, or 0 where it gave none.
+		// auxiliaryValue is the value that the kernel gave this process for a type of its auxiliary vector, which follows the null of
+		// the environment it started with, or 0 where it gave none.
 		function auxiliaryValue(kind Count) returns Count
-			var at = __Raw.wrappingAdd(environmentEnd(environment()), right: wordBytes)
+			var at = __Raw.wrappingAdd(environmentEnd(startEnvironment()), right: wordBytes)
 			while __Raw.loadWord(at, offset: 0) != auxiliaryEnd 'pairs'
 				if __Raw.loadWord(at, offset: 0) == kind then return __Raw.loadWord(at, offset: wordBytes)
 				at = __Raw.wrappingAdd(at, right: wordsBytes(auxiliaryPairWords))
@@ -216,101 +261,116 @@ end 'appendBytesOf'
 
 	// osSetEnvironmentVariable sets a variable of the process's environment, in place of its entry or last where it has none.
 	function osSetEnvironmentVariable(name String, value String) returns bool
-		let nameLength = __Raw.stringLength(name)
-		let valueLength = __Raw.stringLength(value)
-		let entryBytes = __Raw.wrappingAdd(__Raw.wrappingAdd(nameLength, right: valueLength), right: 2)
-		publishEnvironment(name, value: value, entryBytes: entryBytes)
+		changeEnvironment(name, entry: newEnvironmentEntry(name, value: value))
 		return true
 	end 'osSetEnvironmentVariable'
 
 	// osRemoveEnvironmentVariable removes a variable from the process's environment, where it is set.
 	function osRemoveEnvironmentVariable(name String) returns bool
-		publishEnvironment(name, value: "", entryBytes: 0)
+		changeEnvironment(name, entry: noBox)
 		return true
 	end 'osRemoveEnvironmentVariable'
 
-	// publishEnvironment publishes a copy of the words the process started with whose environment holds the entry
-	// `name=value` in place of the name's first entry, or last where it has none, and no other entry of the name; an entryBytes
-	// of 0 removes every entry of the name and adds none. The entry lies in the copy's own block, after its words. A change
-	// that another published after this one read the words is not lost: this one reads them again and starts over.
-	function publishEnvironment(name String, value String, entryBytes Count)
-		sanitizeText("rt.publishEnvironment", text: name)
+	// changeEnvironment is Go's Setenv with an entry of the name, which the store takes in place of the name's first entry or last, and
+	// Go's Unsetenv with noBox. Every other entry of the name goes, since the start may hold a name twice, and the rest keep their order.
+	function changeEnvironment(name String, entry Count)
+		sanitizeText("rt.changeEnvironment", text: name)
 		let names = __Raw.stringBytes(name)
 		let nameLength = __Raw.stringLength(name)
-		let adds = entryBytes != 0
-		while true 'publish'
-			let start = processStart()
-			let argumentWords = __Raw.wrappingAdd(__Raw.loadWord(start, offset: 0), right: argumentFrameWords)
-			let first = environmentOf(start)
-			let past = environmentEnd(first)
-			var entries = 0 as Count
-			var named = 0 as Count
-			var at = first
-			while at != past 'count'
-				if namesEntry(__Raw.loadWord(at, offset: 0), name: names, length: nameLength) then named = __Raw.wrappingAdd(named, right: 1)
-				entries = __Raw.wrappingAdd(entries, right: 1)
-				at = __Raw.wrappingAdd(at, right: wordBytes)
-			end 'count'
-			if named == 0 and not adds then return
-			var kept = __Raw.wrappingSub(entries, right: named)
-			if adds then kept = __Raw.wrappingAdd(kept, right: 1)
-			let tail = __Raw.wrappingAdd(past, right: wordBytes)
-			let tailWords = startTailWords(tail)
-			let words = __Raw.wrappingAdd(__Raw.wrappingAdd(argumentWords, right: kept), right: __Raw.wrappingAdd(tailWords, right: 1))
-			let blockBytes = __Raw.wrappingAdd(wordsBytes(words), right: entryBytes)
-			let block = keep(blockBytes)
-			copyBytes(start, target: block, count: wordsBytes(argumentWords))
-			let entry = __Raw.wrappingAdd(block, right: wordsBytes(words))
-			if adds then writeEnvironmentEntry(entry, name: name, value: value)
-			var to = __Raw.wrappingAdd(block, right: wordsBytes(argumentWords))
-			var placed = not adds
-			at = first
-			while at != past 'copy'
-				let each = __Raw.loadWord(at, offset: 0)
-				let ofName = namesEntry(each, name: names, length: nameLength)
-				if not ofName then to = storedEntry(to, entry: each)
-				if ofName and not placed then to = storedEntry(to, entry: entry)
-				if ofName then placed = true
-				at = __Raw.wrappingAdd(at, right: wordBytes)
-			end 'copy'
-			if not placed then to = storedEntry(to, entry: entry)
-			__Raw.storeWord(to, offset: 0, value: terminatorWord)
-			copyBytes(tail, target: __Raw.wrappingAdd(to, right: wordBytes), count: wordsBytes(tailWords))
-			if __Raw.compareExchange(__Raw.processStartAddress(), offset: 0, expected: start, desired: block) == start then return
-			unkeep(block, bytes: blockBytes)
-		end 'publish'
-	end 'publishEnvironment'
-
-	// storedEntry stores an entry's address in the word at an address and gives the address of the next word.
-	function storedEntry(to Count, entry Count) returns Count
-		__Raw.storeWord(to, offset: 0, value: entry)
-		return __Raw.wrappingAdd(to, right: wordBytes)
-	end 'storedEntry'
-
-	// writeEnvironmentEntry writes `name=value` and its terminator at an address.
-	function writeEnvironmentEntry(entry Count, name String, value String)
-		let nameLength = __Raw.stringLength(name)
-		let valueLength = __Raw.stringLength(value)
-		if nameLength != 0 then copyBytes(__Raw.stringBytes(name), target: entry, count: nameLength)
-		__Raw.storeByte(entry, offset: nameLength, value: equalsByte)
-		let valueAt = __Raw.wrappingAdd(nameLength, right: 1)
-		if valueLength != 0 then copyBytes(__Raw.stringBytes(value), target: __Raw.wrappingAdd(entry, right: valueAt), count: valueLength)
-		__Raw.storeByte(entry, offset: __Raw.wrappingAdd(valueAt, right: valueLength), value: terminatorByte)
-	end 'writeEnvironmentEntry'
-
-	// appendEnvironmentEntry adds the entry at an index to a byte array and says whether there was one: the process's
-	// environment is read in place, a null ending it.
-	function appendEnvironmentEntry(bytes Count, index Count) returns Count
-		var at = environment()
-		for _ in 0 upto index 'skip'
-			if __Raw.loadWord(at, offset: 0) == 0 then return environmentPastTheEnd
+		lockEnvironment()
+		var place = entryPlace(ownedEntries(), name: names, length: nameLength)
+		if entry != noBox 'placed'
+			let replaced = __Raw.loadWord(place, offset: 0)
+			if replaced == terminatorWord then place = placePast(place)
+			freeUncounted(replaced)
+			__Raw.storeWord(place, offset: 0, value: entry)
+			place = __Raw.wrappingAdd(place, right: wordBytes)
+		end 'placed'
+		var at = place
+		while __Raw.loadWord(at, offset: 0) != terminatorWord 'rest'
+			let each = __Raw.loadWord(at, offset: 0)
+			if namesEntry(each, name: names, length: nameLength) 'named'
+				freeUncounted(each)
+			end 'named' else 'other'
+				__Raw.storeWord(place, offset: 0, value: each)
+				place = __Raw.wrappingAdd(place, right: wordBytes)
+			end 'other'
 			at = __Raw.wrappingAdd(at, right: wordBytes)
-		end 'skip'
-		let entry = __Raw.loadWord(at, offset: 0)
-		if entry == 0 then return environmentPastTheEnd
-		appendBytesOf(bytes, address: entry, length: cLength(entry))
-		return environmentEntryFound
-	end 'appendEnvironmentEntry'
+		end 'rest'
+		__Raw.storeWord(place, offset: 0, value: terminatorWord)
+		unlockEnvironment()
+	end 'changeEnvironment'
+
+	// ownedEntries is the store's vector, which the first change makes of a copy of each entry of the start, Go's copyenv: from then on
+	// the store owns every text and may free it. The caller holds the store's lock.
+	function ownedEntries() returns Count
+		let store = __Raw.environmentAddress()
+		let owned = __Raw.loadWord(store, offset: environmentEntriesOffset)
+		if owned != noBox then return owned
+		let first = startEnvironment()
+		let bytes = __Raw.wrappingAdd(__Raw.wrappingSub(environmentEnd(first), right: first), right: wordBytes)
+		let entries = allocUncounted(bytes)
+		var at = 0 as Count
+		while __Raw.loadWord(first, offset: at) != terminatorWord 'entries'
+			let entry = __Raw.loadWord(first, offset: at)
+			__Raw.storeWord(entries, offset: at, value: cStringOfBytes(entry, length: cLength(entry)))
+			at = __Raw.wrappingAdd(at, right: wordBytes)
+		end 'entries'
+		__Raw.storeWord(store, offset: environmentEntriesOffset, value: entries)
+		__Raw.storeWord(store, offset: environmentCapacityOffset, value: bytes / wordBytes)
+		return entries
+	end 'ownedEntries'
+
+	// placePast is the place of a new entry past the last, whose place holds the null that ends the store's vector: that place, with a
+	// null after it, or the same one of a vector grown by the growth policy where there is no room for the two. The caller holds the
+	// store's lock.
+	function placePast(last Count) returns Count
+		let store = __Raw.environmentAddress()
+		let entries = __Raw.loadWord(store, offset: environmentEntriesOffset)
+		let used = __Raw.wrappingSub(last, right: entries)
+		let capacity = __Raw.loadWord(store, offset: environmentCapacityOffset)
+		let needed = __Raw.wrappingAdd(used / wordBytes, right: 2)
+		var place = last
+		if needed > capacity 'full'
+			let grown = grownCapacity(capacity, required: needed)
+			let moved = allocUncounted(wordsBytes(grown))
+			copyBytes(entries, target: moved, count: __Raw.wrappingAdd(used, right: wordBytes))
+			freeUncounted(entries)
+			__Raw.storeWord(store, offset: environmentEntriesOffset, value: moved)
+			__Raw.storeWord(store, offset: environmentCapacityOffset, value: grown)
+			place = __Raw.wrappingAdd(moved, right: used)
+		end 'full'
+		__Raw.storeWord(place, offset: wordBytes, value: terminatorWord)
+		return place
+	end 'placePast'
+
+	// sweepEnvironment frees what the store owns, at the end of a program that counts its allocations, once no other thread runs
+	// (quiesceForCount): the texts are the runtime's, not boxes the program left behind. The store is then as before the first change.
+	function sweepEnvironment()
+		let store = __Raw.environmentAddress()
+		lockEnvironment()
+		let entries = __Raw.loadWord(store, offset: environmentEntriesOffset)
+		if entries != noBox 'owned'
+			var at = entries
+			while __Raw.loadWord(at, offset: 0) != terminatorWord 'entries'
+				freeUncounted(__Raw.loadWord(at, offset: 0))
+				at = __Raw.wrappingAdd(at, right: wordBytes)
+			end 'entries'
+			freeUncounted(entries)
+			__Raw.storeWord(store, offset: environmentEntriesOffset, value: noBox)
+			__Raw.storeWord(store, offset: environmentCapacityOffset, value: 0)
+		end 'owned'
+		unlockEnvironment()
+	end 'sweepEnvironment'
+
+	// newEnvironmentEntry is a new zero-terminated `name=value`, which the store owns once it has it.
+	function newEnvironmentEntry(name String, value String) returns Count
+		let textLength = __Raw.wrappingAdd(__Raw.stringLength(name), right: __Raw.stringLength(value))
+		let entry = allocUncounted(__Raw.wrappingAdd(textLength, right: entryFrameBytes))
+		let valueAt = storeNextByte(entry, offset: storeNextText(entry, offset: 0, text: name), value: equalsByte)
+		_ = storeNextText(entry, offset: valueAt, text: value)
+		return entry
+	end 'newEnvironmentEntry'
 
 	// appendCommandLineArg adds the argument at an index to a byte array, from the words the process started with, where there
 	// is one.
@@ -336,28 +396,28 @@ end 'appendBytesOf'
 #endif
 
 #if os(Windows)
-	// appendEnvironmentEntry adds the entry at an index to a byte array and says whether there was one. The block that
-	// GetEnvironmentStringsW hands over is a copy, released on every way out: the entries back to back as UTF-16, each ended by a
-	// zero unit, and the block by one more, so an entry is narrowed only once it is the one asked for.
-	function appendEnvironmentEntry(bytes Count, index Count) returns Count
+	// osEnvironmentEntries is a new array of the environment's entries as they are at one moment, Go's Environ (env_windows.go): the
+	// block that GetEnvironmentStringsW hands over is a copy, the entries back to back as UTF-16, each ended by a zero unit, and the
+	// block by one more.
+	function osEnvironmentEntries(errorAddress Count) returns Count
 		let block = __Raw.callImport0("GetEnvironmentStringsW")
-		if block == 0 then return environmentUnreadable
+		if block == 0 'unreadable'
+			failWith(errorAddress, errorCase: environmentUnreadable)
+			return noBox
+		end 'unreadable'
+		let entries = arrayNew()
 		var at = block
-		var found = environmentPastTheEnd
-		var entries = 0 as Count
-		while unitAt(at, index: 0) != 0 and found == environmentPastTheEnd 'walk'
+		while unitAt(at, index: 0) != 0 'walk'
 			let units = wideLength(at)
 			if units >= textUnitLimit then panic("environment entry too long to convert")
-			if entries == index 'wanted'
-				appendUtf8Of(bytes, source: at, units: units)
-				found = environmentEntryFound
-			end 'wanted'
-			entries = __Raw.wrappingAdd(entries, right: 1)
+			let room = __Raw.stringRoom(units * maxUtf8BytesPerUnit)
+			stringArrayPush(entries, room: room, textLength: utf8FromUtf16(at, units: units, dst: room))
 			at = __Raw.wrappingAdd(at, right: (units + 1) * wideUnitBytes)
 		end 'walk'
 		_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: block)
-		return found
-	end 'appendEnvironmentEntry'
+		succeed(errorAddress)
+		return entries
+	end 'osEnvironmentEntries'
 
 	// appendCommandLineArg adds the argument at an index to a byte array, where there is one: the command line is split as
 	// osArgs splits it, by the C runtime's rules, and only the argument asked for is kept.

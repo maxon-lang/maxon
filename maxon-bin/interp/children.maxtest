@@ -321,13 +321,22 @@ function expectBegins(label String, out Outcome, text String)
 	if not out.stdout.startsWith(text) then panic("{label}: stdout {out.stdout}, stderr {out.stderr}")
 end 'expectBegins'
 
+// reportArgument writes the program's argument at an index, as text, and a space.
+function reportArgument(mutates b Fn, index ir.Word)
+	let at = b.konst(index)
+	let argument = b.runtime(ir.Rt.rtOsCommandLineArg, kind: ir.IrKind.kindManaged, args: ir.regs1(at))
+	writeByteText(b, bytes: argument)
+	b.write(" ")
+	b.drop(argument)
+end 'reportArgument'
+
 test 'the first argument names the machine s executable and a child keeps its other arguments'
 	for target in heldTargets() 'targets'
 		var p = ir.irProject(target: target.clone())
 		p.root = "elsewhere/source.maxon"
 		var tree = Tree.begin(p)
 		let name = "C:\\maxon\\program.exe" if target.system == ast.TargetSystem.windows else "/maxon/program"
-		reportEntry(tree.parts.net.b, index: 0, symbol: ir.Rt.rtOsCommandLineArg)
+		reportArgument(tree.parts.net.b, index: 0)
 		writeEntryText(tree.parts.net, symbol: ir.Rt.rtOsExecutablePath)
 		reportGiven(tree.parts.net, entry: ir.Rt.rtOsReadText, argument: "{name}.mxdbg", given: false)
 		var how = Spawning.collecting()
@@ -336,7 +345,7 @@ test 'the first argument names the machine s executable and a child keeps its ot
 		tree.collects(how, ms: 0)
 		tree.child()
 		for i in 0 upto 3 'arguments'
-			reportEntry(tree.parts.net.b, index: i as ir.Word, symbol: ir.Rt.rtOsCommandLineArg)
+			reportArgument(tree.parts.net.b, index: i as ir.Word)
 		end 'arguments'
 		let missing = ast.errorAccessNotFound + 1
 		tree.ends("program name", code: 0, stdout: "{name} {name} {missing} 0 0 |{name} two words last || ")
@@ -564,12 +573,32 @@ test 'a child starts in the directory it was given and a file it writes is the p
 	makesDirectory(tree.parts.net.b, path: "work")
 	tree.collects(inside, ms: 0)
 	tree.readsFile("work{FilePath.separator()}made.txt")
-	writeBareText(tree.parts.net.b, symbol: ir.Rt.rtOsCurrentPath)
+	writeEntryText(tree.parts.net, symbol: ir.Rt.rtOsCurrentPath)
 	writeText(tree.parts.net, path: "made.txt", content: "by the child")
 	let out = tree.outcome(0, stdin: "")
 	expectEnded("directory", out: out)
 	if not out.stdout.contains("work") or not out.stdout.endsWith("0 by the child ") then panic("directory: stdout {out.stdout}")
 end 'a child starts in the directory it was given and a file it writes is the program s to read'
+
+// Linux lets a process remove the directory it runs in, after which it has none to name.
+test 'a child that removes its working directory is told that it is not found'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var inside = Spawning.collecting()
+	inside.directory = "gone"
+	var tree = Tree.begin(ir.irProject(target: ast.Target.linuxX64()))
+	makesDirectory(tree.parts.net.b, path: "gone")
+	tree.collects(inside, ms: 0)
+	tree.child()
+	let directory = tree.parts.net.b.text("../gone")
+	_ = tree.parts.net.entry(ir.Rt.rtOsDeleteDirectory, args: ir.regs1(directory), kind: ir.IrKind.kindScalar)
+	tree.parts.net.b.drop(directory)
+	tree.parts.net.reportError()
+	_ = tree.parts.net.entry(ir.Rt.rtOsCurrentPath, args: ir.RegList.create(0), kind: ir.IrKind.kindManaged)
+	tree.parts.net.reportError()
+	let out = tree.outcome(0, stdin: "")
+	expectEnded("removed directory", out: out)
+	if not out.stdout.contains("0 {ast.errorDirectoryNotFound + 1} ") then panic("removed directory: stdout {out.stdout}")
+end 'a child that removes its working directory is told that it is not found'
 
 // limited is whether a directory entered was refused for its length, at the step of the working directory.
 function limited(entered Entered) returns bool

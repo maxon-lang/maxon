@@ -1,7 +1,7 @@
 ---
 feature: process-environment-variable
 status: stable
-keywords: [process, environmentVariable, environment, introspection, __Builtins, osEnvironmentEntry]
+keywords: [process, environmentVariable, environment, introspection, __Builtins, osEnvironmentEntries]
 category: stdlib
 ---
 
@@ -16,16 +16,15 @@ one variable of this process's own environment BY NAME:
 let home = try Process.environmentVariable("PATH") otherwise return 1
 ```
 
-It walks the same entry list `stdlib/Subprocess.maxon` builds a child's environment from
-(`__Builtins.osEnvironmentEntry(i)`, index 0 upward until an empty answer), so there is ONE reading of
-this process's environment rather than two that could disagree. A name nothing in the environment
+It reads the same environment `stdlib/Subprocess.maxon` builds a child's from
+(`__Builtins.osEnvironmentEntries()`, the whole of it at one moment), so there is ONE environment
+of this process rather than two that could disagree. A name nothing in the environment
 carries throws `ProcessIntrospectionError.variableUnset` — it does NOT answer the empty string, which
 is a value a variable can genuinely hold.
 
-`Process.currentEnvironmentEntries()` — the walk itself — is a throwing call. A producer that fails to
-read an entry is reported separately from "no entry at this index", and the walk throws rather than
-handing back the entries before the failure as if they were the whole environment; both
-`environmentVariable` and a spawn's inherited environment propagate that failure.
+`Process.currentEnvironmentEntries()` — the whole environment — is a throwing call: where the host hands
+over none it throws `environmentUnreadable` rather than answering that the environment is empty, and a
+spawn whose child's environment is made from the entries propagates that failure.
 
 ### The name is matched case-insensitively on Windows and exactly under POSIX
 

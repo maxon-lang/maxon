@@ -1887,8 +1887,9 @@
 - `Console.stdoutWantsColor()` asks maxon's three questions on Linux too (standard output a character device by `fstat`'s
   `S_IFCHR`, `NO_COLOR` unset, `TERM` not `dumb`), where maxon's runtime answers false there: its Linux lanes have the
   terminal test but not yet the environment, which a libc-less image reaches only through what its entry stub captured
-  (maxon's `TerminalRuntime.maxon`), a gap rather than a decision, which this runtime has not, reading the environment from
-  the words the process started with, which a change of the environment publishes again.
+  (maxon's `TerminalRuntime.maxon`), a gap rather than a decision, which this runtime has not, keeping the
+  environment itself: one store under a lock, which starts as the entries the process was handed, and from which every
+  read takes a copy.
 - No region capabilities (`isolated` and `immutable` of a local, a payload or a receiver, the `modify` block and the
   `merge` expression). The memory model of [regions.md](regions.md) is implemented: owned
   values, the primitives and frozen values (see "Ownership" in SUBSET.md, "Primitives" and "Immutable values" in SUBSET.md), with an
@@ -2406,7 +2407,8 @@
   allocation counts are not part of what a program may rely on across compilers.
 
 - `Directory.list`,
-  `create`, `delete` and `currentPath` are built in over the runtime, not over `__ManagedDirectory`. `Directory.list` takes
+  `create`, `delete` and `currentPath` are built in over the runtime, not over `__ManagedDirectory`. `currentPath` throws
+  `PathResolveError`, as Go's `os.Getwd` returns an error, where maxon's panics. `Directory.list` takes
   `endingIn:`, which maxon's lacks: the runtime leaves out an entry of another name before it makes the entry's string, so the
   search for a governing project file allocates the same whatever else the directories it climbs hold. `Json` was converted
   (`stdlib/text/json/Json.maxon`), with maxon's UTF-8 and UTF-16 helpers (`stdlib/text/json/utf8.maxon`, `stdlib/text/json/utf16.maxon`, in the same
@@ -3295,8 +3297,10 @@
   directory's record of the path (`FindFirstFileW`), which NTFS brings up to date only when the directory is next opened or the
   file closed: a directory's modified time stays where it was after a file is added to it, a file still being written has its
   old size, and a link gives its own times and a size of 0. Here it is `GetFileAttributesExW`, and for a link the file it names
-  opened and asked by its handle, so a dangling link is `notFound`, a drive's root (`C:\`) has an answer, and a system paging
-  file, which refuses even a read of its attributes, is `busy`.
+  opened and asked by its handle, so a dangling link is `notFound` and a drive's root (`C:\`) has an answer. The directory's
+  record serves only a system paging file, which refuses even a read of its attributes. A reparse point that is no link is
+  reported as itself, as Go's `os.Stat` reports it. `File.exists`, `Directory.exists` and `Directory.isDirectory` read the same, so
+  a link whose target is gone is not there, where maxon's `GetFileAttributesW` answers for the link.
 - **`URL.resolve` gives the URL that its text parses to,** where maxon's could give a path of two slashes with no authority, whose
   text names a host: such a path is written after a dot segment, `/.//a`. RFC 3986 §3.3 forbids the first form and does not say
   what to write for it; the second is a valid path. A test holds

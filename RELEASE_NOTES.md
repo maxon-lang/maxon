@@ -625,6 +625,9 @@ release's version as its heading when the release is cut.
   Fix: give the place that takes it the type `LinuxErrno`.
 - `FedChildOutcome.outputBroken` is gone.
   Fix: drop the arm, and handle the `ioFailed` that `runChildFedAfterLine` throws.
+- On Windows a process started with an empty command line, which only the system's native calls can do, has one argument,
+  the program's path, where 0.7.0 gave none.
+  Fix: none.
 
 #### Parsing text
 
@@ -646,6 +649,29 @@ release's version as its heading when the release is cut.
 - Neither the sweep of `BesideSweep.byWriter` nor `endedBesideFiles` takes the `aside` file of an ended process while no file
   is at its target: it may be the only copy of what was there.
   Fix: where that copy is not wanted, delete it, or write the target, after which the next sweep removes it.
+- On Linux `FilePath.resolvedPhysically()` needs no `/proc`. It walks the path itself and follows up to 255 links, where
+  0.7.0 followed 40. A relative path in a removed working directory throws `notFound`, where 0.7.0 gave a path ending
+  ` (deleted)`, and one below a directory that the process may not search throws `accessDenied`.
+  Fix: none, but give search permission on the directories above the working directory where a relative path is resolved.
+- On Windows a write that replaces a hidden or a system file succeeds and keeps the file's attributes: `File.writeText`,
+  `File.writeBinary`, `FileWriter.open` and a child's `OutputDestination.file`, where 0.7.0 refused each with access denied.
+  Fix: none needed. A program that relied on the refusal checks the attribute itself before it writes.
+- On Windows `File.createText` and `FileWriter.openNew` at a symbolic link whose target is gone throw `alreadyExists`, as they
+  do on Linux and macOS, where 0.7.0 made the file that the link names.
+  Fix: delete the link first, or create the file at the path that it names (`File.readLink`).
+- On Windows `File.info` and `File.mode` report a reparse point that is no link as itself, `irregular` where it is a file: an app
+  execution alias under `WindowsApps` threw `failed`. The page file, which threw `busy`, has its size, its times and the kind
+  `regular`. A path on a server that is not there is `notFound`, where it was `failed`.
+  Fix: none needed. A program that took `failed` for an alias, or `busy` for the page file, gets an answer there.
+- On Windows `File.exists`, `Directory.exists` and `Directory.isDirectory` answer for what a link names, as they do on Linux and
+  macOS: a symbolic link or a junction whose target is gone is not there, where 0.7.0 said that it is. The page file and a
+  device such as `NUL`, which 0.7.0 said are not there, are.
+  Fix: use `File.linkMode(path)` to ask about the link itself; it throws `notFound` where there is none.
+- `Directory.currentPath()` throws `PathResolveError`: `notFound` for a working directory that has been removed, which
+  Linux and macOS allow, `accessDenied` for one the process may not look up, and `failed` for any other refusal, where
+  0.7.0 panicked.
+  Fix: write `try Directory.currentPath() otherwise ...` at each call, with the handling the program wants, such as
+  `panic("no working directory")`.
 
 #### Maps, sets and HTTP
 

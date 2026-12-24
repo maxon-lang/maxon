@@ -303,7 +303,7 @@ type FilePath
 end 'FilePath'
 
 function main() returns ExitCode
-	let child = Directory.currentPath().join("alpha.txt")
+	let child = (try Directory.currentPath() otherwise panic("no working directory")).join("alpha.txt")
 	return try (FilePath.make().tag + (child.filename().byteLength() as Integer)) as ExitCode otherwise panic("out of range")
 end 'main'
 
@@ -333,7 +333,7 @@ end 'FilePath'
 
 function main() returns ExitCode
 	let mine = FilePath.make()
-	let child = Directory.currentPath().join("alpha.txt")
+	let child = (try Directory.currentPath() otherwise panic("no working directory")).join("alpha.txt")
 	return try mine.filename() + (child.filename().byteLength() as ExitCode) otherwise panic("out of range")
 end 'main'
 
@@ -358,7 +358,7 @@ type FileInfo
 end 'FileInfo'
 
 function main() returns ExitCode
-	let info = try File.info(Directory.currentPath()) otherwise 'missing'
+	let info = try File.info(try Directory.currentPath() otherwise panic("no working directory")) otherwise 'missing'
 		return 90
 	end 'missing'
 	return try (FileInfo.make().tag + (1 if info.isDirectory else 0)) as ExitCode otherwise panic("out of range")
@@ -803,7 +803,7 @@ end 'FilePath'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let child = Directory.currentPath().join("alpha.txt")
+	let child = (try Directory.currentPath() otherwise panic("no working directory")).join("alpha.txt")
 	let name = child.filename()
 	return try lib.FilePath.make().tag + (name.byteLength() as ExitCode) otherwise panic("out of range")
 end 'main'

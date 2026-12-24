@@ -55,7 +55,7 @@ end 'main'
 
 ### Directory.exists
 
-Check if a path exists and is a directory.
+Check if a path exists and is a directory, or a link to one.
 
 **Signature:** `static function exists(path FilePath) returns bool`
 
@@ -120,15 +120,18 @@ Remove everything inside a directory and keep the directory.
 
 Get the current working directory as a FilePath.
 
-**Signature:** `static function currentPath() returns FilePath`
+**Signature:** `static function currentPath() returns FilePath throws PathResolveError`
 
 **Returns:** The current working directory as a FilePath
+
+**Throws:** `PathResolveError.notFound` for a working directory that has been removed, `accessDenied` for one the process
+may not look up, and `failed` for any other refusal.
 
 **Example:**
 
 ```maxon
 function main() returns ExitCode
-	let cwd = Directory.currentPath()
+	let cwd = try Directory.currentPath() otherwise panic("no working directory")
 	print("{cwd.path}\n")
 	return 0
 end 'main'
@@ -366,7 +369,7 @@ function restoreListing(directory FilePath) returns bool
 end 'restoreListing'
 
 function main() returns ExitCode
-	let directory = Directory.currentPath().join(directoryName)
+	let directory = (try Directory.currentPath() otherwise panic("no working directory")).join(directoryName)
 	try Directory.createAll(directory) otherwise 'madeIt'
 		return 2
 	end 'madeIt'
@@ -446,7 +449,7 @@ end 'main'
 <!-- test: current-directory-not-empty -->
 ```maxon
 function main() returns ExitCode
-	let cwd = Directory.currentPath()
+	let cwd = try Directory.currentPath() otherwise panic("no working directory")
 	if "{cwd.path}".count() > 0 'ok'
 		return 42
 	end 'ok'
@@ -460,7 +463,7 @@ end 'main'
 <!-- test: current-directory-is-directory -->
 ```maxon
 function main() returns ExitCode
-	let cwd = Directory.currentPath()
+	let cwd = try Directory.currentPath() otherwise panic("no working directory")
 	if Directory.exists(cwd) 'ok'
 		return 42
 	end 'ok'
@@ -469,6 +472,104 @@ end 'main'
 ```
 ```exitcode
 42
+```
+
+<!-- test: exists-follows-a-link-and-a-dangling-one-is-not-there -->
+<!-- unsupported-targets: wasm32-wasi -->
+`File.exists`, `Directory.exists` and `Directory.isDirectory` answer for what a link names, as Go's `os.Stat` does: a link whose
+target is gone is not there, and only `File.linkMode` still answers for the link itself. A path that ends in a separator names
+what the link names there too. The link is a junction on Windows and a symbolic link elsewhere.
+```maxon
+let linkToolDeadlineMs = 30000 as WaitDeadlineMs
+
+function plantDirectoryLink(link FilePath, target FilePath) returns bool
+	#if os(Windows)
+		let tool = "cmd"
+		let arguments = ["/c", "mklink", "/J", link.path.clone(), target.path.clone()]
+	#else
+		let tool = "ln"
+		let arguments = ["-s", target.path.clone(), link.path.clone()]
+	#endif
+	let ran = try Subprocess.run(Executable.name(tool), arguments: arguments, deadline: linkToolDeadlineMs) otherwise return false
+	return ran.succeeded()
+end 'plantDirectoryLink'
+
+function linkKind(path FilePath) returns String
+	let mode = try File.linkMode(path) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	#if os(Windows)
+		return "the link's own" if mode.kind == FileKind.irregular else mode.kind.name.clone()
+	#else
+		return "the link's own" if mode.kind == FileKind.symbolicLink else mode.kind.name.clone()
+	#endif
+end 'linkKind'
+
+function said(link FilePath) returns String
+	return "Directory.exists {Directory.exists(link)}, Directory.isDirectory {Directory.isDirectory(link)}, File.exists {File.exists(link)}, File.linkMode {linkKind(link)}"
+end 'said'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("exists-link-*") otherwise return 1
+	let target = base.join("target")
+	let link = base.join("link")
+	try Directory.createAll(target) otherwise return 2
+	if not plantDirectoryLink(link, target: target) then return 3
+	print("a link to a directory: {said(link)}\n")
+	let closed = try FilePath.from("{link.path}/") otherwise return 4
+	print("the same with a separator at its end: {said(closed)}\n")
+	try Directory.delete(target) otherwise return 5
+	print("the target removed: {said(link)}\n")
+	if not Directory.removeTree(base).isEmpty() then return 6
+	return 0
+end 'main'
+```
+```stdout
+a link to a directory: Directory.exists true, Directory.isDirectory true, File.exists true, File.linkMode the link's own
+the same with a separator at its end: Directory.exists true, Directory.isDirectory true, File.exists true, File.linkMode directory
+the target removed: Directory.exists false, Directory.isDirectory false, File.exists false, File.linkMode the link's own
+```
+```exitcode
+0
+```
+
+<!-- test: current-path-of-a-removed-directory-throws-not-found -->
+<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+Linux and macOS let a process's working directory be removed from under it, and Windows refuses to. The program runs
+itself in a fresh directory, and the child removes that directory and asks for its working directory.
+```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+function child() returns ExitCode
+	let here = try Directory.currentPath() otherwise return 2
+	try Directory.delete(here) otherwise return 3
+	_ = try Directory.currentPath() otherwise (refused) 'removed'
+		print("{refused}\n")
+		return 0
+	end 'removed'
+	return 4
+end 'child'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'iAmTheChild'
+		return child()
+	end 'iAmTheChild'
+	let me = try Process.executablePath() otherwise return 5
+	let directory = try Directory.createTemporary("removed-working-directory-*") otherwise return 6
+	var argv = StringArray.create(0)
+	argv.push("child")
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs, workingDirectory: WorkingDirectory.at(directory))
+	config.arguments = argv
+	let run = try MxSubprocess.runConfiguration(config) otherwise return 7
+	print(run.stdout)
+	return try run.status.exitCode().unwrap() as ExitCode otherwise return 8
+end 'main'
+```
+```stdout
+notFound
+```
+```exitcode
+0
 ```
 
 ### Removing a directory
@@ -605,7 +706,7 @@ function plantLink(link FilePath, target FilePath) returns bool
 end 'plantLink'
 
 function main() returns ExitCode
-	let base = Directory.currentPath().join("test_delete_dangling_link_6d2e")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("test_delete_dangling_link_6d2e")
 	let link = base.join("dangling")
 	try Directory.createAll(base) otherwise 'couldNotCreate'
 		return 1
@@ -660,7 +761,7 @@ function hostFindsAnEntryAt(path FilePath) returns bool
 end 'hostFindsAnEntryAt'
 
 function main() returns ExitCode
-	let base = Directory.currentPath().join("test_delete_other_case_3f7a")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("test_delete_other_case_3f7a")
 	let file = base.join("entry.txt")
 	let otherCase = base.join("ENTRY.TXT")
 	try Directory.createAll(base) otherwise 'couldNotCreate'
@@ -881,8 +982,8 @@ function plantDirectoryLink(link FilePath, target FilePath) returns bool
 end 'plantDirectoryLink'
 
 function main() returns ExitCode
-	let base = Directory.currentPath().join("test_remove_tree_link_base_2f7a")
-	let target = Directory.currentPath().join("test_remove_tree_link_target_2f7a")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("test_remove_tree_link_base_2f7a")
+	let target = (try Directory.currentPath() otherwise panic("no working directory")).join("test_remove_tree_link_target_2f7a")
 	let kept = target.join("kept.txt")
 	try Directory.createAll(base) otherwise return 1
 	try Directory.createAll(target) otherwise return 1
@@ -1011,7 +1112,7 @@ function restoreListing(directory FilePath) returns bool
 end 'restoreListing'
 
 function main() returns ExitCode
-	let base = Directory.currentPath().join("test_remove_tree_refused_e5a9")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("test_remove_tree_refused_e5a9")
 	let locked = base.join("locked")
 	try Directory.createAll(locked) otherwise 'couldNotCreate'
 		return 1
@@ -1160,7 +1261,7 @@ function restoreListing(directory FilePath) returns bool
 end 'restoreListing'
 
 function main() returns ExitCode
-	let base = Directory.currentPath().join("test_remove_tree_waiting_refused_5c3f")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("test_remove_tree_waiting_refused_5c3f")
 	let locked = base.join("locked")
 	try Directory.createAll(locked) otherwise 'couldNotCreate'
 		return 1
@@ -1267,7 +1368,7 @@ function answersOnly(unremoved FilePathArray, file FilePath) returns bool
 end 'answersOnly'
 
 function main() returns ExitCode
-	let base = Directory.currentPath().join("test_remove_tree_waiting_held_9d27")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("test_remove_tree_waiting_held_9d27")
 	let held = base.join("held")
 	let file = held.join("held.txt")
 	try Directory.createAll(held) otherwise 'couldNotCreate'
@@ -1364,7 +1465,7 @@ function answersOnly(unremoved FilePathArray, file FilePath) returns bool
 end 'answersOnly'
 
 function main() returns ExitCode
-	let base = Directory.currentPath().join("test_remove_tree_waiting_deadline_e61a")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("test_remove_tree_waiting_deadline_e61a")
 	let held = base.join("held")
 	let file = held.join("held.txt")
 	try Directory.createAll(held) otherwise 'couldNotCreate'
@@ -1464,7 +1565,7 @@ function answersOnly(unremoved FilePathArray, entry FilePath) returns bool
 end 'answersOnly'
 
 function main() returns ExitCode
-	let base = Directory.currentPath().join("test_remove_tree_waiting_cwd_3f9a")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("test_remove_tree_waiting_cwd_3f9a")
 	let held = base.join("held")
 	let release = base.join("release")
 	try Directory.createAll(held) otherwise 'couldNotCreate'
@@ -1558,7 +1659,7 @@ function deleteOutcome(directory FilePath) returns String
 end 'deleteOutcome'
 
 function main() returns ExitCode
-	let base = Directory.currentPath().join("test_remove_tree_waiting_filled_cwd_5c1e")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("test_remove_tree_waiting_filled_cwd_5c1e")
 	let held = base.join("held")
 	let inside = held.join("inside.txt")
 	let release = base.join("release")
@@ -1671,7 +1772,7 @@ function filesystemDroppedDenial(directory FilePath) returns bool
 end 'filesystemDroppedDenial'
 
 function main() returns ExitCode
-	let base = Directory.currentPath().join("test_remove_tree_dangling_link_b41c")
+	let base = (try Directory.currentPath() otherwise panic("no working directory")).join("test_remove_tree_dangling_link_b41c")
 	let held = base.join("held")
 	let link = held.join("dangling")
 	try Directory.createAll(held) otherwise 'couldNotCreate'
@@ -1767,8 +1868,8 @@ repeated and trailing separators included, names that entry at every length.
 ```maxon
 function main() returns ExitCode
 	let rootName = "long-path-root"
-	let root = Directory.currentPath().join(rootName)
-	var deep = Directory.currentPath().join(rootName)
+	let root = (try Directory.currentPath() otherwise panic("no working directory")).join(rootName)
+	var deep = (try Directory.currentPath() otherwise panic("no working directory")).join(rootName)
 	for i in 0 upto 12 'segments'
 		deep = deep.join("a-fairly-long-directory-segment-number-{i}")
 	end 'segments'
@@ -1912,7 +2013,7 @@ function probe(label String, dir FilePath) returns bool
 end 'probe'
 
 function main() returns ExitCode
-	let root = Directory.currentPath().join(rootName)
+	let root = (try Directory.currentPath() otherwise panic("no working directory")).join(rootName)
 	if not probe("short", dir: layout(root, segments: 1)) 'short'
 		return 4
 	end 'short'
@@ -1995,7 +2096,7 @@ function probe(label String, parent FilePath) returns bool
 end 'probe'
 
 function main() returns ExitCode
-	let root = Directory.currentPath().join(rootName)
+	let root = (try Directory.currentPath() otherwise panic("no working directory")).join(rootName)
 	if not probe("short", parent: layout(root, segments: 1)) 'short'
 		return 4
 	end 'short'
@@ -2048,7 +2149,7 @@ function probe(label String, drive String, rooted String, segments Count) return
 		relativeName = "{relativeName}{sep}a-fairly-long-directory-segment-number-{i}"
 	end 'segments'
 	let relativeDirectory = spell(relativeName)
-	let absoluteDirectory = Directory.currentPath().joinPath(relativeDirectory)
+	let absoluteDirectory = (try Directory.currentPath() otherwise panic("no working directory")).joinPath(relativeDirectory)
 	print("{label} past the limit {absoluteDirectory.path.byteLength() > 260}\n")
 	try Directory.createAll(relativeDirectory) otherwise return false
 	try File.writeText(relativeDirectory.join("file.txt"), content: "hello") otherwise return false
@@ -2062,7 +2163,7 @@ function probe(label String, drive String, rooted String, segments Count) return
 end 'probe'
 
 function main() returns ExitCode
-	let parts = "{Directory.currentPath().path}".split(":")
+	let parts = "{(try Directory.currentPath() otherwise panic("no working directory")).path}".split(":")
 	if parts.count() != 2 'notDriveRooted'
 		return 3
 	end 'notDriveRooted'
@@ -2122,7 +2223,7 @@ function readOrNone(path FilePath) returns String
 end 'readOrNone'
 
 function main() returns ExitCode
-	let working = Directory.currentPath()
+	let working = try Directory.currentPath() otherwise panic("no working directory")
 	let workingUnits = try "{working.path}".byteLength() as Units otherwise panic("out of range")
 	if workingUnits > PaddedUnits - 1 'tooDeep'
 		return 3

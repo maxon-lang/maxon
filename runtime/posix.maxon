@@ -523,16 +523,19 @@
 		return text
 	end 'executableText'
 
-	// osCurrentPath is the working directory, which stops the program when the system cannot give it.
-	function osCurrentPath() returns String
+	// osCurrentPath is the working directory, as Go's syscall.Getwd gives it.
+	function osCurrentPath(errorAddress Count) returns String
 		let buffer = allocUncounted(pathRoomBytes)
 		var length as Count
-		if currentDirectoryRead(buffer, length: length) != 0 'failed'
+		let failure = currentDirectoryRead(buffer, length: length)
+		if failure != 0 'failed'
 			freeUncounted(buffer)
-			panic("Directory.currentPath: getcwd failed")
+			endWithError(errorAddress, osError: failure, table: resolveFailures())
+			return noString()
 		end 'failed'
 		let text = stringOfBytes(buffer, length: length)
 		freeUncounted(buffer)
+		succeed(errorAddress)
 		return text
 	end 'osCurrentPath'
 
@@ -567,9 +570,7 @@
 	function osReadLink(path String, errorAddress Count) returns String
 		let cPath = cPathOf(path)
 		let buffer = allocUncounted(pathRoomBytes)
-		enterBlocking()
 		let length = readLinkCall(cPath, buffer: buffer, room: pathRoomBytes)
-		exitBlocking()
 		freeUncounted(cPath)
 		if failed(length) 'refused'
 			freeUncounted(buffer)

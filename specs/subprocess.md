@@ -138,7 +138,7 @@ end 'main'
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 function main() returns ExitCode
-	let cwd = Directory.currentPath()
+	let cwd = try Directory.currentPath() otherwise panic("no working directory")
 	#if os(Windows)
 		let exe = Executable.name("cmd")
 		var argv = StringArray.create(0)
@@ -530,7 +530,7 @@ function main() returns ExitCode
 		var argv = StringArray.create(0)
 		argv.push("30")
 	#endif
-	let cwd = Directory.currentPath()
+	let cwd = try Directory.currentPath() otherwise panic("no working directory")
 	var sawTimeout = false
 	try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(cwd), deadline: 200) otherwise (e) 'handler'
 		match e 'kind'
@@ -587,7 +587,7 @@ function main() returns ExitCode
 		argv.push("-c")
 		argv.push("echo alpha; sleep 30")
 	#endif
-	let cwd = Directory.currentPath()
+	let cwd = try Directory.currentPath() otherwise panic("no working directory")
 	var partial = ""
 	try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(cwd), deadline: 2000) otherwise (e) 'handler'
 		partial = match e 'kind'
@@ -1986,7 +1986,7 @@ throws `detachRefused`; a launch the operating system itself refuses never does.
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 function main() returns ExitCode
-	let config = Configuration.create(Executable.path(Directory.currentPath()), deadline: childRunDeadlineMs)
+	let config = Configuration.create(Executable.path(try Directory.currentPath() otherwise panic("no working directory")), deadline: childRunDeadlineMs)
 	if let started = try config.runDetached() 'started'
 		started.close()
 		print("started\n")
@@ -2195,7 +2195,7 @@ end 'place'
 
 // below is a path under the working directory, which starts it.
 function below(path String) returns String
-	let start = Directory.currentPath().path.clone()
+	let start = (try Directory.currentPath() otherwise panic("no working directory")).path.clone()
 	if not path.startsWith(start) then return path.clone()
 	return path.sliceBytes(start.byteLength(), endPos: path.byteLength()).clone()
 end 'below'
@@ -2275,7 +2275,7 @@ function searched(path String)
 end 'searched'
 
 function main() returns ExitCode
-	let start = Directory.currentPath()
+	let start = try Directory.currentPath() otherwise panic("no working directory")
 	let area = start.join("maxon-spec-lookup")
 	let childDirectory = area.join("child")
 	_ = place(area.join("bin"), name: "mx-lookup-tool", code: 11 as ExitCode)
@@ -2484,7 +2484,7 @@ function main() returns ExitCode
 		print("name with another extension: {outcomeOf("maxon-spec-pathext-shim.bat")}\n")
 		return 0
 	end 'childMode'
-	let shimDir = Directory.currentPath().join("maxon-spec-pathext-shim-dir")
+	let shimDir = (try Directory.currentPath() otherwise panic("no working directory")).join("maxon-spec-pathext-shim-dir")
 	try Directory.createAll(shimDir) otherwise panic("cannot make the shim directory")
 	let shim = shimDir.join("maxon-spec-pathext-shim")
 	let batch = shimDir.join("maxon-spec-pathext-shim.cmd")
@@ -2564,7 +2564,7 @@ end 'makeDirectory'
 
 function refusalOf(e MxSubprocessError) returns String
 	return match e 'kind'
-		foundRelativeToWorkingDirectory(_, path) gives "refused, in the working directory: {path.toLower().startsWith(Directory.currentPath().path.toLower())}"
+		foundRelativeToWorkingDirectory(_, path) gives "refused, in the working directory: {path.toLower().startsWith((try Directory.currentPath() otherwise panic("no working directory")).path.toLower())}"
 		executableNotFound or
 		spawnFailed or
 		busy or
@@ -2591,7 +2591,7 @@ function exitOf(name String, workingDirectory WorkingDirectory) returns String
 end 'exitOf'
 
 function report(pathDir FilePath) returns ExitCode
-	let workingDir = Directory.currentPath()
+	let workingDir = try Directory.currentPath() otherwise panic("no working directory")
 	let inherited = WorkingDirectory.inherit
 	print("first: {exitOf("maxon-spec-order-first", workingDirectory: inherited)}\n")
 	print("second: {exitOf("maxon-spec-order-second", workingDirectory: inherited)}\n")
@@ -2634,8 +2634,8 @@ function main() returns ExitCode
 	end 'child'
 	let me = try Process.executablePath() otherwise return 4
 	let appDir = try me.parent() otherwise return 4
-	let workingDir = Directory.currentPath().join("maxon-spec-order-cwd")
-	let pathDir = Directory.currentPath().join("maxon-spec-order-path")
+	let workingDir = (try Directory.currentPath() otherwise panic("no working directory")).join("maxon-spec-order-cwd")
+	let pathDir = (try Directory.currentPath() otherwise panic("no working directory")).join("maxon-spec-order-path")
 	let elsewhere = workingDir.join("elsewhere")
 	var made = FilePathArray.create(0)
 	makeDirectory(workingDir, made: made)
@@ -2737,7 +2737,7 @@ must not depend on which road reached it. The path is absolute, under the workin
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 function main() returns ExitCode
-	let missing = Directory.currentPath().join("maxon-spec-no-such-executable-xyzzy")
+	let missing = (try Directory.currentPath() otherwise panic("no working directory")).join("maxon-spec-no-such-executable-xyzzy")
 	if File.exists(missing) 'present'
 		return 2
 	end 'present'
@@ -2804,9 +2804,9 @@ function main() returns ExitCode
 	let own = try Process.executablePath() otherwise panic("the running program has a path")
 	let image = try File.readBinary(own) otherwise panic("the running program's image is readable")
 	#if os(Windows)
-		let copy = Directory.currentPath().join("maxon-spec-busy-image.exe")
+		let copy = (try Directory.currentPath() otherwise panic("no working directory")).join("maxon-spec-busy-image.exe")
 	#else
-		let copy = Directory.currentPath().join("maxon-spec-busy-image")
+		let copy = (try Directory.currentPath() otherwise panic("no working directory")).join("maxon-spec-busy-image")
 	#endif
 	var writer = try FileWriter.open(copy, mode: FilePermission.executable) otherwise panic("the scratch image can be opened for writing")
 	try writer.write(image) otherwise panic("the scratch image can be written")
@@ -2873,9 +2873,9 @@ function main() returns ExitCode
 	var control = Configuration.create(exe, deadline: childRunDeadlineMs)
 	control.standardOutput = OutputDestination.discard
 	var missingStdin = Configuration.create(exe, deadline: childRunDeadlineMs)
-	missingStdin.standardInput = InputSource.file(Directory.currentPath().join("maxon-spec-no-such-stdin-xyzzy.txt"))
+	missingStdin.standardInput = InputSource.file((try Directory.currentPath() otherwise panic("no working directory")).join("maxon-spec-no-such-stdin-xyzzy.txt"))
 	var missingStdoutDir = Configuration.create(exe, deadline: childRunDeadlineMs)
-	missingStdoutDir.standardOutput = OutputDestination.file(Directory.currentPath().join("maxon-spec-no-such-dir-xyzzy").join("out.txt"))
+	missingStdoutDir.standardOutput = OutputDestination.file((try Directory.currentPath() otherwise panic("no working directory")).join("maxon-spec-no-such-dir-xyzzy").join("out.txt"))
 	print("control={verdictOf(control)} stdin={verdictOf(missingStdin)} stdout={verdictOf(missingStdoutDir)}\n")
 	return 0
 end 'main'
@@ -2944,7 +2944,7 @@ function pathTo(name String) returns Executable
 end 'pathTo'
 
 function main() returns ExitCode
-	let parentDir = Directory.currentPath()
+	let parentDir = try Directory.currentPath() otherwise panic("no working directory")
 	let childDirName = "maxon-spec-relative-child-cwd"
 	let childDir = parentDir.join(childDirName)
 	let relativeChildDir = try FilePath.from(childDirName) otherwise panic("a bare directory name is a well-formed path")
@@ -2994,7 +2994,7 @@ function main() returns ExitCode
 		argv.push("exit 0")
 	#endif
 	var verdict = "ran"
-	try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(Directory.currentPath().join("maxon-spec-no-such-working-directory-xyzzy")), deadline: childRunDeadlineMs) otherwise (e) 'handler'
+	try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at((try Directory.currentPath() otherwise panic("no working directory")).join("maxon-spec-no-such-working-directory-xyzzy")), deadline: childRunDeadlineMs) otherwise (e) 'handler'
 		match e 'kind'
 			executableNotFound then verdict = "executableNotFound"
 			foundRelativeToWorkingDirectory then verdict = "foundRelativeToWorkingDirectory"
@@ -3271,7 +3271,7 @@ function main() returns ExitCode
 		var argv = StringArray.create(0)
 		argv.push("ok")
 	#endif
-	let result = try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(Directory.currentPath()), deadline: 5000) otherwise return 3
+	let result = try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(try Directory.currentPath() otherwise panic("no working directory")), deadline: 5000) otherwise return 3
 	if result.succeeded() 'check'
 		return 0
 	end 'check'
@@ -3804,17 +3804,17 @@ let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'childMode'
-		print("child ran in {Directory.currentPath().filename()}\n")
+		print("child ran in {(try Directory.currentPath() otherwise panic("no working directory")).filename()}\n")
 		return 0
 	end 'childMode'
-	let prefix = Directory.currentPath().join("subprocess-nul-working-directory")
+	let prefix = (try Directory.currentPath() otherwise panic("no working directory")).join("subprocess-nul-working-directory")
 	try Directory.createAll(prefix) otherwise 'setup'
 		return 2
 	end 'setup'
 	let exe = Executable.path(try Process.executablePath() otherwise return 3)
 	var argv = StringArray.create(0)
 	argv.push("child")
-	if let result = try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(Directory.currentPath().join("subprocess-nul-working-directory\0x")), deadline: childRunDeadlineMs) 'ran'
+	if let result = try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at((try Directory.currentPath() otherwise panic("no working directory")).join("subprocess-nul-working-directory\0x")), deadline: childRunDeadlineMs) 'ran'
 		print("ran: {result.stdout}")
 	end 'ran' else (e) 'refused'
 		print("refused {e.name}\n")
@@ -3882,8 +3882,8 @@ function main() returns ExitCode
 		printError("child ran\n")
 		return 0
 	end 'childMode'
-	let prefix = Directory.currentPath().join("subprocess-nul-redirect")
-	let holding = Directory.currentPath().join("subprocess-nul-redirect\0x")
+	let prefix = (try Directory.currentPath() otherwise panic("no working directory")).join("subprocess-nul-redirect")
+	let holding = (try Directory.currentPath() otherwise panic("no working directory")).join("subprocess-nul-redirect\0x")
 	try File.writeText(prefix, content: "x") otherwise return 2
 	let exe = Executable.path(try Process.executablePath() otherwise return 3)
 	var argv = StringArray.create(0)
@@ -5022,7 +5022,7 @@ function main() returns ExitCode
 		return 0
 	end 'childMode'
 	let rootName = "subprocess-long-redirect"
-	let root = Directory.currentPath().join(rootName)
+	let root = (try Directory.currentPath() otherwise panic("no working directory")).join(rootName)
 	var deep = root.clone()
 	for i in 0 upto 12 'segments'
 		deep = deep.join("a-fairly-long-directory-segment-number-{i}")

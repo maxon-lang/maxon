@@ -1,0 +1,47 @@
+// A set of a variable gives back the text it replaces, as Go's os.Setenv leaves the old one to its collector: a program that sets one
+// variable again and again holds no more memory for it. 200,000 sets say what a million would, inside the time of a test.
+// native-only: hostProcesses
+//> the last value is set: true
+//> the resident memory grew by under 16 MB: true
+
+let probe = "MX_MANY_SETS_PROBE"
+
+let setCount = 200000 as Count
+
+let mostGrowth = 16777216 as ByteCount
+
+function residentBytes() returns ByteCount
+	let handle = try Process.open(Process.id()) otherwise panic("this process cannot be opened")
+	let details = try handle.details() otherwise (e) 'unread'
+		handle.close()
+		panic("this process cannot be read")
+	end 'unread'
+	handle.close()
+	return match details.resident 'resident'
+		value(bytes) gives bytes
+		unsupported or
+		denied or
+		ended panic("this process has no resident memory to read")
+	end 'resident'
+end 'residentBytes'
+
+function setTimes(count Count)
+	for i in 0 upto count 'sets'
+		try Process.setEnvironmentVariable(probe, value: "value-{i}") otherwise panic("the probe cannot be set")
+	end 'sets'
+end 'setTimes'
+
+function main() returns ExitCode
+	setTimes(1)
+	let before = residentBytes()
+	setTimes(setCount)
+	let after = residentBytes()
+	let last = try Process.environmentVariable(probe) otherwise "unset"
+	print("the last value is set: {last == "value-{setCount - 1}"}\n")
+	let growth = try after - before otherwise 0
+	print("the resident memory grew by under 16 MB: {growth < mostGrowth}\n")
+	if growth >= mostGrowth then print("it grew from {before} to {after} bytes\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

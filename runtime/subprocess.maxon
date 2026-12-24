@@ -571,9 +571,8 @@
 	end 'closeStreamHandles'
 
 	// keptStreamHandle keeps the handle that an open for a stream gave at an offset of the handles, and gives 0, or the failure of the
-	// open (unopenedCode, asked before any other call of the system's) with every handle opened closed.
-	function keptStreamHandle(handles Count, offset Count, handle Count) returns Count
-		let code = unopenedCode(handle)
+	// open, whose code is the system's error and 0 for an open that gave a handle, with every handle opened closed.
+	function keptStreamHandle(handles Count, offset Count, handle Count, code Count) returns Count
 		if code != 0 'unopened'
 			closeStreamHandles(handles)
 			return systemFailure(failureStepStream, code: code)
@@ -594,15 +593,18 @@
 		end 'clear'
 		__Raw.storeWord(handles, offset: streamNullOffset, value: noStreamHandle)
 		if nulled 'null'
-			let failure = keptStreamHandle(handles, offset: streamNullOffset, handle: openNullDevice())
+			var code as Count
+			let handle = openNullStream(code)
+			let failure = keptStreamHandle(handles, offset: streamNullOffset, handle: handle, code: code)
 			if failure != 0 then return failure
 		end 'null'
 		for number in 0 upto standardStreams 'files'
 			let stream = number as StandardStream
 			if streamIs(request, stream: stream, inputKind: spawnStdinFile, outputKind: spawnOutputFile) 'file'
 				let path = fieldAt(request, offset: __Raw.wrappingAdd(requestInputPathOffset, right: number * requestTextBytes))
-				let handle = openStreamFile(wordAt(path, offset: 0), length: wordAt(path, offset: wordBytes), forWrite: stream != inputStream)
-				let failure = keptStreamHandle(handles, offset: streamFileOffset(stream), handle: handle)
+				var code as Count
+				let handle = openStreamFile(wordAt(path, offset: 0), length: wordAt(path, offset: wordBytes), forWrite: stream != inputStream, code: code)
+				let failure = keptStreamHandle(handles, offset: streamFileOffset(stream), handle: handle, code: code)
 				if failure != 0 then return failure
 			end 'file'
 		end 'files'
@@ -1843,7 +1845,7 @@
 		var kept = held
 		var refused = 0 as Count
 		var answer = 0 as Count
-		let path = searchPathText()
+		let path = environmentText(searchPathVariable)
 		var pathLength = 0 as Count
 		if path != noBox then pathLength = terminatedLength(path)
 		var start = 0 as Count
@@ -2003,13 +2005,6 @@
 		function childOutputCopy(streams Count) returns Count
 			return wordAt(streams, offset: (outputStream as Count) * wordBytes)
 		end 'childOutputCopy'
-
-		// unopenedCode is the Win32 error of an open that gave invalidHandle, which is the thread's last error, so it is asked straight
-		// after the open; 0 for an open that gave a handle.
-		function unopenedCode(handle Count) returns Count
-			if handle != invalidHandle then return 0
-			return win32Error()
-		end 'unopenedCode'
 
 		// createChild creates the child of the program that application names, the path the lookup found in the form Win32 takes
 		// (widePathOfBytes), which CreateProcessW is handed as its application, as Go's syscall.StartProcess hands argv0 as
@@ -2417,32 +2412,32 @@
 			return security
 		end 'inheritableSecurity'
 
-		// openNullDevice is a handle of the null device that a child inherits, open for reading and writing, or invalidHandle.
-		function openNullDevice() returns Count
-			let security = inheritableSecurity()
-			let name = wideOf(nullDeviceName)
-			let handle = __Raw.callImport7("CreateFileW", arg1: name, arg2: genericRead or genericWrite, arg3: fileShareAll, arg4: security, arg5: openExisting, arg6: fileAttributeNormal, arg7: noTemplate)
-			freeUncounted(name)
-			freeUncounted(security)
-			return handle
-		end 'openNullDevice'
+		// openNullStream is a handle of the null device that a child inherits, open for reading and writing (openInheritable).
+		function openNullStream(sets code Count) returns Count
+			return openInheritable(wideOf(nullDeviceName), access: genericRead or genericWrite, disposition: openExisting, code: code)
+		end 'openNullStream'
 
 		// openStreamFile is a handle that a child inherits of the file that the bytes of a path name, open to read an existing file, or
-		// made or emptied for writing, with every share mode as maxon's, or invalidHandle.
-		function openStreamFile(path Count, length Count, forWrite bool) returns Count
-			let security = inheritableSecurity()
+		// made or emptied for writing (openInheritable).
+		function openStreamFile(path Count, length Count, forWrite bool, sets code Count) returns Count
 			let name = widePathOfBytes(path, length: length)
-			var access = genericRead as Count
-			var disposition = openExisting as Count
-			if forWrite 'write'
-				access = genericWrite
-				disposition = createAlways
-			end 'write'
-			let handle = __Raw.callImport7("CreateFileW", arg1: name, arg2: access, arg3: fileShareAll, arg4: security, arg5: disposition, arg6: fileAttributeNormal, arg7: noTemplate)
-			freeUncounted(name)
-			freeUncounted(security)
-			return handle
+			if forWrite then return openInheritable(name, access: genericWrite, disposition: replacing, code: code)
+			return openInheritable(name, access: genericRead, disposition: openExisting, code: code)
 		end 'openStreamFile'
+
+		// openInheritable is a handle that a child inherits of a zero-terminated UTF-16 path, which it frees, and sets code to 0; or it is
+		// invalidHandle and code the Win32 error (createFile).
+		function openInheritable(widePath Count, access Count, disposition Count, sets code Count) returns Count
+			let security = inheritableSecurity()
+			var win32 = 0 as Count
+			enterBlocking()
+			let handle = createFile(widePath, access: access, security: security, disposition: disposition, flags: fileAttributeNormal, win32Address: __Raw.addressOf(win32))
+			exitBlocking()
+			freeUncounted(widePath)
+			freeUncounted(security)
+			code = win32
+			return handle
+		end 'openInheritable'
 
 		let nullDeviceName = "NUL"
 
@@ -2735,11 +2730,6 @@
 		// A drive's letter and its colon.
 		let drivePrefixBytes = 2 as Count
 
-		// searchPathText is a new zero-terminated copy of the value of PATH, or noBox where it is unset.
-		function searchPathText() returns Count
-			return environmentText(searchPathVariable)
-		end 'searchPathText'
-
 		// searchEntryStop is where the entry of PATH that starts at from ends: at a separator that no quotes hold, or at the end.
 		function searchEntryStop(path Count, from Count, limit Count) returns Count
 			var quoted = false
@@ -2814,10 +2804,11 @@
 				copyBytes(extension, target: __Raw.wrappingAdd(text, right: at), count: extensionLength)
 			end 'extension'
 			let probe = widePathOfBytes(text, length: total)
-			let attributes = dword(__Raw.callImport1("GetFileAttributesW", arg1: probe))
+			var kind as ModeKind
+			let there = entryAt(probe, followLinks: true, kind: kind)
 			freeUncounted(probe)
 			var found = 0 as Count
-			if attributes != invalidFileAttributes and ((attributes and fileAttributeDirectory) != 0) == wantDirectory 'file'
+			if there and (kind == modeKindDirectory) == wantDirectory 'file'
 				// The full path is read from the name as given, so that it is spelled without the extended prefix that the probe's
 				// form may carry: a batch file's command line names it (commandLineOfStart).
 				let wide = wideOfBytes(text, length: total)
@@ -3123,13 +3114,13 @@
 			return count
 		end 'environmentEntries'
 
-		// ownEnvironment is a new vector of the entries of the environment block that a request holds, as the system's calls read an
-		// environment, which the caller frees, or 0 for a request whose child has the caller's own environment.
-		function ownEnvironment(request Count) returns Count
-			if wordAt(request, offset: requestEnvironmentOwnOffset) == 0 then return 0
+		// childEnvironment is a new vector of the entries of a request's child, as the system's calls read an environment, which the
+		// caller frees once they return: those of the block that the request holds, or the process's own at this moment.
+		function childEnvironment(request Count) returns Count
+			if wordAt(request, offset: requestEnvironmentOwnOffset) == 0 then return environmentSnapshot()
 			let block = wordAt(request, offset: requestEnvironmentOffset)
 			return argumentVector(block, argc: environmentEntries(block, length: wordAt(request, offset: requestEnvironmentLengthOffset)))
-		end 'ownEnvironment'
+		end 'childEnvironment'
 
 		let noStreamHandle = noFd
 
@@ -3171,18 +3162,31 @@
 			return openPath(nullDevicePath, flags: nullDeviceFlags, mode: 0)
 		end 'openNullDevice'
 
+		// openNullStream is openNullDevice for a child's stream, and sets code to 0, or to the errno of its refusal.
+		function openNullStream(sets code Count) returns Count
+			let fd = openNullDevice()
+			code = unopenedCode(fd)
+			return fd
+		end 'openNullStream'
+
 		// openStreamFile is the fd of the file that the bytes of a path name, open to read an existing file, or made or emptied for
-		// writing, closed on exec, or -errno. On Linux a file made for writing is a writer as any other (openWriterBytes), on the
-		// writers' list until closeStreamHandles closes it, since a program may run the file that a child wrote, and another
-		// start's child must not hold it then (closeWriters, which leaves the run's own child its streams).
-		function openStreamFile(path Count, length Count, forWrite bool) returns Count
-			#if os(Linux)
-				if forWrite then return openWriterBytes(path, length: length, flags: openReplace, mode: newFileMode, forkLock: forkLockMade())
-			#endif
-			#if os(macOS)
-				if forWrite then return openPathBytes(path, length: length, flags: openReplace, mode: newFileMode)
-			#endif
-			return openPathBytes(path, length: length, flags: openReadOnly, mode: 0)
+		// writing, closed on exec, and sets code to 0, or to the errno of its refusal. On Linux a file made for writing is a writer as
+		// any other (openWriterBytes), on the writers' list until closeStreamHandles closes it, since a program may run the file that a
+		// child wrote, and another start's child must not hold it then (closeWriters, which leaves the run's own child its streams).
+		function openStreamFile(path Count, length Count, forWrite bool, sets code Count) returns Count
+			var fd as Count
+			if forWrite 'write'
+				#if os(Linux)
+					fd = openWriterBytes(path, length: length, flags: openReplace, mode: newFileMode, forkLock: forkLockMade())
+				#endif
+				#if os(macOS)
+					fd = openPathBytes(path, length: length, flags: openReplace, mode: newFileMode)
+				#endif
+			end 'write' else 'read'
+				fd = openPathBytes(path, length: length, flags: openReadOnly, mode: 0)
+			end 'read'
+			code = unopenedCode(fd)
+			return fd
 		end 'openStreamFile'
 
 		// The separator of the directories of PATH.
@@ -3192,14 +3196,6 @@
 		let currentDirectoryEntry = "."
 
 		let dotByteOfSegment = 0x2E as Byte
-
-		// searchPathText is a new zero-terminated copy of the value of PATH, or noBox where it is unset. The value is the
-		// environment's, which stands until the program sets the variable again: the copy is searched, since a look may wait.
-		function searchPathText() returns Count
-			let value = environmentValueOf(searchPathVariable)
-			if value == noBox then return noBox
-			return cStringOfBytes(value, length: cLength(value))
-		end 'searchPathText'
 
 		function searchEntryStop(path Count, from Count, limit Count) returns Count
 			return bytesStop(path, from: from, limit: limit, sought: searchPathSeparator)
@@ -3330,14 +3326,12 @@
 			end 'unopened'
 			placeChildStreams(fieldAt(run, offset: runChildStreamsOffset), run: run, request: request)
 			let vector = argumentVector(wordAt(request, offset: requestArgvOffset), argc: wordAt(request, offset: requestArgcOffset))
-			let own = ownEnvironment(request)
-			var envp = environment()
-			if own != 0 then envp = own
+			let envp = childEnvironment(request)
 			var directory = noDirectory as Count
 			if directoryLength != 0 then directory = cStringOfBytes(wordAt(request, offset: requestDirectoryOffset), length: directoryLength)
 			let failure = launchChild(run, request: request, path: program, vector: vector, directory: directory, envp: envp)
 			if directory != noDirectory then freeUncounted(directory)
-			if own != 0 then freeUncounted(own)
+			freeUncounted(envp)
 			freeUncounted(vector)
 			freeUncounted(program)
 			closeChildStreams(run, request: request)

@@ -199,6 +199,7 @@ entry	TlsOffset	g.tlsOffset	Runtime	global	change	other	-	-	-	-	where the thread
 entry	ContextlessFaults	g.contextlessFaults	Runtime	global	change	other	-	-	-	-	how many faults the fatal door of the fault handler has counted on the threads that have no context, whose contextDyingOffset counts a thread's own
 entry	MainContext	g.mainContext	Runtime	global	change	other	-	-	-	-	the context of the main thread, which the entry stores in the thread-local slot
 entry	ProcessStart	g.processStart	Runtime	global	change	other	-	-	-	-	the stack pointer a Linux process starts with, at the argument count, then the arguments and the environment, which the entry keeps
+entry	Environment	g.environment	Runtime	global	change	other	-	-	-	-	the process's environment on Linux, macOS and wasm32-wasi, which keep none themselves: a runtime lock and the vector of the entries' texts, zero until the first change (environmentStoreBytes)
 entry	BoundsTests	g.boundsTests	Runtime	global	change	other	-	-	-	-	the word a build given --count-bounds-tests adds one to at each bounds test it runs, which the stub defines only in such a build and passes to rt.reportBoundsTests
 entry	CpuFeatures	g.cpuFeatures	Runtime	global	change	other	-	-	-	-	the word the runtime keeps what it found of the processor's features in, which the entry's rt.cpuAtStart stores before main runs (__Raw.cpuFeaturesAddress)
 entry	HashState	g.hashState	Runtime	global	change	other	-	-	-	-	the process's hash state, its seed first (hashStateBytes), which rt.hashAtStart writes before main, any thread but the first and any hash; the witness that a program hashes, which takes rt.hashAtStart
@@ -431,13 +432,13 @@ entry	OsEnvironmentVariable	rt.os.environmentVariable	Os	call	change	other	fresh
 entry	OsSetEnvironmentVariable	rt.os.setEnvironmentVariable	Os	call	change	other	-	-	-	-	(name String, value String) -> bool: sets the variable of the process's own environment, which every later read of it and every child that inherits it sees, and says whether the system made the change; the name is not empty and holds no `=`, and neither holds a NUL
 entry	OsRemoveEnvironmentVariable	rt.os.removeEnvironmentVariable	Os	call	change	other	-	-	-	-	(name String) -> bool: removes the variable from the process's own environment where it is set, and says whether the system made the change; the name is as rt.os.setEnvironmentVariable's
 entry	OsExecutablePath	rt.os.executablePath	Os	call	change	other	fresh	-	-	wasi	(error) -> String: the full path of the running executable
-entry	OsCurrentPath	rt.os.currentPath	Os	call	change	other	fresh	-	-	wasi	() -> String: the working directory, panicking when Windows cannot give it
+entry	OsCurrentPath	rt.os.currentPath	Os	call	change	other	fresh	-	-	wasi	(error) -> String: the working directory
 entry	OsTemporaryPath	rt.os.temporaryPath	Os	call	change	other	lent	result	-	-	(error) -> String: the directory of temporary files as Go's os.TempDir names it, which only Windows may fail to give
 entry	OsProcessId	rt.os.processId	Os	call	change	other	-	-	-	wasi	() -> Count: the id of the running process
 entry	OsSetExitCode	rt.os.setExitCode	Os	call	change	other	-	-	-	-	(code): the code the process ends with when main returns, in place of main's
 entry	OsExitAtOnce	rt.os.exitAtOnce	Os	call	change	other	-	-	-	-	(code): ends the process with the code at once, freeing nothing
 entry	OsCommandLineArg	rt.os.commandLineArg	Os	call	change	other	fresh	-	-	-	(index) -> ByteArray: the program's argument at the index, its own name first; empty past the last
-entry	OsEnvironmentEntry	rt.os.environmentEntry	Os	call	change	other	fresh	-	-	-	(index) -> ByteArray: the NAME=VALUE entry of the process's environment at the index, in the order the system reports them; empty past the last entry, and one NUL byte where the system handed over no environment
+entry	OsEnvironmentEntries	rt.os.environmentEntries	Os	call	change	other	fresh	-	-	-	(error) -> Array with String: every NAME=VALUE entry of the process's environment as it is at one moment, in the order the system reports them, which only Windows may fail to give
 entry	OsSetPriority	rt.os.setPriority	Os	call	change	other	-	-	-	wasi	(level) -> Count: sets the process's scheduling priority to a raw level of the host, a Windows priority class or a nice value (on Linux on every thread), and gives 0, 1 for a refusal for want of privilege, 2 for another refusal, or 3 where threads kept starting
 entry	OsPriority	rt.os.priority	Os	call	change	other	-	-	-	wasi	() -> Count: the process's scheduling priority as the host reports it, a Windows priority class or a nice value
 entry	OsProcessNamespace	rt.os.processNamespace	Os	call	change	other	fresh	-	-	wasi	() -> ByteArray: the name of the pid space the process belongs to (Linux's machine-id, else boot id, and /proc/self/ns/pid link; macOS's gethostuuid; Windows' MachineGuid), empty where the host cannot say
@@ -659,7 +660,7 @@ entry	OsList	rt.os.list	Os	call	change	other	fresh	-	-	wasi	(path String, suffix
 # The entries of an owned file handle (runtime/file.maxon): an open gives the handle, a box of the runtime's that is never 0, or
 # sets the error word with a __ManagedFileError's case; the close is the one call that ends a handle.
 entry	FileOpen	rt.file.open	Os	call	change	other	-	-	-	wasi	(path ByteArray, how, error) -> handle: the file the bytes of the path name, opened in the way how says (ir's fileOpenTo* words, the family FileOpen's): to read; to write, made where it is not there and emptied where it is; the same, a file it makes getting the executable mode where the system has modes; to write a file that must not be there (alreadyExists), made in the same step with normal, executable or private permissions; to append, made where it is not there, each write at its end (Go's O_WRONLY|O_CREATE|O_APPEND); or to lock, read and written, made where it is not there and never emptied (Go's O_RDWR|O_CREATE), shared for reading and writing on Windows
-entry	DirectoryResolve	rt.directory.resolve	Os	call	change	other	fresh	-	-	wasi	(path ByteArray, error) -> ByteArray: the physical path of the file the bytes of the path name, every link followed and taken against the working directory, opened for naming alone and asked of its handle (macOS F_GETPATH, Linux /proc/self/fd, Windows GetFinalPathNameByHandleW, in its extended spelling); the error word a __ManagedDirectoryError's case
+entry	DirectoryResolve	rt.directory.resolve	Os	call	change	other	fresh	-	-	wasi	(path ByteArray, error) -> ByteArray: the physical path of the file the bytes of the path name, every link followed and taken against the working directory: asked of a handle opened for naming alone (macOS F_GETPATH, Windows GetFinalPathNameByHandleW, in its extended spelling), and on Linux walked name by name (Go's walkSymlinks); the error word a __ManagedDirectoryError's case
 entry	FileReadAppending	rt.file.readAppending	Os	call	change	other	-	-	-	wasi	(handle, buffer ByteArray, most, error) -> count: reads up to most bytes after the buffer's length, which grows by them, within its capacity; 0 at the end of the file
 entry	FileWrite	rt.file.write	Os	call	change	other	-	-	-	wasi	(handle, buffer ByteArray, error) -> count: writes the whole buffer
 entry	FileSync	rt.file.sync	Os	call	change	other	-	-	-	wasi	(handle, error): forces the handle's data to its device in one bracketed call into the kernel, as Go's File.Sync does (macOS F_FULLFSYNC, fsync where the file system has none; Linux fsync; Windows FlushFileBuffers); what the system reports sets the error word with writeFailed, the handle open all the same
@@ -1049,13 +1050,13 @@ function	OsEnvironmentVariable	osEnvironmentVariable(name String, errorAddress C
 function	OsSetEnvironmentVariable	osSetEnvironmentVariable(name String, value String) Bool
 function	OsRemoveEnvironmentVariable	osRemoveEnvironmentVariable(name String) Bool
 function	OsExecutablePath	osExecutablePath(errorAddress Count) String
-function	OsCurrentPath	osCurrentPath() String
+function	OsCurrentPath	osCurrentPath(errorAddress Count) String
 function	OsTemporaryPath	osTemporaryPath(errorAddress Count) String
 function	OsProcessId	osProcessId() Count
 function	OsSetExitCode	osSetExitCode(code Count)
 function	OsExitAtOnce	osExitAtOnce(code Count)
 function	OsCommandLineArg	osCommandLineArg(index Count) Count
-function	OsEnvironmentEntry	osEnvironmentEntry(index Count) Count
+function	OsEnvironmentEntries	osEnvironmentEntries(errorAddress Count) Count
 function	OsSetPriority	osSetPriority(level Count) Count
 function	OsPriority	osPriority() Count
 function	OsProcessNamespace	osProcessNamespace() Count

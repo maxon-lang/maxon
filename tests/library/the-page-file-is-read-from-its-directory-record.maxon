@@ -1,0 +1,59 @@
+// Windows holds its page file open with no sharing, so that even a read of its attributes is a sharing violation, and Go's os.Stat
+// reads it from its directory's record (stat_windows.go, stat). The file is there and has a size and a kind; it is only its content
+// that is refused as busy. A host with no page file, hibernation file or swap file at the root of a drive says so on standard error
+// and passes, as Go's TestStatPagefile skips.
+// wasm32-wasi has nothing of Windows.
+// native-only: outsideMachine
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> a size true, a time true, a directory false, read-only false
+//> mode regular, link mode regular
+//> exists true, is a directory false
+
+let heldInfo = "a size true, a time true, a directory false, read-only false"
+
+let heldKinds = "mode regular, link mode regular"
+
+let heldThere = "exists true, is a directory false"
+
+// heldFile is a file that the system holds open with no sharing at the root of a drive.
+function heldFile() returns Option with FilePath
+	for drive in ["C:\\", "D:\\"] 'drives'
+		let root = try FilePath.from(drive) otherwise panic("{drive} is no path")
+		let entries = try Directory.list(root, endingIn: ".sys") otherwise continue
+		for entry in entries 'entries'
+			let name = entry.filename()
+			if name == "pagefile.sys" or name == "hiberfil.sys" or name == "swapfile.sys" then return Option.some(entry.clone())
+		end 'entries'
+	end 'drives'
+	return Option.none
+end 'heldFile'
+
+function infoOf(path FilePath) returns String
+	let info = try File.info(path) otherwise (e) 'refused'
+		return "File.info: {e.name}"
+	end 'refused'
+	return "a size {info.size > 0}, a time {info.modifiedTime.unixSeconds() > 0}, a directory {info.isDirectory}, read-only {info.isReadOnly}"
+end 'infoOf'
+
+function kindsOf(path FilePath) returns String
+	let mode = try File.mode(path) otherwise (e) 'refused'
+		return "File.mode: {e.name}"
+	end 'refused'
+	let linkMode = try File.linkMode(path) otherwise (e) 'linkRefused'
+		return "File.linkMode: {e.name}"
+	end 'linkRefused'
+	return "mode {mode.kind.name}, link mode {linkMode.kind.name}"
+end 'kindsOf'
+
+function main() returns ExitCode
+	let held = heldFile()
+	if not held.isSome() 'absent'
+		printError("no drive holds a page file, a hibernation file or a swap file, so there is none to read\n")
+		print("{heldInfo}\n{heldKinds}\n{heldThere}\n")
+		return 0
+	end 'absent'
+	let path = held.unwrap()
+	print("{infoOf(path)}\n{kindsOf(path)}\n")
+	print("exists {File.exists(path)}, is a directory {Directory.isDirectory(path)}\n")
+	return 0
+end 'main'

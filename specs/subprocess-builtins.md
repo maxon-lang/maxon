@@ -2454,7 +2454,7 @@ cleanLen=0 spawn=-1 message=true
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐⭐ **`envInherit = 0` HANDS THE CHILD THE CALLER'S OWN BLOCK.** The stdlib assembles a block from
-this process's own entries (`__Builtins.osEnvironmentEntry`) with the caller's overrides applied for
+this process's own entries (`__Builtins.osEnvironmentEntries`) with the caller's overrides applied for
 `Environment.custom` and `Environment.inheritUpdating`, and this is the contract underneath it.
 
 ⚠ **THE ASSERTION IS THE CHILD'S OWN READING, NOT THE SPAWN'S RETURN.** A spawn that merely SUCCEEDS

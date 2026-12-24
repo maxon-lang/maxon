@@ -159,7 +159,10 @@
 	end 'setTimesCall'
 
 	function readLinkCall(cPath Count, buffer Count, room Count) returns Count
-		return __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: cPath, arg3: buffer, arg4: room)
+		enterBlocking()
+		let result = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: cPath, arg3: buffer, arg4: room)
+		exitBlocking()
+		return result
 	end 'readLinkCall'
 
 	// fdStatusFlags is an fd's status flags (F_GETFL) or -errno, which setFdStatusFlags sets (F_SETFL).
@@ -323,17 +326,6 @@
 		end 'fds'
 		freeUncounted(path)
 	end 'reopenStandardFds'
-
-	// linkTargetRead reads the target of the link at a zero-terminated path, which it frees, into a buffer of linuxPathBytes, in
-	// the blocking bracket, and is whether it read one that fits, whose length it sets.
-	function linkTargetRead(link Count, buffer Count, sets length Count) returns bool
-		enterBlocking()
-		let result = readLinkCall(link, buffer: buffer, room: linuxPathBytes)
-		exitBlocking()
-		freeUncounted(link)
-		length = result
-		return not failed(result) and result != linuxPathBytes
-	end 'linkTargetRead'
 
 	// The bytes of /proc/self/exe as two words, its terminator among them, and the room they take.
 	let selfExecutableHead = 0x65732F636F72702F as Count
@@ -777,45 +769,151 @@
 		return __Raw.syscall3(linuxSysUnlinkat, arg1: atCwd(), arg2: cPath, arg3: flags)
 	end 'unlinkPath'
 
-	// procFdPrefix is where /proc names the fds of the process, as links to what each names.
-	let procFdPrefix = "/proc/self/fd/"
+	// resolveLinksMost is the most links one resolve follows, Go's bound (walkSymlinks).
+	let resolveLinksMost = 255 as Count
 
-	// procFdLinkOf is a new zero-terminated path of the link that /proc keeps for an fd, which the caller frees.
-	function procFdLinkOf(fd Count) returns Count
-		let length = __Raw.wrappingAdd(stringLength(procFdPrefix), right: decimalLength(fd, unsigned: true))
-		let link = allocUncounted(__Raw.wrappingAdd(length, right: 1))
-		let linkEnd = storeNextDecimal(link, offset: storeNextText(link, offset: 0, text: procFdPrefix), n: fd)
-		__Raw.storeByte(link, offset: linkEnd, value: terminatorByte)
-		return link
-	end 'procFdLinkOf'
+	// parentPathLength is the length of the absolute path of a length bytes at an address less its last name, the root's where it
+	// has one name or none.
+	function parentPathLength(path Count, length Count) returns Count
+		var at = __Raw.wrappingSub(length, right: 1)
+		while at > 0 and not isPathSeparator(__Raw.loadByte(path, offset: at) as Count) 'name'
+			at = __Raw.wrappingSub(at, right: 1)
+		end 'name'
+		return 1 if at == 0 else at
+	end 'parentPathLength'
 
-	// directoryResolve is the physical path of the file that the bytes of a byte array name, as a new byte array: the file
-	// opened with O_PATH, which asks no access to read it and opens a directory as it opens a file, every link along the path
-	// followed, and the link /proc/self/fd/<fd> read, as maxon's runtime reads it; a kernel with no /proc cannot give it. It sets
-	// the error word with a __ManagedDirectoryError's case and gives 0 where the open is refused or the path does not fit.
+	// absolutePathRead is a new copy of the length bytes of a path at an address, joined to the working directory where they are
+	// relative, its length set, which the caller frees; or noBox, with the errno of why there is none: no bytes name nothing.
+	function absolutePathRead(path Count, length Count, sets joinedLength Count, sets errno Count) returns Count
+		errno = 0
+		joinedLength = length
+		if length == 0 'empty'
+			errno = linuxEnoent
+			return noBox
+		end 'empty'
+		if isPathSeparator(__Raw.loadByte(path, offset: 0) as Count) then return cStringOfBytes(path, length: length)
+		let directory = allocUncounted(linuxPathBytes)
+		var directoryLength as Count
+		errno = currentDirectoryRead(directory, length: directoryLength)
+		var joined = noBox
+		if errno == 0 'read'
+			let prefix = __Raw.wrappingAdd(directoryLength, right: 1)
+			joinedLength = __Raw.wrappingAdd(prefix, right: length)
+			joined = allocUncounted(__Raw.wrappingAdd(joinedLength, right: 1))
+			copyBytes(directory, target: joined, count: directoryLength)
+			__Raw.storeByte(joined, offset: directoryLength, value: pathSeparator)
+			copyBytes(path, target: __Raw.wrappingAdd(joined, right: prefix), count: length)
+		end 'read'
+		freeUncounted(directory)
+		return joined
+	end 'absolutePathRead'
+
+	// walkLinks walks the absolute path of length bytes at pending, which it frees, name by name as Go's path/filepath
+	// walkSymlinks does: a `..` leaves the directory the walk reached, a link's text takes the link's place in what is left to
+	// walk, and a name that is no directory may only be the last. It writes the physical path to the linuxPathBytes at physical,
+	// its length set, and gives 0, or the errno of why there is none.
+	function walkLinks(pending Count, length Count, physical Count, sets physicalLength Count) returns Count
+		__Raw.storeByte(physical, offset: 0, value: pathSeparator)
+		physicalLength = 1
+		var rest = pending
+		var restLength = length
+		var position = 0 as Count
+		var links = 0 as Count
+		var errno = 0 as Count
+		let target = allocUncounted(linuxPathBytes)
+		let stat = newStat()
+		while errno == 0 'names'
+			while position < restLength and isPathSeparator(__Raw.loadByte(rest, offset: position) as Count) 'separators'
+				position = position + 1
+			end 'separators'
+			let start = position
+			while position < restLength and not isPathSeparator(__Raw.loadByte(rest, offset: position) as Count) 'name'
+				position = position + 1
+			end 'name'
+			let nameLength = __Raw.wrappingSub(position, right: start)
+			if nameLength == 0 then break 'names'
+			let name = __Raw.wrappingAdd(rest, right: start)
+			let dot = __Raw.loadByte(name, offset: 0) == dotEntryByte
+			if dot and nameLength == 1 then continue 'names'
+			if dot and nameLength == 2 and __Raw.loadByte(name, offset: 1) == dotEntryByte 'parent'
+				physicalLength = parentPathLength(physical, length: physicalLength)
+				continue 'names'
+			end 'parent'
+			let parentLength = physicalLength
+			let nameOffset = parentLength if parentLength == 1 else __Raw.wrappingAdd(parentLength, right: 1)
+			let grown = __Raw.wrappingAdd(nameOffset, right: nameLength)
+			if grown >= linuxPathBytes 'tooLong'
+				errno = linuxEnametoolong
+				break 'names'
+			end 'tooLong'
+			// Past the root alone, the byte before the name is the separator.
+			__Raw.storeByte(physical, offset: __Raw.wrappingSub(nameOffset, right: 1), value: pathSeparator)
+			copyBytes(name, target: __Raw.wrappingAdd(physical, right: nameOffset), count: nameLength)
+			physicalLength = grown
+			__Raw.storeByte(physical, offset: physicalLength, value: terminatorByte)
+			let statted = statCString(physical, stat: stat, followLinks: false)
+			if failed(statted) 'unread'
+				errno = errnoOf(statted)
+				break 'names'
+			end 'unread'
+			let kind = statMode(stat) and modeTypeMask
+			if kind != posixModeSymbolicLink 'plain'
+				if kind != modeDirectory and position < restLength then errno = linuxEnotdir
+				continue 'names'
+			end 'plain'
+			links = __Raw.wrappingAdd(links, right: 1)
+			if links > resolveLinksMost 'loop'
+				errno = linuxEloop
+				break 'names'
+			end 'loop'
+			let targetLength = readLinkCall(physical, buffer: target, room: linuxPathBytes)
+			if failed(targetLength) 'unfollowed'
+				errno = errnoOf(targetLength)
+				break 'names'
+			end 'unfollowed'
+			if targetLength == linuxPathBytes 'truncated'
+				errno = linuxEnametoolong
+				break 'names'
+			end 'truncated'
+			let after = __Raw.wrappingSub(restLength, right: position)
+			let splicedLength = __Raw.wrappingAdd(targetLength, right: after)
+			let spliced = allocUncounted(__Raw.wrappingAdd(splicedLength, right: 1))
+			copyBytes(target, target: spliced, count: targetLength)
+			copyBytes(__Raw.wrappingAdd(rest, right: position), target: __Raw.wrappingAdd(spliced, right: targetLength), count: after)
+			freeUncounted(rest)
+			rest = spliced
+			restLength = splicedLength
+			position = 0
+			let absolute = targetLength > 0 and isPathSeparator(__Raw.loadByte(target, offset: 0) as Count)
+			physicalLength = 1 if absolute else parentLength
+		end 'names'
+		freeUncounted(stat)
+		freeUncounted(target)
+		freeUncounted(rest)
+		return errno
+	end 'walkLinks'
+
+	// directoryResolve is the physical path of the file that the bytes of a byte array name, as a new byte array: every link
+	// along the path followed and a relative path taken against the working directory (walkLinks), with no /proc and no more than
+	// search permission on the directories before the last name. It sets the error word with a __ManagedDirectoryError's case
+	// and gives 0 where the path names nothing or cannot be walked. A path that holds a NUL is the empty one, which names nothing.
 	function directoryResolve(path Count, errorAddress Count) returns Count
-		let cPath = cPathOfBytes(collectionData(path), length: collectionLength(path))
-		enterBlocking()
-		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: linuxOpenPath, arg4: 0)
-		exitBlocking()
-		freeUncounted(cPath)
-		if failed(fd) 'refused'
-			endWithError(errorAddress, osError: errnoOf(fd), table: resolveFailures())
-			return 0
-		end 'refused'
-		let buffer = allocUncounted(linuxPathBytes)
-		var length as Count
-		let named = linkTargetRead(procFdLinkOf(fd), buffer: buffer, length: length)
-		closeFd(fd)
-		if not named 'unnamed'
-			freeUncounted(buffer)
-			failWith(errorAddress, errorCase: managedDirectoryResolveFailed)
-			return 0
-		end 'unnamed'
-		let bytes = bytesNew()
-		appendBytesOf(bytes, address: buffer, length: length)
-		freeUncounted(buffer)
-		succeed(errorAddress)
+		let data = collectionData(path)
+		var pendingLength as Count
+		var errno as Count
+		let pending = absolutePathRead(data, length: pathExtentOf(data, length: collectionLength(path)), joinedLength: pendingLength, errno: errno)
+		var bytes = 0 as Count
+		if errno == 0 'walk'
+			let physical = allocUncounted(linuxPathBytes)
+			var physicalLength as Count
+			errno = walkLinks(pending, length: pendingLength, physical: physical, physicalLength: physicalLength)
+			if errno == 0 'resolved'
+				bytes = bytesNew()
+				appendBytesOf(bytes, address: physical, length: physicalLength)
+			end 'resolved'
+			freeUncounted(physical)
+		end 'walk'
+		endWithError(errorAddress, osError: errno, table: resolveFailures())
 		return bytes
 	end 'directoryResolve'
 

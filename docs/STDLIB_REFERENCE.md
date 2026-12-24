@@ -1778,11 +1778,11 @@ and `CONIN$` (or `CON`) are the console, written and read as UTF-8 as standard o
 | `File.readBinary(path FilePath)` | `ByteArray` | `FileAccessError` | The whole file as bytes, read the same way. |
 | `File.readRange(path FilePath, offset Count, length Count)` | `ByteArray` | `FileAccessError` | The `length` bytes of the file from `offset`, or those up to its end where it ends before, read without the bytes before `offset`. |
 | `File.openRead(path FilePath)` | `FileStreamReader` | `FileAccessError` | Open the file for reading through a [StreamReader](#stream): lines, exact byte counts and the rest of the file. A read that fails throws `StreamError.failed`. `reader.source.close()` closes the file early. |
-| `File.writeText(path FilePath, content String, mode FilePermission = .normal)` | — | `FileWriteError` | Create or truncate, then write. |
-| `File.createText(path FilePath, content String)` | — | `FileWriteError` | Create a file that must not exist yet, then write. An existing file is `alreadyExists` and is left as it was. A failed write deletes the new file and throws the write's error; when that delete fails too, it throws `partialFileLeft`. |
+| `File.writeText(path FilePath, content String, mode FilePermission = .normal)` | — | `FileWriteError` | Create or truncate, then write. A file that is there keeps its attributes, on Windows a hidden or a system file's among them. |
+| `File.createText(path FilePath, content String)` | — | `FileWriteError` | Create a file that must not exist yet, then write. An existing file is `alreadyExists` and is left as it was, and so is a symbolic link, whether or not what it names exists. A failed write deletes the new file and throws the write's error; when that delete fails too, it throws `partialFileLeft`. |
 | `File.writeBinary(path FilePath, content ArrayView with Byte, mode FilePermission = .normal)` | — | `FileWriteError` | Create or truncate, then write. A `ByteArray` is given as a whole view, and a slice of one writes just that slice. |
 | `File.replace(path FilePath, content ArrayView with Byte, guarantee FileGuarantee, sweep BesideSweep)` | — | `FileReplaceError` | Create a missing file or replace an existing file in one rename. Choose [atomic or durable replacement](#fileguarantee), and say [who removes](#besidesweep) the files that ended writers left beside it. |
-| `File.exists(path FilePath)` | `bool` | — | True when a file exists at `path`. |
+| `File.exists(path FilePath)` | `bool` | — | True when a file or a directory exists at `path`. A link is followed, as Go's `os.Stat` follows it: one whose target is gone is false, and `File.linkMode` asks about the link itself. |
 | `File.delete(path FilePath)` | — | `FileAccessError` | Delete a file. On Windows an executable that a process runs, or ran a moment ago, is `busy`: Windows releases an ended process's image a moment after the process's end, with no signal of it, so `Directory.removeTree(path, waitForBusy:)` removes one that has just run. |
 | `File.rename(from FilePath, to FilePath)` | — | `FileRenameError` | Move a file, replacing any existing destination in one step, so a reader of `to` never sees a partly written file. |
 | `File.renameNew(from FilePath, to FilePath)` | — | `FileRenameError` | Move a file to a destination that must not exist. An existing `to` is `alreadyExists` and is left as it was. The check for a taken name is the system's own, so of several processes renaming onto one path exactly one succeeds. Where the file system has no exclusive rename, the move is a link and an unlink, so a file that another program puts at `from` in between is removed. |
@@ -1819,8 +1819,9 @@ and `CONIN$` (or `CON`) are the console, written and read as UTF-8 as standard o
 | `isDirectory` | `bool` | The path is a directory |
 | `isReadOnly` | `bool` | The file is read-only |
 
-`File.info` follows a symbolic link on every host: it describes the file that the link names, and a dangling link is
-`notFound`.
+`File.info` follows a symbolic link on every host, and on Windows a junction: it describes the file that the link names, and a
+dangling link is `notFound`. A Windows reparse point that is no link, such as an app execution alias or a cloud file, is described
+as itself. The page file, which Windows keeps from every other program, has the size and times of its directory's record.
 
 A `Timestamp` holds the nanoseconds the file system gives (multiples of 100 ns on Windows). It is `Equatable` and
 `Comparable` by its seconds and then its nanoseconds, and interpolates as the lossless decimal `1600000000.000000500`.
@@ -1974,8 +1975,10 @@ end 'FileKind'
 ```
 
 What kind of file a path names, as `File.mode` and `File.linkMode` read it: a regular file, a directory, a symbolic link (only
-`linkMode` sees one, since `mode` follows it), a named pipe, a socket, a block device, a character device, or something none of these is
-(a Windows mount point or reparse point of another tag).
+`linkMode` sees one, since `mode` follows it), a named pipe, a socket, a block device, a character device, or something none of these is:
+on Windows a junction, which only `linkMode` sees too, and a file that is a reparse point of another tag, such as an app execution
+alias. A directory of such a tag, as a cloud folder is, is a `directory`. A path that ends in a separator names what the link before
+it names, for `linkMode` too.
 
 ### FilePermissions
 
@@ -2119,7 +2122,7 @@ already spelled `\\?\` or `\\.\` is passed as written.
 | `changeExtension(newExt String)` | `FilePath` | Replace or add an extension; include the dot (`".exe"`). |
 | `anchoredAt(base FilePath)` | `FilePath` | A relative path joined onto `base`, or an absolute path kept. Only what cannot change the file named is folded — `.` components, repeated separators and a trailing one — and every `..` is left for the filesystem, so through a symbolic link it names the file the spelling names. On Windows a drive-relative path (`C:foo`) is joined onto a `base` rooted on the same drive; against any other `base` it stays drive-relative, because it names that drive's current directory. |
 | `resolve(base FilePath)` | `FilePath` | `anchoredAt(base)`, then folded as `normalize()` folds it — lexically, so a `..` after a symbolic link cancels the link's name. |
-| `resolvedPhysically()` | `FilePath` | The path's one physical spelling, which the filesystem answers: every symbolic link along it is followed, every `..` is taken against the directory the walk has reached, and a relative path is taken against the working directory. Two spellings of one file answer the same path, so it is the path to key a cache or a lock by; the lexical `normalize()` gives each spelling a key of its own. On Windows the `\\?\` prefix is dropped and a network path comes back as `\\server\share\…`; a volume reachable only as `\\?\Volume{…}\` throws `failed`. Throws `PathResolveError.notFound` when the path names nothing, `accessDenied` when the process may not look it up, and `failed` for any other refusal, which on Linux includes an unmounted `/proc`. Refused on `wasm32-wasi` with E3104 ([Target support](#target-support)). |
+| `resolvedPhysically()` | `FilePath` | The path's one physical spelling, which the filesystem answers: every symbolic link along it is followed, every `..` is taken against the directory the walk has reached, and a relative path is taken against the working directory. Two spellings of one file answer the same path, so it is the path to key a cache or a lock by; the lexical `normalize()` gives each spelling a key of its own. On Windows the `\\?\` prefix is dropped and a network path comes back as `\\server\share\…`; a volume reachable only as `\\?\Volume{…}\` throws `failed`. Throws `PathResolveError.notFound` when the path names nothing, `accessDenied` when the process may not look it up, and `failed` for any other refusal. Refused on `wasm32-wasi` with E3104 ([Target support](#target-support)). |
 | `relativeTo(base FilePath)` | `FilePath` | The part after `base`, matched by `comparisonSpelling()`. Throws `FilePathError.noParent` when the path is not inside `base`. |
 | `normalize()` | `FilePath` | The path folded lexically, without asking the filesystem: `.` components removed, each `..` cancelling the component before it, repeated separators collapsed and a trailing one dropped. A `..` above an absolute path's root is dropped; a leading one in a relative path is kept. A relative path that folds away entirely is `.`. |
 
@@ -2184,7 +2187,7 @@ Every method takes a [FilePath](#filepath) of any length on Windows, as `File` d
 | Method | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `Directory.list(path FilePath, endingIn String = "")` | `FilePathArray` | `DirectoryListError` | The entries of a directory whose names end in `endingIn`, each joined onto `path`; the default lists every entry. The names are compared byte for byte, case included, and an entry left out costs no allocation. Throws `notFound` for a directory that does not exist, `accessDenied` for one the process may not list, and `listFailed` for any other failure. |
-| `Directory.exists(path FilePath)` | `bool` | — | True when `path` is an existing directory. |
+| `Directory.exists(path FilePath)` | `bool` | — | True when `path` is an existing directory, or a link to one. A link whose target is gone is not one. |
 | `Directory.isDirectory(path FilePath)` | `bool` | — | The same as `exists`. |
 | `Directory.temporary()` | `FilePath` | `TemporaryDirectoryError` | The directory of temporary files, as Go's `os.TempDir` names it: on Windows what `GetTempPathW` gives, elsewhere `TMPDIR`, or `/tmp` where it is unset or empty. Throws `unnamed` where the system names none. |
 | `Directory.createAll(path FilePath)` | — | `DirectoryCreateError` | Create the directory and any missing parents, as Go's `os.MkdirAll` does. A directory that is there already is no error, and neither is one that another creator makes while this call runs. Throws `notADirectory(path)` where an entry that is not a directory is at `path` or at a parent it runs through, and `createFailed(path)` where the system refuses a directory. The root and a relative path of one name have no parent to make. |
@@ -2193,7 +2196,7 @@ Every method takes a [FilePath](#filepath) of any length on Windows, as `File` d
 | `Directory.afterRunWait` | `WaitDeadline` | — | A `public static let`: `WaitDeadline.within(2000)`, the bound for removing what a program has just run or been. `Directory.removeTree(path, waitForBusy: Directory.afterRunWait)` asks an entry refused as `busy` again until it goes or 2 seconds have passed, and any other reason an entry stays ends the wait at once, as `waitForBusy` documents below. On Windows a process's image stays busy to a delete for a moment after the process has ended, with no signal of its release, so removing the executable of a child that has just exited needs it; a POSIX host unlinks a file that is held open, so there it seldom does. |
 | `Directory.removeTree(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove `path` and everything below it, and answer the entries that could not be removed; an empty answer means nothing is left, and a path that does not exist answers empty. A symbolic link or junction is removed as one entry, and what it points at stays as it was. A directory refused as `busy`, another process's working directory, is answered, and the entries under it are removed all the same. With `waitForBusy` `none`, the removal is one pass. With `within(timeoutMs)` (`WaitDeadline`, see [Subprocess](#subprocess)), an entry refused as `busy` — on Windows, a file a process holds open without sharing its deletion, or a directory that is a process's working directory — is asked again, at once and then after pauses that start at 1 ms and double up to 100 ms, and once the busy entries are gone the directories that stayed only for them are removed. Any other reason an entry stays ends the wait at once. The deadline covers the whole call, and the answer is what stays at return. A POSIX host unlinks a file that is held open, so there the wait seldom applies. |
 | `Directory.removeContents(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove everything inside the directory `path` and keep the directory, answering what could not be removed and waiting for busy entries as `removeTree` does. |
-| `Directory.currentPath()` | `FilePath` | — | The working directory. |
+| `Directory.currentPath()` | `FilePath` | `PathResolveError` | The working directory. `notFound` for one that has been removed, `accessDenied` for one the process may not look up, `failed` for any other refusal. |
 
 ```maxon
 enum DirectoryListError implements Error
@@ -2292,7 +2295,8 @@ function main() returns ExitCode
 	for entry in try Directory.list(dir) otherwise panic("list") 'each'
 		print("{entry.filename()} {Directory.isDirectory(entry)}\n")
 	end 'each'
-	print("{Directory.currentPath().isAbsolute()}\n")
+	let here = try Directory.currentPath() otherwise panic("no working directory")
+	print("{here.isAbsolute()}\n")
 	return 0
 end 'main'
 ```
@@ -2532,7 +2536,8 @@ one two
 
 ## CommandLine
 
-For the full argument list, see [`CommandLine.args()`](BUILTINS_gen.md#commandline).
+For the full argument list, see [`CommandLine.args()`](BUILTINS_gen.md#commandline). A Windows process that was started with
+an empty command line, which only the system's native calls can do, has one argument, the program's path.
 
 | Method | Returns | Throws | Description |
 |--------|---------|--------|-------------|
@@ -2909,7 +2914,7 @@ on Linux and macOS.
 | `Process.priority()` | `PriorityReading` | — | This process's scheduling priority: `level(priority)` where the host's value is one of the levels, or `other(raw)` with the host's raw value (a priority class, or a nice value). Not run by the interpreter. |
 | `Process.setEnvironmentVariable(name String, value String)` | — | `ProcessEnvironmentError.invalidName`, `.invalidValue`, `.changeFailed` | Set a variable of this process's own environment, as Go's `os.Setenv` does: every later `environmentVariable` and `currentEnvironmentEntries` gives the value, and so does every child started with `Environment.inherit` or `inheritUpdating`. A variable set before is replaced in place, a new one is added last. A name that is empty or holds `=` or a NUL is `invalidName`, a value with a NUL `invalidValue`; `changeFailed` is the host's refusal (Windows, for a value past 32,767 characters). Safe beside readers on other threads. The interpreter changes the run's own table of variables, never its process's. |
 | `Process.removeEnvironmentVariable(name String)` | — | `ProcessEnvironmentError.invalidName`, `.changeFailed` | Remove a variable from this process's own environment, as Go's `os.Unsetenv` does; every later read, and every child that inherits the environment, finds it unset. Removing a variable that is not set changes nothing and does not throw. The interpreter changes the run's own table of variables, never its process's. |
-| `Process.currentEnvironmentEntries()` | `StringArray` | `ProcessIntrospectionError.environmentUnreadable` | Every `NAME=VALUE` entry, in the order the OS reports them. Throws when the OS fails to hand the environment over. |
+| `Process.currentEnvironmentEntries()` | `StringArray` | `ProcessIntrospectionError.environmentUnreadable` | Every `NAME=VALUE` entry of the environment as it is at one moment, in the order the OS reports them: a change that another thread makes meanwhile is in the answer whole or not at all. Throws when the OS fails to hand the environment over. |
 | `Process.envEntryName(entry String)` | `String` | — | The text before the first `=` (searching from the second byte, so Windows' `=C:=C:\dir` entries keep their name). |
 | `Process.envEntryValue(entry String)` | `String` | — | The text after that `=`, or `""`. |
 | `Process.envNameKey(name String)` | `String` | — | The key a variable name is compared by: lower-cased on Windows, `name` as given elsewhere. Two names with equal keys are one variable. |

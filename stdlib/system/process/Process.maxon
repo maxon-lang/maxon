@@ -6,10 +6,6 @@
 // that read it are members of `Process`.
 public let EnvNameValueSeparator = 61 as Byte
 
-// The byte `__Builtins.osEnvironmentEntry`'s one-byte "host could not answer" record holds — a NUL, which no
-// real entry consists of. `EnvironmentRuntime.EnvironmentUnreadableByte` is the producer's half.
-let EnvironmentUnreadableByte = 0
-
 /// A scheduling priority a process may take, meaning the same on every host: below everything else (`idle`), below the
 /// programs a user runs (`background`), theirs (`normal`), and above them (`high`). On Windows each is a priority class
 /// (IDLE, BELOW_NORMAL, NORMAL, ABOVE_NORMAL); on Linux and macOS a nice value (19, 10, 0, -10).
@@ -270,27 +266,11 @@ extension Process
 		return descendantsInReport(report, from: 0, to: needed as ElementIndex)
 	end 'descendantsAnswered'
 
-	/// This process's environment, one `NAME=VALUE` entry per element, in the order the OS reports them.
+	/// This process's environment as it is at one moment, one `NAME=VALUE` entry per element, in the order the OS reports
+	/// them: a change that another thread makes meanwhile is in the answer whole or not at all.
 	/// Throws `environmentUnreadable` when the host hands over no environment.
-	///
-	/// The walk reads `__Builtins.osEnvironmentEntry` from index 0 and tells its three answers apart by
-	/// what no real entry can be: an EMPTY answer is past the last entry (every entry carries a name),
-	/// and a lone NUL is the host's failure (no entry is one: a host cstring holds no NUL, and a WASI
-	/// entry carries its `=`).
 	public static function currentEnvironmentEntries() returns StringArray throws ProcessIntrospectionError
-		var entries = StringArray.create(0)
-		var index = 0 as ElementIndex
-		while true 'eachEntry'
-			let raw = __Builtins.osEnvironmentEntry(index)
-			if raw.length() == 0 then break
-			if raw.length() == 1 'oneByte'
-				let only = try raw.byteAt(0) otherwise panic("Process.currentEnvironmentEntries: byteAt(0) of a one-byte answer")
-				if only == EnvironmentUnreadableByte then throw ProcessIntrospectionError.environmentUnreadable
-			end 'oneByte'
-			entries.push(String.init(raw))
-			index = try index + 1 otherwise panic("out of range")
-		end 'eachEntry'
-		return entries
+		return try __Builtins.osEnvironmentEntries()
 	end 'currentEnvironmentEntries'
 
 	/// The NAME half of one `NAME=VALUE` entry — everything before its first `=`, or the whole entry when

@@ -1,0 +1,81 @@
+// Process.currentEnvironmentEntries gives the environment of one moment, as Go's os.Environ does: while a service removes and sets
+// other variables, every snapshot holds each variable that nothing touches, once.
+//> snapshots were taken while the environment changed: true
+//> each of them holds every untouched variable: true
+//> none of them holds one twice: true
+
+let churned = 200 as Count
+
+let untouched = 100 as Count
+
+let untouchedPrefix = "MXF_FIXED_"
+
+let doneVariable = "MXZ_DONE"
+
+function setVariable(name String, value String)
+	try Process.setEnvironmentVariable(name, value: value) otherwise panic("{name} cannot be set")
+end 'setVariable'
+
+function churnedName(index Count) returns String
+	return "MXA_CHURN_{index}"
+end 'churnedName'
+
+service Churner has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function run(rounds Count)
+		for round in 0 upto rounds 'rounds'
+			for i in 0 upto churned 'removals'
+				let name = churnedName(i)
+				try Process.removeEnvironmentVariable(name) otherwise panic("{name} cannot be removed")
+			end 'removals'
+			for i in 0 upto churned 'sets'
+				setVariable(churnedName(i), value: "{round}")
+			end 'sets'
+		end 'rounds'
+		setVariable(doneVariable, value: "1")
+	end 'run'
+end 'Churner'
+
+function isDone() returns bool
+	let value = try Process.environmentVariable(doneVariable) otherwise return false
+	return value == "1"
+end 'isDone'
+
+function untouchedSeen() returns Count
+	let entries = try Process.currentEnvironmentEntries() otherwise panic("the environment cannot be read")
+	var seen = 0 as Count
+	for entry in entries 'each'
+		if entry.startsWith(untouchedPrefix) then seen = try seen + 1 otherwise panic("too many entries to count")
+	end 'each'
+	return seen
+end 'untouchedSeen'
+
+function main() returns ExitCode
+	for i in 0 upto churned 'churned'
+		setVariable(churnedName(i), value: "x")
+	end 'churned'
+	for i in 0 upto untouched 'untouched'
+		setVariable("{untouchedPrefix}{i}", value: "y")
+	end 'untouched'
+	let churner = spawn Churner.create()
+	try churner.run(20) otherwise panic("the churner takes no message")
+	var taken = false
+	var whole = true
+	var single = true
+	while not isDone() 'snapshots'
+		let seen = untouchedSeen()
+		taken = true
+		if seen < untouched then whole = false
+		if seen > untouched then single = false
+	end 'snapshots'
+	churner.stop()
+	print("snapshots were taken while the environment changed: {taken}\n")
+	print("each of them holds every untouched variable: {whole}\n")
+	print("none of them holds one twice: {single}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -93,7 +93,7 @@ end 'main'
 <!-- test: builtins-type.directory-exists -->
 ```maxon
 function main() returns ExitCode
-	let cwd = Directory.currentPath()
+	let cwd = try Directory.currentPath() otherwise panic("no working directory")
 	if Directory.exists(cwd) 'check'
 		return 0
 	end 'check'

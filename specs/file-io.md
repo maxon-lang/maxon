@@ -158,14 +158,14 @@ where `type ByteArray implements Array with Byte`
 
 ### File.exists
 
-Check if a file exists at the given path.
+Check if a file or a directory exists at the given path. A link is followed: one whose target is gone is not there.
 
 **Signature:** `static function exists(path FilePath) returns bool`
 
 **Parameters:**
 - `path`: File path
 
-**Returns:** `true` if file exists, `false` otherwise
+**Returns:** `true` if a file or a directory exists, `false` otherwise
 
 **Example:**
 
@@ -402,7 +402,7 @@ function main() returns ExitCode
 	end 'theRunningCopy'
 	let executable = try Process.executablePath() otherwise return 1
 	let image = try File.readBinary(executable) otherwise return 2
-	let copy = (FilePath from "test_write_over_a_running_copy.exe").resolve(Directory.currentPath())
+	let copy = (FilePath from "test_write_over_a_running_copy.exe").resolve(try Directory.currentPath() otherwise panic("no working directory"))
 	try File.writeBinary(copy, content: image, mode: FilePermission.executable) otherwise 'unwritten'
 		return 3 if deleteTheCopy(copy) else 7
 	end 'unwritten'
@@ -845,4 +845,236 @@ prefix holds x
 ```
 ```exitcode
 0
+```
+
+<!-- test: write-text-over-a-hidden-file-replaces-it -->
+<!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi -->
+Windows refuses to replace a hidden or a system file with one that is neither, so every write that replaces opens the file
+that is there and empties it, as Go's `os.WriteFile` and `os.Create` do: the file holds the new text and keeps its attributes.
+```maxon
+let attributeToolDeadlineMs = 30000 as WaitDeadlineMs
+
+// attrib prints a letter for each attribute in its first columns, and the path after them.
+let attributeColumns = 16
+
+function attributeTool(arguments StringArray) returns String
+	let ran = try Subprocess.run(Executable.name("attrib"), arguments: arguments, deadline: attributeToolDeadlineMs) otherwise panic("attrib could not be run")
+	if not ran.succeeded() then panic("attrib failed: {ran.stderr}")
+	return ran.stdout.clone()
+end 'attributeTool'
+
+function markedFile(mark String) returns FilePath
+	let path = FilePath from "test_write_over_a_marked_file.txt"
+	try File.writeText(path, content: "the old text") otherwise panic("the file could not be made")
+	_ = attributeTool([mark.clone(), path.path.clone()])
+	return path
+end 'markedFile'
+
+function finish(door String, mark String, path FilePath)
+	let listed = attributeTool([path.path.clone()])
+	let letter = mark.sliceBytes(1, endPos: mark.byteLength())
+	let text = try File.readText(path) otherwise "(unread)"
+	print("{door} {mark}: [{text}] marked still: {listed.sliceBytes(0, endPos: attributeColumns).contains(letter)}\n")
+	try File.delete(path) otherwise panic("the file could not be deleted")
+end 'finish'
+
+function writeThrough(path FilePath) throws FileWriteError
+	let writer = try FileWriter.open(path)
+	try writer.writeAllText("new")
+end 'writeThrough'
+
+function main() returns ExitCode
+	for mark in ["+H", "+S"] 'marks'
+		let first = markedFile(mark)
+		try File.writeText(first, content: "new") otherwise (e) 'text'
+			print("File.writeText {e.name} ")
+		end 'text'
+		finish("File.writeText", mark: mark, path: first)
+		let second = markedFile(mark)
+		try File.writeBinary(second, content: "new".toByteArray()) otherwise (e) 'binary'
+			print("File.writeBinary {e.name} ")
+		end 'binary'
+		finish("File.writeBinary", mark: mark, path: second)
+		let third = markedFile(mark)
+		try writeThrough(third) otherwise (e) 'writer'
+			print("FileWriter.open {e.name} ")
+		end 'writer'
+		finish("FileWriter.open", mark: mark, path: third)
+	end 'marks'
+	return 0
+end 'main'
+```
+```stdout
+File.writeText +H: [new] marked still: true
+File.writeBinary +H: [new] marked still: true
+FileWriter.open +H: [new] marked still: true
+File.writeText +S: [new] marked still: true
+File.writeBinary +S: [new] marked still: true
+FileWriter.open +S: [new] marked still: true
+```
+```exitcode
+0
+```
+
+<!-- test: a-child-s-output-goes-into-a-hidden-file -->
+<!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi -->
+A child's standard output and error replace a hidden file as a write of this program does.
+```maxon
+let childDeadlineMs = 30000 as WaitDeadlineMs
+
+function hiddenFile(name String) returns FilePath
+	let path = try FilePath.from(name) otherwise panic("not a path")
+	try File.writeText(path, content: "a text longer than what the child writes") otherwise panic("the file could not be made")
+	let ran = try Subprocess.run(Executable.name("attrib"), arguments: ["+H", name.clone()], deadline: childDeadlineMs) otherwise panic("attrib could not be run")
+	if not ran.succeeded() then panic("attrib failed: {ran.stderr}")
+	return path
+end 'hiddenFile'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'child'
+		print("out")
+		printError("err")
+		return 0
+	end 'child'
+	let output = hiddenFile("test_child_output_hidden_out.txt")
+	let error = hiddenFile("test_child_output_hidden_err.txt")
+	var child = Configuration.create(Executable.path(try Process.executablePath() otherwise return 1), deadline: childDeadlineMs)
+	child.arguments = ["child"].clone()
+	child.standardOutput = OutputDestination.file(output.clone())
+	child.standardError = OutputDestination.file(error.clone())
+	if let ran = try child.run() 'ran'
+		print("succeeded {ran.succeeded()}\n")
+	end 'ran' else (e) 'refused'
+		print("{e.displayReason()}\n")
+	end 'refused'
+	print("[{try File.readText(output) otherwise "(unread)"}] [{try File.readText(error) otherwise "(unread)"}]\n")
+	try File.delete(output) otherwise return 2
+	try File.delete(error) otherwise return 3
+	return 0
+end 'main'
+```
+```stdout
+succeeded true
+[out] [err]
+```
+```exitcode
+0
+```
+
+<!-- test: write-text-of-shorter-content-leaves-nothing-of-the-longer -->
+A write over a file with less than it held leaves nothing of the old text after the new.
+```maxon
+function writeThrough(path FilePath, content String) throws FileWriteError
+	let writer = try FileWriter.open(path)
+	try writer.writeAllText(content)
+end 'writeThrough'
+
+function held(path FilePath) returns String
+	return try File.readText(path) otherwise "(unread)"
+end 'held'
+
+function main() returns ExitCode
+	let path = FilePath from "test_write_shorter_content.txt"
+	try File.writeText(path, content: "a much longer text") otherwise return 1
+	try File.writeText(path, content: "short") otherwise return 2
+	print("[{held(path)}]\n")
+	try File.writeText(path, content: "a much longer text") otherwise return 3
+	try writeThrough(path, content: "brief") otherwise return 4
+	print("[{held(path)}]\n")
+	try File.writeText(path, content: "") otherwise return 5
+	print("[{held(path)}]\n")
+	try File.delete(path) otherwise return 6
+	return 0
+end 'main'
+```
+```stdout
+[short]
+[brief]
+[]
+```
+```exitcode
+0
+```
+
+<!-- test: write-text-to-the-null-device-succeeds -->
+<!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi -->
+A device has no content to empty, so a write that replaces takes one as it is.
+```maxon
+function writeThrough(path FilePath) throws FileWriteError
+	let writer = try FileWriter.open(path)
+	try writer.writeAllText("discarded")
+end 'writeThrough'
+
+function main() returns ExitCode
+	try File.writeText(FilePath from "NUL", content: "discarded") otherwise (e) 'refused'
+		print("File.writeText: {e.name}\n")
+		return 1
+	end 'refused'
+	try writeThrough(FilePath from "\\\\.\\NUL") otherwise (e) 'writerRefused'
+		print("FileWriter.open: {e.name}\n")
+		return 2
+	end 'writerRefused'
+	return 42
+end 'main'
+```
+```exitcode
+42
+```
+
+<!-- test: create-text-at-a-dangling-link-throws-already-exists -->
+<!-- unsupported-targets: wasm32-wasi -->
+A symbolic link holds its name whether or not what it names is there, so an exclusive create at one is `alreadyExists` and makes
+nothing where the link points. Windows makes one only for an elevated or a developer's process, so the case says on standard error
+where it could make none. A junction is no substitute: Windows refuses every create at one, as at a directory, with access denied.
+```maxon
+let linkToolDeadlineMs = 30000 as WaitDeadlineMs
+
+let refusedAnswer = "File.createText alreadyExists, FileWriter.openNew alreadyExists, target made false"
+
+function ranTool(tool String, arguments StringArray) returns bool
+	let ran = try Subprocess.run(Executable.name(tool.clone()), arguments: arguments, deadline: linkToolDeadlineMs) otherwise return false
+	return ran.succeeded()
+end 'ranTool'
+
+function openNew(path FilePath) throws FileWriteError
+	let writer = try FileWriter.openNew(path)
+	try writer.writeAllText("new")
+end 'openNew'
+
+// answered prints how the creates at a link were answered where that is not refusedAnswer.
+function answered(link FilePath, target FilePath)
+	var text = "made"
+	try File.createText(link, content: "new") otherwise (e) 'textRefused'
+		text = e.name.clone()
+	end 'textRefused'
+	var opened = "made"
+	try openNew(link) otherwise (e) 'openRefused'
+		opened = e.name.clone()
+	end 'openRefused'
+	let answer = "File.createText {text}, FileWriter.openNew {opened}, target made {File.exists(target)}"
+	if answer != refusedAnswer then print("{answer}\n")
+end 'answered'
+
+function main() returns ExitCode
+	let base = try Directory.createTemporary("dangling-create-*") otherwise return 1
+	let target = base.join("target")
+	let link = base.join("link")
+	#if os(Windows)
+		if ranTool("cmd", arguments: ["/c", "mklink", link.path.clone(), target.path.clone()]) 'planted'
+			answered(link, target: target)
+		end 'planted' else 'unplanted'
+			printError("no symbolic link was made: the process is neither elevated nor a developer's\n")
+		end 'unplanted'
+	#else
+		if not ranTool("ln", arguments: ["-s", target.path.clone(), link.path.clone()]) then return 2
+		answered(link, target: target)
+	#endif
+	if not Directory.removeTree(base).isEmpty() then return 3
+	return 42
+end 'main'
+```
+```exitcode
+42
+```
+```stdout
 ```
