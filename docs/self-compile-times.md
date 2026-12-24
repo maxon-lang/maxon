@@ -1512,6 +1512,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 15:44:54 | 90e0c87b | Refuse a shedding policy named as a type that the compiler makes no value of | 426412 | 8220 | 8868 | 8253 | 20082724 | 1637.7 | 1725.9 | eric-pc x64-windows | C2 +11.5% since 3148dadd, Cached +33.9% since cf5def37, Lint +13.0% since f6d02133 | 5754 | 96223 | 1.8 | 1.1 | 0.2 | 20583 | — | 202225588050 (index 94.495744, 313701c3) |
 | 2026-12-24 15:51:57 | ebc4057c | A test of the scavenger's two passes holds the monitor, and the spec case asks for what both give | 426412 | 8380 | 8318 | 8290 | 20082724 | 1637.3 | 1729.3 | eric-pc x64-windows | C2 +12.0% since 3148dadd, Cached +33.9% since cf5def37, Lint +14.9% since f6d02133 | 5756 | 96223 | 1.5 | 0.8 | 0.3 | 20932 | — | 202179153195 (index 94.497067, 90e0c87b) |
 | 2026-12-24 16:16:14 | 965729e7 | A test that lets a held traced child run on resumes the thread that is held, not always its first | 426412 | 8244 | 8730 | 8248 | 20082724 | 1636.5 | 1726.2 | eric-pc x64-windows | C2 +11.4% since 3148dadd, Cached +33.4% since cf5def37, Lint +13.7% since f6d02133 | 5735 | 96223 | 2.6 | 0.7 | 0.2 | 20713 | — | 202272354194 (index 94.523849, ebc4057c) |
+| 2026-12-24 16:22:39 | f3644a71 | One rule says what may stand after try: any expression in which something can fail | 426476 | 8318 | 8251 | 8246 | 20086308 | 1638.5 | 1728.4 | eric-pc x64-windows | C2 +11.4% since 3148dadd, Cached +34.5% since cf5def37, Lint +13.9% since f6d02133 | 5780 | 96223 | 0.2 | 1.3 | 1.0 | 20747 | — | 202233209024 (index 94.485596, 965729e7) |
 
 ## Accepted rises
 
@@ -2183,6 +2184,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 15:44:54 | 90e0c87b | eric-pc x64-windows | 6 | 77427436 | 11082.9 | 14015 | 1095.2 | 1.999 | 2.64 | 1.89 | — | 53984982 | 2.000 |
 | 2026-12-24 15:51:57 | ebc4057c | eric-pc x64-windows | 6 | 77427436 | 11082.9 | 13453 | 1091.2 | 1.999 | 1.93 | 1.80 | — | 53984982 | 2.000 |
 | 2026-12-24 16:16:14 | 965729e7 | eric-pc x64-windows | 6 | 77427436 | 11082.9 | 13390 | 1090.1 | 1.999 | 2.23 | 1.84 | — | 53984982 | 2.000 |
+| 2026-12-24 16:22:39 | f3644a71 | eric-pc x64-windows | 6 | 77457554 | 11083.7 | 13437 | 1091.7 | 1.999 | 2.13 | 1.81 | — | 54022792 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
