@@ -991,8 +991,8 @@ end 'main'
   implements shapes.Index`). A chain that returns to itself is **E3091**.
 - `implements` applies to `int` and `float` ranges. An alias of an alias, `typealias X = Y`, is **E2015**.
 
-**Joins.** The arms of a `match` or a ternary that give two different aliases have the type of their nearest
-common ancestor; arms with no common ancestor are refused.
+**Joins.** The arms of a `match` or a ternary that give different aliases have the type of their nearest
+common ancestor; arms with no common ancestor are refused (see [One type for the branches](#one-type-for-the-branches)).
 
 ### Construction
 
@@ -2209,9 +2209,9 @@ A call infers `T` from its arguments, whichever is written first:
 - Arguments of one alias give that alias. An argument with no alias (a literal, arithmetic over literals)
   adopts the other arguments' alias. Two different aliases give their nearest common ancestor under
   [`implements`](#subtypes-with-implements), and two with none are **E3180**. All the arguments are joined at once: a value
-  and an interface it implements give the interface, an enum beside an alias that holds its numbers gives the alias, and
-  function values give a function type that takes what each of them takes. An interface value goes into no other
-  interface.
+  and an interface it implements give the interface, an enum beside an alias that holds its numbers, or beside values
+  that share such an alias, gives the alias, and function values give a function type that takes what each of them
+  takes. An interface value goes into no other interface.
 - A [frozen value](#frozen-values) given to a `let` parameter declared `T` is lent as `T`, so beside an owned value, or
   a literal, the call gives the owned type. Beside an owned value, a `consumes` or `mutates` parameter refuses a frozen
   one (**E3197**), and a frozen value inside an argument, as an element of a tuple or of an array, is refused
@@ -4544,8 +4544,8 @@ On a float, `-x` flips the sign bit (IEEE-754 negation), so `-0.0` is a distinct
 <value> if <condition> else <other>
 ```
 
-The condition is `bool` and both branches have the same type. The conditional binds more loosely than every
-operator, and chains to the right:
+The condition is `bool` and the two branches have [one type](#one-type-for-the-branches). The conditional binds more
+loosely than every operator, and chains to the right:
 
 <!-- within:
 typealias Reading = int(-1000 to 1000)
@@ -4563,6 +4563,32 @@ print("Status: {"on" if enabled else "off"}\n")
 The condition runs before either branch whichever way the source orders the text, so a local the condition
 moves (an argument to a parameter that keeps it, a variable a closure captures) is moved when the true branch
 reads it: **E3102**, as when the condition is hoisted into a `let` before the conditional.
+
+#### One type for the branches
+
+The branches of a conditional, the `gives` arms of a `match`, and a `try`'s value beside its `otherwise` value have one
+type, found from all of them at once, so the order they are written in never changes it. It is found as the element type of
+an [array literal](#array-and-dictionary-literals) is:
+
+- Numbers of aliases give the alias that all of them implement, and numbers that no alias names are fitted to it:
+  `amount if c else 500` is an `int(0 to 500)` over an `amount` of `int(0 to 100)`, and `price if c else 7` is a `Price`.
+- Where one branch is a float, the others are converted to it, and the result is a float range that holds what each may
+  give: `3.5 if c else 1.0` is a `float(1.0 to 3.5)`, which goes to any float alias that holds it with no cast.
+- A class beside an interface that it implements gives the interface, and function values called alike join.
+- Tuples, arrays and maps join part by part, and each literal is built as the join: `(1, 2) if c else (500, 2)`.
+- A branch with no type of its own, such as `Option.none` or `Array.create(0)`, takes the type that the others give.
+- A branch that is a conditional or a `match` itself gives its values to the expression around it, so
+  `a if c else (b if d else e)`, `(a if c else b) if d else e` and a `match` of the three have one type.
+
+Where the place states the type (an argument, a return, a typed head, a field), each branch is read for that type and made
+a value of it, so `takeNamed(Cat.make() if c else Dog.make())` passes either class to an interface parameter. An interface
+takes a number as the number it is: `show(id if c else 2.5)` passes the integer `id` or the float, and
+`show(amount if c else Level.high)` an `Amount` or a `Level`, where a variable holds one type for both, a float and an
+`Amount`.
+
+Branches that no one type holds, such as two unrelated aliases, two classes with no interface written beside them, a
+`String` beside an integer or `frozen with T` beside `T`, are refused naming both types: **E2028** at a conditional,
+**E3005** at a `match`, **E3059** at a `try`.
 
 ### Ranges
 
@@ -5240,7 +5266,7 @@ let points = match letterGrade 'convert'
 end 'convert'
 ```
 
-Every `gives` arm must produce the same type. `and fallthrough` is not allowed in a match expression, and
+The `gives` arms have [one type](#one-type-for-the-branches). `and fallthrough` is not allowed in a match expression, and
 a match expression is no target of `break`, since every arm must yield a value or leave: a `break` in an
 arm, bare or naming the expression's label, is **E2001** unless a loop or `match` statement inside the arm
 takes it. A labelled `break` may leave a loop or `match` statement around the expression
@@ -5461,9 +5487,12 @@ end 'read'
 let digit = try parseDigit(text) otherwise 0
 ```
 
-If the call throws, the expression takes the fallback value, which must have the call's result type. Where the call lends a
-place, as an element of an array, the expression lends the fallback too: a value made there lives until the block ends, and
-nothing can end it, so its type must be `Droppable` (**E3919**).
+If the call throws, the expression takes the fallback value, which has [one type](#one-type-for-the-branches) with the
+call's result. A plain integer literal outside the alias of the result is **E3005**, and a float beside an integer result,
+integers that are all computed beside a float result and an array beside a view result are **E3059**.
+
+Where the call lends a place, as an element of an array, the expression lends the fallback too: a value made there lives
+until the block ends, and nothing can end it, so its type must be `Droppable` (**E3919**).
 
 #### Ignore
 

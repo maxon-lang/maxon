@@ -415,7 +415,7 @@ let points = match letterGrade 'convert'
 end 'convert'
 ```
 
-Every `gives` arm must produce the same type. `and fallthrough` is not allowed in a match expression, and
+The `gives` arms have [one type](/docs/language/expressions/#one-type-for-the-branches). `and fallthrough` is not allowed in a match expression, and
 a match expression is no target of `break`, since every arm must yield a value or leave: a `break` in an
 arm, bare or naming the expression's label, is **E2001** unless a loop or `match` statement inside the arm
 takes it. A labelled `break` may leave a loop or `match` statement around the expression

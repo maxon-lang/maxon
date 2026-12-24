@@ -1,6 +1,6 @@
 // The cases of the door of a call that an 'async' starts (started.maxon) whose coroutine takes what its statement makes, so that
 // its promise may outlive the function that starts it: a fallback that a 'try' makes in the argument, an argument that a
-// parameter of an interface type takes, and a fallback that cannot be dropped, which is refused in every form.
+// parameter of an interface type takes, itself or as one of the values that an expression joins, and a fallback that cannot be dropped, which is refused in every form.
 
 // FallbackRead is how an argument reads what a 'try' gives, what its call lends or else its fallback.
 enum FallbackRead
@@ -186,7 +186,7 @@ function interfaceArgumentShape(mutates rng Rand, number Count) returns StartedS
 		end 'omitted'
 		shape.helpers.push(block("{kwFunction} {shown}(k Tag, s Stringable = {written}) {kwReturns} Tag", label: shown, body: ["{kwReturn} (digestText(s.toString()) + k mod digestModulus) mod digestModulus"]))
 	end 'defaulted' else 'written'
-		shape.helpers.push(block("{kwFunction} {shown}(s Stringable) {kwReturns} Tag", label: shown, body: ["{kwReturn} digestText(s.toString())"]))
+		shape.helpers.push(shownHelper(shown))
 	end 'written'
 	shape.churns = true
 	shape.facts = ", {given.rawValue}"
@@ -207,6 +207,77 @@ function interfaceArgumentShape(mutates rng Rand, number Count) returns StartedS
 	end 'made'
 	return shape
 end 'interfaceArgumentShape'
+
+// JoinedBy is the expression that joins the values of an argument that a parameter of an interface type takes.
+enum JoinedBy
+	tried = "a try"
+	triedTwice = "a try whose fallback is another"
+	triedChosen = "a try whose fallback is a conditional"
+	conditional = "a conditional"
+	matched = "a match"
+end 'JoinedBy'
+
+// JoinedGiven is a whole value that such an expression joins with others, of a type of its own.
+enum JoinedGiven
+	number = "a number"
+	enumCase = "a case of an enum"
+	literal = "a String literal"
+	text = "a String"
+	frozen = "a frozen value"
+	boxedRecord = "a record"
+	inlineRecord = "a record that its holder keeps in place"
+	constant = "a constant record"
+
+	function written(number Count) returns String
+		return match self 'given'
+			number gives "pick"
+			enumCase gives "Tint{number}.green"
+			literal gives quoted("a joined literal")
+			text gives made("joined")
+			frozen gives "{kwFreeze}(Dot{number}.make(pick))"
+			boxedRecord gives "Dot{number}.make(pick)"
+			inlineRecord gives "Spot{number}.make(pick, y: 6)"
+			constant gives "corner{number}"
+		end 'given'
+	end 'written'
+end 'JoinedGiven'
+
+// joinedArgumentShape gives the call one of two or three values, most often of types that join at nothing but the interface of
+// the parameter that only borrows it. The specs 'an-argument-taken-as-an-interface-value.of-values-that-a-try-joins' and
+// 'an-argument-taken-as-an-interface-value.of-values-that-a-conditional-or-a-match-joins' pin these.
+function joinedArgumentShape(mutates rng Rand, number Count) returns StartedShape
+	let by = chosen(rng, from: JoinedBy.allCases)
+	let first = chosen(rng, from: JoinedGiven.allCases)
+	let second = chosen(rng, from: JoinedGiven.allCases)
+	let third = chosen(rng, from: JoinedGiven.allCases)
+	let givesFirst = rng.chance(halfTheTime)
+	let givesSecond = rng.chance(halfTheTime)
+	let shown = "own{number}Shown"
+	let a = first.written(number)
+	let b = second.written(number)
+	let c = third.written(number)
+	let element = "[{a}].get({nameIndex(not givesFirst)})"
+	let choice = "pick {"<" if givesFirst else ">"} neverBelow"
+	let argument = match by 'by'
+		tried gives tried(element, fallback: b)
+		triedTwice gives tried(element, fallback: tried("[{b}].get({nameIndex(not givesSecond)})", fallback: c))
+		triedChosen gives tried(element, fallback: "({b} {kwIf} pick {"<" if givesSecond else ">"} neverBelow {kwElse} {c})")
+		conditional gives "{a} {kwIf} {choice} {kwElse} {b}"
+		matched gives block("{kwMatch} {choice} 'taken'", label: "taken", body: ["{kwTrue} {kwGives} {a}", "{kwFalse} {kwGives} {b}"]).joined(separator: "\n")
+	end 'by'
+	// A print holds no match, whose arms are lines of their own.
+	var shape = StartedShape.make("{shown}({argument})", reads: StartedGives.boundValue)
+	shape.helpers = stringableHelpers(number)
+	shape.helpers.push(shownHelper(shown))
+	shape.temporary = true
+	shape.churns = true
+	shape.facts = ", {by.rawValue} of {first.rawValue} and {second.rawValue}, {"the first" if givesFirst else "another"} is given"
+	return shape
+end 'joinedArgumentShape'
+
+function shownHelper(shown String) returns StringList
+	return block("{kwFunction} {shown}(s Stringable) {kwReturns} Tag", label: shown, body: ["{kwReturn} digestText(s.toString())"])
+end 'shownHelper'
 
 // stringableHelpers are the types that implement Stringable whose values a case gives: an enum, a record in a box, one that is
 // kept in place, a record that holds one of each, and a constant of one.

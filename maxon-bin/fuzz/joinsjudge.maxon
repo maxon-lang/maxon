@@ -1,0 +1,245 @@
+// The judges of the joins generator's programs (joins.maxon). No judge knows what a place should say of its values: each holds
+// what it says to what it says of the same values in another order, or in a call, and what a run prints to what was drawn.
+
+// JoinVerdict is what the check said of a placement: the type of what its place holds, or the codes and the messages of its
+// refusal, each sorted.
+export union JoinVerdict
+	accepted(shown String)
+	refused(codes String, text String)
+
+	export function isAccepted() returns bool
+		return match self 'verdict'
+			accepted(_) gives true
+			refused(_, _) gives false
+		end 'verdict'
+	end 'isAccepted'
+
+	// answer is what every order of one multiset in one place must say: that it is accepted, or the codes it is refused with.
+	function answer() returns String
+		return match self 'verdict'
+			accepted(_) gives "accepted"
+			refused(codes, _) gives "refused {codes}"
+		end 'verdict'
+	end 'answer'
+
+	// message is the type the place has, or what it is refused with.
+	function message() returns String
+		return match self 'verdict'
+			accepted(shown) gives shown.clone()
+			refused(_, text) gives text.clone()
+		end 'verdict'
+	end 'message'
+end 'JoinVerdict'
+
+export typealias JoinVerdicts = Array with JoinVerdict
+
+// JoinJudge is what a fault was found by.
+export enum JoinJudge
+	// value is a run that prints other than what was drawn, or in another order than it stands in.
+	value
+	// erased is a message that names a type no program writes.
+	erased
+	// verdict is two orders of one place that are not accepted alike or refused with one code.
+	verdict
+	// text is two orders of a pair of values whose refusal says other things.
+	text
+	// type is two orders of one place that give it two types.
+	type
+	// call is an array literal and a call of the same values that do not agree on whether they join, or on what.
+	call
+	// grouping is a match and conditionals in one another of the same values that do not.
+	grouping
+end 'JoinJudge'
+
+// JoinFault is one judge's finding: two placements of one container that it tells apart, or one where the fault is its own.
+export type JoinFault
+	export var judge as JoinJudge
+	export var container as JoinContainer
+	export var first as Count
+	export var second as Count
+	export var detail as String
+
+	export static function make(judge JoinJudge, container JoinContainer, first Count, second Count, consumes detail String) returns JoinFault
+		return JoinFault{judge: judge, container: container, first: first, second: second, detail: detail}
+	end 'make'
+end 'JoinFault'
+
+export typealias JoinFaults = Array with JoinFault
+
+// The messages that name the branches of a merge in the order they stand.
+let branchMarks = ["true branch is '", "incompatible types: '"]
+
+// The message of the call that a probe makes, whose type the placement's place gave.
+let probeRefusalStart = "argument type mismatch for 'x': expected 'Marker', got '"
+
+let erasedName = "erased"
+
+// joinProbedType is the type that a probe's refusal names, or none for any other message.
+export function joinProbedType(message String) returns Option with String
+	let rest = try message.cutPrefix(probeRefusalStart) otherwise return Option.none
+	let shown = try rest.cutSuffix("'") otherwise return Option.none
+	return Option.some(shown.clone())
+end 'joinProbedType'
+
+// joinRefusal is the refusal of the errors that the codes and the messages, one of each for each error, say.
+export function joinRefusal(codes StringList, messages StringList) returns JoinVerdict
+	return JoinVerdict.refused(sortedOnce(codes).joined(separator: " "), text: sortedOnce(messages).joined(separator: "; "))
+end 'joinRefusal'
+
+function sortedOnce(texts StringList) returns StringList
+	var once = StringList.create(0)
+	for text in texts 'texts'
+		if not once.contains(text) then once.push(text.clone())
+	end 'texts'
+	once.sort()
+	return once
+end 'sortedOnce'
+
+// namesSorted is the text with the names it quotes put in their sorted order, where it names the branches of a merge.
+function namesSorted(text String) returns String
+	if not branchMarks.containsWhere(function(mark String) gives containsText(text, needle: mark)) then return text.clone()
+	let pieces = text.split("'")
+	var names = StringList.create(0)
+	for (i, piece) in pieces.enumerated() 'pieces'
+		if i mod 2 == 1 then names.push(piece.clone())
+	end 'pieces'
+	names.sort()
+	var out = StringList.create(0)
+	for (i, piece) in pieces.enumerated() 'rebuilt'
+		out.push((try names.get((i / 2) as Count) otherwise panic("fuzz: a quote past the names")).clone() if i mod 2 == 1 else piece.clone())
+	end 'rebuilt'
+	return out.joined(separator: "'")
+end 'namesSorted'
+
+// joinSegments splits what a program of count placements printed at the line that each starts with, giving each its own part,
+// which is empty for one that the run did not reach.
+export function joinSegments(output String, count Count) returns StringList
+	var segments = StringList.create(0)
+	for _ in 0 upto count 'each'
+		segments.push("")
+	end 'each'
+	for part in output.split("== p") 'parts'
+		let pieces = part.split("\n")
+		let number = parsedCount(try pieces.get(0) otherwise "")
+		if not number.isSome() then continue 'parts'
+		let head = (try pieces.get(0) otherwise panic("fuzz: a part of no line")).byteLength()
+		if head == part.byteLength() then continue 'parts'
+		try segments.set(number.unwrap(), value: part.sliceBytes(head + 1, endPos: part.byteLength()).clone()) otherwise panic("fuzz: a run prints of a placement it has not")
+	end 'parts'
+	return segments
+end 'joinSegments'
+
+function parsedCount(text String) returns Option with Count
+	return Option.some(try Count.fromDigits(text) otherwise return Option.none)
+end 'parsedCount'
+
+// judgeJoinValues holds what each accepted placement printed to what was drawn. printed are the parts of the run's output,
+// one for each placement.
+export function judgeJoinValues(c JoinCase, placements JoinPlacements, verdicts JoinVerdicts, printed StringList) returns JoinFaults
+	var faults = JoinFaults.create(0)
+	for (at, placement) in placements.enumerated() 'placements'
+		if not (try verdicts.get(at as Count) otherwise panic("fuzz: a placement with no verdict")).isAccepted() then continue 'placements'
+		let wanted = joinExpected(c, placement: placement)
+		let got = try printed.get(at as Count) otherwise panic("fuzz: a placement with no output")
+		if got == wanted then continue 'placements'
+		faults.push(JoinFault.make(JoinJudge.value, container: placement.container, first: at as Count, second: at as Count, detail: "it prints:\n{got}where its values give:\n{wanted}"))
+	end 'placements'
+	return faults
+end 'judgeJoinValues'
+
+// judgeJoinVerdicts holds the verdicts of the placements to one another: of one container in its orders, and of the array
+// literal and the call, order by order. A container's later judges ask only where its earlier ones found nothing.
+export function judgeJoinVerdicts(c JoinCase, placements JoinPlacements, verdicts JoinVerdicts) returns JoinFaults
+	var faults = JoinFaults.create(0)
+	var settled = JoinContainers.create(0)
+	for container in JoinContainer.allCases 'containers'
+		var orders = project.CountList.create(0)
+		for (at, placement) in placements.enumerated() 'placements'
+			if placement.container == container then orders.push(at as Count)
+		end 'placements'
+		if orders.count() == 0 then continue 'containers'
+		let erased = erasedFault(container, orders: orders, verdicts: verdicts)
+		if erased.isSome() then faults.push(erased.clone().unwrap())
+		let fault = orderFault(c, container: container, orders: orders, placements: placements, verdicts: verdicts)
+		if fault.isSome() 'apart'
+			faults.push(fault.clone().unwrap())
+		end 'apart' else 'alike'
+			settled.push(container)
+		end 'alike'
+	end 'containers'
+	if c.typedAlone() and settled.contains(JoinContainer.array) and settled.contains(JoinContainer.call) 'compared'
+		let fault = formsFault(JoinJudge.call, one: JoinContainer.array, other: JoinContainer.call, placements: placements, verdicts: verdicts)
+		if fault.isSome() then faults.push(fault.clone().unwrap())
+	end 'compared'
+	for nested in JoinContainers from [JoinContainer.chained, JoinContainer.grouped] 'nested'
+		if not settled.contains(JoinContainer.matched) or not settled.contains(nested) then continue 'nested'
+		let fault = formsFault(JoinJudge.grouping, one: JoinContainer.matched, other: nested, placements: placements, verdicts: verdicts)
+		if fault.isSome() then faults.push(fault.clone().unwrap())
+	end 'nested'
+	return faults
+end 'judgeJoinVerdicts'
+
+function verdictAt(verdicts JoinVerdicts, at Count) returns borrowed JoinVerdict
+	return try verdicts.get(at) otherwise panic("fuzz: a placement with no verdict")
+end 'verdictAt'
+
+function erasedFault(container JoinContainer, orders project.CountList, verdicts JoinVerdicts) returns Option with JoinFault
+	for at in orders 'orders'
+		let message = verdictAt(verdicts, at: at).message()
+		if not containsText(message, needle: erasedName) then continue 'orders'
+		return Option.some(JoinFault.make(JoinJudge.erased, container: container, first: at, second: at, detail: "it says: {message}"))
+	end 'orders'
+	return Option.none
+end 'erasedFault'
+
+// orderFault is how two orders of one container are told apart, or none.
+function orderFault(c JoinCase, container JoinContainer, orders project.CountList, placements JoinPlacements, verdicts JoinVerdicts) returns Option with JoinFault
+	let first = try orders.get(0) otherwise panic("fuzz: a container with no order")
+	let one = verdictAt(verdicts, at: first)
+	for at in orders 'answers'
+		let other = verdictAt(verdicts, at: at)
+		if other.answer() != one.answer() then return Option.some(apart(JoinJudge.verdict, container: container, first: first, second: at, placements: placements, verdicts: verdicts))
+	end 'answers'
+	// A call's refusal lets the first argument stand and names where the other goes, which the order decides.
+	if not one.isAccepted() and container == JoinContainer.call then return Option.none
+	let judge = JoinJudge.type if one.isAccepted() else JoinJudge.text
+	for at in orders 'messages'
+		if namesSorted(verdictAt(verdicts, at: at).message()) != namesSorted(one.message()) then return Option.some(apart(judge, container: container, first: first, second: at, placements: placements, verdicts: verdicts))
+	end 'messages'
+	return Option.none
+end 'orderFault'
+
+function apart(judge JoinJudge, container JoinContainer, first Count, second Count, placements JoinPlacements, verdicts JoinVerdicts) returns JoinFault
+	let one = orderText(placements, at: first)
+	let other = orderText(placements, at: second)
+	let said = verdictAt(verdicts, at: first)
+	let told = verdictAt(verdicts, at: second)
+	return JoinFault.make(judge, container: container, first: first, second: second, detail: "the order {one} is {said.answer()}: {said.message()}\nthe order {other} is {told.answer()}: {told.message()}")
+end 'apart'
+
+function orderText(placements JoinPlacements, at Count) returns String
+	var parts = StringList.create(0)
+	for value in (try placements.get(at) otherwise panic("fuzz: no placement {at}")).order 'places'
+		parts.push("{value}")
+	end 'places'
+	return "({parts.joined(separator: " ")})"
+end 'orderText'
+
+// formsFault is how two forms of one place, one and other, are told apart by judge, or none: the array literal and the call, or
+// the match and conditionals in one another. Each container gives one answer and, where accepted, one type, so the first order
+// of each speaks for all.
+function formsFault(judge JoinJudge, one JoinContainer, other JoinContainer, placements JoinPlacements, verdicts JoinVerdicts) returns Option with JoinFault
+	let first = firstPlacementIn(placements, container: one)
+	let second = firstPlacementIn(placements, container: other)
+	let said = verdictAt(verdicts, at: first)
+	let told = verdictAt(verdicts, at: second)
+	if said.isAccepted() == told.isAccepted() and (not said.isAccepted() or said.message() == told.message()) then return Option.none
+	return Option.some(JoinFault.make(judge, container: one, first: first, second: second, detail: "{one.name} is {said.answer()}: {said.message()}\n{other.name} is {told.answer()}: {told.message()}"))
+end 'formsFault'
+
+function firstPlacementIn(placements JoinPlacements, container JoinContainer) returns Count
+	for (at, placement) in placements.enumerated() 'placements'
+		if placement.container == container then return at as Count
+	end 'placements'
+	panic("fuzz: no placement in {container.name}")
+end 'firstPlacementIn'

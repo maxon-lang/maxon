@@ -89,16 +89,31 @@ release's version as its heading when the release is cut.
   `try joined as Wide otherwise 0.0` into a `float(-1000.0 to 1000.0)` where `let joined = a if first else b`, `a` is an
   `int(0 to 10)` and `b` a `float(0.0 to 1.0)`. 0.7.0 compiled them.
   Fix: remove the `try` and its handler, or run `maxon fix`; remove the pattern that nothing matches.
-- An array or a map literal takes the type that all its values give, where 0.7.0 took the first one's and read each later
-  value as that. So a literal can have another type, and a use of the old one is `E3005`: `[1.5, price]` and
-  `[[1.5], [price]]` hold a `Price`, as with `price` first, where 0.7.0 gave `FullRangeFloat`; `[(amount, 7), (7, amount)]`
-  holds `(Amount, Amount)`; `[[1], [amount]]` holds `Array with Amount`; and a closure that states its parameters and no
-  result, after a function that returns an alias, gives what its body gives.
-  Fix: write the type with a typed head (`Prices from [1.5, price]`), or cast the value.
-- An enum with numbers beside integers that no alias names (`[5, 1, Level.low]`) is `E3005`.
-  Fix: give the literal its type with a typed head (`Amounts from [5, 1, Level.low]`).
-- A `let` above `i64.max` in a tuple of a literal that no place types, beside a value of an alias that admits it
-  (`[(big(), 1), (d, 1)]`), is `E2011`.
+- An array or a map literal, a conditional and a `match` take the type that all their values give, where 0.7.0 took the
+  first one's or joined them one pair at a time. So one can have another type, and a use of the old one is `E3005`:
+  `[1.5, price]` and `[[1.5], [price]]` hold a `Price`, as with `price` first, where 0.7.0 gave `FullRangeFloat`;
+  `[(amount, 7), (7, amount)]` holds `(Amount, Amount)`; `[[1], [amount]]` holds `Array with Amount`; `price if c else
+  amount`, and a `match` whose arms give `7`, `1.5` and `price`, are a `Price`, where 0.7.0 gave `FullRangeFloat`, so a
+  `var` that starts from one takes only a `Price`; `three() if c else sized()`, whose branches are of the typealiases
+  `FixedArray with 3 Amount` and `FixedArray with Amount`, is of the second, where 0.7.0 let it go as well into another
+  typealias of `FixedArray with Amount`, and so is a `match` or a `try` with its fallback of the two; and a closure that
+  states its parameters and no result, after a function that returns an alias, gives what its body gives.
+  Fix: write the type with a typed head (`Prices from [1.5, price]`), or cast the value
+  (`var v = (price if c else amount) as FullRangeFloat`).
+- Values of two aliases that share no ancestor have no one type whatever stands beside them: with `amount` and `other` of two
+  such aliases, `[amount, 500, other]` is `E3005`, a `match` whose arms give the three is `E3005`, and
+  `amount if a else (500 if b else other)` is `E2028`. So is a value that may be negative beside values of two subtypes of an
+  alias past `i64.max`, though it joins each by itself: `small if a else (slight if b else -1)`, with `small` and `slight` of
+  subtypes of an `int(0 to u64.max)`, is `E3005`. 0.7.0 joined them one pair at a time.
+  Fix: cast one to the other's alias (`other as Amount`), or each to one that holds them all.
+- An enum with numbers beside integers that no alias names is `E3005` in a literal, `[5, 1, Level.low]`, also in the tuples,
+  arrays and maps that it holds (`[(5, true), (Level.low, true)]`, `[[5], [Level.low]]`), and `E3059` in the tuple of a
+  `try`'s `otherwise` value beside a computed integer (`try pick((true, a + 1)) otherwise (true, Level.low)`).
+  Fix: give the literal its type with a typed head (`Amounts from [5, 1, Level.low]`), or take the number of the case
+  (`Level.low.rawValue`).
+- A `let` above `i64.max` in a tuple, an array or a map of a literal that no place types, beside a value of an alias that
+  admits it (`[(big(), 1), (d, 1)]`, `[[big()], [d]]`) or of a written number above `i64.max` (`[[9223372036854775808], [d]]`),
+  is `E2011`, and so is one in the tuple of a `try`'s `otherwise` value.
   Fix: give the `let` its type where it is made: `let d = 18446744073709551615 as Big`.
 - A value keeps the brand its header writes in places that dropped it, so a value of one typealias of a generic instance is
   `E3005` where another of the instance is wanted (with `typealias Ys = Array with Count` beside `Xs`): what an `await` gives

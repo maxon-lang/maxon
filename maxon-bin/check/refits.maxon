@@ -299,29 +299,6 @@ function noteMet(mutates c Checker, ms ast.ModuleState, node ast.NodeID)
 	c.metConstants.insert(ast.through(ms.tree(), e: node) as Count, value: true)
 end 'noteMet'
 
-// unbuiltJoinAdvice is what the refusal of a join says of a value that cannot be made at the joined type.
-let unbuiltJoinAdvice = "; only a literal, or a let bound to one, is built as the joined type: any other value keeps its element type, so give every value one written type, as 'Alias from [...]' does"
-
-// builtJoined makes each of values, which a conditional, a match or a try give where they join, at joined, the type the join
-// gave them, and refuses the join where one cannot be made there. It is at off, in the words of clash. Arrays of bare numbers
-// of different ranges join (joinBareColumns), and an array holds its elements as wide as its own type says, so a value left
-// at its own type would be read at the wrong width.
-function builtJoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, values ast.NodeIDList, joined ast.TypeID, off diag.U32, clash Clash, mutates errs diag.ErrorList) returns bool
-	// Building a value types it anew, and a refusal names each as it was.
-	var types = ast.TypeIDList.create(0)
-	for value in values 'given'
-		types.push(ast.nodeType(c.typing, node: value))
-	end 'given'
-	for i in 0 upto values.count() 'each'
-		let mark = errs.count()
-		noteConformedBrand(c, p: p, ms: ms, value: values.get(i), joined: joined)
-		if builtAs(c, p: p, ms: ms, node: values.get(i), joined: joined, off: off, errs: errs) then continue 'each'
-		if errs.count() == mark then failUnbuilt(c, p: p, ms: ms, types: types, unbuilt: i, off: off, clash: clash, errs: errs)
-		return false
-	end 'each'
-	return true
-end 'builtJoined'
-
 // builtAs makes the value at node, one of a join, at joined, and gives whether it could: a literal is typed as joined, which
 // it is built as, so is each value of a conditional or a match, and a constant is built again (refitConstant). A value of
 // any other kind was made as its own type and can be no other. A probe checks the shape of every arm without changing
@@ -358,21 +335,6 @@ function widensColumn(p ast.Project, ms ast.ModuleState, t ast.TypeID, joined as
 	if not joinsBareColumns(p, ms: ms, a: t, b: joined) then return false
 	return not ast.sameType(ms.types, reads: p.types, a: ast.typeArgAt(ms.types, reads: p.types, t: t, index: 0), b: ast.typeArgAt(ms.types, reads: p.types, t: joined, index: 0))
 end 'widensColumn'
-
-// failUnbuilt refuses the join of values of types, of which the one at unbuilt cannot be made at the joined type, naming it
-// beside the first other whose elements differ from its own, in the order written.
-function failUnbuilt(mutates c Checker, p ast.Project, ms ast.ModuleState, types ast.TypeIDList, unbuilt Count, off diag.U32, clash Clash, mutates errs diag.ErrorList)
-	let own = try types.get(unbuilt) otherwise panic("check: a join has no value {unbuilt}")
-	for i in 0 upto types.count() 'each'
-		let other = types.get(i)
-		if not widensColumn(p, ms: ms, t: own, joined: other) then continue 'each'
-		let first = other if i < unbuilt else own
-		let second = own if i < unbuilt else other
-		failJoin(c, p: p, ms: ms, off: off, clash: clash, a: first, b: second, errs: errs, advice: unbuiltJoinAdvice)
-		return
-	end 'each'
-	panic("check: a join widens a value past every value it joins")
-end 'failUnbuilt'
 
 // readsReceiver is whether the name finds one instance method for a value of type t, which takes its receiver as a let.
 function readsReceiver(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, t ast.TypeID, name String) returns bool

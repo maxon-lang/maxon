@@ -4407,6 +4407,1076 @@ told row 3 on the heap
 told row 3 on the heap
 ```
 
+<!-- test: an-argument-taken-as-an-interface-value.of-values-that-a-try-joins -->
+A try whose values are of types that join at nothing but the interface, whatever each borrows: an element of a temporary, a value made there, a number, a String literal, a constant, a frozen value, a record that its holder keeps in place, and another try. The promises are returned, stored, pushed past their function, made in a loop and cancelled.
+```maxon
+interface Named
+	function name() returns String
+end 'Named'
+
+type Cat implements Named
+	export var label as String
+
+	static function make(n Count) returns Self
+		return Self{label: "cat {n} on the heap"}
+	end 'make'
+
+	function name() returns String
+		return self.label.clone()
+	end 'name'
+end 'Cat'
+
+type Dog implements Named
+	export var label as String
+
+	static function make(n Count) returns Self
+		return Self{label: "dog {n} on the heap"}
+	end 'make'
+
+	function name() returns String
+		return self.label.clone()
+	end 'name'
+end 'Dog'
+
+type Point implements Named
+	export var x as Count
+	export var y as Count
+
+	static function make(x Count, y Count) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+
+	function name() returns String
+		return "({self.x}, {self.y})"
+	end 'name'
+end 'Point'
+
+type Line
+	export var start as Point
+	export var cat as Cat
+
+	static function make(n Count) returns Self
+		return Self{start: Point.make(n, y: 7), cat: Cat.make(n)}
+	end 'make'
+end 'Line'
+
+enum Color implements Named
+	red
+	green
+
+	function name() returns String
+		return "color {self.name}"
+	end 'name'
+end 'Color'
+
+extension String implements Named
+	function name() returns String
+		return "text '{self}'"
+	end 'name'
+end 'String'
+
+extension int implements Named
+	function name() returns String
+		return "number {self}"
+	end 'name'
+end 'int'
+
+typealias FrozenCat = frozen with Cat
+typealias Cats = Array with Cat
+typealias Dogs = Array with Dog
+typealias Points = Array with Point
+typealias Colors = Array with Color
+typealias Texts = Array with String
+typealias FrozenCats = Array with FrozenCat
+typealias Nameds = Array with Named
+typealias Jobs = Array with Promise with String
+
+type Held
+	export var job as Promise with String
+
+	static function make(consumes job Promise with String) returns Self
+		return Self{job: job}
+	end 'make'
+
+	function ended(consumes self) returns String
+		return await self.job
+	end 'ended'
+end 'Held'
+
+let corner = Point.make(8, y: 9)
+
+function cats() returns Cats
+	return [Cat.make(1)]
+end 'cats'
+
+function dogs() returns Dogs
+	return [Dog.make(2)]
+end 'dogs'
+
+function points() returns Points
+	return [Point.make(1, y: 2)]
+end 'points'
+
+function colors() returns Colors
+	return [Color.red]
+end 'colors'
+
+function texts() returns Texts
+	return ["a text {1}"]
+end 'texts'
+
+function frozenCats() returns FrozenCats
+	return [freeze(Cat.make(3))]
+end 'frozenCats'
+
+function nameds() returns Nameds
+	var out = Nameds.create(0)
+	out.push(Cat.make(4))
+	return out
+end 'nameds'
+
+function shown(n Named) returns String
+	return "shown {n.name()}"
+end 'shown'
+
+function returned(at Count) returns Promise with String
+	return async shown(try cats().get(at) otherwise Dog.make(5))
+end 'returned'
+
+function stored(at Count) returns Held
+	return Held.make(async shown(try points().get(at) otherwise "stored for {at}"))
+end 'stored'
+
+function plain(at Count, mutates out Texts)
+	out.push(shown(try cats().get(at) otherwise Dog.make(5)))
+	out.push(shown(try cats().get(at) otherwise Color.green))
+	out.push(shown(try cats().get(at) otherwise at))
+	out.push(shown(try cats().get(at) otherwise "a literal"))
+	out.push(shown(try cats().get(at) otherwise "made for {at}"))
+	out.push(shown(try cats().get(at) otherwise freeze(Dog.make(6))))
+	out.push(shown(try cats().get(at) otherwise Point.make(at, y: 4)))
+	out.push(shown(try cats().get(at) otherwise corner))
+	out.push(shown(try cats().get(at) otherwise Line.make(at).start))
+	out.push(shown(try points().get(at) otherwise Line.make(at).cat))
+	out.push(shown(try colors().get(at) otherwise Cat.make(7)))
+	out.push(shown(try colors().get(at) otherwise at))
+	out.push(shown(try texts().get(at) otherwise Cat.make(7)))
+	out.push(shown(try frozenCats().get(at) otherwise Dog.make(8)))
+	out.push(shown(try nameds().get(at) otherwise "a literal"))
+	out.push(shown(try nameds().get(at) otherwise corner))
+	out.push(shown(try nameds().get(at) otherwise Color.green))
+	out.push(shown(try cats().get(at) otherwise try dogs().get(at) otherwise Point.make(9, y: at)))
+	out.push(shown(try cats().get(at) otherwise try points().get(0) otherwise Color.red))
+end 'plain'
+
+function start(at Count, mutates jobs Jobs)
+	jobs.push(async shown(try cats().get(at) otherwise Dog.make(5)))
+	jobs.push(async shown(try cats().get(at) otherwise Color.green))
+	jobs.push(async shown(try cats().get(at) otherwise at))
+	jobs.push(async shown(try cats().get(at) otherwise "a literal"))
+	jobs.push(async shown(try cats().get(at) otherwise "made for {at}"))
+	jobs.push(async shown(try cats().get(at) otherwise freeze(Dog.make(6))))
+	jobs.push(async shown(try cats().get(at) otherwise Point.make(at, y: 4)))
+	jobs.push(async shown(try cats().get(at) otherwise corner))
+	jobs.push(async shown(try cats().get(at) otherwise Line.make(at).start))
+	jobs.push(async shown(try points().get(at) otherwise Line.make(at).cat))
+	jobs.push(async shown(try colors().get(at) otherwise Cat.make(7)))
+	jobs.push(async shown(try colors().get(at) otherwise at))
+	jobs.push(async shown(try texts().get(at) otherwise Cat.make(7)))
+	jobs.push(async shown(try frozenCats().get(at) otherwise Dog.make(8)))
+	jobs.push(async shown(try nameds().get(at) otherwise "a literal"))
+	jobs.push(async shown(try nameds().get(at) otherwise corner))
+	jobs.push(async shown(try nameds().get(at) otherwise Color.green))
+	jobs.push(async shown(try cats().get(at) otherwise try dogs().get(at) otherwise Point.make(9, y: at)))
+	jobs.push(async shown(try cats().get(at) otherwise try points().get(0) otherwise Color.red))
+end 'start'
+
+function loops(mutates jobs Jobs)
+	for i in 0 upto 6 'loop'
+		jobs.push(async shown(try points().get(i mod 2) otherwise Dog.make(i)))
+	end 'loop'
+end 'loops'
+
+function main() returns ExitCode
+	for at in [8 as Count, 0] 'at'
+		print("{shown(try cats().get(at) otherwise Dog.make(5))}\n")
+		print("{await returned(at)}\n")
+		returned(at).cancel()
+		print("{shown(try points().get(at) otherwise "stored for {at}")}\n")
+		print("{stored(at).ended()}\n")
+		var lines = Texts.create(0)
+		var jobs = Jobs.create(0)
+		plain(at, out: lines)
+		start(at, jobs: jobs)
+		for line in lines 'lines'
+			print("{line}\n")
+			print("{await try jobs.remove(0) otherwise panic("a job for each line")}\n")
+		end 'lines'
+		start(at, jobs: jobs)
+		while jobs.count() > 0 'cancelled'
+			jobs.pop().cancel()
+		end 'cancelled'
+	end 'at'
+	var jobs = Jobs.create(0)
+	loops(jobs)
+	for i in 0 upto 6 'loop'
+		print("{shown(try points().get(i mod 2) otherwise Dog.make(i))}\n")
+		print("{await try jobs.remove(0) otherwise panic("a job for each pass")}\n")
+	end 'loop'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+shown dog 5 on the heap
+shown dog 5 on the heap
+shown text 'stored for 8'
+shown text 'stored for 8'
+shown dog 5 on the heap
+shown dog 5 on the heap
+shown color green
+shown color green
+shown number 8
+shown number 8
+shown text 'a literal'
+shown text 'a literal'
+shown text 'made for 8'
+shown text 'made for 8'
+shown dog 6 on the heap
+shown dog 6 on the heap
+shown (8, 4)
+shown (8, 4)
+shown (8, 9)
+shown (8, 9)
+shown (8, 7)
+shown (8, 7)
+shown cat 8 on the heap
+shown cat 8 on the heap
+shown cat 7 on the heap
+shown cat 7 on the heap
+shown number 8
+shown number 8
+shown cat 7 on the heap
+shown cat 7 on the heap
+shown dog 8 on the heap
+shown dog 8 on the heap
+shown text 'a literal'
+shown text 'a literal'
+shown (8, 9)
+shown (8, 9)
+shown color green
+shown color green
+shown (9, 8)
+shown (9, 8)
+shown (1, 2)
+shown (1, 2)
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown (1, 2)
+shown (1, 2)
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown (1, 2)
+shown (1, 2)
+shown color red
+shown color red
+shown color red
+shown color red
+shown text 'a text 1'
+shown text 'a text 1'
+shown cat 3 on the heap
+shown cat 3 on the heap
+shown cat 4 on the heap
+shown cat 4 on the heap
+shown cat 4 on the heap
+shown cat 4 on the heap
+shown cat 4 on the heap
+shown cat 4 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown (1, 2)
+shown (1, 2)
+shown dog 1 on the heap
+shown dog 1 on the heap
+shown (1, 2)
+shown (1, 2)
+shown dog 3 on the heap
+shown dog 3 on the heap
+shown (1, 2)
+shown (1, 2)
+shown dog 5 on the heap
+shown dog 5 on the heap
+```
+
+<!-- test: an-argument-taken-as-an-interface-value.of-values-that-a-conditional-or-a-match-joins -->
+A conditional and a match of such types, alone, one in another, and as the fallback of a try, in promises pushed past their function and cancelled.
+```maxon
+interface Named
+	function name() returns String
+end 'Named'
+
+type Cat implements Named
+	export var label as String
+
+	static function make(n Count) returns Self
+		return Self{label: "cat {n} on the heap"}
+	end 'make'
+
+	function name() returns String
+		return self.label.clone()
+	end 'name'
+end 'Cat'
+
+type Dog implements Named
+	export var label as String
+
+	static function make(n Count) returns Self
+		return Self{label: "dog {n} on the heap"}
+	end 'make'
+
+	function name() returns String
+		return self.label.clone()
+	end 'name'
+end 'Dog'
+
+type Point implements Named
+	export var x as Count
+	export var y as Count
+
+	static function make(x Count, y Count) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+
+	function name() returns String
+		return "({self.x}, {self.y})"
+	end 'name'
+end 'Point'
+
+enum Color implements Named
+	red
+	green
+
+	function name() returns String
+		return "color {self.name}"
+	end 'name'
+end 'Color'
+
+extension String implements Named
+	function name() returns String
+		return "text '{self}'"
+	end 'name'
+end 'String'
+
+extension int implements Named
+	function name() returns String
+		return "number {self}"
+	end 'name'
+end 'int'
+
+typealias Cats = Array with Cat
+typealias Points = Array with Point
+typealias Texts = Array with String
+typealias Jobs = Array with Promise with String
+
+let corner = Point.make(8, y: 9)
+
+function cats() returns Cats
+	return [Cat.make(1)]
+end 'cats'
+
+function points() returns Points
+	return [Point.make(1, y: 2)]
+end 'points'
+
+function shown(n Named) returns String
+	return "shown {n.name()}"
+end 'shown'
+
+function plain(at Count, c bool, mutates out Texts)
+	out.push(shown(Color.green if c else at))
+	out.push(shown("a literal" if c else Cat.make(9)))
+	out.push(shown(freeze(Dog.make(6)) if c else Cat.make(9)))
+	out.push(shown(Point.make(at, y: 5) if c else corner))
+	out.push(shown(Point.make(at, y: 5) if c else at))
+	out.push(shown(corner if c else "made for {at}"))
+	out.push(shown(Cat.make(1) if c else Dog.make(2) if at > 0 else Color.red))
+	out.push(shown(try cats().get(at) otherwise (Color.green if c else at)))
+	out.push(shown(try cats().get(at) otherwise (corner if c else "a literal")))
+	out.push(shown(try points().get(at) otherwise (freeze(Dog.make(6)) if c else Cat.make(3))))
+	out.push(shown(match c 'arm'
+		true gives Color.red
+		false gives at
+	end 'arm'))
+	out.push(shown(match c 'arm'
+		true gives "a literal"
+		false gives Point.make(at, y: 6)
+	end 'arm'))
+	out.push(shown(match c 'arm'
+		true gives freeze(Cat.make(4))
+		false gives Dog.make(4)
+	end 'arm'))
+	out.push(shown(try points().get(at) otherwise match c 'arm'
+		true gives Dog.make(4)
+		false gives at
+	end 'arm'))
+end 'plain'
+
+function start(at Count, c bool, mutates jobs Jobs)
+	jobs.push(async shown(Color.green if c else at))
+	jobs.push(async shown("a literal" if c else Cat.make(9)))
+	jobs.push(async shown(freeze(Dog.make(6)) if c else Cat.make(9)))
+	jobs.push(async shown(Point.make(at, y: 5) if c else corner))
+	jobs.push(async shown(Point.make(at, y: 5) if c else at))
+	jobs.push(async shown(corner if c else "made for {at}"))
+	jobs.push(async shown(Cat.make(1) if c else Dog.make(2) if at > 0 else Color.red))
+	jobs.push(async shown(try cats().get(at) otherwise (Color.green if c else at)))
+	jobs.push(async shown(try cats().get(at) otherwise (corner if c else "a literal")))
+	jobs.push(async shown(try points().get(at) otherwise (freeze(Dog.make(6)) if c else Cat.make(3))))
+	jobs.push(async shown(match c 'arm'
+		true gives Color.red
+		false gives at
+	end 'arm'))
+	jobs.push(async shown(match c 'arm'
+		true gives "a literal"
+		false gives Point.make(at, y: 6)
+	end 'arm'))
+	jobs.push(async shown(match c 'arm'
+		true gives freeze(Cat.make(4))
+		false gives Dog.make(4)
+	end 'arm'))
+	jobs.push(async shown(try points().get(at) otherwise match c 'arm'
+		true gives Dog.make(4)
+		false gives at
+	end 'arm'))
+end 'start'
+
+function main() returns ExitCode
+	for at in [8 as Count, 0] 'at'
+		for c in [true, false] 'c'
+			var lines = Texts.create(0)
+			var jobs = Jobs.create(0)
+			plain(at, c: c, out: lines)
+			start(at, c: c, jobs: jobs)
+			for line in lines 'lines'
+				print("{line}\n")
+				print("{await try jobs.remove(0) otherwise panic("a job for each line")}\n")
+			end 'lines'
+			start(at, c: c, jobs: jobs)
+			while jobs.count() > 0 'cancelled'
+				jobs.pop().cancel()
+			end 'cancelled'
+		end 'c'
+	end 'at'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+shown color green
+shown color green
+shown text 'a literal'
+shown text 'a literal'
+shown dog 6 on the heap
+shown dog 6 on the heap
+shown (8, 5)
+shown (8, 5)
+shown (8, 5)
+shown (8, 5)
+shown (8, 9)
+shown (8, 9)
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown color green
+shown color green
+shown (8, 9)
+shown (8, 9)
+shown dog 6 on the heap
+shown dog 6 on the heap
+shown color red
+shown color red
+shown text 'a literal'
+shown text 'a literal'
+shown cat 4 on the heap
+shown cat 4 on the heap
+shown dog 4 on the heap
+shown dog 4 on the heap
+shown number 8
+shown number 8
+shown cat 9 on the heap
+shown cat 9 on the heap
+shown cat 9 on the heap
+shown cat 9 on the heap
+shown (8, 9)
+shown (8, 9)
+shown number 8
+shown number 8
+shown text 'made for 8'
+shown text 'made for 8'
+shown dog 2 on the heap
+shown dog 2 on the heap
+shown number 8
+shown number 8
+shown text 'a literal'
+shown text 'a literal'
+shown cat 3 on the heap
+shown cat 3 on the heap
+shown number 8
+shown number 8
+shown (8, 6)
+shown (8, 6)
+shown dog 4 on the heap
+shown dog 4 on the heap
+shown number 8
+shown number 8
+shown color green
+shown color green
+shown text 'a literal'
+shown text 'a literal'
+shown dog 6 on the heap
+shown dog 6 on the heap
+shown (0, 5)
+shown (0, 5)
+shown (0, 5)
+shown (0, 5)
+shown (8, 9)
+shown (8, 9)
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown (1, 2)
+shown (1, 2)
+shown color red
+shown color red
+shown text 'a literal'
+shown text 'a literal'
+shown cat 4 on the heap
+shown cat 4 on the heap
+shown (1, 2)
+shown (1, 2)
+shown number 0
+shown number 0
+shown cat 9 on the heap
+shown cat 9 on the heap
+shown cat 9 on the heap
+shown cat 9 on the heap
+shown (8, 9)
+shown (8, 9)
+shown number 0
+shown number 0
+shown text 'made for 0'
+shown text 'made for 0'
+shown color red
+shown color red
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown cat 1 on the heap
+shown (1, 2)
+shown (1, 2)
+shown number 0
+shown number 0
+shown (0, 6)
+shown (0, 6)
+shown dog 4 on the heap
+shown dog 4 on the heap
+shown (1, 2)
+shown (1, 2)
+```
+
+<!-- test: an-argument-taken-as-an-interface-value.of-joined-values-that-the-result-lies-in -->
+The box is in the frame that starts the coroutine, which the promise never leaves, whichever value the try gives. A number that the call lends is read as a value, so its promise may leave.
+```maxon
+interface Named
+	function name() returns String
+	function weight() returns borrowed Count
+end 'Named'
+
+type Row implements Named
+	export var label as String
+	export var n as Count
+
+	static function make(n Count) returns Self
+		return Self{label: "row {n} on the heap", n: n}
+	end 'make'
+
+	export function name() returns String
+		return self.label.clone()
+	end 'name'
+
+	export function weight() returns borrowed Count
+		return self.n
+	end 'weight'
+end 'Row'
+
+type Point implements Named
+	export var x as Count
+	export var y as Count
+
+	static function make(x Count, y Count) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+
+	export function name() returns String
+		return "({self.x}, {self.y})"
+	end 'name'
+
+	export function weight() returns borrowed Count
+		return self.x
+	end 'weight'
+end 'Point'
+
+enum Color implements Named
+	red
+	green
+
+	export function name() returns String
+		return "color {self.name}"
+	end 'name'
+
+	export function weight() returns borrowed Count
+		return 1
+	end 'weight'
+end 'Color'
+
+typealias Rows = Array with Row
+typealias Points = Array with Point
+
+function same(n Named) returns borrowed Named
+	Scheduler.yield()
+	return n
+end 'same'
+
+function weightOf(n Named) returns borrowed Count
+	return n.weight()
+end 'weightOf'
+
+function weighed(at Count) returns Promise with Count
+	return async weightOf(try [Row.make(3)].get(at) otherwise Point.make(4, y: 5))
+end 'weighed'
+
+function run(rows Rows, points Points, at Count)
+	print("{same(try rows.get(at) otherwise Point.make(6, y: 7)).name()}\n")
+	let row = async same(try rows.get(at) otherwise Point.make(6, y: 7))
+	let kept = await row
+	print("{(await async same(try points.get(at) otherwise Row.make(5))).name()}\n")
+	print("{kept.name()}\n")
+	let other = async same(try points.get(at) otherwise try rows.get(at) otherwise Color.green)
+	print("{same(try points.get(at) otherwise try rows.get(at) otherwise Color.green).name()}\n")
+	print("{(await other).name()}\n")
+end 'run'
+
+function main() returns ExitCode
+	let rows = [Row.make(1)]
+	let points = [Point.make(1, y: 2)]
+	for at in [8 as Count, 0] 'at'
+		run(rows, points: points, at: at)
+		print("{weightOf(try [Row.make(3)].get(at) otherwise Point.make(4, y: 5))}\n")
+		print("{await weighed(at)}\n")
+	end 'at'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+(6, 7)
+row 5 on the heap
+(6, 7)
+color green
+color green
+4
+4
+row 1 on the heap
+(1, 2)
+row 1 on the heap
+(1, 2)
+(1, 2)
+3
+3
+```
+
+<!-- test: an-argument-taken-as-an-interface-value.of-joined-values-by-each-kind-of-call -->
+A method with two such arguments, a static function, a function value, a default and generic code, and a call whose later argument fails once the first has made its box.
+```maxon
+interface Named
+	function name() returns String
+end 'Named'
+
+type Cat implements Named
+	export var label as String
+
+	static function make(n Count) returns Self
+		return Self{label: "cat {n} on the heap"}
+	end 'make'
+
+	function name() returns String
+		return self.label.clone()
+	end 'name'
+end 'Cat'
+
+type Dog implements Named
+	export var label as String
+
+	static function make(n Count) returns Self
+		return Self{label: "dog {n} on the heap"}
+	end 'make'
+
+	function name() returns String
+		return self.label.clone()
+	end 'name'
+end 'Dog'
+
+type Point implements Named
+	export var x as Count
+	export var y as Count
+
+	static function make(x Count, y Count) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+
+	function name() returns String
+		return "({self.x}, {self.y})"
+	end 'name'
+end 'Point'
+
+type Teller
+	export var tag as String
+
+	static function make() returns Self
+		return Self{tag: "teller"}
+	end 'make'
+
+	function tells(n Named, m Named) returns String
+		return "{self.tag} tells {n.name()} and {m.name()}"
+	end 'tells'
+
+	static function told(n Named) returns String
+		return "told {n.name()}"
+	end 'told'
+end 'Teller'
+
+type Source uses T where T implements Named and Droppable and Copyable
+	var seed as T
+
+	typealias Items = Array with T
+
+	static function make(consumes seed T) returns Self
+		return Self{seed: seed}
+	end 'make'
+
+	function items() returns Items
+		var out = Items.create(0)
+		out.push(self.seed.clone())
+		return out
+	end 'items'
+
+	function plain(at Count) returns String
+		return Teller.told(try self.items().get(at) otherwise Dog.make(6))
+	end 'plain'
+
+	function started(at Count) returns Promise with String
+		return async Teller.told(try self.items().get(at) otherwise Dog.make(6))
+	end 'started'
+end 'Source'
+
+typealias Cats = Array with Cat
+typealias Points = Array with Point
+typealias CatSource = Source with Cat
+typealias PointSource = Source with Point
+
+function cats() returns Cats
+	return [Cat.make(1)]
+end 'cats'
+
+function points() returns Points
+	return [Point.make(1, y: 2)]
+end 'points'
+
+function besides(k Count, n Named = try cats().get(5) otherwise Point.make(3, y: 4)) returns String
+	return "{k} beside {n.name()}"
+end 'besides'
+
+function counted(n Named, k Count) returns String
+	return "{n.name()} and {k}"
+end 'counted'
+
+function even(k Count) returns Count throws ArrayError
+	if k mod 2 == 1 then throw ArrayError.emptySlot
+	return k
+end 'even'
+
+function ofAMethod(at Count) returns Promise with String
+	return async Teller.make().tells(try cats().get(at) otherwise Dog.make(5), m: try points().get(at) otherwise Cat.make(6))
+end 'ofAMethod'
+
+function ofAStatic(at Count) returns Promise with String
+	return async Teller.told(try points().get(at) otherwise Dog.make(5))
+end 'ofAStatic'
+
+function ofAFunctionValue(at Count)
+	let call = function(n Named) gives "called with {n.name()}"
+	print("{call(try points().get(at) otherwise Dog.make(5))}\n")
+	let p = async call(try points().get(at) otherwise Dog.make(5))
+	print("{await p}\n")
+end 'ofAFunctionValue'
+
+function ofADefault(at Count)
+	print("{besides(at)}\n")
+	let p = async besides(at)
+	print("{await p}\n")
+end 'ofADefault'
+
+function besideOneThatFails()
+	for i in 0 upto 4 'loop'
+		print("{counted(try points().get(i) otherwise Dog.make(i), k: try even(i) otherwise continue)}\n")
+		let p = async counted(try points().get(i) otherwise Dog.make(i), k: try even(i) otherwise continue)
+		print("{await p}\n")
+	end 'loop'
+end 'besideOneThatFails'
+
+function main() returns ExitCode
+	let source = CatSource.make(Cat.make(3))
+	let inPlace = PointSource.make(Point.make(3, y: 3))
+	for at in [8 as Count, 0] 'at'
+		print("{Teller.make().tells(try cats().get(at) otherwise Dog.make(5), m: try points().get(at) otherwise Cat.make(6))}\n")
+		print("{await ofAMethod(at)}\n")
+		print("{Teller.told(try points().get(at) otherwise Dog.make(5))}\n")
+		print("{await ofAStatic(at)}\n")
+		ofAFunctionValue(at)
+		ofADefault(at)
+		print("{source.plain(at)}\n")
+		print("{await source.started(at)}\n")
+		print("{inPlace.plain(at)}\n")
+		print("{await inPlace.started(at)}\n")
+		inPlace.started(at).cancel()
+	end 'at'
+	besideOneThatFails()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+teller tells dog 5 on the heap and cat 6 on the heap
+teller tells dog 5 on the heap and cat 6 on the heap
+told dog 5 on the heap
+told dog 5 on the heap
+called with dog 5 on the heap
+called with dog 5 on the heap
+8 beside (3, 4)
+8 beside (3, 4)
+told dog 6 on the heap
+told dog 6 on the heap
+told dog 6 on the heap
+told dog 6 on the heap
+teller tells cat 1 on the heap and (1, 2)
+teller tells cat 1 on the heap and (1, 2)
+told (1, 2)
+told (1, 2)
+called with (1, 2)
+called with (1, 2)
+0 beside (3, 4)
+0 beside (3, 4)
+told cat 3 on the heap
+told cat 3 on the heap
+told (3, 3)
+told (3, 3)
+(1, 2) and 0
+(1, 2) and 0
+dog 2 on the heap and 2
+dog 2 on the heap and 2
+```
+
+<!-- test: an-argument-taken-as-an-interface-value.of-values-with-a-type-of-their-own -->
+Values that join at a type of their own go into the interface as that type, once, whether a conditional, a match or a try joins them. A branch written `as` the interface is boxed by itself, and so is each where one would be another kind of number at the join, an enum beside an integer say, where one is a literal that the join would build as another type, or where they are of two typealiases of one instance.
+```maxon
+interface Named
+	function name() returns String
+end 'Named'
+
+typealias Amount = int(0 to 100)
+
+enum Level implements Named
+	low = 1
+	high = 3
+
+	function name() returns String
+		return "level {self.name}"
+	end 'name'
+end 'Level'
+
+extension int implements Named
+	function name() returns String
+		return "number {self}"
+	end 'name'
+end 'int'
+
+type Counter uses T
+	var n as Amount
+
+	static function make(n Amount) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Counter'
+
+extension Counter implements Named
+	function name() returns String
+		return "counter {self.n}"
+	end 'name'
+end 'Counter'
+
+extension String implements Named
+	function name() returns String
+		return "text '{self}'"
+	end 'name'
+end 'String'
+
+extension Array implements Named where Element implements Droppable
+	function name() returns String
+		return "array of {count()}"
+	end 'name'
+end 'Array'
+
+typealias Amounts = Array with Amount
+typealias Wins = Counter with Amount
+typealias Losses = Counter with Amount
+typealias Levels = Array with Level
+
+function amount() returns Amount
+	return 5
+end 'amount'
+
+function shown(n Named) returns String
+	return "shown {n.name()}"
+end 'shown'
+
+function conditional(first bool) returns Promise with String
+	return async shown(amount() if first else Level.high)
+end 'conditional'
+
+function matched(first bool) returns Promise with String
+	return async shown(match first 'first'
+		true gives amount()
+		false gives Level.high
+	end 'first')
+end 'matched'
+
+function tried(first bool) returns Promise with String
+	return async shown(try [amount()].get(0 if first else 8) otherwise Level.high)
+end 'tried'
+
+function ofOneType(first bool) returns Promise with String
+	return async shown(try [Level.low].get(0 if first else 8) otherwise Level.high)
+end 'ofOneType'
+
+function boxedThere(first bool) returns Promise with String
+	return async shown(amount() if first else Level.high as Named)
+end 'boxedThere'
+
+function asWritten(first bool) returns Promise with String
+	return async shown(["a", "b"] if first else [amount()])
+end 'asWritten'
+
+function ofTwoBrands(first bool) returns Promise with String
+	return async shown(Wins.make(1) if first else Losses.make(2))
+end 'ofTwoBrands'
+
+function chosenText(at Count) returns Promise with String
+	return async shown(try [amount()].get(at) otherwise ("a" if at > 5 else "b"))
+end 'chosenText'
+
+function main() returns ExitCode
+	for first in [true, false] 'first'
+		let joined = amount() if first else Level.high
+		print("{shown(joined)}\n")
+		print("{shown(amount() if first else Level.high)}\n")
+		print("{await conditional(first)}\n")
+		print("{await matched(first)}\n")
+		print("{shown(try [amount()].get(0 if first else 8) otherwise Level.high)}\n")
+		print("{await tried(first)}\n")
+		print("{shown(try [Level.low].get(0 if first else 8) otherwise Level.high)}\n")
+		print("{await ofOneType(first)}\n")
+		print("{shown(amount() if first else Level.high as Named)}\n")
+		print("{await boxedThere(first)}\n")
+		print("{shown(["a", "b"] if first else [amount()])}\n")
+		print("{await asWritten(first)}\n")
+		print("{shown(Wins.make(1) if first else Losses.make(2))}\n")
+		print("{await ofTwoBrands(first)}\n")
+	end 'first'
+	for at in [8 as Count, 3, 0] 'at'
+		print("{shown(try [amount()].get(at) otherwise ("a" if at > 5 else "b"))}\n")
+		print("{await chosenText(at)}\n")
+	end 'at'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+shown number 5
+shown number 5
+shown number 5
+shown number 5
+shown number 5
+shown number 5
+shown level low
+shown level low
+shown number 5
+shown number 5
+shown array of 2
+shown array of 2
+shown counter 1
+shown counter 1
+shown number 3
+shown level high
+shown level high
+shown level high
+shown level high
+shown level high
+shown level high
+shown level high
+shown level high
+shown level high
+shown array of 1
+shown array of 1
+shown counter 2
+shown counter 2
+shown text 'a'
+shown text 'a'
+shown text 'b'
+shown text 'b'
+shown number 5
+shown number 5
+```
+
 <!-- test: an-argument-taken-as-an-interface-handle -->
 A handle of a service that a fallback gives, and the owner of one, where the handle of an interface is taken.
 ```maxon

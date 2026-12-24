@@ -6825,7 +6825,7 @@ end 'main'
 ```
 
 <!-- test: error.wide-branch2 -->
-A program of the review of constant fits, `review-char/k2/wide-branch2.maxon`, is refused: no 64-bit word holds both 18446744073709551615 and -98: one may be negative and the other is past i64.max.
+A program of the review of constant fits, `review-char/k2/wide-branch2.maxon`, is refused: no 64-bit word holds both -98 and 18446744073709551615: one may be negative and the other is past i64.max.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -6865,7 +6865,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/char-literal-to-int/error.wide-branch2.maxon:34:18: no 64-bit word holds both 18446744073709551615 and -98: one may be negative and the other is past i64.max; cast one with 'as <Alias>' to a range that is not negative, or that stays within i64.max
+error E3005: specs/char-literal-to-int/error.wide-branch2.maxon:34:18: no 64-bit word holds both -98 and 18446744073709551615: one may be negative and the other is past i64.max; cast one with 'as <Alias>' to a range that is not negative, or that stays within i64.max
 ```
 
 <!-- test: wide-cmp -->

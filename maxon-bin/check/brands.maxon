@@ -861,7 +861,7 @@ function mergedBrand(c Checker, p ast.Project, ms ast.ModuleState, values ast.No
 		if isConformerAt(p, ms: ms, place: at, valueType: ast.nodeType(c.typing, node: value)) 'conformer'
 			b = ast.recordedPartBrand(p, ms: ms, module: ms.module, node: value, index: conformedPart)
 		end 'conformer' else 'own'
-			b = brandOf(c, p: p, ms: ms, e: value)
+			b = brandOfType(p, ms: ms, b: brandOf(c, p: p, ms: ms, e: value), t: ast.nodeType(c.typing, node: value), at: at)
 		end 'own'
 		joined = joinBrands(c, p: p, ms: ms, a: joined, b: b)
 	end 'values'
@@ -1246,18 +1246,28 @@ end 'partsBrandCount'
 function literalTupleBrand(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.Brand
 	let items = ast.tupleExprElemsRef(ms.tree(), id: e)
 	for i in 0 upto ms.tree().listLen(items) 'items'
-		if brandOf(c, p: p, ms: ms, e: ms.tree().listAt(items, index: i) as ast.NodeID) != ast.noBrand then return ast.partsBrandOf(c.modID, node: e)
+		if literalItemBrand(c, p: p, ms: ms, e: e, index: i) != ast.noBrand then return ast.partsBrandOf(c.modID, node: e)
 	end 'items'
 	return ast.noBrand
 end 'literalTupleBrand'
+
+// literalItemBrand is the brand of the item at index of the tuple literal e, as a value of what the literal is typed to hold
+// there (brandOfType).
+function literalItemBrand(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, index Count) returns ast.Brand
+	let item = ms.tree().listAt(ast.tupleExprElemsRef(ms.tree(), id: e), index: index) as ast.NodeID
+	let own = brandOf(c, p: p, ms: ms, e: item)
+	let held = ast.nodeType(c.typing, node: e)
+	if own == ast.noBrand or held == ast.noType or not ast.isTupleType(ms.types, reads: p.types, t: held) then return own
+	let at = ast.typeArgAt(ms.types, reads: p.types, t: held, index: index)
+	return brandOfType(p, ms: ms, b: own, t: ast.nodeType(c.typing, node: item), at: at)
+end 'literalItemBrand'
 
 // partBrandAt is the brand of the part at index of a value of brand b, a tuple's item or what a promise gives: the one the
 // item of a tuple literal of the module carries, and else the one a module recorded for the part (declaredPartBrand).
 function partBrandAt(c Checker, p ast.Project, ms ast.ModuleState, b ast.Brand, index Count) returns ast.Brand
 	if isLiteralBrand(c, ms: ms, b: b) 'literal'
 		let items = ast.tupleExprElemsRef(ms.tree(), id: ast.partsBrandNode(b))
-		if index >= ms.tree().listLen(items) then return ast.noBrand
-		return brandOf(c, p: p, ms: ms, e: ms.tree().listAt(items, index: index) as ast.NodeID)
+		return ast.noBrand if index >= ms.tree().listLen(items) else literalItemBrand(c, p: p, ms: ms, e: ast.partsBrandNode(b), index: index)
 	end 'literal'
 	return heldBrand(declaredPartBrand(p, ms: ms, b: b, index: index))
 end 'partBrandAt'
@@ -1698,11 +1708,18 @@ function bringBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, params
 	end 'parts'
 end 'bringBrand'
 
-// brandAs is the brand that a value of the type t, of the brand own, has at a place of the type at: own, but at an interface
-// that t only implements, the brand that t's declaration or bound writes of it (implementedThrough), and none where that
-// interface binds nothing.
+// brandOfType is the brand b of a value of the type t as one of the type at, which it goes into as it is: b, but none where t is
+// a fixed array that states its count and at one that states none, since a typealias of t names no value of at.
+function brandOfType(p ast.Project, ms ast.ModuleState, b ast.Brand, t ast.TypeID, at ast.TypeID) returns ast.Brand
+	if t == ast.noType or not typeHasKind(p, ms: ms, t: at, kind: ast.TypeKind.builtinArray) then return b
+	return ast.noBrand if ast.statesCount(ms.types, reads: p.types, t: t) and not ast.statesCount(ms.types, reads: p.types, t: at) else b
+end 'brandOfType'
+
+// brandAs is the brand that a value of the type t, of the brand own, has at a place of the type at: own (brandOfType), but at
+// an interface that t only implements, the brand that t's declaration or bound writes of it (implementedThrough), and none
+// where that interface binds nothing.
 function brandAs(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, own ast.Brand, at ast.TypeID) returns ast.Brand
-	if not isConformerAt(p, ms: ms, place: at, valueType: t) then return own
+	if not isConformerAt(p, ms: ms, place: at, valueType: t) then return brandOfType(p, ms: ms, b: own, t: t, at: at)
 	let iface = ast.argumentsType(ms.types, reads: p.types, t: at)
 	if ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs.count() == 0 then return ast.noBrand
 	match consumes implementedThrough(c, p: p, ms: ms, t: ast.argumentsType(ms.types, reads: p.types, t: t), own: own, want: iface) 'seen'

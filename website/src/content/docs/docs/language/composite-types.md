@@ -770,9 +770,9 @@ A call infers `T` from its arguments, whichever is written first:
 - Arguments of one alias give that alias. An argument with no alias (a literal, arithmetic over literals)
   adopts the other arguments' alias. Two different aliases give their nearest common ancestor under
   [`implements`](/docs/language/ranged-typealiases/#subtypes-with-implements), and two with none are **E3180**. All the arguments are joined at once: a value
-  and an interface it implements give the interface, an enum beside an alias that holds its numbers gives the alias, and
-  function values give a function type that takes what each of them takes. An interface value goes into no other
-  interface.
+  and an interface it implements give the interface, an enum beside an alias that holds its numbers, or beside values
+  that share such an alias, gives the alias, and function values give a function type that takes what each of them
+  takes. An interface value goes into no other interface.
 - A [frozen value](/docs/language/ownership-and-borrowing/#frozen-values) given to a `let` parameter declared `T` is lent as `T`, so beside an owned value, or
   a literal, the call gives the owned type. Beside an owned value, a `consumes` or `mutates` parameter refuses a frozen
   one (**E3197**), and a frozen value inside an argument, as an element of a tuple or of an array, is refused

@@ -11,7 +11,8 @@
 // modules and is judged against its one-module twin (fuzzmodules.maxon). With --splits each program is written in several forms
 // that place its declarations into modules differently, which the checker must give one verdict (fuzzsplits.maxon). With --stacks
 // each program is built and run natively alone and judged by the truth it carries (judgeStacks). With --brands each case is judged by whether its value goes to a place
-// of another brand (fuzzbrands.maxon), and with --mutants each program is nearly right and must be answered (fuzzmutants.maxon).
+// of another brand (fuzzbrands.maxon), with --mutants each program is nearly right and must be answered (fuzzmutants.maxon), and with
+// --joins each program places one multiset of values where they meet in every order, which must all be judged alike (fuzzjoins.maxon).
 
 // programsPerWorker is how many seeds one worker process runs: what an internal compiler error costs is the other programs of its
 // chunk, run again.
@@ -80,8 +81,11 @@ let waitsLibraryFileName = "waits.txt"
 // ownershipLibraryFileName is the library of the ownership generator's programs.
 let ownershipLibraryFileName = "ownership.txt"
 
-// brandsLibraryFileName is the library of the brands generator's programs, and mutantsLibraryFileName that of the mutants'.
+// brandsLibraryFileName is the library of the brands generator's programs, joinsLibraryFileName that of the joins', and
+// mutantsLibraryFileName that of the mutants'.
 let brandsLibraryFileName = "brands.txt"
+
+let joinsLibraryFileName = "joins.txt"
 
 let mutantsLibraryFileName = "mutants.txt"
 
@@ -214,6 +218,7 @@ function seedPrograms(options FuzzOptions, seed Count, library String) returns S
 		modules gives modulesPrograms(fuzz.generateModules(seed))
 		stacks gives SeedPrograms.alone(stacksGenerated(seed))
 		brands gives brandsPrograms(fuzz.generateBrands(seed, library: library))
+		joins gives SeedPrograms.alone(joinsGenerated(seed, library: library))
 		mutants gives SeedPrograms.alone(fuzz.GeneratedProgram.oneFile(fuzz.generateMutants(seed, library: library).whole.clone()))
 		services or
 		scheduler panic("fuzz: the services and scheduler lanes write no program of a seed")
@@ -259,6 +264,9 @@ enum FuzzLane
 	// brands is the brands generator's programs (--brands), whose cases are judged against E3005 by whether a value goes to a place of
 	// another brand (fuzzbrands.maxon).
 	brands
+	// joins is the joins generator's programs (--joins), which place one multiset of values wherever they meet, in every order, and
+	// are judged by being told alike (fuzzjoins.maxon).
+	joins
 	// mutants is the mutants generator's programs (--mutants), which are nearly right and which the compiler must answer
 	// (fuzzmutants.maxon).
 	mutants
@@ -279,6 +287,7 @@ enum FuzzLane
 			splits gives Option.some(commandline.fuzzSplitsFlag.clone())
 			stacks gives Option.some(commandline.fuzzStacksFlag.clone())
 			brands gives Option.some(commandline.fuzzBrandsFlag.clone())
+			joins gives Option.some(commandline.fuzzJoinsFlag.clone())
 			mutants gives Option.some(commandline.fuzzMutantsFlag.clone())
 			scheduler gives Option.some(commandline.fuzzSchedulerFlag.clone())
 		end 'lane'
@@ -296,6 +305,7 @@ enum FuzzLane
 			splits gives Option.some(waitsLibraryFileName.clone())
 			ownership gives Option.some(ownershipLibraryFileName.clone())
 			brands gives Option.some(brandsLibraryFileName.clone())
+			joins gives Option.some(joinsLibraryFileName.clone())
 			mutants gives Option.some(mutantsLibraryFileName.clone())
 			modules or
 			stacks gives Option.none
@@ -314,7 +324,8 @@ enum FuzzLane
 			services gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzServicesFlag}, whose send graphs run under the interpreter's oracles of backpressure, which no executable has")
 			waits gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzWaitsFlag}, whose verdicts are the checker's and the interpreter's held wait oracle, which no executable has")
 			splits gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzSplitsFlag}, whose verdicts are the checker's and the interpreter's, which no executable has")
-			stacks gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzStacksFlag}, which always runs its programs natively: run it without {commandline.fuzzNativeFlag}")
+			joins or
+			stacks gives Option.some("{commandline.fuzzNativeFlag} does not apply to {self.flag().unwrap()}, which always runs its programs natively: run it without {commandline.fuzzNativeFlag}")
 			brands or
 			mutants gives Option.some("{commandline.fuzzNativeFlag} does not apply to {self.flag().unwrap()}, whose verdicts are the checker's, which no executable has")
 			scheduler gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzSchedulerFlag}, whose runs are the machine model's, which no executable has: run it without {commandline.fuzzNativeFlag}")
@@ -335,6 +346,7 @@ enum FuzzLane
 			splits or
 			stacks or
 			brands or
+			joins or
 			mutants gives false
 			scheduler panic("fuzz: the scheduler lane writes no program to stage")
 		end 'lane'
@@ -353,8 +365,9 @@ enum FuzzLane
 			splits or
 			stacks or
 			brands or
+			joins or
 			mutants or
-			scheduler panic("fuzz: the programs of the services, waits, ownership, splits, stacks, brands, mutants and scheduler lanes are judged by their own lanes")
+			scheduler panic("fuzz: the programs of the services, waits, ownership, splits, stacks, brands, joins, mutants and scheduler lanes are judged by their own lanes")
 		end 'lane'
 	end 'fixesNeedlessTries'
 
@@ -370,6 +383,7 @@ enum FuzzLane
 			modules gives "the directory seed<N>/, with its one-module twin as seed<N>-joined.maxon and the program after each edit K as the directory seed<N>-edited<K>/, or seed<N>-refused/ after the one that the checker refuses"
 			splits gives "seed<N>.maxon, its one-module form, with the form that differs beside it under its name, as seed<N>-reversed or seed<N>-placement<K> (a directory where it has modules), and every form where its worker died"
 			brands gives "seed<N>.maxon, or the directory seed<N>/ where its declarations are a module of their own, and as seed<N>-calmed what the lane checks with an `as` before each place of another brand"
+			joins gives "seed<N>.maxon, the smallest program of the orders that the lane told apart, or the program that its worker died on"
 			mutants gives "seed<N>.maxon, the program before the mutations, and seed<N>-variant<K>.maxon, its mutant K, of which the last failed"
 			services or
 			scheduler panic("fuzz: the services and scheduler lanes keep no program of a seed")
@@ -379,6 +393,7 @@ enum FuzzLane
 	// runsNatively is whether each program of the lane is built and run as an executable with no --native.
 	function runsNatively() returns bool
 		return match self 'lane'
+			joins or
 			stacks gives true
 			standard or
 			proofs or
@@ -404,6 +419,7 @@ enum FuzzLane
 			ownership or
 			modules or
 			brands or
+			joins or
 			mutants gives true
 			services or
 			splits or
@@ -437,6 +453,8 @@ type FuzzOptions
 	var schedules as Count
 	// awaitedEvery is the divisor of the seeds whose program the ownership lane judges in its awaited form too (--awaited).
 	var awaitedEvery as DivisorCount
+	// branchedEvery is that of the seeds whose branched forms it judges (--branched).
+	var branchedEvery as DivisorCount
 	var keep as String
 	var dump as bool
 	var native as bool
@@ -457,7 +475,7 @@ type FuzzOptions
 	var base as Options
 
 	static function new(consumes base Options) returns FuzzOptions
-		return FuzzOptions{base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, awaitedEvery: 1, keep: "", dump: false, native: false, sanitizes: false, lane: FuzzLane.standard, listsRaces: false, record: "", pins: HashPins.forRun()}
+		return FuzzOptions{base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, awaitedEvery: 1, branchedEvery: 1, keep: "", dump: false, native: false, sanitizes: false, lane: FuzzLane.standard, listsRaces: false, record: "", pins: HashPins.forRun()}
 	end 'new'
 
 	// refusal is why the flags of a run do not go together, or none.
@@ -465,6 +483,7 @@ type FuzzOptions
 		let nativeless = lane.nativeRefusal()
 		if native and nativeless.isSome() then return nativeless
 		if awaitedEvery != 1 and lane != FuzzLane.ownership then return Option.some("{commandline.fuzzAwaitedFlag}<n> applies to {commandline.fuzzOwnershipFlag} alone, whose programs have an awaited form")
+		if branchedEvery != 1 and lane != FuzzLane.ownership then return Option.some("{commandline.fuzzBranchedFlag}<n> applies to {commandline.fuzzOwnershipFlag} alone, whose programs have branched forms")
 		if listsRaces and lane != FuzzLane.scheduler then return Option.some("{commandline.listRacesFlag} applies to {commandline.fuzzSchedulerFlag} alone, whose runs are the machine model's")
 		if sanitizes and lane == FuzzLane.scheduler then return Option.some("{commandline.sanitizeFlag} does not apply to {commandline.fuzzSchedulerFlag}, whose runs are the machine model's, which build no executable: run it without {commandline.sanitizeFlag}")
 		if sanitizes and not native and not lane.runsNatively() then return Option.some("{commandline.sanitizeFlag} builds the executables of {commandline.fuzzNativeFlag}: give it too")
@@ -489,6 +508,7 @@ function readFuzzOptions(args StringArray, given Options) returns Option with Fu
 		let count = fuzzFlagValue(args.get(i), prefix: commandline.fuzzCountFlag)
 		let schedules = fuzzFlagValue(args.get(i), prefix: commandline.fuzzSchedulesFlag)
 		let awaited = fuzzFlagValue(args.get(i), prefix: commandline.fuzzAwaitedFlag)
+		let branched = fuzzFlagValue(args.get(i), prefix: commandline.fuzzBranchedFlag)
 		let keep = fuzzFlagValue(args.get(i), prefix: commandline.fuzzKeepFlag)
 		let worker = fuzzFlagValue(args.get(i), prefix: commandline.fuzzWorkerFlag)
 		if seed.isSome() 'seed'
@@ -506,13 +526,14 @@ function readFuzzOptions(args StringArray, given Options) returns Option with Fu
 			options.schedules = number.unwrap()
 			scheduled = true
 		end 'schedules' else if awaited.isSome() 'awaited'
-			let number = fuzzNumber(awaited.unwrap(), flag: "--awaited")
-			if not number.isSome() then return Option.none
-			options.awaitedEvery = try number.unwrap() as DivisorCount otherwise 'none'
-				printError("fuzz: {commandline.fuzzAwaitedFlag}0 names no seed: give 1 or more\n")
-				return Option.none
-			end 'none'
-		end 'awaited' else if keep.isSome() 'keep'
+			let every = try divisorFlag(awaited.unwrap(), flag: "--awaited")
+			if not every.isSome() then return Option.none
+			options.awaitedEvery = every.unwrap()
+		end 'awaited' else if branched.isSome() 'branched'
+			let every = try divisorFlag(branched.unwrap(), flag: "--branched")
+			if not every.isSome() then return Option.none
+			options.branchedEvery = every.unwrap()
+		end 'branched' else if keep.isSome() 'keep'
 			options.keep = keep.unwrap()
 		end 'keep' else if args.get(i) == commandline.fuzzDumpFlag 'dump'
 			options.dump = true
@@ -544,7 +565,18 @@ function readFuzzOptions(args StringArray, given Options) returns Option with Fu
 	return Option.some(options)
 end 'readFuzzOptions'
 
-// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--awaited=N] [--keep=DIR] [--native] [--sanitize] [--proofs] [--concurrent] [--services] [--waits] [--ownership] [--modules] [--splits] [--stacks] [--brands] [--mutants] [--scheduler] [--list-races] [--dump]`: it runs
+// divisorFlag is the divisor of the seeds that the flag's value names, or none, said, where it is no number that divides one.
+function divisorFlag(value String, flag String) returns Option with DivisorCount throws ast.OutputRefusal
+	let number = fuzzNumber(value, flag: flag)
+	if not number.isSome() then return Option.none
+	let every = try number.unwrap() as DivisorCount otherwise 'none'
+		printError("fuzz: {flag}=0 names no seed: give 1 or more\n")
+		return Option.none
+	end 'none'
+	return Option.some(every)
+end 'divisorFlag'
+
+// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--awaited=N] [--branched=N] [--keep=DIR] [--native] [--sanitize] [--proofs] [--concurrent] [--services] [--waits] [--ownership] [--modules] [--splits] [--stacks] [--brands] [--joins] [--mutants] [--scheduler] [--list-races] [--dump]`: it runs
 // the programs of the seeds from --seed up, --count of them, and with --dump only prints the program of --seed; with --services
 // it runs the services lane instead.
 function fuzzCommand(args StringArray, given Options) returns ExitCode throws ast.OutputRefusal
@@ -955,6 +987,8 @@ type FuzzTally
 	var judged as UnitTally
 	// warmBuilds is how many seeds of the modules lane built after each edit warm and clean to one executable and one sidecar.
 	var warmBuilds as Count
+	// joins is what the placements of the joins lane came to.
+	var joins as JoinTally
 	var rejectedCodes as ast.StringList
 	var rejectedCounts as table.StringMap with Count
 	// slow is how many seeds overran a deadline and then passed alone (fuzzalone.maxon), which the supervisor alone counts.
@@ -965,7 +999,7 @@ type FuzzTally
 	var failedBefore as Count
 
 	static function new() returns FuzzTally
-		return FuzzTally{accepted: 0, trapped: 0, timedOut: 0, failures: 0, unexited: 0, compared: 0, comparedConcurrent: 0, concurrent: 0, behaviours: 0, accesses: 0, proven: 0, judged: UnitTally.new(), warmBuilds: 0, rejectedCodes: ast.StringList.create(0), rejectedCounts: table.StringMap.new(), slow: 0, overrunReport: Option.none, failedBefore: 0}
+		return FuzzTally{accepted: 0, trapped: 0, timedOut: 0, failures: 0, unexited: 0, compared: 0, comparedConcurrent: 0, concurrent: 0, behaviours: 0, accesses: 0, proven: 0, judged: UnitTally.new(), warmBuilds: 0, joins: JoinTally.new(), rejectedCodes: ast.StringList.create(0), rejectedCounts: table.StringMap.new(), slow: 0, overrunReport: Option.none, failedBefore: 0}
 	end 'new'
 
 	// ofSeed is the tally of one seed of a worker, after failedBefore of its seeds failed.
@@ -1025,7 +1059,7 @@ type FuzzTally
 			let count = (try rejectedCounts.get(rejectedCodes.get(i)) otherwise panic("table: no value was recorded for the key"))
 			text = "{text} {rejectedCodes.get(i)}:{count}"
 		end 'codes'
-		return text
+		return "{text}{joins.words()}"
 	end 'line'
 
 	// add takes in the counts of a worker's line, which says whether it was one.
@@ -1053,6 +1087,7 @@ type FuzzTally
 		judged.conservative = tallied(judged.conservative, numbers: numbers, at: 12)
 		warmBuilds = tallied(warmBuilds, numbers: numbers, at: 13)
 		for i in tallyWords upto words.count() 'codes'
+			if joins.take(words.get(i)) then continue 'codes'
 			let split = findText(words.get(i), needle: ":")
 			if split.isSome() 'pair'
 				let at = split.unwrap()
@@ -1182,8 +1217,9 @@ function refusalFault(outcome GeneratedRun, options FuzzOptions) returns Option 
 		splits or
 		stacks or
 		brands or
+		joins or
 		mutants or
-		scheduler panic("fuzz: the programs of the services, waits, ownership, splits, stacks, brands, mutants and scheduler lanes are judged by their own lanes")
+		scheduler panic("fuzz: the programs of the services, waits, ownership, splits, stacks, brands, joins, mutants and scheduler lanes are judged by their own lanes")
 	end 'lane'
 end 'refusalFault'
 
@@ -1207,8 +1243,8 @@ end 'aimedRefusalFault'
 
 // runFault is why a run of a program the checker accepted fails the fuzz run, or none: a rule of the memory model broken, a
 // failure among judged, the oracle failures the lane judges, the scheduler's deadlock, or another output under a schedule where
-// every schedule must give one.
-function runFault(outcome GeneratedRun, judged interp.OracleFailures) returns Option with String
+// every schedule must give one, or, where claims is, another output than the one the program says it has to give.
+function runFault(outcome GeneratedRun, judged interp.OracleFailures, claims bool = true) returns Option with String
 	if outcome.violations.count() > 0 'violated'
 		var report = ""
 		for violation in outcome.violations 'each'
@@ -1219,7 +1255,7 @@ function runFault(outcome GeneratedRun, judged interp.OracleFailures) returns Op
 	if judged.count() > 0 then return Option.some("an oracle of the interpreter failed in a program the checker accepted (schedule of seed {outcome.scheduleSeed}):{interp.oracleFailuresText(judged)}")
 	if outcome.deadlocked then return Option.some("a program the checker accepted ends in the scheduler's deadlock (schedule of seed {outcome.scheduleSeed})")
 	if outcome.scheduleMismatch != "" then return Option.some("a program written to give one output under every schedule gives another: {outcome.scheduleMismatch}")
-	if fuzz.foldedDiffers(outcome.stdout) then return Option.some("an expression of one constant, a read of a constant or an integer where a float is declared gives another value, or makes other calls, than the generator computed:\n{outcome.stdout}")
+	if claims and fuzz.foldedDiffers(outcome.stdout) then return Option.some("an expression of one constant, a read of a constant or an integer where a float is declared gives another value, or makes other calls, than the generator computed:\n{outcome.stdout}")
 	return Option.none
 end 'runFault'
 
@@ -1264,6 +1300,7 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws
 			splits then judgeSplits(options, seed: seed, library: library, libraries: libraries, tally: one)
 			stacks then try judgeStacks(options, seed: seed, shared: shared, tally: one)
 			brands then judgeBrands(options, seed: seed, library: library, libraries: libraries, tally: one)
+			joins then try judgeJoins(options, seed: seed, library: library, libraries: libraries, shared: shared, tally: one)
 			mutants then judgeMutants(options, seed: seed, library: library, libraries: libraries, tally: one)
 			modules then try judgeModules(options, seed: seed, programs: written, libraries: libraries, shared: covered.clone() if fuzz.coversModules(seed) else shared.clone(), whole: whole, tally: one)
 			standard or
@@ -1288,6 +1325,7 @@ function workerLibraries(options FuzzOptions) returns FixLibraries
 		concurrent gives prepareFixLibraries(knownTargetFlags(), programs: options.count, given: options.base)
 		splits or
 		brands or
+		joins or
 		mutants gives hostLibraries(options.count, given: options.base)
 		waits or
 		ownership or
@@ -1389,6 +1427,7 @@ function seedArguments(options FuzzOptions, first Count, count Count) returns St
 	args.push("{commandline.fuzzCountFlag}{count}")
 	args.push("{commandline.fuzzSchedulesFlag}{options.schedules}")
 	if options.awaitedEvery != 1 then args.push("{commandline.fuzzAwaitedFlag}{options.awaitedEvery}")
+	if options.branchedEvery != 1 then args.push("{commandline.fuzzBranchedFlag}{options.branchedEvery}")
 	if options.native then args.push(commandline.fuzzNativeFlag)
 	if options.sanitizes then args.push(commandline.sanitizeFlag)
 	let laneFlag = options.lane.flag()
@@ -1591,6 +1630,7 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 		splits then print(splitsSummary(tally, options: options))
 		stacks then print(stacksSummary(tally, options: options))
 		brands then print(brandsSummary(tally, options: options))
+		joins then print(joinsSummary(tally, options: options))
 		mutants then print(mutantsSummary(tally, options: options))
 		services or
 		scheduler then panic("fuzz: the services and scheduler lanes print their own summaries")
@@ -1599,7 +1639,7 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 		print("seeds that were slow: {tally.slow}, each of which overran a deadline and then passed {secondRunsAlone} times alone and may be a rare hang\n")
 		if options.keep != "" then print("the programs of the slow seeds are in {options.keep}, each under timeout<N>\n")
 	end 'slow'
-	var failed = false
+	var failed = options.lane == FuzzLane.joins and joinsShareFailed(tally.joins, options: options)
 	let reached = try tally.accepted + tally.failures otherwise panic("fuzz: more programs than memory")
 	let wanted = try reached * minAcceptedDivisor otherwise panic("fuzz: more programs than memory")
 	if options.count >= minProgramsForAcceptedShare and wanted < options.count 'few'

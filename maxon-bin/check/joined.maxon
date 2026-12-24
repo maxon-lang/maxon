@@ -1,7 +1,8 @@
-// The join of the values that meet at one place: the elements of an array literal, and the keys and the values of a map
-// literal. Each is read alone, in the order of the source, the types they have join all at once (check/opens.maxon), and
-// each is then made a value of what they joined at. No value is read with the type of another, and none is taken for a
-// declaration before all are read, so that no order of them chooses.
+// The join of the values that meet at one place: the elements of an array literal, the keys and the values of a map
+// literal, the branches of a conditional, the arms of a match and a try's value beside its 'otherwise' value. Each is read
+// alone, in the order of the source, the types they have join all at once (check/opens.maxon), and each is then made a value
+// of what they joined at. No value is read with the type of another, and none is taken for a declaration before all are
+// read, so that no order of them chooses.
 
 // JoinSite is the place that joins values, which words what it refuses: a literal, whose values are its noun ('elements',
 // 'keys' or 'values'), at the value, or a branching expression, at off.
@@ -10,16 +11,66 @@ union JoinSite
 	branches(clash Clash, off diag.U32)
 end 'JoinSite'
 
-// JoinPlace is what of a site a join depends on: site words and codes what it refuses, and hint is the type that what is
-// around the place suggests of each value, or noType, which fills what the values leave open and no more.
+// JoinPlace is what of a site a join depends on: site words and codes what it refuses, nested are the branching expressions
+// that stand in one of its branches, however deep, whose values are values of the site, each after those in it, and hint is
+// the type that what is around the place suggests of each value, or noType, which fills what the values leave open and no
+// more.
 type JoinPlace
 	var site as JoinSite
+	var nested as NestedBranchings
 	var hint as ast.TypeID
 
 	static function make(consumes site JoinSite, hint ast.TypeID) returns Self
-		return Self{site: site, hint: hint}
+		return Self{site: site, nested: NestedBranchings.create(0), hint: hint}
 	end 'make'
+
+	// meets is what the values of the place are there.
+	function meets() returns MeetsAs
+		return match self.site 'site'
+			elements(_) gives MeetsAs.elements
+			branches(_, _) gives MeetsAs.branches
+		end 'site'
+	end 'meets'
+
+	// converts is whether a value is converted as it goes into what the place joins at, as a branch is: an integer into a
+	// float. An element goes in as an argument of 'push' does.
+	function converts() returns bool
+		return meets().converts()
+	end 'converts'
+
+	// siteOf is the site that joins the values a and b, two of nodes: the innermost branching expression that gives both, so
+	// that they are the values of two of its branches.
+	function siteOf(a ast.NodeID, b ast.NodeID, nodes ast.NodeIDList) returns JoinSite
+		for branching in nested 'nested'
+			if branching.gives(a, nodes: nodes) and branching.gives(b, nodes: nodes) then return JoinSite.branches(branching.clash.clone(), off: branching.off)
+		end 'nested'
+		return site.clone()
+	end 'siteOf'
 end 'JoinPlace'
+
+// NestedBranching is a conditional or a match, node, that is a branch of another, whose join takes its values: those of the
+// other from the one at from up to until. The place clash refuses two of them at off.
+type NestedBranching
+	var node as ast.NodeID
+	var clash as Clash
+	var off as diag.U32
+	var from as Count
+	var until as Count
+
+	static function make(node ast.NodeID, consumes clash Clash, off diag.U32, from Count, until Count) returns Self
+		return Self{node: node, clash: clash, off: off, from: from, until: until}
+	end 'make'
+
+	// gives is whether the value value of nodes, those of the outermost, is one of this one.
+	function gives(value ast.NodeID, nodes ast.NodeIDList) returns bool
+		for i in from upto until 'values'
+			if table.itemAt(nodes, at: i) == value then return true
+		end 'values'
+		return false
+	end 'gives'
+end 'NestedBranching'
+
+typealias NestedBranchings = Array with NestedBranching
 
 // JoinedValues is what the readings of the values of one place found: numbers is the span of those written as numbers, of
 // which nothing else is kept, and parts takes every other, in the order of the source.
@@ -28,7 +79,7 @@ type JoinedValues
 	var parts as JoinedParts
 
 	static function new() returns Self
-		return Self{numbers: BareNumbers.new(), parts: JoinedParts.create(0)}
+		return Self{numbers: BareNumbers.new(true), parts: JoinedParts.create(0)}
 	end 'new'
 end 'JoinedValues'
 
@@ -45,39 +96,61 @@ end 'ClosedColumn'
 
 typealias ClosedColumns = Array with ClosedColumn
 
-// MetValue is one of the values that a join takes apart: node writes it, own is its type and form its open form.
+// spanNode writes the span of the numbers among the values of a join, which no node does.
+let spanNode = 0 as ast.NodeID
+
+// MetValue is one of the values that a join takes: node writes it, own is its type, form its open form there (formOfMet), and
+// given what it has by itself where the join leaves form open: own, but the range that form says of a number.
 type MetValue
 	var node as ast.NodeID
 	var own as ast.TypeID
 	var form as ast.TypeID
+	var given as ast.TypeID
 
-	static function make(node ast.NodeID, own ast.TypeID, form ast.TypeID) returns Self
-		return Self{node: node, own: own, form: form}
+	static function make(node ast.NodeID, own ast.TypeID, form ast.TypeID, given ast.TypeID) returns Self
+		return Self{node: node, own: own, form: form, given: given}
 	end 'make'
+
+	// partAt is what the value gives a join at the place at, the index of the type argument at each depth, or noType where it
+	// has no such part.
+	function partAt(p ast.Project, mutates ms ast.ModuleState, at table.Places) returns ast.TypeID
+		let filled = filledForm(p, ms: ms, form: form, own: given, spansWords: true)
+		return partOfType(p, ms: ms, t: filled, at: at)
+	end 'partAt'
 end 'MetValue'
 
 typealias MetValues = Array with MetValue
 
-// readValue reads node, a value of the place, which stands where stands says, at slot of the order of the source, and is
+// partOfType is the part of t at the place at, or noType where t has none.
+function partOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID, at table.Places) returns ast.TypeID
+	var part = t
+	for index in at 'depths'
+		if part == ast.noType or index >= ast.typeEntry(ms.types, reads: p.types, t: part).typeArgs.count() then return ast.noType
+		part = ast.typeArgAt(ms.types, reads: p.types, t: part, index: index)
+	end 'depths'
+	return part
+end 'partOfType'
+
+// readValue reads node, a value of the place, at slot of the order of the source, and is
 // whether it could. One written as a number that nothing is hinted of gives its span alone. One that has one type wherever
 // it stands is read as it is, and any other alone (typesAlone), where one that has no type waits for the others to give it.
-function readValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates values JoinedValues, node ast.NodeID, consumes stands JoinStand, slot Count, place JoinPlace, mutates errs diag.ErrorList) returns bool
-	let written = place.hint == ast.noType and isWrittenNumber(ms.tree(), e: node)
+// One that has a type and an error of its own is read as it is, which tells the error, and its type joins the others.
+function readValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates values JoinedValues, node ast.NodeID, slot Count, place JoinPlace, mutates errs diag.ErrorList) returns bool
+	// A branch that writes a number is a value of its own, so that branches of one constant join at that constant.
+	let written = not place.converts() and place.hint == ast.noType and isWrittenNumber(ms.tree(), e: node)
 	if not written and not hasOneType(ms.tree().kindOf(node)) 'alone'
 		let typed = typesAlone(c, p: p, ms: ms, e: node, parts: values.parts, slot: slot, hint: place.hint)
 		let at = table.predecessor(values.parts.count())
-		(try values.parts.get(at) otherwise panic("readValue: typesAlone added no part")).stands = stands
-		return not typed or not refusesNoValue(c, p: p, ms: ms, node: node, t: table.itemAt(values.parts, at: at).ty, place: place, errs: errs)
+		if not table.itemAt(values.parts, at: at).refusedAlone then return not typed or not refusesNoValue(c, p: p, ms: ms, node: node, t: table.itemAt(values.parts, at: at).ty, place: place, errs: errs)
+		_ = try values.parts.pop() otherwise panic("readValue: typesAlone added no part")
 	end 'alone'
 	let t = checkExpecting(c, p: p, ms: ms, e: node, want: place.hint, errs: errs, isHint: true)
 	if t == ast.noType or refusesNoValue(c, p: p, ms: ms, node: node, t: t, place: place, errs: errs) then return false
 	if written 'number'
-		values.numbers.add(rangeOfNumber(p, ms: ms, t: t) if isConstFloat(p, ms: ms, t: t) else t, p: p, ms: ms)
+		values.numbers.add(t, p: p, ms: ms)
 		return true
 	end 'number'
-	var part = JoinedPart.make(node, ty: t, reading: noReading(), settled: true, slot: slot, statedAt: ast.noType)
-	part.stands = stands
-	values.parts.push(part)
+	values.parts.push(JoinedPart.make(node, ty: t, reading: noReading(), settled: true, slot: slot, statedAt: ast.noType))
 	return true
 end 'readValue'
 
@@ -90,79 +163,87 @@ function refusesNoValue(c Checker, p ast.Project, ms ast.ModuleState, node ast.N
 	end 'site'
 end 'refusesNoValue'
 
-// joinedType is what values, those that nodes write, join at, as a column stores it, or noType after it was refused:
-// numbers alone at the range that they span, values of one type and no number at that type, and any others at the join of
-// their open forms, with what they have by default where those leave a part open (joinedForms). A hint then fills what no
-// value says of a message. The parts of values want the join.
+// joinedType is what values, those that nodes write, join at, or noType after it was refused: numbers alone at the range
+// that they span, values of one type and no number at that type, and any others at the join of their open forms, with what
+// they have by default where those leave a part open (joinedForms). A literal takes that as a column stores it. A hint then
+// fills what no value says of a message. The parts of values want the join. Values that never come give none, and are never.
 function joinedType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates values JoinedValues, nodes ast.NodeIDList, place JoinPlace, mutates errs diag.ErrorList) returns ast.TypeID
-	let beside = holdsIntegers(p, ms: ms, values: values)
-	var numbers = values.numbers.clone()
-	var typed = MetValues.create(0)
+	var own = ast.noType
 	var oneType = true
+	var waits = false
 	for part in values.parts 'parts'
+		waits = waits or part.waits.isSome()
 		if part.waits.isSome() or part.ty == p.builtins.neverTy then continue 'parts'
-		if beside 'codepoint'
-			match consumes codepointBeside(p, ms: ms, e: ast.through(ms.tree(), e: part.node), other: p.builtins.anon64Ty) 'point'
-				some(point) then numbers.add(ast.internConstInt(ms.types, reads: p.types, val: ast.I128.fromCount(point)), p: p, ms: ms)
-				none then typed.push(MetValue.make(part.node, own: part.ty, form: ast.noType))
-			end 'point'
-		end 'codepoint' else 'other'
-			typed.push(MetValue.make(part.node, own: part.ty, form: ast.noType))
-		end 'other'
+		oneType = oneType and (own == ast.noType or part.ty == own)
+		own = part.ty
 	end 'parts'
-	for value in typed 'types'
-		oneType = oneType and value.own == table.itemAt(typed, at: 0).own
-	end 'types'
-	var at = ast.noType
-	if typed.isEmpty() 'numbers'
-		if numbers.isEmpty() 'waiting'
-			refuseEveryWaiting(c, p: p, ms: ms, parts: values.parts, errs: errs)
-			return ast.noType
-		end 'waiting'
-		if numbers.isUnheld() 'unheld'
-			var join = GivenJoin.new()
-			join.noteUnheld(numbers)
-			refuseJoined(c, p: p, ms: ms, join: join, values: values, nodes: nodes, beside: beside, place: place, errs: errs)
-			return ast.noType
-		end 'unheld'
-		at = numbers.joined(p, ms: ms)
-	end 'numbers' else if numbers.isEmpty() and oneType 'one'
-		at = table.itemAt(typed, at: 0).own
-	end 'one' else 'several'
-		for i in 0 upto typed.count() 'forms'
-			let value = table.itemAt(typed, at: i).clone()
-			let open = openForm(c, p: p, ms: ms, e: value.node, own: value.own)
-			table.setItemAt(typed, at: i, value: MetValue.make(value.node, own: value.own, form: rangeOfNumber(p, ms: ms, t: open)))
+	if own == ast.noType and values.numbers.isEmpty() 'none'
+		if not waits then return p.builtins.neverTy
+		refuseEveryWaiting(c, p: p, ms: ms, parts: values.parts, errs: errs)
+		return ast.noType
+	end 'none'
+	var at = own
+	if own == ast.noType or not oneType or not values.numbers.isEmpty() 'several'
+		let meeting = meetingOf(p, ms: ms, values: values, place: place)
+		var join = GivenJoin.new(ofValues: true)
+		if own == ast.noType 'numbers'
+			join.noteUnheld(values.numbers)
+			at = values.numbers.joined(p, ms: ms)
+		end 'numbers' else 'forms'
+			let met = metValues(c, p: p, ms: ms, values: values, meeting: meeting)
+			at = joinedForms(c, p: p, ms: ms, values: met, join: join)
 		end 'forms'
-		if not numbers.isEmpty() 'spanned'
-			let span = numbers.joined(p, ms: ms)
-			typed.push(MetValue.make(0 as ast.NodeID, own: span, form: span))
-		end 'spanned'
-		var join = GivenJoin.new()
-		at = joinedForms(c, p: p, ms: ms, values: typed, join: join)
-		if join.isRefused() or not join.unjoined.isEmpty() 'refused'
-			refuseJoined(c, p: p, ms: ms, join: join, values: values, nodes: nodes, beside: beside, place: place, errs: errs)
+		if join.isRefused() or join.unjoined.isSome() 'refused'
+			refuseJoined(c, p: p, ms: ms, join: join, nodes: nodes, meeting: meeting, place: place, errs: errs)
 			return ast.noType
 		end 'refused'
 	end 'several'
-	at = bareRange(p, ms: ms, t: at)
+	if not place.converts() then at = bareRange(p, ms: ms, t: at)
 	if place.hint != ast.noType and holdsMessages(p, ms: ms, t: place.hint) and ast.mentionsType(ms.types, reads: p.types, t: at, target: p.builtins.erasedTy) 'hinted'
 		at = hintBeside(p, ms: ms, joined: at, outer: place.hint, targetReads: c.reads)
 	end 'hinted'
-	for i in 0 upto values.parts.count() 'want'
-		values.parts.get(i).want = at
-	end 'want'
+	wantJoined(values.parts, at: at)
 	return at
 end 'joinedType'
 
-// holdsIntegers is whether one of values is an integer, beside which a character literal is its code point.
-function holdsIntegers(p ast.Project, ms ast.ModuleState, values JoinedValues) returns bool
-	if values.numbers.integers.isSome() then return true
+// wantJoined makes at what each of parts wants, which their place joined them at.
+function wantJoined(mutates parts JoinedParts, at ast.TypeID)
+	for i in 0 upto parts.count() 'want'
+		parts.get(i).want = at
+		parts.get(i).joined = true
+	end 'want'
+end 'wantJoined'
+
+// meetingOf is what each of values, those of the place, is read beside.
+function meetingOf(p ast.Project, mutates ms ast.ModuleState, values JoinedValues, place JoinPlace) returns Meeting
+	var held = p.builtins.anon64Ty if values.numbers.integers.isSome() else ast.noType
+	var floats = false
 	for part in values.parts 'parts'
-		if ast.isIntType(ms.types, reads: p.types, t: part.ty) then return true
+		if part.waits.isSome() or part.ty == p.builtins.neverTy then continue 'parts'
+		held = mergedBeside(p, ms: ms, a: held, b: part.ty)
+		floats = floats or ast.isFloatType(ms.types, reads: p.types, t: part.ty)
 	end 'parts'
-	return false
-end 'holdsIntegers'
+	return Meeting.make(place.meets(), floats: floats and place.converts(), held: held)
+end 'meetingOf'
+
+// metValue is the value that node writes, of type own, as one of those of meeting.
+function metValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, own ast.TypeID, meeting Meeting) returns MetValue
+	let form = formOfMet(c, p: p, ms: ms, node: node, own: own, meeting: meeting)
+	return MetValue.make(node, own: own, form: form, given: form if isBareNumber(p, ms: ms, t: form) else codepointed(p, ms: ms, own: own, form: form))
+end 'metValue'
+
+// metValues are values, those of meeting, that have a type, with the span of those written as numbers as one more.
+function metValues(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, values JoinedValues, meeting Meeting) returns MetValues
+	var met = MetValues.create(0)
+	for part in values.parts 'parts'
+		if part.waits.isSome() or part.ty == p.builtins.neverTy then continue 'parts'
+		met.push(metValue(c, p: p, ms: ms, node: part.node, own: part.ty, meeting: meeting))
+	end 'parts'
+	if values.numbers.isEmpty() then return met
+	let span = values.numbers.joined(p, ms: ms)
+	met.push(MetValue.make(spanNode, own: span, form: span, given: span))
+	return met
+end 'metValues'
 
 // joinedForms is the join of the open forms of values, all at once, and at the parts that every one leaves open what each
 // has there by itself (defaultOf). join takes what refuses it.
@@ -179,19 +260,19 @@ function joinedForms(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	var whole = ast.noType
 	for value in values 'filled'
 		// Most values of a long literal have one own type, which fills the join alike.
-		if value.own != own 'other'
-			own = value.own
+		if value.given != own 'other'
+			own = value.given
 			whole = filledForm(p, ms: ms, form: at, own: own)
 		end 'other'
 		filled.push(whole)
 	end 'filled'
 	var written = Option.none as Option with ast.TypeIDList
 	if holdsNarrowRange(p, ms: ms, types: eachOnce(filled)) 'spanned'
-		var forms = ast.TypeIDList.create(0)
+		var spans = ast.TypeIDList.create(0)
 		for value in values 'written'
-			forms.push(filledForm(p, ms: ms, form: value.form, own: value.own, spansWords: true))
+			spans.push(filledForm(p, ms: ms, form: value.form, own: value.given, spansWords: true))
 		end 'written'
-		written = Option.some(forms)
+		written = Option.some(spans)
 	end 'spanned'
 	return defaultOf(p, ms: ms, filled: filled, written: written, outer: outer, join: join, targetReads: c.reads)
 end 'joinedForms'
@@ -223,197 +304,177 @@ function refuseEveryWaiting(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	end 'waiting'
 end 'refuseEveryWaiting'
 
-// joinedValueName is what a refusal of a join calls a value of type t, which is named named elsewhere: a number that no alias names
-// is of its family.
-function joinedValueName(p ast.Project, ms ast.ModuleState, t ast.TypeID, consumes named String) returns String
-	if isConstInt(p, ms: ms, t: t) or t == p.builtins.anon64Ty then return ast.Primitive.integer.word()
-	if isConstFloat(p, ms: ms, t: t) or t == p.builtins.anonFloatTy then return ast.Primitive.floating.word()
-	return named
-end 'joinedValueName'
-
-// metValues are the values of nodes that a refusal chooses among, in the order of the names of their types: the first of each
-// type, of constants each family and word, and the first of those that holds a negative number, which alone may show that no
-// word holds them.
-function metValues(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nodes ast.NodeIDList, beside bool) returns MetValues
+// refuseJoined refuses the values of nodes, those of meeting, for what their join, join, recorded, and names those of them
+// that give it: the values that hold two of the parts that no type holds, or the integers that no word does. Which two it
+// names, and in what words, does not depend on their order, and it stands at the later written.
+function refuseJoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, join GivenJoin, nodes ast.NodeIDList, meeting Meeting, place JoinPlace, mutates errs diag.ErrorList)
 	var met = MetValues.create(0)
-	var keys = ast.TypeIDList.create(0)
-	var negativeKeys = ast.TypeIDList.create(0)
 	for node in nodes 'nodes'
-		var own = ast.nodeType(c.typing, node: node)
-		if own == ast.noType or own == p.builtins.neverTy then continue 'nodes'
-		if beside 'codepoint'
-			match consumes codepointBeside(p, ms: ms, e: ast.through(ms.tree(), e: node), other: p.builtins.anon64Ty) 'point'
-				some(point) then own = ast.internConstInt(ms.types, reads: p.types, val: ast.I128.fromCount(point))
-				none then break
-			end 'point'
-		end 'codepoint'
-		let isConstant = ast.isNumberConstant(ms.types, reads: p.types, t: own)
-		var open = own
-		if not isConstant then open = openForm(c, p: p, ms: ms, e: node, own: own)
-		let form = rangeOfNumber(p, ms: ms, t: open)
-		let key = storedType(p, ms: ms, t: own) if isConstant else own
-		if holdsNegative(p, ms: ms, t: form) 'negative'
-			if negativeKeys.contains(key) then continue 'nodes'
-			negativeKeys.push(key)
-		end 'negative' else 'other'
-			if keys.contains(key) then continue 'nodes'
-			keys.push(key)
-		end 'other'
-		let name = joinedValueName(p, ms: ms, t: own, named: nameOfType(p, ms: ms, t: own))
-		var at = 0 as Count
-		while at < met.count() 'sorted'
-			let other = table.itemAt(met, at: at).own
-			if joinedValueName(p, ms: ms, t: other, named: nameOfType(p, ms: ms, t: other)).compare(name) == Ordering.greaterThan then break 'sorted'
-			at = table.successor(at)
-		end 'sorted'
-		met.insert(at, value: MetValue.make(node, own: own, form: form))
+		let own = ast.nodeType(c.typing, node: node)
+		if own != ast.noType and own != p.builtins.neverTy then met.push(metValue(c, p: p, ms: ms, node: node, own: own, meeting: meeting))
 	end 'nodes'
-	return met
-end 'metValues'
-
-// holdsNegative is whether the form t is or names a number that may be negative.
-function holdsNegative(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	var types = ast.partsOf(ms.types, reads: p.types, t: t, into: ast.everyPart)
-	types.push(t)
-	for part in types 'parts'
-		if ast.isIntType(ms.types, reads: p.types, t: part) and heldLo(ms.types, reads: p.types, t: part).lt(ast.I128.zero()) then return true
-	end 'parts'
-	return false
-end 'holdsNegative'
-
-// refuseJoined refuses the values of nodes, whose join join refused. Of them it chooses the first pair by the names of their
-// types that refuses as the whole does, so that it says the same whatever their order, and stands at the later written.
-function refuseJoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, join GivenJoin, values JoinedValues, nodes ast.NodeIDList, beside bool, place JoinPlace, mutates errs diag.ErrorList)
-	let met = metValues(c, p: p, ms: ms, nodes: nodes, beside: beside)
-	if met.count() < 2 then panic("check: a join of one value was refused")
-	var first = 0 as Count
-	var second = 1 as Count
-	var found = false
-	for i in 0 upto met.count() 'firsts'
-		for j in table.successor(i) upto met.count() 'seconds'
-			var pair = GivenJoin.new()
-			let two = MetValues from [table.itemAt(met, at: i).clone(), table.itemAt(met, at: j).clone()]
-			_ = joinedForms(c, p: p, ms: ms, values: two, join: pair)
-			if refusesAlike(join, pair: pair) 'pair'
-				first = i
-				second = j
-				found = true
-				break 'firsts'
-			end 'pair'
-		end 'seconds'
-	end 'firsts'
-	// Three values may join at nothing though each two of them join: the first two by name are told then.
-	if not found and join.unjoined.isEmpty() and join.apart.isEmpty() then panic("check: numbers that no word holds, of which no two show it")
-	var earlier = table.itemAt(met, at: first).clone()
-	var later = table.itemAt(met, at: second).clone()
-	if exprOffset(c, p: p, ms: ms, node: later.node) < exprOffset(c, p: p, ms: ms, node: earlier.node) 'swapped'
-		earlier = table.itemAt(met, at: second).clone()
-		later = table.itemAt(met, at: first).clone()
-	end 'swapped'
-	tellUnjoined(c, p: p, ms: ms, join: join, earlier: earlier, later: later, place: place, errs: errs)
-end 'refuseJoined'
-
-// refusesAlike is whether the join of two values, pair, is refused for what refuses whole, the join of all.
-function refusesAlike(whole GivenJoin, pair GivenJoin) returns bool
-	if not whole.apart.isEmpty() then return not pair.apart.isEmpty()
-	if whole.unheld then return pair.unheld
-	return not pair.unjoined.isEmpty()
-end 'refusesAlike'
-
-// tellUnjoined refuses the values earlier and later, which join, the join they are of, holds in no one type.
-function tellUnjoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, join GivenJoin, earlier MetValue, later MetValue, place JoinPlace, mutates errs diag.ErrorList)
-	let a = earlier.own
-	let b = later.own
-	if join.apart.isEmpty() and join.unheld 'unheld'
-		let bounds = join.unheldSpan.clone().unwrap()
-		match place.site 'site'
-			elements(_) then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: later.node), code: diag.errTypeMismatch, msg: diag.noCommonIntegerType(bounds.lo.toString(), high: bounds.hi.toString()), errs: errs)
-			branches(clash, off) then failAtClash(c, off: off, clash: clash, msg: mixedWordText(p, ms: ms, l: negativeOf(p, ms: ms, a: a, b: b), r: negativeOf(p, ms: ms, a: b, b: a)), errs: errs)
-		end 'site'
+	if join.unheld.isSome() and not join.apart.isSome() 'unheld'
+		refuseUnheld(c, p: p, ms: ms, refused: join.unheld.clone().unwrap(), met: met, nodes: nodes, place: place, errs: errs)
 		return
 	end 'unheld'
+	let refused = join.apart.clone().unwrap() if join.apart.isSome() else join.unjoined.clone().unwrap()
+	let outer = goingsAmong(c, p: p, ms: ms, values: met) if refused.at.isEmpty() else Goings.create(0)
+	let clashing = clashingValues(p, ms: ms, met: met, at: refused.at)
+	var parts = ast.TypeIDList.create(0)
+	for value in clashing 'parts'
+		parts.push(value.partAt(p, ms: ms, at: refused.at))
+	end 'parts'
+	let (first, second) = clashingPair(p, ms: ms, parts: parts, over: refused.over, outer: outer, targetReads: c.reads)
+	let (earlier, later) = asWritten(c, p: p, ms: ms, a: table.itemAt(clashing, at: first), b: table.itemAt(clashing, at: second))
+	tellUnjoined(c, p: p, ms: ms, earlier: earlier, later: later, isAliases: join.apart.isSome(), site: place.siteOf(earlier.node, b: later.node, nodes: nodes), errs: errs)
+end 'refuseJoined'
+
+// clashingValues are the values of met that have a part at the place at, where their join was refused, in the order of the
+// names of their types, and the first written of those that have one name and one part.
+function clashingValues(p ast.Project, mutates ms ast.ModuleState, met MetValues, at table.Places) returns MetValues
+	var names = ast.StringList.create(0)
+	var parts = ast.TypeIDList.create(0)
+	var out = MetValues.create(0)
+	for value in met 'values'
+		let held = value.partAt(p, ms: ms, at: at)
+		if held == ast.noType or held == p.builtins.erasedTy then continue 'values'
+		let name = joinedValueName(p, ms: ms, t: value.own)
+		let part = storedType(p, ms: ms, t: held)
+		var isMet = false
+		for i in 0 upto names.count() 'met'
+			isMet = isMet or table.itemAt(parts, at: i) == part and table.itemAt(names, at: i) == name
+		end 'met'
+		if isMet then continue 'values'
+		names.push(name)
+		parts.push(part)
+		out.push(value.clone())
+	end 'values'
+	if out.count() < 2 then panic("check: a join of one value was refused")
+	out.sortBy(function(a MetValue, b MetValue) gives joinedValueName(p, ms: ms, t: a.own).compare(joinedValueName(p, ms: ms, t: b.own)))
+	return out
+end 'clashingValues'
+
+// asWritten are the values a and b in the order of the source.
+function asWritten(c Checker, p ast.Project, ms ast.ModuleState, a MetValue, b MetValue) returns (MetValue, MetValue)
+	if exprOffset(c, p: p, ms: ms, node: b.node) < exprOffset(c, p: p, ms: ms, node: a.node) then return (b.clone(), a.clone())
+	return (a.clone(), b.clone())
+end 'asWritten'
+
+// refuseUnheld refuses integers of met, the values of nodes, that no word holds, which refused says where they join: a
+// value that may be negative there and one that may pass i64.max, each the first by its name. Where the values join at an
+// alias that is wider than each, no two of them may show it, and the span is told alone.
+function refuseUnheld(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, refused RefusedNumbers, met MetValues, nodes ast.NodeIDList, place JoinPlace, mutates errs diag.ErrorList)
+	var low = Option.none as Option with MetValue
+	var high = Option.none as Option with MetValue
+	var last = Option.none as Option with MetValue
+	for value in met 'values'
+		let part = value.partAt(p, ms: ms, at: refused.at)
+		if part == ast.noType or not ast.isIntType(ms.types, reads: p.types, t: part) then continue 'values'
+		last = Option.some(value.clone())
+		if heldLo(ms.types, reads: p.types, t: part).lt(ast.I128.zero()) then low = namedFirst(p, ms: ms, best: low, value: value, at: refused.at)
+		if heldHi(ms.types, reads: p.types, t: part).gt(heldHi(ms.types, reads: p.types, t: p.builtins.anon64Ty)) then high = namedFirst(p, ms: ms, best: high, value: value, at: refused.at)
+	end 'values'
+	let span = diag.noCommonIntegerType(refused.span.lo.toString(), high: refused.span.hi.toString())
+	if not low.isSome() or not high.isSome() 'unshown'
+		match place.site 'site'
+			elements(_) then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: last.unwrap().node), code: diag.errTypeMismatch, msg: span, errs: errs)
+			branches(_, off) then checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: span, errs: errs)
+		end 'site'
+		return
+	end 'unshown'
+	let negative = low.unwrap()
+	let past = high.unwrap()
+	let (_, later) = asWritten(c, p: p, ms: ms, a: negative, b: past)
+	match place.siteOf(negative.node, b: past.node, nodes: nodes) 'site'
+		elements(_) then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: later.node), code: diag.errTypeMismatch, msg: span, errs: errs)
+		branches(_, off) then checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: mixedWordText(p, ms: ms, l: partOfType(p, ms: ms, t: negative.own, at: refused.at), r: partOfType(p, ms: ms, t: past.own, at: refused.at)), errs: errs)
+	end 'site'
+end 'refuseUnheld'
+
+// namedFirst is the one of best and value whose integer at the place at has the name that sorts first, best where both
+// have one.
+function namedFirst(p ast.Project, ms ast.ModuleState, best Option with MetValue, value MetValue, at table.Places) returns Option with MetValue
+	if not best.isSome() then return Option.some(value.clone())
+	let name = wordOperandName(p, ms: ms, t: partOfType(p, ms: ms, t: value.own, at: at))
+	let other = wordOperandName(p, ms: ms, t: partOfType(p, ms: ms, t: best.clone().unwrap().own, at: at))
+	return Option.some(value.clone()) if name.compare(other) == Ordering.lessThan else best.clone()
+end 'namedFirst'
+
+// tellUnjoined refuses at site the values earlier and later, which join at nothing. isAliases says that what does not join in
+// them is numbers of aliases, which a cast moves into one.
+function tellUnjoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, earlier MetValue, later MetValue, isAliases bool, site JoinSite, mutates errs diag.ErrorList)
+	let a = earlier.own
+	let b = later.own
 	let instances = messagesApart(p, ms: ms, a: a, b: b, how: Apart.twoInstances, targetReads: c.reads)
 	if instances.isSome() 'instances'
 		let pair = instances.unwrap()
-		match place.site 'site'
+		match site 'site'
 			elements(_) then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: messageIn(c, p: p, ms: ms, e: later.node, t: pair.second)), code: diag.errTypeMismatch, msg: twoInstancesText(p, ms: ms, pair: pair), errs: errs)
 			branches(clash, off) then failAtClash(c, off: off, clash: clash, msg: twoInstancesText(p, ms: ms, pair: pair), errs: errs)
 		end 'site'
 		return
 	end 'instances'
-	match place.site 'site'
-		elements(noun) then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: later.node), code: diag.errTypeMismatch, msg: noElementTypeText(p, ms: ms, noun: noun, a: a, b: b, isAliases: not join.apart.isEmpty()), errs: errs)
+	match site 'site'
+		elements(noun) then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: later.node), code: diag.errTypeMismatch, msg: noElementTypeText(p, ms: ms, noun: noun, a: a, b: b, isAliases: isAliases), errs: errs)
 		branches(clash, off) then failJoin(c, p: p, ms: ms, off: off, clash: clash, a: a, b: b, errs: errs)
 	end 'site'
 end 'tellUnjoined'
 
-// withoutOpenArgs is t with each message union that no instance is named for as the union itself, which is how a refusal names
-// it: nothing a program writes says what is open of it.
-function withoutOpenArgs(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
-	if not ast.mentionsType(ms.types, reads: p.types, t: t, target: p.builtins.erasedTy) or isFunction(p, ms: ms, t: t) then return t
-	let origin = ast.originOf(ms.types, reads: p.types, t: t)
-	if isMessages(p, ms: ms, t: t) then return origin
-	var args = ast.TypeIDList.create(0)
-	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() 'args'
-		args.push(withoutOpenArgs(p, ms: ms, t: ast.typeArgAt(ms.types, reads: p.types, t: t, index: i)))
-	end 'args'
-	return ast.instantiateType(ms.types, reads: p.types, origin: origin, args: args)
-end 'withoutOpenArgs'
-
 // noElementTypeText refuses the values of types a and b of a literal, which holds them as its noun, and no one type holds both.
-// It names them in one order, whichever is written first. isAliases says that they are numbers of aliases, which a cast moves
-// into one.
-function noElementTypeText(p ast.Project, mutates ms ast.ModuleState, noun String, a ast.TypeID, b ast.TypeID, isAliases bool) returns String
-	let closedA = withoutOpenArgs(p, ms: ms, t: a)
-	let closedB = withoutOpenArgs(p, ms: ms, t: b)
-	let clash = clashTypes(p, ms: ms, a: closedA, b: closedB)
-	var names = ast.StringList.create(0)
-	names.push(joinedValueName(p, ms: ms, t: a, named: clash.first.clone()))
-	names.push(joinedValueName(p, ms: ms, t: b, named: clash.second.clone()))
-	names.sort()
+// isAliases is as in tellUnjoined.
+function noElementTypeText(p ast.Project, ms ast.ModuleState, noun String, a ast.TypeID, b ast.TypeID, isAliases bool) returns String
+	let names = clashSorted(p, ms: ms, a: a, b: b)
 	let text = diag.noCommonElementType(noun, first: table.itemAt(names, at: 0), second: table.itemAt(names, at: 1))
 	return "{text}, or cast one" if isAliases else text
 end 'noElementTypeText'
 
-// negativeOf is b where it may be negative and a may not, and a otherwise, which mixedWordText names first.
-function negativeOf(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns ast.TypeID
-	let isNegative = heldLo(ms.types, reads: p.types, t: b).lt(ast.I128.zero()) and not heldLo(ms.types, reads: p.types, t: a).lt(ast.I128.zero())
-	return b if isNegative else a
-end 'negativeOf'
-
 // closeValues makes each value of columns, whose parts are parts, one of what its column joined at, and is whether every one
-// is: one that waits is read for that, one that is no value of it as it is and may be another read a second time is read
-// again for it (rereadParts), and each then goes there as at any place that takes it, or is refused.
+// is: each is read for that (readForJoin), and then goes there as at any place that takes it, or is refused.
 function closeValues(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, columns ClosedColumns, place JoinPlace, mutates errs diag.ErrorList) returns bool
-	if not readWaiting(c, p: p, ms: ms, parts: parts, errs: errs) then return false
-	for i in 0 upto parts.count() 'again'
-		let again = readsAgain(c, p: p, ms: ms, part: table.itemAt(parts, at: i))
-		parts.get(i).settled = not again
-		parts.get(i).literal = again
-	end 'again'
-	if not rereadParts(c, p: p, ms: ms, parts: parts, isJoin: true, errs: errs) then return false
+	if not readForJoin(c, p: p, ms: ms, parts: parts, place: place, errs: errs) then return false
 	for column in columns 'columns'
-		if not coerceColumn(c, p: p, ms: ms, parts: parts, column: column, place: place, errs: errs) then return false
+		if not coerceColumn(c, p: p, ms: ms, parts: parts, column: column, among: column.nodes, place: place, errs: errs) then return false
 	end 'columns'
 	return true
 end 'closeValues'
+
+// readForJoin reads each of parts that waits for the join of its place, and again each that is to be read for it
+// (readsAgain), and is whether each that waited has a type. One that cannot be read again as what it joined at holds what
+// refused it (JoinedPart.refused), which its place chooses among (coerceColumn).
+function readForJoin(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, place JoinPlace, mutates errs diag.ErrorList) returns bool
+	if not readWaiting(c, p: p, ms: ms, parts: parts, place: place, errs: errs) then return false
+	for i in 0 upto parts.count() 'again'
+		let again = readsAgain(c, p: p, ms: ms, part: table.itemAt(parts, at: i), place: place)
+		parts.get(i).settled = not again
+		parts.get(i).literal = again
+	end 'again'
+	rereadParts(c, p: p, ms: ms, parts: parts, errs: errs)
+	return true
+end 'readForJoin'
 
 // readsAgain is whether the value part, which was read, is to be read again with what it wants stated: where its messages are
 // open and that is not, and where it goes there neither as it is nor as what coerce makes of it. A literal is built as what
 // it wants, so it is read again wherever it has another type and no box or handle is made of it. A let of a literal of bare
 // numbers is built again where it is coerced.
-function readsAgain(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart) returns bool
+function readsAgain(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, place JoinPlace) returns bool
 	if part.waits.isSome() or part.ty == p.builtins.neverTy then return false
+	if place.converts() and isConvertedAtMerge(c, p: p, ms: ms, t: part.ty, at: part.want) then return false
 	if waitsFor(p, ms: ms, t: part.ty, want: part.want, targetReads: c.reads) then return true
 	if ast.sameType(ms.types, reads: p.types, a: part.ty, b: part.want) or constantLiteral(c, p: p, ms: ms, node: part.node) != 0 then return false
 	if becomes(p, ms: ms, t: part.ty, target: part.want) then return false
 	return part.literal or not goesInto(p, ms: ms, t: part.ty, target: part.want, outer: Goings.create(0), targetReads: c.reads)
 end 'readsAgain'
 
+// isConvertedAtMerge is whether a branch of the type t is a number that is converted to the float type at as it is stored
+// where the branches join, though it is no value of at as it stands: an integer beside a float.
+function isConvertedAtMerge(mutates c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, at ast.TypeID) returns bool
+	return isNumberType(p, ms: ms, t: t) and ast.isFloatType(ms.types, reads: p.types, t: at) and not assignable(p, ms: ms, src: t, dst: at, targetReads: c.reads)
+end 'isConvertedAtMerge'
+
 // readWaiting reads each of parts that waits, as what it wants, in the order of the source, and puts what each left where it
 // stands there. A want that no typed value gives, the span of numbers alone, is not stated to it: what refuses it would tell
 // of a range that nothing written names.
-function readWaiting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, mutates errs diag.ErrorList) returns bool
+function readWaiting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, place JoinPlace, mutates errs diag.ErrorList) returns bool
 	var typed = false
 	for part in parts 'typed'
 		typed = typed or not part.waits.isSome()
@@ -428,8 +489,8 @@ function readWaiting(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		end 'other'
 		var part = table.itemAt(parts, at: i).clone()
 		if not typed and isBareNumber(p, ms: ms, t: part.want) then part.want = ast.noType
-		let t = readAsWanted(c, p: p, ms: ms, part: part, isJoin: true, readings: readings, errs: errs)
-		if t == ast.noType or refusesVoidElement(c, p: p, ms: ms, node: part.node, t: t, noun: "literal", errs: errs) then return false
+		let t = readAsWanted(c, p: p, ms: ms, part: part, readings: readings, errs: errs)
+		if t == ast.noType or refusesNoValue(c, p: p, ms: ms, node: part.node, t: t, place: place, errs: errs) then return false
 		moved.add(try readings.last() otherwise panic("readWaiting: a reading that was not added"))
 		stood.push(part.waits.clone().unwrap())
 		parts.get(i).ty = t
@@ -446,21 +507,45 @@ function partOf(parts JoinedParts, node ast.NodeID) returns JoinedPart
 	panic("check: a value that holds a message has no part in the join of its place")
 end 'partOf'
 
+// UnmadeValue is a value of a place, node, that is not made what the values there joined at: ty is its type and told what
+// refuses it. isOpen is whether it holds an open message, which failUnclosed tells of in the words of the place.
+type UnmadeValue
+	var node as ast.NodeID
+	var ty as ast.TypeID
+	var told as diag.ErrorList
+	var isOpen as bool
+
+	static function make(node ast.NodeID, ty ast.TypeID, consumes told diag.ErrorList, isOpen bool) returns Self
+		return Self{node: node, ty: ty, told: told, isOpen: isOpen}
+	end 'make'
+end 'UnmadeValue'
+
+typealias UnmadeValues = Array with UnmadeValue
+
 // coerceColumn takes each value of column to what it joined at, as any place takes a value, and is whether every one goes
-// there. Of several that do not, the one whose type's name sorts first is told, and of those the first written.
-function coerceColumn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, column ClosedColumn, place JoinPlace, mutates errs diag.ErrorList) returns bool
+// there. Of several that do not, those that could not be read again as that among them, one is told (firstUnmade): an
+// element by what coerce or its reading says of it, and a branch in the words of its place (tellUnmade), but for one that
+// holds an open message. among are all the values of the place.
+function coerceColumn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, column ClosedColumn, among ast.NodeIDList, place JoinPlace, mutates errs diag.ErrorList) returns bool
+	var unmade = UnmadeValues.create(0)
+	for value in unmadeOf(parts) 'misread'
+		if column.nodes.contains(value.node) then unmade.push(value.clone())
+	end 'misread'
+	let misread = unmade.count()
+	// Making a value types it anew, and a refusal names each as it was.
+	var types = ast.TypeIDList.create(0)
+	for node in column.nodes 'given'
+		types.push(ast.nodeType(c.typing, node: node))
+	end 'given'
 	var told = diag.ErrorList.create(0)
-	var refused = Option.none as Option with String
-	var from = 0 as Count
-	var until = 0 as Count
 	for node in column.nodes 'nodes'
 		let src = ast.nodeType(c.typing, node: node)
-		if src == p.builtins.neverTy then continue 'nodes'
+		if src == p.builtins.neverTy or misread > 0 and isUnmade(unmade, node: node) then continue 'nodes'
 		if constantLiteral(c, p: p, ms: ms, node: node) != 0 then noteMet(c, ms: ms, node: node)
-		let before = told.count()
 		let admitted = c.wideAdmissions.count()
 		var goes = true
-		if holdsMessages(p, ms: ms, t: src) and joinOpen(p, ms: ms, a: src, b: column.at, targetReads: c.reads) != ast.noType and not assignable(p, ms: ms, src: src, dst: column.at, targetReads: c.reads) 'open'
+		let isOpen = holdsMessages(p, ms: ms, t: src) and joinOpen(p, ms: ms, a: src, b: column.at, targetReads: c.reads) != ast.noType and not assignable(p, ms: ms, src: src, dst: column.at, targetReads: c.reads)
+		if isOpen 'open'
 			failUnclosed(c, p: p, ms: ms, parts: parts, part: partOf(parts, node: node), site: place.site, errs: told)
 			goes = false
 		end 'open' else 'other'
@@ -468,22 +553,335 @@ function coerceColumn(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		end 'other'
 		// The place that takes the literal admits the lets that it holds, not what its values joined at.
 		withdrawHeld(c, ms: ms, value: node, from: admitted)
-		if goes then continue 'nodes'
-		let name = joinedValueName(p, ms: ms, t: src, named: nameOfType(p, ms: ms, t: src))
-		let sortsFirst = match consumes refused.clone() 'best'
-			some(best) gives name.compare(best) == Ordering.lessThan
-			none gives true
-		end 'best'
-		if sortsFirst 'first'
-			refused = Option.some(name.clone())
-			from = before
-			until = told.count()
-		end 'first'
+		if not goes then unmade.push(UnmadeValue.make(node, ty: src, told: exchange(told, value: diag.ErrorList.create(0)), isOpen: isOpen))
 	end 'nodes'
-	if not refused.isSome() then return true
-	for i in from upto until 'told'
-		let error = try told.get(i) otherwise panic("coerceColumn: an error past the last")
-		errs.push(error.clone())
-	end 'told'
+	if unmade.isEmpty() then return true
+	let first = firstUnmade(c, p: p, ms: ms, unmade: unmade)
+	if place.converts() and not table.itemAt(unmade, at: first).isOpen 'branch'
+		tellUnmade(c, p: p, ms: ms, column: column, types: types, unmade: unmade, first: first, among: among, place: place, errs: errs)
+		return false
+	end 'branch'
+	errs.append(table.itemAt(unmade, at: first).told.clone())
 	return false
 end 'coerceColumn'
+
+// unmadeOf are those of parts that could not be read again as what they joined the others at.
+function unmadeOf(parts JoinedParts) returns UnmadeValues
+	var unmade = UnmadeValues.create(0)
+	for part in parts 'parts'
+		if part.refused.isSome() then unmade.push(UnmadeValue.make(part.node, ty: part.ty, told: part.refused.clone().unwrap(), isOpen: false))
+	end 'parts'
+	return unmade
+end 'unmadeOf'
+
+// firstUnmade is the one of unmade that is told: the one whose type's name sorts first, and of those the first written.
+function firstUnmade(c Checker, p ast.Project, ms ast.ModuleState, unmade UnmadeValues) returns Count
+	var first = 0 as Count
+	for (i, value) in unmade.enumerated() 'best'
+		let best = table.itemAt(unmade, at: first)
+		let order = joinedValueName(p, ms: ms, t: value.ty).compare(joinedValueName(p, ms: ms, t: best.ty))
+		if order == Ordering.lessThan or order == Ordering.equalTo and exprOffset(c, p: p, ms: ms, node: value.node) < exprOffset(c, p: p, ms: ms, node: best.node) then first = i as Count
+	end 'best'
+	return first
+end 'firstUnmade'
+
+// isUnmade is whether node is one of unmade.
+function isUnmade(unmade UnmadeValues, node ast.NodeID) returns bool
+	for value in unmade 'unmade'
+		if value.node == node then return true
+	end 'unmade'
+	return false
+end 'isUnmade'
+
+// unbuiltJoinAdvice is what the refusal of a join says of a value that cannot be made at the joined type.
+let unbuiltJoinAdvice = "; only a literal, or a let bound to one, is built as the joined type: any other value keeps its element type, so give every value one written type, as 'Alias from [...]' does"
+
+// tellUnmade refuses a branching expression whose value first of unmade, those that are not made what column joined at, is
+// told. types are those of the values of column as they were given, and among all the values of the place. It names the
+// value beside the one of those that are made that whose type is another and has the name that sorts first, in the order
+// written, or beside the type that they joined at, and says of a collection that it cannot be built as that.
+function tellUnmade(mutates c Checker, p ast.Project, ms ast.ModuleState, column ClosedColumn, types ast.TypeIDList, unmade UnmadeValues, first Count, among ast.NodeIDList, place JoinPlace, mutates errs diag.ErrorList)
+	let value = table.itemAt(unmade, at: first)
+	let t = value.ty
+	var beside = column.at
+	var other = value.node
+	for (i, node) in column.nodes.enumerated() 'others'
+		let given = table.itemAt(types, at: i as Count)
+		if given == p.builtins.neverTy or isUnmade(unmade, node: node) or ast.sameType(ms.types, reads: p.types, a: given, b: t) then continue 'others'
+		if other != value.node and joinedValueName(p, ms: ms, t: given).compare(joinedValueName(p, ms: ms, t: beside)) != Ordering.lessThan then continue 'others'
+		beside = given
+		other = node
+	end 'others'
+	let isLater = exprOffset(c, p: p, ms: ms, node: other) >= exprOffset(c, p: p, ms: ms, node: value.node)
+	let (clash, off) = branchSite(place.site.clone() if other == value.node else place.siteOf(value.node, b: other, nodes: among))
+	failJoin(c, p: p, ms: ms, off: off, clash: clash, a: t if isLater else beside, b: beside if isLater else t, errs: errs, advice: unbuiltJoinAdvice if isNumberCollection(p, ms: ms, t: t) else "")
+end 'tellUnmade'
+
+// BranchedValues are the values of a branching expression, a conditional, a match or a try beside its 'otherwise' value,
+// which are read as they come and join once, after the last (joinBranches). stated is what the context states of the
+// expression's value, or noType, needed what each value is made before it joins (neededOfBranch), nodes the values that are
+// ones, in the order of the source, unconverted whether one could not be made what was needed, which leaves no join,
+// incomplete whether a match among them leaves a case out, which leaves the expression no type, and tried the try whose
+// fallback gives the values that are read, once its call's value is among nodes, or none. A branch that is a conditional or
+// a match in turn has no type of its own here: the values that it gives are among the others (JoinPlace.nested), so that the
+// join does not depend on which of the branches stand in which.
+type BranchedValues
+	var place as JoinPlace
+	var stated as ast.TypeID
+	var needed as ast.TypeID
+	var values as JoinedValues
+	var nodes as ast.NodeIDList
+	var unconverted as bool
+	var incomplete as bool
+	var tried as Option with TriedCall
+
+	static function make(consumes place JoinPlace, stated ast.TypeID, needed ast.TypeID) returns Self
+		return Self{place: place, stated: stated, needed: needed, values: JoinedValues.new(), nodes: ast.NodeIDList.create(0), unconverted: false, incomplete: false, tried: Option.none}
+	end 'make'
+
+	// hasValues is whether a value was read, one that never comes among them.
+	function hasValues() returns bool
+		return not nodes.isEmpty()
+	end 'hasValues'
+
+	function partCount() returns Count
+		return values.parts.count()
+	end 'partCount'
+
+	// partType is the type of the part at at, or noType where that value waits to be read.
+	function partType(at Count) returns ast.TypeID
+		return table.itemAt(values.parts, at: at).ty
+	end 'partType'
+
+	function retype(mutates self, at Count, t ast.TypeID)
+		(try values.parts.get(at) otherwise panic("retype: no part at {at}")).ty = t
+	end 'retype'
+
+	// standFrom says that the values whose parts were added after the first from stand in arm.
+	function standFrom(mutates self, from Count, arm StandingArm)
+		for i in from upto values.parts.count() 'given'
+			values.parts.get(i).standIn(arm)
+		end 'given'
+	end 'standFrom'
+end 'BranchedValues'
+
+// beginBranches is the values of the branching expression that is being typed, none read yet, which the place clash refuses at
+// off where they do not join.
+function beginBranches(c Checker, p ast.Project, ms ast.ModuleState, consumes clash Clash, off diag.U32) returns BranchedValues
+	let hinted = c.expectIsHint
+	let place = JoinPlace.make(JoinSite.branches(clash, off: off), hint: c.expect if hinted else ast.noType)
+	return BranchedValues.make(place, stated: ast.noType if hinted else c.expect, needed: neededOfBranch(p, ms: ms, want: c.expect, hinted: hinted))
+end 'beginBranches'
+
+// readBranchPart reads node, a value of branches, and is whether it could: for the type that is stated, and otherwise alone
+// (readValue). It adds its part, which giveBranch then makes a value of the expression.
+function readBranchPart(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates branches BranchedValues, node ast.NodeID, mutates errs diag.ErrorList) returns bool
+	let slot = branches.values.parts.count()
+	if branches.stated == ast.noType then return readValue(c, p: p, ms: ms, values: branches.values, node: node, slot: slot, place: branches.place, errs: errs)
+	let t = checkPart(c, p: p, ms: ms, value: node, want: branches.stated, hinted: false, errs: errs)
+	if t == ast.noType then return false
+	branches.values.parts.push(JoinedPart.make(node, ty: t, reading: noReading(), settled: true, slot: slot, statedAt: ast.noType))
+	return true
+end 'readBranchPart'
+
+// giveBranch makes the value of the last part of branches what the place needs of it (expectedGiven), and adds it to the
+// values, and is whether it could be made that. One that an interface there holds in a box waits for the join (boxBranches).
+function giveBranch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates branches BranchedValues, mutates errs diag.ErrorList) returns bool
+	let at = table.predecessor(branches.values.parts.count())
+	let node = table.itemAt(branches.values.parts, at: at).node
+	let boxes = not c.returned and goesBoxed(p, ms: ms, branches: branches, t: branches.partType(at))
+	if not table.itemAt(branches.values.parts, at: at).waits.isSome() and not boxes 'read'
+		let given = expectedGiven(c, p: p, ms: ms, node: node, t: table.itemAt(branches.values.parts, at: at).ty, expect: branches.needed, errs: errs)
+		if given == ast.noType 'unconverted'
+			branches.unconverted = true
+			return false
+		end 'unconverted'
+		branches.retype(at, t: given)
+	end 'read'
+	branches.nodes.push(node)
+	return true
+end 'giveBranch'
+
+// addBranch adds the value of part, one of branches that is read already, and is whether it could be made what the place
+// needs. converted is whether there is a value to make that.
+function addBranch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates branches BranchedValues, consumes part JoinedPart, converted bool, mutates errs diag.ErrorList) returns bool
+	let node = part.node
+	branches.values.parts.push(part)
+	if converted then return giveBranch(c, p: p, ms: ms, branches: branches, errs: errs)
+	branches.nodes.push(node)
+	return true
+end 'addBranch'
+
+// readBranch reads node, a value of branches, or where it is a conditional or a match in turn each value that it gives, which
+// is one of branches, and is whether each could be read and made what the place needs of it. A match of which some arm gave a
+// value could.
+function readBranch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates branches BranchedValues, node ast.NodeID, mutates errs diag.ErrorList) returns bool
+	distributesWritten(ms, e: node)
+	let isMatch = ms.tree().kindOf(node) == ast.NodeKind.matchExpr
+	if isMatch or ms.tree().kindOf(node) == ast.NodeKind.condExpr 'nested'
+		let from = branches.nodes.count()
+		let core = ast.matchExprMatch(ms.tree(), id: node) if isMatch else node
+		let read = readMatch(c, p: p, ms: ms, core: core, isExpr: true, branches: branches, errs: errs) if isMatch else readConditional(c, p: p, ms: ms, e: node, branches: branches, errs: errs)
+		if read then branches.place.nested.push(NestedBranching.make(node, clash: Clash.arms if isMatch else Clash.branches, off: offsetOf(c, p: p, ms: ms, node: core), from: from, until: branches.nodes.count()))
+		return read
+	end 'nested'
+	if not readBranchPart(c, p: p, ms: ms, branches: branches, node: node, errs: errs) then return false
+	if branches.tried.isSome() 'fallback'
+		let last = table.predecessor(branches.partCount())
+		let mark = errs.count()
+		let t = fallbackGiven(c, p: p, ms: ms, tried: branches.tried.clone().unwrap(), node: node, t: branches.partType(last), errs: errs)
+		if t == ast.noType and (failedSince(errs, mark: mark) or not table.itemAt(branches.values.parts, at: last).waits.isSome()) then return false
+		branches.retype(last, t: t)
+		// One that never comes is no value of the try.
+		if t == p.builtins.neverTy then return true
+	end 'fallback'
+	return giveBranch(c, p: p, ms: ms, branches: branches, errs: errs)
+end 'readBranch'
+
+// isValueOf is whether a value of type t is one of want as it stands: it is assignable there, lent as a view, or a frozen
+// value lent its contents.
+function isValueOf(mutates c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, want ast.TypeID) returns bool
+	return assignable(p, ms: ms, src: t, dst: want, targetReads: c.reads) or ast.lendsAsView(ms.types, reads: p.types, b: p.builtins, have: t, want: want) or lendsContents(p, ms: ms, t: t, want: want)
+end 'isValueOf'
+
+// goesBoxed is whether a value of branches of type t is one that an interface at their place holds in a box.
+function goesBoxed(p ast.Project, ms ast.ModuleState, branches BranchedValues, t ast.TypeID) returns bool
+	return t != ast.noType and t != p.builtins.neverTy and boxesInto(p, ms: ms, t: t, target: branches.needed)
+end 'goesBoxed'
+
+// joinedUnboxed is what the values of branches join at by themselves where some go into an interface in a box, or noType where
+// none does, or they join at nothing or at an interface, or are of two brands. The place then boxes what the expression
+// gives, once. Each was read for that place, so one that would have to be read again for the join goes into the box as it
+// is, whatever stands beside it, and so do all of them where one would be another kind of number there (changesNumber).
+function joinedUnboxed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates branches BranchedValues) returns ast.TypeID
+	var boxes = false
+	for part in branches.values.parts 'parts'
+		boxes = boxes or goesBoxed(p, ms: ms, branches: branches, t: part.ty)
+	end 'parts'
+	if not boxes then return ast.noType
+	var untold = diag.ErrorList.create(0)
+	let at = joinedType(c, p: p, ms: ms, values: branches.values, nodes: branches.nodes, place: branches.place, errs: untold)
+	if at == p.builtins.voidTy or not goesBoxed(p, ms: ms, branches: branches, t: at) then return ast.noType
+	for part in branches.values.parts 'made'
+		if not goesAsRead(c, p: p, ms: ms, part: part) or changesNumber(p, ms: ms, t: part.ty, at: at) then return ast.noType
+	end 'made'
+	return ast.noType if refusesJoinedBrands(c, p: p, ms: ms, branches: branches, at: at, judged: true, errs: untold) else at
+end 'joinedUnboxed'
+
+// changesNumber is whether a value of type t that joins others at at is another kind of number there than it is: an integer
+// that is converted to a float, or an enum that is its number.
+function changesNumber(p ast.Project, ms ast.ModuleState, t ast.TypeID, at ast.TypeID) returns bool
+	if t == p.builtins.neverTy or not isNumberType(p, ms: ms, t: at) then return false
+	return not isNumberType(p, ms: ms, t: t) or ast.isIntType(ms.types, reads: p.types, t: t) != ast.isIntType(ms.types, reads: p.types, t: at)
+end 'changesNumber'
+
+// goesAsRead is whether the value part goes into what it wants as it was read: it is not a literal to be built as another
+// type, nor does it wait for its type or hold a message that is still open.
+function goesAsRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart) returns bool
+	if part.waits.isSome() then return false
+	if part.ty == p.builtins.neverTy or isConvertedAtMerge(c, p: p, ms: ms, t: part.ty, at: part.want) then return true
+	if waitsFor(p, ms: ms, t: part.ty, want: part.want, targetReads: c.reads) then return false
+	if ast.sameType(ms.types, reads: p.types, a: part.ty, b: part.want) then return true
+	let outer = goingsAmong(c, p: p, ms: ms, values: MetValues from [MetValue.make(part.node, own: part.ty, form: part.ty, given: part.ty)])
+	return not part.literal and goesInto(p, ms: ms, t: part.ty, target: part.want, outer: outer, targetReads: c.reads)
+end 'goesAsRead'
+
+// boxBranches makes each value of branches that an interface at their place holds in a box a value of the interface, and is
+// whether every one could be.
+function boxBranches(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates branches BranchedValues, mutates errs diag.ErrorList) returns bool
+	for i in 0 upto branches.partCount() 'parts'
+		if not goesBoxed(p, ms: ms, branches: branches, t: branches.partType(i)) then continue 'parts'
+		let given = expectedGiven(c, p: p, ms: ms, node: table.itemAt(branches.values.parts, at: i).node, t: branches.partType(i), expect: branches.needed, errs: errs)
+		if given == ast.noType then return false
+		branches.retype(i, t: given)
+	end 'parts'
+	return true
+end 'boxBranches'
+
+// joinedAtPlace is what the values of branches join at in their place, or noType after it was refused. Where a type is stated
+// and every value is one of it, that is their join where the type takes it, and otherwise the type. Where some value is not,
+// they join as if nothing were stated, and the place refuses what they join at.
+function joinedAtPlace(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates branches BranchedValues, mutates errs diag.ErrorList) returns ast.TypeID
+	var held = branches.stated != ast.noType
+	for part in branches.values.parts 'stated'
+		held = held and (part.ty == p.builtins.neverTy or isValueOf(c, p: p, ms: ms, t: part.ty, want: branches.stated))
+	end 'stated'
+	if not held then return joinedType(c, p: p, ms: ms, values: branches.values, nodes: branches.nodes, place: branches.place, errs: errs)
+	var untold = diag.ErrorList.create(0)
+	let at = joinedType(c, p: p, ms: ms, values: branches.values, nodes: branches.nodes, place: branches.place, errs: untold)
+	if at == p.builtins.neverTy or (at != ast.noType and isValueOf(c, p: p, ms: ms, t: at, want: branches.stated)) then return at
+	wantJoined(branches.values.parts, at: branches.stated)
+	return branches.stated
+end 'joinedAtPlace'
+
+// joinBranches is the type of the branching expression of the values branches, or noType after it was refused: what they
+// join at, which each is made one of and whose brands agree. That is their own join where they have one, which goes into a
+// box as any other value does, and otherwise what their place makes them (joinedAtPlace). It is the type of each
+// conditional and match among them too.
+function joinBranches(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates branches BranchedValues, mutates errs diag.ErrorList) returns ast.TypeID
+	let at = joinedBranches(c, p: p, ms: ms, branches: branches, errs: errs)
+	if at == ast.noType or branches.incomplete then return ast.noType
+	for nested in branches.place.nested 'nested'
+		var comes = false
+		for i in nested.from upto nested.until 'values'
+			comes = ast.nodeType(c.typing, node: table.itemAt(branches.nodes, at: i)) != p.builtins.neverTy
+			if comes then break 'values'
+		end 'values'
+		let t = at if comes else p.builtins.neverTy
+		recordType(c, e: nested.node, t: t)
+		noteConstantType(c, p: p, ms: ms, t: t)
+		if refusesUnfoldedMatch(c, p: p, ms: ms, e: nested.node, t: t, errs: errs) then return ast.noType
+	end 'nested'
+	return at
+end 'joinBranches'
+
+function joinedBranches(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates branches BranchedValues, mutates errs diag.ErrorList) returns ast.TypeID
+	var at = joinedUnboxed(c, p: p, ms: ms, branches: branches)
+	if at == ast.noType 'placed'
+		if not boxBranches(c, p: p, ms: ms, branches: branches, errs: errs) then return ast.noType
+		at = joinedAtPlace(c, p: p, ms: ms, branches: branches, errs: errs)
+		if at == ast.noType then return ast.noType
+	end 'placed'
+	if not readForJoin(c, p: p, ms: ms, parts: branches.values.parts, place: branches.place, errs: errs) then return ast.noType
+	// A return converts each of its values by itself, to its own type, whose brand it judges.
+	if unmadeOf(branches.values.parts).isEmpty() and refusesJoinedBrands(c, p: p, ms: ms, branches: branches, at: at, judged: not c.returned, errs: errs) then return ast.noType
+	var unmade = ast.NodeIDList.create(0)
+	for node in branches.nodes 'nodes'
+		let own = ast.nodeType(c.typing, node: node)
+		let part = partOf(branches.values.parts, node: node)
+		// What the place made a value of already, in a box say, is not made that again.
+		let isMade = part.ty != own and isValueOf(c, p: p, ms: ms, t: part.ty, want: at)
+		if not part.refused.isSome() and (own == p.builtins.neverTy or isMade or isConvertedAtMerge(c, p: p, ms: ms, t: own, at: at)) then continue 'nodes'
+		unmade.push(node)
+	end 'nodes'
+	if unmade.isEmpty() then return at
+	let column = ClosedColumn.make(unmade.clone(), at: at, wrong: Mismatch.expectedGot)
+	return at if coerceColumn(c, p: p, ms: ms, parts: branches.values.parts, column: column, among: branches.nodes, place: branches.place, errs: errs) else ast.noType
+end 'joinedBranches'
+
+// branchSite is where the branching expression of site is refused and under which code.
+function branchSite(site JoinSite) returns (Clash, diag.U32)
+	return match site 'site'
+		elements(_) gives panic("branchSite: the values of a literal are no branches")
+		branches(clash, off) gives (clash.clone(), off)
+	end 'site'
+end 'branchSite'
+
+// refusesJoinedBrands refuses, where judged, the first of the values of branches, which join at at, that carries another
+// brand than the ones before it (refusesJoinedBrand), and notes the brand that each that only implements at has there
+// (noteConformedBrand). It is whether it refused one, at the site that joins it and the value that gave the brand.
+function refusesJoinedBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, branches BranchedValues, at ast.TypeID, judged bool, mutates errs diag.ErrorList) returns bool
+	var brand = ast.noBrand
+	var branded = 0 as ast.NodeID
+	for value in branches.nodes 'values'
+		let t = ast.nodeType(c.typing, node: value)
+		if t == p.builtins.neverTy then continue 'values'
+		let (clash, off) = branchSite(branches.place.site.clone() if brand == ast.noBrand else branches.place.siteOf(value, b: branded, nodes: branches.nodes))
+		if judged and refusesJoinedBrand(c, p: p, ms: ms, joined: brand, other: at, value: value, at: at, clash: clash, off: off, errs: errs) then return true
+		noteConformedBrand(c, p: p, ms: ms, value: value, joined: at)
+		if not isInertBrand(c, p: p, ms: ms, b: brand) then continue 'values'
+		brand = adoptedBrand(brand, given: brandAs(c, p: p, ms: ms, t: t, own: brandOf(c, p: p, ms: ms, e: value), at: at))
+		branded = value
+	end 'values'
+	return false
+end 'refusesJoinedBrands'

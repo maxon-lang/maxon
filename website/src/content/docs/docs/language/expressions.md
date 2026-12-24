@@ -225,8 +225,8 @@ On a float, `-x` flips the sign bit (IEEE-754 negation), so `-0.0` is a distinct
 <value> if <condition> else <other>
 ```
 
-The condition is `bool` and both branches have the same type. The conditional binds more loosely than every
-operator, and chains to the right:
+The condition is `bool` and the two branches have [one type](#one-type-for-the-branches). The conditional binds more
+loosely than every operator, and chains to the right:
 
 ```maxon fragment
 let magnitude = x if x >= 0 else -x
@@ -237,6 +237,32 @@ print("Status: {"on" if enabled else "off"}\n")
 The condition runs before either branch whichever way the source orders the text, so a local the condition
 moves (an argument to a parameter that keeps it, a variable a closure captures) is moved when the true branch
 reads it: **E3102**, as when the condition is hoisted into a `let` before the conditional.
+
+### One type for the branches
+
+The branches of a conditional, the `gives` arms of a `match`, and a `try`'s value beside its `otherwise` value have one
+type, found from all of them at once, so the order they are written in never changes it. It is found as the element type of
+an [array literal](/docs/language/overview/#array-and-dictionary-literals) is:
+
+- Numbers of aliases give the alias that all of them implement, and numbers that no alias names are fitted to it:
+  `amount if c else 500` is an `int(0 to 500)` over an `amount` of `int(0 to 100)`, and `price if c else 7` is a `Price`.
+- Where one branch is a float, the others are converted to it, and the result is a float range that holds what each may
+  give: `3.5 if c else 1.0` is a `float(1.0 to 3.5)`, which goes to any float alias that holds it with no cast.
+- A class beside an interface that it implements gives the interface, and function values called alike join.
+- Tuples, arrays and maps join part by part, and each literal is built as the join: `(1, 2) if c else (500, 2)`.
+- A branch with no type of its own, such as `Option.none` or `Array.create(0)`, takes the type that the others give.
+- A branch that is a conditional or a `match` itself gives its values to the expression around it, so
+  `a if c else (b if d else e)`, `(a if c else b) if d else e` and a `match` of the three have one type.
+
+Where the place states the type (an argument, a return, a typed head, a field), each branch is read for that type and made
+a value of it, so `takeNamed(Cat.make() if c else Dog.make())` passes either class to an interface parameter. An interface
+takes a number as the number it is: `show(id if c else 2.5)` passes the integer `id` or the float, and
+`show(amount if c else Level.high)` an `Amount` or a `Level`, where a variable holds one type for both, a float and an
+`Amount`.
+
+Branches that no one type holds, such as two unrelated aliases, two classes with no interface written beside them, a
+`String` beside an integer or `frozen with T` beside `T`, are refused naming both types: **E2028** at a conditional,
+**E3005** at a `match`, **E3059** at a `try`.
 
 ## Ranges
 

@@ -144,19 +144,21 @@ function visitExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if k == ast.NodeKind.tupleExpr then return checkTupleLit(c, p: p, ms: ms, e: e, errs: errs)
 	if k == ast.NodeKind.collectionLitExpr then return checkCollectionLit(c, p: p, ms: ms, e: e, errs: errs)
 	if k == ast.NodeKind.matchExpr 'matchExpr'
-		let core = ast.matchExprMatch(ms.tree(), id: e)
-		let matched = checkMatch(c, p: p, ms: ms, core: core, isExpr: true, errs: errs)
-		if matched != ast.noType and inConstantValue(c) and isConstantResult(p, ms: ms, t: matched) 'unfolded'
-			// A constant of a number, an enum or a bool is folded before the program runs, and a match is not folded, as in maxon.
-			failAtStart(c, p: p, ms: ms, node: e, code: diag.errNonConstantInitializer, msg: diag.constantNotFolded(c.constName.clone(), leftover: lineFrom(ms.tree(), at: ast.exprStart(ms.tree(), e: e) as Count)), errs: errs)
-			return ast.noType
-		end 'unfolded'
-		return matched
+		let matched = checkMatch(c, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), isExpr: true, errs: errs)
+		return ast.noType if matched == ast.noType or refusesUnfoldedMatch(c, p: p, ms: ms, e: e, t: matched, errs: errs) else matched
 	end 'matchExpr'
 	if k == ast.NodeKind.closureExpr then return checkClosure(c, p: p, ms: ms, e: e, errs: errs)
 	if k == ast.NodeKind.typeQueryExpr then return checkTypeQuery(c, p: p, ms: ms, e: e, errs: errs)
 	panic("the node {e} of kind {k.name} is no expression")
 end 'visitExpr'
+
+// refusesUnfoldedMatch refuses e, of type t, where it is a match in the value of a constant of a number, an enum or a
+// bool, and is whether it did: such a constant is folded before the program runs, and a match is not folded, as in maxon.
+function refusesUnfoldedMatch(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if ms.tree().kindOf(e) != ast.NodeKind.matchExpr or not inConstantValue(c) or not isConstantResult(p, ms: ms, t: t) then return false
+	failAtStart(c, p: p, ms: ms, node: e, code: diag.errNonConstantInitializer, msg: diag.constantNotFolded(c.constName.clone(), leftover: lineFrom(ms.tree(), at: ast.exprStart(ms.tree(), e: e) as Count)), errs: errs)
+	return true
+end 'refusesUnfoldedMatch'
 
 // checkStrLit types a string, whose interpolated values must be of a type that has a text.
 function checkStrLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
@@ -1233,55 +1235,24 @@ function requireBool(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 end 'requireBool'
 
 function checkCond(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	var branches = beginBranches(c, p: p, ms: ms, clash: Clash.branches, off: offsetOf(c, p: p, ms: ms, node: e))
+	return joinBranches(c, p: p, ms: ms, branches: branches, errs: errs) if readConditional(c, p: p, ms: ms, e: e, branches: branches, errs: errs) else ast.noType
+end 'checkCond'
+
+// readConditional checks the condition of the conditional e and reads its values among those of branches (readBranch), and is
+// whether each could be.
+function readConditional(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates branches BranchedValues, mutates errs diag.ErrorList) returns bool
 	let cond = ast.condExprCond(ms.tree(), id: e)
 	let thenNode = ast.condExprThen(ms.tree(), id: e)
 	let elseNode = ast.condExprElse(ms.tree(), id: e)
 	let condTy = checkExpr(c, p: p, ms: ms, e: cond, errs: errs)
-	if condTy == ast.noType then return ast.noType
+	if condTy == ast.noType then return false
 	if condTy != p.builtins.boolTy 'notBool'
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errMatchTypeMismatch, msg: diag.ternaryNonBoolCondition(operandName(c, p: p, ms: ms, e: cond, t: condTy)), errs: errs)
-		return ast.noType
+		return false
 	end 'notBool'
-	let hinted = c.expectIsHint
-	let expected = neededOfBranch(p, ms: ms, want: c.expect, hinted: hinted)
-	var parts = JoinedParts.create(0)
-	let thenTy = checkBranch(c, p: p, ms: ms, parts: parts, value: thenNode, want: c.expect, hinted: hinted, joins: true, errs: errs)
-	if thenTy == ast.noType then return ast.noType
-	let beforeElse = parts.count()
-	let elseTy = checkBranch(c, p: p, ms: ms, parts: parts, value: elseNode, want: c.expect, hinted: hinted, joins: not parts.isEmpty(), errs: errs)
-	if elseTy == ast.noType then return ast.noType
-	let off = offsetOf(c, p: p, ms: ms, node: e)
-	let thenGiven = branchGiven(c, p: p, ms: ms, parts: parts, before: 0 as Count, value: thenNode, t: thenTy, expect: expected, errs: errs)
-	let elseGiven = branchGiven(c, p: p, ms: ms, parts: parts, before: beforeElse, value: elseNode, t: elseTy, expect: expected, errs: errs)
-	let joined = joinTypes(c, p: p, ms: ms, off: off, clash: Clash.branches, a: thenGiven, b: elseGiven, errs: errs)
-	if joined == ast.noType or not closeAt(c, p: p, ms: ms, parts: parts, joined: joined, site: JoinSite.branches(Clash.branches, off: off), errs: errs) then return ast.noType
-	if not c.returned and refusesJoinedBrand(c, p: p, ms: ms, joined: brandOf(c, p: p, ms: ms, e: thenNode), other: ast.nodeType(c.typing, node: thenNode), value: elseNode, at: joined, clash: Clash.branches, off: off, errs: errs) 'refused'
-		return ast.noType
-	end 'refused'
-	var values = ast.NodeIDList.create(0)
-	values.push(thenNode)
-	values.push(elseNode)
-	if not builtJoined(c, p: p, ms: ms, values: values, joined: joined, off: off, clash: Clash.branches, errs: errs) then return ast.noType
-	return joined
-end 'checkCond'
-
-// checkBranch types value, one of the values that a branching expression joins, as checkPart does, and adds it to parts. joins is whether the values before it may join
-// messages with it. A value that a place states the type of is read as that alone.
-function checkBranch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, value ast.NodeID, want ast.TypeID, hinted bool, joins bool, mutates errs diag.ErrorList) returns ast.TypeID
-	let marks = marksBefore(c, ms: ms, node: value, joins: joins and (hinted or want == ast.noType))
-	let mark = errs.count()
-	let t = checkPart(c, p: p, ms: ms, value: value, want: want, hinted: hinted, errs: errs)
-	notePart(c, p: p, ms: ms, parts: parts, node: value, t: t, marks: marks, erred: failedSince(errs, mark: mark))
-	return t
-end 'checkBranch'
-
-// branchGiven is expectedGiven of value, which checkBranch read as one of type t with before of parts there: it joins as what
-// it is made (makePart).
-function branchGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, before Count, value ast.NodeID, t ast.TypeID, expect ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let given = expectedGiven(c, p: p, ms: ms, node: value, t: t, expect: expect, errs: errs)
-	makePart(parts, at: before, node: value, t: given)
-	return given
-end 'branchGiven'
+	return readBranch(c, p: p, ms: ms, branches: branches, node: thenNode, errs: errs) and readBranch(c, p: p, ms: ms, branches: branches, node: elseNode, errs: errs)
+end 'readConditional'
 
 // statedExpect is the type that the context states of the value being checked, or none where it states none: what a sibling
 // has is no statement (Checker.expectIsHint).
@@ -1692,7 +1663,7 @@ function checkTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		continues or
 		throws gives false
 	end 'joins'
-	let marks = marksBefore(c, ms: ms, node: guarded, joins: joins)
+	let from = leftNow(c)
 	let mark = errs.count()
 	let names = ast.tryBinding(ms.tree(), e: e).isSome()
 	var caught = Caught.make()
@@ -1711,9 +1682,10 @@ function checkTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		caught = endCatching(c, p: p, ms: ms)
 	end 'caught'
 	if result == ast.noType then return ast.noType
-	var parts = JoinedParts.create(0)
-	notePart(c, p: p, ms: ms, parts: parts, node: guarded, t: result, marks: marks, erred: failedSince(errs, mark: mark))
-	if not parts.isEmpty() then parts.get(0).stands = JoinStand.tried(names)
+	// What the call gives is one of the values that a fallback joins. It is read again where the join asks that, under the try.
+	var call = JoinedPart.make(guarded, ty: result, reading: noReading(), settled: true, slot: 0 as Count, statedAt: statedAt(c, node: guarded))
+	if joins and not failedSince(errs, mark: mark) then call = joinablePart(c, p: p, ms: ms, e: guarded, t: result, from: from, slot: 0 as Count)
+	call.stands = JoinStand.tried(names)
 	let unnamed = match failure 'unnamed'
 		passes or
 		panics gives false
@@ -1729,8 +1701,8 @@ function checkTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	match failure 'failure'
 		handler(block) then return checkTryHandler(c, p: p, ms: ms, e: e, handler: block, result: result, caught: caught, alone: alone, errs: errs)
 		ignores then return valuelessTry(c, p: p, ms: ms, e: e, alone: alone, errs: errs)
-		value(fallback) then return checkTryFallback(c, p: p, ms: ms, e: e, fallback: fallback, result: result, want: want, parts: parts, errs: errs)
-		panics(call) then return checkTryFallback(c, p: p, ms: ms, e: e, fallback: call, result: result, want: want, parts: parts, errs: errs)
+		value(fallback) then return checkTryFallback(c, p: p, ms: ms, e: e, fallback: fallback, result: result, call: call, errs: errs)
+		panics(panicking) then return checkTryFallback(c, p: p, ms: ms, e: e, fallback: panicking, result: result, call: call, errs: errs)
 		returns(ret) then checkTryReturn(c, p: p, ms: ms, ret: ret, errs: errs)
 		breaks(brk) then checkJump(c, p: p, ms: ms, s: brk, isBreak: true, errs: errs)
 		continues(cont) then checkJump(c, p: p, ms: ms, s: cont, isBreak: false, errs: errs)
@@ -1741,9 +1713,9 @@ function checkTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 end 'checkTry'
 
 // checkTryFallback types the fallback of the try e, the value it gives on a failure, and holds it where the try lends it.
-// parts holds the value of the call where that holds messages, which the fallback joins.
-function checkTryFallback(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback ast.NodeID, result ast.TypeID, want ast.TypeID, mutates parts JoinedParts, mutates errs diag.ErrorList) returns ast.TypeID
-	let t = checkFallback(c, p: p, ms: ms, e: e, fallback: fallback, result: result, want: want, parts: parts, errs: errs)
+// call is the value of the call, which the fallback joins.
+function checkTryFallback(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback ast.NodeID, result ast.TypeID, consumes call JoinedPart, mutates errs diag.ErrorList) returns ast.TypeID
+	let t = checkFallback(c, p: p, ms: ms, e: e, fallback: fallback, result: result, call: call, errs: errs)
 	holdFallback(c, p: p, ms: ms, e: e, fallback: fallback, t: t, errs: errs)
 	return t
 end 'checkTryFallback'
@@ -1813,58 +1785,80 @@ function checkTryReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	checkReturn(c, p: p, ms: ms, s: ret, errs: errs)
 end 'checkTryReturn'
 
-// checkFallback types the otherwise value of the try e against the type of the call's result. A fallback that the result
-// does not take, by its kind or by its alias, is E3059 at the try, as maxon reports it, and so is a value that a call that
-// returns nothing is given. parts are the call's value where it holds messages (checkTryFallback).
-function checkFallback(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback ast.NodeID, result ast.TypeID, want ast.TypeID, mutates parts JoinedParts, mutates errs diag.ErrorList) returns ast.TypeID
-	// A literal fallback is a value of the alias the call returns, as in maxon, so one outside its range is refused. Any
-	// other integer fallback with no type to take is joined with the result as a conditional's branches are, rather than
-	// computed in the result's alias, which it need not fit.
-	var expected = want
-	if expected == ast.noType and not typeHasKind(p, ms: ms, t: result, kind: ast.TypeKind.intRange) 'noExpectation'
-		expected = result
-	end 'noExpectation'
-	let hinted = c.expectIsHint or want == ast.noType
-	if hinted and not parts.isEmpty() then expected = hintBeside(p, ms: ms, joined: result, outer: want, targetReads: c.reads)
-	var other = checkBranch(c, p: p, ms: ms, parts: parts, value: fallback, want: expected, hinted: hinted, joins: not parts.isEmpty(), errs: errs)
-	// The call's value is made already, so a constant is built as that.
-	other = constantGiven(c, p: p, ms: ms, node: fallback, t: other, expect: result, errs: errs)
-	if other == ast.noType then return ast.noType
+// TriedCall is the try e with a fallback, whose call gives a value of result.
+type TriedCall
+	var e as ast.NodeID
+	var result as ast.TypeID
+
+	static function make(e ast.NodeID, result ast.TypeID) returns Self
+		return Self{e: e, result: result}
+	end 'make'
+end 'TriedCall'
+
+// checkFallback types the otherwise value of the try e, which joins call, the value of the call, whose type is result:
+// each value that the fallback gives is one of the values of the try, as the call's is. A fallback that the result does
+// not take, by its kind or by its alias, is E3059 at the try, as maxon reports it, and so is a value that a call that
+// returns nothing is given.
+function checkFallback(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback ast.NodeID, result ast.TypeID, consumes call JoinedPart, mutates errs diag.ErrorList) returns ast.TypeID
+	var branches = beginBranches(c, p: p, ms: ms, clash: Clash.fallback, off: offsetOf(c, p: p, ms: ms, node: e))
+	// A call that gives nothing has no value for the place of the try to convert.
+	if not addBranch(c, p: p, ms: ms, branches: branches, part: call, converted: result != p.builtins.voidTy, errs: errs) then return ast.noType
+	let tried = TriedCall.make(e, result: result)
+	branches.tried = Option.some(tried.clone())
+	let from = branches.partCount()
+	if not readBranch(c, p: p, ms: ms, branches: branches, node: fallback, errs: errs) or refusesFallbackKind(c, p: p, ms: ms, branches: branches, from: from, tried: tried, errs: errs) then return ast.noType
+	return joinBranches(c, p: p, ms: ms, branches: branches, errs: errs)
+end 'checkFallback'
+
+// fallbackGiven is the type of the value node, of type t, that a fallback of tried gives, which is never where it does not
+// come, or noType: after it was refused beside the call's result, or where t is, since a value that waits is judged once
+// it is read, for what the values join at.
+function fallbackGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tried TriedCall, node ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	// A call that never comes back gives no value, as a panic gives none, so it stands for a value of any type.
-	if other == p.builtins.voidTy and callNeverReturns(c, p: p, ms: ms, call: fallback) then other = p.builtins.neverTy
-	if result == p.builtins.voidTy and other != p.builtins.neverTy 'void'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errErrorTypeMismatch, msg: diag.voidTryFallback(), errs: errs)
+	if t == p.builtins.neverTy or t == p.builtins.voidTy and callNeverReturns(c, p: p, ms: ms, call: node) then return p.builtins.neverTy
+	if tried.result == p.builtins.voidTy 'void'
+		failAt(c, p: p, ms: ms, node: tried.e, code: diag.errErrorTypeMismatch, msg: diag.voidTryFallback(), errs: errs)
 		return ast.noType
 	end 'void'
-	if typeIsNamedInt(ms.types, reads: p.types, t: result) and isConstInt(p, ms: ms, t: other) and fallbackIsPlainLiteral(p, ms: ms, c: c, fallback: fallback) 'literal'
-		let value = heldLo(ms.types, reads: p.types, t: other)
-		if not ast.intRangeHolds(ms.types, reads: p.types, dst: result, v: value, targetReads: c.reads) 'doesNotFit'
-			failOutOfRange(c, p: p, ms: ms, node: e, value: value.toString(), target: result, site: RangeSite.otherwise, errs: errs)
+	// The call's value is made already, so a constant is built as that.
+	let given = constantGiven(c, p: p, ms: ms, node: node, t: t, expect: tried.result, errs: errs)
+	if given == ast.noType then return ast.noType
+	if typeIsNamedInt(ms.types, reads: p.types, t: tried.result) and isConstInt(p, ms: ms, t: given) and node == ast.tryFallback(ms.tree(), e: tried.e) and fallbackIsPlainLiteral(p, ms: ms, c: c, fallback: node) 'literal'
+		let value = heldLo(ms.types, reads: p.types, t: given)
+		if not ast.intRangeHolds(ms.types, reads: p.types, dst: tried.result, v: value, targetReads: c.reads) 'doesNotFit'
+			failOutOfRange(c, p: p, ms: ms, node: tried.e, value: value.toString(), target: tried.result, site: RangeSite.otherwise, errs: errs)
 			return ast.noType
 		end 'doesNotFit'
 	end 'literal'
-	let off = offsetOf(c, p: p, ms: ms, node: e)
-	if (ast.isIntType(ms.types, reads: p.types, t: result) and ast.isFloatType(ms.types, reads: p.types, t: other)) or (ast.isFloatType(ms.types, reads: p.types, t: result) and ast.isIntType(ms.types, reads: p.types, t: other) and not isConstInt(p, ms: ms, t: other)) 'kind'
-		failJoin(c, p: p, ms: ms, off: off, clash: Clash.fallback, a: result, b: other, errs: errs)
-		return ast.noType
-	end 'kind'
-	if viewForArray(p, ms: ms, src: result, target: other) 'view'
+	if viewForArray(p, ms: ms, src: tried.result, target: given) 'view'
 		// A slice's view against an array fallback: the copy of the view is the value the try gives on a success.
-		let fix = toArrayFix(ms.tree(), e: e)
-		let names = clashNames(c, p: p, ms: ms, a: other, b: result)
-		checkFailFixed(c.modID, off: off, code: diag.errErrorTypeMismatch, msg: diag.otherwiseTypeMismatch(names.first, expected: names.second), fix: fix, errs: errs)
+		let fix = toArrayFix(ms.tree(), e: tried.e)
+		let names = clashNames(c, p: p, ms: ms, a: given, b: tried.result)
+		checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: tried.e), code: diag.errErrorTypeMismatch, msg: diag.otherwiseTypeMismatch(names.first, expected: names.second), fix: fix, errs: errs)
 		return ast.noType
 	end 'view'
-	let joined = joinTypes(c, p: p, ms: ms, off: off, clash: Clash.fallback, a: result, b: other, errs: errs)
-	if joined == ast.noType or not closeAt(c, p: p, ms: ms, parts: parts, joined: joined, site: JoinSite.branches(Clash.fallback, off: off), errs: errs) or refusesJoinedBrand(c, p: p, ms: ms, joined: brandOf(c, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e)), other: ast.nodeType(c.typing, node: ast.tryExprE(ms.tree(), id: e)), value: fallback, at: joined, clash: Clash.fallback, off: off, errs: errs) 'refused'
-		return ast.noType
-	end 'refused'
-	var values = ast.NodeIDList.create(0)
-	values.push(ast.tryExprE(ms.tree(), id: e))
-	values.push(fallback)
-	if not builtJoined(c, p: p, ms: ms, values: values, joined: joined, off: off, clash: Clash.fallback, errs: errs) then return ast.noType
-	return joined
-end 'checkFallback'
+	return given
+end 'fallbackGiven'
+
+// refusesFallbackKind refuses the fallback of tried, whose values are those of branches from from on, where it is no
+// number of the kind of the call's result, and is whether it did: a float beside an integer, or beside a float integers
+// that are all computed. One that is written is a float there, and the others are converted beside it. It names the first
+// by name.
+function refusesFallbackKind(mutates c Checker, p ast.Project, ms ast.ModuleState, branches BranchedValues, from Count, tried TriedCall, mutates errs diag.ErrorList) returns bool
+	let isFloat = ast.isFloatType(ms.types, reads: p.types, t: tried.result)
+	if not isFloat and not ast.isIntType(ms.types, reads: p.types, t: tried.result) then return false
+	var other = ast.noType
+	for i in from upto branches.partCount() 'values'
+		let t = branches.partType(i)
+		if t == ast.noType or not isNumberType(p, ms: ms, t: t) then continue 'values'
+		if isFloat and (ast.isFloatType(ms.types, reads: p.types, t: t) or isConstInt(p, ms: ms, t: t)) then return false
+		if not isFloat and ast.isIntType(ms.types, reads: p.types, t: t) then continue 'values'
+		if other == ast.noType or joinedValueName(p, ms: ms, t: t).compare(joinedValueName(p, ms: ms, t: other)) == Ordering.lessThan then other = t
+	end 'values'
+	if other == ast.noType then return false
+	failJoin(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: tried.e), clash: Clash.fallback, a: tried.result, b: other, errs: errs)
+	return true
+end 'refusesFallbackKind'
 
 // fallbackIsPlainLiteral is whether a fallback is an integer literal, negated or not: the only fallback that maxon holds to
 // the alias of the call's result.

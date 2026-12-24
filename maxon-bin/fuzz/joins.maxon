@@ -1,0 +1,1048 @@
+// The joins generator writes programs over the values that meet at one place: the elements of an array literal, the keys or the
+// values of a map literal, of what each `from` builds, the branches of a conditional, the arms of a match and the arguments of a
+// call at one type parameter. Whether such a place is accepted, what it is refused with, the type it has and what it holds depend
+// on which values meet and not on their order (joinsjudge.maxon).
+//
+// A seed draws a multiset of two to four values of one family, the families in turn, all wrapped alike, and its program places it
+// in every container that takes it, in every order. Each container is a function of its own, so that a refusal of one hides no
+// other. The declarations the values are made of are joins.txt.
+
+let joinPairPercent = 55 as Count
+
+let joinTriplePercent = 33 as Count
+
+let joinUnwrappedPercent = 55 as Count
+
+let joinOnceWrappedPercent = 30 as Count
+
+// joinLetPercent is how often a value, at each depth of its wrapping, is bound to a `let` before it goes where it goes.
+let joinLetPercent = 20 as Count
+
+let joinIntegerThemePercent = 45 as Count
+
+let joinFractionThemePercent = 45 as Count
+
+let joinNumberPairPercent = 60 as Count
+
+let joinBoolPairPercent = 20 as Count
+
+// joinSecondInstancePercent is how often a multiset of messages may hold one of a second instance, and one of enums of names
+// a case of a second enum.
+let joinSecondInstancePercent = 20 as Count
+
+let joinAnchorPercent = 80 as Count
+
+let joinNamedPercent = 70 as Count
+
+let joinNumberedEnumPercent = 70 as Count
+
+// joinLargest is above i64.max, so that a program writes it only where an alias holds it: in a `let`, or cast.
+let joinLargest = "18446744073709551615"
+
+// joinSectionMark starts the declarations of a family in joins.txt, and is followed by the family's name.
+let joinSectionMark = "// ---- family "
+
+// joinArgumentLabels name the arguments of a call of `joined2`, `joined3` or `joined4` of joins.txt.
+let joinArgumentLabels = "abcd"
+
+// JoinFamily is what the values of a multiset are.
+export enum JoinFamily
+	numbers
+	// open are values whose type the others at the place may still say: an option, a case of a generic union, an array.
+	open
+	messages
+	functions
+	// shapes are classes beside interfaces, and fixed arrays of a count beside ones of none.
+	shapes
+	enums
+end 'JoinFamily'
+
+// JoinContainer is a place where the values meet.
+export enum JoinContainer
+	array
+	mapValues
+	mapKeys
+	arrayFrom
+	listFrom
+	setFrom
+	fixedFrom
+	keptFrom
+	tupleArray
+	conditional
+	// chained is a conditional whose false branch is one in turn, and grouped one whose true branch is.
+	chained
+	grouped
+	matched
+	call
+
+	// branches is whether the place takes one of the values, as the program's run chooses.
+	function branches() returns bool
+		return match self 'place'
+			conditional or
+			chained or
+			grouped or
+			matched gives true
+			array or
+			mapValues or
+			mapKeys or
+			arrayFrom or
+			listFrom or
+			setFrom or
+			fixedFrom or
+			keptFrom or
+			tupleArray or
+			call gives false
+		end 'place'
+	end 'branches'
+end 'JoinContainer'
+
+export typealias JoinContainers = Array with JoinContainer
+
+// JoinPositionKind is how what stands at one place of the values prints once they have one type.
+enum JoinPositionKind
+	words
+	integers
+	fractions
+end 'JoinPositionKind'
+
+// JoinAtom is one word that a value prints.
+union JoinAtom
+	integer(digits String)
+	fraction(digits String)
+	word(text String)
+
+	// printed is the atom as a program prints it at a place of the kind.
+	function printed(kind JoinPositionKind) returns String
+		return match self 'atom'
+			integer(digits) gives "{digits}.0" if kind == JoinPositionKind.fractions else digits.clone()
+			fraction(digits) gives digits.clone()
+			word(text) gives text.clone()
+		end 'atom'
+	end 'printed'
+
+	// written is what prints the atom from a constant of the program.
+	function written(kind JoinPositionKind) returns String
+		let text = self.printed(kind)
+		return match self 'atom'
+			integer(digits) gives braced("{digits} {kwAs} Big" if digits == joinLargest else text)
+			fraction(_) gives braced(text)
+			word(_) gives text
+		end 'atom'
+	end 'written'
+end 'JoinAtom'
+
+typealias JoinAtoms = Array with JoinAtom
+
+// JoinShape is what a value is, which decides how what it holds is printed.
+enum JoinShape
+	scalar
+	option
+	boxed
+	elements
+	callable
+	message
+	named
+end 'JoinShape'
+
+// JoinLeaf is a value as the multiset draws it, before it is wrapped.
+type JoinLeaf
+	var text as String
+	var shape as JoinShape
+	var atoms as JoinAtoms
+	// trace is what evaluating text prints.
+	var trace as String
+	// typed is whether the value has a type where nothing else says one.
+	var typed as bool
+	// variable is whether the value is no literal, so that its program also prints a constant of what it holds.
+	var variable as bool
+	// letBound is whether the value is only ever read from a `let`.
+	var letBound as bool
+
+	static function make(consumes text String, shape JoinShape, consumes atoms JoinAtoms) returns JoinLeaf
+		return JoinLeaf{text: text, shape: shape, atoms: atoms, trace: "", typed: true, variable: false, letBound: false}
+	end 'make'
+
+	// computed is a value that prints trace as it is evaluated.
+	static function computed(consumes text String, shape JoinShape, consumes atoms JoinAtoms, consumes trace String) returns JoinLeaf
+		return JoinLeaf{text: text, shape: shape, atoms: atoms, trace: trace, typed: true, variable: true, letBound: false}
+	end 'computed'
+
+	static function untyped(consumes text String, shape JoinShape, consumes atoms JoinAtoms) returns JoinLeaf
+		return JoinLeaf{text: text, shape: shape, atoms: atoms, trace: "", typed: false, variable: false, letBound: false}
+	end 'untyped'
+end 'JoinLeaf'
+
+typealias JoinLeaves = Array with JoinLeaf
+
+typealias JoinPools = Array with JoinLeaves
+
+function integerLeaf(digits String) returns JoinLeaf
+	return JoinLeaf.make(digits.clone(), shape: JoinShape.scalar, atoms: [JoinAtom.integer(digits.clone())])
+end 'integerLeaf'
+
+function fractionLeaf(digits String) returns JoinLeaf
+	return JoinLeaf.make(digits.clone(), shape: JoinShape.scalar, atoms: [JoinAtom.fraction(digits.clone())])
+end 'fractionLeaf'
+
+// calledLeaf is what the function of joins.txt named callee gives.
+function calledLeaf(callee String, atom JoinAtom) returns JoinLeaf
+	return JoinLeaf.computed("{callee}()", shape: JoinShape.scalar, atoms: [atom.clone()], trace: "@{callee} ")
+end 'calledLeaf'
+
+// variableLeaf is a number that is no literal and prints nothing as it is evaluated.
+function variableLeaf(text String, atom JoinAtom, letBound bool) returns JoinLeaf
+	var leaf = JoinLeaf.make(text.clone(), shape: JoinShape.scalar, atoms: [atom.clone()])
+	leaf.variable = true
+	leaf.letBound = letBound
+	return leaf
+end 'variableLeaf'
+
+// chosenLeaf is a conditional of two literals, which gives the first.
+function chosenLeaf(taken String, other String, atom JoinAtom) returns JoinLeaf
+	return variableLeaf("({taken} {kwIf} on() {kwElse} {other})", atom: atom, letBound: false)
+end 'chosenLeaf'
+
+function integerLeaves() returns JoinLeaves
+	var largest = integerLeaf(joinLargest)
+	largest.letBound = true
+	return [integerLeaf("7"), integerLeaf("70"), integerLeaf("500"), integerLeaf("-5"), calledLeaf("amt", atom: JoinAtom.integer("40")), calledLeaf("tny", atom: JoinAtom.integer("30")), calledLeaf("oth", atom: JoinAtom.integer("90")), JoinLeaf.computed("amt() + 100", shape: JoinShape.scalar, atoms: [JoinAtom.integer("140")], trace: "@amt "), variableLeaf("8", atom: JoinAtom.integer("8"), letBound: true), chosenLeaf("3", other: "1", atom: JoinAtom.integer("3")), JoinLeaf.make("'c'", shape: JoinShape.scalar, atoms: [JoinAtom.integer("99")]), largest]
+end 'integerLeaves'
+
+function fractionLeaves() returns JoinLeaves
+	return [fractionLeaf("1.5"), fractionLeaf("500.5"), fractionLeaf("70.5"), calledLeaf("pr", atom: JoinAtom.fraction("50.5")), calledLeaf("ch", atom: JoinAtom.fraction("5.5")), calledLeaf("full", atom: JoinAtom.fraction("3.25")), calledLeaf("fee", atom: JoinAtom.fraction("12.5")), variableLeaf("2.5", atom: JoinAtom.fraction("2.5"), letBound: true), chosenLeaf("3.5", other: "0.5", atom: JoinAtom.fraction("3.5"))]
+end 'fractionLeaves'
+
+function numberLeaves(mutates rng Rand) returns JoinLeaves
+	let theme = rng.pick(100)
+	if theme < joinIntegerThemePercent then return integerLeaves()
+	var leaves = fractionLeaves()
+	if theme < joinIntegerThemePercent + joinFractionThemePercent 'fractions'
+		leaves.push(integerLeaf("7"))
+		leaves.push(integerLeaf("70"))
+		return leaves
+	end 'fractions'
+	leaves.append(integerLeaves())
+	return leaves
+end 'numberLeaves'
+
+// holding is an option, or a case of the union Box, that holds the number.
+function holding(text String, shape JoinShape, digits String) returns JoinLeaf
+	return JoinLeaf.make(text.clone(), shape: shape, atoms: [JoinAtom.integer(digits.clone())])
+end 'holding'
+
+// elementsAtoms are what an array of the numbers prints: its count and each of them.
+function elementsAtoms(numbers StringList) returns JoinAtoms
+	var atoms = [JoinAtom.word("{numbers.count()}")]
+	for digits in numbers 'numbers'
+		atoms.push(JoinAtom.integer(digits.clone()))
+	end 'numbers'
+	return atoms
+end 'elementsAtoms'
+
+function elementsLeaf(text String, numbers StringList) returns JoinLeaf
+	return JoinLeaf.make(text.clone(), shape: JoinShape.elements, atoms: elementsAtoms(numbers))
+end 'elementsLeaf'
+
+// JoinPool is the values that a multiset is drawn from: the anchor, where there is one, is a value that the others mostly need
+// beside them to meet, and the multiset usually holds it.
+type JoinPool
+	var leaves as JoinLeaves
+	var anchor as Option with JoinLeaf
+
+	static function of(consumes leaves JoinLeaves) returns JoinPool
+		return JoinPool{leaves: leaves, anchor: Option.none}
+	end 'of'
+
+	static function anchored(consumes anchor JoinLeaf, consumes leaves JoinLeaves) returns JoinPool
+		return JoinPool{leaves: leaves, anchor: Option.some(anchor)}
+	end 'anchored'
+end 'JoinPool'
+
+function openPool(mutates rng Rand) returns JoinPool
+	let group = rng.pick(3)
+	if group == 0 'options'
+		return JoinPool.anchored(JoinLeaf.computed("held()", shape: JoinShape.option, atoms: [JoinAtom.integer("40")], trace: "@held "), leaves: [JoinLeaf.untyped("Option.none", shape: JoinShape.option, atoms: [JoinAtom.word("none")]), holding("Option.some(5)", shape: JoinShape.option, digits: "5"), holding("Option.some(500)", shape: JoinShape.option, digits: "500"), JoinLeaf.computed("Option.some(amt())", shape: JoinShape.option, atoms: [JoinAtom.integer("40")], trace: "@amt ")])
+	end 'options'
+	if group == 1 'boxes'
+		return JoinPool.anchored(JoinLeaf.computed("heldBox()", shape: JoinShape.boxed, atoms: [JoinAtom.integer("40")], trace: "@heldBox "), leaves: [JoinLeaf.untyped("Box.empty", shape: JoinShape.boxed, atoms: [JoinAtom.word("empty")]), holding("Box.held(5)", shape: JoinShape.boxed, digits: "5"), JoinLeaf.computed("Box.held(amt())", shape: JoinShape.boxed, atoms: [JoinAtom.integer("40")], trace: "@amt ")])
+	end 'boxes'
+	return JoinPool.anchored(JoinLeaf.computed("[amt()]", shape: JoinShape.elements, atoms: elementsAtoms(["40"]), trace: "@amt "), leaves: [elementsLeaf("b\"ab\"", numbers: ["97", "98"]), elementsLeaf("[1]", numbers: ["1"]), elementsLeaf("[500]", numbers: ["500"]), JoinLeaf.untyped("Array.create(0)", shape: JoinShape.elements, atoms: elementsAtoms(StringList.create(0))), elementsLeaf("wrap(5)", numbers: ["5"]), JoinLeaf.computed("wrap(amt())", shape: JoinShape.elements, atoms: elementsAtoms(["40"]), trace: "@amt ")])
+end 'openPool'
+
+// messageLeaf is a message of the service Desk through prefix, of one element where element is given.
+function messageLeaf(prefix String, element Option with String) returns JoinLeaf
+	if not element.isSome() then return JoinLeaf.make("{prefix}.Message.tick", shape: JoinShape.message, atoms: [JoinAtom.word("tick")])
+	let digits = element.clone().unwrap()
+	return JoinLeaf.make("{prefix}.Message.els([{digits}])", shape: JoinShape.message, atoms: [JoinAtom.word("els"), JoinAtom.word("1"), JoinAtom.word(digits.clone())])
+end 'messageLeaf'
+
+function messagePool(mutates rng Rand) returns JoinPool
+	var leaves = [messageLeaf("Desk", element: Option.none), messageLeaf("Desk", element: Option.some("1")), messageLeaf("SX", element: Option.some("2"))]
+	if rng.chance(joinSecondInstancePercent) 'second'
+		leaves.push(messageLeaf("TX", element: Option.none))
+		leaves.push(messageLeaf("TX", element: Option.some("3")))
+	end 'second'
+	return JoinPool.anchored(messageLeaf("SX", element: Option.none), leaves: leaves)
+end 'messagePool'
+
+// functionLeaf is a function value, which gives result when it is given 7.
+function functionLeaf(text String, result String) returns JoinLeaf
+	return JoinLeaf.make(text.clone(), shape: JoinShape.callable, atoms: [JoinAtom.word(result.clone())])
+end 'functionLeaf'
+
+// functionPool's anchor takes a range that goes into every other's.
+function functionPool() returns JoinPool
+	let open = "{kwFunction}(a) {kwGives} a"
+	return JoinPool.anchored(functionLeaf("fMid", result: "12"), leaves: [functionLeaf("fLow", result: "11"), functionLeaf("fHigh", result: "13"), functionLeaf("wideF", result: "14"), functionLeaf("narrowF", result: "15"), functionLeaf("{kwFunction}(a Amount) {kwGives} a", result: "7"), JoinLeaf.untyped(open, shape: JoinShape.callable, atoms: [JoinAtom.word("7")])])
+end 'functionPool'
+
+// namedLeaf is a value of a class or of an interface of joins.txt, whose method `name` gives name.
+function namedLeaf(text String, name String, trace String) returns JoinLeaf
+	return JoinLeaf.computed(text.clone(), shape: JoinShape.named, atoms: [JoinAtom.word(name.clone())], trace: trace.clone())
+end 'namedLeaf'
+
+// fixedLeaf is what a function of joins.txt gives of a fixed array of the numbers.
+function fixedLeaf(callee String, numbers StringList) returns JoinLeaf
+	return JoinLeaf.computed("{callee}()", shape: JoinShape.elements, atoms: elementsAtoms(numbers), trace: "@{callee} ")
+end 'fixedLeaf'
+
+// shapePool's anchor is a value of a type that the others go into: an interface beside classes, or a fixed array of no count.
+function shapePool(mutates rng Rand) returns JoinPool
+	if rng.chance(joinNamedPercent) 'named'
+		return JoinPool.anchored(namedLeaf("boxed()", name: "bird", trace: "@boxed "), leaves: [namedLeaf("Cat.make()", name: "cat", trace: "@cat "), namedLeaf("Dog.make()", name: "dog", trace: "@dog "), namedLeaf("Fish.make()", name: "fish", trace: "@fish "), namedLeaf("tagged()", name: "eel", trace: "@tagged ")])
+	end 'named'
+	return JoinPool.anchored(fixedLeaf("sized", numbers: ["8", "8", "8", "8"]), leaves: [fixedLeaf("three", numbers: ["1", "2", "3"]), fixedLeaf("two", numbers: ["4", "5"])])
+end 'shapePool'
+
+function caseLeaf(text String, atom JoinAtom) returns JoinLeaf
+	return JoinLeaf.make(text.clone(), shape: JoinShape.scalar, atoms: [atom.clone()])
+end 'caseLeaf'
+
+// enumPool is the cases of the enum with numbers beside an alias, which holds them, or the cases of one enum of names and, now
+// and then, one of another.
+function enumPool(mutates rng Rand) returns JoinPool
+	// A case of an enum with numbers prints its number.
+	let numbered = [caseLeaf("Level.low", atom: JoinAtom.integer("3")), caseLeaf("Level.high", atom: JoinAtom.integer("9"))]
+	if rng.chance(joinNumberedEnumPercent) 'numbers'
+		var leaves = numbered.clone()
+		leaves.push(integerLeaf("7"))
+		return JoinPool.anchored(calledLeaf("amt", atom: JoinAtom.integer("40")), leaves: leaves)
+	end 'numbers'
+	let colours = [caseLeaf("Colour.red", atom: JoinAtom.word("red")), caseLeaf("Colour.green", atom: JoinAtom.word("green"))]
+	let shades = [caseLeaf("Shade.dark", atom: JoinAtom.word("dark")), caseLeaf("Shade.light", atom: JoinAtom.word("light"))]
+	var groups = [colours, shades, numbered]
+	let own = try groups.remove(rng.pick(groups.count())) otherwise panic("fuzz: no enum to draw")
+	var leaves = own.clone()
+	if rng.chance(joinSecondInstancePercent) 'other'
+		let other = try groups.get(rng.pick(groups.count())) otherwise panic("fuzz: no second enum")
+		leaves.push((try other.get(0) otherwise panic("fuzz: an enum of no case")).clone())
+	end 'other'
+	return JoinPool.of(leaves)
+end 'enumPool'
+
+// joinPool is the values that a multiset of the family is drawn from, each written so that it prints as no other does.
+function joinPool(mutates rng Rand, family JoinFamily) returns JoinPool
+	return match family 'family'
+		numbers gives JoinPool.of(numberLeaves(rng))
+		open gives openPool(rng)
+		messages gives messagePool(rng)
+		functions gives functionPool()
+		shapes gives shapePool(rng)
+		enums gives enumPool(rng)
+	end 'family'
+end 'joinPool'
+
+// JoinWrap is what every value of a multiset is put into, so that they meet at a part of one type.
+export enum JoinWrap
+	pairLeft
+	pairRight
+	array
+	some
+	generic
+
+	// paired is whether the wrap puts another value beside the one it wraps.
+	function paired() returns bool
+		return match self 'wrap'
+			pairLeft or
+			pairRight gives true
+			array or
+			some or
+			generic gives false
+		end 'wrap'
+	end 'paired'
+end 'JoinWrap'
+
+export typealias JoinWraps = Array with JoinWrap
+
+typealias JoinLets = Array with bool
+
+// JoinValue is one value of a multiset: what it was drawn as, what stands beside it in each tuple it is wrapped in, outermost
+// first, and at which depths, from the value itself outward, it is bound to a `let`.
+type JoinValue
+	var core as JoinLeaf
+	var others as JoinLeaves
+	var lets as JoinLets
+
+	static function make(consumes core JoinLeaf, consumes others JoinLeaves, consumes lets JoinLets) returns JoinValue
+		return JoinValue{core: core, others: others, lets: lets}
+	end 'make'
+
+	function variable() returns bool
+		return core.variable or others.containsWhere(function(each JoinLeaf) gives each.variable)
+	end 'variable'
+end 'JoinValue'
+
+typealias JoinValues = Array with JoinValue
+
+// widened is how a place prints once atom stands there too: a float makes every number of it print as one.
+function widened(kind JoinPositionKind, atom JoinAtom) returns JoinPositionKind
+	return match atom 'atom'
+		fraction(_) gives JoinPositionKind.fractions
+		integer(_) gives JoinPositionKind.integers if kind == JoinPositionKind.words else kind
+		word(_) gives kind
+	end 'atom'
+end 'widened'
+
+// JoinWritten is a value as a program writes it: its expression, what evaluating that prints, and the `let`s before it with
+// what they print.
+type JoinWritten
+	var expression as String
+	var trace as String
+	var lets as String
+	var letTrace as String
+
+	static function make(consumes expression String, consumes trace String) returns JoinWritten
+		return JoinWritten{expression: expression, trace: trace, lets: "", letTrace: ""}
+	end 'make'
+
+	// bind moves the expression so far into a `let` of the name.
+	function bind(mutates self, name String)
+		lets = "{lets}\t{kwLet} {name} = {expression}\n"
+		letTrace = "{letTrace}{trace}"
+		expression = name.clone()
+		trace = ""
+	end 'bind'
+end 'JoinWritten'
+
+typealias JoinWrittenList = Array with JoinWritten
+
+// JoinCase is a multiset of values of a family with the wrapping they share, outermost first.
+export type JoinCase
+	export var family as JoinFamily
+	export var wraps as JoinWraps
+	var values as JoinValues
+
+	static function make(family JoinFamily, consumes wraps JoinWraps, consumes values JoinValues) returns JoinCase
+		return JoinCase{family: family, wraps: wraps, values: values}
+	end 'make'
+
+	function size() returns Count
+		return values.count()
+	end 'size'
+
+	// typedAlone is whether every value has a type where nothing else says one.
+	function typedAlone() returns bool
+		return not values.containsWhere(function(each JoinValue) gives not each.core.typed)
+	end 'typedAlone'
+
+	function value(at Count) returns borrowed JoinValue
+		return try values.get(at) otherwise panic("fuzz: no value {at} of a multiset")
+	end 'value'
+
+	function wrapAt(at Count) returns JoinWrap
+		return try wraps.get(at) otherwise panic("fuzz: no wrap {at}")
+	end 'wrapAt'
+
+	// besideAt is the place in a value's others of what the paired wrap at at puts beside it.
+	function besideAt(at Count) returns Count
+		var before = 0 as Count
+		for i in 0 upto at 'outer'
+			if self.wrapAt(i).paired() then before = before + 1
+		end 'outer'
+		return before
+	end 'besideAt'
+
+	// written is the value at at as a program writes it.
+	function written(at Count) returns JoinWritten
+		let value = self.value(at)
+		var w = JoinWritten.make(value.core.text.clone(), trace: value.core.trace.clone())
+		let boundWhole = try value.lets.get(0) otherwise panic("fuzz: a value of no depth")
+		if boundWhole then w.bind("k{at}_0")
+		for depth in 1 upto wraps.count() + 1 'outward'
+			let place = wraps.count() - depth
+			match self.wrapAt(place) 'wrap'
+				pairLeft then putBeside(w, beside: try value.others.get(self.besideAt(place)) otherwise panic("fuzz: nothing beside a value"), after: true)
+				pairRight then putBeside(w, beside: try value.others.get(self.besideAt(place)) otherwise panic("fuzz: nothing beside a value"), after: false)
+				array then w.expression = "[{w.expression}]"
+				some then w.expression = "Option.some({w.expression})"
+				generic then w.expression = "wrap({w.expression})"
+			end 'wrap'
+			let bound = try value.lets.get(depth) otherwise panic("fuzz: a depth with no `let` to say")
+			if bound then w.bind("k{at}_{depth}")
+		end 'outward'
+		return w
+	end 'written'
+
+	// kindAt is how what stands at one place prints: a value's own at 0, and what stands beside it at 1 and up.
+	function kindAt(position Count) returns JoinPositionKind
+		var kind = JoinPositionKind.words
+		for value in values 'values'
+			let leaf = value.core.clone() if position == 0 else (try value.others.get(position - 1) otherwise panic("fuzz: no value beside at {position}")).clone()
+			for atom in leaf.atoms 'atoms'
+				kind = widened(kind, atom: atom)
+			end 'atoms'
+		end 'values'
+		return kind
+	end 'kindAt'
+
+	// atomsText is what the value at at prints, each atom followed by a space, or with constants what prints that from them.
+	function atomsText(at Count, constants bool) returns String
+		return self.wrappedAtoms(self.value(at), place: 0, constants: constants)
+	end 'atomsText'
+
+	function wrappedAtoms(value JoinValue, place Count, constants bool) returns String
+		if place == wraps.count() then return self.leafAtoms(value.core, position: 0, constants: constants)
+		let wrap = self.wrapAt(place)
+		let inner = self.wrappedAtoms(value, place: table.successor(place), constants: constants)
+		if not wrap.paired() then return inner
+		let at = self.besideAt(place)
+		let beside = self.leafAtoms(try value.others.get(at) otherwise panic("fuzz: nothing beside a value"), position: table.successor(at), constants: constants)
+		return "{inner}{beside}" if wrap == JoinWrap.pairLeft else "{beside}{inner}"
+	end 'wrappedAtoms'
+
+	function leafAtoms(leaf JoinLeaf, position Count, constants bool) returns String
+		let kind = self.kindAt(position)
+		var out = ""
+		for atom in leaf.atoms 'atoms'
+			out = "{out}{atom.written(kind) if constants else atom.printed(kind)} "
+		end 'atoms'
+		return out
+	end 'leafAtoms'
+
+	// smaller are the cases that are this one with a value, a wrap or its `let`s taken away.
+	export function smaller() returns JoinCases
+		var cases = JoinCases.create(0)
+		if values.count() > 2 'values'
+			for drop in 0 upto values.count() 'each'
+				var fewer = self.clone()
+				_ = try fewer.values.remove(drop) otherwise panic("fuzz: no value {drop} to drop")
+				cases.push(fewer)
+			end 'each'
+		end 'values'
+		for place in 0 upto wraps.count() 'wraps'
+			cases.push(self.unwrapped(place))
+		end 'wraps'
+		if values.containsWhere(function(each JoinValue) gives each.lets.contains(true)) 'lets'
+			var bare = self.clone()
+			for i in 0 upto bare.values.count() 'each'
+				var value = bare.value(i).clone()
+				for depth in 0 upto value.lets.count() 'depths'
+					value.lets.set(depth, value: depth == 0 and value.core.letBound)
+				end 'depths'
+				bare.values.set(i, value: value)
+			end 'each'
+			if bare.distinctFrom(self) then cases.push(bare)
+		end 'lets'
+		return cases
+	end 'smaller'
+
+	// distinctFrom is whether the `let`s of the values differ from those of other, a case of the same values.
+	function distinctFrom(other JoinCase) returns bool
+		for (i, value) in values.enumerated() 'values'
+			let theirs = other.value(i as Count)
+			for (depth, bound) in value.lets.enumerated() 'depths'
+				if bound != (try theirs.lets.get(depth) otherwise panic("fuzz: a depth with no `let` to say")) then return true
+			end 'depths'
+		end 'values'
+		return false
+	end 'distinctFrom'
+
+	function unwrapped(place Count) returns JoinCase
+		var fewer = self.clone()
+		let paired = self.wrapAt(place).paired()
+		let beside = self.besideAt(place)
+		// The depths of `let`s count from the value outward.
+		let depth = try wraps.count() - place otherwise panic("fuzz: a wrap past the wraps")
+		_ = try fewer.wraps.remove(place) otherwise panic("fuzz: no wrap {place} to drop")
+		for i in 0 upto fewer.values.count() 'each'
+			var value = fewer.value(i).clone()
+			_ = try value.lets.remove(depth) otherwise panic("fuzz: a depth with no `let` to say")
+			if paired then _ = try value.others.remove(beside) otherwise panic("fuzz: nothing beside a value to drop")
+			fewer.values.set(i, value: value)
+		end 'each'
+		return fewer
+	end 'unwrapped'
+
+	// describe names the values as the first order writes them.
+	export function describe() returns String
+		var parts = StringList.create(0)
+		for i in 0 upto values.count() 'values'
+			let w = self.written(i)
+			parts.push(w.expression.clone() if w.lets == "" else "{w.lets.replace("\t", with: "").replace("\n", with: "; ")}{w.expression}")
+		end 'values'
+		return "{self.family.name} \{{parts.joined(separator: ", ")}\}"
+	end 'describe'
+end 'JoinCase'
+
+export typealias JoinCases = Array with JoinCase
+
+// putBeside puts beside after or before what w writes, in a tuple.
+function putBeside(mutates w JoinWritten, beside JoinLeaf, after bool)
+	w.expression = "({w.expression}, {beside.text})" if after else "({beside.text}, {w.expression})"
+	w.trace = "{w.trace}{beside.trace}" if after else "{beside.trace}{w.trace}"
+end 'putBeside'
+
+// pairedLeaves are what a tuple may hold beside each value, all of one kind.
+function pairedLeaves(mutates rng Rand) returns JoinLeaves
+	let kind = rng.pick(100)
+	if kind < joinNumberPairPercent 'numbers'
+		return [integerLeaf("1"), integerLeaf("2"), integerLeaf("500"), integerLeaf("1000"), calledLeaf("amt", atom: JoinAtom.integer("40")), fractionLeaf("1.5"), calledLeaf("pr", atom: JoinAtom.fraction("50.5")), calledLeaf("oth", atom: JoinAtom.integer("90"))]
+	end 'numbers'
+	if kind < joinNumberPairPercent + joinBoolPairPercent 'bools'
+		return [caseLeaf(kwTrue, atom: JoinAtom.word(kwTrue)), caseLeaf(kwFalse, atom: JoinAtom.word(kwFalse))]
+	end 'bools'
+	return [caseLeaf(quoted("a"), atom: JoinAtom.word("a")), caseLeaf(quoted("b"), atom: JoinAtom.word("b"))]
+end 'pairedLeaves'
+
+function drawnWraps(mutates rng Rand) returns JoinWraps
+	let draw = rng.pick(100)
+	var depth = 2 as Count
+	if draw < joinUnwrappedPercent 'none'
+		depth = 0
+	end 'none' else if draw < joinUnwrappedPercent + joinOnceWrappedPercent 'once'
+		depth = 1
+	end 'once'
+	var wraps = JoinWraps.create(0)
+	// An option or a generic call of a literal holds that literal's own range alone, which no other literal meets, so these
+	// two are drawn less often.
+	let weighted = [JoinWrap.pairLeft, JoinWrap.pairLeft, JoinWrap.pairRight, JoinWrap.pairRight, JoinWrap.array, JoinWrap.array, JoinWrap.array, JoinWrap.some, JoinWrap.generic]
+	for _ in 0 upto depth 'each'
+		wraps.push(chosen(rng, from: weighted))
+	end 'each'
+	return wraps
+end 'drawnWraps'
+
+// drawJoinCase is the multiset of the seed. Seeds that follow one another draw the families in turn.
+export function drawJoinCase(seed Count) returns JoinCase
+	var rng = Rand.new(seed)
+	let turn = try seed mod JoinFamily.allCases.count() otherwise panic("fuzz: no families of values")
+	let family = try JoinFamily.allCases.get(turn) otherwise panic("fuzz: no family of values")
+	let pool = joinPool(rng, family: family)
+	let draw = rng.pick(100)
+	var size = 4 as Count
+	if draw < joinPairPercent 'two'
+		size = 2
+	end 'two' else if draw < joinPairPercent + joinTriplePercent 'three'
+		size = 3
+	end 'three'
+	var cores = JoinLeaves.create(0)
+	if pool.anchor.isSome() and rng.chance(joinAnchorPercent) then cores.push(pool.anchor.clone().unwrap())
+	for drawn in rng.perm(pool.leaves.count()) 'leaves'
+		if cores.count() == size then break 'leaves'
+		cores.push((try pool.leaves.get(drawn) otherwise panic("fuzz: a value past its pool")).clone())
+	end 'leaves'
+	let wraps = drawnWraps(rng)
+	var beside = JoinPools.create(0)
+	for wrap in wraps 'wraps'
+		if wrap.paired() then beside.push(pairedLeaves(rng))
+	end 'wraps'
+	var values = JoinValues.create(0)
+	// The order the values were drawn in puts the anchor first, so they stand in one that does not.
+	for i in rng.perm(cores.count()) 'values'
+		let core = (try cores.get(i) otherwise panic("fuzz: a shuffle past its values")).clone()
+		var others = JoinLeaves.create(0)
+		for leaves in beside 'beside'
+			others.push(chosen(rng, from: leaves))
+		end 'beside'
+		var lets = JoinLets.create(0)
+		for depth in 0 upto wraps.count() + 1 'depths'
+			lets.push((depth == 0 and core.letBound) or (core.typed and rng.chance(joinLetPercent)))
+		end 'depths'
+		values.push(JoinValue.make(core, others: others, lets: lets))
+	end 'values'
+	return JoinCase.make(family, wraps: wraps, values: values)
+end 'drawJoinCase'
+
+// joinContainers are the places that take the values of the case.
+export function joinContainers(c JoinCase) returns JoinContainers
+	var containers = JoinContainers.create(0)
+	// A key or a set's element is compared by what it prints, which only a value with no wrap and one word has.
+	let hashable = c.wraps.count() == 0 and (c.family == JoinFamily.numbers or c.family == JoinFamily.enums)
+	for container in JoinContainer.allCases 'places'
+		let takes = match container 'place'
+			mapKeys or
+			setFrom gives hashable
+			conditional gives c.size() == 2
+			chained or
+			grouped gives c.size() > 2
+			array or
+			mapValues or
+			arrayFrom or
+			listFrom or
+			fixedFrom or
+			keptFrom or
+			tupleArray or
+			matched or
+			call gives true
+		end 'place'
+		if takes then containers.push(container)
+	end 'places'
+	return containers
+end 'joinContainers'
+
+// joinOrders are the orders of size values, the one they were drawn in first.
+function joinOrders(size Count) returns JoinOrders
+	var orders = JoinOrders.create(0)
+	orders.push(project.CountList.create(0))
+	for _ in 0 upto size 'places'
+		var longer = JoinOrders.create(0)
+		for head in orders 'heads'
+			for next in 0 upto size 'nexts'
+				if head.contains(next) then continue 'nexts'
+				var order = head.clone()
+				order.push(next)
+				longer.push(order)
+			end 'nexts'
+		end 'heads'
+		orders = longer
+	end 'places'
+	return orders
+end 'joinOrders'
+
+typealias JoinOrders = Array with project.CountList
+
+// JoinPlacement is the values of a case in one container and one order: order's element at a place is the value that stands there.
+export type JoinPlacement
+	export var container as JoinContainer
+	export var order as project.CountList
+
+	static function make(container JoinContainer, consumes order project.CountList) returns JoinPlacement
+		return JoinPlacement{container: container, order: order}
+	end 'make'
+
+	// placeOf is where the value at value stands.
+	function placeOf(value Count) returns Count
+		for (place, each) in order.enumerated() 'places'
+			if each == value then return place as Count
+		end 'places'
+		panic("fuzz: value {value} stands nowhere in its order")
+	end 'placeOf'
+
+	function valueAt(place Count) returns Count
+		return try order.get(place) otherwise panic("fuzz: no value at place {place}")
+	end 'valueAt'
+end 'JoinPlacement'
+
+export typealias JoinPlacements = Array with JoinPlacement
+
+// joinPlacements are every order of the case in each of the containers.
+export function joinPlacements(c JoinCase, containers JoinContainers) returns JoinPlacements
+	var placements = JoinPlacements.create(0)
+	let orders = joinOrders(c.size())
+	for container in containers 'places'
+		for order in orders 'orders'
+			placements.push(JoinPlacement.make(container, order: order.clone()))
+		end 'orders'
+	end 'places'
+	return placements
+end 'joinPlacements'
+
+// construction is what a placement's place holds, over the values as its order writes them.
+function construction(container JoinContainer, values StringList) returns String
+	let all = values.joined(separator: ", ")
+	return match container 'place'
+		array gives "[{all}]"
+		mapValues gives "[{entries(values, keyed: true)}]"
+		mapKeys gives "[{entries(values, keyed: false)}]"
+		arrayFrom gives "Array {kwFrom} [{all}]"
+		listFrom gives "List {kwFrom} [{all}]"
+		setFrom gives "Set {kwFrom} [{all}]"
+		fixedFrom gives "FixedArray {kwFrom} [{all}]"
+		keptFrom gives "Kept {kwFrom} [{all}]"
+		tupleArray gives "[{numberedTuples(values)}]"
+		conditional or
+		chained gives chainedChoice(values)
+		grouped gives groupedChoice(values)
+		matched gives matchText(values)
+		call gives callText(values)
+	end 'place'
+end 'construction'
+
+// choiceText is the conditional of the values first and second. The first stands in parentheses, since the body of a closure
+// there would take in the conditional.
+function choiceText(first String, condition String, second String) returns String
+	return "({first}) {kwIf} {condition} {kwElse} {second}"
+end 'choiceText'
+
+// chainedChoice is a conditional of the values, each after the second in the false branch of the ones before it.
+function chainedChoice(values StringList) returns String
+	var place = predecessorOf(values.count())
+	var text = (try values.get(place) otherwise panic("fuzz: a choice of no value")).clone()
+	while place > 0 'places'
+		let inner = "({text})" if table.successor(place) < values.count() else text
+		place = predecessorOf(place)
+		text = choiceText(try values.get(place) otherwise panic("fuzz: no value {place}"), condition: "s == {place}", second: inner)
+	end 'places'
+	return text
+end 'chainedChoice'
+
+// groupedChoice is a conditional of the values, each before the last in the true branch of the ones after it.
+function groupedChoice(values StringList) returns String
+	var text = (try values.get(0) otherwise panic("fuzz: a choice of no value")).clone()
+	for place in 1 upto values.count() 'places'
+		text = choiceText(text, condition: "s < {place}", second: values.get(place))
+	end 'places'
+	return text
+end 'groupedChoice'
+
+function predecessorOf(place Count) returns Count
+	return try place - 1 otherwise panic("fuzz: a place before the first")
+end 'predecessorOf'
+
+// entries are the entries of a map literal, each value beside the number of its place, which is its key where keyed.
+function entries(values StringList, keyed bool) returns String
+	var parts = StringList.create(0)
+	for (place, value) in values.enumerated() 'values'
+		parts.push("{place}: {value}" if keyed else "{value}: {place}")
+	end 'values'
+	return parts.joined(separator: ", ")
+end 'entries'
+
+function numberedTuples(values StringList) returns String
+	var parts = StringList.create(0)
+	for (place, value) in values.enumerated() 'values'
+		parts.push("({value}, {place})")
+	end 'values'
+	return parts.joined(separator: ", ")
+end 'numberedTuples'
+
+function matchText(values StringList) returns String
+	var arms = ""
+	for (place, value) in values.enumerated() 'arms'
+		let pattern = "{kwDefault}" if table.successor(place as Count) == values.count() else "{place}"
+		arms = "{arms}\t\t{pattern} {kwGives} {value}\n"
+	end 'arms'
+	return "{kwMatch} s 's'\n{arms}\t{kwEnd} 's'"
+end 'matchText'
+
+function callText(values StringList) returns String
+	var arguments = StringList.create(0)
+	for (place, value) in values.enumerated() 'values'
+		let at = place as Count
+		let label = joinArgumentLabels.sliceBytes(at, endPos: table.successor(at))
+		arguments.push("[{value}]" if at == 0 else "{label}: [{value}]")
+	end 'values'
+	return "joined{values.count()}({arguments.joined(separator: ", ")})"
+end 'callText'
+
+// JoinSpan is the lines of a placement's function, counted from 1: from first to built it makes what the place holds, and from
+// there to last it probes or reads it.
+export type JoinSpan
+	export var first as Count
+	export var built as Count
+	export var last as Count
+
+	static function make(first Count, built Count, last Count) returns JoinSpan
+		return JoinSpan{first: first, built: built, last: last}
+	end 'make'
+end 'JoinSpan'
+
+export typealias JoinSpans = Array with JoinSpan
+
+export type JoinProgram
+	export var text as String
+	export var spans as JoinSpans
+
+	static function make(consumes text String, consumes spans JoinSpans) returns JoinProgram
+		return JoinProgram{text: text, spans: spans}
+	end 'make'
+end 'JoinProgram'
+
+// joinDeclarations are what joins.txt, whose text library is, declares for the programs of the family.
+function joinDeclarations(library String, family JoinFamily) returns String
+	let sections = library.split(joinSectionMark)
+	let shared = try sections.get(0) otherwise panic("fuzz: a library of joins of no text")
+	let mark = "{family.name}\n"
+	for section in sections 'sections'
+		let own = try section.cutPrefix(mark) otherwise continue 'sections'
+		return "{shared}{own}"
+	end 'sections'
+	panic("fuzz: joins.txt has no '{joinSectionMark}{family.name}'")
+end 'joinDeclarations'
+
+// printingStatement prints the text, which ends no line.
+function printingStatement(tabsBefore Count, text String) returns String
+	return "{tabs(tabsBefore)}{printCall}\"{text}\"{printClose}\n"
+end 'printingStatement'
+
+// leafPrint are the statements that print what the value in the expression holds.
+function leafPrint(shape JoinShape, expression String, tag String, depth Count) returns String
+	let indent = tabs(depth)
+	let interpolated = braced(expression)
+	return match shape 'shape'
+		scalar gives printingStatement(depth, text: "{interpolated} ")
+		option gives "{indent}{kwMatch} {expression} 'm{tag}'\n{indent}\tsome(v{tag}) {kwThen} {printCall}\"{braced("v{tag}")} \"{printClose}\n{indent}\tnone {kwThen} {printCall}\"none \"{printClose}\n{indent}{kwEnd} 'm{tag}'\n"
+		boxed gives "{indent}{kwMatch} {expression} 'm{tag}'\n{indent}\theld(v{tag}) {kwThen} {printCall}\"{braced("v{tag}")} \"{printClose}\n{indent}\tempty {kwThen} {printCall}\"empty \"{printClose}\n{indent}{kwEnd} 'm{tag}'\n"
+		elements gives "{printingStatement(depth, text: "{braced("{expression}.count()")} ")}{indent}{kwFor} g{tag} {kwIn} {expression} 'g{tag}'\n{printingStatement(table.successor(depth), text: "{braced("g{tag}")} ")}{indent}{kwEnd} 'g{tag}'\n"
+		callable gives printingStatement(depth, text: "{braced("{expression}(7)")} ")
+		message gives messagePrint(expression, tag: tag, depth: depth)
+		named gives printingStatement(depth, text: "{braced("{expression}.name()")} ")
+	end 'shape'
+end 'leafPrint'
+
+function messagePrint(expression String, tag String, depth Count) returns String
+	let indent = tabs(depth)
+	let payload = "{braced("x{tag}.count()")} {braced("{kwTry} x{tag}.get(0) {kwOtherwise} panic(\"no element\")")} "
+	let cases = "{indent}{kwMatch} {expression} 'm{tag}'\n{indent}\ttick {kwThen} {printCall}\"\"{printClose}\n{indent}\tels(x{tag}) {kwThen} {printCall}\"{payload}\"{printClose}\n{indent}{kwEnd} 'm{tag}'\n"
+	return "{printingStatement(depth, text: "{braced("{expression}.name")} ")}{cases}"
+end 'messagePrint'
+
+// heldPrint are the statements that print what the expression, a value wrapped from place inward, holds.
+function heldPrint(c JoinCase, value Count, expression String, place Count, depth Count) returns String
+	let held = c.value(value)
+	if place == c.wraps.count() then return leafPrint(held.core.shape, expression: expression, tag: "{value}_{depth}", depth: depth)
+	let tag = "{value}_{place}"
+	let indent = tabs(depth)
+	let inward = table.successor(place)
+	return match c.wrapAt(place) 'wrap'
+		pairLeft gives "{heldPrint(c, value: value, expression: "{expression}.0", place: inward, depth: depth)}{leafPrint(JoinShape.scalar, expression: "{expression}.1", tag: tag, depth: depth)}"
+		pairRight gives "{leafPrint(JoinShape.scalar, expression: "{expression}.0", tag: tag, depth: depth)}{heldPrint(c, value: value, expression: "{expression}.1", place: inward, depth: depth)}"
+		array or
+		generic gives "{indent}{kwFor} a{tag} {kwIn} {expression} 'a{tag}'\n{heldPrint(c, value: value, expression: "a{tag}", place: inward, depth: table.successor(depth))}{indent}{kwEnd} 'a{tag}'\n"
+		some gives "{indent}{kwLet} o{tag} = only({expression})\n{heldPrint(c, value: value, expression: "o{tag}", place: inward, depth: depth)}"
+	end 'wrap'
+end 'heldPrint'
+
+// found are the statements that print the value from a loop over what the place holds, where matches holds, which body does.
+function found(loop String, value Count, matches String, body String) returns String
+	return "\t{kwFor} {loop} 'r{value}'\n\t\t{kwIf} {matches} 'h{value}'\n{body}\t\t{kwEnd} 'h{value}'\n\t{kwEnd} 'r{value}'\n"
+end 'found'
+
+// readPrint are the statements that print the value at value from what the placement's place holds.
+function readPrint(c JoinCase, placement JoinPlacement, value Count) returns String
+	let at = placement.placeOf(value)
+	let element = "e{value}"
+	let body = heldPrint(c, value: value, expression: element, place: 0, depth: 3)
+	// A key and a set's element are found by what they print, since where they stand is not the order's to say.
+	let same = "\"{braced(element)} \" == \"{c.atomsText(value, constants: true)}\""
+	return match placement.container 'place'
+		array or
+		arrayFrom or
+		listFrom or
+		fixedFrom gives found("(n{value}, {element}) {kwIn} c.enumerated()", value: value, matches: "n{value} == {at}", body: body)
+		keptFrom gives found("(n{value}, {element}) {kwIn} c.items.enumerated()", value: value, matches: "n{value} == {at}", body: body)
+		tupleArray gives found("(n{value}, {element}) {kwIn} c.enumerated()", value: value, matches: "n{value} == {at}", body: heldPrint(c, value: value, expression: "{element}.0", place: 0, depth: 3))
+		mapValues gives found("(n{value}, {element}) {kwIn} c", value: value, matches: "n{value} == {at}", body: body)
+		mapKeys gives found("({element}, n{value}) {kwIn} c", value: value, matches: same, body: body)
+		setFrom gives found("{element} {kwIn} c", value: value, matches: same, body: body)
+		call gives found("(n{value}, {element}) {kwIn} c.enumerated()", value: value, matches: "n{value} == {at}", body: "\t\t\t{kwFor} i{value} {kwIn} {element} 'i{value}'\n{heldPrint(c, value: value, expression: "i{value}", place: 0, depth: 4)}\t\t\t{kwEnd} 'i{value}'\n")
+		conditional or
+		chained or
+		grouped or
+		matched gives panic("fuzz: a branch is read where it is made")
+	end 'place'
+end 'readPrint'
+
+// probed is what of the place's result the type probe is given: a call's arguments are each an array of one value, and a
+// function value goes to the probe in an array, since no parameter but one of a function type takes it alone.
+function probed(c JoinCase, container JoinContainer) returns String
+	if container == JoinContainer.call then return "{kwTry} c.get(0) {kwOtherwise} panic(\"no argument\")"
+	let alone = container.branches() and c.wraps.count() == 0 and c.family == JoinFamily.functions
+	return "[c]" if alone else "c"
+end 'probed'
+
+function twinLines(c JoinCase, depth Count) returns String
+	var out = ""
+	for i in 0 upto c.size() 'values'
+		if not c.value(i).variable() then continue 'values'
+		out = "{out}{printingStatement(depth, text: "twin {i} {c.atomsText(i, constants: true)}\\n")}"
+	end 'values'
+	return out
+end 'twinLines'
+
+// placementFunction is the function of the placement numbered number, and how many of its lines make what the place holds.
+function placementFunction(c JoinCase, placement JoinPlacement, number Count, probes bool, mutates built Count) returns String
+	var lets = ""
+	var written = JoinWrittenList.create(0)
+	for i in 0 upto c.size() 'values'
+		let w = c.written(i)
+		lets = "{lets}{w.lets}"
+		written.push(w)
+	end 'values'
+	var values = StringList.create(0)
+	for value in placement.order 'places'
+		values.push((try written.get(value) otherwise panic("fuzz: no value {value}")).expression.clone())
+	end 'places'
+	let branches = placement.container.branches()
+	let parameters = "s Arm" if branches else ""
+	let head = "{kwFunction} p{number}({parameters})\n{lets}\t{kwLet} c = {construction(placement.container, values: values)}\n"
+	built = lineBreaks(head)
+	var body = ""
+	if probes 'probe'
+		body = "\tmarked({probed(c, container: placement.container)})\n"
+	end 'probe' else if branches 'one'
+		// Which value the run takes is the caller's, and every order of one multiset wraps them alike.
+		body = "{heldPrint(c, value: 0, expression: "c", place: 0, depth: 1)}{printingStatement(1, text: "\\n")}"
+	end 'one' else 'all'
+		body = printingStatement(1, text: "\\n")
+		for i in 0 upto c.size() 'values'
+			body = "{body}{printingStatement(1, text: "{i} ")}{readPrint(c, placement: placement, value: i)}{printingStatement(1, text: "\\n")}"
+		end 'values'
+		body = "{body}{twinLines(c, depth: 1)}"
+	end 'all'
+	return "{head}{body}{kwEnd} 'p{number}'\n\n"
+end 'placementFunction'
+
+// joinProgram is the program of the placements of a case over joins.txt, whose text library is: with probes each placement's
+// function only names the type of what its place holds, in the refusal of a call, and else it prints what that holds.
+export function joinProgram(c JoinCase, library String, placements JoinPlacements, probes bool) returns JoinProgram
+	let declared = joinDeclarations(library, family: c.family)
+	var text = "{declared}\n"
+	var line = lineBreaks(text)
+	var spans = JoinSpans.create(0)
+	var main = ""
+	for (at, placement) in placements.enumerated() 'placements'
+		let number = at as Count
+		var built = 0 as Count
+		let function_ = placementFunction(c, placement: placement, number: number, probes: probes, built: built)
+		let lines = lineBreaks(function_)
+		spans.push(JoinSpan.make(table.successor(line), built: wrapAdd(line, b: built), last: wrapAdd(line, b: lines)))
+		line = wrapAdd(line, b: lines)
+		text = "{text}{function_}"
+		main = "{main}{printingStatement(1, text: "== p{number}\\n")}"
+		if not placement.container.branches() 'whole'
+			main = "{main}\tp{number}()\n"
+			continue 'placements'
+		end 'whole'
+		for i in 0 upto c.size() 'values'
+			main = "{main}{printingStatement(1, text: "{i} ")}\tp{number}({placement.placeOf(i)})\n"
+		end 'values'
+		if not probes then main = "{main}{twinLines(c, depth: 1)}"
+	end 'placements'
+	return JoinProgram.make("{text}{kwFunction} main() {kwReturns} ExitCode\n{main}\t{kwReturn} 0\n{kwEnd} 'main'\n", spans: spans)
+end 'joinProgram'
+
+// joinExpected is what the function of the placement prints where its values are as they were drawn.
+function joinExpected(c JoinCase, placement JoinPlacement) returns String
+	var letTrace = ""
+	var traces = StringList.create(0)
+	for i in 0 upto c.size() 'values'
+		let w = c.written(i)
+		letTrace = "{letTrace}{w.letTrace}"
+		traces.push(w.trace.clone())
+	end 'values'
+	var twins = ""
+	var read = ""
+	for i in 0 upto c.size() 'values'
+		let held = c.atomsText(i, constants: false)
+		if c.value(i).variable() then twins = "{twins}twin {i} {held}\n"
+		let taken = "{letTrace}{try traces.get(i) otherwise panic("fuzz: no trace of value {i}")}" if placement.container.branches() else ""
+		read = "{read}{i} {taken}{held}\n"
+	end 'values'
+	if placement.container.branches() then return "{read}{twins}"
+	var made = ""
+	for value in placement.order 'places'
+		made = "{made}{try traces.get(value) otherwise panic("fuzz: no trace of value {value}")}"
+	end 'places'
+	return "{letTrace}{made}\n{read}{twins}"
+end 'joinExpected'

@@ -1,0 +1,23 @@
+// The joins lane's generator against the checker: whether its verdicts hold to one another is the fuzz lane's, and here only
+// that a program it writes is refused nowhere but where its values meet.
+
+// joinsSampleSeeds are enough seeds that each family is drawn once.
+let joinsSampleSeeds = 6 as Count
+
+test 'a sample of the joins generator is refused only where its values meet, and some of each sample is accepted'
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = FuzzLane.joins
+	let library = checkoutLibrary(options)
+	let run = JoinRun.make(options.clone(), library: library.clone(), libraries: hostLibraries(joinsSampleSeeds, given: options.base), shared: SharedRuntime.none(options.base.scratches))
+	var tally = FuzzTally.new()
+	var accepted = 0 as Count
+	for seed in 1 upto joinsSampleSeeds + 1 'seeds'
+		let c = fuzz.drawJoinCase(seed)
+		let judged = try judgedJoins(run, c: c, containers: fuzz.JoinContainer.allCases, runs: false, tally: tally) otherwise panic("fuzz: seed {seed} is not judged")
+		if judged.broken.isSome() then panic("fuzz: the joins generator's seed {seed}: {judged.broken.clone().unwrap()}")
+		accepted = try accepted + judged.acceptedIndices().count() otherwise panic("fuzz: more placements than memory")
+	end 'seeds'
+	if accepted == 0 then panic("fuzz: the checker accepts no placement of the sample")
+	process.ended()
+end 'a sample of the joins generator is refused only where its values meet, and some of each sample is accepted'

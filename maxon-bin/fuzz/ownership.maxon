@@ -1932,6 +1932,12 @@ export type OwnershipCase implements TruthUnit
 		return differences.clone()
 	end 'differenceCodes'
 
+	// moveLines moves the case to the lines it has in a form that writes before lines more above it and within more in it.
+	function moveLines(mutates self, before Count, within Count)
+		first = try first + before otherwise panic("fuzz: a line past memory")
+		last = try last + before + within otherwise panic("fuzz: a line past memory")
+	end 'moveLines'
+
 	export function unitNumber() returns Count
 		return number
 	end 'unitNumber'
@@ -2020,9 +2026,11 @@ export typealias OwnershipCases = Array with OwnershipCase
 export type OwnershipProgram
 	export var source as String
 	export var cases as OwnershipCases
+	// chosen are the calls that a branched form writes branched.
+	export var chosen as ChosenCalls
 
-	static function make(consumes source String, consumes cases OwnershipCases) returns OwnershipProgram
-		return OwnershipProgram{source: source, cases: cases}
+	static function make(consumes source String, consumes cases OwnershipCases, consumes chosen ChosenCalls = ChosenCalls.create(0)) returns OwnershipProgram
+		return OwnershipProgram{source: source, cases: cases, chosen: chosen}
 	end 'make'
 end 'OwnershipProgram'
 
@@ -2036,6 +2044,7 @@ function caseHelper(number Count) returns String
 end 'caseHelper'
 
 type OwnershipGen
+	var seed as Count
 	var rng as Rand
 	var enabled as OwnershipDoors
 	var draws as CaseDraws
@@ -2046,11 +2055,13 @@ type OwnershipGen
 	// firstLine is the line of the source the generator's first line is.
 	var firstLine as Count
 	var form as OwnershipForm
+	// unformed are the calls that a branched form leaves as written, by their numbers (ChosenCall).
+	var unformed as project.CountList
 
-	static function new(seed Count, library String, consumes calmed project.CountList, form OwnershipForm) returns OwnershipGen
+	static function new(seed Count, library String, consumes calmed project.CountList, form OwnershipForm, consumes unformed project.CountList) returns OwnershipGen
 		// A program of an empty body ends in one line break more than the lines before the body.
 		let firstLine = lineBreaks(programText(library, body: ""))
-		return OwnershipGen{rng: Rand.new(seed), enabled: OwnershipDoors.create(0), draws: CaseDraws.create(0), lines: StringList.create(0), cases: OwnershipCases.create(0), calmed: calmed, firstLine: firstLine, form: form}
+		return OwnershipGen{seed: seed, rng: Rand.new(seed), enabled: OwnershipDoors.create(0), draws: CaseDraws.create(0), lines: StringList.create(0), cases: OwnershipCases.create(0), calmed: calmed, firstLine: firstLine, form: form, unformed: unformed}
 	end 'new'
 
 	// draw chooses the seed's doors and its cases, the last ones of defaults and of parts in order whatever the doors: each
@@ -2110,8 +2121,22 @@ type OwnershipGen
 		return match form 'form'
 			direct gives OwnershipProgram.make(source, cases: cases.clone())
 			awaited gives self.awaited(source)
+			branched gives self.branched(library, source: source, awaits: false)
+			branchedAwaited gives self.branched(library, source: source, awaits: true)
 		end 'form'
 	end 'write'
+
+	// branched is the program source with the calls of its cases branched, each beside its twin of the program that calms
+	// every case.
+	function branched(library String, source String, awaits bool) returns OwnershipProgram
+		var every = project.CountList.create(0)
+		for unit in cases 'cases'
+			every.push(unit.unitNumber())
+		end 'cases'
+		let twins = generateOwnership(seed, library: library, calmed: every)
+		var formed = branchedProgram(source, calmedSource: twins.source, cases: cases, seed: seed, unformed: unformed, awaits: awaits)
+		return OwnershipProgram.make(exchange(formed.source, value: ""), cases: formed.cases.clone(), chosen: formed.chosen.clone())
+	end 'branched'
 
 	// awaited is the program source with the calls of its cases awaited.
 	function awaited(source String) returns OwnershipProgram
@@ -2128,9 +2153,9 @@ type OwnershipGen
 end 'OwnershipGen'
 
 // generateOwnership writes the program of a seed with its cases, those numbered in calmed with the fix their codes name, and
-// their calls written in the form.
-export function generateOwnership(seed Count, library String, calmed project.CountList, form OwnershipForm = OwnershipForm.direct) returns OwnershipProgram
-	var g = OwnershipGen.new(seed, library: library, calmed: calmed.clone(), form: form)
+// their calls written in the form, which a branched form leaves as written where unformed numbers the call.
+export function generateOwnership(seed Count, library String, calmed project.CountList, form OwnershipForm = OwnershipForm.direct, unformed project.CountList = project.CountList.create(0)) returns OwnershipProgram
+	var g = OwnershipGen.new(seed, library: library, calmed: calmed.clone(), form: form, unformed: unformed.clone())
 	g.draw()
 	return g.write(library)
 end 'generateOwnership'
@@ -2149,9 +2174,9 @@ export typealias OwnershipPicks = Array with OwnershipPick
 
 // generateOwnershipOf writes one program of the cases picked, numbered in the order of the picks.
 export function generateOwnershipOf(picks OwnershipPicks, library String) returns OwnershipProgram
-	var all = OwnershipGen.new(0, library: library, calmed: project.CountList.create(0), form: OwnershipForm.direct)
+	var all = OwnershipGen.new(0, library: library, calmed: project.CountList.create(0), form: OwnershipForm.direct, unformed: project.CountList.create(0))
 	for pick in picks 'picks'
-		var from = OwnershipGen.new(pick.seed, library: library, calmed: project.CountList.create(0), form: OwnershipForm.direct)
+		var from = OwnershipGen.new(pick.seed, library: library, calmed: project.CountList.create(0), form: OwnershipForm.direct, unformed: project.CountList.create(0))
 		from.draw()
 		let at = try pick.number - 1 otherwise panic("fuzz: a case numbered 0")
 		let drawn = try from.draws.get(at) otherwise panic("fuzz: seed {pick.seed} draws no case {pick.number}")

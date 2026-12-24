@@ -2,7 +2,7 @@
 // (openParams), and where it stands beside one of an instance, in a literal, a branch or the arguments of a call, the
 // instance is the join's to find (joinOpen). The join only proposes: a value that is still open where the joined type is not
 // is read again with that type stated (rereadParts), which types what its messages hold, and then goes in by the rules of
-// any place (closeParts). A variable gives the type it has at every reading, so an array of open messages that one holds
+// any place (check/joined.maxon). A variable gives the type it has at every reading, so an array of open messages that one holds
 // never becomes an array of an instance's.
 
 // isMessages is whether t is an instance of the message union of a generic service.
@@ -214,12 +214,25 @@ function pairApart(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b as
 	return Option.none
 end 'pairApart'
 
-// clashSorted are the names of a and b against each other, in one order whichever of the two is written first.
+// joinedValueName is what a refusal of a join calls a value of type t: its type, and a number that no alias names its family.
+function joinedValueName(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	return familyName(p, ms: ms, t: t, named: nameOfType(p, ms: ms, t: t))
+end 'joinedValueName'
+
+// familyName is the word of the family of a number of type t that no alias names, and named for any other type.
+function familyName(p ast.Project, ms ast.ModuleState, t ast.TypeID, consumes named String) returns String
+	if isConstInt(p, ms: ms, t: t) or t == p.builtins.anon64Ty then return ast.Primitive.integer.word()
+	if isConstFloat(p, ms: ms, t: t) or t == p.builtins.anonFloatTy then return ast.Primitive.floating.word()
+	return named
+end 'familyName'
+
+// clashSorted are the names of a and b against each other (joinedValueName), in one order whichever of the two is written
+// first.
 function clashSorted(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns ast.StringList
 	let clash = clashTypes(p, ms: ms, a: a, b: b)
 	var names = ast.StringList.create(0)
-	names.push(clash.first.clone())
-	names.push(clash.second.clone())
+	names.push(familyName(p, ms: ms, t: a, named: clash.first.clone()))
+	names.push(familyName(p, ms: ms, t: b, named: clash.second.clone()))
 	names.sort()
 	return names
 end 'clashSorted'
@@ -231,12 +244,24 @@ function twoInstancesText(p ast.Project, ms ast.ModuleState, pair MessagePair) r
 	return "the messages that meet here name two instances, '{table.itemAt(names, at: 0)}' and '{table.itemAt(names, at: 1)}', and no one type holds both: make each a message of the same instance"
 end 'twoInstancesText'
 
+// StandingArm is an arm of a match that gives values, whose patterns bind the names of scope, in the block of the match.
+type StandingArm
+	var scope as LocalScope
+	var block as BlockFrame
+
+	static function make(consumes scope LocalScope, consumes block BlockFrame) returns Self
+		return Self{scope: scope, block: block}
+	end 'make'
+end 'StandingArm'
+
+typealias StandingArms = Array with StandingArm
+
 // JoinStand is where a value that joins others stands, which its second reading stands in again: anywhere that its node alone
-// says, in an arm, whose patterns bind the names of scope, under a try that catches its failures and names their error or
-// not, or as an argument of call.
+// says, in arms, each in the one before it, under a try that catches its failures and names their error or not, or as an
+// argument of call.
 union JoinStand
 	plain
-	arm(scope LocalScope)
+	arms(within StandingArms)
 	tried(names bool)
 	argument(call ast.NodeID)
 end 'JoinStand'
@@ -248,7 +273,9 @@ end 'JoinStand'
 // source among the values of a literal. statedAt is the type that the value was read for already in place of its first reading (readStated), or noType, and
 // waits where a value that has no type alone, and so none here, is to stand once it is read (typesAlone). literal is
 // whether it is an argument written for its place (isWrittenForItsPlace), which is read for that place where it is no value
-// of what the place wants.
+// of what the place wants. refusedAlone is whether one that waits has a type all the same, and errors of its own (typesAlone).
+// refused is what refused it as what it joined others at, where it could not be read again as that, and joined whether what
+// the place wants of it is only what it joined the others at, which admits no let above i64.max that it holds (withdrawHeld).
 type JoinedPart
 	var node as ast.NodeID
 	var ty as ast.TypeID
@@ -260,9 +287,12 @@ type JoinedPart
 	var statedAt as ast.TypeID
 	var waits as Option with LeftMarks
 	var literal as bool
+	var refusedAlone as bool
+	var refused as Option with diag.ErrorList
+	var joined as bool
 
 	static function make(node ast.NodeID, ty ast.TypeID, consumes reading Option with Reading, settled bool, slot Count, statedAt ast.TypeID) returns Self
-		return Self{node: node, ty: ty, want: ast.noType, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: Option.none, literal: false}
+		return Self{node: node, ty: ty, want: ast.noType, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: Option.none, literal: false, refusedAlone: false, refused: Option.none, joined: false}
 	end 'make'
 
 	static function waiting(node ast.NodeID, consumes stood LeftMarks, slot Count) returns Self
@@ -271,12 +301,34 @@ type JoinedPart
 		return part
 	end 'waiting'
 
+	// standIn says that the part stands in arm, and in what it stands in already in it. A value of a match stands in no try
+	// and is no argument.
+	function standIn(mutates self, arm StandingArm)
+		var within = StandingArms from [arm.clone()]
+		match stands 'stands'
+			plain then break
+			arms(inner) then within = armsWithin(arm, inner: inner)
+			tried or
+			argument then panic("standIn: a value of a match that is an argument or that a try covers")
+		end 'stands'
+		stands = JoinStand.arms(within)
+	end 'standIn'
+
 	// movePast moves what the part says of the lists past what run, a reading put before it there, left.
 	function movePast(mutates self, run Reading)
 		if reading.isSome() then reading = Option.some(reading.clone().unwrap().movedPast(run))
 		if waits.isSome() then waits = Option.some(waits.clone().unwrap().movedPast(run))
 	end 'movePast'
 end 'JoinedPart'
+
+// armsWithin are arm and then inner, which stand in it.
+function armsWithin(arm StandingArm, inner StandingArms) returns StandingArms
+	var arms = StandingArms from [arm.clone()]
+	for each in inner 'inner'
+		arms.push(each.clone())
+	end 'inner'
+	return arms
+end 'armsWithin'
 
 typealias JoinedParts = Array with JoinedPart
 
@@ -290,24 +342,17 @@ end 'marksBefore'
 
 // hasOneType is whether an expression of the kind gives messages of no type but the one that its first reading finds, or none.
 function hasOneType(kind ast.NodeKind) returns bool
-	return kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.selfExpr or kind == ast.NodeKind.intLit or kind == ast.NodeKind.floatLit or kind == ast.NodeKind.boolLit or kind == ast.NodeKind.charLit or kind == ast.NodeKind.strLit or kind == ast.NodeKind.byteStrLit or kind == ast.NodeKind.binaryExpr or kind == ast.NodeKind.unaryExpr or kind == ast.NodeKind.castExpr
+	return kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.selfExpr or kind == ast.NodeKind.intLit or kind == ast.NodeKind.floatLit or kind == ast.NodeKind.boolLit or kind == ast.NodeKind.charLit or kind == ast.NodeKind.strLit or kind == ast.NodeKind.binaryExpr or kind == ast.NodeKind.unaryExpr or kind == ast.NodeKind.castExpr
 end 'hasOneType'
 
 // isWrittenForItsPlace is whether e writes a value whose type its place says: a tuple, array, map or byte string literal,
 // or a conditional or a match each of whose values is one of those, a number, or a let of a literal of bare numbers. A name
 // is such a let only once it is read, so before that a branch that reads one is none.
 function isWrittenForItsPlace(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
-	var pending = ast.NodeIDList.create(0)
-	pending.push(e)
-	var branched = false
-	while not pending.isEmpty() 'values'
-		let value = ast.through(ms.tree(), e: pending.pop())
+	let kind = ms.tree().kindOf(ast.through(ms.tree(), e: e))
+	let branched = kind == ast.NodeKind.condExpr or kind == ast.NodeKind.matchExpr
+	for value in ast.leafValues(ms.tree(), e: e) 'values'
 		let k = ms.tree().kindOf(value)
-		if k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr 'branches'
-			branched = true
-			pending.append(ast.branchValues(ms.tree(), e: value))
-			continue 'values'
-		end 'branches'
 		if k == ast.NodeKind.tupleExpr or k == ast.NodeKind.collectionLitExpr or k == ast.NodeKind.byteStrLit then continue 'values'
 		// A number or a let alone goes into any place that holds it, so it is read once.
 		if not branched or not isWrittenNumber(ms.tree(), e: value) and constantLiteral(c, p: p, ms: ms, node: value) == 0 then return false
@@ -362,12 +407,6 @@ function notePart(c Checker, p ast.Project, ms ast.ModuleState, mutates parts Jo
 	if marks.isSome() and not erred then reading = Option.some(Reading.since(node, from: marks.unwrap(), c: c))
 	parts.push(JoinedPart.make(node, ty: t, reading: reading, settled: erred, slot: slot, statedAt: statedAt(c, node: node)))
 end 'notePart'
-
-// makePart notes that the place of the value node made it a value of type t, which it makes again of a second reading. at is how
-// many of parts stood before node was read, so that node is that one where it is any (notePart).
-function makePart(mutates parts JoinedParts, at Count, node ast.NodeID, t ast.TypeID)
-	if at < parts.count() and parts.get(at).node == node then parts.get(at).ty = t
-end 'makePart'
 
 function noReading() returns Option with Reading
 	return Option.none
@@ -448,10 +487,10 @@ function waitsFor(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, want 
 end 'waitsFor'
 
 // rereadParts reads again, with what it wants stated, each of parts, which stand in the order they were read, that waits for
-// that (waitsFor, or a literal that is no value of it) and is not settled, and is whether each has a type. All of them are
-// forgotten before one is read (forgetReadings). One that was read for that already (readStated) is not read again. isJoin
-// is whether the place wants of a part only what the parts joined at, which admits no let that they hold (withdrawHeld).
-function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, isJoin bool, mutates errs diag.ErrorList) returns bool
+// that (waitsFor, or a literal that is no value of it) and is not settled. All of them are forgotten before one is read
+// (forgetReadings). One that was read for that already (readStated) is not read again. Each is read, whichever is refused:
+// one that is holds what refused it (JoinedPart.refused), of which its place chooses the one to tell (firstUnmade).
+function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, mutates errs diag.ErrorList)
 	var again = table.Places.create(0)
 	var readings = Readings.create(0)
 	for i in 0 upto parts.count() 'waiting'
@@ -459,7 +498,7 @@ function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		let stated = parts.get(i).statedAt
 		if stated != ast.noType and stated == want 'stated'
 			parts.get(i).ty = ast.nodeType(c.typing, node: parts.get(i).node)
-			if isJoin then withdrawHeld(c, ms: ms, value: parts.get(i).node, from: 0)
+			if parts.get(i).joined then withdrawHeld(c, ms: ms, value: parts.get(i).node, from: 0)
 			continue 'waiting'
 		end 'stated'
 		// What was read as another type than its place wants of it now is read for that, whatever else is so of it.
@@ -475,35 +514,34 @@ function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		end 'reading'
 		again.push(i)
 	end 'waiting'
-	if again.isEmpty() then return true
+	if again.isEmpty() then return
 	let stood = forgetReadings(c, p: p, ms: ms, readings: readings)
 	var made = Readings.create(0)
-	var typed = true
 	let kept = c.brandsTaken.count()
 	for (nth, i) in again.enumerated() 'again'
 		let part = table.itemAt(parts, at: i).clone()
 		let later = storesAfter(table.itemAt(stood, at: nth as Count), until: kept)
 		withdrawBrands(c, run: later)
-		let t = readAsWanted(c, p: p, ms: ms, part: part, isJoin: isJoin, readings: made, errs: errs)
+		var told = diag.ErrorList.create(0)
+		let t = readAsWanted(c, p: p, ms: ms, part: part, readings: made, errs: told)
 		restoreBrands(c, p: p, ms: ms, run: later)
-		if t == ast.noType 'untyped'
-			typed = false
-			break 'again'
-		end 'untyped'
+		if t == ast.noType 'refused'
+			(try parts.get(i) otherwise panic("joins: a part past the last")).refused = Option.some(told)
+			continue 'again'
+		end 'refused'
+		errs.append(told)
 		c.partsStated.push(StatedPart.make(part.node, first: part.ty, want: part.want))
 		(try parts.get(i) otherwise panic("joins: a part past the last")).ty = t
 	end 'again'
 	placeReadings(c, readings: made, at: stood)
-	return typed
 end 'rereadParts'
 
-// readAsWanted is readStanding of part, and adds what that left to readings. Where isJoin, what part wants is only what the
-// parts joined at, which admits no let that it holds (withdrawHeld).
-function readAsWanted(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, isJoin bool, mutates readings Readings, mutates errs diag.ErrorList) returns ast.TypeID
+// readAsWanted is readStanding of part, and adds what that left to readings.
+function readAsWanted(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, mutates readings Readings, mutates errs diag.ErrorList) returns ast.TypeID
 	let from = leftNow(c)
 	let admitted = c.wideAdmissions.count()
 	let t = readStanding(c, p: p, ms: ms, part: part, errs: errs)
-	if isJoin then withdrawHeld(c, ms: ms, value: part.node, from: admitted)
+	if part.joined then withdrawHeld(c, ms: ms, value: part.node, from: admitted)
 	readings.push(Reading.since(part.node, from: from, c: c))
 	return t
 end 'readAsWanted'
@@ -513,41 +551,32 @@ function readStanding(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	match part.stands 'stands'
 		plain then return checkExpecting(c, p: p, ms: ms, e: part.node, want: part.want, errs: errs)
 		argument(call) then return checkArgExpecting(c, p: p, ms: ms, call: call, e: part.node, want: part.want, errs: errs)
-		arm(scope) then c.scopes.push(scope.clone())
+		arms(within) then enterArms(c, arms: within)
 		tried(names) then beginCatching(c, names: names)
 	end 'stands'
 	let t = checkExpecting(c, p: p, ms: ms, e: part.node, want: part.want, errs: errs)
 	match part.stands 'stood'
 		plain or
 		argument then break
-		arm then popScope(c)
+		arms(within) then leaveArms(c, arms: within)
 		tried then _ = endCatching(c, p: p, ms: ms)
 	end 'stood'
 	return t
 end 'readStanding'
 
-// closeParts makes parts values of what each wants, which their place joined them at, and is whether every one is: those that
-// are open where that is not are read again (rereadParts), and one that is still no such value is refused.
-function closeParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, site JoinSite, mutates errs diag.ErrorList) returns bool
-	for i in 0 upto parts.count() 'joined'
-		if joinOpen(p, ms: ms, a: parts.get(i).ty, b: parts.get(i).want, targetReads: c.reads) == ast.noType then parts.get(i).settled = true
-	end 'joined'
-	if not rereadParts(c, p: p, ms: ms, parts: parts, isJoin: true, errs: errs) then return false
-	for i in 0 upto parts.count() 'each'
-		if parts.get(i).settled or assignable(p, ms: ms, src: parts.get(i).ty, dst: parts.get(i).want, targetReads: c.reads) then continue 'each'
-		failUnclosed(c, p: p, ms: ms, parts: parts, part: parts.get(i), site: site, errs: errs)
-		return false
-	end 'each'
-	return true
-end 'closeParts'
+function enterArms(mutates c Checker, arms StandingArms)
+	for arm in arms 'arms'
+		c.blocks.push(arm.block.clone())
+		c.scopes.push(arm.scope.clone())
+	end 'arms'
+end 'enterArms'
 
-// closeAt is closeParts of values that all join at joined.
-function closeAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, joined ast.TypeID, site JoinSite, mutates errs diag.ErrorList) returns bool
-	for i in 0 upto parts.count() 'each'
-		parts.get(i).want = joined
-	end 'each'
-	return closeParts(c, p: p, ms: ms, parts: parts, site: site, errs: errs)
-end 'closeAt'
+function leaveArms(mutates c Checker, arms StandingArms)
+	for _ in arms 'arms'
+		popScope(c)
+		popBlock(c)
+	end 'arms'
+end 'leaveArms'
 
 // failUnclosed refuses the join of parts for part, one of them, which is no value of what it wants: where that names an instance
 // and part holds messages of none, at the message that names it, and otherwise at part, by the two types.
@@ -568,12 +597,21 @@ function failUnclosed(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 end 'failUnclosed'
 
 // messageAmong is where parts name the instance whose messages are of the union t, which open, one of them, holds none of: the
-// first message of it that one writes, or the first part of the type they join at, a variable say.
-function messageAmong(c Checker, p ast.Project, ms ast.ModuleState, parts JoinedParts, open JoinedPart, t ast.TypeID) returns ast.NodeID
+// message of it that one writes after a typealias of the instance (caseHeadNaming), the one whose name sorts first of
+// several, or the first message of it that one writes, or the first part of the type they join at, a variable say.
+function messageAmong(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, open JoinedPart, t ast.TypeID) returns ast.NodeID
+	var written = Option.none as Option with ast.NodeID
+	var named = Option.none as Option with String
 	for part in parts 'written'
 		let message = messageAt(c, p: p, ms: ms, e: part.node, t: t)
-		if message.isSome() then return message.unwrap()
+		if not message.isSome() then continue 'written'
+		let head = caseHeadNaming(c, p: p, ms: ms, node: message.clone().unwrap(), src: t)
+		let isFirst = head.isSome() and (not named.isSome() or head.clone().unwrap().compare(named.clone().unwrap()) == Ordering.lessThan)
+		if written.isSome() and not isFirst then continue 'written'
+		written = message
+		named = head
 	end 'written'
+	if written.isSome() then return written.unwrap()
 	for part in parts 'held'
 		if part.ty == open.want then return part.node
 	end 'held'
@@ -716,23 +754,24 @@ function closeArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		if isOfBareLiteral(c, p: p, ms: ms, parts: parts, want: parts.get(i).want) then (try stated.get(slot) otherwise panic("closeArguments: no parameter for a literal")).ty = ast.noType
 	end 'each'
 	if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: stated, ordered: waiting, parts: parts, errs: errs) then return false
-	return rereadParts(c, p: p, ms: ms, parts: parts, isJoin: false, errs: errs)
+	rereadParts(c, p: p, ms: ms, parts: parts, errs: errs)
+	let unmade = unmadeOf(parts)
+	if unmade.isEmpty() then return true
+	errs.append(table.itemAt(unmade, at: firstUnmade(c, p: p, ms: ms, unmade: unmade)).told.clone())
+	return false
 end 'closeArguments'
 
-// keepsOwnType is whether a value of type t, read with the hint that a sibling gave its place, keeps its own: where the hint
-// holds messages and the two join, which the join of the siblings judges, or t is no value of the hint and no place makes it one
-// (becomes).
+// keepsOwnType is whether a value of type t, read with a hint of its place, keeps its own: where the hint holds messages
+// and the two join, or t is no value of the hint and no place makes it one (becomes).
 function keepsOwnType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, hint ast.TypeID) returns bool
 	if not holdsMessages(p, ms: ms, t: hint) then return false
 	if joinOpen(p, ms: ms, a: t, b: hint, targetReads: c.reads) != ast.noType then return true
 	return not becomes(p, ms: ms, t: t, target: hint) and not assignable(p, ms: ms, src: t, dst: hint, targetReads: c.reads)
 end 'keepsOwnType'
 
-// hintBeside is what a value is hinted that joins values which joined at joined so far, in a place that is hinted outer, or
-// noType: the join of the two where they have one.
+// hintBeside is what values that joined at joined are where their place is hinted outer: the join of the two where they
+// have one, and joined otherwise.
 function hintBeside(p ast.Project, mutates ms ast.ModuleState, joined ast.TypeID, outer ast.TypeID, mutates targetReads ast.TargetReads) returns ast.TypeID
-	if joined == ast.noType then return outer
-	if outer == ast.noType then return joined
 	let both = joinOpen(p, ms: ms, a: joined, b: outer, targetReads: targetReads)
 	return both if both != ast.noType else joined
 end 'hintBeside'

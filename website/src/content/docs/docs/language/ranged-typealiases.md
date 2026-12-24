@@ -165,8 +165,8 @@ end 'main'
   implements shapes.Index`). A chain that returns to itself is **E3091**.
 - `implements` applies to `int` and `float` ranges. An alias of an alias, `typealias X = Y`, is **E2015**.
 
-**Joins.** The arms of a `match` or a ternary that give two different aliases have the type of their nearest
-common ancestor; arms with no common ancestor are refused.
+**Joins.** The arms of a `match` or a ternary that give different aliases have the type of their nearest
+common ancestor; arms with no common ancestor are refused (see [One type for the branches](/docs/language/expressions/#one-type-for-the-branches)).
 
 ## Construction
 

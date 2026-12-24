@@ -3707,10 +3707,18 @@ typealias QualifierList = Array with Qualifier
 // another module, the file or "built in" after one that has no other. Every name in the message reads the same qualifiers.
 export type Qualifiers
 	var entries as QualifierList
+	// closesOpen is whether a union with a type argument that nothing gives is named as the union itself, as a message names
+	// it: nothing a program writes says what is open of it.
+	var closesOpen as bool
 
 	export static function none() returns Qualifiers
-		return Qualifiers{entries: QualifierList.create(0)}
+		return Qualifiers{entries: QualifierList.create(0), closesOpen: false}
 	end 'none'
+
+	// closingOpen are these words for a name that a message gives (closesOpen).
+	function closingOpen() returns Qualifiers
+		return Qualifiers{entries: entries.clone(), closesOpen: true}
+	end 'closingOpen'
 
 	// between gives the qualifiers of a single pair of types. A message with several pairs adds each with tellTypes.
 	export static function between(p Project, ms ModuleState, a TypeID, b TypeID) returns Qualifiers
@@ -3756,7 +3764,7 @@ end 'Qualifiers'
 export function unbrandedName(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers = Qualifiers.none()) returns String
 	if typeKind(tt, reads: reads, t: t) == TypeKind.constInt then return Primitive.integer.word()
 	if typeKind(tt, reads: reads, t: t) == TypeKind.constFloat then return Primitive.floating.word()
-	return typeName(tt, reads: reads, t: t, q: q)
+	return typeName(tt, reads: reads, t: t, q: q.closingOpen())
 end 'unbrandedName'
 
 // typeName is the name of the type t as the author writes it, each type named by what q says of it.
@@ -3843,8 +3851,22 @@ function nameRecord(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers) return
 	return record
 end 'nameRecord'
 
+// isOpenUnion is whether t is an instance of a generic union with a type argument that nothing gives (Builtins.erasedTy).
+function isOpenUnion(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	if t == noType or typeKind(tt, reads: reads, t: t) != TypeKind.unionTy then return false
+	for arg in typeEntry(tt, reads: reads, t: t).typeArgs 'args'
+		if typeKind(tt, reads: reads, t: arg) == TypeKind.primVoid and typeEntry(tt, reads: reads, t: arg).name == erasedTypeName then return true
+	end 'args'
+	return false
+end 'isOpenUnion'
+
 // writeName writes the name of the type t, as the speller takes a type.
 function writeName(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers, records bool, mutates out ByteArray)
+	if q.closesOpen and isOpenUnion(tt, reads: reads, t: t) 'open'
+		let origin = originOf(tt, reads: reads, t: t)
+		say(out, words: q.ofType(tt, reads: reads, t: origin, name: typeEntry(tt, reads: reads, t: origin).name))
+		return
+	end 'open'
 	if not isNamedByParts(tt, reads: reads, t: t) 'leaf'
 		say(out, words: leafName(tt, reads: reads, t: t, q: q))
 		return

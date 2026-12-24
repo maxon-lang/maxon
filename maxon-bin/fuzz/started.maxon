@@ -39,6 +39,7 @@ enum StartedKind
 	temporaryFallback = "a fallback made in an argument"
 	droppedFallback = "a fallback made in an argument that cannot be dropped"
 	interfaceArgument = "an argument that a parameter of an interface type takes"
+	joinedArgument = "an argument of several types that a parameter of an interface type takes"
 	lentRecord = "a lent record passed mutates through the await"
 	lentText = "a lent String passed mutates through the await"
 	lentItem = "an item of a lent tuple assigned through the await"
@@ -56,6 +57,8 @@ let temporaryFallbackWeight = 12 as Count
 
 let interfaceArgumentWeight = 4 as Count
 
+let joinedArgumentWeight = 6 as Count
+
 function drawnStartedKinds() returns StartedKinds
 	var out = StartedKinds.create(0)
 	for kind in StartedKind.allCases 'kinds'
@@ -67,6 +70,9 @@ function drawnStartedKinds() returns StartedKinds
 	for _ in 1 upto interfaceArgumentWeight 'interfaces'
 		out.push(StartedKind.interfaceArgument)
 	end 'interfaces'
+	for _ in 1 upto joinedArgumentWeight 'joined'
+		out.push(StartedKind.joinedArgument)
+	end 'joined'
 	return out
 end 'drawnStartedKinds'
 
@@ -261,7 +267,8 @@ function startedMoments(kind StartedKind) returns StartedMoments
 		temporaryLend or
 		temporaryView or
 		temporaryFallback or
-		interfaceArgument gives StartedMoment.allCases
+		interfaceArgument or
+		joinedArgument gives StartedMoment.allCases
 		// A generic function awaits what it starts.
 		pinAtInstance or
 		replyAtInstance gives [StartedMoment.atOnce, StartedMoment.kept]
@@ -333,7 +340,7 @@ function startedCase(consumes shape StartedShape, number Count, kind StartedKind
 		helpers.push(lentPairHelper(number, body: body))
 		body = ["{kwVar} pair = Pair{number}.make(Cell{number}.make(pick))", "own{number}Beside(pair)"]
 	end 'lent'
-	var out = CaseText.make(body, facts: facts)
+	var out = CaseText.make(linesOf(body), facts: facts)
 	out.helpers = helpers
 	var ruled = false
 	// A refusal of a case that the rule accepts would be false, and one of a call that is refused kept carries its code.
@@ -367,8 +374,19 @@ function startingHelper(number Count, shape StartedShape) returns StringList
 	var body = shape.before.clone()
 	body.push("{kwReturn} {kwAsync} {shape.call}")
 	let start = startingName(number)
-	return block("{kwFunction} {start}(pick Tag) {kwReturns} Promise {kwWith} {shape.resultType}", label: start, body: body)
+	return block("{kwFunction} {start}(pick Tag) {kwReturns} Promise {kwWith} {shape.resultType}", label: start, body: linesOf(body))
 end 'startingHelper'
+
+// linesOf are the lines of statements, each of which may be of several, as a call given a match is.
+function linesOf(statements StringList) returns StringList
+	var out = StringList.create(0)
+	for statement in statements 'statements'
+		for line in statement.split("\n") 'lines'
+			out.push(line.clone())
+		end 'lines'
+	end 'statements'
+	return out
+end 'linesOf'
 
 // atMoment is the statements of a case that starts the call in its own function and prints what it gives, where the moment
 // takes it.
@@ -398,6 +416,7 @@ function startedShape(kind StartedKind, mutates rng Rand, number Count, temporar
 	return match kind 'kind'
 		temporaryFallback gives temporaryFallbackShape(rng, number: number)
 		interfaceArgument gives interfaceArgumentShape(rng, number: number)
+		joinedArgument gives joinedArgumentShape(rng, number: number)
 		selfRead or
 		selfChanged or
 		selfTaken or

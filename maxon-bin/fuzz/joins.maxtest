@@ -1,0 +1,298 @@
+// What the joins generator and its judges promise without a compiler: whether the checker's verdicts hold to one another is the
+// fuzz lane's.
+
+// joinsTestSeeds is enough seeds to draw every family, size and wrap.
+let joinsTestSeeds = 400 as Count
+
+// joinsTestLibrary stands for joins.txt, whose text decides only the lines that the placements start at.
+function joinsTestLibrary() returns String
+	var library = "// the library\n"
+	for family in JoinFamily.allCases 'families'
+		library = "{library}{joinSectionMark}{family.name}\n// {family.name} declarations\n"
+	end 'families'
+	return library
+end 'joinsTestLibrary'
+
+function factorial(n Count) returns Count
+	var product = 1 as Count
+	for i in 1 upto wrapAdd(n, b: 1) 'factors'
+		product = try product * i otherwise panic("a factorial past a count")
+	end 'factors'
+	return product
+end 'factorial'
+
+// arrayAndCall are the placements of the case in the two containers that the judge of the call compares.
+function arrayAndCall(c JoinCase) returns JoinPlacements
+	return joinPlacements(c, containers: [JoinContainer.array, JoinContainer.call])
+end 'arrayAndCall'
+
+// alikeVerdicts is one accepted verdict of the same type for each placement.
+function alikeVerdicts(count Count) returns JoinVerdicts
+	var verdicts = JoinVerdicts.create(0)
+	for _ in 0 upto count 'each'
+		verdicts.push(JoinVerdict.accepted("Array with Amount"))
+	end 'each'
+	return verdicts
+end 'alikeVerdicts'
+
+// typedPair is the case of a seed with two values that each have a type alone.
+function typedPair() returns JoinCase
+	for seed in 1 upto joinsTestSeeds 'seeds'
+		let c = drawJoinCase(seed)
+		if c.size() == 2 and c.typedAlone() then return c.clone()
+	end 'seeds'
+	panic("no seed up to {joinsTestSeeds} draws a pair of typed values")
+end 'typedPair'
+
+// judgesOf names the faults by their judge, container and placements, each ended by a semicolon.
+function judgesOf(faults JoinFaults) returns String
+	var told = ""
+	for fault in faults 'faults'
+		told = "{told}{fault.judge.name} {fault.container.name} {fault.first} {fault.second};"
+	end 'faults'
+	return told
+end 'judgesOf'
+
+function judgedWith(at Count, verdict JoinVerdict) returns String
+	let c = typedPair()
+	let placements = arrayAndCall(c)
+	var verdicts = alikeVerdicts(placements.count())
+	try verdicts.set(at, value: verdict.clone()) otherwise panic("no placement {at}")
+	return judgesOf(judgeJoinVerdicts(c, placements: placements, verdicts: verdicts))
+end 'judgedWith'
+
+test 'a seed draws one case and one program, and the seeds draw every family, size, wrap and `let`'
+	var drawn = StringList.create(0)
+	for seed in 1 upto joinsTestSeeds 'seeds'
+		let c = drawJoinCase(seed)
+		let placements = joinPlacements(c, containers: joinContainers(c))
+		let program = joinProgram(c, library: joinsTestLibrary(), placements: placements, probes: false)
+		let again = joinProgram(drawJoinCase(seed), library: joinsTestLibrary(), placements: placements, probes: false)
+		if program.text != again.text then panic("seed {seed} gives two programs")
+		drawn.push("family {c.family.name}")
+		drawn.push("size {c.size()}")
+		drawn.push("depth {c.wraps.count()}")
+		for wrap in c.wraps 'wraps'
+			drawn.push("wrap {wrap.name}")
+		end 'wraps'
+		if program.text.contains("\tlet k0_1 = ") then drawn.push("a wrapped value in a let")
+	end 'seeds'
+	for family in JoinFamily.allCases 'families'
+		if not drawn.contains("family {family.name}") then panic("no seed up to {joinsTestSeeds} draws the family {family.name}")
+	end 'families'
+	for wrap in JoinWrap.allCases 'wraps'
+		if not drawn.contains("wrap {wrap.name}") then panic("no seed up to {joinsTestSeeds} draws the wrap {wrap.name}")
+	end 'wraps'
+	for wanted in ["size 2", "size 3", "size 4", "depth 0", "depth 1", "depth 2", "a wrapped value in a let"] 'others'
+		if not drawn.contains(wanted) then panic("no seed up to {joinsTestSeeds} draws {wanted}")
+	end 'others'
+end 'a seed draws one case and one program, and the seeds draw every family, size, wrap and `let`'
+
+test 'the values of a multiset are distinct'
+	for seed in 1 upto joinsTestSeeds 'seeds'
+		let c = drawJoinCase(seed)
+		var seen = StringList.create(0)
+		for i in 0 upto c.size() 'values'
+			let text = c.value(i).core.text.clone()
+			if seen.contains(text) then panic("seed {seed} draws {text} twice")
+			seen.push(text)
+		end 'values'
+	end 'seeds'
+end 'the values of a multiset are distinct'
+
+test 'a container has a placement for each order of the values, and each order once'
+	for seed in 1 upto joinsTestSeeds 'seeds'
+		let c = drawJoinCase(seed)
+		let containers = joinContainers(c)
+		let placements = joinPlacements(c, containers: containers)
+		let orders = factorial(c.size())
+		if placements.count() != containers.count() * orders then panic("seed {seed}: {placements.count()} placements of {containers.count()} containers and {c.size()} values")
+		var seen = StringList.create(0)
+		for placement in placements 'placements'
+			var order = "{placement.container.name}"
+			for value in 0 upto c.size() 'values'
+				order = "{order} {placement.placeOf(value)}"
+				if placement.valueAt(placement.placeOf(value)) != value then panic("seed {seed}: an order loses the value {value}")
+			end 'values'
+			if seen.contains(order) then panic("seed {seed}: the order {order} stands twice")
+			seen.push(order)
+		end 'placements'
+		if containers.contains(JoinContainer.conditional) != (c.size() == 2) then panic("seed {seed}: a conditional takes two values")
+		if containers.contains(JoinContainer.chained) != (c.size() > 2) or containers.contains(JoinContainer.grouped) != (c.size() > 2) then panic("seed {seed}: conditionals in one another take three values or more")
+	end 'seeds'
+end 'a container has a placement for each order of the values, and each order once'
+
+// readLines are the lines of an expected output but the one of what was evaluated, which follows the order.
+function readLines(expected String, branches bool) returns String
+	var lines = expected.split("\n")
+	if not branches then _ = try lines.remove(0) otherwise panic("an output of no line")
+	return lines.joined(separator: "\n")
+end 'readLines'
+
+test 'what the values hold is expected in the order they were drawn, whatever order they stand in'
+	for seed in 1 upto joinsTestSeeds 'seeds'
+		let c = drawJoinCase(seed)
+		for container in joinContainers(c) 'containers'
+			let placements = joinPlacements(c, containers: [container])
+			let first = try placements.get(0) otherwise panic("seed {seed}: no order")
+			let wanted = readLines(joinExpected(c, placement: first), branches: container.branches())
+			for placement in placements 'orders'
+				let got = readLines(joinExpected(c, placement: placement), branches: container.branches())
+				if got != wanted then panic("seed {seed}: two orders of {container.name} expect\n{wanted}\nand\n{got}")
+			end 'orders'
+		end 'containers'
+	end 'seeds'
+end 'what the values hold is expected in the order they were drawn, whatever order they stand in'
+
+// integralFraction is what a float's place prints of the atom where it is an integer.
+function integralFraction(atom JoinAtom) returns Option with String
+	return match atom 'atom'
+		integer(digits) gives Option.some("{digits}.0")
+		fraction(_) gives Option.none
+		word(_) gives Option.none
+	end 'atom'
+end 'integralFraction'
+
+test 'a float among the numbers of one part makes every number there print as one'
+	var both = false
+	for seed in 1 upto joinsTestSeeds 'seeds'
+		let c = drawJoinCase(seed)
+		if c.kindAt(0) != JoinPositionKind.fractions then continue 'seeds'
+		for i in 0 upto c.size() 'values'
+			for atom in c.value(i).core.atoms 'atoms'
+				let printed = atom.printed(c.kindAt(0))
+				let text = integralFraction(atom)
+				if not text.isSome() then continue 'atoms'
+				if printed != text.clone().unwrap() then panic("seed {seed}: an integer beside a float prints as {printed}")
+				both = true
+			end 'atoms'
+		end 'values'
+	end 'seeds'
+	if not both then panic("no seed up to {joinsTestSeeds} puts an integer beside a float")
+end 'a float among the numbers of one part makes every number there print as one'
+
+test 'the lines of each placement are its function, and its place is made before it is probed'
+	for seed in 1 upto joinsTestSeeds 'seeds'
+		let c = drawJoinCase(seed)
+		let placements = joinPlacements(c, containers: joinContainers(c))
+		let program = joinProgram(c, library: joinsTestLibrary(), placements: placements, probes: true)
+		let lines = program.text.split("\n")
+		for (number, span) in program.spans.enumerated() 'spans'
+			let head = try lines.get(try span.first - 1 otherwise 0) otherwise panic("a span past the program")
+			if not head.startsWith("function p{number}(") then panic("seed {seed}: the first line of placement {number} is '{head}'")
+			let end_ = try lines.get(try span.last - 2 otherwise 0) otherwise panic("a span past the program")
+			if end_ != "end 'p{number}'" then panic("seed {seed}: the last line of placement {number} is '{end_}'")
+			let probe = try lines.get(span.built) otherwise panic("a span past the program")
+			if not probe.startsWith("\tmarked(") then panic("seed {seed}: the line after what placement {number} makes is '{probe}'")
+		end 'spans'
+	end 'seeds'
+end 'the lines of each placement are its function, and its place is made before it is probed'
+
+test 'the parts of a run are those its placements start with'
+	let segments = joinSegments("== p0\n0 1 \n== p2\ntwin 0 1 \n", count: 3)
+	let wanted = ["0 1 \n", "", "twin 0 1 \n"]
+	for (at, segment) in segments.enumerated() 'segments'
+		if segment != (try wanted.get(at) otherwise panic("a part too many")) then panic("part {at} is '{segment}'")
+	end 'segments'
+end 'the parts of a run are those its placements start with'
+
+test 'verdicts that agree are no fault'
+	let c = typedPair()
+	let placements = arrayAndCall(c)
+	let faults = judgeJoinVerdicts(c, placements: placements, verdicts: alikeVerdicts(placements.count()))
+	if faults.count() != 0 then panic("alike verdicts give {judgesOf(faults)}")
+end 'verdicts that agree are no fault'
+
+test 'an order that alone is refused, or of another type, or that names no type, is a fault of its container'
+	let refused = judgedWith(1, verdict: joinRefusal(["E3005"], messages: ["no"]))
+	if refused != "verdict array 0 1;" then panic("a refused order gives '{refused}'")
+	let typed = judgedWith(3, verdict: JoinVerdict.accepted("Array with Tiny"))
+	if typed != "type call 2 3;" then panic("an order of another type gives '{typed}'")
+	let erased = judgedWith(1, verdict: JoinVerdict.accepted("Array with (Desk.Message with erased)"))
+	if erased != "erased array 1 1;type array 0 1;" then panic("a type that names no type gives '{erased}'")
+end 'an order that alone is refused, or of another type, or that names no type, is a fault of its container'
+
+test 'a pair is refused in one text, but for the order its branches are named in'
+	let c = typedPair()
+	let placements = joinPlacements(c, containers: [JoinContainer.conditional])
+	let one = joinRefusal(["E2028"], messages: ["ternary expression type mismatch: true branch is 'Amount' but false branch is 'Other'"])
+	let swapped = joinRefusal(["E2028"], messages: ["ternary expression type mismatch: true branch is 'Other' but false branch is 'Amount'"])
+	let other = joinRefusal(["E2028"], messages: ["ternary expression type mismatch: true branch is 'Amount' but false branch is 'Price'"])
+	let alike = judgesOf(judgeJoinVerdicts(c, placements: placements, verdicts: [one.clone(), swapped]))
+	if alike != "" then panic("branches that change places give '{alike}'")
+	let apart = judgesOf(judgeJoinVerdicts(c, placements: placements, verdicts: [one.clone(), other]))
+	if apart != "text conditional 0 1;" then panic("another type in a branch gives '{apart}'")
+	let calls = joinPlacements(c, containers: [JoinContainer.call])
+	let asCall = judgesOf(judgeJoinVerdicts(c, placements: calls, verdicts: [joinRefusal(["E3005"], messages: ["expected 'Cat', got 'Dog'"]), joinRefusal(["E3005"], messages: ["expected 'Dog', got 'Cat'"])]))
+	if asCall != "" then panic("a call, which lets its first argument stand, gives '{asCall}'")
+end 'a pair is refused in one text, but for the order its branches are named in'
+
+test 'an array literal and a call that do not agree are a fault'
+	let c = typedPair()
+	let placements = arrayAndCall(c)
+	var verdicts = alikeVerdicts(placements.count())
+	for at in 2 upto 4 'calls'
+		try verdicts.set(at, value: joinRefusal(["E3180"], messages: ["no"])) otherwise panic("no placement {at}")
+	end 'calls'
+	let faults = judgesOf(judgeJoinVerdicts(c, placements: placements, verdicts: verdicts))
+	if faults != "call array 0 2;" then panic("a refused call beside an accepted literal gives '{faults}'")
+end 'an array literal and a call that do not agree are a fault'
+
+test 'a match and conditionals in one another that do not agree are a fault'
+	var seed = 1 as Count
+	while drawJoinCase(seed).size() < 3 'seeds'
+		seed = table.successor(seed)
+	end 'seeds'
+	let c = drawJoinCase(seed)
+	let placements = joinPlacements(c, containers: [JoinContainer.matched, JoinContainer.chained, JoinContainer.grouped])
+	let orders = factorial(c.size())
+	var verdicts = alikeVerdicts(placements.count())
+	if judgesOf(judgeJoinVerdicts(c, placements: placements, verdicts: verdicts)) != "" then panic("alike verdicts are a fault")
+	for at in orders upto 2 * orders 'chained'
+		try verdicts.set(at, value: JoinVerdict.accepted("Array with Tiny")) otherwise panic("no placement {at}")
+	end 'chained'
+	let faults = judgesOf(judgeJoinVerdicts(c, placements: placements, verdicts: verdicts))
+	if faults != "grouping matched 0 {orders};" then panic("a chain of another type than the match gives '{faults}'")
+end 'a match and conditionals in one another that do not agree are a fault'
+
+test 'what a run prints is held to what the values give, and a refused placement to nothing'
+	let c = typedPair()
+	let placements = arrayAndCall(c)
+	var printed = StringList.create(0)
+	for placement in placements 'placements'
+		printed.push(joinExpected(c, placement: placement))
+	end 'placements'
+	var verdicts = alikeVerdicts(placements.count())
+	let right = judgesOf(judgeJoinValues(c, placements: placements, verdicts: verdicts, printed: printed))
+	if right != "" then panic("an output as expected gives '{right}'")
+	try printed.set(1, value: "0 wrong \n") otherwise panic("no placement 1")
+	let wrong = judgesOf(judgeJoinValues(c, placements: placements, verdicts: verdicts, printed: printed))
+	if wrong != "value array 1 1;" then panic("a wrong output gives '{wrong}'")
+	try verdicts.set(1, value: joinRefusal(["E3005"], messages: ["no"])) otherwise panic("no placement 1")
+	let refused = judgesOf(judgeJoinValues(c, placements: placements, verdicts: verdicts, printed: printed))
+	if refused != "" then panic("a refused placement, which prints nothing, gives '{refused}'")
+end 'what a run prints is held to what the values give, and a refused placement to nothing'
+
+test 'a probe names the type, and no other message does'
+	let shown = joinProbedType("argument type mismatch for 'x': expected 'Marker', got 'Array with (Amount, Amount)'")
+	if not shown.isSome() or shown.clone().unwrap() != "Array with (Amount, Amount)" then panic("the type of a probe is not read")
+	if joinProbedType("argument type mismatch for 'value': expected 'Amount', got 'Other'").isSome() then panic("another refusal is read as a probe's")
+end 'a probe names the type, and no other message does'
+
+test 'a smaller case drops a value, a wrap or the `let`s, and is still a case of its containers'
+	var smaller = 0 as Count
+	for seed in 1 upto joinsTestSeeds 'seeds'
+		let c = drawJoinCase(seed)
+		for fewer in c.smaller() 'cases'
+			if fewer.size() < 2 then panic("seed {seed}: a case of {fewer.size()} value")
+			if fewer.size() + fewer.wraps.count() > c.size() + c.wraps.count() then panic("seed {seed}: a case that grows")
+			let placements = joinPlacements(fewer, containers: joinContainers(fewer))
+			_ = joinProgram(fewer, library: joinsTestLibrary(), placements: placements, probes: true)
+			for placement in placements 'placements'
+				_ = joinExpected(fewer, placement: placement)
+			end 'placements'
+			smaller = smaller + 1
+		end 'cases'
+	end 'seeds'
+	if smaller == 0 then panic("no case is made smaller")
+end 'a smaller case drops a value, a wrap or the `let`s, and is still a case of its containers'

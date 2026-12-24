@@ -4251,7 +4251,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/arrays/error.a-merge-of-a-negative-and-an-unsigned-value-has-no-known-range.maxon:4:10: no 64-bit word holds both int(1 to 18446744073709551615) and -1: one may be negative and the other is past i64.max; cast one with 'as <Alias>' to a range that is not negative, or that stays within i64.max
+error E3005: specs/arrays/error.a-merge-of-a-negative-and-an-unsigned-value-has-no-known-range.maxon:4:10: no 64-bit word holds both -1 and int(1 to 18446744073709551615): one may be negative and the other is past i64.max; cast one with 'as <Alias>' to a range that is not negative, or that stays within i64.max
 ```
 
 <!-- test: error.a-set-from-a-mixed-sign-literal-is-refused -->
@@ -5849,7 +5849,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3005: specs/arrays/error.joined-array-literals-that-no-integer-type-holds.maxon:3:16: no 64-bit word holds both int(-1 to -1) and int(18446744073709551615 to 18446744073709551615): one may be negative and the other is past i64.max; cast one with 'as <Alias>' to a range that is not negative, or that stays within i64.max
-error E3005: specs/arrays/error.joined-array-literals-that-no-integer-type-holds.maxon:8:11: no 64-bit word holds both int(18446744073709551615 to 18446744073709551615) and int(-1 to -1): one may be negative and the other is past i64.max; cast one with 'as <Alias>' to a range that is not negative, or that stays within i64.max
+error E3005: specs/arrays/error.joined-array-literals-that-no-integer-type-holds.maxon:8:11: no 64-bit word holds both int(-1 to -1) and int(18446744073709551615 to 18446744073709551615): one may be negative and the other is past i64.max; cast one with 'as <Alias>' to a range that is not negative, or that stays within i64.max
 ```
 
 <!-- test: joined-array-literals-of-one-word -->

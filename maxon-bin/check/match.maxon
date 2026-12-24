@@ -9,25 +9,13 @@ type MatchState
 	export var refusedOrder as bool
 	// refusedQualified is whether an arm named its case with its type's name, which maxon refuses at the first.
 	export var refusedQualified as bool
-	// result is the type the arms give, or none while no arm gave one.
-	export var result as ast.TypeID
-	// at is where the match starts, which is where a disagreement between its arms is reported.
-	export var at as diag.U32
-	// clashed is whether two arms gave types that do not join, so the match gives no type.
-	export var clashed as bool
 	// refusedValue is whether an arm gave a value that was refused, so a match of no result gave values all the same.
 	export var refusedValue as bool
-	// brand is the brand of the arms joined so far (ast.Brand), which an arm of another brand does not join.
-	export var brand as ast.Brand
 	// subject is the brand of the value matched on, which a message names it by.
 	export var subject as ast.Brand
-	// parts are the values given that hold messages, each with the scope of its arm, and hinted is whether the type that the
-	// arms are read as values of is a sibling's of the match (Checker.expectIsHint).
-	var parts as JoinedParts
-	var hinted as bool
 
-	static function make(at diag.U32, subject ast.Brand, hinted bool) returns MatchState
-		return MatchState{seen: BoolIntMap.new(), sawTrue: false, sawFalse: false, hasDefault: false, refusedOrder: false, refusedQualified: false, result: ast.noType, at: at, clashed: false, refusedValue: false, brand: ast.noBrand, subject: subject, parts: JoinedParts.create(0), hinted: hinted}
+	static function make(subject ast.Brand) returns MatchState
+		return MatchState{seen: BoolIntMap.new(), sawTrue: false, sawFalse: false, hasDefault: false, refusedOrder: false, refusedQualified: false, refusedValue: false, subject: subject}
 	end 'make'
 end 'MatchState'
 
@@ -134,43 +122,46 @@ end 'lendsContents'
 // checkMatch types a match and gives the type of its value, which is void for a statement and never where no arm gives
 // one.
 function checkMatch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, core ast.NodeID, isExpr bool, mutates errs diag.ErrorList) returns ast.TypeID
+	var branches = beginBranches(c, p: p, ms: ms, clash: Clash.arms, off: offsetOf(c, p: p, ms: ms, node: core))
+	let read = readMatch(c, p: p, ms: ms, core: core, isExpr: isExpr, branches: branches, errs: errs)
+	if not isExpr then return p.builtins.voidTy if read and not branches.incomplete else ast.noType
+	// Values that do not join are told beside what else refuses the match.
+	let at = joinBranches(c, p: p, ms: ms, branches: branches, errs: errs) if branches.hasValues() and not branches.unconverted else ast.noType
+	return at if read else ast.noType
+end 'checkMatch'
+
+// readMatch checks a match and reads the values that its arms give among those of branches (readBranch), and is whether it
+// could: an arm that halts the check leaves none, and one whose value is refused, or a case that no arm covers
+// (BranchedValues.incomplete), leaves the others.
+function readMatch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, core ast.NodeID, isExpr bool, mutates branches BranchedValues, mutates errs diag.ErrorList) returns bool
 	let subject = ast.matchCoreSubject(ms.tree(), id: core)
 	var subjectTy as ast.TypeID
 	let st = checkContent(c, p: p, ms: ms, e: subject, typed: subjectTy, errs: errs)
-	if st == ast.noType then return ast.noType
+	if st == ast.noType then return false
 	markMatchedBinding(c, p: p, ms: ms, subject: subject)
-	if not checkSubject(c, p: p, ms: ms, core: core, subject: subject, subjectTy: subjectTy, st: st, errs: errs) 'unfit'
-		return ast.noType
-	end 'unfit'
+	if not checkSubject(c, p: p, ms: ms, core: core, subject: subject, subjectTy: subjectTy, st: st, errs: errs) then return false
 	noteMatchSubjects(c, ms: ms, core: core)
-	let expect = c.expect
-	var state = MatchState.make(offsetOf(c, p: p, ms: ms, node: core), subject: operandBrand(c, p: p, ms: ms, e: subject, t: st), hinted: c.expectIsHint)
+	var state = MatchState.make(operandBrand(c, p: p, ms: ms, e: subject, t: st))
+	let from = branches.nodes.count()
 	pushBlock(c, label: ast.matchCoreLabel(ms.tree(), id: core).clone(), givesValue: isExpr, node: core)
 	let armsRef = ast.matchCoreArmsRef(ms.tree(), id: core)
 	let owned = ast.matchCoreConsumes(ms.tree(), id: core)
 	let armsMark = errs.count()
 	for i in 0 upto ms.tree().listLen(armsRef) 'arms'
 		let arm = ms.tree().listAt(armsRef, index: i) as ast.NodeID
-		checkArmScoped(c, p: p, ms: ms, arm: arm, st: st, owned: owned, isExpr: isExpr, expect: expect, state: state, errs: errs)
+		checkArmScoped(c, p: p, ms: ms, arm: arm, st: st, owned: owned, isExpr: isExpr, state: state, branches: branches, errs: errs)
 		checkFallthrough(c, p: p, ms: ms, armsRef: armsRef, index: i, st: st, errs: errs)
 	end 'arms'
-	if not state.clashed and not closeAt(c, p: p, ms: ms, parts: state.parts, joined: state.result, site: JoinSite.branches(Clash.arms, off: state.at), errs: errs) then state.clashed = true
 	popBlock(c)
 	// An arm that halted may have left its cases or its default unrecorded, so what the arms cover is not known.
-	if not c.reportsAll and diag.haltsSince(errs, mark: armsMark) then return ast.noType
+	if not c.reportsAll and diag.haltsSince(errs, mark: armsMark) then return false
 	let mark = errs.count()
 	checkExhaustive(c, p: p, ms: ms, core: core, st: st, isExpr: isExpr, state: state, errs: errs)
-	if failedSince(errs, mark: mark) then return ast.noType
-	if not isExpr then return p.builtins.voidTy
-	if state.clashed then return ast.noType
-	if state.result == ast.noType 'noArm'
-		if state.refusedValue then return ast.noType
-		failAt(c, p: p, ms: ms, node: core, code: diag.errUnsupportedFeature, msg: diag.matchExprWithoutValue(), errs: errs)
-		return ast.noType
-	end 'noArm'
-	if not builtJoined(c, p: p, ms: ms, values: ast.givenValues(ms.tree(), core: core), joined: state.result, off: state.at, clash: Clash.arms, errs: errs) then return ast.noType
-	return state.result
-end 'checkMatch'
+	if failedSince(errs, mark: mark) then branches.incomplete = true
+	if not isExpr or branches.nodes.count() > from then return not branches.unconverted
+	if not state.refusedValue and not branches.incomplete then failAt(c, p: p, ms: ms, node: core, code: diag.errUnsupportedFeature, msg: diag.matchExprWithoutValue(), errs: errs)
+	return false
+end 'readMatch'
 
 // noteMatchSubjects records the subject of each payload that a pattern of the match names (Typing.matchSubjects).
 function noteMatchSubjects(mutates c Checker, ms ast.ModuleState, core ast.NodeID)
@@ -248,7 +239,7 @@ function checkSubject(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 			let first = ms.tree().listAt(patternsRef, index: 0) as ast.NodeID
 			let mark = errs.count()
 			if ast.patternForm(ms.tree(), id: first) == ast.PatternKind.patLiteral 'literal'
-				var state = MatchState.make(off, subject: operandBrand(c, p: p, ms: ms, e: subject, t: st), hinted: false)
+				var state = MatchState.make(operandBrand(c, p: p, ms: ms, e: subject, t: st))
 				checkLiteralPattern(c, p: p, ms: ms, pattern: first, st: st, state: state, errs: errs)
 			end 'literal'
 			if failedSince(errs, mark: mark) then return false
@@ -263,7 +254,7 @@ function hasCases(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 end 'hasCases'
 
 // checkArmScoped checks an arm in a scope of its own, which holds what its patterns bind.
-function checkArmScoped(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, arm ast.NodeID, st ast.TypeID, owned bool, isExpr bool, expect ast.TypeID, mutates state MatchState, mutates errs diag.ErrorList)
+function checkArmScoped(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, arm ast.NodeID, st ast.TypeID, owned bool, isExpr bool, mutates state MatchState, mutates branches BranchedValues, mutates errs diag.ErrorList)
 	let form = ast.matchArmForm(ms.tree(), id: arm)
 	if state.hasDefault 'afterDefault'
 		if not state.refusedOrder 'first'
@@ -280,15 +271,16 @@ function checkArmScoped(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		state.hasDefault = true
 	end 'default'
 	pushScope(c)
-	let before = state.parts.count()
-	checkArm(c, p: p, ms: ms, arm: arm, st: st, owned: owned, isExpr: isExpr, expect: expect, state: state, errs: errs)
+	let before = branches.partCount()
+	checkArm(c, p: p, ms: ms, arm: arm, st: st, owned: owned, isExpr: isExpr, state: state, branches: branches, errs: errs)
 	let scope = try c.scopes.pop() otherwise panic("check: an arm ended the scope it was checked in")
-	if state.parts.count() > before then state.parts.get(before).stands = JoinStand.arm(scope)
+	let block = try c.blocks.last() otherwise panic("check: an arm in the block of no match")
+	branches.standFrom(before, arm: StandingArm.make(scope, block: block.clone()))
 end 'checkArmScoped'
 
 // checkArm checks one arm of a match. owned is whether the match consumes its subject, so each payload the arm binds is
 // owned by the arm instead of borrowed from the subject.
-function checkArm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, arm ast.NodeID, st ast.TypeID, owned bool, isExpr bool, expect ast.TypeID, mutates state MatchState, mutates errs diag.ErrorList)
+function checkArm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, arm ast.NodeID, st ast.TypeID, owned bool, isExpr bool, mutates state MatchState, mutates branches BranchedValues, mutates errs diag.ErrorList)
 	let mark = errs.count()
 	let patternsRef = ast.matchArmPatternsRef(ms.tree(), id: arm)
 	let altCount = ms.tree().listLen(patternsRef)
@@ -332,7 +324,7 @@ function checkArm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 			checkFail(c.modID, off: off, code: diag.errUnexpectedToken, msg: "an arm of a match statement uses 'then'", errs: errs)
 			return
 		end 'inStatement'
-		joinArm(c, p: p, ms: ms, value: value, expect: expect, state: state, errs: errs)
+		if not readBranch(c, p: p, ms: ms, branches: branches, node: value, errs: errs) then state.refusedValue = true
 		return
 	end 'gives'
 	_ = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
@@ -364,41 +356,6 @@ function blockStatementKeyword(kind ast.NodeKind) returns Option with String
 	if kind == ast.NodeKind.matchStmt then return Option.some("match")
 	return Option.none
 end 'blockStatementKeyword'
-
-// joinArm types the value an arm gives and joins its type with the types of the arms before it.
-function joinArm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, expect ast.TypeID, mutates state MatchState, mutates errs diag.ErrorList)
-	let joins = state.result == ast.noType or not state.parts.isEmpty()
-	let before = state.parts.count()
-	let given = checkBranch(c, p: p, ms: ms, parts: state.parts, value: value, want: expect, hinted: state.hinted, joins: joins, errs: errs)
-	let t = branchGiven(c, p: p, ms: ms, parts: state.parts, before: before, value: value, t: given, expect: neededOfBranch(p, ms: ms, want: expect, hinted: state.hinted), errs: errs)
-	if t == ast.noType 'none'
-		// A value that cannot be what is needed leaves the match no type to join or build at.
-		if given != ast.noType then state.clashed = true
-		state.refusedValue = true
-		return
-	end 'none'
-	// The arms join at an interface where one side only implements the other's, and their brand is that of it.
-	let at = state.result if isConformerAt(p, ms: ms, place: state.result, valueType: t) else t
-	if not c.returned and refusesJoinedBrand(c, p: p, ms: ms, joined: state.brand, other: state.result, value: value, at: at, clash: Clash.arms, off: state.at, errs: errs) 'brands'
-		state.clashed = true
-		return
-	end 'brands'
-	if state.result != ast.noType then state.brand = brandAs(c, p: p, ms: ms, t: state.result, own: state.brand, at: at)
-	if isInertBrand(c, p: p, ms: ms, b: state.brand) 'adopts'
-		let valueType = ast.nodeType(c.typing, node: value)
-		state.brand = adoptedBrand(state.brand, given: brandAs(c, p: p, ms: ms, t: valueType, own: brandOf(c, p: p, ms: ms, e: value), at: at))
-	end 'adopts'
-	if state.result == ast.noType 'first'
-		state.result = t
-		return
-	end 'first'
-	let joined = joinTypes(c, p: p, ms: ms, off: state.at, clash: Clash.arms, a: state.result, b: t, errs: errs)
-	if joined != ast.noType 'joined'
-		state.result = joined
-		return
-	end 'joined'
-	state.clashed = true
-end 'joinArm'
 
 // expectedGiven is the type of the value node, of type t, that an arm or a branch gives where expect is needed, so that
 // arms giving values of different types that each go there join, as maxon's do: a constant is built again as expect

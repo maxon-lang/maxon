@@ -1,11 +1,16 @@
-// The awaited form of a program of the ownership generator: each call of a case that can take the form is written
-// 'await async f(x)', which takes and refuses what 'f(x)' does and gives the same (docs/SUBSET.md, "Coroutines: async and
-// await"), but for the differences of FormDifference. The compiler's parser finds the calls.
+// The forms of a program of the ownership generator, which write the calls of its cases over (docs/SUBSET.md, "Coroutines:
+// async and await"). The awaited form writes each call that can take it 'await async f(x)', which takes and refuses what
+// 'f(x)' does and gives the same, but for the differences of FormDifference. The branched form writes it as a conditional or
+// a match of the call and its calmed twin, and the branched awaited form as the await, or the cancel, of that conditional or
+// match of starts, which takes and refuses what the branched form does and gives the same. The compiler's parser finds the
+// calls.
 
 // OwnershipForm is how a program of the ownership generator writes the calls of its cases.
 export enum OwnershipForm
 	direct
 	awaited
+	branched
+	branchedAwaited
 end 'OwnershipForm'
 
 // FormDifference is a documented difference of 'await async f(x)' from 'f(x)', with its reason: the table of what the awaited
@@ -92,16 +97,17 @@ end 'KeptSpan'
 
 typealias KeptSpans = Array with KeptSpan
 
-// FormFunction is a function of a case: its name, its nodes and the spans in which it keeps a
-// promise.
+// FormFunction is a function of a case: its name, the name that tells it from the methods of other types (functionKey), its
+// nodes and the spans in which it keeps a promise.
 type FormFunction
 	var name as String
+	var key as String
 	var number as Count
 	var nodes as ast.NodeIDList
 	var kept as KeptSpans
 
-	static function make(consumes name String, number Count, consumes nodes ast.NodeIDList, consumes kept KeptSpans) returns FormFunction
-		return FormFunction{name: name, number: number, nodes: nodes, kept: kept}
+	static function make(consumes name String, consumes key String, number Count, consumes nodes ast.NodeIDList, consumes kept KeptSpans) returns FormFunction
+		return FormFunction{name: name, key: key, number: number, nodes: nodes, kept: kept}
 	end 'make'
 end 'FormFunction'
 
@@ -120,6 +126,8 @@ let closeParen = 41 as Byte
 
 let newline = 10 as Byte
 
+let tab = 9 as Byte
+
 // awaitedProgram writes source with the calls of its cases awaited. A source that does not parse is left as it is, for the
 // check to refuse.
 function awaitedProgram(source String, cases OwnershipCases) returns AwaitedProgram
@@ -130,38 +138,66 @@ function awaitedProgram(source String, cases OwnershipCases) returns AwaitedProg
 	end 'parsed'
 end 'awaitedProgram'
 
-function formedProgram(source String, m ast.ParsedModule, cases OwnershipCases) returns AwaitedProgram
+// FormableCall is a call of a case that a form can write: its case, its function, its node and where its text is.
+type FormableCall
+	var number as Count
+	var within as FormFunction
+	var node as ast.NodeID
+	var start as Count
+	var close as Count
+
+	static function make(consumes within FormFunction, node ast.NodeID, start Count, close Count) returns FormableCall
+		return FormableCall{number: within.number, within: within, node: node, start: start, close: close}
+	end 'make'
+end 'FormableCall'
+
+typealias FormableCalls = Array with FormableCall
+
+function lineStarts(source String) returns LineStarts
 	var lines = LineStarts.create(0)
 	lines.push(0)
 	for i in 0 upto source.byteLength() 'bytes'
 		if source.byteAt(i) == newline then lines.push(table.successor(i))
 	end 'bytes'
+	return lines
+end 'lineStarts'
+
+// formableCalls are the calls of the cases that run as what they are written as, which a form may write otherwise.
+function formableCalls(source String, m ast.ParsedModule, cases OwnershipCases) returns FormableCalls
 	let callees = formCallees(source, m: m)
-	let functions = formFunctions(m, lines: lines, cases: cases)
-	var calls = FormCalls.create(0)
-	var meetings = FormMeetings.create(0)
+	let functions = formFunctions(m, lines: lineStarts(source), cases: cases)
+	var out = FormableCalls.create(0)
 	for one in functions 'functions'
-		let unit = caseNumbered(cases, number: one.number)
-		// Only a case's own function is written awaited where the case keeps a promise: a helper may run while it is kept.
+		// Only a case's own function is written over where the case keeps a promise: a helper may run while it is kept.
 		if keepsPromise(functions, number: one.number) and one.kept.count() == 0 and one.name != caseFunction(one.number) then continue 'functions'
 		for node in one.nodes 'nodes'
 			if m.tree.kindOf(node) != ast.NodeKind.callExpr or heldByStart(m.tree, call: node, nodes: one.nodes) then continue 'nodes'
-			let open = m.tree.startOf(node) as Count
 			let start = callStart(source, tree: m.tree, call: node)
 			if inKeptSpan(one.kept, at: start) or notFormed(m.tree, call: node, callees: callees, within: one) then continue 'nodes'
-			let difference = differenceOf(m.tree, call: node, callees: callees, nodes: one.nodes)
-			if difference.isSome() 'differs'
-				// A calmed case is written with the fix, which keeps such a call direct. So is a case that the rule refuses:
-				// refusing the call would take away what its refusal comes from.
-				if unit.calmed() or unit.refused() then continue 'nodes'
-				// So is a call that would add another code than the case has met, since an error of an earlier stage hides that of a later one.
-				if meetsAnother(meetings, number: one.number, code: difference.clone().unwrap().code()) then continue 'nodes'
-				meetings.push(FormMeeting.make(one.number, difference: difference.unwrap()))
-			end 'differs'
-			let grouped = usedFurther(m.tree, call: node, nodes: one.nodes)
-			calls.push(FormCall.make(start, close: closeOf(source, open: open), grouped: grouped))
+			out.push(FormableCall.make(one.clone(), node: node, start: start, close: closeOf(source, open: m.tree.startOf(node) as Count)))
 		end 'nodes'
 	end 'functions'
+	return out
+end 'formableCalls'
+
+function formedProgram(source String, m ast.ParsedModule, cases OwnershipCases) returns AwaitedProgram
+	let callees = formCallees(source, m: m)
+	var calls = FormCalls.create(0)
+	var meetings = FormMeetings.create(0)
+	for one in formableCalls(source, m: m, cases: cases) 'calls'
+		let unit = caseNumbered(cases, number: one.number)
+		let difference = differenceOf(m.tree, call: one.node, callees: callees, nodes: one.within.nodes)
+		if difference.isSome() 'differs'
+			// A calmed case is written with the fix, which keeps such a call direct. So is a case that the rule refuses:
+			// refusing the call would take away what its refusal comes from.
+			if unit.calmed() or unit.refused() then continue 'calls'
+			// So is a call that would add another code than the case has met, since an error of an earlier stage hides that of a later one.
+			if meetsAnother(meetings, number: one.number, code: difference.clone().unwrap().code()) then continue 'calls'
+			meetings.push(FormMeeting.make(one.number, difference: difference.unwrap()))
+		end 'differs'
+		let grouped = usedFurther(m.tree, call: one.node, nodes: one.within.nodes)
+		calls.push(FormCall.make(one.start, close: one.close, grouped: grouped))
+	end 'calls'
 	return AwaitedProgram.make(withForms(source, calls: calls), meetings: meetings)
 end 'formedProgram'
 
@@ -297,20 +333,30 @@ function formFunctions(m ast.ParsedModule, lines LineStarts, cases OwnershipCase
 	for f in declaredFunctions(m) 'functions'
 		let number = caseAt(cases, line: lineOfOffset(lines, at: m.tree.startOf(f.decl.id) as Count))
 		if not number.isSome() then continue 'functions'
-		var nodes = ast.NodeIDList.create(0)
-		var statements = ast.NodeIDList.create(0)
-		ast.pushListed(m.tree, ref: f.decl.body, out: statements)
-		for param in f.decl.params 'params'
-			if param.defaultRef != 0 and param.lazy == "" then statements.push(param.defaultRef)
-		end 'params'
-		for statement in statements 'statements'
-			ast.subtreeNodes(m.tree, root: statement, out: nodes)
-		end 'statements'
+		let nodes = functionNodes(m.tree, f: f)
 		let kept = keptSpans(m.tree, nodes: nodes)
-		out.push(FormFunction.make(f.decl.name.clone(), number: number.unwrap(), nodes: nodes, kept: kept))
+		out.push(FormFunction.make(f.decl.name.clone(), key: functionKey(f), number: number.unwrap(), nodes: nodes, kept: kept))
 	end 'functions'
 	return out
 end 'formFunctions'
+
+// functionNodes are the nodes of a function's body and of the defaults of its parameters that are not lazy.
+function functionNodes(tree ast.Tree, f DeclaredFunction) returns ast.NodeIDList
+	var nodes = ast.NodeIDList.create(0)
+	var statements = ast.NodeIDList.create(0)
+	ast.pushListed(tree, ref: f.decl.body, out: statements)
+	for param in f.decl.params 'params'
+		if param.defaultRef != 0 and param.lazy == "" then statements.push(param.defaultRef)
+	end 'params'
+	for statement in statements 'statements'
+		ast.subtreeNodes(tree, root: statement, out: nodes)
+	end 'statements'
+	return nodes
+end 'functionNodes'
+
+function functionKey(f DeclaredFunction) returns String
+	return "{f.owner}.{f.decl.name}"
+end 'functionKey'
 
 function keepsPromise(functions FormFunctions, number Count) returns bool
 	for one in functions 'functions'
@@ -552,3 +598,449 @@ function holdsNode(tree ast.Tree, root ast.NodeID, node ast.NodeID) returns bool
 	ast.subtreeNodes(tree, root: root, out: held)
 	return held.contains(node)
 end 'holdsNode'
+
+// The conditions of the branched forms are calls of these functions of ownership.txt, which no conditional of them folds.
+let formConditionTrue = "formYes"
+
+let formConditionFalse = "formNo"
+
+let branchedPercent = 75 as Count
+
+let nestedChoicePercent = 40 as Count
+
+let matchedPercent = 35 as Count
+
+let cancelledPercent = 25 as Count
+
+// cancellable are the calls that a '.cancel()' stands over: each reads or takes what it is given and writes nothing that the
+// program reads later, so a run that never makes it still holds what the case says.
+let cancellable = ["mustRead", "mustBeWorth", "overwrite", "swallowTags", "digestTags", "digestText"]
+
+// callsOfCase is more calls than a case has, so that a case's number times it, plus the call's place in the case, numbers the
+// call in the program.
+let callsOfCase = 100000 as Count
+
+// caseSeeds is how many seeds of the draws of the branched forms one seed of the generator has, one for each of its cases.
+let caseSeeds = 64 as Count
+
+// ChoicePlace is how a call stands, which decides what it can be written as: a match takes lines of its own, and '.cancel()'
+// gives no value.
+enum ChoicePlace
+	// statement is the whole of a statement, tried what the 'try' of a whole statement takes, and discarded what a '_ ='
+	// discards.
+	statement
+	tried
+	discarded
+	// bound is the whole value of a binding, an assignment or a return.
+	bound
+	// part is inside an expression or a header, and tested what an 'if try' tests.
+	part
+	tested
+end 'ChoicePlace'
+
+// ChoiceLevel is one conditional or match of a branched call: what its condition gives as the program runs, which puts what
+// runs first or second of its two values, and whether it is a match.
+type ChoiceLevel
+	var holds as bool
+	var matched as bool
+
+	static function make(holds bool, matched bool) returns ChoiceLevel
+		return ChoiceLevel{holds: holds, matched: matched}
+	end 'make'
+end 'ChoiceLevel'
+
+typealias ChoiceLevels = Array with ChoiceLevel
+
+// BranchedCall is a call to write branched: where its text is, the text of its calmed twin, which is the value of each choice
+// that does not run, its levels from the innermost, whether '.cancel()' stands over it, and where a '_ =' goes for a whole
+// statement, whose value is discarded.
+type BranchedCall
+	var id as Count
+	var start as Count
+	var close as Count
+	var twin as String
+	var levels as ChoiceLevels
+	var cancels as bool
+	var discards as bool
+	var discardAt as Count
+
+	static function make(id Count, start Count, close Count, consumes twin String, consumes levels ChoiceLevels, cancels bool, discards bool, discardAt Count) returns BranchedCall
+		return BranchedCall{id: id, start: start, close: close, twin: twin, levels: levels, cancels: cancels, discards: discards, discardAt: discardAt}
+	end 'make'
+end 'BranchedCall'
+
+typealias BranchedCalls = Array with BranchedCall
+
+// CallTwin is a call of the calmed program: where it stands (callKey), its text, the labels of its arguments and the names it
+// reads.
+type CallTwin
+	var key as String
+	var text as String
+	var labels as String
+	var names as StringList
+
+	static function make(consumes key String, consumes text String, consumes labels String, consumes names StringList) returns CallTwin
+		return CallTwin{key: key, text: text, labels: labels, names: names}
+	end 'make'
+end 'CallTwin'
+
+typealias CallTwins = Array with CallTwin
+
+// LineShift is what the call numbered id, written at the offset at, came to: the lines it gained and the lines it takes.
+type LineShift
+	var id as Count
+	var at as Count
+	var lines as Count
+	var span as Count
+
+	static function make(id Count, at Count, lines Count, span Count) returns LineShift
+		return LineShift{id: id, at: at, lines: lines, span: span}
+	end 'make'
+end 'LineShift'
+
+typealias LineShifts = Array with LineShift
+
+// ChosenCall is a call that a program writes branched: the number that leaves it as written (callsOfCase), its case and the
+// lines it takes there.
+export type ChosenCall
+	export var id as Count
+	export var number as Count
+	export var first as Count
+	export var last as Count
+
+	static function make(id Count, number Count, first Count, last Count) returns ChosenCall
+		return ChosenCall{id: id, number: number, first: first, last: last}
+	end 'make'
+end 'ChosenCall'
+
+export typealias ChosenCalls = Array with ChosenCall
+
+// BranchedProgram is a program in a branched form, its cases at the lines they have there and the calls it writes branched.
+type BranchedProgram
+	var source as String
+	var cases as OwnershipCases
+	var chosen as ChosenCalls
+
+	static function make(consumes source String, consumes cases OwnershipCases, consumes chosen ChosenCalls) returns BranchedProgram
+		return BranchedProgram{source: source, cases: cases, chosen: chosen}
+	end 'make'
+end 'BranchedProgram'
+
+// branchedProgram writes source with the calls of its cases branched, their twins taken from calmedSource, the program with
+// every case calmed, and with awaits in the awaited form. The calls numbered in unformed stay as written. Both forms draw the
+// same choices, from the seed and the case.
+function branchedProgram(source String, calmedSource String, cases OwnershipCases, seed Count, unformed project.CountList, awaits bool) returns BranchedProgram
+	let calls = branchedCalls(source, calmedSource: calmedSource, cases: cases, seed: seed, unformed: unformed)
+	var writer = BranchWriter.make(source.clone(), calls: calls, awaits: awaits)
+	var shifts = LineShifts.create(0)
+	let written = writer.written(0, to: source.byteLength(), first: 0, shifts: shifts)
+	let lines = lineStarts(source)
+	return BranchedProgram.make(written, cases: movedCases(cases, lines: lines, past: source.byteLength(), shifts: shifts), chosen: chosenCalls(lines, shifts: shifts))
+end 'branchedProgram'
+
+// chosenCalls are the outermost calls that shifts says were written, each at the lines it takes. A call inside one of them
+// takes its lines.
+function chosenCalls(lines LineStarts, shifts LineShifts) returns ChosenCalls
+	var out = ChosenCalls.create(0)
+	var gained = 0 as Count
+	for shift in shifts 'shifts'
+		let first = try lineOfOffset(lines, at: shift.at) + gained otherwise panic("fuzz: a line past memory")
+		let last = try first + shift.span otherwise panic("fuzz: a line past memory")
+		out.push(ChosenCall.make(shift.id, number: shift.id / callsOfCase, first: first, last: last))
+		gained = try gained + shift.lines otherwise panic("fuzz: a line past memory")
+	end 'shifts'
+	return out
+end 'chosenCalls'
+
+function movedCases(cases OwnershipCases, lines LineStarts, past Count, shifts LineShifts) returns OwnershipCases
+	var out = OwnershipCases.create(0)
+	for unit in cases 'cases'
+		let from = try lines.get(table.predecessor(unit.firstLine())) otherwise panic("fuzz: a case past the lines of its program")
+		let to = try lines.get(unit.lastLine()) otherwise past
+		var before = 0 as Count
+		var within = 0 as Count
+		for shift in shifts 'shifts'
+			if shift.at < from 'earlier'
+				before = try before + shift.lines otherwise panic("fuzz: a line past memory")
+			end 'earlier' else if shift.at < to 'inside'
+				within = try within + shift.lines otherwise panic("fuzz: a line past memory")
+			end 'inside'
+		end 'shifts'
+		var moved = unit.clone()
+		moved.moveLines(before, within: within)
+		out.push(moved)
+	end 'cases'
+	return out
+end 'movedCases'
+
+// branchedCalls are the calls to write branched, the outer of two that start together first. A call that meets a
+// FormDifference stays as written: the awaited form holds those.
+function branchedCalls(source String, calmedSource String, cases OwnershipCases, seed Count, unformed project.CountList) returns BranchedCalls
+	let m = generatedModule(source)
+	let twins = callTwins(calmedSource)
+	let callees = formCallees(source, m: m)
+	var out = BranchedCalls.create(0)
+	var rng = Rand.new(seed)
+	var drawnFor = 0 as Count
+	var nth = 0 as Count
+	for one in formableCalls(source, m: m, cases: cases) 'calls'
+		if differenceOf(m.tree, call: one.node, callees: callees, nodes: one.within.nodes).isSome() then continue 'calls'
+		if one.number != drawnFor 'another'
+			// Seeds that would run past a word share their draws, which no run of the lane reaches.
+			rng = Rand.new(try (seed mod (maxWord / caseSeeds)) * caseSeeds + one.number otherwise panic("fuzz: a seed of the forms past a word"))
+			drawnFor = one.number
+			nth = 0
+		end 'another'
+		nth = table.successor(nth)
+		if not rng.chance(branchedPercent) then continue 'calls'
+		let place = choicePlace(m.tree, call: one.node, nodes: one.within.nodes)
+		// The plain conditional stands under no 'if try', which the await of one does.
+		if place == ChoicePlace.tested then continue 'calls'
+		let levels = drawLevels(rng, lined: takesLines(source, place: place, at: one.start))
+		let discardable = place == ChoicePlace.statement or place == ChoicePlace.discarded
+		let cancels = discardable and cancellable.contains(writtenName(m.tree, call: one.node).qualified) and rng.chance(cancelledPercent)
+		let twin = twinText(m.tree, call: one, source: source, twins: twins)
+		var discards = place == ChoicePlace.statement
+		var discardAt = one.start
+		if place == ChoicePlace.tried 'tried'
+			// A conditional stands alone as a statement under a 'try' only where the handler may run off its end.
+			discards = not handlerRunsOff(source, at: one.close)
+			discardAt = tryStart(m.tree, call: one.node, nodes: one.within.nodes)
+		end 'tried'
+		let id = try one.number * callsOfCase + nth otherwise panic("fuzz: a call numbered past memory")
+		// The draws are made first, so that leaving a call as written changes no other.
+		if unformed.contains(id) then continue 'calls'
+		insertByStart(out, call: BranchedCall.make(id, start: one.start, close: one.close, twin: twin, levels: levels, cancels: cancels, discards: discards, discardAt: discardAt))
+	end 'calls'
+	return out
+end 'branchedCalls'
+
+// lineBefore is the text of the line of at that stands before it.
+function lineBefore(source String, at Count) returns String
+	var from = at
+	while from > 0 and source.byteAt(table.predecessor(from)) != newline 'back'
+		from = table.predecessor(from)
+	end 'back'
+	return source.sliceBytes(from, endPos: at).clone()
+end 'lineBefore'
+
+function leadingTabs(line String) returns Count
+	var count = 0 as Count
+	while count < line.byteLength() and line.byteAt(count) == tab 'tabs'
+		count = table.successor(count)
+	end 'tabs'
+	return count
+end 'leadingTabs'
+
+// takesLines is whether a match, which takes lines of its own, may stand for the call at at: not inside an expression or a
+// header, a string's interpolation or the body of a closure that is one expression.
+function takesLines(source String, place ChoicePlace, at Count) returns bool
+	if place == ChoicePlace.part then return false
+	let before = lineBefore(source, at: at)
+	return not containsText(before, needle: "\"") and not containsText(before, needle: "{kwGives} ")
+end 'takesLines'
+
+// handlerRunsOff is whether the 'otherwise' on the line after at is 'ignore' or a block, which may run off its end.
+function handlerRunsOff(source String, at Count) returns bool
+	var until = at
+	while until < source.byteLength() and source.byteAt(until) != newline 'line'
+		until = table.successor(until)
+	end 'line'
+	let rest = source.sliceBytes(at, endPos: until).clone()
+	return containsText(rest, needle: "{kwOtherwise} {kwIgnore}") or containsText(rest, needle: "{kwOtherwise} '") or containsText(rest, needle: "{kwOtherwise} (")
+end 'handlerRunsOff'
+
+function tryStart(tree ast.Tree, call ast.NodeID, nodes ast.NodeIDList) returns Count
+	for node in nodes 'nodes'
+		if tree.kindOf(node) == ast.NodeKind.tryExpr and ast.tryExprE(tree, id: node) == call then return tree.startOf(node) as Count
+	end 'nodes'
+	panic("fuzz: a call that no 'try' takes")
+end 'tryStart'
+
+function insertByStart(mutates calls BranchedCalls, consumes call BranchedCall)
+	var at = 0 as Count
+	while at < calls.count() and (calls.get(at).start < call.start or (calls.get(at).start == call.start and calls.get(at).close > call.close)) 'before'
+		at = table.successor(at)
+	end 'before'
+	calls.insert(at, value: call)
+end 'insertByStart'
+
+// drawLevels draws one choice, or one inside another. A match is drawn only where the call may take lines of its own (lined).
+function drawLevels(mutates rng Rand, lined bool) returns ChoiceLevels
+	var levels = ChoiceLevels.create(0)
+	let depth = 2 as Count if rng.chance(nestedChoicePercent) else 1 as Count
+	for _ in 0 upto depth 'levels'
+		let holds = rng.chance(evenPercent)
+		levels.push(ChoiceLevel.make(holds, matched: lined and rng.chance(matchedPercent)))
+	end 'levels'
+	return levels
+end 'drawLevels'
+
+function generatedModule(source String) returns ast.ParsedModule
+	return match consumes syntax.parseFile(formedModule, path: "formed.maxon", text: source.clone(), everyBranch: false) 'parsed'
+		ok(m) gives m
+		recovered(_, _) gives panic("fuzz: a program of the ownership generator does not parse")
+		err(_, _) gives panic("fuzz: a program of the ownership generator does not parse")
+	end 'parsed'
+end 'generatedModule'
+
+function callTwins(calmedSource String) returns CallTwins
+	let m = generatedModule(calmedSource)
+	var out = CallTwins.create(0)
+	for f in declaredFunctions(m) 'functions'
+		for node in functionNodes(m.tree, f: f) 'nodes'
+			if m.tree.kindOf(node) != ast.NodeKind.callExpr then continue 'nodes'
+			let start = callStart(calmedSource, tree: m.tree, call: node)
+			let close = closeOf(calmedSource, open: m.tree.startOf(node) as Count)
+			let text = calmedSource.sliceBytes(start, endPos: close).clone()
+			out.push(CallTwin.make(callKey(m.tree, call: node, within: functionKey(f)), text: text, labels: argumentLabels(m.tree, call: node), names: readNames(m.tree, nodes: subtreeOf(m.tree, root: node))))
+		end 'nodes'
+	end 'functions'
+	return out
+end 'callTwins'
+
+// callKey names a call by its function and the name it calls by.
+function callKey(tree ast.Tree, call ast.NodeID, within String) returns String
+	return "{within} {writtenName(tree, call: call).qualified}"
+end 'callKey'
+
+function argumentLabels(tree ast.Tree, call ast.NodeID) returns String
+	var labels = StringList.create(0)
+	let args = ast.callExprArgsRef(tree, id: call)
+	for i in 0 upto tree.listLen(args) 'args'
+		labels.push(ast.argLabel(tree, id: tree.listAt(args, index: i) as ast.NodeID).clone())
+	end 'args'
+	return labels.joined(separator: ",")
+end 'argumentLabels'
+
+function subtreeOf(tree ast.Tree, root ast.NodeID) returns ast.NodeIDList
+	var nodes = ast.NodeIDList.create(0)
+	ast.subtreeNodes(tree, root: root, out: nodes)
+	return nodes
+end 'subtreeOf'
+
+function readNames(tree ast.Tree, nodes ast.NodeIDList) returns StringList
+	var names = StringList.create(0)
+	for node in nodes 'nodes'
+		if tree.kindOf(node) == ast.NodeKind.nameExpr then names.push(ast.nameExprName(tree, id: node).clone())
+	end 'nodes'
+	return names
+end 'readNames'
+
+// twinText is the text of the call's twin: the call of the calmed program that stands where it does, the same of those of its
+// name in its function, where that takes the same labels and reads nothing that the function does not. Else it is the call's
+// own text, so that both values of the choice are the call.
+function twinText(tree ast.Tree, call FormableCall, source String, twins CallTwins) returns String
+	let key = callKey(tree, call: call.node, within: call.within.key)
+	var nth = 0 as Count
+	for node in call.within.nodes 'before'
+		if node == call.node then break 'before'
+		if tree.kindOf(node) == ast.NodeKind.callExpr and callKey(tree, call: node, within: call.within.key) == key then nth = table.successor(nth)
+	end 'before'
+	let own = source.sliceBytes(call.start, endPos: call.close).clone()
+	let names = readNames(tree, nodes: call.within.nodes)
+	for twin in twins 'twins'
+		if twin.key != key then continue 'twins'
+		if nth > 0 'earlier'
+			nth = table.predecessor(nth)
+			continue 'twins'
+		end 'earlier'
+		if twin.labels != argumentLabels(tree, call: call.node) then return own
+		for name in twin.names 'read'
+			if not names.contains(name) then return own
+		end 'read'
+		return twin.text.clone()
+	end 'twins'
+	return own
+end 'twinText'
+
+function choicePlace(tree ast.Tree, call ast.NodeID, nodes ast.NodeIDList) returns ChoicePlace
+	for node in nodes 'nodes'
+		let kind = tree.kindOf(node)
+		if kind == ast.NodeKind.ifTryStmt and ast.ifTryStmtCall(tree, id: node) == call then return ChoicePlace.tested
+		if kind == ast.NodeKind.exprStmt 'whole'
+			let e = ast.exprStmtE(tree, id: node)
+			if e == call then return ChoicePlace.statement
+			if tree.kindOf(e) == ast.NodeKind.tryExpr and ast.tryExprE(tree, id: e) == call then return ChoicePlace.tried
+		end 'whole'
+		if kind == ast.NodeKind.discardStmt and ast.discardStmtValue(tree, id: node) == call then return ChoicePlace.discarded
+		if kind == ast.NodeKind.letStmt and ast.letStmtInit(tree, id: node) == call then return ChoicePlace.bound
+		if kind == ast.NodeKind.assignStmt and ast.assignStmtValue(tree, id: node) == call then return ChoicePlace.bound
+		if kind == ast.NodeKind.returnStmt and ast.returnStmtValue(tree, id: node) == call then return ChoicePlace.bound
+	end 'nodes'
+	return ChoicePlace.part
+end 'choicePlace'
+
+// BranchWriter writes the text of a source with its calls branched. A call inside another is written branched in the value
+// of the outer call that runs, and as it stands in the twin.
+type BranchWriter
+	var source as String
+	var calls as BranchedCalls
+	var awaits as bool
+	var labels as Count
+
+	static function make(consumes source String, consumes calls BranchedCalls, awaits bool) returns BranchWriter
+		return BranchWriter{source: source, calls: calls, awaits: awaits, labels: 0}
+	end 'make'
+
+	// written is the source from from to to with each outermost call of the range written branched, looking from the call at
+	// first on, and adds to shifts the lines that each gained.
+	function written(mutates self, from Count, to Count, first Count, mutates shifts LineShifts) returns String
+		var parts = StringList.create(0)
+		var done = from
+		for at in first upto self.calls.count() 'calls'
+			let start = (try self.calls.get(at) otherwise panic("fuzz: a branched call past the last")).start
+			let close = (try self.calls.get(at) otherwise panic("fuzz: a branched call past the last")).close
+			if start < done or close > to then continue 'calls'
+			let discardAt = (try self.calls.get(at) otherwise panic("fuzz: a branched call past the last")).discardAt
+			parts.push(self.source.sliceBytes(done, endPos: discardAt).clone())
+			if (try self.calls.get(at) otherwise panic("fuzz: a branched call past the last")).discards then parts.push("_ = ")
+			parts.push(self.source.sliceBytes(discardAt, endPos: start).clone())
+			let text = self.choice(at)
+			let span = lineBreaks(text)
+			let gained = try span - lineBreaks(self.source.sliceBytes(start, endPos: close)) otherwise panic("fuzz: a branched call of fewer lines than the call")
+			shifts.push(LineShift.make((try self.calls.get(at) otherwise panic("fuzz: a branched call past the last")).id, at: start, lines: gained, span: span))
+			parts.push(text)
+			done = close
+		end 'calls'
+		parts.push(self.source.sliceBytes(done, endPos: to).clone())
+		return parts.joined(separator: "")
+	end 'written'
+
+	// choice is the call at at written branched.
+	function choice(mutates self, at Count) returns String
+		let call = (try self.calls.get(at) otherwise panic("fuzz: a branched call past the last")).clone()
+		var inside = LineShifts.create(0)
+		let own = self.written(call.start, to: call.close, first: table.successor(at), shifts: inside)
+		let started = "{kwAsync} " if self.awaits else ""
+		var value = "{started}{own}"
+		var other = "{started}{call.twin}"
+		// A cancel of a choice of starts is written, in the branched form, as the choice of their cancels.
+		if call.cancels and not self.awaits 'cancelled'
+			value = "({kwAsync} {own}).cancel()"
+			other = "({kwAsync} {call.twin}).cancel()"
+		end 'cancelled'
+		let chosen = self.levelsText(call.levels, upto: call.levels.count(), value: value, other: other, indent: leadingTabs(lineBefore(self.source, at: call.start)))
+		if not self.awaits then return chosen
+		return "{chosen}.cancel()" if call.cancels else "({kwAwait} {chosen})"
+	end 'choice'
+
+	// levelsText writes the choice of the levels below upto, on a line of indent tabs: the innermost chooses between value
+	// and other, and each above it between the level below and other. The condition of each puts what runs in the value that
+	// it selects.
+	function levelsText(mutates self, levels ChoiceLevels, upto Count, value String, other String, indent Count) returns String
+		if upto == 0 then return value.clone()
+		let level = (try levels.get(table.predecessor(upto)) otherwise panic("fuzz: a level past the last")).clone()
+		let inner = try indent + 1 otherwise panic("fuzz: an indent past memory")
+		// The arms of a match stand one tab deeper than the line it starts on.
+		let belowIndent = inner if level.matched else indent
+		let below = self.levelsText(levels, upto: table.predecessor(upto), value: value, other: other, indent: belowIndent)
+		let first = below.clone() if level.holds else other.clone()
+		let second = other.clone() if level.holds else below.clone()
+		let condition = "{formConditionTrue if level.holds else formConditionFalse}()"
+		if not level.matched then return "({first} {kwIf} {condition} {kwElse} {second})"
+		self.labels = try self.labels + 1 otherwise panic("fuzz: more matches than memory holds")
+		let label = "form{self.labels}"
+		return "({kwMatch} {condition} '{label}'\n{tabs(inner)}{kwTrue} {kwGives} {first}\n{tabs(inner)}{kwFalse} {kwGives} {second}\n{tabs(indent)}{kwEnd} '{label}')"
+	end 'levelsText'
+end 'BranchWriter'

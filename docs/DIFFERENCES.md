@@ -1968,6 +1968,11 @@
   takes the first element's and holds each later one to it: `[1.5, price]` is an `Array with Price` in either order, `[5, level]`
   of an `enum` and `["a", 1]` are `E3005` naming both types, and a map whose values have no one type is that `E3005` too,
   where maxon's is `E2015` (see "Primitives" in SUBSET.md).
+- The branches of a conditional, the arms of a `match` and a `try`'s value beside its `otherwise` value join all at once, as
+  the elements of a literal do, where maxon joins them one pair at a time: tuples, maps and instances join part by part
+  (`(1, 2) if c else (500, 2)`), a class beside an interface it implements gives the interface, a value with no type of its
+  own (`Option.none`) takes the other's, and a conditional of float constants has the range that they span (see "One type for
+  the values that meet" in SUBSET.md).
 - `Array` and `List` have the names, the signatures and the errors of maxon's stdlib, but they are built-in
   types rather than stdlib code, and keep these differences: `SlotKey` and the list's slot key API (`prepend`
   and `append` return a `SlotKey`, `first` and `last` return one, `remove(h)`, `next`, `prev`, `moveToFront`) stand where

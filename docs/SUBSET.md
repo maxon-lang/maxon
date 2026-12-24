@@ -171,15 +171,38 @@ literal that does not fit is `E3005`, and an assignment, an argument and an init
 included; only two different aliases are `E3005`. An arithmetic operator or a comparison of an integer whose type may
 be negative with one whose type may pass i64.max computes in the unsigned word, and is `E3005` unless the range analysis
 proves the first not negative where the operation runs, by the conditions that guard it: `left + first` of a `Count` and
-`let first = column - top if column > top else 0` is accepted, as maxon accepts it. The branches of a conditional or a `match` with no type to
-take give their alias when both are of it, or one is and holds the other, and otherwise a range that holds both. Where
-one is a float, that range is a float range that holds what each may give, an integer range among them
-(`check.spanningFloat`), constants among them, so the value goes to any float alias that holds them all with no cast
+`let first = column - top if column > top else 0` is accepted, as maxon accepts it.
+
+**One type for the values that meet.** The branches of a conditional, the arms of a `match`, and a `try`'s value beside its
+`otherwise` value have one type, found from all of them at once as that of a literal's elements is (see "Array and map
+literals"), so no order of them chooses it: numbers give the nearest alias that all implement, or the range that they span;
+a class beside an interface it implements gives the interface; tuples, collections and instances join part by part, and each
+literal and `let` of bare numbers among them is built as the join; and a value with no type of its own (`Option.none`,
+`Array.create(0)`, a closure that names no type) takes the type that the others give. A branch that is a conditional or a
+`match` itself, in parentheses or not, gives its values to the join of the expression around it, and so does one that is a
+`try`'s `otherwise` value, so `a if c else (b if d else e)`, `(a if c else b) if d else e` and a `match` of the three have
+one type; a refusal names two values at the innermost expression that chooses between them. A branch converts what an element
+does not: where one is a float, the join is a float range that holds what each may give (`check.spanningFloat`), constants
+and integers among them, and a computed integer is converted as it is stored (`amt() if c else 1.5` over an `amt()` of
+`int(0 to 100)` is a `float(0 to 100)`). Such a value goes to any float alias that holds it with no cast
 (`3.5 if c else 1.0` is a `float(1.0 to 3.5)`, and a `try` around a cast of it to an alias that holds it is `E3944`); a
-`var`, a collection or a type argument that starts from such a value takes any float. A
-`try` is that of the call when its fallback is a literal, as in maxon, where a literal outside the alias of the call's
-result is `E3005` (`try score() otherwise 101` of an `int(0 to 100)`); any other fallback of an integer joins with the
-result as a conditional's branch does.
+`var`, a collection or a type argument that starts from it takes any float. Arithmetic joins as the range it computes. A
+character does not join a number, but one written in a tuple, an array or a map beside integers is its code point, as in a
+literal, and `frozen with T` does not join `T`. Where the type is stated (an argument, a return, a
+typed head, a field), each branch is read for it and made a value of it, and the result is their join where the type takes
+that and the type itself otherwise; where some branch is no value of it, they join as though nothing were stated, and the
+place refuses the join. A place of an interface takes the type that the branches join at by themselves, in one box, and
+boxes each branch by itself, as what it is, where they join at nothing but the interface, are of two typealiases of one
+instance, one would be another kind of number at the join, or one would have to be read again for it: a literal built as
+another type (`show([1] if c else amounts())`), or a value that holds an open message. So `show(id() if c else 2.5)` is
+given the integer of `id()`, whole, and `show(amount() if c else Level.high)` a `Level`, where `let v = id() if c else 2.5`
+is a float and `let v = amount() if c else Level.high` an `Amount`. Values that no one type holds are refused naming both: `E2028` at a conditional, `E3005` at a
+`match` and `E3059` at a `try`. A negative number beside one above `i64.max` is `E3005`, naming the negative one first, or
+naming the least and the greatest where no two of the values show it (`-1` beside values of two subtypes of an
+`int(0 to u64.max)`). A `try` keeps three refusals of its own: a plain integer literal outside the alias of the call's result
+is `E3005` (`try score() otherwise 101` of an `int(0 to 100)`), and a float beside an integer result, integers that are all
+computed beside a float result (`try price() otherwise amount()`, but not `otherwise (amount() if c else 7)`, whose 7 is
+written) and an array beside a view result are `E3059`.
 
 **Subtypes.** A ranged typealias may name a parent after its range, `typealias BlockId = int(0 to u64.max) implements
 ElementIndex`, as maxon's does: it is then a subtype of the parent and of every alias the parent implements, and goes
@@ -1225,6 +1248,9 @@ that lends one, whichever way it takes `self`) and moves it only where the
 operand would move, so `String.from(u as ByteArray)` reads a borrowed `u`, and exclusivity (`E3186`) and moves (`E3102`) see
 through it. Every module's typealias and the
 library's are brands alike, whatever their visibility. A brand is compared only where the two typealiases name one instance.
+A value whose own typealias states a size (`typealias Three = FixedArray with 3 Amount`) has no brand of it where it joins one
+that states none (`typealias Sized = FixedArray with Amount`): `three() if c else sized()` is a `Sized` in either order
+(`check.brandOfType`).
 What carries one: a parameter, a field, a payload and a result as declared (by a typealias, or by the arguments of an
 instance written out), a local, a variable declared without a value as its written type, a closure's written parameters and
 result, a field that writes no type as its default's value, a module-level `let` and a `static let` as its value, a match
@@ -1593,14 +1619,14 @@ end 'wrap'
      give, at each parameter, the type that each of them takes, and for the result the type that holds what each gives
      (`function(int(0 to 10))`, `function(int(5 to 20))` and `function(int(6 to 8))` give `function(int(6 to 8))`). Any
      others give the one among them that all the others go into: an interface beside a conformer, a runtime-sized fixed array
-     beside a sized one of its element, an owner's handle beside its owner, an alias beside an enum whose numbers it
-     holds, a case written as the argument by its own number, and `T` beside a `frozen with T` where each argument that
-     gives the frozen value is the whole argument of a `let` parameter, which is lent it, a literal beside such a value
-     being read as `T`. A frozen value that a parameter consumes or changes, or that is a part of an argument, does not go
-     into `T`, and arguments that are all frozen give `frozen with T`. Where there is none the arguments do not join: the
-     first interface among them stands, or else the first, a `T` standing in place of a `frozen with T`, and an argument
-     that does not go into it is refused where it goes. An interface value goes into no other interface, so two
-     interfaces never join.
+     beside a sized one of its element, an owner's handle beside its owner, an alias, or the nearest that the numbers given
+     share, beside an enum whose numbers it holds, a case written as the argument by its own number, and `T` beside a `frozen
+     with T` where each argument that gives the frozen value is the whole argument of a `let` parameter, which is lent it, a
+     literal beside such a value being read as `T`. A frozen value that a parameter consumes or changes, or that is a part of
+     an argument, does not go into `T`, and arguments that are all frozen give `frozen with T`. Where there is none the
+     arguments do not join: the first interface among them stands, or else the first, a `T` standing in place of a `frozen
+     with T`, and an argument that does not go into it is refused where it goes. An interface value goes into no other
+     interface, so two interfaces never join.
   2. **From the bounds.** A type parameter that a bound binds an associated type to (`where T implements Base with X`) is fixed
      by the conformances the call's module sees of the argument's type, when they give one binding that agrees with the
      arguments already fixed; where two modules give it two, the bound leaves `X` open, and where the result goes, or an
@@ -1636,9 +1662,13 @@ end 'wrap'
   argument beside a float one, and bare numbers beside an argument that names the parameter only in what a function takes or
   gives, a closure, fix nothing.
 
+  A character literal that a part of a literal writes beside integers is its code point, as in an array.
+
   A literal argument, or such a call, that is no value of its parameter's type once the type arguments are fixed is typed again
-  as where that type is written: `exchange(e, value: ("food", 12))` over an `e` of `(String, Amount)`. One whose type the place
-  of the result gives is typed once, for that. One with no type by itself, a
+  as where that type is written: `exchange(e, value: ("food", 12))` over an `e` of `(String, Amount)`. Of several that do not go
+  there the one whose type's name sorts first is told, as of the elements of a literal. A `let` above `i64.max` in them is
+  `E2011` where they alone fix the type argument, as in one literal, and admitted by the alias of an argument with a declared
+  type or of the place of the result. One whose type the place of the result gives is typed once, for that. One with no type by itself, a
   conditional between `("a", 1)` and `("b", 2)`, fixes nothing and takes the type the others give. With nothing to go by the call
   is `E3179` (`E3162` for a user-declared static called through a generic type's bare name), and where two bindings are the
   reason it names both.
@@ -2673,7 +2703,9 @@ c Array with T)`, and a map's keys and its values each have one type found so. N
 itself, in the order written, with the type of none of the others; one that has no type alone (`Option.none`, `Array.create(0)`, a closure
 that names no type) waits for the others to give it, and where every one waits the first is refused as it is alone. Numbers that no alias
 names are fitted to what the others join at: a written integer or a `let` of one beside a float is read as a float, a computed integer
-is refused there (`E3005`, as `push` refuses it), and a character literal beside integers is its code point. Each element then goes into
+is refused there (`E3005`, as `push` refuses it), and a character literal beside integers, in the literal or nested in its
+tuples, arrays and maps, is its code point. Arithmetic among the elements joins as the range it computes: `[amt(), b + 1]`
+over an `amt()` of `int(0 to 100)` and a `b` of the same is an `Array with int(0 to 101)`. Each element then goes into
 `T` as into any place that takes one: a literal or a `let` of bare numbers is built as `T`, a value goes into an interface's box, a closure
 read again for an interface result gives its value in one, and what does not go is refused (`E3005`, `E3009` for a float into an
 integer). Elements that no one type holds are refused at the later written of two of them, the same two in every order: "the elements of
@@ -2744,14 +2776,14 @@ need the type too (`a if c else [300] as Numbers`). Where the closure that chang
 only reads it, the change was to a copy of its own, which a value that is no constant does not give: the closure that only
 reads it declares the copy (`let c = a.clone()`, in a `try`'s handler block) and `c` is what the inner one changes.
 
-**Joined arrays of bare numbers.** The branches of a conditional or the arms of a `match` that are arrays of bare numbers
-of different ranges, where no written type is expected of them, join to an array of the range that all of them span, and
-every literal there and every `let` constant there is built as that array: `[1, 2] if c else [300]` is an
-`Array with int(1 to 300)`, whichever branch is taken. Any other value there, a variable, an element of a tuple or a call's
-result, keeps the element type it has; where that is not the joined range, the join is refused (`E2028` at a conditional,
-`E3005` at a `match`), and each value is given one written type instead (`Nums from [300]`). The call of a `try` is made
-already, so its `otherwise` value is built as the call's array: a literal or a constant with a number outside it is
-`E3005`, and any other value of another range is `E3059`.
+**Joined collections of bare numbers.** The branches of a conditional or the arms of a `match` that are arrays (or maps,
+or tuples) of bare numbers of different ranges, where no written type is expected of them, join to one of the range that all
+of them span, and every literal there and every `let` constant there is built as that: `[1, 2] if c else [300]` is an
+`Array with int(1 to 300)`, whichever branch is taken. Any other value there, a variable or a call's result, keeps the
+element type it has; where that is not the joined type, the join is refused (`E2028` at a conditional, `E3005` at a
+`match`, `E3059` at a `try`), and each value is given one written type instead (`Nums from [300]`). A call that only
+literals fixed is built again as the join, as a literal is, a `try`'s call among them. A `try`'s `otherwise` value that is a
+`let` of a literal of bare numbers is built as the call's type: a number that does not fit it is `E3005`.
 
 **`Type from value`.** `Alias from [a, b]` is the array literal written as the alias's array: its element type is the alias's
 (`Ages from [1, 2]` over `typealias Ages = Array with Age`), so each element must fit it, a `var` may hold it, and the
@@ -3619,8 +3651,10 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   computed at the start and is the body's parameters: the receiver or the function value, each argument and each default. What the
   coroutine owns and the call only borrows is a local of the body's, dropped when the call has returned or failed; the temporaries
   that an argument lies in or borrows are such locals too, a parameter each, and end last. A conversion whose words lie in the frame
-  of the code that makes it is the body's to make, never the caller's, which the promise may outlive: an argument at a `let`
-  parameter of an interface crosses as the value that the interface value borrows, and the body makes the box (`ir.LentBoxing`), but where the
+  of the code that makes it is the body's to make, never the caller's, which the promise may outlive: the
+  interface value that a `let` parameter borrows an argument in, whichever expression of the argument makes it (each side of a `try`
+  whose values join at nothing but the interface boxes its own), crosses as the words of its box, with a copy of those of a value held
+  in place, and the body makes a box of them (`ir.CrossingBoxes`), but where the
   await takes a place that the call lends, which may lie in the box and whose promise never leaves the caller's frame; and
   an array that moves in crosses whole, of which the body makes the view. The coroutine
   of any other call runs the function itself, through a thunk that every start of the function shares.
@@ -4393,7 +4427,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   parameters; anywhere else the payload values that have a type of their own fix
   it, and a parameter that none names stays open: it is erased (`Builtins.erasedTy`, "Limits"), as those of a case whose
   payload mentions none are after a typealias of an instance too, so `Refuse.admit(arrival, message: Box.Message.told("x"))` asks a policy with no service
-  there, and every such message is one type, which a diagnostic writes `Box.Message with erased`. A
+  there, and every such message is one type, which a diagnostic writes `Box.Message`, since nothing a program writes says what is open of it. A
   union no message of which names a type parameter is one type at every instance (`TypeEntry.sharedArg`), written `Box.Message`
   in a diagnostic. Of any other, an open message goes where an instance's is wanted, a post of it among them, where no message
   holds a value of a type parameter (`Tag with T` whose fields name none, a handle; `TypeEntry.takesOpen`): it holds nothing of
