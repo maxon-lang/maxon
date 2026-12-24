@@ -61,6 +61,55 @@ test 'every target with the cross-built compiler role has a lane that runs gate 
 	end 'crossBuilt'
 end 'every target with the cross-built compiler role has a lane that runs gate suites'
 
+typealias JobSuites = Array with Suite
+
+// suitesReaching are the suites of the jobs of CI's gate that reach the lane.
+function suitesReaching(lane String) returns JobSuites
+	var all = JobSuites.create(0)
+	for job in try suites.ciJobs(repositoryRoot, table: hosts.fixtureTargets()) otherwise (error) 'unread'
+		panic("{error.text()}")
+	end 'unread' 'jobs'
+		let suite = Suite.make(repositoryRoot, host: job.host.clone(), compiler: "")
+		if reached(suite).contains(lane) then all.push(suite)
+	end 'jobs'
+	return all
+end 'suitesReaching'
+
+// The spec tests of x64-windows are compiled by a cross job of a host that runs none of them.
+test 'one job of CI gate compiles the spec tests of x64-windows, the x64-linux one'
+	var compiling = StringArray.create(0)
+	for suite in suitesReaching(crossLane) 'suites'
+		if specsCompiledFor(suite.host.target).holds(windowsTarget) then compiling.push(suite.host.target.clone())
+	end 'suites'
+	if compiling.joined(separator: ",") != x64LinuxTarget then panic("the jobs of these hosts compile the spec tests of {windowsTarget}: '{compiling.joined(separator: ",")}', want {x64LinuxTarget}'s alone")
+end 'one job of CI gate compiles the spec tests of x64-windows, the x64-linux one'
+
+// hostsRunning are the hosts of the jobs of CI's gate that reach the lane and have the step, one for each such job.
+function hostsRunning(step String, lane String) returns StringArray
+	var all = StringArray.create(0)
+	for suite in suitesReaching(lane) 'suites'
+		for each in suite.steps() 'steps'
+			if each.name == step then all.push(suite.host.target.clone())
+		end 'steps'
+	end 'suites'
+	return all
+end 'hostsRunning'
+
+// Only a gate of x64 Linux has the scheduler lane, which no gate of another host would miss.
+test 'one job of CI gate runs the scheduler lane of fuzz, a fuzz job of x64-linux'
+	let running = hostsRunning(schedulerFuzzStep, lane: fuzzLane).joined(separator: ",")
+	if running != x64LinuxTarget then panic("the jobs of these hosts run {schedulerFuzzStep}: '{running}', want {x64LinuxTarget}'s alone")
+end 'one job of CI gate runs the scheduler lane of fuzz, a fuzz job of x64-linux'
+
+// The job cross-digests of ci.yml compares one list of each listing host, so one job of each makes it.
+test 'one job of CI gate of each listing host, and no other, makes a list of digests'
+	var listing = hostsRunning(crossDigestsStep, lane: crossLane)
+	var want = digests.listingHosts()
+	want.sort()
+	listing.sort()
+	if listing.joined(separator: ",") != want.joined(separator: ",") then panic("the jobs of these hosts make a list: '{listing.joined(separator: ",")}', want one of each of '{want.joined(separator: ",")}'")
+end 'one job of CI gate of each listing host, and no other, makes a list of digests'
+
 test 'the corpus step verifies source positions in one job of CI gate'
 	var verifying = StringArray.create(0)
 	for job in try suites.ciJobs(repositoryRoot, table: hosts.fixtureTargets()) otherwise (error) 'unread'

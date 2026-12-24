@@ -1,0 +1,72 @@
+let repositoryRoot = "../../.."
+
+function read(path String) returns String
+	return try sys.readText(sys.inRoot(repositoryRoot, path: path)) otherwise (error) 'unread'
+		panic("{error.text()}")
+	end 'unread'
+end 'read'
+
+test 'the program of a spec test is the first Maxon block after its marker'
+	let text = "<!-- test: one -->\n```maxon\nfirst\n```\n<!-- test: two -->\nSome prose.\n```maxon\nsecond\n\nthird\n```\n```maxon\nfourth\n```\n"
+	if not specProgram(text, test: "two").holds("second\n\nthird\n") then panic("the program of two is not the first block after its marker")
+	if specProgram(text, test: "three").isSome() then panic("three has a program")
+end 'the program of a spec test is the first Maxon block after its marker'
+
+test 'every program of the sample is in the repository'
+	for source in corpusSources() 'corpus'
+		let at = try sys.pathOf(sys.inRoot(repositoryRoot, path: source)) otherwise panic("{source} is no path")
+		if not File.exists(at) and not Directory.isDirectory(at) then panic("the sample names {source}, which is not there")
+	end 'corpus'
+	for key in specTests() 'specs'
+		let parts = key.split(keySeparator)
+		let file = try parts.get(0) otherwise panic("{key} names no file")
+		let name = try parts.get(1) otherwise panic("{key} names no test")
+		if not specProgram(read("{specsDirectory}/{file}"), test: name).isSome() then panic("the sample names {key}, which {file} does not hold")
+	end 'specs'
+end 'every program of the sample is in the repository'
+
+function found(first String, second String) returns String
+	let differ = try differences("one", firstText: first, second: "other", secondText: second) otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+	return differ.joined(separator: "\n")
+end 'found'
+
+test 'two lists that agree name no output'
+	let list = "x64-windows\tmaxon-bin\tAA\nx64-linux\tmaxon-bin\tBB\n"
+	let said = found(list, second: list)
+	if said != "" then panic("equal lists differ: {said}")
+end 'two lists that agree name no output'
+
+test 'each output that the two lists do not agree on is named'
+	let one = "x64-windows\tmaxon-bin\tAA\nx64-linux\tmaxon-bin\tBB\nx64-windows\tspecs/a.md: t\tCC\n"
+	let other = "x64-windows\tmaxon-bin\tAA\nx64-linux\tmaxon-bin\tDD\narm64-linux\tmaxon-bin\tEE\n"
+	let said = found(one, second: other)
+	let want = "x64-linux maxon-bin: one BB, other DD\nx64-windows specs/a.md: t: built by one alone\narm64-linux maxon-bin: built by other alone"
+	if said != want then panic("the differences are \"{said}\"")
+end 'each output that the two lists do not agree on is named'
+
+function refusal(text String) returns String
+	_ = try differences("one", firstText: text, second: "other", secondText: text) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	panic("the list \"{text}\" was read")
+end 'refusal'
+
+test 'a list that holds no output, or a line that is none, is refused'
+	if not refusal("").contains("no output") then panic("an empty list: {refusal("")}")
+	if not refusal("x64-windows maxon-bin AA\n").contains("not a target, an output and a digest") then panic("a line with no column")
+	if not refusal("a\tb\tc\na\tb\tc\n").contains("twice") then panic("an output listed twice")
+end 'a list that holds no output, or a line that is none, is refused'
+
+test 'a directory without the lists names each host whose list is not there'
+	let dir = try sys.scratchDirectory("digests-test-") otherwise panic("no scratch directory")
+	try compare(repositoryRoot, dir: dir) otherwise (error) 'missing'
+		for host in listingHosts() 'hosts'
+			if not error.text().contains("no list of {host}") then panic("the missing list of {host} is not named: {error.text()}")
+		end 'hosts'
+		sys.removeTree(dir)
+		return
+	end 'missing'
+	panic("a directory with no list passed")
+end 'a directory without the lists names each host whose list is not there'

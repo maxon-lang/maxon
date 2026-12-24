@@ -39,6 +39,11 @@ let selfArgsCommand = "selfargs"
 
 let digestCommand = "digest"
 
+let compareDigestsCommand = "compare-digests"
+
+// listsFlag names the directory of the lists that compare-digests compares.
+let listsFlag = "--lists="
+
 let cacheCommand = "cache"
 
 let specsCommand = "specs"
@@ -84,6 +89,7 @@ function commandForms() returns StringArray
 	forms.push("{programCommand} <source> [<compiler>]")
 	forms.push("{selfArgsCommand} <compiler> <path> [flags]")
 	forms.push("{digestCommand} [--exclude=<file>] [--exclude-suffix=<suffix>] <path>...")
+	forms.push("{compareDigestsCommand} {listsFlag}<dir>")
 	forms.push("{cacheCommand} <compiler>")
 	forms.push("{specsCommand} --record [<file.md>...]")
 	forms.push("{specStepCommand} [--record] [--sanitize] [--names-scoped] <compiler>")
@@ -168,6 +174,8 @@ function main() returns ExitCode
 	// selfargs only prints arguments, between the builds of tools/scripts/build-from-seed.sh, whose outputs in bin/ (that gate itself, c1)
 	// it must leave where they are, and whose argument list must hold nothing else: it neither takes the lock nor cleans bin/.
 	if command == selfArgsCommand then return ended(ran(runRoot, command: command, args: fromLaunchDirectory(rest), table: table))
+	// The comparison reads two lists and builds nothing, so it too takes no lock and leaves bin/ as it is.
+	if command == compareDigestsCommand then return ended(ran(runRoot, command: command, args: fromLaunchDirectory(rest), table: table))
 	// A landing holds the machine's lock only while it runs a step of the gate, so that its fetches, rebases and pushes hold up no other gate.
 	if command == landCommand then return land.run(runRoot, args: fromLaunchDirectory(rest), table: table)
 	// The follow stands for days: it holds the lock only while it measures a commit, and leaves bin/ to the commands that take it.
@@ -269,7 +277,7 @@ let launchDirectoryVariable = "MAXON_LAUNCH_DIR"
 
 // launchDirectoryFlags are the flags whose paths are made absolute from the launch directory.
 function launchDirectoryFlags() returns StringArray
-	return ["--tree=", "--table=", "--message-file="]
+	return ["--tree=", "--table=", "--message-file=", listsFlag]
 end 'launchDirectoryFlags'
 
 // fromLaunchDirectory is the arguments with the paths of launchDirectoryFlags made absolute from the directory the gate was started
@@ -367,7 +375,12 @@ function runCommand(root String, command String, args StringArray, table hosts.T
 		end 'print'
 	end 'selfargs' else if command == digestCommand 'digest'
 		print("{try digest(root, args: args)}\n")
-	end 'digest' else if command == cacheCommand 'cache'
+	end 'digest' else if command == compareDigestsCommand 'compareDigests'
+		try requireArgs(args, count: 1)
+		let flag = try args.get(0) otherwise throw sys.fail(usage())
+		let dir = try flag.cutPrefix(listsFlag) otherwise throw sys.fail(usage())
+		try digests.compare(root, dir: dir)
+	end 'compareDigests' else if command == cacheCommand 'cache'
 		try requireArgs(args, count: 1)
 		try cachetest.run(root, compiler: try sys.absolute(root, path: try args.get(0) otherwise throw sys.fail(usage())))
 	end 'cache' else if command == dupesCommand or command == waitsCommand 'ledger'

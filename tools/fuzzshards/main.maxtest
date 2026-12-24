@@ -82,6 +82,51 @@ test 'the report of a seed of the scheduler lane runs to the command that replay
 	end 'seeds'
 end 'the report of a seed of the scheduler lane runs to the command that replays it'
 
+// fuzzSource is the fuzz command's own source, whose figures and line of counts tooFewAccepted repeats.
+function fuzzSource() returns String
+	let at = try FilePath.from("../../maxon-bin/driver/fuzz.maxon") otherwise panic("no path")
+	return try File.readText(at) otherwise panic("cannot read {at.path}")
+end 'fuzzSource'
+
+test 'the figures and lines that stand for a share are the ones of fuzz'
+	let source = fuzzSource()
+	if not source.contains("\nlet minProgramsForAcceptedShare = {minProgramsForAcceptedShare} as Count\n") then panic("fuzz judges the share from another count than {minProgramsForAcceptedShare}")
+	if not source.contains("\nlet minAcceptedDivisor = {minAcceptedDivisor} as Count\n") then panic("fuzz wants another share than 1 in {minAcceptedDivisor}")
+	if not source.contains("\"\{options.count\}{countedMark}\{tally.accepted\}{acceptedMark} ") then panic("fuzz's line of counts has another form")
+	if not source.contains("\{tally.failures\} failed\\n\")") then panic("fuzz's line of counts does not end with its failures")
+	for refusal in shareRefusals() 'refusals'
+		if not source.contains("print(\"{refusal}\{") then panic("fuzz says no rule over a share with \"{refusal}\"")
+	end 'refusals'
+end 'the figures and lines that stand for a share are the ones of fuzz'
+
+test 'a range whose shards each accept too few is judged whole'
+	let line = "note\n60 programs: 5 accepted and clean (0 of them with a nonzero exit code, 0 ran out of steps), 55 rejected by the checker [E1:55], 0 failed\nmore\n"
+	let found = acceptedIn(line)
+	if not found.isSome() or found.unwrap() != 5 then panic("the accepted programs of the line are not read")
+	if acceptedIn("no counts here\n").isSome() then panic("a log with no line of counts has some")
+	let refused = try acceptsTooFew(["--waits"], count: 120, logs: [line.clone(), line.clone()]) otherwise panic("not judged")
+	if not refused then panic("10 of 120 is not judged")
+	let accepted = try acceptsTooFew(["--waits"], count: 100, logs: [line.clone(), line.clone()]) otherwise panic("not judged")
+	if accepted then panic("10 of 100 is judged")
+	let small = try acceptsTooFew(["--waits"], count: 99, logs: [line.clone()]) otherwise panic("not judged")
+	if small then panic("a range fuzz does not judge is judged")
+	let uncounted = try acceptsTooFew(["--stacks"], count: 120, logs: ["120 seeds", "120 seeds"]) otherwise panic("not judged")
+	if uncounted then panic("a lane with no counts is judged")
+	let unread = try acceptsTooFew(["--waits"], count: 120, logs: [line.clone(), "nothing"]) otherwise 'refused'
+		return
+	end 'refused'
+	panic("a shard with no line of counts was judged: {unread}")
+end 'a range whose shards each accept too few is judged whole'
+
+test 'a shard fails by a share alone when it names no seed and no worker'
+	let counts = "60 programs: 59 accepted and clean (0 of them with a nonzero exit code, 0 ran out of steps), 1 rejected by the checker [E1:1], 0 failed"
+	let proved = "the analysis proved 1 of 90 accesses, fewer than 1 in 8: a run whose programs prove almost nothing tests no proof"
+	if not failedByShareAlone("{counts}\n{proved}\nrerun\n") then panic("a share is not read")
+	for log in ["{counts}\n", "{proved}\n", "{counts}\n{proved}\nfuzz: a worker ended before its first program: it died\n", "seed 7: a failure\n{counts}\n{proved}\n", "60 programs: 59 accepted and clean (...), 1 rejected by the checker [], 1 failed\n{proved}\n"] 'others'
+		if failedByShareAlone(log) then panic("read as a share alone: {log}")
+	end 'others'
+end 'a shard fails by a share alone when it names no seed and no worker'
+
 test 'a line of a slow seed names no failing seed'
 	if seedOfLine("seed 7: slow: the executable ran past its deadline of 10000 ms, and passed 3 times alone").isSome() then panic("a slow seed is read as a failing one")
 	let failed = seedOfLine("seed 7: slowly")

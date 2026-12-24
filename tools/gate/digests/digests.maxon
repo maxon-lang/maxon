@@ -1,0 +1,283 @@
+// The digests of what a host's compiler builds for the targets foreign to the Mac: maxon-bin, a few programs of tests/run and,
+// for x64-windows, the programs of a few spec tests. CI's cross jobs of the Mac and of x64 Linux each write a list, and `gate
+// compare-digests` fails where they differ (docs/COMPILER.md, "Continuous integration").
+
+let macHost = "arm64-macos"
+
+// listingHosts are the hosts whose lists are compared.
+export function listingHosts() returns StringArray
+	return [macHost, "x64-linux"]
+end 'listingHosts'
+
+// listName is the name of the list of the host, which its step writes in bin/.
+export function listName(host String) returns String
+	return "digests-{host}.txt"
+end 'listName'
+
+// workDirectory is where the sample is built. It and every path below it are spelled from the repository's root, so that both
+// hosts give the compiler the same arguments.
+export let workDirectory = "digests-work"
+
+// programName names every executable of the sample, since a Mach-O holds the name it was written under.
+let programName = "program"
+
+// windowsProgramSuffix is what the compiler ends an executable of Windows with.
+let windowsProgramSuffix = ".exe"
+
+// specProgramsTarget is the target that the programs of the spec tests are built for, the one whose spec tests no job of the Mac
+// compiles.
+let specProgramsTarget = "x64-windows"
+
+let specsDirectory = "specs"
+
+// keySeparator ends the file of a spec test's key, as a row of specs/passed.txt spells it.
+let keySeparator = ": "
+
+let testMarkerStart = "<!-- test: "
+
+let testMarkerEnd = " -->"
+
+let maxonFence = "```maxon"
+
+let fence = "```"
+
+let columnSeparator = "\t"
+
+let compilerSource = "maxon-bin"
+
+function corpusSources() returns StringArray
+	return [compilerSource, "tests/run/a-message-posted-to-a-generic-service-is-handled-once-or-dropped-once.maxon", "tests/run/async-a-function-whose-result-holds-a-borrow-gives-it-through-its-await.maxon", "tests/run/interface-values-in-every-position.maxon", "tests/run/map-and-list-errors.maxon"]
+end 'corpusSources'
+
+// specTests are spec tests of shapes that instruction selection, register allocation and the calling convention decide. Each
+// computes on values that the compiler does not know: a program that it folds to its exit code compares nothing.
+function specTests() returns StringArray
+	return ["wide-immediate-arithmetic.md: under-register-pressure", "register-fixed-registers.md: idiv-under-loop-pressure", "register-fixed-registers.md: six-div-results-live-across-the-call", "stack-arguments.md: every-argument-of-a-wide-call-is-distinct", "stack-arguments.md: a-spawn-passes-its-overflow-arguments-on-the-new-threads-stack", "float-compare-branch.md: float-cmp-materialized", "windows-wide-text.md: an-argument-from-a-wide-parent-arrives-as-utf8"]
+end 'specTests'
+
+// Source is what a build of the sample is given.
+union Source
+	path(path String)
+	specTest(key String)
+end 'Source'
+
+type Sample
+	export var target as String
+	export var source as Source
+
+	static function make(target String, consumes source Source) returns Sample
+		return Sample{target: target.clone(), source: source}
+	end 'make'
+
+	// name is the output's name in a list.
+	function name() returns String
+		return match self.source 'source'
+			path(path) gives path.clone()
+			specTest(key) gives "{specsDirectory}/{key}"
+		end 'source'
+	end 'name'
+end 'Sample'
+
+typealias Samples = Array with Sample
+
+// samples are the builds of one list, in its order.
+function samples(table hosts.Targets) returns Samples
+	var all = Samples.create(0)
+	for target in table.all 'targets'
+		if target == macHost then continue 'targets'
+		for path in corpusSources() 'corpus'
+			all.push(Sample.make(target, source: Source.path(path.clone())))
+		end 'corpus'
+		if target != specProgramsTarget then continue 'targets'
+		for key in specTests() 'specs'
+			all.push(Sample.make(target, source: Source.specTest(key.clone())))
+		end 'specs'
+	end 'targets'
+	return all
+end 'samples'
+
+// specProgram is the program of the test in the text of a spec file, the first Maxon block after its marker, or none where the
+// file holds no such test.
+function specProgram(text String, test String) returns Option with String
+	var marked = false
+	var inBlock = false
+	var program = ""
+	for line in text.split("\n") 'lines'
+		if inBlock 'block'
+			if line == fence then return Option.some(program.clone())
+			program = "{program}{line}\n"
+			continue 'lines'
+		end 'block'
+		if line.startsWith(testMarkerStart) then marked = line == "{testMarkerStart}{test}{testMarkerEnd}"
+		if marked and line == maxonFence then inBlock = true
+	end 'lines'
+	return Option.none
+end 'specProgram'
+
+// specSource writes the program of the spec test of the key into dir, a path from the repository's root, and gives its path.
+function specSource(root String, key String, dir String) returns String throws sys.Failure
+	let parts = key.split(keySeparator)
+	let file = try parts.get(0) otherwise panic("gate: a key of a spec test names no file")
+	let test = try parts.get(1) otherwise panic("gate: a key of a spec test names no test")
+	let spec = "{specsDirectory}/{file}"
+	let text = try sys.readText(sys.inRoot(root, path: spec))
+	var program = ""
+	match specProgram(text, test: test) 'found'
+		some(found) then program = found.clone()
+		none then throw sys.fail("digests: {spec} has no test {test} with a Maxon block; name another in tools/gate/digests")
+	end 'found'
+	let source = "{dir}/{programName}.maxon"
+	try sys.writeText(sys.inRoot(root, path: source), text: program)
+	return source
+end 'specSource'
+
+function digestOfFile(path String) returns String throws sys.Failure
+	var digest = Digest.create(HashAlgorithm.sha256)
+	digest.update(try sys.readBytes(path))
+	return Hex.encode(digest.finalize()).toUpper()
+end 'digestOfFile'
+
+// Built is the line of a list that a build gave, or why it gave none.
+union Built
+	line(text String)
+	failed(why String)
+end 'Built'
+
+// built builds the sample in dir with the compiler and gives the digest of its executable.
+function built(root String, compiler String, sample Sample, dir String) returns String throws sys.Failure
+	let out = "{dir}/out"
+	try sys.makeDirectories(sys.inRoot(root, path: out))
+	var source = ""
+	match sample.source 'source'
+		path(path) then source = path.clone()
+		specTest(key) then source = try specSource(root, key: key, dir: dir)
+	end 'source'
+	var args = StringArray.create(0)
+	args.push(source.clone())
+	args.push("--target={sample.target}")
+	args.push(hosts.noDebugInfoFlag.clone())
+	let program = "{out}/{programName}"
+	_ = try compilers.checked(root, env: compilers.cacheOffEnvironment(), name: compiler, args: try compilers.buildArgs(root, compiler: compiler, path: program, args: args))
+	var written = sys.inRoot(root, path: program)
+	if not File.exists(try sys.pathOf(written)) then written = "{written}{windowsProgramSuffix}"
+	return try digestOfFile(written)
+end 'built'
+
+function outcomeOf(root String, compiler String, sample Sample, dir String) returns Built
+	let digest = try built(root, compiler: compiler, sample: sample, dir: dir) otherwise (error) 'failed'
+		return Built.failed("{sample.target} {sample.name()}: {error.text()}")
+	end 'failed'
+	return Built.line("{sample.target}{columnSeparator}{sample.name()}{columnSeparator}{digest}")
+end 'outcomeOf'
+
+typealias Outcomes = Array with Built
+
+// writeList builds the sample with the compiler and writes the list of the host in bin/. A build that fails leaves no list and
+// the work directory, which the failure's commands name.
+export function writeList(root String, compiler String, host String, table hosts.Targets) throws sys.Failure
+	let list = FilePath.joinedSpelling(compilers.binDirectory, name: listName(host))
+	sys.remove(sys.inRoot(root, path: list))
+	let work = FilePath.joinedSpelling(compilers.binDirectory, name: workDirectory)
+	sys.removeTree(sys.inRoot(root, path: work))
+	var large = Samples.create(0)
+	var small = Samples.create(0)
+	for sample in samples(table) 'samples'
+		if sample.name() == compilerSource 'compilerBuild'
+			large.push(sample.clone())
+			continue 'samples'
+		end 'compilerBuild'
+		small.push(sample.clone())
+	end 'samples'
+	// A program is a small compile of its own, so they run at once, each writing into its own element.
+	var outcomes = Outcomes.filled(small.count(), value: Built.failed(""))
+	parallel (i, outcome) in outcomes.enumerated() 'programs'
+		let sample = try small.get(i) otherwise panic("gate: an outcome has no sample")
+		outcome = outcomeOf(root, compiler: compiler, sample: sample, dir: "{work}/{i}")
+	end 'programs'
+	// A build of the compiler takes gigabytes and runs on every processor, so those run one at a time.
+	for (i, sample) in large.enumerated() 'compilerBuilds'
+		outcomes.push(outcomeOf(root, compiler: compiler, sample: sample, dir: "{work}/{compilerSource}-{i}"))
+	end 'compilerBuilds'
+	var lines = StringArray.create(0)
+	var failures = StringArray.create(0)
+	for outcome in outcomes 'outcomes'
+		match outcome 'outcome'
+			line(text) then lines.push(text.clone())
+			failed(why) then failures.push(why.clone())
+		end 'outcome'
+	end 'outcomes'
+	if failures.count() > 0 then throw sys.fail(failures.joined(separator: "\n"))
+	try sys.writeText(sys.inRoot(root, path: list), text: "{lines.joined(separator: "\n")}\n")
+	sys.removeTree(sys.inRoot(root, path: work))
+	print("digests: {lines.count()} executables in {list}\n")
+end 'writeList'
+
+typealias Digests = Map with String, String
+
+// Listed is a list as read: its outputs in order and the digest of each.
+type Listed
+	export var outputs as StringArray
+	export var digests as Digests
+
+	static function of(text String) returns Listed throws sys.Failure
+		var outputs = StringArray.create(0)
+		var digests = Digests.create()
+		for line in text.split("\n") 'lines'
+			if line == "" then continue 'lines'
+			let columns = line.split(columnSeparator)
+			if columns.count() != 3 then throw sys.fail("digests: a line of a list is not a target, an output and a digest: {line}")
+			let output = "{columns.get(0)} {columns.get(1)}"
+			let digest = columns.get(2)
+			if digests.contains(output) then throw sys.fail("digests: a list holds {output} twice")
+			outputs.push(output.clone())
+			digests.upsert(output.clone(), value: digest.clone())
+		end 'lines'
+		if outputs.count() == 0 then throw sys.fail("digests: a list holds no output")
+		return Listed{outputs: outputs, digests: digests}
+	end 'of'
+end 'Listed'
+
+// differences names each output on which the two lists, each of the host of its name, do not agree.
+function differences(first String, firstText String, second String, secondText String) returns StringArray throws sys.Failure
+	let one = try Listed.of(firstText)
+	let other = try Listed.of(secondText)
+	var found = StringArray.create(0)
+	for output in one.outputs 'first'
+		let digest = try one.digests.get(output) otherwise panic("gate: a listed output has no digest")
+		if not other.digests.contains(output) 'absent'
+			found.push("{output}: built by {first} alone")
+			continue 'first'
+		end 'absent'
+		let theirs = try other.digests.get(output) otherwise panic("gate: a listed output has no digest")
+		if digest != theirs then found.push("{output}: {first} {digest}, {second} {theirs}")
+	end 'first'
+	for output in other.outputs 'second'
+		if not one.digests.contains(output) then found.push("{output}: built by {second} alone")
+	end 'second'
+	return found
+end 'differences'
+
+// compare compares the lists of the listing hosts in dir, absolute or from the repository's root, and fails naming each output
+// that differs, or each list that is not there.
+export function compare(root String, dir String) throws sys.Failure
+	let listing = listingHosts()
+	var texts = StringArray.create(0)
+	var missing = StringArray.create(0)
+	for host in listing 'hosts'
+		let path = FilePath.joinedSpelling(try sys.absolute(root, path: dir), name: listName(host))
+		if not File.exists(try sys.pathOf(path)) 'absent'
+			missing.push("compare-digests: no list of {host}: {path} is not there, which the cross job of that host writes")
+			continue 'hosts'
+		end 'absent'
+		texts.push(try sys.readText(path))
+	end 'hosts'
+	if missing.count() > 0 then throw sys.fail(missing.joined(separator: "\n"))
+	let first = try listing.get(0) otherwise panic("gate: two hosts list")
+	let second = try listing.get(1) otherwise panic("gate: two hosts list")
+	let firstText = try texts.get(0) otherwise panic("gate: each host has its list")
+	let secondText = try texts.get(1) otherwise panic("gate: each host has its list")
+	let found = try differences(first, firstText: firstText, second: second, secondText: secondText)
+	if found.count() > 0 then throw sys.fail("compare-digests: the compiler hosted on {first} and on {second} build different bytes from the same sources:\n{found.joined(separator: "\n")}")
+	let count = (try Listed.of(firstText)).outputs.count()
+	print("compare-digests: {count} executables are the same from {first} and {second}\n")
+end 'compare'

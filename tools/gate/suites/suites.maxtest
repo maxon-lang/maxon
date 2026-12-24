@@ -147,12 +147,16 @@ test 'the parts of the gate are the whole of it'
 			end 'parts'
 			if runBy != 1 then panic("{h.target}: the lane {lane} is run by {runBy} parts")
 		end 'lanes'
-		if inPart(suite, part: partFuzz).joined(separator: ",") != "fuzz,fuzz proofs,fuzz services,fuzz waits,fuzz ownership,fuzz modules,fuzz splits,fuzz brands,fuzz mutants,fuzz concurrent,fuzz scheduler,fuzz stacks" then panic("{h.target}: the fuzz part is {inPart(suite, part: partFuzz).joined(separator: ",")}")
+		var wantFuzz = ["fuzz", "fuzz proofs", "fuzz services", "fuzz waits", "fuzz ownership", "fuzz modules", "fuzz splits", "fuzz brands", "fuzz mutants", "fuzz concurrent"]
+		if h.target == x64LinuxTarget then wantFuzz.push(schedulerFuzzStep.clone())
+		wantFuzz.push("fuzz stacks")
+		if inPart(suite, part: partFuzz) != wantFuzz then panic("{h.target}: the fuzz part is {inPart(suite, part: partFuzz).joined(separator: ",")}")
 		if h.crossBuilt() then continue 'hosts'
 		var wantCross = StringArray.create(0)
 		for t in foreignTargets(h) 'foreign'
 			wantCross.push("compiles for {t}")
 		end 'foreign'
+		if digests.listingHosts().contains(h.target) then wantCross.push(crossDigestsStep.clone())
 		for t in h.table.all 'library'
 			wantCross.push("{stdlibCompilesStep}{t}")
 		end 'library'
@@ -340,6 +344,12 @@ test 'the matchers read the lines of a dump'
 	if addresses.rip != "0x00007ff6a0" or addresses.base != "0x00007ff000" or faultAddresses("none").isSome() or faultAddresses("at rip=0x7ff6a0\n").isSome() then panic("the fault addresses are misread")
 	if textRva("ImageTextRva = 4096\n").unwrap() != 4096 or hexText(4112) != "0x1010" then panic("the offsets are misread")
 end 'the matchers read the lines of a dump'
+
+test 'the plain fuzz lane runs as many programs as fuzz does unasked'
+	let at = try FilePath.from(FilePath.joinedSpelling(repositoryRoot, name: "maxon-bin/driver/fuzz.maxon")) otherwise panic("no path")
+	let source = try File.readText(at) otherwise panic("cannot read {at.path}")
+	if not source.contains("\nlet defaultGeneratedPrograms = {plainSeeds} as Count\n") then panic("fuzz runs another count than {plainSeeds} unasked")
+end 'the plain fuzz lane runs as many programs as fuzz does unasked'
 
 test 'a time is written with its tenth'
 	if secondsText(1250000000) != "    1.3 s" or secondsText(0) != "    0.0 s" or secondsText(61040000000) != "   61.0 s" then panic("{secondsText(1250000000)}")

@@ -56,7 +56,7 @@ check_fresh_clone() {
 	done
 
 	actual="$("$matrix" "${args[@]}")"
-	expected="$("$matrix" list target,runner native | awk -F '\t' '{printf "%s{\"target\":\"%s\",\"runner\":\"%s\"}", NR == 1 ? "" : ",", $1, $2}')"
+	expected="$("$matrix" list target,runner native | awk -F '\t' '{printf "%s{\"target\":\"%s\",\"runner\":\"%s\"}", (NR == 1 ? "" : ","), $1, $2}')"
 	[ "$actual" = "{\"include\":[$expected]}" ] || fail "fresh-clone must run once per native row: $actual (expected $expected)"
 }
 

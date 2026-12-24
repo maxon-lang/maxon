@@ -1549,6 +1549,63 @@ test 'a test of the runtime and the runtime compiled alone keep one unit of it u
 	made.ended()
 end 'a test of the runtime and the runtime compiled alone keep one unit of it under their one key'
 
+// loweredByRuntimeTest compiles the test of the runtime at file as a test of the run corpus is compiled and is the count of the
+// modules that the compile lowered: its own, and the runtime's unless the run's cache held it.
+function loweredByRuntimeTest(made TestDirectory, file String, corpus CorpusOptions) returns Count
+	let metrics = made.root.join("metrics.tsv")
+	try File.writeText(metrics, content: "") otherwise panic("the metrics cannot be emptied")
+	var options = runtimeTestOptions(corpus.base, expect: Expectation.new(), corpus: corpus)
+	options.metrics = metrics.path.clone()
+	var errs = diag.ErrorList.create(0)
+	_ = compileRuntimeTest(file, output: stagedExecutable(made.path, name: "runtime-test", target: corpus.target), options: options, errs: errs)
+	if errs.count() > 0 then panic("the test of the runtime is refused: {joinErrors(errs)}")
+	settledStore(options.store)
+	return loweredIn(metrics)
+end 'loweredByRuntimeTest'
+
+test 'the tests of the runtime of a corpus run read one unit of it, and miss it where an option or a source of the runtime changes'
+	var made = TestDirectory.make("cache-corpus-runtime", of: "layered")
+	let linked = linkOnlyOptions(made, name: "unused")
+	var corpus = CorpusOptions.new(linked.blank())
+	corpus.runCache = made.madeBelow("run-cache")
+	let tests = [made.root.join("one.maxon"), made.root.join("two.maxon")]
+	for i in 0 upto tests.count() 'written'
+		let file = tests.get(i)
+		try File.writeText(file, content: "function main() returns ExitCode\n\treturn {i}\nend 'main'\n") otherwise panic("the test of the runtime cannot be written")
+	end 'written'
+	let one = tests.get(0).path.clone()
+	let two = tests.get(1).path.clone()
+	var faults = ast.StringList.create(0)
+	let first = loweredByRuntimeTest(made, file: one, corpus: corpus)
+	if first < 2 then faults.push("the first test lowered {first} modules, not the runtime and itself")
+	let second = loweredByRuntimeTest(made, file: two, corpus: corpus)
+	if second != 1 then faults.push("the second test lowered {second} modules, not itself alone")
+	var verifying = corpus.clone()
+	verifying.verifiesIr = true
+	let verified = loweredByRuntimeTest(made, file: two, corpus: verifying)
+	if verified < 2 then faults.push("a test compiled with --verify-ir read a runtime that was not verified")
+	var described = corpus.clone()
+	described.base.debugInfo = true
+	let withDebugInfo = loweredByRuntimeTest(made, file: two, corpus: described)
+	if withDebugInfo < 2 then faults.push("a test compiled with --debug-info read a runtime compiled without it")
+	var foreign = corpus.clone()
+	foreign.target = otherTarget()
+	let forOther = loweredByRuntimeTest(made, file: two, corpus: foreign)
+	if forOther < 2 then faults.push("a test compiled for {foreign.target.name()} read the runtime of the host")
+	let runtime = made.root.join(project.runtimeDirName).join("cache.maxon")
+	let source = try File.readText(runtime) otherwise panic("the cache test runtime cannot be read")
+	let edited = source.replace("\treturn 0\n", with: "\treturn 1\n")
+	if edited == source then panic("the cache test runtime holds nothing to edit")
+	try File.writeText(runtime, content: edited) otherwise panic("the cache test runtime cannot be edited")
+	let afterEdit = loweredByRuntimeTest(made, file: two, corpus: corpus)
+	if afterEdit < 2 then faults.push("a test compiled after an edit of the runtime read the runtime from before it")
+	var uncached = corpus.clone()
+	uncached.runCache = ""
+	if runtimeTestOptions(uncached.base, expect: Expectation.new(), corpus: uncached).cacheDir != "" then faults.push("a run with no cache compiles a test of the runtime with one")
+	made.ended()
+	if not faults.isEmpty() then panic("{faults.joined(separator: "\n")}")
+end 'the tests of the runtime of a corpus run read one unit of it, and miss it where an option or a source of the runtime changes'
+
 test 'an edit of which parameter a function returns a place of is read by the module that calls it'
 	var made = TestDirectory.make("cache-lent", of: "layered")
 	let options = cachedOptions(made, name: "cache")

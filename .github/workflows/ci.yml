@@ -226,6 +226,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y valgrind
       - *gate-unix
+      # The cross job of a host whose builds for other targets are compared writes their digests (the gate's step `cross digests`);
+      # no other job has the file.
+      - name: Keep the digests of the builds for other targets
+        if: contains(matrix.part, 'cross') && runner.os != 'Windows'
+        uses: actions/upload-artifact@v6
+        with:
+          name: cross-digests-${{ matrix.target }}
+          path: bin/digests-*.txt
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
       - *windows-crash-dumps
       # GitHub's Windows images carry no App Installer, whose winget alias is the packaged (MSIX) program that
       # tests/runtime/a-packaged-program-starts-attached-and-detached.maxon starts, and fails without: the corpus, of the part run.
@@ -253,6 +264,23 @@ jobs:
       - *gate-windows
       - *windows-crash-dumps-upload
       - *extension-suite
+
+  # The digests of what two hosts' compilers build for the same targets from the same sources must be equal. A lane that failed,
+  # or that never got a runner, skips this job, so that its own conclusion alone decides the verdict; a list that is missing
+  # though every lane passed fails it.
+  cross-digests:
+    needs: gate-parts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: cross-digests-*
+          path: cross-digests
+          merge-multiple: true
+      - name: Compare the digests of the builds for other targets
+        run: ./tools/gate.sh compare-digests --lists=cross-digests
 
   # What a developer does with a clone: the release that tools/scripts/release-tag names (the one the gate compiles maxon.maxtasks
   # with, which a release cut moves) is installed, the repository is cloned (with no git setting of the job's
@@ -345,7 +373,7 @@ jobs:
   # that was replaced while it waited ran no job, this one included, and an undecided one says nothing about main.
   verdict:
     if: always()
-    needs: [lanes, scripts, gate-main, gate-parts, fresh-clone, cross-built-compiler, cross-built-lanes]
+    needs: [lanes, scripts, gate-main, gate-parts, cross-digests, fresh-clone, cross-built-compiler, cross-built-lanes]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

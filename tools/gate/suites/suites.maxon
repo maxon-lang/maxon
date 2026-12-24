@@ -15,6 +15,9 @@
 // run with the machine's: a bug of the runtime's memory ordering showed only at four workers, so the counts reach past two.
 export let behaviourWorkers = "1,2,4"
 
+// plainSeeds is how many programs of the plain generator the gate runs, fuzz's own default, which a test holds it to.
+let plainSeeds = "300"
+
 // proofSeeds is how many programs of the proof generator the gate runs, which is what fits in half a minute and is far more
 // than the few that find a hole in a proof the generator is aimed at (the closure that changes an index, a count effect).
 let proofSeeds = "180"
@@ -393,6 +396,7 @@ union Work
 	corpus
 	behaviours
 	compilesFor(target String)
+	crossDigests
 	stdlibCompilesFor(target String)
 	selftestOn(target String)
 	corpusOn(target String)
@@ -469,6 +473,7 @@ export type Step
 			specsUnshared or
 			behaviours or
 			compilesFor or
+			crossDigests or
 			stdlibCompilesFor or
 			corpusCompilesForWasm gives Needs.create(0)
 		end 'work'
@@ -571,7 +576,7 @@ export type Suite
 		all.push(Step.make("fuzz concurrent", lane: fuzzLane, work: Work.fuzzConcurrent))
 		// The runtime's scheduler, run on the machine model under a search of each seed: no park or wake of it is lost, and no
 		// stack is run twice.
-		all.push(Step.make(schedulerFuzzStep, lane: fuzzLane, work: Work.fuzzScheduler))
+		if runsSchedulerFuzz(host.target) then all.push(Step.make(schedulerFuzzStep, lane: fuzzLane, work: Work.fuzzScheduler))
 		// A program of the stacks generator carries the truth of its run, and its executable must run as that truth says: what it
 		// prints, how it ends and the names of the failing thread's calls.
 		all.push(Step.make("fuzz stacks", lane: fuzzLane, work: Work.fuzzStacks))
@@ -595,6 +600,7 @@ export type Suite
 		for t in foreignTargets(host) 'foreign'
 			all.push(Step.make("compiles for {t}", lane: crossLane, work: Work.compilesFor(t.clone())))
 		end 'foreign'
+		if digests.listingHosts().contains(host.target) then all.push(Step.make(crossDigestsStep, lane: crossLane, work: Work.crossDigests))
 		// A program compiles only the library functions it reaches, so this is what carries every function of the standard
 		// library and of its files of tests, and every instance of a generic that they make, through code generation, for every
 		// target: a branch of the library or of its tests that only some targets compile meets them here, and the focused gate
@@ -666,18 +672,18 @@ export type Suite
 			duplicationLedger then try dupes.check(root, compiler: compiler, env: env, change: change)
 			waitsLedger then try waits.check(root, compiler: compiler, env: env)
 			growsLinearly then try scale.requireLinearGrowth(root, compiler: compiler, table: host.table)
-			fuzz then try self.compile(words("fuzz"))
-			fuzzProofs then try self.compile(words("fuzz --proofs --native --count={proofSeeds}"))
+			fuzz then try self.fuzzSharded(StringArray.create(0), count: plainSeeds)
+			fuzzProofs then try self.fuzzSharded(words("--proofs --native"), count: proofSeeds)
 			fuzzServices then try self.compile(words("fuzz --services --count={serviceGraphs}"))
-			fuzzWaits then try self.compile(words("fuzz --waits --count={waitSeeds}"))
-			fuzzOwnership then try self.compile(words("fuzz --ownership --native --sanitize --count={ownershipSeeds} --awaited={ownershipAwaited}"))
-			fuzzModules then try self.compile(words("fuzz --modules --native --count={moduleSeeds}"))
+			fuzzWaits then try self.fuzzSharded(words("--waits"), count: waitSeeds)
+			fuzzOwnership then try self.fuzzSharded(words("--ownership --native --sanitize --awaited={ownershipAwaited}"), count: ownershipSeeds)
+			fuzzModules then try self.fuzzSharded(words("--modules --native"), count: moduleSeeds)
 			fuzzSplits then try self.compile(words("fuzz --splits --seed={splitFirstSeed} --count={splitSeeds}"))
-			fuzzBrands then try self.compile(words("fuzz --brands --count={brandSeeds}"))
-			fuzzMutants then try self.compile(words("fuzz --mutants --count={mutantSeeds}"))
-			fuzzConcurrent then try self.compile(words("fuzz --concurrent --native --count={concurrentSeeds}"))
+			fuzzBrands then try self.fuzzSharded(words("--brands"), count: brandSeeds)
+			fuzzMutants then try self.fuzzSharded(words("--mutants"), count: mutantSeeds)
+			fuzzConcurrent then try self.fuzzSharded(words("--concurrent --native"), count: concurrentSeeds)
 			fuzzScheduler then try self.compile(words("fuzz --scheduler --count={schedulerSeeds}"))
-			fuzzStacks then try self.compile(words("fuzz --stacks --count={stacksSeeds}"))
+			fuzzStacks then try self.fuzzSharded(words("--stacks"), count: stacksSeeds)
 			benchmarksCompile then try self.benchmarksCompile()
 			examples then try compileExamples(self)
 			sitePages then try checkSitePages(root, website: tools.declared(Need.website).directory(), node: tools.declared(Need.node).program(host))
@@ -691,6 +697,7 @@ export type Suite
 			corpus then try self.corpusKeeping(corpusStepArgs(self.host), target: "")
 			behaviours then try self.behaviours("")
 			compilesFor(t) then try self.compilesFor(t)
+			crossDigests then try digests.writeList(root, compiler: compiler, host: host.target, table: host.table)
 			stdlibCompilesFor(t) then try self.compileLibraryFor(t)
 			selftestOn(t) then try self.otherSelftest(t)
 			corpusOn(t) then try self.otherCorpus(t)
@@ -715,6 +722,22 @@ export type Suite
 	function quiet(name String, args StringArray) throws sys.Failure
 		_ = try sys.capture(root, env: env, name: name, args: args)
 	end 'quiet'
+
+	// fuzzSharded runs `fuzz` with the flags over the count of seeds from the first, in a process for each of the machine's
+	// processors (tools/fuzzshards), and keeps the directory of their output where a seed failed. It is for a lane whose one
+	// process leaves the others idle.
+	export function fuzzSharded(flags StringArray, count String) throws sys.Failure
+		let sharder = try programs.program(root, compiler: compiler, source: programs.fuzzShardsSource)
+		let out = try sys.temporaryDirectory("gate-fuzz.")
+		var args = [compiler.clone(), "1", count.clone()]
+		args.append(flags.clone())
+		var sharded = env.clone()
+		sharded.upsert("FUZZ_OUT", value: out.clone())
+		// The report to a step's summary of CI is the nightly's.
+		sharded.upsert("GITHUB_STEP_SUMMARY", value: "")
+		_ = try compilers.checked(root, env: sharded, name: sharder, args: args)
+		sys.removeTree(out)
+	end 'fuzzSharded'
 
 	// compile runs the compiler as quiet does.
 	export function compile(args StringArray) throws sys.Failure

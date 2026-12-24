@@ -835,9 +835,12 @@ type CorpusOptions
 	var scheduled as ScheduledDir
 	// worker is the file of commandline.corpusWorkerFlag, which makes the run the worker of another (workers.maxon).
 	var worker as Option with String
+	// runCache is the build cache of the run's scratch (Scratch.buildCache), which the tests of the runtime are compiled
+	// with, each of them compiling the runtime; "" where the run has none.
+	var runCache as String
 
 	static function new(consumes base Options) returns CorpusOptions
-		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, sanitizes: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none}
+		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, sanitizes: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none, runCache: ""}
 	end 'new'
 
 	// takeRunner makes the runner of the run's choice (madeRunner), in the run's own directory dir, on the runtime that the run's
@@ -1135,11 +1138,12 @@ function refusalOfRole(dir String, role DirectoryRole) returns Option with Strin
 	end 'role'
 end 'refusalOfRole'
 
-// filesWithin is the files of a corpus that are within the directory dir, in their order.
-function filesWithin(files ast.StringList, dir String) returns ast.StringList
+// filesWithin is the files of a corpus that are within the directory dir, in their order. places holds what the file system
+// said of them, so that a run that is given many directories asks once of each file.
+function filesWithin(files ast.StringList, dir String, mutates places project.Places) returns ast.StringList
 	var kept = ast.StringList.create(0)
 	for i in 0 upto files.count() 'each'
-		if project.placeBelow(files.get(i), dir: dir).isSome() then kept.push(files.get(i).clone())
+		if places.placeBelow(files.get(i), dir: dir).isSome() then kept.push(files.get(i).clone())
 	end 'each'
 	return kept
 end 'filesWithin'
@@ -1192,9 +1196,10 @@ type CorpusCollection
 	var roots as ast.StringList
 	var files as FileLists
 	var roles as DirectoryRolesByPlace
+	var places as project.Places
 
 	static function new() returns CorpusCollection
-		return CorpusCollection{taken: ast.StringList.create(0), rootOf: CorpusRoots.new(), named: TestSet.new(), roots: ast.StringList.create(0), files: FileLists.create(0), roles: DirectoryRolesByPlace.new()}
+		return CorpusCollection{taken: ast.StringList.create(0), rootOf: CorpusRoots.new(), named: TestSet.new(), roots: ast.StringList.create(0), files: FileLists.create(0), roles: DirectoryRolesByPlace.new(), places: project.Places.new()}
 	end 'new'
 
 	// roleOf is directoryRole of dir in the corpus at root, which lists dir and the directories above it below root.
@@ -1209,11 +1214,11 @@ type CorpusCollection
 	// within is the files of the corpus at root that are within the directory dir, in their order.
 	function within(mutates self, root String, dir String, mutates errs diag.ErrorList) returns ast.StringList
 		for i in 0 upto roots.count() 'known'
-			if roots.get(i) == root then return filesWithin(try files.get(i) otherwise panic("CorpusCollection: a root with no files"), dir: dir)
+			if roots.get(i) == root then return filesWithin(try files.get(i) otherwise panic("CorpusCollection: a root with no files"), dir: dir, places: places)
 		end 'known'
 		var collected = corpusProgramsOf(root, root: root, includesBenchmarks: false, errs: errs)
 		collected.sort()
-		let kept = filesWithin(collected, dir: dir)
+		let kept = filesWithin(collected, dir: dir, places: places)
 		roots.push(root.clone())
 		files.push(collected)
 		return kept
@@ -1340,7 +1345,10 @@ function superviseCorpus(options CorpusOptions) returns ExitCode throws ast.Outp
 		runs then break
 	end 'scheduled'
 	if unready.isSome() then return refusedCorpus(unready.unwrap())
-	let code = supervised(TestRun.corpus(options), runScratch: try corpusScratch(options), pins: options.pins, commandLine: options.base.commandLine)
+	let runScratch = try corpusScratch(options)
+	var settings = WorkerSettings.create(0)
+	tellRunCache(runScratch, settings: settings)
+	let code = supervised(TestRun.corpus(options, settings: settings), runScratch: runScratch, pins: options.pins, commandLine: options.base.commandLine)
 	let unrecorded = writeScheduledRecord(options)
 	if unrecorded.isSome() then return refusedCorpus(unrecorded.unwrap())
 	return code
@@ -1365,6 +1373,7 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 	var corpus = options.clone()
 	let runScratch = try corpusScratch(options)
 	corpus.takeRunner(shared, dir: runScratch.directory)
+	corpus.runCache = toldRunCache(told)
 	corpus.honours = try probedHonours(corpus, jobs: selected, shared: shared)
 	let unready = takeScheduled(corpus, jobs: selected, wholeRun: wholeRun)
 	if unready.isSome() 'refused'
@@ -1577,10 +1586,7 @@ function stageProgram(runtimes RunRuntimes, job CorpusJob, index Count, exe Stri
 	var compiled as CompiledProgram
 	let onLibrary = options.comparesDebugInfo and compilesOnSharedLibrary(job.expect)
 	if job.expect.runtimeTier 'runtimeTier'
-		var runtimeOptions = interpretedTestOptions(runtimes.shared.blankOptions())
-		runtimeOptions.target = options.target.clone()
-		runtimeOptions.verifyIr = options.verifiesIr
-		runtimeOptions.keepsIrText = holdsIrClaims(job.expect, target: options.target)
+		let runtimeOptions = runtimeTestOptions(runtimes.shared.blankOptions(), expect: job.expect, corpus: options)
 		compiled = compileRuntimeTest(job.file, output: exe, options: runtimeOptions, errs: errs)
 		diag.sortErrors(errs)
 	end 'runtimeTier' else 'program'
@@ -1592,6 +1598,18 @@ function stageProgram(runtimes RunRuntimes, job CorpusJob, index Count, exe Stri
 	end 'compares'
 	return checkTest(job.expect, file: job.file, compiled: compiled, errs: errs, index: index, serial: job.serial, exe: exe, options: options)
 end 'stageProgram'
+
+// runtimeTestOptions are the options that a test of the runtime of the run corpus is compiled with, from given, a compile's
+// blank options.
+function runtimeTestOptions(given Options, expect Expectation, corpus CorpusOptions) returns Options
+	var options = testOptions(given)
+	options.target = corpus.target.clone()
+	options.verifyIr = corpus.verifiesIr
+	options.keepsIrText = holdsIrClaims(expect, target: corpus.target)
+	// What a compile keeps decides whether it uses the cache at all (usesBuildCache), so this follows the options above.
+	if corpus.runCache != "" then takeCache(options, dir: corpus.runCache, compiler: compilerIdentity())
+	return options
+end 'runtimeTestOptions'
 
 // compilesOnSharedLibrary is whether a program of the corpus can be compiled on the run's library, and so be compared: not a
 // test of the runtime, nor one of the library, which is staged in a module of it, nor a program whose claims read the IR of the

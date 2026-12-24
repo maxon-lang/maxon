@@ -6,6 +6,22 @@ let corpusCaseWord = "case"
 
 let presentWord = "present"
 
+// What a worker of a run of tests is told of the build cache of the run's compiles (WorkerSelection.setting), where it has one.
+let cacheDirectorySetting = "cache"
+
+// tellRunCache adds to settings the build cache of the run's compiles, in the scratch of the run that supervises the workers,
+// so that they share it.
+function tellRunCache(run Scratch, mutates settings WorkerSettings)
+	let cache = run.buildCache()
+	if cache != "" then settings.push(WorkerSetting.make(cacheDirectorySetting.clone(), value: cache.clone()))
+end 'tellRunCache'
+
+// toldRunCache is the build cache that the run told its worker of, or "" where it has none.
+function toldRunCache(told WorkerSelection) returns String
+	let cached = told.setting(cacheDirectorySetting)
+	return cached.unwrap() if cached.isSome() else ""
+end 'toldRunCache'
+
 // TestRun is such a run, as its supervisor takes it: its cases as the first worker lists them, of each of which the run knows
 // what it prints, and the ledger that takes their results into the run's tally.
 type TestRun implements SupervisedRun
@@ -21,11 +37,11 @@ type TestRun implements SupervisedRun
 	var pins as HashPins
 	var paths as ast.StringList
 
-	static function corpus(options CorpusOptions) returns TestRun
+	static function corpus(options CorpusOptions, consumes settings WorkerSettings) returns TestRun
 		var tally = CorpusTally.make(0, slowest: options.slowest, copies: options.copies, pins: options.pins.clone())
 		tally.compilerRerun = rerunWords(options.base.commandLine, command: commandline.corpusCommandName, dropped: [commandline.scheduledDirFlag])
 		tally.runsForeignTarget = options.target.name() != hostTarget().name()
-		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: WorkerSettings.create(0), rerun: StringArray.create(0), pins: options.pins.clone(), paths: ast.StringList.create(0)}
+		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: settings, rerun: StringArray.create(0), pins: options.pins.clone(), paths: ast.StringList.create(0)}
 	end 'corpus'
 
 	static function specs(consumes tally SpecRun, consumes settings WorkerSettings, consumes rerun StringArray, pins HashPins) returns TestRun

@@ -1,6 +1,6 @@
 // fuzzshards runs `fuzz` over a range of seeds in parallel processes, one shard of the range each, and reports the lowest
-// failing seed: the nightly fuzz workflow (.github/workflows/nightly-fuzz.yml) runs it, and it runs the same anywhere the
-// compiler runs.
+// failing seed: the gate (tools/gate/suites) and the nightly fuzz workflow (.github/workflows/nightly-fuzz.yml) run it, and it
+// runs the same anywhere the compiler runs.
 //
 //	fuzzshards <compiler> <first seed> <count> [fuzz flag]...
 //
@@ -30,9 +30,37 @@ let summaryVariable = "GITHUB_STEP_SUMMARY"
 
 let commitVariable = "GITHUB_SHA"
 
-// tailLines is how many of the last lines of a shard's log, which hold its counts, the report of every shard shows. The log of a
-// shard that failed with no seed named is shown whole: a fuzz that panicked says so before it lists stacks.
+// tailLines is how many of the last lines of a shard's log, which hold its counts, the report of a shard that passed shows. The
+// log of one that failed is shown whole, so that each of its failures reads as an unsharded run says it.
 let tailLines = 4
+
+// Some rules of fuzz judge the shares of a whole run's counts, which a shard is not: it may fail one that the range passes, and it
+// is too small for the rule that fails a run which accepts almost none of its programs, from minProgramsForAcceptedShare of them
+// up. Where either shows, the range is run again in one process, whose verdict is the run's. A test holds these figures and the
+// lines read here to fuzz's.
+let minProgramsForAcceptedShare = 100 as Count
+
+let minAcceptedDivisor = 10 as Count
+
+// The line of counts reads `<count> programs: <accepted> accepted and clean (...), ..., <failures> failed`.
+let countedMark = " programs: "
+
+let acceptedMark = " accepted and clean"
+
+let noneFailedEnd = ", 0 failed"
+
+// The lanes of these flags print no line of counts.
+function lanesWithoutCounts() returns StringArray
+	return ["--splits", "--stacks", schedulerFlag, "--services"]
+end 'lanesWithoutCounts'
+
+// Each rule over a whole run's shares says its failure in a line that begins as one of these.
+function shareRefusals() returns StringArray
+	return ["the checker accepted ", "the checker refused ", "the analysis proved "]
+end 'shareRefusals'
+
+// What fuzz says of a worker that ended or hung, which fails the run and no seed, begins with this.
+let workerFaultMark = "fuzz: "
 
 // The scheduler lane keeps no program. The report of a seed of it ends with the line that holds the command that replays it, and
 // its counts, a line for each harness and one for all, come after the reports.
@@ -185,27 +213,48 @@ function run(compiler String, flags StringArray, first Count, count Count, shard
 	let scheduler = flags.contains(schedulerFlag)
 	var failed = Shards.create(0)
 	var slow = StringArray.create(0)
+	var logs = StringArray.create(0)
+	var shareFailed = false
 	for shard in started 'reports'
 		let pending = try ends.remove(0) otherwise panic("fuzzshards: a shard with no end")
 		let code = await pending
 		let shardLast = try shard.first + shard.count - 1 otherwise panic("fuzzshards: a shard past the last seed")
 		print("== shard {shard.number}: seeds {shard.first} to {shardLast}, exit {code}\n")
 		let log = readOrEmpty(logPath(out, shard: shard.number))
-		for line in reportedLines(log, scheduler: scheduler) 'tail'
-			print("   {line}\n")
-		end 'tail'
 		slow.append(slowLines(log))
-		if code != 0 'failed'
-			print("fuzzshards: shard {shard.number}; reproduce with: {shard.command(compiler, flags: flags, out: out)}\n")
-			failed.push(shard.clone())
-		end 'failed'
+		logs.push(log.clone())
+		if code == 0 'passed'
+			for line in reportedLines(log, scheduler: scheduler) 'tail'
+				print("   {line}\n")
+			end 'tail'
+			continue 'reports'
+		end 'passed'
+		print("{log}\n")
+		if failedByShareAlone(log) 'share'
+			shareFailed = true
+			continue 'reports'
+		end 'share'
+		print("fuzzshards: shard {shard.number}; reproduce with: {shard.command(compiler, flags: flags, out: out)}\n")
+		failed.push(shard.clone())
 	end 'reports'
 	try reportSlow(slow, summary: summary)
-	if failed.count() == 0 'passed'
+	if failed.count() == 0 'seedsPassed'
+		let opening = try started.get(0) otherwise panic("fuzzshards: a count of at least 1 makes a shard")
+		let whole = Shard.make(started.count(), first: first, count: count, hashSeed: opening.hashSeed.clone(), hashTier: tier)
+		if shareFailed or try acceptsTooFew(flags, count: count, logs: logs) 'judged'
+			print("fuzzshards: a share is judged over the whole range, which runs in one process\n")
+			let code = runShard(compiler.clone(), flags: flags.clone(), shard: whole.clone(), out: out.clone())
+			print("== shard {whole.number}, the whole range: seeds {first} to {last}, exit {code}\n")
+			print("{readOrEmpty(logPath(out, shard: whole.number))}\n")
+			if code != 0 'refused'
+				try reportFailures(compiler, flags: flags, lane: lane, failed: [whole], out: out, summary: summary)
+				return exitFailed
+			end 'refused'
+		end 'judged'
 		print("fuzzshards: every shard passed\n")
 		try appendSummary(summary, text: "Every shard passed.\n")
 		return exitPassed
-	end 'passed'
+	end 'seedsPassed'
 	try reportFailures(compiler, flags: flags, lane: lane, failed: failed, out: out, summary: summary)
 	return exitFailed
 end 'run'
@@ -309,12 +358,53 @@ function reportFailures(compiler String, flags StringArray, lane String, failed 
 		numbers = "{numbers} {shard.number}"
 	end 'numbers'
 	print("fuzzshards: FAILED, with no failing seed named, in shards:{numbers}\n")
-	for shard in failed 'logs'
-		print("== shard {shard.number}\n")
-		print("{readOrEmpty(logPath(out, shard: shard.number))}\n")
-	end 'logs'
 	try appendSummary(summary, text: "**FAILED** with no failing seed named, in shards:{numbers}; their logs are in the job log and the run's artifact.\n")
 end 'reportFailures'
+
+// acceptedIn is how many programs a log's line of counts says were accepted and clean, or none in a log that has no such line.
+function acceptedIn(log String) returns Option with Count
+	for line in log.lines() 'lines'
+		let halves = line.split(countedMark)
+		if halves.count() != 2 then continue 'lines'
+		let figures = halves.get(1).split(acceptedMark)
+		if figures.count() != 2 then continue 'lines'
+		let accepted = try Count.fromDigits(figures.get(0)) otherwise continue 'lines'
+		return Option.some(accepted)
+	end 'lines'
+	return Option.none
+end 'acceptedIn'
+
+// acceptsTooFew is whether an unsharded run of the range accepts too few of its programs, by the logs of the shards, every one of
+// which passed or failed by a share alone. A lane whose shard printed no counts is a failure.
+function acceptsTooFew(flags StringArray, count Count, logs StringArray) returns bool throws Failure
+	if count < minProgramsForAcceptedShare then return false
+	for flag in lanesWithoutCounts() 'uncounted'
+		if flags.contains(flag) then return false
+	end 'uncounted'
+	var reached = 0 as Count
+	for (k, log) in logs.enumerated() 'logs'
+		let accepted = acceptedIn(log)
+		if not accepted.isSome() then throw fail("shard {k} passed with no line of its counts")
+		reached = try reached + accepted.unwrap() otherwise throw fail("more programs than a count holds")
+	end 'logs'
+	let wanted = try reached * minAcceptedDivisor otherwise throw fail("more programs than a count holds")
+	return wanted < count
+end 'acceptsTooFew'
+
+// failedByShareAlone is whether the log of a shard that failed shows no failing seed and no fault of a worker, only a rule over
+// the shares of its counts.
+function failedByShareAlone(log String) returns bool
+	var noneFailed = false
+	var share = false
+	for line in log.lines() 'lines'
+		if line.startsWith(workerFaultMark) or seedOfLine(line).isSome() then return false
+		if line.contains(countedMark) and line.endsWith(noneFailedEnd) then noneFailed = true
+		for refusal in shareRefusals() 'refusals'
+			if line.startsWith(refusal) then share = true
+		end 'refusals'
+	end 'lines'
+	return noneFailed and share
+end 'failedByShareAlone'
 
 function shardOf(failed Shards, seed Count) returns Shard
 	for shard in failed 'shards'
@@ -440,7 +530,7 @@ function isDigit(b Byte) returns bool
 	return b >= zeroByte and b <= nineByte
 end 'isDigit'
 
-// reportedLines are the lines of a shard's log that the report of every shard shows: the last few, or the scheduler lane's counts
+// reportedLines are the lines of a passed shard's log that the report shows: the last few, or the scheduler lane's counts
 // whole.
 function reportedLines(log String, scheduler bool) returns StringArray
 	if not scheduler then return lastLines(log, count: tailLines)
