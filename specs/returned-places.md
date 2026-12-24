@@ -17,7 +17,8 @@ A `returns borrowed T` function returns a place that the caller lent, however th
   value stored in it.
 - **What is lent from a value that holds a borrow and owns nothing**, as a cursor or a view, lies in what that borrows.
 - **A view** is returned by its words, whatever made it or holds it, so what it borrows is what the caller must lend.
-  Take a view that is returned as a `let`: one that the function takes `consumes` is refused where it is returned.
+  A view that the function takes `consumes`, or that what it takes holds, is such a view: the argument ends with the
+  call, and what it borrows is the caller's.
 - **A scalar** is returned as its value, which lies in nothing, but by a method that lends it at its address in `self`.
 - **A value put in a box**, to be the interface that is returned, is the place that the value is, and a scalar is its value.
 - **A place lent to be changed** is a place in `self`, whatever its type.
@@ -597,7 +598,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/returned-places/error.branch-a-change-while-the-subject-is-held.maxon:25:18: 'self' is borrowed by a binding of an enclosing match on 'self.held'; copy the payload out with '.clone()' before changing it, or change it after the match
+error E3186: specs/returned-places/error.branch-a-change-while-the-subject-is-held.maxon:25:18: 'self' is borrowed by a binding of an enclosing match on 'self.held'; match on a copy: 'self.held.clone()', or change it after the match
 ```
 
 <!-- test: error.branch-what-the-condition-moved -->

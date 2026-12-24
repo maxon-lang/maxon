@@ -1,0 +1,152 @@
+// Pins that a function returns a view that a record or a tuple holds which it takes 'consumes': a field and an item, alone and in
+// a tuple, through a local and the names of a destructuring, an element of the view, beside storage that the record owns and that
+// ends with it, and after a destructor has ended the record. The view borrows what is the caller's, and never what holds it.
+// with: overwrites
+//> partOf zero in text of its own that is long enough to lie on the heap
+//> partInATuple x zero in text of its own that is long enough to lie on the heap
+//> partOfSelf zero in text of its own that is long enough to lie on the heap
+//> firstOf zero in text of its own that is long enough to lie on the heap
+//> firstInATuple x zero in text of its own that is long enough to lie on the heap
+//> ofALocal zero in text of its own that is long enough to lie on the heap
+//> ofNames one in text of its own that is long enough to lie on the heap
+//> elementOf zero in text of its own that is long enough to lie on the heap
+//> deepPart zero in text of its own that is long enough to lie on the heap
+//> close 62
+//> afterClose zero in text of its own that is long enough to lie on the heap
+//> end one in text of its own that is long enough to lie on the heap
+//> endOf zero in text of its own that is long enough to lie on the heap
+//> pairOfFirst zero in text of its own that is long enough to lie on the heap true 1
+
+typealias Part = ArrayView with String
+
+typealias Two = (Part, Part)
+
+type Held
+	export var name as String
+	export var part as Part
+
+	static function make(consumes name String, part Part) returns Self
+		return Self{name: name, part: part}
+	end 'make'
+
+	function partOfSelf(consumes self) returns borrowed Part
+		return self.part
+	end 'partOfSelf'
+end 'Held'
+
+type Deep
+	export var held as Held
+	export var names as Names
+
+	static function make(consumes held Held) returns Self
+		return Self{held: held, names: [long("own")]}
+	end 'make'
+end 'Deep'
+
+type Closed
+	export var part as Part
+	export var name as String
+
+	static function make(part Part) returns Self
+		return Self{part: part, name: long("name")}
+	end 'make'
+
+	function close(destructs self)
+		print("close {name.byteLength()}\n")
+	end 'close'
+
+	function end(destructs self) returns borrowed Part
+		return self.part
+	end 'end'
+end 'Closed'
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: names.count() as ElementIndex) otherwise panic("range")
+end 'whole'
+
+function read(v Part) returns String
+	_ = overwrite()
+	return "{try v.get(0) otherwise panic("range")}"
+end 'read'
+
+function partOf(consumes h Held) returns borrowed Part
+	return h.part
+end 'partOf'
+
+function partInATuple(consumes h Held, s String) returns borrowed (String, Part)
+	return (s, h.part)
+end 'partInATuple'
+
+function firstOf(consumes t Two) returns borrowed Part
+	return t.0
+end 'firstOf'
+
+function firstInATuple(consumes t Two, s String) returns borrowed (String, Part)
+	return (s, t.0)
+end 'firstInATuple'
+
+function ofALocal(consumes h Held) returns borrowed Part
+	let mine = h
+	let v = mine.part
+	return v
+end 'ofALocal'
+
+function ofNames(consumes t Two) returns borrowed Part
+	let (first, second) = t
+	if first.count() == 0 then panic("empty")
+	return second
+end 'ofNames'
+
+function elementOf(consumes h Held) returns borrowed String
+	return try h.part.get(0) otherwise panic("range")
+end 'elementOf'
+
+function deepPart(consumes d Deep) returns borrowed Part
+	return d.held.part
+end 'deepPart'
+
+function afterClose(consumes w Closed) returns borrowed Part
+	let v = w.part
+	w.close()
+	return v
+end 'afterClose'
+
+function endOf(consumes w Closed) returns borrowed Part
+	return w.end()
+end 'endOf'
+
+function pairOfFirst(consumes a Held, consumes b Held) returns borrowed (Part, bool)
+	return (a.part, b.name == "n")
+end 'pairOfFirst'
+
+function main() returns ExitCode
+	let names = [long("zero")] as Names
+	let others = [long("one")] as Names
+	let a = partOf(Held.make(long("n"), part: whole(names)))
+	print("partOf {read(a)}\n")
+	let b = partInATuple(Held.make(long("n"), part: whole(names)), s: "x")
+	print("partInATuple {b.0} {read(b.1)}\n")
+	print("partOfSelf {read(Held.make(long("n"), part: whole(names)).partOfSelf())}\n")
+	let c = firstOf((whole(names), whole(others)))
+	print("firstOf {read(c)}\n")
+	let d = firstInATuple((whole(names), whole(others)), s: "x")
+	print("firstInATuple {d.0} {read(d.1)}\n")
+	print("ofALocal {read(ofALocal(Held.make(long("n"), part: whole(names))))}\n")
+	print("ofNames {read(ofNames((whole(names), whole(others))))}\n")
+	let e = elementOf(Held.make(long("n"), part: whole(names)))
+	_ = overwrite()
+	print("elementOf {e}\n")
+	let f = deepPart(Deep.make(Held.make(long("n"), part: whole(names))))
+	print("deepPart {read(f)}\n")
+	let g = afterClose(Closed.make(whole(names)))
+	print("afterClose {read(g)}\n")
+	let h = Closed.make(whole(others)).end()
+	print("end {read(h)}\n")
+	print("endOf {read(endOf(Closed.make(whole(names))))}\n")
+	// The result lies in the first record's view alone, so the array of the other is free to change.
+	var changing = [long("two")] as Names
+	let i = pairOfFirst(Held.make("m", part: whole(names)), b: Held.make("n", part: whole(changing)))
+	changing = [long("three")]
+	print("pairOfFirst {read(i.0)} {i.1} {changing.count()}\n")
+	return 0
+end 'main'

@@ -474,7 +474,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3901: specs/argument-overlap/error.an-element-lent-by-a-view-passed-consumes-beside-the-array-passed-mutates.maxon:15:15: 'get' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 's'; copy it with '.clone()', or take it out with remove, swapRemove, pop or drain, or keep it in a Slots and take it
-error E3186: specs/argument-overlap/error.an-element-lent-by-a-view-passed-consumes-beside-the-array-passed-mutates.maxon:15:53: 'long' and 'long' overlap, and 'long' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 'long.clone()', or pass separate values
+error E3186: specs/argument-overlap/error.an-element-lent-by-a-view-passed-consumes-beside-the-array-passed-mutates.maxon:15:53: 'long' and 'long' overlap, and 'long' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: '(try v.get(0) otherwise "none").clone()', or pass separate values
 ```
 
 <!-- test: error.an-element-lent-by-a-view-is-no-place-to-change-or-move -->
@@ -811,7 +811,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3186: specs/argument-overlap/error.a-closure-that-changes-an-array-beside-a-value-holding-a-view-of-it.maxon:28:54: 'long' is borrowed by the argument 'Holder.make(long, name: "n{1}")' of this call, and the closure passed after it borrows 'long', which overlaps it, so the callee would reach one place through two names; pass separate values
-error E3186: specs/argument-overlap/error.a-closure-that-changes-an-array-beside-a-value-holding-a-view-of-it.maxon:28:71: 'long' is borrowed by the argument 'long', which the enclosing call holds while this runs; pass a copy: 'long.clone()', or compute this first into a variable
+error E3186: specs/argument-overlap/error.a-closure-that-changes-an-array-beside-a-value-holding-a-view-of-it.maxon:28:71: 'long' is borrowed by the argument 'long', which the enclosing call holds while this runs; compute this first into a variable
 error E3186: specs/argument-overlap/error.a-closure-that-changes-an-array-beside-a-value-holding-a-view-of-it.maxon:29:65: 'long' is borrowed to be changed by the closure passed to this call, a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
 ```
 

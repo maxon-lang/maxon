@@ -1,0 +1,105 @@
+// Pins that a function returns on a view that it takes 'consumes' where it awaits the call that returns it, and that its caller
+// may await it, at once or by a promise that a local holds, or await a function that has it of generic code. A function that awaits
+// such a promise returns on what it gives.
+// unsupported-targets: wasm32-wasi
+// with: overwrites
+//> given zero in text of its own that is long enough to lie on the heap
+//> onwardOfAnAwait zero in text of its own that is long enough to lie on the heap
+//> on zero in text of its own that is long enough to lie on the heap
+//> onInATuple zero in text of its own that is long enough to lie on the heap true
+//> byPromise zero in text of its own that is long enough to lie on the heap true
+//> byPromiseOfAValue zero in text of its own that is long enough to lie on the heap true
+
+typealias Part = ArrayView with String
+
+interface Taken
+	function taken(consumes self) returns borrowed Self
+end 'Taken'
+
+extension Taken
+	function again(consumes self) returns borrowed Self
+		return self.taken()
+	end 'again'
+
+	function againInATuple(consumes self) returns borrowed (Self, bool)
+		return (self.taken(), true)
+	end 'againInATuple'
+end 'Taken'
+
+extension ArrayView implements Taken
+	function taken(consumes self) returns borrowed Self
+		return self
+	end 'taken'
+end 'ArrayView'
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: names.count() as ElementIndex) otherwise panic("range")
+end 'whole'
+
+function read(v Part) returns String
+	_ = overwrite()
+	return "{try v.get(0) otherwise panic("range")}"
+end 'read'
+
+function given(consumes p Part) returns borrowed Part
+	return p
+end 'given'
+
+function same(p Part) returns borrowed Part
+	return p
+end 'same'
+
+function onwardOfAnAwait(consumes p Part) returns borrowed Part
+	return await async same(p)
+end 'onwardOfAnAwait'
+
+function on(consumes p Part) returns borrowed Part
+	return p.again()
+end 'on'
+
+function onInATuple(consumes p Part) returns borrowed (Part, bool)
+	return p.againInATuple()
+end 'onInATuple'
+
+type Held
+	export var name as String
+	export var part as Part
+
+	static function make(consumes name String, part Part) returns Self
+		return Self{name: name, part: part}
+	end 'make'
+end 'Held'
+
+function byPromise(beside Part, consumes h Held) returns borrowed (Part, bool)
+	let p = async given(h.part)
+	let v = await p
+	return (v, beside.count() == 1)
+end 'byPromise'
+
+function valued(p Part) returns Part
+	return p
+end 'valued'
+
+function byPromiseOfAValue(consumes h Held) returns borrowed (Part, bool)
+	let p = async valued(h.part)
+	return (await p, h.name == "n")
+end 'byPromiseOfAValue'
+
+function main() returns ExitCode
+	let names = [long("zero")] as Names
+	let a = await async given(whole(names))
+	print("given {read(a)}\n")
+	print("onwardOfAnAwait {read(onwardOfAnAwait(whole(names)))}\n")
+	let b = await async on(whole(names))
+	print("on {read(b)}\n")
+	let p = async onInATuple(whole(names))
+	_ = overwrite()
+	let c = await p
+	print("onInATuple {read(c.0)} {c.1}\n")
+	let others = [long("one")] as Names
+	let d = byPromise(whole(others), h: Held.make(long("n"), part: whole(names)))
+	print("byPromise {read(d.0)} {d.1}\n")
+	let e = byPromiseOfAValue(Held.make("n", part: whole(names)))
+	print("byPromiseOfAValue {read(e.0)} {e.1}\n")
+	return 0
+end 'main'

@@ -8065,23 +8065,58 @@ literal is made.
 `returns borrowed T` gives the caller a place inside what it lent the function, rather than a value the caller owns.
 Every `return` names a place rooted in a `let` or `mutates` parameter or in `self`: a field or an element at any
 depth, or the result of another such call. A place in a value that the function owns, one made in it or a `consumes`
-parameter, is **E3926**, and so is a place in a local but where the local stands for a place the caller lent (below).
-A place in a `lazy` parameter is **E3986**. A method with a read-only receiver lends a place the caller may change only
-if the caller may change the receiver and no `return` of the method reaches its place through a `let` field; a
+parameter itself, is **E3926**, and so is a place in a local but where the local stands for a place the caller lent
+(below). A place in a `lazy` parameter is **E3986**. A method with a read-only receiver lends a place the caller may
+change only if the caller may change the receiver and no `return` of the method reaches its place through a `let` field; a
 `mutates self` method lends a place to be changed. A string literal, a tuple literal, a cast and a `try` that gives a
 value on a failure give what is only read, so a `mutates self` method returns none of them (**E3926**).
 
 Where the function lends no place to be changed, it may also return two kinds of value that lie in no place the caller
 lent:
 
-- an `ArrayView` that borrows only what the caller lent: a view that the function makes of a parameter, and one that a
-  local holds. The caller holds what the view borrows while it uses the result. A view that borrows through a `consumes`
-  parameter, the view itself or one that a `consumes` record or tuple holds, is refused (**E3926**, and **E3927** as an
-  item of a returned tuple): take the parameter by `let`;
+- an `ArrayView` that borrows only what the caller lent: a view that the function makes of a parameter, one that a
+  local holds, and one that a `consumes` or `destructs` parameter is, or that a record or tuple so taken holds. The
+  caller holds what the view borrows while it uses the result;
 - a scalar (a number, a `bool` or an enum case), which borrows nothing, so it may be made in the function or held in any
   local, and is given as its value.
 
 A method whose every `return` names a place in `self` lends that place itself, a view or a scalar among them.
+
+What an argument borrows is the caller's however the parameter takes it, and only the parameter's own place is the
+function's. So of a `consumes` or `destructs` parameter a function that lends no place to be changed returns a view that
+the parameter is or holds, and a place that such a view gives, but no place in the parameter itself: a `String` field of
+a consumed record is **E3926**.
+
+```maxon
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+type Window
+	export var part as Part
+
+	static function create(part Part) returns Window
+		return Window{part: part}
+	end 'create'
+end 'Window'
+
+function partOf(consumes window Window) returns borrowed Part
+	return window.part
+end 'partOf'
+
+function main() returns ExitCode
+	let names = ["alpha", "beta"] as Names
+	let all = try names.slice(0, endIndex: 2) otherwise panic("range")
+	let part = partOf(Window.create(all)) // borrows names, and nothing of the window
+	print("{part.count()}\n") // 2
+	return 0
+end 'main'
+```
+
+In generic code a value of a type parameter's type, `Self` or an associated type may own what it holds, so returning one
+that was taken `consumes` or `destructs` as borrowed is **E3926**, also where a call gives it a view: declare
+`returns T`, which gives the value with what it borrows. A generic function may return what a call lends from such a
+value (`return self.taken()`), and each caller holds what its own argument borrows, which for a `String` is nothing.
 
 A value that such a function returns as an interface is put in a box, which leaves with the result, and is judged as the
 value put in it: a scalar may always be, and any other where a `return` of it would be accepted.
@@ -8143,8 +8178,8 @@ copy would lose the change: return the call itself, or the element where it lies
 
 A function returns a tuple that a call lends, or an item of it (`return pair(b).0`), a view or an interface value among
 them, where what it borrows was lent by the caller. Each item of a tuple written in a `return` is held to these rules. A
-view among them that borrows from a local that owns what it holds, from a `consumes` parameter or from a value made
-here is **E3927**, and one that borrows from a `lazy` parameter is **E3986**.
+view among them that borrows from a local that owns what it holds, from the place of a `consumes` or `destructs`
+parameter or from a value made here is **E3927**, and one that borrows from a `lazy` parameter is **E3986**.
 
 A binding of a `match` that does not consume its subject owns nothing, it stands for a part of the subject. So it, a
 field of it or an element of it is returned where a place of the subject could be, however deep the matches nest. A
@@ -8223,8 +8258,10 @@ body: `s.trim(chars)` borrows `s` and not `chars`, so `chars` may be a temporary
 Where branches or the values stored in a `var` lie in different parameters, the result borrows each of those. Through an
 interface or a type parameter, and where a `return` cannot be followed (a place in a view that a destructuring declares,
 say), the result borrows every argument that could hold it. A function whose body starts to return a place in
-another of its parameters can so make a caller of it fail to compile. A result that holds a borrow, such as an iterator,
-is judged by the signature, and borrows every argument that could hold it, whatever the body does.
+another of its parameters can so make a caller of it fail to compile. Of an argument that a `consumes` or `destructs`
+parameter takes, which ends with the call, the result borrows only what the argument itself borrows, as a view does. A
+result that holds a borrow, such as an iterator, is judged by the signature, and borrows every argument that could hold
+it, whatever the body does.
 
 A tuple is lent as any other value is: one that lies in `self` is changed where it lies, whole or item by item, and so is
 one that an instance of a generic type binds to its type parameter. A tuple that the `return` writes, as

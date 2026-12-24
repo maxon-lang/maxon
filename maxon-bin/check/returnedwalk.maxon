@@ -92,15 +92,17 @@ function followOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 end 'followOwn'
 
 // followLent is followPlace of e, which is, or is a part of, the place call lends: it lies in what each lender of the call
-// is, or in what that borrows (standsForBorrows).
+// is, or in what that borrows (standsForBorrows). A view that a call gives at its address leaves by its words, as the field that
+// they are does, so it lies in what its receiver borrows, whatever else that owns.
 function followLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.NodeID, mutates walk ReturnedWalk)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	if walk.law.changing and refusesLendToChange(o, p: p, ms: ms, e: e, call: call, site: site, walk: walk) then return
 	let result = ownType(o, node: call)
 	let info = ownCall(o, node: call).clone()
+	let words = not walk.law.changing and ast.givenByWords(ms.types, reads: p.types, t: result) and lendsAtAddress(o.c, p: p, ms: ms, info: info)
 	for lender in lenders(o, p: p, ms: ms, call: call) 'lenders'
-		let view = standsForBorrows(o, p: p, ms: ms, info: info, result: result, lender: lender)
-		match lender 'lender'
+		let view = words or standsForBorrows(o, p: p, ms: ms, info: info, result: result, passed: lender)
+		match lender.lender 'lender'
 			written(value) then followGiven(o, p: p, ms: ms, e: value, view: view, site: site, walk: walk)
 			omitted(at, place) then meetDefault(o, p: p, ms: ms, site: at, place: place, view: view, walk: walk)
 		end 'lender'
@@ -159,7 +161,7 @@ function followItself(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 			return
 		end 'holder'
 	end 'held'
-	meetRoot(o, p: p, ms: ms, e: e, path: path, site: site, walk: walk)
+	meetRoot(o, p: p, ms: ms, e: e, path: path, asked: asked, site: site, walk: walk)
 end 'followItself'
 
 // followBinding is followLocal of what a match binds.
@@ -374,9 +376,9 @@ end 'followFound'
 // meetRoot is a place written path, which e names or is lent from, in a local that stands for itself, or what such a local
 // borrows: the law accepts or refuses it (requireRootLent), and the summary notes the position that the caller passes it
 // at, and every one for a local of the function.
-function meetRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, site diag.U32, mutates walk ReturnedWalk)
+function meetRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, asked Asked, site diag.U32, mutates walk ReturnedWalk)
 	if walk.judges 'law'
-		requireRootLent(o, p: p, ms: ms, e: e, path: path, site: site, walk: walk.law)
+		requireRootLent(o, p: p, ms: ms, e: e, path: path, asked: asked, site: site, walk: walk.law)
 		return
 	end 'law'
 	let root = o.c.typing.localAt(path.root as Count).clone()

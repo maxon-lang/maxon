@@ -302,7 +302,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:35:41: 'holder' is borrowed by a binding of an enclosing match on 'holder.slot'; copy the payload out with '.clone()' before changing it, or change it after the match
+error E3186: specs/regions-holds/a-match-subject-is-held-while-an-arm-hands-its-holder-to-a-mutates-parameter.maxon:35:41: 'holder' is borrowed by a binding of an enclosing match on 'holder.slot'; match on a copy: 'holder.slot.clone()', or change it after the match
 ```
 
 <!-- test: a-local-read-by-one-operand-and-written-by-a-reference-cell-in-the-same-statement-is-refused -->

@@ -1,0 +1,190 @@
+// Pins that generic code returns on what a call lends that takes a value of a type parameter 'consumes', over Self, over an
+// associated type and through a chain of such calls: at a view the caller holds what the view borrows, and at a String, which
+// borrows nothing, it holds nothing, though the String ends with the call. Code that returns the value itself 'returns T', and what
+// the value borrows is the caller's all the same.
+// with: overwrites
+//> further zero in text of its own that is long enough to lie on the heap
+//> paired zero in text of its own that is long enough to lie on the heap 1
+//> value zero in text of its own that is long enough to lie on the heap
+//> valueInATuple zero in text of its own that is long enough to lie on the heap 3
+//> a String further text in text of its own that is long enough to lie on the heap
+//> a String value given in text of its own that is long enough to lie on the heap
+//> thrice zero in text of its own that is long enough to lie on the heap
+//> inATuple zero in text of its own that is long enough to lie on the heap 4
+//> valueOfAnother zero in text of its own that is long enough to lie on the heap
+//> onOfALet zero in text of its own that is long enough to lie on the heap 5
+//> a String thrice lent after in text of its own that is long enough to lie on the heap
+//> constant lent given in text of its own that is long enough to lie on the heap
+
+typealias Part = ArrayView with String
+
+typealias Turns = int(0 to 100)
+
+interface Counts
+	function counts() returns Turns
+end 'Counts'
+
+extension ArrayView implements Counts
+	function counts() returns Turns
+		return 1
+	end 'counts'
+end 'ArrayView'
+
+extension String implements Counts
+	function counts() returns Turns
+		return 2
+	end 'counts'
+end 'String'
+
+interface Passes uses T where T implements Counts
+	function give() returns T
+	function pass(consumes v T) returns borrowed T
+end 'Passes'
+
+extension Passes
+	function onward(consumes v T) returns borrowed T
+		return self.pass(v)
+	end 'onward'
+
+	function further(consumes v T, label String) returns borrowed T
+		if label == "none" then panic("none")
+		return self.onward(v)
+	end 'further'
+
+	function paired(consumes v T) returns borrowed (T, Turns)
+		return (self.pass(v), 1)
+	end 'paired'
+
+	function value(consumes v T) returns T
+		return v
+	end 'value'
+
+	function valueInATuple(consumes v T) returns (T, Turns)
+		return (v, 3)
+	end 'valueInATuple'
+end 'Passes'
+
+type Passer implements Passes with Part
+	export var part as Part
+
+	static function make(part Part) returns Self
+		return Self{part: part}
+	end 'make'
+
+	function give() returns Part
+		return part
+	end 'give'
+
+	function pass(consumes v Part) returns borrowed Part
+		return v
+	end 'pass'
+end 'Passer'
+
+type TextPasser implements Passes with String
+	export var text as String
+
+	static function make(consumes text String) returns Self
+		return Self{text: text}
+	end 'make'
+
+	function give() returns String
+		return text.clone()
+	end 'give'
+
+	function pass(consumes v String) returns borrowed String
+		if v == "none" then panic("none")
+		return text
+	end 'pass'
+end 'TextPasser'
+
+interface Taken
+	function taken(consumes self) returns borrowed Self
+end 'Taken'
+
+extension Taken
+	function again(consumes self) returns borrowed Self
+		return self.taken()
+	end 'again'
+
+	function thrice(consumes self, label String) returns borrowed Self
+		if label == "none" then panic("none")
+		let held = self.again()
+		return held
+	end 'thrice'
+
+	function inATuple(consumes self) returns borrowed (Self, Turns)
+		return (self.again(), 4)
+	end 'inATuple'
+
+	function value(consumes self) returns Self
+		return self
+	end 'value'
+
+	function valueOfAnother(consumes self) returns Self
+		return self.value()
+	end 'valueOfAnother'
+end 'Taken'
+
+extension ArrayView implements Taken
+	function taken(consumes self) returns borrowed Self
+		return self
+	end 'taken'
+end 'ArrayView'
+
+extension String implements Taken
+	function taken(consumes self) returns borrowed Self
+		if self == "none" then panic("none")
+		return "lent"
+	end 'taken'
+end 'String'
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: names.count() as ElementIndex) otherwise panic("range")
+end 'whole'
+
+function read(v Part) returns String
+	_ = overwrite()
+	return "{try v.get(0) otherwise panic("range")}"
+end 'read'
+
+function onOfALet(p Part) returns borrowed (Part, Turns)
+	return (p.again(), 5)
+end 'onOfALet'
+
+// constant ends the String that it passes, and what it returns is not in it.
+function constant() returns borrowed String
+	let own = long("own")
+	return own.clone().thrice("x")
+end 'constant'
+
+function main() returns ExitCode
+	let kept = [long("kept")] as Names
+	let names = [long("zero")] as Names
+	let passer = Passer.make(whole(kept))
+	let a = passer.further(whole(names), label: "x")
+	print("further {read(a)}\n")
+	let b = passer.paired(whole(names))
+	print("paired {read(b.0)} {b.1}\n")
+	print("value {read(passer.value(whole(names)))}\n")
+	let c = passer.valueInATuple(whole(names))
+	print("valueInATuple {read(c.0)} {c.1}\n")
+	let texts = TextPasser.make(long("text"))
+	let d = texts.further(long("gone"), label: "x")
+	_ = overwrite()
+	print("a String further {d}\n")
+	print("a String value {texts.value(long("given"))}\n")
+	let e = whole(names).thrice("x")
+	print("thrice {read(e)}\n")
+	let f = whole(names).inATuple()
+	print("inATuple {read(f.0)} {f.1}\n")
+	print("valueOfAnother {read(whole(names).valueOfAnother())}\n")
+	let g = onOfALet(whole(names))
+	print("onOfALet {read(g.0)} {g.1}\n")
+	var text = long("before")
+	let h = text.clone().thrice("x")
+	text = long("after")
+	_ = overwrite()
+	print("a String thrice {h} {text}\n")
+	print("constant {constant()} {long("given").valueOfAnother()}\n")
+	return 0
+end 'main'

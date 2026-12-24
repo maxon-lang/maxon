@@ -472,8 +472,8 @@ function temporaryLender(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	let result = ownType(o, node: call)
 	let info = ownCall(o, node: call).clone()
 	for lender in lenders(o, p: p, ms: ms, call: call) 'each'
-		let view = standsForBorrows(o, p: p, ms: ms, info: info, result: result, lender: lender)
-		let found = match lender 'lender'
+		let view = standsForBorrows(o, p: p, ms: ms, info: info, result: result, passed: lender)
+		let found = match lender.lender 'lender'
 			written(value) gives temporaryArgument(o, p: p, ms: ms, e: value, view: view, fallback: fallback)
 			omitted(at, place) gives temporaryDefault(o, p: p, ms: ms, site: at, place: place, view: view, fallback: fallback)
 		end 'lender'
@@ -1565,8 +1565,9 @@ function walkPast(o Ownership, ms ast.ModuleState, walk LentWalk, local ast.Loca
 end 'walkPast'
 
 // requireRootLent is the law of a place returned, or of what a value returned borrows, in the local at the root of path, which
-// stands for itself: a parameter lent for the call holds it past the return, and nothing else does.
-function requireRootLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, site diag.U32, walk LentWalk)
+// stands for itself: a parameter lent for the call holds it past the return, and nothing else does. asked says which of the two
+// it is: a parameter that the function takes over ends with it, and what that borrows is the caller's.
+function requireRootLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, asked Asked, site diag.U32, walk LentWalk)
 	let root = o.c.typing.localAt(path.root as Count).clone()
 	// A value borrows the local, whichever part of it a call on the way was given.
 	let text = root.name.clone() if walk.borrowedAt.isSome() else pathText(o, p: p, ms: ms, path: path)
@@ -1581,10 +1582,17 @@ function requireRootLent(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	end 'toChange'
 	if root.isSelf or root.isParam 'passed'
 		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).selfConv if root.isSelf else root.conv
-		if not lends(conv) 'owned'
-			let bySelf = "'{text}' lies in 'self', which '{walk.fnName}' takes '{conv.keyword()} self' and so ends when it returns; take 'self' as a let or as 'mutates self'"
-			let byParam = "'{text}' lies in '{root.name}', a '{conv.keyword()}' parameter, which '{walk.fnName}' owns and ends when it returns; take '{root.name}' as a let or a 'mutates' parameter"
-			refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "{bySelf if root.isSelf else byParam}, or declare 'returns T' to give a value")
+		let outlives = asked == Asked.borrows and ast.ownsValue(conv)
+		if not lends(conv) and not outlives 'owned'
+			let open = ast.ownsValue(conv) and typeHasKind(p, ms: ms, t: root.ty, kind: ast.TypeKind.typeParam) and ownType(o, node: walk.value) == root.ty
+			let ends = "'self', which '{walk.fnName}' takes '{conv.keyword()} self' and so ends when it returns" if root.isSelf else "'{root.name}', a '{conv.keyword()}' parameter, which '{walk.fnName}' owns and ends when it returns"
+			if open 'open'
+				let ty = ast.typeName(ms.types, reads: p.types, t: root.ty)
+				refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "'{text}' lies in {ends}, and '{ty}' may stand for a type that owns its value; declare 'returns {ty}' to give the value, which keeps what it borrows, or take '{root.name}' as a let")
+				return
+			end 'open'
+			let instead = "take 'self' as a let or as 'mutates self'" if root.isSelf else "take '{root.name}' as a let or a 'mutates' parameter"
+			refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "'{text}' lies in {ends}; {instead}, or declare 'returns T' to give a value")
 			return
 		end 'owned'
 	end 'passed' else if walk.borrowedAt.isSome() and ast.givenByWords(ms.types, reads: p.types, t: ownType(o, node: walk.value)) 'borrowed'
@@ -1772,7 +1780,7 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	if held 'hold'
 		let lent = lentPaths(o, p: p, ms: ms, e: source)
 		for i in 0 upto lent.count() 'each'
-			var loop = OwnProjection.make(lent.get(i).clone(), place: 0 as ast.NodeID, kind: OwnProjectionKind.projectLoop, ty: ownType(o, node: source))
+			var loop = OwnProjection.known(lent.get(i).clone(), at: source, kind: OwnProjectionKind.projectLoop, ty: ownType(o, node: source))
 			loop.holder = holder.clone()
 			o.projections.push(loop)
 		end 'each'
@@ -1808,7 +1816,10 @@ function holdWalked(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: source), code: diag.errBorrowEscapes, msg: "{holder} holds a borrow that the compiler cannot follow, so what it borrows cannot be held for the walk; bind it to a variable first, and walk that")
 		return
 	end 'untracked'
-	holdBorrowed(o, ms: ms, b: borrowed, holder: holder, bound: 0 as ast.NodeID)
+	var held = OwnProjection.capture(AccessPath.none(), kind: OwnProjectionKind.projectBorrow, ty: ast.noType, holder: holder.clone())
+	held.borrower = ownType(o, node: source)
+	held.walked = true
+	holdBorrowed(o, ms: ms, b: borrowed, by: held)
 end 'holdWalked'
 
 // forSourceOwn evaluates the collection of the for st, once, before the first pass. Where the loop walks it through the
@@ -2040,7 +2051,7 @@ function matchOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		let held = o.projections.count()
 		if borrows 'hold'
 			for j in 0 upto subjectPaths.count() 'each'
-				o.projections.push(OwnProjection.make(subjectPaths.get(j).clone(), place: 0 as ast.NodeID, kind: OwnProjectionKind.projectMatch, ty: ownType(o, node: subject)))
+				o.projections.push(OwnProjection.known(subjectPaths.get(j).clone(), at: subject, kind: OwnProjectionKind.projectMatch, ty: ownType(o, node: subject)))
 			end 'each'
 		end 'hold'
 		let lenderMark = o.lenders.count()

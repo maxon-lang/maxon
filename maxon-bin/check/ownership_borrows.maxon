@@ -230,7 +230,7 @@ end 'passedLenders'
 // lies in (placeBases), never by its type, which says nothing of a closure's captures.
 function capturesNothing(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
 	for base in placeBases(o, p: p, ms: ms, e: e) 'bases'
-		var lentFrom = Lenders.create(0)
+		var lentFrom = CallLenders.create(0)
 		var free = true
 		match base 'base'
 			lent(_, call, _) then lentFrom = lenders(o, p: p, ms: ms, call: call)
@@ -238,7 +238,7 @@ function capturesNothing(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 			held(value, _) then free = valueCapturesNothing(o, p: p, ms: ms, e: value)
 		end 'base'
 		for lender in lentFrom 'lenders'
-			free = free and lenderCapturesNothing(o, p: p, ms: ms, lender: lender)
+			free = free and lenderCapturesNothing(o, p: p, ms: ms, lender: lender.lender)
 		end 'lenders'
 		if not free then return false
 	end 'bases'
@@ -430,21 +430,25 @@ function bindBorrowSet(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		return
 	end 'untracked'
 	// A fix copies the value the local is bound to, where it is a view of an array.
-	holdBorrowed(o, ms: ms, b: b, holder: "'{name}'", bound: e)
+	var held = OwnProjection.capture(AccessPath.none(), kind: OwnProjectionKind.projectBorrow, ty: ast.noType, holder: "'{name}'")
+	held.bound = e
+	held.borrower = ty
+	holdBorrowed(o, ms: ms, b: b, by: held)
 	o.holders.push(OwnHolder.make(local, borrows: b))
 end 'bindBorrowSet'
 
-// holdBorrowed holds, for holder, bound to bound (0 where nothing binds it), each place that b borrows and each let bound to
-// a borrowed result whose value b carries: that let holds what it is lent from only while something uses or holds it. Any other
-// local whose value b carries is lent by the caller, or by a match or a for that holds what it lies in for longer than holder.
-function holdBorrowed(mutates o Ownership, ms ast.ModuleState, b OwnBorrows, holder String, bound ast.NodeID)
+// holdBorrowed holds, as by says of the value that borrows them, each place that b borrows and each let bound to a borrowed
+// result whose value b carries: that let holds what it is lent from only while something uses or holds it. Any other local
+// whose value b carries is lent by the caller, or by a match or a for that holds what it lies in for longer than the value.
+function holdBorrowed(mutates o Ownership, ms ast.ModuleState, b OwnBorrows, by OwnProjection)
 	var locals = b.roots.clone()
 	for local in b.inherits 'inherits'
 		if isLentLet(ms.tree(), l: o.c.typing.localAt(local as Count)) then locals.push(local)
 	end 'inherits'
 	for local in locals 'locals'
-		var held = OwnProjection.capture(AccessPath.at(local), kind: OwnProjectionKind.projectBorrow, ty: o.c.typing.localAt(local as Count).ty, holder: holder.clone())
-		held.bound = bound
+		var held = by.clone()
+		held.subject = AccessPath.at(local)
+		held.ty = o.c.typing.localAt(local as Count).ty
 		o.projections.push(held)
 	end 'locals'
 end 'holdBorrowed'

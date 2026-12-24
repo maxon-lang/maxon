@@ -1,38 +1,64 @@
-// A record, a tuple, a cursor and a String that a function takes 'consumes' are the function's own: neither one of them nor a
-// view that lies in one is returned as a place, alone or as an item of a tuple.
-typealias Part = ArrayView with String
+// A record, a cursor, a String and an array that a function takes 'consumes' are the function's own, and end with it: neither one of
+// them, nor a part that a record owns beside a view, nor a view or an element that a call or a loop lends from such a part, is
+// returned as a place, alone or as an item of a tuple. A 'sets' parameter's view is no more returned, nor a lazy one's.
+typealias Names = Array with String
 
-typealias Two = (Part, Part)
+typealias Part = ArrayView with String
 
 typealias Walk = ArrayIterator with String
 
 type Held
+	export var name as String
+	export var names as Names
 	export var part as Part
 
-	static function make(part Part) returns Self
-		return Self{part: part}
+	static function make(consumes name String, consumes names Names, part Part) returns Self
+		return Self{name: name, names: names, part: part}
 	end 'make'
 end 'Held'
+
+function sliced(names Names) returns Part
+	return try names.slice(0, endIndex: 1) otherwise panic("range")
+end 'sliced'
+
+function ofNames(h Held) returns borrowed Part
+	return try h.names.slice(0, endIndex: 1) otherwise panic("range")
+end 'ofNames'
 
 function record(consumes h Held) returns borrowed Held
 	return h
 end 'record'
 
-function partOf(consumes h Held) returns borrowed Part
-	return h.part
-end 'partOf'
+function nameOf(consumes h Held) returns borrowed String
+	return h.name
+end 'nameOf'
 
-function partInATuple(consumes h Held, s String) returns borrowed (String, Part)
-	return (s, h.part)
-end 'partInATuple'
+function nameInATuple(consumes h Held) returns borrowed (String, Part)
+	return (h.name, h.part)
+end 'nameInATuple'
 
-function firstOf(consumes t Two) returns borrowed Part
-	return t.0
-end 'firstOf'
+function sliceOf(consumes h Held) returns borrowed Part
+	return sliced(h.names)
+end 'sliceOf'
 
-function firstInATuple(consumes t Two, s String) returns borrowed (String, Part)
-	return (s, t.0)
-end 'firstInATuple'
+function lentBy(consumes h Held) returns borrowed Part
+	return ofNames(h)
+end 'lentBy'
+
+function lentInATuple(consumes h Held, s String) returns borrowed (String, Part)
+	return (s, ofNames(h))
+end 'lentInATuple'
+
+function elementOf(consumes names Names) returns borrowed String
+	return try names.get(0) otherwise panic("range")
+end 'elementOf'
+
+function walked(consumes h Held) returns borrowed String
+	for s in h.names 'each'
+		return s
+	end 'each'
+	panic("empty")
+end 'walked'
 
 function walk(consumes w Walk) returns borrowed Walk
 	return w
@@ -42,14 +68,28 @@ function text(consumes s String) returns borrowed String
 	return s
 end 'text'
 
+function set(names Names, sets p Part) returns borrowed Part
+	p = sliced(names)
+	return p
+end 'set'
+
+function kept(lazy p Part) returns borrowed Part
+	return p
+end 'kept'
+
 function main() returns ExitCode
 	return 0
 end 'main'
 
-// expect-error: E3926 at 18:9 containing 'h' lies in 'h', a 'consumes' parameter
-// expect-error: E3926 at 22:11 containing 'h' lies in 'h', a 'consumes' parameter
-// expect-error: E3927 at 26:15 containing 'h' lies in 'h', a 'consumes' parameter
-// expect-error: E3926 at 30:11 containing 't' lies in 't', a 'consumes' parameter
-// expect-error: E3927 at 34:15 containing 't' lies in 't', a 'consumes' parameter
-// expect-error: E3926 at 38:9 containing 'w' lies in 'w', a 'consumes' parameter
-// expect-error: E3926 at 42:9 containing 's' lies in 's', a 'consumes' parameter
+// expect-error: E3926 at 29:9 containing 'h' lies in 'h', a 'consumes' parameter
+// expect-error: E3926 at 33:11 containing 'h.name' lies in 'h', a 'consumes' parameter
+// expect-error: E3926 at 37:12 containing 'h.name' lies in 'h', a 'consumes' parameter
+// expect-error: E3926 at 41:9 containing 'h' lies in 'h', a 'consumes' parameter
+// expect-error: E3926 at 45:17 containing 'h' lies in 'h', a 'consumes' parameter
+// expect-error: E3927 at 49:13 containing 'h' lies in 'h', a 'consumes' parameter
+// expect-error: E3926 at 53:13 containing 'names' lies in 'names', a 'consumes' parameter
+// expect-error: E3926 at 58:10 containing 's' is an element of what its 'for' walks: 'h.names' lies in 'h', a 'consumes' parameter
+// expect-error: E3926 at 64:9 containing 'w' lies in 'w', a 'consumes' parameter
+// expect-error: E3926 at 68:9 containing 's' lies in 's', a 'consumes' parameter
+// expect-error: E3926 at 73:9 containing 'p' lies in 'p', a 'sets' parameter
+// expect-error: E3986 at 77:9 containing 'p' lies in the lazy parameter 'p'

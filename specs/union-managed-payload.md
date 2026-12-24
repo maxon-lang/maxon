@@ -27,7 +27,7 @@ Ownership is single-owner, exactly as for a `String` or a struct binding:
   `--count-allocations` a payload released twice or never is a failed run, and a leak is exit 99.
 - **A call may not change what a payload is lent from.** The arm of a `match` on a field binds a payload lent from the
   union the field holds; a call in that arm that replaces the field, the record that holds it, or the field passed
-  `mutates`, is refused with `E3186`, and the message names the fix: copy the payload out with `.clone()` first.
+  `mutates`, is refused with `E3186`, and the message names the fix: match on a copy of the subject.
 - **A fallthrough target may not bind a payload.** An arm that falls through into a payload-binding arm is refused,
   because the preceding arm matched a different case and the binding would name a payload the value does not have.
 
@@ -2815,7 +2815,7 @@ n=56 again=56
 ```
 
 <!-- test: error.a-call-that-replaces-the-owner-of-a-borrowed-payload-is-refused -->
-The arm of a `match` on `cell.slot` binds `s`, a payload lent out of the box the field holds, and makes one call with it: `replaceThenMeasure` is a `mutates self` method that reassigns the field, which would free the box `s` was lent from before the callee reads it. The call is refused where the arm changes `cell` (E3186); the fix the message names is to copy the payload out with `.clone()` first.
+The arm of a `match` on `cell.slot` binds `s`, a payload lent out of the box the field holds, and makes one call with it: `replaceThenMeasure` is a `mutates self` method that reassigns the field, which would free the box `s` was lent from before the callee reads it. The call is refused where the arm changes `cell` (E3186); the fix the message names is to match on a copy, `cell.slot.clone()`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2851,7 +2851,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:28:19: 'cell' is borrowed by a binding of an enclosing match on 'cell.slot'; copy the payload out with '.clone()' before changing it, or change it after the match
+error E3186: specs/union-managed-payload/error.a-call-that-replaces-the-owner-of-a-borrowed-payload-is-refused.maxon:28:19: 'cell' is borrowed by a binding of an enclosing match on 'cell.slot'; match on a copy: 'cell.slot.clone()', or change it after the match
 ```
 
 <!-- test: the-same-arm-with-a-callee-that-frees-nothing -->
@@ -3112,11 +3112,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:27:48: 'shelf' is borrowed by a binding of an enclosing match on 'shelf.holder.slot'; copy the payload out with '.clone()' before changing it, or change it after the match
+error E3186: specs/union-managed-payload/error.a-call-that-replaces-the-holder-of-a-borrowed-payload-is-refused.maxon:27:48: 'shelf' is borrowed by a binding of an enclosing match on 'shelf.holder.slot'; match on a copy: 'shelf.holder.slot.clone()', or change it after the match
 ```
 
 <!-- test: error.a-call-that-overwrites-the-union-field-that-holds-a-borrowed-payload-is-refused -->
-A `match` on a `var` union field binds a payload lent from the box the field holds. `measure` binds `s` and makes one call, to a `mutates self` method that assigns the field, which would free the box the payload is lent from: the call is refused (E3186), and the message names the fix, to copy the payload out with `.clone()` before changing it.
+A `match` on a `var` union field binds a payload lent from the box the field holds. `measure` binds `s` and makes one call, to a `mutates self` method that assigns the field, which would free the box the payload is lent from: the call is refused (E3186), and the message names the fix, to match on a copy of the subject.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3163,7 +3163,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:23:21: 'self' is borrowed by a binding of an enclosing match on 'self.slot'; copy the payload out with '.clone()' before changing it, or change it after the match
+error E3186: specs/union-managed-payload/error.a-call-that-overwrites-the-union-field-that-holds-a-borrowed-payload-is-refused.maxon:23:21: 'self' is borrowed by a binding of an enclosing match on 'self.slot'; match on a copy: 'self.slot.clone()', or change it after the match
 ```
 
 <!-- test: error.a-call-that-reassigns-the-field-passed-by-reference-while-a-payload-is-borrowed-is-refused -->
@@ -3218,5 +3218,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:18:38: 'self.slot' is borrowed by a binding of an enclosing match on 'self.slot'; copy the payload out with '.clone()' before changing it, or change it after the match
+error E3186: specs/union-managed-payload/error.a-call-that-reassigns-the-field-passed-by-reference-while-a-payload-is-borrowed-is-refused.maxon:18:38: 'self.slot' is borrowed by a binding of an enclosing match on 'self.slot'; match on a copy: 'self.slot.clone()', or change it after the match
 ```

@@ -1,0 +1,196 @@
+// A change of a place that something holds is refused with the copy that keeps the two apart. Where what is held is lent from
+// the place, the copy is of the expression that lends it, whose type may be copied where the place's may not, as a type with a
+// destructor. A copy of a view borrows the place still, so none is advised, but for a loop, which walks an array of its own.
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+typealias Turns = int(0 to 9)
+
+union Choice
+	none
+	some(name String)
+end 'Choice'
+
+type Token
+	var n as Turns
+
+	static function make(n Turns) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function count() returns Turns
+		return self.n
+	end 'count'
+
+	function finish(destructs self) returns Turns
+		return n
+	end 'finish'
+end 'Token'
+
+type Closed
+	var name as String
+	var names as Names
+	var choice as Choice
+	var token as Token
+
+	static function make(consumes name String) returns Self
+		return Self{name: name, names: ["one", "two"], choice: Choice.some("chosen"), token: Token.make(1)}
+	end 'make'
+
+	function getName() returns borrowed String
+		return self.name
+	end 'getName'
+
+	function getNames() returns borrowed Names
+		return self.names
+	end 'getNames'
+
+	function getChoice() returns borrowed Choice
+		return self.choice
+	end 'getChoice'
+
+	function getToken() returns borrowed Token
+		return self.token
+	end 'getToken'
+
+	function getPart() returns borrowed Part
+		return try self.names.slice(0, endIndex: 1) otherwise panic("range")
+	end 'getPart'
+
+	function find(i ElementIndex) returns borrowed String throws ArrayError
+		return try self.names.get(i)
+	end 'find'
+
+	function change(mutates self) returns Turns
+		self.name = "changed"
+		self.names = ["changed"]
+		self.choice = Choice.some("changed")
+		return 1
+	end 'change'
+
+	function changeText(mutates self) returns String
+		return "{self.change()}"
+	end 'changeText'
+
+	function finish(destructs self) returns Turns
+		return token.finish()
+	end 'finish'
+end 'Closed'
+
+function nameOf(c Closed) returns borrowed String
+	return c.getName()
+end 'nameOf'
+
+function two(s String, n Turns) returns String
+	return "{s} {n}"
+end 'two'
+
+function twoPart(p Part, n Turns) returns String
+	return "{p.count()} {n}"
+end 'twoPart'
+
+function twoToken(t Token, n Turns) returns String
+	return "{t.count()} {n}"
+end 'twoToken'
+
+function both(s String, mutates c Closed) returns String
+	return "{s} {c.change()}"
+end 'both'
+
+function bothPart(p Part, mutates c Closed) returns String
+	return "{p.count()} {c.change()}"
+end 'bothPart'
+
+function argument(mutates c Closed) returns String
+	return two(c.getName(), n: c.change())
+end 'argument'
+
+function argumentOfAFunction(mutates c Closed) returns String
+	return two(nameOf(c), n: c.change())
+end 'argumentOfAFunction'
+
+function argumentOrPanic(mutates c Closed) returns String
+	return two(try c.find(0) otherwise panic("none"), n: c.change())
+end 'argumentOrPanic'
+
+function argumentOrThrow(mutates c Closed) returns String throws ArrayError
+	return two(try c.find(0), n: c.change())
+end 'argumentOrThrow'
+
+function argumentOfAView(mutates c Closed) returns String
+	return twoPart(c.getPart(), n: c.change())
+end 'argumentOfAView'
+
+function argumentWithNoCopy(mutates c Closed) returns String
+	return twoToken(c.getToken(), n: c.change())
+end 'argumentWithNoCopy'
+
+function receiver(mutates c Closed) returns bool
+	return c.getName().contains(c.changeText())
+end 'receiver'
+
+function operand(mutates c Closed) returns bool
+	return c.getName() == c.changeText()
+end 'operand'
+
+function groupedOperand(mutates c Closed) returns bool
+	return (try c.find(0) otherwise panic("none")) == c.changeText()
+end 'groupedOperand'
+
+function stringPart(mutates c Closed) returns String
+	return "{c.getName()} {c.change()}"
+end 'stringPart'
+
+function literalPart(mutates c Closed) returns Turns
+	let t = (c.getPart(), c.change())
+	return t.1
+end 'literalPart'
+
+function loop(mutates c Closed)
+	for x in c.getNames() 'names'
+		print("{x} {c.change()}\n")
+	end 'names'
+end 'loop'
+
+function loopOverAView(mutates c Closed)
+	for x in c.getPart() 'names'
+		print("{x} {c.change()}\n")
+	end 'names'
+end 'loopOverAView'
+
+function matched(mutates c Closed) returns String
+	return match c.getChoice() 'choice'
+		none gives "none"
+		some(name) gives two(name, n: c.change())
+	end 'choice'
+end 'matched'
+
+function besideItsPlace(mutates c Closed) returns String
+	return both(c.getName(), c: c)
+end 'besideItsPlace'
+
+function viewBesideItsPlace(mutates c Closed) returns String
+	return bothPart(c.getPart(), c: c)
+end 'viewBesideItsPlace'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 106:29 containing 'c' is borrowed by the argument 'c', which the enclosing call holds while this runs; pass a copy: 'c.getName().clone()', or compute this first into a variable
+// expect-error: E3186 at 110:27 containing 'c' is borrowed by the argument 'c', which the enclosing call holds while this runs; pass a copy: 'nameOf(c).clone()', or compute this first into a variable
+// expect-error: E3186 at 114:55 containing 'c' is borrowed by the argument 'c', which the enclosing call holds while this runs; pass a copy: '(try c.find(0) otherwise panic("none")).clone()', or compute this first into a variable
+// expect-error: E3186 at 118:31 containing 'c' is borrowed by the argument 'c', which the enclosing call holds while this runs; pass a copy: 'try c.find(0).clone()', or compute this first into a variable
+// expect-error: E3186 at 122:33 containing 'c' is borrowed by the argument 'c', which the enclosing call holds while this runs; compute this first into a variable
+// expect-error: E3186 at 126:35 containing 'c' is borrowed by the argument 'c', which the enclosing call holds while this runs; 'Token' cannot be copied ('Token' has a destructor), so compute this first into a variable
+// expect-error: E3186 at 130:30 containing 'c' is borrowed by the argument 'c', which the enclosing call holds while this runs; pass a copy: 'c.getName().clone()', or compute this first into a variable
+// expect-error: E3186 at 134:24 containing 'c' is borrowed by the operand 'c', which the enclosing comparison holds while its other operand is evaluated; compare a copy: 'c.getName().clone()', or compute this first into a variable
+// expect-error: E3186 at 138:52 containing 'c' is borrowed by the operand 'c', which the enclosing comparison holds while its other operand is evaluated; compare a copy: '(try c.find(0) otherwise panic("none")).clone()', or compute this first into a variable
+// expect-error: E3186 at 142:25 containing 'c' is borrowed by the part 'c' of an enclosing string, which holds it until the string is joined after its last part; interpolate a copy: 'c.getName().clone()', or compute this first into a variable
+// expect-error: E3186 at 146:24 containing 'c' is borrowed by the part 'c' of an enclosing literal, which holds it while its later parts are evaluated; compute this first into a variable
+// expect-error: E3186 at 152:15 containing 'c' is borrowed by the enclosing loop over 'c', which lends its elements while the body runs; loop over a copy: 'for x in c.getNames().clone()', or change it after the loop
+// expect-error: E3186 at 158:15 containing 'c' is borrowed by the enclosing loop over 'c', which lends its elements while the body runs; loop over a copy: 'for x in c.getPart().toArray()', or change it after the loop
+// expect-error: E3186 at 165:33 containing 'c' is borrowed by a binding of an enclosing match on 'c'; match on a copy: 'c.getChoice().clone()', or change it after the match
+// expect-error: E3186 at 170:30 containing 'c' and 'c' overlap, and 'c' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 'c.getName().clone()', or pass separate values
+// expect-error: E3186 at 174:34 containing 'c' and 'c' overlap, and 'c' is passed mutates, so the callee would reach one place through two names; pass separate values

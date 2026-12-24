@@ -1,0 +1,64 @@
+// A value of a type parameter's type that generic code takes 'consumes' is not returned as a borrowed place, since the type may own
+// its value, which ends with the call: a parameter of a function's own type parameter, one of an associated type and 'self', alone,
+// as an item of a tuple and through a let. The message says to return the value itself, but where what is returned is a place that a
+// call lends from it.
+typealias Turns = int(0 to 100)
+
+interface Counts
+	function counts() returns Turns
+	function label() returns borrowed String
+end 'Counts'
+
+interface Passes uses T where T implements Counts
+	function give() returns T
+end 'Passes'
+
+extension Passes
+	function bare(consumes v T) returns borrowed T
+		return v
+	end 'bare'
+
+	function inATuple(consumes v T) returns borrowed (T, Turns)
+		return (v, 1)
+	end 'inATuple'
+
+	function labelOf(consumes v T) returns borrowed String
+		return v.label()
+	end 'labelOf'
+end 'Passes'
+
+interface Taken
+	function taken(consumes self) returns borrowed Self
+end 'Taken'
+
+extension Taken
+	function bare(consumes self) returns borrowed Self
+		return self
+	end 'bare'
+
+	function bound(consumes self) returns borrowed Self
+		let v = self
+		return v
+	end 'bound'
+end 'Taken'
+
+function free(consumes v T) uses T returns borrowed T where T implements Droppable
+	return v
+end 'free'
+
+// itemOf returns a part of a tuple that it takes, which is no value of the type parameter's own.
+function itemOf(consumes t (T, Turns)) uses T returns borrowed T where T implements Droppable
+	return t.0
+end 'itemOf'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3926 at 18:10 containing 'v' lies in 'v', a 'consumes' parameter, which 'bare' owns and ends when it returns, and 'T' may stand for a type that owns its value; declare 'returns T' to give the value, which keeps what it borrows
+// expect-error: E3926 at 22:11 containing 'v' lies in 'v', a 'consumes' parameter, which 'inATuple' owns and ends when it returns, and 'T' may stand for a type that owns its value; declare 'returns T' to give the value, which keeps what it borrows
+// expect-error: E3926 at 26:10 containing 'v' lies in 'v', a 'consumes' parameter, which 'labelOf' owns and ends when it returns; take 'v' as a let
+// expect-error: E3926 at 36:10 containing 'self' lies in 'self', which 'bare' takes 'consumes self' and so ends when it returns, and 'Self' may stand for a type that owns its value; declare 'returns Self' to give the value, which keeps what it borrows
+// expect-error: E3926 at 41:10 containing 'v' lies in the local 'v'
+// expect-error: E3926 at 46:9 containing 'v' lies in 'v', a 'consumes' parameter, which 'free' owns and ends when it returns, and 'T' may stand for a type that owns its value; declare 'returns T' to give the value, which keeps what it borrows
+// expect-error: E3926 at 51:11 containing 't.0' lies in 't', a 'consumes' parameter

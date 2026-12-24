@@ -1,5 +1,5 @@
-// A view that a function takes 'consumes' is refused where the function returns it, also where the function awaits the call that
-// returns it, and where its caller awaits it, or awaits a function that has it of generic code.
+// What an await gives of a function that returns a view that it takes 'consumes', or has it of generic code, holds the array that the
+// view borrows: it is not returned past the array, and the array does not change while it is read.
 // unsupported-targets: wasm32-wasi
 typealias Names = Array with String
 
@@ -78,11 +78,51 @@ function changedAfterTheAwait() returns String
 	return read(t.0)
 end 'changedAfterTheAwait'
 
+type Held
+	export var name as String
+	export var part as Part
+
+	static function make(consumes name String, part Part) returns Self
+		return Self{name: name, part: part}
+	end 'make'
+end 'Held'
+
+function byPromise(beside Part, consumes h Held) returns borrowed (Part, bool)
+	let p = async given(h.part)
+	let v = await p
+	return (v, beside.count() == 1)
+end 'byPromise'
+
+function valued(p Part) returns Part
+	return p
+end 'valued'
+
+function byPromiseOfAValue(consumes h Held) returns borrowed (Part, bool)
+	let p = async valued(h.part)
+	return (await p, h.name == "n")
+end 'byPromiseOfAValue'
+
+function changedAfterAPromise() returns String
+	var names = other()
+	let others = other()
+	let t = byPromise(sliced(others), h: Held.make("n", part: sliced(names)))
+	names = other()
+	return read(t.0)
+end 'changedAfterAPromise'
+
+function changedAfterAPromiseOfAValue() returns String
+	var names = other()
+	let t = byPromiseOfAValue(Held.make("n", part: sliced(names)))
+	names = other()
+	return read(t.0)
+end 'changedAfterAPromiseOfAValue'
+
 function main() returns ExitCode
 	return 0
 end 'main'
 
-// expect-error: E3926 at 13:9 containing 'p' lies in 'p', a 'consumes' parameter
-// expect-error: E3926 at 21:9 containing 'p' lies in 'p', a 'consumes' parameter
 // expect-error: E3186 at 36:2 containing 'names' is borrowed by 'p'
-// expect-error: E3926 at 56:10 containing 'self' lies in 'self', which 'taken' takes 'consumes self'
+// expect-error: E3926 at 70:9 containing this value borrows 'own'
+// expect-error: E3186 at 77:2 containing 'names' is lent to 't'
+// expect-error: E3186 at 109:2 containing 'names' is lent to 't'
+// expect-error: E3186 at 116:2 containing 'names' is lent to 't'

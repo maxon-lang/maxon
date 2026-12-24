@@ -169,12 +169,16 @@ release's version as its heading when the release is cut.
   the service was never ended.
   Fix: declare the parameter `consumes` and end the owner in the function, or leave the default out and have each caller
   spawn and end it.
-- A borrowed tuple holds no view that borrows from a `consumes` parameter (`E3927`): the view itself, `return (s, p)`
-  with `consumes p Part`, where `Part` is an `ArrayView with String`, or one that a record or a tuple holds,
-  `return (s, w.view)` with `consumes w Window`, `return (s, t.0)` with `consumes t (Part, Part)` or the same of
-  `consumes self`. 0.7.0 compiled these and held nothing for the caller, so a change of the array under the view freed
-  what the view read.
-  Fix: take the view, the record or the tuple by `let`, without `consumes`, and likewise `self`.
+- A borrowed result holds what a view passed to a `consumes` or `destructs` parameter borrows, where the result may lie
+  in that view, so a change of the array while the result is in use is `E3186`. Where `Part` is an
+  `ArrayView with String`, `labelled(s String, consumes p Part)` returns `(s, p)` as borrowed and `whole` gives a view
+  of `names`, then after `let r = labelled("x", p: whole(names))`, `names = other()` ahead of a read of `r` is refused.
+  The same holds where a record or a tuple holds the view (`return (s, w.view)`, `return (s, t.0)`), and for
+  `consumes self` and `destructs self`. A call through an interface or a type parameter holds what every such argument
+  borrows, whatever the method gives. 0.7.0 compiled these and held nothing for the caller, so the change freed what the
+  view read. Keeping the result past a temporary array that such a view is of is `E3927`.
+  Fix: change the array after the last use of the result, or copy what is still needed before the change, with
+  `.clone()` of a `String` or a record that the result or the view gives. Bind a temporary array to a variable first.
 - A borrowed tuple holds no view that borrows from a `lazy` parameter (`E3986`): `return (s, p)` with `lazy p Part`, or
   `return (s, w.view)` with `lazy w Window`. 0.7.0 compiled these.
   Fix: take the parameter without `lazy`.

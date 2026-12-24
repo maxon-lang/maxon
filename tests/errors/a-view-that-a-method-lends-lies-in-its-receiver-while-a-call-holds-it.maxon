@@ -1,0 +1,114 @@
+// A view that a method lends of its receiver lies in the receiver while a call or a literal holds it, though what a function
+// returns of it is the view's words: a later argument that takes, changes or ends the receiver is refused. A return of it past
+// the array that the view borrows is refused too, and so is that of a view of what the receiver owns.
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+typealias Turns = int(0 to 9)
+
+type Held
+	export var names as Names
+	export var part as Part
+
+	static function make(consumes names Names, part Part) returns Self
+		return Self{names: names, part: part}
+	end 'make'
+
+	function getPart() returns borrowed Part
+		return self.part
+	end 'getPart'
+
+	function ownPart() returns borrowed Part
+		return whole(self.names)
+	end 'ownPart'
+
+	function eitherPart() returns borrowed Part
+		if self.names.count() == 1 then return whole(self.names)
+		return self.part
+	end 'eitherPart'
+end 'Held'
+
+type Closed
+	var part as Part
+
+	static function make(part Part) returns Self
+		return Self{part: part}
+	end 'make'
+
+	function getPart() returns borrowed Part
+		return self.part
+	end 'getPart'
+
+	function finish(destructs self) returns Turns
+		return 1 if part.count() == 1 else 2
+	end 'finish'
+end 'Closed'
+
+function other() returns Names
+	return ["other in text of its own that is long enough to lie on the heap"]
+end 'other'
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: 1) otherwise panic("range")
+end 'whole'
+
+function eat(consumes held Held) returns Turns
+	return 1 if held.part.count() == 1 else 2
+end 'eat'
+
+function put(mutates held Held, part Part) returns Turns
+	held.part = part
+	return 1
+end 'put'
+
+function two(p Part, n Turns) returns String
+	return "{try p.get(0) otherwise panic("range")} {n}"
+end 'two'
+
+function taken(names Names) returns String
+	let held = Held.make(other(), part: whole(names))
+	return two(held.getPart(), n: eat(held))
+end 'taken'
+
+function changed(names Names) returns String
+	var held = Held.make(other(), part: whole(names))
+	return two(held.getPart(), n: put(held, part: whole(names)))
+end 'changed'
+
+function ended(names Names) returns String
+	let closed = Closed.make(whole(names))
+	return two(closed.getPart(), n: closed.finish())
+end 'ended'
+
+function inALiteral(names Names) returns String
+	let held = Held.make(other(), part: whole(names))
+	let t = (held.getPart(), eat(held))
+	return two(t.0, n: t.1)
+end 'inALiteral'
+
+function pastItsArray() returns borrowed Part
+	let names = other()
+	let held = Held.make(other(), part: whole(names))
+	return held.getPart()
+end 'pastItsArray'
+
+function ofItsOwn(consumes held Held) returns borrowed Part
+	return held.ownPart()
+end 'ofItsOwn'
+
+function ofEither(consumes held Held) returns borrowed Part
+	return held.eitherPart()
+end 'ofEither'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 71:36 containing 'held' is borrowed by the argument 'held'
+// expect-error: E3186 at 76:36 containing 'held' is borrowed by the argument 'held'
+// expect-error: E3186 at 81:34 containing 'closed' is borrowed by the argument 'closed'
+// expect-error: E3186 at 86:31 containing 'held' is borrowed by the part 'held' of an enclosing literal
+// expect-error: E3926 at 93:14 containing this value borrows 'names'
+// expect-error: E3926 at 97:9 containing 'held' lies in 'held', a 'consumes' parameter
+// expect-error: E3926 at 101:9 containing 'held' lies in 'held', a 'consumes' parameter

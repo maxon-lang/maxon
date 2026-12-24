@@ -1,0 +1,143 @@
+// What a function returns of a view that a record or a tuple holds which it takes 'consumes' holds the array that the view borrows: a
+// change of the array while the result is read is refused, and so is a return of it past the array. It holds nothing of the record,
+// which the call ended. A view that a lent tuple holds, given on in such a record, holds the tuple, and so what that is lent from.
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+typealias Two = (Part, Part)
+
+type Held
+	export var name as String
+	export var part as Part
+
+	static function make(consumes name String, part Part) returns Self
+		return Self{name: name, part: part}
+	end 'make'
+end 'Held'
+
+type Closed
+	export var part as Part
+	export var name as String
+
+	static function make(part Part) returns Self
+		return Self{part: part, name: "name"}
+	end 'make'
+
+	function close(destructs self)
+		print("close\n")
+	end 'close'
+
+	function end(destructs self) returns borrowed Part
+		return self.part
+	end 'end'
+end 'Closed'
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: names.count() as ElementIndex) otherwise panic("range")
+end 'whole'
+
+function read(v Part) returns String
+	return "{try v.get(0) otherwise panic("range")}"
+end 'read'
+
+function other() returns Names
+	return ["other"]
+end 'other'
+
+function partInATuple(consumes h Held, s String) returns borrowed (String, Part)
+	return (s, h.part)
+end 'partInATuple'
+
+function secondOf(consumes t Two) returns borrowed Part
+	let (first, second) = t
+	if first.count() == 0 then panic("empty")
+	return second
+end 'secondOf'
+
+function elementOf(consumes h Held) returns borrowed String
+	return try h.part.get(0) otherwise panic("range")
+end 'elementOf'
+
+function afterClose(consumes w Closed) returns borrowed Part
+	let v = w.part
+	w.close()
+	return v
+end 'afterClose'
+
+function endOf(consumes w Closed) returns borrowed Part
+	return w.end()
+end 'endOf'
+
+function changedByARecord() returns String
+	var names = other()
+	let t = partInATuple(Held.make("n", part: whole(names)), s: "x")
+	names = other()
+	return read(t.1)
+end 'changedByARecord'
+
+function changedByAnElement() returns String
+	var names = other()
+	let s = elementOf(Held.make("n", part: whole(names)))
+	names = other()
+	return s.clone()
+end 'changedByAnElement'
+
+function changedByNames() returns String
+	let names = other()
+	var others = other()
+	let v = secondOf((whole(names), whole(others)))
+	others = other()
+	return read(v)
+end 'changedByNames'
+
+function changedAfterClose() returns String
+	var names = other()
+	let v = afterClose(Closed.make(whole(names)))
+	names = other()
+	return read(v)
+end 'changedAfterClose'
+
+function escapeOfEnd() returns borrowed Part
+	let own = other()
+	return Closed.make(whole(own)).end()
+end 'escapeOfEnd'
+
+function escapeOfEndOf() returns borrowed Part
+	let own = other()
+	return endOf(Closed.make(whole(own)))
+end 'escapeOfEndOf'
+
+function escapeOfAnElement() returns borrowed String
+	let own = other()
+	return elementOf(Held.make("n", part: whole(own)))
+end 'escapeOfAnElement'
+
+function partOf(consumes h Held) returns borrowed Part
+	return h.part
+end 'partOf'
+
+function labelled(p Part, s String) returns borrowed (String, Part)
+	return (s, p)
+end 'labelled'
+
+function changedByALentTuple() returns String
+	var names = other()
+	let t = labelled(whole(names), s: "x")
+	let v = partOf(Held.make("n", part: t.1))
+	names = other()
+	return read(v)
+end 'changedByALentTuple'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 75:2 containing 'names' is lent to 't'
+// expect-error: E3186 at 82:2 containing 'names' is lent to 's'
+// expect-error: E3186 at 90:2 containing 'others' is borrowed by 'v'
+// expect-error: E3186 at 97:2 containing 'names' is borrowed by 'v'
+// expect-error: E3926 at 103:33 containing this value borrows 'own'
+// expect-error: E3926 at 108:9 containing this value borrows 'own'
+// expect-error: E3926 at 113:9 containing 'own' lies in the local 'own'
+// expect-error: E3186 at 128:2 containing 'names' is lent to 't', and 't' is borrowed by 'v', which lives until its scope ends

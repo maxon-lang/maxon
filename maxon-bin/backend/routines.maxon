@@ -226,7 +226,7 @@ end 'elementType'
 function anyManagedPayload(mutates tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, caseIndex Count) returns bool
 	for j in 0 upto ir.payloadsOf(tt, reads: reads, owner: owner, caseIndex: caseIndex) 'each'
 		let payloadTy = ast.payloadType(tt, reads: reads, owner: owner, caseIndex: caseIndex, index: j)
-		if ast.holdsManaged(tt, reads: reads, t: payloadTy) then return true
+		if ir.holderDrops(tt, reads: reads, t: payloadTy) then return true
 	end 'each'
 	return false
 end 'anyManagedPayload'
@@ -726,7 +726,7 @@ end 'managedFields'
 function managedPayloads(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, caseIndex Count, mutates offsets project.CountList, mutates types ast.TypeIDList)
 	for j in 0 upto ir.payloadsOf(ms.types, reads: p.types, owner: ty, caseIndex: caseIndex) 'payload'
 		let payloadTy = ast.payloadType(ms.types, reads: p.types, owner: ty, caseIndex: caseIndex, index: j)
-		if ast.holdsManaged(ms.types, reads: p.types, t: payloadTy) 'managed'
+		if ir.holderDrops(ms.types, reads: p.types, t: payloadTy) 'managed'
 			offsets.push(ir.payloadOffset(ms.types, reads: p.types, owner: ty, caseIndex: caseIndex, index: j))
 			types.push(payloadTy)
 		end 'managed'
@@ -901,7 +901,7 @@ function settlePromise(mutates u CodeUnit, a ast.TargetArch, p ast.Project, muta
 	let done = u.asm.newLabel()
 	let result = ast.promiseResult(ms.types, reads: p.types, t: ty)
 	let errTy = ast.promiseError(ms.types, reads: p.types, t: ty)
-	let managed = ast.holdsManaged(ms.types, reads: p.types, t: result)
+	let managed = ir.holderDrops(ms.types, reads: p.types, t: result)
 	// A String's box is made whether or not the function threw, so it is dropped before the two ways part.
 	let boxed = ast.heldAsString(ms.types, reads: p.types, t: result)
 	routinePrologue(u, a: a, locals: 2)
@@ -1122,7 +1122,7 @@ end 'skipToSameWords'
 // dropValueAt drops the value at an offset of the address in base, which may be rWork or rSecond, where it holds something
 // to drop: a service's handle or owner holds nothing, and its type's drop routine is dropServiceRecord, which takes a record.
 function dropValueAt(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, base RoutineReg, offset Count, ty ast.TypeID)
-	if not ast.holdsManaged(ms.types, reads: p.types, t: ty) then return
+	if not ir.holderDrops(ms.types, reads: p.types, t: ty) then return
 	if ast.heldAsString(ms.types, reads: p.types, t: ty) 'string'
 		callStringRoutine(u, a: a, p: p, ms: ms, kind: RoutineKind.dropRoutine, base: base, offset: offset, ty: ty)
 		return
@@ -1523,7 +1523,7 @@ end 'dropKept'
 // something to drop, and returns, as the routine does from done.
 function dropKeptAndReturn(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, done LabelID)
 	let held = heldType(ms.types, reads: p.types, owner: owner)
-	if ast.holdsManaged(ms.types, reads: p.types, t: held) then dropKept(u, a: a, p: p, ms: ms, ty: held)
+	if ir.holderDrops(ms.types, reads: p.types, t: held) then dropKept(u, a: a, p: p, ms: ms, ty: held)
 	RoutineOp.bind(done).emit(u, a: a)
 	rEpilogue(u, a: a)
 end 'dropKeptAndReturn'
@@ -1637,7 +1637,7 @@ function emitTable(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState
 	let a = p.targetReadBy(unrecorded).arch
 	u.beginSection(SectionKind.routine)
 	u.defineFunction(t.symbol, instance: true)
-	let managed = ast.holdsManaged(ms.types, reads: p.types, t: t.concrete)
+	let managed = ir.holderDrops(ms.types, reads: p.types, t: t.concrete)
 	var start = u.asm.pos()
 	beginTableEntry(u, a: a, signature: routineSignature())
 	if managed 'drop'
@@ -2300,13 +2300,12 @@ function dropOwnedArguments(mutates u CodeUnit, a ast.TargetArch, p ast.Project,
 		pushPlaceWords(words, args: sig.args, strings: sig.strings, wide: sigWide, place: place)
 		if place < first then continue 'places'
 		let i = place - first
-		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).paramAt(i).conv
 		let ty = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).paramTypeAt(i)
 		if table.hasArg(owns, place: place, wide: wide) 'moved'
 			dropMovedArgument(u, a: a, p: p, ms: ms, args: args, word: word, ty: ty)
 			let owned = movedArgumentType(p, ms: ms, ty: ty)
 			settles = settles or ast.dropSettles(ms.types, reads: p.types, t: owned)
-		end 'moved' else if not started and (conv == ast.Convention.convConsumes or conv == ast.Convention.convDestructs) and ast.holdsManaged(ms.types, reads: p.types, t: ty) 'consumed'
+		end 'moved' else if not started and ir.paramWordDrops(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: callee, word: place) 'consumed'
 			loadArgsBase(u, a: a, args: args, dst: rThunkBase)
 			dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: args.wordAt(word), ty: ty)
 			settles = settles or ast.dropSettles(ms.types, reads: p.types, t: ty)

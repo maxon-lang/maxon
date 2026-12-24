@@ -72,28 +72,13 @@ end 'begin'
 
 // declaredOwned is which of the places parameter words of the function fn hold a value that its declaration gives it to own
 // (IrFunction.ownedParams).
-function declaredOwned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, places Count) returns table.ArgSet
+function declaredOwned(mutates l Lowerer, p ast.Project, ms ast.ModuleState, fn ast.FuncID, places Count) returns table.ArgSet
 	var owned = table.noArgs
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).hasReceiver 'receiver'
-		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).selfConv
-		let t = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy
-		owned = withOwned(l, p: p, ms: ms, owned: owned, place: 0, places: places, conv: conv, t: t)
-	end 'receiver'
-	let first = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn))
-	for i in 0 upto ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.count() 'params'
-		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramAt(i).conv
-		let t = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramTypeAt(i)
-		let place = try first + i otherwise panic("ir: too many parameters")
-		owned = withOwned(l, p: p, ms: ms, owned: owned, place: place, places: places, conv: conv, t: t)
-	end 'params'
+	for word in 0 upto declaredWords(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)) 'words'
+		if paramWordDrops(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn, word: word) then owned = table.withArg(owned, place: word, places: places, wide: l.b.f.wideArgs)
+	end 'words'
 	return owned
 end 'declaredOwned'
-
-// withOwned is owned with the parameter at place, of the type t, where the function takes it by conv to own a value.
-function withOwned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, owned table.ArgSet, place Count, places Count, conv ast.Convention, t ast.TypeID) returns table.ArgSet
-	if conventionAccess(conv) != ParamAccess.owns or not holderOwns(l, p: p, ms: ms, t: t) then return owned
-	return table.withArg(owned, place: place, places: places, wide: l.b.f.wideArgs)
-end 'withOwned'
 
 // functionLocals are the locals of the function whose body the lowerer is lowering, by handle: none for a value stub, whose
 // value declares its own (enterValue).

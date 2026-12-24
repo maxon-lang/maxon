@@ -668,7 +668,7 @@ end 'cloneFix'
 
 function cloneEdits(t ast.Tree, e ast.NodeID) returns diag.FixEdits
 	// A call written after an await is one of its operand.
-	if t.kindOf(e) == ast.NodeKind.awaitExpr then return wrapEdits(t, e: e, before: "(", after: ").clone()")
+	if t.kindOf(e) == ast.NodeKind.awaitExpr then return groupedEdits(t, e: e, text: ".clone()")
 	if t.kindOf(e) != ast.NodeKind.tryExpr then return appendEdits(t, e: e, text: ".clone()")
 	return match ast.tryFailure(t, e: e) 'failure'
 		// A block handler cannot stand inside brackets, and what it leaves with is no value of the try: the copy is of the
@@ -682,9 +682,42 @@ function cloneEdits(t ast.Tree, e ast.NodeID) returns diag.FixEdits
 		returns or
 		breaks or
 		continues or
-		throws gives wrapEdits(t, e: e, before: "(", after: ").clone()")
+		throws gives groupedEdits(t, e: e, text: ".clone()")
 	end 'failure'
 end 'cloneEdits'
+
+// groupedEdits writes text, a call of a method, after the expression e in parentheses, which it adds where e stands in none.
+function groupedEdits(t ast.Tree, e ast.NodeID, text String) returns diag.FixEdits
+	if t.parenthesesOf(e).isSome() then return appendEdits(t, e: e, text: text)
+	var edits = diag.FixEdits.create(0)
+	let found = ast.exprExtent(t, e: e)
+	if found.isSome() 'known'
+		let extent = found.unwrap()
+		edits.push(diag.FixEdit.insert(t.module, at: extent.begin, text: "("))
+		edits.push(diag.FixEdit.insert(t.module, at: extent.until, text: "){text}"))
+	end 'known'
+	return edits
+end 'groupedEdits'
+
+// editedText is the expression e as the program writes it with edits made, which stand in order inside it, on one line for
+// a message to quote, or nothing where no text holds e or there is no edit. A try that handles its failure with a block is
+// quoted without its handler: what it covers is where the edits stand.
+function editedText(t ast.Tree, e ast.NodeID, edits diag.FixEdits) returns Option with String
+	if edits.count() == 0 then return Option.none
+	let found = ast.exprExtent(t, e: e)
+	if not found.isSome() 'unknown'
+		if t.kindOf(e) == ast.NodeKind.tryExpr then return editedText(t, e: ast.tryExprE(t, id: e), edits: edits)
+		return Option.none
+	end 'unknown'
+	let extent = found.unwrap()
+	var out = ""
+	var at = extent.begin as Count
+	for edit in edits 'edits'
+		out = "{out}{ast.oneLineText(t, begin: at, until: edit.begin as Count)}{edit.text}"
+		at = edit.until as Count
+	end 'edits'
+	return Option.some("{out}{ast.oneLineText(t, begin: at, until: extent.until as Count)}")
+end 'editedText'
 
 // appendEdits writes text after the expression e.
 function appendEdits(t ast.Tree, e ast.NodeID, text String) returns diag.FixEdits

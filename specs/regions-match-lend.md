@@ -1369,7 +1369,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:21:16: 's' is borrowed by a binding of an enclosing match on 's'; copy the payload out with '.clone()' before changing it, or change it after the match
+error E3186: specs/regions-match-lend/an-arm-that-binds-a-payload-may-not-reassign-the-matched-variable.maxon:21:16: 's' is borrowed by a binding of an enclosing match on 's'; match on a copy: 's.clone()', or change it after the match
 ```
 
 <!-- test: an-arm-that-binds-a-payload-may-not-pass-the-matched-variable-mutates -->
@@ -1404,7 +1404,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:25:23: 's' is borrowed by a binding of an enclosing match on 's'; copy the payload out with '.clone()' before changing it, or change it after the match
+error E3186: specs/regions-match-lend/an-arm-that-binds-a-payload-may-not-pass-the-matched-variable-mutates.maxon:25:23: 's' is borrowed by a binding of an enclosing match on 's'; match on a copy: 's.clone()', or change it after the match
 ```
 
 <!-- test: an-arm-that-binds-a-plain-payload-writes-a-field-of-the-matched-root -->
@@ -3883,7 +3883,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:25:16: 'xs' is borrowed by a binding of an enclosing match on 'xs'; copy the payload out with '.clone()' before changing it, or change it after the match
+error E3186: <fragment>:25:16: 'xs' is borrowed by a binding of an enclosing match on 'xs'; match on a copy: '(try xs.get(i) otherwise panic("none")).clone()', or change it after the match
 ```
 
 <!-- test: a-call-result-bound-before-the-match-leaves-its-argument-free -->

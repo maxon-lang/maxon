@@ -7332,7 +7332,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/regions-byref-order/error.a-view-argument-is-held-while-a-later-argument-rewrites-its-array.maxon:18:48: 'b' is borrowed by the argument 'b', which the enclosing call holds while this runs; pass a copy: 'b.clone()', or compute this first into a variable
+error E3186: specs/regions-byref-order/error.a-view-argument-is-held-while-a-later-argument-rewrites-its-array.maxon:18:48: 'b' is borrowed by the argument 'b', which the enclosing call holds while this runs; compute this first into a variable
 ```
 
 <!-- test: error.a-borrowed-result-of-self-is-held-while-a-later-argument-changes-self -->
@@ -7375,8 +7375,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/regions-byref-order/error.a-borrowed-result-of-self-is-held-while-a-later-argument-changes-self.maxon:23:42: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.clone()', or compute this first into a variable
-error E3186: specs/regions-byref-order/error.a-borrowed-result-of-self-is-held-while-a-later-argument-changes-self.maxon:24:37: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.clone()', or compute this first into a variable
+error E3186: specs/regions-byref-order/error.a-borrowed-result-of-self-is-held-while-a-later-argument-changes-self.maxon:23:42: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.firstName().clone()', or compute this first into a variable
+error E3186: specs/regions-byref-order/error.a-borrowed-result-of-self-is-held-while-a-later-argument-changes-self.maxon:24:37: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.firstName().clone()', or compute this first into a variable
 ```
 
 <!-- test: error.a-borrowed-result-of-self-passed-to-a-function-is-held-while-a-later-argument-changes-self -->
@@ -7418,7 +7418,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/regions-byref-order/error.a-borrowed-result-of-self-passed-to-a-function-is-held-while-a-later-argument-changes-self.maxon:23:37: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.clone()', or compute this first into a variable
+error E3186: specs/regions-byref-order/error.a-borrowed-result-of-self-passed-to-a-function-is-held-while-a-later-argument-changes-self.maxon:23:37: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.firstName().clone()', or compute this first into a variable
 ```
 
 <!-- test: error.a-view-of-a-lent-let-is-held-while-a-later-argument-replaces-what-the-let-is-lent-from -->
@@ -7489,7 +7489,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/regions-byref-order/error.a-view-a-try-falls-back-to-is-held-while-a-later-argument-replaces-the-fallback-array.maxon:23:118: 'fb' is borrowed by the argument 'fb', which the enclosing call holds while this runs; pass a copy: 'fb.clone()', or compute this first into a variable
+error E3186: specs/regions-byref-order/error.a-view-a-try-falls-back-to-is-held-while-a-later-argument-replaces-the-fallback-array.maxon:23:118: 'fb' is borrowed by the argument 'fb', which the enclosing call holds while this runs; compute this first into a variable
 ```
 
 <!-- test: error.a-view-of-a-borrowed-result-is-held-while-a-later-argument-changes-its-lender -->
@@ -7528,7 +7528,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/regions-byref-order/error.a-view-of-a-borrowed-result-is-held-while-a-later-argument-changes-its-lender.maxon:30:84: 'h' is borrowed by the argument 'h', which the enclosing call holds while this runs; pass a copy: 'h.clone()', or compute this first into a variable
+error E3186: specs/regions-byref-order/error.a-view-of-a-borrowed-result-is-held-while-a-later-argument-changes-its-lender.maxon:30:84: 'h' is borrowed by the argument 'h', which the enclosing call holds while this runs; compute this first into a variable
 ```
 
 <!-- test: error.a-view-of-a-field-of-self-is-held-while-a-later-argument-changes-self -->
@@ -7567,7 +7567,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/regions-byref-order/error.a-view-of-a-field-of-self-is-held-while-a-later-argument-changes-self.maxon:21:81: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.clone()', or compute this first into a variable
+error E3186: specs/regions-byref-order/error.a-view-of-a-field-of-self-is-held-while-a-later-argument-changes-self.maxon:21:81: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; compute this first into a variable
 ```
 
 <!-- test: error.a-borrowed-result-of-self-as-a-receiver-is-held-while-its-argument-changes-self -->
@@ -7601,7 +7601,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/regions-byref-order/error.a-borrowed-result-of-self-as-a-receiver-is-held-while-its-argument-changes-self.maxon:19:36: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.clone()', or compute this first into a variable
+error E3186: specs/regions-byref-order/error.a-borrowed-result-of-self-as-a-receiver-is-held-while-its-argument-changes-self.maxon:19:36: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.firstName().clone()', or compute this first into a variable
 ```
 
 <!-- test: error.a-borrowed-result-of-a-view-is-held-by-an-interpolation-while-a-later-part-replaces-the-array -->
@@ -7627,7 +7627,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/regions-byref-order/error.a-borrowed-result-of-a-view-is-held-by-an-interpolation-while-a-later-part-replaces-the-array.maxon:17:78: 'a' is borrowed by the part 'a' of an enclosing string, which holds it until the string is joined after its last part; interpolate a copy: 'a.clone()', or compute this first into a variable
+error E3186: specs/regions-byref-order/error.a-borrowed-result-of-a-view-is-held-by-an-interpolation-while-a-later-part-replaces-the-array.maxon:17:78: 'a' is borrowed by the part 'a' of an enclosing string, which holds it until the string is joined after its last part; interpolate a copy: 'second(try a.slice(0, endIndex: 2) otherwise panic("short")).clone()', or compute this first into a variable
 ```
 
 <!-- test: error.a-view-an-extension-method-gives-is-held-while-a-later-argument-replaces-the-array -->
@@ -7658,7 +7658,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/regions-byref-order/error.a-view-an-extension-method-gives-is-held-while-a-later-argument-replaces-the-array.maxon:22:33: 'a' is borrowed by the argument 'a', which the enclosing call holds while this runs; pass a copy: 'a.clone()', or compute this first into a variable
+error E3186: specs/regions-byref-order/error.a-view-an-extension-method-gives-is-held-while-a-later-argument-replaces-the-array.maxon:22:33: 'a' is borrowed by the argument 'a', which the enclosing call holds while this runs; compute this first into a variable
 ```
 
 <!-- test: error.a-lent-view-that-falls-back-to-a-view-is-held-while-a-later-argument-replaces-its-array -->
@@ -7704,5 +7704,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/regions-byref-order/error.a-lent-view-that-falls-back-to-a-view-is-held-while-a-later-argument-replaces-its-array.maxon:37:107: 'short' is borrowed by the argument 'short', which the enclosing call holds while this runs; pass a copy: 'short.clone()', or compute this first into a variable
+error E3186: specs/regions-byref-order/error.a-lent-view-that-falls-back-to-a-view-is-held-while-a-later-argument-replaces-its-array.maxon:37:107: 'short' is borrowed by the argument 'short', which the enclosing call holds while this runs; compute this first into a variable
 ```

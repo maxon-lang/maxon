@@ -5603,7 +5603,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/model-unions/model-hand-ai-l5-loop-arm-refill.maxon:27:15: 'u' is borrowed by a binding of an enclosing match on 'u'; copy the payload out with '.clone()' before changing it, or change it after the match
+error E3186: specs/model-unions/model-hand-ai-l5-loop-arm-refill.maxon:27:15: 'u' is borrowed by a binding of an enclosing match on 'u'; match on a copy: 'u.clone()', or change it after the match
 error E3900: specs/model-unions/model-hand-ai-l5-loop-arm-refill.maxon:27:25: 'o' is borrowed, not owned, so it cannot be moved into field 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
@@ -5651,7 +5651,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/model-unions/model-hand-ai-l6-loop-arm-refill-both.maxon:30:15: 'u' is borrowed by a binding of an enclosing match on 'u'; copy the payload out with '.clone()' before changing it, or change it after the match
+error E3186: specs/model-unions/model-hand-ai-l6-loop-arm-refill-both.maxon:30:15: 'u' is borrowed by a binding of an enclosing match on 'u'; match on a copy: 'u.clone()', or change it after the match
 error E3900: specs/model-unions/model-hand-ai-l6-loop-arm-refill-both.maxon:30:25: 'o' is borrowed, not owned, so it cannot be moved into field 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 error E3900: specs/model-unions/model-hand-ai-l6-loop-arm-refill-both.maxon:36:20: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
@@ -8767,7 +8767,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/model-unions/model-hand-fa15-c1-refill-with-payload.maxon:24:14: 'u' is borrowed by a binding of an enclosing match on 'u'; copy the payload out with '.clone()' before changing it, or change it after the match
+error E3186: specs/model-unions/model-hand-fa15-c1-refill-with-payload.maxon:24:14: 'u' is borrowed by a binding of an enclosing match on 'u'; match on a copy: 'u.clone()', or change it after the match
 error E3900: specs/model-unions/model-hand-fa15-c1-refill-with-payload.maxon:24:24: 'o' is borrowed, not owned, so it cannot be moved into field 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 error E3900: specs/model-unions/model-hand-fa15-c1-refill-with-payload.maxon:28:20: 'p' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'p.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```

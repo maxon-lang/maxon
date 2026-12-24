@@ -1,0 +1,184 @@
+// Pins that a function returns on a view that it takes 'consumes': alone, as an item of a tuple, as 'self', through a let, on from
+// another call, from a function that throws, in a method that meets an interface's, and from a default. The view owns nothing,
+// and what it borrows is the caller's, which keeps the result while the memory that the call used is written over.
+// with: overwrites
+//> given zero in text of its own that is long enough to lie on the heap
+//> labelled x zero in text of its own that is long enough to lie on the heap
+//> taken zero in text of its own that is long enough to lie on the heap
+//> checked zero in text of its own that is long enough to lie on the heap
+//> bound zero in text of its own that is long enough to lie on the heap
+//> onward zero in text of its own that is long enough to lie on the heap
+//> onwardTaken zero in text of its own that is long enough to lie on the heap
+//> onwardInATuple zero in text of its own that is long enough to lie on the heap zero in text of its own that is long enough to lie on the heap
+//> pass zero in text of its own that is long enough to lie on the heap
+//> byInterface zero in text of its own that is long enough to lie on the heap
+//> ofAParameter zero in text of its own that is long enough to lie on the heap
+//> defaulted fixed zero in text of its own that is long enough to lie on the heap
+//> firstOf zero in text of its own that is long enough to lie on the heap
+//> numberOf 41 7
+//> secondOf one in text of its own that is long enough to lie on the heap one in text of its own that is long enough to lie on the heap
+//> swapped zero in text of its own that is long enough to lie on the heap
+//> pairOfFirst zero in text of its own that is long enough to lie on the heap 1
+
+typealias Part = ArrayView with String
+
+typealias Labelled = (String, Part)
+
+typealias Turns = int(0 to 100)
+
+typealias Numbers = Array with Word
+
+typealias Run = ArrayView with Word
+
+let fixed = ["fixed"] as Names
+
+enum Bad implements Error
+	bad
+end 'Bad'
+
+interface Passes
+	function pass(consumes p Part) returns borrowed Part
+end 'Passes'
+
+type Passer implements Passes
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function pass(consumes p Part) returns borrowed Part
+		return p
+	end 'pass'
+end 'Passer'
+
+interface Taken
+	function taken(consumes self) returns borrowed Self
+end 'Taken'
+
+extension ArrayView implements Taken
+	function taken(consumes self) returns borrowed Self
+		return self
+	end 'taken'
+end 'ArrayView'
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: names.count() as ElementIndex) otherwise panic("range")
+end 'whole'
+
+function read(v Part) returns String
+	_ = overwrite()
+	return "{try v.get(0) otherwise panic("range")}"
+end 'read'
+
+function given(consumes p Part) returns borrowed Part
+	return p
+end 'given'
+
+function labelled(consumes p Part, s String) returns borrowed Labelled
+	return (s, p)
+end 'labelled'
+
+function checked(consumes p Part) returns borrowed Part throws Bad
+	if p.count() == 0 then throw Bad.bad
+	return p
+end 'checked'
+
+function same(p Part) returns borrowed Part
+	return p
+end 'same'
+
+function bound(consumes p Part) returns borrowed Part
+	let v = p
+	return v
+end 'bound'
+
+function onward(consumes p Part) returns borrowed Part
+	return same(p)
+end 'onward'
+
+function onwardTaken(consumes p Part) returns borrowed Part
+	return given(p)
+end 'onwardTaken'
+
+function onwardInATuple(consumes p Part) returns borrowed (Part, Part)
+	return (same(p), p)
+end 'onwardInATuple'
+
+function byInterface(h Passes, consumes p Part) returns borrowed Part
+	return h.pass(p)
+end 'byInterface'
+
+function ofAParameter(names Names) returns borrowed Part
+	let v = whole(names)
+	return given(v)
+end 'ofAParameter'
+
+function defaulted(label String, consumes p Part = whole(fixed)) returns borrowed Part
+	if label == "none" then panic("none")
+	return p
+end 'defaulted'
+
+function firstOf(consumes p Part) returns borrowed String
+	for s in p 'each'
+		return s
+	end 'each'
+	panic("empty")
+end 'firstOf'
+
+function numberOf(consumes p Run) returns borrowed Word
+	return try p.get(0) otherwise panic("range")
+end 'numberOf'
+
+// secondOf gives its second view and swapped its first, each by way of the other.
+function secondOf(consumes a Part, consumes b Part, turns Turns) returns borrowed Part
+	if turns < 1 then return b
+	return swapped(b, b: a, turns: turns - 1)
+end 'secondOf'
+
+function swapped(consumes a Part, consumes b Part, turns Turns) returns borrowed Part
+	if turns < 1 then return a
+	return secondOf(b, b: a, turns: turns - 1)
+end 'swapped'
+
+function pairOfFirst(consumes a Part, consumes b Part) returns borrowed (Part, Word)
+	if b.count() == 0 then panic("empty")
+	return (a, 1)
+end 'pairOfFirst'
+
+function main() returns ExitCode
+	let names = [long("zero")] as Names
+	let others = [long("one")] as Names
+	let passer = Passer.make()
+	let a = given(whole(names))
+	print("given {read(a)}\n")
+	let v = whole(names)
+	let b = labelled(v, s: "x")
+	print("labelled {b.0} {read(b.1)}\n")
+	let c = whole(names).taken()
+	print("taken {read(c)}\n")
+	let d = try checked(whole(names)) otherwise panic("bad")
+	print("checked {read(d)}\n")
+	print("bound {read(bound(whole(names)))}\n")
+	print("onward {read(onward(whole(names)))}\n")
+	print("onwardTaken {read(onwardTaken(whole(names)))}\n")
+	let e = onwardInATuple(whole(names))
+	print("onwardInATuple {read(e.0)} {read(e.1)}\n")
+	print("pass {read(passer.pass(whole(names)))}\n")
+	print("byInterface {read(byInterface(passer, p: whole(names)))}\n")
+	print("ofAParameter {read(ofAParameter(names))}\n")
+	print("defaulted {read(defaulted("x"))} {read(defaulted("x", p: whole(names)))}\n")
+	let f = firstOf(whole(names))
+	_ = overwrite()
+	print("firstOf {f}\n")
+	var numbers = [41] as Numbers
+	let n = numberOf(try numbers.slice(0, endIndex: 1) otherwise panic("range"))
+	numbers = [7] as Numbers
+	print("numberOf {n} {try numbers.get(0) otherwise panic("range")}\n")
+	print("secondOf {read(secondOf(whole(names), b: whole(others), turns: 0))} {read(secondOf(whole(names), b: whole(others), turns: 1))}\n")
+	print("swapped {read(swapped(whole(names), b: whole(others), turns: 3))}\n")
+	// The result lies in the first view alone, so the array of the other is free to change.
+	var changing = [long("two")] as Names
+	let g = pairOfFirst(whole(names), b: whole(changing))
+	changing = [long("three")]
+	print("pairOfFirst {read(g.0)} {changing.count()}\n")
+	return 0
+end 'main'

@@ -815,15 +815,21 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   value stored in it. A value that holds a borrow and owns nothing, a view, a cursor or a record of them, stands for what
   it borrows, so a place it lends is returned though a local holds it, unless the result holds the value itself, as a
   tuple with a cursor in it does. Where the function lends no place to be changed, a result may be a value that is in no
-  such place. A view is judged by what its words borrow, whatever made or holds it, unless a call lends it: one made of a
-  parameter, held in a local or taken apart from a tuple is returned, and one that borrows from a local that owns what it
-  holds is not. A view that borrows through a `consumes` parameter, the view itself or one that a `consumes` record or
-  tuple holds, is refused (`E3926`, and `E3927` as an item of a returned tuple): take the parameter by `let`. A scalar is
-  returned as its value, but by a method that lends by address (below). An interface result that the function puts in a box is judged as
-  the value put in it, any scalar being accepted. Any other local is the function's own, as are the variable of a `for
-  mutates`, a binding of `match consumes`, a value made in the function (a call's own result, a record, a String with
-  parts) and a `consumes` or `sets` parameter, and so is every local in a method that lends a place to be changed, whose
-  result is an address. A place in one is `E3926`, whose message says what to write; a view among the items of a tuple
+  such place. A view is judged by what its words borrow, whatever made or holds it, unless a call lends it: one made of
+  a parameter, held in a local or taken apart from a tuple is returned, and one that borrows from a local that owns what
+  it holds is not. What an argument borrows is the caller's however its parameter takes it, and only the parameter's own
+  place is the function's, so of a `consumes` or `destructs` parameter (`ast.ownsValue`) the function returns a view
+  that the parameter is, or that a record or a tuple it takes holds, and what a call lends from such a view
+  (`check.requireRootLent`). A place in the parameter is `E3926`, and so is a value of a type parameter's type, `Self`
+  or an associated type that is returned as it was taken: in the body it is a place, since it may own what it holds, and
+  the message says to declare `returns T`, which gives the value with what it borrows. Generic code that passes such a
+  parameter on (`return self.taken()`) is accepted, and each call asks what its own argument borrows. A scalar is
+  returned as its value, but by a method that lends by address (below). An interface result that the function puts in a
+  box is judged as the value put in it, any scalar being accepted. Any other local is the function's own, as are the
+  variable of a `for mutates`, a binding of `match consumes`, a value made in the function (a call's own result, a
+  record, a String with parts) and the place of a `consumes`, `destructs` or `sets` parameter, and so is every local in
+  a method that lends a place to be changed, whose result is an address. A place in one is `E3926`, whose message says
+  what to write; a view among the items of a tuple
   that borrows from one is `E3927`, and a place in a `lazy` parameter is `E3986`. A `mutates self` method lends through a binding
   only where the binding is written `mutates`, and lends what lies behind the payload, a field or an element of it; the
   payload itself only where its type names no type parameter and is held in place (`E3926`: a union may hold any other
@@ -853,10 +859,13 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   parameter; binding it, returning it from an ordinary function or passing it to `consumes` is `E3901`, or `E3900` where
   what it borrows from is borrowed itself, and `clone()` is the fix; a scalar result is copied like any scalar.
   Assigning through it, passing it to `mutates`, calling a `mutates self` method on it and moving it on as a for's cursor
-  are `E2013` in this form, which lends a place only to be read. The place lies in the parameters, `self` among them,
-  that some `return` of the callee may give a place of, which the callee's module proves from its body and publishes
-  with the function's other facts (`ast.lendsFrom`, `check/lentplaces.maxon`), so the result borrows those of the
-  arguments given to its `let` and `mutates` parameters, the receiver among them, for as long as the caller uses it.
+  are `E2013` in this form, which lends a place only to be read. The place lies in what is passed at the positions,
+  `self` among them, that some `return` of the callee may give a place of, which the callee's module proves from its
+  body and publishes with the function's other facts (`ast.lendsFrom`, `check/lentplaces.maxon`). So the result borrows,
+  for as long as the caller uses it, those of the arguments given to its `let` and `mutates` parameters, the receiver
+  among them, and what those given to its `consumes` and `destructs` parameters themselves borrow, where their type holds
+  a borrow (`check.lendsFor`). The proof names positions and no type, so every instance of a generic function reads the
+  same ones, and each call asks its own arguments' types.
   Where no body decides (a call through a bound or an interface value) or the proof cannot follow a `return`, it borrows
   each of them, as a
   `let` projection in Hylo borrows its `let` arguments. The body decides for a returned place alone: a value that holds
@@ -865,12 +874,13 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   over it, a match binding of it) the result holds each of those, and an argument passed `mutates`, `consumes` or `sets`
   beside it that overlaps one is `E3186`. A built-in that lends borrows its receiver alone, so `v.get(i)` of a view
   borrows nothing of `i`. A scalar
-  argument lends nothing to a result that is not a scalar. A view or a cursor is no scalar: it lends, and a result lent from
-  it lies in what it borrows (`check.standsForBorrows`), but for a part that lies in the value's own words
-  (`ast.placeLiesWithin`), as a record in a record does, or one given at its address, which lies in the argument. A view
-  so lent is a copy of its words, which lie in no argument. A managed result then holds what it borrows, so
-  `firstOf(names.slice(0, endIndex: 1))` holds `names` and a change of `names` while the result is used is `E3186`, and a
-  scalar is read as a value and holds nothing after the read. A
+  argument lends nothing to a result that is not a scalar. A view or a cursor is no scalar: it lends, and a result lent
+  from it lies in what it borrows (`check.standsForBorrows`), but for a part that lies in the value's own words
+  (`ast.placeLiesWithin`), as a record in a record does, or one given at its address, which lies in the argument. An
+  argument that the callee takes over ends with the call, so it stands for what it borrows alone. A view so lent, or
+  given at its address and then returned, is a copy of its words, which lie in no argument. A managed result then holds
+  what it borrows, so `firstOf(names.slice(0, endIndex: 1))` holds `names` and a change of `names` while the result is
+  used is `E3186`, and a scalar is read as a value and holds nothing after the read. A
   value that holds a borrow, made in the statement and held there (an argument while later ones are evaluated), holds what
   it borrows the same way.
 - **A lending method lends with the access its caller has to the receiver**, as Hylo's subscript has a `let` and an
@@ -1086,9 +1096,10 @@ and an index, and nothing counts references.
 - **Where it may go.** It is bound to a local with `let` or `var`, which holds each place it borrows for the local's scope:
   changing or moving one there is `E3186`. It is passed to any parameter, which lends it or hands it on to what the call
   gives. It is returned only where everything it borrows is lent by the caller: a `let` or `mutates` parameter or `self`,
-  or what a parameter of a type that holds a borrow carries (`E3927` otherwise, for a local or a `consumes` parameter it
-  borrows). A name that stands for something else is judged there by what that borrows: a binding of a `match` that does
-  not consume its subject by the subject, the variable of a `for` by what it walks, and a `let` bound to a borrowed
+  or what a parameter of a type that holds a borrow carries, a `consumes` one among them (`E3927` otherwise, for a local
+  or for the place of a `consumes` or `destructs` parameter). A name that stands for something else is judged there by
+  what that borrows: a binding of a `match` that does not consume its subject by the subject, the variable of a `for` by
+  what it walks, and a `let` bound to a borrowed
   result by what lends it. It is assigned to a variable or a field, or passed to a call beside a `mutates` argument of a
   type that holds a borrow, only where that place borrows the same already, or is a parameter and it borrows only what the caller lends
   (`E3927`). A variable that a closure captured may outlive everything else the closure sees, its parameters and other

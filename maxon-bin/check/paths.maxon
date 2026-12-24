@@ -479,28 +479,28 @@ function liesInWalked(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 end 'liesInWalked'
 
 // lenders are the arguments that a call of a function returning a borrowed place may lend it from: each one it passes to a
-// let or a mutates parameter, the receiver among them, that some return of the callee may give a place of (ast.lendsFrom,
+// parameter that may lend (lendsFor), the receiver among them, that some return of the callee may give a place of (ast.lendsFrom,
 // which says every one where no body decides). The place borrows all of them, as a let projection borrows its let
 // arguments in Hylo. A built-in's lend and a place lent to be changed lie in the receiver alone. A scalar argument lends
 // nothing to a place that is not a scalar.
-function lenders(o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns Lenders
+function lenders(o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns CallLenders
 	let info = ownCall(o, node: call)
 	return lendersOf(o, p: p, ms: ms, e: call, info: info, receiver: ast.callReceiver(ms.tree(), e: call, kind: info.kind), result: ownType(o, node: call))
 end 'lenders'
 
 // lendersOf is lenders for the call of info on receiver that e makes, whose result is of the type result: a written call's, or
 // one that the code makes with no call syntax, as an interpolation calls toString() on its part e.
-function lendersOf(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID, result ast.TypeID) returns Lenders
+function lendersOf(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID, result ast.TypeID) returns CallLenders
 	let resultLends = ast.lendsPlace(ms.types, reads: p.types, t: result)
-	var out = Lenders.create(0)
+	var out = CallLenders.create(0)
 	if ast.lendsToChange(info.result, selfConv: info.selfConv) or info.intrinsic != ast.Intrinsic.intrNone 'inSelf'
 		// A built-in that lends is a row with 'lends'. A place lent to be changed lies in the receiver (requireLentToChange).
-		out.push(Lender.written(receiver))
+		out.push(CallLender.make(Lender.written(receiver), conv: info.selfConv, position: 0 as Count))
 		return out
 	end 'inSelf'
 	for passed in passedLenders(e, call: info, receiver: receiver) 'passed'
-		if lends(passed.conv) and ast.lendsFrom(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, call: info, position: passed.position) and mayLend(o, p: p, ms: ms, lender: passed.lender, resultLends: resultLends) 'lent'
-			out.push(passed.lender.clone())
+		if lendsFor(p, ms: ms, conv: passed.conv, t: lenderType(o, lender: passed.lender)) and ast.lendsFrom(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, call: info, position: passed.position) and mayLend(o, p: p, ms: ms, lender: passed.lender, resultLends: resultLends) 'lent'
+			out.push(passed.clone())
 		end 'lent'
 	end 'passed'
 	return out
@@ -511,13 +511,15 @@ function mayLend(o Ownership, p ast.Project, mutates ms ast.ModuleState, lender 
 	return not resultLends or ast.lendsPlace(ms.types, reads: p.types, t: lenderType(o, lender: lender))
 end 'mayLend'
 
-// standsForBorrows is whether lender, which the call of info lends its result of the type result from, stands for what it
-// borrows alone: it only borrows (borrowsOnly), as a view and a cursor do, and nothing of the result may lie in its own words
-// (ast.placeLiesWithin), as a place that the call gives at its address (lendsAtAddress), a scalar of the lender's, does. Any
-// other lender stands for itself, which covers what it borrows too, since that is held for as long as the lender lives.
-function standsForBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, info ast.CallInfo, result ast.TypeID, lender Lender) returns bool
+// standsForBorrows is whether passed, which the call of info lends its result of the type result from, stands for what it
+// borrows alone: the callee takes it over, so nothing of it is left to lie in (requireRootLent), or it only borrows
+// (borrowsOnly), as a view and a cursor do, and nothing of the result may lie in its own words (ast.placeLiesWithin), as a
+// place that the call gives at its address (lendsAtAddress), a scalar of the lender's, does. Any other lender stands for
+// itself, which covers what it borrows too, since that is held for as long as the lender lives.
+function standsForBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, info ast.CallInfo, result ast.TypeID, passed CallLender) returns bool
+	if ast.ownsValue(passed.conv) then return true
 	if lendsAtAddress(o.c, p: p, ms: ms, info: info) then return false
-	let lending = lenderType(o, lender: lender)
+	let lending = lenderType(o, lender: passed.lender)
 	return borrowsOnly(o, p: p, ms: ms, t: lending) and not ast.placeLiesWithin(ms.types, reads: p.types, t: lending, place: result)
 end 'standsForBorrows'
 
@@ -548,6 +550,14 @@ end 'addBorrowedPaths'
 function lends(conv ast.Convention) returns bool
 	return conv == ast.Convention.convLet or conv == ast.Convention.convMutates
 end 'lends'
+
+// lendsFor is whether a borrowed result may lie in what a parameter of the type t is given, taken as conv says: in the
+// argument, which the call borrows (lends), or in what a value borrows that the callee takes over, which is the caller's. A type
+// parameter whose code is checked as code over a value that holds a borrow counts as one that does, so asked of a declared
+// type this holds wherever it does of the type of an instance.
+function lendsFor(p ast.Project, mutates ms ast.ModuleState, conv ast.Convention, t ast.TypeID) returns bool
+	return lends(conv) or (ast.ownsValue(conv) and holdsBorrow(p, ms: ms, t: t))
+end 'lendsFor'
 
 // lentPaths are the places that e holds, which every rule that asks what a borrow of e keeps asks here: the place e names,
 // what a value made here that holds a borrow borrows, or for a part of a borrowed result, every place its call may lend it
@@ -598,10 +608,10 @@ end 'addLenderPaths'
 // addPathsFrom adds what a place of the type result that the call of info lends holds, from being its lenders: every place
 // it may lend it from, a view or a cursor among them standing for what it borrows (standsForBorrows), and the default of an
 // argument it leaves out for the locals that hold it.
-function addPathsFrom(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, from Lenders, info ast.CallInfo, result ast.TypeID, mutates paths AccessPaths, mutates reads Marks)
+function addPathsFrom(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, from CallLenders, info ast.CallInfo, result ast.TypeID, mutates paths AccessPaths, mutates reads Marks)
 	for lender in from 'each'
-		let view = standsForBorrows(o, p: p, ms: ms, info: info, result: result, lender: lender)
-		match lender 'lender'
+		let view = standsForBorrows(o, p: p, ms: ms, info: info, result: result, passed: lender)
+		match lender.lender 'lender'
 			written(value) then addWrittenPaths(o, p: p, ms: ms, e: value, view: view, paths: paths, reads: reads)
 			omitted(at, place) then addDefaultPaths(o, p: p, ms: ms, site: at, place: place, view: view, paths: paths, reads: reads)
 		end 'lender'

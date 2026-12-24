@@ -816,7 +816,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/lent-match-bindings/error.the-subject-is-changed-in-the-arm-before-the-return.maxon:22:39: 'holder.text' is borrowed by a binding of an enclosing match on 'holder.text'; copy the payload out with '.clone()' before changing it, or change it after the match
+error E3186: specs/lent-match-bindings/error.the-subject-is-changed-in-the-arm-before-the-return.maxon:22:39: 'holder.text' is borrowed by a binding of an enclosing match on 'holder.text'; match on a copy: 'holder.text.clone()', or change it after the match
 ```
 
 <!-- test: error.the-lender-is-changed-while-the-result-is-used -->

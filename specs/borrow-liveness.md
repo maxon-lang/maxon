@@ -4770,7 +4770,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/borrow-liveness/error.a-for-over-a-view-of-a-borrowed-result-holds-what-the-result-is-lent-from.maxon:27:3: 'h' is borrowed by the view this loop walks, which holds a borrow of it until its scope ends, so 'h' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own
+error E3186: specs/borrow-liveness/error.a-for-over-a-view-of-a-borrowed-result-holds-what-the-result-is-lent-from.maxon:27:3: 'h' is borrowed by the view this loop walks, which holds a borrow of it until the loop ends, so 'h' cannot be changed or moved here; change it after the loop
 ```
 
 <!-- test: error.an-async-call-holds-what-a-view-of-a-borrowed-result-it-is-given-is-lent-from -->
@@ -5917,7 +5917,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/borrow-liveness/error.a-field-of-a-lent-try-holds-the-local-it-falls-back-to-beside-a-mutates-argument.maxon:50:58: 'g' and 'g' overlap, and 'g' is passed mutates, so the callee would reach one place through two names; pass separate values, or pass a copy of the borrowed one: 'g.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3186: specs/borrow-liveness/error.a-field-of-a-lent-try-holds-the-local-it-falls-back-to-beside-a-mutates-argument.maxon:50:58: 'g' and 'g' overlap, and 'g' is passed mutates, so the callee would reach one place through two names; pass separate values, or pass a copy of the borrowed one: '(try b.holder(0) otherwise g).names.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-borrowed-result-of-a-view-of-what-a-lent-try-falls-back-to-lives-as-long-as-the-binding -->

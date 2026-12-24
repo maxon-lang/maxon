@@ -1,0 +1,78 @@
+// A coroutine cancelled before it starts drops the box of a view that its function was given by consumes, as the function would
+// have: a view alone, views among more than eight words, a default that the call leaves out, and one beside a String, whose box
+// is its own. One that sleeps when the cancel comes and one that has ended drop theirs once, and so does one that is awaited.
+//> alone 1
+//> many 1
+//> default 1
+//> beside 1
+//> asleep 1
+//> ended 1
+//> awaited 1 zero
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+typealias Turns = int(0 to 1000000)
+
+type Held
+	export var name as String
+	export var part as Part
+
+	static function make(consumes name String, part Part) returns Self
+		return Self{name: name, part: part}
+	end 'make'
+end 'Held'
+
+let fixed = ["fixed"] as Names
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: names.count() as ElementIndex) otherwise panic("range")
+end 'whole'
+
+function taken(consumes part Part, ms Turns) returns String
+	sleep(ms as Milliseconds)
+	return "{part.count()} {try part.get(0) otherwise panic("range")}"
+end 'taken'
+
+function many(consumes a Part, consumes b Part, c Turns, d Turns, e Turns, f Turns, g Turns, h Turns, i Turns, consumes k Part) returns Turns
+	sleep(1)
+	return 1 if a.count() + b.count() + k.count() + c + d + e + f + g + h + i > 5 else 2
+end 'many'
+
+function defaulted(n Turns, consumes part Part = whole(fixed)) returns Turns
+	return n if part.count() == 1 else 2
+end 'defaulted'
+
+function beside(consumes name String, consumes pair (String, Part), consumes held Held, consumes part Part) returns String
+	sleep(1)
+	return "{name} {pair.0} {held.name} {part.count()}"
+end 'beside'
+
+function main() returns ExitCode
+	let names = ["zero"] as Names
+	let one = async taken(whole(names), ms: 1)
+	one.cancel()
+	print("alone {names.count()}\n")
+	let two = async many(whole(names), b: whole(names), c: 1, d: 1, e: 1, f: 1, g: 1, h: 1, i: 1, k: whole(names))
+	two.cancel()
+	print("many {names.count()}\n")
+	let three = async defaulted(1)
+	three.cancel()
+	print("default {names.count()}\n")
+	let four = async beside("name {names.count()}", pair: ("pair {names.count()}", whole(names)), held: Held.make("held {names.count()}", part: whole(names)), part: whole(names))
+	four.cancel()
+	print("beside {names.count()}\n")
+	let five = async taken(whole(names), ms: 600000)
+	sleep(5)
+	five.cancel()
+	print("asleep {names.count()}\n")
+	let six = async taken(whole(names), ms: 1)
+	sleep(40)
+	six.cancel()
+	print("ended {names.count()}\n")
+	let seven = async taken(whole(names), ms: 1)
+	print("awaited {await seven}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
