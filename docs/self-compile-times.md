@@ -1466,6 +1466,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 08:18:53 | 4bf6d1a0 | Six tests of the runtime race with it no more, by the model's race oracle | 420366 | 8518 | 8488 | 8203 | 19698404 | 1616.6 | 1703.7 | eric-pc x64-windows | C2 +12.4% since 3148dadd, Cached +33.2% since cf5def37, Lint +7.7% since f6d02133 | 5647 | 94998 | 1.4 | 0.7 | 0.3 | 19336 | — | 199019739254 (index 94.416990, 78d265a3) |
 | 2026-12-24 08:29:53 | 5bbda598 | An ordered or atomic access on x64 holds its offset in its own instruction | 420504 | 8403 | 8305 | 8111 | 19705444 | 1614.2 | 1703.7 | eric-pc x64-windows | C2 +11.1% since 3148dadd, Cached +32.6% since cf5def37, Lint +11.1% since f6d02133 | 5624 | 94998 | 1.0 | 0.7 | 1.0 | 19950 | — | 199111621418 (index 94.458116, 4bf6d1a0) |
 | 2026-12-24 08:37:01 | a0148497 | A runtime file saved or removed while a build runs is E1913, not a panic | 420576 | 8466 | 8178 | 8096 | 19707556 | 1618.0 | 1705.3 | eric-pc x64-windows | C2 +10.9% since 3148dadd, Cached +33.6% since cf5def37, Lint +10.4% since f6d02133 | 5666 | 94998 | 0.6 | 2.0 | 1.1 | 19826 | — | 199296209221 (index 94.534715, 5bbda598) |
+| 2026-12-24 08:37:43 | 7c535d82 | The elements of an array or a map literal join all at once, whatever their order | 421001 | 8603 | 8310 | 8251 | 19728420 | 1618.4 | 1707.8 | eric-pc x64-windows | C2 +12.9% since 3148dadd, Cached +33.0% since cf5def37, Lint +10.1% since f6d02133 | 5644 | 94998 | 2.3 | 0.9 | 0.8 | 19795 | — | 199472201992 (index 94.561183, a0148497) |
 
 ## Accepted rises
 
@@ -2091,6 +2092,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 08:18:53 | 4bf6d1a0 | eric-pc x64-windows | 6 | 78268057 | 11096.0 | 13765 | 1096.0 | 1.999 | 2.13 | 1.85 | — | 54569756 | 2.000 |
 | 2026-12-24 08:29:53 | 5bbda598 | eric-pc x64-windows | 6 | 78263656 | 11095.2 | 13687 | 1087.7 | 1.999 | 2.10 | 1.84 | — | 54569756 | 2.000 |
 | 2026-12-24 08:37:01 | a0148497 | eric-pc x64-windows | 6 | 78289198 | 11099.5 | 13703 | 1092.0 | 1.999 | 2.12 | 1.83 | — | 54589220 | 2.000 |
+| 2026-12-24 08:37:43 | 7c535d82 | eric-pc x64-windows | 6 | 78289229 | 11099.5 | 13359 | 1091.4 | 1.999 | 2.31 | 1.84 | — | 54589255 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
