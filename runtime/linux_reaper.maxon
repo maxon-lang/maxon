@@ -25,7 +25,7 @@
 // and end of its session count for nothing: at the deadline it asks the program for its dump, ends the whole tree and writes a
 // frame of the deadline with the token. A launcher that cannot execute its program frames the errno with the token too, in any form,
 // which is how the library tells it from a program that exited 126 or 127 itself. The
-// marker's last form is the asker of a launcher route (subprocess.maxon, routeAnswered): given a launcher's token and a verb, it
+// marker's last form is the asker of a launcher route (subprocess.maxon, routeAsked): given a launcher's token and a verb, it
 // finds that launcher and either sends it SIGQUIT or ends the tree below it, which a run's end needs of a program that
 // runs where the Windows run's own process, wsl.exe, reaches neither.
 //
@@ -147,6 +147,8 @@
 	let launchSurvivedPrefix = "maxon-launch: process "
 
 	let launchSurvivedSuffix = " of the program's tree still ran after its end\n"
+
+	let launchRefusedPrefix = "maxon-launch: the system refused the signal that would end a process of the program's tree: os error "
 
 	// The exit of a binary given a marker without what its form needs, with one fixed message: no fallback to a normal start.
 	let reaperRefusedMessage = "maxon-reaper: the reserved first argument of a Linux run's reaper was given without the run's two fds; a program is never started with it\n"
@@ -749,12 +751,12 @@
 		return try now + nanos otherwise eventNoDeadline
 	end 'boundAfter'
 
-	// serveLaunchAsk is the life of the process that a launcher route starts (subprocess.maxon: routeAnswered), which never returns: it
+	// serveLaunchAsk is the life of the process that a launcher route starts (subprocess.maxon: routeAsked), which never returns: it
 	// finds the launcher that was given the token, by the command lines in /proc, and does the verb to it, as Go's
 	// misc/go_android_exec runMain does a second command over its transport when it is sent SIGQUIT. dump sends the launcher SIGQUIT,
 	// which it passes to its program; end ends every process below the launcher, as the launcher does on SIGHUP, and exits only once
-	// that walk is done. The exit code says which: 0 for the verb done, and askNoLauncherExitCode, askUnsentExitCode or
-	// askIncompleteExitCode otherwise. It names the launcher by its token, where Go names the binary, which is inexact.
+	// that walk is done. The exit code says which: 0 for the verb done, and askNoLauncherExitCode, askUnsentExitCode,
+	// askIncompleteExitCode or askSignalRefusedExitCode otherwise. It names the launcher by its token, where Go names the binary, which is inexact.
 	//
 	// No launcher of the token is a complete end and a dump not given. Either its program has exited and the launcher with it, which
 	// leaves nothing below it (the ending forms end that tree before they exit), or it has not started yet, and the end of the run ends
@@ -771,7 +773,9 @@
 			if failed(signalProcess(launcher, signal: dumpSignal)) then exitProcess(askUnsentExitCode)
 			exitProcess(0)
 		end 'dump'
-		if not belowEnded(launcher, errors: noFd, token: noToken, eachFramed: false) then exitProcess(askIncompleteExitCode)
+		let below = belowEnded(launcher, errors: noFd, token: noToken, eachFramed: false)
+		if below == belowRefused then exitProcess(askSignalRefusedExitCode)
+		if below == belowIncomplete then exitProcess(askIncompleteExitCode)
 		exitProcess(0)
 	end 'serveLaunchAsk'
 
@@ -1003,17 +1007,25 @@
 		writeFramedLines(slot, report: __Raw.stringBytes(launchDeadlineReport), length: __Raw.stringLength(launchDeadlineReport), token: token, tokenLength: cLength(token))
 	end 'deadlineEnded'
 
+	// What belowEnded came to.
+	let belowEndedWhole = 0 as Count
+
+	let belowIncomplete = 1 as Count
+
+	let belowRefused = 2 as Count
+
 	// belowEnded ends every process below the process of an id, a launcher or a run's reaper, the subreaper of its tree (its own, or
 	// the asker's end of a launcher's), by the walk that ends a Linux run's tree from its reaper (endBelow, by the thread's own sleep: the
-	// launcher has no scheduler). Given a token it writes a line to the error stream of errors where the end was not complete, which it
-	// says: a process that could not be opened, or that still ran after the end's bound, is not; and where eachFramed, a frame of each
-	// process it ended first (writeFramedLines).
-	function belowEnded(pid Count, errors Count, token Count, eachFramed bool) returns bool
+	// launcher has no scheduler). Given a token it writes a line to the error stream of errors where the end was not complete, and where
+	// eachFramed, a frame of each process it ended first (writeFramedLines). It gives belowEndedWhole, belowRefused where a process that
+	// still ran had a signal refused, and else belowIncomplete: a process that could not be opened, or that still ran after the end's
+	// bound.
+	function belowEnded(pid Count, errors Count, token Count, eachFramed bool) returns Count
 		var opened = 0 as Count
 		let own = memberOpen(pid, answerAddress: __Raw.addressOf(opened))
 		if own == noMember 'unopened'
-			if token != noToken then launchEndIncomplete(errors, verdict: leftUnlisted, unended: 0)
-			return false
+			if token != noToken then launchEndIncomplete(errors, verdict: leftUnlisted, unended: 0, refused: 0)
+			return belowIncomplete
 		end 'unopened'
 		var verdict = leftEnded
 		var unended = 0 as Count
@@ -1028,15 +1040,17 @@
 			writeFramedLines(slot, report: report, length: length, token: token, tokenLength: cLength(token))
 			freeUncounted(report)
 		end 'framed'
-		if token != noToken and verdict != leftEnded then launchEndIncomplete(errors, verdict: verdict, unended: unended)
+		if token != noToken and verdict != leftEnded then launchEndIncomplete(errors, verdict: verdict, unended: unended, refused: refused)
 		foundRelease(found)
 		memberRelease(own)
-		return verdict == leftEnded
+		if verdict == leftEnded then return belowEndedWhole
+		return belowRefused if refused != 0 else belowIncomplete
 	end 'belowEnded'
 
 	// launchEndIncomplete says on the error stream why the end of the program's tree was not complete, by its verdict (endVerdict): the
-	// id of the process that still ran after it, that the tree could not be listed, or that the end's bound passed before it was done.
-	function launchEndIncomplete(errors Count, verdict Count, unended Count)
+	// id of the process that still ran after it, that the tree could not be listed, or that the end's bound passed before it was done;
+	// then the error of a signal that the system refused a process left running (refused, an OsErrorCode), where there is one.
+	function launchEndIncomplete(errors Count, verdict Count, unended Count, refused Count)
 		let slot = __Raw.frameBuffer(slotBytes)
 		initSlot(slot, handle: errors)
 		if verdict == leftUnlisted 'unlisted'
@@ -1050,6 +1064,10 @@
 		end 'survived' else 'complete'
 			panic("the launcher reports an end that was complete as one that was not")
 		end 'complete'
+		if refused == 0 then return
+		writeText(slot, text: launchRefusedPrefix)
+		writeNumber(slot, n: refused, unsigned: true)
+		writeText(slot, text: launchFailedEnd)
 	end 'launchEndIncomplete'
 
 	// endAsProgram ends the launcher as its program ended: with its exit code, or by the signal that ended

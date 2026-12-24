@@ -1,0 +1,42 @@
+// A start of a program named by a path, in a relative directory that the system gives no absolute path, fails with the system's error
+// and starts nothing: a path that stayed relative would be read against that directory again, and name another file. A test of the
+// runtime has the system give none (testRefuseAnchor).
+// unsupported-targets: wasm32-wasi
+// with: runtime/members
+//> a run of the library: spawn failed: os error 5
+//> a start of the runtime: os error 5
+
+let programPath = "./tool"
+
+let directoryPath = "sub"
+
+let runMs = 5000 as WaitDeadlineMs
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testRefuseAnchor)
+	print("a run of the library: {librarySaid()}\n")
+	print("a start of the runtime: {runtimeSaid()}\n")
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function librarySaid() returns String
+	let program = try FilePath.from(programPath) otherwise panic("the program's path is none")
+	let directory = try FilePath.from(directoryPath) otherwise panic("the directory's path is none")
+	let output = try MxSubprocess.run(Executable.path(program), arguments: StringArray.create(0), deadline: runMs, workingDirectory: WorkingDirectory.at(directory)) otherwise (e) 'thrown'
+		return e.displayReason()
+	end 'thrown'
+	return output.status.description()
+end 'librarySaid'
+
+function runtimeSaid() returns String
+	let argv = bytesNew()
+	token(argv, text: programPath)
+	let handle = subprocessSpawn(programPath, argv: argv, argc: 1, cwd: directoryPath, env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
+	dropBytes(argv)
+	if handle != noHandle then return "started"
+	let message = subprocessLastErrorMessage()
+	let said = bytesToStringSpan(message, at: 0, count: bytesLength(message))
+	dropBytes(message)
+	return said
+end 'runtimeSaid'

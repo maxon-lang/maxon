@@ -654,12 +654,18 @@ export function isOperand(t Tree, e NodeID) returns bool
 	return parentTaking(t, e: e, search: ParentSearch.anyOperand) != 0
 end 'isOperand'
 
+// statementDropping is the statement that drops the value of e, one that e is or a discard of it, or 0 where none does.
+export function statementDropping(t Tree, e NodeID) returns NodeID
+	return parentTaking(t, e: e, search: ParentSearch.droppingStatement)
+end 'statementDropping'
+
 // ParentSearch is which node parentTaking looks for: the spawn that e is the call of, that spawn or the arithmetic operation or
-// cast that takes e as an operand, or any node that e is an operand of.
+// cast that takes e as an operand, any node that e is an operand of, or the statement that drops the value of e.
 enum ParentSearch
 	spawnCall
 	arithmeticOperand
 	anyOperand
+	droppingStatement
 end 'ParentSearch'
 
 // parentTaking is the node that search names and that takes e, or 0 when none does. The parser makes a binary operation, a
@@ -692,8 +698,16 @@ function takesOperand(t Tree, node NodeID, e NodeID, search ParentSearch) return
 		spawnCall gives takesSpawnCall(t, node: node, e: e)
 		arithmeticOperand gives takesSpawnCall(t, node: node, e: e) or takesArithmeticOperand(t, node: node, e: e)
 		anyOperand gives takesAnyOperand(t, node: node, e: e)
+		droppingStatement gives takesDropped(t, node: node, e: e)
 	end 'search'
 end 'takesOperand'
+
+// takesDropped is whether node is the statement that e is, or the discard '_ = e'.
+function takesDropped(t Tree, node NodeID, e NodeID) returns bool
+	let k = t.kindOf(node)
+	if k == NodeKind.exprStmt then return exprStmtE(t, id: node) == e
+	return k == NodeKind.discardStmt and discardStmtValue(t, id: node) == e
+end 'takesDropped'
 
 function takesSpawnCall(t Tree, node NodeID, e NodeID) returns bool
 	return t.kindOf(node) == NodeKind.spawnExpr and spawnExprCall(t, id: node) == e

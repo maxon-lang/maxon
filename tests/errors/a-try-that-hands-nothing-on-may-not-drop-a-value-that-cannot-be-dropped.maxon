@@ -1,0 +1,87 @@
+// What a try covers is dropped where its handler gives no value, and is held there to what '_ = ...' holds it to: a value
+// with a destructor, one that holds such a value, and one that a call hands over out of a collection. The statement, the
+// discard and 'if let _ = try' answer alike.
+typealias Num = int(0 to 1000)
+
+enum Fault implements Error
+	refused
+end 'Fault'
+
+type Txn
+	var n as Num
+
+	static function begin(ok bool) returns Self throws Fault
+		if not ok then throw Fault.refused
+		return Self{n: 1}
+	end 'begin'
+
+	function commit(destructs self)
+		print("{n}")
+	end 'commit'
+end 'Txn'
+
+type Holder
+	var held as Txn
+
+	static function open(ok bool) returns Self throws Fault
+		return Self{held: try Txn.begin(ok)}
+	end 'open'
+end 'Holder'
+
+typealias Txns = Array with Txn
+
+function ignored(ok bool)
+	try Txn.begin(ok) otherwise ignore
+end 'ignored'
+
+function handled(ok bool)
+	try Txn.begin(ok) otherwise 'failed'
+		print("failed")
+	end 'failed'
+end 'handled'
+
+function held(ok bool)
+	try Holder.open(ok) otherwise ignore
+end 'held'
+
+function popped(mutates txns Txns)
+	try txns.pop() otherwise ignore
+end 'popped'
+
+function branched(c bool, ok bool)
+	try (Txn.begin(ok) if c else Txn.begin(true)) otherwise ignore
+end 'branched'
+
+function discarded(ok bool)
+	_ = try Txn.begin(ok) otherwise return
+end 'discarded'
+
+function left(ok bool)
+	try Txn.begin(ok) otherwise return
+end 'left'
+
+function tested(ok bool)
+	if let _ = try Txn.begin(ok) 'begun'
+		print("begun")
+	end 'begun'
+end 'tested'
+
+function main() returns ExitCode
+	ignored(true)
+	handled(true)
+	held(true)
+	branched(true, ok: true)
+	discarded(true)
+	left(true)
+	tested(true)
+	return 0
+end 'main'
+
+// expect-error: E3919 at 34:10 containing this value is dropped when the statement ends, because nothing takes it, but 'Txn' cannot be dropped ('Txn' has a destructor)
+// expect-error: E3919 at 38:10 containing this value is dropped when the statement ends, because nothing takes it, but 'Txn' cannot be dropped ('Txn' has a destructor)
+// expect-error: E3919 at 44:13 containing this value is dropped when the statement ends, because nothing takes it, but 'Holder' cannot be dropped ('Holder' holds 'Txn' in its field 'held'
+// expect-error: E3919 at 48:11 containing this value is dropped when the statement ends, because nothing takes it, but 'Txn' cannot be dropped ('Txn' has a destructor)
+// expect-error: E3919 at 52:21 containing this value is dropped when the statement ends, because nothing takes it, but 'Txn' cannot be dropped ('Txn' has a destructor)
+// expect-error: E3919 at 56:6 containing this value is dropped by the discard, but 'Txn' cannot be dropped ('Txn' has a destructor)
+// expect-error: E3919 at 60:2 containing this value is dropped when the statement ends, because nothing takes it, but 'Txn' cannot be dropped ('Txn' has a destructor)
+// expect-error: E3919 at 64:21 containing this value is dropped by the discard, but 'Txn' cannot be dropped ('Txn' has a destructor)

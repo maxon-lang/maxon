@@ -327,24 +327,59 @@ end 'leafValues'
 
 // givenCalls are the calls whose value e may give, in the order of the source: e itself where it is a call, and where it
 // gives the value of another expression, those of each branch of a conditional, of each arm of a match that gives a value,
-// and of what a try covers and, where fallbacks, of its fallback. What a statement does with its value it does with the
-// value of each.
-export function givenCalls(t Tree, e NodeID, fallbacks bool) returns NodeIDList
+// and of what a try covers and, where fallbacks, of its fallback. Where parts, those of each value that a literal writes
+// (writtenParts) are among them. What a statement does with its value it does with the value of each.
+export function givenCalls(t Tree, e NodeID, fallbacks bool, parts bool) returns NodeIDList
 	let kind = t.kindOf(e)
 	var out = NodeIDList.create(0)
 	if kind == NodeKind.callExpr 'call'
 		out.push(e)
 	end 'call' else if kind == NodeKind.condExpr or kind == NodeKind.matchExpr 'branching'
 		for branch in branchValues(t, e: e) 'branches'
-			out.append(givenCalls(t, e: branch, fallbacks: fallbacks))
+			out.append(givenCalls(t, e: branch, fallbacks: fallbacks, parts: parts))
 		end 'branches'
 	end 'branching' else if kind == NodeKind.tryExpr 'try'
-		out.append(givenCalls(t, e: tryExprE(t, id: e), fallbacks: fallbacks))
+		out.append(givenCalls(t, e: tryExprE(t, id: e), fallbacks: fallbacks, parts: parts))
 		let fallback = tryFallback(t, e: e)
-		if fallbacks and fallback != 0 then out.append(givenCalls(t, e: fallback, fallbacks: fallbacks))
-	end 'try'
+		if fallbacks and fallback != 0 then out.append(givenCalls(t, e: fallback, fallbacks: fallbacks, parts: parts))
+	end 'try' else if parts 'literal'
+		for part in writtenParts(t, e: e) 'parts'
+			out.append(givenCalls(t, e: part, fallbacks: fallbacks, parts: parts))
+		end 'parts'
+	end 'literal'
 	return out
 end 'givenCalls'
+
+// writtenParts are the values that a tuple or the literal of an array or a map writes, where e is one, one under a cast or
+// a 'from', or an element read out of a tuple that is written there; none for any other expression, a construction
+// included, whose values what it makes holds.
+function writtenParts(t Tree, e NodeID) returns NodeIDList
+	let kind = t.kindOf(e)
+	if kind == NodeKind.tupleExpr or kind == NodeKind.collectionLitExpr then return columnValues(t, e: e)
+	var holder = 0 as NodeID
+	if kind == NodeKind.castExpr 'cast'
+		holder = castExprE(t, id: e)
+	end 'cast' else if kind == NodeKind.fromExpr 'from'
+		holder = fromExprValue(t, id: e)
+	end 'from' else if kind == NodeKind.memberExpr 'member'
+		holder = memberExprObj(t, id: e)
+		if t.kindOf(holder) != NodeKind.tupleExpr then return NodeIDList.create(0)
+	end 'member'
+	if holder == 0 or (t.kindOf(holder) != NodeKind.tupleExpr and t.kindOf(holder) != NodeKind.collectionLitExpr) then return NodeIDList.create(0)
+	return columnValues(t, e: holder)
+end 'writtenParts'
+
+// columnValues are the values that e, a tuple or the literal of an array or a map, holds, and none for any other expression.
+export function columnValues(t Tree, e NodeID) returns NodeIDList
+	var out = NodeIDList.create(0)
+	if t.kindOf(e) == NodeKind.tupleExpr 'tuple'
+		pushListed(t, ref: tupleExprElemsRef(t, id: e), out: out)
+	end 'tuple' else if t.kindOf(e) == NodeKind.collectionLitExpr 'literal'
+		pushListed(t, ref: collectionLitExprElemsRef(t, id: e), out: out)
+		pushListed(t, ref: collectionLitExprValuesRef(t, id: e), out: out)
+	end 'literal'
+	return out
+end 'columnValues'
 
 // comes is whether the expression e can give a value: any can but a panic, and a conditional or a match none of whose
 // values does.

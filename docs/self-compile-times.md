@@ -1519,6 +1519,8 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 16:41:26 | 0b871f56 | fuzz: drop replies before their service has given them | 426564 | 8294 | 8349 | 8551 | 20095908 | 1636.2 | 1728.5 | eric-pc x64-windows | C2 +15.4% since 3148dadd, Cached +34.5% since cf5def37, Lint +14.1% since f6d02133 | 5788 | 96543 | 2.6 | 0.8 | 1.2 | 20793 | — | 202374816951 (index 94.672160, 11fdd9c4) |
 | 2026-12-24 17:02:32 | bdf6ee2b | The stored programs of two tests read how a child ended, and a signal has its name on every host | 426564 | 8736 | 8366 | 8244 | 20095908 | 1637.5 | 1727.9 | eric-pc x64-windows | C2 +11.3% since 3148dadd, Cached +32.0% since cf5def37, Lint +13.8% since f6d02133 | 5679 | 96543 | 0.7 | 1.5 | 1.0 | 20745 | — | 202385294682 (index 94.664796, 0b871f56) |
 | 2026-12-24 17:13:00 | 6f74d02f | A program writes its own stop policy, which says for each queued message whether it runs or is dropped | 427061 | 8204 | 8326 | 8277 | 20117284 | 1643.6 | 1731.6 | eric-pc x64-windows | C2 +11.6% since 3148dadd, Cached +34.6% since cf5def37, Lint +14.0% since f6d02133 | 5796 | 96576 | 0.2 | 0.4 | 0.8 | 20798 | — | 202554958183 (index 94.648260, per 1000 lines) |
+| 2026-12-24 17:20:07 | 5ac55216 | A value that a try drops, a written send and a branched await are held to the rules of the plain forms | 427221 | 8507 | 8305 | 8278 | 20127012 | 1656.6 | 1750.5 | eric-pc x64-windows | C2 +11.6% since 3148dadd, Cached +34.8% since cf5def37, Lint +14.2% since f6d02133 | 5806 | 96576 | 0.4 | 0.7 | 1.1 | 20847 | — | 202813585966 (index 94.713242, 6f74d02f) |
+| 2026-12-24 17:36:37 | e0637b62 | An end that the system refuses says so on every host, and a pipe's error is one vocabulary | 427225 | 8254 | 8307 | 8286 | 20128548 | 1640.1 | 1731.9 | eric-pc x64-windows | C2 +11.6% since 3148dadd, Cached +34.0% since cf5def37, Lint +13.7% since f6d02133 | 5776 | 96794 | 3.2 | 0.3 | 0.2 | 20761 | — | 202788684956 (index 94.695419, 5ac55216) |
 
 ## Accepted rises
 
@@ -2197,6 +2199,8 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 16:41:26 | 0b871f56 | eric-pc x64-windows | 6 | 77506229 | 11088.6 | 13328 | 1092.7 | 1.999 | 2.24 | 1.85 | — | 54022919 | 2.000 |
 | 2026-12-24 17:02:32 | bdf6ee2b | eric-pc x64-windows | 6 | 77506229 | 11088.6 | 13437 | 1099.0 | 1.999 | 2.12 | 1.81 | — | 54022919 | 2.000 |
 | 2026-12-24 17:13:00 | 6f74d02f | eric-pc x64-windows | 6 | 77511528 | 11089.2 | 13375 | 1092.2 | 1.999 | 2.10 | 1.81 | — | 54025957 | 2.000 |
+| 2026-12-24 17:20:07 | 5ac55216 | eric-pc x64-windows | 6 | 77528724 | 11089.6 | 13421 | 1092.0 | 1.999 | 2.20 | 1.84 | — | 54042231 | 2.000 |
+| 2026-12-24 17:36:37 | e0637b62 | eric-pc x64-windows | 6 | 77561099 | 11091.9 | 13406 | 1092.5 | 1.999 | 2.17 | 1.83 | — | 54042231 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 

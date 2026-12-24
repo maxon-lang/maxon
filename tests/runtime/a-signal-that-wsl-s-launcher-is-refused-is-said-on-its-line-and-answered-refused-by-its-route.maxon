@@ -1,0 +1,164 @@
+// A process that WSL's launcher may not signal runs on: the launcher says on its standard error that the system refused it, with the
+// system's error, and an end through the launcher route answers that the signal was refused. The case runs on Linux the lines that
+// `Wsl.maxonRun` gives `wsl.exe`, with paths of its own in place of the Windows ones, under a seccomp filter that answers EPERM to
+// kill and pidfd_send_signal, which a process keeps through an execve and hands to what it starts: the launcher's line under the
+// filter, then the route's asker under it, beside a launcher that is not.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+// with: runtime/members
+// deadline-ms: 60000
+//> the launcher says the refusal: true
+//> the route's end: the system refused the signal that would end the process tree: os error 5
+
+let sandboxWord = "sandboxed"
+
+let shellPath = "/bin/sh"
+
+let shellCommandFlag = "-c"
+
+let startToken = "refused-4242"
+
+let placeholderProgram = "C:\\maxon-placeholder"
+
+let placeholderProgramWord = "'/mnt/c/maxon-placeholder'"
+
+let placeholderLauncher = "D:\\maxon-placeholder-launcher"
+
+let placeholderLauncherWord = "'/mnt/d/maxon-placeholder-launcher'"
+
+// The program leaves a member behind it, which the launcher is to end.
+let leavingScript = "\"$0\" await \"$1\" left >/dev/null 2>&1 &"
+
+let leftLine = "left"
+
+let heldLine = "held"
+
+let refusalLine = "maxon-launch: the system refused the signal that would end a process of the program's tree: os error 5\n"
+
+let childRunDeadlineMs = 30000 as WaitDeadlineMs
+
+// seccomp's filter is a list of BPF instructions over the call's number, each of a 32-bit head, its code with its jump where the
+// number equals its operand, and then the 32-bit operand.
+let filterLoadNumber = 0x20 as Count
+
+let filterSkipTwoIfEqual = 0x20015 as Count
+
+let filterSkipOneIfEqual = 0x10015 as Count
+
+let filterReturn = 0x06 as Count
+
+let filterAllow = 0x7FFF0000 as Count
+
+// SECCOMP_RET_ERRNO with EPERM.
+let filterRefuse = 0x00050001 as Count
+
+let instructionBytes = 8 as Count
+
+let operandOffset = 4 as Count
+
+let filterInstructions = 5 as Count
+
+let programBytes = 16 as Count
+
+let prSetNoNewPrivs = 38 as Count
+
+let prSetSeccomp = 22 as Count
+
+let seccompModeFilter = 2 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	Wsl.serveLaunch()
+	let args = CommandLine.args()
+	let word = try args.get(1) otherwise ""
+	if word == sandboxWord then return sandboxedShell()
+	launcherSays()
+	routeEnds()
+	return 0
+end 'main'
+
+// launchLine is the shell's line that `Wsl.maxonRun` gives for a program, with this program in the launcher's place and `program`
+// in the program's.
+function launchLine(run WslRun, program String) returns String
+	let line = try run.arguments.get(3) otherwise panic("wsl.exe's arguments end with the shell's line")
+	return line.replace(placeholderLauncherWord, with: "'{ownPath()}'").replace(placeholderProgramWord, with: "'{program}'")
+end 'launchLine'
+
+function ownProgram() returns FilePath
+	return try FilePath.from(ownPath()) otherwise panic("this program's path is none")
+end 'ownProgram'
+
+function shell() returns FilePath
+	return try FilePath.from(shellPath) otherwise panic("the shell's path is none")
+end 'shell'
+
+function sandboxed(line String) returns StringArray
+	return [sandboxWord.clone(), shellCommandFlag.clone(), line.clone()]
+end 'sandboxed'
+
+// launcherSays runs a launcher that ends its program's tree under the filter, and prints whether it said the refusal.
+function launcherSays()
+	let rendezvous = rendezvousOpen()
+	let arguments = [shellCommandFlag.clone(), leavingScript.clone(), ownPath(), portOfRendezvous(rendezvous)]
+	let run = try Wsl.maxonRun(placeholderProgram, launcher: placeholderLauncher, arguments: arguments, token: startToken, ends: WslLauncherEnds.atExit) otherwise panic("the placeholders have drives")
+	var config = Configuration.create(Executable.path(ownProgram()), deadline: childRunDeadlineMs)
+	config.arguments = sandboxed(launchLine(run, program: shellPath))
+	let ended = try config.run() otherwise panic("the launcher's run threw")
+	let member = heldMember(rendezvous, line: leftLine, step: "what the program left")
+	print("the launcher says the refusal: {ended.stderr.contains(refusalLine)}\n")
+	memberLetGo(member)
+	rendezvousClose(rendezvous)
+end 'launcherSays'
+
+// routeEnds ends the tree of a launcher's run through a route whose asker is under the filter.
+function routeEnds()
+	let rendezvous = rendezvousOpen()
+	let arguments = [awaitVerb.clone(), portOfRendezvous(rendezvous), heldLine.clone()]
+	let run = try Wsl.maxonRun(placeholderProgram, launcher: placeholderLauncher, arguments: arguments, token: startToken, ends: WslLauncherEnds.atHangup) otherwise panic("the placeholders have drives")
+	var child = try StreamingSubprocess.spawn(Executable.path(shell()), arguments: [shellCommandFlag.clone(), launchLine(run, program: ownPath())]) otherwise panic("the launcher did not start")
+	let member = heldMember(rendezvous, line: heldLine, step: "the launcher's program")
+	let asking = try run.route.arguments.get(3) otherwise panic("the route's arguments end with the shell's line")
+	let route = LauncherRoute.create(Executable.path(ownProgram()), arguments: sandboxed(asking.replace(placeholderLauncherWord, with: "'{ownPath()}'")))
+	try child.setLauncherRoute(Option.some(route)) otherwise panic("the route was refused")
+	print("the route's end: {child.endTree().displayReason()}\n")
+	memberLetGo(member)
+	child.release()
+	rendezvousClose(rendezvous)
+end 'routeEnds'
+
+// written puts an instruction of the filter at an address and gives the address of the next.
+function written(at Count, head Count, operand Count) returns Count
+	__Raw.storeWord32(at, offset: 0, value: head)
+	__Raw.storeWord32(at, offset: operandOffset, value: operand)
+	return __Raw.wrappingAdd(at, right: instructionBytes)
+end 'written'
+
+// refuseSignals installs the filter on the calling thread.
+function refuseSignals()
+	let filter = alloc(filterInstructions * instructionBytes)
+	var at = written(filter, head: filterLoadNumber, operand: 0)
+	at = written(at, head: filterSkipTwoIfEqual, operand: linuxSysKill)
+	at = written(at, head: filterSkipOneIfEqual, operand: linuxSysPidfdSendSignal)
+	at = written(at, head: filterReturn, operand: filterAllow)
+	_ = written(at, head: filterReturn, operand: filterRefuse)
+	let program = alloc(programBytes)
+	__Raw.storeWord(program, offset: 0, value: filterInstructions)
+	__Raw.storeWord(program, offset: instructionBytes, value: filter)
+	if failed(__Raw.syscall5(linuxSysPrctl, arg1: prSetNoNewPrivs, arg2: 1, arg3: 0, arg4: 0, arg5: 0)) then panic("the process could not give up new privileges")
+	if failed(__Raw.syscall5(linuxSysPrctl, arg1: prSetSeccomp, arg2: seccompModeFilter, arg3: program, arg4: 0, arg5: 0)) then panic("the filter was refused")
+end 'refuseSignals'
+
+// sandboxedShell becomes a shell under the filter, with the arguments past the word that asked for it.
+function sandboxedShell() returns ExitCode
+	let argv = bytesNew()
+	token(argv, text: shellPath)
+	let args = CommandLine.args()
+	for i in 2 upto args.count() 'words'
+		token(argv, text: args.get(i))
+	end 'words'
+	let blob = collectionData(argv)
+	let vector = argumentVector(blob, argc: try args.count() - 1 otherwise panic("the program's arguments hold its own name"))
+	refuseSignals()
+	let refused = __Raw.syscall3(linuxSysExecve, arg1: blob, arg2: vector, arg3: environment())
+	panic("the execve failed: {errnoOf(refused)}")
+end 'sandboxedShell'

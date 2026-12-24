@@ -1,0 +1,121 @@
+// An await of a conditional or a match of sends is the await of each where it is given, so what fails it is one error, as
+// for the await of one send: the send's and the reply's, whose cases a handler that names it matches. The same holds for
+// the handler of a conditional try.
+typealias Num = int(0 to 1000)
+
+enum Fault implements Error
+	refused
+end 'Fault'
+
+service Desk has stopPolicy Drain
+	var asked as Num
+
+	static function create() returns Self
+		return Self{asked: 0}
+	end 'create'
+
+	export function ask(n Num) returns Num throws Fault
+		if n == 0 then throw Fault.refused
+		return n
+	end 'ask'
+end 'Desk'
+
+function quiet(h Desk.handle, first bool)
+	try await (h.ask(0) if first else h.ask(1)) otherwise ignore
+	print("ignored {first}\n")
+	try await (h.ask(0) if first else h.ask(1)) otherwise return
+	print("kept on {first}\n")
+end 'quiet'
+
+function fallen(h Desk.handle, first bool, second bool)
+	let n = try await (h.ask(0) if first else (h.ask(1) if second else h.ask(2))) otherwise 9
+	print("nested {n}\n")
+	let m = try await (match first 'which'
+		true gives h.ask(3)
+		false gives h.ask(0)
+	end 'which') otherwise 9
+	print("matched {m}\n")
+	let w = try ((await h.ask(4)) if first else (await h.ask(0))) otherwise 9
+	print("written {w}\n")
+end 'fallen'
+
+function named(h Desk.handle, first bool)
+	let n = try await (h.ask(0) if first else h.ask(5)) otherwise (e) 'why'
+		match e 'cases'
+			refused then print("refused\n")
+			serviceStopped then print("stopped\n")
+			cancelled then print("cancelled\n")
+		end 'cases'
+		return
+	end 'why'
+	print("named {n}\n")
+end 'named'
+
+function tested(h Desk.handle, first bool)
+	if let n = try await (h.ask(0) if first else h.ask(6)) 'answered'
+		print("tested {n}\n")
+	end 'answered' else (e) 'why'
+		print("tested {e.name}\n")
+	end 'why'
+	if let n = try await h.ask(0) 'one'
+		print("one {n}\n")
+	end 'one' else (e) 'why'
+		print("one {e.name}\n")
+	end 'why'
+	if let _ = try await (h.ask(0) if first else h.ask(7)) 'bare'
+		print("bare\n")
+	end 'bare'
+end 'tested'
+
+function all(h Desk.handle)
+	quiet(h, first: true)
+	quiet(h, first: false)
+	fallen(h, first: true, second: true)
+	fallen(h, first: false, second: false)
+	named(h, first: true)
+	named(h, first: false)
+	tested(h, first: true)
+	tested(h, first: false)
+end 'all'
+
+function main() returns ExitCode
+	let desk = spawn Desk.create()
+	let kept = desk.handle.clone()
+	all(desk.handle)
+	desk.stop()
+	all(kept)
+	return 0
+end 'main'
+
+//> ignored true
+//> ignored false
+//> kept on false
+//> nested 9
+//> matched 3
+//> written 4
+//> nested 2
+//> matched 9
+//> written 9
+//> refused
+//> named 5
+//> tested refused
+//> one refused
+//> tested 6
+//> one refused
+//> bare
+//> ignored true
+//> ignored false
+//> nested 9
+//> matched 9
+//> written 9
+//> nested 9
+//> matched 9
+//> written 9
+//> stopped
+//> stopped
+//> tested serviceStopped
+//> one serviceStopped
+//> tested serviceStopped
+//> one serviceStopped
+
+// unsupported-targets: wasm32-wasi

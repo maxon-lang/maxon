@@ -487,16 +487,30 @@ function hoistedName(ms ast.ModuleState, p ast.Project, fn ast.FuncID, rank Coun
 end 'hoistedName'
 
 // untryFix removes a try that covers nothing that can fail, with the handler that never runs, leaving the code the try
-// covers. A conditional try has no fix: its block and its else are written as a call and the code that follows it. fn is the
-// declared function that holds site, or noFunc for a value.
-function untryFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, site ast.NodeID) returns diag.Fix
+// covers. A conditional try has no fix: its block and its else are written as a call and the code that follows it. Nor has a
+// try whose value a statement drops where what it covers cannot stand there without it (dropsWithout). fn is the declared
+// function that holds site, or noFunc for a value, and typing is the module's.
+function untryFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, fn ast.FuncID, site ast.NodeID) returns diag.Fix
 	let t = ms.tree()
 	let kind = t.kindOf(site)
-	if kind == ast.NodeKind.tryExpr then return untryExprFix(t, site: site)
+	if kind == ast.NodeKind.tryExpr then return untryExprFix(t, site: site) if dropsWithout(ms, p: p, typing: typing, site: site) else diag.Fix.none()
 	if kind == ast.NodeKind.tryStmt then return untryBlockFix(ms, p: p, fn: fn, site: site)
 	if kind == ast.NodeKind.ifTryStmt then return diag.Fix.none()
 	panic("fixes: a try fix for a node that is no try")
 end 'untryFix'
+
+// dropsWithout is whether what the try expression site covers can stand where the try does once the try is removed, as far
+// as a statement's dropping its value goes: a statement of its own is a call, a panic, an await, a spawn or another try,
+// and '_ =' takes a value that is made by doing something (E3067).
+function dropsWithout(ms ast.ModuleState, p ast.Project, typing ast.Typing, site ast.NodeID) returns bool
+	let t = ms.tree()
+	let statement = ast.statementDropping(t, e: site)
+	if statement == 0 then return true
+	let covered = ast.tryExprE(t, id: site)
+	if t.kindOf(statement) == ast.NodeKind.discardStmt then return deedsOf(p, ms: ms, tree: t, typing: typing, root: covered, catchesAround: false).acts()
+	let kind = t.kindOf(covered)
+	return kind == ast.NodeKind.callExpr or kind == ast.NodeKind.panicExpr or kind == ast.NodeKind.awaitExpr or kind == ast.NodeKind.spawnExpr or kind == ast.NodeKind.tryExpr
+end 'dropsWithout'
 
 // unrequireFix removes the invariant of the while loop s with its 'requires', which is the change a loop invariant that the
 // analysis cannot prove, or does not follow, names: what needed it is then refused where it is not known. A header that the

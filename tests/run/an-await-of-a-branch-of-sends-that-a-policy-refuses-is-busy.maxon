@@ -1,0 +1,76 @@
+// A send that a backlog policy refuses fails its await with 'busy', a case of the one error that the handler of an await
+// of a conditional of sends names, as it does for the await of one send. The policy is asked while the service is behind,
+// which it is here: 'hold' waits to read from main while the sends queue.
+typealias Num = int(0 to 1000000)
+
+let flood = 200 as Num
+
+enum Fault implements Error
+	refused
+end 'Fault'
+
+type Shut implements BacklogPolicy with Store.Message
+	static function admit(arrival Arrival, message Store.Message) returns Admission
+		return Admission.refuse
+	end 'admit'
+end 'Shut'
+
+service Store has stopPolicy Drain
+	var asks as Num
+
+	static function create() returns Self
+		return Self{asks: 0}
+	end 'create'
+
+	export function hold(mutates self, port NetworkPort)
+		var peer = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("connect")
+		_ = try peer.readSome(1) otherwise ByteArray.create(0)
+		try peer.close() otherwise ignore
+		print("held\n")
+	end 'hold'
+
+	export function ask(mutates self, n Num) returns Num throws Fault has backlogPolicy Shut
+		if n == 0 then throw Fault.refused
+		return n
+	end 'ask'
+end 'Store'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let store = spawn Store.create()
+	let h = store.handle
+	_ = try h.hold(listener.port()) otherwise panic("hold")
+	let peer = try listener.accept() otherwise panic("accept")
+	var refused = false
+	for i in 1 upto flood 'fill'
+		_ = try h.ask(i) otherwise 'shed'
+			refused = true
+			break 'fill'
+		end 'shed'
+	end 'fill'
+	print("behind {refused}\n")
+	for first in [true, false] 'each'
+		let n = try await (h.ask(1) if first else h.ask(2)) otherwise (e) 'why'
+			match e 'cases'
+				refused then print("refused\n")
+				serviceStopped then print("stopped\n")
+				cancelled then print("cancelled\n")
+				busy then print("busy {first}\n")
+			end 'cases'
+			continue 'each'
+		end 'why'
+		print("got {n}\n")
+	end 'each'
+	try await (h.ask(1) if refused else h.ask(2)) otherwise ignore
+	try peer.close() otherwise ignore
+	try listener.close() otherwise ignore
+	store.stop()
+	return 0
+end 'main'
+
+//> behind true
+//> busy true
+//> busy false
+//> held
+
+// unsupported-targets: wasm32-wasi

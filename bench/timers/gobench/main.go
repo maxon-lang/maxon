@@ -1,4 +1,4 @@
-// Command gobench is the timers benchmark's Go baseline and its idle driver (bench/README.md, out/dev/timers-design.md §5).
+// Command gobench is the timers benchmark's Go baseline and its idle driver (bench/README.md).
 //
 //	gobench run <count> <workers> <stormMs> <churnServices> <churnTimers> <churnMs>
 //	gobench idlechild <count>
@@ -337,8 +337,13 @@ func idle(args []string) {
 	stdin.Close()
 	check(cmd.Wait())
 	perTimer := func(kb int64) int64 { return kb * 1024 / int64(*n) }
-	fmt.Printf("result idle label=%s count=%d armNs=%d heapBoxes=%d heapBytes=%d rssPerTimer=%d footprintPerTimer=%d idleCpuMs=%d idleSec=%.0f threads=%d\n",
-		*label, *n, took/int64(*n), boxes, bytes, perTimer(after.RSSKB-before.RSSKB), perTimer(after.FootprintKB-before.FootprintKB),
+	// Linux has no footprint, and macOS none where the footprint tool gives none.
+	footprint := "none"
+	if before.FootprintKB > 0 {
+		footprint = strconv.FormatInt(perTimer(after.FootprintKB-before.FootprintKB), 10)
+	}
+	fmt.Printf("result idle label=%s count=%d armNs=%d heapBoxes=%d heapBytes=%d rssPerTimer=%d footprintPerTimer=%s idleCpuMs=%d idleSec=%.0f threads=%d\n",
+		*label, *n, took/int64(*n), boxes, bytes, perTimer(after.RSSKB-before.RSSKB), footprint,
 		int64((idled.UserSec+idled.SysSec-after.UserSec-after.SysSec)*1000), period.Seconds(), idled.Threads)
 }
 

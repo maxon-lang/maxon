@@ -177,11 +177,15 @@
 
 	let codeGeneralFailure = 31 as Count
 
+	// ERROR_BAD_PATHNAME, of a start on Windows whose rooted name its child's directory, on a share, cannot complete.
+	let codeBadPathname = 161 as Count
+
 	let codeInvalidHandle = 6 as Count
 
-	// The Win32 codes that maxon's runtime says an errno is on a system that has no Win32: a file or a directory that is not there,
-	// access that is refused, a table of files that is full, and a file that is busy (EBUSY, and ETXTBSY for an executable open for
-	// writing), which is Windows's sharing violation, so that a spawn of it throws busy on every system.
+	// The Win32 codes that maxon's runtime says an errno is on a system that has no Win32 (win32CodeOf): a file or a directory that
+	// is not there, access that is refused, a table of files that is full, a file that is busy (EBUSY, and ETXTBSY for an
+	// executable open for writing), which is Windows's sharing violation, so that a spawn of it throws busy on every system, and
+	// what else a read or a write of a pipe fails with.
 	let codeFileNotFound = 2 as Count
 
 	let codePathNotFound = 3 as Count
@@ -191,6 +195,14 @@
 	let codeTooManyOpenFiles = 4 as Count
 
 	let codeSharingViolation = 32 as Count
+
+	let codeNotEnoughMemory = 8 as Count
+
+	let codeBrokenPipe = 109 as Count
+
+	let codeNoAccess = 998 as Count
+
+	let codeIoDevice = 1117 as Count
 
 	// ERROR_DIRECTORY, which CreateProcessW answers for a working directory of MAX_PATH characters or more as it does for one that
 	// is not there; a start that fails with it for a directory that exists records it in the step of the directory
@@ -906,8 +918,8 @@
 
 	// subprocessWaitCollect parks until the child has exited and its output has ended, or until ms milliseconds (0 for none) have
 	// passed, which ends the child and every process it started and keeps the output it had written, and gives the result: what became
-	// of the child and its output. A deadline that passed while the child ran is timedOut, or treeNotEnded, with ERROR_GEN_FAILURE
-	// recorded, when part of the tree was still running after the kill; the code is the child's own, which is the kill's for a child that
+	// of the child and its output. A deadline that passed while the child ran is timedOut, or treeNotEnded, with the error that
+	// treeNotEnded records, when part of the tree was still running after the kill; the code is the child's own, which is the kill's for a child that
 	// it ended, and 0 for one whose status was not to be had (waitForRun). A deadline that passed after the child's exit gives the
 	// child's own status and the streams that a process other than it still held then (resultHeldOffset), and treeNotEnded with those
 	// streams where its end left part of the tree running (runVerdict). A cancel of the coroutine that waits ends the wait and nothing
@@ -943,7 +955,7 @@
 			__Raw.storeWord(result, offset: resultStatusKindOffset, value: resultTimedOut)
 			__Raw.storeWord(result, offset: resultStatusCodeOffset, value: killedCodeOf(status))
 		end 'late' else if verdict == verdictTreeSurvived or verdict == verdictRunEndSurvived 'survived'
-			_ = treeNotEnded(wordAt(wait, offset: waitRefusedOffset))
+			_ = treeNotEnded(endRefusalOf(wait))
 			__Raw.storeWord(result, offset: resultStatusKindOffset, value: resultTreeNotEnded)
 			__Raw.storeWord(result, offset: resultStatusCodeOffset, value: killedCodeOf(status))
 			__Raw.storeWord(result, offset: resultHeldOffset, value: heldStreams(wait))
@@ -987,7 +999,7 @@
 		end 'output'
 		if error == 0 then return
 		__Raw.storeWord(result, offset: resultStatusKindOffset, value: kind)
-		__Raw.storeWord(result, offset: resultStatusCodeOffset, value: error)
+		__Raw.storeWord(result, offset: resultStatusCodeOffset, value: win32CodeOf(error))
 	end 'notePipeRefusal'
 
 	// heldStreams is which output streams of a run a process other than its exited child held at the run's deadline (resultHeldOffset).
@@ -1078,7 +1090,7 @@
 	// subprocessLauncherRoute gives a child the launcher route of a program and the argc NUL-ended tokens of the argv blob that are its
 	// arguments: a
 	// child whose own process is only the transport to where its program runs (WSL's wsl.exe) is asked for its dump and has its tree
-	// ended by running the route with the verb dump or end as one more argument (routeAnswered), where the child's own id and job reach
+	// ended by running the route with the verb dump or end as one more argument (routeAsked), where the child's own id and job reach
 	// nothing of the program. The route is copied, and a second one replaces the first. The child's exit then waits for its own tree to
 	// end (transportAwaited). A word that names no live child is skipped.
 	function subprocessLauncherRoute(handle Count, program String, argv Count, argc Count)
@@ -1136,7 +1148,7 @@
 		let wait = childWait(child)
 		deadlineEnd(wait, afterExit: childSettled(wait))
 		var answer = 0 as Count
-		if wordAt(wait, offset: waitSurvivedOffset) != 0 then answer = treeNotEnded(wordAt(wait, offset: waitRefusedOffset))
+		if wordAt(wait, offset: waitSurvivedOffset) != 0 then answer = treeNotEnded(endRefusalOf(wait))
 		childDrop(child)
 		return answer
 	end 'subprocessEndAtDeadline'
@@ -1180,7 +1192,7 @@
 		end 'unmade'
 		var answer = 0 as Count
 		if not endComplete(wait) 'survived'
-			answer = treeNotEnded(wordAt(wait, offset: waitRefusedOffset))
+			answer = treeNotEnded(endRefusalOf(wait))
 			if makesRunEnd 'noted'
 				__Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedSurvived)
 				outlivedNoted(wait)
@@ -1316,8 +1328,13 @@
 		var kind = lookupNotFound
 		if not bytesHoldNul(__Raw.stringBytes(name), length: length) and not bytesHoldNul(__Raw.stringBytes(directory), length: directoryLength) 'searchable'
 			var relative as bool
-			found = resolveProgram(__Raw.stringBytes(name), length: length, directory: __Raw.stringBytes(directory), directoryLength: directoryLength, relative: relative)
+			var failure as Count
+			found = resolveProgram(__Raw.stringBytes(name), length: length, directory: __Raw.stringBytes(directory), directoryLength: directoryLength, relative: relative, failure: failure)
 			if found != 0 then kind = lookupRelative if relative else lookupFound
+			if failure != 0 'unanchored'
+				setLastError(lastErrorOf(systemFailure(failureStepDirectory, code: failure)))
+				kind = lookupUnanchored
+			end 'unanchored'
 		end 'searchable'
 		__Raw.storeByte(collectionExtend(bytes, count: 1, elementBytes: byteBytes), offset: 0, value: kind as Byte)
 		if found == 0 then return bytes

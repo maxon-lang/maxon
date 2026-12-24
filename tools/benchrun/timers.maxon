@@ -1,0 +1,125 @@
+// `timers`: what a service timer costs in maxon and in Go (bench/timers/gobench), at each processor count, and what an armed
+// timer costs while idle, which the Go program measures for both.
+
+let timersFlagsOwn = ["procs", "counts", "storm-ms", "churn-services", "churn-timers", "churn-ms", "idle-n", "idle", "timers", "gobench"]
+
+let defaultProcs = "1,2,4,8"
+
+let defaultCounts = "100000,1000000"
+
+let defaultStormMs = 1500 as Count
+
+let defaultChurnServices = 16 as Count
+
+let defaultChurnTimers = 4096 as Count
+
+let defaultChurnMs = 1500 as Count
+
+let defaultIdleTimers = 1000000 as Count
+
+let defaultTimersIdlePeriod = "5s"
+
+// resultPrefix starts a line of a lane's figures, which is relabelled with the program and the processors it ran on.
+let resultPrefix = "result"
+
+function timersUsage() returns StringArray
+	return ["  benchrun timers [--procs={defaultProcs}] [--counts={defaultCounts}] [--storm-ms={defaultStormMs}] [--churn-services={defaultChurnServices}]", "      [--churn-timers={defaultChurnTimers}] [--churn-ms={defaultChurnMs}] [--idle-n={defaultIdleTimers}] [--idle={defaultTimersIdlePeriod}]", "      [--timers=<file>] [--gobench=<file>]", "      {benchTreeUsage}", "      The timers' lanes of maxon and of Go at each count of processors and of timers, then their idle lanes. --timers", "      and --gobench give built programs in place of building them."]
+end 'timersUsage'
+
+// TimerSizes are the sizes of the lanes, apart from the counts of processors and of timers.
+type TimerSizes
+	var stormMs as Count
+	var churnServices as Count
+	var churnTimers as Count
+	var churnMs as Count
+
+	static function of(flags Flags) returns Self throws Failure
+		let stormMs = try countFlag(flags, name: "storm-ms", fallback: defaultStormMs, least: 0)
+		let churnServices = try countFlag(flags, name: "churn-services", fallback: defaultChurnServices, least: 0)
+		let churnTimers = try countFlag(flags, name: "churn-timers", fallback: defaultChurnTimers, least: 0)
+		let churnMs = try countFlag(flags, name: "churn-ms", fallback: defaultChurnMs)
+		return Self{stormMs: stormMs, churnServices: churnServices, churnTimers: churnTimers, churnMs: churnMs}
+	end 'of'
+
+	// runArguments are the words of the `run` lanes at a count of timers on the processors, one worker a processor. The churn
+	// runs where churns says.
+	function runArguments(count Count, procs Count, churns bool) returns StringArray
+		let services = churnServices if churns else 0 as Count
+		return ["run", "{count}", "{procs}", "{stormMs}", "{services}", "{churnTimers}", "{churnMs}"]
+	end 'runArguments'
+end 'TimerSizes'
+
+function relabelled(output String, label String) returns String
+	var lines = StringArray.create(0)
+	for line in output.split("\n") 'lines'
+		let rest = try line.cutPrefix(resultPrefix).clone() otherwise 'other'
+			lines.push(line.clone())
+			continue 'lines'
+		end 'other'
+		lines.push("{label}{rest}")
+	end 'lines'
+	return lines.joined(separator: "\n")
+end 'relabelled'
+
+// runLanes runs a program's `run` lanes on that many processors, which the variable gives it, and shows them relabelled.
+function runLanes(program String, variable String, label String, procs Count, args StringArray, stop Stop) throws Failure
+	let output = try runLane(program, args: args, env: oneVariable(variable, value: "{procs}"), stop: stop, collected: true)
+	print(relabelled(output, label: "{label} procs={procs}"))
+end 'runLanes'
+
+// runIdleLanes has the Go program measure the idle timers of the maxon program and then of its own child.
+function runIdleLanes(gobench String, maxon String, timers Count, period String, stop Stop) throws Failure
+	print("== idle\n")
+	try idleTimers(gobench, timers: timers, period: period, label: "maxon", command: [maxon.clone(), "idle"], stop: stop)
+	try idleTimers(gobench, timers: timers, period: period, label: "go", command: [gobench.clone(), "idlechild"], stop: stop)
+end 'runIdleLanes'
+
+// idleTimers has the Go program start the program of the command and measure its idle timers.
+function idleTimers(gobench String, timers Count, period String, label String, consumes command StringArray, stop Stop) throws Failure
+	var args = ["idle", "-n", "{timers}", "-idle", period.clone(), "-label", label.clone(), "--"]
+	args.append(command)
+	_ = try runLane(gobench, args: args, env: EnvMap.create(), stop: stop)
+end 'idleTimers'
+
+function timersCommand(flags Flags, stop Stop) returns ExitCode throws Failure
+	var own = benchTreeFlags.clone()
+	own.append(timersFlagsOwn.clone())
+	try requireLine(flags, own: own)
+	let procs = try countsFlag(flags, name: "procs", fallback: defaultProcs)
+	let counts = try countsFlag(flags, name: "counts", fallback: defaultCounts)
+	let sizes = try TimerSizes.of(flags)
+	let idleCount = try countFlag(flags, name: "idle-n", fallback: defaultIdleTimers)
+	let period = flags.value("idle", fallback: defaultTimersIdlePeriod)
+	let givenTimers = try prebuilt(flags, name: "timers")
+	let givenBaseline = try prebuilt(flags, name: "gobench")
+	var go = Option.none as Option with String
+	if not givenBaseline.isSome() then go = try findGo()
+	let tree = try BenchTree.of(flags)
+	let timers = match givenTimers 'timers'
+		some(path) gives path.clone()
+		none gives try tree.buildMaxon("bench/timers/timers.maxon", name: "timers", stop: stop)
+	end 'timers'
+	var baseline = givenBaseline.clone()
+	match go 'built'
+		some(command) then baseline = Option.some(try tree.buildGo(command, package: "./timers/gobench", name: "timers-gobench", stop: stop))
+		none then break
+	end 'built'
+	for p in procs 'procs'
+		for (i, count) in counts.enumerated() 'counts'
+			print("== procs {p} count {count}\n")
+			let args = sizes.runArguments(count, procs: p, churns: i == 0)
+			try runLanes(timers, variable: "MAXON_MAX_PROCS", label: "maxon", procs: p, args: args, stop: stop)
+			match baseline 'compared'
+				some(gobench) then try runLanes(gobench, variable: "GOMAXPROCS", label: "go", procs: p, args: args, stop: stop)
+				none then break
+			end 'compared'
+		end 'counts'
+	end 'procs'
+	var skipped = Skipped.create()
+	match baseline 'idle'
+		some(gobench) then try runIdleLanes(gobench, maxon: timers, timers: idleCount, period: period, stop: stop)
+		none then skipped.add("{noGo()}: the Go lanes of timers were not run, and its idle lane, which the Go program measures, was not measured")
+	end 'idle'
+	skipped.printLast()
+	return exitDone
+end 'timersCommand'

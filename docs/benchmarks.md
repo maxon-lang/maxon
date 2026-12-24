@@ -5,7 +5,8 @@ The comparison covers the fifteen programs of `tests/bench/` ([COMPILER.md](COMP
 scrambling) and prints the same checksum. Both print the time of each phase of the work as a `<phase> ns <nanoseconds>`
 line, and the time of the whole program last as `work ns <nanoseconds>`; the Go programs share `tests/bench/go/phase` for
 that. `tools/benchrun/`, a Maxon program, builds both for a target, runs them, and writes the comparison as Markdown
-tables. The same tool measures the size and speed of the code maxon generates on its own.
+tables. The same tool measures the size and speed of the code maxon generates on its own, and runs the benchmarks of
+`bench/`, which need a peer process or the system's limits ([bench/README.md](../bench/README.md)).
 
 ## Running it
 
@@ -51,7 +52,8 @@ between the slowest and fastest rounds. Code size uses the same measurement as `
 
 ### Comparing with Go
 
-`benchrun run` and `benchrun build` need Go on the build machine's `PATH`. Both accept the same
+`benchrun run` and `benchrun build` need Go on the build machine: the one `MAXON_GO` names, else the `go` of the `PATH`,
+else `~/.local/go/bin/go` (`C:\Program Files\Go\bin\go.exe` on Windows). Both accept the same
 `--program=<name>` selection as `benchrun maxon`. Give the filename in `tests/bench/` without its extension.
 
 ```powershell
