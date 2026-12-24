@@ -1537,6 +1537,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 19:35:04 | 37f070f4 | The runtime and the drops take a shared empty array, which no maker gives yet | 429046 | 8386 | 8775 | 8491 | 20255460 | 1647.5 | 1739.8 | eric-pc x64-windows | C2 +13.9% since 3148dadd, Cached +35.2% since cf5def37, Lint +13.7% since f6d02133 | 5849 | 97129 | 1.2 | 1.4 | 0.2 | 20851 | — | 203603235556 (index 94.210920, 18d6c995) |
 | 2026-12-24 19:40:31 | f99c5cee | The list of a Windows hello world's parts names the one decoder function that it links | 429046 | 8259 | 8289 | 8339 | 20255460 | 1649.6 | 1741.7 | eric-pc x64-windows | C2 +11.9% since 3148dadd, Cached +34.7% since cf5def37, Lint +14.7% since f6d02133 | 5829 | 97129 | 0.5 | 0.7 | 0.4 | 21021 | — | 203604648291 (index 94.154982, 37f070f4) |
 | 2026-12-24 19:43:54 | 8919a6f4 | concurrency measures in any WSL distribution, an interrupted ref build leaves no worktree, and an #if keeps its own error | 429062 | 8376 | 8388 | 8447 | 20255588 | 1647.7 | 1742.4 | eric-pc x64-windows | C2 +13.3% since 3148dadd, Cached +35.2% since cf5def37, Lint +13.5% since f6d02133 | 5851 | 97192 | 1.1 | 1.2 | 0.2 | 20818 | — | 203585678607 (index 94.123125, f99c5cee) |
+| 2026-12-24 19:58:52 | cc564d25 | The system's roots are loaded once a process, and no same-directory link is read among them | 429130 | 8285 | 8426 | 8375 | 20257124 | 1662.5 | 1760.1 | eric-pc x64-windows | C2 +12.3% since 3148dadd, Cached +35.0% since cf5def37, Lint +14.8% since f6d02133 | 5843 | 97257 | 0.9 | 1.0 | 1.0 | 21059 | — | 203788857161 (index 94.193254, per 1000 lines) |
 
 ## Accepted rises
 
@@ -2233,6 +2234,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 19:35:04 | 37f070f4 | eric-pc x64-windows | 6 | 77614174 | 11112.2 | 13531 | 1097.0 | 1.999 | 2.23 | 1.83 | — | 54052538 | 2.000 |
 | 2026-12-24 19:40:31 | f99c5cee | eric-pc x64-windows | 6 | 77614174 | 11112.2 | 13421 | 1093.4 | 1.999 | 2.33 | 1.84 | — | 54052538 | 2.000 |
 | 2026-12-24 19:43:54 | 8919a6f4 | eric-pc x64-windows | 6 | 77614730 | 11112.2 | 13687 | 1100.0 | 1.999 | 2.28 | 1.82 | — | 54053094 | 2.000 |
+| 2026-12-24 19:58:52 | cc564d25 | eric-pc x64-windows | 6 | 77621601 | 11112.6 | 13515 | 1096.8 | 1.999 | 2.21 | 1.84 | — | 54053112 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
