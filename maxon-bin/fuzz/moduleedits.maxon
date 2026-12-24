@@ -98,8 +98,11 @@ export function coversModules(seed Count) returns bool
 	return seed mod coveredOf == 0
 end 'coversModules'
 
-// editsOfSeed is how many edits a seed's split program takes in sequence.
-export let editsOfSeed = 2 as Count
+// drawnEdits is how many edits are drawn for a seed, and editsOfSeed how many its split program takes in sequence: those, the
+// one at two levels and the one that takes the side's part of it back.
+let drawnEdits = 2 as Count
+
+export let editsOfSeed = drawnEdits + 2
 
 // ModuleEditKind is what the edit changes.
 export enum ModuleEditKind
@@ -153,6 +156,45 @@ export enum ModuleEditKind
 	// stoppedCallee has a private function that a function of the side calls never come back, or come back, on which it depends
 	// whether relay copies the latter.
 	stoppedCallee
+	// climbedConstant changes the private constant of a side and what summit gives in one build, and constantBack takes the
+	// constant back. climbedStop has the function that the side's door calls stop coming back and changes summit, and stopBack
+	// has it come back again.
+	climbedConstant
+	constantBack
+	climbedStop
+	stopBack
+
+	// isDrawn is whether a seed draws the edit among its others: the edits at two levels come after those, in their order.
+	export function isDrawn() returns bool
+		return match self 'kind'
+			climbedConstant or
+			constantBack or
+			climbedStop or
+			stopBack gives false
+			movedCall or
+			loopedBody or
+			copiedBody or
+			constantValue or
+			defaultValue or
+			shiftedLines or
+			addedComment or
+			changedString or
+			addedNodes or
+			turnedReply or
+			rawLine or
+			headerValue or
+			handlerLine or
+			addedInstance or
+			addedDeclaration or
+			privateConstant or
+			renamedPrivate or
+			movedPrivate or
+			refiledPrivate or
+			resizedBody or
+			loopedCall or
+			stoppedCallee gives true
+		end 'kind'
+	end 'isDrawn'
 
 	// prints is whether the program, which tells its lines or not, prints otherwise after the edit.
 	function prints(tells bool) returns bool
@@ -166,7 +208,10 @@ export enum ModuleEditKind
 			turnedReply or
 			rawLine or
 			headerValue or
-			privateConstant gives true
+			privateConstant or
+			climbedConstant or
+			constantBack or
+			climbedStop gives true
 			shiftedLines or
 			addedComment gives tells
 			addedNodes or
@@ -178,17 +223,19 @@ export enum ModuleEditKind
 			refiledPrivate or
 			resizedBody or
 			loopedCall or
-			stoppedCallee gives false
+			stoppedCallee or
+			stopBack gives false
 		end 'kind'
 	end 'prints'
 
 	// staysInModule is whether an edit after which the program prints the same changes nothing that another module is compiled from.
 	export function staysInModule() returns bool
-		return self != ModuleEditKind.handlerLine and not self.remakesCopier()
+		return self != ModuleEditKind.handlerLine and self != ModuleEditKind.constantBack and self != ModuleEditKind.stopBack and not self.remakesCopier()
 	end 'staysInModule'
 
-	// remakesCopier is whether the edit is one of those made for the copies that relay holds, each of which changes what relay
-	// is made of: a warm build that keeps relay after one takes a copy of what is no longer there.
+	// remakesCopier is whether the edit changes what the build makes of a module beside the edited one, being made for the copies
+	// that relay holds or for two levels: a warm build that lowers one module after one takes a copy of what is no longer there.
+	// An edit that takes such a change back may lower one: the cache holds what the others were.
 	export function remakesCopier() returns bool
 		return match self 'kind'
 			privateConstant or
@@ -197,7 +244,11 @@ export enum ModuleEditKind
 			refiledPrivate or
 			resizedBody or
 			loopedCall or
-			stoppedCallee gives true
+			stoppedCallee or
+			climbedConstant or
+			climbedStop gives true
+			constantBack or
+			stopBack or
 			movedCall or
 			loopedBody or
 			copiedBody or
@@ -226,15 +277,19 @@ export enum RefusedEditKind
 	renamedFunction
 	// retypedConstant makes a side's constant a String, which relay adds to a Count.
 	retypedConstant
+	// returningBesideError has a private function of the side that has a door give a value of another type, and the function
+	// that bolt calls come back, so that relay, which ends in a call of bolt, is refused too.
+	returningBesideError
 
-	// code is the code of the one error that refuses the program.
-	export function code() returns String
+	// codes are the codes of the errors that refuse the program, one of each.
+	export function codes() returns ast.StringList
 		return match self 'kind'
-			omittedArgument gives diag.errUnsupportedFeature.clone()
-			renamedFunction gives diag.errUnknownStaticMember.clone()
-			retypedConstant gives diag.errExpressionError.clone()
+			omittedArgument gives [diag.errUnsupportedFeature.clone()] as ast.StringList
+			renamedFunction gives [diag.errUnknownStaticMember.clone()] as ast.StringList
+			retypedConstant gives [diag.errExpressionError.clone()] as ast.StringList
+			returningBesideError gives [diag.errTypeMismatch.clone(), diag.errMissingReturn.clone()] as ast.StringList
 		end 'kind'
-	end 'code'
+	end 'codes'
 end 'RefusedEditKind'
 
 // SideValues are the numbers in the declarations of one side, and how often each edit of its noted was made.
@@ -293,6 +348,10 @@ type SideValues
 			resizedBody then self.copied.grown = not self.copied.grown
 			loopedCall then self.copied.looped = not self.copied.looped
 			stoppedCallee then self.copied.halts = not self.copied.halts
+			climbedConstant then self.copied.secret = wrapAdd(self.copied.secret, b: edit.change)
+			constantBack then self.copied.secret = try self.copied.secret - edit.change otherwise panic("fuzz: a constant taken back past what it was")
+			climbedStop then self.copied.bars = true
+			stopBack then self.copied.bars = false
 		end 'kind'
 	end 'take'
 
@@ -377,7 +436,7 @@ end 'linesText'
 // (addedDeclaration), of which the first made hold one: each takes as many lines as the comment that stands there before.
 function sparesText(made Count, each Owner, form Form) returns String
 	var text = ""
-	for i in 0 upto editsOfSeed 'places'
+	for i in 0 upto drawnEdits 'places'
 		let spare = "{declaredAs(spareStem, side: each, form: form)}{i}"
 		let declared = privateFunction(spare, parameters: "n Count", body: "\t{kwReturn} {spare}(n)\n")
 		text = "{text}{declared if i < made else "{commentLines(3)}\n"}"
@@ -483,15 +542,20 @@ type EditStep
 	// change is what the edit adds to the number it changes.
 	var change as Count
 
+	static function make(kind ModuleEditKind, side Owner, change Count) returns EditStep
+		return EditStep{kind: kind, side: side, change: change}
+	end 'make'
+
 	// drawn is an edit that follows those of earlier. A second moved call would undo the first, and leave a build nothing to make.
 	static function drawn(mutates rng Rand, earlier EditSteps) returns EditStep
 		var kinds = ModuleEditKind.allCases.clone()
+		kinds = kinds.filter(function(kind ModuleEditKind) gives kind.isDrawn())
 		for step in earlier 'earlier'
 			if step.kind == ModuleEditKind.movedCall then kinds = kinds.filter(function(kind ModuleEditKind) gives kind != ModuleEditKind.movedCall)
 		end 'earlier'
 		let kind = chosen(rng, from: kinds)
 		let side = chosen(rng, from: [Owner.left, Owner.right] as OwnerList)
-		return EditStep{kind: kind, side: side, change: rng.atLeast(1, extra: editDraws)}
+		return EditStep.make(kind, side: side, change: rng.atLeast(1, extra: editDraws))
 	end 'drawn'
 end 'EditStep'
 
@@ -525,6 +589,8 @@ type ModuleEdit
 	// module is compiled from, so those keep the copies of shown that they have.
 	var tells as bool
 	var refused as RefusedEdit
+	// climbSide is the side that has a door, whose private declarations the edit at two levels changes.
+	var climbSide as Owner
 	// refuses is whether the texts are those after the refused edit too.
 	var refuses as bool
 
@@ -532,15 +598,29 @@ type ModuleEdit
 		var rng = Rand.new(wrapAdd(seed, b: moduleEditSeedOffset))
 		let leftValues = SideValues.drawn(rng, offset: 0)
 		let rightValues = SideValues.drawn(rng, offset: rightOffset)
-		var edit = ModuleEdit{steps: EditSteps.create(0), leftValues: leftValues, rightValues: rightValues, tells: false, refused: RefusedEdit.draw(seed), refuses: false}
-		for _ in 0 upto editsOfSeed 'steps'
+		var edit = ModuleEdit{steps: EditSteps.create(0), leftValues: leftValues, rightValues: rightValues, tells: false, refused: RefusedEdit.draw(seed), climbSide: Owner.left, refuses: false}
+		for _ in 0 upto drawnEdits 'steps'
 			var step = EditStep.drawn(rng, earlier: edit.steps)
 			if edit.bringsSidesTogether(step) then step.change = wrapAdd(step.change, b: 1)
 			edit.steps.push(step)
 		end 'steps'
 		edit.tells = rng.intn(2) == 0
+		edit.drawClimb(rng)
+		if edit.refused.kind == RefusedEditKind.returningBesideError then edit.refused.side = edit.climbSide
 		return edit
 	end 'draw'
+
+	// drawClimb adds the edit at two levels, of the private constant or of the door's callee, and the one that takes the
+	// side's part of it back.
+	function drawClimb(mutates self, mutates rng Rand)
+		climbSide = chosen(rng, from: [Owner.left, Owner.right] as OwnerList)
+		let byConstant = rng.chance(50)
+		var climb = EditStep.make(ModuleEditKind.climbedConstant if byConstant else ModuleEditKind.climbedStop, side: climbSide, change: rng.atLeast(1, extra: editDraws))
+		if self.bringsSidesTogether(climb) then climb.change = wrapAdd(climb.change, b: 1)
+		let back = EditStep.make(ModuleEditKind.constantBack if byConstant else ModuleEditKind.stopBack, side: climbSide, change: climb.change)
+		steps.push(climb)
+		steps.push(back)
+	end 'drawClimb'
 
 	// bringsSidesTogether is whether step, taken after the edits so far, gives its side a number of the other side's. A moved
 	// call between two such declarations shows nothing, and neither does a call that reaches the wrong one of them, so such a
@@ -609,6 +689,7 @@ type ModuleEdit
 		files.push(GeneratedFile.make(moduleFile(apartModule), text: "{trimTrailingNewlines(apartText())}\n"))
 		files.push(GeneratedFile.make(moduleFile(listedModule), text: "{trimTrailingNewlines(listedText())}\n"))
 		files.push(GeneratedFile.make(moduleFile(relayModule), text: "{trimTrailingNewlines(self.relayText(Form.split, made: made))}\n"))
+		files.push(GeneratedFile.make(moduleFile(summitModule), text: "{trimTrailingNewlines(self.summitAt(Form.split, made: made))}\n"))
 		return files
 	end 'splitFiles'
 
@@ -621,7 +702,7 @@ type ModuleEdit
 	function joinedText() returns String
 		let left = self.sideText(Owner.left, form: Form.joined, made: 0)
 		let right = self.sideText(Owner.right, form: Form.joined, made: 0)
-		return "{trimTrailingNewlines("{left}{right}{apartText()}{listedText()}{self.relayText(Form.joined, made: 0)}")}\n"
+		return "{trimTrailingNewlines("{left}{right}{apartText()}{listedText()}{self.relayText(Form.joined, made: 0)}{self.summitAt(Form.joined, made: 0)}")}\n"
 	end 'joinedText'
 
 	// mainStatement is the line of the body of main, the same after every edit, that prints what each function of
@@ -634,8 +715,23 @@ type ModuleEdit
 			if form == Form.split then name = "{relayModule}.{relayed.name}"
 			parts = "{parts} {slot("{name}({editArgument})")}"
 		end 'functions'
+		for summited in [barredFunction, summitKeyedFunction] as ast.StringList 'summit'
+			var name = summited.clone()
+			if form == Form.split then name = "{summitModule}.{summited}"
+			parts = "{parts} {slot("{name}({editArgument})")}"
+		end 'summit'
 		return "{printCall}\"edit{parts}\\n\"{printClose}"
 	end 'mainStatement'
+
+	// summitAt is summit after the first made of the edits: what barred gives changes with the edit at two levels, and stays.
+	function summitAt(form Form, made Count) returns String
+		var value = leastSummit
+		for at in 0 upto made 'steps'
+			let kind = self.stepAt(at).kind
+			if kind == ModuleEditKind.climbedConstant or kind == ModuleEditKind.climbedStop then value = wrapAdd(leastSummit, b: 1)
+		end 'steps'
+		return summitText(climbSide, form: form, value: value)
+	end 'summitAt'
 
 	// valuesOf are the numbers of each after the first made of the edits.
 	function valuesOf(each Owner, made Count) returns SideValues
@@ -664,7 +760,8 @@ type ModuleEdit
 		// An edit of the teller moves lines, which relay is compiled with where they are those of the declarations it holds code of.
 		let teller = tellerText(values, each: each, form: form) if self.sends() else ""
 		let asked = refused.text() if refuses and refused.side == each else ""
-		return "{constant}{sparesText(values.spares, each: each, form: form)}{looped}{leaf}{defaulted}{values.copied.declarations(each, form: form)}{storedText(values, each: each, form: form)}{linesText(values, each: each, form: form, tells: tells)}{teller}{asked}"
+		let door = doorText(each, form: form, bars: values.copied.bars, refused: self.refusesBy(RefusedEditKind.returningBesideError, each: each)) if each == climbSide else ""
+		return "{constant}{sparesText(values.spares, each: each, form: form)}{looped}{leaf}{defaulted}{values.copied.declarations(each, form: form)}{door}{storedText(values, each: each, form: form)}{linesText(values, each: each, form: form, tells: tells)}{teller}{asked}"
 	end 'sideText'
 
 	// relayFunctions are two thin calls of a side's tally, whose sides the edit of a moved call exchanges, and for each side
@@ -693,6 +790,7 @@ type ModuleEdit
 			for relayed in copiedRelays(each, form: form) 'copied'
 				functions.push(relayed.clone())
 			end 'copied'
+			if each == climbSide then functions.push(boltedRelay(each, form: form))
 			if not self.sends() then continue 'sides'
 			let spawned = "\t{kwLet} teller = {kwSpawn} {namedType(tellerStem, side: each, form: form)}.create()\n"
 			let sent = "\t{kwLet} reply = {kwTry} teller.tell(n) {kwOtherwise} panic(\"sent\")\n\t{kwLet} given = {kwTry} {kwAwait} reply {kwOtherwise} panic(\"answered\")\n"
@@ -702,7 +800,7 @@ type ModuleEdit
 	end 'relayFunctions'
 
 	function relayText(form Form, made Count) returns String
-		var text = ""
+		var text = doorMakerText(climbSide, form: form)
 		for relayed in self.relayFunctions(form, made: made) 'functions'
 			text = "{text}{countFunction(relayed.name, parameters: "n Count", body: relayed.body)}"
 		end 'functions'

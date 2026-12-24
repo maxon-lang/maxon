@@ -6947,7 +6947,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   seed whose forms both run out of steps is kept as `timeout<N>`, and one where only one does fails.
 
   With `--native` each seed also builds the split program **warm** after each of two drawn edits, the second made of the program after
-  the first (`maxon-bin/fuzz/moduleedits.maxon`). Every program
+  the first (`maxon-bin/fuzz/moduleedits.maxon`), and then after two more, at two levels (`maxon-bin/fuzz/levelsedit.maxon`). Every program
   of the lane holds, beside its shapes, a module `relay` of thin functions that call functions of one name in `left` and `right`, which
   `main` prints, and a module that names none, which every warm build takes from the cache. Each side also holds small exported
   functions that relay copies (`maxon-bin/fuzz/copiededits.maxon`), and private functions that stand in its file or in its second one.
@@ -6957,7 +6957,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   comment is, a string changes its length, or a condition gains nodes; or, of what relay copies: a private constant that such a
   function reads changes its value, the private functions that one calls are renamed, moved past it in their file or to the side's
   other file, one grows past what a module copies or shrinks back, a function of its module begins or stops calling one in a loop,
-  or a private function that one calls begins or stops never coming back. The split program is built into a
+  or a private function that one calls begins or stops never coming back. The edit at two levels changes, in one build, a side and
+  the module `summit`, which names relay alone: beside what `summit` gives, either the private constant of the side, or whether the
+  private function that a method of a type of the side calls comes back, which `summit` reads through a value that relay makes; the
+  edit after it takes the side's change back and leaves `summit`'s. The split program is built into a
   build cache of the seed's own, each edited program is built with debug info on that cache (warm) and with no cache (clean), and the
   two executables, and the two sidecars, must be equal byte for byte, and a third build on the cache holds it to its keys
   (`--verify-cache`); where they differ both are run and the failure names the first offset at which they differ and both outputs. A warm
@@ -6972,9 +6975,11 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   of another module's typealias to look up, relay names a module `listed` by one alone.
 
   After those the seed makes one edit more, which the checker refuses: a side gains an interface whose requirement writes a default, with a call through it that
-  omits the argument (`E2015`), or renames the function that relay calls (`E2073`), or makes the constant that relay reads a `String` (`E2004`). The warm
+  omits the argument (`E2015`), or renames the function that relay calls (`E2073`), or makes the constant that relay reads a `String` (`E2004`), or has a private function of a side return a value of another type
+  (`E3005`) while the function that another of its private functions calls comes back, after which a function of relay, which ends
+  in that call, returns nothing (`E3013`). The warm
   build of it and one by a process that has compiled the runtime itself (`SharedRuntime.prepare` with `keepsTyping`), as a build that takes nothing from the cache has, must be
-  refused alike, for that one error.
+  refused alike, for those errors alone.
 
   Under `--keep=DIR` a failed seed is kept as the directory `seed<N>/` (`main.maxon`, `left/left.maxon`, ...), which `maxon build` compiles
   as it was judged, its twin as `seed<N>-joined.maxon` the program after edit K as `seed<N>-edited<K>/` and the one after the refused edit as `seed<N>-refused/`. `--seed=N --count=1` runs the seed
