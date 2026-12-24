@@ -12,7 +12,8 @@ another language is terse, Maxon is explicit: every constraint is stated, every 
 named, nothing is implicit to puzzle out later. Whatever you go looking for — a bound, a
 failure path, where a block ends — is on the page rather than reconstructed. The same
 explicitness that makes it checkable makes it hard to get wrong — exactly the property you
-want when a model is generating the code.
+want when a model is generating the code. [Philosophy and policies](docs/PHILOSOPHY.md) says what follows from this, and what
+you can count on from one release to the next.
 
 **[maxon.dev](https://maxon.dev)**&nbsp;&nbsp;·&nbsp;&nbsp;[Documentation](https://maxon.dev/docs)&nbsp;&nbsp;·&nbsp;&nbsp;[Examples](https://maxon.dev/examples)&nbsp;&nbsp;·&nbsp;&nbsp;[Discussions](https://github.com/maxon-lang/maxon/discussions)
 

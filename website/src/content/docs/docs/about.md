@@ -2,7 +2,7 @@
 title: About
 description: Who makes Maxon, and how the language came to be.
 sidebar:
-  order: 8
+  order: 9
 ---
 
 Maxon is created and directed by **Eric Stern**.
@@ -16,6 +16,7 @@ the documentation are written by AI coding agents working under that direction.
 Maxon exists to test an idea — that if AI is going to write most of the code, a language should
 be designed for that, optimizing for review rather than keystrokes — and to find out what that
 actually feels like by building a complete, working toolchain on the premise.
+[Philosophy and policies](/docs/philosophy/) says what follows from it.
 
 ## How it came together
 

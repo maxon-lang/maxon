@@ -3,7 +3,7 @@
 title: Inspirations and Credits
 description: The languages, projects and papers that Maxon took ideas from, and what it took from each.
 sidebar:
-  order: 9
+  order: 10
 ---
 
 Maxon takes ideas from many languages, projects and papers. This page names the main ones and says what Maxon took from
