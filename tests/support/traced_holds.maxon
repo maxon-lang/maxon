@@ -1,0 +1,98 @@
+// What the tests of a process that only its tracer has yet to collect share: this program started as a traced child of more than
+// one thread, which signals itself and is left at that stop while its tracer waits for nothing, and the reports of its trace.
+// A test that names it names traced_execs too.
+// with: traced_execs
+
+let childSleepMs = 600000 as Milliseconds
+
+let sigstop = 19 as DebuggeeSignal
+
+let sigusr1 = 10 as DebuggeeSignal
+
+// heldChildMain is what the program does as the traced child.
+export function heldChildMain() returns ExitCode
+	var itself = try Process.open(Process.id()) otherwise panic("the child cannot open itself")
+	try itself.signal(Signal.user1) otherwise panic("the child cannot signal itself")
+	itself.close()
+	sleep(childSleepMs)
+	return 0
+end 'heldChildMain'
+
+enum ChildStop
+	ownSignal
+	clone
+	other
+end 'ChildStop'
+
+// answered lets a stopped thread run on, unless its stop is for the signal the child sends itself, and says what stop it was.
+function answered(trace ProcessTrace, thread DebuggeeThreadId, signal DebuggeeSignal, event TraceEvent) returns ChildStop
+	if event == TraceEvent.signalStop and signal == sigusr1 then return ChildStop.ownSignal
+	_ = trace.resume(thread, signal: signal if event == TraceEvent.signalStop and signal != sigstop else 0, stepping: false)
+	return ChildStop.clone if event == TraceEvent.cloneEvent else ChildStop.other
+end 'answered'
+
+// heldAtItsSignal answers every stop of the child until a thread stops for the signal the child sends itself, leaves that thread
+// there, and says whether the child had made a thread by then.
+function heldAtItsSignal(trace ProcessTrace, process DebuggeeProcessId) returns bool
+	var threaded = false
+	var stop = ChildStop.other
+	while stop != ChildStop.ownSignal 'stops'
+		match trace.wait(reportBudgetMs, target: TraceWaitTarget.process(process)) 'report'
+			nothing then panic("the traced child did not stop for its own signal within {reportBudgetMs} ms")
+			exited or
+			killed then continue 'stops'
+			stopped(thread, signal, event) then stop = answered(trace, thread: thread, signal: signal, event: event)
+		end 'report'
+		if stop == ChildStop.clone then threaded = true
+	end 'stops'
+	return threaded
+end 'heldAtItsSignal'
+
+// heldChild starts the program at own as the child, with the argument `child`, prints whether it is held with more than one thread
+// traced, and gives it, its trace and its id.
+export function heldChild(own FilePath) returns (StreamingSubprocess, ProcessTrace, Pid)
+	var (streaming, trace, pid, atExec) = tracedAtExec(Executable.path(own.clone()), arguments: ["child"])
+	let process = pid as DebuggeeProcessId
+	if not atExec or not trace.configure(process) then panic("the child is not held at its execve with its threads traced")
+	_ = trace.resume(process as DebuggeeThreadId, signal: 0, stepping: false)
+	print("held with more than one thread traced {heldAtItsSignal(trace, process: process)}\n")
+	return (streaming, trace, pid)
+end 'heldChild'
+
+// printEndsReported takes the trace's reports up to the end of the first thread, and prints whether another thread's end came
+// before it and whether it came.
+export function printEndsReported(trace ProcessTrace, process DebuggeeProcessId)
+	var others = false
+	var first = false
+	while not first 'reports'
+		match trace.wait(reportBudgetMs, target: TraceWaitTarget.process(process)) 'report'
+			nothing then break 'reports'
+			exited(thread, _) then first = thread == process as DebuggeeThreadId
+			killed(thread, _) then first = thread == process as DebuggeeThreadId
+			stopped then continue 'reports'
+		end 'report'
+		if not first then others = true
+	end 'reports'
+	print("the trace then reports the end of its other threads {others}\n")
+	print("and of its first thread {first}\n")
+end 'printEndsReported'
+
+// killedTree ends the tree of the process of an id by a handle of it, and says how the end answered.
+export function killedTree(pid Pid) returns String
+	var handle = try Process.open(pid) otherwise panic("the process {pid} cannot be opened")
+	let ended = try handle.killTree() otherwise panic("the tree of the process {pid} cannot be ended")
+	handle.close()
+	return match ended 'ended'
+		ended gives "ended"
+		survived(_) gives "survived"
+		unconfirmed(_) gives "unconfirmed"
+	end 'ended'
+end 'killedTree'
+
+// waitSaid is what a wait for a process's end found.
+export function waitSaid(found ProcessWait) returns String
+	return match found 'found'
+		ended(_) gives "ended"
+		stillRunning gives "stillRunning"
+	end 'found'
+end 'waitSaid'

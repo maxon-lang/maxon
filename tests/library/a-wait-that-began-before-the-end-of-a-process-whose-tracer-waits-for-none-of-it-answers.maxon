@@ -1,0 +1,63 @@
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 30000
+// with: traced_execs
+// with: traced_holds
+// A wait for the end of a traced process, and the notify of one, that began while the process ran hear of an end whose threads the
+// tracer has not collected, which the process's pidfd never tells: this program starts itself as such a child, waits for its end
+// with no deadline and arms a message for it, and ends its tree.
+//> held with more than one thread traced true
+//> the end of its tree: ended
+//> the wait that began before it: ended
+//> the message armed before it was posted: true
+//> the trace then reports the end of its other threads true
+//> and of its first thread true
+
+// Long enough for the wait and the watch, each on a green thread of its own, to have parked.
+let parkedMs = 20 as Milliseconds
+
+service Watcher has stopPolicy Drain
+	var told as bool
+
+	static function create() returns Self
+		return Self{told: false}
+	end 'create'
+
+	export function ended(mutates self)
+		self.told = true
+		self.handle.requestStop()
+	end 'ended'
+
+	export function wasTold() returns bool
+		return self.told
+	end 'wasTold'
+end 'Watcher'
+
+function awaitedEnd(pid Pid) returns String
+	var handle = try Process.open(pid) otherwise panic("the child cannot be opened")
+	let found = try handle.waitExit() otherwise panic("the child's end cannot be waited for")
+	handle.close()
+	return waitSaid(found)
+end 'awaitedEnd'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return heldChildMain()
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var (child, trace, pid) = heldChild(own.clone())
+	var handle = try Process.open(pid) otherwise panic("the child cannot be opened")
+	let watcher = spawn Watcher.create()
+	let posted = watcher.stopped()
+	let watch = try handle.notifyExit(watcher.post(Watcher.Message.ended)) otherwise panic("the child's end cannot be watched")
+	let waiter = async awaitedEnd(pid)
+	sleep(parkedMs)
+	print("the end of its tree: {killedTree(pid)}\n")
+	print("the wait that began before it: {await waiter}\n")
+	await posted
+	print("the message armed before it was posted: {not watch.cancel()}\n")
+	watcher.stop()
+	handle.close()
+	printEndsReported(trace, process: pid as DebuggeeProcessId)
+	trace.close()
+	child.release()
+	return 0
+end 'main'

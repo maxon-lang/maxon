@@ -233,6 +233,9 @@ public typealias EnvSourceValue = int(0 to 1)
 // by both runtimes.
 let BlobTokenTerminator = 0 as Byte
 
+// The longest pause between two looks of `waitExit` for the status of a child that has ended.
+let StatusPauseMostMs = 64 as sleep.Milliseconds
+
 /// Carries the (block, source) pair the spawn contract's `env` / `envInherit` slots take. A type for
 /// `StdioRuntimeTriple`'s reason: the two are one decision and a caller that computed them separately
 /// could compute a block for a spawn that will not read it, or the reverse.
@@ -1984,17 +1987,42 @@ public type StreamingSubprocess is noncopyable
 	/// process; and it reaps the child, since the code is that of the child's own `wait()`, which `waitExit` calls once the child has
 	/// ended. A deadline kills nothing, unlike `wait`'s. Throws `notFound` once the child is released, and what
 	/// `ProcessHandle.waitExit` throws.
+	///
+	/// A traced child's status is its tracer's to free: until the tracer has taken the ends of its threads, a wait from a thread
+	/// that is not the tracer's answers `stillRunning` at its deadline although `hasEnded` is true, and `wait` and `pollExit`
+	/// see no exit, a `wait` whose deadline has ended the child included.
 	public function waitExit(deadline WaitDeadline = WaitDeadline.none) returns process.ProcessWait throws process.ProcessError
 		try requireOpenProcess()
+		let started = Clock.nowMs()
 		let waited = try opened.waitExit(deadline) otherwise (e) 'closed'
 			if e == process.ProcessError.notFound then return process.ProcessWait.ended(try self.exitCode())
 			throw e
 		end 'closed'
-		return match waited 'waited'
-			ended gives process.ProcessWait.ended(try self.exitCode())
-			stillRunning gives process.ProcessWait.stillRunning
+		match waited 'waited'
+			ended then return try self.statusBy(deadline, started: started)
+			stillRunning then return process.ProcessWait.stillRunning
 		end 'waited'
 	end 'waitExit'
+
+	// statusBy is the status of a child that has ended, or `stillRunning` where the deadline of a wait that started at `started` comes
+	// before the status can be read: a traced child's waits for its tracer to take the ends of its threads. It looks with pauses that
+	// double, since nothing but the run's own wait tells of the status, and that wait ends the child's tree at its deadline.
+	function statusBy(deadline WaitDeadline, started InstantMs) returns process.ProcessWait throws process.ProcessError
+		if process.waitMsOf(deadline) == 0 then return process.ProcessWait.ended(try self.exitCode())
+		let bound = expiredAfterMs(deadline)
+		var pause = 1 as sleep.Milliseconds
+		while true 'looks'
+			match self.pollExit() 'polled'
+				exited(code) then return process.ProcessWait.ended(core.Reading.value(code as process.ProcessExitCode))
+				reapedElsewhere then return process.ProcessWait.ended(core.Reading.unsupported)
+				running then break
+			end 'polled'
+			if released or Clock.elapsedMs(started) >= bound then return process.ProcessWait.stillRunning
+			sleep.sleep(pause)
+			pause = pause + pause if pause < StatusPauseMostMs / 2 else StatusPauseMostMs
+		end 'looks'
+		panic("StreamingSubprocess.waitExit: the looks for the child's status ended")
+	end 'statusBy'
 
 	/// Arms `message` to be posted to its service once the child has ended, as `ProcessHandle.notifyExit` does of any process, which it
 	/// shares the cost and the watch of (`process.ExitWatch`: one parked green thread of the runtime for each armed watch). The child

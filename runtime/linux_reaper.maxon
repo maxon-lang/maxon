@@ -511,10 +511,11 @@
 	// promises a whole listing only of children that are stopped or frozen, and a reap between two reads of the file moves the
 	// entries the next read goes on from, so it is one that reaped nothing. A process is a zombie only once its own children have
 	// been handed to the reaper, perhaps behind the place a listing has read to, so it is also one that found no more ended than
-	// the listing before it did. While a CHILDLESS is asked for, the loop watches the pidfd of one child that runs, which tells of
-	// the end of a traced one too, and lists again then; where no pidfd can be had, or a listing could not say, it lists again after
-	// a short while. A listing that reaped and left no child that runs is made again at once, after a look at what else has come, so
-	// that children that go on ending and starting never keep the loop from the program's end or the relay.
+	// the listing before it did. While a CHILDLESS is asked for, the loop watches the pidfd of one child that runs, and lists again
+	// then; a child that a tracer holds is watched for a slice alone, since its pidfd may tell of no end of it, and where no pidfd can
+	// be had, or a listing could not say, it lists again after a short while. A listing that reaped and left no child that runs is made
+	// again at once, after a look at what else has come, so that children that go on ending and starting never keep the loop from the
+	// program's end or the relay.
 	//
 	// The program's end, however it came (a SIGKILL leaves the program no code to run), ends the run's tree before the reaper exits,
 	// by the one end of a Linux tree (belowEnded), whether or not the run was let go: a release leaves the tree to the program's life.
@@ -538,6 +539,11 @@
 		let shortly = allocUncounted(linuxTimespecBytes)
 		__Raw.storeWord(shortly, offset: 0, value: 0)
 		__Raw.storeWord(shortly, offset: wordBytes, value: descendantPauseMicros * nanosPerMicro)
+		// How long the watch of a running child that a tracer holds is waited on before the next listing: a slice that each such wait
+		// doubles.
+		let sliced = allocUncounted(linuxTimespecBytes)
+		__Raw.storeWord(sliced, offset: 0, value: 0)
+		var slice = endSliceNanos
 		let unreaped = allocUncounted(unreapedBytes)
 		var endedBefore = 0 as Count
 		while true 'serve'
@@ -582,6 +588,12 @@
 						timeout = shortly
 					end 'unwatched' else 'watched'
 						watch = opened
+						// The pidfd of a process that a tracer holds may tell of no end of it (endedUncollected).
+						if tracedProcess(running) 'held'
+							__Raw.storeWord(sliced, offset: wordBytes, value: slice)
+							timeout = sliced
+							slice = nextSlice(slice)
+						end 'held'
 					end 'watched'
 				end 'runs' else 'unsaid'
 					timeout = shortly
@@ -599,7 +611,10 @@
 				if pollAnswered(polls, index: reaperPollRelay) 'asked'
 					let asked = relayAsked(relay, buffer: scratch)
 					if asked == relayAskedReap then reapAsked = true
-					if asked == relayAskedChildless then childlessAsked = true
+					if asked == relayAskedChildless 'childlessAsked'
+						childlessAsked = true
+						slice = endSliceNanos
+					end 'childlessAsked'
 					if asked == relayAskedRelease 'released'
 						released = true
 						childlessAsked = false
@@ -1123,7 +1138,7 @@
 	function noteUnreaped(child Count, unreapedAddress Count)
 		let scratch = allocUncounted(statScratchBytes)
 		let read = statRead(child, scratch: scratch)
-		if statShowsEnded(fieldAt(scratch, offset: detailsStatBytes), read: read) 'ended'
+		if processShowsEnded(fieldAt(scratch, offset: detailsStatBytes), read: read, pid: child) 'ended'
 			__Raw.storeWord(unreapedAddress, offset: unreapedEndedOffset, value: __Raw.wrappingAdd(__Raw.loadWord(unreapedAddress, offset: unreapedEndedOffset), right: 1))
 		end 'ended' else 'runs'
 			__Raw.storeWord(unreapedAddress, offset: unreapedRunningOffset, value: child)

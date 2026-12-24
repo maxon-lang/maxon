@@ -128,7 +128,7 @@ opened it, since a `try` that leaves the scope while the handle is live is itsel
 | `Process.open(pid)` | `ProcessHandle` | `ProcessError.notFound`, `.notPermitted`, `.failed` | Opens the process that has the id now. An id names a process only while the program knows it is that process's own: its own id, a child it holds (`runDetached()` and `StreamingSubprocess.openProcess()` give the child's handle), a process blocked on something the program holds. A process known only as an id in text is opened by its `ProcessIdentity`; this open's `notFound` never means that a process has ended, since the id may have passed to another. |
 | `identity()` | `ProcessIdentity` | — | The process's id and the start that the open kept, never read again, so it names this process whatever has become of its id. Its text is what a program prints for another to open the process by. |
 | `details()` | `ProcessDetails` | `ProcessError` | A fresh read each call, never refreshed afterwards: `startTime`, `cpu`, `resident`, `peakResident`, `virtualSize`, `peakCommit`, `owner` (`uid(id)` on Linux and macOS, `sid(text)` on Windows) and `path`, each a `Reading`. |
-| `hasEnded()` | `bool` | `ProcessError` | True once the process has ended, whether or not its parent has waited for it, and for an id that another process has taken since the open. Once ended, the process has let go of every handle, file descriptor and lock it held and of its working directory, but those another process shares; its executable file may still be held (on Windows by its image section, or by an antivirus scan). |
+| `hasEnded()` | `bool` | `ProcessError` | True once the process has ended, whether or not its parent has waited for it, and for an id that another process has taken since the open. Once ended, the process has let go of every handle, file descriptor and lock it held and of its working directory, but those another process shares; its executable file may still be held (on Windows by its image section, or by an antivirus scan). On Linux a process that a tracer holds (a debuggee) has ended once every thread of it is a zombie, before the tracer has collected them. |
 | `waitExit(deadline)` | `ProcessWait` | `ProcessError` | Parks the calling green thread until the process has ended (`ended(code)`) or the deadline has passed (`stillRunning`). The deadline is a `WaitDeadline` (`none` or `within(ms)`) and ends nothing. |
 | `notifyExit(message)` | `ExitWatch` | `ProcessError` | Arms a `services.PostedMessage` that the runtime posts to its service once, when the process has ended (at once where it had). |
 | `kill()` | — | `ProcessError` | `signal(Signal.kill)`: `TerminateProcess` with the exit code 1 on Windows, SIGKILL on Linux and macOS. |
@@ -140,7 +140,10 @@ opened it, since a `try` that leaves the scope while the handle is live is itsel
 host never gives; it never says 0. `signal` and `kill` throw `notFound` for a process that has ended (whether or not it has been waited for) or whose exit is under way, and
 `notPermitted` for a process of another user or a protected one.
 
-`waitExit` blocks no thread, so a program that waits only for a process meets no deadlock. Any number of green threads may wait for one process,
+`waitExit` blocks no thread, so a program that waits only for a process meets no deadlock. On Linux the wait for a process that a tracer
+holds looks at it again after pauses of at most 100 ms, since the system tells of no end before the tracer has collected it; a tracer that
+attaches after the wait has begun, or one outside this process's pid namespace, is not seen, and such a wait answers at its deadline, or with
+none when the tracer collects the process. Any number of green threads may wait for one process,
 and each wait holds one entry of the host's event queue while it waits. A process that has ended answers `ended` at once, on a handle opened
 after its end too, while nothing has reaped it (on Linux and macOS while its parent has not waited for it, on Windows while a process
 still holds a handle of it): a reaped process is `notFound` at the open. The wait that takes the status of a child of this program

@@ -1,0 +1,55 @@
+// A wait for a run's tree counts a process of many threads that a tracer outside the tree holds as ended, once every thread of it is
+// a zombie: its stat then reads a zombie whose count holds them all until the tracer has waited for each, its pidfd is not readable,
+// and no signal tells the run's reaper of its end.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/reapers
+// with: runtime/wakes
+// with: runtime/watches
+// with: runtime/trees
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> the traced process has more than one thread: true
+//> the wait ends with it: true
+
+// How long the reaper is given to read what the wait asks of it.
+let heardNanos = 200 * nanosPerMilli
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	// The tracer of a process is a thread.
+	if not schedPin() then panic("main cannot keep its thread")
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let rendezvous = rendezvousOpen()
+	let run = scriptRun("\"$0\" await \"$1\" held & exit 0", port: portOfRendezvous(rendezvous), output: spawnOutputDiscard)
+	let member = heldMember(rendezvous, line: "held", step: "the member of the traced tree")
+	let wait = runWaitOf(run)
+	exitSeen(wait)
+	let pid = memberPid(member)
+	let tids = taskIdsOf(pid)
+	if tids == noBox then panic("the threads of the member {pid} cannot be listed")
+	write(standardOutputStream, text: "the traced process has more than one thread: {idsCount(tids) > 1}\n")
+	for i in 0 upto idsCount(tids) 'traced'
+		reaperTraceStopped(threadAt(tids, index: i))
+	end 'traced'
+	let party = partyStarted(__Raw.codeAddress("treeAwaits"), argument: wait, cancelled: false)
+	greenSleep(heardNanos)
+	if failed(signalProcess(pid, signal: killSignal)) then panic("the traced process {pid} was not killed")
+	write(standardOutputStream, text: "the wait ends with it: {partyAnswered(party, step: "the wait for the tree") == set}\n")
+	// The leader's end is reported once every other thread's has been taken.
+	for i in 0 upto idsCount(tids) 'collected'
+		let tid = threadAt(tids, index: i)
+		if tid != pid then reaperAwaited(tid)
+	end 'collected'
+	reaperAwaited(pid)
+	freeUncounted(tids)
+	memberLetGo(member)
+	subprocessReleaseHandle(run)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'
+
+function threadAt(tids Count, index Count) returns Count
+	return __Raw.loadWord(idsAt(tids, index: index, each: wordBytes), offset: 0)
+end 'threadAt'

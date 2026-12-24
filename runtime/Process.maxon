@@ -208,6 +208,12 @@ end 'endHold'
 	// descendantPauseMicros is how long an end pauses between two looks at a process it waits for.
 	let descendantPauseMicros = 1000 as Count
 
+	// endSliceNanos is how long a wait for the end of a Linux process that a tracer may hold parks on the process's event before it
+	// looks again, and endSliceMostNanos what a wait that goes on doubles it up to.
+	let endSliceNanos = 10000000 as Count
+
+	let endSliceMostNanos = 100000000 as Count
+
 	// The report of an end: a line of each descendant, its id, a space and its name, each byte of the name outside printable ASCII
 	// written as nameReplacement, so that a name is one line.
 	let reportSpace = 0x20 as Byte
@@ -944,10 +950,41 @@ end 'endHold'
 		hostGive(record)
 	end 'hostShut'
 
+	// processOver is whether the process of a record has ended: what the host says (hostEnded), or on Linux that it has and only its
+	// tracer has yet to collect it (endedUncollected). Every wait for an end and every reader of one asks it.
+	function processOver(record Count) returns bool
+		if hostEnded(record) then return true
+		#if os(Linux)
+			return endedUncollected(wordAt(record, offset: openPidOffset))
+		#else
+			return false
+		#endif
+	end 'processOver'
+
+	// slicedUntil is the deadline of one park of a wait that ends at deadline: a slice from now, or the wait's own where that is sooner.
+	function slicedUntil(deadline Count, slice Count) returns Count
+		let now = monotonicNanos()
+		if deadline != eventNoDeadline and leftUntil(deadline, now: now) <= slice then return deadline
+		return __Raw.wrappingAdd(now, right: slice)
+	end 'slicedUntil'
+
+	function nextSlice(slice Count) returns Count
+		return slice + slice if slice < endSliceMostNanos / 2 else endSliceMostNanos
+	end 'nextSlice'
+
+	// parkBound is the deadline of one park of a wait for an end: the wait's own, but on Linux a slice from now where a tracer holds
+	// the process, whose event then waits for the tracer while the process may have ended (processOver).
+	function parkBound(record Count, deadline Count, slice Count) returns Count
+		#if os(Linux)
+			if tracedProcess(wordAt(record, offset: openPidOffset)) then return slicedUntil(deadline, slice: slice)
+		#endif
+		return deadline
+	end 'parkBound'
+
 	// recordEnded is whether the process of a record has ended: its mark, then the host, asked through what it opened while that is kept.
 	function recordEnded(record Count) returns bool
 		if __Raw.loadAcquire(record, offset: openEndedOffset) != unset or not hostTake(record) then return true
-		let ended = hostEnded(record)
+		let ended = processOver(record)
 		hostGive(record)
 		return ended
 	end 'recordEnded'
@@ -957,7 +994,7 @@ end 'endHold'
 	function watchUntilEnd(record Count) returns Count
 		if __Raw.loadAcquire(record, offset: openEndedOffset) != unset or not hostTake(record) then return exitGone
 		var entry = exitGone
-		if not hostEnded(record) then entry = hostWatch(record)
+		if not processOver(record) then entry = hostWatch(record)
 		hostGive(record)
 		return entry
 	end 'watchUntilEnd'
@@ -1091,11 +1128,14 @@ end 'endHold'
 	// the timer may be taken first.
 	function waitOnEntry(record Count, entry Count, deadline Count, cancels bool) returns Count
 		let pair = lookedPair(__Raw.frameBuffer(lookedPairBytes), first: record, second: entry)
+		var slice = endSliceNanos
 		while true 'wait'
 			let look = looked(__Raw.codeAddress("endLooked"), subject: pair, deadline: deadline, greenThread: true)
 			if look == WaitLook.seen then return processSeenEnded(record, own: entry)
-			let status = eventWaited(entry, mode: eventRead, deadline: deadline, cancels: cancels)
-			if status == eventReady or (status == eventExpired and look == WaitLook.again) then continue 'wait'
+			let park = parkBound(record, deadline: deadline, slice: slice)
+			let status = eventWaited(entry, mode: eventRead, deadline: park, cancels: cancels)
+			if park != deadline then slice = nextSlice(slice)
+			if status == eventReady or (status == eventExpired and (look == WaitLook.again or park != deadline)) then continue 'wait'
 			if status == eventClosed and endSeen(record, entry: entry) then return processSeenEnded(record, own: entry)
 			return waitAnswerOf(status)
 		end 'wait'
@@ -2318,9 +2358,8 @@ end 'endHold'
 		end 'killFound'
 
 		// memberEnded waits until the process of a record has ended, by the record's identity, which an id that another process has taken
-		// is not, at most until the deadline (the event queue's clock, in nanoseconds), and says whether it has. Ended is what hostEnded
-		// says, as every later open's details say it, or on Linux an end that only its tracer has yet to collect (memberLooked). A
-		// process that the first look finds running is waited for by the event of its end (rootParked, or on a thread of its own
+		// is not, at most until the deadline (the event queue's clock, in nanoseconds), and says whether it has. Ended is what processOver
+		// says. A process that the first look finds running is waited for by the event of its end (rootParked, or on a thread of its own
 		// hostExitPolled), unless a tracer holds it (tracerHolds), and then looked at again with pauses (lookedUntil): a park that the
 		// event, the deadline or a host that watches no process ended says nothing, and on macOS the event is the start of the exit,
 		// before the process is a zombie, so an end that answered from it would report a process that an open still finds running, and
@@ -2341,15 +2380,12 @@ end 'endHold'
 		end 'memberEnded'
 
 		function memberLooked(record Count) returns Count
-			if hostEnded(record) then return set
-			#if os(Linux)
-				if endedUncollected(wordAt(record, offset: openPidOffset)) then return set
-			#endif
-			return unset
+			return set if processOver(record) else unset
 		end 'memberLooked'
 
-		// tracerHolds is whether a tracer holds the process of a record, on Linux. The event of such a process's end waits for its tracer
-		// to collect its threads (endedUncollected), so only looks end the wait for it. macOS's debugger traces with no ptrace.
+		// tracerHolds is whether a tracer that /proc names holds a thread of the process of a record, on Linux. The event of such a
+		// process's end waits for its tracer to collect its threads (endedUncollected), so only looks end the wait for it. macOS's
+		// debugger traces with no ptrace.
 		function tracerHolds(record Count) returns bool
 			#if os(Linux)
 				return tracedProcess(wordAt(record, offset: openPidOffset))
@@ -3177,6 +3213,12 @@ end 'endHold'
 			return statParse(scratch, length: length, numbers: fieldAt(scratch, offset: detailsStatBytes))
 		end 'threadStatRead'
 
+		// processShowsEnded is processOver of a process by its id and a stat of it that was read: what the stat shows (statShowsEnded),
+		// or that only its tracer has yet to collect it (endedUncollected).
+		function processShowsEnded(numbers Count, read Count, pid Count) returns bool
+			return statShowsEnded(numbers, read: read) or endedUncollected(pid)
+		end 'processShowsEnded'
+
 		// endedUncollected is whether the process of an id has ended and waits for its tracer: every thread of it is a zombie or dead. A
 		// traced thread stays one until its tracer waits for it, and until only the leader is left the pidfd does not turn readable. The
 		// tracer may be this process with nothing waiting, as a debugger's is at a stop, and an end takes none of its reports, which are
@@ -3213,18 +3255,24 @@ end 'endHold'
 			return true
 		end 'threadsEnded'
 
-		// tracedProcess is whether a tracer holds the leader of the process of an id, by its status's TracerPid; a status that cannot be
-		// read says of none.
+		// tracedProcess is whether a tracer that /proc names holds a thread of the process of an id, by the TracerPid of each thread's
+		// status: one of another pid namespace reads as none, and so does a status that cannot be read.
 		function tracedProcess(pid Count) returns bool
+			let tids = taskIdsOf(pid)
+			if tids == noBox then return false
 			let status = allocUncounted(detailsStatusBytes)
 			let path = __Raw.frameBuffer(procPathBytes)
-			let length = readSmallFileAt(procPath(path, pid: pid, tail: statusSuffix), buffer: status, room: detailsStatusBytes)
-			var tracer = 0 as Count
 			var traced = false
-			if not failed(length) 'read'
+			for i in 0 upto idsCount(tids) 'threads'
+				let tid = __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0)
+				let length = readSmallFileAt(procTaskPath(path, pid: pid, tid: tid, tail: statusSuffix), buffer: status, room: detailsStatusBytes)
+				if failed(length) then continue 'threads'
+				var tracer = 0 as Count
 				if statusValue(status, length: length, key: statusTracerKey, valueAddress: __Raw.addressOf(tracer)) then traced = tracer != 0
-			end 'read'
+				if traced then break 'threads'
+			end 'threads'
 			freeUncounted(status)
+			freeUncounted(tids)
 			return traced
 		end 'tracedProcess'
 
@@ -4216,7 +4264,7 @@ end 'endHold'
 				detailsEnd(work)
 				return false
 			end 'other'
-			if statShowsEnded(numbers, read: read) then detailsEnd(work)
+			if processShowsEnded(numbers, read: read, pid: wordAt(record, offset: openPidOffset)) then detailsEnd(work)
 			let known = statTimes(numbers, read: read, tickNanos: listTickNanos(), userAddress: fieldAt(work, offset: processDetailsUserNanosOffset), systemAddress: fieldAt(work, offset: processDetailsSystemNanosOffset))
 			if (known and processKnownTimes) != 0 then detailsKnow(work, figure: processDetailTimes)
 			return true
