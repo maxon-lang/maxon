@@ -80,13 +80,21 @@ function dupescanPaths(flags DupescanFlags) returns ExitCode
 	var found = ast.StringList.create(0)
 	let kinds = SourceKinds.codeWithGenerated if flags.includeGenerated else SourceKinds.code
 	if not collectSourceFilesOf(flags.paths, kinds: kinds, files: found) then return diagnosticsExitCode
+	return dupescanFiles(flags, files: found)
+end 'dupescanPaths'
+
+// dupescanFiles scans the files that the walk of the paths listed.
+function dupescanFiles(flags DupescanFlags, files ast.StringList) returns ExitCode
+	var errs = diag.ErrorList.create(0)
+	let listed = readListed(files, errs: errs)
+	if errs.count() > 0 then return report(errs)
 	var corpus = dupescan.Corpus.new()
+	var named = namedFilesOf(flags.paths)
 	var failed = false
-	for path in found 'files'
-		let text = readText(path)
+	for file in listed 'files'
 		let skippedBefore = corpus.skipped.count()
-		corpus.add(path, text: text)
-		if corpus.skipped.count() > skippedBefore and isNamedAmong(flags.paths, file: path) then failed = true
+		corpus.add(file.path, text: file.text)
+		if corpus.skipped.count() > skippedBefore and named.find(file.path).isSome() then failed = true
 	end 'files'
 	let groups = dupescan.findGroups(corpus, options: dupescan.Options.make(flags.minTokens, similarity: flags.similarity), workers: flags.workers)
 	if flags.json 'json'
@@ -96,7 +104,7 @@ function dupescanPaths(flags DupescanFlags) returns ExitCode
 	end 'text'
 	if failed then return diagnosticsExitCode
 	return 0
-end 'dupescanPaths'
+end 'dupescanFiles'
 
 function dupescanText(corpus dupescan.Corpus, groups dupescan.Groups) returns String
 	var out = ""

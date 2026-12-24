@@ -32,6 +32,7 @@ function requireUpdated(name String, text String, texts ast.StringList, errs dia
 	try File.writeText(path, content: text) otherwise panic("{path.path} cannot be written")
 	var expect = expectingErrors(texts)
 	expect.files.push(path.path.clone())
+	expect.texts.push(text.clone())
 	let result = checkExpectedErrors(expect, file: path.path, errs: errs, updatePositions: true)
 	if result.outcome != outcome then panic("{name}: {result.detail}")
 	let moved = try File.readText(path) otherwise panic("{path.path} cannot be read")
@@ -111,3 +112,24 @@ test 'update-positions does not count a directive that no error is left for'
 	let errs = reportedErrors("E3001", lines: [4], cols: [4])
 	requireUpdated("short", text: "// expect-error: E3001 at 1:1\n// expect-error: E3001 at 2:2\n", texts: ["E3001 at 1:1", "E3001 at 2:2"], errs: errs, outcome: TestOutcome.testFailed, want: "// expect-error: E3001 at 4:4\n// expect-error: E3001 at 2:2\n")
 end 'update-positions does not count a directive that no error is left for'
+
+test 'update-positions writes none of a program s files where one is saved after its directives were read'
+	var made = TestDirectory.make("error-claims", of: "saved")
+	let firstText = "// expect-error: E3001 at 9:9\n"
+	let secondText = "// expect-error: E3002 at 9:9\n"
+	let first = writtenHere(made, name: "first.maxon", text: firstText)
+	let second = writtenHere(made, name: "second.maxon", text: secondText)
+	var expect = expectingErrors(["E3001 at 9:9", "E3002 at 9:9"])
+	expect.files.push(first.clone())
+	expect.texts.push(firstText.clone())
+	expect.files.push(second.clone())
+	expect.texts.push(secondText.clone())
+	var errs = reportedErrors("E3001", lines: [3], cols: [5])
+	errs.append(reportedErrors("E3002", lines: [4], cols: [1]))
+	let saved = savedDuringRun(second)
+	let result = checkExpectedErrors(expect, file: made.path, errs: errs, updatePositions: true)
+	if result.outcome != TestOutcome.testFailed or not result.detail.contains("error E1913: {second}") then panic("update-positions over a saved file gives: {result.detail}")
+	requireHeld(second, want: saved, what: "the saved file")
+	requireHeld(first, want: firstText, what: "the file moved with it")
+	made.ended()
+end 'update-positions writes none of a program s files where one is saved after its directives were read'

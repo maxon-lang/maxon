@@ -2050,34 +2050,65 @@ function deliveryOf(program LayeredProgram) returns (ast.StringList, ByteArray, 
 	return (cachedNames(dir), fileBytes(program.exe), fileBytes(mxdbg.sidecarPathOf(program.exe)))
 end 'deliveryOf'
 
+// linkedRuntimeOptions are the options of a build with debug info that links the runtime of made held as held says.
+function linkedRuntimeOptions(made TestDirectory, held LinkedRuntime) returns Options
+	var options = linkOnlyOptions(made, name: "cache")
+	if held == LinkedRuntime.uncached then options = uncachedRuntimeOptions(made, runtime: options.home.runtime.clone())
+	options.debugInfo = true
+	return options
+end 'linkedRuntimeOptions'
+
+// uncachedRuntimeOptions are the options of a build that keeps nothing, over the runtime at runtime.
+function uncachedRuntimeOptions(made TestDirectory, consumes runtime Option with String) returns Options
+	var options = made.process.options(stagedHome(made), cache: TestCache.cold)
+	options.answersErrors = true
+	options.home.runtime = runtime
+	options.debugInfo = true
+	return options
+end 'uncachedRuntimeOptions'
+
+// SharedBuild is a program of made built once over the runtime held as held says, whose file a test then saves or removes.
+type SharedBuild
+	var options as Options
+	var program as LayeredProgram
+	var runtimeFile as FilePath
+	var runtime as SharedRuntime
+
+	static function make(made TestDirectory, held LinkedRuntime) returns SharedBuild
+		let options = linkedRuntimeOptions(made, held: held)
+		let program = LayeredProgram.make(made)
+		// Prepared on an empty cache, the runtime is compiled and its text dropped; after a build, the cache holds its unit.
+		var runtime = compiledRuntime(options)
+		let first = buildCacheEdit(program, runtime: runtime, options: options)
+		if not first.errors.isEmpty() then panic("the first build over the {held.name} runtime reports {joinErrors(first.errors)}")
+		if held == LinkedRuntime.cached then runtime = compiledRuntime(options)
+		return SharedBuild{options: options, program: program, runtimeFile: made.root.join(project.runtimeDirName).join("cache.maxon"), runtime: runtime}
+	end 'make'
+
+	function runtimeSource() returns String
+		return try File.readText(runtimeFile) otherwise panic("the cache test runtime cannot be read")
+	end 'runtimeSource'
+
+	function saveRuntime(content String)
+		try File.writeText(runtimeFile, content: content) otherwise panic("the cache test runtime cannot be edited")
+	end 'saveRuntime'
+end 'SharedBuild'
+
 // faultOfRuntimeFate is how a build that links a runtime of which a file met fate after its preparation differs from one that
 // is refused with E1913 at the file and leaves what the build before it delivered. It is "" for none.
 function faultOfRuntimeFate(held LinkedRuntime, fate RuntimeFate) returns String
 	var made = TestDirectory.make("cache-reread", of: "layered")
-	var options = linkOnlyOptions(made, name: "cache")
-	if held == LinkedRuntime.uncached 'uncached'
-		var without = made.process.options(stagedHome(made), cache: TestCache.cold)
-		without.answersErrors = true
-		without.home.runtime = options.home.runtime.clone()
-		options = without
-	end 'uncached'
-	options.debugInfo = true
-	let program = LayeredProgram.make(made)
-	let runtimeFile = made.root.join(project.runtimeDirName).join("cache.maxon")
-	// Prepared on an empty cache, the runtime is compiled and its text dropped; after a build, the cache holds its unit.
-	var runtime = compiledRuntime(options)
-	let first = buildCacheEdit(program, runtime: runtime, options: options)
-	if not first.errors.isEmpty() then panic("the build before the runtime's file is {fate.name} reports {joinErrors(first.errors)}")
-	if held == LinkedRuntime.cached then runtime = compiledRuntime(options)
+	let linked = SharedBuild.make(made, held: held)
+	let program = linked.program.clone()
+	let runtimeFile = linked.runtimeFile.clone()
 	let (names, executable, sidecar) = deliveryOf(program)
 	program.touch("top", mark: 1)
 	if fate == RuntimeFate.edited 'edited'
-		let source = try File.readText(runtimeFile) otherwise panic("the cache test runtime cannot be read")
-		try File.writeText(runtimeFile, content: "{source}// saved during the build\n") otherwise panic("the cache test runtime cannot be edited")
+		linked.saveRuntime("{linked.runtimeSource()}// saved during the build\n")
 	end 'edited' else 'removed'
 		try File.delete(runtimeFile) otherwise panic("the cache test runtime cannot be removed")
 	end 'removed'
-	let built = buildCacheEdit(program, runtime: runtime, options: options)
+	let built = buildCacheEdit(program, runtime: linked.runtime, options: linked.options)
 	let (namesAfter, executableAfter, sidecarAfter) = deliveryOf(program)
 	made.ended()
 	let what = "the {held.name} runtime, a file of which is {fate.name}"
@@ -2097,3 +2128,45 @@ test 'a file of a runtime edited or removed between its preparation and the link
 		end 'fates'
 	end 'held'
 end 'a file of a runtime edited or removed between its preparation and the link refuses the build and leaves the last one'
+
+test 'a runtime shared with the build cache off gives a sidecar that holds the runtime s files and lines'
+	var made = TestDirectory.make("cache-reread", of: "rows")
+	let options = linkedRuntimeOptions(made, held: LinkedRuntime.uncached)
+	let program = LayeredProgram.make(made)
+	let built = buildCacheEdit(program, runtime: compiledRuntime(options), options: options)
+	if not built.errors.isEmpty() then panic("the build reports {joinErrors(built.errors)}")
+	let reader = match consumes loadSidecar(program.exe) 'loaded'
+		loaded(read, _) gives read
+		refused(reason) gives panic("the sidecar is refused: {reason}")
+	end 'loaded'
+	var placed = 0 as Count
+	for f in 0 upto reader.functionCount() 'functions'
+		for offset in (reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count) upto (reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeEnd) as Count) 'code'
+			if symbolized(reader, offset: offset).contains("cache.maxon") then placed = table.successor(placed)
+		end 'code'
+	end 'functions'
+	made.ended()
+	if placed == 0 then panic("the sidecar places none of the runtime's code in its file")
+end 'a runtime shared with the build cache off gives a sidecar that holds the runtime s files and lines'
+
+test 'the build after a refusal for a runtime file saved is of the file as it then is'
+	var made = TestDirectory.make("cache-reread", of: "next")
+	let linked = SharedBuild.make(made, held: LinkedRuntime.cached)
+	let program = linked.program.clone()
+	let options = linked.options.clone()
+	let (_, _, sidecarBefore) = deliveryOf(program)
+	linked.saveRuntime("// saved during the build\n{linked.runtimeSource()}")
+	let refused = buildCacheEdit(program, runtime: linked.runtime, options: options)
+	if refused.errors.count() != 1 then panic("the build over the saved runtime reports {joinErrors(refused.errors)}")
+	let after = buildCacheEdit(program, runtime: compiledRuntime(options), options: options)
+	if not after.errors.isEmpty() then panic("the build after the refusal reports {joinErrors(after.errors)}")
+	let (_, executable, sidecar) = deliveryOf(program)
+	// A build that keeps nothing says what the file as it is gives.
+	let anew = uncachedRuntimeOptions(made, runtime: options.home.runtime.clone())
+	let clean = buildCacheEdit(program, runtime: compiledRuntime(anew), options: anew)
+	if not clean.errors.isEmpty() then panic("the build that keeps nothing reports {joinErrors(clean.errors)}")
+	let (_, cleanExecutable, cleanSidecar) = deliveryOf(program)
+	made.ended()
+	if sidecar == sidecarBefore then panic("the sidecar places the runtime where it was before the save")
+	if executable != cleanExecutable or sidecar != cleanSidecar then panic("the build after the refusal differs from one that keeps nothing")
+end 'the build after a refusal for a runtime file saved is of the file as it then is'

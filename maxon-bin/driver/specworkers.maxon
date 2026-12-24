@@ -8,6 +8,8 @@ let specCaseWord = "test"
 
 let specFileWord = "file"
 
+let specSourceWord = "source"
+
 // What a worker of a run of the spec tests is told (WorkerSelection.setting): the directory the tests run in, or why the run
 // could not make it, the directory of the sanitized builds' runs where there is one, and the build cache of the run's compiles
 // where it has one.
@@ -18,6 +20,28 @@ let unmadeDirectorySetting = "unmade"
 let sanitizedDirectorySetting = "sanitized"
 
 let specTestsChanged = "the spec tests changed while the run went on: run it again"
+
+// What a worker is told of the texts of the spec files that the run writes blocks into (WorkerSelection.setting), once its
+// first worker has listed them.
+let mintedTextsSetting = "minted-texts"
+
+// textsDigest tells the texts of sources, in their order, from any others.
+function textsDigest(sources project.SourceFileList) returns String
+	var hasher = table.Hasher.new()
+	for source in sources 'sources'
+		hasher.addText(source.text)
+	end 'sources'
+	return hasher.digest().hex()
+end 'textsDigest'
+
+// readsOtherTexts is whether a worker whose spec files that the run writes blocks into are mintable read one of them as
+// another text than the run's first worker did, whose offsets its blocks would then be placed by.
+function readsOtherTexts(told WorkerSelection, mintable project.SourceFileList) returns bool
+	return match consumes told.setting(mintedTextsSetting) 'held'
+		some(first) gives first != textsDigest(mintable)
+		none gives false
+	end 'held'
+end 'readsOtherTexts'
 
 // superviseSpecs runs the spec tests of the directory or file at root in workers, which read, compile and run them, and takes
 // their results into tally. The run's directories are named for this process, so it makes them, and every worker of the run
@@ -54,13 +78,14 @@ end 'directorySettings'
 
 // runSpecWorker is a worker of a run of the spec tests, which read jobs and files as the run was asked to: it takes the cases that
 // the file at selection names, says what each of the run's is where it takes every one, and runs those it takes. paths are the
-// spec files by the number a job gives its file.
-function runSpecWorker(selection String, jobs Jobs, consumes files SpecFiles, paths ast.StringList, options SpecOptions, compiling CorpusOptions, width RunWidth) returns ExitCode throws ast.OutputRefusal
+// spec files by the number a job gives its file, and mintable those files that the run writes blocks into.
+function runSpecWorker(selection String, jobs Jobs, consumes files SpecFiles, paths ast.StringList, mintable project.SourceFileList, options SpecOptions, compiling CorpusOptions, width RunWidth) returns ExitCode throws ast.OutputRefusal
 	var told = WorkerSelection.new()
 	match consumes workerSelection(selection, names: jobNames(jobs), changed: specTestsChanged) 'selection'
 		read(value) then told = value
 		refused(reason) then return refusedSpec(reason)
 	end 'selection'
+	if readsOtherTexts(told, mintable: mintable) then return refusedSpec(specTestsChanged)
 	var taken = Jobs.create(0)
 	for serial in told.serials 'cases'
 		taken.push((try jobs.get(serial) otherwise panic("jobs: index out of range")).clone())
@@ -72,7 +97,7 @@ function runSpecWorker(selection String, jobs Jobs, consumes files SpecFiles, pa
 		printError("{commandline.specTestCommandName}: {unmade.unwrap()}\n")
 		return diagnosticsExitCode
 	end 'unmade'
-	if told.takesEvery() then reportSpecCases(jobs, paths: paths)
+	if told.takesEvery() then reportSpecCases(jobs, paths: paths, mintable: mintable)
 	if noneToRun 'leftOut'
 		for i in 0 upto taken.count() 'results'
 			let job = taken.get(i)
@@ -87,7 +112,12 @@ function runSpecWorker(selection String, jobs Jobs, consumes files SpecFiles, pa
 		none then break
 	end 'sanitized'
 	let runScratch = try specScratch(corpus)
-	let runtimes = specRuntimes(corpus, options: options, jobs: taken, total: jobs.count(), cacheDir: toldRunCache(told))
+	var errs = diag.ErrorList.create(0)
+	let runtimes = specRuntimes(corpus, options: options, jobs: taken, total: jobs.count(), cacheDir: toldRunCache(told), errs: errs)
+	if errs.count() > 0 'unprepared'
+		_ = runScratch.finish()
+		return report(errs)
+	end 'unprepared'
 	corpus.takeRunner(runtimes.shared, dir: runScratch.directory)
 	corpus.honours = try probedHonours(corpus, jobs: taken, shared: runtimes.shared)
 	reportPresent(corpus.honours)
@@ -95,14 +125,21 @@ function runSpecWorker(selection String, jobs Jobs, consumes files SpecFiles, pa
 	return runJobs(runtimes, jobs: taken, files: files, corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, reports: reports, tally: Tally.reported)
 end 'runSpecWorker'
 
-// reportSpecCases lists to the run the spec files and the cases that its first worker read.
-function reportSpecCases(jobs Jobs, paths ast.StringList)
+// reportSpecCases lists to the run the spec files and the cases that its first worker read, with mintable, the files that the
+// run writes blocks into.
+function reportSpecCases(jobs Jobs, paths ast.StringList, mintable project.SourceFileList)
 	var lines = StringArray.create(0)
 	for path in paths 'files'
 		var fields = FieldWriter.new()
 		fields.text(path)
 		lines.push(workerLine(WorkerMessage.told(specFileWord.clone(), fields: fields.fields.clone())))
 	end 'files'
+	for source in mintable 'sources'
+		var fields = FieldWriter.new()
+		fields.text(source.path)
+		fields.text(source.text)
+		lines.push(workerLine(WorkerMessage.told(specSourceWord.clone(), fields: fields.fields.clone())))
+	end 'sources'
 	for job in jobs 'cases'
 		match job 'job'
 			corpus(_) then panic("spec-test: a program of the corpus in a run of the spec files")

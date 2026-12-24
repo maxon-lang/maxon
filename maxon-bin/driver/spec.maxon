@@ -435,7 +435,10 @@ type LoadedSpec
 		let display = ast.lastComponent(path).clone()
 		let nameFault = validateSpecName(path, display: display)
 		if nameFault.isSome() then return SpecFileLoad.refused(nameFault.unwrap())
-		return LoadedSpec.fromText(path, display: display, text: readText(path), grantsStaging: project.grantsStaging(home, path: path))
+		var errs = diag.ErrorList.create(0)
+		let text = readFirstText(path, errs: errs)
+		if not text.isSome() then return SpecFileLoad.refused(diagnosticText(try errs.get(0) otherwise panic("spec: an unread file with no error"), sections: SourceSections.create(0)))
+		return LoadedSpec.fromText(path, display: display, text: text.unwrap(), grantsStaging: project.grantsStaging(home, path: path))
 	end 'load'
 end 'LoadedSpec'
 
@@ -1089,9 +1092,10 @@ type SpecRun
 	var listPath as String
 	// saved is the line of results of each test taken in, which a run that saves them writes at the end.
 	var saved as ast.StringList
-	// paths are the paths of the run's spec files by the number a job gives its file, and minted the edits of those files that
-	// the run's failures make (SpecRun.settled), which finishSpecs writes.
-	var paths as ast.StringList
+	// minted are the edits of the run's spec files that its failures make (SpecRun.settled), which finishSpecs writes, and
+	// mintable those files as they were first read, by the number a job gives its file, which only a run that updates errors
+	// holds.
+	var mintable as project.SourceFileList
 	var minted as SpecMints
 	// slowest keeps the time of each test that passed, for the report of the slowest (commandline.slowestFlag).
 	var slowest as Slowest
@@ -1116,7 +1120,7 @@ type SpecRun
 			if not options.selectsTest(keyFile(row.key), test: keyTest(row.key)) then unselected.push(row.key.clone())
 		end 'rows'
 		let recordsHere = recordsList(host)
-		return SpecRun{options: options, unselected: unselected, passed: 0, failed: 0, skipped: 0, reasons: ast.StringList.create(0), counts: project.CountList.create(0), indexes: ReasonIndex.new(), listed: listed, held: held, host: host, recordsHere: recordsHere, machine: hostTarget(), scopes: scopes, keptKeys: ast.StringList.create(0), lost: 0, includesManual: includesManual, byHand: ast.StringList.create(0), listPath: listPath, saved: ast.StringList.create(0), paths: ast.StringList.create(0), minted: SpecMints.create(0), slowest: Slowest.make(slowest), toolRuns: ast.StringList.create(0), honours: honours, made: Option.none}
+		return SpecRun{options: options, unselected: unselected, passed: 0, failed: 0, skipped: 0, reasons: ast.StringList.create(0), counts: project.CountList.create(0), indexes: ReasonIndex.new(), listed: listed, held: held, host: host, recordsHere: recordsHere, machine: hostTarget(), scopes: scopes, keptKeys: ast.StringList.create(0), lost: 0, includesManual: includesManual, byHand: ast.StringList.create(0), listPath: listPath, saved: ast.StringList.create(0), mintable: project.SourceFileList.create(0), minted: SpecMints.create(0), slowest: Slowest.make(slowest), toolRuns: ast.StringList.create(0), honours: honours, made: Option.none}
 	end 'make'
 
 	// countSkip counts a skipped test under its reason.
@@ -1264,10 +1268,11 @@ type SpecRun
 		end 'made'
 	end 'abandon'
 
-	// holdingFiles is the tally of a run that does not read its spec files itself, whose paths are those of files.
-	function holdingFiles(consumes self, files ast.StringList) returns SpecRun
+	// holdingFiles is the tally of a run that does not read its spec files itself: files are those it may mint into, as they
+	// were read.
+	function holdingFiles(consumes self, files project.SourceFileList) returns SpecRun
 		var changed = self
-		changed.paths = files.clone()
+		changed.mintable = files.clone()
 		return changed
 	end 'holdingFiles'
 
@@ -1311,33 +1316,43 @@ function finishSpecs(tally SpecRun, deaths CompilerDeaths) returns ExitCode thro
 	for entry in left 'left'
 		print("{entry}\n")
 	end 'left'
-	if tally.options.record then try writePassedList(tally.listPath, tally: tally)
-	if tally.options.saves() then try writeResults(tally.options.savePath, lines: tally.saved)
+	// The blocks are written before the list, which records the tests whose blocks they are as passed.
+	var errs = diag.ErrorList.create(0)
 	if tally.options.updatesErrors 'minted'
-		print("{counted(tally.minted.count(), one: "maxoncstderr block", many: "maxoncstderr blocks")} minted\n")
-		try writeMints(tally)
+		try writeMints(tally, errs: errs)
+		if errs.count() == 0 'written'
+			print("{counted(tally.minted.count(), one: "maxoncstderr block", many: "maxoncstderr blocks")} minted\n")
+		end 'written' else 'refused'
+			_ = report(errs)
+		end 'refused'
 	end 'minted'
+	if tally.options.record and errs.count() == 0 then try writePassedList(tally.listPath, tally: tally)
+	if tally.options.saves() then try writeResults(tally.options.savePath, lines: tally.saved)
 	var code = 0 as ExitCode
 	if tally.options.requirePassed and tally.lost > 0 'lost'
 		print("{counted(tally.lost, one: "test", many: "tests")} of {ast.lastComponent(tally.listPath)} did not pass\n")
 		code = diagnosticsExitCode
 	end 'lost'
 	if not tally.options.requirePassed and tally.failed > 0 and not tally.options.record then code = diagnosticsExitCode
-	if left.count() > 0 or stuck.count() > 0 or deaths.happened() then code = diagnosticsExitCode
+	if left.count() > 0 or stuck.count() > 0 or deaths.happened() or errs.count() > 0 then code = diagnosticsExitCode
 	return code
 end 'finishSpecs'
 
-// writeMints writes each spec file of the run that holds a block the run minted, with the blocks as the edits give them.
-function writeMints(tally SpecRun) throws ast.OutputRefusal
-	for file in 0 upto tally.paths.count() 'files'
+// writeMints writes each spec file of the run that holds a block the run minted, with the blocks as the edits give them,
+// unless one of them is no longer as the run read it, which errs names.
+function writeMints(tally SpecRun, mutates errs diag.ErrorList) throws ast.OutputRefusal
+	var writes = SourceWrites.create(0)
+	for file in 0 upto tally.mintable.count() 'files'
 		var edits = syntax.Edits.create(0)
 		for mint in tally.minted 'minted'
 			if mint.file == file then edits.append(mint.edits.clone())
 		end 'minted'
 		if edits.count() == 0 then continue 'files'
 		edits.sortBy(function(a syntax.Edit, b syntax.Edit) gives table.countOrder(a.begin, b: b.begin))
-		try ast.writeOutputText(tally.paths.get(file), content: syntax.applyEdits(readText(tally.paths.get(file)), edits: edits))
+		let source = tally.mintable.get(file)
+		writes.push(SourceWrite.make(source.path.clone(), first: source.text.clone(), written: syntax.applyEdits(source.text, edits: edits), said: ""))
 	end 'files'
+	try writeSources(writes, errs: errs)
 end 'writeMints'
 
 // specsEnded is finishSpecs for a run whose board ends it on a service, which must not end the process: a list or a file of
@@ -1611,6 +1626,7 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 		end 'read'
 	end 'replay'
 	var files = SpecFiles.create(0)
+	var chosen = ast.StringList.create(0)
 	var jobs = Jobs.create(0)
 	var loaded = LoadedSpecs.create(0)
 	for specPath in paths 'named'
@@ -1628,7 +1644,8 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	for spec in loaded 'files'
 		if options.selectsFile(spec.display) 'selected'
 			addSpecJobs(spec, file: files.count(), tally: tally, kept: kept, jobs: jobs, files: files)
-			tally.paths.push(spec.path.clone())
+			chosen.push(spec.path.clone())
+			if options.updatesErrors then tally.mintable.push(project.SourceFile.make(spec.path.clone(), text: spec.text.clone()))
 		end 'selected'
 	end 'files'
 	if options.replays() 'replayed'
@@ -1636,7 +1653,7 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 		if refusal.isSome() then return refusedReplay(refusal.unwrap())
 	end 'replayed'
 	if options.lists then return listSpecs(specsDirectory(root), jobs: jobs, files: files, tally: tally)
-	if selection.isSome() then return try runSpecWorker(selection.unwrap(), jobs: jobs, files: files, paths: tally.paths.clone(), options: options, compiling: compiling, width: width)
+	if selection.isSome() then return try runSpecWorker(selection.unwrap(), jobs: jobs, files: files, paths: chosen, mintable: tally.mintable.clone(), options: options, compiling: compiling, width: width)
 	if leavesNoneToRun(jobs) then return try takenWithoutRun(tally, jobs: jobs)
 	var directories as RunDirectories
 	match consumes madeRunDirectories(compiling, root: root) 'directories'
@@ -1651,7 +1668,13 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	end 'sanitized'
 	tally.made = Option.some(directories)
 	let runScratch = try specScratch(corpus)
-	let runtimes = specRuntimes(corpus, options: options, jobs: jobs, total: jobs.count(), cacheDir: runScratch.buildCache())
+	var errs = diag.ErrorList.create(0)
+	let runtimes = specRuntimes(corpus, options: options, jobs: jobs, total: jobs.count(), cacheDir: runScratch.buildCache(), errs: errs)
+	if errs.count() > 0 'unprepared'
+		tally.abandon()
+		_ = runScratch.finish()
+		return report(errs)
+	end 'unprepared'
 	corpus.takeRunner(runtimes.shared, dir: runScratch.directory)
 	corpus.honours = try probedHonours(corpus, jobs: jobs, shared: runtimes.shared)
 	tally.honours = corpus.honours.clone()
@@ -1671,19 +1694,20 @@ end 'specScratch'
 
 // specRuntimes are the runtimes that the compiles of jobs are made on, in a run of total tests with the build cache at cacheDir.
 // corpus has the run's directories and switches.
-function specRuntimes(corpus CorpusOptions, options SpecOptions, jobs Jobs, total Count, cacheDir String) returns RunRuntimes
+function specRuntimes(corpus CorpusOptions, options SpecOptions, jobs Jobs, total Count, cacheDir String, mutates errs diag.ErrorList) returns RunRuntimes
 	var host = SharedRuntime.none(corpus.base.scratches)
 	if corpus.target.name() != hostTarget().name() 'foreign'
-		host = prepareCachedRuntime(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: corpus.runtimeSwitches, given: corpus.base)
+		let hostOptions = cachedRuntimeOptions(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, switches: corpus.runtimeSwitches, given: corpus.base)
+		host = SharedRuntime.prepare(hostOptions, staging: ast.StringList.create(0), errs: errs)
 	end 'foreign'
 	let sharesLibrary = options.sharesLibraryFor(total)
 	let staging = stagedModulesOf(jobs)
 	let traces = tracesAsyncIn(jobs)
-	let shared = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: sharesLibrary, tier: diag.CodeTier.lint, staging: staging, traces: false, sanitizes: false)
+	let shared = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: sharesLibrary, tier: diag.CodeTier.lint, staging: staging, traces: false, sanitizes: false, errs: errs)
 	var runtimes = RunRuntimes.make(shared, host: host, traced: SharedRuntime.none(corpus.base.scratches), sanitized: SharedRuntime.none(corpus.base.scratches), sanitizedTraced: SharedRuntime.none(corpus.base.scratches))
-	if traces then runtimes.traced = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: false, tier: diag.CodeTier.lint, staging: staging, traces: true, sanitizes: false)
-	if corpus.sanitizes then runtimes.sanitized = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: sharesLibrary, tier: diag.CodeTier.lint, staging: staging, traces: false, sanitizes: true)
-	if traces and corpus.sanitizes then runtimes.sanitizedTraced = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: false, tier: diag.CodeTier.lint, staging: staging, traces: true, sanitizes: true)
+	if traces then runtimes.traced = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: false, tier: diag.CodeTier.lint, staging: staging, traces: true, sanitizes: false, errs: errs)
+	if corpus.sanitizes then runtimes.sanitized = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: sharesLibrary, tier: diag.CodeTier.lint, staging: staging, traces: false, sanitizes: true, errs: errs)
+	if traces and corpus.sanitizes then runtimes.sanitizedTraced = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: false, tier: diag.CodeTier.lint, staging: staging, traces: true, sanitizes: true, errs: errs)
 	return runtimes
 end 'specRuntimes'
 

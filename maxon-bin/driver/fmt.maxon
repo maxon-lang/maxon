@@ -117,13 +117,8 @@ end 'collectSourceFiles'
 // and is whether it does.
 function refusesUnreadable(path String) returns bool
 	if project.isDirectoryPath(path) then return false
-	let readable = match consumes project.readTextFile(path) 'read'
-		some(text) gives true
-		none gives false
-	end 'read'
-	if readable then return false
 	var errs = diag.ErrorList.create(0)
-	project.pushUnreadableSource(errs, path: path)
+	if readFirstText(path, errs: errs).isSome() then return false
 	_ = report(errs)
 	return true
 end 'refusesUnreadable'
@@ -132,37 +127,45 @@ end 'refusesUnreadable'
 // path. Paths may overlap (`. sub`), and a file is added once, under the spelling found first. It reports a path that cannot be
 // read or walked and gives false when one cannot.
 function collectSourceFilesOf(paths ast.StringList, kinds SourceKinds, mutates files ast.StringList) returns bool
-	var places as table.StringMap with Count
-	places = table.StringMap.new()
-	for path in paths 'roots'
-		if refusesUnreadable(path) then return false
-		var found = ast.StringList.create(0)
-		var errs = diag.ErrorList.create(0)
-		collectSourceFiles(path, kinds: kinds, files: found, errs: errs)
-		if errs.count() > 0 'unlisted'
-			_ = report(errs)
-			return false
-		end 'unlisted'
-		for file in found 'files'
-			let place = project.absolutePath(file)
-			if places.has(place) then continue 'files'
-			places.insert(place, value: 0 as Count)
-			files.push(file.clone())
-		end 'files'
-	end 'roots'
+	if not collectEachOnce(paths, kinds: kinds, takesNamed: false, files: files) then return false
 	files.sort()
 	return true
 end 'collectSourceFilesOf'
 
-// isNamedAmong is whether file, which collectSourceFilesOf found under paths, is a file that one of paths names, under any spelling,
-// rather than one that only a directory of them holds.
-function isNamedAmong(paths ast.StringList, file String) returns bool
-	let place = project.absolutePath(file)
+// collectEachOnce is collectSourceFilesOf in the order of paths. With takesNamed, a file that a path names itself is taken
+// whatever it holds (the program text of the fuzz lanes).
+function collectEachOnce(paths ast.StringList, kinds SourceKinds, takesNamed bool, mutates files ast.StringList) returns bool
+	var met = FileSlots.new()
+	for path in paths 'roots'
+		if refusesUnreadable(path) then return false
+		var found = ast.StringList.create(0)
+		if takesNamed and not project.isDirectoryPath(path) 'named'
+			found.push(path.clone())
+		end 'named' else 'searched'
+			var errs = diag.ErrorList.create(0)
+			collectSourceFiles(path, kinds: kinds, files: found, errs: errs)
+			if errs.count() > 0 'unlisted'
+				_ = report(errs)
+				return false
+			end 'unlisted'
+		end 'searched'
+		for file in found 'files'
+			_ = met.slotOf(file)
+		end 'files'
+	end 'roots'
+	files.append(met.files)
+	return true
+end 'collectEachOnce'
+
+// namedFilesOf are the files that paths name themselves, under any spelling, which tells those of the files that
+// collectSourceFilesOf finds under them from the ones that only a directory of them holds.
+function namedFilesOf(paths ast.StringList) returns FileSlots
+	var named = FileSlots.new()
 	for path in paths 'paths'
-		if not project.isDirectoryPath(path) and project.absolutePath(path) == place then return true
+		if not project.isDirectoryPath(path) then _ = named.slotOf(path)
 	end 'paths'
-	return false
-end 'isNamedAmong'
+	return named
+end 'namedFilesOf'
 
 // PathWords is what a command that takes paths and flags of no value, in any order, was given: its paths, and its flags.
 type PathWords
@@ -211,45 +214,69 @@ end 'formatCommand'
 function formatFiles(paths ast.StringList, check bool) returns ExitCode throws ast.OutputRefusal
 	var files = ast.StringList.create(0)
 	if not collectSourceFilesOf(paths, kinds: SourceKinds.laidOut, files: files) then return diagnosticsExitCode
-	var changed = 0 as Count
-	var refused = 0 as Count
-	var failed = false
-	for i in 0 upto files.count() 'files'
-		let path = files.get(i).clone()
-		let explicit = isNamedAmong(paths, file: path)
-		let text = readText(path)
+	var errs = diag.ErrorList.create(0)
+	let plan = formatPlan(paths, files: files, check: check, errs: errs)
+	let code = try writtenSources(plan.writes, errs: errs)
+	if code != 0 then return code
+	print(plan.said)
+	var verb = "formatted"
+	if check then verb = "not formatted"
+	print("{counted(plan.changed, one: "file", many: "files")} {verb}, {plan.refused} left alone because they do not parse\n")
+	if plan.failed or (check and plan.changed > 0) then return diagnosticsExitCode
+	return 0
+end 'formatFiles'
+
+// FormatPlan is what fmt makes of its files: the writes, what it says after the last of them, the files out of the layout, those
+// left alone, and whether one of those was named.
+type FormatPlan
+	var writes as SourceWrites
+	var said as String
+	var changed as Count
+	var refused as Count
+	var failed as bool
+
+	static function new() returns FormatPlan
+		return FormatPlan{writes: SourceWrites.create(0), said: "", changed: 0, refused: 0, failed: false}
+	end 'new'
+end 'FormatPlan'
+
+// formatPlan reads and lays out each of files, found under paths; one that cannot be read is refused in errs.
+function formatPlan(paths ast.StringList, files ast.StringList, check bool, mutates errs diag.ErrorList) returns FormatPlan
+	var plan = FormatPlan.new()
+	var named = namedFilesOf(paths)
+	for path in files 'files'
+		let explicit = named.find(path).isSome()
+		let read = readFirstText(path, errs: errs)
+		if not read.isSome() then continue 'files'
+		let text = read.unwrap()
 		var formatted = text.clone()
 		if path.endsWith(project.markdownExtension) 'markdown'
 			formatted = syntax.formatMarkdown(path, text: text)
 		end 'markdown' else 'maxon'
-			var errs = diag.ErrorList.create(0)
+			var refusals = diag.ErrorList.create(0)
 			match syntax.formatSource(path, text: text) 'result'
 				formatted(done) then formatted = done.clone()
-				refused(errors) then errs = errors.clone()
+				refused(errors) then refusals = errors.clone()
 			end 'result'
-			if errs.count() > 0 'refusal'
-				refused = table.successor(refused)
+			if refusals.count() > 0 'refusal'
+				plan.refused = table.successor(plan.refused)
 				if explicit 'named'
-					failed = true
-					_ = report(errs)
+					plan.failed = true
+					_ = report(refusals)
 				end 'named' else 'found'
-					print("skipped  {errs.get(0).format()}\n")
+					plan.said = "{plan.said}skipped  {refusals.get(0).format()}\n"
 				end 'found'
 				continue 'files'
 			end 'refusal'
 		end 'maxon'
 		if formatted == text then continue 'files'
-		changed = table.successor(changed)
+		plan.changed = table.successor(plan.changed)
 		if check 'listed'
-			print("not formatted  {path}\n")
+			plan.said = "{plan.said}not formatted  {path}\n"
 			continue 'files'
 		end 'listed'
-		try ast.writeOutputText(path, content: formatted)
-		print("formatted  {path}\n")
+		plan.writes.push(SourceWrite.make(path.clone(), first: text, written: formatted, said: "{plan.said}formatted  {path}\n"))
+		plan.said = ""
 	end 'files'
-	var verb = "formatted"
-	if check then verb = "not formatted"
-	print("{counted(changed, one: "file", many: "files")} {verb}, {refused} left alone because they do not parse\n")
-	if failed or (check and changed > 0) then return diagnosticsExitCode
-	return 0
-end 'formatFiles'
+	return plan
+end 'formatPlan'

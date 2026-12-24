@@ -246,7 +246,7 @@ function recordedBuild(path String, output String, options Options, compiler tab
 	var reason as CompileReason
 	match consumes decision(record, key: key, compiler: compiler, cacheDir: cacheDir, options: options, output: output) 'decided'
 		stale(why) then reason = why
-		fresh then return upToDate(output, options: options, record: record)
+		fresh(held) then return upToDate(output, options: options, record: record, held: held)
 	end 'decided'
 	logCompiling(options, output: output, reason: reason)
 	// A compile that fails, or writes an output it cannot read back, leaves no record that could find the output up to date.
@@ -263,39 +263,32 @@ function decision(record String, key table.Digest, compiler table.Digest, cacheD
 	if options.rebuilds then return Freshness.stale(CompileReason.rebuildRequested)
 	if observesCompile(options) then return Freshness.stale(CompileReason.observesCompile)
 	return match consumes freshness(record, key: key, compiler: compiler, cacheDir: cacheDir) 'found'
-		fresh gives besideFreshOutput(options.deliveryTo(output))
+		fresh(held) gives besideFreshOutput(options.deliveryTo(output), held: held)
 		stale(why) gives Freshness.stale(why)
 	end 'found'
 end 'decision'
 
 // besideFreshOutput is stale where debug info that the build would remove lies beside the output (Delivery.staleSidecar), as a
 // build that keeps no record leaves it; only a compile's delivery removes it. Where it cannot be read, the delivery says why.
-function besideFreshOutput(delivery ast.Delivery) returns Freshness
+function besideFreshOutput(delivery ast.Delivery, consumes held String) returns Freshness
 	let at = mxdbg.sidecarPathOf(delivery.executable)
 	let stale = try delivery.staleSidecar() otherwise return Freshness.stale(CompileReason.staleDebugInfo(at))
 	return match stale 'stale'
 		some gives Freshness.stale(CompileReason.staleDebugInfo(at))
-		none gives Freshness.fresh
+		none gives Freshness.fresh(held)
 	end 'stale'
 end 'besideFreshOutput'
 
-// upToDate ends a delivered build whose output its record finds up to date: it says so and compiles nothing. It marks the record
-// used (markUsed), so that a trim, which deletes a file unused for days, takes the record of an output nobody builds and no other.
-function upToDate(output String, options Options, record String) returns ExitCode
-	markRecordUsed(record)
+// upToDate ends a delivered build whose output its record, at record and holding held, finds up to date: it says so and compiles
+// nothing. It marks the record used (markUsed), so that a trim, which deletes a file unused for days, takes the record of an
+// output nobody builds and no other. The file system's time is read from a file written beside the record (fileSystemNow), since
+// a file's time is the only clock a trim holds it to.
+function upToDate(output String, options Options, record String, held String) returns ExitCode
+	markUsed(fileSystemNow(project.parentDir(record)), path: record, bytes: held)
 	print("{upToDateReport}{output}\n")
 	recordAfter(options.recordedProject, code: 0)
 	return 0
 end 'upToDate'
-
-// markRecordUsed writes down that the record at path is used now. The file system's time is read from a file written beside the
-// record (fileSystemNow), since a file's time is the only clock a trim holds it to.
-function markRecordUsed(path String)
-	match consumes readCacheFile(path, extent: CacheRead.whole) 'read'
-		some(bytes) then markUsed(fileSystemNow(project.parentDir(path)), path: path, bytes: bytes)
-		none then return
-	end 'read'
-end 'markRecordUsed'
 
 // unidentifiedBuild is the build of path to output where the output has no physical identity to key its record by, why.
 function unidentifiedBuild(path String, output String, options Options, why String) returns ExitCode
@@ -571,9 +564,10 @@ function fileDigestNow(path String) returns Option with table.Digest
 	return Option.some(project.contentDigest(text))
 end 'fileDigestNow'
 
-// Freshness is what a delivered build decides of its output before it compiles: up to date, or why it compiles.
+// Freshness is what a delivered build decides of its output before it compiles: up to date, with the text of the record that
+// found it so, or why it compiles.
 union Freshness
-	fresh
+	fresh(record String)
 	stale(reason CompileReason)
 end 'Freshness'
 
@@ -605,7 +599,7 @@ function freshness(path String, key table.Digest, compiler table.Digest, cacheDi
 		none then break
 	end 'written'
 	if r.broken or not r.atEnd() then return Freshness.stale(CompileReason.recordBroken)
-	return Freshness.fresh
+	return Freshness.fresh(r.takeSource())
 end 'freshness'
 
 // RecordedFiles is a list of files a record holds: those the build read, or those it wrote.

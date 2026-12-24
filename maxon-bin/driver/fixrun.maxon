@@ -13,7 +13,7 @@
 // FixJob is one fix of a run: a test of a spec file, or a program or project.
 union FixJob
 	spec(value FixSpecJob)
-	program(path String)
+	program(share ProgramShare)
 end 'FixJob'
 
 typealias FixJobs = Array with FixJob
@@ -42,22 +42,46 @@ end 'FixFile'
 
 typealias FixFiles = Array with FixFile
 
+// editedTextOf is what tells the text of a spec file that the edits of a test of it are placed in from another.
+function editedTextOf(text String) returns String
+	return project.contentDigest(text).hex()
+end 'editedTextOf'
+
+// allOfText is whether every one of texts (editedTextOf) is that of text.
+function allOfText(texts ast.StringList, text String) returns bool
+	let held = editedTextOf(text)
+	for edited in texts 'edited'
+		if edited != held then return false
+	end 'edited'
+	return true
+end 'allOfText'
+
 // FixIntake takes in the results of a run of fix over spec files in the order of its jobs: it prints what each fix said, writes
 // what it fixed, and counts it.
 type FixIntake
 	var tally as FixTally
-	// edits are those of the tests taken in of the spec file that no result has closed yet.
+	// edits are those of the tests taken in of the spec file that no result has closed yet, and edited the count of those
+	// tests, which the run counts once the file is written.
 	var edits as syntax.Edits
+	// textsEdited are the digests of the texts that edits place themselves in: those of the workers that fixed the tests,
+	// each of which read the spec file for itself.
+	var textsEdited as ast.StringList
+	var edited as FixTally
 	var checkOnly as bool
 	var unit as String
 
 	static function make(checkOnly bool, consumes unit String) returns FixIntake
-		return FixIntake{tally: FixTally.new(), edits: syntax.Edits.create(0), checkOnly: checkOnly, unit: unit}
+		return FixIntake{tally: FixTally.new(), edits: syntax.Edits.create(0), textsEdited: ast.StringList.create(0), edited: FixTally.new(), checkOnly: checkOnly, unit: unit}
 	end 'make'
 
 	// take takes in a result, and writes the spec file closes, whose last test the result is of.
 	function take(mutates self, result FixResult, closes Option with FixFile) throws ast.OutputRefusal
-		try takeFixResult(tally, result: result)
+		if result.edits.count() == 0 'unedited'
+			try takeFixResult(tally, result: result)
+		end 'unedited' else 'edited'
+			try takeFixResult(edited, result: result)
+		end 'edited'
+		if result.edits.count() > 0 then textsEdited.push(result.editsOf.clone().unwrap())
 		for i in 0 upto result.edits.count() 'edits'
 			edits.push(result.edits.get(i).clone())
 		end 'edits'
@@ -67,12 +91,28 @@ type FixIntake
 		end 'closes'
 	end 'take'
 
-	// writeSpec writes file with the edits of its tests, unless the run only checks. The edits are the file's alone, written or
-	// refused.
+	// writeSpec writes file with the edits of its tests, unless the run only checks, and counts those tests; where the file
+	// is refused, the run counts it as refused instead. The edits are the file's alone, written or refused.
 	function writeSpec(mutates self, file FixFile) throws ast.OutputRefusal
 		let made = exchange(edits, value: syntax.Edits.create(0))
-		if checkOnly or made.count() == 0 then return
-		try ast.writeOutputText(file.path, content: syntax.applyEdits(file.text, edits: made))
+		let texts = exchange(textsEdited, value: ast.StringList.create(0))
+		let counted = exchange(edited, value: FixTally.new())
+		if not (checkOnly or made.count() == 0) 'writes'
+			if not allOfText(texts, text: file.text) 'another'
+				var errs = diag.ErrorList.create(0)
+				project.pushChangedSource(errs, path: file.path)
+				_ = report(errs)
+				tally.refused = table.successor(tally.refused)
+				return
+			end 'another'
+			var writes = SourceWrites.create(0)
+			writes.push(SourceWrite.make(file.path.clone(), first: file.text.clone(), written: syntax.applyEdits(file.text, edits: made), said: ""))
+			if not (try wroteSources(writes)) 'refused'
+				tally.refused = table.successor(tally.refused)
+				return
+			end 'refused'
+		end 'writes'
+		tally.add(counted)
 	end 'writeSpec'
 
 	function summarized() returns ExitCode
@@ -150,7 +190,7 @@ function fixJobFields(job FixJob, files FixFiles, name String) returns StringArr
 	fields.text(name)
 	match job 'job'
 		spec(value) then writeSpecJob(fields, job: value, file: fixFileAt(files, index: value.file))
-		program(path) then writeProgramJob(fields, path: path)
+		program(share) then writeProgramJob(fields, path: share.path)
 	end 'job'
 	return fields.fields.clone()
 end 'fixJobFields'
@@ -178,7 +218,7 @@ end 'fixFileAt'
 function fixJobName(job FixJob, files FixFiles) returns String
 	return match job 'job'
 		spec(value) gives "{fixFileAt(files, index: value.file).display}: {value.test.name}"
-		program(path) gives path.clone()
+		program(share) gives share.path.clone()
 	end 'job'
 end 'fixJobName'
 
@@ -188,11 +228,15 @@ function fixResultFields(result FixResult) returns StringArray
 	var fields = FieldWriter.new()
 	fields.text(result.out)
 	fields.count(result.writes.count())
-	for i in 0 upto result.writes.count() 'writes'
-		fields.text(result.writes.get(i).path)
-		fields.text(result.writes.get(i).text)
+	for write in result.writes 'writes'
+		fields.text(write.path)
+		fields.text(write.first)
+		fields.text(write.written)
+		fields.text(write.said)
 	end 'writes'
 	fields.edits(result.edits)
+	fields.flag(result.editsOf.isSome())
+	if result.editsOf.isSome() then fields.text(result.editsOf.clone().unwrap())
 	writeTally(fields, tally: result.tally)
 	return fields.fields.clone()
 end 'fixResultFields'
@@ -203,9 +247,13 @@ function parsedFixResult(mutates fields FieldReader) returns FixResult throws Fi
 	let writes = try fields.count()
 	for _ in 0 upto writes 'writes'
 		let path = try fields.text()
-		result.writes.push(project.SourceFile.make(path, text: try fields.text()))
+		let first = try fields.text()
+		let written = try fields.text()
+		result.writes.push(SourceWrite.make(path, first: first, written: written, said: try fields.text()))
 	end 'writes'
 	result.edits = try fields.edits()
+	let placed = try fields.flag()
+	if placed then result.editsOf = Option.some(try fields.text())
 	result.tally = try parsedTally(fields)
 	return result
 end 'parsedFixResult'
@@ -377,14 +425,22 @@ function runFixes(paths ast.StringList, checkOnly bool, options Options, choices
 	var jobs = FixJobs.create(0)
 	var unit = "programs"
 	var walk = project.Walk.new()
+	// A job may read its files before the job before it is written, so each file is one job's, however it is named: a second
+	// would hold the text that the first writes over.
+	var named = FileSlots.new()
+	let shares = programShares(paths)
 	for i in 0 upto paths.count() 'paths'
 		if not isSpecPath(paths.get(i)) 'program'
-			jobs.push(FixJob.program(paths.get(i).clone()))
+			match consumes (try shares.get(i) otherwise panic("fix: a path with no share")).clone() 'share'
+				some(share) then jobs.push(FixJob.program(share))
+				none then continue 'paths'
+			end 'share'
 			continue 'paths'
 		end 'program'
 		unit = "tests"
 		let specs = specFiles(paths.get(i), walk: walk)
 		for f in 0 upto specs.count() 'files'
+			if not named.takes(specs.get(f)) then continue 'files'
 			var loaded as LoadedSpec
 			match consumes LoadedSpec.load(specs.get(f), home: options.home) 'spec'
 				loaded(parsed) then loaded = parsed
@@ -441,8 +497,14 @@ function runFixes(paths ast.StringList, checkOnly bool, options Options, choices
 	end 'targets'
 	var window = 0 as Count
 	window = try runWorkers() * testsPerWorker otherwise panic("fix: more workers than memory")
+	var errs = diag.ErrorList.create(0)
+	let shared = prepareSharedRuntimes(needed, given: options, errs: errs)
+	if errs.count() > 0 'unprepared'
+		if own.isSome() then _ = own.unwrap().finish()
+		return report(errs)
+	end 'unprepared'
 	let board = spawn FixBoard.create(jobs.count(), intake: FixIntake.make(checkOnly, unit: unit), reports: reports)
-	let bench = freeze(FixBench.make(options.clone(), shared: prepareSharedRuntimes(needed, given: options), libraries: prepareFixLibraries(checked, programs: jobs.count(), given: options), files: files, jobs: jobs, checkOnly: checkOnly, choices: choices, executables: executables, serials: serials, window: window, board: board.handle))
+	let bench = freeze(FixBench.make(options.clone(), shared: shared, libraries: prepareFixLibraries(checked, programs: jobs.count(), given: options), files: files, jobs: jobs, checkOnly: checkOnly, choices: choices, executables: executables, serials: serials, window: window, board: board.handle))
 	try board.start(share(bench)) otherwise panic("fix: the board ended before the run")
 	parallel _ in 0 upto window 'lanes'
 		runFixLane(bench)
@@ -495,10 +557,19 @@ end 'settleFix'
 // fixJob is what the job at index comes to.
 function fixJob(bench frozen with FixBench, index Count) returns FixResult
 	return match (try bench.jobs.get(index) otherwise panic("jobs: index out of range")) 'job'
-		spec(value) gives fixSpecTestAt(bench.shared, libraries: bench.libraries, lanes: CheckLanes.ownLane, given: bench.options, exe: numberedExecutable(bench.executables, n: try bench.serials.get(index) otherwise panic("jobs: index out of range"), suffix: executableExtension(hostTarget())), display: (try bench.files.get(value.file) otherwise panic("files: index out of range")).display, text: (try bench.files.get(value.file) otherwise panic("files: index out of range")).text, test: value.test, checkOnly: bench.checkOnly, choices: bench.choices)
-		program(path) gives fixProgramAt(path, libraries: bench.libraries, lanes: CheckLanes.ownLane, checkOnly: bench.checkOnly, options: bench.options, choices: bench.choices)
+		spec(value) gives fixSpecJob(bench, job: value, serial: try bench.serials.get(index) otherwise panic("jobs: index out of range"))
+		program(share) gives leftToOthers(fixProgramAt(share.path, libraries: bench.libraries, lanes: CheckLanes.ownLane, checkOnly: bench.checkOnly, options: bench.options, choices: bench.choices), others: share.others)
 	end 'job'
 end 'fixJob'
+
+// fixSpecJob is what the test of job comes to, whose executable is numbered serial: its edits are placed in the text that
+// this process read of its spec file.
+function fixSpecJob(bench frozen with FixBench, job FixSpecJob, serial Count) returns FixResult
+	let file = fixFileAt(bench.files, index: job.file)
+	var result = fixSpecTestAt(bench.shared, libraries: bench.libraries, lanes: CheckLanes.ownLane, given: bench.options, exe: numberedExecutable(bench.executables, n: serial, suffix: executableExtension(hostTarget())), display: file.display, text: file.text, test: job.test, checkOnly: bench.checkOnly, choices: bench.choices)
+	result.editsOf = Option.some(editedTextOf(file.text))
+	return result
+end 'fixSpecJob'
 
 // noTargetFlags is a flag for each of the compiler's targets, none set.
 function noTargetFlags() returns Flags
@@ -542,7 +613,9 @@ function fixSpecText(display String, text String, exe String, given Options, cho
 	for test in loaded.tests 'targets'
 		markFixTargets(needed, checked: checked, test: test)
 	end 'targets'
-	let shared = prepareSharedRuntimes(needed, given: given)
+	var errs = diag.ErrorList.create(0)
+	let shared = prepareSharedRuntimes(needed, given: given, errs: errs)
+	if errs.count() > 0 then return SpecFix.refused(diagnosticsText(errs, sections: SourceSections.create(0)))
 	let libraries = prepareFixLibraries(checked, programs: loaded.tests.count(), given: given)
 	var all = FixResult.new()
 	for test in loaded.tests 'tests'

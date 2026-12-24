@@ -1,0 +1,192 @@
+// A command writes a source only where the file is still the text that its edits were made from. The case of each command
+// calls its check and its write apart and saves a file of it between them.
+
+let writtenUse = "source-write"
+
+// writtenHere writes text as the file name of made, and gives its path.
+function writtenHere(made TestDirectory, name String, text String) returns String
+	let path = FilePath.joinedSpelling(made.path, name: name)
+	writeTestFile(path, text: text)
+	return path
+end 'writtenHere'
+
+// savedDuringRun saves the file at path anew, as an editor does while a command runs, and gives what it holds then.
+function savedDuringRun(path String) returns String
+	let saved = "// saved during the run\n{readText(path)}"
+	writeTestFile(path, text: saved)
+	return saved
+end 'savedDuringRun'
+
+function requireHeld(path String, want String, what String)
+	let got = readText(path)
+	if got != want then panic("{what}: {path} holds\n{got}")
+end 'requireHeld'
+
+// requireRefusedAt fails unless errs is one error, E1913 at the file at path.
+function requireRefusedAt(errs diag.ErrorList, path String, what String)
+	if errs.count() != 1 then panic("{what}: {errs.count()} errors, not one: {joinErrors(errs)}")
+	let e = errs.get(0)
+	if e.code != diag.errSourceChanged or project.absolutePath(e.file) != project.absolutePath(path) then panic("{what}: {e.format()}")
+end 'requireRefusedAt'
+
+// requireNoneWritten saves second during the run, writes writes, and fails unless that is refused at second and first, which
+// held text, and second are left as they were.
+function requireNoneWritten(writes SourceWrites, first String, text String, second String, what String)
+	if writes.count() != 2 then panic("{what} would write {writes.count()} files, not 2")
+	let saved = savedDuringRun(second)
+	var errs = diag.ErrorList.create(0)
+	if (try writtenSources(writes, errs: errs) otherwise panic("{what} writes no file")) != diagnosticsExitCode then panic("a refused {what} is no failure")
+	requireRefusedAt(errs, path: second, what: what)
+	requireHeld(first, want: text, what: "the file read first by {what}")
+	requireHeld(second, want: saved, what: "the file saved during {what}")
+end 'requireNoneWritten'
+
+// walkedHere takes in the unit of walk at index, as a run in this process does.
+function walkedHere(mutates walk W, index Count) uses W where W implements SequentialWalk
+	match consumes try walk.walkUnit(index, walking: walk.unitCount()) otherwise panic("{walk.command()} writes nothing here") 'walked'
+		done(fields) then try takeWalked(walk, index: index, fields: fields) otherwise panic("{walk.command()} writes nothing here")
+		stops(code) then panic("{walk.command()} stopped with {code}")
+	end 'walked'
+end 'walkedHere'
+
+// requireEndRefused fails unless the end of walk is a failure that leaves the file saved and the other as they were.
+function requireEndRefused(mutates walk W, saved String, savedText String, other String, otherText String) uses W where W implements SequentialWalk
+	if (try walk.finish() otherwise panic("{walk.command()} writes no file")) != diagnosticsExitCode then panic("a refused {walk.command()} is no failure")
+	requireHeld(saved, want: savedText, what: "the saved file")
+	requireHeld(other, want: otherText, what: "the file written with it")
+end 'requireEndRefused'
+
+// namedTwice are two spellings of the file at name in made.
+function namedTwice(made TestDirectory, name String) returns ast.StringList
+	var paths = ast.StringList.create(0)
+	paths.push(FilePath.joinedSpelling(made.path, name: name))
+	paths.push(FilePath.joinedSpelling(FilePath.joinedSpelling(made.path, name: "."), name: name))
+	return paths
+end 'namedTwice'
+
+// oneWrite is a write of path, whose edits were made from first.
+function oneWrite(path String, first String) returns SourceWrites
+	var writes = SourceWrites.create(0)
+	writes.push(SourceWrite.make(path.clone(), first: first.clone(), written: "written\n", said: ""))
+	return writes
+end 'oneWrite'
+
+test 'a file that can no longer be read when it is to be written is refused, and so is every file written with it'
+	var made = TestDirectory.make(writtenUse, of: "unreadable")
+	let kept = writtenHere(made, name: "kept.maxon", text: "first\n")
+	let turned = FilePath.joinedSpelling(made.path, name: "turned.maxon")
+	makeTestDirectory(turned)
+	var writes = oneWrite(kept, first: "first\n")
+	writes.append(oneWrite(turned, first: "first\n"))
+	var errs = diag.ErrorList.create(0)
+	if (try writtenSources(writes, errs: errs) otherwise panic("a file was written")) != diagnosticsExitCode then panic("a refused write is no failure")
+	table.assertEqStr(joinErrors(errs), expected: "error E1913: {turned}:1:1: '{turned}' was changed or removed, or can no longer be read, while the command ran: run the command again", label: "the refusal")
+	requireHeld(kept, want: "first\n", what: "the file written with a refused one")
+	made.ended()
+end 'a file that can no longer be read when it is to be written is refused, and so is every file written with it'
+
+test 'a file that two units of a run read as two texts is torn, whatever it holds by then'
+	var read = FirstTexts.new()
+	let slot = read.take("torn.maxon", text: "first\n")
+	if read.take("./torn.maxon", text: "first\n") != slot then panic("one file spelled two ways is two files")
+	if read.isTorn("torn.maxon") then panic("a file read twice alike is torn")
+	_ = read.take("./torn.maxon", text: "second\n")
+	if not read.isTorn("torn.maxon") then panic("a file read as two texts is not torn")
+	var errs = diag.ErrorList.create(0)
+	read.refuseTorn(errs)
+	requireRefusedAt(errs, path: "torn.maxon", what: "a torn file")
+end 'a file that two units of a run read as two texts is torn, whatever it holds by then'
+
+#if not os(Windows)
+	let linkToolDeadlineMs = 10000 as WaitDeadlineMs
+
+	// linked makes path a link to target.
+	function linked(path String, target String)
+		let ran = try Subprocess.run(Executable.name("ln"), arguments: ["-s", target.clone(), path.clone()], deadline: linkToolDeadlineMs) otherwise panic("ln cannot be started")
+		if ran.exitCode() != 0 then panic("ln -s exited {ran.exitCode()}: {ran.stderr}")
+	end 'linked'
+
+	// LinkedPrograms are two programs in the directories first and second of made, each with main as its main file, which
+	// share the module `shared`: the first holds its file, types, and the second reaches it through a link.
+	type LinkedPrograms
+		var first as String
+		var second as String
+		var types as String
+
+		static function make(made TestDirectory, main String, shared String) returns LinkedPrograms
+			let first = FilePath.joinedSpelling(made.path, name: "first")
+			let second = FilePath.joinedSpelling(made.path, name: "second")
+			let held = FilePath.joinedSpelling(first, name: "shared")
+			for dir in [first.clone(), held.clone(), second.clone()] 'directories'
+				makeTestDirectory(dir)
+			end 'directories'
+			for dir in [first.clone(), second.clone()] 'programs'
+				writeTestFile(FilePath.joinedSpelling(dir, name: "main.maxon"), text: main)
+			end 'programs'
+			let types = FilePath.joinedSpelling(held, name: "shared.maxon")
+			writeTestFile(types, text: shared)
+			linked(FilePath.joinedSpelling(second, name: "shared"), target: held)
+			return LinkedPrograms{first: first, second: second, types: types}
+		end 'make'
+
+		function roots() returns ast.StringList
+			var roots = ast.StringList.create(0)
+			roots.push(first.clone())
+			roots.push(second.clone())
+			return roots
+		end 'roots'
+	end 'LinkedPrograms'
+
+	test 'a file reached through a link is the one file'
+		var made = TestDirectory.make(writtenUse, of: "linked")
+		let kept = writtenHere(made, name: "kept.maxon", text: "first\n")
+		let link = FilePath.joinedSpelling(made.path, name: "link.maxon")
+		linked(link, target: kept)
+		var read = FirstTexts.new()
+		let slot = read.take(kept, text: "first\n")
+		if read.take(link, text: "first\n") != slot then panic("a file and a link to it are two files")
+		made.ended()
+	end 'a file reached through a link is the one file'
+#endif
+
+#if os(Linux)
+	// A sysctl of mode 0200 is listed as a file and read by no process, root's included.
+	let unreadableFile = "/proc/sys/vm/compact_memory"
+
+	// unreadableProject is a project in made of a main file and of a source that is listed and cannot be read.
+	function unreadableProject(made TestDirectory) returns String
+		_ = writtenHere(made, name: "main.maxon", text: "function main() returns ExitCode\n\tlet s = \"ab\"\n\tif s.byteLength() == 2 then return 0\n\treturn 1\nend 'main'\n")
+		linked(FilePath.joinedSpelling(made.path, name: "unread.maxon"), target: unreadableFile)
+		return made.path.clone()
+	end 'unreadableProject'
+
+	function requireRefusalCode(code ExitCode, what String)
+		if code != diagnosticsExitCode then panic("{what} stopped with {code}")
+	end 'requireRefusalCode'
+
+	// requireStopped fails unless the unit of walk at 0 ends the walk with the code of a refusal.
+	function requireStopped(mutates walk W) uses W where W implements SequentialWalk
+		match consumes try walk.walkUnit(0, walking: 1) otherwise panic("{walk.command()} writes nothing here") 'walked'
+			done(_) then panic("{walk.command()} went past a source that cannot be read")
+			stops(code) then requireRefusalCode(code, what: walk.command())
+		end 'walked'
+	end 'requireStopped'
+
+	test 'rename and qualify stop at a source of a project that cannot be read'
+		var made = TestDirectory.make(writtenUse, of: "unread-project")
+		let programs = pathsOf(unreadableProject(made))
+		var renaming = renameOf(made, programs: programs)
+		requireStopped(renaming)
+		var qualifying = QualifyWalk.make(programs, options: made.process.options(project.findHome()))
+		requireStopped(qualifying)
+		made.ended()
+	end 'rename and qualify stop at a source of a project that cannot be read'
+
+	test 'the directives of a program with a source that cannot be read are refused'
+		var made = TestDirectory.make(writtenUse, of: "unread-directives")
+		var errs = diag.ErrorList.create(0)
+		_ = readExpectation(unreadableProject(made), errs: errs)
+		if errs.count() != 1 or errs.get(0).code != diag.errSourceUnreadable then panic("an unreadable source is not the one E1904: {joinErrors(errs)}")
+		made.ended()
+	end 'the directives of a program with a source that cannot be read are refused'
+#endif

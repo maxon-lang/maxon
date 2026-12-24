@@ -125,20 +125,22 @@ end 'lintTargets'
 
 // fixForLint makes the repairs of `lint --fix` in the program at place, as fix makes them (fixProgram) for a compile with options'
 // tier: it writes each file they changed and names it with the findings they repaired there, in path order. It is the code of a
-// program that could not be read, printed, and 0 otherwise, whatever is left for the lint to report.
+// program that could not be read or of a file that could not be written over, printed, and 0 otherwise, whatever is left for
+// the lint to report.
 function fixForLint(place ProgramPlace, options Options) returns ExitCode throws ast.OutputRefusal
 	var prog as FixProgram
 	match consumes lintRead(place, options: options) 'program'
 		read(held) then prog = held
 		refused(code) then return code
 	end 'program'
+	var errs = diag.ErrorList.create(0)
+	return try writtenSources(lintRepairs(prog), errs: errs)
+end 'fixForLint'
+
+// lintRepairs are the writes of the repairs of `lint --fix` in the program prog, which lintRead read.
+function lintRepairs(consumes prog FixProgram) returns SourceWrites
+	let firsts = prog.files.clone()
 	let outcome = fixProgram(prog, libraries: noFixLibraries(), lanes: CheckLanes.everyCore, expected: Option.none, only: Option.none, choices: false)
 	printError(outcome.said)
-	for i in 0 upto outcome.files.count() 'files'
-		if not outcome.changedAt(i) then continue 'files'
-		let file = outcome.fileAt(i)
-		try ast.writeOutputText(file.path, content: file.text)
-		print("{fixedPrefix}{outcome.fixedAt(i)}{fixedMiddle}{file.path}\n")
-	end 'files'
-	return 0
-end 'fixForLint'
+	return changedWrites(firsts, outcome: outcome, lead: WrittenLead.repaired)
+end 'lintRepairs'

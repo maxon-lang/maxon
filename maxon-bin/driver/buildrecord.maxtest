@@ -1,0 +1,22 @@
+// The record is changed between the judgement and the writing down of its use, which the output's lock keeps any build from
+// doing, so that a second read would show.
+test 'an up-to-date build writes down the use of the record it judged, which it does not read again'
+	var made = TestDirectory.make("buildrecord-use", of: "test")
+	let compiler = table.Hasher.new().digest()
+	let key = table.Hasher.new().digest()
+	let plan = BuildPlan.make(FilePath.joinedSpelling(made.path, name: "out{buildRecordExtension}"), key: key.clone(), compiler: compiler.clone())
+	keepBuildRecord(plan, written: ast.StringList.create(0), inputs: RecordedInputs.create(0))
+	let judged = fileBytes(plan.record)
+	let options = made.process.options(stagedHome(made), cache: TestCache.cold)
+	let output = FilePath.joinedSpelling(made.path, name: "out")
+	let held = match consumes decision(plan.record, key: key, compiler: compiler, cacheDir: made.path, options: options, output: output) 'decided'
+		fresh(record) gives record
+		stale(why) gives panic("a record of no input and no output finds its output stale: {why.name()}")
+	end 'decided'
+	writeFileBytes(plan.record, bytes: "another record".toByteArray())
+	makeOld(plan.record, dir: made.path, age: copiedAge)
+	_ = upToDate(output, options: options, record: plan.record, held: held)
+	let written = fileBytes(plan.record)
+	made.ended()
+	if not written.equals(judged) then panic("the use written down is not of the record judged: the record was read again, and holds {String.from(written)}")
+end 'an up-to-date build writes down the use of the record it judged, which it does not read again'

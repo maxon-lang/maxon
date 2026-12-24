@@ -32,28 +32,34 @@ type TestRun implements SupervisedRun
 	var commandWord as String
 	var carried as WorkerSettings
 	// rerun are the words that run one case of the run again, pins the run's hash pins, and paths the spec files by the number
-	// that a case gives its file, which a death of the compiler on a spec test names them by.
+	// that a case gives its file, which a death of the compiler on a spec test names them by. mintable are those files as the
+	// worker read them, which it lists only for a run that writes blocks into them.
 	var rerun as StringArray
 	var pins as HashPins
 	var paths as ast.StringList
+	var mintable as project.SourceFileList
 
 	static function corpus(options CorpusOptions, consumes settings WorkerSettings) returns TestRun
 		var tally = CorpusTally.make(0, slowest: options.slowest, copies: options.copies, pins: options.pins.clone())
 		tally.compilerRerun = rerunWords(options.base.commandLine, command: commandline.corpusCommandName, dropped: [commandline.scheduledDirFlag])
 		tally.runsForeignTarget = options.target.name() != hostTarget().name()
-		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: settings, rerun: StringArray.create(0), pins: options.pins.clone(), paths: ast.StringList.create(0)}
+		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: settings, rerun: StringArray.create(0), pins: options.pins.clone(), paths: ast.StringList.create(0), mintable: project.SourceFileList.create(0)}
 	end 'corpus'
 
 	static function specs(consumes tally SpecRun, consumes settings WorkerSettings, consumes rerun StringArray, pins HashPins) returns TestRun
-		return TestRun{jobs: Jobs.create(0), unlisted: Tally.spec(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.specTestCommandName.clone(), carried: settings, rerun: rerun, pins: pins.clone(), paths: ast.StringList.create(0)}
+		return TestRun{jobs: Jobs.create(0), unlisted: Tally.spec(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.specTestCommandName.clone(), carried: settings, rerun: rerun, pins: pins.clone(), paths: ast.StringList.create(0), mintable: project.SourceFileList.create(0)}
 	end 'specs'
 
 	function command() returns String
 		return commandWord.clone()
 	end 'command'
 
+	// settings tell a worker after the first one, too, the text that the first read of the spec files the run writes blocks into,
+	// which is the text that it writes them into.
 	function settings() returns WorkerSettings
-		return carried.clone()
+		var told = carried.clone()
+		if mintable.count() > 0 then told.push(WorkerSetting.make(mintedTextsSetting.clone(), value: textsDigest(mintable)))
+		return told
 	end 'settings'
 
 	function countedCases(count Count) returns String
@@ -78,6 +84,11 @@ type TestRun implements SupervisedRun
 			paths.push(try fields.text())
 			return
 		end 'file'
+		if word == specSourceWord 'source'
+			let path = try fields.text()
+			mintable.push(project.SourceFile.make(path, text: try fields.text()))
+			return
+		end 'source'
 		if word != presentWord then throw FieldFault.unread
 		match consumes hostCapabilityNamed(try fields.word()) 'named'
 			some(capability) then ledger.notePresent(capability)
@@ -87,7 +98,7 @@ type TestRun implements SupervisedRun
 
 	function listed(mutates self, cases Count)
 		if cases != jobs.count() then panic("{commandWord}: a worker lists {jobs.count()} cases and says they are {cases}")
-		ledger = listedLedger(exchange(unlisted, value: Tally.none), cases: cases, paths: paths)
+		ledger = listedLedger(exchange(unlisted, value: Tally.none), cases: cases, mintable: mintable)
 	end 'listed'
 
 	function startCase(serial Count)
@@ -153,12 +164,12 @@ type TestRun implements SupervisedRun
 	end 'abandon'
 end 'TestRun'
 
-// listedLedger is the ledger of a run whose first worker has listed its cases, whose tally takes their results. paths are the
-// spec files that a run over spec files writes its minted blocks in.
-function listedLedger(consumes tally Tally, cases Count, paths ast.StringList) returns Ledger
+// listedLedger is the ledger of a run whose first worker has listed its cases, whose tally takes their results. mintable are
+// the spec files that a run over spec files writes its minted blocks in, as they were read.
+function listedLedger(consumes tally Tally, cases Count, mintable project.SourceFileList) returns Ledger
 	return match consumes tally 'tally'
 		corpus(value) gives Ledger.make(cases, tally: Tally.corpus(value.expecting(cases)))
-		spec(value) gives Ledger.make(cases, tally: Tally.spec(value.holdingFiles(paths)))
+		spec(value) gives Ledger.make(cases, tally: Tally.spec(value.holdingFiles(mintable)))
 		none or
 		reported gives panic("test: cases are listed twice")
 	end 'tally'

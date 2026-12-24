@@ -234,11 +234,12 @@ type Expectation
 	// deadlock is the lines of the wait-for chain that both runs of the program write after the fatal error of a deadlock
 	// (expectDeadlockPrefix).
 	var deadlock as ast.StringList
-	// files are the program's files whose directives these are, in the order they were read.
+	// files are the program's files whose directives these are, in the order they were read, and texts what was read of each.
 	var files as ast.StringList
+	var texts as ast.StringList
 
 	static function new() returns Expectation
-		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), reachesNetwork: false, modelGap: Option.none, modelled: false, modelHarness: Option.none, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
+		return Expectation{files: ast.StringList.create(0), texts: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), reachesNetwork: false, modelGap: Option.none, modelled: false, modelHarness: Option.none, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
 	end 'new'
 end 'Expectation'
 
@@ -548,7 +549,13 @@ function readExpectation(program String, mutates errs diag.ErrorList) returns Ex
 	end 'unloaded'
 	var texts = ast.StringList.create(0)
 	for file in files 'files'
-		texts.push(readText(file))
+		let text = readFirstText(file, errs: errs)
+		if not text.isSome() 'unreadable'
+			var unread = Expectation.new()
+			unread.isProject = isProject
+			return unread
+		end 'unreadable'
+		texts.push(text.unwrap())
 	end 'files'
 	return directivesOf(files, texts: texts, isProject: isProject)
 end 'readExpectation'
@@ -568,6 +575,7 @@ function directivesOf(consumes files ast.StringList, texts ast.StringList, isPro
 	expect.stdout = String.from(stdout)
 	expect.stdin = String.from(stdin)
 	expect.files = files
+	expect.texts = texts.clone()
 	return expect
 end 'directivesOf'
 
@@ -1369,7 +1377,9 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 	let selected = selectedJobs(jobs, serials: told.serials)
 	// A run that compares builds compiles both on the shared library, which lays an executable out otherwise than a compile of
 	// the library does.
-	let shared = runtimeSwitched(options, cacheDir: "", sharesLibrary: options.comparesDebugInfo, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: false)
+	var errs = diag.ErrorList.create(0)
+	let shared = runtimeSwitched(options, cacheDir: "", sharesLibrary: options.comparesDebugInfo, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: false, errs: errs)
+	if errs.count() > 0 then return report(errs)
 	var corpus = options.clone()
 	let runScratch = try corpusScratch(options)
 	corpus.takeRunner(shared, dir: runScratch.directory)
@@ -1383,9 +1393,13 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 	// A worker runs from the run's own copy of the compiler, which nothing writes while the run goes on.
 	if holdsBuildCase(selected) then corpus.compiler = Option.some(checkout.runningImage().path.clone())
 	var sanitized = SharedRuntime.none(options.base.scratches)
-	if options.sanitizes or holdsFreeLog(selected) then sanitized = runtimeSwitched(options, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: true)
+	if options.sanitizes or holdsFreeLog(selected) then sanitized = runtimeSwitched(options, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: true, errs: errs)
 	var runtimes = RunRuntimes.make(shared, host: SharedRuntime.none(options.base.scratches), traced: SharedRuntime.none(options.base.scratches), sanitized: sanitized, sanitizedTraced: SharedRuntime.none(options.base.scratches))
-	if options.comparesDebugInfo then runtimes.described = describedRuntime(corpus)
+	if options.comparesDebugInfo then runtimes.described = describedRuntime(corpus, errs: errs)
+	if errs.count() > 0 'unprepared'
+		_ = runScratch.finish()
+		return report(errs)
+	end 'unprepared'
 	let reports = corpusReports(selected)
 	return runJobs(runtimes, jobs: selected, files: SpecFiles.create(0), corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, reports: reports, tally: Tally.reported)
 end 'runSelected'
@@ -1436,6 +1450,11 @@ end 'prepareSharedRuntime'
 // compiled for the programs checked to tier, whose lint reads its effect facts, and again for each module of staging that has
 // files of tests, for the programs staged there (SharedRuntime.staged).
 function prepareCachedRuntime(target ast.Target, cacheDir String, sharesLibrary bool, verifies bool, tier diag.CodeTier, staging ast.StringList, switches ast.RuntimeSwitches, given Options) returns SharedRuntime
+	return preparedRuntime(cachedRuntimeOptions(target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, verifies: verifies, tier: tier, switches: switches, given: given), staging: staging)
+end 'prepareCachedRuntime'
+
+// cachedRuntimeOptions are the options of the runtime that prepareCachedRuntime prepares.
+function cachedRuntimeOptions(target ast.Target, cacheDir String, sharesLibrary bool, verifies bool, tier diag.CodeTier, switches ast.RuntimeSwitches, given Options) returns Options
 	var options = testOptions(given)
 	options.target = target.clone()
 	options.runtimeSwitches = switches.clone()
@@ -1443,10 +1462,11 @@ function prepareCachedRuntime(target ast.Target, cacheDir String, sharesLibrary 
 	options.verifyIr = verifies
 	options.checkedTier = tier
 	if cacheDir != "" then takeCache(options, dir: cacheDir, compiler: compilerIdentity())
-	return preparedRuntime(options, staging: staging)
-end 'prepareCachedRuntime'
+	return options
+end 'cachedRuntimeOptions'
 
-// preparedRuntime is the runtime that options ask for (SharedRuntime.prepare), which panics when it does not compile.
+// preparedRuntime is the runtime that options ask for (SharedRuntime.prepare), for a test of the compiler: it panics when the
+// runtime does not compile. A command takes the errors instead, which a runtime file changed under it makes.
 function preparedRuntime(options Options, staging ast.StringList, keepsTyping bool = false) returns SharedRuntime
 	var errs = diag.ErrorList.create(0)
 	let shared = SharedRuntime.prepare(options, staging: staging, errs: errs, keepsTyping: keepsTyping)
@@ -1456,24 +1476,25 @@ end 'preparedRuntime'
 
 // describedRuntime is the runtime and the library compiled with debug info, for the second builds of
 // commandline.compareDebugInfoFlag: compiled once, so that each of those builds compiles the program's own modules alone.
-function describedRuntime(corpus CorpusOptions) returns SharedRuntime
+function describedRuntime(corpus CorpusOptions, mutates errs diag.ErrorList) returns SharedRuntime
 	var options = testOptions(corpus.base)
 	options.target = corpus.target.clone()
 	options.runtimeSwitches = corpus.runtimeSwitches.clone()
 	options.verifyIr = corpus.verifiesIr
 	options.sharesLibrary = true
 	options.debugInfo = true
-	return preparedRuntime(options, staging: ast.StringList.create(0))
+	return SharedRuntime.prepare(options, staging: ast.StringList.create(0), errs: errs)
 end 'describedRuntime'
 
 // runtimeSwitched is a runtime of the run's target prepared as prepareCachedRuntime prepares one, on the run's switches with
 // the trace of --async-trace where traces says and the sanitizer's checks where sanitizes does: the run's shared runtime and
 // its twins (RunRuntimes).
-function runtimeSwitched(corpus CorpusOptions, cacheDir String, sharesLibrary bool, tier diag.CodeTier, staging ast.StringList, traces bool, sanitizes bool) returns SharedRuntime
+function runtimeSwitched(corpus CorpusOptions, cacheDir String, sharesLibrary bool, tier diag.CodeTier, staging ast.StringList, traces bool, sanitizes bool, mutates errs diag.ErrorList) returns SharedRuntime
 	var switches = corpus.runtimeSwitches.clone()
 	switches.tracesAsync = switches.tracesAsync or traces
 	switches.sanitizes = sanitizes
-	return prepareCachedRuntime(corpus.target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, verifies: corpus.verifiesIr, tier: tier, staging: staging, switches: switches, given: corpus.base)
+	let options = cachedRuntimeOptions(corpus.target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, verifies: corpus.verifiesIr, tier: tier, switches: switches, given: corpus.base)
+	return SharedRuntime.prepare(options, staging: staging, errs: errs)
 end 'runtimeSwitched'
 
 // testOptions are the options every program a runner builds and runs itself is compiled with (Options.buildsToRun): the

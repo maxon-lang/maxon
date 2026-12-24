@@ -1,20 +1,58 @@
-// moveExpectedError rewrites the expect-error directive of program, a file or a project directory, from old to replacement, in
-// the first of its files that holds it (Expectation.files).
-function moveExpectedError(program String, files ast.StringList, old String, replacement String) throws ast.OutputRefusal
-	for i in 0 upto files.count() 'files'
-		let text = readText(files.get(i))
-		let found = findDirectiveLine(text, line: old)
-		if found.isSome() 'found'
-			let at = found.unwrap()
-			let stop = try at + old.byteLength() otherwise panic("test: {files.get(i)} is too long")
-			let moved = "{text.sliceBytes(0, endPos: at)}{replacement}{text.sliceBytes(stop, endPos: text.byteLength())}"
-			try ast.writeOutputText(files.get(i), content: moved)
-			print("moved  {files.get(i)}: {old} -> {replacement}\n")
-			return
-		end 'found'
-	end 'files'
-	panic("test: no file of {program} holds '{expectErrorPrefix} {old}'")
-end 'moveExpectedError'
+// MovedFile is a file of a program as its directives were read, with the expect-error directives that --update-positions moves
+// in it.
+type MovedFile
+	var path as String
+	var first as String
+	var text as String
+	// said is what is said of the moves once they are written, empty for a file with none.
+	var said as String
+
+	static function make(consumes path String, first String) returns MovedFile
+		return MovedFile{path: path, first: first.clone(), text: first.clone(), said: ""}
+	end 'make'
+end 'MovedFile'
+
+typealias MovedFiles = Array with MovedFile
+
+// MovedDirectives are the files of a program whose directives --update-positions moves, which are written together once every
+// one is moved.
+type MovedDirectives
+	var files as MovedFiles
+
+	static function of(expect Expectation) returns MovedDirectives
+		var files = MovedFiles.create(0)
+		for i in 0 upto expect.files.count() 'files'
+			files.push(MovedFile.make(expect.files.get(i).clone(), first: try expect.texts.get(i) otherwise panic("test: a program's file has no text")))
+		end 'files'
+		return MovedDirectives{files: files}
+	end 'of'
+
+	// move rewrites the expect-error directive of program, a file or a project directory, from old to replacement, in the
+	// first of its files that holds it (Expectation.files).
+	function move(mutates self, program String, old String, replacement String)
+		for i in 0 upto files.count() 'files'
+			var file = files.get(i).clone()
+			let found = findDirectiveLine(file.text, line: old)
+			if found.isSome() 'found'
+				let at = found.unwrap()
+				let stop = try at + old.byteLength() otherwise panic("test: {file.path} is too long")
+				file.text = "{file.text.sliceBytes(0, endPos: at)}{replacement}{file.text.sliceBytes(stop, endPos: file.text.byteLength())}"
+				file.said = "{file.said}moved  {file.path}: {old} -> {replacement}\n"
+				files.set(i, value: file)
+				return
+			end 'found'
+		end 'files'
+		panic("test: no file of {program} holds '{expectErrorPrefix} {old}'")
+	end 'move'
+
+	function writes() returns SourceWrites
+		var moved = SourceWrites.create(0)
+		for file in files 'files'
+			if file.said != "" then moved.push(SourceWrite.make(file.path.clone(), first: file.first.clone(), written: file.text.clone(), said: file.said.clone()))
+		end 'files'
+		return moved
+	end 'writes'
+end 'MovedDirectives'
 
 // Match the whole directive. A shorter one may be the prefix of a message pin.
 function findDirectiveLine(text String, line String) returns Option with Count

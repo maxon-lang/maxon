@@ -27,3 +27,19 @@ test 'the JSON report of dupescan holds each group with its places and substitut
 	let second = try doc.arrayAt(changed, index: 1) otherwise panic("dupescan: the substitution has no second text")
 	if doc.get(second).stringValue != "500" then panic("dupescan: the substitution's second text is not 500")
 end 'the JSON report of dupescan holds each group with its places and substitutions'
+
+test 'dupescan and waitscan refuse a file that is removed between the listing and its read'
+	var made = TestDirectory.make("scan-read", of: "removed")
+	_ = writtenHere(made, name: "kept.maxon", text: "function f()\nend 'f'\n")
+	let gone = writtenHere(made, name: "gone.maxon", text: "function g()\nend 'g'\n")
+	var files = ast.StringList.create(0)
+	if not collectSourceFilesOf(pathsOf(made.path), kinds: SourceKinds.code, files: files) then panic("the files cannot be listed")
+	try File.delete(try FilePath.from(gone) otherwise panic("{gone} is not a path")) otherwise panic("{gone} cannot be removed")
+	var errs = diag.ErrorList.create(0)
+	_ = readListed(files, errs: errs)
+	if errs.count() != 1 then panic("{errs.count()} errors for the one removed file")
+	if errs.get(0).code != diag.errSourceUnreadable then panic("{errs.get(0).format()}")
+	if dupescanFiles(DupescanFlags.new(), files: files) != diagnosticsExitCode then panic("dupescan of a removed file is no failure")
+	if waitscanFiles(files, json: false) != diagnosticsExitCode then panic("waitscan of a removed file is no failure")
+	made.ended()
+end 'dupescan and waitscan refuse a file that is removed between the listing and its read'

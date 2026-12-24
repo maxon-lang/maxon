@@ -532,7 +532,9 @@ test 'a case is built with debug info where the stderr block of the run s target
 	requireDescribes(made, shared: shared, name: "calls-of-another-target", directives: "", blocks: "{none}{hostBlock(other, text: statedPanic)}", wanted: false)
 	requireDescribes(made, shared: shared, name: "no-calls-of-the-host", directives: "", blocks: "{calls}{hostBlock(hostTarget().name(), text: statedLine)}", wanted: false)
 	requireDescribes(made, shared: shared, name: "directed", directives: "<!-- DebugInfo -->\n", blocks: "", wanted: true)
-	let sanitized = runtimeSwitched(CorpusOptions.new(made.process.options(project.findHome())), cacheDir: shared.cacheDir, sharesLibrary: false, tier: diag.CodeTier.lint, staging: ast.StringList.create(0), traces: false, sanitizes: true)
+	var errs = diag.ErrorList.create(0)
+	let sanitized = runtimeSwitched(CorpusOptions.new(made.process.options(project.findHome())), cacheDir: shared.cacheDir, sharesLibrary: false, tier: diag.CodeTier.lint, staging: ast.StringList.create(0), traces: false, sanitizes: true, errs: errs)
+	if errs.count() > 0 then panic("the sanitized runtime does not compile: {joinErrors(errs)}")
 	requireDescribes(made, shared: sanitized, name: "sanitized-twin", directives: "", blocks: calls, wanted: false)
 	made.ended()
 end 'a case is built with debug info where the stderr block of the run s target states calls, or it says DebugInfo'
@@ -603,3 +605,88 @@ test 'a run that only compiles leaves neither the executable of a case nor its s
 	if existsAt(exe) or existsAt(mxdbg.sidecarPathOf(exe)) then panic("spec: a run that only compiles leaves the executable or its sidecar")
 	made.ended()
 end 'a run that only compiles leaves neither the executable of a case nor its sidecar'
+
+let mintedSpecText = "let a\n"
+
+// mintingRun is a run that mints into the spec files at paths, as it read them, the edit of each of which writes var over its let.
+function mintingRun(paths ast.StringList) returns SpecRun
+	var options = SpecOptions.new()
+	options.updatesErrors = true
+	var tally = SpecRun.make(options, before: PassedRows.create(0), listPath: "", includesManual: false, slowest: 0, host: hostTarget().name(), honours: RunHonours.nothing())
+	var file = 0 as Count
+	for path in paths 'files'
+		tally.mintable.push(project.SourceFile.make(path.clone(), text: mintedSpecText))
+		var edits = syntax.Edits.create(0)
+		edits.push(syntax.Edit.make(0, until: 3, replacement: "var"))
+		tally.minted.push(SpecMint.make(file, edits: edits))
+		file = table.successor(file)
+	end 'files'
+	return tally
+end 'mintingRun'
+
+test 'a run that mints writes none of its spec files where one is saved after it was read'
+	var made = TestDirectory.make("spec-mint", of: "saved")
+	let first = writtenHere(made, name: "first.md", text: mintedSpecText)
+	let second = writtenHere(made, name: "second.md", text: mintedSpecText)
+	var paths = ast.StringList.create(0)
+	paths.push(first.clone())
+	paths.push(second.clone())
+	let tally = mintingRun(paths)
+	let saved = savedDuringRun(second)
+	var errs = diag.ErrorList.create(0)
+	try writeMints(tally, errs: errs) otherwise panic("the run writes no file")
+	requireRefusedAt(errs, path: second, what: "minting")
+	if (try finishSpecs(tally, deaths: CompilerDeaths.none()) otherwise panic("the run writes no file")) != diagnosticsExitCode then panic("a refused mint is no failure")
+	requireHeld(second, want: saved, what: "the saved spec file")
+	requireHeld(first, want: mintedSpecText, what: "the spec file minted with it")
+	made.ended()
+end 'a run that mints writes none of its spec files where one is saved after it was read'
+
+let halfWrittenRuntime = "function half(\n"
+
+// halfRuntimeOptions are the options of a run whose runtime is a directory of made with one file, saved half-written.
+function halfRuntimeOptions(made TestDirectory) returns Options
+	let runtime = made.madeBelow(project.runtimeDirName)
+	_ = writtenHere(made, name: "{project.runtimeDirName}/half.maxon", text: halfWrittenRuntime)
+	var options = made.process.options(project.findHome(), cache: TestCache.cold)
+	options.home.runtime = Option.some(runtime)
+	return options
+end 'halfRuntimeOptions'
+
+let unpreparedSpecText = "# Held\n\n## Tests\n\n<!-- test: holds -->\n```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n```exitcode\n0\n```\n"
+
+test 'a runtime that does not compile ends a run of fix or of the spec tests with its errors and no panic'
+	var made = TestDirectory.make("unprepared-runtime", of: "half")
+	let spec = writtenHere(made, name: "held.md", text: unpreparedSpecText)
+	let options = halfRuntimeOptions(made)
+	let refused = match consumes fixSpecText("held.md", text: unpreparedSpecText, exe: FilePath.joinedSpelling(made.path, name: "held"), given: options.clone(), choices: false) 'fix'
+		refused(reason) gives reason
+		fixed(_) panic("fix fixed the tests on a runtime that does not compile")
+	end 'fix'
+	if not refused.contains("half.maxon") then panic("fix is refused for another reason: {refused}")
+	var paths = ast.StringList.create(0)
+	paths.push(spec.clone())
+	if (try runFixes(paths, checkOnly: true, options: options.clone(), choices: false) otherwise panic("fix writes nothing here")) != diagnosticsExitCode then panic("fix on a runtime that does not compile is no failure")
+	if (try runSpecs(spec, options: SpecOptions.new(), compiling: CorpusOptions.new(options), width: RunWidth.of(1, executables: 1)) otherwise panic("the run writes nothing here")) != diagnosticsExitCode then panic("the spec tests on a runtime that does not compile do not fail")
+	made.ended()
+end 'a runtime that does not compile ends a run of fix or of the spec tests with its errors and no panic'
+
+// firstRead is a spec file as a worker read it.
+function firstRead(text String) returns project.SourceFileList
+	var files = project.SourceFileList.create(0)
+	files.push(project.SourceFile.make("blocks.md", text: text.clone()))
+	return files
+end 'firstRead'
+
+test 'a later worker of a run that writes blocks refuses a spec file that it reads as another text than the first'
+	var run = TestRun.specs(unwrittenRun(SpecOptions.new(), before: PassedRows.create(0), host: hostTarget().name()), settings: WorkerSettings.create(0), rerun: StringArray.create(0), pins: HashPins.forRun())
+	var fields = FieldWriter.new()
+	fields.text("blocks.md")
+	fields.text("first\n")
+	var reader = FieldReader.make(fields.fields.clone())
+	try run.takeReport(specSourceWord, fields: reader) otherwise panic("a listed spec file is not taken in")
+	var told = WorkerSelection.new()
+	told.settings = run.settings()
+	if readsOtherTexts(told, mintable: firstRead("first\n")) then panic("the text the first worker read is another one")
+	if not readsOtherTexts(told, mintable: firstRead("second\n")) then panic("another text is the one the first worker read")
+end 'a later worker of a run that writes blocks refuses a spec file that it reads as another text than the first'

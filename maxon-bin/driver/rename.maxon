@@ -878,7 +878,7 @@ end 'moduleSites'
 // is renamed once, and how many places could not be placed.
 type Renamer
 	var rules as RenameRules
-	var slots as FileSlots
+	var read as FirstTexts
 	var edits as RenameEditLists
 	var index as EditSlotLists
 	var missed as Count
@@ -887,16 +887,26 @@ type Renamer
 	var options as Options
 
 	static function new(consumes rules RenameRules, consumes options Options) returns Renamer
-		return Renamer{options: options, rules: rules, slots: FileSlots.new(), edits: RenameEditLists.create(0), index: EditSlotLists.create(0), missed: 0 as Count}
+		return Renamer{options: options, rules: rules, read: FirstTexts.new(), edits: RenameEditLists.create(0), index: EditSlotLists.create(0), missed: 0 as Count}
 	end 'new'
 
-	// store keeps the edit of a file; an edit at the offset of an earlier one replaces it.
-	function store(mutates self, file String, edit RenameEdit)
-		let slot = slots.slotOf(file)
-		if slot == edits.count() 'fresh'
+	// slotOf is the slot of file, whose edits are made from text.
+	function slotOf(mutates self, file String, text String) returns Count
+		let slot = read.take(file, text: text)
+		self.holdEdits()
+		return slot
+	end 'slotOf'
+
+	// holdEdits gives each file of read its list of edits.
+	function holdEdits(mutates self)
+		while edits.count() < read.count() 'fresh'
 			edits.push(RenameEdits.create(0))
 			index.push(EditSlots.new())
 		end 'fresh'
+	end 'holdEdits'
+
+	// store keeps the edit of the file of slot; an edit at the offset of an earlier one replaces it.
+	function store(mutates self, slot Count, edit RenameEdit)
 		let held = (try index.get(slot) otherwise panic("index: index out of range")).copied(edit.begin)
 		if held.isSome() 'again'
 			try edits.get(slot).set(held.unwrap(), value: edit.clone()) otherwise panic("edits: index out of range")
@@ -913,9 +923,8 @@ type Renamer
 	// writeFields writes what the check of a unit found: the places it missed and the edits of each file.
 	function writeFields(mutates fields FieldWriter)
 		fields.count(missed)
-		fields.count(slots.files.count())
-		for slot in 0 upto slots.files.count() 'files'
-			fields.text(slots.files.get(slot))
+		read.writeFields(fields)
+		for slot in 0 upto read.count() 'files'
 			let held = self.editAt(slot)
 			fields.count(held.count())
 			for edit in held 'edits'
@@ -927,20 +936,19 @@ type Renamer
 	// take takes in what was written by writeFields of the check of a unit.
 	function take(mutates self, mutates fields FieldReader) throws FieldFault
 		missed = offsetBy(missed, by: try fields.count())
-		let files = try fields.count()
-		for _ in 0 upto files 'files'
-			let file = try fields.text()
+		let taken = try read.takeFields(fields)
+		self.holdEdits()
+		for slot in taken 'files'
 			let held = try fields.count()
 			for _ in 0 upto held 'edits'
-				self.store(file, edit: try parsedRenameEdit(fields))
+				self.store(slot, edit: try parsedRenameEdit(fields))
 			end 'edits'
 		end 'files'
 	end 'take'
 end 'Renamer'
 
-// report lists a place that was not renamed.
-function reportMissed(file String, at Count, name String)
-	let src = readText(file)
+// report lists a place of file, whose text is src, that was not renamed.
+function reportMissed(file String, src String, at Count, name String)
 	var line = 1 as Count
 	var lineStart = 0 as Count
 	for i in 0 upto at 'lines'
@@ -981,10 +989,20 @@ function movedEdit(e RenameEdit, segment Segment) returns RenameEdit
 	return moved
 end 'movedEdit'
 
+// placeAmong is the place of file among the files that were read.
+function placeAmong(files project.SourceFileList, file String) returns Count
+	for place in 0 upto files.count() 'files'
+		if files.get(place).path == file then return place
+	end 'files'
+	panic("rename: a site in {file}, which was not read")
+end 'placeAmong'
+
 // notePlaces keeps the edits of the sites that the checked program has, and lists the places that could not be placed.
-// segments, when it has any, map the one file the program is back to the files it was made of. A site in a file that the
-// root of the program does not let a command change (project.mayChangeFile) is neither kept nor listed.
-function notePlaces(mutates r Renamer, sites RenameSites, segments Segments, mapped bool, root String)
+// segments, when it has any, map the one file the program is back to the files it was made of, each of which the command was
+// given. read are the files that the sites are placed in, with the text each was read as. A site of a program that was not
+// mapped, in a file that its root does not let a command change (project.mayChangeFile), is neither kept nor listed.
+function notePlaces(mutates r Renamer, sites RenameSites, segments Segments, mapped bool, read project.SourceFileList, root String)
+	var slots = noSlotsTaken(read.count())
 	for i in 0 upto sites.count() 'sites'
 		var file = sites.get(i).file.clone()
 		var edit = sites.get(i).edit.clone()
@@ -994,43 +1012,60 @@ function notePlaces(mutates r Renamer, sites RenameSites, segments Segments, map
 			let segment = (try segments.get(found.unwrap()) otherwise panic("segments: index out of range")).clone()
 			file = segment.file.clone()
 			edit = movedEdit(edit, segment: segment)
-		end 'map'
-		if not project.mayChangeFile(root, path: file) then continue 'sites'
+		end 'map' else if not project.mayChangeFile(root, path: file) 'kept'
+			continue 'sites'
+		end 'kept'
+		let place = placeAmong(read, file: file)
 		if sites.get(i).missed != "" 'missed'
-			reportMissed(file, at: edit.begin, name: sites.get(i).missed)
+			reportMissed(file, src: (try read.get(place) otherwise panic("rename: a file past the last")).text, at: edit.begin, name: sites.get(i).missed)
 			r.missed = table.successor(r.missed)
 			continue 'sites'
 		end 'missed'
-		r.store(file, edit: edit)
+		var slot = (try slots.get(place) otherwise panic("rename: a file past the last")).clone()
+		if not slot.isSome() 'first'
+			slot = Option.some(r.slotOf(file, text: (try read.get(place) otherwise panic("rename: a file past the last")).text))
+			try slots.set(place, value: slot.clone()) otherwise panic("rename: a file past the last")
+		end 'first'
+		r.store(slot.clone().unwrap(), edit: edit)
 	end 'sites'
 end 'notePlaces'
 
-// textOfModule reads the files of a module; the file named virtualFile has the text virtualText instead of the disk's.
-function textOfModule(m ast.Module, virtualFile String, virtualText String) returns ModuleText
+// textOfModule is the files of a module with the text that its parse read of each.
+function textOfModule(m ast.Module) returns ModuleText
 	var text = ModuleText.new()
 	for i in 0 upto m.files.count() 'files'
 		text.spans.push(m.files.get(i).clone())
-		if virtualFile != "" and m.files.get(i).path == virtualFile 'virtual'
-			text.texts.push(virtualText.clone())
-		end 'virtual' else 'disk'
-			text.texts.push(readText(m.files.get(i).path))
-		end 'disk'
+		text.texts.push(parsedText(m, file: i))
 	end 'files'
 	return text
 end 'textOfModule'
 
+// filesOfModule are the files of a module with the text that its parse read of each.
+function filesOfModule(m ast.Module) returns project.SourceFileList
+	var files = project.SourceFileList.create(0)
+	for i in 0 upto m.files.count() 'files'
+		files.push(project.SourceFile.make(m.files.get(i).path.clone(), text: parsedText(m, file: i)))
+	end 'files'
+	return files
+end 'filesOfModule'
+
 // checkProgram compiles the program with options as far as it goes and notes the edits of what it resolved. virtualText, when
-// the file is the one of a case, is the source that stands in for it; a file of tests named as path is read in the project at
-// testsRoot.
-function checkProgram(mutates r Renamer, path String, virtualText String, segments Segments, mapped bool, testsRoot Option with String, options Options)
+// the file is the one of a case, is the source that stands in for it, and madeOf the files it was made of; a file of tests
+// named as path is read in the project at testsRoot. It is the code the command stops with where a source of the program
+// cannot be read, which is printed, or 0.
+function checkProgram(mutates r Renamer, path String, virtualText String, segments Segments, mapped bool, madeOf project.SourceFileList, testsRoot Option with String, options Options) returns ExitCode
 	var errs = diag.ErrorList.create(0)
 	var p = ast.Project.new("", home: options.home.clone(), target: options.target.clone())
 	if mapped 'case'
 		let memory = project.discoverSourceInto(p, path: path, text: virtualText, errs: errs)
 		_ = frontEndDiscovered(p, memory: memory, options: options, errs: errs)
 	end 'case' else 'program'
-		if not frontEndOfProject(p, rootPath: path, testsRoot: testsRoot, options: options, errs: errs) then return
+		if not frontEndOfProject(p, rootPath: path, testsRoot: testsRoot, options: options, errs: errs) 'unloaded'
+			if holdsUnreadable(errs) then return report(errs)
+			return 0
+		end 'unloaded'
 	end 'program'
+	if holdsUnreadable(errs) then return report(errs)
 	let rootIdx = ast.modIndex(p.rootModule)
 	for m in 0 upto p.moduleCount() 'modules'
 		if p.moduleAt(m).tier.isLibrary or not p.moduleAt(m).tier.sharesLayer(p.moduleAt(rootIdx).tier) then continue 'modules'
@@ -1038,11 +1073,11 @@ function checkProgram(mutates r Renamer, path String, virtualText String, segmen
 		for i in 0 upto r.rules.count() 'rules'
 			rules.push(r.rules.get(i).clone())
 		end 'rules'
-		var virtualFile = ""
-		if mapped then virtualFile = path.clone()
-		let s = Scan.make(m, text: textOfModule(p.moduleAt(m), virtualFile: virtualFile, virtualText: virtualText), rules: rules)
-		notePlaces(r, sites: moduleSites(p, s: s), segments: segments, mapped: mapped, root: p.root)
+		let s = Scan.make(m, text: textOfModule(p.moduleAt(m)), rules: rules)
+		let read = madeOf.clone() if mapped else filesOfModule(p.moduleAt(m))
+		notePlaces(r, sites: moduleSites(p, s: s), segments: segments, mapped: mapped, read: read, root: p.root)
 	end 'modules'
+	return 0
 end 'checkProgram'
 
 // splitCases is where each case of a file of cases is in its text, as the offsets of its first and its end, or the whole text
@@ -1087,38 +1122,45 @@ end 'caseText'
 // there, or 0.
 function renameWhole(mutates r Renamer, path String) returns ExitCode
 	if not project.isDirectoryPath(path) and refusesUnreadable(path) then return diagnosticsExitCode
-	match consumes placedPathOf(path, options: r.options) 'placed'
-		found(place) then checkProgram(r, path: place.path, virtualText: "", segments: Segments.create(0), mapped: false, testsRoot: place.testsRoot, options: place.settled(r.options))
-		refused(refusal) then return printRefusal(refusal)
+	return match consumes placedPathOf(path, options: r.options) 'placed'
+		found(place) gives checkProgram(r, path: place.path, virtualText: "", segments: Segments.create(0), mapped: false, madeOf: project.SourceFileList.create(0), testsRoot: place.testsRoot, options: place.settled(r.options))
+		refused(refusal) gives printRefusal(refusal)
 	end 'placed'
-	return 0
 end 'renameWhole'
 
-// renameCase checks the case of the file of cases at path that piece is, after the preludes, and is as renameWhole.
-function renameCase(mutates r Renamer, path String, piece ArgSpan, preludes StringArray) returns ExitCode
-	if refusesUnreadable(path) then return diagnosticsExitCode
-	let text = readText(path)
+// renameCase checks the case that piece is of the file of cases file, after the preludes, and notes its edits. It is the code
+// of checkProgram.
+function renameCase(mutates r Renamer, file project.SourceFile, piece ArgSpan, preludes project.SourceFileList) returns ExitCode
 	var head = ""
 	var segments = Segments.create(0)
-	for i in 0 upto preludes.count() 'preludes'
-		if refusesUnreadable(preludes.get(i)) then return diagnosticsExitCode
-		let prelude = readText(preludes.get(i))
-		segments.push(Segment.make(preludes.get(i).clone(), begin: head.byteLength(), length: prelude.byteLength(), origin: 0))
-		head = "{head}{prelude}\n"
+	for prelude in preludes 'preludes'
+		segments.push(Segment.make(prelude.path.clone(), begin: head.byteLength(), length: prelude.text.byteLength(), origin: 0))
+		head = "{head}{prelude.text}\n"
 	end 'preludes'
-	let source = "{head}{text.sliceBytes(piece.begin, endPos: piece.until)}"
-	segments.push(Segment.make(path.clone(), begin: head.byteLength(), length: try piece.until - piece.begin otherwise panic("rename: a case that ends before it starts"), origin: piece.begin))
-	checkProgram(r, path: caseFileName, virtualText: source, segments: segments, mapped: true, testsRoot: Option.none, options: r.options.clone())
-	return 0
+	let source = "{head}{file.text.sliceBytes(piece.begin, endPos: piece.until)}"
+	segments.push(Segment.make(file.path.clone(), begin: head.byteLength(), length: try piece.until - piece.begin otherwise panic("rename: a case that ends before it starts"), origin: piece.begin))
+	var madeOf = preludes.clone()
+	madeOf.push(file.clone())
+	return checkProgram(r, path: caseFileName, virtualText: source, segments: segments, mapped: true, madeOf: madeOf, testsRoot: Option.none, options: r.options.clone())
 end 'renameCase'
+
+// CasePiece is a case of a file of cases: the file, by its place among those the walk read, and where the case is in its text.
+type CasePiece
+	var file as Count
+	var span as ArgSpan
+
+	static function make(file Count, consumes span ArgSpan) returns CasePiece
+		return CasePiece{file: file, span: span}
+	end 'make'
+end 'CasePiece'
 
 // RenameUnit is what rename takes at a time: the program at path, or the case of the file of cases at path that piece is.
 type RenameUnit
 	var path as String
 	var name as String
-	var piece as Option with ArgSpan
+	var piece as Option with CasePiece
 
-	static function make(consumes path String, consumes name String, consumes piece Option with ArgSpan) returns RenameUnit
+	static function make(consumes path String, consumes name String, consumes piece Option with CasePiece) returns RenameUnit
 		return RenameUnit{path: path, name: name, piece: piece}
 	end 'make'
 end 'RenameUnit'
@@ -1145,9 +1187,13 @@ type RenameWalk implements SequentialWalk
 	var options as Options
 	var units as RenameUnits
 	var renamer as Renamer
+	// preludeFiles and caseFiles are the preludes and the files of cases as the listing read them, which the cases are cut
+	// from and placed in.
+	var preludeFiles as project.SourceFileList
+	var caseFiles as project.SourceFileList
 
 	static function make(rules RenameRules, preludes StringArray, programs ast.StringList, options Options) returns RenameWalk
-		return RenameWalk{rules: rules.clone(), preludes: preludes.clone(), programs: programs.clone(), options: options.clone(), units: RenameUnits.create(0), renamer: Renamer.new(rules.clone(), options: options.clone())}
+		return RenameWalk{rules: rules.clone(), preludes: preludes.clone(), programs: programs.clone(), options: options.clone(), units: RenameUnits.create(0), renamer: Renamer.new(rules.clone(), options: options.clone()), preludeFiles: project.SourceFileList.create(0), caseFiles: project.SourceFileList.create(0)}
 	end 'make'
 
 	function command() returns String
@@ -1155,6 +1201,9 @@ type RenameWalk implements SequentialWalk
 	end 'command'
 
 	function list(mutates self) returns Option with ExitCode
+		var errs = diag.ErrorList.create(0)
+		preludeFiles = readListed(preludes, errs: errs)
+		if errs.count() > 0 then return Option.some(report(errs))
 		for path in programs 'programs'
 			let cases = caseText(path, preludes: preludes)
 			if not cases.isSome() 'whole'
@@ -1162,8 +1211,10 @@ type RenameWalk implements SequentialWalk
 				continue 'programs'
 			end 'whole'
 			let text = cases.unwrap()
+			let file = caseFiles.count()
+			caseFiles.push(project.SourceFile.make(path.clone(), text: text.clone()))
 			for piece in splitCases(text) 'each'
-				units.push(RenameUnit.make(path.clone(), name: renameCaseName(path, text: text, piece: piece), piece: Option.some(piece.clone())))
+				units.push(RenameUnit.make(path.clone(), name: renameCaseName(path, text: text, piece: piece), piece: Option.some(CasePiece.make(file, span: piece.clone()))))
 			end 'each'
 		end 'programs'
 		return Option.none
@@ -1201,7 +1252,7 @@ type RenameWalk implements SequentialWalk
 		var one = Renamer.new(rules.clone(), options: options.clone())
 		var code = 0 as ExitCode
 		match self.unitAt(index).piece 'piece'
-			some(piece) then code = renameCase(one, path: self.operand(index), piece: piece, preludes: preludes)
+			some(piece) then code = renameCase(one, file: try caseFiles.get(piece.file) otherwise panic("rename: a case of no file"), piece: piece.span, preludes: preludeFiles)
 			none then code = renameWhole(one, path: self.operand(index))
 		end 'piece'
 		if code != 0 then return UnitWalked.stops(code)
@@ -1218,16 +1269,24 @@ type RenameWalk implements SequentialWalk
 		return
 	end 'failUnit'
 
-	function finish(mutates self) returns ExitCode throws ast.OutputRefusal
-		var changed = 0 as Count
-		for entry in renamer.slots.byPath() 'files'
-			let text = readText(entry.file)
+	// writeRenamed writes the files that the rules rename something in, and is how many it wrote.
+	function writeRenamed(mutates self, mutates errs diag.ErrorList) returns Count throws ast.OutputRefusal
+		renamer.read.refuseTorn(errs)
+		var writes = SourceWrites.create(0)
+		for entry in renamer.read.slots.byPath() 'files'
+			if renamer.read.isTorn(entry.file) then continue 'files'
+			let text = renamer.read.textAt(entry.slot)
 			let out = renderEdits(text, edits: renamer.editAt(entry.slot))
-			if out != text 'differs'
-				try ast.writeOutputText(entry.file, content: out)
-				changed = table.successor(changed)
-			end 'differs'
+			if out != text then writes.push(SourceWrite.make(entry.file.clone(), first: text.clone(), written: out, said: ""))
 		end 'files'
+		try writeSources(writes, errs: errs)
+		return writes.count()
+	end 'writeRenamed'
+
+	function finish(mutates self) returns ExitCode throws ast.OutputRefusal
+		var errs = diag.ErrorList.create(0)
+		let changed = try self.writeRenamed(errs)
+		if errs.count() > 0 then return report(errs)
 		print("renamed in {counted(changed, one: "file", many: "files")}; {counted(renamer.missed, one: "place was not checked and is", many: "places were not checked and are")} listed above\n")
 		return 0
 	end 'finish'
@@ -1282,8 +1341,13 @@ end 'renderEdits'
 
 // readRuleFile adds the rules that the file holds, one to a line, to ruleTexts.
 function readRuleFile(path String, mutates ruleTexts ast.StringList) returns bool
-	if refusesUnreadable(path) then return false
-	let lines = readText(path).split(newlineText)
+	var errs = diag.ErrorList.create(0)
+	let text = readFirstText(path, errs: errs)
+	if not text.isSome() 'unreadable'
+		_ = report(errs)
+		return false
+	end 'unreadable'
+	let lines = text.unwrap().split(newlineText)
 	for i in 0 upto lines.count() 'lines'
 		let line = trimSpace(lines.get(i))
 		if line != "" then ruleTexts.push(line.clone())

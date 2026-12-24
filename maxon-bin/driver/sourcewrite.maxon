@@ -1,0 +1,245 @@
+// A command that changes a source writes it here, and only where the file is still the text that its edits were made from.
+
+// SourceWrite is a source that a command writes: the text its edits were made from, what they make of it, and what the command
+// says once it is written.
+type SourceWrite
+	var path as String
+	var first as String
+	var written as String
+	var said as String
+
+	static function make(consumes path String, consumes first String, consumes written String, consumes said String) returns SourceWrite
+		return SourceWrite{path: path, first: first, written: written, said: said}
+	end 'make'
+end 'SourceWrite'
+
+typealias SourceWrites = Array with SourceWrite
+
+// writeSources is the one write of a source that a command read before. Every file of writes is compared with the text its
+// edits were made from before the first is written, and errs names each that is no longer that. Where errs holds a refusal, of
+// this call or of the command before it, no file is written. A save between the comparison of a file and its write is not seen,
+// which for a file written late is the time that the writes before it take.
+function writeSources(writes SourceWrites, mutates errs diag.ErrorList) throws ast.OutputRefusal
+	for write in writes 'compare'
+		match consumes project.readAgain(write.path, first: project.FirstReading.text(write.first.clone())) 'again'
+			same(_) then continue 'compare'
+			changed or
+			gone then project.pushChangedSource(errs, path: write.path)
+		end 'again'
+	end 'compare'
+	if errs.count() > 0 then return
+	for write in oneWriteAPlace(writes) 'write'
+		try ast.writeOutputText(write.path, content: write.written)
+		print(write.said)
+	end 'write'
+end 'writeSources'
+
+// oneWriteAPlace is writes with one write of each file, however the writes of it spell its path. Two that would leave the file
+// with different texts are of a command that keeps a file's edits by its spelling, which would lose those of one of them.
+function oneWriteAPlace(writes SourceWrites) returns SourceWrites
+	var places = FileSlots.new()
+	var kept = SourceWrites.create(0)
+	for write in writes 'writes'
+		let slot = places.slotOf(write.path)
+		if slot == kept.count() 'first'
+			kept.push(write.clone())
+		end 'first' else if (try kept.get(slot) otherwise panic("driver: a place with no write")).written != write.written 'two'
+			panic("driver: two writes of one file give it two texts")
+		end 'two'
+	end 'writes'
+	return kept
+end 'oneWriteAPlace'
+
+// writtenSources is writeSources for a command that ends where a file is refused: the code of the refusals, printed, or 0.
+function writtenSources(writes SourceWrites, mutates errs diag.ErrorList) returns ExitCode throws ast.OutputRefusal
+	try writeSources(writes, errs: errs)
+	return report(errs)
+end 'writtenSources'
+
+// wroteSources is writeSources for a command that goes on past a refusal, which is printed: whether the files were written.
+function wroteSources(writes SourceWrites) returns bool throws ast.OutputRefusal
+	var errs = diag.ErrorList.create(0)
+	return (try writtenSources(writes, errs: errs)) == 0
+end 'wroteSources'
+
+// readFirstText is the first read of the source at path by a command, refused in errs where it cannot be read.
+function readFirstText(path String, mutates errs diag.ErrorList) returns Option with String
+	let text = project.readTextFile(path)
+	if not text.isSome() then project.pushUnreadableSource(errs, path: path)
+	return text
+end 'readFirstText'
+
+// holdsUnreadable is whether errs, which a load or a check of a program filled, says that a source of it cannot be read: a
+// command that writes sources says so and stops, since what it did find is of part of the program.
+function holdsUnreadable(errs diag.ErrorList) returns bool
+	for e in errs 'errors'
+		if e.code == diag.errSourceUnreadable then return true
+	end 'errors'
+	return false
+end 'holdsUnreadable'
+
+// readListed are the files that a walk listed, each with its text, for a command that reads every one before it says anything
+// of them; one that cannot be read by now is refused in errs.
+function readListed(files ast.StringList, mutates errs diag.ErrorList) returns project.SourceFileList
+	var held = project.SourceFileList.create(0)
+	for path in files 'files'
+		let text = readFirstText(path, errs: errs)
+		if text.isSome() then held.push(project.SourceFile.make(path.clone(), text: text.unwrap()))
+	end 'files'
+	return held
+end 'readListed'
+
+// parsedText is the text that the parse of the module m read of its file at index file, which the module's offsets are in.
+function parsedText(m ast.Module, file Count) returns String
+	let span = m.fileAt(file)
+	return m.tree.text.sliceBytes(span.start as Count, endPos: span.endOff as Count).clone()
+end 'parsedText'
+
+// FileSlots are the files that a command found something to write in, in the order it found them, each with its slot: its place
+// in this list and in each list that the command keeps by file beside it, which grows by one for each file met first. A file is
+// one place (project.Places), however it is spelled and through whatever link, and keeps the first spelling.
+type FileSlots
+	var files as ast.StringList
+	var spelled as table.StringMap with Count
+	var placed as table.StringMap with Count
+	var places as project.Places
+
+	static function new() returns FileSlots
+		return FileSlots{files: ast.StringList.create(0), spelled: table.StringMap.new(), placed: table.StringMap.new(), places: project.Places.new()}
+	end 'new'
+
+	// keyOf is what tells the place that file names from another.
+	function keyOf(mutates self, file String) returns String
+		return FilePath.canonicalForCompare(places.identityOf(project.absolutePath(file)))
+	end 'keyOf'
+
+	// slotOf is the slot of file: a file met first takes the next one, the count of the files before it.
+	function slotOf(mutates self, file String) returns Count
+		if spelled.has(file) then return try spelled.get(file) otherwise panic("driver: a file that was met has no slot")
+		let place = self.keyOf(file)
+		var slot = files.count()
+		if placed.has(place) 'met'
+			slot = try placed.get(place) otherwise panic("driver: a place that was met has no slot")
+		end 'met' else 'first'
+			files.push(file.clone())
+			placed.insert(place, value: slot)
+		end 'first'
+		spelled.insert(file.clone(), value: slot)
+		return slot
+	end 'slotOf'
+
+	// takes is whether file is met first, and takes its slot then.
+	function takes(mutates self, file String) returns bool
+		let met = files.count()
+		return self.slotOf(file) == met
+	end 'takes'
+
+	// find is the slot of file, or nothing for a file that was not met.
+	function find(mutates self, file String) returns Option with Count
+		if spelled.has(file) then return Option.some(try spelled.get(file) otherwise panic("driver: a file that was met has no slot"))
+		let place = self.keyOf(file)
+		if placed.has(place) then return Option.some(try placed.get(place) otherwise panic("driver: a place that was met has no slot"))
+		return Option.none
+	end 'find'
+
+	// byPath is the files with their slots in the order of their paths, the order the files are written in.
+	function byPath() returns FileSlotList
+		var names = files.clone()
+		names.sort()
+		var slots = FileSlotList.create(0)
+		for name in names 'names'
+			slots.push(FileSlot.make(name.clone(), slot: try spelled.get(name) otherwise panic("driver: a file that was met has no slot")))
+		end 'names'
+		return slots
+	end 'byPath'
+end 'FileSlots'
+
+type FileSlot
+	var file as String
+	var slot as Count
+
+	static function make(consumes file String, slot Count) returns FileSlot
+		return FileSlot{file: file, slot: slot}
+	end 'make'
+end 'FileSlot'
+
+typealias FileSlotList = Array with FileSlot
+
+// TakenSlots is the slot that each file of a list of them has taken, none for one that no edit is of yet: a command takes a
+// file's slot once, however many of its places it edits.
+typealias TakenSlots = Array with Option with Count
+
+function noSlotsTaken(files Count) returns TakenSlots
+	var taken = TakenSlots.create(0)
+	for _ in 0 upto files 'files'
+		taken.push(Option.none)
+	end 'files'
+	return taken
+end 'noSlotsTaken'
+
+// FirstTexts are the files that a command makes edits in, each with the text it was read as first. A run of several units may
+// read one file in more than one of them, and where two read it differently the edits of one are of another text: the file is
+// torn, and no edit of it is right.
+type FirstTexts
+	var slots as FileSlots
+	var texts as ast.StringList
+	var torn as FileSlots
+
+	static function new() returns FirstTexts
+		return FirstTexts{slots: FileSlots.new(), texts: ast.StringList.create(0), torn: FileSlots.new()}
+	end 'new'
+
+	// take is the slot of file, edits of which are made from text.
+	function take(mutates self, file String, text String) returns Count
+		let slot = slots.slotOf(file)
+		if slot == texts.count() 'first'
+			texts.push(text.clone())
+		end 'first' else if self.textAt(slot) != text 'other'
+			_ = torn.slotOf(file)
+		end 'other'
+		return slot
+	end 'take'
+
+	function count() returns Count
+		return texts.count()
+	end 'count'
+
+	function fileAt(slot Count) returns borrowed String
+		return try slots.files.get(slot) otherwise panic("FirstTexts.slots: an index past the end")
+	end 'fileAt'
+
+	function textAt(slot Count) returns borrowed String
+		return try texts.get(slot) otherwise panic("FirstTexts.texts: an index past the end")
+	end 'textAt'
+
+	function isTorn(mutates self, file String) returns bool
+		return torn.find(file).isSome()
+	end 'isTorn'
+
+	// writeFields writes the files and their texts, which takeFields takes in from the report of a unit.
+	function writeFields(mutates fields FieldWriter)
+		fields.count(texts.count())
+		for slot in 0 upto texts.count() 'files'
+			fields.text(self.fileAt(slot))
+			fields.text(self.textAt(slot))
+		end 'files'
+	end 'writeFields'
+
+	// takeFields takes each file of a report as take does, and gives their slots in the order they were written.
+	function takeFields(mutates self, mutates fields FieldReader) returns project.CountList throws FieldFault
+		var taken = project.CountList.create(0)
+		let files = try fields.count()
+		for _ in 0 upto files 'files'
+			let file = try fields.text()
+			taken.push(self.take(file, text: try fields.text()))
+		end 'files'
+		return taken
+	end 'takeFields'
+
+	// refuseTorn names each torn file in errs, so that writeSources writes none.
+	function refuseTorn(mutates errs diag.ErrorList)
+		for path in torn.files 'torn'
+			project.pushChangedSource(errs, path: path)
+		end 'torn'
+	end 'refuseTorn'
+end 'FirstTexts'

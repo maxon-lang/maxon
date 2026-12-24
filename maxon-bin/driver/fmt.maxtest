@@ -1,0 +1,68 @@
+let unlaidSource = "let    a=1\n"
+
+let formatUse = "format-write"
+
+function pathsOf(path String) returns ast.StringList
+	var paths = ast.StringList.create(0)
+	paths.push(path.clone())
+	return paths
+end 'pathsOf'
+
+test 'fmt writes none of its files where one is saved or removed after it was read'
+	for removed in [false, true] 'fates'
+		var made = TestDirectory.make(formatUse, of: "removed-{removed}")
+		let first = writtenHere(made, name: "first.maxon", text: unlaidSource)
+		let second = writtenHere(made, name: "second.maxon", text: unlaidSource)
+		var files = ast.StringList.create(0)
+		if not collectSourceFilesOf(pathsOf(made.path), kinds: SourceKinds.laidOut, files: files) then panic("fmt cannot list its files")
+		var errs = diag.ErrorList.create(0)
+		let plan = formatPlan(pathsOf(made.path), files: files, check: false, errs: errs)
+		if plan.writes.count() != 2 then panic("fmt would write {plan.writes.count()} files, not 2")
+		var saved = ""
+		if removed 'gone'
+			try File.delete(try FilePath.from(second) otherwise panic("{second} is not a path")) otherwise panic("{second} cannot be removed")
+		end 'gone' else 'edited'
+			saved = savedDuringRun(second)
+		end 'edited'
+		if (try writtenSources(plan.writes, errs: errs) otherwise panic("fmt writes no file")) != diagnosticsExitCode then panic("a refused fmt is no failure")
+		requireRefusedAt(errs, path: second, what: "fmt")
+		requireHeld(first, want: unlaidSource, what: "the file fmt read first")
+		if removed 'stayed'
+			if File.exists(try FilePath.from(second) otherwise panic("{second} is not a path")) then panic("fmt made the removed file again")
+		end 'stayed' else 'kept'
+			requireHeld(second, want: saved, what: "the saved file")
+		end 'kept'
+		made.ended()
+	end 'fates'
+end 'fmt writes none of its files where one is saved or removed after it was read'
+
+test 'fmt refuses a file that is gone before it is read, and writes none'
+	var made = TestDirectory.make(formatUse, of: "unread")
+	let present = writtenHere(made, name: "present.maxon", text: unlaidSource)
+	let missing = FilePath.joinedSpelling(made.path, name: "missing.maxon")
+	var files = pathsOf(present)
+	files.push(missing.clone())
+	var errs = diag.ErrorList.create(0)
+	let plan = formatPlan(pathsOf(made.path), files: files, check: false, errs: errs)
+	if (try writtenSources(plan.writes, errs: errs) otherwise panic("fmt writes no file")) != diagnosticsExitCode then panic("a source that cannot be read is no failure")
+	if errs.count() != 1 then panic("{errs.count()} errors: {joinErrors(errs)}")
+	let e = errs.get(0)
+	if e.code != diag.errSourceUnreadable then panic("{e.format()}")
+	requireHeld(present, want: unlaidSource, what: "the file beside the missing one")
+	made.ended()
+end 'fmt refuses a file that is gone before it is read, and writes none'
+
+#if not os(Windows)
+	test 'fmt fails a file that does not parse which a link names, beside the directory that holds it'
+		var made = TestDirectory.make("fmt-write", of: "named-link")
+		let directory = FilePath.joinedSpelling(made.path, name: "sources")
+		makeTestDirectory(directory)
+		let broken = writtenBelow(directory, name: "broken.maxon", text: "function (\n")
+		let link = FilePath.joinedSpelling(made.path, name: "link.maxon")
+		linked(link, target: broken)
+		var paths = pathsOf(directory)
+		paths.push(link)
+		if (try formatFiles(paths, check: false) otherwise panic("fmt writes no file")) != diagnosticsExitCode then panic("fmt passed over a file that was named")
+		made.ended()
+	end 'fmt fails a file that does not parse which a link names, beside the directory that holds it'
+#endif

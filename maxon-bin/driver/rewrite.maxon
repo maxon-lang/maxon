@@ -103,46 +103,73 @@ function renameKeyword(rename Rename, paths ast.StringList) returns ExitCode thr
 		end 'reserved'
 	end 'words'
 	var files = ast.StringList.create(0)
-	if not collectNamedFiles(paths, kinds: SourceKinds.laidOut, files: files) then return diagnosticsExitCode
-	var renamed = 0 as Count
-	var changedFiles = 0 as Count
-	var skipped = 0 as Count
-	for i in 0 upto files.count() 'files'
-		let file = files.get(i).clone()
-		let text = readText(file)
+	if not collectEachOnce(paths, kinds: SourceKinds.laidOut, takesNamed: true, files: files) then return diagnosticsExitCode
+	var errs = diag.ErrorList.create(0)
+	let plan = keywordPlan(rename, files: files, errs: errs)
+	let code = try writtenSources(plan.writes, errs: errs)
+	if code != 0 then return code
+	print("renamed {counted(plan.edits, one: "use", many: "uses")} of '{rename.old}' in {counted(plan.files, one: "file", many: "files")}; {counted(plan.skipped, one: "file or Markdown code span", many: "files or Markdown code spans")} that may hold it could not be lexed\n")
+	return 0
+end 'renameKeyword'
+
+// RewritePlan is what a rewrite of files, each by its own text, makes of them: the writes, how many files and places it
+// changes, and what it could not read as source.
+type RewritePlan
+	var writes as SourceWrites
+	var edits as Count
+	var files as Count
+	var skipped as Count
+
+	static function new() returns RewritePlan
+		return RewritePlan{writes: SourceWrites.create(0), edits: 0, files: 0, skipped: 0}
+	end 'new'
+
+	// change counts a file in which count places change.
+	function change(mutates self, count Count)
+		edits = try edits + count otherwise panic("rewrite: more edits than memory")
+		files = table.successor(files)
+	end 'change'
+end 'RewritePlan'
+
+// keywordPlan is the rename of the keyword in files; one that cannot be read is refused in errs.
+function keywordPlan(rename Rename, files ast.StringList, mutates errs diag.ErrorList) returns RewritePlan
+	var plan = RewritePlan.new()
+	for file in files 'files'
+		let read = readFirstText(file, errs: errs)
+		if not read.isSome() then continue 'files'
+		let text = read.unwrap()
 		var edits = syntax.Edits.create(0)
 		if file.endsWith(project.markdownExtension) 'markdown'
 			let found = syntax.markdownKeywordEdits(file, text: text, old: rename.old, replacement: rename.replacement)
 			if found.refused > 0 'refused'
 				print("skipped  {found.refused} {markdownSkipText} {found.firstRefusalAt(0).format()}\n")
-				skipped = try skipped + found.refused otherwise panic("rewrite: more skips than memory")
+				plan.skipped = try plan.skipped + found.refused otherwise panic("rewrite: more skips than memory")
 			end 'refused'
 			edits = found.edits.clone()
 		end 'markdown' else 'maxon'
-			var errs = diag.ErrorList.create(0)
+			var unlexed = diag.ErrorList.create(0)
 			var failed = false
 			try 'lex'
-				edits = syntax.keywordEdits(syntax.sourceOf(text.clone(), path: file), old: rename.old, replacement: rename.replacement, errs: errs)
+				edits = syntax.keywordEdits(syntax.sourceOf(text.clone(), path: file), old: rename.old, replacement: rename.replacement, errs: unlexed)
 			end 'lex' otherwise 'refused'
 				failed = true
 			end 'refused'
 			if failed 'unlexed'
 				// A file the lexer refuses, such as a test of a lexer error, matters only if it may hold the keyword.
 				if text.contains(rename.old) 'holds'
-					print("skipped  {(try errs.get(0) otherwise panic("errs: index out of range")).format()}\n")
-					skipped = table.successor(skipped)
+					print("skipped  {(try unlexed.get(0) otherwise panic("errs: index out of range")).format()}\n")
+					plan.skipped = table.successor(plan.skipped)
 				end 'holds'
 				continue 'files'
 			end 'unlexed'
 		end 'maxon'
 		if edits.count() == 0 then continue 'files'
-		try ast.writeOutputText(file, content: syntax.applyEdits(text, edits: edits))
-		renamed = try renamed + edits.count() otherwise panic("rewrite: more edits than memory")
-		changedFiles = table.successor(changedFiles)
+		let written = syntax.applyEdits(text, edits: edits)
+		plan.writes.push(SourceWrite.make(file.clone(), first: text, written: written, said: ""))
+		plan.change(edits.count())
 	end 'files'
-	print("renamed {counted(renamed, one: "use", many: "uses")} of '{rename.old}' in {counted(changedFiles, one: "file", many: "files")}; {counted(skipped, one: "file or Markdown code span", many: "files or Markdown code spans")} that may hold it could not be lexed\n")
-	return 0
-end 'renameKeyword'
+	return plan
+end 'keywordPlan'
 
 // singleLineIfEditsOfFile is the edits that write as single-line ifs the block ifs of the file, whose text is text, that say the
 // same in that form (syntax.singleLineIfEdits, and for a Markdown document its Maxon blocks). A file or a block that does not
@@ -175,21 +202,30 @@ end 'singleLineIfEditsOfFile'
 // text of the fuzz lanes). A bracket that does not close on its line, or nothing after it, leaves the line as it is.
 function rewriteAttributes(paths ast.StringList) returns ExitCode throws ast.OutputRefusal
 	var files = ast.StringList.create(0)
-	if not collectNamedFiles(paths, kinds: SourceKinds.laidOut, files: files) then return diagnosticsExitCode
-	var moved = 0 as Count
-	var changedFiles = 0 as Count
+	if not collectEachOnce(paths, kinds: SourceKinds.laidOut, takesNamed: true, files: files) then return diagnosticsExitCode
+	var errs = diag.ErrorList.create(0)
+	let plan = attributesPlan(files, errs: errs)
+	let code = try writtenSources(plan.writes, errs: errs)
+	if code != 0 then return code
+	print("moved {counted(plan.edits, one: "attribute to a line of its own", many: "attributes to lines of their own")} in {counted(plan.files, one: "file", many: "files")}\n")
+	return 0
+end 'rewriteAttributes'
+
+// attributesPlan is the move of the attributes of files; one that cannot be read is refused in errs.
+function attributesPlan(files ast.StringList, mutates errs diag.ErrorList) returns RewritePlan
+	var plan = RewritePlan.new()
 	for file in files 'files'
-		let text = readText(file)
+		let read = readFirstText(file, errs: errs)
+		if not read.isSome() then continue 'files'
+		let text = read.unwrap()
 		var count as Count
 		let written = attributesOnOwnLines(text, count: count)
 		if count == 0 then continue 'files'
-		moved = try moved + count otherwise panic("rewrite: more edits than memory")
-		changedFiles = table.successor(changedFiles)
-		try ast.writeOutputText(file, content: written)
+		plan.writes.push(SourceWrite.make(file.clone(), first: text, written: written, said: ""))
+		plan.change(count)
 	end 'files'
-	print("moved {counted(moved, one: "attribute to a line of its own", many: "attributes to lines of their own")} in {counted(changedFiles, one: "file", many: "files")}\n")
-	return 0
-end 'rewriteAttributes'
+	return plan
+end 'attributesPlan'
 
 // rewriteClauses is `rewrite --clauses`: in the Maxon text of every kind under the paths and of any other file a path names
 // itself (syntax.writeClauses), it writes a service's end and a message's policy as clauses of the declaration's line, a
@@ -197,26 +233,48 @@ end 'rewriteAttributes'
 // name an old form.
 function rewriteClauses(paths ast.StringList) returns ExitCode throws ast.OutputRefusal
 	var files = ast.StringList.create(0)
-	if not collectNamedFiles(paths, kinds: SourceKinds.converted, files: files) then return diagnosticsExitCode
-	var written = syntax.ClauseCounts.new()
-	var changedFiles = 0 as Count
-	var left = 0 as Count
-	for file in files 'files'
-		let text = readText(file)
-		let converted = syntax.writeClauses(text, markdown: holdsMarkdown(file))
-		if converted.text != text 'changed'
-			try ast.writeOutputText(file, content: converted.text)
-			written.add(converted.counts.clone())
-			changedFiles = table.successor(changedFiles)
-		end 'changed'
-		for place in converted.left 'left'
-			print("left  {file}:{place.line}: {place.what}\n")
-			left = table.successor(left)
-		end 'left'
-	end 'files'
-	print("wrote {counted(written.stopPolicies, one: "stop policy", many: "stop policies")}, {counted(written.backlogPolicies, one: "backlog policy", many: "backlog policies")}, {counted(written.workerSettings, one: "worker setting", many: "worker settings")} and {counted(written.renamedPolicies, one: "use", many: "uses")} of the new policy name in {counted(changedFiles, one: "file", many: "files")}; {counted(left, one: "line that names an old form is", many: "lines that name an old form are")} listed above\n")
+	if not collectEachOnce(paths, kinds: SourceKinds.converted, takesNamed: true, files: files) then return diagnosticsExitCode
+	var errs = diag.ErrorList.create(0)
+	let plan = clausesPlan(files, errs: errs)
+	let code = try writtenSources(plan.writes, errs: errs)
+	if code != 0 then return code
+	for line in plan.left 'left'
+		print("left  {line}\n")
+	end 'left'
+	let written = plan.counts.clone()
+	print("wrote {counted(written.stopPolicies, one: "stop policy", many: "stop policies")}, {counted(written.backlogPolicies, one: "backlog policy", many: "backlog policies")}, {counted(written.workerSettings, one: "worker setting", many: "worker settings")} and {counted(written.renamedPolicies, one: "use", many: "uses")} of the new policy name in {counted(plan.writes.count(), one: "file", many: "files")}; {counted(plan.left.count(), one: "line that names an old form is", many: "lines that name an old form are")} listed above\n")
 	return 0
 end 'rewriteClauses'
+
+// ClausesPlan is what `rewrite --clauses` makes of its files: the writes, what they write of each form, and the lines that
+// still name an old one.
+type ClausesPlan
+	var writes as SourceWrites
+	var counts as syntax.ClauseCounts
+	var left as ast.StringList
+
+	static function new() returns ClausesPlan
+		return ClausesPlan{writes: SourceWrites.create(0), counts: syntax.ClauseCounts.new(), left: ast.StringList.create(0)}
+	end 'new'
+end 'ClausesPlan'
+
+// clausesPlan writes the clauses of files; one that cannot be read is refused in errs.
+function clausesPlan(files ast.StringList, mutates errs diag.ErrorList) returns ClausesPlan
+	var plan = ClausesPlan.new()
+	for file in files 'files'
+		let read = readFirstText(file, errs: errs)
+		if not read.isSome() then continue 'files'
+		let text = read.unwrap()
+		let converted = syntax.writeClauses(text, markdown: holdsMarkdown(file))
+		for place in converted.left 'left'
+			plan.left.push("{file}:{place.line}: {place.what}")
+		end 'left'
+		if converted.text == text then continue 'files'
+		plan.counts.add(converted.counts.clone())
+		plan.writes.push(SourceWrite.make(file.clone(), first: text, written: converted.text.clone(), said: ""))
+	end 'files'
+	return plan
+end 'clausesPlan'
 
 // holdsMarkdown is whether the file at path is a Markdown document, a `.fix` case and its result among them.
 function holdsMarkdown(path String) returns bool
@@ -226,25 +284,6 @@ function holdsMarkdown(path String) returns bool
 	end 'endings'
 	return name.endsWith(project.markdownExtension) or name.endsWith(markdownJsxExtension)
 end 'holdsMarkdown'
-
-// collectNamedFiles is the files of the kinds under the directories of paths, and any other file a path names itself (the
-// program text of the fuzz lanes), or false, having said so, where a path cannot be read or a directory listed.
-function collectNamedFiles(paths ast.StringList, kinds SourceKinds, mutates files ast.StringList) returns bool
-	for path in paths 'roots'
-		if refusesUnreadable(path) then return false
-		if project.isDirectoryPath(path) 'directory'
-			var errs = diag.ErrorList.create(0)
-			collectSourceFiles(path, kinds: kinds, files: files, errs: errs)
-			if errs.count() > 0 'unlisted'
-				_ = report(errs)
-				return false
-			end 'unlisted'
-		end 'directory' else 'file'
-			files.push(path.clone())
-		end 'file'
-	end 'roots'
-	return true
-end 'collectNamedFiles'
 
 // attributesOnOwnLines is text with each line that starts with an attribute in brackets and goes on after it written as two:
 // the attribute with its operand after a space, then the rest at the same indentation; count is how many it wrote.
@@ -343,31 +382,41 @@ end 'unparsedText'
 function rewriteSingleLineIfs(paths ast.StringList, check bool) returns ExitCode throws ast.OutputRefusal
 	var files = ast.StringList.create(0)
 	if not collectSourceFilesOf(paths, kinds: SourceKinds.laidOut, files: files) then return diagnosticsExitCode
-	var rewritten = 0 as Count
-	var changedFiles = 0 as Count
-	var skipped = 0 as Count
+	var errs = diag.ErrorList.create(0)
+	let plan = singleLineIfPlan(files, check: check, errs: errs)
+	let code = try writtenSources(plan.writes, errs: errs)
+	if code != 0 then return code
+	if check 'checked'
+		print("{counted(plan.edits, one: "block if", many: "block ifs")} in {counted(plan.files, one: "file", many: "files")} would be written as single-line ifs; {unparsedText(plan.skipped)}\n")
+		if plan.edits > 0 then return diagnosticsExitCode
+		return 0
+	end 'checked'
+	print("wrote {counted(plan.edits, one: "if as a single-line if", many: "ifs as single-line ifs")} in {counted(plan.files, one: "file", many: "files")}; {unparsedText(plan.skipped)}\n")
+	return 0
+end 'rewriteSingleLineIfs'
+
+// singleLineIfPlan is the single-line ifs of files, of which check names the block ifs and writes none; a file that cannot
+// be read is refused in errs.
+function singleLineIfPlan(files ast.StringList, check bool, mutates errs diag.ErrorList) returns RewritePlan
+	var plan = RewritePlan.new()
 	for file in files 'files'
-		let text = readText(file)
-		let edits = singleLineIfEditsOfFile(file, text: text, skipped: skipped)
+		let read = readFirstText(file, errs: errs)
+		if not read.isSome() then continue 'files'
+		let text = read.unwrap()
+		let edits = singleLineIfEditsOfFile(file, text: text, skipped: plan.skipped)
 		if edits.count() == 0 then continue 'files'
-		rewritten = try rewritten + edits.count() otherwise panic("rewrite: more edits than memory")
-		changedFiles = table.successor(changedFiles)
+		plan.change(edits.count())
 		if check 'listed'
 			for edit in edits 'lines'
 				print("block if  {file}:{lineAtOffset(text, offset: edit.begin)}\n")
 			end 'lines'
 			continue 'files'
 		end 'listed'
-		try ast.writeOutputText(file, content: syntax.applyEdits(text, edits: edits))
+		let written = syntax.applyEdits(text, edits: edits)
+		plan.writes.push(SourceWrite.make(file.clone(), first: text, written: written, said: ""))
 	end 'files'
-	if check 'checked'
-		print("{counted(rewritten, one: "block if", many: "block ifs")} in {counted(changedFiles, one: "file", many: "files")} would be written as single-line ifs; {unparsedText(skipped)}\n")
-		if rewritten > 0 then return diagnosticsExitCode
-		return 0
-	end 'checked'
-	print("wrote {counted(rewritten, one: "if as a single-line if", many: "ifs as single-line ifs")} in {counted(changedFiles, one: "file", many: "files")}; {unparsedText(skipped)}\n")
-	return 0
-end 'rewriteSingleLineIfs'
+	return plan
+end 'singleLineIfPlan'
 
 // typeKeyword and serviceKeyword are the words that open the header of a type and of a service, and spawnKeyword is what a
 // program that holds a spawn says.
@@ -409,11 +458,6 @@ type ServiceTarget
 	static function make(consumes file String, offset Count, headerEnd Count, consumes clause String, consumes name String) returns ServiceTarget
 		return ServiceTarget{file: file, offset: offset, headerEnd: headerEnd, clause: clause, name: name}
 	end 'make'
-
-	// key tells one header from another.
-	function key() returns String
-		return "{file}:{offset}"
-	end 'key'
 end 'ServiceTarget'
 
 typealias ServiceTargets = Array with ServiceTarget
@@ -431,10 +475,12 @@ end 'ServiceNote'
 
 typealias ServiceNotes = Array with ServiceNote
 
-// ServiceRewrite is what the spawns of the programs have found: the types they start that are still declared with `type`, what
-// there is to say of them, and the programs that were refused. That of one program is taken into that of the run (take).
+// ServiceRewrite is what the spawns of the programs have found: the types they start that are still declared with `type`, the
+// files they are declared in, what there is to say of them, and the programs that were refused. That of one program is taken
+// into that of the run (take).
 type ServiceRewrite
 	var targets as ServiceTargets
+	var read as FirstTexts
 	var known as table.StringMap with Count
 	var notes as ServiceNotes
 	var reported as table.StringMap with Count
@@ -443,7 +489,7 @@ type ServiceRewrite
 	var refused as RefusedPrograms
 
 	static function new() returns ServiceRewrite
-		return ServiceRewrite{targets: ServiceTargets.create(0), known: table.StringMap.new(), notes: ServiceNotes.create(0), reported: table.StringMap.new(), unresolved: 0 as Count, programs: 0 as Count, refused: RefusedPrograms.new()}
+		return ServiceRewrite{targets: ServiceTargets.create(0), read: FirstTexts.new(), known: table.StringMap.new(), notes: ServiceNotes.create(0), reported: table.StringMap.new(), unresolved: 0 as Count, programs: 0 as Count, refused: RefusedPrograms.new()}
 	end 'new'
 
 	// say prints a note: what is not edited at a place once, however many spawns start the type.
@@ -461,18 +507,29 @@ type ServiceRewrite
 		notes.push(ServiceNote.make(false, place: place.clone(), text: text.clone()))
 	end 'noteNotEdited'
 
-	// noteTarget takes the header of a type that a spawn starts.
-	function noteTarget(mutates self, consumes target ServiceTarget)
-		let key = target.key()
+	// noteTarget takes the header of a type that a spawn starts, in a file that was read as text.
+	function noteTarget(mutates self, consumes target ServiceTarget, text String)
+		_ = read.take(target.file, text: text)
+		self.keepTarget(target)
+	end 'noteTarget'
+
+	// keepTarget keeps a header once, however its file is spelled; read holds that file.
+	function keepTarget(mutates self, consumes target ServiceTarget)
+		let slot = match consumes read.slots.find(target.file) 'file'
+			some(at) gives at
+			none panic("rewrite: a header in a file that was not read")
+		end 'file'
+		let key = "{slot}:{target.offset}"
 		if known.has(key) then return
 		known.insert(key, value: targets.count())
 		targets.push(target)
-	end 'noteTarget'
+	end 'keepTarget'
 
 	function writeFields(mutates fields FieldWriter)
 		fields.count(programs)
 		fields.count(unresolved)
 		fields.count(refused.count)
+		read.writeFields(fields)
 		fields.count(targets.count())
 		for target in targets 'targets'
 			fields.text(target.file)
@@ -494,13 +551,14 @@ type ServiceRewrite
 		programs = offsetBy(programs, by: try fields.count())
 		unresolved = offsetBy(unresolved, by: try fields.count())
 		refused.count = offsetBy(refused.count, by: try fields.count())
+		_ = try read.takeFields(fields)
 		let found = try fields.count()
 		for _ in 0 upto found 'targets'
 			let file = try fields.text()
 			let offset = try fields.count()
 			let headerEnd = try fields.count()
 			let clause = try fields.text()
-			self.noteTarget(ServiceTarget.make(file, offset: offset, headerEnd: headerEnd, clause: clause, name: try fields.text()))
+			self.keepTarget(ServiceTarget.make(file, offset: offset, headerEnd: headerEnd, clause: clause, name: try fields.text()))
 		end 'targets'
 		let told = try fields.count()
 		for _ in 0 upto told 'notes'
@@ -529,25 +587,34 @@ function headerWordBefore(text String, nameAt Count) returns Option with Count
 	return Option.some(begin)
 end 'headerWordBefore'
 
+// ServiceHeader is the header of a type that a spawn starts, with the text of its file.
+type ServiceHeader
+	var target as ServiceTarget
+	var text as String
+
+	static function make(consumes target ServiceTarget, consumes text String) returns ServiceHeader
+		return ServiceHeader{target: target, text: text}
+	end 'make'
+end 'ServiceHeader'
+
 // headerOf is the header of the type that td of a module declares, or nothing where the module's text does not say `type`
 // before its name.
-function headerOf(m ast.Module, td ast.TypeDecl, name String) returns Option with ServiceTarget
+function headerOf(m ast.Module, td ast.TypeDecl, name String) returns Option with ServiceHeader
 	let nameAt = m.tree.reportStartOf(td.id)
-	var file = ""
-	var start = 0 as diag.U32
-	for span in m.files 'files'
-		if span.start <= nameAt 'inside'
-			file = span.path.clone()
-			start = span.start
-		end 'inside'
+	var holding = Option.none as Option with Count
+	for i in 0 upto m.files.count() 'files'
+		if m.files.get(i).start <= nameAt then holding = Option.some(i)
 	end 'files'
-	if file == "" then return Option.none
-	let local = try (nameAt as Count) - (start as Count) otherwise panic("rewrite: a declaration before its file")
-	let word = headerWordBefore(readText(file), nameAt: local)
+	if not holding.isSome() then return Option.none
+	let file = holding.unwrap()
+	let span = m.fileAt(file)
+	let local = try (nameAt as Count) - (span.start as Count) otherwise panic("rewrite: a declaration before its file")
+	let text = parsedText(m, file: file)
+	let word = headerWordBefore(text, nameAt: local)
 	if not word.isSome() then return Option.none
-	let headerEnd = try ast.headerEnd(m.tree, at: nameAt as Count) - (start as Count) otherwise panic("rewrite: a header before its file")
+	let headerEnd = try ast.headerEnd(m.tree, at: nameAt as Count) - (span.start as Count) otherwise panic("rewrite: a header before its file")
 	let clause = ast.stopPolicyClause(check.stopPolicySpelling(m, td: td, policy: ast.drainStopPolicy))
-	return Option.some(ServiceTarget.make(file.clone(), offset: word.unwrap(), headerEnd: headerEnd, clause: clause, name: name.clone()))
+	return Option.some(ServiceHeader.make(ServiceTarget.make(span.path.clone(), offset: word.unwrap(), headerEnd: headerEnd, clause: clause, name: name.clone()), text: text))
 end 'headerOf'
 
 // noteSpawn adds the type that the spawn at id starts, which the checker resolved, to found: the type that owns the static
@@ -574,7 +641,7 @@ function noteSpawn(mutates found ServiceRewrite, p ast.Project, m ast.Module, in
 		if declaring.id != entry.decl.module then continue 'modules'
 		let td = declaring.declAt(entry.decl.ordinal as Count).record().unwrap()
 		match consumes headerOf(declaring, td: td, name: entry.name) 'header'
-			some(target) then found.noteTarget(target)
+			some(header) then found.noteTarget(header.target.clone(), text: header.text)
 			none then found.noteNotEdited(at, text: "the header of '{entry.name}' does not say `{typeKeyword}` before its name")
 		end 'header'
 	end 'modules'
@@ -594,7 +661,10 @@ end 'collectSpawns'
 function collectSpawnsIn(mutates found ServiceRewrite, path String, testsRoot Option with String, options Options)
 	var errs = diag.ErrorList.create(0)
 	var p = ast.Project.new("", home: options.home.clone(), target: options.target.clone())
-	if not frontEndOfProject(p, rootPath: path, testsRoot: testsRoot, options: options, errs: errs) 'unloaded'
+	// A spawn of a `type` halts its body, and each spawn after it is one to find too.
+	var reading = options.clone()
+	reading.typesPastHalt = true
+	if not frontEndOfProject(p, rootPath: path, testsRoot: testsRoot, options: reading, errs: errs) or holdsUnreadable(errs) 'unloaded'
 		found.refused.refuse(projectfile.Refusal.coded(errs, text: ""))
 		return
 	end 'unloaded'
@@ -613,10 +683,11 @@ function collectSpawnsIn(mutates found ServiceRewrite, path String, testsRoot Op
 	end 'modules'
 end 'collectSpawnsIn'
 
-// filesMention is whether one of the files holds the text needle.
-function filesMention(files ast.StringList, needle String) returns bool
+// filesMention is whether one of the files holds the text needle; one that cannot be read is refused in errs.
+function filesMention(files ast.StringList, needle String, mutates errs diag.ErrorList) returns bool
 	for file in files 'files'
-		if readText(file).contains(needle) then return true
+		let text = readFirstText(file, errs: errs)
+		if text.isSome() and text.unwrap().contains(needle) then return true
 	end 'files'
 	return false
 end 'filesMention'
@@ -637,9 +708,13 @@ function spawningPrograms(roots ast.StringList, reading ProgramReading, leavesEx
 			_ = report(errs)
 			return Option.none
 		end 'unlisted'
-		if not filesMention(files, needle: spawnKeyword) then continue 'programs'
-		if leavesExpecting and filesMention(files, needle: expectsErrorText) then continue 'programs'
-		spawning.push(program.clone())
+		let spawns = filesMention(files, needle: spawnKeyword, errs: errs)
+		let left = spawns and leavesExpecting and filesMention(files, needle: expectsErrorText, errs: errs)
+		if errs.count() > 0 'unreadable'
+			_ = report(errs)
+			return Option.none
+		end 'unreadable'
+		if spawns and not left then spawning.push(program.clone())
 	end 'programs'
 	return Option.some(spawning)
 end 'spawningPrograms'
@@ -758,31 +833,51 @@ type OwnersRewrite
 		refused.count = offsetBy(refused.count, by: try fields.count())
 	end 'take'
 
-	// endOwners writes the ends of the owners of read, checked with the owner analysis reported, and lists what is left.
-	function endOwners(mutates self, consumes read FixProgram, libraries FixLibraries) throws ast.OutputRefusal
+	// ownerEnds is what writes the ends of the owners of read, checked with the owner analysis reported.
+	function ownerEnds(mutates self, consumes read FixProgram, libraries FixLibraries) returns OwnerEnds
 		var prog = read
 		prog.endsOwners = true
 		checked = table.successor(checked)
 		var left = prog.clone()
+		let firsts = prog.files.clone()
 		let outcome = fixProgram(prog, libraries: libraries, lanes: CheckLanes.everyCore, expected: Option.none, only: Option.none, choices: false)
 		print(outcome.said)
 		// What is left is checked in memory before a file is written, so that a death of the compiler in that check leaves the
 		// program as it was.
 		left.files = outcome.files.clone()
 		let remaining = checkFixing(left, libraries: libraries, lanes: CheckLanes.everyCore, checked: FixTargets.whereVerdictsDiffer).errs.clone()
-		for i in 0 upto outcome.files.count() 'files'
-			if outcome.changedAt(i) 'changed'
-				try ast.writeOutputText(outcome.files.get(i).path, content: outcome.files.get(i).text)
-				written = table.successor(written)
-				print("written  {outcome.files.get(i).path}\n")
-			end 'changed'
-		end 'files'
-		for e in remaining 'left'
+		return OwnerEnds.make(changedWrites(firsts, outcome: outcome, lead: WrittenLead.words("written  ")), remaining: remaining)
+	end 'ownerEnds'
+
+	// endOwners writes the ends of the owners of read and lists what is left.
+	function endOwners(mutates self, consumes read FixProgram, libraries FixLibraries) throws ast.OutputRefusal
+		let ends = self.ownerEnds(read, libraries: libraries)
+		try self.writeEnds(ends)
+	end 'endOwners'
+
+	// writeEnds writes ends and lists what is left, or counts a program whose files are refused.
+	function writeEnds(mutates self, ends OwnerEnds) throws ast.OutputRefusal
+		if not (try wroteSources(ends.writes)) 'changed'
+			refused.count = table.successor(refused.count)
+			return
+		end 'changed'
+		written = try written + ends.writes.count() otherwise panic("rewrite: more files than memory")
+		for e in ends.remaining 'left'
 			print("unended  {e.format()}\n")
 			unended = table.successor(unended)
 		end 'left'
-	end 'endOwners'
+	end 'writeEnds'
 end 'OwnersRewrite'
+
+// OwnerEnds is what `rewrite --owners` makes of one program: the writes, and the diagnostics they leave.
+type OwnerEnds
+	var writes as SourceWrites
+	var remaining as diag.ErrorList
+
+	static function make(consumes writes SourceWrites, consumes remaining diag.ErrorList) returns OwnerEnds
+		return OwnerEnds{writes: writes, remaining: remaining}
+	end 'make'
+end 'OwnerEnds'
 
 // RefusedPrograms are the programs of a rewrite that were refused: each refusal is printed when it is met, the rewrite goes on
 // with the other programs, and any refusal fails the run, as in fix.
@@ -869,9 +964,9 @@ function rootOf(roots ast.StringList, file String) returns Option with Count
 	return Option.none
 end 'rootOf'
 
-// writeServices writes `service` for the `type` of each of the headers of file, and its stop policy clause at the header's
-// end, and says how many types it did.
-function writeServices(file String, targets ServiceTargets) returns Count throws ast.OutputRefusal
+// servicesText is text with `service` written for the `type` of each of targets, the headers of one file, and its stop policy
+// clause at the header's end.
+function servicesText(text String, targets ServiceTargets) returns String
 	var sorted = targets.clone()
 	sorted.sortBy(function(a ServiceTarget, b ServiceTarget) gives table.countOrder(a.offset, b: b.offset))
 	var edits = syntax.Edits.create(0)
@@ -880,9 +975,8 @@ function writeServices(file String, targets ServiceTargets) returns Count throws
 		edits.push(syntax.Edit.make(target.offset, until: keywordEnd, replacement: serviceKeyword.clone()))
 		edits.push(syntax.Edit.make(target.headerEnd, until: target.headerEnd, replacement: " {target.clause}"))
 	end 'edits'
-	try ast.writeOutputText(file, content: syntax.applyEdits(readText(file), edits: edits))
-	return sorted.count()
-end 'writeServices'
+	return syntax.applyEdits(text, edits: edits)
+end 'servicesText'
 
 // rewriteServices is `rewrite --services`: it checks every program under the roots, takes the type of each `spawn` in them, and
 // writes `service` for the `type` of each one that is declared in a file under the roots, and reports the rest.
@@ -958,37 +1052,58 @@ type ServicesWalk implements SequentialWalk
 	end 'finish'
 end 'ServicesWalk'
 
-// writeFound writes `service` for the types that found holds, those declared in files under the roots, says what was written and
-// gives the run's code.
-function writeFound(mutates found ServiceRewrite, roots ast.StringList) returns ExitCode throws ast.OutputRefusal
-	var files = ast.StringList.create(0)
-	for target in found.targets 'files'
-		if not files.contains(target.file) then files.push(target.file.clone())
-	end 'files'
-	files.sort()
-	var written = ast.StringList.create(0)
-	var writtenTypes = project.CountList.create(0)
-	for file in files 'files'
+// ServicesPlan is what `rewrite --services` writes: the writes, and of each its file and how many types it writes there.
+type ServicesPlan
+	var writes as SourceWrites
+	var files as ast.StringList
+	var types as project.CountList
+
+	static function new() returns ServicesPlan
+		return ServicesPlan{writes: SourceWrites.create(0), files: ast.StringList.create(0), types: project.CountList.create(0)}
+	end 'new'
+end 'ServicesPlan'
+
+// servicesPlan writes `service` for the types that found holds, those declared in files under the roots, and says which are not.
+// A file of those that two programs read as two texts is refused in errs.
+function servicesPlan(mutates found ServiceRewrite, roots ast.StringList, mutates errs diag.ErrorList) returns ServicesPlan
+	var plan = ServicesPlan.new()
+	for entry in found.read.slots.byPath() 'files'
 		var targets = ServiceTargets.create(0)
 		for target in found.targets 'targets'
-			if target.file == file then targets.push(target.clone())
+			if found.read.slots.find(target.file).holds(entry.slot) then targets.push(target.clone())
 		end 'targets'
-		if not rootOf(roots, file: file).isSome() 'outside'
-			found.say(ServiceNote.make(false, place: file.clone(), text: "{targets.count()} types that a spawn starts are declared outside the given roots"))
+		if not rootOf(roots, file: entry.file).isSome() 'outside'
+			found.say(ServiceNote.make(false, place: entry.file.clone(), text: "{targets.count()} types that a spawn starts are declared outside the given roots"))
 			continue 'files'
 		end 'outside'
-		written.push(file.clone())
-		writtenTypes.push(try writeServices(file, targets: targets))
+		if found.read.isTorn(entry.file) 'torn'
+			project.pushChangedSource(errs, path: entry.file)
+			continue 'files'
+		end 'torn'
+		let text = found.read.textAt(entry.slot)
+		plan.writes.push(SourceWrite.make(entry.file.clone(), first: text.clone(), written: servicesText(text, targets: targets), said: ""))
+		plan.files.push(entry.file.clone())
+		plan.types.push(targets.count())
 	end 'files'
+	return plan
+end 'servicesPlan'
+
+// writeFound writes what servicesPlan makes of found, says what was written and gives the run's code, which is that of the
+// refusals where a file is refused.
+function writeFound(mutates found ServiceRewrite, roots ast.StringList) returns ExitCode throws ast.OutputRefusal
+	var errs = diag.ErrorList.create(0)
+	let plan = servicesPlan(found, roots: roots, errs: errs)
+	let code = try writtenSources(plan.writes, errs: errs)
+	if code != 0 then return code
 	var at = 0 as Count
 	for root in roots 'roots'
 		var types = 0 as Count
 		var inFiles = 0 as Count
 		var next = 0 as Count
-		for file in written 'written'
+		for file in plan.files 'written'
 			let holder = rootOf(roots, file: file)
 			if holder.holds(at) 'inRoot'
-				types = try types + (try writtenTypes.get(next) otherwise panic("rewrite: a file without its count")) otherwise panic("rewrite: more types than memory")
+				types = try types + (try plan.types.get(next) otherwise panic("rewrite: a file without its count")) otherwise panic("rewrite: more types than memory")
 				inFiles = table.successor(inFiles)
 			end 'inRoot'
 			next = table.successor(next)

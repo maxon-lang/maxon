@@ -600,8 +600,8 @@ function qualifyFirst(prog FixProgram, libraries FixLibraries) returns Choice
 	let memory = loadFixing(p, prog: prog, options: options, errs: errs)
 	project.parseModules(p, first: first, memory: memory, errs: errs)
 	if not allRecovered(errs) then return choice
-	let found = loadedQualifications(p, first: first)
-	for file in found.slots.files 'files'
+	var found = loadedQualifications(p, first: first)
+	for file in found.read.slots.files.clone() 'files'
 		for q in orderedByOffset(found.ofFile(file)) 'names'
 			var edit = diag.FixEdit.make(0 as diag.ModuleID, begin: 0 as diag.U32, until: 0 as diag.U32, text: "{q.qualifier}.")
 			edit.file = file.clone()
@@ -1081,22 +1081,91 @@ function fixCommand(rest StringArray, options Options) returns ExitCode throws a
 	for i in 0 upto paths.count() 'specs'
 		if isSpecPath(paths.get(i)) then return try runFixes(paths, checkOnly: checkOnly, options: options, choices: choices)
 	end 'specs'
-	let walk = FixProgramsWalk.make(paths, checkOnly: checkOnly, choices: choices, options: options)
+	let walk = FixProgramsWalk.make(programShares(paths), checkOnly: checkOnly, choices: choices, options: options)
 	return try walked(walk, manyUnits: paths.count() > 1, operands: paths, options: options)
 end 'fixCommand'
+
+// ProgramShare is what a program argument of a run of fix comes to: its path, and the files of the program that the job of
+// another argument fixes, which its own leaves as they are.
+type ProgramShare
+	var path as String
+	var others as ast.StringList
+
+	static function make(consumes path String, consumes others ast.StringList) returns ProgramShare
+		return ProgramShare{path: path, others: others}
+	end 'make'
+end 'ProgramShare'
+
+typealias ProgramShares = Array with Option with ProgramShare
+
+// programShares are the shares of the program arguments among paths, each at the argument's place in paths. A run fixes a file
+// once, whichever of its arguments reach it (project.Places): the job of a directory fixes it before the job of a file does.
+// None for a spec path, and for an argument every file of which other jobs fix.
+function programShares(paths ast.StringList) returns ProgramShares
+	var shares = ProgramShares.create(0)
+	var programs = 0 as Count
+	for path in paths 'arguments'
+		if isSpecPath(path) 'spec'
+			shares.push(Option.none)
+			continue 'arguments'
+		end 'spec'
+		programs = table.successor(programs)
+		shares.push(Option.some(ProgramShare.make(path.clone(), others: ast.StringList.create(0))))
+	end 'arguments'
+	if programs < 2 then return shares
+	var taken = FileSlots.new()
+	for directories in [true, false] 'kinds'
+		for i in 0 upto paths.count() 'arguments'
+			let path = paths.get(i).clone()
+			if isSpecPath(path) or project.isDirectoryPath(path) != directories then continue 'arguments'
+			var errs = diag.ErrorList.create(0)
+			let files = programPaths(path, readsTests: true, errs: errs)
+			// A program whose files cannot be listed is a job, which says why.
+			if errs.count() > 0 then continue 'arguments'
+			var others = ast.StringList.create(0)
+			var own = false
+			for file in files 'files'
+				if taken.takes(file) 'first'
+					own = true
+				end 'first' else 'met'
+					others.push(file.clone())
+				end 'met'
+			end 'files'
+			var share = Option.none as Option with ProgramShare
+			if own or others.count() == 0 then share = Option.some(ProgramShare.make(path, others: others))
+			try shares.set(i, value: share) otherwise panic("fix: a share of no argument")
+		end 'arguments'
+	end 'kinds'
+	return shares
+end 'programShares'
+
+// leftToOthers is result without its writes of the files others, which other jobs of the run fix.
+function leftToOthers(consumes result FixResult, others ast.StringList) returns FixResult
+	var left = result
+	var writes = SourceWrites.create(0)
+	for write in left.writes 'writes'
+		if not others.contains(write.path) then writes.push(write.clone())
+	end 'writes'
+	left.writes = writes
+	return left
+end 'leftToOthers'
 
 // FixProgramsWalk is a run of fix over programs and no spec file, a program a unit: each is fixed and written before the next is
 // read, so that a fix sees what the ones before it wrote.
 type FixProgramsWalk implements SequentialWalk
-	var paths as ast.StringList
+	var shares as ProgramShares
 	var checkOnly as bool
 	var choices as bool
 	var options as Options
 	var libraries as FixLibraries
 	var tally as FixTally
 
-	static function make(paths ast.StringList, checkOnly bool, choices bool, options Options) returns FixProgramsWalk
-		return FixProgramsWalk{paths: paths.clone(), checkOnly: checkOnly, choices: choices, options: options.clone(), libraries: noFixLibraries(), tally: FixTally.new()}
+	static function make(arguments ProgramShares, checkOnly bool, choices bool, options Options) returns FixProgramsWalk
+		var shares = ProgramShares.create(0)
+		for share in arguments 'arguments'
+			if share.isSome() then shares.push(share.clone())
+		end 'arguments'
+		return FixProgramsWalk{shares: shares, checkOnly: checkOnly, choices: choices, options: options.clone(), libraries: noFixLibraries(), tally: FixTally.new()}
 	end 'make'
 
 	function command() returns String
@@ -1108,11 +1177,15 @@ type FixProgramsWalk implements SequentialWalk
 	end 'list'
 
 	function unitCount() returns Count
-		return paths.count()
+		return shares.count()
 	end 'unitCount'
 
+	function shareAt(index Count) returns ProgramShare
+		return (try shares.get(index) otherwise panic("walk: a unit past the run's")).clone().unwrap()
+	end 'shareAt'
+
 	function unitName(index Count) returns String
-		return listedUnit(paths, index: index)
+		return self.shareAt(index).path.clone()
 	end 'unitName'
 
 	function operand(index Count) returns String
@@ -1131,7 +1204,9 @@ type FixProgramsWalk implements SequentialWalk
 	function walkUnit(mutates self, index Count, walking Count) returns UnitWalked throws ast.OutputRefusal
 		if libraries.count() == 0 then libraries = prepareFixLibraries(knownTargetFlags(), programs: walking, given: options)
 		var one = FixTally.new()
-		try takeFixResult(one, result: fixProgramAt(self.unitName(index), libraries: libraries, lanes: CheckLanes.everyCore, checkOnly: checkOnly, options: options, choices: choices))
+		let share = self.shareAt(index)
+		let result = fixProgramAt(share.path, libraries: libraries, lanes: CheckLanes.everyCore, checkOnly: checkOnly, options: options, choices: choices)
+		try takeFixResult(one, result: leftToOthers(result, others: share.others))
 		var fields = FieldWriter.new()
 		writeTally(fields, tally: one)
 		return UnitWalked.done(fields.fields.clone())
@@ -1188,13 +1263,15 @@ end 'fixExitCode'
 // of a spec test's file, what it adds to the tally, and its executable when the system kept it from being deleted.
 type FixResult
 	var out as String
-	var writes as project.SourceFileList
+	var writes as SourceWrites
 	var edits as syntax.Edits
+	// editsOf is the digest of the text of the spec file that edits place themselves in, none for a result of no spec test.
+	var editsOf as Option with String
 	var tally as FixTally
 	var left as LeftExecutable
 
 	static function new() returns FixResult
-		return FixResult{out: "", writes: project.SourceFileList.create(0), edits: syntax.Edits.create(0), tally: FixTally.new(), left: Option.none}
+		return FixResult{out: "", writes: SourceWrites.create(0), edits: syntax.Edits.create(0), editsOf: Option.none, tally: FixTally.new(), left: Option.none}
 	end 'new'
 
 	function say(mutates self, text String)
@@ -1212,14 +1289,38 @@ type FixResult
 end 'FixResult'
 
 // takeFixResult prints what a fix said, writes the files it fixed, and counts it, as each fix is taken in, in the order of the
-// programs and the tests.
+// programs and the tests. A program of which a file is refused is counted as refused.
 function takeFixResult(mutates tally FixTally, result FixResult) throws ast.OutputRefusal
 	print(result.out)
-	for i in 0 upto result.writes.count() 'writes'
-		try ast.writeOutputText(result.writes.get(i).path, content: result.writes.get(i).text)
-	end 'writes'
+	if not (try wroteSources(result.writes)) 'refused'
+		tally.refused = table.successor(tally.refused)
+		return
+	end 'refused'
 	tally.add(result.tally)
 end 'takeFixResult'
+
+// WrittenLead is what a command says before the path of a file of a program once it has written what it fixed there: its own
+// words, or those of `lint --fix`, which count the findings repaired in the file.
+union WrittenLead
+	words(text String)
+	repaired
+end 'WrittenLead'
+
+// changedWrites are the writes of the files that outcome changed, of a program whose files were firsts.
+function changedWrites(firsts project.SourceFileList, outcome FixOutcome, lead WrittenLead) returns SourceWrites
+	var writes = SourceWrites.create(0)
+	for i in 0 upto outcome.files.count() 'files'
+		if not outcome.changedAt(i) then continue 'files'
+		let file = outcome.fileAt(i)
+		let first = try firsts.get(i) otherwise panic("fix: a file that the program did not have")
+		let said = match lead 'lead'
+			words(text) gives text.clone()
+			repaired gives "{fixedPrefix}{outcome.fixedAt(i)}{fixedMiddle}"
+		end 'lead'
+		writes.push(SourceWrite.make(file.path.clone(), first: first.text.clone(), written: file.text.clone(), said: "{said}{file.path}\n"))
+	end 'files'
+	return writes
+end 'changedWrites'
 
 // PlacedProgram is the program that fix reads at a path, or the refusal that keeps it from reading one: of the project file a
 // file of tests is placed by (projectOfPath), or of a file of the program that cannot be read.
@@ -1317,15 +1418,8 @@ end 'programRead'
 // readSourceFile adds to files the file at path as the library reads it, or reports in errs that it cannot be read, as a compile
 // reports such a file (project.pushUnreadableSource).
 function readSourceFile(path String, mutates files project.SourceFileList, mutates errs diag.ErrorList)
-	let at = try FilePath.from(path) otherwise 'unnamed'
-		project.pushUnreadableSource(errs, path: path)
-		return
-	end 'unnamed'
-	let text = try File.readText(at) otherwise 'unread'
-		project.pushUnreadableSource(errs, path: path)
-		return
-	end 'unread'
-	files.push(project.SourceFile.make(path.clone(), text: text))
+	let text = readFirstText(path, errs: errs)
+	if text.isSome() then files.push(project.SourceFile.make(path.clone(), text: text.unwrap()))
 end 'readSourceFile'
 
 // placedProgramAt is the program at path, as programAt reads it in the project that holds it, a path in a tier of the home being
@@ -1370,20 +1464,18 @@ end 'refusedFix'
 // fixReadProgram fixes the program prog that fixProgramAt read: the files it changed are to be written, or with check named.
 function fixReadProgram(consumes prog FixProgram, libraries FixLibraries, lanes CheckLanes, checkOnly bool, choices bool) returns FixResult
 	var result = FixResult.new()
+	let firsts = prog.files.clone()
 	let outcome = fixProgram(prog, libraries: libraries, lanes: lanes, expected: Option.none, only: Option.none, choices: choices)
 	result.say(outcome.said)
 	result.tally.count(outcome)
 	if not outcome.anyChanged() then return result
 	result.tally.countChange(outcome)
+	if not checkOnly 'writing'
+		result.writes = changedWrites(firsts, outcome: outcome, lead: WrittenLead.words("fixed  "))
+		return result
+	end 'writing'
 	for i in 0 upto outcome.files.count() 'files'
-		if not outcome.changedAt(i) then continue 'files'
-		let file = outcome.files.get(i).path.clone()
-		if checkOnly 'listed'
-			result.say("would fix  {file}\n")
-			continue 'files'
-		end 'listed'
-		result.writes.push(project.SourceFile.make(file.clone(), text: outcome.files.get(i).text.clone()))
-		result.say("fixed  {file}\n")
+		if outcome.changedAt(i) then result.say("would fix  {outcome.fileAt(i).path}\n")
 	end 'files'
 	return result
 end 'fixReadProgram'
@@ -1448,12 +1540,13 @@ typealias SharedRuntimes = Array with SharedRuntime
 // for the others, with the standard library compiled once for each, as a run of many tests does (SharedRuntime.prepare): the
 // compile that asks which code a test that expects an error gets (unreportedCodeOf) takes the library from there, where it
 // had compiled the library again for every test, which was half of what fix took.
-function prepareSharedRuntimes(needed Flags, given Options) returns SharedRuntimes
+function prepareSharedRuntimes(needed Flags, given Options, mutates errs diag.ErrorList) returns SharedRuntimes
 	let known = ast.knownTargets()
 	var shared = SharedRuntimes.create(0)
 	for i in 0 upto known.count() 'targets'
 		if (try needed.get(i) otherwise panic("needed: index out of range")) 'needed'
-			shared.push(prepareCachedRuntime(known.get(i), cacheDir: "", sharesLibrary: true, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: ast.RuntimeSwitches.none(), given: given))
+			let options = cachedRuntimeOptions(known.get(i), cacheDir: "", sharesLibrary: true, verifies: false, tier: diag.CodeTier.build, switches: ast.RuntimeSwitches.none(), given: given)
+			shared.push(SharedRuntime.prepare(options, staging: ast.StringList.create(0), errs: errs))
 		end 'needed' else 'unneeded'
 			shared.push(SharedRuntime.none(given.scratches))
 		end 'unneeded'

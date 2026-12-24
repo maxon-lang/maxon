@@ -17,77 +17,44 @@ typealias Qualifications = Array with Qualification
 
 typealias QualificationLists = Array with Qualifications
 
-// FileSlots are the files that a command found something to write in, in the order it found them, each with its slot: its place
-// in this list and in each list that the command keeps by file beside it, which grows by one for each file met first.
-type FileSlots
-	var files as ast.StringList
-	var index as table.StringMap with Count
-
-	static function new() returns FileSlots
-		return FileSlots{files: ast.StringList.create(0), index: table.StringMap.new()}
-	end 'new'
-
-	// slotOf is the slot of file: a file met first takes the next one, the count of the files before it.
-	function slotOf(mutates self, file String) returns Count
-		if index.has(file) then return try index.get(file) otherwise panic("driver: a file that was met has no slot")
-		let slot = files.count()
-		files.push(file.clone())
-		index.insert(file.clone(), value: slot)
-		return slot
-	end 'slotOf'
-
-	// find is the slot of file, or nothing for a file that was not met.
-	function find(file String) returns Option with Count
-		if index.has(file) then return Option.some(try index.get(file) otherwise panic("driver: a file that was met has no slot"))
-		return Option.none
-	end 'find'
-
-	// byPath is the files with their slots in the order of their paths, the order the files are written in.
-	function byPath() returns FileSlotList
-		var names = files.clone()
-		names.sort()
-		var slots = FileSlotList.create(0)
-		for name in names 'names'
-			slots.push(FileSlot.make(name.clone(), slot: try index.get(name) otherwise panic("driver: a file that was met has no slot")))
-		end 'names'
-		return slots
-	end 'byPath'
-end 'FileSlots'
-
-type FileSlot
-	var file as String
-	var slot as Count
-
-	static function make(consumes file String, slot Count) returns FileSlot
-		return FileSlot{file: file, slot: slot}
-	end 'make'
-end 'FileSlot'
-
-typealias FileSlotList = Array with FileSlot
-
 // ProjectQualifications are the qualifications of a project's files, by file, and the places of the names it could not place.
 type ProjectQualifications
-	var slots as FileSlots
+	var read as FirstTexts
 	var found as QualificationLists
 	var unplaced as ast.StringList
 
 	static function new() returns ProjectQualifications
-		return ProjectQualifications{slots: FileSlots.new(), found: QualificationLists.create(0), unplaced: ast.StringList.create(0)}
+		return ProjectQualifications{read: FirstTexts.new(), found: QualificationLists.create(0), unplaced: ast.StringList.create(0)}
 	end 'new'
 
-	function add(mutates self, file String, offset Count, qualifier String)
-		let at = slots.slotOf(file)
+	// slotOf is the slot of file, whose names are found in text.
+	function slotOf(mutates self, file String, text String) returns Count
+		let at = read.take(file, text: text)
 		if at == found.count() then found.push(Qualifications.create(0))
+		return at
+	end 'slotOf'
+
+	// add keeps a name of the file of slot at.
+	function add(mutates self, at Count, offset Count, qualifier String)
 		(try found.get(at) otherwise panic("found: index out of range")).push(Qualification.make(offset, qualifier: qualifier.clone()))
 	end 'add'
 
 	// ofFile is the qualifications of the file, none when it has none.
-	function ofFile(file String) returns Qualifications
-		return match slots.find(file) 'slot'
+	function ofFile(mutates self, file String) returns Qualifications
+		return match read.slots.find(file) 'slot'
 			some(at) gives foundAt(at).clone()
 			none gives Qualifications.create(0)
 		end 'slot'
 	end 'ofFile'
+
+	// count is how many names the files hold to qualify.
+	function count() returns Count
+		var names = 0 as Count
+		for items in found 'files'
+			names = try names + items.count() otherwise panic("qualify: more names than memory")
+		end 'files'
+		return names
+	end 'count'
 
 	function foundAt(at Count) returns borrowed Qualifications
 		return try found.get(at) otherwise panic("ProjectQualifications.found: an index past the end")
@@ -124,6 +91,7 @@ function loadedQualifications(mutates p ast.Project, first Count) returns Projec
 	let rootIdx = ast.modIndex(p.rootModule)
 	for m in first upto p.moduleCount() 'modules'
 		if not p.moduleAt(m).tier.sharesLayer(p.moduleAt(rootIdx).tier) then continue 'modules'
+		var slots = noSlotsTaken(p.moduleAt(m).files.count())
 		for nameItem in p.resolutionAt(m).unbound 'names'
 			let name = nameItem.name.clone()
 			let offset = nameItem.offset
@@ -138,7 +106,12 @@ function loadedQualifications(mutates p ast.Project, first Count) returns Projec
 				continue 'names'
 			end 'ambiguous'
 			let start = p.moduleAt(m).fileAt(file).start as Count
-			result.add(p.moduleAt(m).fileAt(file).path, offset: try (offset as Count) - start otherwise panic("qualify: a name before its file"), qualifier: owner.qualifier)
+			var slot = (try slots.get(file as Count) otherwise panic("qualify: a name of no file")).clone()
+			if not slot.isSome() 'first'
+				slot = Option.some(result.slotOf(p.moduleAt(m).fileAt(file).path, text: parsedText(p.moduleAt(m), file: file as Count)))
+				try slots.set(file as Count, value: slot.clone()) otherwise panic("qualify: a name of no file")
+			end 'first'
+			result.add(slot.clone().unwrap(), offset: try (offset as Count) - start otherwise panic("qualify: a name before its file"), qualifier: owner.qualifier)
 		end 'names'
 	end 'modules'
 	return result
@@ -244,10 +217,8 @@ function orderedByOffset(items Qualifications) returns Qualifications
 	return sorted
 end 'orderedByOffset'
 
-// applyQualifications writes each qualifier and a dot before the name at its offset, once for each offset.
-function applyQualifications(file String, items Qualifications) returns bool
-	let path = try FilePath.from(file) otherwise return false
-	let text = try File.readText(path) otherwise return false
+// qualifiedText is text with each qualifier and a dot written before the name at its offset, once for each offset.
+function qualifiedText(text String, items Qualifications) returns String
 	let sorted = orderedByOffset(items)
 	var out = ByteArray.create(0)
 	var at = 0 as Count
@@ -258,9 +229,18 @@ function applyQualifications(file String, items Qualifications) returns bool
 		at = sorted.get(i).offset
 	end 'each'
 	out.append(text.sliceBytes(at, endPos: text.byteLength()).toByteArray())
-	try File.writeText(path, content: String.from(out)) otherwise return false
-	return true
-end 'applyQualifications'
+	return String.from(out)
+end 'qualifiedText'
+
+// qualificationWrites are the writes of the files that found qualifies, in the order of their paths.
+function qualificationWrites(found ProjectQualifications) returns SourceWrites
+	var writes = SourceWrites.create(0)
+	for entry in found.read.slots.byPath() 'files'
+		let text = found.read.textAt(entry.slot)
+		writes.push(SourceWrite.make(entry.file.clone(), first: text.clone(), written: qualifiedText(text, items: found.foundAt(entry.slot)), said: ""))
+	end 'files'
+	return writes
+end 'qualificationWrites'
 
 // QualifyWalk is qualify as a walk: a unit is a project, which is qualified and written before the next is read.
 type QualifyWalk implements SequentialWalk
@@ -311,6 +291,7 @@ type QualifyWalk implements SequentialWalk
 		end 'placed'
 		var errs = diag.ErrorList.create(0)
 		let found = projectQualifications(placed.path, testsRoot: placed.testsRoot, home: options.home, target: options.target, errs: errs)
+		if holdsUnreadable(errs) then return UnitWalked.stops(report(errs))
 		if errs.count() > 0 'skipped'
 			print("skipped  {placed.path}: {errs.get(0).format()}\n")
 			return self.walkedCounts(0, written: 0, missed: 0)
@@ -318,17 +299,10 @@ type QualifyWalk implements SequentialWalk
 		for place in found.unplaced 'places'
 			print("unplaced {place}\n")
 		end 'places'
-		var names = 0 as Count
-		var written = 0 as Count
-		for entry in found.slots.byPath() 'files'
-			if not applyQualifications(entry.file, items: found.foundAt(entry.slot)) 'failed'
-				printError("cannot write {entry.file}\n")
-				return UnitWalked.stops(diagnosticsExitCode)
-			end 'failed'
-			names = try names + found.foundAt(entry.slot).count() otherwise panic("qualify: more names than memory")
-			written = table.successor(written)
-		end 'files'
-		return self.walkedCounts(names, written: written, missed: found.unplaced.count())
+		let writes = qualificationWrites(found)
+		let code = try writtenSources(writes, errs: errs)
+		if code != 0 then return UnitWalked.stops(code)
+		return self.walkedCounts(found.count(), written: writes.count(), missed: found.unplaced.count())
 	end 'walkUnit'
 
 	function walkedCounts(names Count, written Count, missed Count) returns UnitWalked

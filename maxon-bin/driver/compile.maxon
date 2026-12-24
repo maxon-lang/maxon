@@ -917,7 +917,9 @@ end 'imageOfRuntimeTest'
 // source is then loaded, checked and lowered once however many programs are compiled.
 function prepareRuntime(mutates p ast.Project, options Options, mutates walk project.Walk, mutates errs diag.ErrorList) returns Ready
 	let first = p.moduleCount()
-	project.discoverRuntime(p, walk: walk)
+	let refused = errs.count()
+	project.discoverRuntime(p, walk: walk, errs: errs)
+	if errs.count() > refused then return Ready.make(freeze(backend.UnitList.create(0)), reported: KnownProducts.create(0))
 	let runtimeOptions = runtimeOptionsOf(options)
 	if usesBuildCache(runtimeOptions) and not runtimeOptions.verifiesCache 'probe'
 		match consumes loadedRuntime(p, runtimeOptions: runtimeOptions) 'cached'
@@ -1259,12 +1261,13 @@ function lowerLoaded(mutates p ast.Project, options Options, mutates errs diag.E
 end 'lowerLoaded'
 
 // stagesOfDiscovered runs the stages of every module of p that a discovery added, whose files memory holds, from their parse as
-// far as goal: the parse binds the defines of options, the one of options' own options that it takes besides their process's
-// registry.
+// far as goal: the parse binds the defines of options, and the check types past a halted body where options say so. Besides
+// their process's registry, it takes no other of options' own options.
 function stagesOfDiscovered(mutates p ast.Project, memory project.SourceFiles, goal Goal, makesProgram bool, options Options, mutates errs diag.ErrorList) returns Run
 	var own = Options.new(p.home.clone(), scratches: options.scratches)
 	own.store = options.store.clone()
 	own.defines = options.defines.clone()
+	own.typesPastHalt = options.typesPastHalt
 	return stagesOfEvery(p, from: Stage.parse, memory: memory, goal: goal, makesProgram: makesProgram, own: own, errs: errs)
 end 'stagesOfDiscovered'
 

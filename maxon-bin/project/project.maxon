@@ -1472,15 +1472,15 @@ export union FirstReading
 	text(text String)
 end 'FirstReading'
 
-// ReadAgain is a file read a second time in one run.
+// ReadAgain is a file read a second time in one run: gone is one that no read gives any more, removed or refused.
 export union ReadAgain
 	same(text String)
 	changed
 	gone
 end 'ReadAgain'
 
-// readAgain reads from disk the file at path, which the run has read before. Every second read of a source whose lines or
-// offsets the run holds comes here, since they place nothing in another text.
+// readAgain reads from disk the file at path, which the run has read before. The link that places a runtime's rows and every
+// write of a source ask here, since the lines and offsets of the first read place nothing in another text.
 export function readAgain(path String, first FirstReading) returns ReadAgain
 	var text as String
 	match consumes readTextFile(path) 'read'
@@ -2578,7 +2578,7 @@ function discoverSingleFile(mutates p ast.Project, path String, text String, tie
 	moduleTier.supportFiles = support.count()
 	moduleTier.isSupportFile = tier.isSupportFile()
 	if tier.compilesAsRuntime() 'runtimeTest'
-		discoverRuntime(p, walk: walk)
+		discoverRuntime(p, walk: walk, errs: errs)
 		moduleTier.isRuntime = true
 		moduleTier.testsRuntime = true
 		_ = addRootFile(p, path: path, support: support, tier: moduleTier)
@@ -2624,8 +2624,8 @@ export function parseModule(mutates ms ast.ModuleState, p ast.Project, memory So
 end 'parseModule'
 
 // discoverRuntime is addRuntime short of parsing: the runtime's module, whose files parseModule reads from disk, its directory
-// listed through walk.
-export function discoverRuntime(mutates p ast.Project, mutates walk Walk)
+// listed through walk. A directory that cannot be listed is refused in errs, and the module has no file.
+export function discoverRuntime(mutates p ast.Project, mutates walk Walk, mutates errs diag.ErrorList)
 	let dir = match consumes p.home.runtime.clone() 'found'
 		some(found) gives found
 		none panic("there is no runtime directory in the compiler's directory or above it")
@@ -2633,9 +2633,10 @@ export function discoverRuntime(mutates p ast.Project, mutates walk Walk)
 	var m = ast.Module.new(0 as diag.ModuleID, path: ast.runtimeQualifier, files: ast.FileSpanList.create(0))
 	m.dir = dir.clone()
 	m.tier.isRuntime = true
-	var listing = match consumes DirectoryListing.of(dir, walk: walk) 'listed'
-		listed(found) gives found
-		unlistable(refusal) panic("the runtime directory {refusal.path} cannot be listed: {reasonPhrase(refusal.reason)}")
+	var listing = DirectoryListing.empty()
+	match consumes DirectoryListing.of(dir, walk: walk) 'listed'
+		listed(found) then listing = found
+		unlistable(refusal) then refusal.push(errs)
 	end 'listed'
 	m.filePaths = exchange(listing.files, value: ast.StringList.create(0))
 	let mid = ast.addModule(p, m: m)

@@ -145,3 +145,145 @@ test 'rewrite --owners of a directory ends the owners that only its files of tes
 	if readWritten(tests) == spawningTests then panic("rewrite --owners left the spawn of a directory's file of tests unended")
 	made.ended()
 end 'rewrite --owners of a directory ends the owners that only its files of tests spawn'
+
+let rewriteWriteUse = "rewrite-write"
+
+// TextRewrite is a rewrite that changes each file by its own text.
+enum TextRewrite
+	keyword
+	attributes
+	singleLineIf
+	clauses
+end 'TextRewrite'
+
+// rewritten is what the check of the rewrite kind is over files that hold the text it changes.
+function rewritten(kind TextRewrite, made TestDirectory) returns (String, String, SourceWrites)
+	let text = match kind 'kind'
+		keyword gives "export function f()\nend 'f'\n"
+		attributes gives "@doc(f) export function f()\nend 'f'\n"
+		singleLineIf gives blockIfProgram
+		clauses gives "service S drains\nend 'S'\n"
+	end 'kind'
+	let first = writtenHere(made, name: "first.maxon", text: text)
+	let second = writtenHere(made, name: "second.maxon", text: text)
+	var files = ast.StringList.create(0)
+	files.push(first.clone())
+	files.push(second.clone())
+	var errs = diag.ErrorList.create(0)
+	let writes = match kind 'planned'
+		keyword gives keywordPlan(Rename.make("export", replacement: "shown"), files: files, errs: errs).writes.clone()
+		attributes gives attributesPlan(files, errs: errs).writes.clone()
+		singleLineIf gives singleLineIfPlan(files, check: false, errs: errs).writes.clone()
+		clauses gives clausesPlan(files, errs: errs).writes.clone()
+	end 'planned'
+	return (first, second, writes)
+end 'rewritten'
+
+test 'a rewrite of files by their text writes none where one is saved after it was read'
+	for kind in TextRewrite.allCases 'kinds'
+		var made = TestDirectory.make(rewriteWriteUse, of: kind.name)
+		let (first, second, writes) = rewritten(kind, made: made)
+		requireNoneWritten(writes, first: first, text: readText(first), second: second, what: "rewrite {kind.name}")
+		made.ended()
+	end 'kinds'
+end 'a rewrite of files by their text writes none where one is saved after it was read'
+
+let spawningMain = "function main() returns ExitCode\n\tlet w = spawn Worker.start()\n\tother()\n\treturn 0\nend 'main'\n"
+
+let spawningWorker = "type Worker\n\tvar n as Count\n\n\tstatic function start() returns Worker\n\t\treturn Worker\{n: 0\}\n\tend 'start'\nend 'Worker'\n"
+
+let spawningOther = "function other()\n\tlet w = spawn Worker.start()\nend 'other'\n"
+
+// requireOwnerEndsRefused saves other between the check of prog and the write of its ends, and fails unless neither file is
+// written.
+function requireOwnerEndsRefused(consumes prog FixProgram, main String, other String)
+	var owners = OwnersRewrite.new()
+	let ends = owners.ownerEnds(prog, libraries: noFixLibraries())
+	requireNoneWritten(ends.writes, first: main, text: "{spawningWorker}\n{spawningMain}", second: other, what: "rewrite --owners")
+	try owners.writeEnds(ends) otherwise panic("rewrite --owners writes no file")
+	if owners.refused.exitCode() != diagnosticsExitCode then panic("a refused rewrite --owners is no failure")
+end 'requireOwnerEndsRefused'
+
+test 'rewrite --owners writes none of a program s files where one is saved after it was checked'
+	var made = TestDirectory.make(rewriteWriteUse, of: "owners")
+	let main = writtenHere(made, name: "main.maxon", text: "{spawningWorker}\n{spawningMain}")
+	let other = writtenHere(made, name: "other.maxon", text: spawningOther)
+	let options = made.process.options(project.findHome())
+	match consumes placedProgramAt(made.path, options: options, readsTests: ownersReadTests) 'program'
+		read(prog) then requireOwnerEndsRefused(prog, main: main, other: other)
+		refused(_) then panic("rewrite --owners cannot read the program")
+	end 'program'
+	made.ended()
+end 'rewrite --owners writes none of a program s files where one is saved after it was checked'
+
+test 'rewrite --services writes none of its files where one is saved after it was checked'
+	var made = TestDirectory.make(rewriteWriteUse, of: "services")
+	let worker = writtenHere(made, name: "worker.maxon", text: spawningWorker)
+	let text = "type Sleeper\n\tvar n as Count\n\n\tstatic function start() returns Sleeper\n\t\treturn Sleeper\{n: 0\}\n\tend 'start'\nend 'Sleeper'\n\nfunction main() returns ExitCode\n\tlet w = spawn Worker.start()\n\treturn 0\nend 'main'\n\nfunction other()\n\tlet s = spawn Sleeper.start()\nend 'other'\n"
+	let main = writtenHere(made, name: "main.maxon", text: text)
+	let roots = pathsOf(made.path)
+	var walk = ServicesWalk.make(roots.clone(), options: made.process.options(project.findHome()))
+	if walk.list().isSome() then panic("rewrite --services cannot list its programs")
+	walkedHere(walk, index: 0)
+	var errs = diag.ErrorList.create(0)
+	let plan = servicesPlan(walk.found, roots: roots, errs: errs)
+	requireNoneWritten(plan.writes, first: main, text: text, second: worker, what: "rewrite --services")
+	// The walk's own end writes the same plan, now over the saved file.
+	if (try walk.finish() otherwise panic("rewrite --services writes no file")) != diagnosticsExitCode then panic("a refused rewrite --services is no failure")
+	made.ended()
+end 'rewrite --services writes none of its files where one is saved after it was checked'
+
+// spawnedType declares a type named name with a static factory that a spawn can start.
+function spawnedType(name String) returns String
+	return "type {name}\n\tvar n as Count\n\n\tstatic function start() returns {name}\n\t\treturn {name}\{n: 0\}\n\tend 'start'\nend '{name}'\n\n"
+end 'spawnedType'
+
+test 'rewrite --services writes the type of every spawn of a body, though the check refuses the first'
+	var made = TestDirectory.make(rewriteWriteUse, of: "every-spawn")
+	var declared = ""
+	for name in ["First", "Second", "Third", "Fourth"] 'types'
+		declared = "{declared}{spawnedType(name)}"
+	end 'types'
+	let main = writtenHere(made, name: "main.maxon", text: "{declared}function main() returns ExitCode\n\tlet a = spawn First.start()\n\tlet b = spawn Second.start()\n\treturn pick(1)\nend 'main'\n\nfunction pick(n Count) returns ExitCode\n\tmatch n 'arms'\n\t\t1 then _ = spawn Third.start()\n\t\tdefault then _ = spawn Fourth.start()\n\tend 'arms'\n\treturn 0\nend 'pick'\n")
+	if rewriteServices(pathsOf(made.path), given: made.process.options(project.findHome())) != 0 then panic("rewrite --services fails")
+	for name in ["First", "Second", "Third", "Fourth"] 'written'
+		if not readText(main).contains("service {name} has stopPolicy Drain") then panic("rewrite --services left {name}:\n{readText(main)}")
+	end 'written'
+	made.ended()
+end 'rewrite --services writes the type of every spawn of a body, though the check refuses the first'
+
+test 'rewrite --services does not refuse a file read as two texts that lies outside the roots'
+	var made = TestDirectory.make(rewriteWriteUse, of: "torn-outside")
+	let outside = FilePath.joinedSpelling(FilePath.joinedSpelling(made.path, name: "outside"), name: "worker.maxon")
+	var found = ServiceRewrite.new()
+	for text in ["type A\nend 'A'\n", "type A\n\nend 'A'\n"] 'texts'
+		found.noteTarget(ServiceTarget.make(outside.clone(), offset: 0, headerEnd: 6, clause: "has stopPolicy Drain", name: "A"), text: text.clone())
+	end 'texts'
+	var errs = diag.ErrorList.create(0)
+	let plan = servicesPlan(found, roots: pathsOf(FilePath.joinedSpelling(made.path, name: "inside")), errs: errs)
+	if errs.count() != 0 or plan.writes.count() != 0 then panic("a torn file that no root holds: {plan.writes.count()} writes, {joinErrors(errs)}")
+	made.ended()
+end 'rewrite --services does not refuse a file read as two texts that lies outside the roots'
+
+#if not os(Windows)
+	// sharedType is a type of a module that another module spawns.
+	function sharedType(name String) returns String
+		return "export type {name}\n\tvar n as Count\n\n\texport static function start() returns {name}\n\t\treturn {name}\{n: 0\}\n\tend 'start'\nend '{name}'\n\n"
+	end 'sharedType'
+
+	// spawningShared is a program whose main starts the type name of its module shared.
+	function spawningShared(name String) returns String
+		return "function main() returns ExitCode\n\tlet w = spawn shared.{name}.start()\n\treturn 0\nend 'main'\n"
+	end 'spawningShared'
+
+	test 'rewrite --services writes both types of a file that two programs reach by two paths'
+		var made = TestDirectory.make(rewriteWriteUse, of: "linked-shared")
+		let linking = LinkedPrograms.make(made, main: spawningShared("Sender"), shared: "{sharedType("Sender")}{sharedType("Sorter")}")
+		writeTestFile(FilePath.joinedSpelling(linking.second, name: "main.maxon"), text: spawningShared("Sorter"))
+		if rewriteServices(linking.roots(), given: made.process.options(project.findHome())) != 0 then panic("rewrite --services fails")
+		for name in ["Sender", "Sorter"] 'written'
+			if not readText(linking.types).contains("service {name} has stopPolicy Drain") then panic("rewrite --services left {name}:\n{readText(linking.types)}")
+		end 'written'
+		made.ended()
+	end 'rewrite --services writes both types of a file that two programs reach by two paths'
+#endif

@@ -1111,23 +1111,23 @@ end 'nativeBase'
 // nativeRuntime is the runtime that executables of generated programs link with, which only a run with --native or of a lane
 // that runs natively makes, since checking and compiling it is what no other run needs. With --sanitize it is the runtime of the
 // sanitized build, as the corpus's.
-function nativeRuntime(options FuzzOptions) returns SharedRuntime
+function nativeRuntime(options FuzzOptions, mutates errs diag.ErrorList) returns SharedRuntime
 	if not options.native and not options.lane.runsNatively() then return SharedRuntime.none(options.base.scratches)
 	var corpus = CorpusOptions.new(nativeBase(options))
 	corpus.verifiesIr = corpus.base.verifyIr
-	return runtimeSwitched(corpus, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: options.sanitizes)
+	return runtimeSwitched(corpus, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: options.sanitizes, errs: errs)
 end 'nativeRuntime'
 
 // modulesRuntime is nativeRuntime for the builds that only the modules lane makes: of executables that count their coverage, with covers,
 // and with keepsTyping of what a build that compiles the runtime too is given (SharedRuntime.prepare).
-function modulesRuntime(options FuzzOptions, covers bool, keepsTyping bool) returns SharedRuntime
+function modulesRuntime(options FuzzOptions, covers bool, keepsTyping bool, mutates errs diag.ErrorList) returns SharedRuntime
 	if not options.native or options.lane != FuzzLane.modules then return SharedRuntime.none(options.base.scratches)
 	let base = nativeBase(options)
 	var asked = testOptions(base)
 	asked.runtimeSwitches.sanitizes = options.sanitizes
 	asked.verifyIr = base.verifyIr
 	asked.coverage = covers
-	return preparedRuntime(asked, staging: ast.StringList.create(0), keepsTyping: keepsTyping)
+	return SharedRuntime.prepare(asked, staging: ast.StringList.create(0), errs: errs, keepsTyping: keepsTyping)
 end 'modulesRuntime'
 
 // JudgedProgram is a program as a run judges it: the program the checker took, and what the check, and the runs where there
@@ -1246,9 +1246,12 @@ end 'aimedRefusals'
 // generator. The waits generator's programs are judged chain by chain (judgeWaits).
 function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws ast.OutputRefusal
 	var tally = FuzzTally.new()
-	let shared = nativeRuntime(options)
-	let covered = modulesRuntime(options, covers: true, keepsTyping: false)
-	let whole = modulesRuntime(options, covers: false, keepsTyping: true)
+	var errs = diag.ErrorList.create(0)
+	let shared = nativeRuntime(options, errs: errs)
+	if errs.count() > 0 then return report(errs)
+	let covered = modulesRuntime(options, covers: true, keepsTyping: false, errs: errs)
+	let whole = modulesRuntime(options, covers: false, keepsTyping: true, errs: errs)
+	if errs.count() > 0 then return report(errs)
 	let libraries = workerLibraries(options)
 	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
 	var seed = options.first

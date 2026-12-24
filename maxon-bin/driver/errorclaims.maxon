@@ -62,15 +62,15 @@ function claimDirectives(directives ErrorDirectives, errs diag.ErrorList, mutate
 end 'claimDirectives'
 
 // movePositions is --update-positions: each directive that pins a position and has no error takes the next error of its code that
-// no directive holds, and its text in file is rewritten to that error's position.
-function movePositions(directives ErrorDirectives, file String, files ast.StringList, errs diag.ErrorList, mutates taken Claimed, mutates satisfied Claimed) throws ast.OutputRefusal
+// no directive holds, and its text in the program at file is rewritten to that error's position.
+function movePositions(directives ErrorDirectives, file String, mutates moves MovedDirectives, errs diag.ErrorList, mutates taken Claimed, mutates satisfied Claimed)
 	for i in 0 upto directives.count() 'directives'
 		let done = try satisfied.get(i) otherwise panic("test: a directive with no mark")
 		if done or not directives.get(i).pinsPosition then continue 'directives'
 		let claimed = claimError(directives.get(i), errs: errs, taken: taken, moving: true)
 		if not claimed.isSome() then continue 'directives'
 		let moved = try errs.get(claimed.unwrap()) otherwise panic("test: a claimed error that is not one")
-		try moveExpectedError(file, files: files, old: directives.get(i).text, replacement: directives.get(i).positioned(moved))
+		moves.move(file, old: directives.get(i).text, replacement: directives.get(i).positioned(moved))
 		try satisfied.set(i, value: true) otherwise panic("test: a directive with no mark")
 	end 'directives'
 end 'movePositions'
@@ -93,7 +93,7 @@ function fitDirective(index Count, directives ErrorDirectives, errs diag.ErrorLi
 	return false
 end 'fitDirective'
 
-function claimMessages(directives ErrorDirectives, errs diag.ErrorList, mutates taken Claimed, mutates satisfied Claimed, file String, files ast.StringList, updatePositions bool) throws ast.OutputRefusal
+function claimMessages(directives ErrorDirectives, errs diag.ErrorList, mutates taken Claimed, mutates satisfied Claimed, file String, mutates moves MovedDirectives, updatePositions bool)
 	var owners = Claimants.create(0)
 	for i in 0 upto errs.count() 'slots'
 		owners.push(Option.none)
@@ -115,7 +115,7 @@ function claimMessages(directives ErrorDirectives, errs diag.ErrorList, mutates 
 		try taken.set(i, value: true) otherwise panic("test: an error with no mark")
 		let directive = try directives.get(owner.clone().unwrap()) otherwise panic("test: missing claimant")
 		if not directive.claims(errs.get(i)) 'moved'
-			try moveExpectedError(file, files: files, old: directive.text, replacement: directive.positioned(errs.get(i)))
+			moves.move(file, old: directive.text, replacement: directive.positioned(errs.get(i)))
 		end 'moved'
 	end 'results'
 end 'claimMessages'
@@ -135,19 +135,19 @@ function checkExpectedErrors(expect Expectation, file String, errs diag.ErrorLis
 	for i in 0 upto errs.count() 'errors'
 		taken.push(false)
 	end 'errors'
+	var moves = MovedDirectives.of(expect)
 	if messages 'messages'
-		try claimMessages(directives, errs: errs, taken: taken, satisfied: satisfied, file: file, files: expect.files, updatePositions: updatePositions) otherwise (refusal) 'refused'
-			return TestResult.failed(refusal.message())
-		end 'refused'
+		claimMessages(directives, errs: errs, taken: taken, satisfied: satisfied, file: file, moves: moves, updatePositions: updatePositions)
 	end 'messages' else 'simple'
 		claimDirectives(directives, errs: errs, taken: taken, satisfied: satisfied, pinning: true)
 		claimDirectives(directives, errs: errs, taken: taken, satisfied: satisfied, pinning: false)
-		if updatePositions 'update'
-			try movePositions(directives, file: file, files: expect.files, errs: errs, taken: taken, satisfied: satisfied) otherwise (refusal) 'refused'
-				return TestResult.failed(refusal.message())
-			end 'refused'
-		end 'update'
+		if updatePositions then movePositions(directives, file: file, moves: moves, errs: errs, taken: taken, satisfied: satisfied)
 	end 'simple'
+	var refusals = diag.ErrorList.create(0)
+	try writeSources(moves.writes(), errs: refusals) otherwise (refusal) 'refused'
+		return TestResult.failed(refusal.message())
+	end 'refused'
+	if refusals.count() > 0 then return TestResult.failed(joinErrors(refusals))
 	for i in 0 upto directives.count() 'directives'
 		let done = try satisfied.get(i) otherwise panic("test: a directive with no mark")
 		if not done then return TestResult.failed(unsatisfiedDirective(directives.get(i), errs: errs))

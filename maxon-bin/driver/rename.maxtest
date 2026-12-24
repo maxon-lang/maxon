@@ -1,0 +1,97 @@
+let renamedMain = "function main() returns ExitCode\n\tlet s = \"ab\"\n\tif s.byteLength() == other() then return 0\n\treturn 1\nend 'main'\n"
+
+let renamedOther = "function other() returns Count\n\tlet s = \"ab\"\n\treturn s.byteLength()\nend 'other'\n"
+
+let renamedRule = "String.byteLength=size"
+
+let renameUse = "rename-write"
+
+// renameOf is rename of the programs by the one rule, its units listed and none walked.
+function renameOf(made TestDirectory, programs ast.StringList) returns RenameWalk
+	var rules = RenameRules.create(0)
+	rules.push(parseRenameRule(renamedRule).unwrap())
+	var walk = RenameWalk.make(rules, preludes: StringArray.create(0), programs: programs, options: made.process.options(project.findHome()))
+	if walk.list().isSome() then panic("rename cannot list its programs")
+	return walk
+end 'renameOf'
+
+// requireRenameRefused fails unless the write of walk is refused at the file at path.
+function requireRenameRefused(mutates walk RenameWalk, path String)
+	var errs = diag.ErrorList.create(0)
+	_ = try walk.writeRenamed(errs) otherwise panic("rename writes no file")
+	requireRefusedAt(errs, path: path, what: "rename")
+end 'requireRenameRefused'
+
+// requireSavedFileKept saves a file of a project after rename checked it, and fails unless rename then writes none. With
+// restored, only a second program of the run reads the saved text, and the first is back on disk before the write.
+function requireSavedFileKept(restored bool)
+	var made = TestDirectory.make(renameUse, of: "saved-{restored}")
+	let main = writtenHere(made, name: "main.maxon", text: renamedMain)
+	let other = writtenHere(made, name: "other.maxon", text: renamedOther)
+	var programs = pathsOf(made.path)
+	if restored then programs.push(made.path.clone())
+	var walk = renameOf(made, programs: programs)
+	walkedHere(walk, index: 0)
+	let saved = savedDuringRun(main)
+	if restored 'torn'
+		walkedHere(walk, index: 1)
+		writeTestFile(main, text: renamedMain)
+	end 'torn'
+	requireRenameRefused(walk, path: main)
+	requireEndRefused(walk, saved: main, savedText: renamedMain if restored else saved, other: other, otherText: renamedOther)
+	made.ended()
+end 'requireSavedFileKept'
+
+test 'rename writes none of its files where one is saved after it was checked, though only the next of its programs saw it'
+	for restored in [false, true] 'fates'
+		requireSavedFileKept(restored)
+	end 'fates'
+end 'rename writes none of its files where one is saved after it was checked, though only the next of its programs saw it'
+
+test 'rename of one file named by two spellings renames it once'
+	var made = TestDirectory.make(renameUse, of: "twice")
+	let main = writtenHere(made, name: "main.maxon", text: "function main() returns ExitCode\n\tlet s = \"ab\"\n\tif s.byteLength() == 2 then return 0\n\treturn 1\nend 'main'\n")
+	var walk = renameOf(made, programs: namedTwice(made, name: "main.maxon"))
+	walkedHere(walk, index: 0)
+	walkedHere(walk, index: 1)
+	if (try walk.finish() otherwise panic("rename cannot write")) != 0 then panic("rename failed")
+	requireHeld(main, want: "function main() returns ExitCode\n\tlet s = \"ab\"\n\tif s.size() == 2 then return 0\n\treturn 1\nend 'main'\n", what: "the file named twice")
+	made.ended()
+end 'rename of one file named by two spellings renames it once'
+
+test 'rename lists nothing where a prelude cannot be read'
+	var made = TestDirectory.make(renameUse, of: "prelude")
+	let main = writtenHere(made, name: "main.maxon", text: renamedMain)
+	var programs = ast.StringList.create(0)
+	programs.push(main)
+	var rules = RenameRules.create(0)
+	rules.push(parseRenameRule(renamedRule).unwrap())
+	var walk = RenameWalk.make(rules, preludes: ["{made.path}/gone.maxon"], programs: programs, options: made.process.options(project.findHome()))
+	let refused = walk.list()
+	if not refused.isSome() or refused.unwrap() != diagnosticsExitCode then panic("rename listed its programs without a prelude")
+	made.ended()
+end 'rename lists nothing where a prelude cannot be read'
+
+// renamedCases is a file of two cases, each of which calls the method that the rule renames and the function of the prelude.
+function renamedCases(method String) returns String
+	return "// case: first\nfunction main() returns ExitCode\n\tlet s = \"ab\"\n\tif s.{method}() == other() then return 0\n\treturn 1\nend 'main'\n\n// case: second\nfunction main() returns ExitCode\n\tlet t = \"abc\"\n\tif t.{method}() == other() then return 0\n\treturn 1\nend 'main'\n"
+end 'renamedCases'
+
+test 'rename renames in every case of a file of cases and in its prelude'
+	var made = TestDirectory.make(renameUse, of: "cases")
+	let prelude = writtenHere(made, name: "prelude.maxon", text: renamedOther)
+	let cases = writtenHere(made, name: "cases.maxon", text: renamedCases("byteLength"))
+	var rules = RenameRules.create(0)
+	rules.push(parseRenameRule(renamedRule).unwrap())
+	var programs = ast.StringList.create(0)
+	programs.push(cases.clone())
+	var walk = RenameWalk.make(rules, preludes: [prelude.clone()], programs: programs, options: made.process.options(project.findHome()))
+	if walk.list().isSome() then panic("rename cannot list its cases")
+	for index in 0 upto walk.unitCount() 'cases'
+		walkedHere(walk, index: index)
+	end 'cases'
+	if (try walk.finish() otherwise panic("rename cannot write")) != 0 then panic("rename failed")
+	requireHeld(cases, want: renamedCases("size"), what: "the file of cases")
+	requireHeld(prelude, want: "function other() returns Count\n\tlet s = \"ab\"\n\treturn s.size()\nend 'other'\n", what: "the prelude")
+	made.ended()
+end 'rename renames in every case of a file of cases and in its prelude'
