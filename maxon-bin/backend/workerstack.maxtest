@@ -1,0 +1,119 @@
+// The doors to the worker's stack are run by tests/runtime on each host; what a run cannot show is held here: the order in which a door
+// writes and clears the thread's system record around its way off the stack, which a stop that lands between two instructions relies on.
+
+// doorSteps is, for the doors of a target, the code of each step whose order holds, by the encoder that the doors are written with.
+function doorSteps(machine ast.Target) returns ByteArrays
+	return match machine.arch 'arch'
+		x64 gives x64DoorSteps()
+		arm64 gives arm64DoorSteps()
+		wasm32 gives panic("wasm32 has no worker's stack")
+	end 'arch'
+end 'doorSteps'
+
+typealias ByteArrays = Array with ByteArray
+
+function x64DoorSteps() returns ByteArrays
+	var steps = ByteArrays.create(0)
+	for field in [systemRecordSpOffset, systemRecordFpOffset, systemRecordPcOffset] as project.CountList 'written'
+		var a = Asm.new()
+		a.store(doorContext, disp: systemRecordDisp(field), src: doorWorker)
+		steps.push(a.code.clone())
+	end 'written'
+	var off = Asm.new()
+	off.load(rsp, base: doorWorker, disp: imm32Of(switchSpOffset))
+	steps.push(off.code.clone())
+	var back = Asm.new()
+	back.lea(rsp, base: doorFrame, disp: negatedImm32(target.product(doorSaves().count(), b: wordBytes)))
+	steps.push(back.code.clone())
+	for field in [systemRecordPcOffset, systemRecordSpOffset] as project.CountList 'cleared'
+		var a = Asm.new()
+		a.store(doorContext, disp: systemRecordDisp(field), src: doorZero)
+		steps.push(a.code.clone())
+	end 'cleared'
+	return steps
+end 'x64DoorSteps'
+
+function arm64DoorSteps() returns ByteArrays
+	var steps = ByteArrays.create(0)
+	for field in [systemRecordSpOffset, systemRecordFpOffset, systemRecordPcOffset] as project.CountList 'written'
+		var a = Asm.new()
+		a.arm64Store(arm64DoorContext, disp: arm64SystemRecordDisp(field), src: arm64DoorWord)
+		steps.push(a.code.clone())
+	end 'written'
+	for from in [arm64DoorTo, arm64DoorThread] 'moved'
+		var a = Asm.new()
+		a.arm64Mov(target.Arm64Register.sp, src: from)
+		steps.push(a.code.clone())
+	end 'moved'
+	for field in [systemRecordPcOffset, systemRecordSpOffset] as project.CountList 'cleared'
+		var a = Asm.new()
+		a.arm64Store(arm64DoorContext, disp: arm64SystemRecordDisp(field), src: arm64ZeroRegister)
+		steps.push(a.code.clone())
+	end 'cleared'
+	return steps
+end 'arm64DoorSteps'
+
+// stepsAt is the places at which code holds the bytes of a step.
+function stepsAt(code ByteArray, step ByteArray) returns project.CountList
+	var found = project.CountList.create(0)
+	for at in 0 upto code.count() 'places'
+		if target.sum(at, b: step.count()) > code.count() then break 'places'
+		var same = true
+		for i in 0 upto step.count() 'bytes'
+			if codeByte(code, at: target.sum(at, b: i)) != codeByte(step, at: i) then same = false
+		end 'bytes'
+		if same then found.push(at)
+	end 'places'
+	return found
+end 'stepsAt'
+
+test 'a door writes sp, fp then pc to the system record before it leaves the stack, and clears pc then sp once it is back'
+	for machine in nativeTargets 'targets'
+		var doors = [ir.Rt.rtOnWorkerStack] as ir.RtList
+		if machine.system != ast.TargetSystem.linux then doors.push(ir.Rt.rtHostCall)
+		for door in doors 'doors'
+			var u = CodeUnit.new()
+			match machine.arch 'arch'
+				x64 then emitX64DoorAlone(u, door: door, system: machine.system)
+				arm64 then emitArm64DoorAlone(u, door: door, system: machine.system)
+				wasm32 then panic("wasm32 has no worker's stack")
+			end 'arch'
+			var last = 0 as Count
+			for (nth, step) in doorSteps(machine).enumerated() 'steps'
+				let places = stepsAt(u.asm.code, step: step)
+				if places.count() == 0 then panic("{machine.name()}: {ir.rtSymbol(door)} lacks step {nth}")
+				// The way back is taken at the end alone, but on Windows twice, once before the bounds of the stack it goes back to.
+				if places.get(0) <= last and nth > 0 then panic("{machine.name()}: step {nth} of {ir.rtSymbol(door)} is before the one it follows")
+				last = places.get(places.count() - 1)
+			end 'steps'
+		end 'doors'
+	end 'targets'
+end 'a door writes sp, fp then pc to the system record before it leaves the stack, and clears pc then sp once it is back'
+
+function emitX64DoorAlone(mutates u CodeUnit, door ir.Rt, system ast.TargetSystem)
+	if door == ir.Rt.rtHostCall 'host'
+		emitX64HostCall(u, system: system)
+	end 'host' else 'inside'
+		emitX64OnWorkerStack(u, system: system)
+	end 'inside'
+end 'emitX64DoorAlone'
+
+function emitArm64DoorAlone(mutates u CodeUnit, door ir.Rt, system ast.TargetSystem)
+	if door == ir.Rt.rtHostCall 'host'
+		emitArm64HostCallDoor(u, system: system)
+	end 'host' else 'inside'
+		emitArm64OnWorkerStack(u, system: system)
+	end 'inside'
+end 'emitArm64DoorAlone'
+
+test 'a call of the code at an address by the host convention goes through rt.hostCall alone'
+	for machine in [ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.windows), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)] 'targets'
+		var p = ir.irProject(target: machine.clone())
+		let id = addFunction(p, name: "host", errTy: ast.noType)
+		for words in [1, 11] as project.CountList 'words'
+			let u = unitOf(p, f: hostCallOf(id, words: words))
+			if not callsSymbol(u, symbol: ir.rtSymbol(ir.Rt.rtHostCall)) then panic("{machine.name()}: a host call of {words} words does not go through rt.hostCall")
+			if u.asm.symbolFixups.count() != 1 or u.asm.importFixups.count() != 0 then panic("{machine.name()}: a host call of {words} words calls something beside rt.hostCall")
+		end 'words'
+	end 'targets'
+end 'a call of the code at an address by the host convention goes through rt.hostCall alone'

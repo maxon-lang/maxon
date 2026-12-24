@@ -928,18 +928,6 @@ export type Selector
 		end 'arch'
 	end 'stackPointer'
 
-	// callReturnAddress is a register that holds the address the next call of the block returns to (MRef.callReturn).
-	function callReturnAddress(mutates self) returns MReg
-		let d = self.newTemp()
-		let refers = Referent.make(MRef.callReturn, aux: 0)
-		match arch 'arch'
-			x64 then self.referring(X64Form.leaRegRip, a: d, refers: refers)
-			arm64 then self.arm64Refer(Arm64Form.adr, a: d, b: noMReg, refers: refers)
-			wasm32 then panic("backend: wasm32 has no callReturnAddress")
-		end 'arch'
-		return d
-	end 'callReturnAddress'
-
 	// constantArg is the word that the constant argument index of a call, its arguments from start, is.
 	function constantArg(f ir.IrFunction, start Count, index Count) returns Count
 		let r = f.argAt(try start + index otherwise panic("backend: an argument past the pool"))
@@ -1368,40 +1356,6 @@ function emitThreadContext(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.contextInto(result)
 end 'emitThreadContext'
 
-// enterSystem writes the system record of a call into the system's code (Go's libcCall, m.libcallsp) and returns the register
-// of the record it wrote, which leaveSystem clears. sp is the record's owner flag, stored first and cleared last; pc its
-// validity flag, stored last and cleared first, which only a reader tests. Only a call that finds the context's sp 0 writes
-// the context's record: a call made in a callback from the system (a signal's handler among them, which may land between the
-// outer call's stores) and a thread with no context write the call's own scratch, which nothing reads. The choice takes no
-// branch. No instruction between this and the call may move the stack pointer or make a call, whose return address the record
-// would take.
-function enterSystem(mutates sel Selector, scratch MReg) returns MReg
-	let context = sel.newTemp()
-	sel.contextInto(context)
-	let own = sel.offset(context, disp: imm32Of(contextSystemRecordOffset))
-	sel.compareWith(context, value: 0)
-	let base = sel.newTemp()
-	sel.selectInto(base, cond: MCond.equal, chosen: scratch, other: own)
-	let taken = sel.load(base, disp: imm32Of(systemRecordSpOffset))
-	sel.compareWith(taken, value: 0)
-	let record = sel.newTemp()
-	sel.selectInto(record, cond: MCond.notEqual, chosen: scratch, other: base)
-	let stack = sel.stackPointer()
-	sel.store(record, disp: imm32Of(systemRecordSpOffset), src: stack)
-	let frame = sel.frameBase()
-	sel.store(record, disp: imm32Of(systemRecordFpOffset), src: frame)
-	let returnAddress = sel.callReturnAddress()
-	sel.store(record, disp: imm32Of(systemRecordPcOffset), src: returnAddress)
-	return record
-end 'enterSystem'
-
-// leaveSystem clears the system record enterSystem wrote, record: its pc, then its sp. A handler that lands between the two
-// finds the record taken and writes its scratch, so its call leaves no record.
-function leaveSystem(mutates sel Selector, record MReg)
-	sel.storeImm(record, disp: imm32Of(systemRecordPcOffset), value: 0)
-	sel.storeImm(record, disp: imm32Of(systemRecordSpOffset), value: 0)
-end 'leaveSystem'
-
 // emitCallImport calls the library function that the runtime names, with its words.
 function emitCallImport(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	if meetsUnreachedCall(sel, fn: fn, ins: ins, call: HostCall.byName) then return
@@ -1412,11 +1366,11 @@ function emitCallImport(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	end 'host'
 end 'emitCallImport'
 
-// emitImportCall calls a library function with the count words of the pool from start, by the host convention.
+// emitImportCall calls a library function with the count words of the pool from start, by the host convention, through rt.hostCall.
 function emitImportCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, host ast.HostImport, start Count, count Count)
 	let slot = sel.mir.addSymbol(ast.hostImportName(host), addend: 0)
 	match sel.arch 'arch'
-		x64 then emitHostCall(sel, fn: fn, ins: ins, start: start, count: count, form: X64Form.callRip, code: noMReg, ref: MRef.importSlot, aux: slot)
+		x64 then emitX64ImportCall(sel, fn: fn, ins: ins, slot: slot, start: start, count: count)
 		arm64 then emitArm64ImportCall(sel, fn: fn, ins: ins, host: host, slot: slot, start: start, count: count)
 		wasm32 then panic("backend: wasm32 has no emitImportCall")
 	end 'arch'

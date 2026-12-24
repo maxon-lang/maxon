@@ -428,37 +428,42 @@ function emitCallHost(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	if meetsUnreachedCall(sel, fn: fn, ins: ins, call: HostCall.byAddress) then return
 	let start = ir.callHostArgsStart(ins)
 	let count = table.predecessor(ir.callHostArgsCount(ins))
-	let code = argAt(fn, start: start, index: 0)
-	emitHostCall(sel, fn: fn, ins: ins, start: table.successor(start), count: count, form: X64Form.callReg, code: code, ref: MRef.none, aux: 0)
+	emitHostCall(sel, fn: fn, ins: ins, start: table.successor(start), count: count, code: argAt(fn, start: start, index: 0))
 end 'emitCallHost'
 
-// emitHostCall calls by the host convention, Win64, with the count words of the pool from start: through the import slot
-// or the register that form, code, ref and aux name, with the system record written around the call (enterSystem), in
-// room of the frame past the arguments where the context's record is not the call's to write.
-function emitHostCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, start Count, count Count, form X64Form, code MReg, ref MRef, aux Imm32)
+// emitX64ImportCall calls the DLL function whose import slot is slot.
+function emitX64ImportCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, slot Imm32, start Count, count Count)
+	let code = sel.newTemp()
+	sel.referring(X64Form.loadRegRip, a: code, refers: Referent.make(MRef.importSlot, aux: slot))
+	emitHostCall(sel, fn: fn, ins: ins, start: start, count: count, code: code)
+end 'emitX64ImportCall'
+
+// emitHostCall calls the code a register holds by the host convention, Win64, with the count words of the pool from start, through
+// rt.hostCall, which runs it on the worker's stack: the words past the registers it stores from the stack pointer up, in room it takes
+// below the frame for them.
+function emitHostCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, start Count, count Count, code MReg)
 	let inRegisters = argsInRegisters(sel.arch, kind: ConventionKind.host, system: sel.system, count: count)
 	let stackWords = try count - inRegisters otherwise panic("backend: more arguments in registers than a call has")
-	let argumentBytes = try x64HostShadowBytes(sel.system) + stackWords * wordBytes otherwise panic("backend: more arguments than memory")
-	let frame = target.alignUp(try argumentBytes + systemRecordBytes otherwise panic("backend: more arguments than memory"), alignment: x64StackAlignment)
 	let sp = x64PhysReg(rsp)
-	let saved = sel.define(X64Form.movRegReg, b: sp, c: noMReg, aux: 0, imm: 0)
-	sel.target(chooseAndRegImm(-x64StackAlignment), a: sp, b: sp, c: noMReg, aux: 0, imm: -x64StackAlignment)
-	let bytes = imm32Of(frame)
-	sel.mir.noteBelowFrame(try frame + x64StackAlignment otherwise panic("backend: more arguments than memory"))
-	sel.target(chooseSubRegImm(bytes), a: sp, b: sp, c: noMReg, aux: 0, imm: bytes as FullRangeInt)
+	if stackWords > 0 'room'
+		let bytes = try stackWords * wordBytes otherwise panic("backend: more arguments than memory")
+		sel.mir.noteBelowFrame(bytes)
+		sel.target(chooseSubRegImm(imm32Of(bytes)), a: sp, b: sp, c: noMReg, aux: 0, imm: imm32Of(bytes) as FullRangeInt)
+	end 'room'
 	for i in inRegisters upto count 'stack'
-		let at = try x64HostShadowBytes(sel.system) + (i - inRegisters) * wordBytes otherwise panic("backend: more arguments than memory")
+		let at = try (i - inRegisters) * wordBytes otherwise panic("backend: more arguments than memory")
 		sel.store(sp, disp: imm32Of(at), src: argAt(fn, start: start, index: i))
 	end 'stack'
-	let scratch = sel.offset(sp, disp: imm32Of(argumentBytes))
-	let record = enterSystem(sel, scratch: scratch)
 	for i in 0 upto inRegisters 'registers'
 		sel.copy(x64PhysReg(x64HostArg(sel.system, index: i)), src: argAt(fn, start: start, index: i))
 	end 'registers'
-	sel.emit(newCall(form, a: code, ref: ref, aux: aux, argRegs: wordArgRegs(sel.arch, kind: ConventionKind.host, system: sel.system, count: inRegisters)))
+	sel.copy(x64PhysReg(x64HostCallCode), src: code)
+	sel.constantInto(x64PhysReg(x64HostCallStackWords), value: imm32Of(stackWords) as FullRangeInt)
+	let argRegs = wordArgRegs(sel.arch, kind: ConventionKind.host, system: sel.system, count: inRegisters) or regMaskOf(x64HostCallCode) or regMaskOf(x64HostCallStackWords)
+	let door = sel.symbolRef(ir.rtSymbol(ir.Rt.rtHostCall))
+	sel.emit(newCall(X64Form.callRel32, a: noMReg, ref: door.ref, aux: door.aux, argRegs: argRegs))
+	sel.popWords(stackWords)
 	sel.takeFrom(ins.dst, r: x64HostResult(sel.system))
-	leaveSystem(sel, record: record)
-	sel.target(X64Form.movRegReg, a: sp, b: saved, c: noMReg, aux: 0, imm: 0)
 end 'emitHostCall'
 
 // emitBounds goes to the failure block of a bounds check where the index is not below the length. The branch ends the
