@@ -259,6 +259,7 @@ Stack trace:
   in stdlib.system.debuggee::ScratchPages.requireWordInside
   in stdlib.system.debuggee::ScratchPages.heldBase
   in stdlib.system.debuggee::ScratchPages.setWord
+  in stdlib.system.debuggee::ProcessTrace.awaited
   in stdlib.system.debuggee::ProcessTrace.wait
   in export::main
 ```
@@ -268,6 +269,7 @@ Stack trace:
   in stdlib.system.debuggee::ScratchPages.requireWordInside
   in stdlib.system.debuggee::ScratchPages.heldBase
   in stdlib.system.debuggee::ScratchPages.setWord
+  in stdlib.system.debuggee::ProcessTrace.awaited
   in stdlib.system.debuggee::ProcessTrace.wait
   in export::main
 ```
@@ -277,6 +279,7 @@ Stack trace:
   in stdlib.system.debuggee::ScratchPages.requireWordInside
   in stdlib.system.debuggee::ScratchPages.heldBase
   in stdlib.system.debuggee::ScratchPages.setWord
+  in stdlib.system.debuggee::ProcessTrace.awaited
   in stdlib.system.debuggee::ProcessTrace.wait
   in export::main
 ```

@@ -5026,12 +5026,14 @@ end 'DebugPortEvent'
 | `ProcessTrace.create()` | `ProcessTrace` | — | A tracer with its scratch region reserved. |
 | `ProcessTrace.unopened()` | `ProcessTrace` | — | A tracer with no scratch region, for a holder that traces on Linux alone: `isReady()` is false and `close()` releases nothing. |
 | `isReady()` | `bool` | — | True while the scratch region is held. |
-| `close()` | — | — | Release the scratch region. |
-| `configure(process DebuggeeProcessId)` | `bool` | — | Trace new threads of `process` too, and kill it when the tracer exits. |
-| `wait(budgetMs DebuggeeWaitMs, target TraceWaitTarget)` | `TraceReport` | — | Wait up to `budgetMs` for the target to report: `TraceWaitTarget.process(id)`, any thread of process `id`, or `TraceWaitTarget.thread(id)`, that thread alone. |
+| `close()` | — | — | Release the scratch region, and drop the reports of the processes this tracer waited for that it has not read. |
+| `configure(process DebuggeeProcessId)` | `bool` | — | Trace new threads of the stopped `process` too, kill it when the tracer exits, and stop a thread at a clone (`cloneEvent`), at an `execve` (`otherEvent`, see `executedAs`) and on its way out ([`exitEvent`](#traceevent)). |
+| `wait(budgetMs DebuggeeWaitMs, target TraceWaitTarget)` | `TraceReport` | — | Wait up to `budgetMs` for the target's next report and take it: `TraceWaitTarget.process(id)`, any thread of process `id`, or `TraceWaitTarget.thread(id)`, that thread alone. The reports come in the order the kernel gave them, and each tracer of a program gets those of its own processes. The answer is `nothing` at once where nothing of the target is traced. A cancel does not end the wait. |
+| `awaitReport(budgetMs DebuggeeWaitMs, target TraceWaitTarget)` | `bool` | — | Wait as `wait` does until a report of the target has come, and leave it for the next `wait`, so that a wait that lost an `awaitAny` has lost no report. False where none came, and at once where the coroutine is cancelled. |
+| `executedAs(thread DebuggeeThreadId)` | `Option with DebuggeeThreadId` | — | Where the stopped `thread` stands at its process's `execve`, the id that the thread which made it had before; `none` at any other stop. The kernel ends the other threads of the process, and the one that made the call goes on under the process's id. |
 | `resume(thread DebuggeeThreadId, signal DebuggeeSignal, stepping bool)` | `bool` | — | Continue the thread, or single-step it when `stepping`, delivering `signal`; 0 resumes it silently. |
 | `detach(thread DebuggeeThreadId, signal DebuggeeSignal)` | `bool` | — | Stop tracing the thread, delivering `signal`. |
-| `cloneChild(parent DebuggeeThreadId)` | `DebuggeeThreadId` | `DebuggeeError.unreadable` | The id of the thread `parent` started, read while `parent` is stopped at the `cloneEvent` that reported it. The kernel has traced that thread since its birth, before its own first stop is reported. |
+| `cloneChild(parent DebuggeeThreadId)` | `DebuggeeThreadId` | `DebuggeeError.unreadable` | The id of the thread `parent` started, read while `parent` is stopped at the `cloneEvent` that reported it. The kernel has traced that thread since its birth, and may report its first stop, or its end, before the `cloneEvent`. |
 | `threadState(process DebuggeeProcessId, thread DebuggeeThreadId)` | `TraceThreadState` | — | What `/proc` says of one thread of `process`. |
 | `signalThread(process DebuggeeProcessId, thread DebuggeeThreadId, signal DebuggeeSignal)` | `bool` | — | Send `signal` to one thread. |
 | `signalWasSentByKill(thread DebuggeeThreadId)` | `bool` | — | True when the signal that stopped the thread came from `kill`. |
@@ -5100,11 +5102,18 @@ The signal a stopped thread stands at, as the kernel gives it to the thread's ha
 enum TraceEvent
 	signalStop
 	cloneEvent
+	exitEvent
 	otherEvent
 end 'TraceEvent'
 ```
 
-Why a thread stopped: a signal (`signalStop`), the start of a thread (`cloneEvent`), or any other ptrace event (`otherEvent`).
+Why a thread stopped: a signal (`signalStop`), the start of a thread (`cloneEvent`), its way out (`exitEvent`), or any other
+ptrace event (`otherEvent`).
+
+At an `exitEvent` the thread runs none of its code again. Its registers and memory can still be read, and its end is the only
+thing it reports from then on, so ask no stop of it and wait for none. `resume` it and it ends, unless it is the first thread of
+a process whose other threads live: its end comes last, as the process's. A thread that a signal kills may end with no
+`exitEvent` before.
 
 ### TraceThreadState
 

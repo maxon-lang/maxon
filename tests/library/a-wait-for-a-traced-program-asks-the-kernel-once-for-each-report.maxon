@@ -1,0 +1,127 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 60000
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+// The wait for a traced program's reports asks the kernel once for each of them, and never to find none. The program stands at its execve
+// while two waits end by their deadlines: the first leaves its question in the kernel, where the second finds it and asks no other, and
+// an ordinary child that ends meanwhile is none of its. The program then starts threads that end, each a stop at a clone, a first stop, a
+// stop on the way out and an end, signals itself and waits, and every question asked by then has brought a report that a wait gave.
+//> two waits find nothing, one question in the kernel true, nothing answered true
+//> an ordinary child exited with 5
+//> it is none of the reports true
+//> a clone, a first stop, a way out and an end were reported true
+//> the questions are as many as the reports true, none of them found none true
+//> the program ended: exited with 3
+
+let endingThreads = 20 as Count
+
+// How many waits that find nothing the count of the reports is given to settle in.
+let quietWaits = 200 as Count
+
+function endsItsThread() returns bool
+	return Scheduler.pinToMachine()
+end 'endsItsThread'
+
+function threadsEnded() returns ExitCode
+	for _ in 0 upto endingThreads 'threads'
+		if not await async endsItsThread() then return 1
+	end 'threads'
+	var own = try Process.open(Process.id()) otherwise return 1
+	try own.signal(Signal.user1) otherwise panic("the program cannot signal itself")
+	own.close()
+	// The signal stops one thread, and it is this one's to keep the program from ending meanwhile.
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise return 1
+	return 3
+end 'threadsEnded'
+
+typealias Tally = int(0 to i32.max)
+
+type Heard
+	var reports as Tally
+	var clones as Tally
+	var firsts as Tally
+	var exits as Tally
+	var ends as Tally
+
+	static function none() returns Heard
+		return Heard{reports: 0, clones: 0, firsts: 0, exits: 0, ends: 0}
+	end 'none'
+
+	function every() returns bool
+		return clones > 0 and firsts > 0 and exits > 0 and ends > 0
+	end 'every'
+
+	// hears counts a report and lets a thread that stopped run on, but one that stopped at the program's own signal, which it gives.
+	function hears(mutates self, trace ProcessTrace, report TraceReport) returns Option with DebuggeeThreadId
+		reports = try reports + 1 otherwise panic("more reports than are counted")
+		if endIn(report).isSome() then ends = try ends + 1 otherwise panic("more ends than are counted")
+		let found = stopIn(report)
+		if not found.isSome() then return Option.none
+		let stop = found.unwrap()
+		if stop.event == TraceEvent.cloneEvent then clones = try clones + 1 otherwise panic("more clones than are counted")
+		if stop.event == TraceEvent.otherEvent then firsts = try firsts + 1 otherwise panic("more stops than are counted")
+		if stop.event == TraceEvent.exitEvent then exits = try exits + 1 otherwise panic("more stops than are counted")
+		if stop.held == sigusr1 then return Option.some(stop.thread)
+		if not trace.resume(stop.thread, signal: stop.held, stepping: false) then panic("the thread {stop.thread} was not resumed")
+		return Option.none
+	end 'hears'
+
+	// hearsAll hears what the threads that were ending still report while the program stands at its own signal, until as many reports have been
+	// heard as were asked for, and says whether that came.
+	function hearsAll(mutates self, trace ProcessTrace, program TraceWaitTarget, before RegisterWord) returns bool
+		for _ in 0 upto quietWaits 'waits'
+			let report = trace.wait(nothingMs, target: program)
+			if report.arrived() 'heard'
+				_ = self.hears(trace, report: report)
+			end 'heard' else if askedSince(before) == reports as RegisterWord 'settled'
+				return true
+			end 'settled'
+		end 'waits'
+		return false
+	end 'hearsAll'
+end 'Heard'
+
+function askedSince(before RegisterWord) returns RegisterWord
+	return try ProcessTrace.waitCounts().made - before otherwise panic("fewer questions than before")
+end 'askedSince'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return threadsEnded()
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var (streaming, trace, pid, atExec) = tracedAtExec(Executable.path(own), arguments: ["ends threads"])
+	let program = TraceWaitTarget.process(pid as DebuggeeProcessId)
+	if not atExec or not trace.configure(pid as DebuggeeProcessId) then panic("the program is not held at its execve with its threads traced")
+	let before = ProcessTrace.waitCounts()
+	let first = trace.wait(nothingMs, target: program).arrived()
+	_ = lookUntil(UnsignalledState.traceesAwaited, withinMs: boundMs)
+	let second = trace.wait(nothingMs, target: program).arrived()
+	let still = ProcessTrace.waitCounts()
+	print("two waits find nothing, one question in the kernel {waitsForTracees() == 1}, nothing answered {not first and not second and still.made == before.made}\n")
+	let ordinary = try Subprocess.run(Executable.name("sh"), arguments: ["-c", "exit 5"], deadline: boundMs as WaitDeadlineMs) otherwise panic("the ordinary child did not run")
+	print("an ordinary child {ordinary.status.description()}\n")
+	print("it is none of the reports {ProcessTrace.waitCounts().made == before.made}\n")
+	if not trace.resume(pid as DebuggeeThreadId, signal: 0, stepping: false) then panic("the program was not resumed")
+	var heard = Heard.none()
+	var at = Option.none as Option with DebuggeeThreadId
+	var last = "nothing"
+	while not at.isSome() 'untilItsOwnSignal'
+		let report = trace.wait(boundMs as DebuggeeWaitMs, target: program)
+		if not report.arrived() then panic("no report came of the program before its own signal, after {heard.reports} of them, the last {last}")
+		last = lastSaid(report)
+		at = heard.hears(trace, report: report)
+	end 'untilItsOwnSignal'
+	let asMany = heard.hearsAll(trace, program: program, before: before.made)
+	print("a clone, a first stop, a way out and an end were reported {heard.every()}\n")
+	print("the questions are as many as the reports {asMany}, none of them found none {ProcessTrace.waitCounts().empty == before.empty}\n")
+	var tracee = Tracee.of(trace, pid: pid, entry: 0)
+	tracee.ran(at.unwrap(), signal: 0)
+	streaming.closeStdin()
+	print("the program ended: {lastSaid(tracee.ranToEnd())}\n")
+	letEnd(streaming)
+	tracee.trace.close()
+	return 0
+end 'main'

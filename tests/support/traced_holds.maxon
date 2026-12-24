@@ -75,13 +75,19 @@ function nextStop(trace ProcessTrace, target TraceWaitTarget) returns ChildStop
 end 'nextStop'
 
 // heldAtItsSignal answers every stop of the child until a thread stops for the child's signal, leaves that thread there, and gives
-// whether the child had made a thread by then, and the thread that is held.
+// whether the child had made a thread by then, and the thread that is held. A made thread may stand at its first stop before its maker
+// stands at the event of its clone: for HeldThread.made it is left there.
 function heldAtItsSignal(trace ProcessTrace, pid Pid, held HeldThread) returns (bool, DebuggeeThreadId)
 	var threaded = false
+	var begun = false
 	while true 'stops'
 		let stop = nextStop(trace, target: TraceWaitTarget.process(pid as DebuggeeProcessId))
 		if stop.madeThread() then threaded = true
-		if stop.madeThread() and held == HeldThread.made then return (threaded, madeHeld(trace, pid: pid, maker: stop.stoppedThread()))
+		if stop.madeThread() and held == HeldThread.made then return (threaded, madeHeld(trace, pid: pid, maker: stop.stoppedThread(), begun: begun))
+		if held == HeldThread.made and stop.stoppedThread() != pid as DebuggeeThreadId 'early'
+			begun = true
+			continue 'stops'
+		end 'early'
 		match stop 'stop'
 			ownSignal(thread) then return (threaded, thread)
 			clone(maker) then resumedHeld(trace, pid: pid, thread: maker, signal: 0)
@@ -92,11 +98,12 @@ function heldAtItsSignal(trace ProcessTrace, pid Pid, held HeldThread) returns (
 end 'heldAtItsSignal'
 
 // madeHeld signals the child while the thread that has made another stands at the event of its clone, gives the made one, which is then
-// the only thread that can take the signal, once it stands at the stop for it, and lets the maker run on.
-function madeHeld(trace ProcessTrace, pid Pid, maker DebuggeeThreadId) returns DebuggeeThreadId
+// the only thread that can take the signal, once it stands at the stop for it, and lets the maker run on. With begun the made one's first
+// stop has been reported.
+function madeHeld(trace ProcessTrace, pid Pid, maker DebuggeeThreadId, begun bool) returns DebuggeeThreadId
 	let made = try trace.cloneChild(maker) otherwise panic("the thread that {maker} made is not told")
 	let target = TraceWaitTarget.thread(made)
-	_ = nextStop(trace, target: target)
+	if not begun then _ = nextStop(trace, target: target)
 	signalled(pid)
 	resumedHeld(trace, pid: pid, thread: made, signal: 0)
 	match nextStop(trace, target: target) 'stop'
@@ -144,17 +151,29 @@ function stateCode(state TraceThreadState) returns String
 	end 'state'
 end 'stateCode'
 
-// printEndsReported takes the trace's reports up to the end of the first thread, and prints whether another thread's end came
-// before it and whether it came.
+// wasStop is whether a report is of a stop, and lets a thread that stops on its way out go on.
+function wasStop(trace ProcessTrace, report TraceReport) returns bool
+	return match report 'report'
+		stopped(thread, _, event) gives event != TraceEvent.exitEvent or trace.resume(thread, signal: 0, stepping: false)
+		nothing or
+		exited or
+		killed gives false
+	end 'report'
+end 'wasStop'
+
+// printEndsReported takes the trace's reports up to the end of the first thread, letting each thread that stops on its way out go on,
+// and prints whether another thread's end came before it and whether it came.
 export function printEndsReported(trace ProcessTrace, process DebuggeeProcessId)
 	var others = false
 	var first = false
 	while not first 'reports'
-		match trace.wait(reportBudgetMs, target: TraceWaitTarget.process(process)) 'report'
+		let report = trace.wait(reportBudgetMs, target: TraceWaitTarget.process(process))
+		if wasStop(trace, report: report) then continue 'reports'
+		match report 'report'
 			nothing then break 'reports'
 			exited(thread, _) then first = thread == process as DebuggeeThreadId
 			killed(thread, _) then first = thread == process as DebuggeeThreadId
-			stopped then continue 'reports'
+			stopped then panic("a thread of the child stands at its stop on the way out and was not resumed")
 		end 'report'
 		if not first then others = true
 	end 'reports'

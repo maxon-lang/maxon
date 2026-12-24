@@ -1,0 +1,35 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 60000
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+// A wait that its deadline ends leaves the question for the traced program in the kernel, where nothing answers it while the program stands
+// at its stop. Scheduler.quiesce, which waits until nothing else runs, ends it and returns, the next wait asks again and reads the stop
+// that comes, and the program that traced returns from its main with a question left there once more. The traced program is one attached to
+// whose shell has ended, since quiesce waits for the end of a run's child too.
+//> left in the kernel true, gone once nothing else runs true
+//> the next wait asks again true, and reads the stop that came true
+//> main returns with a wait left in the kernel true
+
+function leftInTheKernel(tracee Tracee) returns bool
+	if tracee.trace.wait(nothingMs, target: TraceWaitTarget.thread(tracee.leader())).arrived() then panic("a thread that stands reported")
+	return lookUntil(UnsignalledState.traceesAwaited, withinMs: boundMs)
+end 'leftInTheKernel'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return attachedMain()
+	var tracee = attachedTracee(ShellThen.ends)
+	tracee.held(tracee.leader())
+	let left = leftInTheKernel(tracee)
+	_ = Scheduler.quiesce()
+	print("left in the kernel {left}, gone once nothing else runs {waitsForTracees() == 0}\n")
+	print("the next wait asks again {leftInTheKernel(tracee)}, ")
+	tracee.ran(tracee.leader(), signal: 0)
+	tracee.held(tracee.leader())
+	print("and reads the stop that came true\n")
+	print("main returns with a wait left in the kernel {leftInTheKernel(tracee)}\n")
+	tracee.trace.close()
+	return 0
+end 'main'

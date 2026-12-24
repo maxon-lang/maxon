@@ -1,0 +1,60 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 120000
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+// One wait of the kernel's serves every trace of a program, and each trace takes the reports of its own program alone. A stop of the second
+// that comes first is left for the second's wait while the first waits for its own. The detach of the whole first program ends no wait,
+// since the second is still traced, and the second goes on to report. A trace that closes takes with it what it has not read, so that
+// another trace of the same program finds nothing, while the other's unread report stays.
+//> the first trace reads its own stop true, and the second its own true
+//> detached whole, the first leaves the wait of the second in the kernel true, which reports true
+//> closed, the third leaves nothing of its program to another trace true, and the second its stop true
+
+// unread asks a thread of a program to stop and returns once the report of it waits to be read.
+function unread(mutates tracee Tracee)
+	tracee.askedToStop(tracee.leader())
+	if not tracee.trace.awaitReport(boundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(tracee.leader())) then panic("no stop of {tracee.pid} came")
+end 'unread'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return traceeMain()
+	var (firstChild, first) = startedTracee()
+	var (secondChild, second) = startedTracee()
+	unread(second)
+	first.held(first.leader())
+	print("the first trace reads its own stop true, and the second its own {second.ranUntil(sigstop) == second.leader()}\n")
+	second.ran(second.leader(), signal: 0)
+	first.ran(first.leader(), signal: 0)
+	let threads = first.heldBut(Option.none)
+	_ = second.trace.wait(nothingMs, target: TraceWaitTarget.thread(second.leader()))
+	let waits = lookUntil(UnsignalledState.traceesAwaited, withinMs: boundMs)
+	for thread in threads 'threads'
+		if not first.trace.detach(thread, signal: 0) then panic("the thread {thread} was not detached")
+	end 'threads'
+	print("detached whole, the first leaves the wait of the second in the kernel {waits and waitsForTracees() == 1}, ")
+	second.held(second.leader())
+	print("which reports true\n")
+	second.ran(second.leader(), signal: 0)
+	var (thirdChild, third) = startedTracee()
+	unread(second)
+	_ = third.heldBut(Option.some(third.leader()))
+	unread(third)
+	third.retraced()
+	print("closed, the third leaves nothing of its program to another trace {not third.trace.wait(nothingMs, target: third.everyThread()).arrived()}, ")
+	print("and the second its stop {second.ranUntil(sigstop) == second.leader()}\n")
+	first.trace.close()
+	for pid in [first.pid, second.pid, third.pid] 'programs'
+		killedNow(pid)
+	end 'programs'
+	_ = second.ranToEnd()
+	_ = third.ranToEnd()
+	second.trace.close()
+	third.trace.close()
+	letEnd(firstChild)
+	letEnd(secondChild)
+	letEnd(thirdChild)
+	return 0
+end 'main'

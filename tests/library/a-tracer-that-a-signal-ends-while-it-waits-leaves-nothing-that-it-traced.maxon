@@ -1,0 +1,72 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 120000
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+// A tracer that SIGINT or SIGTERM ends while its wait for the traced program is in the kernel ends by the signal, and the program that it
+// traced is gone with it: no thread of the tracer's stays in the wait, which would keep its process, and no program runs on untraced
+// that was started for the trace or attached to.
+//> started, SIGINT: ended by signal 2 (SIGINT), the traced program is gone true
+//> started, SIGTERM: ended by signal 15 (SIGTERM), the traced program is gone true
+//> attached, SIGINT: ended by signal 2 (SIGINT), the traced program is gone true
+//> attached, SIGTERM: ended by signal 15 (SIGTERM), the traced program is gone true
+
+// waitsFor says which program it traces once its wait for it is in the kernel, and goes on waiting.
+function waitsFor(mutates tracee Tracee) returns ExitCode
+	let saying = async saidOnceAwaited(tracee.pid)
+	while true 'waits'
+		let report = tracee.trace.wait(quietMs as DebuggeeWaitMs, target: tracee.everyThread())
+		if not report.arrived() then break 'waits'
+		let stop = stopIn(report)
+		if stop.isSome() 'stopped'
+			let at = stop.unwrap()
+			tracee.ran(at.thread, signal: at.held)
+		end 'stopped'
+	end 'waits'
+	return 0 if await saying else 1
+end 'waitsFor'
+
+function saidOnceAwaited(pid Pid) returns bool
+	let awaited = lookUntil(UnsignalledState.traceesAwaited, withinMs: boundMs)
+	print("{pid}\n")
+	return awaited
+end 'saidOnceAwaited'
+
+function tracerEndedBy(how String, signal Signal, name String)
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var tracer = try StreamingSubprocess.spawn(Executable.path(own), arguments: ["tracer", how.clone()]) otherwise panic("the tracer did not start")
+	var out = try ChildPump.of(tracer) otherwise panic("the tracer's output has no pump")
+	let traced = try Pid.fromString(lineOf(out)) otherwise panic("the tracer named no program")
+	let tracerId = try tracer.processId() otherwise panic("the tracer has no id")
+	var handle = try Process.open(tracerId) otherwise panic("the tracer cannot be opened")
+	try handle.signal(signal) otherwise panic("the tracer cannot be signalled")
+	handle.close()
+	print("{how}, {name}: {endSaid(tracer)}, the traced program is gone {lookUntil(UnsignalledState.reapedByAnother(traced), withinMs: boundMs)}\n")
+	out.release(tracer)
+end 'tracerEndedBy'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.contains("tracee") then return traceeMain()
+	if args.contains("tracer") 'tracer'
+		if args.contains("started") 'started'
+			var (child, tracee) = startedTracee()
+			let code = waitsFor(tracee)
+			tracee.trace.close()
+			child.release()
+			return code
+		end 'started'
+		var tracee = attachedTracee(ShellThen.ends)
+		let code = waitsFor(tracee)
+		tracee.trace.close()
+		return code
+	end 'tracer'
+	if args.contains("attached") then return attachedMain()
+	for how in ["started", "attached"] 'hows'
+		tracerEndedBy(how, signal: Signal.interrupt, name: "SIGINT")
+		tracerEndedBy(how, signal: Signal.terminate, name: "SIGTERM")
+	end 'hows'
+	return 0
+end 'main'

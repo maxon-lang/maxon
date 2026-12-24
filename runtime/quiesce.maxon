@@ -19,13 +19,20 @@ function schedQuiesce() returns Count
 	let context = __Raw.threadContext()
 	let scheduler = schedulerOf(context)
 	let g = greenCurrent()
-	if isCancelled(g) then return liveOthers(scheduler)
-	if __Raw.compareExchange(scheduler, offset: schedQuiesceWaiterOffset, expected: noGreen, desired: g) != noGreen 'taken'
-		runtimeAbort(quiesceWaiterTakenCode, name: "schedulerQuiesceWaiterTaken")
-	end 'taken'
+	// The taker of traced threads' reports that nobody waits for is ended before this waits, since its call would keep a thread running. The
+	// wait that ends it may be the program's last one for a report as this registers, so the taker is looked for again once it has.
+	var registered = false
+	while not registered 'register'
+		traceUnwaited()
+		if isCancelled(g) then return liveOthers(scheduler)
+		if __Raw.compareExchange(scheduler, offset: schedQuiesceWaiterOffset, expected: noGreen, desired: g) != noGreen 'taken'
+			runtimeAbort(quiesceWaiterTakenCode, name: "schedulerQuiesceWaiterTaken")
+		end 'taken'
+		registered = not traceLingers() or __Raw.compareExchange(scheduler, offset: schedQuiesceWaiterOffset, expected: g, desired: noGreen) != g
+	end 'register'
 	if isCancelled(g) and __Raw.compareExchange(scheduler, offset: schedQuiesceWaiterOffset, expected: g, desired: noGreen) == g then return liveOthers(scheduler)
 	schedTraceBlock(traceGoBlock)
-	park(context, reason: quiesceWaitReason, subject: noParkSubject)
+	park(__Raw.threadContext(), reason: quiesceWaitReason, subject: noParkSubject)
 	if __Raw.loadAcquire(scheduler, offset: schedQuiesceWaiterOffset) == g then panic("a green thread that waits in quiesce was readied before its claim")
 	if isCancelled(g) then return liveOthers(scheduler)
 	return __Raw.loadWord(scheduler, offset: schedQuiesceAnswerOffset)

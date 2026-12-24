@@ -1,0 +1,116 @@
+#if not os(Wasi)
+	let waiterReportMs = 10000 as DebuggeeWaitMs
+
+	// A wait that is to find nothing ends by this budget.
+	let waiterQuietMs = 100 as Count
+
+	// spinningEngine is the debugger's hold of a built program whose first thread stands at the first instruction of `spin`, which never
+	// returns, and whose others are the runtime's.
+	function spinningEngine(built BuiltProgram) returns DebugEngine with PtraceHost
+		let reader = built.reader()
+		let entry = codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(reader)).unwrap()
+		var engine = launchedEngine(ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0)), reader: reader)
+		let reached = reachFrom(engine, entry: entry, offset: deliveryTarget(engine.reader, name: "export::spin"), name: "spin")
+		if reached.isSome() then panic("{reached.unwrap()}")
+		return engine
+	end 'spinningEngine'
+
+	// makeExit has a stopped thread make the exit system call alone once it runs, as pthread_exit does in a C program. The call is written
+	// over the program's first instructions, which no thread comes to again.
+	function makeExit(mutates host PtraceHost, id Count)
+		let thread = id as DebuggeeThreadId
+		let isArm = host.arch == ast.TargetArch.arm64
+		if not host.writeMemory(host.entry, bytes: [0x01, 0x00, 0x00, 0xD4] if isArm else [0x0F, 0x05]) then panic("the call cannot be written")
+		if not host.setProgramCounter(id, address: host.entry) then panic("the thread's pc cannot be set")
+		let general = try host.trace.registers(thread) otherwise panic("the thread's registers cannot be read")
+		let made = try general.with(64 if isArm else 80, word: 93 if isArm else 60) otherwise panic("a thread's registers without its call's number")
+		try host.trace.setRegisters(thread, block: made) otherwise panic("the thread's registers cannot be written")
+	end 'makeExit'
+
+	// anotherOf is a thread of the program that is not its first.
+	function anotherOf(host PtraceHost) returns Count
+		for id in host.threadList() 'threads'
+			if id != host.processId then return id
+		end 'threads'
+		panic("the program has one thread")
+	end 'anotherOf'
+
+	// leftUnheard lets a stopped thread alone run into the exit call, and returns once its stop on the way out waits to be read.
+	function leftUnheard(mutates host PtraceHost, id Count)
+		makeExit(host, id: id)
+		host.resumed(host.indexOf(id).unwrap(), signal: 0, stepping: false)
+		if not host.trace.awaitReport(waiterReportMs, target: TraceWaitTarget.thread(id as DebuggeeThreadId)) then panic("the thread did not stop on its way out")
+	end 'leftUnheard'
+
+	function endsAfterDetach(mutates host PtraceHost) returns bool
+		_ = host.child.signalled(Signal.kill)
+		return host.awaitOwnEnd(waiterReportMs as Count).isSome()
+	end 'endsAfterDetach'
+
+	function firstLeavesAlone() throws TestFailure
+		let built = BuiltProgram.build("waiter-first-leaves", source: deliverySource, options: StringArray.create(0))
+		var engine = spinningEngine(built)
+		let leader = engine.host.processId
+		let other = anotherOf(engine.host)
+		makeExit(engine.host, id: leader)
+		try Expect.equal(engine.host.wait(waiterQuietMs).name, expected: "timedOut", message: "the first thread's way out is no stop of the user's")
+		try Expect.isFalse(engine.host.threadList().contains(leader), message: "a thread that has left is listed no more")
+		try Expect.isTrue(engine.host.threadList().contains(other), message: "the threads that run on are listed")
+		let main = plus(engine.frameWalk.textBase, by: deliveryTarget(engine.reader, name: "export::main"))
+		try Expect.isTrue(engine.host.writeMemory(main, bytes: [0]), message: "a write while the program runs goes through a thread that is still there")
+		try Expect.isTrue(engine.host.breakIn(), message: "the program takes the pause's signal")
+		try Expect.equal(engine.host.wait(waiterReportMs as Count).name, expected: "paused", message: "a pause stops the threads that are left")
+		try Expect.isFalse(engine.host.someThreadRuns(), message: "every thread that is left stands")
+		engine.terminate()
+		built.discard()
+	end 'firstLeavesAlone'
+
+	function owedStopStruckOff() throws TestFailure
+		let built = BuiltProgram.build("waiter-owed-stop", source: deliverySource, options: StringArray.create(0))
+		var engine = spinningEngine(built)
+		let leaves = anotherOf(engine.host)
+		leftUnheard(engine.host, id: leaves)
+		engine.host.stopAll()
+		let left = engine.host.indexOf(leaves)
+		try Expect.isFalse(engine.host.someThreadRuns(), message: "the stop of the program waits for no stop of a thread that leaves")
+		try Expect.isFalse(left.isSome() and engine.host.threadAt(left.unwrap()).owes(), message: "a thread that leaves owes no stop")
+		try Expect.isTrue(engine.host.detach(), message: "a detach waits for no stop of a thread that leaves")
+		try Expect.isTrue(endsAfterDetach(engine.host), message: "the program that was let go ends")
+		built.discard()
+	end 'owedStopStruckOff'
+
+	function detachedAtWayOut(first bool) throws TestFailure
+		let built = BuiltProgram.build("waiter-detached-{first}", source: deliverySource, options: StringArray.create(0))
+		var engine = spinningEngine(built)
+		let leaves = engine.host.processId if first else anotherOf(engine.host)
+		leftUnheard(engine.host, id: leaves)
+		let process = engine.host.processId as DebuggeeProcessId
+		try Expect.isTrue(engine.host.detach(), message: "a program with a thread at its stop on the way out is let go")
+		let state = ProcessTrace.unopened().threadState(process, thread: leaves as DebuggeeThreadId)
+		try Expect.isFalse(state.isIn(TraceProcessState.traceStopped), message: "the thread is let go from its stop")
+		try Expect.isTrue(endsAfterDetach(engine.host), message: "the program that was let go ends, and its end is seen")
+		built.discard()
+	end 'detachedAtWayOut'
+
+	test 'the first thread of a Linux program leaves alone, and the write, the pause and the end of the session do without it'
+		if ast.Target.host().system != ast.TargetSystem.linux then return
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		try firstLeavesAlone()
+		Scheduler.unpinFromMachine()
+	end 'the first thread of a Linux program leaves alone, and the write, the pause and the end of the session do without it'
+
+	test 'a thread of a Linux program that stops on its way out owes the stop it was asked for no longer'
+		if ast.Target.host().system != ast.TargetSystem.linux then return
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		try owedStopStruckOff()
+		Scheduler.unpinFromMachine()
+	end 'a thread of a Linux program that stops on its way out owes the stop it was asked for no longer'
+
+	test 'a detach from a Linux program lets go of a thread at its stop on the way out, the first one or another'
+		if ast.Target.host().system != ast.TargetSystem.linux then return
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		try detachedAtWayOut(false)
+		try detachedAtWayOut(true)
+		Scheduler.unpinFromMachine()
+	end 'a detach from a Linux program lets go of a thread at its stop on the way out, the first one or another'
+#endif

@@ -1,0 +1,381 @@
+// tier: stdlib/system/debuggee
+// What the tests of the reports of a traced program share: this program started as the traced child, or found running and attached to; a
+// thread of it brought to a stop, or to a call of the system that the test chooses; and the end of it.
+// A test that names this file names traced_execs and looks too.
+#if os(Linux)
+	export typealias TracedIds = Array with DebuggeeThreadId
+
+	export let sigusr1 = 10 as DebuggeeSignal
+
+	export let sigstop = 19 as DebuggeeSignal
+
+	export let quietMs = 600000 as Milliseconds
+
+	// A wait that is to find nothing ends by this deadline.
+	export let nothingMs = 50 as DebuggeeWaitMs
+
+	export let boundMs = 10000 as DurationMs
+
+	// SystemCall is a call of the system that a stopped thread is made to make, which it does not return from.
+	export enum SystemCall
+		exitThread
+		execute
+	end 'SystemCall'
+
+	// traceeMain is what the program does as the traced child: it has the runtime's threads by the time it stops itself, and then waits.
+	export function traceeMain() returns ExitCode
+		var own = try Process.open(Process.id()) otherwise panic("the traced program cannot be opened by itself")
+		_ = await async Process.id()
+		try own.signal(Signal.user1) otherwise panic("the traced program cannot signal itself")
+		own.close()
+		sleep(quietMs)
+		return 0
+	end 'traceeMain'
+
+	// TraceeStop is a stop of a thread: the signal it holds, which a resume hands back, 0 at an event's.
+	export type TraceeStop
+		export let thread as DebuggeeThreadId
+		export let held as DebuggeeSignal
+		export let event as TraceEvent
+
+		static function of(thread DebuggeeThreadId, signal DebuggeeSignal, event TraceEvent) returns TraceeStop
+			return TraceeStop{thread: thread, held: signal if event == TraceEvent.signalStop else 0, event: event}
+		end 'of'
+	end 'TraceeStop'
+
+	export function stopIn(report TraceReport) returns Option with TraceeStop
+		return match report 'report'
+			nothing or
+			exited or
+			killed gives Option.none
+			stopped(thread, signal, event) gives Option.some(TraceeStop.of(thread, signal: signal, event: event))
+		end 'report'
+	end 'stopIn'
+
+	// endIn is the thread whose end a report is.
+	export function endIn(report TraceReport) returns Option with DebuggeeThreadId
+		return match report 'report'
+			exited(thread, _) gives Option.some(thread)
+			killed(thread, _) gives Option.some(thread)
+			nothing or
+			stopped gives Option.none
+		end 'report'
+	end 'endIn'
+
+	// Tracee is a traced program that has stopped once by itself since, whose threads all run.
+	export type Tracee
+		export var trace as ProcessTrace
+		export let pid as Pid
+		// entry is the address of its first instruction, which no thread comes to again.
+		export let entry as RegisterWord
+		// threads are those that have reported, or whose maker has, and have not ended.
+		export var threads as TracedIds
+
+		static function of(consumes trace ProcessTrace, pid Pid, entry RegisterWord) returns Tracee
+			return Tracee{trace: trace, pid: pid, entry: entry, threads: [pid as DebuggeeThreadId]}
+		end 'of'
+
+		export function process() returns DebuggeeProcessId
+			return pid as DebuggeeProcessId
+		end 'process'
+
+		export function leader() returns DebuggeeThreadId
+			return pid as DebuggeeThreadId
+		end 'leader'
+
+		// retraced closes the trace and goes on with another, of the same threads.
+		export function retraced(mutates self)
+			trace.close()
+			trace = ProcessTrace.create()
+		end 'retraced'
+
+		export function everyThread() returns TraceWaitTarget
+			return TraceWaitTarget.process(self.process())
+		end 'everyThread'
+
+		// another is a thread that is not the first.
+		export function another() returns DebuggeeThreadId
+			for thread in threads 'threads'
+				if thread != self.leader() then return thread
+			end 'threads'
+			panic("the traced program has one thread")
+		end 'another'
+
+		// next is the program's next report, by which it keeps the list of the threads.
+		export function next(mutates self) returns TraceReport
+			let report = trace.wait(boundMs as DebuggeeWaitMs, target: self.everyThread())
+			if not report.arrived() then panic("no report came of the traced program {pid} within {boundMs} ms")
+			let stop = stopIn(report)
+			if stop.isSome() 'stopped'
+				let at = stop.unwrap()
+				if not threads.contains(at.thread) then threads.push(at.thread)
+				if at.event == TraceEvent.cloneEvent then self.learnsBornOf(at.thread)
+			end 'stopped'
+			let ended = endIn(report)
+			if ended.isSome() 'ended'
+				let gone = ended.unwrap()
+				var left = TracedIds.create(0)
+				for other in threads 'threads'
+					if other != gone then left.push(other)
+				end 'threads'
+				threads = left
+			end 'ended'
+			return report
+		end 'next'
+
+		// learnsBornOf learns the thread that a clone made, which may have reported before, and ended.
+		function learnsBornOf(mutates self, maker DebuggeeThreadId)
+			let born = try trace.cloneChild(maker) otherwise panic("the thread that {maker} made is not told")
+			if not threads.contains(born) and not trace.threadState(self.process(), thread: born).hasLeft() then threads.push(born)
+		end 'learnsBornOf'
+
+		export function ran(thread DebuggeeThreadId, signal DebuggeeSignal)
+			if not trace.resume(thread, signal: signal, stepping: false) then panic("the stopped thread {thread} was not resumed")
+		end 'ran'
+
+		// ranUntil takes the program's reports and lets each thread that stops run on, until one stops at a signal, and gives that thread.
+		export function ranUntil(mutates self, signal DebuggeeSignal) returns DebuggeeThreadId
+			while true 'reports'
+				let found = stopIn(self.next())
+				if not found.isSome() then continue 'reports'
+				let stop = found.unwrap()
+				if stop.held == signal then return stop.thread
+				self.ran(stop.thread, signal: stop.held)
+			end 'reports'
+			panic("the reports of the traced program left the loop that only the stop leaves")
+		end 'ranUntil'
+
+		// ranToExit takes the reports and lets each thread that stops run on, until a thread stops on its way out, where it is left.
+		export function ranToExit(mutates self, thread DebuggeeThreadId)
+			while true 'reports'
+				let found = stopIn(self.next())
+				if not found.isSome() then continue 'reports'
+				let stop = found.unwrap()
+				if stop.thread == thread and stop.event == TraceEvent.exitEvent then return
+				self.ran(stop.thread, signal: stop.held)
+			end 'reports'
+		end 'ranToExit'
+
+		export function askedToStop(thread DebuggeeThreadId)
+			if not trace.signalThread(self.process(), thread: thread, signal: sigstop) then panic("the thread {thread} takes no signal")
+		end 'askedToStop'
+
+		// held brings a thread to a stop.
+		export function held(mutates self, thread DebuggeeThreadId)
+			self.askedToStop(thread)
+			let at = self.ranUntil(sigstop)
+			if at != thread then panic("the thread {at} stopped, and {thread} was asked to")
+		end 'held'
+
+		// heldBut brings every thread but one to a stop, one after the other, those among them that report first meanwhile, and gives them.
+		export function heldBut(mutates self, spared Option with DebuggeeThreadId) returns TracedIds
+			var stopped = TracedIds.create(0)
+			var found = true
+			while found 'rounds'
+				found = false
+				for thread in threads.clone() 'threads'
+					if spared.holds(thread) or stopped.contains(thread) then continue 'threads'
+					self.held(thread)
+					stopped.push(thread)
+					found = true
+				end 'threads'
+			end 'rounds'
+			return stopped
+		end 'heldBut'
+
+		// makes has a stopped thread run into a call of the system, whose instruction is written over the program's first ones.
+		export function makes(thread DebuggeeThreadId, call SystemCall, argument RegisterWord, second RegisterWord)
+			#if arch(arm64)
+				let instruction = [0x01, 0x00, 0x00, 0xD4] as ByteArray
+				let number = match call 'call'
+					exitThread gives 93
+					execute gives 221
+				end 'call'
+				let places = [(256, entry), (64, number), (0, argument), (8, second), (16, 0)]
+			#else
+				let instruction = [0x0F, 0x05] as ByteArray
+				let number = match call 'call'
+					exitThread gives 60
+					execute gives 59
+				end 'call'
+				let places = [(128, entry), (80, number), (112, argument), (104, second), (96, 0)]
+			#endif
+			let address = try entry as DebuggeeAddress otherwise panic("the program's first instruction has no address")
+			try trace.writeCode(thread, address: address, content: instruction) otherwise panic("the call cannot be written")
+			var block = try trace.registers(thread) otherwise panic("the registers of {thread} cannot be read")
+			for (place, value) in places 'registers'
+				let at = try place as RegisterOffset otherwise panic("the register at {place} has no place")
+				block = try block.with(at, word: value) otherwise panic("the register at {place} is past the block")
+			end 'registers'
+			try trace.setRegisters(thread, block: block) otherwise panic("the registers of {thread} cannot be written")
+		end 'makes'
+
+		// ranToEnd takes the reports and lets each thread that stops run on until the first thread has ended, and gives that last report. The end
+		// of the program is the end of a stop too, so a resume may find it over.
+		export function ranToEnd(mutates self) returns TraceReport
+			while true 'reports'
+				let report = self.next()
+				if endIn(report).holds(self.leader()) then return report
+				let stop = stopIn(report)
+				if not stop.isSome() then continue 'reports'
+				let at = stop.unwrap()
+				_ = trace.resume(at.thread, signal: at.held, stepping: false)
+			end 'reports'
+			panic("the reports of the traced program left the loop that only its end leaves")
+		end 'ranToEnd'
+	end 'Tracee'
+
+	function entryOf(trace ProcessTrace, thread DebuggeeThreadId) returns RegisterWord
+		let block = try trace.registers(thread) otherwise panic("the registers of {thread} cannot be read")
+		return try block.word(TraceProgramCounterOffset as RegisterOffset) otherwise panic("a thread's registers hold no pc")
+	end 'entryOf'
+
+	// startedTracee starts this program as the traced child.
+	export function startedTracee() returns (StreamingSubprocess, Tracee)
+		let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+		var (streaming, trace, pid, atExec) = tracedAtExec(Executable.path(own), arguments: ["tracee"])
+		if not atExec or not trace.configure(pid as DebuggeeProcessId) then panic("the child is not held at its execve with its threads traced")
+		let entry = entryOf(trace, thread: pid as DebuggeeThreadId)
+		var tracee = Tracee.of(trace, pid: pid, entry: entry)
+		tracee.ran(tracee.leader(), signal: 0)
+		let at = tracee.ranUntil(sigusr1)
+		tracee.ran(at, signal: 0)
+		return (streaming, tracee)
+	end 'startedTracee'
+
+	// ShellThen is what the shell does once it has started the program to attach to.
+	export enum ShellThen
+		waits
+		ends
+	end 'ShellThen'
+
+	// attachedTracee has a shell start this program and attaches to it: no child of this process, and running since before it was traced. Its
+	// first instruction's address is another program's to know, so it is none of makes's.
+	export function attachedTracee(shellThen ShellThen) returns Tracee
+		let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+		let shell = try FilePath.from("/bin/sh") otherwise panic("the shell has no path")
+		if not Scheduler.pinToMachine() then panic("the test has no machine to trace from")
+		let script = match shellThen 'then'
+			waits gives "\"$0\" attached & echo $!; wait"
+			ends gives "\"$0\" attached & echo $!"
+		end 'then'
+		var streaming = try StreamingSubprocess.spawn(Executable.path(shell), arguments: ["-c", script.clone(), own.path.clone()]) otherwise (e) 'unstarted'
+			panic("the shell did not start: {e.name}")
+		end 'unstarted'
+		var out = try ChildPump.of(streaming) otherwise panic("the shell's output has no pump")
+		// The shell and the program that it started write to one pipe, either of them first.
+		let first = lineOf(out)
+		let second = lineOf(out)
+		if first != "ready" and second != "ready" then panic("the program did not say that it is ready")
+		let pid = try Pid.fromString(second if first == "ready" else first) otherwise panic("the shell wrote no id")
+		if shellThen == ShellThen.ends and endSaid(streaming) != "exited with 0" then panic("the shell did not end")
+		out.release(streaming)
+		var tracee = Tracee.of(ProcessTrace.create(), pid: pid, entry: 0)
+		tracee.threads = TracedIds.create(0)
+		var found = true
+		while found 'rounds'
+			found = false
+			for thread in threadsOf(pid) 'listed'
+				if tracee.threads.contains(thread) then continue 'listed'
+				found = true
+				// A thread that one attached to has made is traced already, and refuses it.
+				if tracee.trace.seize(thread) and tracee.trace.interrupt(thread) then attachedAt(tracee.trace, thread: thread)
+				tracee.threads.push(thread)
+			end 'listed'
+		end 'rounds'
+		return tracee
+	end 'attachedTracee'
+
+	// attachedMain is what the program does as the one that is attached to.
+	export function attachedMain() returns ExitCode
+		_ = await async Process.id()
+		print("ready\n")
+		sleep(quietMs)
+		return 0
+	end 'attachedMain'
+
+	function attachedAt(trace ProcessTrace, thread DebuggeeThreadId)
+		if not trace.wait(boundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(thread)).arrived() then panic("the thread {thread} did not stop as it was attached to")
+		if not trace.configure(thread as DebuggeeProcessId) then panic("the thread {thread} refused the options of its trace")
+		if not trace.resume(thread, signal: 0, stepping: false) then panic("the thread {thread} did not run on as it was attached to")
+	end 'attachedAt'
+
+	export function lineOf(mutates out ChildPump) returns String
+		return match out.next(boundMs) 'said'
+			said(_, text) gives text.clone()
+			closed or
+			exhausted or
+			held or
+			silent gives panic("the child wrote no line")
+			broke(_, reason) gives panic("the child's output cannot be read: {reason}")
+		end 'said'
+	end 'lineOf'
+
+	export function threadsOf(pid Pid) returns TracedIds
+		let tasks = try FilePath.from("/proc/{pid}/task") otherwise panic("the threads of {pid} have no path")
+		var ids = TracedIds.create(0)
+		for thread in try Directory.list(tasks) otherwise panic("the threads of {pid} cannot be listed") 'threads'
+			ids.push(try DebuggeeThreadId.fromString(thread.filename()) otherwise panic("{thread.path} names no thread"))
+		end 'threads'
+		return ids
+	end 'threadsOf'
+
+	// killed ends the program from outside, by a process that is neither it nor this one, once a wait of this program's is in the kernel.
+	export function killedOnceAwaited(pid Pid) returns bool
+		let awaited = lookUntil(UnsignalledState.traceesAwaited, withinMs: boundMs)
+		_ = try Subprocess.run(Executable.name("kill"), arguments: ["-KILL", "{pid}"], deadline: boundMs as WaitDeadlineMs) otherwise panic("kill did not run")
+		return awaited
+	end 'killedOnceAwaited'
+
+	export function killedNow(pid Pid)
+		var handle = try Process.open(pid) otherwise panic("the program {pid} cannot be opened")
+		try handle.signal(Signal.kill) otherwise panic("the program {pid} cannot be killed")
+		handle.close()
+	end 'killedNow'
+
+	// endSaid is how a child ended.
+	export function endSaid(mutates streaming StreamingSubprocess) returns String
+		let ended = try streaming.wait(WaitDeadline.within(boundMs as WaitDeadlineMs)) otherwise (e) 'unended'
+			return e.name.clone()
+		end 'unended'
+		return ended.description()
+	end 'endSaid'
+
+	// letEnd waits for the end of a child, which its trace has read by then (ranToEnd), and releases it.
+	export function letEnd(mutates streaming StreamingSubprocess)
+		_ = try streaming.wait(WaitDeadline.within(boundMs as WaitDeadlineMs)) otherwise (e) 'unended'
+			panic("the end that the trace read did not reach the program's parent: {e.name}")
+		end 'unended'
+		streaming.release()
+	end 'letEnd'
+
+	export function lastSaid(report TraceReport) returns String
+		return match report 'report'
+			nothing gives "nothing"
+			exited(_, code) gives "exited with {code}"
+			killed(_, status) gives "killed by {status}"
+			stopped gives "stopped"
+		end 'report'
+	end 'lastSaid'
+
+	// Where a stat of /proc gives the signal that a process sends its parent as it ends, of the fields after its name.
+	let exitSignalField = 35 as Count
+
+	// silentChildren is this program's children, running or not collected, that end with no signal to it, as the one does that ends a wait
+	// for tracees. Every child of a run ends with one.
+	export function silentChildren() returns StringArray
+		var silent = StringArray.create(0)
+		for thread in threadsOf(Process.id()) 'threads'
+			let path = try FilePath.from("/proc/self/task/{thread}/children") otherwise panic("the children of {thread} have no path")
+			let listed = try File.readText(path) otherwise continue 'threads'
+			for child in listed.trim().split(" ") 'children'
+				if child.isEmpty() then continue 'children'
+				let stat = try FilePath.from("/proc/{child}/stat") otherwise panic("{child} is no process's id")
+				let text = try File.readText(stat) otherwise continue 'children'
+				let fields = (try text.split(")").last() otherwise panic("the stat of {child} closes no name")).trim().split(" ")
+				if (try fields.get(exitSignalField) otherwise panic("the stat of {child} is short")) == "0" then silent.push(child.clone())
+			end 'children'
+		end 'threads'
+		return silent
+	end 'silentChildren'
+#endif

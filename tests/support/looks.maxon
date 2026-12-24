@@ -24,6 +24,9 @@ export union UnsignalledState
 	// A thread of a process that this program traces stands at a stop: only the trace's own wait is told, and it blocks the strand that
 	// what the test looks at runs on.
 	heldByTrace(pid Pid)
+	// The wait of this program's for the threads that it traces is in the kernel: a word from inside the call would be a point on every
+	// system call.
+	traceesAwaited
 end 'UnsignalledState'
 
 // lookUntil looks until the state has come, for at most withinMs, and is whether it has. The clock is read before each look, so that the
@@ -45,8 +48,37 @@ function hasCome(state UnsignalledState) returns bool
 		reapedByAnother(pid) gives stateOf(pid).isEmpty()
 		threadUnreachable(pid, thread) gives stateOfThread(pid, thread: thread).startsWith(UninterruptibleLetter)
 		heldByTrace(pid) gives aThreadIsHeld(pid)
+		traceesAwaited gives waitsForTracees() == 1
 	end 'state'
 end 'hasCome'
+
+typealias WaitingThreads = int(0 to u32.max)
+
+// waitsForTracees is how many threads of this program are in a waitid of any process, which on Linux is the wait for the threads that it
+// traces.
+export function waitsForTracees() returns WaitingThreads
+	#if os(Linux)
+		let tasks = try FilePath.from("/proc/self/task") otherwise panic("the threads of this program have no path")
+		var waiting = 0 as WaitingThreads
+		for thread in try Directory.list(tasks) otherwise panic("the threads of this program cannot be listed") 'threads'
+			let call = try FilePath.from("{thread.path}/syscall") otherwise panic("{thread.path} has no call")
+			let text = try File.readText(call) otherwise continue 'threads'
+			if text.startsWith(WaitidOfAny) then waiting = try waiting + 1 otherwise panic("more threads than a program has")
+		end 'threads'
+		return waiting
+	#else
+		panic("no program traces another by a wait of its own here")
+	#endif
+end 'waitsForTracees'
+
+#if os(Linux)
+	// How /proc gives a thread's call where it is waitid with P_ALL: the call's number and its first argument.
+	#if arch(arm64)
+		let WaitidOfAny = "95 0x0 "
+	#else
+		let WaitidOfAny = "247 0x0 "
+	#endif
+#endif
 
 // aThreadIsHeld is whether a thread of the process stands at a stop for its tracer, which only Linux tells.
 function aThreadIsHeld(pid Pid) returns bool

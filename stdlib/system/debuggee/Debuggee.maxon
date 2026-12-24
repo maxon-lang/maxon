@@ -731,6 +731,8 @@ enum TraceHostVerb
 	request
 	readTracee
 	awaitTracee
+	closeTrace
+	waitsMade
 	signalThread
 end 'TraceHostVerb'
 
@@ -740,7 +742,9 @@ function traceHostCall(verb TraceHostVerb, a0 RegisterWord, a1 RegisterWord, a2 
 		match verb 'verb'
 			request then answer = __Builtins.debugTraceRequest(a0, a1, a2, a3) as RegisterWord
 			readTracee then answer = __Builtins.debugTraceeRead(a0, a1, a2, a3, a4) as RegisterWord
-			awaitTracee then answer = __Builtins.debugAwaitTracee(a0, a1, a2) as RegisterWord
+			awaitTracee then answer = __Builtins.debugAwaitTracee(a0, a1, a2, a3) as RegisterWord
+			closeTrace then answer = __Builtins.debugCloseTrace(a0) as RegisterWord
+			waitsMade then answer = __Builtins.debugTraceWaits(a0) as RegisterWord
 			signalThread then answer = __Builtins.debugThreadSignal(a0, a1, a2) as RegisterWord
 		end 'verb'
 		return answer
@@ -920,9 +924,17 @@ let NoteFloatRegisters = 2
 
 let PtraceOptionTraceClone = 0x00000008
 
+let PtraceOptionTraceExec = 0x00000010
+
+let PtraceOptionTraceExit = 0x00000040
+
 let PtraceOptionExitKill = 0x00100000
 
 let PtraceEventClone = 3
+
+let PtraceEventExec = 4
+
+let PtraceEventExit = 6
 
 let PtraceEventStop = 128
 
@@ -983,6 +995,9 @@ let WaitEventShift = 16
 public enum TraceEvent
 	signalStop
 	cloneEvent
+	// The thread is on its way out: its registers and memory can still be read, it reports nothing more but its end, once it is
+	// resumed, and no stop may be asked of it.
+	exitEvent
 	otherEvent
 end 'TraceEvent'
 
@@ -1067,6 +1082,16 @@ public type TraceSignal
 	end 'make'
 end 'TraceSignal'
 
+/// The waits of the kernel's that a process has made for its tracees' reports (`ProcessTrace.waitCounts`).
+export type TraceWaitCounts
+	export let made as RegisterWord
+	export let empty as RegisterWord
+
+	static function make(made RegisterWord, empty RegisterWord) returns TraceWaitCounts
+		return TraceWaitCounts{made: made, empty: empty}
+	end 'make'
+end 'TraceWaitCounts'
+
 public typealias TraceSignalCode = int(i32.min to i32.max)
 
 public union TraceWaitTarget
@@ -1094,11 +1119,30 @@ public type ProcessTrace
 		return self.scratch.held()
 	end 'isReady'
 
+	/// Releases the scratch region, and drops the reports of the processes this tracer waited for that it has not read.
 	public function close(mutates self)
+		// A trace of a host with no process-trace channel can be made and closed, and has no reports to drop.
+		#if os(Linux)
+			if self.scratch.held() then _ = traceHostCall(TraceHostVerb.closeTrace, a0: self.scratch.addressOf(TraceStatusSlot), a1: 0, a2: 0, a3: 0, a4: 0)
+		#endif
 		self.scratch.release()
 	end 'close'
 
+	/// Waits at most `budgetMs` milliseconds for the next report of `target` and takes it, in the order the kernel gave them.
+	/// `nothing` where none came, and at once where nothing of `target` is traced. A cancel does not end it.
 	public function wait(budgetMs DebuggeeWaitMs, target TraceWaitTarget) returns TraceReport
+		let reporter = self.awaited(budgetMs, target: target, leaving: false)
+		if reporter == 0 then return TraceReport.nothing
+		return self.decodedReport(try reporter as DebuggeeThreadId otherwise panic("out of range"), waited: self.scratch.word(TraceStatusSlot) and LowDwordMask)
+	end 'wait'
+
+	/// Waits as `wait` does until a report of `target` has come, and leaves it for the next `wait`, so that a wait that lost to
+	/// another has lost no report. False where none came, and at once where the coroutine is cancelled.
+	public function awaitReport(budgetMs DebuggeeWaitMs, target TraceWaitTarget) returns bool
+		return self.awaited(budgetMs, target: target, leaving: true) != 0
+	end 'awaitReport'
+
+	function awaited(budgetMs DebuggeeWaitMs, target TraceWaitTarget, leaving bool) returns RegisterWord
 		self.scratch.setWord(TraceStatusSlot, value: 0)
 		// Negated, the id names the process, any of whose threads may report; a thread id is passed as it is, to wait on that
 		// thread alone.
@@ -1106,10 +1150,15 @@ public type ProcessTrace
 			process(id) gives try 0 - (id as RegisterWord) otherwise panic("out of range")
 			thread(id) gives try id as RegisterWord otherwise panic("out of range")
 		end 'which'
-		let reporter = traceHostCall(TraceHostVerb.awaitTracee, a0: self.scratch.addressOf(TraceStatusSlot), a1: budgetMs as RegisterWord, a2: waitedId, a3: 0, a4: 0)
-		if reporter == 0 then return TraceReport.nothing
-		return self.decodedReport(try reporter as DebuggeeThreadId otherwise panic("out of range"), waited: self.scratch.word(TraceStatusSlot) and LowDwordMask)
-	end 'wait'
+		return traceHostCall(TraceHostVerb.awaitTracee, a0: self.scratch.addressOf(TraceStatusSlot), a1: budgetMs as RegisterWord, a2: waitedId, a3: 1 if leaving else 0, a4: 0)
+	end 'awaited'
+
+	/// How many times this process has asked the kernel for a report of its tracees, and how many of those found none.
+	export static function waitCounts() returns TraceWaitCounts
+		let made = traceHostCall(TraceHostVerb.waitsMade, a0: 0, a1: 0, a2: 0, a3: 0, a4: 0)
+		let empty = traceHostCall(TraceHostVerb.waitsMade, a0: 1, a1: 0, a2: 0, a3: 0, a4: 0)
+		return TraceWaitCounts.make(made, empty: empty)
+	end 'waitCounts'
 
 	function decodedReport(thread DebuggeeThreadId, waited RegisterWord) returns TraceReport
 		if (waited and WaitSignalMask) == 0 'itLeftOnItsOwn'
@@ -1122,19 +1171,39 @@ public type ProcessTrace
 		if event == 0 'aPlainSignal'
 			return TraceReport.stopped(thread, signal: ((waited shr WaitCodeShift) and 0xFF) as DebuggeeSignal, event: TraceEvent.signalStop)
 		end 'aPlainSignal'
-		return TraceReport.stopped(thread, signal: ((waited shr WaitCodeShift) and 0xFF) as DebuggeeSignal, event: TraceEvent.cloneEvent if event == PtraceEventClone else TraceEvent.otherEvent)
+		var named = TraceEvent.otherEvent
+		if event == PtraceEventClone then named = TraceEvent.cloneEvent
+		if event == PtraceEventExit then named = TraceEvent.exitEvent
+		return TraceReport.stopped(thread, signal: ((waited shr WaitCodeShift) and 0xFF) as DebuggeeSignal, event: named)
 	end 'decodedReport'
 
+	/// Asks the kernel to kill the stopped `process` when this tracer ends, to trace each thread it starts, and to stop a thread at
+	/// a clone, at an `execve` and on its way out. An `execve` ends the other threads of the process, and the thread that made it
+	/// goes on under the process's id: its stop is an `otherEvent` of that id.
 	public function configure(process DebuggeeProcessId) returns bool
-		return ptraceRequest(PtraceSetOptions, thread: process as DebuggeeThreadId, address: 0, data: PtraceOptionExitKill or PtraceOptionTraceClone)
+		return ptraceRequest(PtraceSetOptions, thread: process as DebuggeeThreadId, address: 0, data: PtraceOptionExitKill or PtraceOptionTraceClone or PtraceOptionTraceExec or PtraceOptionTraceExit)
 	end 'configure'
 
 	// Valid only while `parent` is stopped at the clone event: the kernel's message is about the event
 	// that just stopped it, so read at any other stop it names something else.
 	public function cloneChild(parent DebuggeeThreadId) returns DebuggeeThreadId throws DebuggeeError
-		let child = try self.ptraceWordInto(PtraceGetEventMessage, thread: parent, address: 0, slot: TraceEventMessageSlot, refusal: DebuggeeError.unreadable)
-		return try child as DebuggeeThreadId otherwise panic("out of range")
+		return try self.threadOfEvent(parent)
 	end 'cloneChild'
+
+	function threadOfEvent(thread DebuggeeThreadId) returns DebuggeeThreadId throws DebuggeeError
+		let named = try self.ptraceWordInto(PtraceGetEventMessage, thread: thread, address: 0, slot: TraceEventMessageSlot, refusal: DebuggeeError.unreadable)
+		return try named as DebuggeeThreadId otherwise panic("out of range")
+	end 'threadOfEvent'
+
+	/// Where the stopped `thread` stands at its process's `execve`, the id that the thread which made it had before; none at
+	/// any other stop.
+	public function executedAs(thread DebuggeeThreadId) returns core.Option with DebuggeeThreadId
+		self.scratch.setWord(TraceSigInfoCodeSlot, value: 0)
+		if not self.signalInfoRead(thread) then return core.Option.none
+		if ((self.scratch.word(TraceSigInfoCodeSlot) and LowDwordMask) shr SignalCodeEventShift) != PtraceEventExec then return core.Option.none
+		let former = try self.threadOfEvent(thread) otherwise return core.Option.none
+		return core.Option.some(former)
+	end 'executedAs'
 
 	function ptraceWordInto(request RegisterWord, thread DebuggeeThreadId, address RegisterWord, slot ScratchOffset, refusal DebuggeeError) returns RegisterWord throws DebuggeeError
 		self.scratch.setWord(slot, value: 0)

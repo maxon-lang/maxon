@@ -3292,12 +3292,15 @@ end 'endHold'
 		// for the tracer's own waits. A listing can stop short where a thread leaves as it is read, and a listed thread can start another
 		// and then end before its stat is read. So the count of the threads is read between two reads of the listed ones: those that are
 		// zombies before it and after it are zombies at it, and where they are as many as it counts, no thread is left to run. Go has no
-		// counterpart: it ends no process tree.
+		// counterpart: it ends no process tree. A thread that this process traces may stand at its stop on the way out instead
+		// (traceStandsAtExit), so the reports of its tracees are taken from the kernel first, which loses its tracer none.
 		function endedUncollected(pid Count) returns bool
+			let hub = traceHub()
+			if hub != noTraceHub then traceLooked(hub)
 			let scratch = allocUncounted(statScratchBytes)
 			let numbers = fieldAt(scratch, offset: detailsStatBytes)
 			var ended = false
-			if endedState(statState(numbers, read: statRead(pid, scratch: scratch))) 'leaderEnded'
+			if endedState(statState(numbers, read: statRead(pid, scratch: scratch))) or traceStandsAtExit(pid) 'leaderEnded'
 				let tids = taskIdsOf(pid)
 				if tids != noBox 'listed'
 					if threadsEnded(pid, tids: tids, scratch: scratch) 'counted'
@@ -3312,12 +3315,14 @@ end 'endHold'
 			return ended
 		end 'endedUncollected'
 
-		// threadsEnded is whether the stat of each thread of a list of a process's reads a zombie or dead: one that cannot be read does not.
+		// threadsEnded is whether each thread of a list of a process's has ended but for its tracer: its stat reads a zombie or dead, which one
+		// that cannot be read does not, or it stands at its stop on the way out.
 		function threadsEnded(pid Count, tids Count, scratch Count) returns bool
 			let numbers = fieldAt(scratch, offset: detailsStatBytes)
 			for i in 0 upto idsCount(tids) 'threads'
-				let read = threadStatRead(pid, tid: __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0), scratch: scratch)
-				if not endedState(statState(numbers, read: read)) then return false
+				let tid = __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0)
+				let read = threadStatRead(pid, tid: tid, scratch: scratch)
+				if not endedState(statState(numbers, read: read)) and not traceStandsAtExit(tid) then return false
 			end 'threads'
 			return true
 		end 'threadsEnded'
@@ -3646,7 +3651,8 @@ end 'endHold'
 		// candidateOfStat adds a child of a parent to a list of candidates as its stat says it is, its group, whether it has ended or leads a
 		// session, and its name, and gives the list. A child whose stat is gone has been waited for since the parent's children file named
 		// it, and is added ended, with no name, as one that a stat finds ended: it gave what it started to a subreaper after that read
-		// (endedAnew). One whose stat the system refuses this user is none to open either, and is left out, as the listing leaves it. One
+		// (endedAnew). One whose stat the system refuses this user is none to open either, and is left out, as the listing leaves it; so is
+		// a child of this process that ends with no signal to it (exitsUnsignalled). One
 		// that only its tracer has yet to collect is ended too (processShowsEnded): taken for one that runs, it is opened, found over and
 		// given back by every round until the end's bound has passed. A test holds the read of the stat (testHoldChildListed).
 		function candidateOfStat(candidates Count, pid Count, parent Count, stat Count, greenThread bool) returns Count
@@ -3656,6 +3662,7 @@ end 'endHold'
 			if failed(read) and namesNoProcess(errnoOf(read)) then return candidatesPut(candidates, pid: pid, parent: parent, group: 0, ended: true, session: 0, name: stat, nameLength: 0)
 			if not statHas(read, wanted: statBitParent or statBitGroup or statBitSession or statBitState) then return candidates
 			let close = __Raw.loadWord(numbers, offset: statCloseOffset)
+			if parent == osProcessId() and exitsUnsignalled(stat, close: close) then return candidates
 			let nameStart = statNameStart(stat, close: close)
 			return candidatesPut(candidates, pid: pid, parent: __Raw.loadWord(numbers, offset: statParentOffset), group: __Raw.loadWord(numbers, offset: statGroupOffset), ended: processShowsEnded(numbers, read: read, pid: pid), session: __Raw.loadWord(numbers, offset: statSessionOffset), name: __Raw.wrappingAdd(stat, right: nameStart), nameLength: __Raw.wrappingSub(close, right: nameStart))
 		end 'candidateOfStat'
@@ -3671,8 +3678,8 @@ end 'endHold'
 
 		let listedFirstCapacity = 256 as Count
 
-		// hostListProcesses gives a table of every process /proc lists, with their count at countAddress, or 0 where it could not
-		// list them.
+		// hostListProcesses gives a table of every process /proc lists, but a child of this one that ends with no signal
+		// (exitsUnsignalled), with their count at countAddress, or 0 where it could not list them.
 		function hostListProcesses(countAddress Count) returns Count
 			let directory = cStringOf(procDirectory)
 			let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: directory, arg3: linuxOpenDirectory or linuxOpenCloseOnExec, arg4: 0)
@@ -3683,6 +3690,7 @@ end 'endHold'
 			var count = 0 as Count
 			let buffer = allocUncounted(directoryBufferBytes)
 			let statBuffer = allocUncounted(statScratchBytes)
+			let lister = osProcessId()
 			var listing = true
 			var listed = true
 			while listing 'batches'
@@ -3700,7 +3708,9 @@ end 'endHold'
 						if pid != 0 'process'
 							let read = statRead(pid, scratch: statBuffer)
 							let numbers = fieldAt(statBuffer, offset: detailsStatBytes)
-							if statHas(read, wanted: statBitParent or statBitGroup or statBitSession or statBitState) 'read'
+							let own = statHas(read, wanted: statBitParent) and __Raw.loadWord(numbers, offset: statParentOffset) == lister
+							let unsignalled = own and exitsUnsignalled(statBuffer, close: __Raw.loadWord(numbers, offset: statCloseOffset))
+							if not unsignalled and statHas(read, wanted: statBitParent or statBitGroup or statBitSession or statBitState) 'read'
 								if count == capacity 'full'
 									let grown = __Raw.wrappingAdd(capacity, right: capacity)
 									let room = allocUncounted(entriesBytes(grown, each: listedBytes))
@@ -3905,6 +3915,22 @@ end 'endHold'
 			end 'fields'
 			return read
 		end 'statNumbers'
+
+		// The place of the signal that a process sends its parent as it ends (exit_signal) in a stat.
+		let statFieldExitSignal = 38 as Count
+
+		// exitsUnsignalled is whether the stat in a scratch of a listing, whose name ends at the byte close, is of a process that sends its
+		// parent no signal as it ends. The runtime starts every child of a program's with SIGCHLD, and an orphan that this process adopts
+		// has it too, so a child of this process that has none is the runtime's own (traceEnderMade), which its maker waits for: no walk
+		// takes it for a child, ends it or reaps it. Of another process's children it says nothing.
+		function exitsUnsignalled(stat Count, close Count) returns bool
+			var at = __Raw.wrappingAdd(close, right: 2)
+			for field in 3 upto statFieldExitSignal 'fields'
+				at = __Raw.wrappingAdd(bytesStop(stat, from: at, limit: detailsStatBytes, sought: spaceByte), right: 1)
+				if at >= detailsStatBytes then return false
+			end 'fields'
+			return __Raw.loadByte(stat, offset: at) == zeroDigit and not isDigit(__Raw.loadByte(stat, offset: __Raw.wrappingAdd(at, right: 1)))
+		end 'exitsUnsignalled'
 
 		// closeParenOf is where the name of a stat ends, its last `)` (the name in parentheses may hold any byte, `)` too), or 0 where
 		// it has none.

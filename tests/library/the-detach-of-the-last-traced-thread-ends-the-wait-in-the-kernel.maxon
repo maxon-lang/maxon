@@ -1,0 +1,47 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 120000
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+// The kernel wakes nobody that waits for a traced thread as the last one is detached, so the detach that lets it go ends the wait that
+// a deadline left there. The detach of any thread before it leaves the wait, and the last one's returns once no thread is in it, and the
+// child of this program that ended the wait is collected. The program runs on, and ends like any other. So it is with a program that this one
+// started and with one that it attached to while it ran, which is no child of its own.
+//> started: a wait in the kernel true, there still with one thread left true, gone with the last true
+//> started: no child is left true, the program runs on true, it is ended by signal 9 (SIGKILL)
+//> attached: a wait in the kernel true, there still with one thread left true, gone with the last true
+//> attached: no child is left true, the program runs on true, it is gone once killed true
+
+function detachesWhole(how String, mutates tracee Tracee)
+	let threads = tracee.heldBut(Option.none)
+	let nothing = not tracee.trace.wait(nothingMs, target: tracee.everyThread()).arrived()
+	let waits = nothing and lookUntil(UnsignalledState.traceesAwaited, withinMs: boundMs)
+	var stays = true
+	for thread in threads 'threads'
+		if thread == tracee.leader() then continue 'threads'
+		if not tracee.trace.detach(thread, signal: 0) then panic("the thread {thread} was not detached")
+		stays = stays and waitsForTracees() == 1
+	end 'threads'
+	if not tracee.trace.detach(tracee.leader(), signal: 0) then panic("the first thread was not detached")
+	print("{how}: a wait in the kernel {waits}, there still with one thread left {stays and threads.count() > 1}, gone with the last {waitsForTracees() == 0}\n")
+	let runs = not tracee.trace.threadState(tracee.process(), thread: tracee.leader()).hasLeft()
+	print("{how}: no child is left {silentChildren().isEmpty()}, the program runs on {runs}, ")
+	tracee.trace.close()
+	killedNow(tracee.pid)
+end 'detachesWhole'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.contains("tracee") then return traceeMain()
+	if args.contains("attached") then return attachedMain()
+	var (child, started) = startedTracee()
+	detachesWhole("started", tracee: started)
+	print("it is {endSaid(child)}\n")
+	child.release()
+	var attached = attachedTracee(ShellThen.waits)
+	detachesWhole("attached", tracee: attached)
+	print("it is gone once killed {lookUntil(UnsignalledState.reapedByAnother(attached.pid), withinMs: boundMs)}\n")
+	return 0
+end 'main'

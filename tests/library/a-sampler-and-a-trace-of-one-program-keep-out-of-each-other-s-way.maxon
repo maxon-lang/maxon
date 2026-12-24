@@ -1,0 +1,97 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 120000
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+// One wait of the kernel's takes the reports of every thread that a program traces, those that its sampler holds among them, which the
+// sampler never reads. While the wait for a traced program is in the kernel, a sampler holds each thread of another program and lets it
+// run on, over and over, and lets go of a program that is killed while it holds a thread of it: each hold finds its thread and each
+// let-go returns, the killed program's end reaches its parent, and the trace hears its own program alone. A thread that the sampler holds
+// keeps no wait in the kernel: the detach of the whole traced program ends it.
+//> the wait is in the kernel true
+//> every hold found its thread true
+//> the trace heard nothing of it true
+//> killed while held, the sampler let go, and the program was ended by signal 9 (SIGKILL)
+//> the trace reads its own stop true
+//> a wait in the kernel true, gone with the last detach while the sampler holds a thread true
+
+let rounds = 50 as Count
+
+// heldAt is where the sampler holds a thread, none where it did not stop.
+function heldAt(mutates sampled SampledProcess, thread SampledThread) returns Option with HeldThread
+	return match consumes try sampled.hold(thread) otherwise panic("a hold was refused") 'hold'
+		held(at) gives Option.some(at)
+		threadGone or
+		uninterruptible or
+		unreadable gives Option.none
+	end 'hold'
+end 'heldAt'
+
+// sampledProgram starts this program as one that nothing traces, and opens it for sampling.
+function sampledProgram() returns (StreamingSubprocess, ChildPump, SampledProcess, Pid)
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var child = try StreamingSubprocess.spawn(Executable.path(own), arguments: ["attached"]) otherwise panic("the sampled program did not start")
+	var out = try ChildPump.of(child) otherwise panic("the sampled program's output has no pump")
+	if lineOf(out) != "ready" then panic("the sampled program did not say that it is ready")
+	let pid = try child.processId() otherwise panic("the sampled program has no id")
+	let sampled = try SampledProcess.open(pid) otherwise panic("the program cannot be sampled")
+	return (child, out, sampled, pid)
+end 'sampledProgram'
+
+// heldFast holds the first thread that a sampler lists.
+function heldFast(mutates sampled SampledProcess)
+	for thread in sampled.threads() 'threads'
+		if not heldAt(sampled, thread: thread).isSome() then panic("a thread of the sampled program was not held")
+		return
+	end 'threads'
+	panic("the sampled program lists no thread")
+end 'heldFast'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.contains("tracee") then return traceeMain()
+	if args.contains("attached") then return attachedMain()
+	var (child, tracee) = startedTracee()
+	// The traced program stands still, whole, so that no report of its own ends the wait.
+	let threads = tracee.heldBut(Option.none)
+	var (firstChild, firstOut, first, firstId) = sampledProgram()
+	_ = tracee.trace.wait(nothingMs, target: tracee.everyThread())
+	print("the wait is in the kernel {lookUntil(UnsignalledState.traceesAwaited, withinMs: boundMs)}\n")
+	var every = true
+	for _ in 0 upto rounds 'rounds'
+		for thread in first.threads() 'threads'
+			let at = heldAt(first, thread: thread)
+			every = every and at.isSome()
+			if at.isSome() then try first.resume(at.unwrap()) otherwise panic("a held thread did not run on")
+			first.release(thread)
+		end 'threads'
+	end 'rounds'
+	print("every hold found its thread {every}\n")
+	print("the trace heard nothing of it {not tracee.trace.wait(nothingMs, target: tracee.everyThread()).arrived()}\n")
+	heldFast(first)
+	killedNow(firstId)
+	first.close()
+	print("killed while held, the sampler let go, and the program was {endSaid(firstChild)}\n")
+	firstOut.release(firstChild)
+	tracee.ran(tracee.leader(), signal: 0)
+	tracee.held(tracee.leader())
+	print("the trace reads its own stop true\n")
+	var (secondChild, secondOut, second, secondId) = sampledProgram()
+	heldFast(second)
+	_ = tracee.trace.wait(nothingMs, target: TraceWaitTarget.thread(tracee.leader()))
+	let waits = lookUntil(UnsignalledState.traceesAwaited, withinMs: boundMs)
+	for thread in threads 'threads'
+		if not tracee.trace.detach(thread, signal: 0) then panic("the thread {thread} was not detached")
+	end 'threads'
+	print("a wait in the kernel {waits}, gone with the last detach while the sampler holds a thread {waitsForTracees() == 0}\n")
+	second.close()
+	tracee.trace.close()
+	killedNow(secondId)
+	killedNow(tracee.pid)
+	letEnd(child)
+	letEnd(secondChild)
+	secondOut.release(secondChild)
+	return 0
+end 'main'

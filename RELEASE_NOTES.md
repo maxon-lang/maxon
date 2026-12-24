@@ -640,6 +640,13 @@ release's version as its heading when the release is cut.
 - On Windows a process started with an empty command line, which only the system's native calls can do, has one argument,
   the program's path, where 0.7.0 gave none.
   Fix: none.
+- `ProcessTrace.configure` asks the kernel to stop a thread on its way out and at an `execve` too (`PTRACE_O_TRACEEXIT`,
+  `PTRACE_O_TRACEEXEC`), and `TraceEvent` gains the case `exitEvent`. 0.7.0 reported neither, so a tracer waited for a stop
+  that never came of a first thread that had left alone, and of a thread that had called `execve`, which goes on under the
+  process's id.
+  Fix: add an arm for `exitEvent` to a `match` on `TraceEvent`, and `resume` the thread at that stop: it reports nothing
+  more but its end, so ask no stop of it. Take the stop after an `execve` as an `otherEvent`, whose thread `executedAs`
+  names.
 
 #### Parsing text
 

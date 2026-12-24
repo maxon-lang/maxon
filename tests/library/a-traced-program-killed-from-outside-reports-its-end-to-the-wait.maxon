@@ -1,0 +1,35 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 120000
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+// A SIGKILL from a process that is neither the traced program nor its tracer comes while the tracer's wait is in the kernel. The threads
+// may end with no stop on their way out, and the wait hears each of them, the first thread last, after which no wait is left in the
+// kernel and no child of the wait's own. So it is with a program that this one started and with one that it attached to.
+//> started: killed while it was waited for true, killed by 9, every thread gone true
+//> started: no wait is left true, no child is left true
+//> attached: killed while it was waited for true, killed by 9, every thread gone true
+//> attached: no wait is left true, no child is left true
+
+function killedWhole(how String, mutates tracee Tracee)
+	let killing = async killedOnceAwaited(tracee.pid)
+	let last = tracee.ranToEnd()
+	let waits = waitsForTracees()
+	print("{how}: killed while it was waited for {await killing}, {lastSaid(last)}, every thread gone {tracee.threads.isEmpty()}\n")
+	print("{how}: no wait is left {waits == 0}, no child is left {silentChildren().isEmpty()}\n")
+	tracee.trace.close()
+end 'killedWhole'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.contains("tracee") then return traceeMain()
+	if args.contains("attached") then return attachedMain()
+	var (child, started) = startedTracee()
+	killedWhole("started", tracee: started)
+	letEnd(child)
+	var attached = attachedTracee(ShellThen.waits)
+	killedWhole("attached", tracee: attached)
+	return 0
+end 'main'

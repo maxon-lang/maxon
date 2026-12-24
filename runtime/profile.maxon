@@ -251,16 +251,19 @@ end 'profileWriteWord'
 	end 'portTerminateProcess'
 
 	#if os(Linux)
-		// wait4's __WALL and WNOHANG, which a wait for a traced thread takes: any thread of the tracee may report, and none blocks.
-		let traceWaitOptions = 0x40000001 as Count
-
-		// The pause between two polls of a wait for a traced thread, as maxon's (PosixChildPollMs).
+		// The pause between two looks at a thread that the sampler holds.
 		let tracePollNanos = 1000000 as Count
 
 		// A wait status whose low byte is waitStoppedLow reports a stop (WIFSTOPPED), not an end.
 		let waitStatusLowMask = 0xFF as Count
 
 		let waitStoppedLow = 0x7F as Count
+
+		// The signal of a stop is a byte above this many bits of its status.
+		let waitSignalShift = 8 as Count
+
+		// The event of a stop of ptrace's is above this many bits of its status, 0 for a stop at a signal.
+		let waitEventShift = 16 as Count
 
 		// tracePauseNew is the struct timespec of a poll's pause (tracePause), which the caller frees.
 		function tracePauseNew() returns Count
@@ -278,11 +281,20 @@ end 'profileWriteWord'
 		end 'tracePause'
 	#endif
 
-	// traceRequest is ptrace(a0 request, a1 pid, a2 address, a3 data), 1 where it succeeded and 0 where it failed.
+	// traceRequest is ptrace(a0 request, a1 pid, a2 address, a3 data), 1 where it succeeded and 0 where it failed. A request that starts a
+	// thread's trace, ends it or lets the thread run goes with what it does to the reports of the thread (linux_trace.maxon).
 	function traceRequest(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
 		#if os(Linux)
-			if failed(__Raw.syscall4(linuxSysPtrace, arg1: a0, arg2: a1, arg3: a2, arg4: a3)) then return 0
-			return 1
+			var answered = 0 as Count
+			let hub = traceHub()
+			if a0 == linuxPtraceSeize 'seize'
+				answered = traceSeized(a1, options: a3)
+			end 'seize' else if hub != noTraceHub and (a0 == linuxPtraceCont or a0 == linuxPtraceSingleStep or a0 == linuxPtraceDetach) 'letGo'
+				answered = traceLetGo(hub, request: a0, tid: a1, address: a2, data: a3)
+			end 'letGo' else 'other'
+				answered = __Raw.syscall4(linuxSysPtrace, arg1: a0, arg2: a1, arg3: a2, arg4: a3)
+			end 'other'
+			return 0 if failed(answered) else 1
 		#else
 			panic("ptrace was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
 		#endif
@@ -304,65 +316,38 @@ end 'profileWriteWord'
 		#endif
 	end 'traceeRead'
 
-	// traceAwait waits at most a1 milliseconds for a traced thread to report, polling wait4 on the id a2 (a thread's id, or a process's
-	// negated, any of whose threads may report), and gives the thread that reported, its status in the word at a0, or 0 where none did.
-	function traceAwait(a0 Count, a1 Count, a2 Count) returns Count
+	// traceAwait waits at most a1 milliseconds for a report of the traced threads that a2 names (a thread's id, or a process's negated, any of
+	// whose threads may report), and gives the thread that reported, its status in the word at a0, or 0 where none did. With a3 the report
+	// stays for the next wait, and a cancel of the coroutine ends the wait; a wait that takes a report is ended by none, since the let-go of
+	// a debuggee makes it in a cancelled session too.
+	function traceAwait(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
 		#if os(Linux)
-			let deadline = __Raw.wrappingAdd(monotonicNanos(), right: try a1 * nanosPerMilli otherwise panic("a wait for a traced thread past the clock"))
-			let wait = __Raw.frameBuffer(tracedWaitBytes)
-			__Raw.storeWord(wait, offset: tracedIdOffset, value: a2)
-			__Raw.storeWord(wait, offset: tracedStatusAtOffset, value: a0)
-			let pause = tracePauseNew()
-			while looked(__Raw.codeAddress("tracedLooked"), subject: wait, deadline: deadline, greenThread: false) == WaitLook.again 'poll'
-				tracePause(pause)
-			end 'poll'
-			freeUncounted(pause)
-			let reporter = __Raw.loadWord(wait, offset: tracedReporterOffset)
-			return 0 if failed(reporter) else reporter
+			let leaves = a3 != 0
+			let deadline = eventDeadline(try a1 * nanosPerMilli otherwise panic("a wait for a traced thread past the clock"))
+			return traceAwaited(a2, statusAddress: a0, deadline: deadline, looks: a1 == 0, leaves: leaves, cancels: leaves)
 		#else
 			panic("ptrace was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
 		#endif
 	end 'traceAwait'
 
-	#if os(Linux)
-		// The words of a wait for a traced thread (traceAwait): the id it asks of, the address of the status, and what the last look answered.
-		let tracedIdOffset = 0 as Count
+	// traceClose drops the reports that a trace, named by the address it has its statuses written at, leaves unread.
+	function traceClose(a0 Count) returns Count
+		#if os(Linux)
+			traceClosed(a0)
+		#endif
+		return 0
+	end 'traceClose'
 
-		let tracedStatusAtOffset = 8 as Count
-
-		let tracedReporterOffset = 16 as Count
-
-		let tracedWaitBytes = 24 as Count
-
-		// tracedLooked is the look of traceAwait, which a refusal of the wait ends as a report does: none will come.
-		function tracedLooked(wait Count) returns Count
-			let id = __Raw.loadWord(wait, offset: tracedIdOffset)
-			let status = __Raw.loadWord(wait, offset: tracedStatusAtOffset)
-			let reporter = anyThreadReported(__Raw.wrappingSub(0, right: id), status: status) if isNegative(id, unsigned: false) else tracedReported(id, status: status)
-			__Raw.storeWord(wait, offset: tracedReporterOffset, value: reporter)
-			return unset if reporter == 0 else set
-		end 'tracedLooked'
-
-		function tracedReported(tid Count, status Count) returns Count
-			return __Raw.syscall4(linuxSysWait4, arg1: tid, arg2: status, arg3: traceWaitOptions, arg4: 0)
-		end 'tracedReported'
-
-		// anyThreadReported is the thread of a process whose report a wait4 gave, its status at an address, 0 where none has one, and
-		// -errno where none is traced: each is asked by its own id, since the process is in the group of the program that started it, as
-		// other children of the tracer are, whose ends are none of the trace's to take.
-		function anyThreadReported(pid Count, status Count) returns Count
-			let tids = taskIdsOf(pid)
-			if tids == noBox then return tracedReported(pid, status: status)
-			var reporter = __Raw.wrappingSub(0, right: linuxEchild)
-			for i in 0 upto idsCount(tids) 'threads'
-				let answered = tracedReported(__Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0), status: status)
-				if not failed(answered) then reporter = answered
-				if not failed(answered) and answered != 0 then break
-			end 'threads'
-			freeUncounted(tids)
-			return reporter
-		end 'anyThreadReported'
-	#endif
+	// traceWaitsMade is how many waits of the kernel's this process has made for its traced threads, or with a0 how many of them found no report.
+	function traceWaitsMade(a0 Count) returns Count
+		#if os(Linux)
+			let hub = traceHub()
+			if hub == noTraceHub then return 0
+			return __Raw.loadAcquire(hub, offset: traceMadeOffset if a0 == 0 else traceEmptyOffset)
+		#else
+			panic("ptrace was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'traceWaitsMade'
 
 	// traceThreadSignal sends the signal a2 to the thread a1 of the process a0 (tgkill), 1 where it succeeded and 0 where it failed.
 	function traceThreadSignal(a0 Count, a1 Count, a2 Count) returns Count
@@ -785,10 +770,8 @@ end 'profileWriteWord'
 	let heldNoKey = 0 as Count
 
 	#if os(Linux)
-		// What a resume asks of ptrace (the library's PtraceDetach and PtraceInterrupt) and how long it waits for a thread it
+		// What a resume asks of ptrace (the library's PtraceInterrupt) and how long it waits for a thread it
 		// interrupted to stop (the library's TraceStopBudgetMillis), and the signal that kills a process whose thread stays seized.
-		let heldPtraceDetach = 17 as Count
-
 		let heldPtraceInterrupt = 0x4207 as Count
 
 		let heldPtraceGetSigInfo = 0x4202 as Count
@@ -922,6 +905,7 @@ end 'profileWriteWord'
 		#endif
 		#if os(Linux)
 			__Raw.storeWord(entry, offset: heldOwnOffset, value: thread)
+			traceHeld(thread)
 			return true
 		#endif
 	end 'heldReferenced'
@@ -1140,7 +1124,10 @@ end 'profileWriteWord'
 
 		function heldDetachedOrGone(base Count, entry Count) returns bool
 			let thread = __Raw.loadWord(entry, offset: heldOwnOffset)
-			return heldDetachedAtStop(thread, owed: __Raw.loadWord(entry, offset: heldOwedOffset)) or heldGone(base, thread: thread) or heldLeaderHandedOn(base, thread: thread)
+			if heldDetachedAtStop(thread, owed: __Raw.loadWord(entry, offset: heldOwedOffset)) then return true
+			if not heldGone(base, thread: thread) and not heldLeaderHandedOn(base, thread: thread) then return false
+			traceHeldGone(thread)
+			return true
 		end 'heldDetachedOrGone'
 
 		// heldLeaderHandedOn hands the main thread of a process of another parent, which has exited while other threads of the process
@@ -1171,7 +1158,7 @@ end 'profileWriteWord'
 				signal = heldSignalAtStop(thread)
 				if signal == heldOwedUnread then return false
 			end 'unread'
-			return traceRequest(heldPtraceDetach, a1: thread, a2: 0, a3: signal) != 0
+			return traceRequest(linuxPtraceDetach, a1: thread, a2: 0, a3: signal) != 0
 		end 'heldDetachedAtStop'
 
 		// heldSignalAtStop is the signal the thread's stop holds for delivery, 0 where the stop is an event's, and heldOwedUnread
@@ -1197,7 +1184,7 @@ end 'profileWriteWord'
 			if thread == __Raw.loadWord(base, offset: heldProcessOffset) and isOwnChild(thread) then return threadStanding(thread) == ThreadStanding.left
 			let status = allocUncounted(wordBytes)
 			__Raw.storeWord(status, offset: 0, value: 0)
-			let reporter = __Raw.syscall4(linuxSysWait4, arg1: thread, arg2: status, arg3: traceWaitOptions, arg4: 0)
+			let reporter = __Raw.syscall4(linuxSysWait4, arg1: thread, arg2: status, arg3: linuxWaitAll or linuxWaitNoHang, arg4: noUsage)
 			let word = __Raw.loadWord(status, offset: 0)
 			freeUncounted(status)
 			// A wait that does not block fails only for a thread that this process neither traces nor started: it went since the look.
@@ -1213,7 +1200,11 @@ end 'profileWriteWord'
 			while heldCount(base) != 0 'passes'
 				var kept = 0 as Count
 				for i in 0 upto heldCount(base) 'threads'
-					if heldGone(base, thread: __Raw.loadWord(heldEntryAt(base, index: i), offset: heldOwnOffset)) then continue 'threads'
+					let thread = __Raw.loadWord(heldEntryAt(base, index: i), offset: heldOwnOffset)
+					if heldGone(base, thread: thread) 'gone'
+						traceHeldGone(thread)
+						continue 'threads'
+					end 'gone'
 					heldMoveEntry(base, from: i, to: kept)
 					kept = __Raw.wrappingAdd(kept, right: 1)
 				end 'threads'

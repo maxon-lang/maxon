@@ -1,0 +1,52 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 120000
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+// The first thread of a traced program may leave while others run, as one that calls pthread_exit does, and the kernel gives its end only
+// once every other thread's has been taken. So its trace learns of it from its stop on the way out, after which it reports nothing: a wait
+// finds nothing while the others run, and another thread still stops when it is asked to. The program that is killed then ends with the
+// first thread's end last. One that is let go instead, every thread that can be detached, leaves no wait in the kernel, and its end is
+// seen though the first thread's was never read.
+//> killed: the first thread stops on its way out true, and reports no more true
+//> killed: another thread stops true, the last end is the first thread's true, ended by signal 9 (SIGKILL)
+//> let go: the first thread stops on its way out true, and reports no more true
+//> let go: another thread stops true, a wait is left in the kernel false, ended by signal 9 (SIGKILL)
+
+// leavesAlone has the first thread leave, and prints what its trace learns of it.
+function leavesAlone(how String, mutates tracee Tracee)
+	tracee.held(tracee.leader())
+	tracee.makes(tracee.leader(), call: SystemCall.exitThread, argument: 0, second: 0)
+	tracee.ran(tracee.leader(), signal: 0)
+	tracee.ranToExit(tracee.leader())
+	tracee.ran(tracee.leader(), signal: 0)
+	print("{how}: the first thread stops on its way out true, and reports no more {not tracee.trace.wait(nothingMs, target: TraceWaitTarget.thread(tracee.leader())).arrived()}\n")
+	let other = tracee.another()
+	tracee.held(other)
+	print("{how}: another thread stops true, ")
+	tracee.ran(other, signal: 0)
+end 'leavesAlone'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return traceeMain()
+	var (killedChild, killed) = startedTracee()
+	leavesAlone("killed", tracee: killed)
+	killedNow(killed.pid)
+	let last = endIn(killed.ranToEnd())
+	print("the last end is the first thread's {last.holds(killed.leader()) and killed.threads.isEmpty()}, {endSaid(killedChild)}\n")
+	killed.trace.close()
+	killedChild.release()
+	var (freedChild, freed) = startedTracee()
+	leavesAlone("let go", tracee: freed)
+	for thread in freed.heldBut(Option.some(freed.leader())) 'threads'
+		if not freed.trace.detach(thread, signal: 0) then panic("the thread {thread} was not detached")
+	end 'threads'
+	print("a wait is left in the kernel {waitsForTracees() != 0}, ")
+	freed.trace.close()
+	killedNow(freed.pid)
+	print("{endSaid(freedChild)}\n")
+	freedChild.release()
+	return 0
+end 'main'

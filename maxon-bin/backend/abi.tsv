@@ -832,6 +832,7 @@ const	schedForkLockOffset	144	words	runtime	-	where the scheduler's record holds
 const	schedInterruptsLockOffset	146	words	runtime	-	where the scheduler's record holds the interrupts' mutex (interrupts.maxon), of mutexWords words, which the first watch makes the hub under, a watch starts the hub's green thread under and a cancel holds until that thread has ended where it was the last.
 const	schedSystemRootsLockOffset	148	words	runtime	-	where the scheduler's record holds the mutex of the claim of the system's roots (trust_roots.maxon), of mutexWords words, which the claimant holds from the claim to the end of its load.
 const	schedSystemRootsOwnerOffset	150	words	runtime	-	where the scheduler's record holds the green thread that holds the claim of the system's roots, the main thread's number on wasm32-wasi, 0 for none: written by the holder alone.
+const	schedTraceHubOffset	151	words	runtime	-	where the scheduler's record holds, on Linux, the address of the record of the threads that this process traces and of their reports (linux_trace.maxon), 0 until the first seize, which makes it for the life of the process.
 const	schedProcessorsOffset	152	words	runtime model	-	where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
 
 # What the parking protocol owes at an instant when every thread is blocked (deadlock.maxon, schedOwed): one code, a skip, a judgement or a
@@ -1529,6 +1530,7 @@ const	linuxMapShared	1	plain	runtime	-	MAP_SHARED: a mapping of a file whose wri
 const	linuxArchSetFs	0x1002	plain	backend model	none	ARCH_SET_FS: arch_prctl sets the base that fs addresses from.
 const	linuxCloneWorkerFlags	0x90F00	plain	backend model	-	CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SETTLS: a thread of the process with the thread pointer it is given, maxon's worker flags but CLONE_CHILD_CLEARTID, since nothing waits for a worker to end.
 const	linuxCloneChildFlags	0x4111	plain	runtime	-	CLONE_VM | CLONE_VFORK | SIGCHLD, posix_spawn's and Go's: clone makes a child process that runs in the parent's memory, on its stack, while the calling thread waits until the child executes a program or exits, so that a start costs the same whatever the parent's size; the child signals the parent when it ends.
+const	linuxCloneEnderFlags	0x104700	plain	runtime	-	CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_VFORK | CLONE_PARENT_SETTID, with no signal at the child's end: clone makes a child that exits at once in the caller's memory while the calling thread waits, its id stored before it runs; a wait takes it only with __WCLONE or __WALL.
 
 # futex.
 const	linuxFutexWait	0	plain	runtime model	-	FUTEX_WAIT: sleep while the 32-bit word holds the value, until a wake of the word or the relative timeout.
@@ -1620,7 +1622,6 @@ const	linuxWaitStopped	2	plain	runtime	-	WSTOPPED: waitid takes a child that has
 const	linuxWaitAll	0x40000000	plain	runtime	-	__WALL: a wait takes a child whatever signal it ends with, and a thread its caller traces.
 const	linuxWaitClones	0x80000000	plain	runtime	-	__WCLONE: a wait takes, of the children no thread of its process traces, only one that ends with another signal than SIGCHLD; one that is traced it takes all the same.
 const	linuxWaitOwnThread	0x20000000	plain	runtime	-	__WNOTHREAD: a wait takes only what the calling OS thread started or traces, and nothing of another thread of its process.
-const	linuxChildTrapped	4	plain	runtime	-	CLD_TRAPPED: si_code of a traced child at a stop of its tracer's, whose si_status is the stop's signal, with the event above its low byte.
 const	linuxSiginfoBytes	128	plain	runtime model	-	the size of a struct siginfo, and of the struct signalfd_siginfo that a signalfd gives for each signal.
 const	linuxSignalfdSignoOffset	0	plain	runtime	-	where a struct signalfd_siginfo holds ssi_signo, 32 bits: the signal read.
 const	linuxSiginfoCodeOffset	8	plain	runtime backend model	-	where a struct siginfo holds si_code, 32 bits: how a child ended (linuxChildExited and the rest).
@@ -1643,10 +1644,13 @@ const	linuxTimevalMicrosOffset	8	plain	runtime	-	where a struct timeval holds tv
 
 # ptrace (<linux/ptrace.h>) as a traced start makes its tracer, the same on x64 and arm64.
 const	linuxPtraceCont	7	plain	runtime	-	PTRACE_CONT: a traced thread at a stop runs on, taking the signal the data word names, none for 0.
+const	linuxPtraceSingleStep	9	plain	runtime	-	PTRACE_SINGLESTEP: a traced thread at a stop runs one instruction, taking the signal the data word names, none for 0.
+const	linuxPtraceDetach	17	plain	runtime	-	PTRACE_DETACH: a traced thread at a stop is let go and runs on, taking the signal the data word names, none for 0.
 const	linuxPtraceSeize	0x4206	plain	runtime	-	PTRACE_SEIZE: the calling thread traces a process of its descendants, with the options the data word names, and stops nothing.
 const	linuxPtraceExitKill	0x100000	plain	runtime	-	PTRACE_O_EXITKILL: a traced process is killed when its tracer exits.
 const	linuxPtraceTraceExec	0x10	plain	runtime	-	PTRACE_O_TRACEEXEC: a traced process stops at its execve, before its new image's first instruction.
 const	linuxPtraceEventExec	4	plain	runtime	-	PTRACE_EVENT_EXEC: the event of the stop at an execve, above the stop's SIGTRAP in the low byte of its status.
+const	linuxPtraceEventExit	6	plain	runtime	-	PTRACE_EVENT_EXIT: the event of the stop of a thread that is on its way out, its registers and memory still there, whose next report is its end.
 
 # The auxiliary vector (<linux/auxvec.h>) the kernel puts after the environment on the stack, a pair of words each, ended by AT_NULL:
 # the system's units, which the listing of the processes converts /proc's pages and clock ticks by, and the rest of what the
