@@ -1307,7 +1307,10 @@ ordinary; only a checkout's home has a corpus, `project.homeFrom`, and a directo
 tier). It is compiled with the standard library (`project.getsLibrary`), as a support file of the runtime's tier is, and a
 name it writes is its own, else the runtime's declaration, else a built-in, else the library's: a test of the runtime reaches
 the library, the core included, only through the names it writes, and the runtime's own source finds nothing there
-(`resolve.findsLibrary`), so that it means in that compile what it means alone. The corpus, `maxon check <file>`, `maxon build <file>` and the language
+(`resolve.findsLibrary`), so that it means in that compile what it means alone. What a module of a program has from the core
+unasked (`resolve.unaskedCore`), neither has: a payload-free enum of a test of the runtime, as one of the runtime, is given no
+`hash()`, `equals` or conformance to `Hashable` and `Equatable`, so a case of it may be named `hash` or `equals`, whatever
+else the test writes. The corpus, `maxon check <file>`, `maxon build <file>` and the language
 server's check of the open document all ask that one predicate and load it the same way (`project.discoverSingleFile`), so no
 command reports a call there as `E3152` that the corpus compiles. It is run natively, since the interpreter does not run the runtime's source, and, in a run for the host's own target and when its targets include x64-linux, a second time on the machine model by a job of its own (`name [model]`; see "The machine model"). It may
 carry `// expect-ir:` directives as well, which are held, before it runs, to the host's IR of the compile, its own functions' and

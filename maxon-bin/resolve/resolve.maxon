@@ -1829,13 +1829,11 @@ end 'resolveFieldlessBody'
 
 // resolveEnumKeys records the declarations of the library's core module that a payload-free enum is a key by (ast.KeyNames),
 // which the declare stage gives it, as maxon makes every such enum Hashable and Equatable. Naming them makes the module
-// depend on the core, as a written name would. A compile with no library, or a core that does not declare them all, gives
-// none, and so do the library's helper module, which the core depends on, and the runtime's own source (findsLibrary).
+// depend on the core, as a written name would. An enum writes none of those names, so it is a key only where its module has
+// the core unasked (unaskedCore), and where that core declares them all.
 function resolveEnumKeys(mutates r Resolver, p ast.Project, ed ast.EnumDecl)
-	let core = ast.libraryModuleNamed(p, name: ast.libraryCoreModule)
-	if not core.isSome() or not findsLibrary(r, p: p) then return
-	let helpers = ast.libraryModuleNamed(p, name: ast.libraryHelpersModule)
-	if helpers.isSome() and r.modID == helpers.unwrap() then return
+	let core = unaskedCore(r, p: p)
+	if not core.isSome() then return
 	let coreModule = core.unwrap()
 	let hashable = libraryModuleLookup(r, p: p, module: coreModule, name: hashableName)
 	let equatable = libraryModuleLookup(r, p: p, module: coreModule, name: equatableName)
@@ -2397,16 +2395,23 @@ end 'addModuleDeps'
 // noteCoreDependency makes a module of a compile that has the library depend on the library's core, whose conformances and
 // members its code uses without writing a name of it: a module sees the members and the conformances that extensions add only
 // of the modules it names, the bounds of the library's types are the core's interfaces, and the core is the library's base.
-// Every module of the library does, and every module of a program, the runtime aside. It cannot make a cycle: the one module
-// the core names, the helpers, is left out, and a name of another module in the core is E2012 where it is written.
+// It cannot make a cycle: the one module the core names, the helpers, is left out (unaskedCore), and a name of another
+// module in the core is E2012 where it is written.
 function noteCoreDependency(mutates r Resolver, p ast.Project)
-	let core = ast.libraryModuleNamed(p, name: ast.libraryCoreModule)
+	let core = unaskedCore(r, p: p)
 	if not core.isSome() then return
-	let helpers = ast.libraryModuleNamed(p, name: ast.libraryHelpersModule)
-	if helpers.holds(r.modID) then return
-	if ast.isRuntimeModule(p, modID: r.modID) then return
 	r.res.addDep(core.unwrap(), offset: 0 as diag.U32, built: true)
 end 'noteCoreDependency'
+
+// unaskedCore is the library's core where the resolver's module has it without writing a name of it: every module of the
+// library and of a program, but the helpers, which the core depends on, and the runtime's tier, whose tests reach the
+// library only through the names that they write.
+function unaskedCore(r Resolver, p ast.Project) returns Option with diag.ModuleID
+	if ast.isRuntimeModule(p, modID: r.modID) then return Option.none
+	let helpers = ast.libraryModuleNamed(p, name: ast.libraryHelpersModule)
+	if helpers.holds(r.modID) then return Option.none
+	return ast.libraryModuleNamed(p, name: ast.libraryCoreModule)
+end 'unaskedCore'
 
 // noteTestingDependency makes a module that declares a test depend on the library's testing module, whose TestFailure every
 // test implicitly throws, as maxon's tests do, whether or not its body names the module.
