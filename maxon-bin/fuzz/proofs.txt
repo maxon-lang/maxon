@@ -160,3 +160,79 @@ end 'idx'
 function within(i Count, count Count) returns bool
 	return i >= 0 and i < count
 end 'within'
+
+// texts
+
+typealias Scalar = int(0 to 1114111) implements ElementIndex
+
+typealias ScalarTable = FixedArray with 1114112 Byte
+
+// The index's type holds every code point and the table has an element for each, so neither access is checked: a code point
+// past its type lies outside the table.
+function takeScalar(mutates table ScalarTable, at Scalar, h Count) returns Count
+	print("cp {at}\n")
+	let before = table.get(at)
+	table.set(at, value: 1)
+	return mix(mix(h, v: at as Count), v: before as Count)
+end 'takeScalar'
+
+function byCharAt(mutates table ScalarTable, text String) returns Count
+	var h = 1 as Count
+	var at = text.startIndex()
+	while at.bytePos() < text.byteLength() 'each'
+		h = takeScalar(table, at: text.charAt(at).codepoint() as Scalar, h: h)
+		at = try text.indexAfter(at) otherwise break 'each'
+	end 'each'
+	return h
+end 'byCharAt'
+
+function byCharacterPoints(mutates table ScalarTable, text String) returns Count
+	var h = 1 as Count
+	var at = text.startIndex()
+	while at.bytePos() < text.byteLength() 'each'
+		for cp in text.charAt(at).codepoints() 'points'
+			h = takeScalar(table, at: cp as Scalar, h: h)
+		end 'points'
+		at = try text.indexAfter(at) otherwise break 'each'
+	end 'each'
+	return h
+end 'byCharacterPoints'
+
+function byClusters(mutates table ScalarTable, text String) returns Count
+	var h = 1 as Count
+	for cluster in text 'each'
+		h = takeScalar(table, at: cluster.charAt(cluster.startIndex()).codepoint() as Scalar, h: h)
+	end 'each'
+	return h
+end 'byClusters'
+
+function byCodepoints(mutates table ScalarTable, text String) returns Count
+	var h = 1 as Count
+	for cp in text.codepoints() 'each'
+		h = takeScalar(table, at: cp as Scalar, h: h)
+	end 'each'
+	return h
+end 'byCodepoints'
+
+function byCursor(mutates table ScalarTable, text String) returns Count
+	var h = 1 as Count
+	var cursor = try text.codepoints().createIterator() otherwise return h
+	var more = true
+	while more 'each'
+		h = takeScalar(table, at: cursor.current() as Scalar, h: h)
+		try cursor.advance() otherwise 'done'
+			more = false
+		end 'done'
+	end 'each'
+	return h
+end 'byCursor'
+
+function byDecoder(mutates table ScalarTable, text String) returns Count
+	var h = 1 as Count
+	var at = 0 as BytePos
+	while (at as Count) < text.byteLength() 'each'
+		h = takeScalar(table, at: utf8DecodeAt(text, pos: at) as Scalar, h: h)
+		at = try (at + (utf8ByteLengthAt(text, pos: at) as BytePos)) as BytePos otherwise panic("byDecoder: a position past memory")
+	end 'each'
+	return h
+end 'byDecoder'

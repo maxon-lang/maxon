@@ -6758,7 +6758,15 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   a quarter of the programs; any other refusal is a hole in the generator. The run fails when the analysis proves fewer than one
   access in eight, which says that the generator no longer writes what the analysis can prove. A run on
   an analysis that does not forget a variable that a closure captures to change it fails within the first ten seeds, and so
-  does one whose `pop` keeps the count.
+  does one whose `pop` keeps the count. One seed in four also takes code points out of drawn text
+  (`maxon-bin/fuzz/texts.maxon`), drawn from a stream of its own, with a part of the library that only those programs take:
+  Strings that `String.from` makes of drawn bytes, either well-formed UTF-8 cut between code points or any bytes (truncated
+  and overlong sequences, surrogates, values past U+10FFFF, stray continuations, lead bytes alone), whole, sliced by bytes
+  or by clusters, and joined. Each is given to every door that gives a `Codepoint`: `Character.codepoint()` of `charAt`
+  along `indexAfter` and in a `for` over the clusters, `Character.codepoints()`, `String.codepoints()` in a `for` and
+  through its iterator, and `utf8DecodeAt`. Each code point is printed, so the executable and the interpreter must decode
+  alike, and reads and stores, with no `try`, in a `FixedArray` with an element for every code point: the type of the index
+  proves the access, so a value past the type is a violation under the interpreter.
 - **`fuzz --concurrent`** writes programs over what the race oracle and the oracles of backpressure check
   (`maxon-bin/fuzz/concurrent.maxon`, over the library `maxon-bin/fuzz/concurrent.txt`): a few scenario functions, each a fold of a few
   pieces into one number that main prints, the pieces parallel loops of the three forms whose bodies read what is around

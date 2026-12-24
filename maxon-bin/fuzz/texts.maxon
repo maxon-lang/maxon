@@ -1,0 +1,270 @@
+// The text of some proof programs: Strings of drawn bytes, well-formed UTF-8 or not, and slices of them, whose code points
+// each door of the library takes (proofs.txt, takeScalar). The index into the table of every code point is proven by its type
+// alone, so a code point past that type is an access outside the table. It draws from a stream of its own, so that the rest of
+// a program is what its seed makes without it.
+
+// textsName is the function that takes the code points.
+let textsName = "texts"
+
+// textsLibraryMarker starts the part of the library that only a program with text takes: its decoder of the library makes
+// every compile of a program that holds it markedly slower.
+let textsLibraryMarker = "// texts"
+
+let textsSeedOffset = 815621 as Count
+
+// textsSeedsIn is how many seeds take one such function.
+let textsSeedsIn = 4 as Count
+
+// Well-formed text cut between code points runs clean whatever a decoder makes of other bytes, so these programs hold the doors
+// to one answer natively and under the interpreter.
+let textsWellFormedPercent = 40 as Count
+
+let textsLeast = 2 as Count
+
+let textsExtra = 2 as Count
+
+let textPartsLeast = 1 as Count
+
+let textPartsExtra = 8 as Count
+
+// textBrokenPercent is how often a part of a text of any bytes is not well-formed.
+let textBrokenPercent = 60 as Count
+
+// textLoneLeadPercent is how often such a text ends in a lead byte alone.
+let textLoneLeadPercent = 30 as Count
+
+let asciiScalars = 128 as Count
+
+let twoByteScalars = 2048 as Count
+
+let threeByteScalars = 65536 as Count
+
+let firstSurrogate = 55296 as Count
+
+let surrogates = 2048 as Count
+
+let unicodeScalarEnd = 1114112 as Count
+
+// fourByteScalarEnd is one past the largest value the bits of a sequence of four bytes hold.
+let fourByteScalarEnd = 2097152 as Count
+
+let firstContinuation = 128 as Count
+
+let continuationValues = 64 as Count
+
+// firstLead is the smallest byte that starts a sequence of two or more.
+let firstLead = 192 as Count
+
+// firstLongLead is the smallest byte that UTF-8 gives no sequence.
+let firstLongLead = 248 as Count
+
+let longLeads = 8 as Count
+
+let byteValues = 256 as Count
+
+let widestSequence = 4 as Count
+
+enum TextScalar
+	ascii
+	twoBytes
+	threeBytes
+	fourBytes
+	// edge: the first or the last of a width, or beside the surrogates.
+	edge
+	// joining: a scalar that makes one cluster of several.
+	joining
+end 'TextScalar'
+
+// TextBreak is how a part of a text is not well-formed.
+enum TextBreak
+	truncated
+	continuation
+	overlong
+	surrogate
+	beyondUnicode
+	longLead
+	anyByte
+end 'TextBreak'
+
+// DrawnText is the bytes of a text and the places it may be cut at.
+type DrawnText
+	var bytes as project.CountList
+	var cuts as project.CountList
+
+	static function new() returns DrawnText
+		var cuts = project.CountList.create(0)
+		cuts.push(0)
+		return DrawnText{bytes: project.CountList.create(0), cuts: cuts}
+	end 'new'
+end 'DrawnText'
+
+typealias DrawnTexts = Array with DrawnText
+
+// leadMarker is the bits that the first byte of a sequence of the width holds beside its value.
+function leadMarker(width Count) returns Count
+	return match width 'width'
+		2 gives firstLead
+		3 gives 224
+		4 gives 240
+		default panic("fuzz: no lead marker for a sequence of {width} bytes")
+	end 'width'
+end 'leadMarker'
+
+// appendSequence appends the value in width bytes, whether or not UTF-8 allows it in that many.
+function appendSequence(mutates bytes project.CountList, value Count, width Count)
+	if width == 1 'single'
+		bytes.push(value)
+		return
+	end 'single'
+	var divisor = 1 as Count
+	for _ in 1 upto width 'places'
+		divisor = try divisor * continuationValues otherwise panic("fuzz: a divisor past memory")
+	end 'places'
+	bytes.push(try leadMarker(width) + value / divisor otherwise panic("fuzz: a byte past memory"))
+	for _ in 1 upto width 'continuations'
+		divisor = divisor / continuationValues
+		bytes.push(try firstContinuation + (value / divisor) mod continuationValues otherwise panic("fuzz: a byte past memory"))
+	end 'continuations'
+end 'appendSequence'
+
+function shortestWidth(value Count) returns Count
+	if value < asciiScalars then return 1
+	if value < twoByteScalars then return 2
+	if value < threeByteScalars then return 3
+	return widestSequence
+end 'shortestWidth'
+
+// threeByteScalar draws a scalar value of three bytes, which is no surrogate.
+function threeByteScalar(mutates rng Rand) returns Count
+	let drawn = rng.atLeast(twoByteScalars, extra: 61440 - surrogates)
+	if drawn < firstSurrogate then return drawn
+	return try drawn + surrogates otherwise panic("fuzz: a scalar past memory")
+end 'threeByteScalar'
+
+// appendScalar appends a scalar value of the kind.
+function appendScalar(mutates bytes project.CountList, mutates rng Rand, kind TextScalar)
+	let value = match kind 'kind'
+		ascii gives rng.pick(asciiScalars)
+		twoBytes gives rng.atLeast(asciiScalars, extra: 1920)
+		threeBytes gives threeByteScalar(rng)
+		fourBytes gives rng.atLeast(threeByteScalars, extra: 1048576)
+		edge gives chosen(rng, from: [127, 128, 2047, 2048, 55295, 57344, 65535, 65536, 1114111] as project.CountList)
+		joining gives chosen(rng, from: [10, 13, 769, 8205, 65039, 127995, 127467, 128105] as project.CountList)
+	end 'kind'
+	appendSequence(bytes, value: value, width: shortestWidth(value))
+end 'appendScalar'
+
+// appendTruncated appends a sequence that keeps its lead and some of its continuations, but not all.
+function appendTruncated(mutates bytes project.CountList, mutates rng Rand)
+	let before = bytes.count()
+	let kind = chosen(rng, from: [TextScalar.twoBytes, TextScalar.threeBytes, TextScalar.fourBytes])
+	appendScalar(bytes, rng: rng, kind: kind)
+	let width = try bytes.count() - before otherwise panic("fuzz: a sequence past its text")
+	let lost = rng.atLeast(1, extra: try width - 1 otherwise panic("fuzz: a sequence of one byte to cut"))
+	bytes.truncate(try bytes.count() - lost otherwise panic("fuzz: no byte to cut"))
+end 'appendTruncated'
+
+function appendOverlong(mutates bytes project.CountList, mutates rng Rand)
+	let width = rng.atLeast(2, extra: 3)
+	let below = match width 'width'
+		2 gives asciiScalars
+		3 gives twoByteScalars
+		4 gives threeByteScalars
+		default panic("fuzz: no overlong sequence of {width} bytes")
+	end 'width'
+	appendSequence(bytes, value: rng.pick(below), width: width)
+end 'appendOverlong'
+
+function appendLongLead(mutates bytes project.CountList, mutates rng Rand)
+	bytes.push(rng.atLeast(firstLongLead, extra: longLeads))
+	for _ in 1 upto widestSequence 'continuations'
+		bytes.push(rng.atLeast(firstContinuation, extra: continuationValues))
+	end 'continuations'
+end 'appendLongLead'
+
+function appendBroken(mutates bytes project.CountList, mutates rng Rand)
+	match chosen(rng, from: TextBreak.allCases) 'break'
+		truncated then appendTruncated(bytes, rng: rng)
+		continuation then bytes.push(rng.atLeast(firstContinuation, extra: continuationValues))
+		overlong then appendOverlong(bytes, rng: rng)
+		surrogate then appendSequence(bytes, value: rng.atLeast(firstSurrogate, extra: surrogates), width: 3)
+		beyondUnicode then appendSequence(bytes, value: rng.atLeast(unicodeScalarEnd, extra: fourByteScalarEnd - unicodeScalarEnd), width: widestSequence)
+		longLead then appendLongLead(bytes, rng: rng)
+		anyByte then bytes.push(rng.pick(byteValues))
+	end 'break'
+end 'appendBroken'
+
+// drawText draws one text: a well-formed one is cut between its scalar values, any other between any two bytes.
+function drawText(mutates rng Rand, wellFormed bool) returns DrawnText
+	var text = DrawnText.new()
+	for _ in 0 upto rng.atLeast(textPartsLeast, extra: textPartsExtra) 'parts'
+		if not wellFormed and rng.chance(textBrokenPercent) 'broken'
+			appendBroken(text.bytes, rng: rng)
+		end 'broken' else 'whole'
+			let kind = chosen(rng, from: TextScalar.allCases)
+			appendScalar(text.bytes, rng: rng, kind: kind)
+		end 'whole'
+		if wellFormed then text.cuts.push(text.bytes.count())
+	end 'parts'
+	if not wellFormed 'anyBytes'
+		if rng.chance(textLoneLeadPercent) then text.bytes.push(rng.atLeast(firstLead, extra: byteValues - firstLead))
+		for at in 1 to text.bytes.count() 'cuts'
+			text.cuts.push(at)
+		end 'cuts'
+	end 'anyBytes'
+	return text
+end 'drawText'
+
+// textPiece is what a door is given: the text at, a run of its bytes, its first clusters, or it and another joined.
+function textPiece(mutates rng Rand, texts DrawnTexts, at Count) returns String
+	let name = "t{at}"
+	let shape = rng.pick(100)
+	if shape < 40 then return name
+	if shape < 75 'run'
+		let cuts = (try texts.get(at) otherwise panic("fuzz: no such text")).cuts.clone()
+		let one = rng.pick(cuts.count())
+		let other = rng.pick(cuts.count())
+		let first = try cuts.get(one if one < other else other) otherwise panic("fuzz: no such cut")
+		let last = try cuts.get(other if one < other else one) otherwise panic("fuzz: no such cut")
+		return "{name}.sliceBytes({first}, endPos: {last})"
+	end 'run'
+	if shape < 88 then return "{name}.sliceLength({name}.startIndex(), length: {rng.pick(4)})"
+	return quoted("{braced(name)}{braced("t{rng.pick(texts.count())}")}")
+end 'textPiece'
+
+// textsLibrary is the library of a program that has text, or has none.
+function textsLibrary(library String, hasTexts bool) returns String
+	if hasTexts then return library.clone()
+	let marker = textPosition(library, needle: textsLibraryMarker)
+	if not marker.isSome() then panic("fuzz: the library of the proof programs holds no part for text")
+	return library.sliceBytes(0, endPos: marker.unwrap()).clone()
+end 'textsLibrary'
+
+// textsLines are the declarations of `texts`, none on a seed whose program has no text.
+function textsLines(seed Count) returns StringList
+	var rng = Rand.new((seed mod maxWord) + textsSeedOffset)
+	if rng.pick(textsSeedsIn) != 0 then return StringList.create(0)
+	let wellFormed = rng.chance(textsWellFormedPercent)
+	var out = ["// {"well-formed UTF-8" if wellFormed else "any bytes"}"]
+	out.append(["{kwFunction} {textsName}() {kwReturns} Count", "{tabs(1)}{kwVar} table = ScalarTable.create()", "{tabs(1)}{kwVar} acc = 1 {kwAs} Count"])
+	var texts = DrawnTexts.create(0)
+	for k in 0 upto rng.atLeast(textsLeast, extra: textsExtra) 'texts'
+		let text = drawText(rng, wellFormed: wellFormed)
+		var written = StringList.create(0)
+		for byte in text.bytes 'bytes'
+			written.push("{byte}")
+		end 'bytes'
+		out.push("{tabs(1)}{kwLet} t{k} = String.from(ByteArray from [{written.joined(separator: ", ")}])")
+		texts.push(text.clone())
+	end 'texts'
+	let doors = ["byCharAt", "byCharacterPoints", "byClusters", "byCodepoints", "byCursor", "byDecoder"] as StringList
+	for at in 0 upto texts.count() 'taken'
+		// The first code point past its type ends the program, so each door has to come first in some of them.
+		for door in rng.shuffled(doors.count()) 'doors'
+			let name = try doors.get(door) otherwise panic("fuzz: no such door")
+			out.push("{tabs(1)}acc = mix(acc, v: {name}(table, text: {textPiece(rng, texts: texts, at: at)}))")
+		end 'doors'
+	end 'taken'
+	out.append(["{tabs(1)}{kwReturn} acc", "{kwEnd} '{textsName}'", ""])
+	return out
+end 'textsLines'

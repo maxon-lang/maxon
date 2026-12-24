@@ -1,0 +1,60 @@
+// textTestSeeds is how many seeds are enough to draw text of both kinds.
+let textTestSeeds = 120 as Count
+
+let drawnTextsTested = 500 as Count
+
+// firstLeadPastUnicode is the smallest byte that starts only sequences past U+10FFFF, or none.
+let firstLeadPastUnicode = 245 as Count
+
+// sequenceEnds are the ends of the well-formed sequences of the bytes from the first on, and the start.
+function sequenceEnds(bytes project.CountList) returns project.CountList
+	var raw = ByteArray.create(0)
+	for byte in bytes 'bytes'
+		raw.push(try byte as Byte otherwise panic("a drawn byte is no byte"))
+	end 'bytes'
+	let text = String.from(raw)
+	var ends = project.CountList.create(0)
+	ends.push(0)
+	var at = 0 as Count
+	while at < text.byteLength() 'sequences'
+		let width = utf8SequenceWidth(text, pos: at as BytePos)
+		if width == 0 then panic("well-formed text holds no sequence at byte {at}")
+		at = at + (width as Count)
+		ends.push(at)
+	end 'sequences'
+	return ends
+end 'sequenceEnds'
+
+test 'well-formed text is cut between its sequences and nowhere else, and text of any bytes reaches past Unicode'
+	var rng = Rand.new(1)
+	var past = false
+	for _ in 0 upto drawnTextsTested 'texts'
+		let whole = drawText(rng, wellFormed: true)
+		let ends = sequenceEnds(whole.bytes)
+		if ends.count() != whole.cuts.count() then panic("well-formed text has {ends.count()} sequence ends and {whole.cuts.count()} cuts")
+		for (i, cut) in whole.cuts.enumerated() 'cuts'
+			if ends.get(i) != cut then panic("well-formed text is cut inside a sequence, at byte {cut}")
+		end 'cuts'
+		let any = drawText(rng, wellFormed: false)
+		for byte in any.bytes 'bytes'
+			if byte >= firstLeadPastUnicode then past = true
+		end 'bytes'
+	end 'texts'
+	if not past then panic("no text of any bytes starts a sequence past Unicode")
+end 'well-formed text is cut between its sequences and nowhere else, and text of any bytes reaches past Unicode'
+
+test 'the seeds draw text of both kinds, the same each time, and leave most programs without'
+	var wellFormed = 0 as Count
+	var any = 0 as Count
+	for seed in 0 upto textTestSeeds 'seeds'
+		let lines = textsLines(seed)
+		if lines.joined(separator: "\n") != textsLines(seed).joined(separator: "\n") then panic("seed {seed} writes two texts")
+		if lines.isEmpty() then continue 'seeds'
+		if lines.get(0) == "// well-formed UTF-8" 'whole'
+			wellFormed = wellFormed + 1
+		end 'whole' else 'anyBytes'
+			any = any + 1
+		end 'anyBytes'
+	end 'seeds'
+	if wellFormed == 0 or any == 0 or (wellFormed + any) * 2 >= textTestSeeds then panic("{wellFormed} of {textTestSeeds} seeds draw well-formed text and {any} text of any bytes")
+end 'the seeds draw text of both kinds, the same each time, and leave most programs without'

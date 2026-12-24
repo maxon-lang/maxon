@@ -8,7 +8,8 @@
 // does not prove a try that panics, so the generator never needs to know what the analysis proves. What is left runs under the interpreter, where an access that was proven and lies outside
 // its array is a violation, and natively, where the output must be the interpreter's.
 //
-// A program is the library of proofs.txt, a few scenario functions and a main that prints each scenario's checksum. A scenario
+// A program is the library of proofs.txt, a few scenario functions, on some seeds the code points of drawn text (texts.maxon)
+// and a main that prints each scenario's checksum. A scenario
 // declares the same arrays, index variables and records, then writes a block of statements. The statements that are the point
 // follow a focus: a guard or a loop says that an index is below an array's count, and the statements in its body read that
 // array at that index, or forget it, more often than chance would.
@@ -1394,7 +1395,7 @@ type ProofGen
 	end 'scenario'
 
 	// mainFunction prints each scenario's checksum, then the checksum of them all.
-	function mainFunction(mutates self, scenarios Count)
+	function mainFunction(mutates self, scenarios Count, hasTexts bool)
 		self.line("{kwFunction} main() {kwReturns} ExitCode")
 		self.indentMore()
 		self.line("{kwVar} total = 1 {kwAs} Count")
@@ -1403,6 +1404,7 @@ type ProofGen
 			self.line(printed("r{k}"))
 			self.line("total = mix(total, v: r{k})")
 		end 'each'
+		if hasTexts then self.line("total = mix(total, v: {textsName}())")
 		self.line(printed("total"))
 		if self.chance(proofTrapPercent) 'trap'
 			self.line("{kwLet} past = fresh(idx(2), salt: 1)")
@@ -1413,13 +1415,15 @@ type ProofGen
 		self.line("{kwEnd} 'main'")
 	end 'mainFunction'
 
-	function start(mutates self)
+	function start(mutates self, consumes texts StringList)
 		self.line(proofScenarioMarker)
 		let scenarios = self.pickFrom(proofMinScenarios, n: proofExtraScenarios)
 		for k in 0 upto scenarios 'each'
 			self.scenario(k)
 		end 'each'
-		self.mainFunction(scenarios)
+		let hasTexts = not texts.isEmpty()
+		out.append(texts)
+		self.mainFunction(scenarios, hasTexts: hasTexts)
 	end 'start'
 
 	function finish(library String) returns String
@@ -1430,8 +1434,10 @@ end 'ProofGen'
 // generateProof writes the program of a seed, which schedules no behaviour, so its output is the same under every schedule.
 export function generateProof(seed Count, library String) returns GeneratedProgram
 	var g = ProofGen.new(seed)
-	g.start()
-	return GeneratedProgram.oneFile(g.finish(library))
+	let texts = textsLines(seed)
+	let own = textsLibrary(library, hasTexts: not texts.isEmpty())
+	g.start(texts)
+	return GeneratedProgram.oneFile(g.finish(own))
 end 'generateProof'
 
 // proofAccessTally is how many accesses the scenarios of a proof program have, after the fix, and how many of them have lost
