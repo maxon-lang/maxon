@@ -375,7 +375,9 @@ end 'entrySubprocessLastErrorCode'
 function entrySubprocessLastErrorMessage(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let made = newBytes(vm)
 	let code = ir.bitsOfWord(vm.spawnFailure) and mask32
-	if code != 0 'failed'
+	if namesRelativeLookup(vm.spawnFailure) 'relative'
+		appendBytes(vm, b: made, more: ir.foundRelativeMessage.toByteArray())
+	end 'relative' else if code != 0 'failed'
 		appendBytes(vm, b: made, more: errorMessagePrefix.toByteArray())
 		appendBytes(vm, b: made, more: "{code}".toByteArray())
 		if namesDirectoryLimit(vm.spawnFailure) then appendBytes(vm, b: made, more: ir.directoryLimitMessage.toByteArray())
@@ -383,20 +385,32 @@ function entrySubprocessLastErrorMessage(mutates vm Vm, f ir.IrFunction, x ir.In
 	giveRef(vm, x: x, o: made)
 end 'entrySubprocessLastErrorMessage'
 
-// entrySubprocessResolveOnPath gives the path of the program that a name asks for over the machine's files, and the name itself
-// for a path that holds no program or a name with a NUL, which the system's lookup does not search for. A name that nothing in
-// the search of the machine holds ends the run: the host's lookup would have found a program there.
+// entrySubprocessResolveOnPath answers the lookup of the program that a name asks a child in a directory for, over the
+// machine's files: the byte of its kind, then the path. POSIX answers a name that carries a path as found, unprobed. A name or a
+// directory with a NUL, which the system's lookup does not search for, is not found. A name that nothing in the search of the
+// machine holds ends the run: the host's lookup would have found a program there.
 function entrySubprocessResolveOnPath(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let name = try stringArg(vm, f: f, x: x, i: 0, what: "a program's name")
-	var resolved = name.clone()
-	if not holdsNul(name) 'searched'
-		match try programNamed(vm, row: "rt.subprocess.resolveOnPath", name: name.clone()) 'program'
-			runs(path) then resolved = path.clone()
-			unexecutable(path) then resolved = path.clone()
-			refused(_) then break
-		end 'program'
+	let directory = try stringArg(vm, f: f, x: x, i: 1, what: "a program's directory")
+	var kind = ir.lookupNotFound
+	var path = ""
+	if not holdsNul(name) and not holdsNul(directory) 'searched'
+		let windows = vm.machine.files.windowsMachine()
+		if not windows and carriesPath(name, windows: windows) 'placed'
+			kind = ir.lookupFound
+			path = pathInDirectory(vm, name: name, directory: directory)
+		end 'placed' else 'looked'
+			let program = try programNamed(vm, row: "rt.subprocess.resolveOnPath", name: name, directory: directory)
+			kind = program.lookupKind()
+			path = program.lookupPath()
+		end 'looked'
 	end 'searched'
-	let made = newBytesAppended(vm, buf: resolved.toByteArray())
+	var answer = ByteArray.create(0)
+	answer.push(try kind as Byte otherwise panic("interp: a kind of lookup past a byte"))
+	for byte in path.toByteArray() 'bytes'
+		answer.push(byte)
+	end 'bytes'
+	let made = newBytesAppended(vm, buf: answer)
 	giveRef(vm, x: x, o: made)
 end 'entrySubprocessResolveOnPath'
 

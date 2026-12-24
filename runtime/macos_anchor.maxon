@@ -218,45 +218,21 @@
 		endsIfOrphaned
 	end 'GroupHold'
 
-	// An image's identity, two words: the device and the inode of its file, which the file keeps however its names change.
-	let identityDeviceOffset = 0 as Count
-
-	let identityInodeOffset = 8 as Count
-
-	let identityBytes = 16 as Count
-
 	// The directory in which macOS names every file by its identity, `/.vol/<device>/<inode>`, on a volume that has file ids.
 	let volumeRoot = "/.vol/"
 
 	let volumeSeparator = 0x2F as Byte
 
-	// imageIdentity stores at an address the identity of the image that the process of an id runs, by the kernel's record of the
-	// first region mapped into it, which is its program's, and says whether it could be read. A file that has been renamed,
-	// replaced or deleted since the process executed it keeps its identity, and a suspended process has its image mapped.
-	function imageIdentity(pid Count, identity Count) returns bool
-		let info = allocUncounted(macosProcRegionPathInfoBytes)
-		let read = intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: macosProcPidRegionPathInfo, arg3: 0, arg4: info, arg5: macosProcRegionPathInfoBytes)) == macosProcRegionPathInfoBytes
-		if read 'read'
-			__Raw.storeWord(identity, offset: identityDeviceOffset, value: __Raw.loadWord32(info, offset: macosRegionDeviceOffset))
-			__Raw.storeWord(identity, offset: identityInodeOffset, value: __Raw.loadWord(info, offset: macosRegionInodeOffset))
-		end 'read'
-		freeUncounted(info)
-		return read
-	end 'imageIdentity'
-
 	// runsImage is whether the process of an id runs the image of an identity; one whose image cannot be read does not.
 	function runsImage(pid Count, identity Count) returns bool
-		let seen = __Raw.frameBuffer(identityBytes)
-		return imageIdentity(pid, identity: seen) and bytesEqual(seen, other: identity, count: identityBytes)
+		let seen = __Raw.frameBuffer(fileIdentityBytes)
+		return imageIdentity(pid, identity: seen) and sameIdentity(seen, second: identity)
 	end 'runsImage'
 
 	// leadsToImage is whether a zero-terminated path leads to the file of an identity.
 	function leadsToImage(path Count, identity Count) returns bool
-		let stat = newStat()
-		let found = not failed(statCString(path, stat: stat, followLinks: true))
-		let same = found and statDevice(stat) == __Raw.loadWord(identity, offset: identityDeviceOffset) and __Raw.loadWord(stat, offset: statInodeOffset) == __Raw.loadWord(identity, offset: identityInodeOffset)
-		freeUncounted(stat)
-		return same
+		let found = __Raw.frameBuffer(fileIdentityBytes)
+		return fileIdentityAt(path, identity: found) and sameIdentity(found, second: identity)
 	end 'leadsToImage'
 
 	// volumePath is a new zero-terminated path of the file of an identity in volumeRoot.
@@ -272,14 +248,11 @@
 
 	// imageName is a new zero-terminated copy of the best name there is of this program's image, its anchor's first argument and the
 	// path the anchor is started from where the system finds no file of the image's identity: the program's path (executableText),
-	// or where that cannot be read, as for a file that was renamed, the path it was loaded from, or where that cannot be either,
-	// the path of its identity.
+	// or where it has none, the path of its identity.
 	function imageName(byIdentity Count) returns Count
 		var length = 0 as Count
 		let path = executableText(__Raw.addressOf(length))
 		if path != noBox then return path
-		let loaded = loadedPath()
-		if loaded != noBox then return loaded
 		return cStringOfBytes(byIdentity, length: cLength(byIdentity))
 	end 'imageName'
 
@@ -337,7 +310,7 @@
 		var anchorsEnd = 0 as Count
 		var channel = 0 as Count
 		if not pipeMade(__Raw.addressOf(anchorsEnd), writerAddress: __Raw.addressOf(channel), answered: true) then return setupFailure()
-		let identity = __Raw.frameBuffer(identityBytes)
+		let identity = __Raw.frameBuffer(fileIdentityBytes)
 		if not imageIdentity(osProcessId(), identity: identity) then panic("this program's own image could not be read")
 		let byIdentity = volumePath(identity)
 		let name = imageName(byIdentity)

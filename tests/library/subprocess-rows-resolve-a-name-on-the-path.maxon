@@ -1,10 +1,11 @@
-// subprocessResolveOnPath turns the name of a program into the path that a spawn can launch, searched for as the system's own lookup
-// does (PATH and PATHEXT where Windows looks, PATH on Linux and macOS) and answered as a full path; a name that nothing resolves,
-// or that holds a NUL, comes back as it was given, never empty, and a spawn of the answer runs the program.
+// subprocessResolveOnPath answers the lookup of the program that a name asks a child in a directory for, the caller's own for none:
+// the byte of its kind (none, found, or found only through the working directory), then the file's path, in full where PATH names
+// it (with PATHEXT on Windows). A name that nothing resolves, or that holds a NUL, has no path, and a spawn of the path that was
+// found runs the program.
 // native-only: foreignProgram
-//> resolved: absolute=true ends with the name=true
-//> missing: definitely-not-a-real-executable-xyz
-//> a NUL in the name: 3
+//> resolved: kind=1 absolute=true ends with the name=true
+//> missing: kind=0 path=0
+//> a NUL in the name: kind=0 path=0
 //> the resolved path spawns the program: kind=0 code=0
 
 typealias Blob = Array with Byte
@@ -18,9 +19,16 @@ function appendToken(mutates out Blob, token String)
 	out.push(terminator)
 end 'appendToken'
 
-function resolved(name String) returns String
-	return String.init(__Builtins.subprocessResolveOnPath(name.cstr()))
-end 'resolved'
+type Answer
+	var kind as Count
+	var path as String
+
+	static function of(name String) returns Self
+		let directory = ""
+		let answer = String.init(__Builtins.subprocessResolveOnPath(name.cstr(), directory.cstr()))
+		return Self{kind: answer.byteAtOrPanic(0) as Count, path: answer.sliceBytes(1, endPos: answer.byteLength()).clone()}
+	end 'of'
+end 'Answer'
 
 // shell is a program that every host has on its PATH, with no extension as it is written, and the arguments that make it end at
 // once with 0.
@@ -43,15 +51,18 @@ end 'resolved'
 #endif
 
 function main() returns ExitCode
-	let found = resolved(shell)
+	let answer = Answer.of(shell)
+	let found = answer.path.clone()
 	#if os(Windows)
 		let absolute = found.contains(":")
 	#else
 		let absolute = found.startsWith("/")
 	#endif
-	print("resolved: absolute={absolute} ends with the name={found.toLower().endsWith(shellFile)}\n")
-	print("missing: {resolved("definitely-not-a-real-executable-xyz")}\n")
-	print("a NUL in the name: {resolved("a\0b").byteLength()}\n")
+	print("resolved: kind={answer.kind} absolute={absolute} ends with the name={found.toLower().endsWith(shellFile)}\n")
+	let missing = Answer.of("definitely-not-a-real-executable-xyz")
+	print("missing: kind={missing.kind} path={missing.path.byteLength()}\n")
+	let cut = Answer.of("a\0b")
+	print("a NUL in the name: kind={cut.kind} path={cut.path.byteLength()}\n")
 	var argv = Blob.create(0)
 	appendToken(argv, token: found)
 	appendToken(argv, token: shellFirst)

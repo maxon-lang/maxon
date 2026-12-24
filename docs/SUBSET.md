@@ -3345,7 +3345,7 @@ records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program
 | `Process.environmentVariable(name)` | `String` | `ProcessIntrospectionError.variableUnset` |
 | `Process.setEnvironmentVariable(name, value:)`, `Process.removeEnvironmentVariable(name)` | —, this compiler's own, additions beyond the old compiler (the library's, `stdlib/system/environment`, over `__Builtins.osSetEnvironmentVariable` and `osRemoveEnvironmentVariable`, `rt.os.setEnvironmentVariable` and `rt.os.removeEnvironmentVariable`): a change of the process's own environment, as Go's `os.Setenv` and `os.Unsetenv`, which every later read and every child that inherits the environment sees: `SetEnvironmentVariableW` on Windows, and on Linux and macOS a new copy of the words the process started with, published by a compare-and-swap and never given back (runtime/README.md, `environment.maxon`). The interpreter changes the run's own table of variables, which no other run and no process sees | `ProcessEnvironmentError`: `invalidName` (empty, or holding `=` or a NUL), `invalidValue` (holding a NUL), `changeFailed` (the host refused) |
 | `Process.machineCpu()` | `Reading with MachineCpu`, this compiler's own, an addition beyond the old compiler (the library's, `stdlib/system/machinecpu`, over `__Builtins.machineCpu`, `rt.os.machineCpu`): the processor time of the whole machine since it started, summed over its processors, busy and idle in nanoseconds: `GetSystemTimes` on Windows, the first line of `/proc/stat` on Linux, and each processor's ticks of `host_processor_info` summed on macOS. The interpreter models it on its clock ("The interpreter" in COMPILER.md): one processor, idle while the clock skips to a timer because no thread can run and busy for the rest of the clock | — |
-| `Process.executablePath()` | `FilePath`, the running executable's full path (`GetModuleFileNameW`) | `ProcessIntrospectionError.pathUnavailable` |
+| `Process.executablePath()` | `FilePath`, the full path that the running executable's file has now (`QueryFullProcessImageNameW`, `/proc/self/exe`, or the kernel's record of the image on macOS, each checked against the image's own identity) | `ProcessIntrospectionError.pathUnavailable` |
 | `Process.id()` | `Pid`, the running process's id (`GetCurrentProcessId`), a built-in `int(1 to 2147483647)` | — |
 | `Process.setExitCode(code)` | — (the process ends with the last code set in place of `main`'s; see "Where it differs from Maxon" in DIFFERENCES.md) | — |
 | `Process.exit(code)` | — (never returns: the process ends at once with the code, nothing dropped and nothing else finishing; the ordinary end is a return from `main`; see "Where it differs from Maxon" in DIFFERENCES.md) | — |
@@ -3481,17 +3481,19 @@ records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program
   `accessDenied`, `listFailed`), `DirectoryDeleteError` (`notFound`, `notEmpty`, `deleteFailed`, `busy`),
   `ProcessIntrospectionError` (`pathUnavailable`, `variableUnset`, `environmentUnreadable`), `FilePathError`
   (`invalidCharacter`, `notFileURL`, `malformedURL`, `noParent`) and `SubprocessError` (`executableNotFound`,
-  `spawnFailed`, `busy`, `ioFailed`, `timeout`, `treeNotEnded`, `detachRefused`, `inputTooLarge`, `statusLost`, `outputHeld`). Which
+  `spawnFailed`, `busy`, `ioFailed`, `timeout`, `treeNotEnded`, `detachRefused`, `inputTooLarge`, `statusLost`, `outputHeld`,
+  `foundRelativeToWorkingDirectory`). Which
   case a failure is comes from the Win32 error, as maxon's runtime tells them: not found (2, 3), access denied (5),
   busy (32), already exists (80, and 145 for a directory that is not empty), and the operation's catch-all for any other. Cases that nothing here fails with are
   kept so that a `match` is the one maxon needs. The file errors, including `FileReplaceError`, have `failure()`, which answers a `FileFailure` (`notFound`, `accessDenied`, `alreadyExists`, `busy`, `failed`; `partialFileLeft` and `publishedUnsynced` give `failed`) whichever operation failed: the library's `stdlib/system/file`, converted from maxon's `File.maxon`, extends the built-in enums, as `stdlib/system/directory` extends `Directory`, and declares `FileFailure`; `FileSize` and `Timestamp` are built in, since `FileInfo`'s fields have them (`Timestamp`'s conformances, order and text form are `stdlib/core/Timestamp.maxon`, and its constructors and conversions to and from the clocks' counts `stdlib/system/clock`).
 - **`Subprocess.run`** takes an `Executable`, the library's union (`stdlib/system/subprocess`), as maxon's is: `Executable.name(n)`,
-  searched for as Windows searches the first word of a command line, or `Executable.path(p)`, whose text (`displayName()`)
-  is what the row is given. Each argument is quoted as the C runtime's
+  searched for as the library's `Subprocess` searches it, or `Executable.path(p)`, whose text (`displayName()`, with `./`
+  before one that has no directory part) is what the row is given. Each argument is quoted as the C runtime's
   `CommandLineToArgvW` splits it back: one that is empty or has a space, a tab or a quote is quoted, as maxon's runtime
   decides it, and a quote is escaped with a backslash after doubling the backslashes before it (`runtime/commandline.maxon`). The child's standard output and error are pipes,
   which the run drains in turn without waiting on either, so a child that fills one cannot block; its standard input is
-  the program's. A name that is not found is `executableNotFound`.
+  the program's. A name that is not found is `executableNotFound`, and one found only through the working directory is
+  `foundRelativeToWorkingDirectory`.
 - **`Debuggee.launch`** starts a program as the caller's debuggee (maxon's built-in `Debuggee` record, which the library
   extends), on Windows only: on another system it panics. The library's `DebugPort` (`stdlib/system/debuggee`) then drives
   it through the Win32 debug API, as the compiler's debugger does. Only the thread that launched the debuggee may wait for

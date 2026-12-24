@@ -15,6 +15,10 @@ let posixListSeparator = 58 as Byte
 
 let windowsListSeparator = 59 as Byte
 
+let windowsListQuote = 34 as Byte
+
+let currentDirectoryEntry = "."
+
 let extensionDot = 46 as Byte
 
 let driveColon = 58 as Byte
@@ -23,12 +27,33 @@ let driveColon = 58 as Byte
 let executableBits = 0x49 as Count
 
 // ProgramAt is what a program's name or path names on the machine: its executable, with the path the lookup gives for it, a file
-// that may not be executed, the first of the name where the search holds no other, or a refusal of a path that an open directory
-// holds nothing at or does not allow.
+// that may not be executed, the first of the name where the search holds no other, a file found only through the working
+// directory, which no start runs, or a refusal of a path that an open directory holds nothing at or does not allow.
 union ProgramAt
 	runs(path String)
 	unexecutable(path String)
+	foundRelative(path String)
 	refused(refusal Refusal)
+
+	// lookupKind and lookupPath are what resolveOnPath answers for it: a file that may not be executed is found, and its start is
+	// refused.
+	function lookupKind() returns Count
+		return match self 'program'
+			runs or
+			unexecutable gives ir.lookupFound
+			foundRelative gives ir.lookupRelative
+			refused gives ir.lookupNotFound
+		end 'program'
+	end 'lookupKind'
+
+	function lookupPath() returns String
+		return match self 'program'
+			runs(path) gives path.clone()
+			unexecutable(path) gives path.clone()
+			foundRelative(path) gives path.clone()
+			refused(_) gives ""
+		end 'program'
+	end 'lookupPath'
 end 'ProgramAt'
 
 // isPath is whether the text of a program says where it is, rather than naming it for the system to search for.
@@ -65,37 +90,75 @@ function carriesPath(name String, windows bool) returns bool
 	return windows and name.byteLength() > 1 and name.byteAt(1) == driveColon
 end 'carriesPath'
 
-// listOf is the entries of a variable that holds a list, the empty ones left out: PATH and PATHEXT.
+// listOf is the entries of a variable that holds a list, the empty ones left out.
 function listOf(value String, separator Byte) returns ast.StringList
 	var entries = ast.StringList.create(0)
-	var start = 0 as Count
-	for at in 0 to value.byteLength() 'bytes'
-		if at < value.byteLength() and value.byteAt(at) != separator then continue 'bytes'
-		if at > start then entries.push(value.sliceBytes(start, endPos: at).clone())
-		start = table.successor(at)
-	end 'bytes'
+	for entry in splitAt(value, separator: separator, quote: Option.none) 'entries'
+		if entry != "" then entries.push(entry.clone())
+	end 'entries'
 	return entries
 end 'listOf'
 
-// variantsOf is the texts that the system tries for a program named in a directory: on POSIX the name, and on Windows the name as
-// given where its last component has an extension, and otherwise the name with each extension of PATHEXT in turn, as CreateProcessW
-// tries it.
+// splitAt is a value cut at each separator, the empty pieces kept. A separator between two quotes cuts nothing, and the quotes
+// are left out, as Go's SplitList reads Windows's PATH.
+function splitAt(value String, separator Byte, consumes quote Option with Byte) returns ast.StringList
+	var pieces = ast.StringList.create(0)
+	var piece = ByteArray.create(0)
+	var quoted = false
+	for at in 0 upto value.byteLength() 'bytes'
+		let b = value.byteAt(at)
+		if quote.isSome() and b == quote.clone().unwrap() 'quoting'
+			quoted = not quoted
+		end 'quoting' else if b == separator and not quoted 'cut'
+			pieces.push(String.from(piece.clone()))
+			piece = ByteArray.create(0)
+		end 'cut' else 'kept'
+			piece.push(b)
+		end 'kept'
+	end 'bytes'
+	pieces.push(String.from(piece.clone()))
+	return pieces
+end 'splitAt'
+
+// searchEntries are the directories that PATH names, none where it is unset or empty. An empty entry is `.` on POSIX and
+// names nothing on Windows.
+function searchEntries(vm Vm) returns ast.StringList
+	let path = vm.environment.valueOf(pathVariable)
+	var entries = ast.StringList.create(0)
+	if not path.isSome() then return entries
+	let value = path.unwrap()
+	if value == "" then return entries
+	if vm.machine.files.windowsMachine() 'windows'
+		for entry in splitAt(value, separator: windowsListSeparator, quote: Option.some(windowsListQuote)) 'quoted'
+			if entry != "" then entries.push(entry.clone())
+		end 'quoted'
+		return entries
+	end 'windows'
+	for entry in splitAt(value, separator: posixListSeparator, quote: Option.none) 'posix'
+		entries.push(currentDirectoryEntry.clone() if entry == "" else entry.clone())
+	end 'posix'
+	return entries
+end 'searchEntries'
+
+// variantsOf is the texts that the system tries for a program named in a directory: on POSIX the name, and on Windows the name
+// as given where its last component has an extension, then the name with each extension of PATHEXT in turn, one that lacks its
+// dot given one, as Go's findExecutable tries them.
 function variantsOf(vm Vm, name String) returns ast.StringList
 	var variants = ast.StringList.create(0)
 	if not vm.machine.files.windowsMachine() 'posix'
 		variants.push(name.clone())
 		return variants
 	end 'posix'
-	if lastComponentHasExtension(name) 'given'
-		variants.push(name.clone())
-		return variants
-	end 'given'
+	if lastComponentHasExtension(name) then variants.push(name.clone())
 	let set = vm.environment.valueOf(pathExtensionsVariable)
 	var extensions = defaultPathExtensions.clone()
-	if set.isSome() then extensions = set.unwrap()
-	let listed = listOf(extensions, separator: windowsListSeparator)
-	for suffix in listed 'extensions'
-		variants.push("{name}{suffix}")
+	if set.isSome() 'given'
+		let value = set.unwrap()
+		if value != "" then extensions = value.clone()
+	end 'given'
+	for suffix in listOf(extensions, separator: windowsListSeparator) 'extensions'
+		let dotted = suffix.clone() if suffix.byteAt(0) == extensionDot else ".{suffix}"
+		variants.push("{name}{dotted}")
 	end 'extensions'
 	return variants
 end 'variantsOf'
@@ -105,51 +168,88 @@ function lastComponentHasExtension(name String) returns bool
 	for i in 0 upto name.byteLength() 'bytes'
 		let b = name.byteAt(i)
 		if b == extensionDot then dotted = true
-		if FilePath.isSeparator(b) then dotted = false
+		if FilePath.isSeparator(b) or b == driveColon then dotted = false
 	end 'bytes'
 	return dotted
 end 'lastComponentHasExtension'
 
-// searchDirectories are the directories that a program named without a path is looked for in, in the order of the system's lookup:
-// on Windows the directory of this program, the working directory unless NoDefaultCurrentDirectoryInExePath is set and then those
-// of PATH, and on POSIX those of PATH, none where it is unset. A directory of the machine's own PATH is one its image does not
-// hold (environment.maxon), so a name looked for in it ends the run, as it is a program of the host's.
-function searchDirectories(vm Vm) returns ast.StringList
-	var directories = ast.StringList.create(0)
-	let windows = vm.machine.files.windowsMachine()
-	if windows 'program'
-		let executable = vm.machine.files.executableText.clone()
-		var stop = executable.byteLength()
-		while stop > 0 and not FilePath.isSeparator(executable.byteAt(table.predecessor(stop))) 'trim'
-			stop = table.predecessor(stop)
-		end 'trim'
-		if stop > 1 then directories.push(executable.sliceBytes(0, endPos: table.predecessor(stop)).clone())
-		if not vm.environment.valueOf(noCurrentDirectoryVariable).isSome() then directories.push(vm.workingText.clone())
-	end 'program'
-	let path = vm.environment.valueOf(pathVariable)
-	if not path.isSome() then return directories
-	let separator = windowsListSeparator if windows else posixListSeparator
-	for directory in listOf(path.unwrap(), separator: separator) 'path'
-		directories.push(directory.clone())
-	end 'path'
-	return directories
-end 'searchDirectories'
+// isAbsolutePath is whether a path names one place whatever the working directory: a leading `/`, and on Windows a share or a
+// drive's root.
+function isAbsolutePath(text String, windows bool) returns bool
+	let length = text.byteLength()
+	if length == 0 then return false
+	if not windows then return FilePath.isSeparator(text.byteAt(0))
+	if length > 1 and FilePath.isSeparator(text.byteAt(0)) and FilePath.isSeparator(text.byteAt(1)) then return true
+	return length > 2 and isLetter(text.byteAt(0)) and text.byteAt(1) == driveColon and FilePath.isSeparator(text.byteAt(2))
+end 'isAbsolutePath'
+
+// pastDotSegments is a path without the `.` components that open it.
+function pastDotSegments(path String) returns String
+	var at = 0 as Count
+	while at < path.byteLength() 'segments'
+		let b = path.byteAt(at)
+		if b == extensionDot and table.successor(at) < path.byteLength() and FilePath.isSeparator(path.byteAt(table.successor(at))) 'dot'
+			at = table.successor(table.successor(at))
+		end 'dot' else if at != 0 and FilePath.isSeparator(b) 'separator'
+			at = table.successor(at)
+		end 'separator' else 'named'
+			break 'segments'
+		end 'named'
+	end 'segments'
+	return path.sliceBytes(at, endPos: path.byteLength()).clone()
+end 'pastDotSegments'
+
+// pathInDirectory is a name that carries its path, read against a child's directory, as the runtime's pathInDirectory reads it:
+// as it stands for the caller's own directory or an absolute name.
+function pathInDirectory(vm Vm, name String, directory String) returns String
+	if directory == "" or isAbsolutePath(name, windows: vm.machine.files.windowsMachine()) then return name.clone()
+	return anchored(anchored(vm.workingText, text: directory), text: pastDotSegments(name))
+end 'pathInDirectory'
 
 // A Probe is what one text of a lookup names on the machine: its executable or a file that may not be executed, each with the
 // path that the lookup gives for it, a directory, or nothing, with the refusal of the path.
 union Probe
-	runs(path String)
+	runs(path String, node Count)
 	unexecutable(path String)
 	directory
 	absent(refusal Refusal)
+
+	function runnable() returns Option with Candidate
+		return match self 'probe'
+			runs(path, node) gives Option.some(Candidate.make(path.clone(), node: node))
+			unexecutable(_) gives Option.none
+			directory gives Option.none
+			absent(_) gives Option.none
+		end 'probe'
+	end 'runnable'
+
+	function unexecutablePath() returns Option with String
+		return match self 'probe'
+			runs(_, _) gives Option.none
+			unexecutable(path) gives Option.some(path.clone())
+			directory gives Option.none
+			absent(_) gives Option.none
+		end 'probe'
+	end 'unexecutablePath'
 end 'Probe'
+
+// A Candidate is a file of the machine that the search would start: its path and its node, which says whether two paths name one
+// file.
+type Candidate
+	var path as String
+	var node as Count
+
+	static function make(consumes path String, node Count) returns Candidate
+		return Candidate{path: path, node: node}
+	end 'make'
+end 'Candidate'
 
 function probeOf(mutates vm Vm, row String, n Count, text String) returns Probe throws Halt
 	match heldAs(vm.machine.files, n: n) 'held'
-		executable then return Probe.runs(anchored(vm.workingText, text: text))
+		executable then return Probe.runs(anchored(vm.workingText, text: pastDotSegments(text)), node: n)
 		foreign then throw unmodelled(vm, why: HaltReason.foreignProgram, row: row, reached: Option.some(text.clone()))
 		directory then return Probe.directory
-		unexecutable then return Probe.unexecutable(anchored(vm.workingText, text: text))
+		unexecutable then return Probe.unexecutable(anchored(vm.workingText, text: pastDotSegments(text)))
 	end 'held'
 end 'probeOf'
 
@@ -162,27 +262,58 @@ function probed(mutates vm Vm, row String, text String) returns Probe throws Hal
 	end 'reach'
 end 'probed'
 
-// programNamed is the program that a name or a path asks for, as the system's lookup finds it over the machine's files (resolveProgram
-// of the runtime): a path is tried in place and a name in each directory of the search, where a file that may not be executed is
-// passed over, and is the answer where the search holds no other. A name that no directory holds a file of ends the run, as does a
-// file of the machine that the system would start.
-function programNamed(mutates vm Vm, row String, name String) returns ProgramAt throws Halt
-	let windows = vm.machine.files.windowsMachine()
-	if carriesPath(name, windows: windows) then return try programAtPath(vm, row: row, name: name)
-	var passedOver = ast.StringList.create(0)
-	for directory in searchDirectories(vm) 'directories'
-		for variant in variantsOf(vm, name: name) 'variants'
-			match try probed(vm, row: row, text: FilePath.joinedSpelling(directory, name: variant)) 'probe'
-				runs(path) then return ProgramAt.runs(path.clone())
-				unexecutable(path) then passedOver.push(path.clone())
-				directory then break
-				absent(_) then break
-			end 'probe'
-		end 'variants'
-	end 'directories'
-	if passedOver.count() == 0 then throw unmodelled(vm, why: HaltReason.foreignProgram, row: row, reached: Option.some(name.clone()))
-	return ProgramAt.unexecutable(passedOver.get(0).clone())
+// programInEntry is the first variant of a name that a directory holds a file of (the working directory for no directory),
+// else nothing.
+function programInEntry(mutates vm Vm, row String, directory String, name String) returns Probe throws Halt
+	for variant in variantsOf(vm, name: name) 'variants'
+		let text = variant.clone() if directory == "" else FilePath.joinedSpelling(directory, name: variant)
+		match consumes try probed(vm, row: row, text: text) 'probe'
+			runs(path, node) then return Probe.runs(path.clone(), node: node)
+			unexecutable(path) then return Probe.unexecutable(path.clone())
+			directory then break
+			absent(_) then break
+		end 'probe'
+	end 'variants'
+	return Probe.absent(Refusal.noEntry)
+end 'programInEntry'
+
+// programNamed is the program that a name or a path asks a child in a directory for, as the system's lookup finds it over the
+// machine's files (resolveProgram of the runtime): a path is read against the child's directory and tried in that one place, and
+// a name in each directory of the search.
+function programNamed(mutates vm Vm, row String, name String, directory String) returns ProgramAt throws Halt
+	if carriesPath(name, windows: vm.machine.files.windowsMachine()) then return try programAtPath(vm, row: row, name: pathInDirectory(vm, name: name, directory: directory))
+	return try searchedProgram(vm, row: row, name: name)
 end 'programNamed'
+
+// searchedProgram is the runtime's walkedSearchPath: Windows's current directory, unless NoDefaultCurrentDirectoryInExePath is
+// set, then the directories of PATH. A file found through the working directory is kept back and the next file found decides:
+// the same file through an absolute entry is the answer, and any other, or none, leaves the kept one, which no start runs. A
+// file that may not be executed is passed over, and is the answer where the search holds no other. A name that no directory
+// holds a file of ends the run, as does a file of the machine that the system would start.
+function searchedProgram(mutates vm Vm, row String, name String) returns ProgramAt throws Halt
+	let windows = vm.machine.files.windowsMachine()
+	var kept as Option with Candidate
+	kept = Option.none
+	var passedOver as Option with String
+	passedOver = Option.none
+	if windows and not vm.environment.valueOf(noCurrentDirectoryVariable).isSome() 'current'
+		let held = try programInEntry(vm, row: row, directory: "", name: name)
+		kept = held.runnable()
+	end 'current'
+	for entry in searchEntries(vm) 'directories'
+		let probe = try programInEntry(vm, row: row, directory: entry, name: name)
+		if not passedOver.isSome() then passedOver = probe.unexecutablePath()
+		let runnable = probe.runnable()
+		if not runnable.isSome() then continue 'directories'
+		let found = runnable.unwrap()
+		if kept.isSome() and kept.clone().unwrap().node != found.node then break 'directories'
+		if isAbsolutePath(entry, windows: windows) then return ProgramAt.runs(found.path.clone())
+		if not kept.isSome() then kept = Option.some(found.clone())
+	end 'directories'
+	if kept.isSome() then return ProgramAt.foundRelative(kept.clone().unwrap().path.clone())
+	if not passedOver.isSome() then throw unmodelled(vm, why: HaltReason.foreignProgram, row: row, reached: Option.some(name.clone()))
+	return ProgramAt.unexecutable(passedOver.unwrap())
+end 'searchedProgram'
 
 // programAtPath is the program at a path that the program's text carries, tried in place: the executable runs, a directory is
 // refused as the system refuses to start one, a file that is no program is refused as access is denied, and a path nothing holds is
@@ -191,12 +322,20 @@ function programAtPath(mutates vm Vm, row String, name String) returns ProgramAt
 	var refusal = Refusal.noEntry
 	for variant in variantsOf(vm, name: name) 'variants'
 		match try probed(vm, row: row, text: variant) 'probe'
-			runs(path) then return ProgramAt.runs(path.clone())
+			runs(path, _) then return ProgramAt.runs(path.clone())
 			directory then refusal = Refusal.isDirectory
 			unexecutable(_) then refusal = refusalAfterFile(refusal)
 			absent(found) then refusal = refusalAfterAbsent(refusal, found: found)
 		end 'probe'
 	end 'variants'
+	if vm.machine.files.windowsMachine() and not lastComponentHasExtension(name) 'bare'
+		match try probed(vm, row: row, text: name) 'as'
+			directory then refusal = Refusal.isDirectory
+			runs(_, _) then break
+			unexecutable(_) then break
+			absent(_) then break
+		end 'as'
+	end 'bare'
 	return ProgramAt.refused(refusal)
 end 'programAtPath'
 

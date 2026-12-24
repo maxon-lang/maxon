@@ -607,7 +607,8 @@ the session's commands run (`maxon test`, `maxon spec-test`), and `checkout` the
 for (see below), or `null` where it is routed for none: a workspace the client states untrusted, or one with no checkout among its
 folders. For a session the server passes to a checkout's compiler, `path` is that checkout's `maxon-bin/.maxon/maxon` and the server
 answers the request itself, so it answers while no compiler is built there yet. A server that is its checkout's own build names itself
-and the checkout, and any other session names the server itself and `null`. The session is routed once, by its `initialize`: a later
+and the checkout, and any other session names the server itself and `null`. `path` is `null` where the server names itself and its
+own file was replaced or deleted since it started, as after an upgrade. The session is routed once, by its `initialize`: a later
 `maxon/workspaceTrust` changes neither who answers it nor what `maxon/compiler` answers.
 
 **Serving a checkout.** When `initialize` names a workspace folder that is a checkout of the compiler (it holds `stdlib/`, `runtime/`

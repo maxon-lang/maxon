@@ -575,49 +575,54 @@
 		return checked(__Raw.callImport6("mmap", arg1: address, arg2: bytes, arg3: protection, arg4: flags, arg5: noFd, arg6: noMappingOffset))
 	end 'mappedPages'
 
-	// loadedPath is a new zero-terminated copy of the path that dyld loaded the program from, as the program was started by it (it
-	// may be relative, name links, or no longer lead to the program's file), or noBox where it is longer than a path.
-	function loadedPath() returns Count
-		let buffer = allocUncounted(macosPathBytes)
-		var size = macosPathBytes as Count
-		if intResult(__Raw.callImport2("_NSGetExecutablePath", arg1: buffer, arg2: __Raw.addressOf(size))) != 0 'long'
-			freeUncounted(buffer)
-			return noBox
-		end 'long'
-		return buffer
-	end 'loadedPath'
+	// imageRecord fills a room of macosProcRegionPathInfoBytes with the kernel's record of the first region mapped into the
+	// process of an id, which is its program's image, and is whether it could. A file that has been renamed, replaced or deleted
+	// since the process executed it keeps its identity, and a suspended process has its image mapped.
+	function imageRecord(pid Count, info Count) returns bool
+		return intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: macosProcPidRegionPathInfo, arg3: 0, arg4: info, arg5: macosProcRegionPathInfoBytes)) == macosProcRegionPathInfoBytes
+	end 'imageRecord'
 
-	// executableText is the full path of the running executable (os.maxon): the one dyld loaded it from, which may name links,
-	// made real, as maxon's runtime reads it.
-	function executableText(lengthAddress Count) returns Count
-		let buffer = loadedPath()
-		if buffer == noBox then return noBox
-		enterBlocking()
-		let real = __Raw.callImport2("realpath", arg1: buffer, arg2: nullPointer)
-		exitBlocking()
-		freeUncounted(buffer)
-		if real == nullPointer then return noBox
-		let length = cLength(real)
-		let text = cStringOfBytes(real, length: length)
-		_ = __Raw.callImport1("free", arg1: real)
-		__Raw.storeWord(lengthAddress, offset: 0, value: length)
-		return text
-	end 'executableText'
+	// storeRecordIdentity writes the identity of the image of a record (imageRecord).
+	function storeRecordIdentity(info Count, identity Count)
+		__Raw.storeWord(identity, offset: identityDeviceOffset, value: __Raw.loadWord32(info, offset: macosRegionDeviceOffset))
+		__Raw.storeWord(identity, offset: identityInodeOffset, value: __Raw.loadWord(info, offset: macosRegionInodeOffset))
+	end 'storeRecordIdentity'
 
-	// osCurrentPath is the working directory, which stops the program when libSystem cannot give it.
-	function osCurrentPath() returns String
-		let buffer = allocUncounted(macosPathBytes)
+	// imageIdentity writes the identity of the image that the process of an id runs, and is whether it could.
+	function imageIdentity(pid Count, identity Count) returns bool
+		let info = allocUncounted(macosProcRegionPathInfoBytes)
+		let read = imageRecord(pid, info: info)
+		if read then storeRecordIdentity(info, identity: identity)
+		freeUncounted(info)
+		return read
+	end 'imageIdentity'
+
+	let imagePathRoomBytes = macosProcRegionPathInfoBytes
+
+	// presentImagePath writes in a room of roomBytes bytes the record of the running image, and gives the address in it of the name
+	// that the image's file has now, zero-terminated, with its length set; or 0 where it has none: the record unread, or a name
+	// that leads to another file than the image, as the old name of a deleted or replaced file may. stat is room for a struct
+	// stat. It allocates nothing and takes no blocking bracket, since a program that ends calls it too.
+	function presentImagePath(room Count, roomBytes Count, stat Count, sets length Count) returns Count
+		length = 0
+		if roomBytes < macosProcRegionPathInfoBytes or not imageRecord(__Raw.callImport0("getpid"), info: room) then return 0
+		let name = __Raw.wrappingAdd(room, right: macosRegionPathOffset)
+		if intResult(__Raw.callImport2("stat", arg1: name, arg2: stat)) != 0 then return 0
+		if statDevice(stat) != __Raw.loadWord32(room, offset: macosRegionDeviceOffset) or __Raw.loadWord(stat, offset: statInodeOffset) != __Raw.loadWord(room, offset: macosRegionInodeOffset) then return 0
+		length = cLength(name)
+		return name
+	end 'presentImagePath'
+
+	// currentDirectoryRead writes the working directory in a buffer of pathRoomBytes, its length set, and is whether it could.
+	function currentDirectoryRead(buffer Count, sets length Count) returns bool
 		enterBlocking()
 		let found = __Raw.callImport2("getcwd", arg1: buffer, arg2: macosPathBytes)
 		exitBlocking()
-		if found == nullPointer 'failed'
-			freeUncounted(buffer)
-			panic("Directory.currentPath: getcwd failed")
-		end 'failed'
-		let text = stringOfBytes(buffer, length: cLength(buffer))
-		freeUncounted(buffer)
-		return text
-	end 'osCurrentPath'
+		length = 0
+		if found == nullPointer then return false
+		length = cLength(buffer)
+		return true
+	end 'currentDirectoryRead'
 
 	// osClockNanos is the monotonic clock in nanoseconds.
 	function osClockNanos() returns Count

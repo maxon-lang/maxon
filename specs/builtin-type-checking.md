@@ -168,7 +168,7 @@ function main() returns ExitCode
 	let s = "ls"
 	// A `__ManagedMemory` reached through an independent `toByteArray()` view. It is still the wrong
 	// TYPE here, which is the point of the test.
-	_ = __Builtins.subprocessResolveOnPath(s.toByteArray().managed)
+	_ = __Builtins.subprocessResolveOnPath(s.toByteArray().managed, s.cstr())
 	return 0
 end 'main'
 ```
@@ -181,7 +181,7 @@ error E3005: specs/builtin-type-checking/builtin-type-checking.error-subprocess-
 The wording divergence is `error-subprocess-resolve-on-path-managed`'s, above.
 ```maxon
 function main() returns ExitCode
-	_ = __Builtins.subprocessResolveOnPath(42)
+	_ = __Builtins.subprocessResolveOnPath(42, "".cstr())
 	return 0
 end 'main'
 ```
@@ -213,7 +213,7 @@ function main() returns ExitCode
 	// resolve a real binary depending on the host PATH, which is irrelevant
 	// to this test.
 	let s = "__nonexistent_binary_for_type_check__"
-	let result = __Builtins.subprocessResolveOnPath(s.cstr())
+	let result = __Builtins.subprocessResolveOnPath(s.cstr(), s.cstr())
 	let isNull = __Builtins.managedIsNull(result)
 	// Convert isNull (0 or 1) into 0 regardless — the test just verifies the
 	// call compiles and runs once `.cstr()` is in the path.

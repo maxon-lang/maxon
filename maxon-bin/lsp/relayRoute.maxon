@@ -61,9 +61,9 @@ union SessionRoute
 	// compilerNode is the result of `maxon/compiler` for the session this route decides.
 	function compilerNode(mutates doc JsonDoc) returns JsonNodeId
 		match self 'route'
-			unrouted then return compilerNodeOf(doc, path: checkout.runningImage(), root: Option.none)
-			selfServed(root) then return compilerNodeOf(doc, path: checkout.runningImage(), root: Option.some(root.clone()))
-			relayed(root, slot) then return compilerNodeOf(doc, path: slot.clone(), root: Option.some(root.clone()))
+			unrouted then return compilerNodeOf(doc, path: ownImage(), root: Option.none)
+			selfServed(root) then return compilerNodeOf(doc, path: ownImage(), root: Option.some(root.clone()))
+			relayed(root, slot) then return compilerNodeOf(doc, path: Option.some(slot.clone()), root: Option.some(root.clone()))
 		end 'route'
 	end 'compilerNode'
 end 'SessionRoute'
@@ -84,9 +84,19 @@ function routeAt(root FilePath) returns SessionRoute
 	end 'answerer'
 end 'routeAt'
 
-function compilerNodeOf(mutates doc JsonDoc, path FilePath, root Option with FilePath) returns JsonNodeId
+// ownImage is the path of the running image, none where its file was replaced or deleted since it started.
+function ownImage() returns Option with FilePath
+	let own = try Process.executablePath() otherwise return Option.none
+	return Option.some(own)
+end 'ownImage'
+
+// compilerNodeOf answers a null path where the compiler that serves has none: the client has no compiler to run.
+function compilerNodeOf(mutates doc JsonDoc, path Option with FilePath, root Option with FilePath) returns JsonNodeId
 	var object = jsonrpc.ObjectBuilder.create()
-	object.putText(doc, key: CompilerPathKey, text: "{path.path}")
+	match path 'image'
+		some(at) then object.putText(doc, key: CompilerPathKey, text: "{at.path}")
+		none then object.putNode(CompilerPathKey, node: doc.add(JsonNode.nullNode()))
+	end 'image'
 	match root 'checkout'
 		some(held) then object.putText(doc, key: CompilerCheckoutKey, text: "{held.path}")
 		none then object.putNode(CompilerCheckoutKey, node: doc.add(JsonNode.nullNode()))

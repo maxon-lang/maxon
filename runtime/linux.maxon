@@ -207,8 +207,6 @@
 	// affinityMaskBytes is the room for the mask of the processors a thread may run on: 1024 of them, a bit each.
 	let affinityMaskBytes = 128 as Count
 
-	let selfExecutable = "/proc/self/exe"
-
 	let directoryBufferBytes = 4096 as Count
 
 	// failed is whether what a system call returned is -errno, a word in the last page of the address space.
@@ -337,33 +335,49 @@
 		return not failed(result) and result != linuxPathBytes
 	end 'linkTargetRead'
 
-	// executableText is the full path of the running executable (os.maxon), which the link /proc/self/exe names, as maxon's runtime
-	// reads it; a kernel with no /proc cannot give it.
-	function executableText(lengthAddress Count) returns Count
-		let buffer = allocUncounted(linuxPathBytes)
-		var length as Count
-		if not linkTargetRead(cStringOf(selfExecutable), buffer: buffer, length: length) 'failed'
-			freeUncounted(buffer)
-			return noBox
-		end 'failed'
-		__Raw.storeWord(lengthAddress, offset: 0, value: length)
-		return buffer
-	end 'executableText'
+	// The bytes of /proc/self/exe as two words, its terminator among them, and the room they take.
+	let selfExecutableHead = 0x65732F636F72702F as Count
 
-	// osCurrentPath is the working directory, which stops the program when the kernel cannot give it.
-	function osCurrentPath() returns String
-		let buffer = allocUncounted(linuxPathBytes)
+	let selfExecutableTail = 0x6578652F666C as Count
+
+	let selfExecutableBytes = 16 as Count
+
+	let imagePathRoomBytes = selfExecutableBytes + linuxPathBytes
+
+	// presentImagePath writes in a room of roomBytes bytes the name that the file of the running image has now, and gives its
+	// address, zero-terminated, with its length set; or 0 where it has none: no /proc, a name past the room, or a name that leads
+	// to another file than the image, as the kernel's ` (deleted)` one does after a delete or a replacement. stat is room for a
+	// struct stat. It allocates nothing and takes no blocking bracket, since a program that ends calls it too.
+	function presentImagePath(room Count, roomBytes Count, stat Count, sets length Count) returns Count
+		length = 0
+		__Raw.storeWord(room, offset: 0, value: selfExecutableHead)
+		__Raw.storeWord(room, offset: wordBytes, value: selfExecutableTail)
+		let name = __Raw.wrappingAdd(room, right: selfExecutableBytes)
+		let nameRoom = __Raw.wrappingSub(roomBytes, right: selfExecutableBytes)
+		// Every path here is absolute, so no call reads its directory; the compiler's model of the kernel knows the question by the 0
+		// (maxon-bin/model/fds.maxon). A length past the room is an error's.
+		let read = __Raw.syscall4(linuxSysReadlinkat, arg1: 0, arg2: room, arg3: name, arg4: nameRoom)
+		if read >= nameRoom then return 0
+		__Raw.storeByte(name, offset: read, value: 0)
+		if failed(__Raw.syscall4(linuxSysNewfstatat, arg1: 0, arg2: room, arg3: stat, arg4: noFlags)) then return 0
+		let device = statDevice(stat)
+		let inode = __Raw.loadWord(stat, offset: statInodeOffset)
+		if failed(__Raw.syscall4(linuxSysNewfstatat, arg1: 0, arg2: name, arg3: stat, arg4: noFlags)) then return 0
+		if statDevice(stat) != device or __Raw.loadWord(stat, offset: statInodeOffset) != inode then return 0
+		length = read
+		return name
+	end 'presentImagePath'
+
+	// currentDirectoryRead writes the working directory in a buffer of pathRoomBytes, its length set, and is whether it could.
+	function currentDirectoryRead(buffer Count, sets length Count) returns bool
 		enterBlocking()
 		let size = __Raw.syscall2(linuxSysGetcwd, arg1: buffer, arg2: linuxPathBytes)
 		exitBlocking()
-		if failed(size) or size == 0 'failed'
-			freeUncounted(buffer)
-			panic("Directory.currentPath: getcwd failed")
-		end 'failed'
-		let text = stringOfBytes(buffer, length: size - 1)
-		freeUncounted(buffer)
-		return text
-	end 'osCurrentPath'
+		length = 0
+		if failed(size) or size == 0 then return false
+		length = size - 1
+		return true
+	end 'currentDirectoryRead'
 
 	// osClockNanos is the monotonic clock in nanoseconds.
 	function osClockNanos() returns Count

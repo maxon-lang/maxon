@@ -151,6 +151,10 @@
 
 	let imageReplacedMessage = "the program's file was replaced or deleted since it started; start the program again"
 
+	// The step of a start whose program is found only through the working directory (resolveProgram), whose failure is said in words
+	// of its own in place of the code's.
+	let failureStepRelative = 7 as Count
+
 	// selfImagePath is the program's own image, which the kernel keeps for the life of the process however its file is renamed or
 	// replaced: a Linux run's reaper is executed from it.
 	let selfImagePath = "/proc/self/exe"
@@ -228,13 +232,18 @@
 	end 'treeNotEndedFailure'
 
 	// reportRunFailure ends an entry that runs a child, osRun and its kin, with the failure that its start gave: the case of
-	// SubprocessError that the system's error is for a call of the system that failed in the program's step, treeNotEnded for a start
-	// whose end of its child's tree did not finish, and a spawn that failed anywhere else.
+	// SubprocessError that the system's error is for a call of the system that failed in the program's step,
+	// foundRelativeToWorkingDirectory for a program found only that way, treeNotEnded for a start whose end of its child's tree did
+	// not finish, and a spawn that failed anywhere else.
 	function reportRunFailure(errorAddress Count, failure Count)
 		if failureClassOf(failure) == failureClassTreeNotEnded 'tree'
 			failWith(errorAddress, errorCase: treeNotEnded)
 			return
 		end 'tree'
+		if failureStepOf(failure) == failureStepRelative 'relative'
+			failWith(errorAddress, errorCase: foundRelative)
+			return
+		end 'relative'
 		if failureClassOf(failure) == failureClassSystem and failureStepOf(failure) == failureStepProgram 'program'
 			endWithError(errorAddress, osError: failureCodeOf(failure), table: spawnFailures())
 			return
@@ -1263,6 +1272,10 @@
 			appendBytesOf(bytes, address: __Raw.stringBytes(imageReplacedMessage), length: __Raw.stringLength(imageReplacedMessage))
 			return bytes
 		end 'image'
+		if failureStepOf(word) == failureStepRelative 'relative'
+			appendBytesOf(bytes, address: __Raw.stringBytes(foundRelativeMessage), length: __Raw.stringLength(foundRelativeMessage))
+			return bytes
+		end 'relative'
 		if failureStepOf(word) == failureStepReaper 'reaper'
 			appendBytesOf(bytes, address: __Raw.stringBytes(selfImagePath), length: __Raw.stringLength(selfImagePath))
 			appendBytesOf(bytes, address: __Raw.stringBytes(reaperFailureSeparator), length: __Raw.stringLength(reaperFailureSeparator))
@@ -1278,19 +1291,22 @@
 		return bytes
 	end 'subprocessLastErrorMessage'
 
-	// subprocessResolveOnPath is a new byte array of the path of the program that a name asks for, as the system's lookup finds it
-	// (resolveProgram), or the name itself where there is none, which a name that holds a NUL never has.
-	function subprocessResolveOnPath(name String) returns Count
+	// subprocessResolveOnPath is a new byte array of the answer of the system's lookup of the program that a name asks a child in a
+	// directory for (resolveProgram), the directory empty for the caller's own: its kind, a byte of the values of the library's
+	// ProgramLookup, then the path of the file, none where there is no program. A name or a directory that holds a NUL names none.
+	function subprocessResolveOnPath(name String, directory String) returns Count
 		let bytes = bytesNew()
 		let length = __Raw.stringLength(name)
+		let directoryLength = __Raw.stringLength(directory)
 		var found = 0 as Count
-		if not bytesHoldNul(__Raw.stringBytes(name), length: length) 'searchable'
-			found = resolveProgram(__Raw.stringBytes(name), length: length)
+		var kind = lookupNotFound
+		if not bytesHoldNul(__Raw.stringBytes(name), length: length) and not bytesHoldNul(__Raw.stringBytes(directory), length: directoryLength) 'searchable'
+			var relative as bool
+			found = resolveProgram(__Raw.stringBytes(name), length: length, directory: __Raw.stringBytes(directory), directoryLength: directoryLength, relative: relative)
+			if found != 0 then kind = lookupRelative if relative else lookupFound
 		end 'searchable'
-		if found == 0 'missing'
-			appendBytesOf(bytes, address: __Raw.stringBytes(name), length: length)
-			return bytes
-		end 'missing'
+		__Raw.storeByte(collectionExtend(bytes, count: 1, elementBytes: byteBytes), offset: 0, value: kind as Byte)
+		if found == 0 then return bytes
 		appendBytesOf(bytes, address: found, length: terminatedLength(found))
 		freeUncounted(found)
 		return bytes

@@ -1621,6 +1621,7 @@ function clientFault(error MxSubprocessError) returns String
 		statusLost(stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		outputHeld(_, _, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		executableNotFound or
+		foundRelativeToWorkingDirectory or
 		spawnFailed or
 		busy or
 		ioFailed or
@@ -1937,6 +1938,7 @@ function clientFault(error MxSubprocessError) returns String
 		statusLost(stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		outputHeld(_, _, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		executableNotFound or
+		foundRelativeToWorkingDirectory or
 		spawnFailed or
 		busy or
 		ioFailed or
@@ -2266,6 +2268,7 @@ function clientFault(error MxSubprocessError) returns String
 		statusLost(stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		outputHeld(_, _, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		executableNotFound or
+		foundRelativeToWorkingDirectory or
 		spawnFailed or
 		busy or
 		ioFailed or

@@ -465,8 +465,30 @@ release's version as its heading when the release is cut.
   Fix: pass such a value as a later argument.
 - On Linux and macOS, a program named without a path is the first file of the name on `PATH` that the process may execute,
   where the first file of the name was taken and its start refused as access denied. Where the process may execute none,
-  the start is refused as before. An empty entry of `PATH` names no directory, where it named the root directory.
+  the start is refused as before. An empty entry of `PATH` is `.`, as in Go, where it named the root directory.
   Fix: name a file that must not be passed over by its path, `Executable.path`; write `/` in `PATH` to search the root.
+- A program found only through the working directory is not run. Where the file of a bare name is found through an empty or
+  relative entry of `PATH`, such as `.` or `bin`, or on Windows in the working directory, and no later absolute entry names
+  the same file, the spawn throws `MxSubprocessError.foundRelativeToWorkingDirectory(name, path)`, and the built-in
+  `Subprocess` and `Debuggee.launch` `SubprocessError.foundRelativeToWorkingDirectory`, where 0.7.0 ran it. A `match` over
+  either error has a new case.
+  Fix: name the file with its directory, `./tool`, or put an absolute directory that holds the program on `PATH`; add an
+  arm for the case.
+- On Windows a bare name is searched for as Go's `exec.LookPath` searches it: in the working directory, unless
+  `NoDefaultCurrentDirectoryInExePath` is set, and in `PATH`. 0.7.0 searched the directory the program was loaded from
+  first, and the system directories and the Windows directory before `PATH`. A name with an extension that no file has as
+  given is now also tried with each `PATHEXT` extension.
+  Fix: put the directory on `PATH`, or give the program by its path, `Executable.path`.
+- A relative name or path of a program is read against the child's working directory at every start. The built-in
+  `Subprocess.runInDirectory` of 0.7.0 read one with a directory part against the program's own on Windows and on macOS 15.
+  An `Executable.path` with no directory part, `tool`, is the file of that name in the child's working directory, where with
+  `WorkingDirectory.inherit` and in the built-in `Subprocess` it was searched for as a bare name.
+  Fix: give the absolute path of a file of the program's own directory, or `Executable.name` for a search of `PATH`.
+- `Process.executablePath()` is the path that the running program's file has now. After a rename it is the new path, where
+  0.7.0 gave the one the program was started by on macOS and Windows. It throws `pathUnavailable` where the file has been
+  deleted or replaced, where 0.7.0 gave a path that ends in ` (deleted)` on Linux, and on macOS the path that led to
+  another file.
+  Fix: handle `pathUnavailable`, or keep the path from a time before the program's file can change.
 - On Linux and macOS, Ctrl-C and the terminal's other signal keys reach the programs that a program runs, where 0.7.0 gave
   them to the program alone. On Linux every child of a run is in the program's process group, so a signal that a child sends
   to its own group (`kill 0`) reaches the program too; on macOS the keys reach a child whose standard input is the terminal.

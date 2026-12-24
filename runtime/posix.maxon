@@ -470,11 +470,57 @@
 	function logFileIdentity(fd Count, identity Count) returns Count
 		let stat = newStat()
 		let statted = statFd(fd, stat: stat)
-		__Raw.storeWord(identity, offset: 0, value: statDevice(stat))
-		__Raw.storeWord(identity, offset: wordBytes, value: __Raw.loadWord(stat, offset: statInodeOffset))
+		storeIdentity(stat, identity: identity)
 		freeUncounted(stat)
 		return osErrorOf(statted)
 	end 'logFileIdentity'
+
+	// fileIdentityAt is logFileIdentity of the file that a zero-terminated path names, every link followed, and is whether it
+	// could be read.
+	function fileIdentityAt(cPath Count, identity Count) returns bool
+		let stat = newStat()
+		let statted = statCString(cPath, stat: stat, followLinks: true)
+		storeIdentity(stat, identity: identity)
+		freeUncounted(stat)
+		return not failed(statted)
+	end 'fileIdentityAt'
+
+	function storeIdentity(stat Count, identity Count)
+		__Raw.storeWord(identity, offset: identityDeviceOffset, value: statDevice(stat))
+		__Raw.storeWord(identity, offset: identityInodeOffset, value: __Raw.loadWord(stat, offset: statInodeOffset))
+	end 'storeIdentity'
+
+	// executableText is the full path of the running executable (os.maxon): the name that its file has now (presentImagePath),
+	// or noBox where it has none.
+	function executableText(lengthAddress Count) returns Count
+		let room = allocUncounted(imagePathRoomBytes)
+		let stat = newStat()
+		var length as Count
+		enterBlocking()
+		let name = presentImagePath(room, roomBytes: imagePathRoomBytes, stat: stat, length: length)
+		exitBlocking()
+		var text = noBox
+		if name != 0 'named'
+			text = cStringOfBytes(name, length: length)
+			__Raw.storeWord(lengthAddress, offset: 0, value: length)
+		end 'named'
+		freeUncounted(stat)
+		freeUncounted(room)
+		return text
+	end 'executableText'
+
+	// osCurrentPath is the working directory, which stops the program when the system cannot give it.
+	function osCurrentPath() returns String
+		let buffer = allocUncounted(pathRoomBytes)
+		var length as Count
+		if not currentDirectoryRead(buffer, length: length) 'failed'
+			freeUncounted(buffer)
+			panic("Directory.currentPath: getcwd failed")
+		end 'failed'
+		let text = stringOfBytes(buffer, length: length)
+		freeUncounted(buffer)
+		return text
+	end 'osCurrentPath'
 
 	// sizeOfFileHandle stores the size of an open file's fd, by fstat, at sizeAddress: the errno that it fails with, or 0.
 	function sizeOfFileHandle(fd Count, sizeAddress Count) returns Count

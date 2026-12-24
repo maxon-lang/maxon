@@ -734,14 +734,24 @@ test 'a direct spawn of /bin/sh and a PATH search that reaches it end the run na
 	expectUnmodelled(lookup, why: HaltReason.foreignProgram, fragment: "rt.subprocess.resolveOnPath {halted}")
 end 'a direct spawn of /bin/sh and a PATH search that reaches it end the run naming the host shell'
 
-// writesResolved writes the path that resolveOnPath answers for a name.
+// writesResolved writes the answer of resolveOnPath for a name in the caller's own directory: the byte of its kind, then the
+// path.
 function writesResolved(mutates b Fn, name String)
 	let asked = b.text(name)
-	let found = b.runtime(ir.Rt.rtSubprocessResolveOnPath, kind: ir.IrKind.kindManaged, args: ir.regs1(asked))
+	let directory = b.text("")
+	let found = b.runtime(ir.Rt.rtSubprocessResolveOnPath, kind: ir.IrKind.kindManaged, args: ir.regs2(asked, b: directory))
 	b.drop(asked)
+	b.drop(directory)
 	writeByteText(b, bytes: found)
 	b.drop(found)
 end 'writesResolved'
+
+// answered is what writesResolved writes of an answer.
+function answered(kind Count, path String) returns String
+	var bytes = ByteArray.create(0)
+	bytes.push(try kind as Byte otherwise panic("a kind of lookup past a byte"))
+	return "{String.from(bytes)}{path}"
+end 'answered'
 
 // resolved is a run of a program that resolves the name over the given PATH.
 function resolved(target ast.Target, name String, path String) returns Outcome
@@ -765,7 +775,9 @@ test 'a file that may not be executed is passed over for a later one on PATH, an
 	writesFailedStartIn(tree.parts.net.b, directory: "", program: "plain")
 	tree.child()
 	let denied = recordedFailure(SpawnStep.program.number(), code: codeAccessDenied)
-	tree.ends("files that may not be executed", code: 0, stdout: "0 0 {programOf(ast.TargetSystem.linux)} /work/plain {noHandleText} {denied} ")
+	let found = answered(ir.lookupFound, path: programOf(ast.TargetSystem.linux))
+	let passedOver = answered(ir.lookupFound, path: "/work/plain")
+	tree.ends("files that may not be executed", code: 0, stdout: "0 0 {found} {passedOver} {noHandleText} {denied} ")
 end 'a file that may not be executed is passed over for a later one on PATH, and is the answer where there is none, whose start is denied'
 
 // resolvedProgramOf is the path that resolveOnPath answers for the machine's program named without an extension. On Windows it is
@@ -781,11 +793,26 @@ test 'resolveOnPath answers the machine s program for its name, and a name the m
 		let path = programDirectory(target.system)
 		let found = resolved(target.clone(), name: "program", path: path)
 		expectEnded("resolve on {ast.systemName(target.system)}", out: found)
-		if found.stdout != resolvedProgramOf(target.system) then panic("resolve on {ast.systemName(target.system)}: {found.stdout}")
+		if found.stdout != answered(ir.lookupFound, path: resolvedProgramOf(target.system)) then panic("resolve on {ast.systemName(target.system)}: {found.stdout}")
 		let reaching = "nothing-of-this-name"
 		expectUnmodelled(resolved(target.clone(), name: reaching, path: path), why: HaltReason.foreignProgram, fragment: "rt.subprocess.resolveOnPath {HaltReason.foreignProgram.text()}, reaching {reaching}")
 	end 'targets'
 end 'resolveOnPath answers the machine s program for its name, and a name the machine does not hold ends the run'
+
+test 'resolveOnPath tells a program found only through the working directory from one that an absolute entry also names'
+	for target in heldTargets() 'targets'
+		let windows = target.system == ast.TargetSystem.windows
+		let relative = "..\\maxon" if windows else "../maxon"
+		let separator = ";" if windows else ":"
+		let alone = resolved(target.clone(), name: "program", path: relative)
+		let later = resolved(target.clone(), name: "program", path: "{relative}{separator}{programDirectory(target.system)}")
+		let system = ast.systemName(target.system)
+		expectEnded("a relative entry on {system}", out: alone)
+		expectEnded("a later absolute entry on {system}", out: later)
+		if not alone.stdout.startsWith(answered(ir.lookupRelative, path: "")) then panic("a relative entry on {system}: {alone.stdout}")
+		if later.stdout != answered(ir.lookupFound, path: resolvedProgramOf(target.system)) then panic("a later absolute entry on {system}: {later.stdout}")
+	end 'targets'
+end 'resolveOnPath tells a program found only through the working directory from one that an absolute entry also names'
 
 test 'a child that ends the run as unmodelled ends the root s, naming the child s process'
 	var tree = Tree.collecting(Spawning.collecting(), ms: 0)

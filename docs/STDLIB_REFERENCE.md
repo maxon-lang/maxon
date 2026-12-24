@@ -2894,7 +2894,7 @@ on Linux and macOS.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `Process.executablePath()` | `FilePath` | `ProcessIntrospectionError.pathUnavailable` | Absolute path of the running executable. |
+| `Process.executablePath()` | `FilePath` | `ProcessIntrospectionError.pathUnavailable` | The absolute path that the running executable's file has now: it follows a rename of the file or, on Linux and macOS, of a directory above it, and a link the program was started through that is turned to another file does not change it. Throws where the file has no path left, having been deleted or replaced by another under its name. |
 | `Process.namespace()` | `String` | — | The pid space this process belongs to: on Linux the machine's identity (`/etc/machine-id`, else `/var/lib/dbus/machine-id`, else the kernel's boot id, the one part a reboot changes), `/` and the `/proc/self/ns/pid` link target; the platform UUID (`gethostuuid`) on macOS, in upper case, such as `C5F6D0B2-6A3E-4F0C-9D1B-2E7A8B4C1D3F`; the machine's `MachineGuid` on Windows. Two processes may probe each other's ids when their namespaces are equal: both draw ids from one space on one machine, and on Linux, macOS and Windows, where a reboot keeps the name, an id may name a later process that reused it, after a reboot as within one boot. `""` when the host withholds it: the process may then judge no id it read from elsewhere. |
 | `Process.idForName(pid Pid)` | `String` | — | The text of a process id as a name carries it: ten decimal digits, zero-filled, so that a name has one length whatever the id. It takes the id of any process, this one's, a child's or an ended one's. Served on every target, WASI included. |
 | `Process.idFromName(field String)` | `Pid` | `ParseError.invalidFormat`, `.outOfRange` | The process id that `field` holds as `idForName` writes it; the caller cuts the field from the name. `invalidFormat` for anything but ten ASCII digits, `outOfRange` for ten digits that are no id (0, or past 2147483647). Served on every target, WASI included. |
@@ -3712,14 +3712,19 @@ to the child's `workingDirectory` on every OS, and to the parent's working direc
 `name` that carries a directory part (`sub/tool`, `./tool`, or on Windows `C:tool`) is anchored the same
 way and looked for in that one directory.
 
-On POSIX a `name` is searched for on `PATH` alone, and an empty entry of `PATH` names no directory. The child is
-the first file of the name that this process may execute, by its effective ids. Where it may execute none of them,
-starting the first is refused as access denied (`spawnFailed`), and where no directory holds a file of the name the spawn
-throws `executableNotFound`. On Windows the search follows `CreateProcessW`'s
-order: the directory the running program was loaded from, this program's working directory while
-`NoDefaultCurrentDirectoryInExePath` is unset, the system directory, the 16-bit system directory, the
-Windows directory, then `PATH`. On Windows a name with an extension is tried as given, and a name without
-one is tried with each `PATHEXT` extension in turn.
+A `name` with no directory part is searched for as Go's `exec.LookPath` does it, in this program's `PATH`. On Linux and macOS
+that is `PATH` alone, and an empty entry of it is `.`. The child is the first file of the name that this process may execute,
+by its effective ids. Where it may execute none of them, starting the first is refused as access denied (`spawnFailed`), and
+where no directory holds a file of the name the spawn throws `executableNotFound`. On Windows the search is this program's
+working directory, while `NoDefaultCurrentDirectoryInExePath` is unset, and then `PATH`: the directory the running program was
+loaded from, the system directories and the Windows directory are searched only where `PATH` names them. A name with an
+extension is tried as given, and then, as a name without one is, with each `PATHEXT` extension in turn.
+
+A file found only through the working directory (an empty or a relative entry of `PATH`, such as `.` or `bin`, or on Windows the
+working directory itself) is not run: the spawn throws `foundRelativeToWorkingDirectory(name, path)`, which carries the file
+found, since which file that is depends on where the program runs. Where a later absolute entry of `PATH` names the same file,
+it is the one run. To run the file, name it with its directory (`./tool`), or put an absolute directory that holds the program
+on `PATH`.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -4112,6 +4117,7 @@ passed before it was done with none it found still running, and `survived(pid)` 
 ```maxon
 union MxSubprocessError implements Error
 	executableNotFound(name String)
+	foundRelativeToWorkingDirectory(name String, path String)
 	spawnFailed(reason String)
 	busy
 	ioFailed(reason String)
@@ -4138,6 +4144,10 @@ cannot be made throws it with the error of the call that failed, `os error 4` wh
 files open. On Linux a run whose reaper cannot be started (`/proc` not mounted, or `/proc/self/exe` not
 executable) throws it too, with a reason that names `/proc/self/exe` and the error number, never as
 `executableNotFound`.
+
+`foundRelativeToWorkingDirectory` is thrown when a bare name is found only through the working directory, on every target that
+starts a child ([Executable](#executable)). `name` is the name searched for and `path` the file found, and the reason names both
+and what to write instead. The built-in `SubprocessError` has the case without the payload.
 
 `busy` is thrown when the operating system refuses to start an executable because it is open for writing.
 Windows and Linux refuse; macOS starts it. The refusal is a sharing violation (`os error 32`) on Windows and
@@ -4207,7 +4217,9 @@ holds, and is outside the tree).
   returns. An anchor is the program's own
   executable started again, the file the program was started from however it has been renamed since, and never another
   file: where that file was replaced or deleted since the program started, an attached run fails as `spawnFailed`, with a
-  reason that says to start the program again. An anchor is a process a run costs: its standard input is a pipe from the program and its output the
+  reason that says to start the program again. Where the program's file is written over in place while the program runs,
+  macOS ends the anchor for its signature, so nothing else runs in its place, but the run goes on without an anchor, and its
+  tree is then not ended with the program. An anchor is a process a run costs: its standard input is a pipe from the program and its output the
   null device, and it holds none of a run's pipes. It is ended with its group, and no end answers an anchor, this
   program's or another's (`Process.endDescendants`, the frames of a test's exit gate). Its first argument is reserved as
   the reaper's is on Linux (the control byte 0x01, then `maxon-anchor`), and a program started with it that starts no child,

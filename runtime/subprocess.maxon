@@ -125,6 +125,8 @@
 
 	let outputHeld = 9
 
+	let foundRelative = 10
+
 	// runStatusLost is whether the child of a wait has ended with its status lost: a Linux run whose reaper ended before it relayed it.
 	function runStatusLost(wait Count) returns bool
 		return wordAt(wait, offset: waitLostKeyOffset) != noEntry and wordAt(wait, offset: waitReapedOffset) == 0
@@ -1861,6 +1863,92 @@
 		return 0
 	end 'osRunCommandLine'
 
+	// The lookup of the program that a name asks a child for (resolveProgram, each system's): a new zero-terminated path, or 0 when
+	// there is none. A name that carries a path is read against the child's directory (pathInDirectory). Any other is looked for in
+	// the directories of PATH (walkedSearchPath), and a file that only the working directory leads to sets relative.
+
+	// The variable that names the directories a program is looked for in.
+	let searchPathVariable = "PATH"
+
+	// walkedSearchPath looks for a name that carries no path in the directories of PATH as Go's LookPath does on Windows
+	// (lp_windows.go), on every system, and gives the file's absolute path. held is a file that was found through the working
+	// directory before PATH, or 0. A file found through an empty or relative entry is kept back and the next file found decides:
+	// the same file through an absolute entry is the answer, and any other, or none, leaves the kept one, which sets relative. A
+	// file that this process may not execute is passed over, and where there is no other the first of them is the answer, so that
+	// its start is refused with permission denied, as execvp refuses it. extensions is what Windows tries a name with, else 0.
+	function walkedSearchPath(name Count, length Count, extensions Count, held Count, sets relative bool) returns Count
+		var kept = held
+		var refused = 0 as Count
+		var answer = 0 as Count
+		let path = searchPathText()
+		var pathLength = 0 as Count
+		if path != noBox then pathLength = terminatedLength(path)
+		var start = 0 as Count
+		// An empty value holds no entry, where one beside a separator holds an empty entry.
+		while pathLength != 0 and start <= pathLength and answer == 0 'directories'
+			let stop = searchEntryStop(path, from: start, limit: pathLength)
+			var entryLength as Count
+			let entry = searchEntry(path, from: start, to: stop, length: entryLength)
+			start = __Raw.wrappingAdd(stop, right: 1)
+			if entry == 0 then continue 'directories'
+			let absolute = isAbsolutePath(entry, length: entryLength)
+			var executable as bool
+			let found = programInEntry(entry, directoryLength: entryLength, name: name, nameLength: length, extensions: extensions, executable: executable)
+			freeUncounted(entry)
+			if found == 0 then continue 'directories'
+			if not executable 'refused'
+				if refused == 0 'first'
+					refused = found
+				end 'first' else 'passed'
+					freeUncounted(found)
+				end 'passed'
+				continue 'directories'
+			end 'refused'
+			if kept != 0 and not sameFile(found, second: kept) 'another'
+				freeUncounted(found)
+				break 'directories'
+			end 'another'
+			if absolute 'named'
+				answer = found
+			end 'named' else if kept == 0 'held'
+				kept = found
+			end 'held' else 'again'
+				freeUncounted(found)
+			end 'again'
+		end 'directories'
+		freeUncounted(path)
+		relative = answer == 0 and kept != 0
+		if relative 'only'
+			answer = kept
+		end 'only' else 'spent'
+			freeUncounted(kept)
+		end 'spent'
+		if answer == 0 'none'
+			answer = refused
+		end 'none' else 'unrefused'
+			freeUncounted(refused)
+		end 'unrefused'
+		return answer
+	end 'walkedSearchPath'
+
+	// sameFile is whether two zero-terminated paths name one file.
+	function sameFile(first Count, second Count) returns bool
+		let identities = allocUncounted(fileIdentityBytes + fileIdentityBytes)
+		let other = __Raw.wrappingAdd(identities, right: fileIdentityBytes)
+		let same = fileIdentityAt(first, identity: identities) and fileIdentityAt(second, identity: other) and sameIdentity(identities, second: other)
+		freeUncounted(identities)
+		return same
+	end 'sameFile'
+
+	// joinedPath is a new zero-terminated path of the bytes of a directory, a separator and a name.
+	function joinedPath(directory Count, directoryLength Count, name Count, nameLength Count) returns Count
+		let length = __Raw.wrappingAdd(__Raw.wrappingAdd(directoryLength, right: nameLength), right: 1)
+		let path = allocUncounted(__Raw.wrappingAdd(length, right: 1))
+		storeJoined(path, directory: directory, directoryLength: directoryLength, name: name, nameLength: nameLength, separate: true)
+		__Raw.storeByte(path, offset: length, value: 0)
+		return path
+	end 'joinedPath'
+
 	#if os(Windows)
 		// tokenLengthAt is the length of the token of a blob that starts at an offset.
 		function tokenLengthAt(blob Count, offset Count) returns Count
@@ -1904,15 +1992,15 @@
 			return commandLineOfBlob(blob, argc: wordAt(request, offset: requestArgcOffset))
 		end 'commandLineOfRequest'
 
-		// applicationOfBlob is the program that the first token of a blob names, found as resolveProgram finds it, as a new
+		// applicationOfBlob is the program that the first token of a blob asks a child in a directory for (resolveProgram), as a new
 		// zero-terminated UTF-16 path in the form Win32 takes (widePathOfBytes), which the caller frees with freeUncounted; 0 when the
-		// lookup finds none. CreateProcessW is handed it as its application, as Go's syscall.StartProcess hands argv0 as
+		// lookup finds none, and where it sets relative. CreateProcessW is handed it as its application, as Go's syscall.StartProcess hands argv0 as
 		// lpApplicationName: CreateProcessW reads the program of a command line into a buffer of MAX_PATH units, so a program whose
 		// path is longer starts only from the extended form of its application.
-		function applicationOfBlob(blob Count) returns Count
-			let found = resolveProgram(blob, length: tokenLengthAt(blob, offset: 0))
-			if found == 0 then return 0
-			let application = widePathOfBytes(found, length: terminatedLength(found))
+		function applicationOfBlob(blob Count, directory Count, directoryLength Count, sets relative bool) returns Count
+			let found = resolveProgram(blob, length: tokenLengthAt(blob, offset: 0), directory: directory, directoryLength: directoryLength, relative: relative)
+			var application = 0 as Count
+			if found != 0 and not relative then application = widePathOfBytes(found, length: terminatedLength(found))
 			freeUncounted(found)
 			return application
 		end 'applicationOfBlob'
@@ -2476,7 +2564,9 @@
 			// CreateProcessW reads it.
 			var application = noApplication as Count
 			if (flags and spawnFlagRawLine) == 0 'program'
-				application = applicationOfBlob(wordAt(request, offset: requestArgvOffset))
+				var relative as bool
+				application = applicationOfBlob(wordAt(request, offset: requestArgvOffset), directory: wordAt(request, offset: requestDirectoryOffset), directoryLength: wordAt(request, offset: requestDirectoryLengthOffset), relative: relative)
+				if relative then return systemFailure(failureStepRelative, code: codeFileNotFound)
 				if application == 0 then return systemFailure(failureStepProgram, code: codeFileNotFound)
 			end 'program'
 			let opened = openRunStreams(request, run: run)
@@ -2647,21 +2737,66 @@
 			end 'tree'
 		end 'guardClosed'
 
-		// The names that the lookup of a program reads, and the bytes it splits them by: CreateProcessW's own rules, which maxon's
-		// runtime follows, so that the file the lookup names is the file that runs.
-		let pathVariable = "PATH"
-
+		// The names that the lookup of a program reads, as Go's LookPath reads them (lp_windows.go), and the bytes it splits them by.
 		let extensionsVariable = "PATHEXT"
 
 		let currentDirectoryVariable = "NoDefaultCurrentDirectoryInExePath"
 
 		let defaultExtensions = ".COM;.EXE;.BAT;.CMD"
 
-		let legacySystemSubdirectory = "System"
+		let listSeparatorByte = 0x3B as Byte
 
-		let listSeparatorByte = 0x3B
+		let listQuoteByte = 0x22 as Byte
 
 		let extensionDotByte = 0x2E
+
+		// A drive's letter and its colon.
+		let drivePrefixBytes = 2 as Count
+
+		// searchPathText is a new zero-terminated copy of the value of PATH, or noBox where it is unset.
+		function searchPathText() returns Count
+			return environmentText(searchPathVariable)
+		end 'searchPathText'
+
+		// searchEntryStop is where the entry of PATH that starts at from ends: at a separator that no quotes hold, or at the end.
+		function searchEntryStop(path Count, from Count, limit Count) returns Count
+			var quoted = false
+			var at = from
+			while at < limit 'entry'
+				let byte = __Raw.loadByte(path, offset: at)
+				if byte == listQuoteByte then quoted = not quoted
+				if byte == listSeparatorByte and not quoted then break 'entry'
+				at = __Raw.wrappingAdd(at, right: 1)
+			end 'entry'
+			return at
+		end 'searchEntryStop'
+
+		// searchEntry is a new zero-terminated copy of the directory that the entry of PATH from from to stop names, its quotes
+		// removed, as Go's filepath.SplitList removes them; 0 for an empty one, which LookPath leaves out.
+		function searchEntry(path Count, from Count, to Count, sets length Count) returns Count
+			let entry = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingSub(to, right: from), right: 1))
+			var written = 0 as Count
+			for at in from upto to 'entry'
+				let byte = __Raw.loadByte(path, offset: at)
+				if byte != listQuoteByte then written = storeNextByte(entry, offset: written, value: byte)
+			end 'entry'
+			__Raw.storeByte(entry, offset: written, value: 0)
+			length = written
+			if written != 0 then return entry
+			freeUncounted(entry)
+			return 0
+		end 'searchEntry'
+
+		function isAbsolutePath(path Count, length Count) returns bool
+			if length >= 2 and isPathSeparator(__Raw.loadByte(path, offset: 0) as Count) and isPathSeparator(__Raw.loadByte(path, offset: 1) as Count) then return true
+			return length > 2 and startsWithDrive(path, length: length, at: 0) and isPathSeparator(__Raw.loadByte(path, offset: 2) as Count)
+		end 'isAbsolutePath'
+
+		// programInEntry is the program that a directory of PATH holds under a name, or 0.
+		function programInEntry(directory Count, directoryLength Count, name Count, nameLength Count, extensions Count, sets executable bool) returns Count
+			executable = true
+			return foundIn(directory, directoryLength: directoryLength, name: name, nameLength: nameLength, extensions: extensions)
+		end 'programInEntry'
 
 		// fullPathOf is a new zero-terminated UTF-8 full path of the zero-terminated UTF-16 path at an address, or 0 when Windows
 		// gives none.
@@ -2711,143 +2846,124 @@
 			return found
 		end 'programIn'
 
-		// foundIn is the program that a directory holds under a name, as CreateProcessW tries it: the name as given where its last
-		// component has an extension, and otherwise the name with each extension of the list in turn; a new zero-terminated full path,
-		// or 0.
-		function foundIn(directory Count, directoryLength Count, name Count, nameLength Count, asGiven bool, extensions Count, extensionsLength Count) returns Count
-			if asGiven 'given'
-				return programIn(directory, directoryLength: directoryLength, name: name, nameLength: nameLength, extension: 0, extensionLength: 0, wantDirectory: false)
-			end 'given'
+		// hasExtension is whether the last component of a name has an extension (lp_windows.go, hasExt).
+		function hasExtension(name Count, length Count) returns bool
+			var dotted = false
+			for i in 0 upto length 'scan'
+				let byte = __Raw.loadByte(name, offset: i) as Count
+				if byte == extensionDotByte then dotted = true
+				if isPathSeparator(byte) or byte == driveColonByte then dotted = false
+			end 'scan'
+			return dotted
+		end 'hasExtension'
+
+		// searchedExtensions is a new zero-terminated list of the extensions that a name is tried with, separated as PATHEXT's are:
+		// those of PATHEXT, each given a dot where it has none, or the default ones where PATHEXT is unset or empty (lp_windows.go,
+		// pathExt).
+		function searchedExtensions() returns Count
+			var set = environmentText(extensionsVariable)
+			if set != noBox and terminatedLength(set) == 0 'empty'
+				freeUncounted(set)
+				set = noBox
+			end 'empty'
+			var source = set
+			if source == noBox then source = cStringOfBytes(__Raw.stringBytes(defaultExtensions), length: __Raw.stringLength(defaultExtensions))
+			let length = terminatedLength(source)
+			// Each entry gains a dot at most, and the list holds no more entries than bytes.
+			let list = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(length, right: length), right: 1))
+			var written = 0 as Count
 			var start = 0 as Count
-			while start <= extensionsLength 'extensions'
-				let stop = bytesStop(extensions, from: start, limit: extensionsLength, sought: listSeparatorByte)
+			while start < length 'entries'
+				let stop = bytesStop(source, from: start, limit: length, sought: listSeparatorByte)
 				if stop != start 'present'
-					let found = programIn(directory, directoryLength: directoryLength, name: name, nameLength: nameLength, extension: __Raw.wrappingAdd(extensions, right: start), extensionLength: __Raw.wrappingSub(stop, right: start), wantDirectory: false)
-					if found != 0 then return found
+					if written != 0 then written = storeNextByte(list, offset: written, value: listSeparatorByte)
+					if __Raw.loadByte(source, offset: start) as Count != extensionDotByte then written = storeNextByte(list, offset: written, value: extensionDotByte as Byte)
+					let entryLength = __Raw.wrappingSub(stop, right: start)
+					copyBytes(__Raw.wrappingAdd(source, right: start), target: __Raw.wrappingAdd(list, right: written), count: entryLength)
+					written = __Raw.wrappingAdd(written, right: entryLength)
 				end 'present'
+				start = __Raw.wrappingAdd(stop, right: 1)
+			end 'entries'
+			__Raw.storeByte(list, offset: written, value: 0)
+			freeUncounted(source)
+			return list
+		end 'searchedExtensions'
+
+		// foundIn is the program that a directory holds under a name (lp_windows.go, findExecutable): the name as given where it has
+		// an extension, then the name with each extension of the list in turn; a new zero-terminated full path, or 0.
+		function foundIn(directory Count, directoryLength Count, name Count, nameLength Count, extensions Count) returns Count
+			if hasExtension(name, length: nameLength) 'given'
+				let found = programIn(directory, directoryLength: directoryLength, name: name, nameLength: nameLength, extension: 0, extensionLength: 0, wantDirectory: false)
+				if found != 0 then return found
+			end 'given'
+			let extensionsLength = terminatedLength(extensions)
+			var start = 0 as Count
+			while start < extensionsLength 'extensions'
+				let stop = bytesStop(extensions, from: start, limit: extensionsLength, sought: listSeparatorByte)
+				let found = programIn(directory, directoryLength: directoryLength, name: name, nameLength: nameLength, extension: __Raw.wrappingAdd(extensions, right: start), extensionLength: __Raw.wrappingSub(stop, right: start), wantDirectory: false)
+				if found != 0 then return found
 				start = __Raw.wrappingAdd(stop, right: 1)
 			end 'extensions'
 			return 0
 		end 'foundIn'
 
-		// windowsDirectory is a new zero-terminated UTF-8 path of the system directory, or where system is not set of the Windows
-		// directory, or 0 when Windows gives none.
-		function windowsDirectory(system bool) returns Count
-			let wide = allocUncounted(longPathUnits * wideUnitBytes)
-			var units = 0 as Count
-			if system 'system'
-				units = dword(__Raw.callImport2("GetSystemDirectoryW", arg1: wide, arg2: longPathUnits))
-			end 'system' else 'windows'
-				units = dword(__Raw.callImport2("GetWindowsDirectoryW", arg1: wide, arg2: longPathUnits))
-			end 'windows'
-			var path = 0 as Count
-			if units != 0 and units < longPathUnits then path = utf8TerminatedOf(wide, units: units)
+		// pathInDirectory is a new zero-terminated copy of a name that carries its path, read against the child's directory as Go's
+		// joinExeDirAndFName reads it (exec_windows.go): a share or a full path stands; a drive-relative one is under the directory
+		// where the directory is on that drive and otherwise stands, for that drive's current directory; a rooted one takes the
+		// directory's drive; any other is under the directory.
+		function pathInDirectory(name Count, length Count, directory Count, directoryLength Count) returns Count
+			if directoryLength == 0 or isAbsolutePath(name, length: length) then return cStringOfBytes(name, length: length)
+			let wide = wideOfBytes(directory, length: directoryLength)
+			let whole = fullPathOf(wide)
 			freeUncounted(wide)
-			return path
-		end 'windowsDirectory'
+			if whole == 0 then return cStringOfBytes(name, length: length)
+			let wholeLength = terminatedLength(whole)
+			var joined = 0 as Count
+			if startsWithDrive(name, length: length, at: 0) 'drive'
+				let drive = __Raw.loadByte(name, offset: 0) as Count
+				if startsWithDrive(whole, length: wholeLength, at: 0) and (drive or asciiCaseOffset) == ((__Raw.loadByte(whole, offset: 0) as Count) or asciiCaseOffset) 'same'
+					joined = joinedPath(whole, directoryLength: wholeLength, name: __Raw.wrappingAdd(name, right: drivePrefixBytes), nameLength: __Raw.wrappingSub(length, right: drivePrefixBytes))
+				end 'same' else 'other'
+					joined = cStringOfBytes(name, length: length)
+				end 'other'
+			end 'drive' else if isPathSeparator(__Raw.loadByte(name, offset: 0) as Count) 'rooted'
+				joined = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(drivePrefixBytes, right: length), right: 1))
+				storeJoined(joined, directory: whole, directoryLength: drivePrefixBytes, name: name, nameLength: length, separate: false)
+				__Raw.storeByte(joined, offset: __Raw.wrappingAdd(drivePrefixBytes, right: length), value: 0)
+			end 'rooted' else 'under'
+				joined = joinedPath(whole, directoryLength: wholeLength, name: name, nameLength: length)
+			end 'under'
+			freeUncounted(whole)
+			return joined
+		end 'pathInDirectory'
 
-		// foundInSystem is the program that the directory of the zero-terminated path holds, which it frees, or 0 for none.
-		function foundInSystem(directory Count, name Count, nameLength Count, asGiven bool, extensions Count, extensionsLength Count) returns Count
-			if directory == 0 then return 0
-			let found = foundIn(directory, directoryLength: terminatedLength(directory), name: name, nameLength: nameLength, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
-			freeUncounted(directory)
-			return found
-		end 'foundInSystem'
-
-		// foundInLegacySystem is foundInSystem of the System directory below the Windows directory, which the Windows directory has the
-		// path of, which it frees.
-		function foundInLegacySystem(windows Count, name Count, nameLength Count, asGiven bool, extensions Count, extensionsLength Count) returns Count
-			if windows == 0 then return 0
-			let windowsLength = terminatedLength(windows)
-			let subdirectoryLength = __Raw.stringLength(legacySystemSubdirectory)
-			let legacy = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(windowsLength, right: subdirectoryLength), right: 2))
-			copyBytes(windows, target: legacy, count: windowsLength)
-			var at = storeNextByte(legacy, offset: windowsLength, value: pathSeparator)
-			at = storeNextText(legacy, offset: at, text: legacySystemSubdirectory)
-			__Raw.storeByte(legacy, offset: at, value: 0)
-			return foundInSystem(legacy, name: name, nameLength: nameLength, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
-		end 'foundInLegacySystem'
-
-		// foundOnPath is the program that a directory of the PATH value holds, the empty ones left out, or 0.
-		function foundOnPath(path Count, pathLength Count, name Count, nameLength Count, asGiven bool, extensions Count, extensionsLength Count) returns Count
-			var start = 0 as Count
-			while start <= pathLength 'directories'
-				let stop = bytesStop(path, from: start, limit: pathLength, sought: listSeparatorByte)
-				if stop != start 'present'
-					let found = foundIn(__Raw.wrappingAdd(path, right: start), directoryLength: __Raw.wrappingSub(stop, right: start), name: name, nameLength: nameLength, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
-					if found != 0 then return found
-				end 'present'
-				start = __Raw.wrappingAdd(stop, right: 1)
-			end 'directories'
-			return 0
-		end 'foundOnPath'
-
-		// resolveProgram is the program that a name asks for, as a new zero-terminated UTF-8 full path, or 0 when there is none, found
-		// where CreateProcessW looks for the first word of a command line, in its order. A name that carries a path (a separator, or a
-		// drive's colon after one letter) is tried in that one place; any other is looked for in the directory of this program, the
-		// working directory unless NoDefaultCurrentDirectoryInExePath is set, the system directory, the System directory of the
-		// Windows directory, the Windows directory and the directories of PATH. A name whose last component has an extension is tried
-		// as given, and one without with each extension of PATHEXT; a name that carries a path and finds no file is the directory it
-		// names, if it names one.
-		function resolveProgram(name Count, length Count) returns Count
-			var asGiven = false
-			var carriesPath = false
-			for i in 0 upto length 'scan'
-				let byte = __Raw.loadByte(name, offset: i)
-				if byte == extensionDotByte then asGiven = true
-				if isPathSeparator(byte as Count) 'separator'
-					asGiven = false
-					carriesPath = true
-				end 'separator'
-			end 'scan'
-			if not carriesPath and startsWithDrive(name, length: length, at: 0) then carriesPath = true
-			let readExtensions = environmentText(extensionsVariable)
-			if readExtensions == noBox then return resolveAmong(name, length: length, asGiven: asGiven, carriesPath: carriesPath, extensions: __Raw.stringBytes(defaultExtensions), extensionsLength: __Raw.stringLength(defaultExtensions))
-			let resolved = resolveAmong(name, length: length, asGiven: asGiven, carriesPath: carriesPath, extensions: readExtensions, extensionsLength: terminatedLength(readExtensions))
-			freeUncounted(readExtensions)
-			return resolved
-		end 'resolveProgram'
-
-		// resolveAmong is resolveProgram with the extensions that a name without one is tried with, for a name that carries a path or none.
-		function resolveAmong(name Count, length Count, asGiven bool, carriesPath bool, extensions Count, extensionsLength Count) returns Count
+		// resolveProgram is the program that a name asks a child in a directory for, as Go's LookPath finds it (lp_windows.go), as a
+		// new zero-terminated UTF-8 full path, or 0 when there is none. A name that carries a path (a separator, or a drive's colon)
+		// is read against the child's directory and tried in that one place, where one that finds no file is the directory it names,
+		// if it names one. Any other is looked for in the working directory, unless NoDefaultCurrentDirectoryInExePath is set, and
+		// in the directories of PATH.
+		function resolveProgram(name Count, length Count, directory Count, directoryLength Count, sets relative bool) returns Count
+			var carriesPath = startsWithDrive(name, length: length, at: 0)
+			for i in 0 upto length 'separator'
+				if isPathSeparator(__Raw.loadByte(name, offset: i) as Count) then carriesPath = true
+			end 'separator'
+			let extensions = searchedExtensions()
+			var found = 0 as Count
 			if carriesPath 'carried'
-				let found = foundIn(0, directoryLength: 0, name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
-				if found != 0 then return found
-				return programIn(0, directoryLength: 0, name: name, nameLength: length, extension: 0, extensionLength: 0, wantDirectory: true)
-			end 'carried'
-			var directoryLength = 0 as Count
-			let executable = executableText(__Raw.addressOf(directoryLength))
-			if executable != noBox 'executable'
-				while directoryLength != 0 and not isPathSeparator(__Raw.loadByte(executable, offset: __Raw.wrappingSub(directoryLength, right: 1)) as Count) 'trim'
-					directoryLength = __Raw.wrappingSub(directoryLength, right: 1)
-				end 'trim'
-				var beside = 0 as Count
-				if directoryLength > 1 'directory'
-					beside = foundIn(executable, directoryLength: __Raw.wrappingSub(directoryLength, right: 1), name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
-				end 'directory'
-				freeUncounted(executable)
-				if beside != 0 then return beside
-			end 'executable'
-			if not environmentIsSet(currentDirectoryVariable) 'currentDirectory'
-				let found = foundIn(0, directoryLength: 0, name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
-				if found != 0 then return found
-			end 'currentDirectory'
-			let inSystem = foundInSystem(windowsDirectory(true), name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
-			if inSystem != 0 then return inSystem
-			let windows = windowsDirectory(false)
-			let legacy = foundInLegacySystem(windows, name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
-			if legacy != 0 'legacy'
-				if windows != 0 then freeUncounted(windows)
-				return legacy
-			end 'legacy'
-			let inWindows = foundInSystem(windows, name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
-			if inWindows != 0 then return inWindows
-			let path = environmentText(pathVariable)
-			if path == noBox then return 0
-			let onPath = foundOnPath(path, pathLength: terminatedLength(path), name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
-			freeUncounted(path)
-			return onPath
-		end 'resolveAmong'
+				relative = false
+				let path = pathInDirectory(name, length: length, directory: directory, directoryLength: directoryLength)
+				let pathLength = terminatedLength(path)
+				found = foundIn(0, directoryLength: 0, name: path, nameLength: pathLength, extensions: extensions)
+				if found == 0 then found = programIn(0, directoryLength: 0, name: path, nameLength: pathLength, extension: 0, extensionLength: 0, wantDirectory: true)
+				freeUncounted(path)
+			end 'carried' else 'searched'
+				var held = 0 as Count
+				if not environmentIsSet(currentDirectoryVariable) then held = foundIn(0, directoryLength: 0, name: name, nameLength: length, extensions: extensions)
+				found = walkedSearchPath(name, length: length, extensions: extensions, held: held, relative: relative)
+			end 'searched'
+			freeUncounted(extensions)
+			return found
+		end 'resolveProgram'
 	#endif
 
 	#if os(Linux) or os(macOS)
@@ -3042,60 +3158,101 @@
 			return openPathBytes(path, length: length, flags: openReadOnly, mode: 0)
 		end 'openStreamFile'
 
-		// The separator of the directories of PATH, which a program named without a directory is looked for in.
-		let searchPathVariable = "PATH"
-
+		// The separator of the directories of PATH.
 		let searchPathSeparator = 0x3A as Byte
 
-		// joinedPath is a new zero-terminated path of the bytes of a directory, a separator and a name.
-		function joinedPath(directory Count, directoryLength Count, name Count, nameLength Count) returns Count
-			let path = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(directoryLength, right: nameLength), right: 2))
-			storeJoined(path, directory: directory, directoryLength: directoryLength, name: name, nameLength: nameLength, separate: true)
-			return path
-		end 'joinedPath'
+		// The entry of PATH that names the working directory, which an empty one is.
+		let currentDirectoryEntry = "."
 
-		// resolveProgram is a new zero-terminated path of the program that an executable names, its bytes and length: the name itself
-		// when it holds a separator, and otherwise the first file of the name in a directory of PATH that this process may execute. Where
-		// it may execute none, the first such file, so that its start is refused with permission denied, as execvp answers: Go's
-		// exec.LookPath answers that it is not found. 0 when no directory holds one.
-		function resolveProgram(name Count, length Count) returns Count
-			for i in 0 upto length 'separator'
-				if isPathSeparator(__Raw.loadByte(name, offset: i) as Count) then return cStringOfBytes(name, length: length)
-			end 'separator'
-			// The value is the environment's, which stands until the program sets the variable again: a copy of it is searched, since a look
-			// at a candidate may wait.
+		let dotByteOfSegment = 0x2E as Byte
+
+		// searchPathText is a new zero-terminated copy of the value of PATH, or noBox where it is unset. The value is the
+		// environment's, which stands until the program sets the variable again: the copy is searched, since a look may wait.
+		function searchPathText() returns Count
 			let value = environmentValueOf(searchPathVariable)
-			if value == noBox then return 0
-			let searchLength = cLength(value)
-			let searchBytes = cStringOfBytes(value, length: searchLength)
-			var refused = 0 as Count
-			var start = 0 as Count
-			while start <= searchLength 'directories'
-				var stop = start
-				while stop < searchLength and __Raw.loadByte(searchBytes, offset: stop) != searchPathSeparator 'directory'
-					stop = stop + 1
-				end 'directory'
-				let directory = __Raw.wrappingAdd(searchBytes, right: start)
-				let directoryLength = __Raw.wrappingSub(stop, right: start)
-				start = __Raw.wrappingAdd(stop, right: 1)
-				// An empty entry names no directory, and joined with the name it would name the root's file.
-				if directoryLength == 0 then continue 'directories'
-				let candidate = joinedPath(directory, directoryLength: directoryLength, name: name, nameLength: length)
-				var executable as bool
-				let there = isProgramAt(candidate, executable: executable)
-				if executable 'found'
-					if refused != 0 then freeUncounted(refused)
-					freeUncounted(searchBytes)
-					return candidate
-				end 'found'
-				if there and refused == 0 'firstRefused'
-					refused = candidate
-				end 'firstRefused' else 'passed'
-					freeUncounted(candidate)
-				end 'passed'
-			end 'directories'
-			freeUncounted(searchBytes)
-			return refused
+			if value == noBox then return noBox
+			return cStringOfBytes(value, length: cLength(value))
+		end 'searchPathText'
+
+		function searchEntryStop(path Count, from Count, limit Count) returns Count
+			return bytesStop(path, from: from, limit: limit, sought: searchPathSeparator)
+		end 'searchEntryStop'
+
+		// searchEntry is a new zero-terminated copy of the directory that the entry of PATH from from to stop names, the working
+		// directory for an empty one, as Go's LookPath reads it (lp_unix.go).
+		function searchEntry(path Count, from Count, to Count, sets length Count) returns Count
+			length = __Raw.wrappingSub(to, right: from)
+			if length != 0 then return cStringOfBytes(__Raw.wrappingAdd(path, right: from), length: length)
+			length = __Raw.stringLength(currentDirectoryEntry)
+			return cStringOfBytes(__Raw.stringBytes(currentDirectoryEntry), length: length)
+		end 'searchEntry'
+
+		function isAbsolutePath(path Count, length Count) returns bool
+			return length != 0 and isPathSeparator(__Raw.loadByte(path, offset: 0) as Count)
+		end 'isAbsolutePath'
+
+		// pastDotSegments is where a relative path starts past the "./" it begins with, which name the directory it is under.
+		function pastDotSegments(path Count, length Count) returns Count
+			var at = 0 as Count
+			while at < length 'segments'
+				let byte = __Raw.loadByte(path, offset: at)
+				if byte == dotByteOfSegment and at + 1 < length and isPathSeparator(__Raw.loadByte(path, offset: at + 1) as Count) 'dot'
+					at = at + 2
+				end 'dot' else if at != 0 and isPathSeparator(byte as Count) 'separator'
+					at = at + 1
+				end 'separator' else 'named'
+					break 'segments'
+				end 'named'
+			end 'segments'
+			return at
+		end 'pastDotSegments'
+
+		// anchoredPath is the absolute path of a zero-terminated path, which it frees: under the working directory where it is
+		// relative, and as it is where the system gives no working directory.
+		function anchoredPath(path Count) returns Count
+			let length = terminatedLength(path)
+			if isAbsolutePath(path, length: length) then return path
+			let buffer = allocUncounted(pathRoomBytes)
+			var directoryLength as Count
+			if not currentDirectoryRead(buffer, length: directoryLength) 'unread'
+				freeUncounted(buffer)
+				return path
+			end 'unread'
+			let skipped = pastDotSegments(path, length: length)
+			let whole = joinedPath(buffer, directoryLength: directoryLength, name: __Raw.wrappingAdd(path, right: skipped), nameLength: __Raw.wrappingSub(length, right: skipped))
+			freeUncounted(buffer)
+			freeUncounted(path)
+			return whole
+		end 'anchoredPath'
+
+		// programInEntry is the file of a name that a directory holds, as its absolute path, or 0 when it holds none, and sets
+		// executable to whether this process may execute it.
+		function programInEntry(directory Count, directoryLength Count, name Count, nameLength Count, extensions Count, sets executable bool) returns Count
+			let candidate = joinedPath(directory, directoryLength: directoryLength, name: name, nameLength: nameLength)
+			if isProgramAt(candidate, executable: executable) then return anchoredPath(candidate)
+			freeUncounted(candidate)
+			return 0
+		end 'programInEntry'
+
+		// pathInDirectory is a new zero-terminated copy of a name that carries its path, read against the child's directory: under
+		// it where the name is relative, the directory itself under the working directory where it is relative.
+		function pathInDirectory(name Count, length Count, directory Count, directoryLength Count) returns Count
+			if directoryLength == 0 or isAbsolutePath(name, length: length) then return cStringOfBytes(name, length: length)
+			let skipped = pastDotSegments(name, length: length)
+			return anchoredPath(joinedPath(directory, directoryLength: directoryLength, name: __Raw.wrappingAdd(name, right: skipped), nameLength: __Raw.wrappingSub(length, right: skipped)))
+		end 'pathInDirectory'
+
+		// resolveProgram is the program that a name asks a child in a directory for, as a new zero-terminated path, or 0 when there
+		// is none: a name that holds a separator is read against the child's directory, and the system refuses its start where
+		// there is no file; any other is looked for in the directories of PATH.
+		function resolveProgram(name Count, length Count, directory Count, directoryLength Count, sets relative bool) returns Count
+			for i in 0 upto length 'separator'
+				if isPathSeparator(__Raw.loadByte(name, offset: i) as Count) 'placed'
+					relative = false
+					return pathInDirectory(name, length: length, directory: directory, directoryLength: directoryLength)
+				end 'placed'
+			end 'separator'
+			return walkedSearchPath(name, length: length, extensions: 0, held: 0, relative: relative)
 		end 'resolveProgram'
 
 		// noDirectory is the directory of a child that starts in the run's working directory.
@@ -3107,7 +3264,13 @@
 		// out, and keeps its pid in the run's wait; an attached run's child is then watched (each system's watchChild).
 		function startChild(request Count, run Count) returns Count
 			let blob = wordAt(request, offset: requestArgvOffset)
-			let program = resolveProgram(blob, length: terminatedLength(blob))
+			let directoryLength = wordAt(request, offset: requestDirectoryLengthOffset)
+			var relative as bool
+			let program = resolveProgram(blob, length: terminatedLength(blob), directory: wordAt(request, offset: requestDirectoryOffset), directoryLength: directoryLength, relative: relative)
+			if relative 'relative'
+				freeUncounted(program)
+				return systemFailure(failureStepRelative, code: errnoNoEntry)
+			end 'relative'
 			if program == 0 then return systemFailure(failureStepProgram, code: errnoNoEntry)
 			let opened = openRunStreams(request, run: run)
 			if opened != 0 'unopened'
@@ -3120,7 +3283,6 @@
 			var envp = environment()
 			if own != 0 then envp = own
 			var directory = noDirectory as Count
-			let directoryLength = wordAt(request, offset: requestDirectoryLengthOffset)
 			if directoryLength != 0 then directory = cStringOfBytes(wordAt(request, offset: requestDirectoryOffset), length: directoryLength)
 			let failure = launchChild(run, request: request, path: program, vector: vector, directory: directory, envp: envp)
 			if directory != noDirectory then freeUncounted(directory)

@@ -161,19 +161,14 @@ end 'namesLine'
 	end 'namingClock'
 
 	// sidecarOpened opens the sidecar of the running executable, whose path it puts together at path, and is whether it did. The path is
-	// the system's own name of the running file, so it holds after a change of directory and a rename. The kernel ends the name of a
-	// file that was deleted or replaced with ` (deleted)`, which no sidecar has; Go's executable takes that off (executable_procfs.go),
-	// but what has the name now is another build's. A pipe of the name does not hold the open up (openNonblock).
+	// the one of presentImagePath, so it holds after a change of directory and a rename of the file, and is no other build's after a
+	// replacement. A pipe of the name does not hold the open up (openNonblock).
 	function sidecarOpened(names Count, path Count) returns bool
-		// The bytes of /proc/self/exe.
-		__Raw.storeWord(path, offset: 0, value: 0x65732F636F72702F)
-		__Raw.storeWord(path, offset: wordBytes, value: 0x6578652F666C)
-		// Both paths are absolute, so neither call reads its directory; the compiler's model of the kernel knows this question by the 0
-		// (maxon-bin/model/fds.maxon). A length past the room is an error's.
-		let length = __Raw.syscall4(linuxSysReadlinkat, arg1: 0, arg2: path, arg3: path, arg4: namesPathBytes)
-		if length >= namesPathBytes then return false
-		__Raw.storeWord(path, offset: length, value: sidecarSuffix)
-		let fd = __Raw.syscall4(linuxSysOpenat, arg1: 0, arg2: path, arg3: openReadOnly or openNonblock, arg4: 0)
+		var length as Count
+		let image = presentImagePath(path, roomBytes: namesPathBytes, stat: __Raw.frameBuffer(linuxStatBytes), length: length)
+		if image == 0 then return false
+		__Raw.storeWord(image, offset: length, value: sidecarSuffix)
+		let fd = __Raw.syscall4(linuxSysOpenat, arg1: 0, arg2: image, arg3: openReadOnly or openNonblock, arg4: 0)
 		__Raw.storeWord(names, offset: namesFileOffset, value: fd)
 		return not failed(fd)
 	end 'sidecarOpened'
@@ -184,14 +179,13 @@ end 'namesLine'
 		return __Raw.callImport1("clock_gettime_nsec_np", arg1: macosClockUptimeRaw)
 	end 'namingClock'
 
-	// sidecarOpened is Linux's, by proc_pidpath's call for the process itself, which leaves an empty path where it fails:
-	// _NSGetExecutablePath gives the path that the program was started by, which may be relative.
+	// sidecarOpened is Linux's, over macOS's record of the image (presentImagePath).
 	function sidecarOpened(names Count, path Count) returns bool
-		_ = __Raw.callImport5("proc_pidinfo", arg1: __Raw.callImport0("getpid"), arg2: macosProcPidPathInfo, arg3: 0, arg4: path, arg5: namesPathBytes)
-		let length = cLength(path)
-		if length == 0 then return false
-		__Raw.storeWord(path, offset: length, value: sidecarSuffix)
-		let fd = intResult(__Raw.callImport3("open", arg1: path, arg2: openReadOnly or openNonblock, arg3: 0))
+		var length as Count
+		let image = presentImagePath(path, roomBytes: namesPathBytes, stat: __Raw.frameBuffer(macosStatBytes), length: length)
+		if image == 0 then return false
+		__Raw.storeWord(image, offset: length, value: sidecarSuffix)
+		let fd = intResult(__Raw.callImport3("open", arg1: image, arg2: openReadOnly or openNonblock, arg3: 0))
 		__Raw.storeWord(names, offset: namesFileOffset, value: fd)
 		return fd != noFd
 	end 'sidecarOpened'
@@ -207,9 +201,6 @@ end 'namesLine'
 	function namingClock() returns Count
 		return __Raw.loadWord(interruptTime, offset: 0)
 	end 'namingClock'
-
-	// currentProcess is what GetCurrentProcess gives, a constant of the system.
-	let currentProcess = 0xFFFFFFFFFFFFFFFF as Count
 
 	// sidecarSuffix is .mxd, and sidecarSuffixEnd bg and its end, as the UTF-16 units of a word.
 	let sidecarSuffix = 0x640078006D002E as Count
@@ -229,8 +220,8 @@ end 'namesLine'
 	function sidecarOpened(names Count, path Count) returns bool
 		// The system puts the name behind the room that the longer prefix takes.
 		let image = __Raw.wrappingAdd(path, right: unitOffset(extendedPrefixSlackUnits))
-		var units = namesPathBytes / wideUnitBytes - extendedPrefixSlackUnits
-		if dword(__Raw.callImport4("QueryFullProcessImageNameW", arg1: currentProcess, arg2: 0, arg3: image, arg4: __Raw.addressOf(units))) == 0 then return false
+		let units = processImageName(image, units: namesPathBytes / wideUnitBytes - extendedPrefixSlackUnits)
+		if units == 0 then return false
 		let past = __Raw.wrappingAdd(image, right: unitOffset(units))
 		__Raw.storeWord(past, offset: 0, value: sidecarSuffix)
 		__Raw.storeWord(past, offset: wordBytes, value: sidecarSuffixEnd)

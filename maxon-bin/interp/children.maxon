@@ -251,12 +251,14 @@ enum SpawnStep
 	program
 	standardStream
 	workingDirectory
+	foundRelative
 
 	function number() returns Count
 		return match self 'step'
 			program gives 0
 			standardStream gives 1
 			workingDirectory gives 2
+			foundRelative gives 7
 		end 'step'
 	end 'number'
 end 'SpawnStep'
@@ -315,6 +317,12 @@ function namesDirectoryLimit(word ir.Word) returns bool
 	return (bits shr failureStepBits) == SpawnStep.workingDirectory.number() and (bits and mask32) == codeInvalidDirectory
 end 'namesDirectoryLimit'
 
+// namesRelativeLookup is whether the failure that a word records is the refusal of a program found only through the working
+// directory, whose message is that alone.
+function namesRelativeLookup(word ir.Word) returns bool
+	return (ir.bitsOfWord(word) shr failureStepBits) == SpawnStep.foundRelative.number()
+end 'namesRelativeLookup'
+
 // A SpawnFailure is the step of a start that a refusal of the machine's files stopped.
 type SpawnFailure
 	var step as SpawnStep
@@ -332,8 +340,12 @@ type SpawnFailure
 	// runWord is the error word of an rt.os.run row that it fails: a program that is not found or is refused is the case its
 	// refusal is in the runtime's spawnFailures, any other step a failed spawn.
 	function runWord() returns ir.Word
-		if step == SpawnStep.program then return spawnCases().word(Option.some(refusal))
-		return caseWord(ast.errorSpawnFailed)
+		return match step 'step'
+			program gives spawnCases().word(Option.some(refusal))
+			foundRelative gives caseWord(ast.errorFoundRelative)
+			standardStream or
+			workingDirectory gives caseWord(ast.errorSpawnFailed)
+		end 'step'
 	end 'runWord'
 end 'SpawnFailure'
 
@@ -504,8 +516,9 @@ function startChild(mutates vm Vm, spawn Spawn) returns Started throws Halt
 	if vm.depth >= childDepthLimit then throw unmodelled(vm, why: HaltReason.depth, row: row, reached: Option.none)
 	if (spawn.flags and spawnFlagsManaged) != 0 then throw unmodelled(vm, why: HaltReason.manages, row: row, reached: Option.none)
 	let program = (try spawn.argv.get(0) otherwise panic("interp: a start without a program")).clone()
-	let resolved = try programNamed(vm, row: row, name: program)
+	let resolved = try programNamed(vm, row: row, name: program, directory: spawn.directory)
 	match resolved 'program'
+		foundRelative(_) then return Started.failed(SpawnFailure.make(SpawnStep.foundRelative, refusal: Refusal.noEntry))
 		refused(refusal) then return Started.failed(SpawnFailure.make(SpawnStep.program, refusal: refusal))
 		unexecutable(_) then return Started.failed(SpawnFailure.make(SpawnStep.program, refusal: Refusal.denied))
 		runs(_) then break

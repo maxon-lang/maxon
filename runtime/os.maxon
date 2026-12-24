@@ -712,6 +712,17 @@ end 'pushEntryPath'
 	end 'dropListing'
 #endif
 
+// A file's identity is a word of its device (on Windows its volume's serial number) and a word of its inode (its file index).
+let identityDeviceOffset = 0 as Count
+
+let identityInodeOffset = 8 as Count
+
+let fileIdentityBytes = 16 as Count
+
+function sameIdentity(first Count, second Count) returns bool
+	return bytesEqual(first, other: second, count: fileIdentityBytes)
+end 'sameIdentity'
+
 // storeJoined writes at a target the bytes of a directory, a separator where separate is set and the bytes of a name.
 function storeJoined(target Count, directory Count, directoryLength Count, name Count, nameLength Count, separate bool)
 	if directoryLength != 0 then copyBytes(directory, target: target, count: directoryLength)
@@ -910,13 +921,25 @@ let nanosPerFileTimeStep = 100 as Count
 		return changed
 	end 'osRemoveEnvironmentVariable'
 
+	// currentProcess is what GetCurrentProcess gives, a constant of the system.
+	let currentProcess = 0xFFFFFFFFFFFFFFFF as Count
+
+	// processImageName writes the full path that the running image's file has now, as UTF-16, to a room of units units, and gives
+	// its units, 0 where Windows gives none. QueryFullProcessImageNameW follows a rename of the file, which GetModuleFileNameW
+	// does not, and takes no lock of the loader's. A file that runs can be neither deleted nor written over.
+	function processImageName(buffer Count, units Count) returns Count
+		var written = units
+		if dword(__Raw.callImport4("QueryFullProcessImageNameW", arg1: currentProcess, arg2: 0, arg3: buffer, arg4: __Raw.addressOf(written))) == 0 then return 0
+		return written
+	end 'processImageName'
+
 	// executableText is the full path of the running executable (below), which Windows may not be able to give.
 	function executableText(lengthAddress Count) returns Count
 		let buffer = allocUncounted(longPathUnits * wideUnitBytes)
 		enterBlocking()
-		let units = dword(__Raw.callImport3("GetModuleFileNameW", arg1: noBytes, arg2: buffer, arg3: longPathUnits))
+		let units = processImageName(buffer, units: longPathUnits)
 		exitBlocking()
-		if units == 0 or units == longPathUnits 'failed'
+		if units == 0 'failed'
 			freeUncounted(buffer)
 			return noBox
 		end 'failed'
@@ -1249,11 +1272,22 @@ let nanosPerFileTimeStep = 100 as Count
 	function logFileIdentity(file Count, identity Count) returns Count
 		let info = allocUncounted(byHandleInformationBytes)
 		let win32 = handleInformation(file, information: info)
-		__Raw.storeWord(identity, offset: 0, value: __Raw.loadWord32(info, offset: byHandleVolumeSerialOffset))
-		__Raw.storeWord(identity, offset: wordBytes, value: (((__Raw.loadWord32(info, offset: byHandleFileIndexHighOffset) as Word64) shl 32) as Count) or __Raw.loadWord32(info, offset: byHandleFileIndexLowOffset))
+		__Raw.storeWord(identity, offset: identityDeviceOffset, value: __Raw.loadWord32(info, offset: byHandleVolumeSerialOffset))
+		__Raw.storeWord(identity, offset: identityInodeOffset, value: (((__Raw.loadWord32(info, offset: byHandleFileIndexHighOffset) as Word64) shl 32) as Count) or __Raw.loadWord32(info, offset: byHandleFileIndexLowOffset))
 		freeUncounted(info)
 		return win32
 	end 'logFileIdentity'
+
+	// fileIdentityAt is logFileIdentity of the file that a zero-terminated path names, every link followed, and is whether it
+	// could be read.
+	function fileIdentityAt(path Count, identity Count) returns bool
+		var win32 = 0 as Count
+		let file = openLinkTarget(widePathOfBytes(path, length: terminatedLength(path)), win32Address: __Raw.addressOf(win32))
+		if file == invalidHandle then return false
+		let read = logFileIdentity(file, identity: identity)
+		closeHandle(file)
+		return read == 0
+	end 'fileIdentityAt'
 
 	// closeFileHandle closes the HANDLE of an owned file handle in the blocking bracket, since a close may wait on its file system
 	// (an SMB server's), and gives its Win32 error, read before exitBlocking, or 0.

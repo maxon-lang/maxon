@@ -36,54 +36,19 @@ properties asserted below are all the machine cannot vary:
 - it is STABLE — two independent calls agree, which pins the retry loop and the copy-out rather
   than merely the first success.
 
-### `ProcessIntrospectionError.pathUnavailable` has no reachable case here, and that is measured
+### The path is the file's present name, or `pathUnavailable`
 
-`executablePath`'s only throwing edge is `try FilePath.from(path) otherwise throw
-ProcessIntrospectionError.pathUnavailable`. Two things have to line up for it to fire, and on this
-lane neither does:
+The answer is the name that the file of the running image has now, given only while a `stat` of that name
+gives the image's own identity (`presentImagePath`, of each system's runtime). It follows a rename of the
+file or of a directory above it, and a launch link that is turned to another file leaves it alone. A file that
+has been deleted, or replaced by another under its name, has no name left, and the call throws
+`ProcessIntrospectionError.pathUnavailable`. On Linux the kernel ends the name of such a file with
+` (deleted)`, which is never trimmed off: the trimmed name is another file's. A file that really is named so
+passes the identity check.
 
-- neither lane's primitive can fail for the CURRENT image — `GetModuleFileNameW(NULL, …)`'s only
-  documented failure is a buffer too small, and `_NSGetExecutablePath`'s is the same, which
-  `__proc_exe_path` answers by doubling and retrying rather than by giving up.
-  `specs/builtins-type.md` describes the intrinsic's failure answer as an *"empty buffer"*;
-- and `FilePath.from("")` does not throw. `FilePath.create` refuses only invalid CHARACTERS
-  (`FilePathError.invalidCharacter`), and the empty string has none.
-
-So the arm is unreachable from a program on either lane rather than merely untested, and a case
-that faked it — by shadowing `Process` or by hand-building an empty path — would pin the fake and
-not the mechanism. It is stated here instead. ⚠ It is worth knowing that this makes the stdlib's
-`pathUnavailable` DEAD: an empty buffer flows through as an empty `FilePath` rather than as the
-error `specs/builtins-type.md` says it becomes. That is a `stdlib/` fact.
-
-### TWO lanes serve it, and the three platforms really do disagree about the API's shape
-
-`__Builtins.executablePath` lowers to `__proc_exe_path`, one of the two IDENTITY reads behind the
-`processInfo` host facility (the band's third entry, the background-priority WRITE, answers
-`processPriority` instead — see `process-id.md`). Which targets provide it is
-`TargetFacilities.targetProvidesFacility`'s to say and is not counted here; a program that reaches
-it on a target that does not is refused with `E3104` at the call's own span, by the `__proc_`
-PREFIX, so an entry added to the band later is gated by construction rather than by memory.
-
-The three platforms genuinely differ (`GetModuleFileNameW`, `_NSGetExecutablePath`,
-`/proc/self/exe`), which is why serving another one is more than a lowering — the same
-argument `Runtime/CommandLineRuntime.maxon`'s header makes for argv. Windows FILLS the caller's
-buffer and answers a count; macOS takes an IN-OUT size, signals "too small" with `-1` plus a
-rewritten size, and leaves that size UNCHANGED on success, so the length comes from a `strlen` walk;
-Linux's is a SYMLINK that must be `readlink`'d and is not NUL-terminated — and reports truncation by
-answering exactly the buffer size rather than by failing, which is the one of the three that can go
-wrong SILENTLY. The Std tier above all three is one target-neutral doubling loop, and each backend
-supplies only the fill: the arm64-Linux chunk writes the terminator itself and hands the count back
-unchanged when the link did not fit, so the loop doubles and asks again.
-
-⚠ **macOS answers *"a path"*, not *"the real path"*, so its lowering CANONICALIZES.** Darwin's own
-SDK warns that `_NSGetExecutablePath` returns whatever path the image was exec'd through and *"may
-be a symbolic link and not the real file"*. A
-relative or `PATH`-resolved launch is absolutized by the kernel, but a launch through a symlinked
-directory (`/tmp`, which IS a symlink on macOS) answers the un-resolved `/tmp/…`, and a launch
-through a symlink to the binary answers the symlink's own name. `GetModuleFileNameW` answers a
-resolved path, so the arm64 chunk follows `_NSGetExecutablePath` with `realpath` — which is what
-makes the two lanes answer the same KIND of string rather than two, and what lets
-`names-a-file-that-exists` mean the same thing on both.
+macOS takes the name and the identity from the kernel's record of the image's first mapped region, Linux
+from the link `/proc/self/exe`, and Windows from `QueryFullProcessImageNameW`, which follows a rename; there
+a running file can be neither deleted nor written over.
 
 ⚠ **wasm is refused for a STRONGER reason than "not yet"**: WASI has no executable-path primitive at
 all, and `args_get[0]` is whatever the host chose to pass rather than a resolved path — so a
@@ -190,6 +155,131 @@ end 'main'
 ```
 ```exitcode
 4
+```
+
+<!-- test: process-executable-path.follows-a-rename-and-is-unavailable-once-replaced -->
+<!-- unsupported-targets: wasm32-wasi -->
+The path is asked again after the program changes its own file: a rename of the file, and on Linux and macOS
+also of its directory, a replacement and a delete, a launch link turned to another file, and a file whose name
+ends with ` (deleted)`. Each change is made by a copy of the program, started with the name of the change, which
+prints the last name of the path it then has.
+```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+#if os(Windows)
+	let suffix = ".exe"
+#else
+	let suffix = ""
+#endif
+
+// nameNow is the last name of this program's path, checked to name a file.
+function nameNow() returns String
+	let path = try Process.executablePath() otherwise return "unavailable"
+	if not File.exists(path) then return "no file at {path.path}"
+	return path.filename()
+end 'nameNow'
+
+function changed(change String, argument String) returns ExitCode
+	let own = try Process.executablePath() otherwise return 2
+	let directory = try own.parent() otherwise return 3
+	if change == "rename" 'rename'
+		try File.rename(own, to: directory.join("renamed{suffix}")) otherwise return 4
+		print("rename: {nameNow()}\n")
+		return 0
+	end 'rename'
+	#if os(Windows)
+		return 5
+	#else
+		if change == "replace" 'replace'
+			let other = directory.join("other")
+			try File.writeText(other, content: "#!/bin/sh\n", mode: FilePermission.executable) otherwise return 6
+			try File.rename(other, to: own) otherwise return 7
+			print("replace: {nameNow()}\n")
+		end 'replace' else if change == "delete" 'delete'
+			try File.delete(own) otherwise return 8
+			print("delete: {nameNow()}\n")
+		end 'delete' else if change == "directory" 'directory'
+			let root = try directory.parent() otherwise return 9
+			shell("mv \"$1\" \"$2\"", first: directory.path, second: root.join("moved").path)
+			print("directory: {nameNow()}, under moved: {whereabouts().contains("/moved/")}\n")
+		end 'directory' else if change == "turn" 'turn'
+			shell("rm \"$1\" && ln -s /bin/sh \"$1\"", first: argument, second: "")
+			print("turn: {nameNow()}\n")
+		end 'turn' else 'named'
+			print("{change}: {nameNow()}\n")
+		end 'named'
+		return 0
+	#endif
+end 'changed'
+
+#if not os(Windows)
+	function whereabouts() returns String
+		let path = try Process.executablePath() otherwise return ""
+		return path.path.clone()
+	end 'whereabouts'
+
+	function shell(script String, first String, second String)
+		let arguments = ["-c", script.clone(), "sh", first.clone(), second.clone()]
+		let result = try MxSubprocess.run(Executable.name("/bin/sh"), arguments: arguments, deadline: childRunDeadlineMs) otherwise panic("the shell did not run")
+		if result.exitCode() != 0 then panic("{script}: {result.stderr}")
+	end 'shell'
+#endif
+
+function copied(root FilePath, change String, name String) returns FilePath
+	let own = try Process.executablePath() otherwise panic("the running program has a path")
+	let image = try File.readBinary(own) otherwise panic("the running program's image is readable")
+	let directory = root.join(change)
+	try Directory.createAll(directory) otherwise panic("cannot make the directory")
+	let copy = directory.join("{name}{suffix}")
+	try File.writeBinary(copy, content: image, mode: FilePermission.executable) otherwise panic("cannot copy the program")
+	return copy
+end 'copied'
+
+function scenario(root FilePath, change String, name String)
+	let copy = copied(root, change: change, name: name)
+	var start = copy.clone()
+	#if not os(Windows)
+		if change == "turn" 'linked'
+			start = root.join("link")
+			shell("ln -s \"$1\" \"$2\"", first: copy.path, second: start.path)
+		end 'linked'
+	#endif
+	var configuration = Configuration.create(Executable.path(start.clone()), deadline: childRunDeadlineMs)
+	configuration.arguments = [change.clone(), start.path.clone()]
+	let result = try configuration.run() otherwise (e) 'failed'
+		print("{change}: {e.displayReason()}\n")
+		return
+	end 'failed'
+	print(result.stdout)
+	if result.exitCode() != 0 then print("{change}: exit {result.exitCode()}\n")
+end 'scenario'
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	if arguments.count() > 2 then return changed(arguments.get(1), argument: arguments.get(2))
+	let root = try Directory.createTemporary("own-path-*") otherwise return 2
+	scenario(root, change: "rename", name: "program")
+	#if not os(Windows)
+		scenario(root, change: "replace", name: "program")
+		scenario(root, change: "delete", name: "program")
+		scenario(root, change: "directory", name: "program")
+		scenario(root, change: "turn", name: "program")
+		scenario(root, change: "as it is", name: "program (deleted)")
+	#endif
+	_ = Directory.removeTree(root)
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+rename: renamed
+replace: unavailable
+delete: unavailable
+directory: program, under moved: true
+turn: program
+as it is: program (deleted)
 ```
 
 <!-- test: process-executable-path.builtin-answers-a-non-empty-buffer -->

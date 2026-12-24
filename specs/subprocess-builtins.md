@@ -93,16 +93,11 @@ and a slot is live at an odd generation, so the literals below decode too: `3` i
 which no live slot ever holds; `64` is slot 64 at generation 0 and `9999` slot 9999 at generation 0, both
 refused here because no spawn ever allocated that many. `handle-guards` below exercises all of it.
 
-### `subprocessResolveOnPath` never answers NULL
+### `subprocessResolveOnPath` answers its kind and its path
 
-`stdlib/system/subprocess/Subprocess.maxon`'s `resolveByName` tests for a NULL with `managedIsNull` and then returns
-the BARE NAME. This producer cannot answer one: the result is an OWNED `__ManagedMemory`, so its
-binding is dropped at scope
-exit through `__mm_decref`, which dereferences the record header — a NULL would fault. Making
-`__mm_decref` null-tolerant would put a test on every drop in every program to serve one corpus
-line, so this producer answers the bare name itself, which is exactly the String that corpus line
-returns on its miss branch. **The observable behaviour is identical**; only which of
-`resolveByName`'s two branches runs differs.
+The answer is an owned `__ManagedMemory`, never NULL: a byte of its kind (none, found, or found only through the
+working directory), then the file's path, empty where there is none. `stdlib/system/subprocess/Subprocess.maxon`
+reads both and throws `executableNotFound` or `foundRelativeToWorkingDirectory` by the kind.
 
 ### `subprocessLastErrorMessage()` answers the OS error NUMBER
 
@@ -2350,19 +2345,19 @@ closeStdin: returned
 The `PATH` + `PATHEXT` walk. `cmd` is on the PATH of every Windows host and has no extension as
 written, so a resolver that only tried the name verbatim would miss it and one that only tried the
 PATH directories without the extension list would too. The answer is machine-specific, so the
-properties asserted are that it is absolute, that it ends in the name, and that it is longer than
-what was handed in. A name nothing can resolve comes back UNCHANGED rather than as NULL — see
-*`subprocessResolveOnPath` never answers NULL* above — which is what `managedIsNull` then reports as "not null".
+properties asserted are that it is found, absolute and longer than what was handed in. A name nothing
+can resolve answers the kind of none and no path.
 ```maxon
+function answerOf(name String) returns String
+	let directory = ""
+	return String.init(__Builtins.subprocessResolveOnPath(name.cstr(), directory.cstr()))
+end 'answerOf'
+
 function main() returns ExitCode
-	let name = "cmd"
-	let resolved = String.init(__Builtins.subprocessResolveOnPath(name.cstr()))
-	let missing = "definitely-not-a-real-executable-xyz"
-	let unresolved = __Builtins.subprocessResolveOnPath(missing.cstr())
-	let unresolvedIsNull = __Builtins.managedIsNull(unresolved)
-	let unresolvedText = String.init(unresolved)
+	let found = answerOf("cmd")
+	let missed = answerOf("definitely-not-a-real-executable-xyz")
 	let colon = ":"
-	print("grew={resolved.byteLength() > 3} absolute={resolved.contains(colon)} missIsNull={unresolvedIsNull} missEchoed={unresolvedText == missing}")
+	print("kind={found.byteAtOrPanic(0)} grew={found.byteLength() > 4} absolute={found.contains(colon)} missKind={missed.byteAtOrPanic(0)} missLength={missed.byteLength()}")
 	return 0
 end 'main'
 ```
@@ -2370,7 +2365,7 @@ end 'main'
 0
 ```
 ```stdout
-grew=true absolute=true missIsNull=0 missEchoed=true
+kind=1 grew=true absolute=true missKind=0 missLength=1
 
 ```
 
@@ -2799,6 +2794,7 @@ function main() returns ExitCode
 		let held = match e 'error'
 			outputHeld gives true
 			executableNotFound or
+			foundRelativeToWorkingDirectory or
 			spawnFailed or
 			busy or
 			ioFailed or

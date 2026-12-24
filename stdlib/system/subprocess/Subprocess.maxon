@@ -160,7 +160,14 @@ end 'ExecutableError'
 
 /// What to run. Either a name (`"git"`, searched for on the host when the
 /// child is spawned) or an explicit `FilePath`, which when relative is
-/// relative to the child's working directory.
+/// relative to the child's working directory. A name that carries a path
+/// separator is a path, and reads as `.path` does.
+///
+/// A name with no separator is looked for in the directories of `PATH`, on Windows in the current directory first unless
+/// `NoDefaultCurrentDirectoryInExePath` is set, with the extensions of `PATHEXT`. A program found only through the working
+/// directory, by an empty or relative entry of `PATH` or in Windows's current directory, is not run: the spawn throws
+/// `foundRelativeToWorkingDirectory`. It runs where a later absolute entry of `PATH` holds the same file, which is then the
+/// one run.
 public union Executable
 	name(value String)
 	path(value filepath.FilePath)
@@ -190,6 +197,15 @@ public union Executable
 			path(p) gives p.path.clone()
 		end 'd'
 	end 'displayName'
+
+	// The name that the runtime's lookup takes: a path without a separator is given one, so that it is read as a path and never
+	// looked for on PATH.
+	export function lookupName() returns String
+		return match self 'l'
+			name(n) gives n.clone()
+			path(p) gives p.path.clone() if carriesADirectory(p.path) else "./{p.path}"
+		end 'l'
+	end 'lookupName'
 end 'Executable'
 
 /// Where the child starts: `inherit` is the parent's working directory, `at(path)` is `path`,
@@ -415,6 +431,7 @@ end 'TerminationStatus'
 /// cancel by `Process.endDescendants()`.
 public union MxSubprocessError implements Error
 	executableNotFound(name String)
+	foundRelativeToWorkingDirectory(name String, path String)
 	spawnFailed(reason String)
 	busy
 	ioFailed(reason String)
@@ -431,6 +448,7 @@ public union MxSubprocessError implements Error
 	public function displayReason() returns String
 		return match self 'e'
 			executableNotFound(name) gives "executable not found: {name}"
+			foundRelativeToWorkingDirectory(name, path) gives "not run: {name} was found only through the working directory, as {path}; to run that file, name it by its path (./{name} for one in the working directory), or put an absolute directory that holds it on PATH"
 			spawnFailed(reason) gives "spawn failed: {reason}"
 			busy gives "the executable is open for writing by another process or handle, so the operating system will not run it"
 			ioFailed(reason) gives "I/O failed: {reason}"
@@ -448,6 +466,7 @@ public union MxSubprocessError implements Error
 		return match self 'e'
 			timeout gives true
 			executableNotFound or
+			foundRelativeToWorkingDirectory or
 			spawnFailed or
 			busy or
 			ioFailed or
@@ -466,6 +485,7 @@ public union MxSubprocessError implements Error
 			timeout gives true
 			treeNotEnded(cause, _, _, _) gives cause.deadlineFired()
 			executableNotFound or
+			foundRelativeToWorkingDirectory or
 			spawnFailed or
 			busy or
 			ioFailed or
@@ -1005,12 +1025,12 @@ extension Subprocess
 	/// reaper (`StreamingSubprocess.wait`). A cancel of the coroutine that runs it ends the wait with `ioFailed` and leaves the child
 	/// running.
 	public static function run(executable Executable, arguments StringArray, deadline WaitDeadlineMs) returns CollectedOutput throws SubprocessError
-		return try __Builtins.subprocessRun(executable.displayName(), arguments, deadline)
+		return try __Builtins.subprocessRun(executable.lookupName(), arguments, deadline)
 	end 'run'
 
 	/// `run`, with the child started in `directory`, relative to this process's working directory.
 	public static function runInDirectory(executable Executable, arguments StringArray, directory filepath.FilePath, deadline WaitDeadlineMs) returns CollectedOutput throws SubprocessError
-		return try __Builtins.subprocessRunInDirectory(executable.displayName(), arguments, directory.path, deadline)
+		return try __Builtins.subprocessRunInDirectory(executable.lookupName(), arguments, directory.path, deadline)
 	end 'runInDirectory'
 end 'Subprocess'
 
@@ -1047,49 +1067,32 @@ type StdioRuntimeTriple
 	end 'create'
 end 'StdioRuntimeTriple'
 
-/// Resolve `Executable.name(n)` to a launchable path, and `Executable.path(p)` to the path the child runs.
+// The kinds of answer of `__Builtins.subprocessResolveOnPath`, the byte before the path it answers.
+enum ProgramLookup
+	notFound = 0
+	found = 1
+	foundRelative = 2
+end 'ProgramLookup'
+
+/// The path that an executable's child runs, as the runtime's lookup answers it for a child in the working directory: the
+/// one program it names, read against the child's directory, or the error that says why none runs.
 function resolveExecutablePath(executable Executable, workingDirectory WorkingDirectory) returns String throws MxSubprocessError
-	return match executable 'r'
-		name(n) gives try resolveByName(n, workingDirectory: workingDirectory)
-		path(p) gives launchPathInWorkingDirectory(p, workingDirectory: workingDirectory)
-	end 'r'
-end 'resolveExecutablePath'
-
-// ⭐ **A RELATIVE `Executable.path` IS RELATIVE TO THE CHILD'S `workingDirectory` ON EVERY OS, BY
-// CONSTRUCTION.** Whether the OS reads a launch path before or after the child enters its directory differs
-// between hosts — `CreateProcessW` and macOS 15's `posix_spawn` read it first, `execve` after — so the launch
-// path is made ABSOLUTE here and reads the same either way. The directory is anchored to the parent's own
-// first, because a relative directory joined onto a relative path would be applied twice by a child that
-// has already entered it. An inherited `workingDirectory` is the parent's, which the OS already resolves against.
-function launchPathInWorkingDirectory(executablePath filepath.FilePath, workingDirectory WorkingDirectory) returns String
-	if executablePath.isAbsolute() then return executablePath.path.clone()
-	return match workingDirectory 'directory'
-		inherit gives executablePath.path.clone()
-		at(path) gives executablePath.resolve(path.resolve(Directory.currentPath())).path.clone()
+	let name = executable.displayName()
+	_ = try filepath.FilePath.from(name) otherwise throw MxSubprocessError.executableNotFound(name.clone())
+	let directory = match workingDirectory 'directory'
+		inherit gives ""
+		at(path) gives path.path.clone()
 	end 'directory'
-end 'launchPathInWorkingDirectory'
-
-// A name carrying a directory is anchored to the child's working directory, as `Executable.path`
-// is, and looked for there alone. ⚠ This test and `SubprocessRuntime.emitSubpWindowsNameRules`'s
-// must agree on which names carry a directory: the walk tries such a name only as given, so one
-// this side leaves unanchored resolves against the parent's working directory.
-//
-// On POSIX a bare name the walk misses is not found: `execve` reads a slash-less path against the
-// working directory, and would run a file there that shadows the tool.
-function resolveByName(name String, workingDirectory WorkingDirectory) returns String throws MxSubprocessError
-	let asPath = try filepath.FilePath.from(name) otherwise throw MxSubprocessError.executableNotFound(name.clone())
-	let carriesDirectory = carriesADirectory(asPath.path)
-	let lookup = launchPathInWorkingDirectory(asPath, workingDirectory: workingDirectory) if carriesDirectory else name.clone()
-	#if os(Windows)
-		return String.init(__Builtins.subprocessResolveOnPath(lookup.cstr()))
-	#else
-		if carriesDirectory then return lookup
-		let resolved = String.init(__Builtins.subprocessResolveOnPath(lookup.cstr()))
-		// The walk never answers the working directory on POSIX, so a hit always carries a directory.
-		if not carriesADirectory(resolved) then throw MxSubprocessError.executableNotFound(name.clone())
-		return resolved
-	#endif
-end 'resolveByName'
+	let lookupName = executable.lookupName()
+	let answer = String.init(__Builtins.subprocessResolveOnPath(lookupName.cstr(), directory.cstr()))
+	let kind = try ProgramLookup.fromRawValue(answer.byteAtOrPanic(0)) otherwise panic("resolveExecutablePath: the runtime answered a lookup this library does not know")
+	let path = answer.sliceBytes(1, endPos: answer.byteLength()).clone()
+	match kind 'lookup'
+		found then return path
+		notFound then throw MxSubprocessError.executableNotFound(name.clone())
+		foundRelative then throw MxSubprocessError.foundRelativeToWorkingDirectory(name.clone(), path: path)
+	end 'lookup'
+end 'resolveExecutablePath'
 
 // Whether a path's spelling names a directory as well as a name: it has a root or a separator.
 function carriesADirectory(spelling String) returns bool

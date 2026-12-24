@@ -545,7 +545,8 @@
   backslash into a slash: `FilePath.from`, the literal, every `FilePath` method, `File` and `Directory` keep it, and a file
   URL's `%5C` decodes to it. `FilePath.isSeparator`, `rootLengthOf` and `joinedSpelling` are the library's one decision of
   the host's path syntax, which the compiler asks too, and the runtime's `isPathSeparator` its own below the library. `FilePath.from` refuses nothing on
-  Linux and macOS but a URL that is not a file URL. A run of a program found on `PATH` looks for it as `execvp` does, in the
+  Linux and macOS but a URL that is not a file URL. A run of a program found on `PATH` looks for it as Go's `exec.LookPath`
+  does (an empty entry is `.`, and a file found only through the working directory is refused), in the
   run's own `PATH`; the run passes the child the run's environment.
 - `Process.setExitCode(code)` sets the code the process ends with when `main` returns, in place of `main`'s; the last
   code set before `main` returns wins, so a message of a service that `main` waits for may set it. Maxon has none.
@@ -2657,10 +2658,12 @@
   last failure is a word of each green thread, as errno and `GetLastError`'s code are of each thread, where maxon's is one word for
   the process: a failure that another green thread records meanwhile never replaces the one a caller reads after its call. A spawn
   copies the input's bytes into the child's record, where maxon borrows the caller's until the wait ends: a cstring of a short
-  `String` is two words that hold its bytes, which are gone once the row has returned. `subprocessResolveOnPath` on Windows looks where `CreateProcessW` looks, as maxon's does (the directory of the
-  program, the working directory unless `NoDefaultCurrentDirectoryInExePath` is set, the system directory, `System` of the Windows
-  directory, the Windows directory, `PATH`, each name with the extensions of `PATHEXT` unless its last component has one), and on
-  Linux and macOS walks `PATH` as `execvp` does. `subprocessSpawnStreaming` starts a child whose input is a pipe that
+  `String` is two words that hold its bytes, which are gone once the row has returned. `subprocessResolveOnPath` takes a name and the child's directory and answers a byte of its kind (none, found, or found only
+  through the working directory) before the file's path, where maxon's takes the name alone and answers the path. It searches
+  as Go's `exec.LookPath` does (on Windows the working directory, unless `NoDefaultCurrentDirectoryInExePath` is set, then
+  `PATH`, each name with the extensions of `PATHEXT`; on Linux and macOS `PATH`, an empty entry being `.`), where maxon's looks
+  where `CreateProcessW` looks and walks `PATH` as `execvp` does, and no start runs a file found only through the working
+  directory (`SubprocessError.foundRelativeToWorkingDirectory`). `subprocessSpawnStreaming` starts a child whose input is a pipe that
   `subprocessWriteStdinAll` and `subprocessWriteStdinBytes` write (parking while it is full: 0, 1 for a child that no longer reads it,
   2 while a payload is queued, 3 for an input that is closed, by `subprocessCloseStdin` or at the child's exit) and whose output and error are pipes that `subprocessReadAvailable`
   reads when the caller chooses: at most the count asked of what was read and not given yet, parking only while there is none

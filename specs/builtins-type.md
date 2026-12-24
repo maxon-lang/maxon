@@ -37,7 +37,7 @@ User code should use the `Subprocess` stdlib type rather than calling these buil
 - `__Builtins.currentProcessId()` returns int - Pid of the current process
 - `__Builtins.processNamespace()` returns __ManagedMemory - The pid space the current process belongs to: the machine's identity and the `/proc/self/ns/pid` link target on Linux, the platform UUID on macOS, the machine's `MachineGuid` on Windows; empty buffer when unavailable. Refused (E3104) on wasm32-wasi
 - `__Builtins.fillRandom(managed)` returns int - Fills the buffer's live length with bytes from the operating system's random source; 0 when every byte was filled, non-zero when the source refused. Refused (E3104) on wasm32-wasi
-- `__Builtins.subprocessResolveOnPath(nameManaged)` returns __ManagedMemory - Resolve a bare executable name via PATH lookup; empty buffer on miss
+- `__Builtins.subprocessResolveOnPath(name, directory)` returns __ManagedMemory - The lookup of the program that a name asks a child in a directory (empty for the caller's own) for: a byte of its kind (none, found, or found only through the working directory), then the file's path
 - `__Builtins.subprocessSpawn(argv, argc, cwd, envBlock, envInherit, stdinKind, stdinData, stdoutKind, stdoutData, stdoutLimit, stderrKind, stderrData, stderrLimit, flags, stdinLength)` returns int - Spawn a child process; returns a handle, -1 on failure
 - `__Builtins.subprocessDetach(... same args as spawn ...)` returns int - Like spawn but with the detach flag; returns pid, -1 on failure
 - `__Builtins.subprocessLastErrorMessage()` returns __ManagedMemory - Last spawn/wait error message from this thread

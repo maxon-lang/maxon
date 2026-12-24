@@ -10,6 +10,9 @@ let LongBusyReportMs = 30000 as DurationMs
 
 export let noSlotText = "no compiler is built into this checkout's slot yet; ask again once it is"
 
+// What a use of the running image says where its file has no path left (Process.executablePath), as after an upgrade.
+export let imageGoneText = "this compiler's file was replaced or deleted since it started; start it again"
+
 // Answerer is the compiler that answers for a checkout: the running image, or the one built into the checkout's slot.
 export union Answerer
 	running
@@ -38,11 +41,6 @@ function imageFileName() returns String
 	return "{SlotStem}{ast.executableSuffix(ast.Target.host().system)}"
 end 'imageFileName'
 
-// runningImage is the executable of the running image, which answers for itself where no checkout's slot answers.
-export function runningImage() returns FilePath
-	return try Process.executablePath() otherwise panic("checkout: the running image cannot name its own executable")
-end 'runningImage'
-
 // compilerOfRun is the compiler that the children of a run of `test`, `corpus` or `fuzz` run, as Go's tests run their own copy
 // testgo: a copy of the running image in runScratch, the run's scratch directory, which goes with it. A build of the compiler
 // while the run goes on writes its slot again, or moves the running image aside, and changes no child. The first call makes the
@@ -55,7 +53,8 @@ export function compilerOfRun(runScratch FilePath) returns FilePath throws Repla
 	let start = project.homeStart()
 	if not start.isSome() then panic("checkout: the running image has no directory to find its home from")
 	try replaceWhole(project.homeStartFileOf(copy), bytes: start.unwrap().toByteArray(), mode: FilePermission.normal, sweep: BesideSweep.byWriter)
-	let image = try File.readBinary(runningImage()) otherwise panic("checkout: the running image cannot read its own executable")
+	let own = try Process.executablePath() otherwise panic("checkout: {imageGoneText}")
+	let image = try File.readBinary(own) otherwise panic("checkout: the running image cannot read its own executable")
 	try replaceWhole(copy, bytes: image, mode: FilePermission.executable, sweep: BesideSweep.byWriter)
 	return copy
 end 'compilerOfRun'
@@ -110,7 +109,9 @@ export function pinnedReleaseOf(root FilePath) returns Option with PinnedRelease
 end 'pinnedReleaseOf'
 
 function isRunningImage(slot FilePath) returns bool
-	return project.samePlace(runningImage().path, b: slot.path)
+	// An image with no path left is in no slot.
+	let own = try Process.executablePath() otherwise return false
+	return project.samePlace(own.path, b: slot.path)
 end 'isRunningImage'
 
 export function slotBeingWrittenText(slot FilePath) returns String
@@ -122,6 +123,9 @@ export function spawnFoundTheSlotBusy(failure MxSubprocessError) returns bool
 	return match failure 'cause'
 		busy gives true
 		executableNotFound or
+		#if not bootstrap(true)
+			foundRelativeToWorkingDirectory or
+		#endif
 		spawnFailed or
 		ioFailed or
 		timeout or

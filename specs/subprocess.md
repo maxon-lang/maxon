@@ -536,6 +536,7 @@ function main() returns ExitCode
 		match e 'kind'
 			timeout then sawTimeout = true
 			executableNotFound then sawTimeout = false
+			foundRelativeToWorkingDirectory then sawTimeout = false
 			spawnFailed then sawTimeout = false
 			busy then sawTimeout = false
 			ioFailed then sawTimeout = false
@@ -592,6 +593,7 @@ function main() returns ExitCode
 		partial = match e 'kind'
 			timeout(_, out, _) gives out.clone()
 			executableNotFound or
+			foundRelativeToWorkingDirectory or
 			spawnFailed or
 			busy or
 			ioFailed or
@@ -702,6 +704,7 @@ function collectedVerdict(me Executable) returns String
 		partial = match e 'kind'
 			timeout(_, out, _) gives out.clone()
 			executableNotFound or
+			foundRelativeToWorkingDirectory or
 			spawnFailed or
 			busy or
 			ioFailed or
@@ -1248,6 +1251,7 @@ function main() returns ExitCode
 		partial = match e 'kind'
 			timeout(_, out, _) gives out.clone()
 			executableNotFound or
+			foundRelativeToWorkingDirectory or
 			spawnFailed or
 			busy or
 			ioFailed or
@@ -2010,6 +2014,7 @@ function main() returns ExitCode
 	let payload = match e 'kind'
 		treeNotEnded(cause, stdout, stderr, osError) gives "cause {cause.name}, stdout [{stdout}], stderr [{stderr}], osError {osError}"
 		executableNotFound or
+		foundRelativeToWorkingDirectory or
 		spawnFailed or
 		busy or
 		ioFailed or
@@ -2068,6 +2073,7 @@ function main() returns ExitCode
 	let payload = match e 'kind'
 		detachRefused(osError) gives "osError {osError}"
 		executableNotFound or
+		foundRelativeToWorkingDirectory or
 		spawnFailed or
 		busy or
 		ioFailed or
@@ -2125,13 +2131,13 @@ end 'main'
 <!-- test: subprocess-bare-name-is-never-found-in-the-working-directory -->
 <!-- unsupported-targets: x64-windows -->
 ⛔ **A BARE NAME MUST NOT RESOLVE AGAINST THE WORKING DIRECTORY ON POSIX.** Trying the name
-"exactly as given" first is correct on Windows, where the current directory is part of the search, and a
-hole on POSIX, where it lets a file in the working directory shadow the real tool: an executable
+"exactly as given" first lets a file in the working directory shadow the real tool: an executable
 `./maxon-cwd-shadow-probe` that exits 99 would be RUN when spawned by its bare name, and this case would
 answer 1. POSIX does not search the working directory for a name with no `/`,
 so the name is not found.
 
-Windows is excluded because searching the working directory IS that platform's behaviour.
+Windows is excluded because that platform looks in the current directory, and refuses what it finds only there
+(`subprocess-a-bare-name-is-searched-as-go-searches-it-on-windows`).
 ```maxon
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
@@ -2142,6 +2148,7 @@ function main() returns ExitCode
 	try MxSubprocess.run(Executable.name("maxon-cwd-shadow-probe"), arguments: StringArray.create(0), deadline: childRunDeadlineMs) otherwise (e) 'handler'
 		match e 'kind'
 			executableNotFound then refused = true
+			foundRelativeToWorkingDirectory then refused = true
 			spawnFailed or
 			busy or
 			timeout or
@@ -2162,6 +2169,160 @@ end 'main'
 ```
 ```exitcode
 0
+```
+
+<!-- test: subprocess-a-program-found-only-through-the-working-directory-is-refused -->
+<!-- unsupported-targets: x64-windows -->
+⛔ **A PROGRAM FOUND ONLY THROUGH THE WORKING DIRECTORY IS NOT RUN.** An empty entry of `PATH` is `.`, as in
+Go, and a file found through an empty or a relative entry is refused with `foundRelativeToWorkingDirectory`,
+which names the file: what it names depends on where the program runs, and a child given another directory has
+another file under the same entry. The same file found later through an absolute entry is the one run; another
+file there does not lift the refusal. Every door answers alike, and a path, which is no search, runs.
+```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+function place(directory FilePath, name String, code ExitCode) returns FilePath
+	try Directory.createAll(directory) otherwise panic("cannot make {directory.path}")
+	let file = directory.join(name)
+	try File.writeText(file, content: "#!/bin/sh\nexit {code}\n", mode: FilePermission.executable) otherwise panic("cannot write {file.path}")
+	return file
+end 'place'
+
+// below is a path under the working directory, which starts it.
+function below(path String) returns String
+	let start = Directory.currentPath().path.clone()
+	if not path.startsWith(start) then return path.clone()
+	return path.sliceBytes(start.byteLength(), endPos: path.byteLength()).clone()
+end 'below'
+
+function refusalOf(e MxSubprocessError) returns String
+	return match e 'kind'
+		foundRelativeToWorkingDirectory(name, path) gives "refused {name}, found as {below(path)}"
+		executableNotFound or
+		spawnFailed or
+		busy or
+		ioFailed or
+		timeout or
+		treeNotEnded or
+		detachRefused or
+		inputTooLarge or
+		statusLost or
+		outputHeld gives e.displayReason()
+	end 'kind'
+end 'refusalOf'
+
+function ranAs(executable Executable, workingDirectory WorkingDirectory) returns String
+	var configuration = Configuration.create(executable, deadline: childRunDeadlineMs)
+	configuration.workingDirectory = workingDirectory.clone()
+	var said = ""
+	if let result = try configuration.run() 'ran'
+		said = "exit {result.exitCode()}"
+	end 'ran' else (e) 'failed'
+		said = refusalOf(e)
+	end 'failed'
+	return said
+end 'ranAs'
+
+function detached(name String) returns String
+	var configuration = Configuration.create(Executable.name(name.clone()), deadline: childRunDeadlineMs)
+	configuration.standardOutput = OutputDestination.discard
+	var said = "started"
+	if let handle = try MxSubprocess.runDetachedConfiguration(configuration) 'started'
+		handle.close()
+	end 'started' else (e) 'failed'
+		said = refusalOf(e)
+	end 'failed'
+	return said
+end 'detached'
+
+function streamed(name String) returns String
+	var said = "started"
+	if let child = try StreamingSubprocess.spawnWithCwd(Executable.name(name.clone()), arguments: StringArray.create(0), workingDirectory: WorkingDirectory.inherit) 'started'
+		var owned = child
+		owned.release()
+	end 'started' else (e) 'failed'
+		said = refusalOf(e)
+	end 'failed'
+	return said
+end 'streamed'
+
+function builtIn(name String) returns String
+	let result = try Subprocess.run(Executable.name(name.clone()), arguments: StringArray.create(0), deadline: childRunDeadlineMs) otherwise (e) 'failed'
+		return match e 'kind'
+			foundRelativeToWorkingDirectory gives "foundRelativeToWorkingDirectory"
+			executableNotFound or
+			spawnFailed or
+			busy or
+			ioFailed or
+			timeout or
+			treeNotEnded or
+			detachRefused or
+			inputTooLarge or
+			statusLost or
+			outputHeld gives "another error"
+		end 'kind'
+	end 'failed'
+	return "exit {result.exitCode()}"
+end 'builtIn'
+
+function searched(path String)
+	try Process.setEnvironmentVariable("PATH", value: path) otherwise panic("PATH cannot be set")
+end 'searched'
+
+function main() returns ExitCode
+	let start = Directory.currentPath()
+	let area = start.join("maxon-spec-lookup")
+	let childDirectory = area.join("child")
+	_ = place(area.join("bin"), name: "mx-lookup-tool", code: 11 as ExitCode)
+	_ = place(childDirectory.join("maxon-spec-lookup").join("bin"), name: "mx-lookup-tool", code: 12 as ExitCode)
+	let other = area.join("other")
+	_ = place(other, name: "mx-lookup-here", code: 14 as ExitCode)
+	let here = place(start, name: "mx-lookup-here", code: 13 as ExitCode)
+	let there = WorkingDirectory.at(childDirectory.clone())
+	searched("maxon-spec-lookup/bin:/bin")
+	print("relative entry, for a child of another directory: {ranAs(Executable.name("mx-lookup-tool"), workingDirectory: there)}\n")
+	searched(".:/bin")
+	print("dot entry: {ranAs(Executable.name("mx-lookup-here"), workingDirectory: WorkingDirectory.inherit)}\n")
+	print("detached: {detached("mx-lookup-here")}\n")
+	print("streaming: {streamed("mx-lookup-here")}\n")
+	print("built-in: {builtIn("mx-lookup-here")}\n")
+	let message = ranAs(Executable.name("mx-lookup-absent"), workingDirectory: WorkingDirectory.inherit)
+	print("no file: {message}\n")
+	searched(":/bin")
+	print("empty entry: {ranAs(Executable.name("mx-lookup-here"), workingDirectory: WorkingDirectory.inherit)}\n")
+	searched(".:{start.path}:/bin")
+	print("the same file later through an absolute entry: {ranAs(Executable.name("mx-lookup-here"), workingDirectory: there)}\n")
+	searched(".:{other.path}:/bin")
+	print("another file later through an absolute entry: {ranAs(Executable.name("mx-lookup-here"), workingDirectory: WorkingDirectory.inherit)}\n")
+	searched("/bin")
+	let asPath = Executable.path(try FilePath.from("mx-lookup-here") otherwise panic("a name is a path"))
+	print("a path of one name: {ranAs(asPath, workingDirectory: WorkingDirectory.inherit)}\n")
+	var configuration = Configuration.create(Executable.name("mx-lookup-here"), deadline: childRunDeadlineMs)
+	searched(".")
+	try configuration.run() otherwise (e) 'told'
+		let fix = e.displayReason().contains("to run that file, name it by its path (./mx-lookup-here for one in the working directory), or put an absolute directory that holds it on PATH")
+		print("the message names the fix: {fix}\n")
+	end 'told'
+	try File.delete(here) otherwise panic("the file in the working directory can be removed")
+	_ = Directory.removeTree(area)
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+relative entry, for a child of another directory: refused mx-lookup-tool, found as /maxon-spec-lookup/bin/mx-lookup-tool
+dot entry: refused mx-lookup-here, found as /mx-lookup-here
+detached: refused mx-lookup-here, found as /mx-lookup-here
+streaming: refused mx-lookup-here, found as /mx-lookup-here
+built-in: foundRelativeToWorkingDirectory
+no file: executable not found: mx-lookup-absent
+empty entry: refused mx-lookup-here, found as /mx-lookup-here
+the same file later through an absolute entry: exit 13
+another file later through an absolute entry: refused mx-lookup-here, found as /mx-lookup-here
+a path of one name: exit 13
+the message names the fix: true
 ```
 
 <!-- test: subprocess-environment-names-fold-case-on-windows -->
@@ -2350,33 +2511,29 @@ name with another extension: executable not found: maxon-spec-pathext-shim.bat
 0
 ```
 
-<!-- test: subprocess-a-bare-name-is-searched-in-createprocess-order-on-windows -->
+<!-- test: subprocess-a-bare-name-is-searched-as-go-searches-it-on-windows -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-⭐⭐ **ON WINDOWS A BARE NAME IS SEARCHED IN `CreateProcessW`'s ORDER, AND THE ANSWER IS AN ABSOLUTE PATH TO
-THE FILE THAT RUNS.** `CreateProcessW` looks for a name with no path in the directory the application
-loaded from, then the working directory, the 32-bit system directory, the 16-bit system directory
-(`System` under the Windows directory), the Windows directory, and last each directory of `PATH`. The
-walk behind `Executable.name` searches the same directories in the same order, so the file it resolves is
-the file `CreateProcessW` would find, and it hands the spawn that file's absolute path, which no later
-search and no working directory can reinterpret. A name that carries a path — `sub\tool`, `.\tool`,
+⭐⭐ **ON WINDOWS A BARE NAME IS SEARCHED AS Go's `LookPath` SEARCHES IT, AND THE ANSWER IS AN ABSOLUTE PATH TO
+THE FILE THAT RUNS.** A name with no path is looked for in the current directory, unless
+`NoDefaultCurrentDirectoryInExePath` is set, and then in each directory of `PATH`, with the extensions of
+`PATHEXT`. A file found only in the current directory is refused; the same file found later through an absolute
+entry of `PATH` runs. The directory the application loaded from, the system directories and the Windows
+directory are searched only where `PATH` names them. A name that carries a path — `sub\tool`, `.\tool`,
 `\tool`, `C:\bin\tool`, `C:tool` — is searched for nowhere: it is tried only where it points, and a relative
 one points into the child's working directory, exactly as a relative `Executable.path` does.
 
-The program runs itself with a working directory and a `PATH` directory of its own. Probes that exit with
-distinct codes sit in the application directory, the working directory and the `PATH` directory, and a
-`PATH` directory probe shadows `hostname`, which lives in the system directory, and `regedit`, which lives in
-the Windows directory. Each line names the probe's exit code and whether `subprocessResolveOnPath` answered
-the absolute path of the file expected to win. A probe under `sub\` sits in the application directory, the
-working directory and the `PATH` directory, and in a second working directory the grandchild is given; named
-as `sub\…` it runs from the working directory each time. A probe in the working directory and the second one,
-named drive-relative (`C:…`, with the working directory's drive), runs from the second. The last probe sits only in the `PATH` directory and is
-named from the root of the drive, where no such file is, so it is not found. The child's environment is this process's with that
-directory at the head of `PATH` and without `NoDefaultCurrentDirectoryInExePath`, whose presence takes the
-working directory out of the search for a name with no path.
+The program runs itself with a working directory and two `PATH` directories: one of its own and, after it, the
+working directory. Probes that exit with distinct codes sit in the application directory, the working directory
+and the `PATH` directory. A probe under `sub\` sits in the application directory, the working directory and the
+`PATH` directory, and in a second working directory the grandchild is given; named as `sub\…` it runs from the
+working directory each time. A probe in the working directory and the second one, named drive-relative (`C:…`,
+with the working directory's drive), runs from the second. A probe that sits only in the `PATH` directory is
+named from the root of the drive, where no such file is, so it is not found. The last line asks for the first
+probe again with `NoDefaultCurrentDirectoryInExePath` set.
 
-Only Windows runs it: POSIX searches `PATH` alone, and `subprocess-bare-name-is-never-found-in-the-working-directory`
-pins the working directory POSIX leaves out.
+Only Windows runs it: POSIX searches `PATH` alone, and `subprocess-a-program-found-only-through-the-working-directory-is-refused`
+pins the rule of the working directory there.
 ```maxon
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
@@ -2389,14 +2546,31 @@ function writeProbe(dir FilePath, name String, code ExitCode, mutates placed Fil
 end 'writeProbe'
 
 function resolvesTo(name String, expected FilePath) returns bool
-	let resolved = String.init(__Builtins.subprocessResolveOnPath(name.cstr()))
-	return resolved.toLower() == expected.path.toLower()
+	let directory = ""
+	let answer = String.init(__Builtins.subprocessResolveOnPath(name.cstr(), directory.cstr()))
+	return answer.sliceBytes(1, endPos: answer.byteLength()).toLower() == expected.path.toLower()
 end 'resolvesTo'
 
 function makeDirectory(dir FilePath, mutates made FilePathArray)
 	try Directory.createAll(dir) otherwise panic("cannot make the directory")
 	made.push(dir.clone())
 end 'makeDirectory'
+
+function refusalOf(e MxSubprocessError) returns String
+	return match e 'kind'
+		foundRelativeToWorkingDirectory(_, path) gives "refused, in the working directory: {path.toLower().startsWith(Directory.currentPath().path.toLower())}"
+		executableNotFound or
+		spawnFailed or
+		busy or
+		ioFailed or
+		timeout or
+		treeNotEnded or
+		detachRefused or
+		inputTooLarge or
+		statusLost or
+		outputHeld gives e.displayReason()
+	end 'kind'
+end 'refusalOf'
 
 function exitOf(name String, workingDirectory WorkingDirectory) returns String
 	var config = Configuration.create(Executable.name(name.clone()), deadline: childRunDeadlineMs)
@@ -2405,32 +2579,31 @@ function exitOf(name String, workingDirectory WorkingDirectory) returns String
 	if let result = try config.run() 'ran'
 		outcome = "exit {result.exitCode()}"
 	end 'ran' else (e) 'failed'
-		outcome = e.displayReason()
+		outcome = refusalOf(e)
 	end 'failed'
 	return outcome
 end 'exitOf'
 
 function report(pathDir FilePath) returns ExitCode
-	let appDir = try (try Process.executablePath() otherwise return 2).parent() otherwise return 2
 	let workingDir = Directory.currentPath()
-	let windowsDir = try FilePath.from(try Process.environmentVariable("SystemRoot") otherwise return 3) otherwise return 3
-	let systemDir = windowsDir.join("System32")
 	let inherited = WorkingDirectory.inherit
-	print("first: {exitOf("maxon-spec-order-first", workingDirectory: inherited)}, application directory: {resolvesTo("maxon-spec-order-first", expected: appDir.join("maxon-spec-order-first.cmd"))}\n")
-	print("second: {exitOf("maxon-spec-order-second", workingDirectory: inherited)}, working directory: {resolvesTo("maxon-spec-order-second", expected: workingDir.join("maxon-spec-order-second.cmd"))}\n")
-	print("hostname: {exitOf("hostname", workingDirectory: inherited)}, system directory: {resolvesTo("hostname", expected: systemDir.join("hostname.exe"))}\n")
-	print("regedit: windows directory: {resolvesTo("regedit", expected: windowsDir.join("regedit.exe"))}\n")
+	print("first: {exitOf("maxon-spec-order-first", workingDirectory: inherited)}\n")
+	print("second: {exitOf("maxon-spec-order-second", workingDirectory: inherited)}\n")
 	print("third: {exitOf("maxon-spec-order-third", workingDirectory: inherited)}, PATH directory: {resolvesTo("maxon-spec-order-third", expected: pathDir.join("maxon-spec-order-third.cmd"))}\n")
+	print("same: {exitOf("maxon-spec-order-same", workingDirectory: inherited)}, working directory: {resolvesTo("maxon-spec-order-same", expected: workingDir.join("maxon-spec-order-same.cmd"))}\n")
+	print("hostname: {exitOf("hostname", workingDirectory: inherited)}, PATH directory: {resolvesTo("hostname", expected: pathDir.join("hostname.cmd"))}\n")
 	print("relative: {exitOf("sub\\maxon-spec-order-relative", workingDirectory: inherited)}, working directory: {resolvesTo("sub\\maxon-spec-order-relative", expected: workingDir.join("sub").join("maxon-spec-order-relative.cmd"))}\n")
 	print("relative in a given working directory: {exitOf("sub\\maxon-spec-order-relative", workingDirectory: WorkingDirectory.at(workingDir.join("elsewhere")))}\n")
 	let parts = workingDir.path.split(":")
 	let drive = (try parts.get(0) otherwise return 2).clone()
 	print("drive-relative in a given working directory: {exitOf("{drive}:maxon-spec-order-drive", workingDirectory: WorkingDirectory.at(workingDir.join("elsewhere")))}\n")
 	print("rooted: {exitOf("\\maxon-spec-order-rooted", workingDirectory: inherited)}\n")
+	try Process.setEnvironmentVariable("NoDefaultCurrentDirectoryInExePath", value: "1") otherwise return 3
+	print("first without the working directory: {exitOf("maxon-spec-order-first", workingDirectory: inherited)}, PATH directory: {resolvesTo("maxon-spec-order-first", expected: pathDir.join("maxon-spec-order-first.cmd"))}\n")
 	return 0
 end 'report'
 
-function childEnvironment(pathDir FilePath) returns Environment
+function childEnvironment(pathDir FilePath, workingDir FilePath) returns Environment
 	let entries = try Process.currentEnvironmentEntries() otherwise panic("this process's environment is readable")
 	let pathKey = Process.envNameKey("PATH")
 	let noCwdSearchKey = Process.envNameKey("NoDefaultCurrentDirectoryInExePath")
@@ -2439,7 +2612,7 @@ function childEnvironment(pathDir FilePath) returns Environment
 		let name = Process.envEntryName(entry)
 		let key = Process.envNameKey(name)
 		if key == pathKey 'path'
-			vars.upsert(name, value: "{pathDir.path};{Process.envEntryValue(entry)}")
+			vars.upsert(name, value: "{pathDir.path};{workingDir.path};{Process.envEntryValue(entry)}")
 		end 'path' else if key != noCwdSearchKey 'kept'
 			vars.upsert(name, value: Process.envEntryValue(entry))
 		end 'kept'
@@ -2471,13 +2644,11 @@ function main() returns ExitCode
 	writeProbe(workingDir.join("sub"), name: "maxon-spec-order-relative", code: 66, placed: placed)
 	writeProbe(pathDir.join("sub"), name: "maxon-spec-order-relative", code: 67, placed: placed)
 	writeProbe(elsewhere.join("sub"), name: "maxon-spec-order-relative", code: 77, placed: placed)
-	writeProbe(appDir, name: "maxon-spec-order-first", code: 11, placed: placed)
+	writeProbe(appDir, name: "maxon-spec-order-second", code: 21, placed: placed)
 	writeProbe(workingDir, name: "maxon-spec-order-first", code: 12, placed: placed)
 	writeProbe(pathDir, name: "maxon-spec-order-first", code: 13, placed: placed)
-	writeProbe(workingDir, name: "maxon-spec-order-second", code: 22, placed: placed)
-	writeProbe(pathDir, name: "maxon-spec-order-second", code: 23, placed: placed)
-	writeProbe(pathDir, name: "hostname", code: 44, placed: placed)
-	writeProbe(pathDir, name: "regedit", code: 45, placed: placed)
+	writeProbe(workingDir, name: "maxon-spec-order-same", code: 44, placed: placed)
+	writeProbe(pathDir, name: "hostname", code: 45, placed: placed)
 	writeProbe(pathDir, name: "maxon-spec-order-rooted", code: 55, placed: placed)
 	writeProbe(workingDir, name: "maxon-spec-order-drive", code: 88, placed: placed)
 	writeProbe(elsewhere, name: "maxon-spec-order-drive", code: 99, placed: placed)
@@ -2486,8 +2657,8 @@ function main() returns ExitCode
 	var argv = StringArray.create(0)
 	argv.push(pathDir.path.clone())
 	config.arguments = argv
-	config.workingDirectory = WorkingDirectory.at(workingDir)
-	config.environment = childEnvironment(pathDir)
+	config.workingDirectory = WorkingDirectory.at(workingDir.clone())
+	config.environment = childEnvironment(pathDir, workingDir: workingDir)
 	let result = try config.run() otherwise return 5
 	for probe in placed 'each'
 		try File.delete(probe) otherwise return 6
@@ -2501,26 +2672,24 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-first: exit 11, application directory: true
-second: exit 22, working directory: true
-hostname: exit 0, system directory: true
-regedit: windows directory: true
+first: refused, in the working directory: true
+second: executable not found: maxon-spec-order-second
 third: exit 33, PATH directory: true
+same: exit 44, working directory: true
+hostname: exit 45, PATH directory: true
 relative: exit 66, working directory: true
 relative in a given working directory: exit 77
 drive-relative in a given working directory: exit 99
 rooted: executable not found: \maxon-spec-order-rooted
+first without the working directory: exit 13, PATH directory: true
 ```
 ```exitcode
 0
 ```
 
 <!-- test: subprocess-not-found -->
-⭐ **A MISSING BINARY IS `executableNotFound` ON EVERY OS.** POSIX's spawn searches nothing, so a bare name
-the `PATH` walk misses is known not to exist before any spawn. Windows cannot know that from the walk —
-`CreateProcessW` searches further — so it learns it from the OS error code the spawn leaves behind
-(`__Builtins.subprocessLastErrorCode`), and a file-not-found code is the same `executableNotFound` rather
-than a generic `spawnFailed`.
+⭐ **A MISSING BINARY IS `executableNotFound` ON EVERY OS.** The runtime's lookup is the only search, so a bare
+name that it misses is known not to exist before any spawn.
 ```maxon
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
@@ -2531,6 +2700,7 @@ function main() returns ExitCode
 	try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise (e) 'handler'
 		match e 'kind'
 			executableNotFound then sawNotFound = true
+			foundRelativeToWorkingDirectory then sawNotFound = true
 			spawnFailed or
 			busy or
 			timeout or
@@ -2569,6 +2739,7 @@ function main() returns ExitCode
 	try MxSubprocess.run(Executable.path(missing), arguments: StringArray.create(0), deadline: childRunDeadlineMs) otherwise (e) 'handler'
 		match e 'kind'
 			executableNotFound then sawNotFound = true
+			foundRelativeToWorkingDirectory then sawNotFound = true
 			spawnFailed or
 			busy or
 			timeout or
@@ -2605,6 +2776,7 @@ function verdictOf(config Configuration) returns String
 			busy then verdict = "busy"
 			spawnFailed(reason) then verdict = "spawnFailed: {reason}"
 			executableNotFound or
+			foundRelativeToWorkingDirectory or
 			timeout or
 			ioFailed or
 			inputTooLarge or
@@ -2662,9 +2834,7 @@ as the operating system answers
 ⭐ **A STANDARD STREAM THAT CANNOT BE OPENED IS `spawnFailed`, NOT `executableNotFound`, ON EVERY OS.** The
 spawn opens a `file` redirect before it launches anything, and a missing file fails with the same
 file-not-found code a missing executable does, so only the runtime can say which step failed. The
-executable here is one the spawn really finds — the control line proves it runs — and on Windows it is one
-`CreateProcessW` finds in the application's own directory, where the `PATH` walk never looks, so no check of
-the executable's file can stand in for the runtime's answer.
+executable here is one the spawn really finds — the control line proves it runs.
 ```maxon
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
@@ -2673,6 +2843,7 @@ function verdictOf(config Configuration) returns String
 	try config.run() otherwise (e) 'handler'
 		match e 'kind'
 			executableNotFound then verdict = "executableNotFound"
+			foundRelativeToWorkingDirectory then verdict = "foundRelativeToWorkingDirectory"
 			spawnFailed then verdict = "spawnFailed"
 			timeout or
 			busy or
@@ -2689,12 +2860,7 @@ end 'verdictOf'
 
 function main() returns ExitCode
 	#if os(Windows)
-		let systemTool = try FilePath.from("C:\\Windows\\System32\\hostname.exe") otherwise panic("a literal path is well formed")
-		let appDir = try (try Process.executablePath() otherwise panic("the running program has a path")).parent() otherwise panic("an executable's path has a directory")
-		let tool = appDir.join("maxon-spec-app-dir-tool.exe")
-		let image = try File.readBinary(systemTool) otherwise panic("hostname.exe is readable")
-		try File.writeBinary(tool, content: image) otherwise panic("the application directory is writable")
-		let exe = Executable.name("maxon-spec-app-dir-tool")
+		let exe = Executable.name("hostname")
 	#else
 		let exe = Executable.name("sh")
 	#endif
@@ -2705,9 +2871,6 @@ function main() returns ExitCode
 	var missingStdoutDir = Configuration.create(exe, deadline: childRunDeadlineMs)
 	missingStdoutDir.standardOutput = OutputDestination.file(Directory.currentPath().join("maxon-spec-no-such-dir-xyzzy").join("out.txt"))
 	print("control={verdictOf(control)} stdin={verdictOf(missingStdin)} stdout={verdictOf(missingStdoutDir)}\n")
-	#if os(Windows)
-		try File.delete(tool) otherwise panic("the copied tool can be removed")
-	#endif
 	return 0
 end 'main'
 ```
@@ -2720,10 +2883,9 @@ control=ran stdin=spawnFailed stdout=spawnFailed
 
 <!-- test: subprocess-a-relative-executable-resolves-against-the-working-directory -->
 ⭐ **A RELATIVE `Executable.path` IS RELATIVE TO THE CHILD'S `workingDirectory` ON EVERY OS.** Hosts
-disagree on whether a launch path is read before or after the child enters its directory —
-`CreateProcessW` and macOS 15's `posix_spawn` read it first, against the PARENT's directory — so the
-library launches the path joined onto the working directory made absolute, which reads the same either
-way. A file that is only in the parent's directory is `executableNotFound` everywhere, and a RELATIVE
+disagree on whether a launch path is read before or after the child enters its directory
+(`CreateProcessW` reads it first, against the PARENT's directory), so the runtime's lookup joins it onto the
+working directory made absolute, which reads the same either way. A file that is only in the parent's directory is `executableNotFound` everywhere, and a RELATIVE
 working directory is anchored once, to the parent's directory, rather than applied twice by a child that
 has already entered it. An `Executable.name` that carries a directory part names a place rather than
 something to search for, so it is resolved exactly as the same relative `Executable.path` is, and the second
@@ -2738,6 +2900,7 @@ function verdictOf(executable Executable, workingDirectory FilePath) returns Str
 	try config.run() otherwise (e) 'handler'
 		match e 'kind'
 			executableNotFound then verdict = "executableNotFound"
+			foundRelativeToWorkingDirectory then verdict = "foundRelativeToWorkingDirectory"
 			spawnFailed then verdict = "spawnFailed"
 			timeout or
 			busy or
@@ -2828,6 +2991,7 @@ function main() returns ExitCode
 	try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(Directory.currentPath().join("maxon-spec-no-such-working-directory-xyzzy")), deadline: childRunDeadlineMs) otherwise (e) 'handler'
 		match e 'kind'
 			executableNotFound then verdict = "executableNotFound"
+			foundRelativeToWorkingDirectory then verdict = "foundRelativeToWorkingDirectory"
 			spawnFailed then verdict = "spawnFailed"
 			timeout or
 			busy or
@@ -4199,6 +4363,7 @@ function secondTakeIsRefused(mutates child StreamingSubprocess) returns bool
 		return match e 'why'
 			ioFailed gives true
 			executableNotFound or
+			foundRelativeToWorkingDirectory or
 			spawnFailed or
 			busy or
 			timeout or
