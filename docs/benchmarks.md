@@ -129,6 +129,7 @@ and against Go. Run it from the repository's root (`--root=<dir>` names another)
 |---|---|---|
 | `hash` | the stdlib's seeded hash and SHA-256, each Maxon arm once for each hash tier | [bench/hash/README.md](../bench/hash/README.md) |
 | `aes` | the stdlib's AES and AES-GCM on one lane: x64, arm64 (on the shared Mac from an x64 host) or wasm | [bench/aes/README.md](../bench/aes/README.md) |
+| `maparms` | the library's generic `Map` against hand-specialised copies of it and Go's map | [bench/maparms/README.md](../bench/maparms/README.md) |
 | `fannkuch` | `examples/fannkuch-redux.maxon` against the C reference, built with clang | [bench/fannkuch/README.md](../bench/fannkuch/README.md) |
 | `binary-trees` | `examples/binary-trees.maxon`, one compiler against another | below |
 | `tidy` | nothing: `benchrun tidy <out-dir>... [--keep-refs=8]` marks output directories and prunes their ref compilers | below |
@@ -143,6 +144,8 @@ and against Go. Run it from the repository's root (`--root=<dir>` names another)
 | `--ref=<commit>` | a compiler built from that commit as an arm, repeatable |
 | `--no-slot` | leave out `slot`, the compiler in `maxon-bin/.maxon` |
 | `--keep-refs=<n>` | ref compilers kept in the output directory, this run's included (default 8) |
+
+`maparms` takes none of these flags: its arms are variants of one program, built by the compiler in `maxon-bin/.maxon`.
 
 The ref arms run first, so that an A/B's control is the first arm. Two arms may not share a label, in any case of its
 letters. A ref's compiler is built in a worktree of its commit by the commit's own `tools/scripts/build-from-seed.sh`,
@@ -170,7 +173,8 @@ default, and `--json` writes `last-run.json` there.
 Every run of every arm, warmups too, must end as it should; a Maxon arm is built with `--count-allocations`, so a run
 that leaves something live is a `LEAK`. Where a bench program prints rows, every arm must print every workload with the
 same iteration counts and digest, and a time under 1000 ticks of its arm's clock is refused. The runs are interleaved,
-every other round in reverse. No figure is reported of a run that did not verify.
+every other round in reverse. No figure is reported of a run that did not verify. `maparms`, whose arms run two programs,
+says in its README which rows each arm must print.
 
 A harness exits 0 whatever it measured, 1 for a failed verification, 2 for a failed build and 3 for a command line or
 an output directory that cannot support the run. Where the peer (Go, clang) is not installed, the harness measures what

@@ -21,24 +21,12 @@ function pathFlag(flags Flags, name String, fallback FilePath) returns FilePath 
 	end 'flag'
 end 'pathFlag'
 
-// HarnessPlace is where a harness's run takes place: the repository it measures from and its output directory.
-type HarnessPlace
-	var root as FilePath
-	var checkout as harness.Checkout
-	var outDir as FilePath
-
-	static function make(root FilePath, consumes checkout harness.Checkout, outDir FilePath) returns Self
-		return Self{root: root.clone(), checkout: checkout, outDir: outDir.clone()}
-	end 'make'
-end 'HarnessPlace'
-
-// harnessPlace refuses a line that the verb does not take and reads where it runs: --root, else the working directory, and
-// --out-dir, else the verb's own directory below the root.
-function harnessPlace(flags Flags, own StringArray, outDir String, stop Stop) returns HarnessPlace throws Failure
-	try requireHarnessLine(flags, own: own)
-	let root = try absolute(flags.value("root", fallback: "."))
-	let out = try pathFlag(flags, name: "out-dir", fallback: root.join(outDir))
-	return HarnessPlace.make(root, checkout: harness.Checkout.at(root, runEnd: Option.some(stop.runEnd())), outDir: out)
+// harnessPlace is where a harness's run takes place: the repository it measures from, --root or else the working
+// directory, and the directory it builds into, --out-dir or else `ownOutDir` below that repository.
+function harnessPlace(flags Flags, ownOutDir String, stop Stop) returns (harness.Checkout, FilePath) throws Failure
+	let checkout = harness.Checkout.at(try absolute(flags.value("root", fallback: ".")), runEnd: Option.some(stop.runEnd()))
+	let outDir = try pathFlag(flags, name: "out-dir", fallback: checkout.root.join(ownOutDir))
+	return (checkout, outDir)
 end 'harnessPlace'
 
 // armOptionsOf are the arms' flags of the line; warmup is the verb's number of warmups where the line gives none.
