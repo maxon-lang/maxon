@@ -225,6 +225,8 @@
 
 		let ProcFieldSeparator = " "
 
+		let NoThreadPointer = 0
+
 		enum SeizeOutcome
 			held
 			gone
@@ -969,8 +971,8 @@
 			return SampleWindowBytes
 		end 'readLimit'
 
-		/// The base the held thread's runtime keys its thread-local slots from: its TEB on Windows, and its pthread's TSD
-		/// on macOS. None where the system reports none, and on Linux.
+		/// The base the held thread's runtime keys its thread-local slots from: its TEB on Windows, its pthread's TSD on
+		/// macOS, and its thread pointer on Linux. None where the system reports none, or the thread has not set one yet.
 		public function base(held HeldThread) returns core.Option with debuggee.RegisterWord throws SamplerError
 			try self.requireHold(held)
 			#if os(Windows) and arch(x64)
@@ -987,7 +989,9 @@
 				return core.Option.some(tsd)
 			#endif
 			#if os(Linux)
-				return core.Option.none
+				let pointer = try self.trace.threadPointer(try held.thread.rawHandle() as debuggee.DebuggeeThreadId otherwise panic("out of range")) otherwise return core.Option.none
+				if pointer == NoThreadPointer then return core.Option.none
+				return core.Option.some(pointer)
 			#endif
 		end 'base'
 

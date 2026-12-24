@@ -25,25 +25,37 @@
 		return Option.none
 	end 'deliveryStop'
 
-	// stopOnceAt runs to offset, the code of name, and leaves no breakpoint there.
-	function stopOnceAt(mutates engine DebugEngine with H, offset Count, name String) uses H returns Option with String where H implements DebugHost
+	// stopOnceAt runs to offset, the code of name, for the nth time from here, and leaves no breakpoint there.
+	function stopOnceAt(mutates engine DebugEngine with H, offset Count, name String, nth Count = 1) uses H returns Option with String where H implements DebugHost
 		if not engine.armBreakpoint(offset, owner: BreakOwner.console, condition: Option.none, hides: 0) then return Option.some("cannot hold {name}")
-		let reached = deliveryStop(engine, offset: offset)
-		if reached.isSome() then return reached
+		for _ in 0 upto nth 'stops'
+			let reached = deliveryStop(engine, offset: offset)
+			if reached.isSome() then return reached
+		end 'stops'
 		engine.clearBreakpoint(offset, owner: BreakOwner.console)
 		return Option.none
 	end 'stopOnceAt'
 
-	function reachSpin(mutates engine DebugEngine with H, entry Count, spin Count) uses H returns Option with String where H implements DebugHost
+	// reachFrom is stopOnceAt from the program's start.
+	function reachFrom(mutates engine DebugEngine with H, entry Count, offset Count, name String, nth Count = 1) uses H returns Option with String where H implements DebugHost
 		match consumes engine.waitLoader(entry) 'loader'
 			parked then break
 			refused(reason) then return Option.some(reason)
 		end 'loader'
-		return stopOnceAt(engine, offset: spin, name: "spin")
-	end 'reachSpin'
+		return stopOnceAt(engine, offset: offset, name: name, nth: nth)
+	end 'reachFrom'
+
+	function launchedEngine(program ProgramLaunch, consumes reader mxdbg.MxdbgReader) returns DebugEngine with PtraceHost
+		let guards = StackGuards.read(reader).unwrap()
+		let textRva = FrameWalk.textRvaOf(reader)
+		return match consumes PtraceHost.launch(program, output: ProgramOutput.events, ring: Option.none, guards: guards) 'launch'
+			refused(reason) gives panic("{reason}")
+			launched(host) gives DebugEngine.make(host, reader: reader, textRva: textRva, budgetMs: deliveryBudgetMs)
+		end 'launch'
+	end 'launchedEngine'
 
 	function pauseInHandler(mutates engine DebugEngine with PtraceHost, entry Count, spin Count, handler Count) returns Option with String
-		let reached = reachSpin(engine, entry: entry, spin: spin)
+		let reached = reachFrom(engine, entry: entry, offset: spin, name: "spin")
 		if reached.isSome() then return reached
 		let thread = engine.thread
 		// Queue delivery to the stopped thread so its first resumed instruction enters the handler with spin below it.
@@ -69,19 +81,14 @@
 		let entry = codeEntryOf(program.executable, textRva: text).unwrap()
 		let spin = deliveryTarget(reader, name: "export::spin")
 		let handler = deliveryTarget(reader, name: ir.rtSymbol(ir.Rt.rtPreemptHandler))
-		let guards = StackGuards.read(reader).unwrap()
-		var engine as DebugEngine with PtraceHost
-		match consumes PtraceHost.launch(program, output: ProgramOutput.events, ring: Option.none, guards: guards) 'launch'
-			refused(reason) then return Option.some(reason)
-			launched(host) then engine = DebugEngine.make(host, reader: reader, textRva: text, budgetMs: deliveryBudgetMs)
-		end 'launch'
+		var engine = launchedEngine(program, reader: reader)
 		let result = pauseInHandler(engine, entry: entry, spin: spin, handler: handler)
 		engine.terminate()
 		return result
 	end 'traceDelivery'
 
 	function checkSuspension(mutates engine DebugEngine with WindowsHost, entry Count, spin Count, finding Count) returns Option with String
-		let reached = reachSpin(engine, entry: entry, spin: spin)
+		let reached = reachFrom(engine, entry: entry, offset: spin, name: "spin")
 		if reached.isSome() then return reached
 		let worker = engine.thread
 		// At stopFinding the monitor has saved the suspended worker's flags and may write them back before it resumes it.
@@ -128,31 +135,59 @@
 		return result
 	end 'traceSuspension'
 
+	// BuiltProgram is a program that the compiler under test built in a directory of its own, which discard deletes, and its code as
+	// its file holds it.
+	type BuiltProgram
+		var dir as FilePath
+		var exe as FilePath
+		var code as ImageCode
+
+		static function build(label String, source String, options StringArray) returns BuiltProgram
+			let scratch = try TestScratch.outsideCheckout() otherwise panic("no scratch for {label}")
+			let dir = scratch.join(label)
+			try Directory.createAll(dir.clone()) otherwise panic("cannot create {dir.path}")
+			let file = dir.join("motion.maxon")
+			let name = "motion{ast.executableSuffix(ast.Target.host().system)}"
+			let exe = dir.join(name.clone())
+			try File.writeText(file.clone(), content: source.clone()) otherwise panic("cannot write {file.path}")
+			let compiler = try TestCompiler.path() otherwise panic("no compiler for {label}")
+			var arguments = ["build", file.path.clone(), "--output={exe.path}"]
+			for option in options 'options'
+				arguments.push(option.clone())
+			end 'options'
+			let built = try Subprocess.run(Executable.path(compiler), arguments: arguments, deadline: buildDeadlineMs) otherwise panic("cannot run the compiler")
+			if built.exitCode() != 0 then panic("cannot build {label}: {built.stderr}")
+			let sidecar = try File.readBinary(dir.join("{name}.mxdbg")) otherwise panic("cannot read the sidecar")
+			let reader = match consumes mxdbg.MxdbgReader.parse(sidecar) 'parsed'
+				read(parsed) gives parsed
+				refused(reason) gives panic("{reason}")
+			end 'parsed'
+			let image = try File.readBinary(exe.clone()) otherwise panic("cannot read {exe.path}")
+			let bytes = reader.figureCountNamed(mxdbg.ImageTextBytesFigureName).unwrap()
+			let at = imagePlacesOf(image).unwrap().fileOffsetOf(FrameWalk.textRvaOf(reader), count: bytes).unwrap()
+			let text = (try image.slice(at, endIndex: plus(at, by: bytes)) otherwise panic("the code lies past the file")).toArray()
+			return BuiltProgram{dir: dir, exe: exe, code: ImageCode.of(reader, text: text)}
+		end 'build'
+
+		function reader() returns mxdbg.MxdbgReader
+			return code.reader.clone()
+		end 'reader'
+
+		function discard()
+			if Directory.removeTree(dir.clone()).count() > 0 then panic("cannot clean {dir.path}")
+		end 'discard'
+	end 'BuiltProgram'
+
 	function tracePreemption()
-		let scratch = try TestScratch.outsideCheckout() otherwise panic("no scratch for signal delivery")
-		let dir = scratch.join("signal-delivery")
-		try Directory.createAll(dir.clone()) otherwise panic("cannot create {dir.path}")
-		let source = dir.join("motion.maxon")
+		let built = BuiltProgram.build("signal-delivery", source: deliverySource, options: StringArray.create(0))
 		let system = ast.Target.host().system
-		let name = "motion{ast.executableSuffix(system)}"
-		let exe = dir.join(name.clone())
-		try File.writeText(source.clone(), content: deliverySource.clone()) otherwise panic("cannot write {source.path}")
-		let compiler = try TestCompiler.path() otherwise panic("no compiler for signal delivery")
-		let built = try Subprocess.run(Executable.path(compiler), arguments: ["build", source.path.clone(), "--output={exe.path}"], deadline: buildDeadlineMs) otherwise panic("cannot run the compiler")
-		if built.exitCode() != 0 then panic("cannot build spin: {built.stderr}")
-		let sidecar = try File.readText(dir.join("{name}.mxdbg")) otherwise panic("cannot read the sidecar")
-		let reader = match consumes mxdbg.MxdbgReader.parse(sidecar.toByteArray()) 'parsed'
-			read(parsed) gives parsed
-			refused(reason) gives panic("{reason}")
-		end 'parsed'
-		var program = ProgramLaunch.make(exe.path.clone(), arguments: StringArray.create(0))
+		var program = ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0))
 		if system == ast.TargetSystem.windows and program.assign("MAXON_PREEMPT=on").isSome() then panic("cannot enable preemption")
 		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
-		let result = traceSuspension(program, reader: reader) if system == ast.TargetSystem.windows else traceDelivery(program, reader: reader)
+		let result = traceSuspension(program, reader: built.reader()) if system == ast.TargetSystem.windows else traceDelivery(program, reader: built.reader())
 		Scheduler.unpinFromMachine()
-		let stuck = Directory.removeTree(dir)
+		built.discard()
 		if result.isSome() then panic("{result.unwrap()}")
-		if stuck.count() > 0 then panic("cannot clean the signal delivery directory")
 	end 'tracePreemption'
 
 	test 'a Windows step leaves the monitor free to resume the suspended thread'

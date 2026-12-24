@@ -8854,7 +8854,8 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   switch record it goes on from (the context's `contextSwitchToOffset`), a walk takes that record's frame pointer, and the word at
   the stack pointer as the return address. Everywhere else in it the registers are of one stack. Two walkers apply the rule, from
   the same rows of `abi.tsv`: the runtime's (`switchedOnto`, `runtime/trace.maxon`) and the debugger's (`onOneStack`,
-  `maxon-bin/debugger/walk.maxon`).
+  `maxon-bin/debugger/walk.maxon`), which reaches the context through the thread's base: a debug host's `threadBase`, and for the
+  profile the sampler's `SampledProcess.base`, which answers on every system. `switches.maxtest` walks from every instruction of it.
 - **The green thread that the listing's own thread is off.** A thread that names a green thread while it stands on its own stack is
   in the switch or beside it, so that green thread is listed from its switch record, as a parked one is (`dumpThreads`). Where
   another thread names it too, that one runs it, and the line says so. Where the

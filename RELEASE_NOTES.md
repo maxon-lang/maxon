@@ -619,6 +619,10 @@ release's version as its heading when the release is cut.
   system ties to the thread ends with it: on Linux a process that it traces, on Windows one that it debugs.
   Fix: call `Scheduler.unpinFromMachine()` for each pin before the green thread finishes, where its thread is to live on.
 
+- On Linux, `SampledProcess.base(held)` gives the held thread's thread pointer (x64's `fs_base`, arm64's `tpidr_el0`), as it gives the
+  TEB on Windows and the TSD on macOS. 0.7.0 always gave none.
+  Fix: a sampler that took none as the sign of a Linux process asks for the target with `#if os(Linux)`.
+
 ### Added
 
 - **`async f(x)` starts whatever `f(x)` calls**: a method of a value, a closure or another function value, a call through an interface,

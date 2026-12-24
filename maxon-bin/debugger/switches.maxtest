@@ -1,0 +1,332 @@
+#if not os(Wasi)
+	// Main is the program's one green thread, so its switches come in one order: onto main before it has run, off main as it sleeps, and
+	// onto main again.
+	let switchingSource = "function main() returns ExitCode\n\twhile true 'naps'\n\t\tsleep(1)\n\tend 'naps'\n\treturn 0\nend 'main'\n"
+
+	let oneProcessor = "MAXON_MAX_PROCS=1"
+
+	let switchCaller = "runtime::switchStacks"
+
+	// threadCalls and greenCalls end a walk of the first thread's own stack and of main's once it has run, and unrunCalls is the whole
+	// walk of main's before it has.
+	let threadCalls = " rt.runMain rt.entry"
+
+	let greenCalls = " runtime::greenMain rt.greenStart"
+
+	let unrunCalls = "rt.stackSwitch rt.greenStart"
+
+	// How far the calls of the switch move the stack pointer on one stack: far less than two stacks lie apart.
+	let switchDepthBytes = 256 as Count
+
+	// StackWalk is a walk's functions, the innermost first, and the stack pointer of its outermost frame, which tells the stack.
+	type StackWalk
+		var names as String
+		var identity as Count
+
+		static function of(reader mxdbg.MxdbgReader, frames PhysicalFrames, textBase Count) returns StackWalk
+			return StackWalk{names: walkedNames(reader, frames: frames, textBase: textBase), identity: table.itemAt(frames, at: table.predecessor(frames.count())).sp}
+		end 'of'
+
+		function text() returns String
+			return "'{names}' of the stack {hexWord(identity)}"
+		end 'text'
+	end 'StackWalk'
+
+	// SwitchPlace is an instruction that a program was stopped at on its way through a switch, and what the debugger's own walk, which
+	// has the thread's base from its host, finds there.
+	type SwitchPlace
+		var pc as Count
+		var switched as bool
+		var walk as StackWalk
+
+		static function make(pc Count, switched bool, consumes walk StackWalk) returns SwitchPlace
+			return SwitchPlace{pc: pc, switched: switched, walk: walk}
+		end 'make'
+	end 'SwitchPlace'
+
+	function functionNameAt(reader mxdbg.MxdbgReader, offset Count) returns String
+		return match consumes reader.functionAt(offset) 'f'
+			some(f) gives reader.nameOf(reader.funcs, i: f).clone()
+			none gives ""
+		end 'f'
+	end 'functionNameAt'
+
+	// stepOne steps a thread one instruction with every other thread stopped. A signal that the monitor sent it stops it before the
+	// instruction, and is dropped.
+	function stepOne(trace ProcessTrace, thread DebuggeeThreadId)
+		var landed = false
+		while not landed 'signals'
+			if not trace.resume(thread, signal: signalWord(0), stepping: true) then panic("a thread in the switch does not step")
+			landed = stopSignalAfterStep(trace, thread: thread) == signalOf(trapSignalName)
+		end 'signals'
+	end 'stepOne'
+
+	// stopSignalAfterStep asks for the stop without waiting in the system, whose wait sleeps far longer than a step takes.
+	function stopSignalAfterStep(trace ProcessTrace, thread DebuggeeThreadId) returns DebuggeeSignal
+		let started = Clock.nowMs()
+		while Clock.remainingMs(started, deadlineMs: deliveryBudgetMs as DurationMs) > 0 'asks'
+			match trace.wait(0, target: TraceWaitTarget.thread(thread)) 'report'
+				stopped(_, signal, _) then return signal
+				nothing then break
+				exited or
+				killed then panic("the program ended in the switch")
+			end 'report'
+		end 'asks'
+		panic("a step of the switch did not land")
+	end 'stopSignalAfterStep'
+
+	// switchPlace takes the program to its nth switch and as many instructions into it as steps says, from the first of the function
+	// that calls rt.stackSwitch; none where they leave that function.
+	function switchPlace(mutates engine DebugEngine with PtraceHost, entry Count, caller Count, nth Count, steps Count) returns Option with SwitchPlace
+		let missed = reachFrom(engine, entry: entry, offset: caller, name: switchCaller, nth: nth)
+		if missed.isSome() then panic("{missed.unwrap()}")
+		let thread = engine.thread
+		let left = engine.host.registers(thread).unwrap().stackPointer()
+		for _ in 0 upto steps 'steps'
+			stepOne(engine.host.trace, thread: thread as DebuggeeThreadId)
+		end 'steps'
+		let registers = engine.host.registers(thread).unwrap()
+		let textBase = engine.frameWalk.textBase
+		let name = functionNameAt(engine.reader, offset: minus(registers.pc, by: textBase))
+		if name != switchCaller and name != ir.rtSymbol(ir.Rt.rtStackSwitch) then return Option.none
+		let sp = registers.stackPointer()
+		let switched = sp > left or minus(left, by: sp) > switchDepthBytes
+		return Option.some(SwitchPlace.make(registers.pc, switched: switched, walk: StackWalk.of(engine.reader, frames: engine.stoppedFrames(), textBase: textBase)))
+	end 'switchPlace'
+
+	// leaveStopped lets the program go with every thread stopped where it stands: a SIGSTOP that waits for a thread is taken before the
+	// thread runs an instruction.
+	function leaveStopped(mutates engine DebugEngine with PtraceHost)
+		for thread in engine.host.threadList() 'threads'
+			if not engine.host.trace.signalThread(engine.host.processId as DebuggeeProcessId, thread: thread as DebuggeeThreadId, signal: signalOf(stopSignalName)) then panic("cannot stop thread {thread}")
+		end 'threads'
+		engine.host.holdThreads(Option.none)
+		if not engine.host.detach() then panic("the debugger did not let the program go")
+		engine.state = ProgramState.detached
+	end 'leaveStopped'
+
+	// sampledWalk is what the profile's sampler finds of a thread that stands at pc, by the walk it charges a sample to.
+	function sampledWalk(built BuiltProgram, pid Count, thread Count, textBase Count, pc Count) returns StackWalk
+		let reader = built.reader()
+		let process = try SampledProcess.open(try pid as Pid otherwise panic("a process id past its range")) otherwise (e) 'open'
+			panic("cannot sample the program: {e.name}")
+		end 'open'
+		let walk = FrameWalk.of(reader, imageBase: reader.imageBase(), textRva: FrameWalk.textRvaOf(reader))
+		var sampler = ProcessSampler.over(process, code: built.code.clone(), walk: walk, exitHold: false, deadline: RunDeadline.from(Clock.nowMs(), timeoutMs: deliveryBudgetMs as DurationMs))
+		_ = sampler.listed()
+		match consumes sampler.hold(thread) 'hold'
+			held then break
+			gone or
+			waiting or
+			unreadable then panic("the sampler did not hold the stopped thread")
+		end 'hold'
+		let walked = sampler.walked(thread)
+		sampler.resume(thread)
+		sampler.close()
+		if walked.pc != pc then panic("the sampler found the thread at {hexWord(walked.pc)}, not where the debugger left it, {hexWord(pc)}")
+		return StackWalk.of(reader, frames: walked.physical, textBase: textBase)
+	end 'sampledWalk'
+
+	// sampledSwitch samples a program at one instruction of its nth switch, in a run of its own, and is the place, none past the switch.
+	// A walk that differs from the debugger's joins wrong.
+	function sampledSwitch(built BuiltProgram, caller Count, nth Count, steps Count, mutates wrong StringArray) returns Option with SwitchPlace
+		let reader = built.reader()
+		let textRva = FrameWalk.textRvaOf(reader)
+		var program = ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0))
+		if program.assign(oneProcessor).isSome() then panic("cannot set {oneProcessor}")
+		var engine = launchedEngine(program, reader: reader)
+		let stood = switchPlace(engine, entry: codeEntryOf(built.exe.path, textRva: textRva).unwrap(), caller: caller, nth: nth, steps: steps)
+		if stood.isSome() 'stood'
+			let place = stood.clone().unwrap()
+			let thread = engine.thread
+			leaveStopped(engine)
+			let sampled = sampledWalk(built, pid: engine.host.processId, thread: thread, textBase: engine.frameWalk.textBase, pc: place.pc)
+			if sampled.names != place.walk.names or sampled.identity != place.walk.identity then wrong.push("switch {nth}, {steps} instructions in, at {hexWord(place.pc)}: {sampled.text()}, not {place.walk.text()}")
+		end 'stood'
+		engine.terminate()
+		return stood
+	end 'sampledSwitch'
+
+	// endsAStack is whether a walk is of the stack that calls ends, whole.
+	function endsAStack(names String, calls String) returns bool
+		return names == calls or " {names}".endsWith(calls)
+	end 'endsAStack'
+
+	// sampleSwitch samples every instruction of the nth switch, which goes off the stack that ends in left and on the one that ends in
+	// reached.
+	function sampleSwitch(built BuiltProgram, caller Count, nth Count, left String, reached String, mutates wrong StringArray)
+		var steps = 0 as Count
+		var onNew = false
+		while true 'instructions'
+			let stood = sampledSwitch(built, caller: caller, nth: nth, steps: steps, wrong: wrong)
+			if not stood.isSome() then break
+			let place = stood.unwrap()
+			let onOne = endsAStack(place.walk.names, calls: reached) if place.switched else endsAStack(place.walk.names, calls: left)
+			if not onOne then panic("switch {nth}, {steps} instructions in: the debugger's walk is {place.walk.text()}")
+			onNew = place.switched
+			steps = table.successor(steps)
+		end 'instructions'
+		if not onNew then panic("switch {nth} left the runtime on the stack it began on")
+	end 'sampleSwitch'
+
+	function sampleEverySwitch()
+		let built = BuiltProgram.build("switches", source: switchingSource, options: StringArray.create(0))
+		let caller = deliveryTarget(built.reader(), name: switchCaller)
+		var wrong = StringArray.create(0)
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		sampleSwitch(built, caller: caller, nth: 1, left: threadCalls, reached: unrunCalls, wrong: wrong)
+		sampleSwitch(built, caller: caller, nth: 2, left: greenCalls, reached: threadCalls, wrong: wrong)
+		sampleSwitch(built, caller: caller, nth: 3, left: threadCalls, reached: greenCalls, wrong: wrong)
+		Scheduler.unpinFromMachine()
+		built.discard()
+		if not wrong.isEmpty() then panic("{wrong.count()} walks of the sampler are of no one stack:\n{wrong.joined(separator: "\n")}")
+	end 'sampleEverySwitch'
+
+	test 'the sampler walks a thread at every instruction of a switch of stacks to the start of the stack it stands on'
+		if ast.Target.host().system == ast.TargetSystem.linux then sampleEverySwitch()
+	end 'the sampler walks a thread at every instruction of a switch of stacks to the start of the stack it stands on'
+
+	// The memory of the arm64 case, among the words of placeWalkWord: the two switch records, and the words that the two stacks go on at.
+	let threadRecordAt = 0x2200 as Count
+
+	let greenRecordAt = 0x2500 as Count
+
+	let threadStackAt = 0x3800 as Count
+
+	let greenStackAt = 0x3000 as Count
+
+	// How far past a function's start a return into it is.
+	let returnInto = 12 as Count
+
+	let arm64StackPointer = 31 as Count
+
+	let arm64LinkNumber = 30 as Count
+
+	// Arm64Thread is a thread that runs the arm64 code of rt.stackSwitch: x0 to x30 and then sp, and the words of its memory. The vector
+	// registers hold 0.
+	type Arm64Thread
+		var registers as project.CountList
+		var words as project.CountList
+
+		static function make(consumes words project.CountList) returns Arm64Thread
+			var registers = project.CountList.create(0)
+			for _ in 0 upto arm64StackPointer + 1 'registers'
+				registers.push(0)
+			end 'registers'
+			return Arm64Thread{registers: registers, words: words}
+		end 'make'
+
+		function word(address Count) returns Count
+			return try words.get(minus(address, by: walkMemoryBase) / wordBytes) otherwise panic("a word past the memory of the threads")
+		end 'word'
+
+		// step runs one instruction of the switch, and gives whether it is not the return.
+		function step(mutates self, instruction Count) returns bool
+			if arm64Is(instruction, form: Arm64Form.ret) then return false
+			let rt = instruction and 31
+			let rn = (instruction shr 5) and 31
+			let scaled = ((instruction shr arm64Imm12Shift) and 0xFFF) * wordBytes
+			let form = instruction and 0xFFC00000
+			if form == 0xF9400000 'ldr'
+				setRegister(registers, number: rt, value: self.word(plus(table.itemAt(registers, at: rn), by: scaled)))
+			end 'ldr' else if form == 0xF9000000 'str'
+				placeWalkWord(words, address: plus(table.itemAt(registers, at: rn), by: scaled), value: table.itemAt(registers, at: rt))
+			end 'str' else if form == 0xFD400000 'ldrVector'
+				if self.word(plus(table.itemAt(registers, at: rn), by: scaled)) != 0 then panic("a vector's slot of a switch record holds a value that this thread does not keep")
+			end 'ldrVector' else if form == 0xFD000000 'strVector'
+				placeWalkWord(words, address: plus(table.itemAt(registers, at: rn), by: scaled), value: 0)
+			end 'strVector' else if instruction == 0xA9BF7FFE 'pushLink'
+				let sp = minus(table.itemAt(registers, at: arm64StackPointer), by: 16)
+				placeWalkWord(words, address: sp, value: table.itemAt(registers, at: arm64LinkNumber))
+				placeWalkWord(words, address: plus(sp, by: wordBytes), value: 0)
+				setRegister(registers, number: arm64StackPointer, value: sp)
+			end 'pushLink' else if instruction == 0xA8C17FFE 'popLink'
+				let sp = table.itemAt(registers, at: arm64StackPointer)
+				setRegister(registers, number: arm64LinkNumber, value: self.word(sp))
+				setRegister(registers, number: arm64StackPointer, value: plus(sp, by: 16))
+			end 'popLink' else if (instruction and 0xFFFFFC00) == 0x91000000 'movStackPointer'
+				setRegister(registers, number: rt, value: table.itemAt(registers, at: rn))
+			end 'movStackPointer' else if (instruction and 0xFFE0FFE0) == 0xAA0003E0 'mov'
+				setRegister(registers, number: rt, value: table.itemAt(registers, at: (instruction shr 16) and 31))
+			end 'mov' else 'other'
+				panic("rt.stackSwitch has the instruction {hexWord(instruction)}, which this thread does not run")
+			end 'other'
+			return true
+		end 'step'
+	end 'Arm64Thread'
+
+	// placeSwitched makes a stack that went off by the switch at a word: the return into switchStacks and that function's frame record,
+	// whose caller's is the first of the stack, and the record that the switch goes back by.
+	function placeSwitched(mutates words project.CountList, code ImageCode, record Count, at Count, caller String, first String)
+		let frame = plus(at, by: target.switchReturnBytes(ast.TargetArch.arm64))
+		let outer = plus(frame, by: 0x200)
+		placeWalkWord(words, address: at, value: plus(deliveryTarget(code.reader, name: switchCaller), by: returnInto))
+		placeWalkWord(words, address: frame, value: outer)
+		placeWalkWord(words, address: plus(frame, by: wordBytes), value: plus(deliveryTarget(code.reader, name: caller), by: returnInto))
+		placeWalkWord(words, address: plus(outer, by: wordBytes), value: plus(deliveryTarget(code.reader, name: first), by: wordBytes))
+		placeSwitchRecord(words, record: record, sp: at, fp: frame)
+	end 'placeSwitched'
+
+	function placeSwitchRecord(mutates words project.CountList, record Count, sp Count, fp Count)
+		placeWalkWord(words, address: plus(record, by: figureNamed(mxdbg.SwitchSpOffsetFigureName)), value: sp)
+		placeWalkWord(words, address: plus(record, by: figureNamed(mxdbg.SwitchRbpOffsetFigureName)), value: fp)
+	end 'placeSwitchRecord'
+
+	// walkArm64Switch runs the arm64 code from a stack that calls the switch, whose record would go back to it, to the stack of another
+	// record, and walks the thread at every instruction.
+	function walkArm64Switch(code ImageCode, consumes words project.CountList, from Count, onto Count, left String, reached String)
+		let switchStart = deliveryTarget(code.reader, name: ir.rtSymbol(ir.Rt.rtStackSwitch))
+		let switchCode = code.codeOf(code.reader.functionAt(switchStart).unwrap()).unwrap()
+		let pair = minus(figureNamed(mxdbg.ContextSwitchToOffsetFigureName), by: wordBytes)
+		let spAt = figureNamed(mxdbg.SwitchSpOffsetFigureName)
+		var thread = Arm64Thread.make(words)
+		placeWalkWord(thread.words, address: plus(walkContext, by: pair), value: from)
+		placeWalkWord(thread.words, address: plus(walkContext, by: plus(pair, by: wordBytes)), value: onto)
+		let goesOnAt = thread.word(plus(onto, by: spAt))
+		let leavesAt = thread.word(plus(from, by: spAt))
+		// The words that the switch has yet to write hold nothing.
+		setRegister(thread.registers, number: arm64LinkNumber, value: thread.word(leavesAt))
+		placeWalkWord(thread.words, address: leavesAt, value: 0)
+		setRegister(thread.registers, number: arm64StackPointer, value: plus(leavesAt, by: target.switchReturnBytes(ast.TargetArch.arm64)))
+		setRegister(thread.registers, number: target.framePointerNumber(ast.TargetArch.arm64), value: thread.word(plus(from, by: figureNamed(mxdbg.SwitchRbpOffsetFigureName))))
+		placeSwitchRecord(thread.words, record: from, sp: 0, fp: 0)
+		setRegister(thread.registers, number: 0, value: plus(walkContext, by: pair))
+		let walk = FrameWalk.of(code.reader, imageBase: 0, textRva: 0)
+		var at = 0 as Count
+		var switched = false
+		var identity = 0 as Count
+		while true 'instructions'
+			let sp = table.itemAt(thread.registers, at: arm64StackPointer)
+			let arrives = sp == goesOnAt and not switched
+			if arrives then switched = true
+			let seed = contextSeed(stoppedRegisters(ast.TargetArch.arm64, pc: plus(switchStart, by: at), sp: sp, fp: table.itemAt(thread.registers, at: target.framePointerNumber(ast.TargetArch.arm64)), link: table.itemAt(thread.registers, at: arm64LinkNumber)))
+			let frames = walk.frames(WordMemory.of(walkMemoryBase, words: thread.words.clone()), code: code, seed: seed, base: Option.some(walkContext))
+			let found = StackWalk.of(code.reader, frames: frames, textBase: 0)
+			if at == 0 or arrives then identity = found.identity
+			let right = (found.names == reached if switched else found.names == left) and found.identity == identity
+			if not right then panic("{at} bytes into arm64's rt.stackSwitch, {"past" if switched else "before"} the load of the stack pointer: the walk is {found.text()}")
+			if not thread.step(arm64InstructionAt(switchCode, at: at)) then break
+			at = plus(at, by: arm64InstructionBytes)
+		end 'instructions'
+		if not switched then panic("arm64's rt.stackSwitch returned on the stack it began on")
+	end 'walkArm64Switch'
+
+	test 'a thread at every instruction of arm64 rt.stackSwitch, as the compiler emits it, is walked to the start of the stack it stands on'
+		let built = BuiltProgram.build("switches-arm64", source: switchingSource, options: ["--target=arm64-linux"])
+		let threadNames = "rt.stackSwitch runtime::switchStacks runtime::execute rt.threadStart"
+		let greenNames = "rt.stackSwitch runtime::switchStacks runtime::leaveForScheduler rt.greenStart"
+		var words = project.CountList.create(0)
+		for _ in 0 upto walkMemoryWords 'zero'
+			words.push(0)
+		end 'zero'
+		placeSwitched(words, code: built.code, record: threadRecordAt, at: threadStackAt, caller: "runtime::execute", first: ir.rtSymbol(ir.Rt.rtThreadStart))
+		var unrun = words.clone()
+		placeSwitched(words, code: built.code, record: greenRecordAt, at: greenStackAt, caller: "runtime::leaveForScheduler", first: ir.rtSymbol(ir.Rt.rtGreenStart))
+		walkArm64Switch(built.code, words: words.clone(), from: threadRecordAt, onto: greenRecordAt, left: threadNames, reached: greenNames)
+		walkArm64Switch(built.code, words: words, from: greenRecordAt, onto: threadRecordAt, left: greenNames, reached: threadNames)
+		placeWalkWord(unrun, address: greenStackAt, value: deliveryTarget(built.code.reader, name: ir.rtSymbol(ir.Rt.rtGreenStart)))
+		placeSwitchRecord(unrun, record: greenRecordAt, sp: greenStackAt, fp: deepestFramePointer)
+		walkArm64Switch(built.code, words: unrun, from: threadRecordAt, onto: greenRecordAt, left: threadNames, reached: unrunCalls)
+		built.discard()
+	end 'a thread at every instruction of arm64 rt.stackSwitch, as the compiler emits it, is walked to the start of the stack it stands on'
+#endif
