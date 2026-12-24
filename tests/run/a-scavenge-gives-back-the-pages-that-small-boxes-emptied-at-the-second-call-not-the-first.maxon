@@ -1,0 +1,43 @@
+// HeapStats.scavenge() gives a page of small boxes that are all free back to the page heap itself, and to the system only at the next
+// call, as it does a large box's pages: they were free at no pass before the call. Holding a block of 160 MB, of which one byte is
+// written, the program may keep 2,000 emptied pages before a free trims them, so the ~1,600 that dropping its strings empties
+// are all freed by the first call: more than the 1024 whose frees make a release pass in a program without the monitor, which must
+// not run inside the call, where it would age them and the call's own pass give them back.
+// expect-scheduler: none
+// native-only: heapCounts
+//> held 1
+//> first 0
+//> the second gives back most of what the strings held true
+
+typealias ByteArray = Array with Byte
+
+typealias Texts = Array with String
+
+let heldBytes = 167772160 as Count
+
+let texts = 26000 as Count
+
+let expectedBytes = 10000000 as Count
+
+function churn() returns Count
+	let part = "0123456789abcdef".repeated(30)
+	var held = Texts.create(0)
+	held.reserve(texts)
+	for i in 0 upto texts 'fill'
+		held.push("{part}{i}")
+	end 'fill'
+	return held.count()
+end 'churn'
+
+function main() returns ExitCode
+	var block = ByteArray.create(0)
+	block.reserve(heldBytes)
+	block.push(1)
+	if churn() != texts then return 1
+	let first = HeapStats.scavenge()
+	let second = HeapStats.scavenge()
+	print("held {block.count()}\n")
+	print("first {first}\n")
+	print("the second gives back most of what the strings held {second >= expectedBytes as HeapBytes}\n")
+	return 0
+end 'main'

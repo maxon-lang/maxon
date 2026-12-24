@@ -1,0 +1,199 @@
+// A trim of the central record looks at a part of a class in each hold of the lock, and spills push on and takes pop from the same
+// stacks between them, and grow the array it reads. Main leaves the record more slots of a small class than a hold looks at, in
+// pages that are free whole, and a thread trims again and again while two others take those slots, spill more of them, and take and
+// free boxes of two classes of a few slots a batch. Every other trim is begun by rounds of the monitor's kind, of a step each, and
+// left before it gives its pages back for the next to finish. Every box holds what its place wrote until it is freed, no box is handed to two
+// places, and none lies in a page that the page heap has free. Before each trim the record has enough slots of a class that no churner
+// takes that its array spans two pages, which the trim cuts, while a last thread finds every array in pages given out.
+// with: runtime/calls
+// with: runtime/heapparties
+// with: runtime/threads
+// with: runtime/watches
+//> the trims gave pages back while slots were taken and spilled
+//> no box was handed out twice or from a page given back, and the live boxes are the ones held
+// model-harness: processors 1 2 3 4, steps 5323169
+
+let churners = 2 as Count
+
+let partyPlaces = 8 as Count
+
+let places = churners * partyPlaces
+
+let rounds = 2 as Count
+
+let trims = 4 as Count
+
+// The most rounds of a step that begin a trim, more than one has.
+let mostSteps = 200 as Count
+
+// The small boxes: main frees more of them than a hold of the lock looks at (trimSlots) and a first stack holds, and a churner takes
+// two batches and more, so that it spills.
+let mainSmalls = 700 as Count
+
+let partySmalls = 300 as Count
+
+// The boxes of a class that main and the trimmer alone take and free, enough that the record's array of them spans two pages.
+let idleBoxes = 1200 as Count
+
+let idleBytes = 96 as Count
+
+// The most looks of the watcher at the arrays, from the start of the first trim to the end of the last.
+let looks = 400 as Count
+
+// Every fourth place of a churner holds its box at the churner's end.
+let keptStep = 4 as Count
+
+// The record the threads share with main: the gate they start at, the frees made through the counted door, the gate of the
+// watcher, which the trimmer opens as its trims begin, and the word it sets once they have ended.
+let goOffset = 0 as Count
+
+let freesOffset = 8 as Count
+
+let trimmingOffset = 16 as Count
+
+let trimmedOffset = 24 as Count
+
+let sharedBytes = 32 as Count
+
+// The record of one churner, its thread's argument: the shared record, the table, its first place and room for its small boxes.
+let partySharedOffset = 0 as Count
+
+let partyTableOffset = 8 as Count
+
+let partyFirstOffset = 16 as Count
+
+let partySmallsOffset = 24 as Count
+
+let partyBytes = 32 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	_ = schedPin()
+	let shared = alloc(sharedBytes)
+	let table = alloc(places * wordBytes)
+	let records = alloc(churners * partyBytes)
+	let threads = alloc((churners + 2) * wordBytes)
+	let smalls = alloc(mainSmalls * wordBytes)
+	for index in 0 upto churners 'records'
+		let record = __Raw.wrappingAdd(records, right: index * partyBytes)
+		__Raw.storeWord(record, offset: partySharedOffset, value: shared)
+		__Raw.storeWord(record, offset: partyTableOffset, value: table)
+		__Raw.storeWord(record, offset: partyFirstOffset, value: index * partyPlaces)
+		__Raw.storeWord(record, offset: partySmallsOffset, value: alloc(partySmalls * wordBytes))
+	end 'records'
+	leaveIdle()
+	let liveBefore = liveBoxes()
+	let freesBefore = heapProcessFrees()
+	takeSmalls(smalls, count: mainSmalls)
+	dropSmalls(smalls, count: mainSmalls)
+	flushStacks(heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)))
+	let pages = runningPages()
+	if __Raw.loadWord(pages, offset: pagesCoveredOffset) == 0 then panic("the small boxes that main freed cover no page")
+	splitTrims(scheduler, pages: pages)
+	for index in 0 upto churners 'start'
+		__Raw.storeWord(threads, offset: index * wordBytes, value: startTestThread(scheduler, code: __Raw.codeAddress("churner"), argument: __Raw.wrappingAdd(records, right: index * partyBytes)))
+	end 'start'
+	__Raw.storeWord(threads, offset: churners * wordBytes, value: startTestThread(scheduler, code: __Raw.codeAddress("trimmer"), argument: shared))
+	__Raw.storeWord(threads, offset: (churners + 1) * wordBytes, value: startTestThread(scheduler, code: __Raw.codeAddress("watcher"), argument: shared))
+	__Raw.storeRelease(shared, offset: goOffset, value: set)
+	testStateChanged(scheduler)
+	for index in 0 upto churners + 2 'stopped'
+		awaitStopped(__Raw.loadWord(threads, offset: index * wordBytes))
+	end 'stopped'
+	requireNoneClaimed(pages)
+	let frees = __Raw.wrappingAdd(shared, right: freesOffset)
+	requireAccounted(table, places: places, liveBefore: liveBefore, taken: 0, freesBefore: freesBefore, frees: frees, when: "once every party had stopped")
+	for place in 0 upto places 'drop'
+		if __Raw.loadWord(table, offset: place * wordBytes) != noBox then dropBox(table, place: place, frees: frees)
+	end 'drop'
+	for index in 0 upto churners 'free'
+		free(__Raw.loadWord(records, offset: index * partyBytes + partySmallsOffset))
+	end 'free'
+	free(smalls)
+	free(threads)
+	free(records)
+	free(table)
+	free(shared)
+	print("the trims gave pages back while slots were taken and spilled\n")
+	print("no box was handed out twice or from a page given back, and the live boxes are the ones held\n")
+	return 0
+end 'main'
+
+// leaveIdle takes the boxes that no churner takes and gives them to the central record.
+function leaveIdle()
+	let boxes = allocUncounted(idleBoxes * wordBytes)
+	for at in 0 upto idleBoxes 'take'
+		__Raw.storeWord(boxes, offset: at * wordBytes, value: allocUncounted(idleBytes))
+	end 'take'
+	for at in 0 upto idleBoxes 'drop'
+		freeUncounted(__Raw.loadWord(boxes, offset: at * wordBytes))
+	end 'drop'
+	freeUncounted(boxes)
+	flushStacks(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset))
+end 'leaveIdle'
+
+// churner takes and frees the small boxes and a box at each of its places, over and over, keeps a few of the last, and stops.
+function churner(context Count) returns Count
+	setThreadIdentity(context)
+	let record = testThreadArgument(context)
+	let shared = __Raw.loadWord(record, offset: partySharedOffset)
+	let table = __Raw.loadWord(record, offset: partyTableOffset)
+	let first = __Raw.loadWord(record, offset: partyFirstOffset)
+	let smalls = __Raw.loadWord(record, offset: partySmallsOffset)
+	let frees = __Raw.wrappingAdd(shared, right: freesOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: goOffset))
+	for round in 0 upto rounds 'rounds'
+		takeSmalls(smalls, count: partySmalls)
+		for at in 0 upto partyPlaces 'take'
+			takeBox(table, places: places, place: __Raw.wrappingAdd(first, right: at))
+		end 'take'
+		dropSmalls(smalls, count: partySmalls)
+		for at in 0 upto partyPlaces 'drop'
+			if round + 1 < rounds or at mod keptStep != 0 then dropBox(table, place: __Raw.wrappingAdd(first, right: at), frees: frees)
+		end 'drop'
+	end 'rounds'
+	endTestThread(context)
+	return 0
+end 'churner'
+
+// trimmer trims the central record again and again, which finds pages covered at least at its first, main's, unless the churners
+// took a slot of each first.
+function trimmer(context Count) returns Count
+	setThreadIdentity(context)
+	let shared = testThreadArgument(context)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: goOffset))
+	let pages = runningPages()
+	__Raw.storeRelease(shared, offset: trimmingOffset, value: set)
+	testStateChanged(schedulerOfThread())
+	for trim in 0 upto trims 'trims'
+		if trim != 0 then leaveIdle()
+		if trim mod 2 == 0 then stepToGives(pages)
+		trimCentral(pages)
+	end 'trims'
+	__Raw.storeRelease(shared, offset: trimmedOffset, value: set)
+	endTestThread(context)
+	return 0
+end 'trimmer'
+
+// stepToGives runs rounds of a step until the trim is to give its pages back next, or none is under way.
+function stepToGives(pages Count)
+	for _ in 0 upto mostSteps 'steps'
+		if not trimRound(pages, starts: true) or __Raw.loadWord(pages, offset: pagesTrimPhaseOffset) == trimGives then return
+	end 'steps'
+end 'stepToGives'
+
+// watcher looks at the arrays of the central record's stacks while the trims run.
+function watcher(context Count) returns Count
+	setThreadIdentity(context)
+	let shared = testThreadArgument(context)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: trimmingOffset))
+	for _ in 0 upto looks 'looks'
+		if __Raw.loadAcquire(shared, offset: trimmedOffset) == set then break 'looks'
+		requireArraysInUse()
+	end 'looks'
+	endTestThread(context)
+	return 0
+end 'watcher'
+
+// unsupported-targets: wasm32-wasi

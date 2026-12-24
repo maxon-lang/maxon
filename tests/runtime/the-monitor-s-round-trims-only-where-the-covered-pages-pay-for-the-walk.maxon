@@ -1,0 +1,44 @@
+// The monitor's round trims the central record only where the covered pages are at least a sixty-fourth of those in use, since a
+// trim looks at every free slot, and with the committed free ones more than a release pass leaves, a tenth of those in use
+// (trimPays). A run of 4000 pages stays in use. Freeing the boxes of ~20 pages covers too few, though a free run of 500 pages makes
+// them more than a pass would leave. With that run taken again, ~150 are enough to pay but no more than a pass would leave, and ~800
+// enough of both. A round that finds a trim running leaves the pages to it, and does not wait.
+// with: runtime/coveredpages
+//> 20 pages covered: trimmed false
+//> 150 pages covered: trimmed false
+//> 800 pages covered, another trim running: trimmed false
+//> 800 pages covered: trimmed true
+
+let testUsedPages = 4000 as Count
+
+let testSparePages = 500 as Count
+
+// testRound is whether the monitor's round trims now. The rounds after it finish the trim it began.
+function testRound(pages Count) returns bool
+	let covered = __Raw.loadWord(pages, offset: pagesCoveredOffset)
+	if covered == 0 then panic("no page is covered")
+	var more = trimRound(pages, starts: true)
+	while more 'rounds'
+		more = trimRound(pages, starts: false)
+	end 'rounds'
+	return __Raw.loadWord(pages, offset: pagesCoveredOffset) != covered
+end 'testRound'
+
+function main() returns ExitCode
+	let pages = runningPages()
+	pagesMonitored(pages)
+	_ = pageAlloc(pages, count: testUsedPages, zeroFrom: 0, zeroTo: 0)
+	let spare = pageAlloc(pages, count: testSparePages, zeroFrom: 0, zeroTo: 0)
+	coverPages(20)
+	pageFree(pages, run: spare, count: testSparePages)
+	print("20 pages covered: trimmed {testRound(pages)}\n")
+	_ = pageAlloc(pages, count: testSparePages, zeroFrom: 0, zeroTo: 0)
+	coverPages(150)
+	print("150 pages covered: trimmed {testRound(pages)}\n")
+	coverPages(800)
+	lock(pages, offset: pagesTrimLockOffset)
+	print("800 pages covered, another trim running: trimmed {testRound(pages)}\n")
+	unlock(pages, offset: pagesTrimLockOffset)
+	print("800 pages covered: trimmed {testRound(pages)}\n")
+	return 0
+end 'main'

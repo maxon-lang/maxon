@@ -1,0 +1,140 @@
+// One trim of the central record runs at a time: a scavenge that finds another's waits for it and then trims what is covered by
+// then. So does one that finds a trim of the monitor's half done. Two threads free boxes and scavenge at once, over and over, each
+// flushing its stacks and trimming the record after a few rounds of the monitor's kind, of a step of a trim each, while a third
+// spills and gives up its stacks as it stops, and a fourth takes and frees. Main leaves the record the slots of pages free whole
+// before they start. Every box holds what its place wrote until it is freed, no box is handed to two places, and none lies in a
+// page that the page heap has free.
+// with: runtime/calls
+// with: runtime/heapparties
+// with: runtime/threads
+// with: runtime/watches
+//> two threads scavenged at once while a third gave its slots up
+//> no box was handed out twice or from a page given back, and the live boxes are the ones held
+// model-harness: processors 1 2 3 4, steps 3901075
+
+let parties = 4 as Count
+
+// The parties that scavenge come first, then the one that stops after it spilled, then the one that takes and frees.
+let scavengers = 2 as Count
+
+let stopper = 2 as Count
+
+let partyPlaces = 8 as Count
+
+let places = parties * partyPlaces
+
+let rounds = 2 as Count
+
+// How many rounds of a step a scavenger runs before it scavenges: about half a trim.
+let steps = 30 as Count
+
+let mainSmalls = 700 as Count
+
+let partySmalls = 300 as Count
+
+// Every fourth place of a party holds its box at the party's end.
+let keptStep = 4 as Count
+
+// The record the threads share with main: the gate they start at and the frees made through the counted door.
+let goOffset = 0 as Count
+
+let freesOffset = 8 as Count
+
+let sharedBytes = 16 as Count
+
+// The record of one party, its thread's argument: the shared record, the table, its number and room for its small boxes.
+let partySharedOffset = 0 as Count
+
+let partyTableOffset = 8 as Count
+
+let partyIndexOffset = 16 as Count
+
+let partySmallsOffset = 24 as Count
+
+let partyBytes = 32 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	_ = schedPin()
+	let shared = alloc(sharedBytes)
+	let table = alloc(places * wordBytes)
+	let records = alloc(parties * partyBytes)
+	let threads = alloc(parties * wordBytes)
+	let smalls = alloc(mainSmalls * wordBytes)
+	for index in 0 upto parties 'records'
+		let record = __Raw.wrappingAdd(records, right: index * partyBytes)
+		__Raw.storeWord(record, offset: partySharedOffset, value: shared)
+		__Raw.storeWord(record, offset: partyTableOffset, value: table)
+		__Raw.storeWord(record, offset: partyIndexOffset, value: index)
+		__Raw.storeWord(record, offset: partySmallsOffset, value: alloc(partySmalls * wordBytes))
+	end 'records'
+	let liveBefore = liveBoxes()
+	let freesBefore = heapProcessFrees()
+	takeSmalls(smalls, count: mainSmalls)
+	dropSmalls(smalls, count: mainSmalls)
+	flushStacks(heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)))
+	let pages = runningPages()
+	if __Raw.loadWord(pages, offset: pagesCoveredOffset) == 0 then panic("the small boxes that main freed cover no page")
+	splitTrims(scheduler, pages: pages)
+	for index in 0 upto parties 'start'
+		__Raw.storeWord(threads, offset: index * wordBytes, value: startTestThread(scheduler, code: __Raw.codeAddress("party"), argument: __Raw.wrappingAdd(records, right: index * partyBytes)))
+	end 'start'
+	__Raw.storeRelease(shared, offset: goOffset, value: set)
+	testStateChanged(scheduler)
+	for index in 0 upto parties 'stopped'
+		awaitStopped(__Raw.loadWord(threads, offset: index * wordBytes))
+	end 'stopped'
+	requireNoneClaimed(pages)
+	let frees = __Raw.wrappingAdd(shared, right: freesOffset)
+	requireAccounted(table, places: places, liveBefore: liveBefore, taken: 0, freesBefore: freesBefore, frees: frees, when: "once every party had stopped")
+	for place in 0 upto places 'drop'
+		if __Raw.loadWord(table, offset: place * wordBytes) != noBox then dropBox(table, place: place, frees: frees)
+	end 'drop'
+	for index in 0 upto parties 'free'
+		free(__Raw.loadWord(records, offset: index * partyBytes + partySmallsOffset))
+	end 'free'
+	free(smalls)
+	free(threads)
+	free(records)
+	free(table)
+	free(shared)
+	print("two threads scavenged at once while a third gave its slots up\n")
+	print("no box was handed out twice or from a page given back, and the live boxes are the ones held\n")
+	return 0
+end 'main'
+
+// party takes and frees the small boxes and a box at each of its places, over and over, a scavenger with a scavenge after each round, and
+// keeps a few of the last. The stopper's stop gives its stacks to the central record, once it has spilled.
+function party(context Count) returns Count
+	setThreadIdentity(context)
+	let record = testThreadArgument(context)
+	let shared = __Raw.loadWord(record, offset: partySharedOffset)
+	let table = __Raw.loadWord(record, offset: partyTableOffset)
+	let index = __Raw.loadWord(record, offset: partyIndexOffset)
+	let smalls = __Raw.loadWord(record, offset: partySmallsOffset)
+	let first = shiftedUp(index, bits: 3)
+	let frees = __Raw.wrappingAdd(shared, right: freesOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: goOffset))
+	for round in 0 upto rounds 'rounds'
+		takeSmalls(smalls, count: partySmalls)
+		for at in 0 upto partyPlaces 'take'
+			takeBox(table, places: places, place: __Raw.wrappingAdd(first, right: at))
+		end 'take'
+		dropSmalls(smalls, count: partySmalls)
+		for at in 0 upto partyPlaces 'drop'
+			if round + 1 < rounds or at mod keptStep != 0 then dropBox(table, place: __Raw.wrappingAdd(first, right: at), frees: frees)
+		end 'drop'
+		if index < scavengers 'scavenges'
+			for _ in 0 upto steps 'steps'
+				_ = trimRound(runningPages(), starts: true)
+			end 'steps'
+			_ = heapScavenge()
+		end 'scavenges'
+	end 'rounds'
+	if index == stopper and __Raw.loadWord(__Raw.loadWord(context, offset: contextHeapOffset), offset: heapSpilledOffset) == unset then panic("the thread that stops has not spilled")
+	endTestThread(context)
+	return 0
+end 'party'
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,165 @@
+// A trim of the central record gives back the pages that nothing but free slots lies in, exactly those. Boxes of four classes are
+// carved one after another, so that many cross from a page into the next, and two of them are an 8192-byte box whose header is
+// the last word of a page and which fills the next one whole: a slot is a word more than a page at most, so none lies in three.
+// All but every sixteenth box are freed. After the trim a page that a freed box lay in is free unless a kept box or the rest of the
+// chunk lies in it too. Another heap's first chunk, for boxes of another class, and a large box then lie in such pages, the chunk
+// reading zero, and the kept boxes still hold every word that was written to them.
+//> the trim gave back pages, each one that only freed boxes lay in
+//> another class and a large box took such pages
+//> the kept boxes hold their words
+//> a second trim found nothing to give back
+
+let testBoxes = 640 as Count
+
+let testKeptStep = 16 as Count
+
+let testPageBoxBytes = 8192 as Count
+
+// The two boxes that fill a page, past the mixed ones: the first is kept, the second freed.
+let testKeptPageBox = testBoxes
+
+let testFreedPageBox = testBoxes + 1
+
+let testAllBoxes = testBoxes + 2
+
+let testPattern = 0x7A31000000000000 as Count
+
+let testOtherBytes = 2000 as Count
+
+let testLargeBytes = 20000 as Count
+
+function testBytes(at Count) returns Count
+	if at >= testBoxes then return testPageBoxBytes
+	return match at mod 4 'size'
+		0 gives 104
+		1 gives 1000
+		2 gives 5000
+		default gives 8192
+	end 'size'
+end 'testBytes'
+
+function testKept(at Count) returns bool
+	if at >= testBoxes then return at == testKeptPageBox
+	return at mod testKeptStep == 0
+end 'testKept'
+
+function testBox(boxes Count, at Count) returns Count
+	return __Raw.loadWord(boxes, offset: shiftedUp(at, bits: wordBytesShift))
+end 'testBox'
+
+function testMake(boxes Count, at Count)
+	let box = allocUncounted(testBytes(at))
+	fillWords(box, bytes: testBytes(at), word: __Raw.wrappingAdd(testPattern, right: at))
+	__Raw.storeWord(boxes, offset: shiftedUp(at, bits: wordBytesShift), value: box)
+end 'testMake'
+
+// testMakePageBox makes a box that fills a page: it carves the smallest slots, 3 words each, until the next slot of the chunk starts
+// at the last word of a page. The small ones are freed after it, since one freed before is carved no more.
+function testMakePageBox(heap Count, boxes Count, at Count)
+	var small = noBox
+	while (__Raw.loadWord(heap, offset: heapNextOffset) and pageMask) != pageBytes - wordBytes 'small'
+		let next = allocFresh(heap, key: 0, bytes: 0)
+		__Raw.storeWord(next, offset: 0, value: small)
+		small = next
+	end 'small'
+	testMake(boxes, at: at)
+	while small != noBox 'free'
+		let next = __Raw.loadWord(small, offset: 0)
+		freeUncounted(small)
+		small = next
+	end 'free'
+	if (testBox(boxes, at: at) and pageMask) != 0 then panic("the box of a page does not start at one")
+end 'testMakePageBox'
+
+// testTouches is whether bytes from start lie in the page at address page.
+function testTouches(page Count, start Count, bytes Count) returns bool
+	return start < __Raw.wrappingAdd(page, right: pageBytes) and __Raw.wrappingAdd(start, right: bytes) > page
+end 'testTouches'
+
+function testSlotTouches(page Count, boxes Count, at Count) returns bool
+	let slot = __Raw.wrappingSub(testBox(boxes, at: at), right: boxHeaderBytes)
+	return testTouches(page, start: slot, bytes: __Raw.wrappingAdd(testBytes(at), right: boxHeaderBytes))
+end 'testSlotTouches'
+
+// testStays is whether a kept box or the rest of the heap's chunk lies in a page.
+function testStays(heap Count, boxes Count, page Count) returns bool
+	let next = __Raw.loadWord(heap, offset: heapNextOffset)
+	if testTouches(page, start: next, bytes: __Raw.wrappingSub(__Raw.loadWord(heap, offset: heapEndOffset), right: next)) then return true
+	for at in 0 upto testAllBoxes 'kept'
+		if testKept(at) and testSlotTouches(page, boxes: boxes, at: at) then return true
+	end 'kept'
+	return false
+end 'testStays'
+
+// testGivenBack panics where a page that a freed box lay in is free although something stays in it, or is not although nothing
+// does, and gives how many are free. The page of the first box may hold boxes that were there before it.
+function testGivenBack(heap Count, boxes Count) returns Count
+	let arena = arenaOf(runningPages(), address: testBox(boxes, at: 0))
+	let firstPage = pageIndex(arena, address: testBox(boxes, at: 0))
+	var free = 0 as Count
+	for page in __Raw.wrappingAdd(firstPage, right: 1) upto __Raw.wrappingAdd(pageIndex(arena, address: testBox(boxes, at: testFreedPageBox)), right: 1) 'pages'
+		let address = pageAddress(arena, page: page)
+		var freed = false
+		for at in 0 upto testAllBoxes 'boxes'
+			if not testKept(at) and testSlotTouches(address, boxes: boxes, at: at) then freed = true
+		end 'boxes'
+		if not freed then continue 'pages'
+		let used = bitAt(arena, bitmap: bitmapUsed, page: page)
+		if used != testStays(heap, boxes: boxes, page: address) then panic("page {page} is in use {used}, which what lies in it does not make it")
+		if not used then free = __Raw.wrappingAdd(free, right: 1)
+	end 'pages'
+	return free
+end 'testGivenBack'
+
+// testWasFreed is whether a box starts in a page that a freed box lay in.
+function testWasFreed(boxes Count, box Count) returns bool
+	let page = __Raw.wrappingSub(box, right: box and pageMask)
+	for at in 0 upto testAllBoxes 'boxes'
+		if not testKept(at) and testSlotTouches(page, boxes: boxes, at: at) then return true
+	end 'boxes'
+	return false
+end 'testWasFreed'
+
+function main() returns ExitCode
+	let pages = runningPages()
+	let boxes = alloc(testAllBoxes * wordBytes)
+	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
+	for at in 0 upto testBoxes 'mixed'
+		testMake(boxes, at: at)
+	end 'mixed'
+	testMakePageBox(heap, boxes: boxes, at: testKeptPageBox)
+	testMakePageBox(heap, boxes: boxes, at: testFreedPageBox)
+	for at in 0 upto testAllBoxes 'free'
+		if not testKept(at) then freeUncounted(testBox(boxes, at: at))
+	end 'free'
+	flushStacks(heap)
+	trimCentral(pages)
+	if testGivenBack(heap, boxes: boxes) == 0 then panic("the trim gave no page back")
+	print("the trim gave back pages, each one that only freed boxes lay in\n")
+	let other = allocFresh(newClassRecord(pages), key: doublingKey(testOtherBytes), bytes: testOtherBytes)
+	for at in 0 upto testOtherBytes / wordBytes 'zero'
+		if __Raw.loadWord(other, offset: at * wordBytes) != 0 then panic("a new chunk does not read zero at word {at}")
+	end 'zero'
+	fillWords(other, bytes: testOtherBytes, word: 1)
+	let large = allocUncounted(testLargeBytes)
+	fillWords(large, bytes: testLargeBytes, word: 1)
+	if not testWasFreed(boxes, box: other) or not testWasFreed(boxes, box: large) then panic("the pages given back serve no other box: {other}, {large}")
+	print("another class and a large box took such pages\n")
+	for at in 0 upto testAllBoxes 'kept'
+		if not testKept(at) then continue 'kept'
+		for word in 0 upto testBytes(at) / wordBytes 'words'
+			if __Raw.loadWord(testBox(boxes, at: at), offset: word * wordBytes) != __Raw.wrappingAdd(testPattern, right: at) then panic("kept box {at} lost its word {word}")
+		end 'words'
+	end 'kept'
+	print("the kept boxes hold their words\n")
+	let inUse = __Raw.loadWord(pages, offset: pagesInUseOffset)
+	trimCentral(pages)
+	print("a second trim found {"nothing" if __Raw.loadWord(pages, offset: pagesInUseOffset) == inUse else "pages"} to give back\n")
+	for at in 0 upto testAllBoxes 'end'
+		if testKept(at) then freeUncounted(testBox(boxes, at: at))
+	end 'end'
+	// The other heap is on no list of the leak report, so its box, freed here, would count as one freed twice.
+	freeUncounted(large)
+	free(boxes)
+	return 0
+end 'main'

@@ -1,0 +1,52 @@
+// The monitor's round with a release pass due begins a trim of the central record and leaves it to the rounds after it once its slice is
+// over (pagesTick). Here the slice is no time at all, so each round runs one step, and the test is the monitor, at a clock of its own.
+// While the trim is under way each round says so and the next is due at once, and no release pass runs: the one that waits runs in the
+// round that ends the trim, whose pages it leaves, and the next pass gives them back.
+// expect-scheduler: none
+// with: runtime/coveredpages
+//> a round before the pass is due trims nothing
+//> the trim took more rounds than one, and no pass ran before its end
+//> the pages came back to the page heap, and to the system a period after the trim's end
+
+let testStart = 5000000000 as Count
+
+let testCovered = 800 as Count
+
+let testRoundNanos = 20000 as Count
+
+function testWord(pages Count, offset Count) returns Count
+	return __Raw.loadWord(pages, offset: offset)
+end 'testWord'
+
+function main() returns ExitCode
+	let pages = runningPages()
+	pagesMonitored(pages)
+	__Raw.storeWord(pages, offset: pagesTrimSliceOffset, value: 0)
+	if pagesTick(pages, now: testStart) then panic("the first round, which starts the period, left a trim under way")
+	coverPages(testCovered)
+	let covered = testWord(pages, offset: pagesCoveredOffset)
+	let inUse = testWord(pages, offset: pagesInUseOffset)
+	if covered < testCovered - 2 then panic("{covered} pages are covered")
+	var now = testStart + scavengePeriodNanos - 1
+	if pagesTick(pages, now: now) or testWord(pages, offset: pagesCoveredOffset) != covered then panic("a round before the pass was due began a trim")
+	print("a round before the pass is due trims nothing\n")
+	now = testStart + scavengePeriodNanos
+	var rounds = 1 as Count
+	while pagesTick(pages, now: now) 'rounds'
+		if testWord(pages, offset: pagesScavengedAtOffset) != testStart then panic("a release pass ran in round {rounds}, while the trim was under way")
+		if pagesNextPass(pages, now: now) != now then panic("the round after round {rounds} is not due at once")
+		now = __Raw.wrappingAdd(now, right: testRoundNanos)
+		rounds = __Raw.wrappingAdd(rounds, right: 1)
+	end 'rounds'
+	if rounds == 1 then panic("the trim ended in the round that began it")
+	if testWord(pages, offset: pagesScavengedAtOffset) != now then panic("no release pass ran in the round that ended the trim")
+	print("the trim took more rounds than one, and no pass ran before its end\n")
+	let left = testWord(pages, offset: pagesInUseOffset)
+	if left > __Raw.wrappingSub(inUse, right: covered) then panic("{inUse} pages were in use and {covered} covered, and {left} are in use")
+	let retained = testWord(pages, offset: pagesRetainedOffset)
+	if retained < covered then panic("the pass that ended the trim's rounds left {retained} pages, fewer than the {covered} the trim gave back")
+	if pagesTick(pages, now: __Raw.wrappingAdd(now, right: scavengePeriodNanos)) then panic("a round with nothing covered left a trim under way")
+	if testWord(pages, offset: pagesRetainedOffset) >= covered / 2 then panic("the next pass left {testWord(pages, offset: pagesRetainedOffset)} of {retained} pages")
+	print("the pages came back to the page heap, and to the system a period after the trim's end\n")
+	return 0
+end 'main'

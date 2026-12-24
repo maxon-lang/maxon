@@ -19,7 +19,7 @@ a larger box is a run of pages of its own.
 |---|---|
 | **the thread's heap** | each thread allocates from its own heap, so a green thread's allocations go through the heap of whichever thread runs it |
 | **the central record** | a thread gives it the oldest batch of a full class, and every free slot it holds when it stops for want of work after that, and another thread takes a batch before it carves new memory |
-| **the scavenge** | `HeapStats.scavenge()` gives kept runs back to the page heap and releases the free page groups that were already free at the previous pass |
+| **the scavenge** | `HeapStats.scavenge()` gives kept runs and the pages that only free slots of the central record lie in back to the page heap and releases the free page groups that were already free at the previous pass |
 
 What the cases below observe is what a program can see of these: a green-thread program's strings and buffers are
 never corrupted or lost, a box allocated before the scheduler exists is freed correctly after it, a size class that is

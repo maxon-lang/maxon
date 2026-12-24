@@ -8,7 +8,8 @@
 // of its own size), each with a header in its first pages: the arena's place in the list, its size, where a search starts,
 // and four bitmaps of a bit per page: the pages given out, those written since the system last zeroed them (dirty), those
 // the system holds no memory for (released: never committed, or given back), and those freed since the last release pass
-// (recent); and a fifth of a bit per group of pages, those a release may give back (releasable). A group is the system's page
+// (recent); a fifth of a bit per group of pages, those a release may give back (releasable); and a count of 16 bits per page,
+// the bytes of it that the central record's free slots cover (heap.maxon, addCovered). A group is the system's page
 // size in pages, and at least releasePages, so a release never splits a system page. A run is the lowest one of the first arena that has room, as Go's page allocator finds the lowest address.
 //
 // The system's protocol is Go's (mem_linux.go, mem_darwin.go and mem_windows.go): an arena's address space is reserved with no
@@ -36,8 +37,14 @@
 // What it leaves out of Go's: the spans, mcentral and the sweep, which serve a collector that this runtime has not; the
 // radix tree of summaries over the bitmaps (a search walks an arena's bitmap a word at a time, which a heap of a few arenas
 // does not need more than); the per-processor page cache, whose part the heaps' kept large blocks play (heap.maxon); the
-// background scavenger's pacing to 1% of the processors' time and its huge-page awareness; and the arena index, since a
-// free finds its arena by walking the few there are. An arena is never unmapped, as Go never unmaps one.
+// background scavenger's pacing to 1% of the processors' time and its huge-page awareness. An arena is never unmapped, as Go
+// never unmaps one.
+//
+// An address finds its arena by an index (arenaOf), Go's mheap.arenas. Go's arenas are aligned to their size, so an entry names
+// the arena of every address of its range; one here starts at any page, since a system may place a reservation so and cannot be
+// asked to trim it (Windows), so an entry of a range of the address space as long as the shortest arena names the arena that holds
+// the range's last byte: at most one starts in a range, and what lies below it there is the end of the arena that holds the last
+// byte of the range before.
 
 let pageShift = 13 as Count
 
@@ -46,6 +53,25 @@ let pageMask = 8191 as Count
 // arenaPages is how many pages the page heap reserves at once, Go's heapArenaBytes on 64-bit Linux, 64 MB: address space,
 // which costs nothing until a run commits it.
 let arenaPages = 8192 as Count
+
+// arenaRangeShift turns an address into its range of the arena index, the bytes of arenaPages pages, the fewest an arena spans.
+let arenaRangeShift = 26 as Count
+
+// The arena index has two levels, as Go's has on Windows, which charges a table for all its words when it is made: a root of a
+// word for each leaf, and leaves of a word for each range (arenaLeafShift turns a range into its leaf), each made when the first arena
+// that touches it is. The root covers the addresses below 2^48, past which no target has any.
+let arenaLeafShift = 13 as Count
+
+let arenaLeafRanges = 8192 as Count
+
+let arenaRootLeaves = 512 as Count
+
+let arenaRanges = arenaRootLeaves * arenaLeafRanges
+
+// noTable is the root of an index not made yet, while the page heap has one arena, and a leaf that no arena touches.
+let noTable = 0 as Count
+
+let arenaUnindexed = "runtime: an arena past the addresses of the arena index"
 
 // releasePages is the fewest pages in a release group: 16 KB, so that a release gives back no less at a system call. A system
 // whose page is larger has groups of its page (arenaGroupPagesOffset), as Go's scavenger works in whole physPageSize.
@@ -90,8 +116,9 @@ let passUntimed = 0 as Count
 
 // scavengeFreedPages is how many pages a process without the monitor frees between release passes: 1024 pages, 8 MB, an
 // eighth of an arena. A pass reads every arena's bitmaps and gives back by system calls, which that many frees pay for at
-// a few words a page; a program that goes on freeing holds no more than two such counts of free pages above the tenth a
-// pass keeps, as one that goes on through two periods does under the monitor.
+// a few words a page; a program that goes on freeing holds no more than two such counts of free pages and the run it freed last
+// above the tenth a pass keeps, as one that goes on through two periods does under the monitor. That run stays committed, however
+// long, until as many more pages are freed or the program scavenges: the pass that its own free makes due finds it just freed.
 let scavengeFreedPages = 1024 as Count
 
 // The bitmaps of an arena, in this order after its header: a bit per page, the bit of a page's index in the word at its
@@ -110,6 +137,9 @@ let bitmapRecent = 3 as Count
 let bitmapReleasable = 4 as Count
 
 let arenaBitmaps = 5 as Count
+
+// coveredCountShift turns a page into the offset of its count of covered bytes, 16 bits that hold up to pageBytes.
+let coveredCountShift = 1 as Count
 
 let pagesPerBitmapWord = 64 as Count
 
@@ -150,18 +180,50 @@ end 'pagesFor'
 // zeroing is not, since the run is the caller's once it is marked.
 function pageAlloc(pages Count, count Count, zeroFrom Count, zeroTo Count) returns Count
 	lock(pages, offset: pagesLockOffset)
-	var arena = pages
+	var arena as Count
+	let first = lowestRun(pages, count: count, arena: arena)
+	return runTaken(pages, arena: arena, first: first, count: count, zeroFrom: zeroFrom, zeroTo: zeroTo)
+end 'pageAlloc'
+
+// chunkAlloc is the address of a new zeroed run of least to most pages, whose length it sets in count: the lowest free run that
+// holds least of them, as long as it is up to most. A run of just most pages would pass over every hole that a trim leaves
+// (trimCentral), and the address space would grow each time a program filled and dropped what it holds.
+function chunkAlloc(pages Count, least Count, most Count, sets count Count) returns Count
+	lock(pages, offset: pagesLockOffset)
+	var arena as Count
+	let first = lowestRun(pages, count: least, arena: arena)
+	count = __Raw.wrappingSub(__Raw.loadWord(arena, offset: arenaPagesOffset), right: first)
+	if count > most then count = most
+	if countBits(arena, bitmap: bitmapUsed, first: first, count: count) != 0 'bounded'
+		count = __Raw.wrappingSub(firstBit(arena, bitmap: bitmapUsed, first: first, count: count), right: first)
+	end 'bounded'
+	return runTaken(pages, arena: arena, first: first, count: count, zeroFrom: 0, zeroTo: runBytes(count))
+end 'chunkAlloc'
+
+// lowestRun is the first page of the lowest free run of count pages of the first arena that has one, a new arena where none has,
+// and sets the arena, under the lock.
+function lowestRun(pages Count, count Count, sets arena Count) returns Count
+	arena = pages
 	var first = findRun(arena, count: count)
 	while first == noPage 'arenas'
-		var next = __Raw.loadWord(arena, offset: arenaNextOffset)
+		var next = arenaAfter(arena)
 		if next == noArena 'grow'
 			let grown = newArena(pages, count: count)
-			__Raw.storeWord(arena, offset: arenaNextOffset, value: grown)
+			// A walk of the list may hold no lock of the page heap (recountStep), so the link is stored with release and read with
+			// acquire (arenaAfter): a thread that reaches an arena by it sees the header that newArena wrote. Go's mheap.sysAlloc
+			// (malloc.go) publishes an arena's metadata by an atomic store.
+			__Raw.storeRelease(arena, offset: arenaNextOffset, value: grown)
 			next = grown
 		end 'grow'
 		arena = next
 		first = findRun(arena, count: count)
 	end 'arenas'
+	return first
+end 'lowestRun'
+
+// runTaken takes the free run of count pages at an arena's page first, lets the lock go and gives the run's address, its bytes
+// from zeroFrom to zeroTo zeroed.
+function runTaken(pages Count, arena Count, first Count, count Count, zeroFrom Count, zeroTo Count) returns Count
 	let zeroStart = dirtyStart(arena, first: first, from: zeroFrom, to: zeroTo)
 	let zeroEnd = dirtyEnd(arena, first: first, from: zeroFrom, to: zeroTo)
 	takeRun(pages, arena: arena, first: first, count: count)
@@ -169,7 +231,7 @@ function pageAlloc(pages Count, count Count, zeroFrom Count, zeroTo Count) retur
 	let run = pageAddress(arena, page: first)
 	if zeroEnd > zeroStart then zeroRange(run, from: zeroStart, count: zeroedSpan(zeroStart, to: zeroEnd))
 	return run
-end 'pageAlloc'
+end 'runTaken'
 
 // pageFree gives a run of count pages back to the page heap, free for the next run at once, and in a process without the
 // monitor runs a release pass when its frees have made one due, unless the thread is in an explicit scavenge
@@ -216,6 +278,7 @@ end 'pageExtend'
 // decide them, and a free no longer counts toward one.
 function pagesMonitored(pages Count)
 	lock(pages, offset: pagesLockOffset)
+	__Raw.storeWord(pages, offset: pagesTrimSliceOffset, value: trimSliceNanos)
 	__Raw.storeWord(pages, offset: pagesMonitoredOffset, value: set)
 	unlock(pages, offset: pagesLockOffset)
 end 'pagesMonitored'
@@ -224,24 +287,35 @@ end 'pagesMonitored'
 // ago, read first without the lock, since a round that finds none due is the common one. A last pass with no time on the
 // monitor's clock (passUntimed) starts the period at now, so the first pass comes a period after the monitor's first round,
 // and one after a HeapStats.scavenge() a period after it: a pass at once would age a run the program had only just freed,
-// and a HeapStats.scavenge() soon after would give back pages that were free at no pass the program saw.
-function pagesTick(pages Count, now Count)
-	if pagesNextPass(pages, now: now) > now then return
+// and a HeapStats.scavenge() soon after would give back pages that were free at no pass the program saw. A round with a pass
+// due trims the central record first (trimRound), before the page heap's lock, which a trim takes under its own. A trim that its
+// slice of the round leaves under way goes on in the next, and pagesTick says so: the pass waits for its end, so that it finds the
+// trim's pages recent and the next one, a period later, gives them back.
+function pagesTick(pages Count, now Count) returns bool
+	if pagesNextPass(pages, now: now) > now then return false
+	if trimRound(pages, starts: passDue(pages, now: now)) then return true
 	lock(pages, offset: pagesLockOffset)
-	let timed = __Raw.loadWord(pages, offset: pagesScavengedAtOffset)
-	if timed == passUntimed 'start'
+	if __Raw.loadWord(pages, offset: pagesScavengedAtOffset) == passUntimed 'start'
 		__Raw.storeWord(pages, offset: pagesScavengedAtOffset, value: now)
-	end 'start' else if __Raw.wrappingSub(now, right: timed) >= scavengePeriodNanos 'due'
+	end 'start' else if passDue(pages, now: now) 'due'
 		releasePass(pages, goal: retainGoal(pages), timedAt: now)
 	end 'due'
 	unlock(pages, offset: pagesLockOffset)
+	return false
 end 'pagesTick'
 
-// pagesNextPass is when the monitor's round is next to run a release pass (pagesTick), read without the lock as pagesTick reads it:
-// a period after the last, or now while no pass is timed, since the round then starts the period.
+// passDue is whether the last release pass has a time on the monitor's clock and that was a period ago.
+function passDue(pages Count, now Count) returns bool
+	let timed = __Raw.loadWord(pages, offset: pagesScavengedAtOffset)
+	return timed != passUntimed and __Raw.wrappingSub(now, right: timed) >= scavengePeriodNanos
+end 'passDue'
+
+// pagesNextPass is when the monitor's round next has work in the page heap (pagesTick), read without the lock as pagesTick reads it:
+// a period after the last release pass, or now while no pass is timed, since the round then starts the period, and while a trim is
+// under way, which the monitor's rest (monitorRest) would else leave until the pass.
 function pagesNextPass(pages Count, now Count) returns Count
 	let last = __Raw.loadWord(pages, offset: pagesScavengedAtOffset)
-	if last == passUntimed then return now
+	if last == passUntimed or trimUnderWay(pages) then return now
 	return __Raw.wrappingAdd(last, right: scavengePeriodNanos)
 end 'pagesNextPass'
 
@@ -256,14 +330,71 @@ function newArena(pages Count, count Count) returns Count
 	while total < __Raw.wrappingAdd(count, right: headerPages(total)) 'size'
 		total = __Raw.wrappingAdd(total, right: arenaPages)
 	end 'size'
-	var arena as Count
-	let reserved = reservePages(runBytes(total), block: arena)
-	if reserved != 0 then pagesOutOfMemory(pages)
+	let arena = reservedBlock(pages, bytes: runBytes(total))
 	arenaAt(pages, arena: arena, total: total)
 	return arena
 end 'newArena'
 
-// arenaAt makes the reserved range of total pages at arena an arena of the page heap pages, as newArena says of both.
+// reservedBlock is a new range of address space of a number of bytes.
+function reservedBlock(pages Count, bytes Count) returns Count
+	var block as Count
+	if reservePages(bytes, block: block) != 0 then pagesOutOfMemory(pages)
+	return block
+end 'reservedBlock'
+
+// readyBlock maps the first bytes of a reserved block and makes the first used of them usable.
+function readyBlock(pages Count, block Count, mapped Count, used Count)
+	let mapping = mapPages(block, bytes: mapped)
+	if mapping != 0 then pagesRefused(pages, errno: mapping, reason: mapRefused)
+	let using = usedPages(block, bytes: used)
+	if using != 0 then pagesRefused(pages, errno: using, reason: usedRefused)
+end 'readyBlock'
+
+// indexArena enters an arena of a number of pages in the arena index, before anything finds the arena: the leaves of every range it
+// touches, since a lookup of an address of its last range reads that range's word first, then the ranges whose last byte it holds.
+// The words are stored plainly: whoever holds an address of an arena got it after a run was taken there under the page heap's lock,
+// and so after this. A word that changes under a lookup is then that of a later arena, which starts above the address in the same
+// range, and which the lookup compares with the address and does not read (arenaOf).
+function indexArena(pages Count, arena Count, total Count)
+	let past = pageAddress(arena, page: total)
+	let first = arena shr arenaRangeShift
+	let last = __Raw.wrappingSub(past, right: 1) shr arenaRangeShift
+	if last >= arenaRanges 'past'
+		unlock(pages, offset: pagesLockOffset)
+		runtimeFatal(arenaUnindexed)
+	end 'past'
+	var root = __Raw.loadWord(pages, offset: pagesArenaIndexOffset)
+	if root == noTable 'first'
+		root = indexTable(pages, words: arenaRootLeaves)
+		__Raw.storeWord(pages, offset: pagesArenaIndexOffset, value: root)
+	end 'first'
+	for leaf in first shr arenaLeafShift upto __Raw.wrappingAdd(last shr arenaLeafShift, right: 1) 'leaves'
+		if tableWord(root, index: leaf) == noTable then storeTableWord(root, index: leaf, value: indexTable(pages, words: arenaLeafRanges))
+	end 'leaves'
+	for range in first upto past shr arenaRangeShift 'ranges'
+		storeTableWord(tableWord(root, index: range shr arenaLeafShift), index: range and (arenaLeafRanges - 1), value: arena)
+	end 'ranges'
+end 'indexArena'
+
+// indexTable is a new table of the arena index, of a number of zero words. It is a reservation of its own, since a run of the page heap
+// would take the lock the caller holds.
+function indexTable(pages Count, words Count) returns Count
+	let bytes = try words * wordBytes otherwise panic("a table past the address space")
+	let table = reservedBlock(pages, bytes: bytes)
+	readyBlock(pages, block: table, mapped: bytes, used: bytes)
+	return table
+end 'indexTable'
+
+function tableWord(table Count, index Count) returns Count
+	return __Raw.loadWord(table, offset: try index * wordBytes otherwise panic("a word past the address space"))
+end 'tableWord'
+
+function storeTableWord(table Count, index Count, value Count)
+	__Raw.storeWord(table, offset: try index * wordBytes otherwise panic("a word past the address space"), value: value)
+end 'storeTableWord'
+
+// arenaAt makes the reserved range of total pages at arena an arena of the page heap pages, as newArena says of both. The first arena
+// is in no index, since an address is looked for there first.
 function arenaAt(pages Count, arena Count, total Count)
 	if (arena and pageMask) != 0 'unaligned'
 		if pages != noArena then unlock(pages, offset: pagesLockOffset)
@@ -272,10 +403,8 @@ function arenaAt(pages Count, arena Count, total Count)
 	let group = releaseGroupPages(physPageSize())
 	let header = headerPages(total)
 	let mapped = alignedUp(header, unit: group)
-	let mapping = mapPages(arena, bytes: runBytes(mapped))
-	if mapping != 0 then pagesRefused(pages, errno: mapping, reason: mapRefused)
-	let used = usedPages(arena, bytes: runBytes(header))
-	if used != 0 then pagesRefused(pages, errno: used, reason: usedRefused)
+	readyBlock(pages, block: arena, mapped: runBytes(mapped), used: runBytes(header))
+	if pages != noArena then indexArena(pages, arena: arena, total: total)
 	__Raw.storeWord(arena, offset: arenaPagesOffset, value: total)
 	__Raw.storeWord(arena, offset: arenaHintOffset, value: header)
 	__Raw.storeWord(arena, offset: arenaMappedOffset, value: mapped)
@@ -325,9 +454,12 @@ function pagesRefused(pages Count, errno Count, reason String)
 	runtimeFatal(reason)
 end 'pagesRefused'
 
-// headerPages is how many pages the header of an arena of a number of pages takes: its words and its bitmaps.
+// headerPages is how many pages the header of an arena of a number of pages takes: its words, its bitmaps and the counts of its
+// pages' covered bytes.
 function headerPages(total Count) returns Count
-	return pagesFor(__Raw.wrappingAdd(arenaBitmapsOffset, right: try arenaBitmaps * (total shr bitsPerByteShift) otherwise panic("an arena past the address space")))
+	let bitmaps = try arenaBitmaps * (total shr bitsPerByteShift) otherwise panic("an arena past the address space")
+	let counts = try total shl coveredCountShift otherwise panic("an arena past the address space")
+	return pagesFor(__Raw.wrappingAdd(__Raw.wrappingAdd(arenaBitmapsOffset, right: bitmaps), right: counts))
 end 'headerPages'
 
 // findRun is the first page of the lowest free run of count pages of an arena, or noPage. It walks the bitmap of used
@@ -449,7 +581,7 @@ function releasePass(pages Count, goal Count, timedAt Count)
 	var arena = pages
 	while arena != noArena 'arenas'
 		clearBitmap(arena, bitmap: bitmapRecent)
-		arena = __Raw.loadWord(arena, offset: arenaNextOffset)
+		arena = arenaAfter(arena)
 	end 'arenas'
 end 'releasePass'
 
@@ -470,7 +602,7 @@ function releaseDown(pages Count, goal Count, aged bool)
 	var arena = pages
 	while arena != noArena and __Raw.loadWord(pages, offset: pagesRetainedOffset) > goal 'arenas'
 		releaseArena(pages, arena: arena, goal: goal, aged: aged)
-		arena = __Raw.loadWord(arena, offset: arenaNextOffset)
+		arena = arenaAfter(arena)
 	end 'arenas'
 end 'releaseDown'
 
@@ -652,17 +784,37 @@ function zeroRange(block Count, from Count, count ZeroedBytes)
 	end 'tail'
 end 'zeroRange'
 
-// arenaOf is the arena of the page heap that holds an address.
+// arenaOf is the arena of the page heap that holds an address, Go's spanOf up to its heapArena (mheap.go): the arena that holds
+// the last byte of the address's range, or, where that one starts above the address or there is none, of the range before. It takes no
+// lock (indexArena).
 function arenaOf(pages Count, address Count) returns Count
-	var arena = pages
-	while arena != noArena 'arenas'
-		if address >= arena and address < pageAddress(arena, page: __Raw.loadWord(arena, offset: arenaPagesOffset)) 'inside'
-			return arena
-		end 'inside'
-		arena = __Raw.loadWord(arena, offset: arenaNextOffset)
-	end 'arenas'
+	if arenaHolds(pages, address: address) then return pages
+	let range = address shr arenaRangeShift
+	var arena = arenaAtEnd(pages, range: range)
+	if arena == noArena or address < arena then arena = arenaAtEnd(pages, range: __Raw.wrappingSub(range, right: 1))
+	if arena != noArena and arenaHolds(arena, address: address) then return arena
 	panic("the page heap was given back a block it did not make")
 end 'arenaOf'
+
+// arenaAtEnd is the arena that holds the last byte of a range of the arena index, or noArena, as for a range the index has not: the
+// one before the first.
+function arenaAtEnd(pages Count, range Count) returns Count
+	let root = __Raw.loadWord(pages, offset: pagesArenaIndexOffset)
+	if root == noTable or range >= arenaRanges then return noArena
+	let leaf = tableWord(root, index: range shr arenaLeafShift)
+	if leaf == noTable then return noArena
+	return tableWord(leaf, index: range and (arenaLeafRanges - 1))
+end 'arenaAtEnd'
+
+// arenaAfter is the arena that follows arena in the page heap's list, or noArena.
+function arenaAfter(arena Count) returns Count
+	return __Raw.loadAcquire(arena, offset: arenaNextOffset)
+end 'arenaAfter'
+
+// arenaHolds is whether an address lies in an arena.
+function arenaHolds(arena Count, address Count) returns bool
+	return address >= arena and address < pageAddress(arena, page: __Raw.loadWord(arena, offset: arenaPagesOffset))
+end 'arenaHolds'
 
 // runBytes is the bytes of a number of pages.
 function runBytes(count Count) returns Count
@@ -687,6 +839,11 @@ function bitmapOf(arena Count, bitmap Count) returns Count
 	let bytes = __Raw.loadWord(arena, offset: arenaPagesOffset) shr bitsPerByteShift
 	return __Raw.wrappingAdd(arena, right: __Raw.wrappingAdd(arenaBitmapsOffset, right: try bitmap * bytes otherwise panic("an arena past the address space")))
 end 'bitmapOf'
+
+// coveredPlace is the address of a page's count of covered bytes: the counts of an arena follow its last bitmap.
+function coveredPlace(arena Count, page Count) returns Count
+	return __Raw.wrappingAdd(bitmapOf(arena, bitmap: arenaBitmaps), right: __Raw.wrappingAdd(page, right: page))
+end 'coveredPlace'
 
 function bitAt(arena Count, bitmap Count, page Count) returns bool
 	let word = __Raw.loadWord(bitmapOf(arena, bitmap: bitmap), offset: bitmapWord(page))

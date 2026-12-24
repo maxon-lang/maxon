@@ -346,12 +346,8 @@ function sanitizeMakeRoot(pages Count)
 	if closureCountOffset != constantCountOffset then runtimeFatal("a frozen value and a function value hold their counts apart")
 	if largestSmallBytes > pageBytes then runtimeFatal("a small box spans more than one page boundary, which the sanitizer's lookup does not walk")
 	let root = pageAlloc(pages, count: pagesFor(rootBytes), zeroFrom: 0, zeroTo: rootBytes)
-	var index as Count
-	if reservePages(mapIndexBytes, block: index) != 0 then pagesOutOfMemory(noArena)
-	let mapping = mapPages(index, bytes: mapIndexBytes)
-	if mapping != 0 then pagesRefused(noArena, errno: mapping, reason: mapRefused)
-	let used = usedPages(index, bytes: mapIndexBytes)
-	if used != 0 then pagesRefused(noArena, errno: used, reason: usedRefused)
+	let index = reservedBlock(noArena, bytes: mapIndexBytes)
+	readyBlock(noArena, block: index, mapped: mapIndexBytes, used: mapIndexBytes)
 	__Raw.storeWord(root, offset: rootIndexOffset, value: index)
 	__Raw.storeWord(root, offset: rootDepotOffset, value: pageAlloc(pages, count: pagesFor(depotTableBytes), zeroFrom: 0, zeroTo: depotTableBytes))
 	__Raw.storeWord(root, offset: rootQuarantineOffset, value: sanitizerQuarantineBytes)
@@ -533,8 +529,9 @@ end 'sanitizeAllocated'
 
 // sanitizeRecordAlloc makes the box's record live, of the kind its door gives until its maker tags it with a truer one. The door
 // decides the kind no maker names: a box of a counted door is the program's to own, a record of the program's (the uncounted doors,
-// allocUncounted), and one of an uncounted door is the runtime's own; the record keeps the door for the free (freeThroughDoor). A slot keeps its class for good, so the record of a slot
-// start is reused each time the slot is given again. A counted door's box may already hold a live record of allocUncounted's,
+// allocUncounted), and one of an uncounted door is the runtime's own; the record keeps the door for the free (freeThroughDoor). A slot
+// keeps its class until a trim drops it, which takes its record off the map (sanitizeSlotDropped), so the record of a slot start is
+// reused each time the slot is given again. A counted door's box may already hold a live record of allocUncounted's,
 // which allocFresh's refill takes inside the door: the outer door writes the record again, so its kind and stack are the box's.
 function sanitizeRecordAlloc(heap Count, box Count, bytes Count, kind Count)
 	let root = sanitizerRoot(heapPages(heap))
@@ -625,6 +622,33 @@ end 'sanitizeOutgrownRoom'
 function sanitizeRunFreed(pages Count, run Count, count Count)
 end 'sanitizeRunFreed'
 
+// sanitizeSlotDropped is the hook of a free slot that a trim drops from the central record (dropClaimed): nothing, settled as
+// sanitizeForgetSlot.
+function sanitizeSlotDropped(pages Count, box Count)
+end 'sanitizeSlotDropped'
+
+// sanitizeForgetSlot takes the record of a dropped slot's box out of the page map: the page the slot starts in may stay while
+// the next one leaves, and a lookup in a box given from there would find the slot's record, which starts before it.
+function sanitizeForgetSlot(pages Count, box Count)
+	let root = sanitizerRoot(pages)
+	let records = pageRecords(root, address: box)
+	if records == noPageRecords then return
+	let at = box and pageMask
+	let record = __Raw.loadWord(records, offset: at)
+	if record == noBoxRecord then return
+	forgetRecord(records, at: at, record: record, next: noSpareEntry)
+	giveSpares(root, offset: rootSpareOffset, first: record, last: record, link: recordLinkOffset)
+end 'sanitizeForgetSlot'
+
+// forgetRecord takes a box record that a quarantine released out of the page record records, at the offset at, and links it
+// before next for the root's spares.
+function forgetRecord(records Count, at Count, record Count, next Count)
+	if (__Raw.loadWord(record, offset: recordStateOffset) and stateMask) != stateReleased then runtimeFatal("the page heap takes back a run that holds a box that no quarantine released")
+	__Raw.storeWord(records, offset: at, value: noBoxRecord)
+	__Raw.storeWord(record, offset: recordStateOffset, value: stateNever)
+	__Raw.storeWord(record, offset: recordLinkOffset, value: next)
+end 'forgetRecord'
+
 // sanitizeClearRun takes the page records of a run given back out of the page map and gives them back, so the run's pages
 // are no heap's (heapAddress) until a box is given from them again, and a chunk carved from them never finds a stale start;
 // the records they named, which only a box released from a quarantine leaves there, become spare, and so do the page records,
@@ -648,10 +672,7 @@ function sanitizeClearRun(pages Count, run Count, count Count)
 			while at < pageBytes 'words'
 				let record = __Raw.loadWord(records, offset: at)
 				if record != noBoxRecord 'named'
-					if (__Raw.loadWord(record, offset: recordStateOffset) and stateMask) != stateReleased then runtimeFatal("the page heap takes back a run that holds a box that no quarantine released")
-					__Raw.storeWord(records, offset: at, value: noBoxRecord)
-					__Raw.storeWord(record, offset: recordStateOffset, value: stateNever)
-					__Raw.storeWord(record, offset: recordLinkOffset, value: first)
+					forgetRecord(records, at: at, record: record, next: first)
 					if last == noBoxRecord then last = record
 					first = record
 				end 'named'

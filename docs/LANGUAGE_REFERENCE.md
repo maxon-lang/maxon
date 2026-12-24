@@ -8971,8 +8971,10 @@ stack has the same size. Running past a stack's end stops the program with `pani
 ### Returning Memory to the Operating System
 
 Freeing a value returns its slot to the allocator, not to the operating system, so the next allocation of that size
-reuses it. `HeapStats.scavenge()` gives the slots the thread freed to every thread's use and its kept runs of large values back to the page heap, and decommits the
-groups of free pages (the system's page, at least 16 KB) that were already free at the previous release pass, and returns the bytes decommitted. The first call after a burst of frees
+reuses it. Memory whose values are all freed serves values of every size, and goes back to the operating system: in the
+background in a program that runs the scheduler, and in one that does not as it frees more, so that what it freed last
+stays with it until then. `HeapStats.scavenge()` gives the slots the thread freed to every thread's use, and its kept runs
+of large values and every page that only freed slots lie in back to the page heap, and decommits the groups of free pages (the system's page, at least 16 KB) that were already free at the previous release pass, and returns the bytes decommitted. The first call after a burst of frees
 therefore returns little; a caller that wants memory back after a burst calls it twice.
 
 ```maxon

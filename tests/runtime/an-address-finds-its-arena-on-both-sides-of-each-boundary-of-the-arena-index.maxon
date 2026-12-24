@@ -1,0 +1,48 @@
+// The arena index has a word for each 64 MB of the address space, which names the arena that holds the range's last byte (arenaOf). An
+// arena starts at no multiple of its size, so a range can hold the end of one and the start of the next. Three arenas lie side by side
+// from a page past a boundary, two of 64 MB and one of 128 MB, entered from the highest down: the first and the last byte of each, and
+// the bytes on both sides of each boundary inside them, find the arena they lie in, and so does an address of the first arena, which
+// is in no index.
+//> each byte finds its arena
+
+let testRangeBytes = 67108864 as Count
+
+// The arenas start less than a range and a page past the reservation's start.
+let testRanges = 6 as Count
+
+// testFinds panics where an address finds another arena than the one it lies in.
+function testFinds(pages Count, address Count, arena Count)
+	let found = arenaOf(pages, address: address)
+	if found != arena then panic("the address {address} of the arena at {arena} finds the one at {found}")
+end 'testFinds'
+
+// testArena panics where a byte of an arena of a number of ranges, at one end of it or beside a boundary, finds another.
+function testArena(pages Count, arena Count, ranges Count)
+	let past = pageAddress(arena, page: shiftedUp(ranges, bits: arenaRangeShift - pageShift))
+	testFinds(pages, address: arena, arena: arena)
+	testFinds(pages, address: __Raw.wrappingSub(past, right: 1), arena: arena)
+	var boundary = alignedUp(arena, unit: testRangeBytes)
+	while boundary < past 'boundaries'
+		testFinds(pages, address: __Raw.wrappingSub(boundary, right: 1), arena: arena)
+		testFinds(pages, address: boundary, arena: arena)
+		boundary = __Raw.wrappingAdd(boundary, right: testRangeBytes)
+	end 'boundaries'
+end 'testArena'
+
+function main() returns ExitCode
+	let pages = runningPages()
+	lock(pages, offset: pagesLockOffset)
+	let first = __Raw.wrappingAdd(alignedUp(reservedBlock(pages, bytes: testRanges * testRangeBytes), unit: testRangeBytes), right: pageBytes)
+	let second = __Raw.wrappingAdd(first, right: testRangeBytes)
+	let third = __Raw.wrappingAdd(second, right: testRangeBytes)
+	arenaAt(pages, arena: third, total: arenaPages * 2)
+	arenaAt(pages, arena: second, total: arenaPages)
+	arenaAt(pages, arena: first, total: arenaPages)
+	unlock(pages, offset: pagesLockOffset)
+	testArena(pages, arena: first, ranges: 1)
+	testArena(pages, arena: second, ranges: 1)
+	testArena(pages, arena: third, ranges: 2)
+	testFinds(pages, address: pages, arena: pages)
+	print("each byte finds its arena\n")
+	return 0
+end 'main'

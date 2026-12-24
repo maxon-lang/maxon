@@ -5907,7 +5907,13 @@ nothing.
   that runs out takes a batch from there before it carves (Go's
   `mcache.refill` and `mcentral.uncacheSpan`, tcmalloc's transfer cache), so the slots that one worker freed serve every
   other worker, the boxes of a service's messages their senders again. A worker that stops for want of work after it spilled
-  gives the central record all it holds (`flushSpilled`, Go's `mcache.releaseAll`). A build given `--poison-freed` fills each box at its door, `free` or
+  gives the central record all it holds (`flushSpilled`, Go's `mcache.releaseAll`). A page that only free slots of the central
+  record lie in goes back to the page heap for any class, large box or stack to take (`trimStep`, Go's `sweepLocked.sweep` to
+  `mheap.freeSpan`): a count of 16 bits per page holds the bytes such slots cover, kept under the central record's lock by the spills
+  and the refills alone, and a trim takes the slots of the full pages off the record's stacks, a part in each hold of that lock,
+  and lets a thread that waits for it in between two holds. The monitor's rounds trim where the pages are worth the walk, at most a
+  millisecond a round, a program without the monitor at a spill that finds 8 MB of them and at least a tenth of those in use, and
+  `HeapStats.scavenge()` always. A build given `--poison-freed` fills each box at its door, `free` or
   `freeUncounted`, with `0x3F` over its whole capacity before any stack holds it (`rt.poisonFreedFill`, Go's `clobberfree`). A mask over the address would
   save the header word, but the page heap's runs are not aligned to a chunk's size, so a large box would carry up to a chunk
   of padding or every free a lookup in a map of the address space. A freed large box's run is kept by the freeing thread's
@@ -5945,13 +5951,16 @@ nothing.
   wraps, and the interpreter ends a run that asks an array for room past the largest box with the same line and exit code. An arena has a bitmap of the 8 KB pages given
   out, those written since the system zeroed them, those the system holds no memory for, and those freed since the last release
   pass, and one of the groups a release may give back (a group is the system's page, and at least 16 KB; no page given out,
-  one committed), so a release examines those alone, not the arena; a run is the
+  one committed), so a release examines those alone, not the arena, and the count of each page's bytes that the central record's free slots cover.
+  Once there is a second arena, an index of two levels, Go's `mheap.arenas`, finds an address's arena (`arenaOf`): a word for each 64 MB of the
+  address space names the arena that holds the last byte there, since an arena starts at any page. A run is the
   lowest free one, so freed runs merge with their neighbours for nothing and are reused while still committed, and only
   its written pages are zeroed, as Go's needzero spares memory fresh from the system. Free pages go back to the system
   only by a release pass (Go's scavenger in its simplest form): it gives back the free pages that were free at the pass before too, from the highest down,
   until the committed free pages are a tenth of those in use (Go's `retainExtraPercent`). The monitor's round decides when
-  one is due, at most once a second by the clock it reads for its round anyway; a program without the scheduler has no
-  monitor, and there a pass is due once 8 MB of pages have been freed since the last. No path of the page heap reads the
+  one is due, at most once a second by the clock it reads for its round anyway, and runs it once the trim before it has ended; a program without the scheduler has no
+  monitor, and there a pass is due once 8 MB of pages have been freed since the last, so the run freed last stays committed until the program frees more or
+  scavenges. No path of the page heap reads the
   clock, so a free under its lock costs no system call. A busy program keeps its free pages and faults none in again; an
   idle one gives them back within two seconds, so an idle service holds no more than it did.
 - **Counting allocations.** The runtime knows the heap boxes that are allocated and not freed in every executable, so the
@@ -7255,7 +7264,7 @@ no unit and no checked state.
   one is); `recordCovers` then says whether that box holds the address. Lookups take no lock, and a directory or a page record is published by
   one compare-exchange; only the heap's alloc doors and a large box's growth write the map, so a record is exactly the doors' header: what
   `keep`, a frame buffer or the system made has none and is never quarantined, and a run that goes back to the page heap takes its words out
-  of the map. The stacks
+  of the map, as a slot that a trim of the central record drops does (`sanitizeForgetSlot`), whose other page may stay. The stacks
   are up to `sanitizerMostFrames` return addresses by the frame walk of the heap profile, interned in a stack depot (a chained table of the
   runtime's memory, read without a lock and inserted into under one, whose bucket is chosen by Go's `stkbucket` hash of the frames), so a
   record holds one word for each. A state changes by
@@ -8213,7 +8222,7 @@ so the code at `run` must have released and freed what the behaviour holds by th
   records of the scheduler's list into a byte array and takes them out of the log, and `__Builtins.schedRunLogGreenId` is the
   id of the running green thread that its records name. Off, each end of a switch reads one word of the scheduler's record.
 - **The monitor** (Go's sysmon) is a thread of its own that holds no processor and allocates nothing. It wakes every 20 µs
-  to 10 ms, the sleep short again only after it took a processor (Go's sysmon), and on Windows sleeps on a high-resolution
+  to 10 ms, the sleep short again only after it took a processor (Go's sysmon) or left a trim of the heaps' central record under way, and on Windows sleeps on a high-resolution
   waitable timer as Go's does, since `Sleep` counts in the system's 15.6 ms ticks. On Windows its thread runs at
   `THREAD_PRIORITY_HIGHEST`, the level of Go's profileLoop, set while the thread is made suspended, before its first run
   (`startRaisedThread`): only the monitor stops a spinner, and a thread of the normal level waits behind threads that spin

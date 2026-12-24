@@ -13,8 +13,10 @@ allocator code.
 
 1. **Page heap (`runtime/pages.maxon`).** Manages OS virtual memory in 8 KiB pages (`pageBytes = 8192`,
    `pageShift = 13`), reserving 64 MiB arenas (`arenaPages = 8192`) from the OS. Protected by a single
-   `lock` (`pagesLockOffset`). Supports whole-page allocation (`pageAlloc`), freeing (`pageFree`), and
-   in-place extension (`pageExtend`).
+   `lock` (`pagesLockOffset`). Supports whole-page allocation (`pageAlloc`, and `chunkAlloc` for a chunk, which
+   takes the lowest free run that is long enough at whatever length it has), freeing (`pageFree`), and in-place
+   extension (`pageExtend`). An arena's header holds its bitmaps and a 16-bit count for each page, the bytes of the
+   page that free slots of the central record cover (`coveredPlace`).
 2. **Per-thread heap (`runtime/heap.maxon`).** Each OS thread owns a 1024-byte-aligned heap record
    (`heapAlignBytes = 1024`, `heapRecordBytes = 2448`) reachable from `contextHeapOffset`. Every allocated
    box begins with an 8-byte header (`boxHeaderBytes = 8`) packing `centralRecordAddress | sampledBit | classKey`:
@@ -35,8 +37,9 @@ Runtime entry points (`maxon-bin/ir/runtime_entries.tsv`) are `alloc` (`rt.alloc
   holds at most two batches of the class (`batchBytes = 16384` of slots, 2 to 256 of them): a free into a full
   stack first moves the oldest batch to the page heap's central record (`spillBatch`, under
   `pagesCentralLockOffset`), as Go's `mcache` returns a span to its `mcentral`. When a class stack is empty
-  (`classMiss`), the thread takes a batch from the central record (`takeCentral`), or carves from a per-heap bump chunk (`firstChunkBytes = 16384` doubling up to `chunkBytes = 1048576`) backed by
-  `pageAlloc`.
+  (`classMiss`), the thread takes a batch from the central record (`takeCentral`, one hold of its lock), or carves from a per-heap bump chunk (`firstChunkBytes = 16384` doubling up to `chunkBytes = 1048576`, or a shorter
+  free run that holds at least `fewestChunkSlots = 8` slots of the class) backed by `chunkAlloc`. A slot is at most a word longer
+  than a page, so it lies in one page or two.
 - **Large boxes (`> 8192` bytes).** Allocated as whole-page runs via `allocLarge` (`runtime/heap.maxon`),
   backed by `pageAlloc` (`runtime/pages.maxon`).
   Freed runs up to `largeKeptBytes` (512 KiB) are cached per thread in 32 slots (`heapLargeSlotsOffset`),
@@ -55,17 +58,63 @@ Runtime entry points (`maxon-bin/ir/runtime_entries.tsv`) are `alloc` (`rt.alloc
   for the others, as Go's `mcache.releaseAll` flushes a processor's spans. One that has not spilled keeps at most two
   batches of each class. `HeapStats.scavenge()` flushes the calling thread's stacks whether or not it has spilled.
 
+## Trimming the central record
+
+A page that only free slots on the central record lie in goes back to the page heap, where any class, large box or stack
+can take it and a release pass can give it to the system. It is Go's `sweepLocked.sweep` (`mgcsweep.go`), which gives
+a span with no live object to `mheap.freeSpan`; a page here holds slots of any class, so its covered bytes are counted, not
+its objects.
+
+- **The count.** Each page's count of covered bytes changes only under the central lock (`coverBytes`): a spill or a flush
+  adds its slots, headers included (`giveCentral`), a refill takes them out (`takeCentral`), and a heap that leaves a chunk
+  adds the end that no thread will carve (`newChunk`). A slot that is live, on a thread's stack or uncarved is not counted, so
+  a count of 8192 proves that the page holds none. `alloc` and `free` touch no count.
+- **The trim** is a sequence of steps (`trimStep`) under its own lock (`pagesTrimLockOffset`), whose state is in the page heap's
+  header, so that one thread can begin it and another go on with it. It has three phases (`pagesTrimPhaseOffset`):
+  - *Claim* (`claimStep`): the covered pages of up to `trimPages` (8192) pages of one arena, in one hold of the central lock.
+  - *Drop* (`dropStep`): `trimSlots` (512) slots of a class in one hold, those that touch a claimed page taken off the stack. The
+    walk of a class ends at the height its stack had as the walk began: a slot spilled later touches no claimed page. The last hold
+    of a class also cuts its array in place where it is far too long for what is left (`cutStack`), and the pages past the new
+    end are freed after the hold.
+  - *Give* (`giveStep`): the claimed pages of up to `trimPages` pages of one arena go back to the page heap, without the central lock.
+
+  While pages are claimed, `takeCentral` drops the slots of its one batch that touch one, so no slot of a claimed page leaves the
+  record; where none of the batch is left, the caller carves. The lock order is trim, central, pages.
+- **Letting a waiter in.** An unlock hands the lock to nobody, so a trim that locked again at once would keep a waiter out hold
+  after hold. A thread that finds the central lock held counts its wait, and that it was served once it has the lock
+  (`lockCentral`); after each hold the trim stays off the lock while the two counts differ, until one waiter has had it or 100 µs
+  have passed (`unlockTrimmed`), as Go's `bgsweep` yields between batches of spans (`goschedIfBusy`).
+- **When, with the monitor** (a program with the scheduler). The round with a release pass due begins a trim first (`trimRound`),
+  where the covered pages are at least `1/roundTrimDivisor` (1/64) of the pages in use, since a trim looks at every free slot of
+  the central record, and with the committed free pages more than a pass leaves. A round runs steps for `trimSliceNanos` (1 ms,
+  Go's `minScavWorkTime`) and leaves the rest to the next, 20 µs later, so that the monitor's other work does not wait for the
+  whole. The release pass waits for the trim's end. A round that finds another thread trimming runs no step.
+- **When, without it.** There is no clock, so nothing goes back in the background: the spill that finds `scavengeFreedPages` (1024)
+  covered pages, and at least a tenth of those in use, trims (`spillBatch`), and the run freed last stays committed until the
+  program frees more or scavenges.
+- **On request.** `HeapStats.scavenge()` always trims: it finishes the trim under way, whose claims may hold none of the caller's
+  pages, and runs a whole one (`trimCentral`).
+
+## From an address to its arena
+
+A count is found from a slot's address, so the lookup (`arenaOf`) runs under the central lock for every slot of a batch and costs
+the same however many arenas there are. It is Go's `mheap.arenas`, with two levels as Go has on Windows, where a table is charged whole
+as it is made: a root of 512 words (`arenaRootLeaves`) and leaves of 8192 (`arenaLeafRanges`), made with the second arena; a
+program of one arena has no table. An entry stands for 64 MiB of address space, the shortest arena's length, and names the arena
+that holds the range's *last* byte, since an arena starts at any page: at most one starts in a range, so an address below that
+arena's start is in the arena of the range before.
+
 ## Scavenging
 
 `runtime/pages.maxon` tracks `bitmapRecent` across scavenging passes and releases committed free pages that
 stayed free for two passes, scanning from highest page down in aligned pairs (`releasePages = 2`, 16 KiB)
 until free committed pages drop to `1/retainDivisor` (10% of in-use pages). Scavenging is paced by the
 scheduler monitor every `scavengePeriodNanos` (1 second), or every `scavengeFreedPages` (1024) freed pages
-when no monitor runs, plus `releaseForGrowth` on commit.
+when no monitor runs (the pass that a long run's own free makes due finds that run just freed, and leaves it), plus `releaseForGrowth` on commit.
 
 While a thread runs `HeapStats.scavenge()`, none of the pages it takes or frees decides a release: the flush of
-its stacks may commit released pages and giving back its kept runs may reach the count of freed pages, and
-neither runs a release there. The pass that ends the call decides alone, so the answer counts all the call gives
+its stacks may commit released pages, and giving back its kept runs and the pages its trim empties may reach the count of
+freed pages, and none of them runs a release there. The pass that ends the call decides alone, so the answer counts all the call gives
 back, and no page that the call freed is given back by it (`contextScavengingOffset`; Go's `scavengeAll` marks
 its M for the duration). Other threads that grow the heap meanwhile release for growth as ever.
 

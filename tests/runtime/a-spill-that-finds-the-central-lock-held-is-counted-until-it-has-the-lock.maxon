@@ -1,0 +1,73 @@
+// A thread that finds the central record's lock held counts its wait and, once it has the lock, that it was served (lockCentral), which
+// is how a trim knows to let a waiter in between two holds. Main holds the lock while a thread spills: one wait more than were served
+// is then counted, for as long as main holds it, and none once the thread has stopped.
+// with: runtime/calls
+// with: runtime/heapparties
+// with: runtime/looks
+// with: runtime/threads
+// with: runtime/watches
+//> the spill waits, counted once
+//> every wait was served
+
+let spilledBoxes = 1000 as Count
+
+// How long main looks for the thread asleep on the lock, within the runner's 10 seconds.
+let asleepNanos = 8000 * nanosPerMilli
+
+// The record the thread shares with main: the word it sets once it has its boxes, the lock that main holds until the thread may free
+// them and room for their addresses.
+let madeOffset = 0 as Count
+
+let gateOffset = 8 as Count
+
+let boxesOffset = 16 as Count
+
+let sharedBytes = 24 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	_ = schedPin()
+	let shared = alloc(sharedBytes)
+	let boxes = alloc(spilledBoxes * wordBytes)
+	__Raw.storeWord(shared, offset: boxesOffset, value: boxes)
+	lock(shared, offset: gateOffset)
+	let thread = startTestThread(scheduler, code: __Raw.codeAddress("spiller"), argument: shared)
+	let pages = runningPages()
+	// The thread has its boxes before main holds the central lock, which its carving takes too.
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: madeOffset))
+	lock(pages, offset: pagesCentralLockOffset)
+	let served = __Raw.loadAcquire(pages, offset: pagesCentralServedOffset)
+	unlock(shared, offset: gateOffset)
+	let asleep = lookUntil(UnsignalledState.asleepOnRuntimeLock(__Raw.wrappingAdd(pages, right: pagesCentralLockOffset), sleepers: 1), withinNanos: asleepNanos)
+	let waits = __Raw.loadAcquire(pages, offset: pagesCentralWaitsOffset)
+	let early = __Raw.loadAcquire(pages, offset: pagesCentralServedOffset) != served
+	unlock(pages, offset: pagesCentralLockOffset)
+	if not asleep then panic("the thread did not come to sleep on the central lock")
+	if early or waits != __Raw.wrappingAdd(served, right: 1) then panic("{waits} waits were counted while the lock was held, {served} having been served before")
+	print("the spill waits, counted once\n")
+	awaitStopped(thread)
+	let ended = __Raw.loadAcquire(pages, offset: pagesCentralServedOffset)
+	if ended == served or __Raw.loadAcquire(pages, offset: pagesCentralWaitsOffset) != ended then panic("{__Raw.loadAcquire(pages, offset: pagesCentralWaitsOffset)} waits and {ended} served")
+	print("every wait was served\n")
+	free(boxes)
+	free(shared)
+	return 0
+end 'main'
+
+// spiller makes its boxes, tells main, frees them, more than its stack holds, once main has let the gate's lock go, and stops.
+function spiller(context Count) returns Count
+	setThreadIdentity(context)
+	let shared = testThreadArgument(context)
+	let boxes = __Raw.loadWord(shared, offset: boxesOffset)
+	takeSmalls(boxes, count: spilledBoxes)
+	__Raw.storeRelease(shared, offset: madeOffset, value: set)
+	testStateChanged(schedulerOfThread())
+	lock(shared, offset: gateOffset)
+	unlock(shared, offset: gateOffset)
+	dropSmalls(boxes, count: spilledBoxes)
+	endTestThread(context)
+	return 0
+end 'spiller'
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,70 @@
+// A process without the scheduler has no monitor to trim its central record, so the spill that finds as many pages covered by
+// free slots as make a release pass due trims it (spillBatch). Each round fills 1200 pages with boxes of one class and frees them all:
+// with no trim they would all stay covered after it, and with one fewer than 1024 do. The class changes every round, so a round's
+// boxes lie in the pages that earlier rounds gave back, and at most one round's pages and those that wait for a trim are in use at
+// once, however many rounds there are. Nothing has a clock there either, so a run freed last stays committed until more is freed or
+// the program scavenges: the frees of more than 1024 pages make a pass due, which finds the run itself recent. Two scavenges give
+// back every page that a release group can.
+// expect-scheduler: none
+//> after each round fewer than 1024 pages wait for a trim
+//> no round holds more than its own pages and those
+//> the run freed last stays committed
+//> two scavenges leave no page covered and no group of pages that can go back
+
+let testRounds = 5 as Count
+
+let testFilledPages = 1200 as Count
+
+// The run freed last, longer than the count that makes a release pass due.
+let testLastPages = 1500 as Count
+
+// What else may be in use: a chunk being carved, the arrays of the stacks and pages that a slot of a thread's stack lies in.
+let testSlackPages = 256 as Count
+
+function testRoundBytes(round Count) returns Count
+	return 8000 if round mod 2 == 0 else 5000
+end 'testRoundBytes'
+
+// testHeld is the pages the heap holds of the system.
+function testHeld(pages Count) returns Count
+	return __Raw.wrappingAdd(__Raw.loadWord(pages, offset: pagesInUseOffset), right: __Raw.loadWord(pages, offset: pagesRetainedOffset))
+end 'testHeld'
+
+function main() returns ExitCode
+	let pages = runningPages()
+	let room = testFilledPages * pageBytes
+	let boxes = alloc(room / 5000 * wordBytes)
+	let most = __Raw.wrappingAdd(__Raw.loadWord(pages, offset: pagesInUseOffset), right: testFilledPages + scavengeFreedPages + testSlackPages)
+	for round in 0 upto testRounds 'rounds'
+		let bytes = testRoundBytes(round)
+		let count = try room / bytes otherwise panic("a box of no size")
+		for at in 0 upto count 'fill'
+			__Raw.storeWord(boxes, offset: shiftedUp(at, bits: wordBytesShift), value: allocUncounted(bytes))
+		end 'fill'
+		let held = testHeld(pages)
+		if held > most then panic("round {round} holds {held} pages, more than {most}")
+		for at in 0 upto count 'drop'
+			freeUncounted(__Raw.loadWord(boxes, offset: shiftedUp(at, bits: wordBytesShift)))
+		end 'drop'
+		let covered = __Raw.loadWord(pages, offset: pagesCoveredOffset)
+		if covered >= scavengeFreedPages then panic("{covered} pages are covered after round {round}")
+	end 'rounds'
+	print("after each round fewer than {scavengeFreedPages} pages wait for a trim\n")
+	print("no round holds more than its own pages and those\n")
+	free(boxes)
+	pageFree(pages, run: pageAlloc(pages, count: testLastPages, zeroFrom: 0, zeroTo: 0), count: testLastPages)
+	let retained = __Raw.loadWord(pages, offset: pagesRetainedOffset)
+	if retained < testLastPages then panic("{retained} pages are retained once a run of {testLastPages} was freed")
+	print("the run freed last stays committed\n")
+	_ = heapScavenge()
+	_ = heapScavenge()
+	if __Raw.loadWord(pages, offset: pagesCoveredOffset) != 0 then panic("{__Raw.loadWord(pages, offset: pagesCoveredOffset)} pages are covered after two scavenges")
+	var arena = pages
+	while arena != noArena 'arenas'
+		let groups = __Raw.loadWord(arena, offset: arenaPagesOffset) shr __Raw.loadWord(arena, offset: arenaGroupShiftOffset)
+		if highestReleasable(arena, below: groups) != noReleasable then panic("two scavenges left a group of pages that a release gives back")
+		arena = arenaAfter(arena)
+	end 'arenas'
+	print("two scavenges leave no page covered and no group of pages that can go back\n")
+	return 0
+end 'main'
