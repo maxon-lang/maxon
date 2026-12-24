@@ -1570,6 +1570,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 23:22:45 | 4270d77a | A variable that holds an array is shown after a push to it | 433691 | 8372 | 8439 | 8500 | 20592676 | 1682.0 | 1780.4 | eric-pc x64-windows | C2 +12.5% since 3148dadd, Cached +35.1% since cf5def37, Lint +13.0% since f6d02133 | 5927 | 99576 | 1.1 | 0.7 | 0.9 | 20998 | — | 207076713989 (index 93.963045, 5dfe8ad9) |
 | 2026-12-24 23:27:14 | aa2bbf04 | The box of a lent place is made in the push's slow arm: no address or tagged word work before a push that has room | 433773 | 8457 | 8413 | 8695 | 19836196 | 1654.6 | 1749.2 | eric-pc x64-windows | C2 +15.1% since 3148dadd, Cached +36.7% since cf5def37, Lint +12.9% since f6d02133 | 5997 | 99576 | 4.3 | 0.6 | 0.9 | 20988 | — | 207114785040 (index 93.990805, 4270d77a) |
 | 2026-12-24 23:34:35 | 1be47f27 | The record of a call is shared by what reads it, not copied | 433785 | 8306 | 8403 | 8506 | 19838948 | 1660.6 | 1755.1 | eric-pc x64-windows | C2 +12.6% since 3148dadd, Cached +36.7% since cf5def37, Lint +13.1% since f6d02133 | 5995 | 99576 | 0.9 | 1.5 | 0.5 | 21024 | — | 206582398723 (index 93.757317, aa2bbf04) |
+| 2026-12-24 23:45:00 | 9f522409 | A function's body is taken from a door that gives the body it admitted | 433842 | 8272 | 8313 | 8577 | 19841828 | 1660.8 | 1757.4 | eric-pc x64-windows | C2 +13.5% since 3148dadd, Cached +36.5% since cf5def37, Lint +13.3% since f6d02133 | 5990 | 99576 | 1.7 | 1.7 | 0.1 | 21066 | — | 206639991200 (index 93.790109, 1be47f27) |
 
 ## Accepted rises
 
@@ -2299,6 +2300,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 23:22:45 | 4270d77a | eric-pc x64-windows | 6 | 73038336 | 11245.7 | 14234 | 1164.7 | 1.999 | 2.02 | 1.82 | — | 50828069 | 2.000 |
 | 2026-12-24 23:27:14 | aa2bbf04 | eric-pc x64-windows | 6 | 73037140 | 11245.6 | 14515 | 1163.7 | 1.999 | 2.12 | 1.85 | — | 50828307 | 2.000 |
 | 2026-12-24 23:34:35 | 1be47f27 | eric-pc x64-windows | 6 | 72496094 | 11214.3 | 14421 | 1167.3 | 1.999 | 2.19 | 1.83 | — | 50475107 | 2.000 |
+| 2026-12-24 23:45:00 | 9f522409 | eric-pc x64-windows | 6 | 72496094 | 11214.3 | 14687 | 1166.4 | 1.999 | 2.18 | 1.87 | — | 50475107 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
