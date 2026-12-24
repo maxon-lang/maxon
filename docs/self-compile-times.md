@@ -1539,6 +1539,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 19:43:54 | 8919a6f4 | concurrency measures in any WSL distribution, an interrupted ref build leaves no worktree, and an #if keeps its own error | 429062 | 8376 | 8388 | 8447 | 20255588 | 1647.7 | 1742.4 | eric-pc x64-windows | C2 +13.3% since 3148dadd, Cached +35.2% since cf5def37, Lint +13.5% since f6d02133 | 5851 | 97192 | 1.1 | 1.2 | 0.2 | 20818 | — | 203585678607 (index 94.123125, f99c5cee) |
 | 2026-12-24 19:58:52 | cc564d25 | The system's roots are loaded once a process, and no same-directory link is read among them | 429130 | 8285 | 8426 | 8375 | 20257124 | 1662.5 | 1760.1 | eric-pc x64-windows | C2 +12.3% since 3148dadd, Cached +35.0% since cf5def37, Lint +14.8% since f6d02133 | 5843 | 97257 | 0.9 | 1.0 | 1.0 | 21059 | — | 203788857161 (index 94.193254, per 1000 lines) |
 | 2026-12-24 20:05:45 | 1ee0fafb | benchrun reads the exit code of the Mac's job in the range of the Mac's codes, not of the host's | 429130 | 8261 | 8341 | 8353 | 20257124 | 1649.0 | 1741.2 | eric-pc x64-windows | C2 +12.0% since 3148dadd, Cached +35.7% since cf5def37, Lint +13.6% since f6d02133 | 5874 | 97257 | 8.1 | 0.4 | 0.2 | 20844 | — | 203843086383 (index 94.106079, cc564d25) |
+| 2026-12-24 20:07:36 | b6a53141 | The kinds of record that `maxon cache records` names are stated in the CLI reference alone | 429130 | 8462 | 8962 | 8436 | 20257124 | 1647.2 | 1741.1 | eric-pc x64-windows | C2 +13.1% since 3148dadd, Cached +35.7% since cf5def37, Lint +13.8% since f6d02133 | 5873 | 97257 | 0.6 | 2.4 | 0.3 | 20868 | — | 203709517678 (index 93.992713, 1ee0fafb) |
 
 ## Accepted rises
 
@@ -2237,6 +2238,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 19:43:54 | 8919a6f4 | eric-pc x64-windows | 6 | 77614730 | 11112.2 | 13687 | 1100.0 | 1.999 | 2.28 | 1.82 | — | 54053094 | 2.000 |
 | 2026-12-24 19:58:52 | cc564d25 | eric-pc x64-windows | 6 | 77621601 | 11112.6 | 13515 | 1096.8 | 1.999 | 2.21 | 1.84 | — | 54053112 | 2.000 |
 | 2026-12-24 20:05:45 | 1ee0fafb | eric-pc x64-windows | 6 | 77621601 | 11112.6 | 13421 | 1093.7 | 1.999 | 2.14 | 1.83 | — | 54053112 | 2.000 |
+| 2026-12-24 20:07:36 | b6a53141 | eric-pc x64-windows | 6 | 77621601 | 11112.6 | 13453 | 1092.4 | 1.999 | 2.11 | 1.81 | — | 54053112 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
