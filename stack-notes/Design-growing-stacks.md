@@ -200,6 +200,21 @@ Left out: Go's adaptive first size, until a figure asks for it.
 
 The chain depth is owed before P4 starts; P1 and arm64 need theirs before their pieces.
 
+### What is won, measured on x64 Linux
+
+"After" is a scratch build whose stacks are small fixed slots cut from shared mappings, with the entry check and no guard. Its stacks cannot grow, so it stands in for the design and is not it. A 2 KiB slot runs the concurrency programs; the HTTP client needs 4 KiB, which in the design is one growth. System defaults, `vm.max_map_count` 65,530.
+
+| | today | after, 2 KiB | after, 4 KiB |
+|---|---|---|---|
+| memory of one parked green thread, page tables included | 10.1 KB | 2.9 KB | 5.0 KB |
+| 10,000 parked | 99 MB, 20,031 mappings | | 49 MB |
+| 100,000 parked | panics near 32,000 | 286 MB | 485 MB, 37 mappings |
+| `coroutine-churn`, 10,000 | 0.226 s | 0.025 s | 0.036 s |
+| `coroutine-churn`, 30,000 | 0.679 s | 0.071 s | 0.106 s |
+| `coroutine-churn`, 80,000 | panics | 0.195 s | 0.268 s |
+
+Windows is not measured yet.
+
 ## 4. Blast radius
 
 `maxon-bin/backend/` (selection, encoders, `strings`, the spill caller, `routine_asm`, `routines`, `linker`, `entry*`, `targets.tsv`, `abi.tsv`); `runtime/` (`green`, `trace`, `heap`, `pages`, `posix`, `linux_green`, `macos_green`, `linux_subprocess`, the aes, sha and chacha wrappers); `maxon-bin/debugger/`; `maxon-bin/model/`; `tools/gate`; docs and specs. The interpreter is unchanged.
