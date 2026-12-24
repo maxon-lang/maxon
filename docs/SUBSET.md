@@ -2383,9 +2383,9 @@ static function there. An extension declares no field or destructor. What the co
 declaration alone no extension adds, in the type's module or another (`E3994`, at the extension's member or its
 `implements`): to a `service`, a message (an `export` or `public` instance method with no type parameters of its own), a
 static function that returns the service, or a method named `finish`; to any type, a conformance to an interface of the
-library's `services` module (`Ends`, `BacklogPolicy`, `CoalescingPolicy`, `SheddingPolicy`) or to an
+library's `services` module (`Ends`, `BacklogPolicy`, `CoalescingPolicy`, `SheddingPolicy`, `StopPolicy`) or to an
 interface that extends one, or a method that meets a requirement of such an interface that the type's declaration
-implements (a policy's `admit` or `shed`); and an extension of such an interface, which adds its methods to every type that
+implements (a policy's `admit`, `shed` or `atStop`); and an extension of such an interface, which adds its methods to every type that
 implements it, adds no method that meets one of its requirements (`extension Ends` with a `finish`), which is declared in
 each type that implements the interface instead. A service's messages, factories and finish, how
 it ends, and how a policy treats a message are read from the declaration, and the compiler runs those methods whatever the
@@ -3978,7 +3978,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `requestStop`, `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`, a built-in method of every handle (`E3973`, at the
   method, which the built-in one would hide; a method that is no message may have the last six names); each message takes and gives only what crosses (`E3217`, `E3140`) at the message; a message or a factory takes a value
   that cannot be dropped only as `consumes` (`E3966`), a message that does names no policy but `Keep` (`E3967`), and where
-  the stop policy is `Discard` it has an unrun body (`E3958`, "The unrun body" below; "A linear kind" says when a generic service's are
+  the stop policy may drop a message it has an unrun body (`E3958`, "The unrun body" below; "A linear kind" says when a generic service's are
   judged at its spawns); no message or factory may wait
   on another party (`E3221`, "Coroutines: async and await"), unless the module's check refused what crosses into it (`E3217`),
   whose wait follows from that refusal; and the policies of its messages (`E3946` to `E3951`, `E3957`, see "Backlog
@@ -4080,23 +4080,34 @@ maxon's surface, on the records of the service table, behaviours and green threa
   that runs where the spawn is has the service stopped there; a task then waits for the end, and a service takes the child
   (`lowerOneShot` in `maxon-bin/ir/services.maxon`).
 - **How a service ends** is said on its declaration by its stop policy, a clause after `is noncopyable`, `uses`,
-  `implements` and `where`: `service Log has stopPolicy Drain`, `service Cache has stopPolicy Discard`. `Drain` and `Discard`
-  are types of the library's `services` module that implement `StopPolicy`, resolved as any type is, and they are the only
-  stop policies: a type of a program that implements `StopPolicy` is refused at the clause. A declaration with no stop policy
-  is `E3908` at the service's name, which `fix --choices` answers with `has stopPolicy Drain`. Every stop gives the declared end, the owner's `stop()`,
-  a `requestStop()` through any handle and a one-shot alike. Both close the mailbox, so a later send fails with
-  `serviceStopped`, and let the message that runs end as it would. Under `Drain` the service then runs every message queued, so
-  each reply a sender keeps is answered. Under `Discard` it runs none of them: each drops what it holds, or runs its unrun
-  body, and the await of its reply fails with `serviceStopped`, a case of that await's error ("Stops"). The state ends after
-  that, by its `finish` where it is `Ends`. A caller that wants the queued work of a service whose stop policy is `Discard` done first awaits a
-  reply: a service starts messages in the order of the sends, so by the time it answers, it has handled what that caller sent
+  `implements` and `where`: `service Log has stopPolicy Drain`, `service Store has stopPolicy SavesOnly`,
+  `service Store has stopPolicy self.closing`. It is the library's `Drain` or `Discard`, types of the `services` module,
+  or a type of the program's own that implements `StopPolicy with S.Message` for its service `S`, named as a type with no
+  fields (`E3949`, as for an enum or a union) or held in a field that the factory sets (a `var` field, `E2013`). An
+  interface, in the clause or as the field's type, and a type that implements no `StopPolicy`
+  are `E3947`, a field the service lacks `E3018`, and a policy that reads another service's messages `E3950`. A
+  declaration with no stop policy is `E3908` at the service's name, which `fix --choices` answers with
+  `has stopPolicy Drain`. Every stop gives the declared end, the owner's `stop()`, a `requestStop()` through any handle
+  and a one-shot alike. Each closes the mailbox, so a later send fails with `serviceStopped`, and lets the message that
+  runs end as it would. Under `Drain` the service then runs every message queued, so each reply a sender keeps is
+  answered. Under `Discard` it runs none of them: each drops what it holds, or runs its unrun body, and the await of its
+  reply fails with `serviceStopped`, a case of that await's error ("Stops"). Under a policy of the program's own,
+  `atStop` answers for each message, once, where it would start after the stop: `StopDecision.run` is that message under
+  `Drain`, `StopDecision.drop` that message under `Discard`. A message that a backlog policy shed is not asked, a
+  coalesced kind is asked about what its pending word holds then, and a posted message that is cancelled or comes behind
+  the end is dropped unasked. `atStop` is lent the message (`E3900`, `E2013`), is held to a requirement of an interface
+  that requires service (`E3210`, `E3221`, `E3957`) and throws nothing (`E3016`). What the checker concludes follows the
+  declaration and never the policy's code: a service whose policy is `Discard` or the program's own **may drop** a
+  message, so every await of its replies has `serviceStopped` and its messages that need one have an unrun body. The state
+  ends after the queued messages, by its `finish` where it is `Ends`. A caller that wants the queued work of a service
+  that may drop it done first awaits a reply: a service starts messages in the order of the sends, so by the time it answers, it has handled what that caller sent
   before. **A stop waits for as long as the service takes.** The end waits only for the service's own work and for the
   services it stopped as their owner: no receiver slows it from the stop on ("Backpressure"). `stop()` hangs on a service whose message never returns, in a
   loop that does not end or in a wait for a socket or for standard input; no cancel ends the wait, and `Process.exit` is how
   a program leaves. `await x.stopped()` of a service that nothing stops is the runtime's deadlock report once nothing else
   can run.
-- **The unrun body** is a second body of a message of a service whose stop policy is `Discard`, which runs in place of the first where a stop
-  drops the message: on the line of the message's `end`, `end 'write' unrun 'dropped'`, then its statements and
+- **The unrun body** is a second body of a message of a service whose stop policy may drop a message, which runs in place
+  of the first where a stop drops the message: on the line of the message's `end`, `end 'write' unrun 'dropped'`, then its statements and
   `end 'dropped'`. The label is any quoted name, which its `end` repeats (`E2008`); `unrun` with no label is `E2010`, and
   `unrun` is a word only there. A message with a parameter that cannot be dropped must have one (`E3958`, at the message;
   where the declaration leaves it open, at the spawn of the instance, and a message that the instance's `where` leaves out
@@ -4197,8 +4208,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
 - **A linear kind** (`paramLinearity` and `linearParamAt` in `maxon-bin/ast/lacking.maxon`, `declareSendErrors` in `maxon-bin/check/functions.maxon`, `sendFailure` in `maxon-bin/ir/services.maxon`) is a message
   kind with a parameter whose type cannot be dropped, one with a destructor or that holds one (a `TcpClient`,
   an `HttpExchange`, a `Timer`), and the service is the only owner that may end it. A message is lost by any of these: a policy that
-  drops it while its service is behind; a send to a service that has stopped; a `Discard` stop, which drops the
-  queued messages; and a posted
+  drops it while its service is behind; a send to a service that has stopped; a stop whose policy drops it; and a posted
   message that is cancelled or fires after its service has ended. The end of a service whose stop policy is `Drain` runs
   every message queued before it, so it loses none. The return of `main` ends the process and is no such end: a message or a factory that
   has not started then never starts, and a value it holds is not ended, as one that a parked green thread or a live service's state holds
@@ -4207,7 +4217,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   - every parameter that cannot be dropped is `consumes`, a message's and a factory's (`E3966`, with the fix that writes it);
   - it names no policy but `has backlogPolicy Keep` (`E3967`, at the clause, naming the parameter and its type; `Refuse`, `DropNewest`,
     `DropOldest`, `Latest`, `PerClientFair` and a program's own all may drop a message);
-  - where the stop policy is `Discard` it has an unrun body, which ends the value where a stop drops the message (`E3958`, "The unrun
+  - where the stop policy may drop a message it has an unrun body, which ends the value where a stop drops the message (`E3958`, "The unrun
     body" above);
   - no posted message names it (`E3968`, beside `E3955`, at the post: a source of posted messages cancels or outlives them);
   - it is sent through an `I.handle` only where the requirement it meets takes the value as declared: a message that takes it
@@ -4552,12 +4562,16 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `dropUnhandled` in `maxon-bin/ir/services.maxon`, "Stops" in `runtime/service.maxon`): a service ends as its declaration
   says ("How a service ends" under "Services"), whoever asks: its owner's `o.stop()`, a `requestStop()`, or a one-shot.
   **`requestStop()`** is every `T.handle`'s, `I.handle`'s and owner's, and `self.handle.requestStop()` asks a message's own
-  service: it closes the mailbox and waits for nothing, and the owner still has to call `stop()`. A `Drain` stop
-  lets the queued messages run, as maxon's shutdown does, so a reply always comes; under `Discard`, the message that runs
-  as it stops ends as it would, and every message queued is not handled, but drops what it holds, the box of a pending word
-  among it, or runs its unrun body, and fails the await of its reply with `serviceStopped`. Either lets the service's slowed
-  senders go at once and slows none again, and from then on no receiver slows the service (see "Backpressure"); the shedding horizon of a service whose stop policy is `Discard` that has
-  stopped is never read again. **A stop's end is watched or waited for**: a task that wants the end of a service that another
+  service: it closes the mailbox and waits for nothing, and the owner still has to call `stop()`. The message that runs
+  as the service stops ends as it would. A `Drain` stop lets the queued messages run, as maxon's shutdown does, so a
+  reply always comes; a message that is dropped is not handled, but drops what it holds, the box of a pending word
+  among it, or runs its unrun body, and fails the await of its reply with `serviceStopped`. Every stop lets the service's
+  slowed senders go at once and slows none again, and from then on no receiver slows the service (see "Backpressure"); the
+  shedding horizon of a service whose stop policy is `Discard` that has stopped is never read again.
+  **The entry and the prologue follow the policy.** A `Discard` stop is `rt.service.stopNow`, which drops every queued
+  message. A `Drain` stop and that of a policy of the program's own are `rt.service.shutdown`, and under the latter each
+  behaviour asks `rt.service.stopAsked` (the gate's closed bit) as it starts, lends the message to `atStop` where it
+  answers true, and on `drop` calls `rt.service.stopDropped` before it drops what it holds or runs the unrun body. **A stop's end is watched or waited for**: a task that wants the end of a service that another
   party stops writes `await x.stopped()` and then `x.stop()`, since a `stop()` alone asks for the end itself.
   **A stop is asked about** with `h.isStopRequested()`, a `bool`, on a `T.handle`, an `I.handle` and an owner;
   `self.handle.isStopRequested()` asks a message about its own service, so a long message stops itself cooperatively, as on Go's
@@ -4665,7 +4679,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   the reset's message is the one handled. A period of 0 ticks at once each time it is armed.
   `t.cancel()` ends it, and a `Ticker` is linear, as a `Timer` is (`E3919`).
   The **error of an await** is the handler's own unless the reply may fail with more: for a message whose policy sheds it
-  (`busy`) or of a service whose stop policy is `Discard` (`serviceStopped`), the compiler makes an enum, named
+  (`busy`) or of a service whose stop policy may drop a message (`serviceStopped`), the compiler makes an enum, named
   `Worker.work.awaitError`, of the handler's cases, then `busy`, then `serviceStopped` (one the handler already throws
   is the one given), so the words of the handler's cases, and the happy path, are what they were. It is made where the type
   is declared, so a sender in another module reads it with the message, never with a handler's body; a handler on such a kind throws an

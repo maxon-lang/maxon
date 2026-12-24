@@ -1393,7 +1393,7 @@ A type parameter, bound or 'implements' clause is declared where it is not allow
 
 ### E3908 — `serviceEndUnsaid`
 
-A `service` has no `has stopPolicy` clause, so its declaration does not say what a stop does with the messages still waiting: `service Log has stopPolicy Drain` runs them first, and `service Log has stopPolicy Discard` drops them.
+A `service` has no `has stopPolicy` clause, so its declaration does not say what a stop does with the messages still waiting: `service Log has stopPolicy Drain` runs them first, and `service Log has stopPolicy Discard` drops them, or name a stop policy of your own, a type that implements `StopPolicy` with the service's messages.
 
 The compiler reports it as:
 
@@ -1501,7 +1501,7 @@ A `has` clause stands on a function that is no export or public instance method 
 
 ### E3947 — `policyNotAPolicy`
 
-The type a policy clause names is no policy of the clause: `has stopPolicy` takes the library's `Drain` or `Discard`, and `has backlogPolicy` a type that implements `BacklogPolicy`.
+The type a policy clause names is no policy of the clause: `has stopPolicy` takes the library's `Drain` or `Discard`, or a type that implements `StopPolicy` with the service's message union, named as a type or held in a field (`has stopPolicy self.field`), and `has backlogPolicy` a type that implements `BacklogPolicy`. An interface is no policy.
 
 ### E3948 — `policyWithReply`
 
@@ -1509,11 +1509,11 @@ A message that has a reply names a policy that throws messages away unanswered o
 
 ### E3949 — `policyStateNotHeld`
 
-A `has backlogPolicy` clause names a SheddingPolicy type that has fields: the state its shed changes is a field of the service, named by `has backlogPolicy self.field`.
+A policy whose hook takes `self`, a SheddingPolicy's `shed` or a StopPolicy's `atStop`, is named as a type the compiler makes no value of: a type with fields, an enum, a union or a type with a destructor. Named as a type, a policy is a `type` with no fields; hold any other in a field of the service, set by its factory, and name it `self.field` in the clause.
 
 ### E3950 — `policyReadsOtherMessages`
 
-The policy a `has backlogPolicy` clause names reads the message union of another type than the one whose message it names: a policy is lent the messages of its own service.
+The policy a `has backlogPolicy` or `has stopPolicy` clause names reads the message union of another type than the service's own: a policy is lent the messages of its own service, so implement it `with` that service's `Message`.
 
 ### E3951 — `policyCoalescesAndSheds`
 
@@ -1541,11 +1541,11 @@ A message kind that the handler of a kind the runtime posts sends, by its body, 
 
 ### E3958 — `missingUnrun`
 
-A service whose stop policy is `Discard` has a message kind with a parameter that cannot be dropped and no unrun body: a stop drops the queued messages unhandled, and with them the value. Write the body that runs in the message's place where it is dropped, `end 'write' unrun 'dropped'` ... `end 'dropped'`, which owns the parameters and must end each that cannot be dropped, or declare the service `has stopPolicy Drain` to run every queued message at a stop. A generic service's is told at the spawn of the instance whose type argument makes it one, or at a send of a message that only the sender's module gives the instance, where `where T implements Droppable` on the message makes it no message of that instance.
+A service whose stop policy may drop a queued message, `Discard` or one of the program's own, has a message kind with a parameter that cannot be dropped and no unrun body: a stop drops the message unhandled, and with it the value. Write the body that runs in the message's place where it is dropped, `end 'write' unrun 'dropped'` ... `end 'dropped'`, which owns the parameters and must end each that cannot be dropped, or declare the service `has stopPolicy Drain` to run every queued message at a stop. A generic service's is told at the spawn of the instance whose type argument makes it one, or at a send of a message that only the sender's module gives the instance, where `where T implements Droppable` on the message makes it no message of that instance.
 
 ### E3959 — `strayUnrun`
 
-A function has an unrun body where nothing would run it: an unrun body runs in place of a message that a stop drops, so only a message of a service whose stop policy is `Discard` has one. A service whose stop policy is `Drain` runs every message queued. Remove the body, or declare the service `has stopPolicy Discard`.
+A function has an unrun body where nothing would run it: an unrun body runs in place of a message that a stop drops, so only a message of a service whose stop policy is `Discard` or one of the program's own has one. A service whose stop policy is `Drain` runs every message queued. Remove the body, or declare the service `has stopPolicy Discard`.
 
 ### E3960 — `parallelSource`
 
@@ -1681,7 +1681,7 @@ A `__Raw.callImport` names a function that the target does not import or passes 
 
 ### E3994 — `extensionAddsDeclaredPart`
 
-An `extension` adds what the compiler reads from a type's own declaration alone: to a service, a message (an exported or public instance method with no type parameters of its own), a static factory (a static function that returns the service) or a `finish` (any instance method of that name); to any type, a conformance to an interface of the library's `services` module (Ends, BacklogPolicy, CoalescingPolicy, SheddingPolicy, StopPolicy) or to an interface that extends one, or a method that meets a requirement of such an interface that the type's declaration implements (a policy's `admit` or `shed`, a `finish`); and an extension of such an interface, which adds its methods to every type that implements it, may not add a method that meets one of its requirements. A service's messages are a wire format its declaration owns, its factories are the ways it starts and its `finish` is how it ends; how it ends and how a policy treats a message are read from the declaration too, and the compiler runs those methods whatever the code that uses the type sees, so every rule that holds them (E3221, E3217, E3956, E3972, E3947 and the rest) reads the declaration alone, and an extension, in the type's module or another, adds none of them: a requirement of such an interface is met by a method of the type's declaration alone, and a type whose declaration lacks it is E3016 whatever its extensions or those of its interfaces add. Declare the message, the factory, the `finish`, the `admit` or the `shed` in the declaration itself (for an extension of an interface, in the declaration of each type that implements it), and write the `implements` there. An extension may add a method that is not exported, a static function that returns another type, a typealias, a method with type parameters of its own, and a conformance to any other interface.
+An `extension` adds what the compiler reads from a type's own declaration alone: to a service, a message (an exported or public instance method with no type parameters of its own), a static factory (a static function that returns the service) or a `finish` (any instance method of that name); to any type, a conformance to an interface of the library's `services` module (Ends, BacklogPolicy, CoalescingPolicy, SheddingPolicy, StopPolicy) or to an interface that extends one, or a method that meets a requirement of such an interface that the type's declaration implements (a policy's `admit`, `shed` or `atStop`, a `finish`); and an extension of such an interface, which adds its methods to every type that implements it, may not add a method that meets one of its requirements. A service's messages are a wire format its declaration owns, its factories are the ways it starts and its `finish` is how it ends; how it ends and how a policy treats a message are read from the declaration too, and the compiler runs those methods whatever the code that uses the type sees, so every rule that holds them (E3221, E3217, E3956, E3972, E3947 and the rest) reads the declaration alone, and an extension, in the type's module or another, adds none of them: a requirement of such an interface is met by a method of the type's declaration alone, and a type whose declaration lacks it is E3016 whatever its extensions or those of its interfaces add. Declare the message, the factory, the `finish`, the `admit`, the `shed` or the `atStop` in the declaration itself (for an extension of an interface, in the declaration of each type that implements it), and write the `implements` there. An extension may add a method that is not exported, a static function that returns another type, a typealias, a method with type parameters of its own, and a conformance to any other interface.
 
 ### E3995 — `interfaceAtTwoBindings`
 

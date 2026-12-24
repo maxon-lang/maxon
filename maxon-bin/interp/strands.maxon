@@ -986,10 +986,22 @@ end 'entryServiceRecord'
 // entryServiceIsStopRequested gives whether a service was asked to stop or has ended: the ended record's gate is closed.
 function entryServiceIsStopRequested(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let svc = try handleService(vm, f: f, x: x, i: 0, what: "a query of a stop")
-	let asked = vm.h.sharedAt(vm.h.oDataAt(svc)).gate >= serviceClosed
-	if asked then raceAcquire(vm, kind: PointKind.stop, id: serviceAt(vm, f: f, x: x, i: 0), t: vm.cur)
-	giveFlag(vm, x: x, b: asked)
+	giveStopAsked(vm, x: x, svc: svc, point: serviceAt(vm, f: f, x: x, i: 0))
 end 'entryServiceIsStopRequested'
+
+// entryServiceStopAsked gives whether the service of the running message was asked to stop, by the address of its state.
+function entryServiceStopAsked(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let svc = stateService(vm, f: f, x: x, what: "rt.service.stopAsked")
+	giveStopAsked(vm, x: x, svc: svc, point: svc)
+end 'entryServiceStopAsked'
+
+// giveStopAsked gives whether the gate of svc is closed, and orders a reader that finds it so after the stop, whose point is
+// that of the service a handle names, which svc is not once the handle is stale.
+function giveStopAsked(mutates vm Vm, x ir.Instr, svc Count, point Count)
+	let asked = vm.h.sharedAt(vm.h.oDataAt(svc)).gate >= serviceClosed
+	if asked then raceAcquire(vm, kind: PointKind.stop, id: point, t: vm.cur)
+	giveFlag(vm, x: x, b: asked)
+end 'giveStopAsked'
 
 // entryServiceMostQueued gives the most messages a slowed send to a service found queued with its own.
 function entryServiceMostQueued(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -1523,7 +1535,8 @@ end 'unwatch'
 
 // Stops, as the runtime's (runtime/service.maxon, "Stops"): a service stopped at once is closed, its messages queued start
 // and are not handled, each counted delivered once as a dropped one, and the senders it slows are let go at once and never
-// slowed by it again, nor is it slowed itself, as at a shutdown (closeService).
+// slowed by it again, nor is it slowed itself, as at a shutdown (closeService). A message that a stop policy of the program's
+// own drops was counted as handled by its start (entryServiceStopDropped).
 let stopStoppedWord = 1 as ir.Word
 
 let shedStoppedWord = 3 as ir.Word
@@ -1582,10 +1595,25 @@ end 'addOwner'
 function stoppedAtStart(mutates vm Vm, x ir.Instr, at Count, b Count, word ir.Word) returns bool
 	if not vm.h.sharedAt(at).stoppedNow then return false
 	noteStopped(vm, b: b)
-	if vm.prog.fnRunsUnrunAt(vm.curFn) then vm.behaviours.setOwesUnrun(b, owes: true)
+	oweUnrun(vm, b: b)
 	giveNum(vm, x: x, n: word)
 	return true
 end 'stoppedAtStart'
+
+// oweUnrun notes that message b, which a stop drops, owes its unrun body where the behaviour that runs has one.
+function oweUnrun(mutates vm Vm, b Count)
+	if vm.prog.fnRunsUnrunAt(vm.curFn) then vm.behaviours.setOwesUnrun(b, owes: true)
+end 'oweUnrun'
+
+// entryServiceStopDropped is the drop of a message by its stop policy, on a service that was asked to stop. The entry that
+// started the message counted its one delivery.
+function entryServiceStopDropped(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let svc = stateService(vm, f: f, x: x, what: "rt.service.stopDropped")
+	if vm.h.sharedAt(vm.h.oDataAt(svc)).gate < serviceClosed 'open'
+		throw runtimeFatalExit(vm, message: "a stop policy dropped a message of a service that was not asked to stop")
+	end 'open'
+	oweUnrun(vm, b: vm.threadAt(vm.cur).behaviour)
+end 'entryServiceStopDropped'
 
 // entryServiceStopStart is entryServiceStart of a message of a type whose stop policy is Discard, and says whether its service was
 // stopped at once, so that it is not handled.
@@ -1813,6 +1841,12 @@ function markedOf(mutates vm Vm, b Count) returns ir.Word
 	return shedRun
 end 'markedOf'
 
+// shedsDue is whether a message that starts finds its service behind, by its turns or a turn's worth queued, as the
+// runtime's serviceShedStart reads the gate: a service asked to stop slows no sender, and still sheds what it holds.
+function shedsDue(vm Vm, at Count) returns bool
+	return vm.h.sharedAt(at).behind or vm.h.sharedAt(at).gate mod serviceClosed >= vm.turnLimit
+end 'shedsDue'
+
 // entryServiceShedStart is entryServiceStart of a message of a type with shedding kinds, and says whether it runs, was shed,
 // or the policies' shed is due first, which is where the service is behind, and no view holds it.
 function entryServiceShedStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -1829,7 +1863,7 @@ function entryServiceShedStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) throw
 		giveNum(vm, x: x, n: answer)
 		return
 	end 'last'
-	if horizon == 0 and slowsSenders(vm, at: at, queued: vm.h.sharedAt(at).gate mod serviceClosed) 'due'
+	if horizon == 0 and shedsDue(vm, at: at) 'due'
 		// A message of a kind no shedding policy names is never shed, so it is delivered now; another is once its mark is
 		// read after the policies' shed (entryServiceShedMarked).
 		if markOf(vm, b: b) / markPolicyUnit == 0 then noteHandled(vm, b: b)

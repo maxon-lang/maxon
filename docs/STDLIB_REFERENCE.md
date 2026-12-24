@@ -8528,7 +8528,7 @@ the busy times over the difference of the sums. The reading is described under [
 
 ### Services: ending, stopping and timers
 
-A service's [stop policy](#stop-policies) says whether a stop runs the messages still queued or drops them. A
+A service's [stop policy](#stop-policies) says which of the messages still queued a stop runs and which it drops. A
 service's state implements `Ends` to be given itself when the service has stopped. `Timer` and `Ticker` post a
 `PostedMessage` to a
 service later, with no green thread waiting for it. An armed one keeps its service and the program alive, and the end of the service takes the arm back. The rules for owners and handles are under
@@ -8537,18 +8537,33 @@ service later, with no green thread waiting for it. An armed one keeps its servi
 ### Stop policies
 
 A `service` names in its `has stopPolicy` clause what a stop does with the messages still queued (see
-[Stopping a Service](LANGUAGE_REFERENCE.md#stopping-a-service)). The stop policies are the library's two.
+[Stopping a Service](LANGUAGE_REFERENCE.md#stopping-a-service)). The library has two, and a program writes
+[a stop policy of its own](LANGUAGE_REFERENCE.md#a-stop-policy-of-your-own) as a type that implements `StopPolicy`.
 
 | Type | Kind | Description |
 |------|------|-------------|
-| `StopPolicy` | interface | What a stop policy implements. It has no requirement, and the clause takes `Drain` or `Discard` alone. |
+| `StopPolicy` | interface, requires `service` | What a stop policy implements: what becomes of a message that would start after its service was asked to stop. `Message` is the message union of the service, `Api.Message`. |
+| `StopDecision` | enum | What a stop policy answers for a message. |
 | `Drain` | `StopPolicy` | The messages still queued run, then the service ends. |
 | `Discard` | `StopPolicy` | The messages still queued are dropped, then the service ends. |
+
+| `StopDecision` case | Meaning |
+|---------------------|---------|
+| `run` | The message is handled. |
+| `drop` | The message is not handled: its `unrun` body, if it has one, runs in its place, and a reply it owes fails. |
+
+#### StopPolicy and its policies
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `StopPolicy.atStop(mutates self, message Message)` | `StopDecision` | What becomes of `message`, which the policy is lent: it may read it but never keep it. |
+| `Drain.atStop(mutates self, message Message)` | `StopDecision` | Always `StopDecision.run`. |
+| `Discard.atStop(mutates self, message Message)` | `StopDecision` | Always `StopDecision.drop`. |
 
 ### Ends
 
 A service type whose state ends with the service: its `finish` is given the state once the service has stopped, after the
-messages queued before the stop have run, or been dropped where its stop policy is `Discard` (a stop is its owner's `stop()`,
+messages queued before the stop have run, or been dropped as its stop policy says (a stop is its owner's `stop()`,
 a `requestStop()` or a one-shot; no drop of a handle ends a service), so the state's linear fields, an open file or a
 socket, are closed rather than dropped. A service type whose state holds a value that cannot be dropped must implement it (E3956), and the
 body of `finish` ends each such field (E3919), with a destructor or by moving it on. What `finish` leaves is dropped where

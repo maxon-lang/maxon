@@ -1,6 +1,6 @@
 // The names a document writes that no node's own name spells: the names a declaring node binds, the field names of a
-// struct literal, the labels of a call's arguments, the case names of patterns, type parameters, the field a message's policy
-// is held by, the parameters and fields of `requires` clauses, and the type names that qualify another name. Each is a site of the declaration it names, so that hover, go to
+// struct literal, the labels of a call's arguments, the case names of patterns, type parameters, the field a policy clause
+// names, the parameters and fields of `requires` clauses, and the type names that qualify another name. Each is a site of the declaration it names, so that hover, go to
 // definition, rename and the tokens reach it.
 
 let QualifierSeparator = "."
@@ -308,33 +308,49 @@ function nameWrittenAt(tree ast.Tree, start Count) returns String
 	return tree.text.sliceBytes(start, endPos: ast.nameEnd(tree, at: start)).clone()
 end 'nameWrittenAt'
 
-// addPolicyFields adds the field that a message's backlog policy `self.field` names.
+// addPolicyFields adds the field that the `self.field` of a policy clause names, on a message or on a service.
 function addPolicyFields(p ast.Project, module Count, file ModuleFile, functions ModuleFunctions, mutates into NameSites)
 	let m = p.moduleAt(module)
 	for f in functions.declared 'functions'
-		if not f.policyOfSelf or not file.holds(m.tree.startOf(f.id) as Count) then continue 'functions'
-		var func as ast.FuncID
+		if not f.policyOfSelf then continue 'functions'
 		match consumes m.tables.nodeFunc(f.id) 'function'
-			some(found) then func = found
+			some(func) then addPolicyField(p, module: module, file: file, clause: f.id, word: f.clauseWord, owner: funcEntryOf(p, func: func).ownerTy, field: f.policyField, into: into)
 			none then continue 'functions'
 		end 'function'
-		let owner = funcEntryOf(p, func: func).ownerTy
-		var index as Count
-		match consumes ast.fieldIndexOf(ast.TypeSlot.none(), reads: p.types, t: owner, name: f.policyField) 'field'
-			some(found) then index = found
-			none then continue 'functions'
-		end 'field'
-		match consumes policyFieldStart(m.tree, file: file, id: f.id) 'written'
-			some(start) then addName(m.tree, file: file, node: f.id, start: start, referent: Referent.field(owner, index: index), into: into)
-			none then continue 'functions'
-		end 'written'
 	end 'functions'
+	for (ordinal, decl) in m.decls.enumerated() 'decls'
+		var written as ast.TypeDecl
+		match consumes decl.record() 'record'
+			some(found) then written = found
+			none then continue 'decls'
+		end 'record'
+		if not written.policyOfSelf then continue 'decls'
+		match m.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("addPolicyFields: too many declarations")) 'declared'
+			some(owner) then addPolicyField(p, module: module, file: file, clause: written.id, word: written.clauseWord, owner: owner, field: written.policyField, into: into)
+			none then continue 'decls'
+		end 'declared'
+	end 'decls'
 end 'addPolicyFields'
 
-// policyFieldStart is where the field stands in the `self.field` that the policy of the message id names, none in a file
-// that does not lex. The tree keeps no place of it, and it is the first name after a `self.` that follows the word of the
-// policy in the header's clause, on its line or below it.
-function policyFieldStart(tree ast.Tree, file ModuleFile, id ast.NodeID) returns Option with Count
+// addPolicyField adds the field of owner that the clause `has word self.field` of the declaration clause names.
+function addPolicyField(p ast.Project, module Count, file ModuleFile, clause ast.NodeID, word String, owner ast.TypeID, field String, mutates into NameSites)
+	let m = p.moduleAt(module)
+	if not file.holds(m.tree.startOf(clause) as Count) then return
+	var index as Count
+	match consumes ast.fieldIndexOf(ast.TypeSlot.none(), reads: p.types, t: owner, name: field) 'field'
+		some(found) then index = found
+		none then return
+	end 'field'
+	match consumes policyFieldStart(m.tree, file: file, id: clause, word: word) 'written'
+		some(start) then addName(m.tree, file: file, node: clause, start: start, referent: Referent.field(owner, index: index), into: into)
+		none then return
+	end 'written'
+end 'addPolicyField'
+
+// policyFieldStart is where the field stands in the `self.field` of the clause `has word self.field` of the declaration id,
+// none in a file that does not lex. The tree keeps no place of it, and it is the first name after a `self.` that follows
+// word in the header's clause, on its line or below it.
+function policyFieldStart(tree ast.Tree, file ModuleFile, id ast.NodeID, word String) returns Option with Count
 	let tokens = try documentTokens(tree.text.sliceBytes(file.start, endPos: file.finish).clone()) otherwise return Option.none
 	let from = file.byteOf(tree.startOf(id) as Count)
 	var afterWord = false
@@ -344,10 +360,9 @@ function policyFieldStart(tree ast.Tree, file ModuleFile, id ast.NodeID) returns
 		if afterSelf and token.kind == syntax.TokenKind.name then return Option.some(file.offsetOf(token.start as Count))
 		if token.kind == syntax.TokenKind.dot then continue 'tokens'
 		afterSelf = afterWord and token.kind == syntax.TokenKind.kw_self
-		let word = tree.text.sliceBytes(file.offsetOf(token.start as Count), endPos: file.offsetOf(token.endOffset()))
-		afterWord = word == ast.backlogPolicyWord
+		afterWord = tree.text.sliceBytes(file.offsetOf(token.start as Count), endPos: file.offsetOf(token.endOffset())) == word
 	end 'tokens'
-	panic("lsp: a message whose policy a field holds, with no 'self.' after the word of its policy")
+	panic("lsp: a clause that names a field, with no 'self.' after its word '{word}'")
 end 'policyFieldStart'
 
 // addPreconditionNames adds the parameters and the fields that the `requires` clauses of a function, or of a requirement, name:

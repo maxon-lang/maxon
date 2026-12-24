@@ -1,0 +1,39 @@
+// A program's own stop policy may drop a queued message, whatever it answers: the compiler does not read its code. So the
+// await of every reply of its service may fail with `serviceStopped`.
+enum JobError implements Error
+	failed
+end 'JobError'
+
+type RunsAll implements StopPolicy with Job.Message
+	function atStop(mutates self, message Job.Message) returns StopDecision
+		return StopDecision.run
+	end 'atStop'
+end 'RunsAll'
+
+service Job has stopPolicy RunsAll
+	var runs as Count
+
+	static function create() returns Self
+		return Self{runs: 0}
+	end 'create'
+
+	export function ask(mutates self) returns Count throws JobError
+		self.runs = try self.runs + 1 otherwise throw JobError.failed
+		return self.runs
+	end 'ask'
+end 'Job'
+
+function main() returns ExitCode
+	let j = spawn Job.create()
+	let p = try j.ask() otherwise return 1
+	_ = try await p otherwise (e) 'no'
+		match e 'why'
+			failed then return 1
+		end 'why'
+		return 1
+	end 'no'
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E2026 at 32:3 containing match on enum 'Job.ask.awaitError' is not exhaustive, missing: serviceStopped

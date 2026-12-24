@@ -1,0 +1,93 @@
+// A generic service's own stop policy is a generic type in a field: each instance of the service asks the policy of its own
+// instance, which drops every other message, and a dropped one runs its unrun body at that instance, which drops what the
+// message holds.
+// schedules: 6
+//> strings:
+//> put ran
+//> put dropped
+//> put ran
+//> finished after 3 asks
+//> numbers:
+//> put ran
+//> put dropped
+//> put ran
+//> finished after 3 asks
+typealias Tally = int(0 to 1000000)
+
+type EveryOther uses Message implements StopPolicy with Message
+	var asked as Tally
+
+	static function create() returns Self
+		return Self{asked: 0}
+	end 'create'
+
+	function atStop(mutates self, message Message) returns StopDecision
+		self.asked = try self.asked + 1 otherwise 0
+		return StopDecision.run if self.asked mod 2 == 1 else StopDecision.drop
+	end 'atStop'
+end 'EveryOther'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Box uses T implements Ends has stopPolicy self.stops
+	var stops as EveryOther with Box.Message
+
+	static function create(consumes like Tag with T) returns Self
+		return Self{stops: EveryOther.create()}
+	end 'create'
+
+	export function go(consumes first Crate with T, consumes second Crate with T, consumes third Crate with T) where T implements Droppable
+		try self.handle.put(first) otherwise ignore
+		try self.handle.put(second) otherwise ignore
+		try self.handle.put(third) otherwise ignore
+		self.handle.requestStop()
+	end 'go'
+
+	export function put(consumes crate Crate with T) where T implements Droppable
+		print("put ran\n")
+	end 'put' unrun 'left'
+		print("put dropped\n")
+	end 'left'
+
+	function finish(consumes self)
+		print("finished after {self.stops.asked} asks\n")
+	end 'finish'
+end 'Box'
+
+typealias StringTag = Tag with String
+
+typealias Words = Crate with String
+
+typealias Numbers = Crate with Tally
+
+typealias TallyTag = Tag with Tally
+
+function main() returns ExitCode
+	let strings = spawn Box.create(StringTag.make())
+	let stringsEnded = strings.stopped()
+	print("strings:\n")
+	try strings.go(Words.make("a{1}"), second: Words.make("b{2}"), third: Words.make("c{3}")) otherwise panic("a running service takes the send")
+	await stringsEnded
+	strings.stop()
+	let numbers = spawn Box.create(TallyTag.make())
+	let numbersEnded = numbers.stopped()
+	print("numbers:\n")
+	try numbers.go(Numbers.make(1), second: Numbers.make(2), third: Numbers.make(3)) otherwise panic("a running service takes the send")
+	await numbersEnded
+	numbers.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

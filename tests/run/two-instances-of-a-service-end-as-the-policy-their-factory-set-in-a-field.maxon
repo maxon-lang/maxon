@@ -1,0 +1,85 @@
+// A stop policy is a field of its service, so two Stores end as their factories set it: one keeps the progress queued at its
+// stop, the other drops it, and each asks its own policy once about each of the three messages that wait. A handler turns the
+// policy round before the stop, and the policy answers as it then stands.
+// schedules: 6
+//> keeping:
+//> saved 1
+//> progress 50
+//> saved 2
+//> finished after 3 asks
+//> closing:
+//> saved 1
+//> progress 50 dropped
+//> saved 2
+//> finished after 3 asks
+typealias Percent = int(0 to 100)
+
+typealias Tally = int(0 to 1000000)
+
+type Closing implements StopPolicy with Store.Message
+	var keeping as bool
+	var asked as Tally
+
+	static function create(keeping bool) returns Self
+		return Self{keeping: keeping, asked: 0}
+	end 'create'
+
+	function turn(mutates self)
+		self.keeping = not self.keeping
+	end 'turn'
+
+	function atStop(mutates self, message Store.Message) returns StopDecision
+		self.asked = try self.asked + 1 otherwise 0
+		return match message 'm'
+			save(_) gives StopDecision.run
+			progress(_) gives StopDecision.run if self.keeping else StopDecision.drop
+			go gives StopDecision.drop
+		end 'm'
+	end 'atStop'
+end 'Closing'
+
+service Store implements Ends has stopPolicy self.closing
+	var closing as Closing
+
+	static function create(keeping bool) returns Self
+		return Self{closing: Closing.create(keeping)}
+	end 'create'
+
+	export function go(mutates self)
+		self.closing.turn()
+		try self.handle.save(1) otherwise ignore
+		try self.handle.progress(50) otherwise ignore
+		try self.handle.save(2) otherwise ignore
+		self.handle.requestStop()
+	end 'go'
+
+	export function save(id Tally)
+		print("saved {id}\n")
+	end 'save'
+
+	export function progress(done Percent)
+		print("progress {done}\n")
+	end 'progress' unrun 'dropped'
+		print("progress {done} dropped\n")
+	end 'dropped'
+
+	function finish(consumes self)
+		print("finished after {self.closing.asked} asks\n")
+	end 'finish'
+end 'Store'
+
+function run(keeping bool, name String)
+	let store = spawn Store.create(keeping)
+	print("{name}:\n")
+	try store.go() otherwise panic("a running service takes the send")
+	await store.stopped()
+	store.stop()
+end 'run'
+
+function main() returns ExitCode
+	run(false, name: "keeping")
+	run(true, name: "closing")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

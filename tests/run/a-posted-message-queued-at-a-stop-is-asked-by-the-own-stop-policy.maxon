@@ -1,0 +1,92 @@
+// A message posted ahead of its service's end is asked about by the service's own stop policy, and runs or is dropped as the
+// policy answers, whether or not the post writes its case: a dropped one runs its unrun body, where its kind has one. One posted
+// behind the end is dropped unasked. A watch of a service that has ended posts at once.
+//> tick 1
+//> tick unrun 2
+//> counted 3
+//> count 4
+//> asked 5 times
+//> main: end
+typealias Ids = int(0 to 1000)
+
+service Kid has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Kid'
+
+type OddOnes implements StopPolicy with Sup.Message
+	var asked as Ids
+
+	static function create() returns Self
+		return Self{asked: 0}
+	end 'create'
+
+	function atStop(mutates self, message Sup.Message) returns StopDecision
+		self.asked = try self.asked + 1 otherwise 0
+		return match message 'm'
+			go(_) gives StopDecision.drop
+			tick(n) gives StopDecision.run if n == 1 else StopDecision.drop
+			silent gives StopDecision.drop
+			count(n) gives StopDecision.run if n == 4 else StopDecision.drop
+		end 'm'
+	end 'atStop'
+end 'OddOnes'
+
+function written(n Ids) returns Sup.Message
+	if n == 0 then return Sup.Message.silent
+	return Sup.Message.count(n)
+end 'written'
+
+service Sup implements Ends has stopPolicy self.stops
+	var stops as OddOnes
+
+	static function create() returns Self
+		return Self{stops: OddOnes.create()}
+	end 'create'
+
+	export function go(dead Kid.handle)
+		dead.notifyStopped(self.handle.post(Sup.Message.tick(1)))
+		dead.notifyStopped(self.handle.post(Sup.Message.tick(2)))
+		dead.notifyStopped(self.handle.post(written(0)))
+		dead.notifyStopped(self.handle.post(written(3)))
+		dead.notifyStopped(self.handle.post(written(4)))
+		self.handle.requestStop()
+		dead.notifyStopped(self.handle.post(Sup.Message.tick(5)))
+	end 'go'
+
+	export function tick(n Ids)
+		print("tick {n}\n")
+	end 'tick' unrun 'ticked'
+		print("tick unrun {n}\n")
+	end 'ticked'
+
+	export function silent()
+		print("silent\n")
+	end 'silent'
+
+	export function count(n Ids)
+		print("count {n}\n")
+	end 'count' unrun 'uncounted'
+		print("counted {n}\n")
+	end 'uncounted'
+
+	function finish(consumes self)
+		print("asked {self.stops.asked} times\n")
+	end 'finish'
+end 'Sup'
+
+function main() returns ExitCode
+	let kid = spawn Kid.create()
+	let dead = kid.handle
+	kid.stop()
+	let s = spawn Sup.create()
+	let ended = s.stopped()
+	try s.go(dead) otherwise panic("a running service takes the send")
+	await ended
+	s.stop()
+	print("main: end\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

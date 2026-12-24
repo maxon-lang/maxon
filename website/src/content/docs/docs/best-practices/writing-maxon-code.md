@@ -1506,7 +1506,7 @@ A `service` is a `type` declared with `service`, whose state only its own messag
 else shares state between threads. `spawn T.create()` starts it with a static factory and gives its owner, which sends
 as a handle does. A message is sent with a call, and a reply is awaited. `owner.stop()` ends the service, and its stop
 policy says what becomes of the messages still queued then: `has stopPolicy Drain` runs them, `has stopPolicy Discard`
-drops them.
+drops them, and a policy of your own decides for each.
 
 ```maxon
 typealias Num = int(0 to 1000000)
@@ -1543,8 +1543,10 @@ end 'main'
   handle that owns nothing, and `_ = spawn W.create()` is the one-shot, which in `main` returns once the service has ended.
 - **Choose `Drain` for work that must happen** (writes, saves, anything a caller sends expecting it done) **and
   `Discard` for work whose only point is its answer**, or that is worthless once the service is stopping (lookups,
-  prefetches, progress). A service has one of the two (E3908). The stopper does not choose. To have the queued work of a
-  `Discard` service done, `await` a reply first: it comes after everything the caller sent before it.
+  prefetches, progress). A service with work of both kinds has
+  [a stop policy of its own](/docs/language/async/#a-stop-policy-of-your-own), which says of each queued message whether
+  it runs. Every service names one (E3908), and the stopper does not choose. To have the queued work that a stop may drop
+  done, `await` a reply first: it comes after everything the caller sent before it.
 - `stop()` in `main` or a test waits for the service's end. In a message, factory or `finish` it returns at once (a
   message never waits), so **the next line cannot rely on the child having ended**: write
   `child.notifyStopped(self.handle.post(Sup.Message.childEnded))` before `child.stop()`, and put what follows the end in
@@ -1554,10 +1556,10 @@ end 'main'
   asks for, `await x.stopped()` and then `x.stop()`.
 - `stop()` hangs on a service whose message never returns (a loop that does not end, a wait on a socket or on standard
   input): no cancel ends the wait, and `Process.exit` is the way out.
-- Where the stop policy is `Discard`, a message that takes a value that cannot be dropped has a second body,
-  `end 'greet' unrun 'dropped'` ... `end 'dropped'`, which runs instead where a stop drops the message and ends the value
-  (E3958 where it is missing, E3959 where the stop policy is `Drain`). A posted message that a stop drops runs none, holding only values that
-  can be dropped:
+- Where the stop policy may drop a message (`Discard`, or your own), a message that takes a value that cannot be dropped
+  has a second body, `end 'greet' unrun 'dropped'` ... `end 'dropped'`, which runs instead where a stop drops the message
+  and ends the value (E3958 where it is missing, E3959 where the stop policy is `Drain`). A posted message that a stop
+  drops runs none, holding only values that can be dropped:
 
 ```maxon
 service Greeter has stopPolicy Discard

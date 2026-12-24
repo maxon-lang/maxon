@@ -3769,11 +3769,11 @@ text the check read of it, never in its bytes on disk now. The server's tests ho
   implementing every interface of the call's receiver. The declarations and members of a module are listed by one walk
   (`declarationsOf`, `declarations.maxon`), which the index of the calls and `workspace/symbol` both read. The calls that
   lowering resolves for itself are asked of the same functions of `ast` as lowering asks: the `finish` of a service that
-  ends with it (`ast.endingOf`), an edge from the service's declaration with no site; the hooks of backlog policies that a
-  send runs (`ast.sendPolicyHooks`); the writer's `write` that a log sink's write calls (`ast.methodLookup`, or the
-  requirement of the writer's bound); and the handlers that a posted message runs, from the declaration that writes the
-  `post`: that of the case its value is written as (`ast.writtenCase`), or else of every message a post may name
-  (`ast.postableMessages`). The library modules a program reaches are walked as callers too. A generic body is checked once,
+  ends with it (`ast.endingOf`), an edge from the service's declaration with no site; the hooks of policies that a send
+  runs (`ast.sendPolicyHooks`); the writer's `write` that a log sink's write calls (`ast.methodLookup`, or the requirement
+  of the writer's bound); and the handlers that a posted message runs, from the declaration that writes the `post`: that
+  of the case its value is written as (`ast.writtenCase`), or else of every message a post may name
+  (`ast.postableMessages`), with the `atStop` that their delivery asks (`ast.stopPolicyHook`). The library modules a program reaches are walked as callers too. A generic body is checked once,
   so a call through a bound is one record that names the requirement: which type arguments reach it is the instantiation
   closure's to say, which lowering makes and no snapshot keeps, so the callers of `Map.insert` are those of every key type.
   Both indexes are built apart, are kept with their project until a new check's snapshot replaces it, and hold nothing that

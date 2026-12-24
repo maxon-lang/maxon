@@ -1,0 +1,68 @@
+// One field of a service is the backlog policy of a message and the stop policy of the service, and both hooks change it: its
+// shed marks the oldest of the updates queued at the stop, and its atStop is asked about every other. How many are shed is the
+// runtime's turn.
+// schedules: 6
+//> shed some: true, every update was shed or asked about once: true, every one asked about ran: true
+typealias Tally = int(0 to 1000000)
+
+type Counting implements SheddingPolicy with Feed.Message, StopPolicy with Feed.Message
+	var sheds as Tally
+	var asked as Tally
+
+	static function create() returns Self
+		return Self{sheds: 0, asked: 0}
+	end 'create'
+
+	static function admit(arrival Arrival, message Feed.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Feed.Message)
+		if pending.count <= pending.turnSize then return
+		for i in 0 upto pending.count - pending.turnSize 'old'
+			try pending.shed(i) otherwise return
+			self.sheds = try self.sheds + 1 otherwise 0
+		end 'old'
+	end 'shed'
+
+	function atStop(mutates self, message Feed.Message) returns StopDecision
+		self.asked = try self.asked + 1 otherwise 0
+		return StopDecision.run
+	end 'atStop'
+end 'Counting'
+
+service Feed implements Ends has stopPolicy self.both
+	var both as Counting
+	var ran as Tally
+
+	static function create() returns Self
+		return Self{both: Counting.create(), ran: 0}
+	end 'create'
+
+	export function go()
+		for i in 1 to 200 'send'
+			try self.handle.update(i) otherwise ignore
+		end 'send'
+		self.handle.requestStop()
+	end 'go'
+
+	export function update(mutates self, n Tally) has backlogPolicy self.both
+		if n <= 200 then self.ran = try self.ran + 1 otherwise 0
+	end 'update'
+
+	function finish(consumes self)
+		let total = self.both.sheds + self.both.asked
+		print("shed some: {self.both.sheds > 0}, every update was shed or asked about once: {total == 200}, every one asked about ran: {self.ran == self.both.asked}\n")
+	end 'finish'
+end 'Feed'
+
+function main() returns ExitCode
+	let feed = spawn Feed.create()
+	let ended = feed.stopped()
+	try feed.go() otherwise panic("a running service takes the send")
+	await ended
+	feed.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

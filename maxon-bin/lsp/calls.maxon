@@ -25,6 +25,7 @@ enum CallForm
 	iteration
 	initialization
 	backlogPolicy
+	stopPolicy
 	logSink
 	serviceEnd
 	posted
@@ -41,6 +42,7 @@ enum CallForm
 			iteration gives Option.some("made by the compiler for a for loop")
 			initialization gives Option.some("made by the compiler for a literal or conversion")
 			backlogPolicy gives Option.some("made by the compiler for a backlog policy")
+			stopPolicy gives Option.some("made by the compiler for a stop policy")
 			logSink gives Option.some("made by the compiler for a log sink")
 			serviceEnd gives Option.some("run when the service ends")
 			posted gives Option.some("run when the posted message is delivered")
@@ -377,7 +379,8 @@ type ModuleCalls
 	end 'call'
 
 	// post adds the handlers that the message made by the post at node may run once it is delivered: that of the case its
-	// argument writes, or else of each message a post may name. A delivery runs no policy's admit or shed, as a send does.
+	// argument writes, or else of each message a post may name, and the atStop of a stop policy that a delivery asks. It runs no
+	// backlog policy's admit or shed, as a send does.
 	function post(p ast.Project, mutates ms ast.ModuleState, mutates index CallIndex, info ast.CallInfo, node ast.NodeID, site Bytes)
 		let tree = share(p.moduleAt(module).tree)
 		let typing = p.typingAt(module)
@@ -396,9 +399,17 @@ type ModuleCalls
 		for handler in handlers 'handlers'
 			self.named(p, ms: ms, index: index, func: handler, form: form, site: site, receiver: ast.noType)
 		end 'handlers'
+		let stop = ast.stopPolicyHook(ms.types, reads: p.types, nt: ast.serviceState(ms.types, reads: p.types, t: info.receiverTy))
+		if not stop.isSome() then return
+		let hook = stop.unwrap()
+		match consumes ast.bodyMethod(p, ms: ms, t: hook.policy, name: hook.name) 'found'
+			some(method) then self.named(p, ms: ms, index: index, func: method, form: CallForm.stopPolicy, site: site, receiver: ast.noType)
+			// A policy that lacks a hook is refused by the check.
+			none then return
+		end 'found'
 	end 'post'
 
-	// send adds the message that the send info names, and the hooks of the backlog policies that it runs
+	// send adds the message that the send info names, and the hooks of the policies that it runs
 	// (ast.sendPolicyHooks): through a requirement, those of each message that meets it. A hook of two kinds, or of two
 	// messages, is one call.
 	function send(p ast.Project, mutates ms ast.ModuleState, mutates index CallIndex, info ast.CallInfo, form CallForm, site Bytes)
@@ -425,16 +436,16 @@ type ModuleCalls
 		var hooked = ast.FuncIDList.create(0)
 		for handler in handlers 'handlers'
 			for hook in ast.sendPolicyHooks(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, handler: handler) 'hooks'
-				let policy = ast.listedFuncEntry(ms.funcs, funcReads: p.funcs, f: hook.kind).policy
 				var method = ast.noFunc
-				match consumes ast.bodyMethod(p, ms: ms, t: policy, name: hook.name) 'found'
+				match consumes ast.bodyMethod(p, ms: ms, t: hook.policy, name: hook.name) 'found'
 					some(found) then method = found
 					// A policy that lacks a hook is refused by the check.
 					none then continue 'hooks'
 				end 'found'
 				if hooked.contains(method) then continue 'hooks'
 				hooked.push(method)
-				self.named(p, ms: ms, index: index, func: method, form: CallForm.backlogPolicy, site: site, receiver: ast.noType, via: via)
+				let made = CallForm.stopPolicy if hook.name == ast.atStopName else CallForm.backlogPolicy
+				self.named(p, ms: ms, index: index, func: method, form: made, site: site, receiver: ast.noType, via: via)
 			end 'hooks'
 		end 'handlers'
 	end 'send'

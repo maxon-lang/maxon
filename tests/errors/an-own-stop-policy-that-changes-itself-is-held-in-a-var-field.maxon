@@ -1,0 +1,42 @@
+// `StopPolicy` declares `atStop(mutates self, …)`, so a method that takes its receiver as a `let` meets it not (E3016), and the
+// field that `has stopPolicy self.field` names is a `var` (E2013).
+type Counting implements StopPolicy with Sampler.Message
+	var seen as Count
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	function atStop(mutates self, message Sampler.Message) returns StopDecision
+		self.seen = try self.seen + 1 otherwise 0
+		return StopDecision.run
+	end 'atStop'
+end 'Counting'
+
+type Reading implements StopPolicy with Reader.Message
+	function atStop(message Reader.Message) returns StopDecision
+		return StopDecision.run
+	end 'atStop'
+end 'Reading'
+
+service Sampler has stopPolicy self.closing
+	let closing as Counting
+
+	static function create(consumes closing Counting) returns Self
+		return Self{closing: closing}
+	end 'create'
+end 'Sampler'
+
+service Reader has stopPolicy Reading
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Reader'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3016 at 16:6 containing Partial interface implementation: type 'Reading' has 1 method(s) with wrong signature:
+// expect-error: E2013 at 22:9 containing 'closing' is a let field, and the atStop of 'Counting' takes the field that holds it as 'mutates self'; declare it with 'var'

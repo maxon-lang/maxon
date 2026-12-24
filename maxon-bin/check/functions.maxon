@@ -381,13 +381,13 @@ function firstRequirement(p ast.Project, ms ast.ModuleState, ifaces ast.TypeIDLi
 end 'firstRequirement'
 
 // refuseStrayUnrun is E3959 for the unrun body of f, a method of the type nt or of none, where nothing would run it: one runs
-// only in place of a message of a service whose stop policy is Discard. A service whose header has no accepted stop policy
-// is told of that alone.
+// only in place of a message of a service whose stop policy may drop it. A service whose stop policy is unsettled is judged
+// once it is settled (resolveStopPolicies), and one that is refused is told of that alone.
 function refuseStrayUnrun(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, nt ast.TypeID, mutates errs diag.ErrorList)
 	for body in f.unrun 'bodies'
-		var why = "an unrun body runs only in place of a message that the stop of a service drops, one that '{ast.stopPolicyClause(ast.discardStopPolicy)}', and '{f.name}' is no message: remove it"
+		var why = "an unrun body runs only in place of a message that a stop drops, of a service whose stop policy is '{ast.discardStopPolicy}' or one of the program's own, and '{f.name}' is no message: remove it"
 		if nt != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).isService and ast.isMessageKind(f) 'message'
-			if ast.stopUnsettled(ms.types, reads: p.types, nt: nt) or ast.declaredDiscards(ms.types, reads: p.types, nt: nt) then continue 'bodies'
+			if ast.stopUnsettled(ms.types, reads: p.types, nt: nt) or ast.stopMayDrop(ms.types, reads: p.types, nt: nt) then continue 'bodies'
 			let serviceName = nameOfType(p, ms: ms, t: nt)
 			let drain = ast.stopPolicyClause(ast.headerPolicySpelling(p, tt: ms.types, reads: p.types, t: nt, policy: ast.drainStopPolicy))
 			let discard = ast.stopPolicyClause(ast.headerPolicySpelling(p, tt: ms.types, reads: p.types, t: nt, policy: ast.discardStopPolicy))
@@ -660,15 +660,9 @@ function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		checkFail(c.modID, off: at, code: diag.errPolicyCoalescesAndSheds, msg: "'{policyName}' is both a CoalescingPolicy and a SheddingPolicy: a message of a coalescing kind waits in its kind's pending word, which the next send of the kind replaces, so a view could not lend it to shed; implement one of the two", errs: errs)
 		return
 	end 'both'
-	if shedding and field == ast.noPolicyField and ast.typeEntry(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: policy).effectiveOrigin()).fields.count() > 0 'state'
-		checkFail(c.modID, off: at, code: diag.errPolicyStateNotHeld, msg: "'{policyName}' has state, which its shed changes, so a field of the service holds it: declare 'var name as {sourceOfType(p, ms: ms, t: policy)}', set it in the factory, and write '{ast.hasWord} {ast.backlogPolicyWord} self.name' on the message's header", errs: errs)
-		return
-	end 'state'
-	var holder = PathSteps.create(0)
-	if field != ast.noPolicyField then holder.push(PathStep.fieldOf(nt, field: table.predecessor(field)))
-	if shedding and firstLetField(p, ms: ms, steps: holder).isSome() 'letHolder'
-		let policyField = resolved.message.decl.policyField.clone()
-		checkFailFixed(c.modID, off: at, code: diag.errAssignToImmutable, msg: "'{policyField}' is a let field, and the shed of '{policyName}' takes the field that holds it as 'mutates self'; declare it with 'var'", fix: letFieldFix(p, ms: ms, owner: nt, field: policyField), errs: errs)
+	if shedding and field == ast.noPolicyField 'named'
+		if not requireMadeValue(c, p: p, ms: ms, clause: PolicyClause.backlogPolicy, policy: policy, hook: ast.shedName, at: at, errs: errs) then return
+	end 'named' else if shedding and not requireVarHolder(c, p: p, ms: ms, nt: nt, field: field, name: resolved.message.decl.policyField, hook: ast.shedName, policyName: policyName, at: at, errs: errs) 'letHolder'
 		return
 	end 'letHolder'
 	var slot = ast.noPendingSlot
@@ -841,7 +835,7 @@ end 'requirementParamsNamed'
 
 // declareMessageErrors makes, once the module's policies are declared, the errors of the awaits of the messages of its types,
 // generic or not, whose reply may fail at its sender's await with more than its handler throws (docs/SUBSET.md, "Stops"): the
-// handler's cases, then busy where the message's policy sheds it, then serviceStopped where a stop may drop it (ast.declaredDiscards), so the
+// handler's cases, then busy where the message's policy sheds it, then serviceStopped where a stop may drop it (ast.stopMayDrop), so the
 // cases a sender matched before keep their words. A case of the handler's of either name is the one the stop or the shed gives.
 // A sender in another module reads them with the message, and a message with neither failure keeps the handler's error. A
 // handler may throw the error of another message's await, whose cases it begins with, so the errors are made in passes, each

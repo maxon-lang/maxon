@@ -1,0 +1,65 @@
+// A stop policy that drops all it is asked about is not asked about the messages that started before the stop, the one that
+// asks for the stop among them: they run, and each of the two queued behind that one is asked about once.
+// schedules: 6
+//> note 1
+//> note 2
+//> quit
+//> note 3 dropped
+//> note 4 dropped
+//> finished after 2 asks
+typealias Tally = int(0 to 1000000)
+
+type DropsAll implements StopPolicy with Log.Message
+	var asked as Tally
+
+	static function create() returns Self
+		return Self{asked: 0}
+	end 'create'
+
+	function atStop(mutates self, message Log.Message) returns StopDecision
+		self.asked = try self.asked + 1 otherwise 0
+		return StopDecision.drop
+	end 'atStop'
+end 'DropsAll'
+
+service Log implements Ends has stopPolicy self.stops
+	var stops as DropsAll
+
+	static function create() returns Self
+		return Self{stops: DropsAll.create()}
+	end 'create'
+
+	export function go()
+		try self.handle.note(1) otherwise ignore
+		try self.handle.note(2) otherwise ignore
+		try self.handle.quit() otherwise ignore
+		try self.handle.note(3) otherwise ignore
+		try self.handle.note(4) otherwise ignore
+	end 'go'
+
+	export function note(n Tally)
+		print("note {n}\n")
+	end 'note' unrun 'dropped'
+		print("note {n} dropped\n")
+	end 'dropped'
+
+	export function quit()
+		self.handle.requestStop()
+		print("quit\n")
+	end 'quit'
+
+	function finish(consumes self)
+		print("finished after {self.stops.asked} asks\n")
+	end 'finish'
+end 'Log'
+
+function main() returns ExitCode
+	let log = spawn Log.create()
+	let ended = log.stopped()
+	try log.go() otherwise panic("a running service takes the send")
+	await ended
+	log.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

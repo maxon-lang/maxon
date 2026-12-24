@@ -1,0 +1,65 @@
+// A stop policy is asked about the messages of its own service: one written for another service's message union is refused,
+// named as a type or held in a field, and so is the library's `Drain` at another type. `Discard` at the service's own union
+// is the policy it is bare.
+typealias Tally = int(0 to 100)
+
+service Other has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function take()
+		print("take\n")
+	end 'take'
+end 'Other'
+
+type ForOther implements StopPolicy with Other.Message
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function atStop(mutates self, message Other.Message) returns StopDecision
+		return StopDecision.run
+	end 'atStop'
+end 'ForOther'
+
+service Typed has stopPolicy ForOther
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Typed'
+
+service Held has stopPolicy self.closing
+	var closing as ForOther
+
+	static function create() returns Self
+		return Self{closing: ForOther.create()}
+	end 'create'
+end 'Held'
+
+service Numbered has stopPolicy Drain with Tally
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Numbered'
+
+service Own has stopPolicy Discard with Own.Message
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping' unrun 'dropped'
+		print("dropped\n")
+	end 'dropped'
+end 'Own'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3950 at 26:30 containing 'ForOther' reads the messages 'Other.Message', and the service 'Typed' asks its stop policy about its own: implement the policy 'with Typed.Message', or name a library policy bare, as 'has stopPolicy Drain', which reads the messages of the type that names it
+// expect-error: E3950 at 32:9 containing 'ForOther' reads the messages 'Other.Message', and the service 'Held' asks its stop policy about its own: implement the policy 'with Held.Message', or name a library policy bare, as 'has stopPolicy Drain', which reads the messages of the type that names it
+// expect-error: E3950 at 40:33 containing 'Drain with Tally' reads the messages 'Tally', and the service 'Numbered' asks its stop policy about its own: implement the policy 'with Numbered.Message', or name a library policy bare, as 'has stopPolicy Drain', which reads the messages of the type that names it

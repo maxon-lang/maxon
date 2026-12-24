@@ -270,7 +270,11 @@ function callPost(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	if recordMethodCall(c, p: p, ms: ms, call: call, handle: handle, own: own, specs: messageSpecs(messages), posts: true, errs: errs) == ast.noType 'failed'
 		return ast.noType
 	end 'failed'
-	noteServiceUse(c, p: p, ms: ms, node: call, state: ast.serviceState(ms.types, reads: p.types, t: handle))
+	// A posted message's behaviour asks the stop policy, whose instance is found where the post is.
+	let state = ast.serviceState(ms.types, reads: p.types, t: handle)
+	if isGenericService(p, ms: ms, state: state) or ast.hasGenericStopPolicy(ms.types, reads: p.types, nt: state) 'found'
+		recordUse(c, call: call)
+	end 'found'
 	return posted
 end 'callPost'
 
@@ -730,10 +734,10 @@ function requireLinearsConsumedOf(mutates c Checker, p ast.Project, mutates ms a
 	end 'params'
 end 'requireLinearsConsumedOf'
 
-// requireNoDropOfLinears is E3958 for each message of a service whose stop policy is Discard, the one td declares, that takes a value
-// that cannot be dropped and has no unrun body: a message that never runs never ends it.
+// requireNoDropOfLinears is E3958 for each message of a service whose stop policy may drop it, the one td declares, that takes a
+// value that cannot be dropped and has no unrun body: a message that never runs never ends it.
 function requireNoDropOfLinears(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
-	if not ast.declaredDiscards(ms.types, reads: p.types, nt: state) then return
+	if not ast.stopMayDrop(ms.types, reads: p.types, nt: state) then return
 	let roots = ast.heldMethodsOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, state: state)
 	for held in roots 'roots'
 		match held.root 'root'
@@ -762,8 +766,7 @@ function missingUnrun(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'params'
 	var fix = diag.Fix.none()
 	if endsEach then fix = unrunBodyFix(ms.tree(), method: declOfMethod(td, node: entry.declNode()), service: td.name, calls: endings.calls, sole: endings.sole)
-	let drain = ast.headerPolicySpelling(p, tt: ms.types, reads: p.types, t: state, policy: ast.drainStopPolicy)
-	let msg = ast.missingUnrunText(stateName, kind: entry.name, linear: ast.linearText(p, ms: ms, param: linear), drain: drain, other: ast.unnamedRemedy(lostOf))
+	let msg = ast.missingUnrunText(p, tt: ms.types, reads: p.types, state: state, serviceName: stateName, kind: entry.name, linear: ast.linearText(p, ms: ms, param: linear), other: ast.unnamedRemedy(lostOf))
 	checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: entry.declNode()), code: diag.errMissingUnrun, msg: msg, fix: fix, errs: errs)
 end 'missingUnrun'
 

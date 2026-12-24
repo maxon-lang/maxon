@@ -1,0 +1,70 @@
+// A message of a Latest kind that waits in its pending word is asked about once, with the newest content, which its handler or
+// its unrun body then has. go sends more settings to its own service than a turn holds and asks for the end, so all but the
+// first of them coalesce, and the stop policy runs the newest alone.
+// schedules: 6
+//> set v200
+//> the newest was asked about once: true, the sends coalesced: true, each asked about ran or was dropped: true
+typealias Tally = int(0 to 1000000)
+
+type NewestOnly implements StopPolicy with Gauge.Message
+	var asked as Tally
+	var newest as Tally
+
+	static function create() returns Self
+		return Self{asked: 0, newest: 0}
+	end 'create'
+
+	function atStop(mutates self, message Gauge.Message) returns StopDecision
+		self.asked = try self.asked + 1 otherwise 0
+		var sent = 0 as Tally
+		match message 'm'
+			set(value, label) then sent = value if label == "v{value}" else panic("the label is the value's")
+			go then panic("go runs before the stop it asks for")
+		end 'm'
+		if sent != 200 then return StopDecision.drop
+		self.newest = try self.newest + 1 otherwise 0
+		return StopDecision.run
+	end 'atStop'
+end 'NewestOnly'
+
+service Gauge implements Ends has stopPolicy self.stops
+	var stops as NewestOnly
+	var ran as Tally
+	var dropped as Tally
+
+	static function create() returns Self
+		return Self{stops: NewestOnly.create(), ran: 0, dropped: 0}
+	end 'create'
+
+	export function go()
+		for i in 1 to 200 'send'
+			try self.handle.set(i, label: "v{i}") otherwise ignore
+		end 'send'
+		self.handle.requestStop()
+	end 'go'
+
+	export function set(mutates self, value Tally, consumes label String) has backlogPolicy Latest
+		self.ran = try self.ran + 1 otherwise 0
+		print("set {label}\n")
+		if value != 200 then print("an older value ran\n")
+	end 'set' unrun 'left'
+		self.dropped = try self.dropped + 1 otherwise 0
+		if label != "v{value}" then print("the label is not the value's\n")
+	end 'left'
+
+	function finish(consumes self)
+		let ended = self.ran + self.dropped
+		print("the newest was asked about once: {self.stops.newest == 1}, the sends coalesced: {self.stops.asked < 200}, each asked about ran or was dropped: {ended == self.stops.asked}\n")
+	end 'finish'
+end 'Gauge'
+
+function main() returns ExitCode
+	let gauge = spawn Gauge.create()
+	let ended = gauge.stopped()
+	try gauge.go() otherwise panic("a running service takes the send")
+	await ended
+	gauge.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
