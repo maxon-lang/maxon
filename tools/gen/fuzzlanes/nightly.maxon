@@ -1,0 +1,347 @@
+// What the generator refuses of the nightly it writes, and of the measured minutes of its jobs (tools/fuzzshards/times.tsv),
+// which a hand edit of the template, of that table or of the table of targets can break. The jobs are read from the workflow's
+// text line by line, in the template's own layout: a fuzz step is one that begins `- name: Fuzz`, and an upload one that begins
+// `- uses: actions/upload-artifact@`.
+
+let timesPath = "tools/fuzzshards/times.tsv"
+
+let timesColumns = ["job", "target", "minutes"]
+
+// marginPercent is the share of its job's bound that a measured time may take.
+let marginPercent = 75 as Count
+
+// GitHub's bound of a job with no timeout-minutes.
+let unboundedJobMinutes = 360 as Count
+
+let rolesSelector = "roles="
+
+let jobsLine = "jobs:"
+
+let jobIndent = "  "
+
+let hyphenByte = 45 as Byte
+
+let jobNameKey = "    name:"
+
+let jobRunnerKey = "    runs-on:"
+
+let jobMinutesKey = "    timeout-minutes:"
+
+let stepStart = "      - "
+
+let fuzzStepEnd = "name: Fuzz"
+
+let uploadStepWord = "uses: actions/upload-artifact@"
+
+let stepMinutesKey = "        timeout-minutes:"
+
+let outKey = "          FUZZ_OUT:"
+
+let conditionKey = "        if:"
+
+let pathKey = "          path:"
+
+let failureCondition = "failure()"
+
+// NightlyTargets are what the checks read of the table of targets: the targets of the role nightly-fuzz, and the one native
+// target of the role services with its runner.
+type NightlyTargets
+	var matrix as StringArray
+	var services as String
+	var servicesRunner as String
+
+	static function make(consumes matrix StringArray, consumes services String, consumes servicesRunner String) returns NightlyTargets
+		return NightlyTargets{matrix: matrix, services: services, servicesRunner: servicesRunner}
+	end 'make'
+end 'NightlyTargets'
+
+// roleCells are the column's cells of the native targets of the role, at least one.
+function roleCells(table targets.TargetTable, column String, role NightlyHosts) returns StringArray throws FuzzLanesError
+	return try table.cells(column, selectors: [targets.nativeSelector.clone(), "{rolesSelector}{role.rawValue}"]) otherwise (error) 'refused'
+		throw FuzzLanesError.targetTable(error)
+	end 'refused'
+end 'roleCells'
+
+function nightlyTargetsOf(table targets.TargetTable) returns NightlyTargets throws FuzzLanesError
+	let matrix = try roleCells(table, column: targets.targetColumn, role: NightlyHosts.nightlyFuzz)
+	let services = try roleCells(table, column: targets.targetColumn, role: NightlyHosts.services)
+	let runners = try roleCells(table, column: targets.runnerColumn, role: NightlyHosts.services)
+	if services.count() != 1 then throw FuzzLanesError.servicesTargets(runners.clone())
+	let target = services.get(0)
+	let runner = try runners.get(0) otherwise panic("fuzzlanes: one services runner")
+	return NightlyTargets.make(matrix.clone(), services: target.clone(), servicesRunner: runner.clone())
+end 'nightlyTargetsOf'
+
+// Job is what the checks read of a job of the workflow: its key, the name of its lane (its `name:`, else its key), and of its
+// fuzz step and its upload what each gives.
+type Job
+	var key as String
+	var name as String
+	var runner as Option with String
+	var minutes as Option with Count
+	var stepMinutes as Option with Count
+	var out as Option with String
+	var uploaded as Option with String
+	var condition as Option with String
+
+	static function keyed(key String) returns Job
+		return Job{key: key.clone(), name: key.clone(), runner: Option.none, minutes: Option.none, stepMinutes: Option.none, out: Option.none, uploaded: Option.none, condition: Option.none}
+	end 'keyed'
+end 'Job'
+
+typealias Jobs = Array with Job
+
+// Step is what a step of a job is to the checks.
+enum Step
+	other
+	fuzz
+	upload
+end 'Step'
+
+// jobKeyOf is the key of the job that the line starts, none for a line that starts none.
+function jobKeyOf(line String) returns Option with String
+	let rest = try line.cutPrefix(jobIndent) otherwise return Option.none
+	let written = rest.trim()
+	if not rest.startsWith(written) then return Option.none
+	let key = try written.cutSuffix(":") otherwise return Option.none
+	if key == "" then return Option.none
+	for i in 0 upto key.byteLength() 'bytes'
+		let c = key.byteAt(i)
+		if not output.isNameByte(c) and c != hyphenByte then return Option.none
+	end 'bytes'
+	return Option.some(key.clone())
+end 'jobKeyOf'
+
+// valueOf is what follows the key on the line, which starts with it.
+function valueOf(line String, key String) returns String
+	return (try line.cutPrefix(key) otherwise panic("fuzzlanes: a line that starts with its key")).trim().clone()
+end 'valueOf'
+
+function firstWord(text String) returns String
+	return (try text.split(" ").get(0) otherwise panic("fuzzlanes: a split has a first word")).clone()
+end 'firstWord'
+
+// minutesOf is the count of whole minutes that the word spells, none for a word that spells none.
+function minutesOf(word String) returns Option with Count
+	if word.startsWith("0") then return Option.none
+	return Option.some(try ascii.valueOf(word, base: ascii.decimalBase) otherwise return Option.none)
+end 'minutesOf'
+
+// scalarOf is a `name:`'s value without its comment and its quotes.
+function scalarOf(text String) returns String
+	var value = (try text.split(" #").get(0) otherwise panic("fuzzlanes: a split has a first word")).trim().clone()
+	for quote in ["\"", "'"] 'quotes'
+		if value.byteLength() >= 2 and value.startsWith(quote) and value.endsWith(quote) then value = (try (try value.cutPrefix(quote) otherwise panic("fuzzlanes: an opening quote")).cutSuffix(quote) otherwise panic("fuzzlanes: a closing quote")).clone()
+	end 'quotes'
+	return value
+end 'scalarOf'
+
+function stepOf(line String) returns Step
+	if line.endsWith(fuzzStepEnd) then return Step.fuzz
+	if line.contains(uploadStepWord) then return Step.upload
+	return Step.other
+end 'stepOf'
+
+function readFuzzStep(mutates job Job, line String)
+	if line.startsWith(stepMinutesKey) then job.stepMinutes = minutesOf(firstWord(valueOf(line, key: stepMinutesKey)))
+	if line.startsWith(outKey) then job.out = Option.some(valueOf(line, key: outKey))
+end 'readFuzzStep'
+
+function readUploadStep(mutates job Job, line String)
+	if line.startsWith(conditionKey) then job.condition = Option.some(valueOf(line, key: conditionKey))
+	if line.startsWith(pathKey) then job.uploaded = Option.some(valueOf(line, key: pathKey))
+end 'readUploadStep'
+
+// jobOf is the job of the key, whose lines are body.
+function jobOf(key String, body StringArray) returns Job
+	var job = Job.keyed(key)
+	var step = Step.other
+	for line in body 'lines'
+		if line.startsWith(jobNameKey) then job.name = scalarOf(valueOf(line, key: jobNameKey))
+		if line.startsWith(jobRunnerKey) then job.runner = Option.some(firstWord(valueOf(line, key: jobRunnerKey)))
+		if line.startsWith(jobMinutesKey) then job.minutes = minutesOf(firstWord(valueOf(line, key: jobMinutesKey)))
+		if line.startsWith(stepStart) then step = stepOf(line)
+		match step 'step'
+			fuzz then readFuzzStep(job, line: line)
+			upload then readUploadStep(job, line: line)
+			other then break
+		end 'step'
+	end 'lines'
+	return job
+end 'jobOf'
+
+// jobsOf are the jobs of the workflow's text, each from its key's line to the next job's.
+function jobsOf(workflow String) returns Jobs
+	var jobs = Jobs.create(0)
+	var inJobs = false
+	var open = Option.none as Option with String
+	var body = StringArray.create(0)
+	for line in workflow.lines() 'lines'
+		if line.startsWith(jobsLine) and line.trim() == jobsLine 'jobs'
+			inJobs = true
+			continue 'lines'
+		end 'jobs'
+		if not inJobs then continue 'lines'
+		let key = jobKeyOf(line)
+		if not key.isSome() 'inside'
+			body.push(line.clone())
+			continue 'lines'
+		end 'inside'
+		match open 'ended'
+			some(ended) then jobs.push(jobOf(ended, body: body))
+			none then break
+		end 'ended'
+		open = key.clone()
+		body = StringArray.create(0)
+	end 'lines'
+	match open 'last'
+		some(ended) then jobs.push(jobOf(ended, body: body))
+		none then break
+	end 'last'
+	return jobs
+end 'jobsOf'
+
+// isFuzzJobName is whether a job of the name runs a lane of fuzz.
+function isFuzzJobName(name String) returns bool
+	return name == fuzzJob or name.startsWith("{fuzzJob}-")
+end 'isFuzzJobName'
+
+// shapeWriting is the shape that writes the job of the key, none for a job that is no lane's.
+function shapeWriting(lanes Lanes, key String) returns Option with ShapeName
+	for lane in lanes 'lanes'
+		if lane.job() != key then continue 'lanes'
+		match lane.night 'night'
+			some(night) then return Option.some(shapeOf(night.hosts))
+			none then break
+		end 'night'
+	end 'lanes'
+	return Option.none
+end 'shapeWriting'
+
+// writtenAt is the number of the template's line that writes the job of the key: the first line of its lane's shape, or the line
+// of its own key where the template spells it, none where neither does.
+function writtenAt(template String, lanes Lanes, key String) returns Option with Count
+	let shape = shapeWriting(lanes, key: key)
+	for (i, line) in template.split("\n").enumerated() 'lines'
+		let found = match shape 'shape'
+			some(name) gives line == "{shapeStart}{name.rawValue}{placeholderMark}"
+			none gives jobKeyOf(line).holds(key)
+		end 'shape'
+		if found then return Option.some(try i + 1 otherwise panic("fuzzlanes: a template of more lines than a Count"))
+	end 'lines'
+	return Option.none
+end 'writtenAt'
+
+// stepProblems are what keeps a fuzz job from uploading all its shards wrote when its night runs long: its fuzz step must end at
+// its own bound, under the job's, and the upload after it take FUZZ_OUT whole, since failures/ is written only when the last
+// shard has ended.
+function stepProblems(job Job) returns StringArray
+	var problems = StringArray.create(0)
+	let jobMinutes = match job.minutes 'job'
+		some(minutes) gives minutes
+		none gives 0 as Count
+	end 'job'
+	let bounded = match job.stepMinutes 'step'
+		some(minutes) gives minutes < jobMinutes
+		none gives false
+	end 'step'
+	if not bounded then problems.push("its fuzz step has no timeout-minutes under the job's, whose bound would cancel the upload: bound the step that begins `- {fuzzStepEnd}` below the job")
+	let uploaded = match job.uploaded 'uploaded'
+		some(path) gives path.clone()
+		none gives ""
+	end 'uploaded'
+	if not job.out.isSome() 'unnamed'
+		problems.push("its fuzz step names no FUZZ_OUT: give the env: of the step that begins `- {fuzzStepEnd}` one")
+	end 'unnamed' else if not job.out.holds(uploaded) 'partial'
+		let out = job.out.clone().unwrap()
+		problems.push("it uploads '{uploaded}' and not its FUZZ_OUT whole, '{out}': write `path: {out}` in the step that begins `- {uploadStepWord}`")
+	end 'partial'
+	if not job.condition.holds(failureCondition) then problems.push("its upload is not under if: {failureCondition}: write `if: {failureCondition}` in the step that begins `- {uploadStepWord}`")
+	return problems
+end 'stepProblems'
+
+// artifactProblems are the problems of the workflow's fuzz jobs, each at the line of the template that writes its job.
+function artifactProblems(jobs Jobs, template String, lanes Lanes) returns StringArray
+	var problems = StringArray.create(0)
+	for job in jobs 'jobs'
+		if not isFuzzJobName(job.key) then continue 'jobs'
+		let at = match writtenAt(template, lanes: lanes, key: job.key) 'at'
+			some(line) gives "{templatePath}:{line}"
+			none gives templatePath.clone()
+		end 'at'
+		for problem in stepProblems(job) 'problems'
+			problems.push("{at}: {job.key}: {problem}")
+		end 'problems'
+	end 'jobs'
+	return problems
+end 'artifactProblems'
+
+// boundOf is the bound in minutes of the fuzz job of the name that runs on the target, none where the nightly has no such job: a
+// job on the services runner runs on the services target, and every other one on each target of the matrix.
+function boundOf(jobs Jobs, name String, target String, runners NightlyTargets) returns Option with Count
+	for job in jobs 'jobs'
+		if job.name != name or not isFuzzJobName(name) then continue 'jobs'
+		let ran = runners.services == target if job.runner.holds(runners.servicesRunner) else runners.matrix.contains(target)
+		if not ran then continue 'jobs'
+		return match job.minutes 'minutes'
+			some(minutes) gives Option.some(minutes)
+			none gives Option.some(unboundedJobMinutes)
+		end 'minutes'
+	end 'jobs'
+	return Option.none
+end 'boundOf'
+
+// marginOf is the most whole minutes within marginPercent of the bound.
+function marginOf(bound Count) returns Count
+	return bound / 100 * marginPercent + bound mod 100 * marginPercent / 100
+end 'marginOf'
+
+// timeProblems are the problems of the measured minutes of each fuzz job on each target, times, against the jobs: a row's minutes
+// are at most marginPercent of its job's bound, and a fuzz job has at most one row a target. A job with no row is not measured.
+function timeProblems(times String, jobs Jobs, runners NightlyTargets) returns StringArray
+	var problems = StringArray.create(0)
+	var fuzzed = false
+	for job in jobs 'jobs'
+		if isFuzzJobName(job.name) then fuzzed = true
+	end 'jobs'
+	if not fuzzed then problems.push("{templatePath}: the nightly has no fuzz job: a lane's job is named by @@job@@ in its shape")
+	let lines = times.lines()
+	let header = try lines.get(0) otherwise ""
+	if header != timesColumns.joined(separator: "\t") then problems.push("{timesPath}:1: its first line is not the header {timesColumns.joined(separator: ", ")}: write the three apart by tabs")
+	var measured = StringArray.create(0)
+	for (i, line) in lines.enumerated() 'rows'
+		if i == 0 or line == "" then continue 'rows'
+		let at = "{timesPath}:{try i + 1 otherwise panic("fuzzlanes: a table of more lines than a Count")}"
+		let cells = line.split("\t")
+		var row = Option.none as Option with Count
+		if cells.count() == timesColumns.count() then row = minutesOf(try cells.get(2) otherwise panic("fuzzlanes: a row of three cells"))
+		if not row.isSome() 'malformed'
+			problems.push("{at}: {output.quoted(line)} is not a job, a target and whole minutes: write the three apart by tabs, or remove the line")
+			continue 'rows'
+		end 'malformed'
+		let minutes = row.unwrap()
+		let job = try cells.get(0) otherwise panic("fuzzlanes: a row of three cells")
+		let target = try cells.get(1) otherwise panic("fuzzlanes: a row of three cells")
+		let name = "{job} on {target}"
+		let found = boundOf(jobs, name: job, target: target, runners: runners)
+		if not found.isSome() 'unknown'
+			problems.push("{at}: {name} is no job of the nightly: name a fuzz job and a target it runs on, or remove the row")
+			continue 'rows'
+		end 'unknown'
+		let bound = found.unwrap()
+		if measured.contains(name) then problems.push("{at}: {name} has two rows: keep one of them")
+		measured.push(name.clone())
+		if minutes > marginOf(bound) then problems.push("{at}: {name} takes {minutes} of its {bound} minutes, over {marginPercent}%: split the job's seeds over more jobs, one after another on a lane with few runners, and drop no seed")
+	end 'rows'
+	return problems
+end 'timeProblems'
+
+// checkNightly refuses the nightly that the table and the template make, and the measured minutes of its jobs, naming every
+// problem.
+function checkNightly(table String, template String, times String, hostTable targets.TargetTable) throws FuzzLanesError
+	let lanes = try readLanes(table)
+	let jobs = jobsOf(try workflow(lanes, template: template))
+	var problems = artifactProblems(jobs, template: template, lanes: lanes)
+	problems.append(timeProblems(times, jobs: jobs, runners: try nightlyTargetsOf(hostTable)))
+	if problems.count() > 0 then throw FuzzLanesError.nightly(problems.clone())
+end 'checkNightly'
