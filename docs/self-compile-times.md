@@ -1497,6 +1497,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 11:43:53 | e0bb3d21 | `has` is the one spelling of a stop policy, a backlog policy and a loop's workers | 423483 | 8523 | 8259 | 8096 | 19878180 | 1637.3 | 1734.2 | eric-pc x64-windows | C2 +10.0% since 3148dadd, Cached +33.0% since cf5def37, Lint +12.5% since f6d02133 | 5681 | 95920 | 2.3 | 0.4 | 1.1 | 20361 | — | 199995684732 (index 94.402360, per 1000 lines) |
 | 2026-12-24 11:56:27 | 3c8fd67f | A landing stands on the gate that passed, though the gate wrote rows or a fix came on top | 423483 | 8199 | 8165 | 8126 | 19878180 | 1628.9 | 1716.8 | eric-pc x64-windows | C2 +10.4% since 3148dadd, Cached +32.2% since cf5def37, Lint +12.6% since f6d02133 | 5649 | 95920 | 0.9 | 1.2 | 0.3 | 20381 | — | 199996227704 (index 94.402236, e0bb3d21) |
 | 2026-12-24 12:53:02 | 8fa260f0 | A macOS run's anchor is this program's own image, or the run fails | 423484 | 8381 | 8444 | 8179 | 19878372 | 1627.2 | 1716.8 | eric-pc x64-windows | C2 +11.1% since 3148dadd, Cached +32.3% since cf5def37, Lint +13.7% since f6d02133 | 5655 | 96065 | 2.6 | 0.5 | 0.2 | 20583 | — | 200038247085 (index 94.399678, 3c8fd67f) |
+| 2026-12-24 13:26:15 | ea4993ad | A wait for a child's dump goes on until the child's status is there, unless a tracer holds it | 423484 | 8215 | 8139 | 8188 | 19878372 | 1627.6 | 1717.0 | eric-pc x64-windows | C2 +11.3% since 3148dadd, Cached +32.5% since cf5def37, Lint +13.7% since f6d02133 | 5662 | 96069 | 1.3 | 1.8 | 0.8 | 20575 | — | 199983835783 (index 94.411892, 8fa260f0) |
 
 ## Accepted rises
 
@@ -2153,6 +2154,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 11:43:53 | e0bb3d21 | eric-pc x64-windows | 6 | 76989869 | 11062.0 | 13453 | 1099.5 | 1.999 | 2.16 | 1.85 | — | 53587491 | 2.000 |
 | 2026-12-24 11:56:27 | 3c8fd67f | eric-pc x64-windows | 6 | 76989869 | 11062.0 | 13250 | 1092.2 | 1.999 | 2.28 | 1.84 | — | 53587491 | 2.000 |
 | 2026-12-24 12:53:02 | 8fa260f0 | eric-pc x64-windows | 6 | 76994244 | 11062.2 | 13453 | 1089.8 | 1.999 | 2.15 | 1.84 | — | 53587491 | 2.000 |
+| 2026-12-24 13:26:15 | ea4993ad | eric-pc x64-windows | 6 | 76994245 | 11062.2 | 13515 | 1089.7 | 1.999 | 2.04 | 1.82 | — | 53587491 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
