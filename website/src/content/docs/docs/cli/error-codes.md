@@ -1391,6 +1391,14 @@ The compiler reports it as:
 
 - `the service '{name}' does not say what a stop does with the messages still waiting: write 'service {name} drains' to run them first, or 'service {name} discards' to drop them`
 
+### E3909 — `defaultsMadeInPlace`
+
+A default makes more than 1000 other defaults in place. A default that lends what it makes (a borrowed result, a view, an iterator, a part of a value) is made again wherever another default leaves it out, so defaults that each leave out the one before twice double at every link. Every one that builds something counts, with all that it makes in turn, whether or not the program takes its path (a `lazy` argument, the fallback of a `try`). A constant and the raw value of a case are not held to this limit. In the default that the error names, pass an argument for one that it leaves out, or have one that lends its value give its own, as `.clone()` of a borrowed array or `String` does. A default that is a literal of constants is made in place even with `.clone()` after it: pass the argument, or, where the parameter only reads the value, name a constant. Where instances of a generic count differently, the greatest count is reported.
+
+The compiler reports it as:
+
+- `the default of '{name}' makes {made} other defaults in place, above the limit of {limit}: pass an argument for one that it leaves out, or have one that lends its value give its own ('.clone()')`
+
 ### E3910 — `freezeScalar`
 
 'freeze' is applied to a plain value that is copied freely.

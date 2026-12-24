@@ -5430,7 +5430,16 @@ and leaves nothing else whose end a program may see (`ast.leavesSeen`: a value t
 service or an interface value, or that has a drop of its own). What else making it left ends with the stub. Any other default, one
 that lends (a borrowed result, a view, an iterator, a part of what it made) among them, is built in place in the one that leaves it
 out, so what it makes ends where its reader ends what it makes itself, and a chain of such defaults doubles the code at every link.
-The check does not: the ownership pass judges each default once (`ast.DefaultLends`), and what a binding keeps of one names the
+The search for instances bounds it: following the stored code that stored code reads (`ir.visitStored`), it counts one for each
+default that a read lowers in place and that lowering builds something for (`ast.makesNothing`, by what lowering asks:
+`ast.constantRuns`, `ast.isImmortal`, `ast.readsDatum`), and all that the code so lowered counts, each site of a text once. It
+refuses with `E3909` the default whose count passes 1000 and that reads none past it. Constants and raw values are not counted
+and have no limit, since no chain of them multiplies: in place, stored code takes only a word, a datum, a computation that
+`ast.maxInPlace` bounds or a raw value that reads no other; what a raw value so lowered leaves out counts for its reader. The
+search keeps the count with the code that it has gone through (`ast.StoredNote`), so counting takes time linear in the text.
+Instances of a generic may count one default differently: the error carries its count (`diag.CompileError.measure`), and
+`diag.rankedRefusals` tells the greatest of those that the searches found.
+The check does not double: the ownership pass judges each default once (`ast.DefaultLends`), and what a binding keeps of one names the
 defaults it leaves out and not what they make (`ast.DefaultKeeps`), which lowering follows from the binding inwards
 (`ir.enterDefault`).
 `ast.leavesSeen` reads the text of the default. The lowering of a stub holds its scope to that answer: a value left there whose

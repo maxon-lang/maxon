@@ -150,6 +150,70 @@ function isBuilt(p Project, ms ModuleState, code StoredCode) returns bool
 	end 'form'
 end 'isBuilt'
 
+// readsBuiltRaw is whether site reads the raw value of a case of a type whose raw values are not in the data (rawInData), so
+// that the value, whatever its form, is lowered where it is read.
+export function readsBuiltRaw(p Project, ms ModuleState, typing Typing, tree Tree, site NodeID) returns bool
+	var slot as Count
+	if not typing.members.find(site as Count, slot: slot) or not readsRawValues(typing.members.valueAt(slot).kind) then return false
+	let origin = typeEntry(ms.types, reads: p.types, t: typing.members.valueAt(slot).ownerTy).effectiveOrigin()
+	return not rawInData(p, ms: ms, typing: typing, tree: tree, origin: origin)
+end 'readsBuiltRaw'
+
+// readsDatum is whether e, of the module of typing and tree, reads a constant that is a datum of the executable: a constant
+// that is one, or the raw value of an enum or a union whose raw values are.
+export function readsDatum(p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns bool
+	let read = through(tree, e: e)
+	if isNameRead(tree, typing: typing, e: read) 'name'
+		let name = typing.names.expect(read as Count, what: "name")
+		return name.kind == NameKind.nameConst and name.refit == 0 and constantForm(p, ms: ms, ref: name.decl) == ConstForm.box
+	end 'name'
+	if tree.kindOf(read) != NodeKind.memberExpr then return false
+	let member = typing.members.expect(read as Count, what: "member")
+	var owner = member.ownerTy
+	if member.kind == MemberKind.memberEnumRaw or member.kind == MemberKind.memberUnionRaw 'raw'
+		owner = nodeType(typing, node: memberExprObj(tree, id: read))
+	end 'raw' else if member.kind != MemberKind.memberCaseRaw 'other'
+		return false
+	end 'other'
+	return rawInData(p, ms: ms, typing: typing, tree: tree, origin: typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin())
+end 'readsDatum'
+
+// isImmortal is whether the value of e, of the module of typing and tree, is a text that lives in the executable, which is
+// never dropped: a literal, or the name of an enum or union case. A character literal is too, or two words that own nothing.
+// What a value stub gives never is, since a call's result is its caller's to drop. inStored is whether e is read in stored
+// code, as the value of a constant is.
+export function isImmortal(p Project, ms ModuleState, typing Typing, tree Tree, e NodeID, inStored bool) returns bool
+	let read = through(tree, e: e)
+	let k = tree.kindOf(read)
+	if k == NodeKind.charLit then return true
+	if k == NodeKind.strLit then return tree.strIsPlain(strLitPartsRef(tree, id: read))
+	if isNameRead(tree, typing: typing, e: read) 'name'
+		let name = typing.names.expect(read as Count, what: "name")
+		if name.kind != NameKind.nameConst then return false
+		let code = constantCode(p, ms: ms, typing: typing, site: read, ref: name.decl)
+		if storedRead(p, ms: ms, code: code, inStored: inStored).callsStub() then return false
+		enterExpr(p, module: code.module, node: code.node)
+		let at = modIndex(code.module)
+		return isImmortal(p, ms: ms, typing: p.typingAt(at), tree: p.moduleAt(at).tree, e: code.node, inStored: true)
+	end 'name'
+	if k != NodeKind.memberExpr then return false
+	let kind = typing.members.expect(read as Count, what: "member").kind
+	return kind == MemberKind.memberEnumName or kind == MemberKind.memberUnionName or kind == MemberKind.memberCaseName
+end 'isImmortal'
+
+// makesNothing is whether the lowering of the default code in place builds nothing for it: nothing runs or is boxed in it
+// (constantRuns), and its value is one that owns nothing, a text that is never dropped (isImmortal), or a datum that the
+// place it goes to only reads, one that owns what it is given taking a copy.
+export function makesNothing(p Project, mutates ms ModuleState, code StoredCode) returns bool
+	enterExpr(p, module: code.module, node: code.node)
+	let at = modIndex(code.module)
+	if boxedTo(p.typingAt(at), node: code.node) != noType or constantRuns(p, ms: ms, t: p.moduleAt(at).tree, typing: p.typingAt(at), e: code.node) then return false
+	let t = substituteType(ms.types, reads: p.types, t: code.takenAs, params: code.params, args: code.args)
+	if not isManagedType(ms.types, reads: p.types, t: t) then return true
+	if isImmortal(p, ms: ms, typing: p.typingAt(at), tree: p.moduleAt(at).tree, e: code.node, inStored: true) then return true
+	return not code.owned and readsDatum(p, ms: ms, typing: p.typingAt(at), tree: p.moduleAt(at).tree, e: code.node)
+end 'makesNothing'
+
 // defaultRead is storedRead for a default. Its stub gives its value as any function does, so only a default that gives one has a
 // stub: one that lends what it makes, whose value borrows, or that leaves something beside its value whose end a program may see
 // (leavesSeen) is built in place, where all that it makes ends with what its reader makes. So is what storedRead takes in place.

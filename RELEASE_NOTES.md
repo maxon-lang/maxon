@@ -169,6 +169,16 @@ release's version as its heading when the release is cut.
   the service was never ended.
   Fix: declare the parameter `consumes` and end the owner in the function, or leave the default out and have each caller
   spawn and end it.
+- A default that makes more than 1000 other defaults in place is `E3909`. A default that lends what it makes (a borrowed
+  result, a view, an iterator, a part of what it made) is made again wherever another default leaves it out, so a chain of
+  such defaults that each leave out the one before twice doubles the build at each link. Every copy counts, whether or not the
+  program runs it: a chain whose second read stands behind a `lazy` parameter or in the fallback of a `try` is refused too,
+  though it runs few of the copies. 0.7.0 compiled such chains. Constants and raw values are not held to the limit and are
+  not counted.
+  Fix: in the default that the error names, pass an argument for one that it leaves out, or have one that lends its value
+  give its own, as `.clone()` of a borrowed array or `String` does. A default that is a literal of constants (`[1, 2, 3]`) is
+  made in place even with `.clone()` after it: pass the argument, or, where the parameter only reads the value, name a
+  constant that holds it.
 - A borrowed result holds what a view passed to a `consumes` or `destructs` parameter borrows, where the result may lie
   in that view, so a change of the array while the result is in use is `E3186`. Where `Part` is an
   `ArrayView with String`, `labelled(s String, consumes p Part)` returns `(s, p)` as borrowed and `whole` gives a view

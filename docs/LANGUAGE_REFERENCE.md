@@ -3855,6 +3855,24 @@ whose name (`a.x`, `Type.field`) is the least. Passing a value breaks the cycle,
 compiled call leaves out is never built. A generic type's default that calls itself on an ever deeper type
 argument is **E3906**.
 
+One default may make at most 1000 others in place. A default that another default leaves out is usually a function of its
+own, which that one calls. Some are made again in place instead, wherever they are left out: one that lends what it makes (a
+borrowed result, a view, an iterator, a part of what it made) or leaves something whose end the program sees, a literal of
+constants (`[]`), and a computation small enough to make where it is read. So a chain of lending defaults that each leave out
+the one before twice doubles at every link.
+
+The count of a default is one for each default that its text makes in place and builds something for, and all that each of
+those makes in turn, whether or not the program takes that path: what stands behind a `lazy` parameter or in the fallback of a
+`try` counts too. A default that builds nothing counts nothing: a number, a `bool`, a text, a character or a case's name, a
+computation of constants that runs nothing, or a constant that is data of the program and that the parameter only reads. A
+constant and the raw value of a case are not counted themselves and have no limit. Where instances of a generic count
+differently, the greatest count is reported.
+
+Past the limit the build stops with **E3909**, at the first default of the chain that passes it. In the default that the error
+names, pass an argument for one that it leaves out, or have one that lends its value give its own, as `.clone()` of a borrowed
+array or `String` does. A default that is a literal of constants (`[1, 2, 3]`) is made in place even with `.clone()` after it:
+pass the argument, or, where the parameter only reads the value, make it a constant and name that.
+
 What a default makes ends with the statement of the call, as an argument made there does. A call that gives a place or an
 iterator out of a defaulted argument can be read in its own statement (`print("{longest().count()}\n")`), and binding, returning or
 storing what it gives is **E3927** (**E3926** in a function that `returns borrowed`). A place lies in a defaulted argument only

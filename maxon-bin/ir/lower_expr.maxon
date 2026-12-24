@@ -158,7 +158,7 @@ function exprValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	if not owning(regKind(l, v: v)) then return v
 	let consumed = isTaken(l, p: p, e: e)
 	v = settle(l, p: p, ms: ms, e: e, v: v, ty: ty, consumed: consumed)
-	if consumed and not isImmortal(l, p: p, ms: ms, e: e, inStored: l.inStored) 'inFlight'
+	if consumed and not ast.isImmortal(p, ms: ms, typing: p.typingAt(l.mi), tree: p.moduleAt(l.mi).tree, e: e, inStored: l.inStored) 'inFlight'
 		let dropTy = dropType(l, p: p, ms: ms, t: ty)
 		l.pending.push(PendingDrop.ofReg(v, ty: dropTy))
 	end 'inFlight'
@@ -204,14 +204,14 @@ end 'isTransparentTry'
 // settle gives the managed value v of e its owner, as far as the expression decides: a fresh value that is not consumed is
 // a temporary of the statement, and a consumed place that shares on copy, or a constant let that keeps its value, is copied.
 function settle(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, v Reg, ty ast.TypeID, consumed bool) returns Reg
-	if readsDatum(l, p: p, ms: ms, e: e) 'constant'
+	if ast.readsDatum(p, ms: ms, typing: p.typingAt(l.mi), tree: p.moduleAt(l.mi).tree, e: e) 'constant'
 		// The executable's data is never written or dropped, so whatever takes the value takes a copy of it.
 		if consumed then return copyValue(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), v: v, t: ty)
 		return v
 	end 'constant'
 	if consumed and p.typingAt(l.mi).copiedConstants.has(e as Count) then return copyValue(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), v: v, t: ty)
 	if not ast.isStorage(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), node: e) 'fresh'
-		if consumed or isImmortal(l, p: p, ms: ms, e: e, inStored: l.inStored) then return v
+		if consumed or ast.isImmortal(p, ms: ms, typing: p.typingAt(l.mi), tree: p.moduleAt(l.mi).tree, e: e, inStored: l.inStored) then return v
 		if ast.keptValue(p.typingAt(l.mi), e: e).isSome() or keptOfDefault(l, e: e) 'kept'
 			keepValue(l, p: p, ms: ms, e: e, v: v, t: ty)
 		end 'kept' else 'temporary'
@@ -228,32 +228,12 @@ function settle(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e 
 	return v
 end 'settle'
 
-// readsDatum is whether e reads a constant that is a datum of the executable: a constant that is one, or the raw value of an
-// enum or a union whose raw values are.
-function readsDatum(mutates l Lowerer, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
-	let through = ast.through(p.moduleAt(l.mi).tree, e: e)
-	let k = p.moduleAt(l.mi).tree.kindOf(through)
-	if k == ast.NodeKind.nameExpr 'name'
-		let name = nameInfoAt(p, module: l.module, node: through)
-		return name.kind == ast.NameKind.nameConst and name.refit == 0 and ast.constantForm(p, ms: ms, ref: name.decl) == ast.ConstForm.box
-	end 'name'
-	if k != ast.NodeKind.memberExpr then return false
-	let member = memberInfoAt(p, module: l.module, node: through)
-	var owner = member.ownerTy
-	if member.kind == ast.MemberKind.memberEnumRaw or member.kind == ast.MemberKind.memberUnionRaw 'raw'
-		owner = exprType(p, module: l.module, node: ast.memberExprObj(p.moduleAt(l.mi).tree, id: through))
-	end 'raw' else if member.kind != ast.MemberKind.memberCaseRaw 'other'
-		return false
-	end 'other'
-	return ast.rawInData(p, ms: ms, typing: p.typingAt(l.mi), tree: p.moduleAt(l.mi).tree, origin: ast.typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin())
-end 'readsDatum'
-
 // readsBuiltConstant is whether e names a constant that is built where it is read, no datum of the executable.
 function readsBuiltConstant(mutates l Lowerer, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
 	let through = ast.through(p.moduleAt(l.mi).tree, e: e)
 	if p.moduleAt(l.mi).tree.kindOf(through) != ast.NodeKind.nameExpr then return false
 	if nameInfoAt(p, module: l.module, node: through).kind != ast.NameKind.nameConst then return false
-	return not readsDatum(l, p: p, ms: ms, e: e)
+	return not ast.readsDatum(p, ms: ms, typing: p.typingAt(l.mi), tree: p.moduleAt(l.mi).tree, e: e)
 end 'readsBuiltConstant'
 
 // datumReg is the value of a constant of the executable's data, which no one owns.
@@ -348,36 +328,6 @@ function isField(mutates l Lowerer, p ast.Project, e ast.NodeID) returns bool
 	end 'member'
 	return false
 end 'isField'
-
-// isImmortal is whether a value is a string that lives in the executable, which is never dropped: a literal, or the name
-// of an enum or union case. A character literal is too, or two words that own nothing. What a value stub gives never is,
-// since a call's result is its caller's to drop. inStored is whether e is read in stored code, as the value of a constant is
-// (Lowerer.inStored).
-function isImmortal(mutates l Lowerer, p ast.Project, ms ast.ModuleState, e ast.NodeID, inStored bool) returns bool
-	let through = ast.through(p.moduleAt(l.mi).tree, e: e)
-	let k = p.moduleAt(l.mi).tree.kindOf(through)
-	if k == ast.NodeKind.charLit then return true
-	if k == ast.NodeKind.strLit 'str'
-		return p.moduleAt(l.mi).tree.strIsPlain(ast.strLitPartsRef(p.moduleAt(l.mi).tree, id: through))
-	end 'str'
-	if k == ast.NodeKind.memberExpr 'member'
-		let kind = memberInfoAt(p, module: l.module, node: through).kind
-		return kind == ast.MemberKind.memberEnumName or kind == ast.MemberKind.memberUnionName or kind == ast.MemberKind.memberCaseName
-	end 'member'
-	if k == ast.NodeKind.nameExpr 'name'
-		let name = nameInfoAt(p, module: l.module, node: through)
-		if name.kind == ast.NameKind.nameConst 'const'
-			let code = ast.constantCode(p, ms: ms, typing: p.typingAt(l.mi), site: through, ref: name.decl)
-			if ast.storedRead(p, ms: ms, code: code, inStored: inStored).callsStub() then return false
-			let saved = l.module
-			enterExpr(l, p: p, e: ExprRef.make(code.module, node: code.node))
-			let immortal = isImmortal(l, p: p, ms: ms, e: code.node, inStored: true)
-			setModule(l, m: saved)
-			return immortal
-		end 'const'
-	end 'name'
-	return false
-end 'isImmortal'
 
 function visitCondExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
 	let cond = lowerExpr(l, p: p, ms: ms, e: ast.condExprCond(p.moduleAt(l.mi).tree, id: e))
@@ -1548,7 +1498,7 @@ function takenDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	if ast.givesOwn(p, ms: ms, module: l.module, e: e, t: want) then l.taken = Option.some(ExprRef.make(l.module, node: through))
 	let v = lowerConverted(l, p: p, ms: ms, e: e, target: t)
 	// Lowering e put a value that it gives away in flight itself.
-	let settled = isTaken(l, p: p, e: through) or isImmortal(l, p: p, ms: ms, e: through, inStored: l.inStored)
+	let settled = isTaken(l, p: p, e: through) or ast.isImmortal(p, ms: ms, typing: p.typingAt(l.mi), tree: p.moduleAt(l.mi).tree, e: through, inStored: l.inStored)
 	l.taken = outer
 	if settled then return v
 	let taken = v if disownTemp(l, v: v) else copyValue(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), v: v, t: t)
@@ -2469,7 +2419,7 @@ function strPart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, p
 	let spec = ast.partFormatSpec(p.moduleAt(l.mi).tree, partsRef: partsRef, index: index)
 	if hooked and not hookIsLibrarys(l, p: p, ms: ms, e: e, t: t) then return hookText(l, p: p, ms: ms, e: e, v: v, places: places, format: p.moduleAt(l.mi).tree.strPartFormat(partsRef, index: index).clone())
 	if ast.textPartBorrows(p.builtins, tt: ms.types, reads: p.types, t: t, spec: spec) 'borrowed'
-		if isImmortal(l, p: p, ms: ms, e: e, inStored: l.inStored) then return TextPart.make(v, owner: TextOwner.textImmortal)
+		if ast.isImmortal(p, ms: ms, typing: p.typingAt(l.mi), tree: p.moduleAt(l.mi).tree, e: e, inStored: l.inStored) then return TextPart.make(v, owner: TextOwner.textImmortal)
 		return TextPart.make(v, owner: TextOwner.textBorrowed)
 	end 'borrowed'
 	if t == p.builtins.stringTy then return quotedText(l, v: v, spec: spec, single: false)

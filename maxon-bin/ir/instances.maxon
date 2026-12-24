@@ -26,6 +26,16 @@ typealias ReadingList = Array with Reading
 // noFrame is the note of stored code with no type parameters, which has no frame (ast.StoredWalk.noteOf).
 let noFrame = u64.max as Count
 
+// mostCopiesInPlace is the most copies of defaults that making one default may make (InstanceSet.countRead). A default
+// lowered in place is a copy of all that it makes, so a chain of defaults that lend and each read the one before twice
+// doubles the build at every link. Constants and raw values make no such chain: in place, stored code takes only a word, a
+// datum, a small computation (ast.maxInPlace) or a raw value that reads no other.
+let mostCopiesInPlace = 1000 as Count
+
+// unreportedCopies stands for the count of a default past mostCopiesInPlace, or of code that reads one or what was refused:
+// nothing is said of the count of what reads it.
+let unreportedCopies = u64.max as Count
+
 // InstanceSet is the instances one module needs, in the order they were found.
 export type InstanceSet
 	export var list as ast.FuncIDList
@@ -45,8 +55,10 @@ export type InstanceSet
 	// slot of the first local it declares (ast.DiscardSite.firstLocal).
 	export var discarding as table.IntMap with Count
 	export var calls as CallRecord
-	// stored is the search's walk into the stored code of the sites it visits.
+	// stored is the search's walk into the stored code of the sites it visits, and copies the count of the defaults that
+	// making the stored code it is in makes (countRead).
 	export var stored as ast.StoredWalk
+	var copies as Count
 	// frames are the code with type parameters that the search reached, by the use that did first, frameOf the place among them of
 	// each instance, and around that of the code whose uses the search is at, none where it has no type parameters (bindingText).
 	var frames as FrameList
@@ -72,7 +84,7 @@ export type InstanceSet
 	export var reads as ast.TargetReads
 
 	export static function new() returns InstanceSet
-		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), recordsCalls: false, marksLets: false, soundOnly: false, discarding: table.IntMap.new(), calls: CallRecord.new(), stored: ast.StoredWalk.new(), frames: FrameList.create(0), keyMentions: ast.TypeFlagMap.new(), frameOf: table.IntMap.new(), around: Option.none, reading: Option.none, asks: ast.FuncIDList.create(0), askSteps: table.Places.create(0), readings: ReadingList.create(0), stubs: ast.FuncIDList.create(0), every: EveryUse.new(), refusals: Refusals.new(false), heldTypes: table.IntMap.new(), reads: ast.TargetReads.none()}
+		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), recordsCalls: false, marksLets: false, soundOnly: false, discarding: table.IntMap.new(), calls: CallRecord.new(), stored: ast.StoredWalk.new(), copies: 0, frames: FrameList.create(0), keyMentions: ast.TypeFlagMap.new(), frameOf: table.IntMap.new(), around: Option.none, reading: Option.none, asks: ast.FuncIDList.create(0), askSteps: table.Places.create(0), readings: ReadingList.create(0), stubs: ast.FuncIDList.create(0), every: EveryUse.new(), refusals: Refusals.new(false), heldTypes: table.IntMap.new(), reads: ast.TargetReads.none()}
 	end 'new'
 
 	// A search that ranks errors still reads the other parts of a use. A lint drops the whole caller.
@@ -111,6 +123,18 @@ export type InstanceSet
 		if not known then stubs.push(stub)
 		return known
 	end 'runsStub'
+
+	// countRead adds to copies a read of stored code that makes made of them. passes is whether the read lowers the code in
+	// place, so that those are made here, and counts whether it is a default that the read builds (ast.makesNothing).
+	function countRead(mutates self, made Count, passes bool, counts bool)
+		if made == unreportedCopies or copies == unreportedCopies 'unreported'
+			copies = unreportedCopies
+			return
+		end 'unreported'
+		let passed = made if passes else 0 as Count
+		let own = 1 as Count if counts else 0 as Count
+		copies = try copies + passed + own otherwise panic("ir: more copies of defaults than a count holds")
+	end 'countRead'
 
 	// add notes an instance as found.
 	export function add(mutates self, instance ast.FuncID)
@@ -914,6 +938,8 @@ end 'enterStoredSite'
 // where other stored code reads it, in its stub (noteValueStub).
 // Such code runs inside the code that reads it, so code met inside itself at the same type arguments is refused
 // (refuseEndless), and so is a parameter's default whose type arguments nest without end, which never meets itself again.
+// The copies of defaults are counted here, over every read of the text whether or not the program takes its path: a default
+// past mostCopiesInPlace is refused (refuseCopies) where none that it reads is.
 function visitStored(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let from = enterStoredSite(p, ms: ms, module: module, site: site, stored: found.stored)
 	let useSeq = found.refusals.useSeq
@@ -924,44 +950,92 @@ function visitStored(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 		let args = ast.substituteTypes(ms.types, reads: p.types, ts: code.args, params: bindParams, args: bindArgs)
 		let witnesses = storedWitnesses(p, ms: ms, module: module, site: site, code: code, args: args, enclosing: bindWitnesses, errs: errs)
 		takeRefusals(p, ms: ms, found: found, ends: false, errs: errs)
-		if not witnesses.isSome() then continue 'each'
+		if not witnesses.isSome() 'unwitnessed'
+			found.copies = unreportedCopies
+			continue 'each'
+		end 'unwitnessed'
 		code.args = args
 		let again = found.stored.placeOf(code)
 		if again.isSome() 'endless'
 			refuseEndless(p, ms: ms, cycle: found.stored.insideFrom(again.unwrap()), errs: errs)
 			takeRefusals(p, ms: ms, found: found, ends: true, errs: errs)
+			found.copies = unreportedCopies
 			continue 'each'
 		end 'endless'
 		if code.declaredBy != ast.noFunc and not requireFinite(p, ms: ms, module: module, site: site, origin: code.declaredBy, args: code.args, errs: errs) 'growing'
 			takeRefusals(p, ms: ms, found: found, ends: true, errs: errs)
+			found.copies = unreportedCopies
 			continue 'each'
 		end 'growing'
 		let given = witnesses.unwrap()
-		if readOf(p, ms: ms, code: code, inStored: found.stored.inside.count() > 0).callsStub() then noteValueStub(p, ms: ms, code: code, given: given, found: found)
+		let inStored = found.stored.inside.count() > 0
+		let read = readOf(p, ms: ms, code: code, inStored: inStored)
+		if read.callsStub() then noteValueStub(p, ms: ms, code: code, given: given, found: found)
+		let inPlace = inStored and not read.callsStub()
+		let passes = inPlace and (code.isDefault() or ast.readsBuiltRaw(p, ms: ms, typing: p.typingAt(ast.modIndex(module)), tree: p.moduleAt(ast.modIndex(module)).tree, site: site))
+		let counts = inPlace and code.isDefault() and not ast.makesNothing(p, ms: ms, code: code)
 		ast.enterExpr(p, module: code.module, node: code.node)
-		let recorded = try p.typingAt(ast.modIndex(code.module)).fieldUses.get(code.node as Count) otherwise continue 'each'
+		var slot as Count
+		if not p.typingAt(ast.modIndex(code.module)).fieldUses.find(code.node as Count, slot: slot) 'leaf'
+			found.countRead(0, passes: passes, counts: counts)
+			continue 'each'
+		end 'leaf'
+		let recorded = distinctSites(p.typingAt(ast.modIndex(code.module)).fieldUses.valueAt(slot))
 		// A step where the code is read again too, so that how many come before a use does not hang on what was read before.
 		let at = found.refusals.step()
 		let by = useRunning(p, module: module, site: site, declaredBy: code.declaredBy)
 		let known = found.stored.noteOf(code, witnesses: given)
 		if known.isSome() 'again'
-			let first = known.unwrap()
-			if found.refusals.tells and first != noFrame then found.usedAgain(code, module: module, site: site, written: written, by: by, at: at, first: first)
+			let note = known.unwrap()
+			if found.refusals.tells and note.frame != noFrame then found.usedAgain(code, module: module, site: site, written: written, by: by, at: at, first: note.frame)
+			found.countRead(note.copies, passes: passes, counts: counts)
 			continue 'each'
 		end 'again'
 		let outer = found.enterStored(code, module: module, site: site, written: written, by: by, at: at)
 		found.refusals.enter(at)
 		let reading = found.reading.clone()
 		found.reading = Option.some(FrameCode.stored(code.clone()))
-		visitSites(p, ms: ms, module: code.module, recorded: recorded.clone(), bindParams: code.params, bindArgs: code.args, bindWitnesses: given, found: found, errs: errs)
+		let around = exchange(found.copies, value: 0)
+		visitSites(p, ms: ms, module: code.module, recorded: recorded, bindParams: code.params, bindArgs: code.args, bindWitnesses: given, found: found, errs: errs)
+		var made = exchange(found.copies, value: around)
 		found.reading = reading
 		let entered = found.around.clone()
 		found.leaveStored(outer)
 		found.refusals.leave(at, before: useSeq)
-		if not found.refusals.stops() then found.stored.follow(code, witnesses: given, note: entered.unwrap() if entered.isSome() else noFrame)
+		// A search that stopped within the code did not count all of it.
+		if found.refusals.stops() 'partial'
+			made = unreportedCopies
+		end 'partial' else if code.isDefault() and made != unreportedCopies and made > mostCopiesInPlace 'past'
+			refuseCopies(p, ms: ms, code: code, made: made, errs: errs)
+			takeRefusals(p, ms: ms, found: found, ends: false, errs: errs)
+			made = unreportedCopies
+		end 'past'
+		found.countRead(made, passes: passes, counts: counts)
+		if not found.refusals.stops() then found.stored.follow(code, witnesses: given, note: ast.StoredNote.make(entered.unwrap() if entered.isSome() else noFrame, copies: made))
 	end 'each'
 	found.stored.read.truncate(from)
 end 'visitStored'
+
+// distinctSites is the uses that the check recorded of stored code, each site once, in the order first recorded: the check
+// records a site once for each thing it needs there, and one read is one copy (InstanceSet.countRead).
+function distinctSites(recorded ast.NodeIDList) returns ast.NodeIDList
+	var seen = ast.NodeBoolMap.new()
+	var sites = ast.NodeIDList.create(0)
+	for site in recorded 'each'
+		if seen.has(site as Count) then continue 'each'
+		seen.insert(site as Count, value: true)
+		sites.push(site)
+	end 'each'
+	return sites
+end 'distinctSites'
+
+// refuseCopies refuses the default code, whose making makes made copies of defaults, which is past mostCopiesInPlace.
+function refuseCopies(p ast.Project, ms ast.ModuleState, code ast.StoredCode, made Count, mutates errs diag.ErrorList)
+	let message = diag.defaultsMadeInPlace(storedName(p, ms: ms, code: code), made: "{made}", limit: "{mostCopiesInPlace}")
+	var refusal = diag.CompileError.atSite(diag.errDefaultsMadeInPlace, message: message, site: diag.Site.make(code.module, offset: p.moduleAt(ast.modIndex(code.module)).tree.reportStartOf(code.node)))
+	refusal.measure = made
+	errs.push(refusal)
+end 'refuseCopies'
 
 // readOf is how a read of code takes it, a value (ast.storedRead) or a default (ast.defaultRead).
 function readOf(p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, inStored bool) returns ast.StoredRead
@@ -1746,7 +1820,7 @@ function storedReachesRefused(p ast.Project, ms ast.ModuleState, module diag.Mod
 		reaches = isUnsoundValue(p, module: codeModule, node: codeNode) or exprReachesRefused(p, ms: ms, module: codeModule, e: codeNode, walk: walk)
 		_ = try walk.stored.inside.pop() otherwise panic("ir: the walk left stored code it had not entered")
 		if reaches then break 'each'
-		walk.stored.follow(code, witnesses: ast.WitnessList.create(0), note: noFrame)
+		walk.stored.follow(code, witnesses: ast.WitnessList.create(0), note: ast.StoredNote.make(noFrame, copies: 0))
 	end 'each'
 	walk.stored.read.truncate(from)
 	return reaches

@@ -851,6 +851,39 @@ test 'a touch of one module adds one entry and one checked state under new keys,
 	if not faults.isEmpty() then panic("{faults.joined(separator: "\n")}")
 end 'a touch of one module adds one entry and one checked state under new keys, and the build cache holds the files it held'
 
+// lendingLinks are the functions link<from> to link<upto>, each of whose default lends one of two of what the link before it
+// gives, by chooser: the first reads what firstRead names, and each takes and gives the type given.
+function lendingLinks(from Count, upto Count, firstRead String, chooser String, given String) returns String
+	var links = ""
+	var read = firstRead.clone()
+	for i in from upto table.successor(upto) 'links'
+		links = "{links}export function link{i}(x {given} = {chooser}({read}, b: {read})) returns borrowed {given}\n\treturn x\nend 'link{i}'\n\n"
+		read = "link{i}()"
+	end 'links'
+	return links
+end 'lendingLinks'
+
+test 'a build on the cache refuses a chain of lending defaults past the limit the same way before and after a touch'
+	let base = "export typealias Num = int(0 to 1000)\n\nexport typealias Nums = Array with Num\n\nexport function made() returns Nums\n\treturn [1, 2]\nend 'made'\n\nexport function pick(a Nums, b Nums) returns borrowed Nums\n\tif a.count() > b.count() then return a\n\treturn b\nend 'pick'\n\n{lendingLinks(1, upto: 6, firstRead: "made()", chooser: "pick", given: "Nums")}"
+	let top = lendingLinks(7, upto: 12, firstRead: "base.link6()", chooser: "base.pick", given: "base.Nums")
+	let main = "function main() returns ExitCode\n\tif top.link12().count() > 0 then return 0\n\treturn 1\nend 'main'\n"
+	var made = TestDirectory.make("cache-lending", of: "layered")
+	let options = cachedOptions(made, name: "cache")
+	let modules = [BesideModule.make(layeredMain, text: main), BesideModule.make("top", text: top), BesideModule.make("base", text: base)] as BesideModules
+	let program = LayeredProgram.of(made, modules: modules)
+	var told = ast.StringList.create(0)
+	for round in 0 upto 3 'builds'
+		if round == 2 then program.touch("base", mark: 1)
+		told.push(joinErrors(settledBuild(program.root.path, output: program.exe, options: options).errors))
+	end 'builds'
+	made.ended()
+	let first = try told.get(0) otherwise panic("no build ran")
+	if not first.startsWith("error E3909: ") or first.contains("; ") or not first.contains("the default of 'link10.x' makes 1022 other defaults in place") then panic("the first build reports: {first}")
+	for errors in told 'builds'
+		if errors != first then panic("a later build on the cache reports {errors}, where the first reports {first}")
+	end 'builds'
+end 'a build on the cache refuses a chain of lending defaults past the limit the same way before and after a touch'
+
 // main is a leaf another module could copy, so an edit of it leaves what it shows as it was and changes its summary, which no
 // module of the compile reads, since none names main: the build after it takes main's summary from before, and a summary that no
 // module took cannot have it done again.

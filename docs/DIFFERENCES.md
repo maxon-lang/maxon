@@ -94,6 +94,9 @@
   argument run only where the callee reads it (see "Lazy parameters" in SUBSET.md), which logging is built on: a disabled call costs a
   compare and a branch. In an `async` call the coroutine runs the argument: what it reads that holds memory is lent until the
   await, and a number is copied at the start.
+- **The defaults that one default makes in place have a limit of 1000.** A default that lends what it makes is made again
+  wherever another default leaves it out, so a chain of them doubles the build at each link, and past the limit it is `E3909`,
+  a code of this compiler's own (see "Default Values" in LANGUAGE_REFERENCE.md).
 - **Modules do not depend on each other in a cycle.** Module A depends on B when it names one of B's declarations, and a
   cycle of such dependencies is `E2012` (see "Modules" in COMPILER.md), as Go refuses an import cycle, where maxon resolves the names of
   modules that name each other. A program moves what the modules share to a third module that both name. The order in which

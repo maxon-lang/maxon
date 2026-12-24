@@ -358,6 +358,9 @@ export type CompileError
 	export var cause as ErrorCause
 	// rank is set of a refusal of the search for instances alone, as the search takes it.
 	export var rank as SearchRank
+	// measure is the count of a refusal of what is past a limit, and 0 of any other: of the refusals of one fault, each instance
+	// of a generic counting its own, the one of the greatest is told (rankedRefusals).
+	export var measure as Count
 	// uncoded is whether no rule of the program decides the error: a flag of the command line refused against what the compile
 	// made, or an output the compiler cannot write. It has no code and no place, and is shown as `error: <message>`.
 	export var uncoded as bool
@@ -375,7 +378,7 @@ export type CompileError
 	end 'unplaced'
 
 	static function of(consumes code String, consumes message String, consumes file String, line Count, col Count, consumes site Site, located bool, placed bool) returns CompileError
-		return CompileError{code: code, message: message, file: file, line: line, col: col, site: site, located: located, placed: placed, consequence: false, goesOn: false, halts: false, recovered: false, provisional: false, unqualified: "", unqualifiedAt: 0 as U32, fix: Fix.none(), cause: ErrorCause.none, rank: SearchRank.none(), uncoded: false}
+		return CompileError{code: code, message: message, file: file, line: line, col: col, site: site, located: located, placed: placed, consequence: false, goesOn: false, halts: false, recovered: false, provisional: false, unqualified: "", unqualifiedAt: 0 as U32, fix: Fix.none(), cause: ErrorCause.none, rank: SearchRank.none(), measure: 0 as Count, uncoded: false}
 	end 'of'
 
 	export static function withoutCode(consumes message String) returns CompileError
@@ -576,11 +579,20 @@ end 'pathBefore'
 
 typealias FaultsTold = table.StringMap with bool
 
+typealias FaultPlaces = table.StringMap with Count
+
 // rankedRefusals are the refusals to tell of those that the searches of one module or of several found: from the least on, each
-// fault once, up to the first that ends a search, with the others at its place.
+// fault once, as its greatest measure has it, up to the first that ends a search, with the others at its place.
 export function rankedRefusals(found ErrorList) returns ErrorList
 	var ranked = found.clone()
 	ranked.sortBy(function(a CompileError, b CompileError) gives orderBy(a, b: b, before: refusalBefore))
+	// The greatest of a fault may rank anywhere, past the refusal that ends the list too.
+	var greatest = FaultPlaces.new()
+	for (i, refusal) in ranked.enumerated() 'measured'
+		let fault = faultOf(refusal)
+		var slot as Count
+		if not greatest.find(fault, slot: slot) or table.itemAt(ranked, at: greatest.valueAt(slot)).measure < refusal.measure then greatest.insert(fault, value: i as Count)
+	end 'measured'
 	var kept = ErrorList.create(0)
 	var told = FaultsTold.new()
 	var ended = false
@@ -589,11 +601,19 @@ export function rankedRefusals(found ErrorList) returns ErrorList
 			let last = table.itemAt(kept, at: kept.count() - 1)
 			if refusal.rank.ofConstants != last.rank.ofConstants or (ended and rankBefore(last.rank, b: refusal.rank)) then break 'refusals'
 		end 'beside'
-		let fault = "{refusal.code}:{refusal.site.module}:{refusal.site.offset}:{refusal.rank.fault}"
+		let fault = faultOf(refusal)
 		if told.has(fault) then continue 'refusals'
+		var slot as Count
+		if not greatest.find(fault, slot: slot) then panic("diag: a fault with no greatest refusal")
 		told.insert(fault, value: true)
 		ended = ended or refusal.rank.ends
-		kept.push(refusal.clone())
+		var chosen = table.itemAt(ranked, at: greatest.valueAt(slot)).clone()
+		chosen.rank = refusal.rank.clone()
+		kept.push(chosen)
 	end 'refusals'
 	return kept
 end 'rankedRefusals'
+
+function faultOf(refusal CompileError) returns String
+	return "{refusal.code}:{refusal.site.module}:{refusal.site.offset}:{refusal.rank.fault}"
+end 'faultOf'
