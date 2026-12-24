@@ -11,10 +11,11 @@ the program runs. What the flags and the command do for a user is under
 
 ## The wire format
 
-The format is frozen: the producer and the consumer are compiled separately and must agree byte for byte.
+The producer and the consumer are compiled separately and must agree byte for byte, so each checks the other's
+schema version, and a change to the layout raises it.
 The producer's constants live in `runtime/debugstream.maxon`, the consumer's decoder and constants live in
 `maxon-bin/debugger/stream.maxon`, and compile-time lowering lives in `maxon-bin/ir/debugstream.maxon`.
-The schema version is 2.
+The schema version is 3.
 
 **Segment.** A 128-byte header, a 2 MiB ring and a 64 KiB reserve that nothing writes, kept so both sides map
 the same length (2,162,816 bytes total). An entry at absolute cursor position `c` lives at
@@ -31,8 +32,11 @@ the same length (2,162,816 bytes total). An entry at absolute cursor position `c
 | 48 (`0x30`) | producer claim: 0 until the one process that writes this ring sets it to 1 |
 | 56 | start timestamp, in monotonic milliseconds (`monotonicNanos() / 1_000_000`) |
 | 64, 72 | total and dropped events |
+| 80 | the doorbell's armed fill: the bytes of unread ring at which the reader wants a wake, 0 for none |
+| 88 | rings of the doorbell the producer has made |
 | 96 | peak ring use |
 | 104 | schema version the producer announces |
+| 112 | 0 until the reader makes the segment's one doorbell, then 1 |
 
 **Entry header**, one 64-bit word: bits 0–7 the event type, 8–15 flags (bit 8 of the word is *committed*),
 16–31 the entry's total size in bytes, 8-aligned, and 32–63 milliseconds since the start timestamp. An entry
@@ -80,14 +84,39 @@ program is still running or has exited.
 
 `dsOpenEntry` and `dsReserve` claim space under the ring's runtime lock (`lock`, Go's lock2), write the header uncommitted and
 advance the write cursor; the emitter writes the identity and payload (`dsWriteIdentity`); `dsCommit` sets
-the committed bit. The producer never overwrites unread data: with no room `dsDropped` drops the event and
-counts it. Log entries carry the current green thread and processor id, 0 and 0 outside the scheduler.
+the committed bit and rings a waiting reader ([The doorbell](#the-doorbell)). The producer never overwrites unread data:
+with no room `dsDropped` drops the event and counts it. Log entries carry the current green thread and processor id, 0 and 0
+outside the scheduler.
 
-The write cursor and the commit bit are published with release stores, so the monitor sees a header before
-the cursor that reaches it and a payload before the bit that commits it. The producer reads the monitor's read
+The write cursor is published with a release store and the commit bit with a sequentially consistent one (`STLR` on arm64,
+`XCHG` on x64), so the monitor sees a header before the cursor that reaches it and a payload before the bit that commits it. The producer reads the monitor's read
 cursor with an acquire load before it reuses the space behind it. The monitor reads and writes these words
 through `SharedSegment.readWord` (an acquire) and `writeWord` (a release). The lock orders producers
 against each other only.
+
+## The doorbell
+
+The reader that published a segment may make its doorbell, once, and wait on it in place of looking at the ring again and
+again: a FIFO at `/dev/shm/<segment name>.wake` on Linux and `/tmp/<segment name>.wake` on macOS, readable and writable by
+its owner alone as the segment is, and on Windows an auto-reset event named `<segment name>.wake`.
+
+The reader arms the word at offset 80 with the fill it wants a wake at, in bytes, then looks at the ring again, and waits
+only where the ring holds less than the fill or its oldest unread entry is uncommitted. A producer's commit loads the word;
+where it is armed and the unread bytes reach it, the producer that exchanges it for 0 rings, so one arm is rung at most
+once: it opens the doorbell on its first ring and keeps it, counts the ring at offset 88, and writes one byte to the FIFO or
+sets the event. A commit while nothing is armed costs one acquire load. The arm and the look, and the commit and the load of
+the word, are sequentially consistent, so no entry is committed unseen by both sides. Opening, the exchange and the write
+take no lock and allocate nothing.
+
+A producer's ring into a FIFO whose reader has gone is refused (`ENXIO` at the open, `EPIPE` at a write, which raises no
+signal since the runtime ignores `SIGPIPE`), and one into a FIFO already holding rings does nothing (`EAGAIN`). A reader
+that dies armed therefore costs its producer one ring. The reader removes the FIFO when the first ring reaches it, since the
+producer then holds it open, and on the drop of the doorbell otherwise. A reader that is killed before either leaves a FIFO
+that nothing reads: its producer removes it on the ring that finds it so, and where none rings the next publisher of the same
+name replaces it.
+
+The doorbell is the library tier's `__RingDoor` and `__RingWatch` (`stdlib/system/sharedmemory`); a watch's `untilFilled`
+waits for a fill, may be one member of an `awaitAny` and is awaited again after another member wins.
 
 ## The monitor
 
@@ -100,6 +129,9 @@ so `publishTraceSegment` meets a name already taken (`createFailed`) by withdraw
 once more; a second refusal refuses the trace. On Windows a section ends with its last handle, so no name is left behind. It
 refuses a producer announcing another schema version. Only the program
 the monitor spawns reports into the ring; the processes that program starts report none.
+
+While the program runs, the monitor waits for the ring's doorbell, armed for any entry, and for the program's end, and drains
+the ring at each.
 
 Each drain (`drainTrace` in `maxon-bin/debugger/stream.maxon`) reads the committed prefix of the ring one
 entry at a time (8-byte header, then payload, relying on tail padding and the 64 KiB reserve so no entry

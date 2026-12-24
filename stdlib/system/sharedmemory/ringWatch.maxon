@@ -1,0 +1,34 @@
+// What a coroutine waits on for the ring of a debug stream's doorbell (ringDoor.maxon): a value that names the door and owns
+// nothing of it, so that the door's owner may read the ring while a coroutine is parked. The type is the library tiers' (E3185).
+
+/// What a coroutine waits on for a ring's fill: a value of its own that names the door and owns nothing of it, so that a
+/// coroutine holds it (`async`) while the door's owner reads the ring. A watch outlives its door safely, and waits for nothing
+/// then. A door has one wait at a time.
+public type __RingWatch
+	var door as RingDoorAddress
+
+	static function on(door RingDoorAddress) returns __RingWatch
+		return Self{door: door}
+	end 'on'
+
+	/// Arms the doorbell at `fill` bytes of the ring and looks at the ring once more: true where the reader is to wait for a
+	/// ring (`awaitRing`), false where the ring holds the fill already or the door is closed. A fill of 1 is any entry.
+	public function arm(fill SegmentByteCount) returns bool
+		return __Builtins.debugStreamDoorArm(door, fill) == RingDoorYes
+	end 'arm'
+
+	/// Parks until a producer rings the door armed by `arm`: true once one has, false where the coroutine is cancelled or the
+	/// door is closed. A ring says only that the ring may hold the fill.
+	public function awaitRing() returns bool
+		return __Builtins.debugStreamDoorWait(door) == RingDoorYes
+	end 'awaitRing'
+
+	/// Parks until the ring holds `fill` bytes the reader has not taken, the first of them committed, or the coroutine is
+	/// cancelled or the door closed. A wait that another member of an `awaitAny` beat stays armed for the next: keep its
+	/// promise and await it again, and cancel it only to give it up, which loses nothing.
+	public function untilFilled(fill SegmentByteCount)
+		while self.arm(fill) 'parks'
+			if not self.awaitRing() then return
+		end 'parks'
+	end 'untilFilled'
+end '__RingWatch'

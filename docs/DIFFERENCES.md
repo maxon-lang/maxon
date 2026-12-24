@@ -307,6 +307,9 @@
   `--async-trace` the scheduler's (below); what a box's life shows here is
   `--count-allocations`, whose leak check fails a program that ends with a box still live (see "Counting allocations" in COMPILER.md), and
   the process's and the thread's totals of allocations and frees (`__Builtins.processAllocTotal()` and the like).
+- **`maxon monitor` waits for a doorbell.** It parks until a producer rings the debug stream's ring or the program ends, with
+  no look on a clock, so the ring's header has the doorbell's words and schema 3, and a program and a monitor of the other
+  schema refuse each other (see "The doorbell" in docs/internals/debug-stream.md).
 - **`--async-trace` names the scheduler's events as Go's runtime/trace does.** maxon's build traced each spawn, await, yield
   and resume of a green thread. This one traces each change of a green thread's state and each processor a thread takes or
   gives back: `GoCreate`, `GoStart`, `GoSched`, `GoPreempt`, `GoSleep`, `GoBlock`, `GoBlockSend`, `GoBlockRecv`,

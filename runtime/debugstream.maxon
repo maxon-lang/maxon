@@ -1,9 +1,10 @@
 // The producer of maxon's debug stream (docs/SUBSET.md, "The debug stream"): a build given --debugstream lowers enabled() and the four
 // members of __DebugStream that write to calls of the entries here, which write the log family's events into the ring of the
 // shared segment that a monitor (`maxon monitor`) made and named in MAXON_DEBUGSTREAM. The wire
-// format is maxon's, frozen (maxon's docs/internals/debug-stream.md, Compiler/Runtime/DebugStreamRuntime.maxon): a 128-byte
-// header, a 2 MiB ring and a 64 KiB reserve; an entry is a header word (its type, its committed bit, its size and its
-// milliseconds since the monitor's start) and its payload, never across the ring's end, where a padding entry fills the tail.
+// format is maxon's (docs/internals/debug-stream.md): a 128-byte header, a 2 MiB ring and a 64 KiB reserve; an entry is a header
+// word (its type, its committed bit, its size and its milliseconds since the monitor's start) and its payload, never across the
+// ring's end, where a padding entry fills the tail. The reader's side of the doorbell is here too, since it is one protocol with
+// the producer's.
 //
 // - The producer attaches on the first call that asks, where maxon's entry stub attaches before main: it adopts the segment the
 //   variable names, checks the magic, announces its schema, checks the monitor's and wins the claim, one producer to a segment,
@@ -15,10 +16,15 @@
 //   bit last, with a release store, so a monitor reads no torn entry. With no room the event is dropped and counted: the
 //   producer never writes over what the monitor has not read (the read cursor, an acquire load).
 // - A log entry carries the green thread and the processor's id that wrote it, 0 off the scheduler.
+// - The doorbell (a FIFO beside the segment on Linux and macOS, a named event on Windows) wakes a reader that would otherwise
+//   look again and again. The reader arms a word with the fill of the ring it wants a wake at, looks at the ring once more, and
+//   only then waits. A commit reads the word; where it is armed and the fill is reached, the producer that wins the exchange to 0
+//   alone rings, so one arm is rung at most once, and a commit no reader waits for costs one load. The arm's store and the look,
+//   the commit's store and the load of the word, are sequentially consistent, so no entry is committed unseen by both sides.
 
 let dsMagic = 0x4D58444253545200 as Count
 
-let dsSchemaVersion = 2 as Count
+let dsSchemaVersion = 3 as Count
 
 let dsHeaderBytes = 128 as Count
 
@@ -48,6 +54,14 @@ let dsOffDroppedEvents = 72 as Count
 let dsOffPeakUsed = 96 as Count
 
 let dsOffProducerVersion = 104 as Count
+
+// The doorbell's words: the fill the reader armed it at, 0 for none; the rings the producers made; and 1 once the reader made
+// its door, which a segment has one of, since a producer keeps the doorbell it first opened.
+let dsOffDoorFill = 80 as Count
+
+let dsOffDoorRings = 88 as Count
+
+let dsOffDoorMade = 112 as Count
 
 let dsProducerAlive = 1 as Count
 
@@ -99,12 +113,19 @@ let dsEntryAlignMask = 0xFFFFFFFFFFFFFFF8 as Count
 // sync.Once under a runtime lock); then the stream's state, a kept block.
 let dsUnattached = 0 as Count
 
-// The stream's state: the segment's base (dsDark for a dark producer) and the lock of the ring.
+// The stream's state: the segment's base (dsDark for a dark producer), the lock of the ring, the doorbell the producer has
+// opened (dsNoDoor until its first ring) and the name it opens it by.
 let dsStateBase = 0 as Count
 
 let dsStateLock = 8 as Count
 
-let dsStateBytes = 16 as Count
+let dsStateDoor = 16 as Count
+
+let dsStateDoorName = 24 as Count
+
+let dsStateBytes = 32 as Count
+
+let dsNoDoor = 0 as Count
 
 // The most bytes of the segment's name that are read: maxon's names are 31 bytes.
 let dsNameRoom = 256 as Count
@@ -122,17 +143,19 @@ end 'debugStreamEnabled'
 // debugStreamPhase writes a phase's begin or end, by its code (maxon's 0x60 or 0x61): its name's id in the low 16 bits of the
 // fields and the unit in the high 32.
 function debugStreamPhase(code Count, nameId Count, unitId Count)
-	let entry = dsOpenEntry(code, size: dsLogPhaseEntryBytes, fields: (nameId and dsLowHalf) or dsUnitField(unitId))
-	if entry != dsNoEntry then dsCommit(entry)
+	let base = dsBase()
+	let entry = dsOpenEntry(base, eventType: code, size: dsLogPhaseEntryBytes, fields: (nameId and dsLowHalf) or dsUnitField(unitId))
+	if entry != dsNoEntry then dsCommit(base, entry: entry)
 end 'debugStreamPhase'
 
 // debugStreamEvent writes an event: its name's id, its category and level, its unit and its two arguments.
 function debugStreamEvent(nameId Count, category Count, level Count, unitId Count, first Count, second Count)
-	let entry = dsOpenEntry(dsEvLogEvent, size: dsLogEventEntryBytes, fields: dsPackedFields(category, level: level, field: nameId, unitId: unitId))
+	let base = dsBase()
+	let entry = dsOpenEntry(base, eventType: dsEvLogEvent, size: dsLogEventEntryBytes, fields: dsPackedFields(category, level: level, field: nameId, unitId: unitId))
 	if entry == dsNoEntry then return
 	__Raw.storeWord(entry, offset: dsLogOffArg0, value: first)
 	__Raw.storeWord(entry, offset: dsLogOffArg1, value: second)
-	dsCommit(entry)
+	dsCommit(base, entry: entry)
 end 'debugStreamEvent'
 
 // debugStreamText writes a text: its category, level and unit and the message's bytes, which it copies and does not own, cut to
@@ -141,16 +164,16 @@ function debugStreamText(category Count, level Count, unitId Count, message Stri
 	var length = __Raw.stringLength(message)
 	if length > dsLogTextMaxBytes then length = dsLogTextMaxBytes
 	let size = __Raw.wrappingAdd(dsLogTextFixedBytes, right: __Raw.wrappingAdd(length, right: dsEntryAlignBias) and dsEntryAlignMask)
-	let entry = dsOpenEntry(dsEvLogText, size: size, fields: dsPackedFields(category, level: level, field: length, unitId: unitId))
+	let base = dsBase()
+	let entry = dsOpenEntry(base, eventType: dsEvLogText, size: size, fields: dsPackedFields(category, level: level, field: length, unitId: unitId))
 	if entry == dsNoEntry then return
 	if length != 0 then copyBytes(__Raw.stringBytes(message), target: __Raw.wrappingAdd(entry, right: dsLogOffArg0), count: length)
-	dsCommit(entry)
+	dsCommit(base, entry: entry)
 end 'debugStreamText'
 
 // dsOpenEntry reserves an entry of a type and a size and writes its identity and its fields, and gives it uncommitted, or
 // dsNoEntry where the producer is dark or the ring has no room for it.
-function dsOpenEntry(eventType Count, size Count, fields Count) returns Count
-	let base = dsBase()
+function dsOpenEntry(base Count, eventType Count, size Count, fields Count) returns Count
 	if base == dsDark then return dsNoEntry
 	let entry = dsReserve(base, eventType: eventType, size: size)
 	if entry == dsNoEntry then return dsNoEntry
@@ -196,7 +219,7 @@ function dsBase() returns Count
 		state = __Raw.loadAcquire(scheduler, offset: schedDebugStreamOffset)
 		if state == dsUnattached 'attach'
 			state = keep(dsStateBytes)
-			__Raw.storeWord(state, offset: dsStateBase, value: dsAttach())
+			__Raw.storeWord(state, offset: dsStateBase, value: dsAttach(state))
 			__Raw.storeRelease(scheduler, offset: schedDebugStreamOffset, value: state)
 		end 'attach'
 		unlock(scheduler, offset: schedDebugStreamLockOffset)
@@ -209,9 +232,10 @@ function dsState() returns Count
 	return __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedDebugStreamOffset)
 end 'dsState'
 
-// dsAttach maps the segment MAXON_DEBUGSTREAM names and claims it, and gives its base, or dsDark where the producer stays
-// dark: a wasm32-wasi program has no shared section to map, and the driver refuses the option for it.
-function dsAttach() returns Count
+// dsAttach maps the segment MAXON_DEBUGSTREAM names and claims it, keeps the name of its doorbell in the state, and gives its
+// base, or dsDark where the producer stays dark: a wasm32-wasi program has no shared section to map, and the driver refuses the
+// option for it.
+function dsAttach(state Count) returns Count
 	#if os(Windows) or os(Linux) or os(macOS)
 		let room = allocUncounted(dsNameRoom)
 		let length = osEnvironmentBytes(debugStreamVariable, room: room, capacity: dsNameRoom)
@@ -219,19 +243,13 @@ function dsAttach() returns Count
 			freeUncounted(room)
 			return dsDark
 		end 'unset'
-		let handle = shmAdopt(viewOf(room, length: length, ascii: false), bytes: dsSegmentBytes)
+		let base = dsSegmentAdopted(viewOf(room, length: length, ascii: false))
+		if base == dsDark or not dsClaimed(base) 'refused'
+			freeUncounted(room)
+			return dsDark
+		end 'refused'
+		__Raw.storeWord(state, offset: dsStateDoorName, value: dsDoorNameKept(viewOf(room, length: length, ascii: false)))
 		freeUncounted(room)
-		if handle == 0 or handle == shmAnswer(shmNameTakenMagnitude) or handle == shmAnswer(shmNotYetPublishedMagnitude) then return dsDark
-		let base = shmMap(handle, bytes: dsSegmentBytes)
-		// The view keeps the section, so the handle has done its work.
-		shmCloseHandle(handle)
-		if base == 0 then return dsDark
-		if __Raw.loadAcquire(base, offset: dsOffMagic) != dsMagic then return dsRefused(base)
-		// The schema is announced before the monitor's is checked, so a monitor of another sees what this one speaks.
-		__Raw.storeRelease(base, offset: dsOffProducerVersion, value: dsSchemaVersion)
-		if __Raw.loadAcquire(base, offset: dsOffVersion) != dsSchemaVersion then return dsRefused(base)
-		if __Raw.compareExchange(base, offset: dsOffProducerClaim, expected: 0, desired: 1) != 0 then return dsRefused(base)
-		__Raw.storeRelease(base, offset: dsOffFlags, value: dsProducerAlive)
 		return base
 	#endif
 	#if os(Wasi)
@@ -239,11 +257,32 @@ function dsAttach() returns Count
 	#endif
 end 'dsAttach'
 
-// dsRefused gives back the view of a segment that the producer may not write, which stays dark.
 #if os(Windows) or os(Linux) or os(macOS)
-	function dsRefused(base Count) returns Count
+	// dsSegmentAdopted maps the segment published under a name, and gives its base, or dsDark where there is none to map.
+	function dsSegmentAdopted(name String) returns Count
+		let handle = shmAdopt(name, bytes: dsSegmentBytes)
+		if handle == 0 or handle == shmAnswer(shmNameTakenMagnitude) or handle == shmAnswer(shmNotYetPublishedMagnitude) then return dsDark
+		let base = shmMap(handle, bytes: dsSegmentBytes)
+		// The view keeps the section, so the handle has done its work.
+		shmCloseHandle(handle)
+		return base
+	end 'dsSegmentAdopted'
+
+	// dsClaimed claims a mapped segment for this process's events, and says whether it may write it: a view of one it may not is
+	// given back.
+	function dsClaimed(base Count) returns bool
+		if __Raw.loadAcquire(base, offset: dsOffMagic) != dsMagic then return dsRefused(base)
+		// The schema is announced before the monitor's is checked, so a monitor of another sees what this one speaks.
+		__Raw.storeRelease(base, offset: dsOffProducerVersion, value: dsSchemaVersion)
+		if __Raw.loadAcquire(base, offset: dsOffVersion) != dsSchemaVersion then return dsRefused(base)
+		if __Raw.compareExchange(base, offset: dsOffProducerClaim, expected: 0, desired: 1) != 0 then return dsRefused(base)
+		__Raw.storeRelease(base, offset: dsOffFlags, value: dsProducerAlive)
+		return true
+	end 'dsClaimed'
+
+	function dsRefused(base Count) returns bool
 		shmUnmap(base, bytes: dsSegmentBytes)
-		return dsDark
+		return false
 	end 'dsRefused'
 #endif
 
@@ -263,14 +302,14 @@ function dsReserve(base Count, eventType Count, size Count) returns Count
 		// No entry straddles the ring's end: a padding entry, born committed, fills the tail.
 		let padding = __Raw.wrappingSub(ring, right: position)
 		let header = ((padding as WordBits) shl (dsEntrySizeShift as WordBits)) as Count or dsEvPadding or dsEntryCommittedBit
-		__Raw.storeWord(__Raw.wrappingAdd(base, right: __Raw.wrappingAdd(dsHeaderBytes, right: position)), offset: 0, value: header)
+		__Raw.storeWord(dsEntryAt(base, position: position), offset: 0, value: header)
 		cursor = __Raw.wrappingAdd(cursor, right: padding)
 		__Raw.storeRelease(base, offset: dsOffWriteCursor, value: cursor)
 		used = __Raw.wrappingSub(cursor, right: __Raw.loadAcquire(base, offset: dsOffReadCursor))
 		if __Raw.wrappingAdd(used, right: size) > ring then return dsDropped(base, state: state)
 		position = 0
 	end 'wraps'
-	let entry = __Raw.wrappingAdd(base, right: __Raw.wrappingAdd(dsHeaderBytes, right: position))
+	let entry = dsEntryAt(base, position: position)
 	let elapsed = __Raw.wrappingSub(monotonicNanos() / nanosPerMilli, right: __Raw.loadWord(base, offset: dsOffStartTimestamp))
 	let sizeBits = (size as WordBits) shl (dsEntrySizeShift as WordBits)
 	let timeBits = ((elapsed and dsLowWord32) as WordBits) shl (dsEntryTimestampShift as WordBits)
@@ -289,7 +328,395 @@ function dsDropped(base Count, state Count) returns Count
 	return dsNoEntry
 end 'dsDropped'
 
-// dsCommit sets the committed bit of an entry whose payload is written, with a release store: the entry is readable now.
-function dsCommit(entry Count)
-	__Raw.storeRelease(entry, offset: 0, value: __Raw.loadWord(entry, offset: 0) or dsEntryCommittedBit)
+// dsEntryAt is the address of the entry at a position of the ring, in bytes.
+function dsEntryAt(base Count, position Count) returns Count
+	return __Raw.wrappingAdd(base, right: __Raw.wrappingAdd(dsHeaderBytes, right: position))
+end 'dsEntryAt'
+
+// dsCommit sets the committed bit of an entry whose payload is written, which makes it readable, and rings the reader that
+// waits for it. The store is sequentially consistent with the load of the armed fill after it: arm64's release store and
+// acquire load are (STLR, LDAR), and x64 takes XCHG, as Go's atomic.Store does there.
+function dsCommit(base Count, entry Count)
+	let header = __Raw.loadWord(entry, offset: 0) or dsEntryCommittedBit
+	#if arch(x64)
+		_ = __Raw.atomicExchange(entry, offset: 0, value: header)
+	#else
+		__Raw.storeRelease(entry, offset: 0, value: header)
+	#endif
+	#if os(Windows) or os(Linux) or os(macOS)
+		if __Raw.loadAcquire(base, offset: dsOffDoorFill) != 0 then dsRing(base)
+	#endif
 end 'dsCommit'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let dsDoorSuffix = ".wake"
+
+	#if os(Windows)
+		let dsDoorDirectory = ""
+	#endif
+
+	#if os(Linux)
+		let dsDoorDirectory = devShmPrefix
+
+		let dsDoorMode = linuxSharedSegmentMode
+
+		let dsDoorListenFlags = linuxOpenReadOnly or linuxOpenNonblock
+
+		let dsDoorRingFlags = linuxOpenWriteOnly or linuxOpenNonblock or linuxOpenCloseOnExec
+
+		let dsNotThere = linuxEnoent
+
+		let dsNoReader = linuxEnxio
+
+		let dsInterrupted = linuxEintr
+
+		function dsFifoMade(path Count) returns Count
+			return __Raw.syscall4(linuxSysMknodat, arg1: atCwd(), arg2: path, arg3: linuxModeFifo or dsDoorMode, arg4: 0)
+		end 'dsFifoMade'
+
+		function dsFifoOpened(path Count, flags Count) returns Count
+			return __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: flags, arg4: 0)
+		end 'dsFifoOpened'
+
+		function dsFifoUnlinked(path Count)
+			_ = unlinkPath(path, flags: noFlags)
+		end 'dsFifoUnlinked'
+	#endif
+
+	#if os(macOS)
+		// A POSIX shared object has no file to put the FIFO beside, and TMPDIR may differ between the two processes.
+		let dsDoorDirectory = "/tmp/"
+
+		let dsDoorMode = macosSharedSegmentMode
+
+		let dsDoorListenFlags = macosOpenReadOnly or macosOpenNonblock
+
+		let dsDoorRingFlags = macosOpenWriteOnly or macosOpenNonblock or macosOpenCloseOnExec
+
+		let dsNotThere = macosEnoent
+
+		let dsNoReader = macosEnxio
+
+		let dsInterrupted = macosEintr
+
+		function dsFifoMade(path Count) returns Count
+			return checkedInt(__Raw.callImport2("mkfifo", arg1: path, arg2: dsDoorMode))
+		end 'dsFifoMade'
+
+		function dsFifoOpened(path Count, flags Count) returns Count
+			return checkedInt(__Raw.callImport3("open", arg1: path, arg2: flags, arg3: 0))
+		end 'dsFifoOpened'
+
+		function dsFifoUnlinked(path Count)
+			_ = __Raw.callImport1("unlink", arg1: path)
+		end 'dsFifoUnlinked'
+	#endif
+
+	// dsDoorNameBytes is the room of the doorbell's name beside the segment of a name, its terminator included: a byte of it
+	// on Linux and macOS, at most a unit of UTF-16 on Windows, to each byte of the text.
+	function dsDoorNameBytes(name String) returns Count
+		let length = __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.stringLength(dsDoorDirectory), right: __Raw.stringLength(name)), right: __Raw.stringLength(dsDoorSuffix))
+		#if os(Windows)
+			if length >= textUnitLimit then panic("the doorbell's name is too long to convert")
+			return (length + 1) * wideUnitBytes
+		#else
+			return __Raw.wrappingAdd(length, right: 1)
+		#endif
+	end 'dsDoorNameBytes'
+
+	// dsDoorNameKept is the doorbell's name in a block the producer keeps as long as it runs: a box would be one of the leak
+	// check's (heap.maxon).
+	function dsDoorNameKept(name String) returns Count
+		let made = dsDoorNameOf(name)
+		let bytes = dsDoorNameBytes(name)
+		let kept = keep(bytes)
+		copyBytes(made, target: kept, count: bytes)
+		freeUncounted(made)
+		return kept
+	end 'dsDoorNameKept'
+
+	// dsDoorNameOf is a new name of the doorbell beside the segment of a name, as the system's calls take it, which the caller
+	// frees: the path of a FIFO, or on Windows the name of an event, which its suffix keeps apart from the section's.
+	function dsDoorNameOf(name String) returns Count
+		let directoryLength = __Raw.stringLength(dsDoorDirectory)
+		let nameLength = __Raw.stringLength(name)
+		let suffixLength = __Raw.stringLength(dsDoorSuffix)
+		let length = __Raw.wrappingAdd(__Raw.wrappingAdd(directoryLength, right: nameLength), right: suffixLength)
+		let path = allocUncounted(__Raw.wrappingAdd(length, right: 1))
+		if directoryLength != 0 then copyBytes(__Raw.stringBytes(dsDoorDirectory), target: path, count: directoryLength)
+		if nameLength != 0 then copyBytes(__Raw.stringBytes(name), target: __Raw.wrappingAdd(path, right: directoryLength), count: nameLength)
+		copyBytes(__Raw.stringBytes(dsDoorSuffix), target: __Raw.wrappingAdd(path, right: __Raw.wrappingAdd(directoryLength, right: nameLength)), count: suffixLength)
+		#if os(Windows)
+			let wide = wideOfBytes(path, length: length)
+			freeUncounted(path)
+			return wide
+		#else
+			return path
+		#endif
+	end 'dsDoorNameOf'
+
+	// dsUsed is the bytes of the ring its reader has not taken.
+	function dsUsed(base Count) returns Count
+		return __Raw.wrappingSub(__Raw.loadAcquire(base, offset: dsOffWriteCursor), right: __Raw.loadAcquire(base, offset: dsOffReadCursor))
+	end 'dsUsed'
+
+	// What became of the producer's open of the doorbell: it holds it; there is none, its reader having made none or gone; or the
+	// system did not open it, which a later ring may not meet.
+	enum DoorOpening
+		held
+		gone
+		refused
+	end 'DoorOpening'
+
+	// dsRing rings the doorbell where the reader armed a fill that the ring has reached: the winner of the exchange to 0 alone
+	// rings, as the winner of netpollWakeSig alone writes netpollBreak's eventfd (netpoll_epoll.go). It takes no lock and
+	// allocates nothing, so a signal's context may run it.
+	function dsRing(base Count)
+		let wanted = __Raw.loadAcquire(base, offset: dsOffDoorFill)
+		if wanted == 0 or dsUsed(base) < wanted then return
+		if __Raw.compareExchange(base, offset: dsOffDoorFill, expected: wanted, desired: 0) != wanted then return
+		let state = dsState()
+		match dsDoorOpening(state) 'door'
+			held then dsRung(base, door: __Raw.loadAcquire(state, offset: dsStateDoor))
+			gone then return
+			refused then _ = __Raw.compareExchange(base, offset: dsOffDoorFill, expected: 0, desired: wanted)
+		end 'door'
+	end 'dsRing'
+
+	// dsDoorOpening opens the reader's doorbell and keeps it in the state, where the rings after the first find it.
+	function dsDoorOpening(state Count) returns DoorOpening
+		if __Raw.loadAcquire(state, offset: dsStateDoor) != dsNoDoor then return DoorOpening.held
+		let name = __Raw.loadWord(state, offset: dsStateDoorName)
+		#if os(Windows)
+			let handle = __Raw.callImport3("OpenEventW", arg1: eventModifyState, arg2: notInherited, arg3: name)
+			if handle == 0 then return DoorOpening.gone if dword(__Raw.callImport0("GetLastError")) == win32FileNotFound else DoorOpening.refused
+			if __Raw.compareExchange(state, offset: dsStateDoor, expected: dsNoDoor, desired: handle) != dsNoDoor then closeHandle(handle)
+		#else
+			let fd = dsFifoOpened(name, flags: dsDoorRingFlags)
+			if failed(fd) 'unopened'
+				let error = errnoOf(fd)
+				// A FIFO that nothing reads is what a killed reader left, since a reader arms only while it holds its end.
+				if error == dsNoReader then dsFifoUnlinked(name)
+				return DoorOpening.gone if error == dsNotThere or error == dsNoReader else DoorOpening.refused
+			end 'unopened'
+			// A door is kept as its fd and one, so that no fd reads as dsNoDoor.
+			if __Raw.compareExchange(state, offset: dsStateDoor, expected: dsNoDoor, desired: __Raw.wrappingAdd(fd, right: 1)) != dsNoDoor then closeFd(fd)
+		#endif
+		return DoorOpening.held
+	end 'dsDoorOpening'
+
+	// dsRung counts a ring and makes it: the count first, so that a reader the ring wakes reads it. A full FIFO (EAGAIN) holds
+	// rings the reader has not taken, which wake it; a FIFO its reader closed refuses the write (EPIPE), and raises nothing,
+	// since the runtime ignores SIGPIPE (reaperAtStart).
+	function dsRung(base Count, door Count)
+		_ = __Raw.atomicAdd(base, offset: dsOffDoorRings, value: 1)
+		#if os(Windows)
+			_ = __Raw.callImport1("SetEvent", arg1: door)
+		#else
+			let fd = __Raw.wrappingSub(door, right: 1)
+			let ring = __Raw.frameBuffer(doorRingBytes)
+			__Raw.storeByte(ring, offset: 0, value: 1)
+			var written = sysWrite(fd, data: ring, length: doorRingBytes)
+			while failed(written) and errnoOf(written) == dsInterrupted 'again'
+				written = sysWrite(fd, data: ring, length: doorRingBytes)
+			end 'again'
+		#endif
+	end 'dsRung'
+
+	// The bytes of one ring of the FIFO, and the most a drain reads at once.
+	let doorRingBytes = 1 as Count
+
+	let doorDrainBytes = 64 as Count
+
+	// The words of a reader's door, a kept block since a watch may outlive the door: the reader's own view of the segment, the
+	// event entry of the FIFO's read end (on Windows the event's handle), that end's fd, the FIFO's path until it is removed,
+	// whether the door is closed, and the users of the door (users.maxon), which the drop waits for before it gives any of the
+	// rest back.
+	let doorViewOffset = 0 as Count
+
+	let doorListenOffset = 8 as Count
+
+	let doorFdOffset = 16 as Count
+
+	let doorPathOffset = 24 as Count
+
+	let doorClosedOffset = 32 as Count
+
+	let doorUsersOffset = 40 as Count
+
+	let doorSemOffset = 48 as Count
+
+	let doorBytes = 56 as Count
+
+	// debugStreamDoorNew makes the reader's door of the ring of the segment published under a name, and gives it, or 0 where
+	// there is no segment to map, the ring has had a door, or the system makes none.
+	function debugStreamDoorNew(name String) returns Count
+		let view = dsSegmentAdopted(name)
+		if view == dsDark then return 0
+		if __Raw.compareExchange(view, offset: dsOffDoorMade, expected: 0, desired: 1) != 0 'second'
+			shmUnmap(view, bytes: dsSegmentBytes)
+			return 0
+		end 'second'
+		let door = keep(doorBytes)
+		__Raw.storeWord(door, offset: doorViewOffset, value: view)
+		if not dsDoorListens(door, name: name) 'unmade'
+			__Raw.storeRelease(view, offset: dsOffDoorMade, value: 0)
+			shmUnmap(view, bytes: dsSegmentBytes)
+			return 0
+		end 'unmade'
+		return door
+	end 'debugStreamDoorNew'
+
+	// dsDoorListens makes the FIFO or the event of a door's segment and registers the reader's end, and says whether the system
+	// let it.
+	function dsDoorListens(door Count, name String) returns bool
+		let path = dsDoorNameOf(name)
+		#if os(Windows)
+			let event = __Raw.callImport4("CreateEventW", arg1: noEventAttributes, arg2: autoReset, arg3: startsUnset, arg4: path)
+			freeUncounted(path)
+			__Raw.storeWord(door, offset: doorListenOffset, value: event)
+			return event != 0
+		#else
+			var made = dsFifoMade(path)
+			if failed(made) and errnoOf(made) == shmNameTakenErrno 'leftover'
+				// Only an ended process of this id and pid space can have left a name segmentName made.
+				dsFifoUnlinked(path)
+				made = dsFifoMade(path)
+			end 'leftover'
+			if failed(made) 'unmade'
+				freeUncounted(path)
+				return false
+			end 'unmade'
+			let fd = dsFifoOpened(path, flags: dsDoorListenFlags)
+			var entry = noEntry
+			if not failed(fd) then entry = eventRegister(fd, kind: entryKindHandle)
+			if entry == noEntry 'unheard'
+				if not failed(fd) then closeFd(fd)
+				dsFifoUnlinked(path)
+				freeUncounted(path)
+				return false
+			end 'unheard'
+			__Raw.storeWord(door, offset: doorListenOffset, value: entry)
+			__Raw.storeWord(door, offset: doorFdOffset, value: fd)
+			__Raw.storeWord(door, offset: doorPathOffset, value: path)
+			return true
+		#endif
+	end 'dsDoorListens'
+
+	// debugStreamDoorArm arms the doorbell at a fill of the ring in bytes and looks at the ring once more: 1 where the reader is
+	// to wait for a ring, 0 where the ring holds the fill already or the door is closed. A fill counts from an entry the reader
+	// can take: it stops at one its producer still writes, whose commit rings.
+	function debugStreamDoorArm(door Count, fill Count) returns Count
+		if not usersEntered(door, users: doorUsersOffset) then return 0
+		let armed = dsDoorArmed(door, fill: fill)
+		usersLeft(door, users: doorUsersOffset, sem: doorSemOffset)
+		return 1 if armed else 0
+	end 'debugStreamDoorArm'
+
+	function dsDoorArmed(door Count, fill Count) returns bool
+		if __Raw.loadAcquire(door, offset: doorClosedOffset) != 0 then return false
+		#if os(Linux) or os(macOS)
+			// A ring that a look answered is still in the FIFO, and would end the next wait with nothing new.
+			_ = dsDoorDrained(door)
+		#endif
+		let view = __Raw.loadWord(door, offset: doorViewOffset)
+		_ = __Raw.atomicExchange(view, offset: dsOffDoorFill, value: fill)
+		if not dsFillReached(view, fill: fill) then return true
+		_ = __Raw.atomicExchange(view, offset: dsOffDoorFill, value: 0)
+		return false
+	end 'dsDoorArmed'
+
+	// dsFillReached is whether the ring holds a fill of bytes the reader has not taken, the first of them committed.
+	function dsFillReached(view Count, fill Count) returns bool
+		if dsUsed(view) < fill then return false
+		let mask = __Raw.wrappingSub(__Raw.loadWord(view, offset: dsOffBufferSize), right: 1)
+		let entry = dsEntryAt(view, position: __Raw.loadWord(view, offset: dsOffReadCursor) and mask)
+		return (__Raw.loadAcquire(entry, offset: 0) and dsEntryCommittedBit) != 0
+	end 'dsFillReached'
+
+	#if os(Linux) or os(macOS)
+		// dsDoorDrained takes the rings out of the FIFO, and says whether there were any.
+		function dsDoorDrained(door Count) returns bool
+			let fd = __Raw.loadWord(door, offset: doorFdOffset)
+			let buffer = __Raw.frameBuffer(doorDrainBytes)
+			var rung = false
+			while true 'reads'
+				let got = sysRead(fd, buffer: buffer, length: doorDrainBytes)
+				if failed(got) 'empty'
+					if errnoOf(got) == dsInterrupted then continue 'reads'
+					break 'reads'
+				end 'empty'
+				if got == 0 then break 'reads'
+				rung = true
+			end 'reads'
+			return rung
+		end 'dsDoorDrained'
+
+		// dsDoorUnnamed removes the FIFO's path, once.
+		function dsDoorUnnamed(door Count)
+			let path = __Raw.loadWord(door, offset: doorPathOffset)
+			if path == 0 then return
+			__Raw.storeWord(door, offset: doorPathOffset, value: 0)
+			dsFifoUnlinked(path)
+			freeUncounted(path)
+		end 'dsDoorUnnamed'
+	#endif
+
+	// debugStreamDoorWait parks until a producer rings the door: 1 once one has, 0 where the coroutine is cancelled or the door
+	// is closed.
+	function debugStreamDoorWait(door Count) returns Count
+		if not usersEntered(door, users: doorUsersOffset) then return 0
+		let rung = dsDoorRung(door)
+		usersLeft(door, users: doorUsersOffset, sem: doorSemOffset)
+		return 1 if rung else 0
+	end 'debugStreamDoorWait'
+
+	function dsDoorRung(door Count) returns bool
+		#if os(Windows)
+			if __Raw.loadAcquire(door, offset: doorClosedOffset) != 0 then return false
+			let entry = eventExitNew(__Raw.loadWord(door, offset: doorListenOffset), identity: 0)
+			if entry == noEntry then panic("the event queue cannot wait for the doorbell's event")
+			let status = eventWait(entry, mode: eventRead, deadline: eventNoDeadline)
+			eventExitFree(entry)
+			return status == eventReady and __Raw.loadAcquire(door, offset: doorClosedOffset) == 0
+		#else
+			while __Raw.loadAcquire(door, offset: doorClosedOffset) == 0 'unrung'
+				if dsDoorDrained(door) 'rung'
+					// The producer that rang holds the FIFO open, so its path is not needed again, and a reader that is killed from here
+					// on leaves none behind.
+					dsDoorUnnamed(door)
+					return true
+				end 'rung'
+				let status = eventWait(__Raw.loadWord(door, offset: doorListenOffset), mode: eventRead, deadline: eventNoDeadline)
+				if status == eventNotPollable then panic("the doorbell's FIFO reported an error")
+				if status != eventReady then return false
+			end 'unrung'
+			return false
+		#endif
+	end 'dsDoorRung'
+
+	// debugStreamDoorDrop is the drop of a __RingDoor, whose box holds the door: the arm is taken back, a parked wait ends, and
+	// the FIFO or the event goes once no call is at the door, in the order of Go's poll.FD.Close (pd.evict, then fdMutex holds
+	// the close back until the last user leaves).
+	function debugStreamDoorDrop(box Count)
+		let door = __Raw.loadWord(box, offset: 0)
+		_ = __Raw.atomicExchange(door, offset: doorClosedOffset, value: 1)
+		let view = __Raw.loadWord(door, offset: doorViewOffset)
+		_ = __Raw.atomicExchange(view, offset: dsOffDoorFill, value: 0)
+		#if os(Windows)
+			// The event wakes the wait that is parked on it, or the next one, which finds the door closed.
+			_ = __Raw.callImport1("SetEvent", arg1: __Raw.loadWord(door, offset: doorListenOffset))
+		#else
+			eventEvict(__Raw.loadWord(door, offset: doorListenOffset))
+		#endif
+		usersClosed(door, users: doorUsersOffset, sem: doorSemOffset)
+		#if os(Windows)
+			closeHandle(__Raw.loadWord(door, offset: doorListenOffset))
+		#else
+			eventRelease(__Raw.loadWord(door, offset: doorListenOffset))
+			closeFd(__Raw.loadWord(door, offset: doorFdOffset))
+			dsDoorUnnamed(door)
+		#endif
+		shmUnmap(view, bytes: dsSegmentBytes)
+	end 'debugStreamDoorDrop'
+#endif

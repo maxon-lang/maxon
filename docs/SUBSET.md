@@ -5349,9 +5349,10 @@ member), and each a statement of its own, since it gives no value (`E2004`). A b
 without it: `enabled()` is `false` and the four that write are no code. A build given `--debugstream` (part of the cache's key,
 and what `debugstream(true)` holds for, see "Conditional compilation and tests") lowers `enabled()` and the four to
 calls of the producer, `runtime/debugstream.maxon` (`rt.ds.enabled`, `rt.ds.phase`, `rt.ds.event`, `rt.ds.text`), which
-writes the log family's events into the ring of the shared segment that `MAXON_DEBUGSTREAM` names, in maxon's frozen wire format
-(maxon's `docs/internals/debug-stream.md`): a 128-byte header, a 2 MiB ring and a 64 KiB reserve; an entry reserved under the
-ring's lock with its header uncommitted, its payload written, and its committed bit set last with a release store; a padding
+writes the log family's events into the ring of the shared segment that `MAXON_DEBUGSTREAM` names, in maxon's wire format with
+the words of a doorbell added (docs/internals/debug-stream.md): a 128-byte header, a 2 MiB ring and a 64 KiB reserve; an entry reserved under the
+ring's lock with its header uncommitted, its payload written, and its committed bit set last with a store that a waiting reader's
+look cannot pass; a padding
 entry where an entry would cross the ring's end; an event the ring has no room for dropped and counted. The producer attaches on
 the first call that asks, where maxon's entry stub attaches before `main` (the scheduler's word `schedDebugStreamOffset`
 holds its state): it adopts the segment, checks the magic, announces its schema, checks the monitor's and claims the segment,
@@ -5366,8 +5367,8 @@ per-allocation trace).
 `maxon monitor [--filter=log|sched|all] <exe> [args...]` is maxon's `maxon monitor` (`maxon-bin/driver/monitor.maxon`, over
 the debugger's reader of the stream, which `maxon debug --trace` drains too): it
 publishes the segment (`md<space>-<pid>-<serial>`, the library's `segmentName`: the tag of the process's pid space, its id in ten digits and a serial of at most five, 31 bytes at most) and seeds its header, the magic last, before it starts the program with
-`MAXON_DEBUGSTREAM` naming it and its standard streams the monitor's own; while the program runs it drains the ring's committed
-entries in order and gives the read cursor back, and prints each log event as maxon's decoder words it, `[+SSSS.mmm] <event>`
+`MAXON_DEBUGSTREAM` naming it and its standard streams the monitor's own; while the program runs it waits for the ring's
+doorbell and for the program's end, drains the ring's committed entries in order and gives the read cursor back, and prints each log event as maxon's decoder words it, `[+SSSS.mmm] <event>`
 on standard output (`log_phase_begin <name> gt=0x<green> P<processor> unit=<unit>`, `log_event <name> cat=.. lvl=.. ...
 a0=.. a1=..`, `log_text cat=.. lvl=.. ... <text>`), a name the table lacks as `name=<id>`; once the program has ended it
 steps over an entry its producer left uncommitted, counting it abandoned, prints maxon's summary on standard error

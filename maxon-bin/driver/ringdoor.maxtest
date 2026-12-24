@@ -1,0 +1,281 @@
+// The doorbell of a debug stream's ring (__RingDoor) against a producer that is held at its input: it writes the entries a line
+// of its input asks for and says so, so that each look at the ring and each ring of the doorbell has a known number of entries
+// behind it.
+
+// doorProducerSource writes, for each line of its input that is a number, that many log texts, and answers written once it has.
+let doorProducerSource = "typealias Count = int(0 to u32.max)\n\n// told writes the entries a line of the input asks for, and says whether it asked for any.\nfunction told(text String) returns bool\n\tlet entries = try Count.fromString(text) otherwise return false\n\tfor _ in 0 upto entries 'entries'\n\t\t__DebugStream.text(1, 2, 1, \"door\")\n\tend 'entries'\n\tprint(\"written\\n\")\n\treturn true\nend 'told'\n\nfunction main() returns ExitCode\n\tvar input = Console.stdin()\n\twhile true 'commands'\n\t\tlet read = try input.readLine() otherwise return 3\n\t\tlet goes = match read 'read'\n\t\t\tline(text) gives told(text)\n\t\t\tended gives false\n\t\tend 'read'\n\t\tif not goes then return 0\n\tend 'commands'\n\treturn 0\nend 'main'\n"
+
+let doorProducerName = "door-producer"
+
+let doorProducerAnswer = "written"
+
+let doorProducerEnd = "end"
+
+// The header's words of the doorbell (docs/internals/debug-stream.md).
+let doorWriteCursorWord = 24 as SegmentOffset
+
+let doorFillWord = 80 as SegmentOffset
+
+let doorRingsWord = 88 as SegmentOffset
+
+// The serials of the segments of these tests, apart from those of the other tests of this module.
+let doorCountsSerial = 431 as SegmentSerial
+
+let doorRaceSerial = 432 as SegmentSerial
+
+let doorGoneSerial = 433 as SegmentSerial
+
+let doorArrivalSerial = 434 as SegmentSerial
+
+let doorDroppedSerial = 435 as SegmentSerial
+
+// The fill the counting test arms: this many of the producer's entries, and the entries it writes past that.
+let doorFillEntries = 10 as Count
+
+let doorPastEntries = 5 as Count
+
+// DoorRun is a producer that runs on a segment of its own, held at its input.
+type DoorRun is noncopyable
+	export var segment as SharedSegment
+	export var child as StreamingSubprocess
+	export var answers as ChildOutputReader
+
+	static function start(made TestDirectory, serial SegmentSerial) returns DoorRun
+		let published = segmentName(serial)
+		var segment = try debugger.publishTraceSegment(published) otherwise panic("ring door: the segment {published} could not be published")
+		let shared = runtimePreparedWith(made, switches: ast.RuntimeSwitches.none())
+		var options = sharedBuildOptions(shared)
+		options.debugStream = true
+		_ = buildStagedProgram(made, shared: shared, name: doorProducerName, source: doorProducerSource, options: options, what: "ring door")
+		let exe = stagedExecutable(made.path, name: doorProducerName, target: hostTarget())
+		let program = try FilePath.from(exe) otherwise panic("ring door: {exe} is not a path")
+		var child = try StreamingSubprocess.spawnWithEnvironment(Executable.path(program), arguments: StringArray.create(0), workingDirectory: WorkingDirectory.inherit, environment: debugger.streamEnvironment(published)) otherwise panic("ring door: the producer did not start")
+		let answers = try child.takeStdout() otherwise panic("ring door: the producer's output cannot be taken")
+		return DoorRun{segment: segment, child: child, answers: answers}
+	end 'start'
+
+	// tell asks the producer for entries without waiting for its answer.
+	function tell(entries Count)
+		try self.child.writeStdinLine("{entries}") otherwise panic("ring door: the producer cannot be told to write")
+	end 'tell'
+
+	// write asks the producer for entries and returns once it has written them.
+	function write(mutates self, entries Count)
+		self.tell(entries)
+		requireAnswered(lineOf(self.answers, what: "ring door producer's answer"))
+	end 'write'
+
+	function word(at SegmentOffset) returns SegmentWord
+		return try self.segment.readWord(at) otherwise panic("ring door: a word past the segment")
+	end 'word'
+
+	function rings() returns SegmentWord
+		return self.word(doorRingsWord)
+	end 'rings'
+
+	// drained reads the ring, and gives the count of the entries it took.
+	function drained(mutates self) returns Count
+		let drain = try debugger.drainTrace(self.segment, names: StringArray.create(0), ended: false, filter: commandline.TraceFilter.all) otherwise (e) 'refused'
+			panic("ring door: the ring could not be read: {e.text()}")
+		end 'refused'
+		return drain.lines.count()
+	end 'drained'
+
+	// fillOfEntries writes and reads one entry, and gives the fill that a count of such entries makes.
+	function fillOfEntries(mutates self, entries Count) returns SegmentByteCount
+		self.write(1)
+		let entryBytes = self.word(doorWriteCursorWord)
+		requireCount(self.drained(), expected: 1, what: "the first entry")
+		return fillOf(try entryBytes * (entries as SegmentWord) otherwise panic("ring door: a fill past a word"))
+	end 'fillOfEntries'
+
+	// requireRings holds the header to a count of rings and to no arm left behind.
+	function requireRings(rings SegmentWord, what String)
+		if self.rings() != rings then panic("ring door: {what}: expected {rings} rings, got {self.rings()}")
+		if self.word(doorFillWord) != 0 then panic("ring door: {what}: the doorbell is left armed at {self.word(doorFillWord)}")
+	end 'requireRings'
+
+	// finish reads what the ring is left with, which must be a count of entries, and ends the producer, which must exit with 0.
+	function finish(mutates self, entries Count, what String)
+		requireCount(self.drained(), expected: entries, what: what)
+		try self.child.writeStdinLine(doorProducerEnd) otherwise panic("ring door: the producer cannot be told to end")
+		let status = try self.child.wait(WaitDeadline.within(testRunDeadlineMs as WaitDeadlineMs)) otherwise panic("ring door: the producer did not end")
+		if target.shellExitCodeOf(status) != 0 then panic("ring door: the producer ends with exit {target.shellExitCodeOf(status)}")
+		self.child.release()
+	end 'finish'
+end 'DoorRun'
+
+function requireAnswered(answer String)
+	if answer != doorProducerAnswer then panic("ring door: the producer answered {answer}")
+end 'requireAnswered'
+
+function requireCount(found Count, expected Count, what String)
+	if found != expected then panic("ring door: {what}: expected {expected}, got {found}")
+end 'requireCount'
+
+function openedDoor(segment SharedSegment) returns __RingDoor
+	let door = try __RingDoor.open(segment) otherwise panic("ring door: the doorbell could not be made")
+	return door
+end 'openedDoor'
+
+// takesAnotherDoor is whether a doorbell of the segment's ring can be made, which the made one keeps from being so.
+function takesAnotherDoor(segment SharedSegment) returns bool
+	_ = try __RingDoor.open(segment) otherwise return false
+	return true
+end 'takesAnotherDoor'
+
+function fillOf(bytes SegmentWord) returns SegmentByteCount
+	return try bytes as SegmentByteCount otherwise panic("ring door: a fill of no bytes")
+end 'fillOf'
+
+test 'a producer that writes past the armed fill rings the doorbell once, and a commit no reader waits for rings none'
+	var made = TestDirectory.make("ring-door", of: "counts")
+	var run = DoorRun.start(made, serial: doorCountsSerial)
+	let door = openedDoor(run.segment)
+	if takesAnotherDoor(run.segment) then panic("ring door: a segment's ring took a second doorbell")
+	let watch = door.watch()
+	let fill = run.fillOfEntries(doorFillEntries)
+	run.requireRings(0, what: "a commit with no reader armed")
+	if not watch.arm(fill) then panic("ring door: an empty ring holds the fill")
+	run.write(doorFillEntries - 1)
+	requireCount(run.rings() as Count, expected: 0, what: "the rings below the armed fill")
+	run.write(1 + doorPastEntries)
+	run.requireRings(1, what: "one armed fill")
+	if not watch.awaitRing() then panic("ring door: the wait ended with no ring")
+	run.finish(doorFillEntries + doorPastEntries, what: "the entries past the fill")
+	made.ended()
+end 'a producer that writes past the armed fill rings the doorbell once, and a commit no reader waits for rings none'
+
+test 'an entry committed between the last look and the wait is read, and a ring that holds its fill is not waited for'
+	var made = TestDirectory.make("ring-door", of: "race")
+	var run = DoorRun.start(made, serial: doorRaceSerial)
+	let door = openedDoor(run.segment)
+	let watch = door.watch()
+	if not watch.arm(1) then panic("ring door: an empty ring holds an entry")
+	run.write(1)
+	if not watch.awaitRing() then panic("ring door: the wait ended with no ring")
+	requireCount(run.drained(), expected: 1, what: "the entry committed after the last look")
+	run.write(1)
+	run.requireRings(1, what: "a commit no reader waits for")
+	if watch.arm(1) then panic("ring door: a ring that holds an entry is waited for")
+	run.requireRings(1, what: "a look that found its fill")
+	run.finish(1, what: "the entry the arm found")
+	made.ended()
+end 'an entry committed between the last look and the wait is read, and a ring that holds its fill is not waited for'
+
+#if os(Linux) or os(macOS)
+	#if os(Linux)
+		let doorDirectory = "/dev/shm/"
+	#else
+		let doorDirectory = "/tmp/"
+	#endif
+
+	// requireLeftoverRemoved leaves the FIFO that a killed reader would, with its arm, and holds the producer to removing it.
+	function requireLeftoverRemoved(mutates run DoorRun)
+		let path = "{doorDirectory}{run.segment.segmentName()}.wake"
+		let program = try FilePath.from("/usr/bin/mkfifo") otherwise panic("ring door: mkfifo is not a path")
+		let made = try Subprocess.run(Executable.path(program), arguments: [path.clone()], deadline: testRunDeadlineMs as WaitDeadlineMs) otherwise panic("ring door: mkfifo did not run")
+		if target.shellExitCodeOf(made.status) != 0 then panic("ring door: mkfifo failed: {made.stderr}")
+		let fifo = try FilePath.from(path) otherwise panic("ring door: {path} is not a path")
+		try run.segment.writeWord(doorFillWord, value: 1) otherwise panic("ring door: a word past the segment")
+		run.write(1)
+		if File.exists(fifo) then panic("ring door: the producer left a FIFO that nothing reads")
+		if run.rings() != 0 then panic("ring door: the producer counted a ring of a FIFO that nothing reads")
+		requireCount(run.drained(), expected: 1, what: "the entry past a FIFO that nothing reads")
+	end 'requireLeftoverRemoved'
+#endif
+
+// armedDoorDropped arms a doorbell, takes one ring of it, and drops it, giving the watch that outlives it.
+function armedDoorDropped(mutates run DoorRun) returns __RingWatch
+	let door = openedDoor(run.segment)
+	let watch = door.watch()
+	if not watch.arm(1) then panic("ring door: an empty ring holds an entry")
+	run.write(1)
+	if not watch.awaitRing() then panic("ring door: the wait ended with no ring")
+	return door.watch()
+end 'armedDoorDropped'
+
+test 'a reader that dies armed costs its producer nothing lasting'
+	var made = TestDirectory.make("ring-door", of: "gone")
+	var run = DoorRun.start(made, serial: doorGoneSerial)
+	#if os(Linux) or os(macOS)
+		requireLeftoverRemoved(run)
+	#endif
+	let watch = armedDoorDropped(run)
+	if watch.arm(1) then panic("ring door: the watch of a dropped door waits")
+	_ = run.drained()
+	// The arm of a reader that was killed: the producer rings the doorbell it kept, which nothing reads any more, and no
+	// signal ends it.
+	try run.segment.writeWord(doorFillWord, value: 1) otherwise panic("ring door: a word past the segment")
+	run.write(1)
+	run.requireRings(2, what: "the ring of a reader that is gone")
+	run.write(1)
+	run.finish(2, what: "the entries written past a reader that is gone")
+	made.ended()
+end 'a reader that dies armed costs its producer nothing lasting'
+
+// What ends a wait of the test's on the doorbell and on its producer's answer.
+enum DoorArrival
+	rung
+	answered
+end 'DoorArrival'
+
+typealias DoorArrivals = Array with Promise with DoorArrival
+
+function ringArrived(consumes watch __RingWatch, fill SegmentByteCount) returns DoorArrival
+	watch.untilFilled(fill)
+	return DoorArrival.rung
+end 'ringArrived'
+
+function answerArrived(consumes answers ChildOutputReader) returns DoorArrival
+	var reader = answers
+	requireAnswered(lineOf(reader, what: "ring door producer's answer"))
+	return DoorArrival.answered
+end 'answerArrived'
+
+test 'a wait for the doorbell that another member of an awaitAny beats is awaited again'
+	var made = TestDirectory.make("ring-door", of: "arrival")
+	var run = DoorRun.start(made, serial: doorArrivalSerial)
+	let door = openedDoor(run.segment)
+	let fill = run.fillOfEntries(2)
+	// The coroutine that reads an answer owns the reader it reads: the run is left the error output's, which nothing reads.
+	let unread = try run.child.takeStderr() otherwise panic("ring door: the producer's error output cannot be taken")
+	var arrivals = DoorArrivals.create(0)
+	arrivals.push(async ringArrived(door.watch(), fill: fill))
+	run.tell(1)
+	let taken = exchange(run.answers, value: unread)
+	arrivals.push(async answerArrived(taken))
+	let first = arrivals.awaitAny() as Count
+	requireCount(first, expected: 1, what: "the member that wins below the fill")
+	let answer = try arrivals.remove(first) otherwise panic("ring door: an arrival past its waits")
+	_ = await answer
+	run.tell(1)
+	let ring = try arrivals.remove(0) otherwise panic("ring door: an arrival past its waits")
+	if await ring != DoorArrival.rung then panic("ring door: the wait for the doorbell gave another's answer")
+	run.finish(2, what: "the entries of the fill")
+	made.ended()
+end 'a wait for the doorbell that another member of an awaitAny beats is awaited again'
+
+// waitedDoorDropped drops a doorbell that a coroutine waits on, and gives the coroutine's promise. The producer's answer is
+// awaited first, so that the coroutine has run.
+function waitedDoorDropped(mutates run DoorRun) returns DoorArrivals
+	let door = openedDoor(run.segment)
+	var arrivals = DoorArrivals.create(0)
+	arrivals.push(async ringArrived(door.watch(), fill: fillOf(doorUnreachedFill)))
+	run.write(1)
+	return arrivals
+end 'waitedDoorDropped'
+
+// A fill that the entries of these tests do not reach.
+let doorUnreachedFill = 65536 as SegmentWord
+
+test 'the drop of a doorbell ends the wait of its watch'
+	var made = TestDirectory.make("ring-door", of: "dropped")
+	var run = DoorRun.start(made, serial: doorDroppedSerial)
+	var arrivals = waitedDoorDropped(run)
+	let ring = try arrivals.remove(0) otherwise panic("ring door: an arrival past its waits")
+	if await ring != DoorArrival.rung then panic("ring door: the wait for the doorbell gave another's answer")
+	run.requireRings(0, what: "a dropped door")
+	run.finish(1, what: "the entry below the fill")
+	made.ended()
+end 'the drop of a doorbell ends the wait of its watch'

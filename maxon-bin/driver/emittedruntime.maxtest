@@ -22,6 +22,8 @@ let loadRawOp = "loadraw"
 
 let storeRawOp = "storeraw"
 
+let atomicExchangeOp = "atomicxchg"
+
 let dsReserveMinAcquires = 2 as Count
 
 let dsReserveReleases = 2 as Count
@@ -60,20 +62,26 @@ let timerRemoveReleases = 3 as Count
 
 let timerPushReleases = 2 as Count
 
-function buildMappedProgram(made TestDirectory, shared SharedRuntime, name String, source String, what String) returns CompiledProgram
+// buildStagedProgram writes a program's source into a test's directory and compiles it there (stagedExecutable); one that
+// does not compile panics, naming what.
+function buildStagedProgram(made TestDirectory, shared SharedRuntime, name String, source String, consumes options Options, what String) returns CompiledProgram
 	let file = FilePath.joinedSpelling(made.path, name: "{name}{sourceExtension}")
 	try File.writeText(try FilePath.from(file) otherwise panic("{what}: {file} is not a path"), content: source) otherwise panic("{what}: cannot write {file}")
 	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
-	var options = sharedBuildOptions(shared)
-	options.emitMap = true
 	var errs = diag.ErrorList.create(0)
 	let compiled = compileProjectWith(shared, path: file, output: exe, options: options, errs: errs)
 	if errs.count() > 0 then panic("{what}: {name} does not compile: {joinErrors(errs)}")
 	return compiled
-end 'buildMappedProgram'
+end 'buildStagedProgram'
+
+function mappedOptions(shared SharedRuntime) returns Options
+	var options = sharedBuildOptions(shared)
+	options.emitMap = true
+	return options
+end 'mappedOptions'
 
 function requireUnscheduled(made TestDirectory, shared SharedRuntime, name String, source String) returns String
-	let compiled = buildMappedProgram(made, shared: shared, name: name, source: source, what: "emitted runtime")
+	let compiled = buildStagedProgram(made, shared: shared, name: name, source: source, options: mappedOptions(shared), what: "emitted runtime")
 	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
 	if compiled.generated.scheduled then panic("emitted runtime: {name} installed the scheduler")
 	if linksSymbol(exe, symbol: schedulerEntrySymbol) then panic("emitted runtime: {name} linked {schedulerEntrySymbol}")
@@ -119,7 +127,7 @@ test 'programs that only hold pin or handle types or clone an empty handle array
 	table.assertEqStr(out.stdout, expected: "held true\n", label: "pin-only stdout")
 end 'programs that only hold pin or handle types or clone an empty handle array lay out no scheduler, and pinning lays out no profiler'
 
-test 'shared memory, debug stream producer and run queue steal lower ordered accesses to loadAcquire and storeRelease'
+test 'shared memory, debug stream reservation and run queue steal lower ordered accesses to loadAcquire and storeRelease'
 	var made = TestDirectory.make("emitted-runtime", of: "ordering")
 	let compiled = switchedProbe(made, name: "ordering-probe", source: emittedIrProbeSource, switches: ast.RuntimeSwitches.none(), what: "emitted runtime")
 	made.ended()
@@ -130,8 +138,6 @@ test 'shared memory, debug stream producer and run queue steal lower ordered acc
 	requireOpCount(functions, name: "shmWriteWord", op: storeRawOp, expected: 0)
 	requireMinOpCount(functions, name: "dsReserve", op: loadAcquireOp, minimum: dsReserveMinAcquires)
 	requireOpCount(functions, name: "dsReserve", op: storeReleaseOp, expected: dsReserveReleases)
-	requireOpCount(functions, name: "dsCommit", op: storeReleaseOp, expected: 1)
-	requireOpCount(functions, name: "dsCommit", op: storeRawOp, expected: 0)
 	let stealOnlyAcquires = opCountIn(functions, name: "runqSteal", op: loadAcquireOp, required: true)
 	let grabAcquires = opCountIn(functions, name: "runqGrab", op: loadAcquireOp, required: false)
 	let stealAcquires = try stealOnlyAcquires + grabAcquires otherwise panic("emitted runtime: acquire count overflows")
@@ -139,7 +145,21 @@ test 'shared memory, debug stream producer and run queue steal lower ordered acc
 	if stealAcquires < stealMinAcquires or stealReleases < stealMinReleases 'steal'
 		panic("emitted runtime: runqSteal/runqGrab expected >= {stealMinAcquires} {loadAcquireOp} and >= {stealMinReleases} {storeReleaseOp}, got {stealAcquires} and {stealReleases}")
 	end 'steal'
-end 'shared memory, debug stream producer and run queue steal lower ordered accesses to loadAcquire and storeRelease'
+end 'shared memory, debug stream reservation and run queue steal lower ordered accesses to loadAcquire and storeRelease'
+
+// requireDebugStreamCommitOrder holds the commit of an entry of the debug stream to a store that is sequentially consistent
+// with the load of the doorbell's armed fill after it: arm64's release store before an acquire load is, and x64 takes XCHG.
+function requireDebugStreamCommitOrder(functions IrFunctionTexts, arch ast.TargetArch)
+	let exchanged = match arch 'arch'
+		x64 gives true
+		arm64 gives false
+		wasm32 panic("emitted runtime: wasm32 has no scheduler to hold")
+	end 'arch'
+	requireOpCount(functions, name: "dsCommit", op: atomicExchangeOp, expected: 1 if exchanged else 0)
+	requireOpCount(functions, name: "dsCommit", op: storeReleaseOp, expected: 0 if exchanged else 1)
+	requireOpCount(functions, name: "dsCommit", op: storeRawOp, expected: 0)
+	requireOpCount(functions, name: "dsCommit", op: loadAcquireOp, expected: 1)
+end 'requireDebugStreamCommitOrder'
 
 // requireSchedulerWordOrder holds the scheduler's published words in the IR of a runtime that runs a scheduler to the ordered
 // accesses: release stores and acquire loads, and no raw access where the word is published.
@@ -295,6 +315,7 @@ test 'published scheduler words are stored with release and loaded with acquire 
 			requireNoSchedulerEntry(functions, targetName: target.name())
 		end 'unscheduled' else 'scheduled'
 			requireSchedulerWordOrder(functions)
+			requireDebugStreamCommitOrder(functions, arch: target.arch)
 		end 'scheduled'
 	end 'targets'
 	made.ended()

@@ -1,0 +1,30 @@
+// The doorbell of a debug stream's ring (docs/internals/debug-stream.md, "The doorbell"), for the reader that published its
+// segment: the reader waits for the producer to ring in place of looking at the ring again and again. The runtime holds the
+// door's words (runtime/debugstream.maxon), and the types are the library tiers' (E3185).
+
+// The runtime's answer of a door it did not make, and of an arm or a wait that says to wait or to go on.
+let NoRingDoor = 0
+
+let RingDoorYes = 1
+
+typealias RingDoorAddress = int(1 to u64.max)
+
+/// The doorbell of the ring of a published segment, which its reader makes once. Its drop takes back the arm, ends a wait of
+/// its watch that is parked, and removes what it made.
+public type __RingDoor is noncopyable
+	// The door's words in the runtime; the drop reads it from the box's first word.
+	let door as RingDoorAddress
+
+	/// The doorbell of `segment`'s ring. Throws `createFailed` where the ring has had a door already, since a producer keeps
+	/// the door it first rang, or where the system makes none.
+	public static function open(segment SharedSegment) returns __RingDoor throws SharedMemoryError
+		let made = __Builtins.debugStreamDoorNew(segment.segmentName().cstr())
+		if made == NoRingDoor then throw SharedMemoryError.createFailed
+		return __RingDoor{door: made as RingDoorAddress}
+	end 'open'
+
+	/// What a coroutine waits on for this door's ring (`async`).
+	public function watch() returns __RingWatch
+		return __RingWatch.on(door)
+	end 'watch'
+end '__RingDoor'

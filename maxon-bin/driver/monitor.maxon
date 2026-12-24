@@ -1,12 +1,31 @@
 // `maxon monitor`, maxon's Debug/MonitorCommand.maxon: it runs a program with the debug stream on and prints the events of the
-// families its filter takes as the ring gives them, through the stream's reader (debugger's stream.maxon).
+// families its filter takes as the ring gives them, through the stream's reader (debugger's stream.maxon). It waits for the
+// ring's doorbell (__RingDoor) and the program's end, and looks at neither on a clock.
 
 // monitorFailedExitCode is the exit code of a monitor that could not publish the segment, run the program or read what it left,
 // where the program's own exit code is the monitor's otherwise.
 let monitorFailedExitCode = 2 as ExitCode
 
-// How long the monitor waits between drains of a ring it found empty while the program runs.
-let tracePollMs = 5
+#if bootstrap(true)
+	// The seed's library has no doorbell: a monitor built by it looks at the ring again after this.
+	let tracePollMs = 5
+#else
+	// The monitor waits for any entry.
+	let monitorRingFill = 1
+#endif
+
+// MonitorStop is why the monitor could not follow its program to its end.
+union MonitorStop implements Error
+	noDoor
+	unwatched(reason String)
+
+	function text() returns String
+		return match self 'stop'
+			noDoor gives "the debug stream's doorbell could not be made"
+			unwatched(reason) gives "the program's end could not be watched ({reason})"
+		end 'stop'
+	end 'text'
+end 'MonitorStop'
 
 // monitorCommand is `maxon monitor [--filter=log|sched|all] <exe> [args...]`: it publishes a segment, runs the program with
 // MAXON_DEBUGSTREAM naming it and its standard streams the monitor's own, prints each event of the families the filter takes (all
@@ -53,20 +72,11 @@ function monitorCommand(args StringArray, consumes input projectfile.ProgramInpu
 		printError("{commandline.programName} {commandline.monitorCommandName}: could not run {exe} ({e.displayReason()})\n")
 		return monitorFailedExitCode
 	end 'unstarted'
-	var fault as Option with debugger.TraceFault
-	fault = Option.none
-	while not hasEnded(child) 'running'
-		var drained = 0 as Count
-		if not fault.isSome() 'drain'
-			let drain = try debugger.drainTrace(segment, names: names, ended: false, filter: filter) otherwise (e) 'refused'
-				fault = Option.some(e)
-				continue 'running'
-			end 'refused'
-			printTraceLines(drain.lines)
-			drained = drain.lines.count()
-		end 'drain'
-		if drained == 0 then sleep(tracePollMs)
-	end 'running'
+	var fault = try followedToExit(child, segment: segment, names: names, filter: filter) otherwise (e) 'unfollowed'
+		child.release()
+		printError("{commandline.programName} {commandline.monitorCommandName}: could not follow {exe}: {e.text()}\n")
+		return monitorFailedExitCode
+	end 'unfollowed'
 	let status = try target.waitForEnd(child, limit: WaitDeadline.none) otherwise (e) 'failed'
 		child.release()
 		printError("{commandline.programName} {commandline.monitorCommandName}: could not run {exe} ({e.displayReason()})\n")
@@ -80,18 +90,101 @@ function monitorCommand(args StringArray, consumes input projectfile.ProgramInpu
 	end 'fault'
 end 'monitorCommand'
 
-// hasEnded is whether the program has ended, which a poll answers without waiting for it or ending it.
-function hasEnded(child StreamingSubprocess) returns bool
-	return match child.pollExit() 'poll'
-		running gives false
-		reapedElsewhere gives true
-		#if bootstrap(true)
+// drainedRunning prints what the ring holds of a program that still runs, and gives the count of its lines.
+function drainedRunning(mutates segment SharedSegment, names StringArray, filter commandline.TraceFilter) returns Count throws debugger.TraceFault
+	let drain = try debugger.drainTrace(segment, names: names, ended: false, filter: filter)
+	printTraceLines(drain.lines)
+	return drain.lines.count()
+end 'drainedRunning'
+
+#if bootstrap(true)
+	// followedToExit prints the program's events as the ring gives them until the program has ended, and gives the fault that
+	// stopped the reading, if one did.
+	function followedToExit(mutates child StreamingSubprocess, mutates segment SharedSegment, names StringArray, filter commandline.TraceFilter) returns Option with debugger.TraceFault throws MonitorStop
+		var fault as Option with debugger.TraceFault
+		fault = Option.none
+		while not hasEnded(child) 'running'
+			var drained = 0 as Count
+			if not fault.isSome() 'drain'
+				drained = try drainedRunning(segment, names: names, filter: filter) otherwise (e) 'refused'
+					fault = Option.some(e)
+					continue 'running'
+				end 'refused'
+			end 'drain'
+			if drained == 0 then sleep(tracePollMs)
+		end 'running'
+		return fault
+	end 'followedToExit'
+
+	// hasEnded is whether the program has ended, which a poll answers without waiting for it or ending it.
+	function hasEnded(child StreamingSubprocess) returns bool
+		return match child.pollExit() 'poll'
+			running gives false
+			reapedElsewhere gives true
 			exited gives true
-		#else
-			ended gives true
-		#endif
-	end 'poll'
-end 'hasEnded'
+		end 'poll'
+	end 'hasEnded'
+#else
+	// What ends a wait of the monitor's while its program runs.
+	enum MonitorArrival
+		ringFilled
+		programExited
+		programUnwatched
+	end 'MonitorArrival'
+
+	typealias MonitorArrivals = Array with Promise with MonitorArrival
+
+	// followedToExit prints the program's events as the ring gives them until the program has ended, and gives the fault that
+	// stopped the reading, if one did. A ring whose reading faulted is read no more, and its doorbell is not waited for.
+	function followedToExit(mutates child StreamingSubprocess, mutates segment SharedSegment, names StringArray, filter commandline.TraceFilter) returns Option with debugger.TraceFault throws MonitorStop
+		let door = try __RingDoor.open(segment) otherwise throw MonitorStop.noDoor
+		let watched = try child.openProcess() otherwise (e) 'unopened'
+			throw MonitorStop.unwatched("{e.name}")
+		end 'unopened'
+		let program = watched.identity()
+		watched.close()
+		var arrivals = MonitorArrivals.create(0)
+		arrivals.push(async programExit(program))
+		var ringing = false
+		var fault as Option with debugger.TraceFault
+		fault = Option.none
+		while true 'following'
+			if not fault.isSome() 'reading'
+				_ = try drainedRunning(segment, names: names, filter: filter) otherwise (e) 'refused'
+					fault = Option.some(e)
+					continue 'following'
+				end 'refused'
+				if not ringing 'arming'
+					arrivals.push(async ringFill(door.watch()))
+					ringing = true
+				end 'arming'
+			end 'reading'
+			let at = arrivals.awaitAny() as Count
+			let arrival = try arrivals.remove(at) otherwise panic("monitor: an arrival past its waits")
+			match await arrival 'arrival'
+				ringFilled then ringing = false
+				programExited then break 'following'
+				programUnwatched then throw MonitorStop.unwatched("the wait for it failed")
+			end 'arrival'
+		end 'following'
+		return fault
+	end 'followedToExit'
+
+	// programExit waits for the program's end, which it does not reap.
+	function programExit(consumes program ProcessIdentity) returns MonitorArrival
+		let waited = try program.waitExit() otherwise return MonitorArrival.programUnwatched
+		match waited 'waited'
+			ended then return MonitorArrival.programExited
+			stillRunning then panic("monitor: a wait with no deadline left its program running")
+		end 'waited'
+	end 'programExit'
+
+	// ringFill waits for the ring's doorbell.
+	function ringFill(consumes watch __RingWatch) returns MonitorArrival
+		watch.untilFilled(monitorRingFill)
+		return MonitorArrival.ringFilled
+	end 'ringFill'
+#endif
 
 // traceNamesOrNone is the table of the names of the executable at path, empty for one that carries none, which then writes no
 // event to name: the monitor runs any program, as maxon's does.
