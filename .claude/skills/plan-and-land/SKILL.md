@@ -186,7 +186,10 @@ git diff --stat <BASE>..HEAD -- specs/
    and "Documentation"). There is no separate pass for them.
 4. **Read evidence, not reports.** Run the acceptance cases yourself and check exit codes; never grep
    for a success string.
-5. **Land the stage** as the `land` skill says: one commit, `gate land`, its `Landed:` line.
+5. **Land the stage** as the `land` skill says: one commit, `gate land`, its `Landed:` line. Of N stages only the last is a
+   substantial landing: each before it lands with `gate land --earlier`, and the last with
+   `gate land --completes=<the commits of the earlier stages>`, which gates the whole change. One review, before the last landing,
+   over all the stages' changes, a soundness rule included; the earlier stages get none.
 
 > ### ⛔ FROM HERE YOU ARE NO LONGER A PLANNER. YOU READ EXIT CODES, NOT REPORTS.
 > §2–§4 were spent believing agent reports, which is right for facts and fatal for gates.

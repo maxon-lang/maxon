@@ -53,21 +53,30 @@
 	end 'countedBox'
 
 	// armCut has the running thread's next access of the cut's page stop it with a signal, whose code finds the cut in the word of the
-	// thread's argument, which the thread has read by then. The first cut of a thread claims its preemption signal for good, before the
-	// signal's code is the test's: one that the monitor sent would open the page ahead of the pass.
+	// thread's argument, which the thread has read by then.
 	export function armCut(cut Count)
-		let context = __Raw.threadContext()
 		let code = __Raw.codeAddress("cutSignal")
-		if __Raw.loadWord(context, offset: contextSignalCodeOffset) != code 'first'
-			while not claimPreemptSignal(context) 'answered'
-				__Raw.spinPause()
-			end 'answered'
-		end 'first'
+		let context = cutThread(code)
 		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: cut)
 		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: code)
 		if not setAction(cutFault, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags) then panic("the fault's action was not set")
 		if failed(guardPage(__Raw.loadWord(cut, offset: cutPageOffset), bytes: cutPageBytes)) then panic("the cut's page was not closed")
 	end 'armCut'
+
+	// cutThread is the running thread with its preemption signal claimed for good, since one that the monitor sent would open the page
+	// ahead of the pass. A thread whose signal's code is the cut's was claimed by an earlier cut. Until the claim is made the monitor may
+	// move the caller to another thread, so a claim of the thread it left is given back.
+	function cutThread(code Count) returns Count
+		while true 'claims'
+			let context = __Raw.threadContext()
+			if __Raw.loadWord(context, offset: contextSignalCodeOffset) == code then return context
+			if claimPreemptSignal(context) 'claimed'
+				if __Raw.threadContext() == context then return context
+				__Raw.storeRelease(context, offset: contextSignalPendingOffset, value: unset)
+			end 'claimed'
+			__Raw.spinPause()
+		end 'claims'
+	end 'cutThread'
 
 	function cutSignal(signalContext Count)
 		let cut = __Raw.loadWord(__Raw.threadContext(), offset: contextTestArgumentOffset)

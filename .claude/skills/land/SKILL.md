@@ -32,6 +32,8 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
    the code, never the author's argument, which tries every way a call can reach the changed rule (direct, `async`,
    `await`, `awaitAny`, an iterator's factory, `current` and `advance`, interpolation, operators, interface, generic,
    closure and extension calls, across modules) for a program the compiler accepts and the interpreter's oracles fail.
+   A task that lands more than once gets that one review before its last landing, over the whole of the task's changes; its earlier
+   landings get none ("A task that lands more than once", below).
    Each program it writes lands as a spec case; a hole it finds is fixed in the change, **and `fuzz` learns its shape in the
    same change** ("Tests", the rule on a gap in the oracles), so that the next hole of its kind needs no reviewer.
    **Never run a whole test suite before a landing**, whatever the change: not the whole corpus, not every spec. That is
@@ -60,7 +62,7 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
 ## The landing rounds
 
 ```powershell
-.\tools\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>] [--accept-rise=<reason>]
+.\tools\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>] [--accept-rise=<reason>] [--earlier | --completes=<commit>,...]
 ```
 
 Run it in the worktree of the branch to land, with the work committed (a changed tracked file stops it). Git must be in the middle of
@@ -82,7 +84,7 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
    stops, naming the tree: run `check --focused` on this tip, or land without `--gated`. A commit, an amend or a rebase after
    the gate makes another tree, which needs its own gate; `--squash` keeps the tree, and the record with it. Every push of any
    round holds the tip to the same rule: gated by this landing, rebased over rows of the self compile times alone, or
-   recorded. Then, once and before the first round, the landing compares the self compile time (below);
+   recorded. Then, once and before the first round, the landing compares the self compile time (below), unless it is `--earlier`;
 2. at most `--rounds` rounds (default 5). A round:
    1. fetches, and where the branch lacks a part of `origin/main` rebases onto it. A rebase that leaves the branch no commit that main lacks, main holding its changes already, stops the landing. A rebase that stops on no conflict (a file that another program holds) is put
       back and tried again, up to five times; an abort that fails is said as none, with what the checkout is left as. A conflict
@@ -91,7 +93,7 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
       rechecked over what the rebase calls for (`check.rebasedPaths`): the exact paths that both your commits and main's
       change, the files whose conflict a tool resolved, and whether either side changed a generator, a file one reads or a
       `*_gen.*` file. **Disjoint**, no shared path and no generator change: the focused gate runs over no path, so the compiler
-      through C1, `layout` and `single-line ifs`, and the case steps say they ran no case. **Overlap**: the
+      through C1, `layout` and `single-line ifs` (neither of the two with `--earlier`), and the case steps say they ran no case. **Overlap**: the
       focused gate runs over that set alone, plus `generators` for a generator change. Of the set, documentation (a `.md`
       file outside `specs/` and `tests/`, or `releases_gen.maxon`, which holds the text of the release notes alone) is read
       by the checks of documents, `site pages` and `samples`: no test and no lint runs for it. The generated files are written again
@@ -167,6 +169,23 @@ rebase over rows alone is tier `none`, and a conflict in the table is resolved b
 `--squash --message-file=<path>` makes your commits since the merge base with `origin/main` one commit with that message and
 `--dry-run` runs the first round up to the push and stops there. Never push to `main` around it.
 
+## A task that lands more than once
+
+Only its last landing is a substantial one:
+
+- **An earlier landing is `gate land --earlier`.** It runs the least that keeps main usable: the compiler is built from its own sources
+  (`compiler through C1`) and the cases that the diff changes pass (the case steps, and `stdlib's tests` and `debug info` for a changed
+  test of theirs). It runs no `layout`, `single-line ifs`, lint, ledger, page or other step, compares no self compile
+  time, and gets no review. Its line says `an earlier landing of its task`: keep the commit it names.
+- **The last landing is `gate land --completes=<commit>,...`**, with every commit that the task's earlier landings put on main. Its
+  focused gate is over the paths that they and the branch change, and not over what only other work changed in between; the self
+  compile time is compared with the build before the first of them. After one that passed that gate and then stopped, add `--gated` to the
+  same command: it takes that pass, and never one of `check --focused`, which holds the branch alone.
+- **One review, before the last landing, over the whole of the task's changes**, a soundness rule included: give the reviewer the commits
+  of the earlier landings with the branch.
+
+What the lints and the ledgers find in the code of an earlier landing is the last landing's to fix. A task that lands once takes neither flag.
+
 ## The focused gate
 
 One command, the same on every machine and from every script (`gate land`, a hand-run landing):
@@ -192,7 +211,7 @@ job of CI's gate as the rows of `tools/scripts/targets/targets.tsv` make them, s
 **The rule: a landing runs the files of tests, the cases and the spec files that the diff itself changes, and nothing because it lies
 beside a changed file, names it or reads it.**
 
-**Always**, on every landing and in every round: the compiler through C1, `layout` (`fmt --check`) and `single-line ifs` over the changed
+**Always**, on every landing but an `--earlier` one and in every round: the compiler through C1, `layout` (`fmt --check`) and `single-line ifs` over the changed
 files that are still there, and the case steps below. The two read a scratch tree of those files and the `.maxonignore` files above
 them, so they check exactly the changed files that the whole-tree run would check.
 

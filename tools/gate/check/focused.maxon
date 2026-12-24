@@ -258,7 +258,8 @@ export function callsForChain(root String, changed StringArray) returns bool
 	return chainTrigger().matching(root, changed: changed).count() > 0
 end 'callsForChain'
 
-// ruleOf is the rule of the step. What always runs is the compiler through C1, the layout and single-line ifs of the changed files,
+// ruleOf is the rule of the step, some of which an earlier landing of a task leaves to the last one (Focused.leavesToLast).
+// What always runs is the compiler through C1, the layout and single-line ifs of the changed files,
 // and the change's own cases. By path run the proof that the compiler reproduces itself, the steps whose output the landing commits
 // and each step whose subject changed: a tree's lint, the compile of the library for every target, the tests of a module of the
 // library whose file of tests changed. The compiler's and the gate's tests are not steps of their own here: `test files` runs those
@@ -307,6 +308,17 @@ function ruleOf(c Candidate) returns Rule
 	if name == curveTablesStep then return Rule.when(Trigger.under("stdlib/crypto/ tools/gate/library/"))
 	return Rule.none
 end 'ruleOf'
+
+// isLeftToCI is whether the step has no rule.
+function isLeftToCI(c Candidate) returns bool
+	return match ruleOf(c) 'rule'
+		none gives true
+		always or
+		when or
+		documentCheck or
+		onGeneratorChange gives false
+	end 'rule'
+end 'isLeftToCI'
 
 // debugInfoStep takes minutes. The focused gate, which stops at the first failure, runs it after every quick step, so that a
 // change finds out in seconds what a quick step refuses.
@@ -360,8 +372,10 @@ export type Focused
 	export var skip as Option with String
 	// passes are the recorded passes of steps, which only a landing that goes on with a moved gate reuses.
 	export var passes as StepPasses
+	// earlier is whether the run is for an earlier landing of a task (Part.earlier).
+	var earlier as bool
 
-	// make is the run for the paths, changed since the revision, the cases they select, the generator change and the documentation
+	// make is the run for the paths, changed since the revision since, which the duplication ledger compares with, the cases they select, the generator change and the documentation
 	// of a rebase. The other targets'
 	// lanes are CI's: of their executables the focused gate runs only a selected case that the host skips, on a target the host runs
 	// (CaseStep.otherTargets).
@@ -383,7 +397,7 @@ export type Focused
 		suite.checkedFiles = suites.CheckedFiles.only(present)
 		suite.libraryModules = suites.LibraryModules.only(testedLibraryModules(root, paths: changed))
 		suite.change = Option.some(dupes.Change.of(changed, base: since))
-		return Focused{gate: Gate.make(root, host: host), suite: suite, changed: changed, selection: selection.clone(), generatorPaths: generatorPaths.clone(), documentPaths: documentPaths.clone(), root: root.clone(), skip: Option.none, passes: StepPasses.make(root)}
+		return Focused{gate: Gate.make(root, host: host), suite: suite, changed: changed, selection: selection.clone(), generatorPaths: generatorPaths.clone(), documentPaths: documentPaths.clone(), root: root.clone(), skip: Option.none, passes: StepPasses.make(root), earlier: false}
 	end 'make'
 
 	// candidates are every step of the gate, in the order the focused gate runs them: the steps of `gate check` before the
@@ -417,6 +431,10 @@ export type Focused
 	function plan(mutates notNeeded StringArray, mutates leftOut StringArray) returns Plan
 		var run = Plan.create(0)
 		for c in self.candidates() 'candidates'
+			if self.leavesToLast(c) 'later'
+				notNeeded.push("{c.name} (left to the task's last landing)")
+				continue 'candidates'
+			end 'later'
 			match ruleOf(c) 'rule'
 				none then leftOut.push(c.name.clone())
 				always then run.push(Planned.make(c, why: "always{self.alwaysWhy(c)}"))
@@ -427,6 +445,18 @@ export type Focused
 		end 'candidates'
 		return run
 	end 'plan'
+
+	// leavesToLast is whether the run leaves the step to the task's last landing: an earlier one has the compiler built from its own
+	// sources and the change's own cases run, and no other step that has a rule. The tests of the library and the programs of the debug
+	// info step are cases that no case step runs whole.
+	function leavesToLast(c Candidate) returns bool
+		if not earlier or [compilerThroughC1Step, suites.libraryTestsStep, debugInfoStep].contains(c.name) then return false
+		return match c.doing 'doing'
+			cases(_) gives false
+			gate or
+			suite gives not isLeftToCI(c)
+		end 'doing'
+	end 'leavesToLast'
 
 	// allPaths are the paths the run is over, the documentation of a rebase among them.
 	function allPaths() returns StringArray
@@ -544,29 +574,34 @@ end 'runFocused'
 
 // changedRun is the focused gate of the paths changed since the revision (the merge base with origin/main for "", which since is set
 // to), with the generator paths of a rebase too, none for a branch's own gate: a gate that a landing built from a rebased tree so
-// runs no less than the branch's gate or a round's recheck would.
-export function changedRun(root String, rebased StringArray, mutates since String, table hosts.Targets) returns Focused throws sys.Failure
-	let changed = try changedPaths(root, since: since)
+// runs no less than the branch's gate or a round's recheck would. The gate of a task's last landing is over the paths of the earlier
+// ones too.
+export function changedRun(root String, rebased StringArray, part Part, mutates since String, table hosts.Targets) returns Focused throws sys.Failure
+	let changed = try part.paths(root, own: try changedPaths(root, since: since))
 	var generators = generatorChange().matching(root, changed: changed)
 	for path in rebased 'rebased'
 		once(generators, path: path)
 	end 'rebased'
 	generators.sort()
-	return try pathsRun(root, paths: changed, since: since, generatorPaths: generators, documentPaths: StringArray.create(0), table: table)
+	return try pathsRun(root, paths: changed, since: since, part: part, generatorPaths: generators, documentPaths: StringArray.create(0), table: table)
 end 'changedRun'
 
 // rebasedRun is the focused gate of a rebased tip over the paths that its rebase calls for (rebasedPaths), since the revision (the
-// merge base with origin/main for "", which since is set to).
-export function rebasedRun(root String, r Rebased, mutates since String, table hosts.Targets) returns Focused throws sys.Failure
+// merge base with origin/main for "", which since is set to). What main gained was gated over the task's earlier landings, so of a
+// task's last landing the rebase calls for the branch's paths alone.
+export function rebasedRun(root String, r Rebased, part Part, mutates since String, table hosts.Targets) returns Focused throws sys.Failure
 	try resolveSince(root, since: since)
-	return try pathsRun(root, paths: r.paths.clone(), since: since, generatorPaths: r.generatorPaths, documentPaths: r.documentPaths, table: table)
+	let held = Part.earlier if part.isEarlier() else Part.only
+	return try pathsRun(root, paths: r.paths.clone(), since: since, part: held, generatorPaths: r.generatorPaths, documentPaths: r.documentPaths, table: table)
 end 'rebasedRun'
 
 // pathsRun is the focused gate of the paths, the generator change and the documentation of a rebase, and the cases that the paths
 // select: documentation is no case.
-function pathsRun(root String, consumes paths StringArray, since String, generatorPaths StringArray, documentPaths StringArray, table hosts.Targets) returns Focused throws sys.Failure
-	let selection = try Selection.make(root, changed: paths, since: since)
-	return try Focused.make(root, changed: paths, since: since, selection: selection, generatorPaths: generatorPaths, documentPaths: documentPaths, table: table)
+function pathsRun(root String, consumes paths StringArray, since String, part Part, generatorPaths StringArray, documentPaths StringArray, table hosts.Targets) returns Focused throws sys.Failure
+	let selection = try Selection.make(root, changed: paths, since: since, landed: part.commits())
+	var run = try Focused.make(root, changed: paths, since: try part.base(root, mergeBase: since), selection: selection, generatorPaths: generatorPaths, documentPaths: documentPaths, table: table)
+	run.earlier = part.isEarlier()
+	return run
 end 'pathsRun'
 
 // requireSkippable fails, naming the steps the plan runs, unless the step that skip names is one of them. A name that is none of
@@ -663,9 +698,9 @@ function focusedFailure(root String, args StringArray, table hosts.Targets) retu
 	let started = sys.now()
 	let o = try FocusedOptions.parse(args)
 	var since = o.since.clone()
-	var run = try changedRun(root, rebased: StringArray.create(0), since: since, table: table)
+	var run = try changedRun(root, rebased: StringArray.create(0), part: Part.only, since: since, table: table)
 	run.skip = o.skip.clone()
-	let before = try cleanKey(root, since: since)
+	let before = try cleanKey(root, since: since, landed: StringArray.create(0))
 	let steps = try planned(run, since: since)
 	var times = suites.Times.create()
 	let ranVerdict = run.ran(steps, times: times)
@@ -831,11 +866,8 @@ end 'runLine'
 // revision it is the merge base with origin/main, which is what a rebased tip adds to main, and since is set to it.
 function changedPaths(root String, mutates since String) returns StringArray throws sys.Failure
 	try resolveSince(root, since: since)
-	let none = sys.noEnvironment()
-	var diff = suites.words("diff -z --name-only --no-renames")
-	diff.push(since.clone())
-	let changed = try sys.standardOutputOf(root, env: none, name: "git", args: diff)
-	let untracked = try sys.standardOutputOf(root, env: none, name: "git", args: suites.words("ls-files -z --others --exclude-standard"))
+	let changed = try differing(root, revisions: [since.clone()])
+	let untracked = try sys.standardOutputOf(root, env: sys.noEnvironment(), name: "git", args: suites.words("ls-files -z --others --exclude-standard"))
 	var paths = StringArray.create(0)
 	for path in sys.nulRecords("{changed}{untracked}") 'paths'
 		if not paths.contains(path) then paths.push(path.clone())
@@ -843,6 +875,13 @@ function changedPaths(root String, mutates since String) returns StringArray thr
 	paths.sort()
 	return paths
 end 'changedPaths'
+
+// differing is git's list of the files that differ between two revisions, or between one and the working tree, each ended by a NUL.
+function differing(root String, revisions StringArray) returns String throws sys.Failure
+	var args = suites.words("diff -z --name-only --no-renames")
+	args.append(revisions.clone())
+	return try sys.standardOutputOf(root, env: sys.noEnvironment(), name: "git", args: args)
+end 'differing'
 
 // resolveSince sets since, when it is "", to the merge base of HEAD with origin/main.
 function resolveSince(root String, mutates since String) throws sys.Failure

@@ -5,7 +5,8 @@
 // of a gate (mainwatch.maxon). Origin refuses that push unless main is still the commit the round rebased onto, which
 // is what serialises landings that race: a push refused because main moved starts the next round, and any other refusal or a failing
 // step ends the command with it named, and nothing is pushed after it. With --gated the tip that a passing focused gate is recorded
-// for is taken as it stands, and only the rounds rebase it.
+// for is taken as it stands, and only the rounds rebase it. A task that lands more than once says which landing this is (check.Part):
+// an earlier one runs a shorter gate, and the last one a gate over the whole task.
 
 // command is the gate's word for a landing.
 export let command = "land"
@@ -19,6 +20,11 @@ let squashFlag = "--squash"
 let messageFileFlag = "--message-file="
 
 let dryRunFlag = "--dry-run"
+
+// earlierFlag is a landing of a task that lands again; completesFlag is a task's last landing, with the commits of the earlier ones.
+let earlierFlag = "--earlier"
+
+let completesFlag = "--completes="
 
 // defaultRounds is how many rounds a landing makes unless --rounds says otherwise: a round is lost only to another landing that pushed
 // between its rebase and its push.
@@ -37,16 +43,17 @@ type Options
 	export var dryRun as bool
 	// acceptRise is the reason that lands a rise of the self compile time that held.
 	export var acceptRise as Option with String
+	export var part as check.Part
 	// continued is the argument of the gate that a landing built to go on with it, whose other options are in the state it wrote.
 	export var continued as bool
 
 	// carried are the options that a landing hands to the gate that goes on with it.
-	static function carried(rounds Count, dryRun bool, acceptRise Option with String) returns Options
-		return Options{rounds: rounds, gated: false, squash: false, messageFile: "", dryRun: dryRun, acceptRise: acceptRise.clone(), continued: true}
+	static function carried(rounds Count, dryRun bool, acceptRise Option with String, part check.Part) returns Options
+		return Options{rounds: rounds, gated: false, squash: false, messageFile: "", dryRun: dryRun, acceptRise: acceptRise.clone(), part: part.clone(), continued: true}
 	end 'carried'
 
 	export static function parse(args StringArray) returns Options throws sys.Failure
-		var o = Options{rounds: defaultRounds, gated: false, squash: false, messageFile: "", dryRun: false, acceptRise: Option.none, continued: false}
+		var o = Options{rounds: defaultRounds, gated: false, squash: false, messageFile: "", dryRun: false, acceptRise: Option.none, part: check.Part.only, continued: false}
 		if args.contains(continuedFlag) 'continued'
 			if args.count() != 1 then throw sys.fail("land: {continuedFlag} takes no other argument: the gate that a landing builds is given it alone, and reads the rest from the state that the landing wrote")
 			o.continued = true
@@ -66,15 +73,28 @@ type Options
 				o.dryRun = true
 			end 'dry' else if a.startsWith(selfcompile.acceptRiseFlag) 'rise'
 				o.acceptRise = Option.some(try riseReason(a))
-			end 'rise' else if a.startsWith(check.skipFlag) 'skip'
+			end 'rise' else if a == earlierFlag 'earlier'
+				try o.takePart(check.Part.earlier)
+			end 'earlier' else if a.startsWith(completesFlag) 'completes'
+				try o.takePart(check.Part.last(try completedCommits(a)))
+			end 'completes' else if a.startsWith(check.skipFlag) 'skip'
 				throw sys.fail("land: {a}: a landing takes no {check.skipFlag}<step>: the step it left out would be proved nowhere before the push; run the focused gate whole on a host that runs every step and land from there")
 			end 'skip' else 'unknown'
-				throw sys.fail("land: no argument \"{a}\": it takes {roundsFlag}<n> {gatedFlag} {squashFlag} {messageFileFlag}<path> {dryRunFlag} {selfcompile.acceptRiseFlag}<reason>")
+				throw sys.fail("land: no argument \"{a}\": it takes {roundsFlag}<n> {gatedFlag} {squashFlag} {messageFileFlag}<path> {dryRunFlag} {selfcompile.acceptRiseFlag}<reason> {earlierFlag} {completesFlag}<commit>,...")
 			end 'unknown'
 		end 'args'
 		if o.squash != (o.messageFile != "") then throw sys.fail("land: {squashFlag} and {messageFileFlag} go together: the one commit that the branch is squashed to needs its message")
+		if o.acceptRise.isSome() and o.part.isEarlier() then throw sys.fail("land: {earlierFlag} takes no {selfcompile.acceptRiseFlag}<reason>: the self compile time is compared by the task's last landing")
 		return o
 	end 'parse'
+
+	function takePart(mutates self, consumes given check.Part) throws sys.Failure
+		match part 'part'
+			only then part = given
+			earlier or
+			last then throw sys.fail("land: a landing is an earlier one of its task ({earlierFlag}) or its last ({completesFlag}<commit>,...), said once")
+		end 'part'
+	end 'takePart'
 end 'Options'
 
 // riseReason is the reason that the argument gives an accepted rise of the self compile time, which ends a trailer of the commit
@@ -85,6 +105,15 @@ function riseReason(argument String) returns String throws sys.Failure
 	if reason.contains("\n") or reason.contains("\r") then throw sys.fail("land: {selfcompile.acceptRiseFlag}<reason> takes a reason of one line, as it goes into a trailer of the commit message")
 	return reason
 end 'riseReason'
+
+// completedCommits are the commits that the argument names, separated by commas.
+function completedCommits(argument String) returns StringArray throws sys.Failure
+	let commits = (try argument.cutPrefix(completesFlag) otherwise panic("the argument starts with its flag")).split(",")
+	for commit in commits 'commits'
+		if commit.trim() == "" then throw sys.fail("land: {completesFlag}<commit>,... needs the commit of each earlier landing of the task, separated by commas")
+	end 'commits'
+	return commits
+end 'completedCommits'
 
 // Script is what the checks of a test of the landing's own logic do: they pass every one but the check that failing names (focused,
 // the round's tier text of a recheck, regenerate), give figures for a second measurement, and have the focused gate write the
@@ -235,11 +264,24 @@ type Landing
 		branch = try repo.currentBranch()
 		if branch == "" then branch = "detached"
 		try push.fetch()
+		try self.requireLanded()
 		match carried.clone() 'carried'
 			some(moved) then try self.gateAndRounds(GateOver.moved(moved.paths(repo.dir)))
 			none then try self.landBranch()
 		end 'carried'
 	end 'run'
+
+	// requireLanded fails unless main holds each commit that the landing names as an earlier one of its task, and takes their full
+	// hashes.
+	function requireLanded(mutates self) throws sys.Failure
+		var landed = StringArray.create(0)
+		for named in opts.part.commits() 'commits'
+			let commit = try repo.landed(named)
+			if landed.contains(commit) then throw sys.fail("landing stopped: {completesFlag} names {check.shortRevision(commit)} twice")
+			landed.push(commit)
+		end 'commits'
+		if landed.count() > 0 then opts.part = check.Part.last(landed)
+	end 'requireLanded'
 
 	// landBranch is a landing from its start: the branch is squashed where that is asked for, rebased and gated.
 	function landBranch(mutates self) throws sys.Failure
@@ -294,7 +336,7 @@ type Landing
 			try self.commitRegenerated("the focused gate")
 			try self.markGated()
 		end 'gate'
-		if not compared then try self.compareSelfCompile(proved)
+		if not compared and not opts.part.isEarlier() then try self.compareSelfCompile(proved)
 		let pushed = try self.inRounds(subject)
 		if pushed then self.finish(subject)
 	end 'gateAndRounds'
@@ -307,15 +349,16 @@ type Landing
 		compared = true
 	end 'compareSelfCompile'
 
-	// acceptedRise compares the figure of the proved tree with the one under the branch's merge base, for a change whose gate builds
+	// acceptedRise compares the figure of the proved tree with the one under the commit that the task was begun on, for a change whose gate builds
 	// the compiler by itself, and gives whether a rise held that the command line's reason accepts. One that held with no reason
 	// fails.
 	function acceptedRise(mutates self, proved String) returns bool throws sys.Failure
-		let mergeBase = try repo.mergeBase()
-		if not check.callsForChain(repo.dir, changed: try repo.changedPaths(mergeBase, to: head)) then return false
+		let own = try repo.mergeBase()
+		if not check.callsForChain(repo.dir, changed: try opts.part.paths(repo.dir, own: try repo.changedPaths(own, to: head))) then return false
+		let base = try opts.part.base(repo.dir, mergeBase: own)
 		let setup = try compilers.selfCompileSetup(repo.dir)
 		match try selfcompile.figureOf(repo.dir, tree: proved, setup: setup) 'figure'
-			some(sample) then return try self.judged(sample, base: try selfcompile.baseOf(repo.dir, mergeBase: mergeBase, setup: setup), mergeBase: mergeBase)
+			some(sample) then return try self.judged(sample, base: try selfcompile.baseOf(repo.dir, mergeBase: base, setup: setup), mergeBase: base)
 			none then self.say("self compile: no figure is recorded of the tip's tree {check.shortRevision(proved)}, so nothing is compared")
 		end 'figure'
 		return false
@@ -396,10 +439,16 @@ type Landing
 			none gives false
 		end 'gated'
 		if known then return
-		if not try check.passedRecorded(repo.dir, key: key) then throw sys.fail("landing stopped: no passing focused gate is recorded for {key.text()}, the tip's merge base with {mainName}: run `gate check --focused` on this tip, or land without {gatedFlag}")
+		if not try check.passedRecorded(repo.dir, key: key) then throw sys.fail("landing stopped: no passing focused gate is recorded for {key.text()}, the tip's merge base with {mainName}: {self.waysToRecord()}land without {gatedFlag}")
 		print("The focused gate is not run again: a passing one is recorded for the tip's {key.text()}\n")
 		gated = Option.some(key)
 	end 'requireGated'
+
+	// waysToRecord is how a pass that the landing would take is recorded without landing: none for a task's last landing, whose gate
+	// alone holds the whole task.
+	function waysToRecord() returns String
+		return "run `gate check --focused` on this tip, or " if opts.part.commits().count() == 0 else ""
+	end 'waysToRecord'
 
 	// markGated takes the tip as gated: one the landing's own focused gate passed on, with what that wrote again put in, or one rebased
 	// over what no check reads.
@@ -408,7 +457,7 @@ type Landing
 	end 'markGated'
 
 	function headKey() returns check.GateKey throws sys.Failure
-		return try check.GateKey.ofHead(repo.dir, since: try repo.mergeBase())
+		return try check.GateKey.ofHead(repo.dir, since: try repo.mergeBase(), landed: opts.part.commits())
 	end 'headKey'
 
 	// inRounds makes rounds, at most --rounds of them, and gives whether one of this landing's pushed: false for a dry run and for
@@ -491,7 +540,7 @@ type Landing
 	function finish(mutates self, subject String)
 		let sha = self.pushedName()
 		print("{self.landingTime()}\n")
-		let line = landedLine(subject, tipName: sha, gate: times.landingText(), tier: tier)
+		let line = landedLine(subject, tipName: sha, part: opts.part, gate: times.landingText(), tier: tier)
 		print("{line}\n")
 		landedText = Option.some(line)
 	end 'finish'
@@ -752,13 +801,13 @@ type Landing
 		// The landing's own merge base, which its record is keyed by: the gate's default reads origin/main, which other worktrees move.
 		var since = try repo.mergeBase()
 		let held = try self.underMachine()
-		var run = try over.run(repo.dir, since: since, table: table) otherwise (error) 'unchanged'
+		var run = try over.run(repo.dir, part: opts.part, since: since, table: table) otherwise (error) 'unchanged'
 			held.release()
 			throw error
 		end 'unchanged'
 		// The gate built from moved sources runs again only the steps whose inputs it cannot show the same.
 		run.passes.reuses = carried.isSome()
-		let before = try check.cleanKey(repo.dir, since: since) otherwise (error) 'unkeyed'
+		let before = try check.cleanKey(repo.dir, since: since, landed: opts.part.commits()) otherwise (error) 'unkeyed'
 			held.release()
 			throw error
 		end 'unkeyed'
@@ -767,13 +816,20 @@ type Landing
 			throw error
 		end 'unplanned'
 		let ranVerdict = self.ranSteps(run, steps: steps)
-		let verdict = check.failureRecorded(repo.dir, before: before, since: since, skipped: Option.none, verdict: ranVerdict)
+		let verdict = self.recorded(ranVerdict, before: before, since: since)
 		held.release()
 		match verdict 'verdict'
 			passed then break
 			failed(why) then throw sys.fail(why)
 		end 'verdict'
 	end 'focusedGate'
+
+	// recorded records how the focused gate ended and gives its verdict. A pass of an earlier landing's gate is none that `--gated`
+	// may stand on.
+	function recorded(consumes verdict sys.StepVerdict, before Option with check.GateKey, since String) returns sys.StepVerdict
+		if opts.part.isEarlier() and verdict.isPassed() then return verdict
+		return check.failureRecorded(repo.dir, before: before, since: since, skipped: Option.none, verdict: verdict)
+	end 'recorded'
 
 	// ranSteps runs the steps, each timed, and gives their verdict. A conflict with main ends them as a failed step does.
 	function ranSteps(mutates self, mutates run check.Focused, steps check.Candidates) returns sys.StepVerdict
@@ -814,7 +870,7 @@ type Landing
 	// The landing can run the generators before the focused gate. Check the needs of both before running either.
 	function checkedGeneration(over GateOver, table hosts.Targets) throws sys.Failure
 		var since = try repo.mergeBase()
-		var run = try over.run(repo.dir, since: since, table: table)
+		var run = try over.run(repo.dir, part: opts.part, since: since, table: table)
 		try check.beforeGeneration(run, since: since)
 		try programs.generate(repo.dir, table: table)
 	end 'checkedGeneration'
@@ -870,19 +926,20 @@ union GateOver
 		end 'over'
 	end 'named'
 
-	// run is the focused gate over the paths, since the revision: the landing's merge base with main.
-	function run(root String, mutates since String, table hosts.Targets) returns check.Focused throws sys.Failure
+	// run is the focused gate of the task's landing over the paths, since the revision: the landing's merge base with main.
+	function run(root String, part check.Part, mutates since String, table hosts.Targets) returns check.Focused throws sys.Failure
 		return match self 'over'
-			branch gives try check.changedRun(root, rebased: StringArray.create(0), since: since, table: table)
-			moved(paths) gives try check.changedRun(root, rebased: paths.generatorPaths, since: since, table: table)
-			rebase(paths) gives try check.rebasedRun(root, r: paths, since: since, table: table)
+			branch gives try check.changedRun(root, rebased: StringArray.create(0), part: part, since: since, table: table)
+			moved(paths) gives try check.changedRun(root, rebased: paths.generatorPaths, part: part, since: since, table: table)
+			rebase(paths) gives try check.rebasedRun(root, r: paths, part: part, since: since, table: table)
 		end 'over'
 	end 'run'
 end 'GateOver'
 
 // landedLine is the line that ends a landing that pushed.
-function landedLine(subject String, tipName String, gate String, tier Tier) returns String
-	return "Landed: {subject} at {tipName} (gate {gate}; tier {tier.name()})"
+function landedLine(subject String, tipName String, part check.Part, gate String, tier Tier) returns String
+	let which = "an earlier landing of its task; " if part.isEarlier() else ""
+	return "Landed: {subject} at {tipName} ({which}gate {gate}; tier {tier.name()})"
 end 'landedLine'
 
 // settled is `gate settled`: it fails where git is in the middle of something in the checkout at root, whose HEAD may then hold a

@@ -153,19 +153,25 @@ export type Selection
 		return s
 	end 'of'
 
-	// make is the selection of the paths changed since the revision, on the host.
-	export static function make(root String, changed StringArray, since String) returns Selection throws sys.Failure
+	// make is the selection of the paths changed since the revision, or by the landed commits, on the host.
+	export static function make(root String, changed StringArray, since String, landed StringArray) returns Selection throws sys.Failure
 		var before = ""
 		var after = ""
 		if changed.contains(passedListPath) 'rows'
-			before = match try listAt(root, revision: since) 'before'
-				some(text) gives text.clone()
-				none gives ""
-			end 'before'
+			before = try listAt(root, revision: since)
 			after = try sys.readText(sys.inRoot(root, path: passedListPath)) otherwise ""
 		end 'rows'
-		return try Selection.of(root, changed: changed, host: hosts.target(), passedBefore: before, passedAfter: after)
+		var s = try Selection.of(root, changed: changed, host: hosts.target(), passedBefore: before, passedAfter: after)
+		for commit in landed 'landed'
+			try s.addRows(try listAt(root, revision: parentOf(commit)), after: try listAt(root, revision: commit))
+		end 'landed'
+		return s
 	end 'make'
+
+	// addRows adds the spec files of the rows that differ between two texts of the list of passes.
+	function addRows(mutates self, before String, after String) throws sys.Failure
+		specFiles.append(try changedRowFiles(before, after: after, selected: specFiles))
+	end 'addRows'
 
 	// add adds the cases of the path's kind.
 	function add(mutates self, path String, passedBefore String, passedAfter String) throws sys.Failure
@@ -176,7 +182,7 @@ export type Selection
 			benchmark then once(benchmarks, path: path)
 			testFile then once(testFiles, path: path)
 			specFile then once(specFiles, path: try path.cutPrefix(specsPrefix) otherwise panic("gate: a spec file starts with its directory"))
-			passedRows then specFiles.append(try changedRowFiles(passedBefore, after: passedAfter, selected: specFiles))
+			passedRows then try self.addRows(passedBefore, after: passedAfter)
 			libraryTest or
 			noCase then return
 		end 'kind'
@@ -269,11 +275,11 @@ function rowTexts(rows passedrows.Rows) returns RowTexts
 	return out
 end 'rowTexts'
 
-// listAt is the list of passes at the revision, or none where it has none.
-function listAt(root String, revision String) returns Option with String throws sys.Failure
+// listAt is the list of passes at the revision, empty where it has none.
+function listAt(root String, revision String) returns String throws sys.Failure
 	var args = suites.words("show")
 	args.push("{revision}:{passedListPath}")
 	let out = try sys.ran(root, env: sys.noEnvironment(), name: "git", args: args)
-	if not out.succeeded then return Option.none
-	return Option.some(out.standardOutput.clone())
+	if not out.succeeded then return ""
+	return out.standardOutput.clone()
 end 'listAt'

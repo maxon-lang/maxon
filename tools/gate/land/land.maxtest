@@ -56,6 +56,13 @@ function parses(args StringArray) returns bool
 	return true
 end 'parses'
 
+// expectNoneParses holds a landing to refusing each command line, whose arguments are separated by spaces.
+function expectNoneParses(lines StringArray)
+	for line in lines 'lines'
+		if parses(line.splitOn()) then panic("{line} is taken")
+	end 'lines'
+end 'expectNoneParses'
+
 test 'the arguments of a landing are read, its rounds are five unless said, and a squash needs its message'
 	var args = StringArray.create(0)
 	args.append(["--rounds=2", "--gated"])
@@ -65,9 +72,7 @@ test 'the arguments of a landing are read, its rounds are five unless said, and 
 	if plain.rounds != 5 or plain.gated then panic("the rounds are {plain.rounds} unless said")
 	if parses(["--squash"]) then panic("a squash without its message is taken")
 	if parses(["--rounds=0"]) then panic("no rounds are taken")
-	for gone in ["--who=local", "--wait=5m", "--time-row"] 'gone'
-		if parses([gone.clone()]) then panic("{gone} is taken")
-	end 'gone'
+	expectNoneParses(["--who=local", "--wait=5m", "--time-row"])
 end 'the arguments of a landing are read, its rounds are five unless said, and a squash needs its message'
 
 test 'the rows of two sides of a table are united, each where it was'
@@ -125,10 +130,12 @@ test 'a lane\'s row changed on both sides is merged by hand'
 end 'a lane\'s row changed on both sides is merged by hand'
 
 test 'the Landed line names the commit, the gate time and the tier'
-	let none = landedLine("s", tipName: "abc", gate: "1m", tier: Tier.none)
+	let none = landedLine("s", tipName: "abc", part: check.Part.only, gate: "1m", tier: Tier.none)
 	if none != "Landed: s at abc (gate 1m; tier none)" then panic("the Landed line is \"{none}\"")
-	let rebased = landedLine("s", tipName: "abc", gate: "1m", tier: Tier.rebased)
+	let rebased = landedLine("s", tipName: "abc", part: check.Part.last(["def"]), gate: "1m", tier: Tier.rebased)
 	if rebased != "Landed: s at abc (gate 1m; tier rebased)" then panic("the Landed line is \"{rebased}\"")
+	let earlier = landedLine("s", tipName: "abc", part: check.Part.earlier, gate: "1m", tier: Tier.none)
+	if earlier != "Landed: s at abc (an earlier landing of its task; gate 1m; tier none)" then panic("the Landed line is \"{earlier}\"")
 end 'the Landed line names the commit, the gate time and the tier'
 
 test 'a landing takes no skipped step, and says why'
@@ -149,23 +156,31 @@ test 'the reason of an accepted rise is read, and an empty one or one of more th
 	end 'bad'
 end 'the reason of an accepted rise is read, and an empty one or one of more than a line is refused'
 
+test 'a landing is an earlier one of its task, its last or its only one'
+	let earlier = try Options.parse(["--earlier", "--gated"]) otherwise panic("--earlier is refused")
+	if not earlier.part.isEarlier() then panic("--earlier is misread")
+	let last = try Options.parse(["--completes=abc,def", "--accept-rise=it costs this"]) otherwise panic("--completes is refused")
+	if last.part.commits().joined(separator: " ") != "abc def" then panic("the commits are misread")
+	let plain = try Options.parse(StringArray.create(0)) otherwise panic("no arguments refused")
+	if plain.part.name() != "only" then panic("a landing with no flag is {plain.part.name()}")
+	expectNoneParses(["--completes=", "--completes=a,,b", "--earlier --completes=a", "--completes=a --completes=b", "--earlier --earlier", "--earlier --accept-rise=r"])
+end 'a landing is an earlier one of its task, its last or its only one'
+
 test 'land takes --continued alone'
 	let o = try Options.parse(["--continued"]) otherwise panic("--continued is refused")
 	if not o.continued or o.gated then panic("--continued is misread")
 	let plain = try Options.parse(StringArray.create(0)) otherwise panic("no arguments refused")
 	if plain.continued then panic("a landing with no flag goes on with another")
-	for other in ["--continued --dry-run", "--dry-run --continued", "--continued --continued"] 'with'
-		if parses(other.splitOn()) then panic("{other} is taken")
-	end 'with'
+	expectNoneParses(["--continued --dry-run", "--dry-run --continued", "--continued --continued"])
 end 'land takes --continued alone'
 
 // writtenState is the state of a landing with a path that holds a space and one that holds a newline.
-function writtenState(acceptRise Option with String) returns Continuation
+function writtenState(acceptRise Option with String, part check.Part = check.Part.only) returns Continuation
 	let moved = MovedGate.of(["maxon-bin/é b.maxon", "docs/two\nlines.md"], over: ["tools/gate/x.maxon"], resolved: StringArray.create(0))
 	var steps = suites.StepTimeList.create(0)
 	steps.push(suites.StepTime.of("corpus cases", lane: "", phase: "checks", span: 1234567890))
 	steps.push(suites.StepTime.of("layout", lane: "a lane", phase: "", span: 0))
-	return Continuation.make("0123456789abcdef", moved: moved, round: 3, opts: Options.carried(7, dryRun: true, acceptRise: acceptRise), compared: true, tier: Tier.rebased, waited: 5, wall: 9000000000, steps: steps)
+	return Continuation.make("0123456789abcdef", moved: moved, round: 3, opts: Options.carried(7, dryRun: true, acceptRise: acceptRise, part: part), compared: true, tier: Tier.rebased, waited: 5, wall: 9000000000, steps: steps)
 end 'writtenState'
 
 function expectRefusedState(text String, saying String)
@@ -194,6 +209,10 @@ test 'the continuation of a landing reads back what it was written with'
 		if read.steps.count() != 2 then panic("the steps are {read.steps.count()}")
 		if read.text() != text then panic("the state is not written back as it was")
 	end 'rise'
+	for part in [check.Part.only, check.Part.earlier, check.Part.last(["abc", "def"])] 'parts'
+		let read = try Continuation.parse(writtenState(none, part: part).text()) otherwise panic("the state of {part.name()} is refused")
+		if read.opts.part.name() != part.name() or read.opts.part.commits().joined(separator: " ") != part.commits().joined(separator: " ") then panic("the part {part.name()} is misread")
+	end 'parts'
 	let text = writtenState(none).text()
 	expectRefusedState("", saying: "not ended")
 	expectRefusedState("another\0", saying: "does not start with")

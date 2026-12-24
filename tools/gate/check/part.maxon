@@ -1,0 +1,72 @@
+// Part is which of its task's landings a gate is for, which says what the gate holds. A task that lands more than once lands each part
+// but the last with the least that keeps main usable, and the last one holds the whole task.
+export union Part
+	// only is the one landing of its task, or a gate that is no landing's: it holds the branch.
+	only
+	// earlier holds that the compiler builds itself and that the cases that the branch changes pass.
+	earlier
+	// last holds the branch and the commits of the task's earlier landings, by their hashes on main.
+	last(commits StringArray)
+
+	// named is the part of the name (name) with the commits.
+	export static function named(name String, commits StringArray) returns Part throws sys.Failure
+		if name == "last" and commits.count() > 0 then return Part.last(commits.clone())
+		if commits.count() == 0 'alone'
+			if name == "only" then return Part.only
+			if name == "earlier" then return Part.earlier
+		end 'alone'
+		throw sys.fail("\"{name}\" with {commits.count()} commits is no part of a task")
+	end 'named'
+
+	export function name() returns String
+		return match self 'part'
+			only gives "only"
+			earlier gives "earlier"
+			last(_) gives "last"
+		end 'part'
+	end 'name'
+
+	export function isEarlier() returns bool
+		return match self 'part'
+			earlier gives true
+			only or
+			last gives false
+		end 'part'
+	end 'isEarlier'
+
+	// commits are those of the task's earlier landings that the gate holds too.
+	export function commits() returns StringArray
+		return match self 'part'
+			last(commits) gives commits.clone()
+			only or
+			earlier gives StringArray.create(0)
+		end 'part'
+	end 'commits'
+
+	// paths are what the gate is over, sorted: the branch's own and those that the task's earlier landings changed, each commit against
+	// its parent, so that what other work changed between them is not among them.
+	export function paths(root String, own StringArray) returns StringArray throws sys.Failure
+		var paths = own.clone()
+		for commit in self.commits() 'commits'
+			for path in sys.nulRecords(try differing(root, revisions: [parentOf(commit), commit.clone()])) 'landed'
+				once(paths, path: path)
+			end 'landed'
+		end 'commits'
+		paths.sort()
+		return paths
+	end 'paths'
+
+	// base is the commit that the task was begun on: the parent of its first landing's commit, which every later one descends from, or
+	// mergeBase, the branch's own, where no earlier landing is named.
+	export function base(root String, mergeBase String) returns String throws sys.Failure
+		let commits = self.commits()
+		if commits.count() == 0 then return mergeBase.clone()
+		var args = ["merge-base", "--octopus"]
+		args.append(commits)
+		return try sys.gitOutput(root, args: ["rev-parse", "--verify", parentOf(try sys.gitOutput(root, args: args))])
+	end 'base'
+end 'Part'
+
+function parentOf(commit String) returns String
+	return "{commit}^"
+end 'parentOf'

@@ -250,8 +250,8 @@ end 'branch'
 
 // recordGate records how a focused gate ended on the tip of the work checkout, its paths changed since the revision, as
 // `gate check --focused` records it.
-function recordGate(r Repos, since String, passed bool)
-	let before = try check.cleanKey(r.work.dir, since: since) otherwise (error) 'unkeyed'
+function recordGate(r Repos, since String, passed bool, part check.Part = check.Part.only)
+	let before = try check.cleanKey(r.work.dir, since: since, landed: part.commits()) otherwise (error) 'unkeyed'
 		panic("no key of the tip: {error.text()}")
 	end 'unkeyed'
 	try check.recordVerdict(r.work.dir, before: before, since: since, passed: passed) otherwise (error) 'unrecorded'
@@ -262,7 +262,7 @@ end 'recordGate'
 // recordSkipping ends a focused gate that passed on the tip of the work checkout with a step skipped, as `gate check --focused
 // --skip=<step>` ends it.
 function recordSkipping(r Repos, since String)
-	let before = try check.cleanKey(r.work.dir, since: since) otherwise (error) 'unkeyed'
+	let before = try check.cleanKey(r.work.dir, since: since, landed: StringArray.create(0)) otherwise (error) 'unkeyed'
 		panic("no key of the tip: {error.text()}")
 	end 'unkeyed'
 	let verdict = check.failureRecorded(r.work.dir, before: before, since: since, skipped: Option.some("driver tasks"), verdict: sys.StepVerdict.passed)
@@ -1638,6 +1638,58 @@ test 'a change that calls for no build of the compiler by itself is not compared
 		r.remove()
 	end 'flags'
 end 'a change that calls for no build of the compiler by itself is not compared, and only a reason is spoken of'
+
+// partLanding is a landing of the work checkout for the part of its task, whose second measurement would hold a rise.
+function partLanding(r Repos, part check.Part) returns Landing
+	var o = options(false)
+	o.part = part.clone()
+	return timedLanding(r, o: o, figures: heldAgain(), writes: StringArray.create(0))
+end 'partLanding'
+
+test 'an earlier landing compares no self compile time and says what it is'
+	let r = timedBranch(6000, tip: 7500)
+	var l = partLanding(r, part: check.Part.earlier)
+	expectLands(r, l: l, ran: "focused")
+	expectLines(l, want: StringArray.create(0))
+	let line = match l.landedText 'landed'
+		some(text) gives text.clone()
+		none gives "none"
+	end 'landed'
+	if not line.contains("(an earlier landing of its task; gate ") then panic("the Landed line is \"{line}\"")
+	r.remove()
+end 'an earlier landing compares no self compile time and says what it is'
+
+test 'the last landing of a task compares with the build before the first, though its own branch changes no compiler'
+	let r = timedBranch(6000, tip: 7500)
+	let start = shortOf(r, revision: "origin/main")
+	var first = partLanding(r, part: check.Part.earlier)
+	expectLands(r, l: first, ran: "focused")
+	let landed = tipOf(r.work)
+	commitFile(r.work, path: "docs/a.md", text: "a\n", message: "the last")
+	recordFigure(r, repo: r.work, revision: "HEAD", millis: 7500)
+	let whole = check.Part.last([landed])
+	var last = partLanding(r, part: whole)
+	expectStops(r, l: last, saying: heldLine(start))
+	// The gate of the whole task is recorded for it alone: the rise is still held to it, and no landing of the branch alone takes the pass.
+	recordGate(r, since: mergeBaseOf(r), passed: true, part: whole)
+	var o = options(true)
+	var branchAlone = timedLanding(r, o: o, figures: heldAgain(), writes: StringArray.create(0))
+	expectStops(r, l: branchAlone, saying: "no passing focused gate is recorded")
+	o.part = whole.clone()
+	var again = timedLanding(r, o: o, figures: heldAgain(), writes: StringArray.create(0))
+	expectStops(r, l: again, saying: heldLine(start))
+	o.acceptRise = Option.some("the task costs it")
+	var accepted = timedLanding(r, o: o, figures: heldAgain(), writes: StringArray.create(0))
+	expectLands(r, l: accepted, ran: "")
+	r.remove()
+end 'the last landing of a task compares with the build before the first, though its own branch changes no compiler'
+
+test 'a commit that main does not hold is no earlier landing'
+	let r = branch()
+	var l = partLanding(r, part: check.Part.last(["HEAD"]))
+	expectStops(r, l: l, saying: "does not hold HEAD")
+	r.remove()
+end 'a commit that main does not hold is no earlier landing'
 
 test 'the comparison\'s base is the main the branch was rebased onto'
 	let r = branch()

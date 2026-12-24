@@ -646,7 +646,7 @@ spec steps, the corpus of each other target and the corpus run on `wasm32-wasi`)
 (`ciJobs` in `tools/gate/suites/cilanes.maxon`: main and each item of `gate-parts` of every `gate` row, `--host-only` where the row says
 so, and the same of the `cross-built-compiler` row, which runs `gate suites`), so a change of the table cannot leave one to no lane; `site pages` and
 `extension types`, which only the focused gate has, CI runs in the site's workflow and the extension's end-to-end suite. Always, on every
-landing and in every round of one: the compiler through C1, `layout` and `single-line ifs` over the changed files, and the case steps.
+landing and in every round of one, but an earlier landing of a task (below): the compiler through C1, `layout` and `single-line ifs` over the changed files, and the case steps.
 
 `layout` is `fmt --check .` and `single-line ifs` is `rewrite --single-line-if --check` of those of `maxon-bin`, `runtime` and `stdlib` that
 hold a changed file, each run in a scratch tree that holds only the changed files that are still there, at their own paths, with the
@@ -771,7 +771,7 @@ and that it is no full pass: it records nothing and takes away the record of its
 only for a worker that hands its branch to a host that runs every step to land.
 
 
-`land` (`.\tools\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>] [--accept-rise=<reason>]`)
+`land` (`.\tools\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>] [--accept-rise=<reason>] [--earlier | --completes=<commit>,...]`)
 lands the checked-out branch on `main` for agents on several machines (and the cloud agent) that all push there, so that a tip is never pushed on a main it
 was not checked against. A checkout that git is in the middle of something in is refused at once, before any fetch or check and without the machine's lock, since its branch may hold only a part of its commits: a rebase (of either back end), `git am`, a merge, a cherry-pick or a revert (between the commits of a sequence too), a bisect, or unmerged paths, the failure naming which and the command that ends it (`Repo.unsettled`, `tools/gate/land/git.maxon`; git is asked for each, so a worktree is read as its own). In order: **(a)** without `--gated`, a fetch, `--squash` if asked, a rebase onto `origin/main` where the branch lacks a part of it (a conflict that no tool merges stops the landing before any step, the checkout untouched (**A conflict with main**, below), and so does a rebase, a round's too, that leaves the branch no commit that main lacks, since main holds its changes already; the generated files are written again and put into the tip's commit when the rebase calls for it, as a round's recheck does, or, with no rebase to make, when the branch itself changed a generator, a file one reads or a generated file) and one focused gate over the whole branch on that tip, through the code of `check --focused` (`--gated` takes the tip as it stands, with no rebase and no gate here, only for a tip whose tree has a passing focused gate recorded with the tip's merge base with `origin/main` (above), and otherwise stops, saying that no passing focused gate is recorded for the tree and the merge base it names, and that `check --focused` on this tip, or a landing without `--gated`, goes on. The record is keyed by the tree, so `--squash` keeps it, and every push to main, of any round, first holds the tip to one that this landing gated, that a tier calling for no check rebased over rows of the self compile times, or that has such a record); then the one comparison of the self compile time (below); then at most `--rounds` rounds (default 5), each of which does **(b)** a fetch and, where the branch lacks a part of `origin/main`, a
 rebase onto it, and when main gained more than rows of the self compile times since the tip was last checked, the focused gate again on the rebased tip, over what the rebase calls for (the tier, below); **(c)** holds the tip to a gated one (above) and pushes, `git push origin HEAD:main`, never forced, so only a fast-forward. **The push is the one point that decides which landing goes first**: origin refuses it unless main is still the commit that (b) rebased onto, so landings of several machines that race are serialised by it. A push that git says failed is decided by main as a fetch then finds it: main is the tip when origin took the push although git did not hear it (a hook or the network past git's deadline), and the landing goes on as pushed; main is no longer in the tip's history when main moved, which ends the round, origin's refusal printed on a line of its own, and the next round starts at (b); main still in the tip's history is a refusal with main unmoved (a hook, a protected branch, a rejected ref), which ends the landing at once, naming it. A refusal for another reason that coincides with a move of main takes another round, as any move does, within the bound of `--rounds`. When the rounds run out, nothing is pushed and the landing ends with exit 1 and `landing stopped: main moved before the push in each of <n> rounds: land again`, followed by ` with --gated` exactly when the tip's pass is recorded (a landing without `--gated` gates the branch again). Each round prints a line, `Round <n> of <rounds>: tier <x>; recheck <t>; <pushed | dry run | main moved before the push, another round | stopped>` (or `the gate's sources moved: the gate built from them makes this round again`, below), `<x>` being `none` or `rebased` and what its recheck runs over (the tier, below), said by a round that stops after its rebase too, and just before `Landed:` a line, `Landing time: <work> working, <wait> waiting for this machine's lock, from start to push <wall>`.
@@ -789,12 +789,28 @@ are the follow's to write (below), and a landing writes none. A tip that cannot 
 `--dry-run` compares the self compile time, runs the first round up to the push and stops there, pushing nothing to main. A relative path of the arguments is relative to the directory the command was started
 in. The machine's lock of the heavy commands (`tools/gate/sys/machinelock.maxon`) is held only while a step runs.
 
+**A task that lands more than once** says which landing this is (`check.Part`, `tools/gate/check/part.maxon`), and only the last one
+is gated in full. `--earlier` is a landing of a task that lands again: its focused gate, and the recheck of its rounds, run the
+compiler through C1, which builds the compiler from its own sources, and what runs the cases that the branch changes: the case steps,
+`stdlib's tests` for a changed file of tests of the library and `debug info` for a changed program of that step. It runs neither `layout`
+nor `single-line ifs`, and the plan names every other step that a rule covers as left to the task's last landing. It compares no self compile time
+(so it refuses `--accept-rise=`), its pass is recorded as none that `--gated` may stand on, and its line reads
+`Landed: <subject> at <sha> (an earlier landing of its task; gate <total>, ...)`. `--completes=<commit>,...` is the last landing, with
+every commit that the task's earlier landings put on `main`, in any order: a commit that `origin/main` does not hold stops it. Its
+focused gate is over the paths that the branch changes and those that each named commit changed against its parent, rows of
+`specs/passed.txt` included, so a path that only other work changed in between is not among them; the rounds recheck what a
+rebase calls for of the branch's own paths. The self compile time and the duplication ledger's causes are compared with the parent of
+the first of those commits. Its pass is recorded with those commits too, so with `--gated` it takes the pass of an earlier
+try of the same landing (one that ran out of rounds, or that stopped at the self compile time) and none of `check --focused`, which holds
+the branch alone, and a landing without the flag does not take its pass. The gate that a landing builds from moved sources keeps
+either flag. A task that lands once takes neither.
+
 **A landing compares the self compile time** ("The self compile time", above) once, after (a) and before the first round, so that a
 rebase in a round changes none of its figures. It compares only a change whose focused gate runs `compiler reproduces
 itself`, by that step's own rule, and says nothing of any other. The tip's figure is the one recorded of the tree that (a), or the
 record that `--gated` takes, proved. The base's is that of the newest ancestor of the tip's merge base with `origin/main`, the merge
 base itself among them, that has an unthrottled row of this seed, target and machine: the merge base is the main that (a) rebased onto, and with
-`--gated` the recorded tip's. The landing prints
+`--gated` the recorded tip's (a task's last landing takes the parent of its first landing's commit in the merge base's place). The landing prints
 `self compile: base <ms> ms (<commit>), tip <ms> ms, <difference> ms (<percent>%)`, or that no base is recorded, or that no figure is
 recorded of the tip's tree, and goes on. A rise of more than 20% over the base is not yet a verdict: under the machine's lock both
 sides are built again, the merge base itself in a temporary worktree and the tip in its checkout, the two timed builds back to back,
@@ -939,7 +955,7 @@ takes a fraction of `gate scale`'s time: the jobs are partitioned over four lane
   The generated files are written again (`gate generate`) and put into the tip's commit when a tool resolved a conflict or a side
   changed a generator (`Rebased.regenerates`); then the focused gate runs on the rebased tip over that set alone, and `generators`
   when a side changed a generator. A **disjoint** rebase, which shares no path and changes no generator, so runs the steps that always
-  run and no other: the compiler through C1, `layout`, `single-line ifs` and the case steps, which run no case. **Documentation** in that
+  run and no other: the compiler through C1, `layout`, `single-line ifs` (neither of the two for an earlier landing of a task) and the case steps, which run no case. **Documentation** in that
   set (a `.md` file outside `specs/` and `tests/`, or `maxon-bin/driver/releases_gen.maxon`, whose first line says it is written from
   the release notes and which holds their text alone) is read by the checks of documents, `site pages` and `samples`: no test, lint
   or proof runs for it, and `generators` holds what is written from the merged notes. A generated file of code or tables of the
@@ -964,7 +980,7 @@ takes a fraction of `gate scale`'s time: the jobs are partitioned over four lane
   cannot read, naming the file. `bin/gate` stays as the launchers built it.
 
   The built gate gates the rebased tip itself, `--gated` or not, and then makes the rounds that are left, the one in progress
-  again. It keeps `--dry-run`, `--rounds`, `--accept-rise`, the tier, the times and the clock (the build counts as work, the
+  again. It keeps `--dry-run`, `--rounds`, `--accept-rise`, `--earlier` or `--completes`, the tier, the times and the clock (the build counts as work, the
   wait for the machine's lock as waiting), squashes nothing again, and compares the self compile time only if the landing had
   not. A gate that does not build stops the landing with its error, the branch rebased, the generated files committed and
   nothing pushed. A built gate whose own round moves the gate's sources again stops with `the gate's sources moved again at

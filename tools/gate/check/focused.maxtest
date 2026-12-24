@@ -589,7 +589,7 @@ end 'a rebase calls for the paths both sides change and a generator change of ei
 // focusedRebased is the focused gate of a tip whose rebase calls for r.
 function focusedRebased(r Rebased) returns Focused
 	var since = "HEAD"
-	return try rebasedRun(repositoryRoot, r: r, since: since, table: hosts.fixtureTargets()) otherwise (error) 'refused'
+	return try rebasedRun(repositoryRoot, r: r, part: Part.only, since: since, table: hosts.fixtureTargets()) otherwise (error) 'refused'
 		panic("no focused gate of the rebase: {error.text()}")
 	end 'refused'
 end 'focusedRebased'
@@ -691,6 +691,90 @@ test 'the focused gate on a rebased tip runs over the paths its rebase calls for
 	let overlap = chosenRebased(rebasedPaths(repositoryRoot, own: changedOf("tools/gate/check/check.maxon docs/COMPILER.md"), over: changedOf("tools/gate/check/check.maxon"), resolved: StringArray.create(0)))
 	if not overlap.contains("lint tools/gate") or overlap.contains(suites.samplesStep) then panic("a rebase that both sides change in the gate chose {overlap}")
 end 'the focused gate on a rebased tip runs over the paths its rebase calls for'
+
+// stepsOfPart are the names of the steps that a landing of the part runs for its branch's change since the revision, in the
+// repository at root, and its cases.
+function stepsOfPart(root String, part Part, since String) returns (String, String)
+	var from = since.clone()
+	let run = try changedRun(root, rebased: StringArray.create(0), part: part, since: from, table: hosts.fixtureTargets()) otherwise (error) 'refused'
+		panic("no focused gate: {error.text()}")
+	end 'refused'
+	return (plannedNames(run).joined(separator: ", "), run.selection.lines().joined(separator: "; "))
+end 'stepsOfPart'
+
+function gitAt(root String, args StringArray) returns String
+	return try sys.gitOutput(root, args: args) otherwise (error) 'failed'
+		panic("git: {error.text()}")
+	end 'failed'
+end 'gitAt'
+
+function put(root String, path String, text String)
+	let at = sys.inRoot(root, path: path)
+	try sys.makeDirectories(try sys.directoryOf(at) otherwise panic("no directory")) otherwise panic("no directory")
+	try sys.writeText(at, text: text) otherwise panic("cannot write {path}")
+end 'put'
+
+// committed commits every file of the repository at root as it is, and gives the commit.
+function committed(root String) returns String
+	_ = gitAt(root, args: ["add", "-A"])
+	_ = gitAt(root, args: ["-c", "user.name=t", "-c", "user.email=t@test.invalid", "commit", "--quiet", "-m", "one"])
+	return gitAt(root, args: ["rev-parse", "HEAD"])
+end 'committed'
+
+let landedSteps = "compiler through C1, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets"
+
+// The task's first landing changes a source, a program and the row of a spec file that it leaves alone, another task's then changes a
+// program and a row, and the branch changes a document and a program of its own.
+test 'an earlier landing builds the compiler and runs its own cases, and the last one holds the whole task and no other work'
+	let root = try sys.temporaryDirectory("maxon-part-") otherwise panic("no directory")
+	_ = gitAt(root, args: ["init", "--quiet"])
+	put(root, path: "specs/passed.txt", text: "abs.md: abs.float\n")
+	let start = committed(root)
+	put(root, path: "maxon-bin/a.maxon", text: "a\n")
+	put(root, path: "tests/run/first.maxon", text: "a\n")
+	put(root, path: "specs/passed.txt", text: "abs.md: abs.float\nbits.md: bits.and\n")
+	let first = committed(root)
+	put(root, path: "tests/run/between.maxon", text: "b\n")
+	put(root, path: "specs/passed.txt", text: "abs.md: abs.float\nbits.md: bits.and\ncasts.md: casts.int\n")
+	let between = committed(root)
+	put(root, path: "runtime/b.maxon", text: "b\n")
+	put(root, path: "tests/run/second.maxon", text: "b\n")
+	let second = committed(root)
+	put(root, path: "docs/c.md", text: "c\n")
+	put(root, path: "tests/run/last.maxon", text: "c\n")
+	_ = committed(root)
+	let (earlierSteps, earlierCases) = stepsOfPart(root, part: Part.earlier, since: between)
+	if earlierSteps != landedSteps then panic("an earlier landing runs {earlierSteps}")
+	if earlierCases != "corpus tests/run/last.maxon; corpus tests/run/second.maxon" then panic("an earlier landing's cases are {earlierCases}")
+	let (onlySteps, onlyCases) = stepsOfPart(root, part: Part.only, since: second)
+	if onlySteps.contains(chainStep().name) or onlyCases != "corpus tests/run/last.maxon" then panic("the only landing runs {onlySteps} over {onlyCases}")
+	for commits in [[first.clone(), second.clone()], [second.clone(), first.clone()]] 'orders'
+		let part = Part.last(commits.clone())
+		let (steps, cases) = stepsOfPart(root, part: part, since: second)
+		for step in ["layout", "lint maxon-bin", "lint runtime", suites.duplicationLedgerStep, chainStep().name.clone()] 'steps'
+			if not steps.contains(step) then panic("the last landing runs no {step}: {steps}")
+		end 'steps'
+		if cases != "corpus tests/run/first.maxon; corpus tests/run/last.maxon; corpus tests/run/second.maxon; spec bits.md" then panic("the last landing's cases are {cases}")
+		let base = try part.base(root, mergeBase: second) otherwise panic("no base")
+		if base != start then panic("the task's base is {base}, want {start}")
+	end 'orders'
+	sys.removeTree(root)
+end 'an earlier landing builds the compiler and runs its own cases, and the last one holds the whole task and no other work'
+
+test 'a round of an earlier landing leaves out what the landing itself does'
+	var since = "HEAD"
+	let r = sharedRebase("maxon-bin/ir/ops_gen.maxon")
+	let run = try rebasedRun(repositoryRoot, r: r, part: Part.earlier, since: since, table: hosts.fixtureTargets()) otherwise panic("no focused gate")
+	let steps = plannedNames(run).joined(separator: ", ")
+	if steps != landedSteps then panic("a round of an earlier landing runs {steps}")
+end 'a round of an earlier landing leaves out what the landing itself does'
+
+test 'an earlier landing runs the changed tests of the library and programs of the debug info step'
+	var run = focusedOn("stdlib/net/net/LoopbackPorts.maxtest tests/check/debug-info-locals.maxon")
+	run.earlier = true
+	let steps = plannedNames(run).joined(separator: ", ")
+	if steps != "compiler through C1, {suites.libraryTestsStep}, {landedSteps.replace("compiler through C1, ", with: "")}, debug info" then panic("an earlier landing runs {steps}")
+end 'an earlier landing runs the changed tests of the library and programs of the debug info step'
 
 // skipping is the focused gate over the paths with the step left out by --skip.
 function skipping(changed String, step String) returns Focused

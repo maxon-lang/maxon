@@ -1,6 +1,7 @@
 // The record of the focused gates that passed, which is all that lets `gate land --gated` leave out the focused gate on its
 // branch (tools/gate/land): a landing takes no caller's word that one passed, only a record for its tip's exact tree and the
-// revision the gate's paths were changed since. It is the checkout's own, in its git directory, where nothing is tracked.
+// revision the gate's paths were changed since, and of a task's last landing for the commits of its earlier ones. It is the
+// checkout's own, in its git directory, where nothing is tracked.
 
 let recordFile = "focused-passed.txt"
 
@@ -8,30 +9,37 @@ let recordFile = "focused-passed.txt"
 // nearly so.
 let keptRecords = 32
 
-// GateKey is what a focused gate checked: the tree of HEAD and the commit its changed paths were counted since, so that a gate
-// of another selection of paths is another key.
+// GateKey is what a focused gate checked: the tree of HEAD, the commit its changed paths were counted since and the commits whose paths
+// it held too (Part.commits), sorted, so that a gate of another selection of paths is another key.
 export type GateKey
 	export var tree as String
 	export var since as String
+	var landed as StringArray
 
-	// ofHead is the key of HEAD of the checkout in dir, its paths changed since the revision.
-	export static function ofHead(dir String, since String) returns GateKey throws sys.Failure
+	// ofHead is the key of HEAD of the checkout in dir, its paths changed since the revision or by the landed commits, which are full
+	// hashes.
+	export static function ofHead(dir String, since String, landed StringArray) returns GateKey throws sys.Failure
 		let tree = try sys.gitOutput(dir, args: ["rev-parse", "--verify", "HEAD^\{tree\}"])
 		let commit = try sys.gitOutput(dir, args: ["rev-parse", "--verify", "{since}^\{commit\}"])
-		return GateKey{tree: tree, since: commit}
+		var sorted = landed.clone()
+		sorted.sort()
+		return GateKey{tree: tree, since: commit, landed: sorted}
 	end 'ofHead'
 
 	export function same(other GateKey) returns bool
-		return tree == other.tree and since == other.since
+		return self.line() == other.line()
 	end 'same'
 
 	export function text() returns String
-		return "tree {tree} since {shortRevision(since)}"
+		let whole = "" if landed.count() == 0 else " with the {landed.count()} earlier commits of its task"
+		return "tree {tree} since {shortRevision(since)}{whole}"
 	end 'text'
 
 	// line is the line of the record file that records a pass of the key.
 	function line() returns String
-		return "{tree} {since}"
+		var fields = [tree.clone(), since.clone()]
+		fields.append(landed.clone())
+		return fields.joined(separator: " ")
 	end 'line'
 end 'GateKey'
 
@@ -47,9 +55,9 @@ end 'passedRecorded'
 
 // cleanKey is the key of HEAD when the working tree holds HEAD's tree and nothing else, and none when it differs: a gate of
 // uncommitted changes, or of files that git does not track, checked no commit's tree.
-export function cleanKey(dir String, since String) returns Option with GateKey throws sys.Failure
+export function cleanKey(dir String, since String, landed StringArray) returns Option with GateKey throws sys.Failure
 	if not try sys.unchangedFromHead(dir, paths: StringArray.create(0)) then return Option.none
-	return Option.some(try GateKey.ofHead(dir, since: since))
+	return Option.some(try GateKey.ofHead(dir, since: since, landed: landed))
 end 'cleanKey'
 
 // recordVerdict records how a focused gate ended that began on the clean key before, its paths changed since the revision. The last
@@ -86,7 +94,7 @@ function recordKeyVerdict(dir String, key GateKey, since String, passed bool) th
 		if line != key.line() then kept.push(line.clone())
 	end 'lines'
 	if passed 'passed'
-		let after = try cleanKey(dir, since: since)
+		let after = try cleanKey(dir, since: since, landed: key.landed)
 		let unchanged = match after 'after'
 			some(now) gives now.same(key)
 			none gives false
