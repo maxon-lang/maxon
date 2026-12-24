@@ -4936,7 +4936,12 @@ what a later pass such as reference counting or an optimization changes.
     dominates every exit and every edge back), when a read of the same array's box moved before it, or when it reads one
     of the function's slots or the place a parameter lends, which are always there to read; the read of a place moves too
     from a loop whose only writes are pushes, inserts and reservations of room to the array that place holds
-    (`opt.boxWritePlace`): they write the array's box and buffer, never the place, since a box never holds itself; and a check or a
+    (`opt.boxWritePlace`): they write the array's box and buffer, never the place, since a box never holds itself. Where an
+    `ownat` comes before the push, which may store a new box in the place ("Arrays of their own"), the read does not move but the
+    place is carried: the loop reads it once, in the preheader, into a slot that each `ownat` sets, and SSA construction makes the slot
+    registers (`Licm.findCarried`; the outermost such loop of a nest, and only of a place that a parameter lends or the first
+    iteration reads). The `ownat` stays in the loop, so a loop that pushes nothing makes no box, and the place itself holds
+    the box at every point. And a check or a
     division only from the prefix, the operations from the header on before the first that stays and has an effect or can
     fail, through the blocks a jump or a guard goes on to, so it fails in the preheader exactly when it would have at the
     start of the first iteration, and only when its failure path reads nothing the loop defines (and, after a store of an
@@ -5267,7 +5272,7 @@ what a later pass such as reference counting or an optimization changes.
 | calls | `call`, `runtime` (a runtime entry, with the `routine` it stores to call later), `alloc`, `when` (a service's message, see "Frozen values and the engine under services in the IR"), `async` and `start` (a coroutine that runs a function, and one that runs a start body: see "Coroutines: async and await" in SUBSET.md), `callvalue` (see "Function values in the IR") |
 | function values | `closure`, `funcvalue` (see "Function values in the IR") |
 | interface values | `box`, `framebox`, `framecopy`, `callwitness`, `istype` (see "Interface values in the IR") |
-| ownership | `drop`, `dropslot`, `dropat`, `move`, `moveat`, `takeat`, `copy` (see "Drops") |
+| ownership | `drop`, `dropslot`, `dropat`, `move`, `moveat`, `takeat`, `copy` (see "Drops"), `own`, `ownslot`, `ownat` (see "Arrays of their own") |
 | the runtime only | `loadraw.W`, `storeraw.W`, `globaladdr`, `import` (see "The runtime") |
 
 The printer writes the text of a `str`, the name of an `import` and the message of a call's `fails` between double quotes as
@@ -5712,6 +5717,41 @@ the heap's may hold the same three zero words, so the address alone tells it. Th
 `arrayNew`'s, `bytesNew`'s and, through them, that of room for no elements (a copy of an empty array): a box of its own, as
 `sharesEmptyArrays` in `runtime/arrays.maxon` is false. Runtime code that fills an array it has just made takes
 `arrayWithOwnBox` or `bytesWithOwnBox`, which give a box whatever that says.
+
+**Arrays of their own.** What grows an array may write no shared empty one, so before it the array is given a box of its own, in the
+place that holds it. The IR has one operation for it in three forms, which only differ in the place:
+
+| Instruction | |
+|---|---|
+| `%r = own %v` | takes the array `%v`, a value in a register, and gives it, or a new empty array where it is `rt.array.empty`; `packed` marks an array of bytes |
+| `%r = ownslot s2, %v` | the same of the array `%v` that slot `s2` holds, which goes on holding it: a new box is stored in the slot |
+| `%r = ownat %a+8, %v` | the same of the array `%v` that the place at `%a` plus 8 holds: a field, or, at 0, a place that a parameter lends |
+
+The length, the capacity and the elements of `%r` are those of `%v`, so a length read before serves after. Lowering writes one
+right before the entry that grows (`ir.ownArray`), by what read the array: a slot, a field or an address; an array that the
+code made itself or was given by value has no place, and gets none. It is written before a push, an insert, an append of a word
+and a reservation of room. `%r` names the array from there on, never `%v`, which may be the shared one.
+
+- *Ownership.* An `own` takes its operand and gives a value to own; an `ownslot` and an `ownat` leave the owner as it is, the
+  slot or the place, and give a borrow of what it holds. The one box replaced is the shared one, which owns nothing and is
+  not freed, so nothing is dropped.
+- *Aliases.* The place is the one that holds the array. Another name of the place is refused by the checker while the array
+  grows (E3186), and a borrow of the shared box that outlives the growth reads an empty array, as before it: nothing ever
+  writes that box.
+- *Slots.* SSA construction makes an `ownslot` of a slot it promotes an `own` of the slot's value, whose result the slot holds from
+  there: a push in a loop is then a parameter of the loop's header and no memory at all. The passes that make slots of places
+  (`slotaddrs.maxon`, `boxes.maxon`, `frameareas.maxon`) make an `ownat` of one an `ownslot`. An `own` of an `own` is the first.
+- *Memory.* An `own` ends no read, as an allocation does none; an `ownslot` and an `ownat` are writes, which stay in their loop.
+- *Frame areas.* An array made a frame area (`arrayframes.maxon`) has a box of its own already: its `own` is its address.
+- *Size.* None of the three counts in the size of a function to inline or of a loop to unroll, since it costs the path that
+  has room nothing.
+- *Selection.* The shared array has no room, so where the operation comes right before an entry written in place that adds an
+  element (`ownedBefore`), its code is in the slow arm of that entry, which a full array takes anyway, and the arm with room is
+  what it is with no `own`. The slow arm of a push of a word or a byte is one call, `rt.array.push` or `rt.bytes.push`, which
+  gives the array back; the others ask `rt.array.own` or `rt.bytes.own` first. What the call gives is stored in the slot or the
+  place, and is the array from there on. The slow arm of a push is a cold block: the buffer doubles, so it seldom runs. Anywhere else
+  the operation is a test of the capacity against 0 and, in a cold block, the call of `rt.array.own`, which compares the address.
+- *The interpreter's* arrays are objects of its own, none shared: each form gives its operand.
 
 ### Frozen values and the engine under services in the IR
 
@@ -7652,7 +7692,7 @@ distance from the table's start to the entry's block, a 32-bit field of `FixupKi
 until the block's label is bound, so it is as position independent as the code (a function is moved whole), with no
 relocation. A table of an `Indexed` switch has an entry for each case, so it repeats the arms' blocks. The frame below the frame pointer holds
 first the `fixedSlots` that selection gives the IR's slots and frame boxes, and then the spill slots allocation adds (a word for a general register's value, and for an xmm register's two words, 16-aligned on arm64, which hold a vector whole). Each
-block has a loop depth and a likelihood (`cold` for a failing check, and for the call of the read door of `--sanitize`) for the passes that
+block has a loop depth and a likelihood (`cold` for a failing check, for the call of the read door of `--sanitize`, and for the slow arm of a push written in place) for the passes that
 will read them. A virtual register's class
 (`RegClass`: `gpr` or `xmm`) is in `classes`, from `firstVirtual` (64) on;
 an operand below that is a physical register by its number in the register file, which is how selection fixes a value to a
@@ -7907,10 +7947,13 @@ register and takes the function out of SSA form; `Allocator.allocate` runs both 
   parameters, then each instruction's definitions; a definition may take the register of a value that dies at it. Since the
   definitions dominate their uses, the values live where one is defined are coloured already, and the sweep needs no more
   registers than the most live at a point.
-- **The choice** (`choose`), strongest first: the fixed register the value is copied to or from; the register of a value it
-  is copied to or from (an edge's argument and its parameter, a two-address operand, a copy), so the copy disappears; that
-  partner's fixed register; then the lowest free caller-saved register that values defined in its life do not want as their
-  fixed register, and only then a callee-saved one, which a value live across a call is confined to anyway.
+- **The choice** (`choose`): the fixed register the value is copied to or from, or the register of a value it is copied to or
+  from (an edge's argument and its parameter, a two-address operand, a copy), so the copy disappears: of the two, the one
+  whose copy runs more (`blockWeight`: a cold block least, then by loop depth), and the fixed one where they run alike, so
+  a loop's variable that is passed to a call after the loop is not moved in it. Then a partner's fixed register, the value's own
+  where the code runs less, and the lowest free caller-saved register that values defined in its life do not want as their
+  fixed register, each of them among the registers that the partners with none yet may be in too (`partnersToo`); and only then
+  a callee-saved one, which a value live across a call is confined to anyway.
 - **Two-address forms** (`colourReuse`): the definition takes the reused operand's register when that operand dies there; for
   a commutative form, the other use's when that one dies (the uses are swapped); otherwise another register, never one the
   instruction reads but the dying reused operand's, and a copy of the operand before it, which pressure has counted beside

@@ -54,10 +54,17 @@ type Colourer
 	var loc as project.CountList
 	var forbid as Array with RegMask
 	var hint as Array with RegMask
+	// hintWeight is the weight of the blocks whose copies hint is of (blockWeight), and laterHint the fixed registers of the
+	// copies in blocks that weigh less; weighing is the weight that findHints is at.
+	var hintWeight as project.CountList
+	var laterHint as Array with RegMask
+	var weighing as Count
 	var contested as Array with RegMask
-	// partners are, for each virtual register, the ones it is copied to or from.
+	// partners are, for each virtual register, the ones it is copied to or from: the places in pairTo and pairWeight, the
+	// weight of the block of the copy, the heaviest first.
 	var pairFrom as project.CountList
 	var pairTo as project.CountList
+	var pairWeight as project.CountList
 	var partners as table.Csr
 	// deathAt is the instruction of the block being swept where a value dies, if deathStamp is the block's stamp.
 	var deathAt as project.CountList
@@ -134,7 +141,7 @@ type Colourer
 	var wide as bool
 
 	static function new(arch ast.TargetArch) returns Colourer
-		return Colourer{result: ColourResult.new(), callerSaved: 0, calleeSaved: 0, reg: project.CountList.create(0), coloured: BoolList.create(0), loc: project.CountList.create(0), forbid: Array.create(0), hint: Array.create(0), contested: Array.create(0), pairFrom: project.CountList.create(0), pairTo: project.CountList.create(0), partners: table.Csr.new(), deathAt: project.CountList.create(0), deathStamp: project.CountList.create(0), stamp: 0, physBefore: Array.create(0), physAfter: Array.create(0), throughAt: Array.create(0), written: Array.create(0), dieAt: project.CountList.create(0), dieValue: project.CountList.create(0), dying: table.Csr.new(), opens: BoolList.create(0), bracketEnd: project.CountList.create(0), commuted: BoolList.create(0), live: BoolList.create(0), liveList: project.CountList.create(0), livePos: project.CountList.create(0), bracketed: BoolList.create(0), restoreAt: project.CountList.create(0), holder: project.CountList.create(0), busy: 0, openValue: project.CountList.create(0), openReg: project.CountList.create(0), openEnd: project.CountList.create(0), winValue: project.CountList.create(0), winFrom: project.CountList.create(0), winTo: project.CountList.create(0), winReg: project.CountList.create(0), windowsOf: table.Csr.new(), windowStops: table.Csr.new(), openWin: IndexList.create(0), homeless: BoolList.create(0), homes: 0, flagged: project.CountList.create(0), entered: project.CountList.create(0), moveValue: project.CountList.create(0), moveTo: project.CountList.create(0), moveDsts: project.CountList.create(0), moveSrcs: project.CountList.create(0), moveOut: MInstrList.create(0), insAt: project.CountList.create(0), insInstr: MInstrSlots.create(0), inserted: table.Csr.new(), parent: project.CountList.create(0), queue: project.CountList.create(0), ops: Operands.new(), origInstrs: MInstrList.create(0), origBlocks: MBlockList.create(0), origEdges: MEdgeList.create(0), outStart: project.CountList.create(0), outSelf: IndexList.create(0), outEnd: project.CountList.create(0), arch: arch, level: ast.CpuLevel.baseline, wide: false}
+		return Colourer{result: ColourResult.new(), callerSaved: 0, calleeSaved: 0, reg: project.CountList.create(0), coloured: BoolList.create(0), loc: project.CountList.create(0), forbid: Array.create(0), hint: Array.create(0), hintWeight: project.CountList.create(0), laterHint: Array.create(0), weighing: 0, pairWeight: project.CountList.create(0), contested: Array.create(0), pairFrom: project.CountList.create(0), pairTo: project.CountList.create(0), partners: table.Csr.new(), deathAt: project.CountList.create(0), deathStamp: project.CountList.create(0), stamp: 0, physBefore: Array.create(0), physAfter: Array.create(0), throughAt: Array.create(0), written: Array.create(0), dieAt: project.CountList.create(0), dieValue: project.CountList.create(0), dying: table.Csr.new(), opens: BoolList.create(0), bracketEnd: project.CountList.create(0), commuted: BoolList.create(0), live: BoolList.create(0), liveList: project.CountList.create(0), livePos: project.CountList.create(0), bracketed: BoolList.create(0), restoreAt: project.CountList.create(0), holder: project.CountList.create(0), busy: 0, openValue: project.CountList.create(0), openReg: project.CountList.create(0), openEnd: project.CountList.create(0), winValue: project.CountList.create(0), winFrom: project.CountList.create(0), winTo: project.CountList.create(0), winReg: project.CountList.create(0), windowsOf: table.Csr.new(), windowStops: table.Csr.new(), openWin: IndexList.create(0), homeless: BoolList.create(0), homes: 0, flagged: project.CountList.create(0), entered: project.CountList.create(0), moveValue: project.CountList.create(0), moveTo: project.CountList.create(0), moveDsts: project.CountList.create(0), moveSrcs: project.CountList.create(0), moveOut: MInstrList.create(0), insAt: project.CountList.create(0), insInstr: MInstrSlots.create(0), inserted: table.Csr.new(), parent: project.CountList.create(0), queue: project.CountList.create(0), ops: Operands.new(), origInstrs: MInstrList.create(0), origBlocks: MBlockList.create(0), origEdges: MEdgeList.create(0), outStart: project.CountList.create(0), outSelf: IndexList.create(0), outEnd: project.CountList.create(0), arch: arch, level: ast.CpuLevel.baseline, wide: false}
 	end 'new'
 
 	// start sizes the state for fn under the conventions convs.
@@ -152,6 +159,8 @@ type Colourer
 		table.resetCounts(loc, n: regs)
 		resetMasks(forbid, n: regs)
 		resetMasks(hint, n: regs)
+		table.resetCounts(hintWeight, n: regs)
+		resetMasks(laterHint, n: regs)
 		resetMasks(contested, n: regs)
 		table.resetCounts(deathAt, n: regs)
 		table.resetCounts(deathStamp, n: regs)
@@ -185,14 +194,33 @@ type Colourer
 		insInstr.clear()
 	end 'start'
 
-	// findHints finds the fixed registers each value is copied to or from and the values each is copied to or from.
-	function findHints(mutates self, fn MirFunction)
+	// findHints finds the fixed registers each value is copied to or from and the values each is copied to or from, those of
+	// the blocks that run most first (blockWeight).
+	function findHints(mutates self, fn MirFunction, g MirGraph)
 		pairFrom.clear()
 		pairTo.clear()
-		for k in 0 upto fn.instrs.count() 'instrs'
-			let kind = fn.instrs.get(k).kind
+		pairWeight.clear()
+		var most = 0 as Count
+		for b in 0 upto fn.blocks.count() 'most'
+			let weight = blockWeight(g, b: b)
+			if weight > most then most = weight
+		end 'most'
+		var next = table.successor(most)
+		while next > 0 'weights'
+			next = next - 1
+			weighing = next
+			for b in 0 upto fn.blocks.count() 'blocks'
+				if blockWeight(g, b: b) == weighing then self.hintBlock(fn, b: b)
+			end 'blocks'
+		end 'weights'
+		partners.buildIndexes(pairFrom, nodes: fn.vregCount())
+	end 'findHints'
+
+	function hintBlock(mutates self, fn MirFunction, b Count)
+		for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instrs'
+			let kind = fn.instrAt(k).kind
 			match kind 'kind'
-				copy then self.hintCopy(fn.instrs.get(k).a, src: fn.instrs.get(k).b)
+				copy then self.hintCopy(fn.instrAt(k).a, src: fn.instrAt(k).b)
 				parallelCopy then self.hintParallelCopy(fn, k: k)
 				target then self.hintTarget(fn, k: k)
 				spill or
@@ -203,8 +231,7 @@ type Colourer
 				counter then continue 'instrs'
 			end 'kind'
 		end 'instrs'
-		partners.build(pairFrom, targets: pairTo, nodes: fn.vregCount())
-	end 'findHints'
+	end 'hintBlock'
 
 	function hintCopy(mutates self, dst MReg, src MReg)
 		if isVirtual(dst) and isVirtual(src) 'partners'
@@ -218,7 +245,13 @@ type Colourer
 
 	function hintFixed(mutates self, value MReg, fixed MReg)
 		let v = vregIndex(value)
-		try hint.set(v, value: (try hint.get(v) otherwise panic("hint: index out of range")) or heldBit(fixed, reserved: reservedMask(arch))) otherwise panic("hint: index out of range")
+		let bit = heldBit(fixed, reserved: reservedMask(arch))
+		if table.itemAt(hint, at: v) == 0 then table.setItemAt(hintWeight, at: v, value: weighing)
+		if table.itemAt(hintWeight, at: v) == weighing 'most'
+			table.setItemAt(hint, at: v, value: table.itemAt(hint, at: v) or bit)
+			return
+		end 'most'
+		table.setItemAt(laterHint, at: v, value: table.itemAt(laterHint, at: v) or bit)
 	end 'hintFixed'
 
 	function hintParallelCopy(mutates self, fn MirFunction, k Count)
@@ -246,8 +279,10 @@ type Colourer
 	function pair(mutates self, a MReg, b MReg)
 		pairFrom.push(vregIndex(a))
 		pairTo.push(vregIndex(b))
+		pairWeight.push(weighing)
 		pairFrom.push(vregIndex(b))
 		pairTo.push(vregIndex(a))
+		pairWeight.push(weighing)
 	end 'pair'
 
 	function setLive(mutates self, v Count)
@@ -299,7 +334,7 @@ type Colourer
 			for d in 0 upto ops.writeLen 'defs'
 				let v = vregIndex(ops.writeAt(d))
 				try forbid.set(v, value: (try forbid.get(v) otherwise panic("forbid: index out of range")) or held) otherwise panic("forbid: index out of range")
-				wanted = wanted or (try hint.get(v) otherwise panic("hint: index out of range"))
+				wanted = wanted or table.itemAt(hint, at: v) or table.itemAt(laterHint, at: v)
 				if (try live.get(v) otherwise panic("live: index out of range")) 'used'
 					self.clearLive(v)
 				end 'used' else 'dead'
@@ -753,24 +788,46 @@ type Colourer
 		return shared
 	end 'swapToOther'
 
-	// choose is the register v takes of the free ones: its fixed register, a partner's register, a partner's fixed
-	// register, then the lowest caller-saved one that the values defined in its life do not want.
+	// choose is the register v takes of the free ones: its fixed register or a partner's register, whichever is copied where
+	// the code runs more, the fixed one of two that run alike, so that a copy outside a loop never costs one inside it; a
+	// partner's fixed register; its fixed register where the code runs less; then the lowest caller-saved one that the
+	// values defined in its life do not want.
 	function choose(v Count, free RegMask) returns Count
-		if ((try hint.get(v) otherwise panic("hint: index out of range")) and free) != 0 then return lowestRegister((try hint.get(v) otherwise panic("hint: index out of range")) and free)
+		let fixed = table.itemAt(hint, at: v) and free
 		for e in partners.rowStart(v) upto partners.rowEnd(v) 'partners'
-			let p = partners.entryAt(e)
-			if (try coloured.get(p) otherwise panic("coloured: index out of range")) and (free and maskOfCount(try reg.get(p) otherwise panic("reg: index out of range"))) != 0 then return try reg.get(p) otherwise panic("reg: index out of range")
+			let pair = partners.entryAt(e)
+			if fixed != 0 and table.itemAt(pairWeight, at: pair) <= table.itemAt(hintWeight, at: v) then break 'partners'
+			let p = table.itemAt(pairTo, at: pair)
+			if table.itemAt(coloured, at: p) and (free and maskOfCount(table.itemAt(reg, at: p))) != 0 then return table.itemAt(reg, at: p)
 		end 'partners'
+		if fixed != 0 then return lowestRegister(fixed)
+		let shared = self.partnersToo(v, free: free)
 		for e in partners.rowStart(v) upto partners.rowEnd(v) 'partnerHints'
-			let p = partners.entryAt(e)
-			if ((try hint.get(p) otherwise panic("hint: index out of range")) and free) != 0 then return lowestRegister((try hint.get(p) otherwise panic("hint: index out of range")) and free)
+			let theirs = table.itemAt(hint, at: table.itemAt(pairTo, at: partners.entryAt(e))) and shared
+			if theirs != 0 then return lowestRegister(theirs)
 		end 'partnerHints'
-		var pref = free and callerSaved
-		if pref == 0 then pref = free
-		let calm = pref and not (try contested.get(v) otherwise panic("contested: index out of range"))
+		let later = table.itemAt(laterHint, at: v) and shared
+		if later != 0 then return lowestRegister(later)
+		var pref = shared and callerSaved
+		if pref == 0 then pref = shared
+		let calm = pref and not table.itemAt(contested, at: v)
 		if calm != 0 then return lowestRegister(calm)
 		return lowestRegister(pref)
 	end 'choose'
+
+	// partnersToo is the free registers that the partners of v still to be given one may be in too, the partner of the copy
+	// that runs most first where no register suits them all: a loop's variable that only its new value holds across a call
+	// starts in a register that the new value can stay in.
+	function partnersToo(v Count, free RegMask) returns RegMask
+		var shared = free
+		for e in partners.rowStart(v) upto partners.rowEnd(v) 'partners'
+			let pair = partners.entryAt(e)
+			let p = table.itemAt(pairTo, at: pair)
+			let both = shared and not table.itemAt(forbid, at: p)
+			if table.itemAt(pairWeight, at: pair) != 0 and both != 0 and not table.itemAt(coloured, at: p) then shared = both
+		end 'partners'
+		return shared
+	end 'partnersToo'
 
 	// foreignHomes are the homes of live values that their owner is not in now: no other value may be given one.
 	function foreignHomes() returns RegMask
@@ -1333,12 +1390,18 @@ function lowestRegister(mask RegMask) returns Count
 	return r
 end 'lowestRegister'
 
+// blockWeight is how a block of g is ranked by how often it runs: 0 for a cold one, and else past that by its loop's depth.
+function blockWeight(g MirGraph, b Count) returns Count
+	if g.coldAt(b) then return 0
+	return table.successor(g.loops.depthAt(b))
+end 'blockWeight'
+
 // colourFunction colours fn, which spillFunction has spilled with s without a refusal, over physical registers, and
 // takes it out of SSA form.
 function colourFunction(mutates fn MirFunction, mutates s Spiller, mutates c Colourer) returns ColourResult
 	s.analyze(fn)
 	c.start(fn, convs: s.convs)
-	c.findHints(fn)
+	c.findHints(fn, g: s.graph)
 	c.survey(fn, g: s.graph, lv: s.lv)
 	for o in 0 upto fn.order.count() 'blocks'
 		let b = fn.orderAt(o) as Count

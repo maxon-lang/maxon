@@ -41,7 +41,9 @@
 // what it writes: the place holds the box, and a box never holds itself, since it owns what it holds. So a loop whose only
 // writes are pushes to the array that one place holds keeps the read of the place out of it, as a mutates parameter's
 // array is read once for a loop that pushes to it. A parameter's place is there for the whole call, so reading it cannot
-// fault wherever it is read (readsLentPlace).
+// fault wherever it is read (readsLentPlace). An OwnAt before the push writes the place, but only where it held the one box
+// that every empty array may be, and gives what the place then holds: a loop whose only writes are such pushes keeps the
+// place in a register, which the OwnAt sets (licm.maxon, carryPlace).
 //
 // Faults. An operation that goes to a failure block (a guard, a bounds check, checked arithmetic) or that the hardware
 // stops on (an unchecked division or remainder, which a guard before it makes safe) runs only where it ran: it is merged
@@ -174,6 +176,7 @@ function motionOf(x ir.Instr) returns Motion
 		opBox or
 		opIsType or
 		opDrop or
+		opOwn or
 		opCopy gives Motion.quiet
 		opCallRuntime gives Motion.quiet if ir.onlyReads(ir.callRuntimeSymbol(x)) else Motion.clobber
 		opStoreSlot or
@@ -208,7 +211,9 @@ function motionOf(x ir.Instr) returns Motion
 		opDropAt or
 		opMoveSlot or
 		opMoveAt or
-		opTakeAt gives Motion.clobber
+		opTakeAt or
+		opOwnSlot or
+		opOwnAt gives Motion.clobber
 		opTally gives Motion.counts
 	end 'op'
 end 'motionOf'
@@ -350,8 +355,9 @@ function definedByConstant(f ir.IrFunction, defs ir.Defs, r ir.Reg) returns bool
 end 'definedByConstant'
 
 // boxWritePlace is, for x, a clobber of f, that writes only the box of the array it is given and its buffer (a word
-// written, a push, an insert, a reservation of room), the place that box was read from; or noReg, for any other x or a box
-// that was not read from a place. defs is where f defines each register.
+// written, a push, an insert, a reservation of room), the place that box was read from, by a load or by the OwnAt that
+// made it one to write; or noReg, for any other x or a box that was not read from a place. defs is where f defines each
+// register.
 function boxWritePlace(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns ir.Reg
 	if x.op != ir.Opcode.opCallRuntime then return ir.noReg
 	let symbol = ir.callRuntimeSymbol(x)
@@ -361,10 +367,17 @@ function boxWritePlace(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns ir.Reg
 	let box = f.argAt(ir.callRuntimeArgsStart(x))
 	let at = defs.instrAt(ir.regIndex(box))
 	if at == ir.noDef then return ir.noReg
-	let read = at as Count
-	if f.instrAt(read).op != ir.Opcode.opLoadAt then return ir.noReg
-	return ir.loadAtAddr(f.instrAt(read))
+	let read = f.instrAt(at as Count)
+	if read.op == ir.Opcode.opLoadAt then return ir.loadAtAddr(read)
+	return ownedPlace(read)
 end 'boxWritePlace'
+
+// ownedPlace is the place that x, an OwnAt, may store a new array in, or noReg for any other instruction and for an OwnAt of
+// a field, which no pass keeps in a register.
+function ownedPlace(x ir.Instr) returns ir.Reg
+	if x.op != ir.Opcode.opOwnAt or ir.ownAtOffset(x) != 0 then return ir.noReg
+	return ir.ownAtBase(x)
+end 'ownedPlace'
 
 // readsLentPlace is whether x, a read of f, reads the place that a parameter lends, which is there for the whole call.
 function readsLentPlace(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns bool

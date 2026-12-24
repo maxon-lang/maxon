@@ -1,0 +1,42 @@
+// ownArray is the array arr, which a built-in is about to grow, as one that may be written: the place that arr was read from
+// is given a new empty array where it holds the one box that every empty array may be (Own). An array that no place of the
+// function's code holds, one that it made or was given by value, is arr itself. The caller names what this gives from here on,
+// never arr, and asks for a length it needs before, which is the same and may already be in a register. packed is whether
+// it is an array of bytes.
+function ownArray(mutates l Lowerer, arr Reg, packed bool) returns Reg
+	let at = definedAt(l, r: arr)
+	if at == l.b.f.instrs.count() then return arr
+	let read = l.b.f.instrAt(at).clone()
+	if read.op == Opcode.opLoadSlot and not isLentSlot(l, slot: loadSlotSlot(read)) 'slot'
+		let d = newReg(l, kind: IrKind.kindManaged)
+		emit(l, i: newOwnSlot(d, slot: loadSlotSlot(read), src: arr, packed: packed))
+		return d
+	end 'slot'
+	if read.op == Opcode.opLoadField then return ownArrayAt(l, base: loadFieldObj(read), offset: loadFieldOffset(read), arr: arr, packed: packed)
+	if read.op == Opcode.opLoadAt then return ownArrayAt(l, base: loadAtAddr(read), offset: 0, arr: arr, packed: packed)
+	return arr
+end 'ownArray'
+
+function ownArrayAt(mutates l Lowerer, base Reg, offset Count, arr Reg, packed bool) returns Reg
+	let d = newReg(l, kind: IrKind.kindManaged)
+	emit(l, i: newOwnAt(d, base: base, offset: offset, src: arr, packed: packed))
+	return d
+end 'ownArrayAt'
+
+// definedAt is the instruction that gives r, or the count of the instructions where none does.
+function definedAt(l Lowerer, r Reg) returns Count
+	var at = l.b.f.instrs.count()
+	while at > 0 'back'
+		at = at - 1
+		if l.b.f.instrAt(at).dst == r then return at
+	end 'back'
+	return l.b.f.instrs.count()
+end 'definedAt'
+
+// isLentSlot is whether the slot is that of a variable lent a place to change, which holds a borrow of what the place holds.
+function isLentSlot(l Lowerer, slot Count) returns bool
+	for i in 0 upto l.lentPlaces.count() 'places'
+		if l.lentPlaceAt(i).slot == slot then return true
+	end 'places'
+	return false
+end 'isLentSlot'

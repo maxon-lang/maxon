@@ -60,6 +60,7 @@ function resultOwner(f ir.IrFunction, x ir.Instr, calls ir.CallUses) returns Res
 		// Only the runtime's source makes a String of two plain words, and whether its bytes are owned is in the words.
 		opStrMake gives ResultOwner.immortal
 		opLoadSlot or
+		opOwnSlot or
 		opMoveSlot gives ResultOwner.carries(ir.Operand.slot)
 		opTagWord or
 		opUntagWord gives ResultOwner.carries(ir.Operand.read(0))
@@ -73,6 +74,7 @@ function resultOwner(f ir.IrFunction, x ir.Instr, calls ir.CallUses) returns Res
 		opLoadAcquire or
 		opElemLoad or
 		opElemAt or
+		opOwnAt or
 		opFrameBox or
 		opFrameCopy or
 		opFrameArea gives ResultOwner.borrowed
@@ -84,6 +86,7 @@ function resultOwner(f ir.IrFunction, x ir.Instr, calls ir.CallUses) returns Res
 		opBox or
 		opMoveAt or
 		opTakeAt or
+		opOwn or
 		opCopy gives ResultOwner.owned
 		opCall or
 		opCallRuntime or
@@ -952,7 +955,7 @@ type OwnershipVerifier
 	function scanSlot(mutates self, f ir.IrFunction, k Count, slot Count)
 		let x = f.instrAt(k)
 		let node = slotNode(f, slot: slot)
-		if x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opLoadAt or x.op == ir.Opcode.opLoadField 'load'
+		if x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opLoadAt or x.op == ir.Opcode.opLoadField or ir.ownsInPlace(x) 'load'
 			self.linked(EventKind.loaded, k: k, at: node, to: ir.regIndex(x.dst))
 		end 'load' else if x.op == ir.Opcode.opMoveSlot or ir.movedOutOf(x) != ir.noReg 'move'
 			self.linked(EventKind.moved, k: k, at: node, to: ir.regIndex(x.dst))
@@ -2040,6 +2043,7 @@ function accessAddress(x ir.Instr) returns ir.Reg
 	if x.op == ir.Opcode.opDropAt then return ir.dropAtAddr(x)
 	if x.op == ir.Opcode.opLoadField and ir.loadFieldOffset(x) == 0 then return ir.loadFieldObj(x)
 	if x.op == ir.Opcode.opStoreField and ir.storeFieldOffset(x) == 0 then return ir.storeFieldObj(x)
+	if x.op == ir.Opcode.opOwnAt and ir.ownAtOffset(x) == 0 then return ir.ownAtBase(x)
 	return ir.movedOutOf(x)
 end 'accessAddress'
 

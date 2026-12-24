@@ -566,10 +566,10 @@ function meansOwnFrame(op ir.Opcode) returns bool
 end 'meansOwnFrame'
 
 // instrOps is what an instruction adds to the size of its block, cold where inCold says so: nothing for a parameter's read,
-// which becomes the call's argument, or for a counter (ir.isCounter); 1 for any other, and callOps more for a call of code
-// of the program on the hot path.
+// which becomes the call's argument, for a counter (ir.isCounter), or for what makes an array its own (ir.makesOwned), which the
+// push after it does where it has no room; 1 for any other, and callOps more for a call of code of the program on the hot path.
 function instrOps(x ir.Instr, inCold bool) returns Count
-	if x.op == ir.Opcode.opLoadParam or ir.isCounter(x) then return 0
+	if x.op == ir.Opcode.opLoadParam or ir.isCounter(x) or ir.makesOwned(x) then return 0
 	if not inCold and callsOut(x) then return table.successor(callOps)
 	return 1
 end 'instrOps'
@@ -1219,6 +1219,10 @@ function findResultReads(mutates plan InlinePlan, mutates joins BoxJoins, f ir.I
 		if x.op == ir.Opcode.opLoadField or x.op == ir.Opcode.opDrop or x.op == ir.Opcode.opFieldAddr 'box'
 			continue 'instrs'
 		end 'box'
+		if x.op == ir.Opcode.opOwnAt 'own'
+			readAs(plan, r: ir.regIndex(ir.ownedArray(x)), how: readOtherwise)
+			continue 'instrs'
+		end 'own'
 		let moved = ir.movedOutOf(x)
 		if moved != ir.noReg and plan.addrObjAt(ir.regIndex(moved)) != noAddr 'moves'
 			if x.op == ir.Opcode.opTakeAt then readAs(plan, r: ir.regIndex(ir.takeAtSrc(x)), how: readOtherwise)

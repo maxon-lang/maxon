@@ -11,8 +11,8 @@
 //   elements and the read reads no element: motion.maxon), so it reads the same on every iteration, and when the first
 //   iteration runs it anyway: its segment dominates every way out of the loop and every edge back to the header, or it
 //   is in the header's prefix (below). A loop that holds a call of any kind, or a store other than of an element, keeps
-//   every read where it is, but for the read of the place of the one array it pushes to; one that stores elements keeps its
-//   element reads. Where no write reaches
+//   every read where it is, but for the read of the place of the one array it pushes to, which moves, or, where an OwnAt before a
+//   push may set the place, is carried round the loop (findCarried); one that stores elements keeps its element reads. Where no write reaches
 //   it, a read of one of the function's slots may move from anywhere, since the frame is always there to read, and so may a read of the place a parameter lends. The read of an array's buffer (buffers.maxon
 //   split it off each element access) may also move when the length of the same array has moved to the preheader
 //   before it: that read proved the box there, and nothing frees a box that the loop still names, so reading another
@@ -48,6 +48,14 @@ let noTarget = 0 as Count
 export type Licm
 	// hoisted is how many instructions the pass moved out of a loop, over every function it was given, once for each loop.
 	export var hoisted as Count
+	// carried is whether the last function keeps the place of an array that a loop of it pushes to in a slot (findCarried),
+	// which SSA construction then makes registers.
+	var carried as bool
+	// The loops that carry a place, the slot of each, and each instruction that sets one with its slot.
+	var carryLoop as Array with Count
+	var carrySlot as Array with Count
+	var carryOwn as Array with Count
+	var carryOwnSlot as Array with Count
 	var editor as Editor
 	var joinNames as ir.JoinNames
 	// By register: the segment where it is defined as far as the loops are concerned; for a value moved out of a loop, the
@@ -104,7 +112,7 @@ export type Licm
 	let arch as ast.TargetArch
 
 	export static function new(arch ast.TargetArch) returns Licm
-		return Licm{arch: arch, joinNames: ir.JoinNames.new(), hoisted: 0, editor: Editor.new(), home: Array.create(0), witness: Array.create(0), runsAt: Array.create(0), target: Array.create(0), lastAt: Array.create(0), order: Array.create(0), leftFirst: Array.create(0), leftLast: Array.create(0), leftNext: Array.create(0), anyLeft: Array.create(0), preheader: Array.create(0), walked: Array.create(0), guardSegLoop: Array.create(0), guardSegFail: Array.create(0), guardFirst: Array.create(0), guardCount: Array.create(0), guardBlock: Array.create(0), guardCond: ir.RegList.create(0), guardFail: ir.BlockIDList.create(0), guardCont: ir.BlockIDList.create(0), guardContTrue: Array.create(0), guardArgsStart: Array.create(0), guardArgsCount: Array.create(0), chainOf: Array.create(0), chain: 0, chainStart: Array.create(0), chainBlock: Array.create(0), mustSeg: 0, readCount: Array.create(0), regs: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), stack: Array.create(0)}
+		return Licm{arch: arch, joinNames: ir.JoinNames.new(), hoisted: 0, carried: false, carryLoop: Array.create(0), carrySlot: Array.create(0), carryOwn: Array.create(0), carryOwnSlot: Array.create(0), editor: Editor.new(), home: Array.create(0), witness: Array.create(0), runsAt: Array.create(0), target: Array.create(0), lastAt: Array.create(0), order: Array.create(0), leftFirst: Array.create(0), leftLast: Array.create(0), leftNext: Array.create(0), anyLeft: Array.create(0), preheader: Array.create(0), walked: Array.create(0), guardSegLoop: Array.create(0), guardSegFail: Array.create(0), guardFirst: Array.create(0), guardCount: Array.create(0), guardBlock: Array.create(0), guardCond: ir.RegList.create(0), guardFail: ir.BlockIDList.create(0), guardCont: ir.BlockIDList.create(0), guardContTrue: Array.create(0), guardArgsStart: Array.create(0), guardArgsCount: Array.create(0), chainOf: Array.create(0), chain: 0, chainStart: Array.create(0), chainBlock: Array.create(0), mustSeg: 0, readCount: Array.create(0), regs: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), stack: Array.create(0)}
 	end 'new'
 
 	// hoist moves what is invariant out of the loops of f and says whether anything moved. f is in SSA form and keeps the
@@ -116,7 +124,8 @@ export type Licm
 			l = l - 1
 			self.fromLoop(f, l: l, analysis: analysis, facts: facts)
 		end 'loops'
-		if order.count() == 0 and guardBlock.count() == 0 then return false
+		carried = self.findCarried(f, analysis: analysis, facts: facts)
+		if order.count() == 0 and guardBlock.count() == 0 and not carried then return false
 		self.place(f, analysis: analysis, facts: facts)
 		return true
 	end 'hoist'
@@ -422,7 +431,7 @@ export type Licm
 		table.resetCounts(chainStart, n: facts.loops.loopCount())
 		chainBlock.clear()
 		for l in 0 upto facts.loops.loopCount() 'loops'
-			if (try anyLeft.get(l) otherwise panic("anyLeft: index out of range")) 'some'
+			if (try anyLeft.get(l) otherwise panic("anyLeft: index out of range")) or carryLoop.contains(l) 'some'
 				let ph = self.preheaderOf(f, l: l, analysis: analysis, facts: facts)
 				try preheader.set(l, value: ph) otherwise panic("preheader: index out of range")
 				self.chainGuards(f, l: l, ph: ph, analysis: analysis, facts: facts)
@@ -439,9 +448,87 @@ export type Licm
 				self.move(f, k: k, l: l, analysis: analysis, facts: facts)
 			end 'last'
 		end 'order'
+		self.placeCarried(f, facts: facts)
 		if f.keepsSpans then joinNames.give(f)
 		editor.finish(f)
 	end 'place'
+
+	// findCarried finds the loops that push to the array of one place and write nothing else but, by an OwnAt, that place
+	// (LoopFacts.ownedPlaceOf), the outermost of a nest, and keeps the place of each in a slot: every read of the place in the
+	// loop is one of the slot. The read before the loop that placeCarried makes is one the first iteration makes too, or one
+	// of a place that a parameter lends, as that of a read that moves is (consider). An OwnAt stays where it is, so a loop
+	// that pushes nothing makes no array, and stores in the place what it makes, so the place holds the array on every way
+	// out of the loop.
+	function findCarried(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts) returns bool
+		carryLoop.clear()
+		carrySlot.clear()
+		carryOwn.clear()
+		carryOwnSlot.clear()
+		for l in 0 upto facts.loops.loopCount() 'loops'
+			let place = facts.ownedPlaceOf(l)
+			if place == ir.noReg or facts.loops.holds(l, node: table.itemAt(home, at: ir.regIndex(place))) or self.isInCarried(l, facts: facts) then continue 'loops'
+			self.findMustSeg(l, analysis: analysis, facts: facts)
+			if not self.readsPlaceFirst(f, l: l, place: place, analysis: analysis, facts: facts) then continue 'loops'
+			let slot = f.newSlot(ir.IrKind.kindManaged)
+			carryLoop.push(l)
+			carrySlot.push(slot)
+			for m in facts.members.rowStart(l) upto facts.members.rowEnd(l) 'members'
+				let s = facts.members.entryAt(m)
+				for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+					let x = f.instrAt(k).clone()
+					if x.op == ir.Opcode.opLoadAt and sameValue(f, defs: analysis.flow.defs, a: ir.loadAtAddr(x), b: place) 'read'
+						ir.putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: slot))
+					end 'read' else if x.op == ir.Opcode.opOwnAt 'own'
+						carryOwn.push(k)
+						carryOwnSlot.push(slot)
+					end 'own'
+				end 'instrs'
+			end 'members'
+		end 'loops'
+		return carryLoop.count() > 0
+	end 'findCarried'
+
+	// isInCarried is whether a loop around loop l carries its place already, which is that of l then.
+	function isInCarried(l Count, facts LoopFacts) returns bool
+		var outer = facts.loops.parentAt(l)
+		while outer != ir.noLoop 'up'
+			if carryLoop.contains(outer as Count) then return true
+			outer = facts.loops.parentAt(outer as Count)
+		end 'up'
+		return false
+	end 'isInCarried'
+
+	// readsPlaceFirst is whether place may be read before loop l: a parameter lends it, or the first iteration reads it.
+	function readsPlaceFirst(f ir.IrFunction, l Count, place ir.Reg, analysis Analysis, facts LoopFacts) returns bool
+		if definingOp(f, defs: analysis.flow.defs, r: place) == ir.Opcode.opLoadParam then return true
+		for m in facts.members.rowStart(l) upto facts.members.rowEnd(l) 'members'
+			let s = facts.members.entryAt(m)
+			if not analysis.flow.graph.dominates(s, b: mustSeg) then continue 'members'
+			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+				if f.instrAt(k).op == ir.Opcode.opLoadAt and sameValue(f, defs: analysis.flow.defs, a: ir.loadAtAddr(f.instrAt(k)), b: place) then return true
+			end 'instrs'
+		end 'members'
+		return false
+	end 'readsPlaceFirst'
+
+	// placeCarried reads the place of each loop that carries one into its slot, at the end of the loop's preheader chain, and
+	// has each OwnAt of the loop give the slot the array it gives.
+	function placeCarried(mutates self, mutates f ir.IrFunction, facts LoopFacts)
+		for i in 0 upto carryLoop.count() 'loops'
+			let l = table.itemAt(carryLoop, at: i)
+			let into = table.itemAt(chainBlock, at: sum(table.itemAt(chainStart, at: l), b: table.itemAt(guardCount, at: l)))
+			let held = f.newReg(ir.IrKind.kindManaged)
+			names.push(held)
+			editor.append(into, x: ir.newLoadAt(held, addr: facts.ownedPlaceOf(l), filled: false), span: ir.noSpan)
+			editor.append(into, x: ir.newStoreSlot(table.itemAt(carrySlot, at: i), src: held, borrow: true), span: ir.noSpan)
+		end 'loops'
+		for i in 0 upto carryOwn.count() 'owns'
+			let k = table.itemAt(carryOwn, at: i)
+			let own = f.instrAt(k).clone()
+			editor.replace(k, x: own.clone())
+			editor.replace(k, x: ir.newStoreSlot(table.itemAt(carryOwnSlot, at: i), src: own.dst, borrow: true))
+		end 'owns'
+	end 'placeCarried'
 
 	// chainGuards makes the preheader chain of loop l from its preheader ph: each guard that moved ends the block before
 	// it, going on to a new block laid out before the header that ends as ph did, and the loop's own branch of it becomes

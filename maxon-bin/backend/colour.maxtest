@@ -293,6 +293,44 @@ function divShiftExpected() returns ExitCode
 	return exitOf(acc)
 end 'divShiftExpected'
 
+// lastShift is what the loop of mirLastValueLoop starts its value at, and lastShifted the word that its last value shifts back
+// to lastExpected.
+let lastShift = 2
+
+let lastShifted = 5760
+
+let lastExpected = 45
+
+// mirLastValueLoop holds a value that rdx gives, which each second round adds one to, and whose last one is a shift's count.
+function mirLastValueLoop(symbol String) returns MirFunction
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
+	let even = 2 as MBlockID
+	let odd = 3 as MBlockID
+	let join = 4 as MBlockID
+	let after = 5 as MBlockID
+	let zero = mirConst(fn, value: 0)
+	let start = mirConst(fn, value: lastShift)
+	mirCopyIn(fn, dst: target.X64Register.rdx, src: start)
+	let given = mirCopyOut(fn, src: target.X64Register.rdx)
+	let entered = mirEnter(fn, target: loopHeader, args: mirArgs2(zero, b: given))
+	let i = table.itemAt(entered, at: 0)
+	let held = table.itemAt(entered, at: 1)
+	let bit = mirDef(fn, form: chooseAndRegImm(1), b: i, c: noMReg, imm: 1)
+	mirSplitOnImm(fn, value: bit, imm: 0, cond: MCond.notEqual, target: odd, other: even)
+	mirJump(fn, target: join, args: MRegList from [held])
+	_ = fn.startBlock()
+	let more = mirAddImm(fn, left: held, imm: 1)
+	let last = table.itemAt(mirEnter(fn, target: join, args: MRegList from [more]), at: 0)
+	let step = mirAddImm(fn, left: i, imm: 1)
+	mirCmpImm(fn, value: step, imm: colourIterations)
+	mirSplit(fn, cond: MCond.less, target: loopHeader, args: mirArgs2(step, b: last), other: after)
+	let word = mirConst(fn, value: lastShifted)
+	let back = mirShiftByCl(fn, form: X64Form.shrRegCl, value: word, count: last)
+	mirReturnMasked(fn, value: back)
+	fn.endBlock()
+	return fn
+end 'mirLastValueLoop'
+
 // swapStart and swapOther are the two values the swap kernel's parameters trade on every iteration.
 let swapStart = 1
 
@@ -511,6 +549,10 @@ function testColourLoops(mutates p ast.Project)
 	// with no move; the divisor and the count are made from the counter, which lives on, so each costs a copy.
 	let divShift = addFunction(p, name: "main", errTy: ast.noType)
 	expectCost("divshift", cost: runKernel(p, label: "divshift", entry: divShift, fn: mirDivShiftLoop(ast.funcLinkName(p, fid: divShift)), expectedCode: divShiftExpected(), calleeSaved: 0, depth: 1, skip: noBlocks()), moves: 2, stack: 0)
+	// A value that a loop carries round stays in one register, though its last one is copied to rcx past the loop: the one
+	// move is the test of the counter's low bit.
+	let last = addFunction(p, name: "main", errTy: ast.noType)
+	expectCost("last value", cost: runKernel(p, label: "last value", entry: last, fn: mirLastValueLoop(ast.funcLinkName(p, fid: last)), expectedCode: lastExpected, calleeSaved: 0, depth: 1, skip: noBlocks()), moves: 1, stack: 0)
 	// Two parameters that trade places each iteration are a cycle of the back edge's parallel copy: three moves
 	// through a free register.
 	let swap = addFunction(p, name: "main", errTy: ast.noType)
