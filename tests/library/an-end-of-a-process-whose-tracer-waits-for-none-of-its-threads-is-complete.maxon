@@ -1,0 +1,122 @@
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 60000
+// with: traced_execs
+// A process that its own parent traces ends while the tracer waits for nothing, as a debuggee does while its debugger holds it at a
+// stop. Each traced thread is then a zombie until the tracer waits for it, and the process's pidfd is not readable meanwhile. An end
+// of its tree through an open handle, and an end of this program's descendants, are complete all the same, and neither takes what
+// the trace is owed: the tracer's next waits report the end of each thread, the first thread's last. This program starts itself
+// twice as a traced child of more than one thread, which signals itself and is held at that stop, ends the first by its handle and
+// the second with its descendants.
+//> held with more than one thread traced true
+//> the end of its tree: ended
+//> the trace then reports the end of its other threads true
+//> and of its first thread true
+//> held with more than one thread traced true
+//> the end of the descendants: ended
+//> the trace then reports the end of its other threads true
+//> and of its first thread true
+let childSleepMs = 600000 as Milliseconds
+
+let sigstop = 19 as DebuggeeSignal
+
+let sigusr1 = 10 as DebuggeeSignal
+
+function child() returns ExitCode
+	var itself = try Process.open(Process.id()) otherwise panic("the child cannot open itself")
+	try itself.signal(Signal.user1) otherwise panic("the child cannot signal itself")
+	itself.close()
+	sleep(childSleepMs)
+	return 0
+end 'child'
+
+enum ChildStop
+	ownSignal
+	clone
+	other
+end 'ChildStop'
+
+// answered lets a stopped thread run on, unless its stop is for the signal the child sends itself, and says what stop it was.
+function answered(trace ProcessTrace, thread DebuggeeThreadId, signal DebuggeeSignal, event TraceEvent) returns ChildStop
+	if event == TraceEvent.signalStop and signal == sigusr1 then return ChildStop.ownSignal
+	_ = trace.resume(thread, signal: signal if event == TraceEvent.signalStop and signal != sigstop else 0, stepping: false)
+	return ChildStop.clone if event == TraceEvent.cloneEvent else ChildStop.other
+end 'answered'
+
+// heldAtItsSignal answers every stop of the child until a thread stops for the signal the child sends itself, leaves that thread
+// there, and says whether the child had made a thread by then.
+function heldAtItsSignal(trace ProcessTrace, process DebuggeeProcessId) returns bool
+	var threaded = false
+	var stop = ChildStop.other
+	while stop != ChildStop.ownSignal 'stops'
+		match trace.wait(reportBudgetMs, target: TraceWaitTarget.process(process)) 'report'
+			nothing then panic("the traced child did not stop for its own signal within {reportBudgetMs} ms")
+			exited or
+			killed then continue 'stops'
+			stopped(thread, signal, event) then stop = answered(trace, thread: thread, signal: signal, event: event)
+		end 'report'
+		if stop == ChildStop.clone then threaded = true
+	end 'stops'
+	return threaded
+end 'heldAtItsSignal'
+
+function heldChild(own FilePath) returns (StreamingSubprocess, ProcessTrace, Pid)
+	var (streaming, trace, pid, atExec) = tracedAtExec(Executable.path(own.clone()), arguments: ["child"])
+	let process = pid as DebuggeeProcessId
+	if not atExec or not trace.configure(process) then panic("the child is not held at its execve with its threads traced")
+	_ = trace.resume(process as DebuggeeThreadId, signal: 0, stepping: false)
+	print("held with more than one thread traced {heldAtItsSignal(trace, process: process)}\n")
+	return (streaming, trace, pid)
+end 'heldChild'
+
+// printEndsReported takes the trace's reports up to the end of the first thread, and prints whether another thread's end came
+// before it and whether it came.
+function printEndsReported(trace ProcessTrace, process DebuggeeProcessId)
+	var others = false
+	var first = false
+	while not first 'reports'
+		match trace.wait(reportBudgetMs, target: TraceWaitTarget.process(process)) 'report'
+			nothing then break 'reports'
+			exited(thread, _) then first = thread == process as DebuggeeThreadId
+			killed(thread, _) then first = thread == process as DebuggeeThreadId
+			stopped then continue 'reports'
+		end 'report'
+		if not first then others = true
+	end 'reports'
+	print("the trace then reports the end of its other threads {others}\n")
+	print("and of its first thread {first}\n")
+end 'printEndsReported'
+
+function endOfTree(pid Pid) returns String
+	var handle = try Process.open(pid) otherwise panic("the child cannot be opened")
+	let ended = try handle.killTree() otherwise panic("the child's tree cannot be ended")
+	handle.close()
+	return match ended 'ended'
+		ended gives "ended"
+		survived(_) gives "survived"
+		unconfirmed(_) gives "unconfirmed"
+	end 'ended'
+end 'endOfTree'
+
+function endOfDescendants() returns String
+	_ = try Process.endDescendants() otherwise (e) 'unended'
+		return "{e.name}"
+	end 'unended'
+	return "ended"
+end 'endOfDescendants'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return child()
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var (first, firstTrace, firstPid) = heldChild(own.clone())
+	print("the end of its tree: {endOfTree(firstPid)}\n")
+	printEndsReported(firstTrace, process: firstPid as DebuggeeProcessId)
+	firstTrace.close()
+	first.release()
+	var (second, secondTrace, secondPid) = heldChild(own.clone())
+	print("the end of the descendants: {endOfDescendants()}\n")
+	printEndsReported(secondTrace, process: secondPid as DebuggeeProcessId)
+	secondTrace.close()
+	second.release()
+	return 0
+end 'main'

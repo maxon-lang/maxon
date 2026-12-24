@@ -50,6 +50,13 @@ public function expectEndedBySignal(status TerminationStatus, signal Signal, err
 	try Expect.equal(said, expected: "ended by the signal {number}", message: "{what} did not end by {signal}. It wrote to stderr: {errors}")
 end 'expectEndedBySignal'
 
+// watchedToStart watches signals while a case starts a compiler that it is to signal, and the case cancels the watch once it has. A
+// compiler goes on ignoring a signal that it was started with ignored, as a shell's background job has SIGINT, and a child is given
+// the default action of a signal that its parent watches.
+public function watchedToStart(signals Signals) returns InterruptWatch
+	return try InterruptWatch.watch(signals) otherwise panic("harness: the signals a compiler is started to take are not watched")
+end 'watchedToStart'
+
 // expectNothingOutlived holds a compiler that a case ended to its program gone with it, and to no file left in staged's
 // temporary area.
 public function expectNothingOutlived(ended EndedCompiler, staged CommandCase, what String) throws TestFailure
@@ -232,9 +239,16 @@ end 'sendCompilerSignal'
 function spawnedToEnd(words StringArray, staged CommandCase, what String) returns StreamingSubprocess
 	var options = PlatformOptions.defaults()
 	options.windowsCreateNewProcessGroup = true
-	return try StreamingSubprocess.spawnTraceable(Executable.path(testedCompilerPath()), arguments: words, workingDirectory: WorkingDirectory.at(staged.tree.clone()), environment: staged.environment(), traced: false, platformOptions: options) otherwise (e) 'spawnFailed'
+	#if not os(Windows)
+		var watch = watchedToStart([Signal.interrupt, Signal.terminate, Signal.hangup])
+	#endif
+	let compiler = try StreamingSubprocess.spawnTraceable(Executable.path(testedCompilerPath()), arguments: words, workingDirectory: WorkingDirectory.at(staged.tree.clone()), environment: staged.environment(), traced: false, platformOptions: options) otherwise (e) 'spawnFailed'
 		panic("{spawnFailureMessage(what, failure: e)}")
 	end 'spawnFailed'
+	#if not os(Windows)
+		_ = watch.cancel()
+	#endif
+	return compiler
 end 'spawnedToEnd'
 
 // toldIdentity is the identity the sleeping program tells at meeting, waited for until the compiler that runs it ends.

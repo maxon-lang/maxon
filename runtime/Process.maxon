@@ -2313,8 +2313,9 @@ end 'endHold'
 
 		// memberEnded waits until the process of a record has ended, by the record's identity, which an id that another process has taken
 		// is not, at most until the deadline (the event queue's clock, in nanoseconds), and says whether it has. Ended is what hostEnded
-		// says, as every later open's details say it. A process that the first look finds running is waited for by the event of its end
-		// (rootParked, or on a thread of its own hostExitPolled), and then looked at again with pauses (lookedUntil): a park that the
+		// says, as every later open's details say it, or on Linux an end that only its tracer has yet to collect (memberLooked). A
+		// process that the first look finds running is waited for by the event of its end (rootParked, or on a thread of its own
+		// hostExitPolled), unless a tracer holds it (tracerHolds), and then looked at again with pauses (lookedUntil): a park that the
 		// event, the deadline or a host that watches no process ended says nothing, and on macOS the event is the start of the exit,
 		// before the process is a zombie, so an end that answered from it would report a process that an open still finds running, and
 		// only the zombie holds the group an end's root leads for the next round (adoptRound). No cancel ends the wait: a cancelled
@@ -2323,17 +2324,33 @@ end 'endHold'
 		function memberEnded(record Count, deadline Count, greenThread bool) returns bool
 			let first = looked(__Raw.codeAddress("memberLooked"), subject: record, deadline: deadline, greenThread: greenThread)
 			if first != WaitLook.again then return first == WaitLook.seen
-			if greenThread 'green'
-				rootParked(record, deadline: deadline)
-			end 'green' else 'thread'
-				hostExitPolled(record, deadline: deadline)
-			end 'thread'
+			if not tracerHolds(record) 'evented'
+				if greenThread 'green'
+					rootParked(record, deadline: deadline)
+				end 'green' else 'thread'
+					hostExitPolled(record, deadline: deadline)
+				end 'thread'
+			end 'evented'
 			return lookedUntil(__Raw.codeAddress("memberLooked"), subject: record, deadline: deadline, greenThread: greenThread)
 		end 'memberEnded'
 
 		function memberLooked(record Count) returns Count
-			return set if hostEnded(record) else unset
+			if hostEnded(record) then return set
+			#if os(Linux)
+				if endedUncollected(wordAt(record, offset: openPidOffset)) then return set
+			#endif
+			return unset
 		end 'memberLooked'
+
+		// tracerHolds is whether a tracer holds the process of a record, on Linux. The event of such a process's end waits for its tracer
+		// to collect its threads (endedUncollected), so only looks end the wait for it. macOS's debugger traces with no ptrace.
+		function tracerHolds(record Count) returns bool
+			#if os(Linux)
+				return tracedProcess(wordAt(record, offset: openPidOffset))
+			#else
+				return false
+			#endif
+		end 'tracerHolds'
 
 		// foundAwaited waits until each process of the list from an index on has ended, at most until the deadline (the event queue's
 		// clock, in nanoseconds), noting the first that had not, and says whether all had. One that has ended here is no child found ended
@@ -3129,15 +3146,13 @@ end 'endHold'
 		function groupLook(pid Count, look Count) returns Count
 			let tids = taskIdsOf(pid)
 			if tids == noBox then return lookUnread
-			let path = __Raw.frameBuffer(procPathBytes)
 			var group = lookExiting
 			for i in 0 upto idsCount(tids) 'threads'
 				let tid = __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0)
 				if tid == pid then continue 'threads'
-				let length = readSmallFileAt(procTaskPath(path, pid: pid, tid: tid, tail: statSuffix), buffer: look, room: detailsStatBytes)
-				if failed(length) then continue 'threads'
-				let numbers = fieldAt(look, offset: detailsStatBytes)
-				let thread = statLook(numbers, read: statParse(look, length: length, numbers: numbers))
+				let read = threadStatRead(pid, tid: tid, scratch: look)
+				if failed(read) then continue 'threads'
+				let thread = statLook(fieldAt(look, offset: detailsStatBytes), read: read)
 				if thread == lookStopped then group = lookStopped
 				if thread == lookRunning 'running'
 					group = lookRunning
@@ -3147,6 +3162,55 @@ end 'endHold'
 			freeUncounted(tids)
 			return group
 		end 'groupLook'
+
+		// threadStatRead is statRead of the stat of one thread of a process.
+		function threadStatRead(pid Count, tid Count, scratch Count) returns Count
+			let path = __Raw.frameBuffer(procPathBytes)
+			let length = readSmallFileAt(procTaskPath(path, pid: pid, tid: tid, tail: statSuffix), buffer: scratch, room: detailsStatBytes)
+			if failed(length) then return length
+			return statParse(scratch, length: length, numbers: fieldAt(scratch, offset: detailsStatBytes))
+		end 'threadStatRead'
+
+		// endedUncollected is whether the process of an id has ended and waits for its tracer: every thread of it is a zombie or dead. A
+		// traced thread stays one until its tracer waits for it, and until only the leader is left the pidfd does not turn readable. The
+		// tracer may be this process with nothing waiting, as a debugger's is at a stop, and an end takes none of its reports, which are
+		// for the tracer's own waits. The listing is counted against the leader's threads, since it can stop short where a thread leaves
+		// as it is read. Go has no counterpart: it ends no process tree.
+		function endedUncollected(pid Count) returns bool
+			let scratch = allocUncounted(statScratchBytes)
+			let numbers = fieldAt(scratch, offset: detailsStatBytes)
+			let leader = statRead(pid, scratch: scratch)
+			var ended = false
+			if statHas(leader, wanted: statBitState or statBitThreads) and endedState(statState(numbers, read: leader)) 'leaderEnded'
+				let counted = __Raw.loadWord(numbers, offset: statThreadsOffset)
+				let tids = taskIdsOf(pid)
+				if tids != noBox 'listed'
+					ended = idsCount(tids) >= counted
+					for i in 0 upto idsCount(tids) 'threads'
+						let read = threadStatRead(pid, tid: __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0), scratch: scratch)
+						if not endedState(statState(numbers, read: read)) then ended = false
+					end 'threads'
+					freeUncounted(tids)
+				end 'listed'
+			end 'leaderEnded'
+			freeUncounted(scratch)
+			return ended
+		end 'endedUncollected'
+
+		// tracedProcess is whether a tracer holds the leader of the process of an id, by its status's TracerPid; a status that cannot be
+		// read says of none.
+		function tracedProcess(pid Count) returns bool
+			let status = allocUncounted(detailsStatusBytes)
+			let path = __Raw.frameBuffer(procPathBytes)
+			let length = readSmallFileAt(procPath(path, pid: pid, tail: statusSuffix), buffer: status, room: detailsStatusBytes)
+			var tracer = 0 as Count
+			var traced = false
+			if not failed(length) 'read'
+				if statusValue(status, length: length, key: statusTracerKey, valueAddress: __Raw.addressOf(tracer)) then traced = tracer != 0
+			end 'read'
+			freeUncounted(status)
+			return traced
+		end 'tracedProcess'
 
 		// ThreadStanding is what a thread that this process traces does, as far as a let-go of it goes: it runs or will; it waits
 		// uninterruptibly; it has left, and runs none of its code again; or the system told nothing of it, which says none of the others.
@@ -3842,6 +3906,8 @@ end 'endHold'
 		// read here and not from the stat, because the status sums the kernel's per-processor page counters where the stat reads only
 		// their global part, and the peak that the status gives is then never below the resident set that it gives.
 		let statusUidKey = "Uid:"
+
+		let statusTracerKey = "TracerPid:"
 
 		let statusPeakKey = "VmPeak:"
 
