@@ -40,18 +40,18 @@ enum PartExtent
 end 'PartExtent'
 
 // ChangedPart is a place, of the type ty, that a change reaches, with the count effect it has there; keepsTables is whether it
-// only grows the tables there. Around what changes, held is what lies in the changed value: every value has one owner, so
-// nothing that no part of it could be is changed, whichever part of the place it is.
+// only grows the tables there. Around what changes, nothing that no part of the changed value, of the type changed, could be
+// is changed, whichever part of the place it is: every value has one owner (factsHeld).
 type ChangedPart
 	export var at as Place
 	export var ty as ast.TypeID
 	export var extent as PartExtent
 	export var effect as ast.CountEffect
 	export var keepsTables as bool
-	export var held as FactsHeld
+	export var changed as ast.TypeID
 
 	static function make(consumes at Place, ty ast.TypeID, extent PartExtent) returns ChangedPart
-		return ChangedPart{at: at, ty: ty, extent: extent, effect: ast.CountEffect.countChange, keepsTables: false, held: FactsHeld.make(true, counts: true)}
+		return ChangedPart{at: at, ty: ty, extent: extent, effect: ast.CountEffect.countChange, keepsTables: false, changed: ast.noType}
 	end 'make'
 end 'ChangedPart'
 
@@ -66,16 +66,16 @@ function changedParts(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID,
 	if not part.isSome() then return out
 	var own = part.unwrap()
 	if own.extent == PartExtent.named then own.effect = effect
-	own.keepsTables = keepsTables or (effect != ast.CountEffect.countChange and ast.isGrowOnlyTable(p, ms: ms, t: ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: e))))
-	let held = factsHeld(p, ms: ms, t: typeOf(r, e: e))
-	own.held = held.clone()
+	let changed = typeOf(r, e: e)
+	own.keepsTables = keepsTables or (effect != ast.CountEffect.countChange and ast.isGrowOnlyTable(p, ms: ms, t: ast.contentType(ms.types, reads: p.types, t: changed)))
+	own.changed = changed
 	var root = own.at.root
 	out.push(own)
 	while true 'walked'
 		part = lenderPart(r, p: p, ms: ms, local: localAt(r, slot: root))
 		if not part.isSome() then return out
 		var source = part.unwrap()
-		source.held = held.clone()
+		source.changed = changed
 		root = source.at.root
 		out.push(source)
 	end 'walked'
@@ -218,7 +218,7 @@ function rangeForgetPart(mutates r Ranges, p ast.Project, ms ast.ModuleState, pa
 	if part.extent == PartExtent.around and not part.keepsTables 'around'
 		if not rangeTouch(r, place: part.at) then return
 		let st = r.st
-		r.states.listAt(st).drop(Gone.within(part.at.clone(), held: part.held.clone()))
+		r.states.listAt(st).drop(Gone.within(part.at.clone(), held: factsHeld(p, ms: ms, t: part.changed)))
 		return
 	end 'around'
 	rangeChangedKeeping(r, p: p, ms: ms, place: part.at, t: part.ty, keepsTables: part.keepsTables)

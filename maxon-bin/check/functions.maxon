@@ -451,7 +451,7 @@ function entryOrdinal(p ast.Project, modIdx Count) returns Option with ast.DeclO
 end 'entryOrdinal'
 
 function onlyIfFunction(p ast.Project, modIdx Count, ord ast.DeclOrdinal) returns Option with ast.DeclOrdinal
-	if functionOf(p.moduleAt(modIdx).declAt(ord as Count).clone()).isSome() then return Option.some(ord)
+	if p.moduleAt(modIdx).declAt(ord as Count).kind() == ast.DeclKind.funcDecl then return Option.some(ord)
 	return Option.none
 end 'onlyIfFunction'
 
@@ -484,14 +484,14 @@ function returnsExitCode(mutates c Checker, p ast.Project, ms ast.ModuleState, f
 end 'returnsExitCode'
 
 function isExitCodeAlias(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, mutates targetReads ast.TargetReads) returns bool
-	if not namesExitCode(ast.moduleDecl(p, ref: ref).clone()) then return false
+	if not namesExitCode(ast.moduleDecl(p, ref: ref)) then return false
 	let t = declTypeOrNone(p, ms: ms, ref: ref)
 	let builtin = p.builtins.exitCodeTy
 	return t == ast.noType or t == builtin or intRangeCovers(ms.types, reads: p.types, dst: builtin, src: t, targetReads: targetReads)
 end 'isExitCodeAlias'
 
-function namesExitCode(consumes d ast.Decl) returns bool
-	return match consumes d 'k'
+function namesExitCode(d ast.Decl) returns bool
+	return match d 'k'
 		aliasDecl(a) gives a.name == "ExitCode"
 		funcDecl(_) gives false
 		constDecl(_) gives false
@@ -545,9 +545,15 @@ end 'checkEntryShape'
 // held to it.
 function checkProjectFileExports(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
 	for decl in p.moduleAt(c.modIdx).decls 'decls'
-		match consumes functionOf(decl.clone()) 'function'
-			some(f) then checkOfferedShape(c, p: p, ms: ms, f: f, errs: errs)
-			none then continue 'decls'
+		match decl 'function'
+			funcDecl(f) then checkOfferedShape(c, p: p, ms: ms, f: f, errs: errs)
+			constDecl(_) then continue 'decls'
+			typeDecl(_) then continue 'decls'
+			enumDecl(_) then continue 'decls'
+			unionDecl(_) then continue 'decls'
+			aliasDecl(_) then continue 'decls'
+			interfaceDecl(_) then continue 'decls'
+			extensionDecl(_) then continue 'decls'
 		end 'function'
 	end 'decls'
 end 'checkProjectFileExports'

@@ -498,7 +498,7 @@ function changesProjection(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 	if lending == 0 then return false
 	let selected = lentTail(o, p: p, ms: ms, e: e)
 	let written = exprText(ms.tree(), e: e)
-	if refusedInFrozen(o, p: p, ms: ms, site: site, call: call, text: written, path: selected) then return true
+	if refusedInFrozen(o, p: p, ms: ms, site: site, call: call, text: written, frozen: selected.crossesFrozen()) then return true
 	if refusedAtLetField(o, p: p, ms: ms, site: site, call: call, text: written, steps: selected.steps, change: change) then return true
 	if readsLentTry(o, ms: ms, e: e) 'fallback'
 		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "a try that gives a value on a failure lends the place, or its fallback, only to be read, so what it gives cannot be {what}; change the place inside a try that leaves on a failure, as a try block does, or change a copy")
@@ -519,7 +519,7 @@ function changesProjection(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 	if receiver != 0 and lendsReceiverByAddress(o.c, p: p, ms: ms, info: info) 'readOnly'
 		if refusedAtLendingPlace(o, p: p, ms: ms, call: lending, site: site) then return true
 		let text = exprText(ms.tree(), e: receiver)
-		if lentPlace(o, path: lendingPath(o, p: p, ms: ms, e: receiver)).crossesFrozen() 'frozen'
+		if lentCrossesFrozen(o, path: lendingPath(o, p: p, ms: ms, e: receiver)) 'frozen'
 			fail(o, p: p, site: site, code: diag.errFrozenChange, msg: "'{name}' lends from '{text}', whose contents are those of a frozen value, immutable and shared with its other owners, so what it gives cannot be {what}; change a copy: 'var c = thaw(...)'")
 			return true
 		end 'frozen'
@@ -811,7 +811,7 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	let root = o.c.typing.localAt(path.root as Count).clone()
 	let text = pathText(o, p: p, ms: ms, path: path)
 	// Before the rule of a parallel loop: no declaration would let its body change a frozen value's contents.
-	if refusedInFrozen(o, p: p, ms: ms, site: site, call: call, text: text, path: lentPlace(o, path: path)) then return false
+	if refusedInFrozen(o, p: p, ms: ms, site: site, call: call, text: text, frozen: lentCrossesFrozen(o, path: path)) then return false
 	if not parallelAllows(o, place: path) 'parallel'
 		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: diag.Fix.none(), code: diag.errParallelWrite, msg: parallelWriteText(text))
 		return false
@@ -883,10 +883,10 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	return true
 end 'requireMutable'
 
-// refusedInFrozen refuses a change of the place text, at path, where it lies in a frozen value's contents, and says
+// refusedInFrozen refuses a change of the place text where frozen says it lies in a frozen value's contents, and says
 // whether it did.
-function refusedInFrozen(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, call ast.TypeID, text String, path AccessPath) returns bool
-	if not path.crossesFrozen() then return false
+function refusedInFrozen(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, call ast.TypeID, text String, frozen bool) returns bool
+	if not frozen then return false
 	mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: diag.Fix.none(), code: diag.errFrozenChange, msg: "'{text}' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'")
 	return true
 end 'refusedInFrozen'
@@ -1069,7 +1069,7 @@ function requireNotProjectedBy(mutates o Ownership, p ast.Project, mutates ms as
 	// Every change and take of a place comes by here, so what a closure does to its captures is noted, and the lazy
 	// arguments of the calls around it are held to it.
 	if byChange and o.closureTy != ast.noType 'inClosure'
-		let root = lentPlace(o, path: path).root
+		let root = lentRoot(o, path: path)
 		if o.c.typing.localAt(root as Count).isCapture then o.changedCaptures.insert(root as Count, value: true)
 	end 'inClosure'
 	if refusedByAnyHeld(o, p: p, ms: ms, path: path, site: site, byChange: byChange, ofPart: ofPart) or o.lazyCalls == 0 or o.lazyArgs > 0 then return
@@ -1081,6 +1081,7 @@ end 'requireNotProjectedBy'
 // refused one.
 function refusedByAnyHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32, byChange bool, ofPart bool) returns bool
 	if refusedByHeld(o, p: p, ms: ms, path: path, since: 0, site: site, byChange: byChange, ofPart: ofPart) then return true
+	if not startsAtLent(o, path: path) then return false
 	var place = path.clone()
 	var rounds = o.lenders.count()
 	while rounds > 0 'lenders'
@@ -1584,7 +1585,7 @@ end 'requireReadable'
 // closes is whether a hold of the place subject closes path: path names it, or names the place that lends a variable the
 // subject is spelled by (lentPlace).
 function closes(o Ownership, subject AccessPath, path AccessPath) returns bool
-	return subject.overlaps(path) or lentPlace(o, path: subject).overlaps(path)
+	return subject.overlaps(path) or lentPlaceOverlaps(o, path: subject, other: path)
 end 'closes'
 
 // closedOver is the index of the hold that closes a place that path overlaps, an arm's, or where drains a drain's, or none.
@@ -2159,7 +2160,7 @@ end 'refuseChangesOfLazyReads'
 // lazilyReads is whether a read of the place read reads what lies at path, itself or through the function value it names,
 // which reads what it borrows when it is called.
 function lazilyReads(o Ownership, read AccessPath, path AccessPath) returns bool
-	if lentPlace(o, path: read).overlaps(path) then return true
+	if lentPlaceOverlaps(o, path: read, other: path) then return true
 	for holder in o.holders 'holders'
 		if holder.local == read.root and holder.borrows.roots.contains(path.root) then return true
 	end 'holders'
@@ -2423,7 +2424,7 @@ end 'initialise'
 // requireExclusive is the law of exclusivity for one call: an argument passed mutates, consumes or sets must not overlap
 // any other argument, receiver included, because the callee would then reach one place through two names.
 function requireExclusive(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.CallInfo, receiver ast.NodeID)
-	o.accesses = CallAccesses.create(0)
+	o.accesses.truncate(0)
 	if receiver != 0 then addAccess(o, p: p, ms: ms, e: receiver, conv: call.selfConv)
 	for i in 0 upto call.ordered.count() 'args'
 		if call.ordered.get(i) != 0 'given'
@@ -2438,11 +2439,9 @@ function requireExclusive(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	end 'args'
 	for j in 1 upto o.accesses.count() 'later'
 		for i in 0 upto j 'earlier'
+			if accessesApart(o, a: o.accessAt(i), b: o.accessAt(j)) then continue 'earlier'
 			let a = o.accessAt(i).clone()
 			let b = o.accessAt(j).clone()
-			if a.expr == b.expr or (not ast.excludesOtherAccess(a.conv) and not ast.excludesOtherAccess(b.conv)) or not lentPlace(o, path: a.path).overlaps(lentPlace(o, path: b.path)) or a.copiedOutOf(b) or b.copiedOutOf(a) 'apart'
-				continue 'earlier'
-			end 'apart'
 			let site = offsetOfOwn(o, p: p, ms: ms, node: b.expr)
 			let borrowed = a.clone() if not ast.excludesOtherAccess(a.conv) else b.clone()
 			let changing = b.clone() if not ast.excludesOtherAccess(a.conv) else a.clone()
@@ -2464,6 +2463,12 @@ function requireExclusive(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	end 'later'
 end 'requireExclusive'
 
+// accessesApart is whether the law of exclusivity lets a and b, two accesses of one call, stand together.
+function accessesApart(o Ownership, a CallAccess, b CallAccess) returns bool
+	if a.expr == b.expr or (not ast.excludesOtherAccess(a.conv) and not ast.excludesOtherAccess(b.conv)) then return true
+	return not lentOverlaps(o, path: a.path, other: b.path) or a.copiedOutOf(b) or b.copiedOutOf(a)
+end 'accessesApart'
+
 // readsScalar is whether e is a value that lends no place and holds none (ast.lendsPlace): passed let, it is copied into the
 // call before the call runs, whether it is read from a variable, a field, an element or what a lending call lends. A scalar
 // copied out of a lend ends the lend.
@@ -2481,10 +2486,10 @@ function requireApartFromClosure(mutates o Ownership, p ast.Project, ms ast.Modu
 	for r in 0 upto b.roots.count() 'roots'
 		let path = AccessPath.at(b.roots.get(r))
 		for i in 0 upto o.accesses.count() 'earlier'
-			let a = o.accessAt(i).clone()
-			if (not ast.excludesOtherAccess(a.conv) and not b.mutableAt(r)) or not lentPlace(o, path: a.path).overlaps(lentPlace(o, path: path)) 'apart'
+			if (not ast.excludesOtherAccess(o.accessAt(i).conv) and not b.mutableAt(r)) or not lentOverlaps(o, path: o.accessAt(i).path, other: path) 'apart'
 				continue 'earlier'
 			end 'apart'
+			let a = o.accessAt(i).clone()
 			let name = o.c.typing.localAt(b.roots.get(r) as Count).name.clone()
 			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errExclusivity, msg: "{callAccessText(o, p: p, ms: ms, a: a)}, and the closure passed after it borrows '{name}', which overlaps it, so the callee would reach one place through two names; pass separate values")
 		end 'earlier'

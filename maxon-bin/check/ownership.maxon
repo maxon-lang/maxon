@@ -1359,8 +1359,7 @@ function checkOwnership(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		end 'each'
 	end 'values'
 	for i in 0 upto p.moduleAt(o.c.modIdx).decls.count() 'functions'
-		let d = p.moduleAt(o.c.modIdx).declAt(i).clone()
-		match d 'k'
+		match p.moduleAt(o.c.modIdx).declAt(i) 'k'
 			funcDecl(f) then checkIfDeclaredOwn(o, p: p, ms: ms, f: f, isDeclared: isDeclared)
 			typeDecl(td) then checkMethodsOwn(o, p: p, ms: ms, methods: td.methods, isDeclared: isDeclared)
 			unionDecl(ud) then checkMethodsOwn(o, p: p, ms: ms, methods: ud.methods, isDeclared: isDeclared)
@@ -1434,35 +1433,36 @@ function checkFunctionOwn(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	run(o, p: p, ms: ms, fid: fid, body: body, paramSites: paramSites)
 end 'checkFunctionOwn'
 
-// resetOwn starts the pass over a function or a value.
+// resetOwn starts the pass over a function or a value: it empties the containers of the one before, and makes a map anew
+// only where that one filled it.
 function resetOwn(mutates o Ownership, fid ast.FuncID)
 	o.fn = fid
-	o.frames = OwnFrames.create(0)
-	o.projections = OwnProjections.create(0)
-	o.setParams = ast.LocalIDList.create(0)
-	o.obliged = OwnObligedList.create(0)
+	o.frames.truncate(0)
+	o.projections.truncate(0)
+	o.setParams.truncate(0)
+	o.obliged.truncate(0)
 	o.partials = 0 as Count
 	o.errsMark = o.errs.count()
-	o.catches = OwnCatches.create(0)
-	o.inFlight = ast.NodeIDList.create(0)
-	o.holders = OwnHolders.create(0)
-	o.promised = LocalBorrows.new()
+	o.catches.truncate(0)
+	o.inFlight.truncate(0)
+	o.holders.truncate(0)
+	if not o.promised.isEmpty() then o.promised = LocalBorrows.new()
 	o.mutableHeld = false
 	o.closed = 0 as Count
 	o.closedPart = 0 as ast.NodeID
-	o.handedOn = ast.LocalIDList.create(0)
-	o.linearDrains = OwnDrains.create(0)
-	o.ownerFound = diag.ErrorList.create(0)
-	o.stale = OwnStales.create(0)
-	o.scopes = OwnScopes.create(0)
+	o.handedOn.truncate(0)
+	o.linearDrains.truncate(0)
+	o.ownerFound.truncate(0)
+	o.stale.truncate(0)
+	o.scopes.truncate(0)
 	o.opened = 0 as Count
-	o.homes = LocalScopes.new()
+	if not o.homes.isEmpty() then o.homes = LocalScopes.new()
 	o.keeping = Option.none
-	o.keeps = OwnKeeps.create(0)
+	o.keeps.truncate(0)
 	o.destructuring = Option.none
 	o.arguing = 0 as Count
-	o.changedCaptures = BoolIntMap.new()
-	o.rebuilds = OwnRebuilds.create(0)
+	if not o.changedCaptures.isEmpty() then o.changedCaptures = BoolIntMap.new()
+	o.rebuilds.truncate(0)
 end 'resetOwn'
 
 // run checks a function, or the body of a behaviour in it, which has the bounds of the function around it. paramSites are
@@ -1994,14 +1994,15 @@ end 'namesItsDrop'
 // dropFindingsBesideErrors ends the check of a function or a held value: the misfits held for it are reported unless the pass refused something
 // in it, and its owner findings join its errors unless it has errors of its own.
 function dropFindingsBesideErrors(mutates o Ownership)
-	let found = exchange(o.ownerFound, value: diag.ErrorList.create(0))
 	if o.errs.count() == o.errsMark then reportHeldMisfits(o)
-	if o.errs.count() > o.errsMark then return
-	o.errs.append(found)
+	if o.ownerFound.isEmpty() then return
+	let found = exchange(o.ownerFound, value: diag.ErrorList.create(0))
+	if o.errs.count() <= o.errsMark then o.errs.append(found)
 end 'dropFindingsBesideErrors'
 
 // reportHeldMisfits reports the misfits held for the function (HeldMisfits), whose assignments the pass allowed.
 function reportHeldMisfits(mutates o Ownership)
+	if o.c.heldMisfits.isEmpty() then return
 	var misfits = diag.ErrorList.create(0)
 	for held in o.c.heldMisfits 'held'
 		if held.fn == o.fn then misfits.append(held.errs.clone())
@@ -2167,7 +2168,7 @@ end 'checkValueUnlessAbandoned'
 // checkValues checks the expressions a declaration holds outside any function body: a constant's value and the default
 // of a field. Whatever holds the value owns it, so each is consumed, and a fresh value in one needs no drop.
 function checkValues(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal)
-	match p.moduleAt(o.c.modIdx).declAt(ord as Count).clone() 'k'
+	match p.moduleAt(o.c.modIdx).declAt(ord as Count) 'k'
 		constDecl(cd) then checkValueUnlessAbandoned(o, p: p, ms: ms, ord: ord, cd: cd)
 		typeDecl(_) then checkFieldValues(o, p: p, ms: ms, tid: declTypeOf(p, ms: ms, ref: ast.DeclRef.make(o.c.modID, ordinal: ord)))
 		funcDecl(_) then break

@@ -43,7 +43,7 @@ let cycleThroughOther = 0 as Count
 // cycleThrough is how the cycle of typealiases that path closes at ord passes from one to the next.
 function cycleThrough(p ast.Project, ms ast.ModuleState, m ast.Module, path ast.OrdinalList, ord ast.DeclOrdinal) returns Count
 	for i in positionIn(path, ord: ord) upto path.count() 'each'
-		if aliasStep(ms, decl: m.declAt(path.get(i) as Count).clone()) == cycleThroughTuple then return cycleThroughTuple
+		if aliasStep(ms, decl: m.declAt(path.get(i) as Count)) == cycleThroughTuple then return cycleThroughTuple
 	end 'each'
 	return cycleThroughOther
 end 'cycleThrough'
@@ -307,16 +307,8 @@ function visitAlias(mutates w AliasWalk, mutates c Checker, p ast.Project, mutat
 	end 'cycle'
 	try w.state.set(ord as Count, value: aliasVisiting) otherwise panic("check: no element {ord} in state")
 	w.path.push(ord)
-	declareVisitedAlias(w, c: c, p: p, ms: ms, ord: ord, errs: errs)
-	try w.state.set(ord as Count, value: aliasDone) otherwise panic("check: no element {ord} in state")
-	try w.path.pop() otherwise ignore
-end 'visitAlias'
-
-function declareVisitedAlias(mutates w AliasWalk, mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, mutates errs diag.ErrorList)
-	let ref = ast.DeclRef.make(c.modID, ordinal: ord)
-	var a as ast.AliasDecl
-	match p.moduleAt(c.modIdx).declAt(ord as Count).clone() 'k'
-		aliasDecl(ad) then a = ad.clone()
+	match p.moduleAt(c.modIdx).declAt(ord as Count) 'k'
+		aliasDecl(ad) then declareVisitedAlias(w, c: c, p: p, ms: ms, a: ad, ord: ord, errs: errs)
 		funcDecl(_) then panic("the aliases stage visited a function")
 		constDecl(_) then panic("the aliases stage visited a constant")
 		typeDecl(_) then panic("the aliases stage visited a type")
@@ -325,6 +317,13 @@ function declareVisitedAlias(mutates w AliasWalk, mutates c Checker, p ast.Proje
 		interfaceDecl(_) then panic("the aliases stage visited an interface")
 		extensionDecl(_) then panic("the aliases stage visited an extension")
 	end 'k'
+	try w.state.set(ord as Count, value: aliasDone) otherwise panic("check: no element {ord} in state")
+	try w.path.pop() otherwise ignore
+end 'visitAlias'
+
+// declareVisitedAlias declares the typealias a, at ord, after those of the module that it names.
+function declareVisitedAlias(mutates w AliasWalk, mutates c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.AliasDecl, ord ast.DeclOrdinal, mutates errs diag.ErrorList)
+	let ref = ast.DeclRef.make(c.modID, ordinal: ord)
 	var named = NamedAliases.none()
 	if a.fn != 0 'function'
 		let refs = funcTypeRefs(p, ms: ms, fn: a.fn)
@@ -358,7 +357,7 @@ end 'declareVisitedAlias'
 // one, as a type that every instance has (TypeEntry.instanceMemberOf), which the types written Owner.member are bound by.
 function declareInstanceMembers(c Checker, p ast.Project, mutates ms ast.ModuleState)
 	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'each'
-		match p.moduleAt(c.modIdx).declAt(i).clone() 'k'
+		match p.moduleAt(c.modIdx).declAt(i) 'k'
 			aliasDecl(ad) then markInstanceMember(c, p: p, ms: ms, ad: ad, ref: ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations")))
 			funcDecl(_) then break
 			constDecl(_) then break
@@ -433,7 +432,7 @@ function declareAliases(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		end 'alias'
 	end 'each'
 	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'supertypes'
-		match p.moduleAt(c.modIdx).declAt(i).clone() 'k'
+		match p.moduleAt(c.modIdx).declAt(i) 'k'
 			aliasDecl(ad) then declareSupertype(c, p: p, ms: ms, a: ad, ref: ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations")), errs: errs)
 			funcDecl(_) then break
 			constDecl(_) then break

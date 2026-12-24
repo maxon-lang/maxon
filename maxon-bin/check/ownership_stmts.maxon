@@ -1869,7 +1869,7 @@ end 'LendWords'
 // from here.
 function requireLendable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, words LendWords, e ast.NodeID, path AccessPath, site diag.U32, s OwnState)
 	// Before the lend's own verdict, which says nothing of the contents of the place it gives.
-	if lentPlace(o, path: path).crossesFrozen() 'frozen'
+	if lentCrossesFrozen(o, path: path) 'frozen'
 		let source = pathText(o, p: p, ms: ms, path: path) if path.isPlace() else exprText(ms.tree(), e: e)
 		fail(o, p: p, site: site, code: diag.errFrozenChange, msg: "{words.frozenBefore} '{source}' {words.frozenAfter}")
 		return
@@ -2146,17 +2146,17 @@ end 'refusedCapturedSubject'
 
 // capturerOf names the function value that borrows a place that path overlaps, among the first held holds, or none.
 function capturerOf(o Ownership, path AccessPath, held Count) returns Option with String
-	let place = lentPlace(o, path: path)
 	for i in 0 upto held 'captures'
 		let pr = o.projectionAt(i).clone()
 		if pr.kind != OwnProjectionKind.projectCapture and pr.kind != OwnProjectionKind.projectMutableCapture then continue 'captures'
-		if pr.subject.overlaps(path) or pr.subject.overlaps(place) then return Option.some(pr.holder.clone())
+		if pr.subject.overlaps(path) or lentPlaceOverlaps(o, path: path, other: pr.subject) then return Option.some(pr.holder.clone())
 	end 'captures'
 	// A borrow of a self that no method replaces holds nothing (holdBorrows), so its function values are found among the
 	// holders.
-	if not o.c.typing.localAt(place.root as Count).isSelf then return Option.none
+	let root = lentRoot(o, path: path)
+	if not o.c.typing.localAt(root as Count).isSelf then return Option.none
 	for h in 0 upto o.holders.count() 'holders'
-		if o.holderAt(h).borrows.roots.contains(place.root) then return Option.some("'{o.c.typing.localAt(o.holderAt(h).local as Count).name}'")
+		if o.holderAt(h).borrows.roots.contains(root) then return Option.some("'{o.c.typing.localAt(o.holderAt(h).local as Count).name}'")
 	end 'holders'
 	return Option.none
 end 'capturerOf'
@@ -2524,6 +2524,7 @@ end 'withParallelChanges'
 // innermost out, a place declared in a body is that iteration's own, and so is a part of the element it is lent, which
 // the body around that loop sees as a change of the place the loop walks.
 function parallelAllows(o Ownership, place AccessPath) returns bool
+	if o.parallels.isEmpty() then return true
 	let path = lentPlace(o, path: place)
 	var k = o.parallels.count()
 	while k > 0 'scopes'
@@ -2553,3 +2554,31 @@ function lentPlace(o Ownership, path AccessPath) returns AccessPath
 	end 'lenders'
 	return out
 end 'lentPlace'
+
+// Each question below answers for lentPlace of path, and makes that place only where path starts at a lent variable.
+function startsAtLent(o Ownership, path AccessPath) returns bool
+	for i in 0 upto o.lenders.count() 'lenders'
+		if o.lenders.get(i).local == path.root then return true
+	end 'lenders'
+	return false
+end 'startsAtLent'
+
+function lentRoot(o Ownership, path AccessPath) returns ast.LocalID
+	return lentPlace(o, path: path).root if startsAtLent(o, path: path) else path.root
+end 'lentRoot'
+
+function lentCrossesFrozen(o Ownership, path AccessPath) returns bool
+	if not startsAtLent(o, path: path) then return path.crossesFrozen()
+	return lentPlace(o, path: path).crossesFrozen()
+end 'lentCrossesFrozen'
+
+// lentPlaceOverlaps is whether lentPlace of path overlaps other, and lentOverlaps whether it overlaps lentPlace of other.
+function lentPlaceOverlaps(o Ownership, path AccessPath, other AccessPath) returns bool
+	if not startsAtLent(o, path: path) then return path.overlaps(other)
+	return lentPlace(o, path: path).overlaps(other)
+end 'lentPlaceOverlaps'
+
+function lentOverlaps(o Ownership, path AccessPath, other AccessPath) returns bool
+	if not startsAtLent(o, path: other) then return lentPlaceOverlaps(o, path: path, other: other)
+	return lentPlaceOverlaps(o, path: path, other: lentPlace(o, path: other))
+end 'lentOverlaps'
