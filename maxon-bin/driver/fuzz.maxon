@@ -211,7 +211,7 @@ typealias GeneratedPrograms = Array with fuzz.GeneratedProgram
 // seedPrograms is what the generator of the options' lane writes for the seed.
 function seedPrograms(options FuzzOptions, seed Count, library String) returns SeedPrograms
 	return match options.lane 'lane'
-		standard gives SeedPrograms.alone(fuzz.generate(seed, library: library))
+		standard gives standardPrograms(seed, library: library)
 		proofs gives SeedPrograms.alone(fuzz.generateProof(seed, library: library))
 		concurrent gives SeedPrograms.alone(fuzz.generateConcurrent(seed, library: library))
 		waits gives SeedPrograms.alone(waitsGenerated(seed, library: library))
@@ -226,6 +226,17 @@ function seedPrograms(options FuzzOptions, seed Count, library String) returns S
 		scheduler panic("fuzz: the services and scheduler lanes write no program of a seed")
 	end 'lane'
 end 'seedPrograms'
+
+// standardPrograms is the main generator's program, and the program of empty arrays on the seeds that take one.
+function standardPrograms(seed Count, library String) returns SeedPrograms
+	let main = fuzz.generate(seed, library: library)
+	var others = FormPrograms.create(0)
+	match consumes fuzz.generateEmpties(seed) 'empties'
+		some(emptied) then others.push(FormProgram.make(SeedForm.emptied, program: emptied))
+		none then break
+	end 'empties'
+	return SeedPrograms.ofForms(main, others: others)
+end 'standardPrograms'
 
 // writtenAndRecorded starts a worker's record with the seed, has the lane's generator write its program and records that,
 // before anything judges it.
@@ -376,7 +387,7 @@ enum FuzzLane
 	// keptAs is what a failed seed of the lane is kept as.
 	function keptAs() returns String
 		return match self 'lane'
-			standard or
+			standard gives "seed<N>.maxon, and the program of empty arrays beside it, where the seed has one, as seed<N>-emptied.maxon"
 			proofs or
 			concurrent or
 			stacks gives "seed<N>.maxon"
@@ -1311,6 +1322,9 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws
 			services or
 			scheduler then panic("fuzz: the services and scheduler lanes run no worker")
 		end 'lane'
+		for held in written.others 'beside'
+			if held.suffix == SeedForm.emptied.rawValue and one.failures == 0 then try judgeEmptied(options, seed: seed, program: held.program.clone(), libraries: libraries, shared: shared, tally: one)
+		end 'beside'
 		print(settledSeed(options, seed: seed, one: one, tally: tally))
 		seed = seed + 1
 	end 'seeds'
@@ -1366,6 +1380,19 @@ function judgeGeneratedProgram(options FuzzOptions, seed Count, consumes program
 		end 'native'
 	end 'accepted'
 end 'judgeGeneratedProgram'
+
+// judgeEmptied judges the program of empty arrays that stands beside a seed's (fuzz.generateEmpties). It is written to be
+// accepted and to run to its end, so whatever else comes of it is a fault, and it is no program of the run's counts.
+function judgeEmptied(options FuzzOptions, seed Count, consumes program fuzz.GeneratedProgram, libraries FixLibraries, shared SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
+	let judged = judgedProgram(options, program: program, libraries: libraries, runs: true, form: SeedForm.emptied)
+	let outcome = judged.outcome
+	var fault = cleanRunFault(outcome, judged: outcome.oracleFailures, claims: false, program: CleanProgram.emptied)
+	if not fault.isSome() and options.native 'native'
+		let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: outcome, pins: options.pins, tally: tally)
+		if check.mismatch != "" then fault = Option.some("the executable and the interpreter differ: {check.mismatch}")
+	end 'native'
+	if fault.isSome() then fail(tally, options: options, seed: seed, message: "the program of empty arrays: {fault.unwrap()}")
+end 'judgeEmptied'
 
 // fuzzSupervisor runs the programs of the seeds in worker processes, programsPerWorker at a time, so that an internal compiler
 // error, which ends the process it happens in, is only one failed program: the worker's record says which, and the rest of

@@ -6993,7 +6993,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   the checker's refusals to units by their lines (`unitRefusals`), counts each refused unit by its truth and fails a false
   refusal through a door the check claims to judge (`unitRefusalFault`, into the `UnitTally` that a run's tally holds as `judged`),
   finds the holes, the accepted units that break the rule (`holesOf`), and judges the run of the program with the refused units
-  calmed (`calmedFault`); a lane adds its own oracle's verdict on the holes. The command runs its seeds in worker processes, each the run's copy of the compiler (`checkout.compilerOfRun`). A worker
+  calmed (`cleanRunFault`); a lane adds its own oracle's verdict on the holes. The command runs its seeds in worker processes, each the run's copy of the compiler (`checkout.compilerOfRun`). A worker
   writes each program down before the compiler is given it, and what `--keep=DIR` saves of a seed and the report prints is read
   back from that: the text the lane compiled, with the needless tries taken out where the lane takes them out, and beside it as
   `seed<N>-variant<K>.maxon` each variant a lane compiled, numbered in the order compiled, of which the report prints the last.
@@ -7020,7 +7020,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   run that ends in a report of the sanitizer (`sanitizerReportOf`) is a failure judged before the comparison of its output,
   since it says the interpreter ran clean a program that the executable's own checks refuse.
   The programs with no slot map, which are the ones with an executable, freeze and share values in half the seeds.
-  No program of this generator schedules anything (no message, coroutine or loop of several workers), so its output and exit
+  The main program of a seed schedules nothing (no message, coroutine or loop of several workers), so its output and exit
   code are the same under every schedule, the executable's and the interpreter's alike.
   Each of them also runs `crowd`, code drawn from a stream of its own that holds more values than there are registers
   (`maxon-bin/fuzz/crowd.maxon`). On most seeds it is one loop that carries and reads more values than x64 has registers for
@@ -7064,6 +7064,18 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   would change what the loop's code, the code after it or its invariant reads: a bare operation that would fail, or code that would
   be reached, with a `try` around a conditional value or a store of generic code in it. Each must be accepted with the `try` as
   without it.
+  One seed in eight also has a program of its own beside the main one (`maxon-bin/fuzz/empties.maxon`), drawn from a stream of
+  its own, so that the main program is what its seed makes without it. Its arrays and byte arrays start empty in each place that
+  can hold one (a local, a field, a record inside a record, a tuple, an element, also as a `for mutates` or a parallel loop lends
+  it, a map's value, each form of union payload, a closure that changes or owns it, a `mutates` parameter, a `mutates self`
+  method, an interface value, a lent place, an async call, a coroutine, a table, a service's state and messages), are grown by
+  the built-ins that grow an array and by methods that call them, are emptied and given new empty ones, and after each step the
+  program prints the arrays of the scene (of the closures that own theirs, the ones lent on to be printed). Empty arrays may be
+  one box (`sharesEmptyArrays` in `runtime/arrays.maxon`), so a growth that does not give its place a box of its own stops the
+  executable, leaks a box or shows in the output: it takes `--native` to see one, the interpreter's arrays being its own objects.
+  The program starts services and coroutines and gives one output under every schedule. It is written to be accepted, so a
+  refusal, a broken rule or a stop of it fails the seed, and it is no program of the run's counts. `--keep` holds that of a
+  failed seed as `seed<N>-emptied.maxon`.
 - **`fuzz --proofs`** writes another kind of program (`maxon-bin/fuzz/proofs.maxon`, over the library `maxon-bin/fuzz/proofs.txt`): a few
   scenario functions that read and store at an index of an array (of numbers and of strings, in a record two deep, and a
   `FixedArray`) under guards, in loops over a count or a bound, in `while` loops that step or drain, some of them requiring

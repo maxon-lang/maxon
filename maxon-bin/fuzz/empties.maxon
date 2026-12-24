@@ -1,0 +1,1000 @@
+// A program of its own beside the main generator's, for the seeds that take one: arrays and byte arrays that start empty, in
+// each place that can hold one, grown by each built-in that grows an array, emptied and grown again, with every array of the
+// scene printed after each step. Empty arrays may all be one box (runtime/arrays.maxon), so a growth must first give its place
+// a box of its own: one that does not stops the executable, and one that writes a box that another place holds shows there.
+// The interpreter's arrays are its own objects, so it is the executable that differs from it. The program is written to be
+// accepted, and draws from a stream of its own, so that the main program is what its seed makes without it.
+
+// emptiesSeedOffset keeps the stream apart from those of the programs' other parts.
+let emptiesSeedOffset = 1299709 as Count
+
+// emptiesSeedsIn is how many seeds take one such program.
+let emptiesSeedsIn = 8 as Count
+
+// emptiesWord is the number every scene is given, which no analysis of the scene knows.
+let emptiesWord = 7 as Count
+
+let emptiesStepsLeast = 5 as Count
+
+let emptiesStepsExtra = 5 as Count
+
+// emptiesEmptyingChance is how often a step after the first empties an array rather than grows one.
+let emptiesEmptyingChance = 35 as Count
+
+// emptiesRenewChance is how often an emptying gives the place a new empty array, whose next growth is its first.
+let emptiesRenewChance = 60 as Count
+
+let emptiesStraightChance = 50 as Count
+
+// EmptiesElement is what an array of the program holds, by the letter that ends the names of its declarations.
+enum EmptiesElement
+	word = "W"
+	byte = "B"
+	text = "T"
+	record = "P"
+	row = "R"
+
+	function arrayName() returns String
+		return match self 'element'
+			word gives "ZWords"
+			byte gives "ByteArray"
+			text gives "ZTexts"
+			record gives "ZPairs"
+			row gives "ZRows"
+		end 'element'
+	end 'arrayName'
+
+	function elementName() returns String
+		return match self 'element'
+			word gives "Count"
+			byte gives "Byte"
+			text gives "String"
+			record gives "ZPair"
+			row gives "ZWords"
+		end 'element'
+	end 'elementName'
+
+	// hasZero is whether an array of these can be made or resized with elements nobody gave it (E3106).
+	function hasZero() returns bool
+		return match self 'element'
+			word or
+			byte or
+			record gives true
+			text or
+			row gives false
+		end 'element'
+	end 'hasZero'
+end 'EmptiesElement'
+
+// EmptiesHolder is where the arrays of a scene are.
+enum EmptiesHolder
+	local = "local"
+	field = "field"
+	nested = "nested"
+	tuple = "tuple"
+	element = "element"
+	walked = "walked"
+	parallelRow = "parallel"
+	mapValue = "map"
+	boxed = "boxed"
+	optional = "option"
+	tagged = "tagged"
+	captured = "closure"
+	owned = "owned"
+	parameter = "mutates"
+	method = "method"
+	interfaceValue = "interface"
+	lent = "lent"
+	flight = "async"
+	coroutine = "coroutine"
+	tabled = "table"
+	served = "service"
+end 'EmptiesHolder'
+
+// EmptiesDialect is how a statement on an array of a scene is written.
+enum EmptiesDialect
+	// direct names the built-in on the place.
+	direct
+	// method calls a 'mutates self' method of an extension of Array.
+	method
+	// required calls a requirement of an interface on an interface value, or through a bound.
+	required
+	// flight awaits an async call of the built-in.
+	flight
+	// captured runs the built-in in a closure that changes what it captures.
+	captured
+	// helper calls a function that runs the built-in on a 'mutates' parameter.
+	helper
+	// table names a table's built-in.
+	table
+end 'EmptiesDialect'
+
+// EmptiesGrowth is a way an array gets longer or gets room.
+enum EmptiesGrowth
+	push = "push"
+	insert = "insert"
+	appended = "append"
+	appendedSlice = "append-slice"
+	grownFilled = "growFilled"
+	refilled = "refill"
+	resized = "resize"
+	reserved = "reserve"
+	put = "put"
+	appendedText = "append-text"
+	appendedWord = "appendWord"
+	appendedOrdered = "append-ordered"
+	pushedTwice = "push-twice"
+	pushedMany = "push-many"
+	bound = "bound-push"
+end 'EmptiesGrowth'
+
+typealias EmptiesGrowthList = Array with EmptiesGrowth
+
+// EmptiesEmptying is a way an array of a scene loses elements, or is given a new empty one.
+enum EmptiesEmptying
+	renewed = "renew"
+	cleared = "clear"
+	truncated = "truncate"
+	popped = "pop"
+	removed = "remove"
+	swapped = "swapRemove"
+	taken = "take"
+	drained = "drain"
+end 'EmptiesEmptying'
+
+typealias EmptiesEmptyingList = Array with EmptiesEmptying
+
+// EmptiesFlow is the control flow a step stands in, of which some run it no time.
+enum EmptiesFlow
+	straight
+	chosen
+	passed
+	counted
+	never
+	stepped
+	alternate
+end 'EmptiesFlow'
+
+// EmptiesPlace is one array of a scene: what a statement on it names, the lines and the arm's head that such a statement
+// stands between and after, and the text around the new empty array that a renewal gives the place.
+type EmptiesPlace
+	var subject as String
+	var before as StringList
+	var lead as String
+	var after as StringList
+	var renewalHead as String
+	var renewalTail as String
+	// renewsTwice is that the renewal gives two new arrays, to a union of two payloads.
+	var renewsTwice as bool
+	// takes is that the array can be exchanged for a new one, and drains that a 'for' can walk it out.
+	var takes as bool
+	var drains as bool
+
+	static function plain(consumes subject String, takes bool, drains bool) returns EmptiesPlace
+		let head = "{subject} = "
+		return EmptiesPlace{subject: subject, before: StringList.create(0), lead: "", after: StringList.create(0), renewalHead: head, renewalTail: "", renewsTwice: false, takes: takes, drains: drains}
+	end 'plain'
+
+	static function lent(consumes subject String, consumes renewalHead String, consumes renewalTail String) returns EmptiesPlace
+		return EmptiesPlace{subject: subject, before: StringList.create(0), lead: "", after: StringList.create(0), renewalHead: renewalHead, renewalTail: renewalTail, renewsTwice: false, takes: false, drains: false}
+	end 'lent'
+
+	static function framed(consumes subject String, consumes before StringList, consumes lead String, consumes after StringList, consumes renewalHead String, consumes renewalTail String) returns EmptiesPlace
+		return EmptiesPlace{subject: subject, before: before, lead: lead, after: after, renewalHead: renewalHead, renewalTail: renewalTail, renewsTwice: false, takes: false, drains: false}
+	end 'framed'
+
+	function around(statement String) returns StringList
+		var out = before.clone()
+		let depth = 1 if before.count() > 0 else 0
+		out.push("{tabs(depth)}{lead}{statement}")
+		out.append(after.clone())
+		return out
+	end 'around'
+end 'EmptiesPlace'
+
+typealias EmptiesPlaces = Array with EmptiesPlace
+
+// EmptiesScene is one function of the program: its holder, what its arrays hold, the arrays and what prints each.
+type EmptiesScene
+	var holder as EmptiesHolder
+	var element as EmptiesElement
+	var dialect as EmptiesDialect
+	var setup as StringList
+	var places as EmptiesPlaces
+	var shown as StringList
+	var body as StringList
+	// sink is whether the scene has the array that a drain walks into.
+	var sink as bool
+
+	static function new(holder EmptiesHolder, element EmptiesElement, dialect EmptiesDialect) returns EmptiesScene
+		return EmptiesScene{holder: holder, element: element, dialect: dialect, setup: StringList.create(0), places: EmptiesPlaces.create(0), shown: StringList.create(0), body: StringList.create(0), sink: false}
+	end 'new'
+
+	function show(mutates self, array String)
+		shown.push("zShow{element.rawValue}({array})")
+	end 'show'
+
+	// printing is the statement that prints every array of the scene.
+	function printing() returns String
+		var parts = StringList.create(0)
+		for expr in shown 'each'
+			parts.push(braced(expr))
+		end 'each'
+		return "{printCall}\"{parts.joined(separator: " | ")}\\n\"{printClose}"
+	end 'printing'
+end 'EmptiesScene'
+
+// EmptiesWriter writes the program of a seed.
+type EmptiesWriter
+	var rng as Rand
+	var declarations as StringList
+	// declared names the groups of declarations written, each once.
+	var declared as StringList
+	var scenes as StringList
+	var calls as StringList
+	var numbers as Count
+
+	static function new(consumes rng Rand) returns EmptiesWriter
+		return EmptiesWriter{rng: rng, declarations: StringList.create(0), declared: StringList.create(0), scenes: StringList.create(0), calls: StringList.create(0), numbers: 0}
+	end 'new'
+
+	function next(mutates self) returns Count
+		numbers = table.successor(numbers)
+		return numbers
+	end 'next'
+
+	function once(mutates self, name String) returns bool
+		if declared.contains(name) then return false
+		declared.push(name.clone())
+		return true
+	end 'once'
+
+	// drawElement draws words and bytes, which have the most growths, more often than the others.
+	function drawElement(mutates self) returns EmptiesElement
+		return chosen(rng, from: [EmptiesElement.word, EmptiesElement.word, EmptiesElement.word, EmptiesElement.byte, EmptiesElement.byte, EmptiesElement.byte, EmptiesElement.text, EmptiesElement.text, EmptiesElement.record, EmptiesElement.row])
+	end 'drawElement'
+
+	// value is a new element, unlike every other the program names.
+	function value(mutates self, element EmptiesElement) returns String
+		let n = self.next()
+		return match element 'element'
+			word gives "s {kwXor} {n}"
+			byte gives "{n mod 250}"
+			text gives chosen(rng, from: [quoted("w{n}"), quoted("a text longer than a word pair holds {n}"), quoted("o{n}-{braced("s")}")])
+			record gives "ZPair.make({n mod 250}, b: {kwTrue if n mod 2 == 0 else kwFalse})"
+			row gives chosen(rng, from: ["[s, {n}] {kwAs} ZWords", "ZWords.create(0)"])
+		end 'element'
+	end 'value'
+
+	function literal(mutates self, element EmptiesElement) returns String
+		let first = self.value(element)
+		let second = self.value(element)
+		return "[{first}, {second}] {kwAs} {element.arrayName()}"
+	end 'literal'
+
+	// maker is an expression that gives a new empty array, by one of the ways a program has of making one. kept names an
+	// empty array of the scene to copy, where the statement may read one.
+	function maker(mutates self, element EmptiesElement, kept Option with String) returns String
+		let array = element.arrayName()
+		let k = element.rawValue
+		var makers = ["{array}.create(0)", "zNone{k}()", "{array}.filled(0, value: {self.value(element)})", "(try zFull{k}(s).slice(s {kwXor} s, endIndex: s {kwXor} s) {kwOtherwise} panic({quoted("none")})).toArray()"]
+		if element.hasZero() then makers.push("{array}.create(s {kwXor} s)")
+		if element == EmptiesElement.byte then makers.push("\"\".toByteArray()")
+		match kept 'kept'
+			some(name) then makers.push("{name}.clone()")
+			none then break
+		end 'kept'
+		return chosen(rng, from: makers)
+	end 'maker'
+
+	// elementDeclarations are the declarations that every array of the element needs.
+	function elementDeclarations(mutates self, element EmptiesElement)
+		if element == EmptiesElement.row then self.elementDeclarations(EmptiesElement.word)
+		let k = element.rawValue
+		if not self.once("element{k}") then return
+		let array = element.arrayName()
+		match element 'named'
+			word then declarations.push("{kwTypealias} ZWords = Array {kwWith} Count")
+			byte then break
+			text then declarations.push("{kwTypealias} ZTexts = Array {kwWith} String")
+			record then declarations.append(["{kwTypealias} ZTiny = int(0 {kwTo} 255)", "", "{kwType} ZPair", "{tabs(1)}{kwLet} a {kwAs} ZTiny", "{tabs(1)}{kwLet} b {kwAs} bool", "", "{tabs(1)}{kwStatic} {kwFunction} make(a ZTiny, b bool) {kwReturns} ZPair", "{tabs(2)}{kwReturn} ZPair{openBrace}a: a, b: b{closeBrace}", "{tabs(1)}{kwEnd} 'make'", "{kwEnd} 'ZPair'", "", "{kwTypealias} ZPairs = Array {kwWith} ZPair"])
+			row then declarations.push("{kwTypealias} ZRows = Array {kwWith} ZWords")
+		end 'named'
+		let full = [self.value(element), self.value(element), self.value(element), self.value(element)]
+		declarations.append(["", "{kwFunction} zShow{k}(xs {array}) {kwReturns} String", "{tabs(1)}{kwVar} out = \"{braced("xs.count()")}\"", "{tabs(1)}{kwFor} x {kwIn} xs 'each'", "{tabs(2)}out = \"{braced("out")} {shownElement(element)}\"", "{tabs(1)}{kwEnd} 'each'", "{tabs(1)}{kwReturn} out", "{kwEnd} 'zShow{k}'", ""])
+		declarations.append(["{kwFunction} zNone{k}() {kwReturns} {array}", "{tabs(1)}{kwReturn} {array}.create(0)", "{kwEnd} 'zNone{k}'", ""])
+		declarations.append(["{kwFunction} zFull{k}(s Count) {kwReturns} {array}", "{tabs(1)}{kwReturn} [{full.joined(separator: ", ")}] {kwAs} {array}", "{kwEnd} 'zFull{k}'", ""])
+		// An emptying of one element stands in a function of its own, where the count of the array is not known.
+		for (name, call) in [("zPop", "xs.pop()"), ("zRemove", "xs.remove(0)"), ("zSwapRemove", "xs.swapRemove(0)")] 'emptiers'
+			declarations.append(["{kwFunction} {name}{k}({kwMutates} xs {array})", "{tabs(1)}{kwTry} {call} {kwOtherwise} {kwIgnore}", "{kwEnd} '{name}{k}'", ""])
+		end 'emptiers'
+	end 'elementDeclarations'
+
+	// boxDeclarations are a record of two arrays, with a method that lends one, and a record that holds that record.
+	function boxDeclarations(mutates self, element EmptiesElement)
+		let k = element.rawValue
+		if not self.once("box{k}") then return
+		let array = element.arrayName()
+		declarations.append(["{kwType} ZBox{k}", "{tabs(1)}{kwVar} items {kwAs} {array}", "{tabs(1)}{kwVar} other {kwAs} {array}", ""])
+		declarations.append(["{tabs(1)}{kwStatic} {kwFunction} make({kwConsumes} items {array}, {kwConsumes} other {array}) {kwReturns} ZBox{k}", "{tabs(2)}{kwReturn} ZBox{k}{openBrace}items: items, other: other{closeBrace}", "{tabs(1)}{kwEnd} 'make'", ""])
+		declarations.append(["{tabs(1)}{kwFunction} zPlace({kwMutates} {kwSelf}) {kwReturns} {kwBorrowed} {array}", "{tabs(2)}{kwReturn} items", "{tabs(1)}{kwEnd} 'zPlace'", "{kwEnd} 'ZBox{k}'", ""])
+		declarations.append(["{kwType} ZOuter{k}", "{tabs(1)}{kwVar} inner {kwAs} ZBox{k}", ""])
+		declarations.append(["{tabs(1)}{kwStatic} {kwFunction} make({kwConsumes} inner ZBox{k}) {kwReturns} ZOuter{k}", "{tabs(2)}{kwReturn} ZOuter{k}{openBrace}inner: inner{closeBrace}", "{tabs(1)}{kwEnd} 'make'", "{kwEnd} 'ZOuter{k}'", ""])
+	end 'boxDeclarations'
+
+	// growerDeclarations are the interface and the extension of Array whose methods grow 'self', which the method and the
+	// interface scenes call, and the element's alias of the interface with a function that grows through a bound.
+	function growerDeclarations(mutates self, element EmptiesElement)
+		if self.once("growers") 'shared'
+			declarations.append(["{kwInterface} ZGrows {kwUses} Item", "{tabs(1)}{kwFunction} zPush({kwMutates} {kwSelf}, {kwConsumes} x Item)", "{tabs(1)}{kwFunction} zInsert({kwMutates} {kwSelf}, {kwConsumes} x Item)", "{tabs(1)}{kwFunction} zAppend({kwMutates} {kwSelf}, {kwConsumes} other Array {kwWith} Item)", "{tabs(1)}{kwFunction} zAppendSlice({kwMutates} {kwSelf}, source Array {kwWith} Item)"])
+			declarations.append(["{tabs(1)}{kwFunction} zGrow({kwMutates} {kwSelf}, {kwConsumes} x Item)", "{tabs(1)}{kwFunction} zRefill({kwMutates} {kwSelf}, {kwConsumes} x Item)", "{tabs(1)}{kwFunction} zReserve({kwMutates} {kwSelf})", "{tabs(1)}{kwFunction} zTwice({kwMutates} {kwSelf}, x Item)", "{tabs(1)}{kwFunction} zMany({kwMutates} {kwSelf}, x Item, times Count)", "{tabs(1)}{kwFunction} zCleared({kwMutates} {kwSelf})", "{tabs(1)}{kwFunction} zCopy() {kwReturns} Array {kwWith} Item", "{kwEnd} 'ZGrows'", ""])
+			declarations.push("{kwExtension} Array {kwImplements} ZGrows {kwWith} Element {kwWhere} Element {kwImplements} Copyable")
+			declarations.append(extensionMethod("zPush({kwMutates} {kwSelf}, {kwConsumes} x Element)", body: ["{kwSelf}.push(x)"], name: "zPush"))
+			declarations.append(extensionMethod("zInsert({kwMutates} {kwSelf}, {kwConsumes} x Element)", body: ["{kwSelf}.insert(1, value: x)"], name: "zInsert"))
+			declarations.append(extensionMethod("zAppend({kwMutates} {kwSelf}, {kwConsumes} other Array {kwWith} Element)", body: ["{kwSelf}.append(other)"], name: "zAppend"))
+			declarations.append(extensionMethod("zAppendSlice({kwMutates} {kwSelf}, source Array {kwWith} Element)", body: ["{kwSelf}.append((try source.slice(1, endIndex: 3) {kwOtherwise} panic({quoted("slice")})).toArray())"], name: "zAppendSlice"))
+			declarations.append(extensionMethod("zGrow({kwMutates} {kwSelf}, {kwConsumes} x Element)", body: ["{kwSelf}.growFilled(3, value: x)"], name: "zGrow"))
+			declarations.append(extensionMethod("zRefill({kwMutates} {kwSelf}, {kwConsumes} x Element)", body: ["refill(2, value: x)"], name: "zRefill"))
+			declarations.append(extensionMethod("zReserve({kwMutates} {kwSelf})", body: ["reserve(6)"], name: "zReserve"))
+			declarations.append(extensionMethod("zTwice({kwMutates} {kwSelf}, x Element)", body: ["{kwSelf}.zPush(x.clone())", "push(x.clone())"], name: "zTwice"))
+			declarations.append(extensionMethod("zMany({kwMutates} {kwSelf}, x Element, times Count)", body: ["{kwFor} _ {kwIn} 0 {kwUpto} times 'each'", "{tabs(1)}push(x.clone())", "{kwEnd} 'each'"], name: "zMany"))
+			declarations.append(extensionMethod("zCleared({kwMutates} {kwSelf})", body: ["{kwSelf}.clear()"], name: "zCleared"))
+			declarations.append(extensionMethod("zCopy() {kwReturns} Array {kwWith} Element", body: ["{kwReturn} {kwSelf}.clone()"], name: "zCopy"))
+			declarations.append(["{kwEnd} 'Array'", ""])
+		end 'shared'
+		let k = element.rawValue
+		if not self.once("grower{k}") then return
+		let item = element.elementName()
+		declarations.append(["{kwTypealias} ZGrows{k} = ZGrows {kwWith} {item}", "", "{kwFunction} zBound{k}({kwMutates} g T, x {item}) {kwUses} T {kwWhere} T {kwImplements} ZGrows {kwWith} {item}", "{tabs(1)}g.zMany(x, times: 1)", "{kwEnd} 'zBound{k}'", ""])
+		declarations.append(["{kwType} ZGrower{k}", "{tabs(1)}{kwVar} g {kwAs} ZGrows{k}", "", "{tabs(1)}{kwStatic} {kwFunction} make({kwConsumes} g ZGrows{k}) {kwReturns} ZGrower{k}", "{tabs(2)}{kwReturn} ZGrower{k}{openBrace}g: g{closeBrace}", "{tabs(1)}{kwEnd} 'make'", "{kwEnd} 'ZGrower{k}'", ""])
+	end 'growerDeclarations'
+
+	function putDeclaration(mutates self)
+		if not self.once("put") then return
+		declarations.append(["{kwFunction} zPut({kwMutates} items Array {kwWith} T, {kwConsumes} item T) {kwUses} T", "{tabs(1)}items.push(item)", "{kwEnd} 'zPut'", ""])
+	end 'putDeclaration'
+
+	function unionDeclarations(mutates self, element EmptiesElement)
+		let k = element.rawValue
+		if not self.once("union{k}") then return
+		let array = element.arrayName()
+		declarations.append(["{kwUnion} ZBoxed{k}", "{tabs(1)}two(a {array}, b {array})", "{tabs(1)}none", "{kwEnd} 'ZBoxed{k}'", ""])
+		declarations.append(["{kwUnion} ZTagged{k}", "{tabs(1)}first(a {array})", "{tabs(1)}second(b {array})", "{tabs(1)}none", "{kwEnd} 'ZTagged{k}'", ""])
+		declarations.append(seeing("zSeeBoxed{k}", subject: "ZBoxed{k}", arms: ["two(a, b) {kwGives} \"{braced("zShow{k}(a)")} / {braced("zShow{k}(b)")}\"", "none {kwGives} {quoted("none")}"]))
+		declarations.append(seeing("zSeeOption{k}", subject: "Option {kwWith} {array}", arms: ["some(a) {kwGives} zShow{k}(a)", "none {kwGives} {quoted("none")}"]))
+		declarations.append(seeing("zSeeTagged{k}", subject: "ZTagged{k}", arms: ["first(a) {kwGives} zShow{k}(a)", "second(b) {kwGives} zShow{k}(b)", "none {kwGives} {quoted("none")}"]))
+	end 'unionDeclarations'
+
+	// flow writes the control flow around lines.
+	function flowed(mutates self, flow EmptiesFlow, consumes lines StringList) returns StringList
+		let n = self.next()
+		let head = match flow 'head'
+			straight gives ""
+			chosen gives "{kwIf} s > 2 'b{n}'"
+			passed gives "{kwIf} s > 900 'b{n}'"
+			counted gives "{kwFor} _ {kwIn} 0 {kwUpto} s {kwAnd} 3 'b{n}'"
+			never gives "{kwFor} _ {kwIn} 0 {kwUpto} s {kwXor} s 'b{n}'"
+			stepped gives "{kwWhile} w{n} < 2 'b{n}'"
+			alternate gives "{kwFor} i{n} {kwIn} 0 {kwUpto} s {kwAnd} 5 'b{n}'"
+		end 'head'
+		var out = StringList.create(0)
+		match flow 'wrap'
+			straight then return lines
+			stepped then out.push("{kwVar} w{n} = 0 {kwAs} Count")
+			chosen or
+			passed or
+			counted or
+			never or
+			alternate then break
+		end 'wrap'
+		out.push(head.clone())
+		if flow == EmptiesFlow.alternate 'guarded'
+			out.push("{tabs(1)}{kwIf} i{n} mod 2 == 1 'o{n}'")
+			out.append(indented(indented(lines)))
+			out.push("{tabs(1)}{kwEnd} 'o{n}'")
+		end 'guarded' else 'bare'
+			out.append(indented(lines))
+		end 'bare'
+		if flow == EmptiesFlow.stepped then out.push("{tabs(1)}w{n} = w{n} + 1")
+		out.push("{kwEnd} 'b{n}'")
+		return out
+	end 'flowed'
+
+	function drawFlow(mutates self) returns EmptiesFlow
+		if rng.chance(emptiesStraightChance) then return EmptiesFlow.straight
+		return chosen(rng, from: EmptiesFlow.allCases)
+	end 'drawFlow'
+
+	// growths are the growths that a scene's dialect writes for its element.
+	function growths(dialect EmptiesDialect, element EmptiesElement) returns EmptiesGrowthList
+		if dialect == EmptiesDialect.table then return [EmptiesGrowth.push, EmptiesGrowth.reserved]
+		var all = [EmptiesGrowth.push, EmptiesGrowth.insert, EmptiesGrowth.appended, EmptiesGrowth.appendedSlice, EmptiesGrowth.grownFilled, EmptiesGrowth.refilled, EmptiesGrowth.reserved]
+		if dialect == EmptiesDialect.method or dialect == EmptiesDialect.required 'viaMethods'
+			all.append([EmptiesGrowth.pushedTwice, EmptiesGrowth.pushedMany])
+			if dialect == EmptiesDialect.required then all.push(EmptiesGrowth.bound)
+			return all
+		end 'viaMethods'
+		if element.hasZero() then all.push(EmptiesGrowth.resized)
+		if element == EmptiesElement.byte then all.append([EmptiesGrowth.appendedText, EmptiesGrowth.appendedWord, EmptiesGrowth.appendedOrdered])
+		if dialect == EmptiesDialect.direct or dialect == EmptiesDialect.helper then all.push(EmptiesGrowth.put)
+		return all
+	end 'growths'
+
+	// otherArray is what an append moves in: two elements, an empty array, or a full one.
+	function otherArray(mutates self, element EmptiesElement) returns String
+		return match rng.pick(3) 'other'
+			0 gives self.literal(element)
+			1 gives self.maker(element, kept: Option.none)
+			default gives "zFull{element.rawValue}(s)"
+		end 'other'
+	end 'otherArray'
+
+	// growth is the statement that grows the array at x, of the element, in the dialect.
+	function growth(mutates self, growth EmptiesGrowth, dialect EmptiesDialect, element EmptiesElement, x String) returns String
+		if dialect == EmptiesDialect.method or dialect == EmptiesDialect.required then return self.methodGrowth(growth, element: element, x: x)
+		let value = self.value(element)
+		if dialect == EmptiesDialect.table and growth == EmptiesGrowth.push then return "_ = {x}.push({value})"
+		return match growth 'named'
+			push gives "{x}.push({value})"
+			insert gives "{x}.insert({chosen(rng, from: ["0", "1", "9"])}, value: {value})"
+			appended gives "{x}.append({self.otherArray(element)})"
+			appendedSlice gives self.sliceAppend(element, x: x)
+			grownFilled gives "{x}.growFilled({rng.pick(5)}, value: {value})"
+			refilled gives "{x}.refill({rng.pick(4)}, value: {value})"
+			resized gives "{x}.resize({rng.pick(5)})"
+			reserved gives "{x}.reserve({chosen(rng, from: ["0", "1", "5", "40"])})"
+			put gives "zPut({x}, item: {value})"
+			appendedText gives "{x}.append({quoted("text {self.next()}")}.toByteArray())"
+			appendedWord gives "{x}.appendWord{chosen(rng, from: ["16", "32", "64"])}({self.next()})"
+			appendedOrdered gives "__Builtins.append{chosen(rng, from: ["Big", "Little"])}Endian({x}, {self.next()}, {chosen(rng, from: ["2", "4", "8"])})"
+			pushedTwice or
+			pushedMany or
+			bound panic("fuzz: a growth of a method named as a built-in")
+		end 'named'
+	end 'growth'
+
+	// methodGrowth is growth through a method of ZGrows, or through a bound that names it.
+	function methodGrowth(mutates self, growth EmptiesGrowth, element EmptiesElement, x String) returns String
+		let k = element.rawValue
+		let value = self.value(element)
+		return match growth 'called'
+			push gives "{x}.zPush({value})"
+			insert gives "{x}.zInsert({value})"
+			appended gives "{x}.zAppend({self.otherArray(element)})"
+			appendedSlice gives "{x}.zAppendSlice(zFull{k}(s))"
+			grownFilled gives "{x}.zGrow({value})"
+			refilled gives "{x}.zRefill({value})"
+			reserved gives "{x}.zReserve()"
+			pushedTwice gives "{x}.zTwice({value})"
+			pushedMany gives "{x}.zMany({value}, times: s {kwAnd} {rng.pick(4)})"
+			bound gives "zBound{k}({x}, x: {value})"
+			resized or
+			put or
+			appendedText or
+			appendedWord or
+			appendedOrdered panic("fuzz: no method of ZGrows grows so")
+		end 'called'
+	end 'methodGrowth'
+
+	// sliceAppend appends a run of a full array, which the call copies from the array with none made for the slice.
+	function sliceAppend(mutates self, element EmptiesElement, x String) returns String
+		let from = rng.pick(3)
+		let to = rng.atLeast(from, extra: 3)
+		return "{x}.append((try zFull{element.rawValue}(s).slice({from}, endIndex: {to}) {kwOtherwise} panic({quoted("slice")})).toArray())"
+	end 'sliceAppend'
+
+	// stepLines are the lines of a statement on the place in the scene's dialect, inside the flow. A helper's are its call, and
+	// the function it calls is written here.
+	function stepLines(mutates self, dialect EmptiesDialect, element EmptiesElement, place EmptiesPlace, growth EmptiesGrowth) returns StringList
+		let flow = self.drawFlow()
+		let subject = "xs" if dialect == EmptiesDialect.helper else place.subject.clone()
+		let statement = self.growth(growth, dialect: dialect, element: element, x: subject)
+		return match dialect 'dialect'
+			helper gives self.helperStep(flow, element: element, place: place, statement: statement)
+			captured gives self.closureRun(flow, call: statement)
+			flight gives self.flowed(flow, lines: place.around("{kwAwait} {kwAsync} {statement}"))
+			direct or
+			method or
+			required or
+			table gives self.flowed(flow, lines: place.around(statement))
+		end 'dialect'
+	end 'stepLines'
+
+	function helperStep(mutates self, flow EmptiesFlow, element EmptiesElement, place EmptiesPlace, statement String) returns StringList
+		let name = "zStep{self.next()}"
+		scenes.push("{kwFunction} {name}({kwMutates} xs {element.arrayName()}, s Count)")
+		let inside = self.flowed(flow, lines: [statement.clone()])
+		scenes.append(indented(inside))
+		scenes.append(["{kwEnd} '{name}'", ""])
+		return ["{name}({place.subject}, s: s)"]
+	end 'helperStep'
+
+	// closureRun runs the call in a closure that changes what it captures, whose borrow ends with the block.
+	function closureRun(mutates self, flow EmptiesFlow, call String) returns StringList
+		let n = self.next()
+		return self.flowed(flow, lines: ["{kwIf} s > 0 'c{n}'", "{tabs(1)}{kwVar} g{n} = ({kwFunction}() {kwGives} {call}) {kwAs} ZGrow", "{tabs(1)}g{n}()", "{kwEnd} 'c{n}'"])
+	end 'closureRun'
+
+	// emptyings are the ways the scene can empty the array of the place.
+	function emptyings(dialect EmptiesDialect, place EmptiesPlace) returns EmptiesEmptyingList
+		var all = [EmptiesEmptying.renewed]
+		if dialect == EmptiesDialect.direct or dialect == EmptiesDialect.flight or dialect == EmptiesDialect.helper 'named'
+			all.append([EmptiesEmptying.cleared, EmptiesEmptying.truncated, EmptiesEmptying.popped, EmptiesEmptying.removed, EmptiesEmptying.swapped])
+		end 'named'
+		if dialect == EmptiesDialect.method or dialect == EmptiesDialect.required or dialect == EmptiesDialect.captured then all.push(EmptiesEmptying.cleared)
+		if place.takes then all.push(EmptiesEmptying.taken)
+		if place.drains and place.subject != "zSink" then all.push(EmptiesEmptying.drained)
+		return all
+	end 'emptyings'
+
+	// emptied writes a step that empties an array of the scene.
+	function emptied(mutates self, mutates scene EmptiesScene, at Count)
+		let place = (try scene.places.get(at) otherwise panic("fuzz: a scene with no place {at}")).clone()
+		let way = EmptiesEmptying.renewed if rng.chance(emptiesRenewChance) else chosen(rng, from: self.emptyings(scene.dialect, place: place))
+		let k = scene.element.rawValue
+		let x = place.subject.clone()
+		let number = self.next()
+		scene.body.push("{tabs(1)}{printedText("{scene.holder.rawValue} {number} {way.rawValue}")}")
+		let lines = match way 'way'
+			renewed gives self.renewal(scene.dialect, element: scene.element, place: place)
+			cleared gives self.emptyingCall(scene.dialect, place: place, call: "{x}.zCleared()" if scene.dialect == EmptiesDialect.method or scene.dialect == EmptiesDialect.required else "{x}.clear()")
+			truncated gives self.emptyingCall(scene.dialect, place: place, call: "{x}.truncate(0)")
+			popped gives self.emptyingCall(scene.dialect, place: place, call: "zPop{k}({x})")
+			removed gives self.emptyingCall(scene.dialect, place: place, call: "zRemove{k}({x})")
+			swapped gives self.emptyingCall(scene.dialect, place: place, call: "zSwapRemove{k}({x})")
+			taken gives self.taking(scene, place: place, number: number)
+			drained gives self.draining(scene, place: place, number: number)
+		end 'way'
+		scene.body.append(indented(lines))
+	end 'emptied'
+
+	function renewal(mutates self, dialect EmptiesDialect, element EmptiesElement, place EmptiesPlace) returns StringList
+		if dialect == EmptiesDialect.table then return self.flowed(self.drawFlow(), lines: place.around("{place.renewalHead}ZTable{element.rawValue}.create(){place.renewalTail}"))
+		let first = self.maker(element, kept: Option.some("zKept"))
+		let second = ", b: {self.maker(element, kept: Option.some("zKept"))}" if place.renewsTwice else ""
+		return self.flowed(self.drawFlow(), lines: ["{place.renewalHead}{first}{second}{place.renewalTail}"])
+	end 'renewal'
+
+	function emptyingCall(mutates self, dialect EmptiesDialect, place EmptiesPlace, call String) returns StringList
+		let flow = self.drawFlow()
+		if dialect == EmptiesDialect.captured then return self.closureRun(flow, call: call)
+		return self.flowed(flow, lines: place.around(call))
+	end 'emptyingCall'
+
+	// taking exchanges the array of the place for a new one, and the scene keeps what it took as an array of its own.
+	function taking(mutates self, mutates scene EmptiesScene, place EmptiesPlace, number Count) returns StringList
+		let name = "t{number}"
+		let line = "{kwVar} {name} = exchange({place.subject}, value: {self.maker(scene.element, kept: Option.some("zKept"))})"
+		scene.show(name)
+		scene.places.push(EmptiesPlace.plain(name.clone(), takes: true, drains: true))
+		return [line.clone()]
+	end 'taking'
+
+	// draining walks the array of the place out into the scene's sink, which starts empty.
+	function draining(mutates self, mutates scene EmptiesScene, place EmptiesPlace, number Count) returns StringList
+		if not scene.sink 'first'
+			scene.sink = true
+			scene.setup.push("{tabs(1)}{kwVar} zSink = {self.maker(scene.element, kept: Option.none)}")
+			scene.show("zSink")
+			scene.places.push(EmptiesPlace.plain("zSink", takes: true, drains: true))
+		end 'first'
+		return self.flowed(self.drawFlow(), lines: ["{kwFor} v{number} {kwIn} {place.subject}.drain() 'd{number}'", "{tabs(1)}zSink.push(v{number})", "{kwEnd} 'd{number}'"])
+	end 'draining'
+
+	// steps writes the steps of a scene, each followed by a print of every array of it, and the first a growth of one that
+	// the setup has made.
+	function steps(mutates self, mutates scene EmptiesScene)
+		scene.body.push("{tabs(1)}{scene.printing()}")
+		for step in 0 upto rng.atLeast(emptiesStepsLeast, extra: emptiesStepsExtra) 'each'
+			let at = rng.pick(scene.places.count())
+			if scene.holder == EmptiesHolder.coroutine then scene.body.push("{tabs(1)}sleep(1)")
+			if step > 0 and rng.chance(emptiesEmptyingChance) 'empties'
+				self.emptied(scene, at: at)
+			end 'empties' else 'grows'
+				let place = (try scene.places.get(at) otherwise panic("fuzz: a scene with no place {at}")).clone()
+				let ways = self.growths(scene.dialect, element: scene.element)
+				let growth = chosen(rng, from: ways)
+				scene.body.push("{tabs(1)}{printedText("{scene.holder.rawValue} {self.next()} {growth.rawValue}")}")
+				scene.body.append(indented(self.stepLines(scene.dialect, element: scene.element, place: place, growth: growth)))
+			end 'grows'
+			scene.body.push("{tabs(1)}{scene.printing()}")
+		end 'each'
+	end 'steps'
+
+	// finishScene writes the function of a scene and main's call of it.
+	function finishScene(mutates self, scene EmptiesScene, call String)
+		let name = "zScene{scene.holder.rawValue}"
+		scenes.append(["{kwFunction} {name}(s Count)"])
+		scenes.append(scene.setup.clone())
+		scenes.append(scene.body.clone())
+		scenes.append(["{kwEnd} '{name}'", ""])
+		calls.push("{tabs(1)}{call}{name}(s)")
+	end 'finishScene'
+
+	function dialectOf(holder EmptiesHolder) returns EmptiesDialect
+		return match holder 'holder'
+			local or
+			field or
+			nested or
+			tuple or
+			element or
+			walked or
+			parallelRow or
+			mapValue or
+			boxed or
+			optional or
+			tagged or
+			lent or
+			coroutine or
+			served gives EmptiesDialect.direct
+			captured or
+			owned gives EmptiesDialect.captured
+			parameter gives EmptiesDialect.helper
+			method gives EmptiesDialect.method
+			interfaceValue gives EmptiesDialect.required
+			flight gives EmptiesDialect.flight
+			tabled gives EmptiesDialect.table
+		end 'holder'
+	end 'dialectOf'
+
+	// writeScene writes the scene of a holder whose arrays hold the element.
+	function writeScene(mutates self, holder EmptiesHolder, element EmptiesElement)
+		if holder == EmptiesHolder.served 'served'
+			self.serviceScene(element)
+			return
+		end 'served'
+		if holder == EmptiesHolder.owned 'owned'
+			self.ownedScene(element)
+			return
+		end 'owned'
+		var scene = EmptiesScene.new(holder, element: element, dialect: self.dialectOf(holder))
+		self.elementDeclarations(element)
+		if holder != EmptiesHolder.tabled 'kept'
+			self.putDeclaration()
+			scene.setup.push("{tabs(1)}{kwLet} zKept = {self.maker(element, kept: Option.none)}")
+			scene.show("zKept")
+		end 'kept'
+		match holder 'holder'
+			local or
+			coroutine or
+			flight or
+			parameter or
+			method or
+			captured then self.localHolders(scene)
+			field then self.fieldHolders(scene)
+			nested then self.nestedHolders(scene)
+			tuple then self.tupleHolders(scene)
+			element or
+			walked or
+			parallelRow then self.rowHolders(scene)
+			mapValue then self.mapHolders(scene)
+			boxed then self.boxedHolders(scene)
+			optional then self.optionHolders(scene)
+			tagged then self.taggedHolders(scene)
+			interfaceValue then self.interfaceHolders(scene)
+			lent then self.lentHolders(scene)
+			tabled then self.tableHolders(scene)
+			served or
+			owned panic("fuzz: the scenes of a service and of closures that own their arrays are written apart")
+		end 'holder'
+		self.steps(scene)
+		self.finishScene(scene, call: "{kwAwait} {kwAsync} " if holder == EmptiesHolder.coroutine else "")
+	end 'writeScene'
+
+	// held is a new empty array for a part of a scene's holder.
+	function held(mutates self, scene EmptiesScene) returns String
+		return self.maker(scene.element, kept: Option.some("zKept"))
+	end 'held'
+
+	function boxOf(mutates self, scene EmptiesScene) returns String
+		let first = self.held(scene)
+		let second = self.held(scene)
+		return "ZBox{scene.element.rawValue}.make({first}, other: {second})"
+	end 'boxOf'
+
+	// members adds the places of a holder that are plain members of a variable.
+	function members(mutates scene EmptiesScene, names StringList)
+		for member in names 'each'
+			scene.show(member)
+			scene.places.push(EmptiesPlace.plain(member.clone(), takes: true, drains: true))
+		end 'each'
+	end 'members'
+
+	// localHolders are a local and a record's field, for the holders that differ by how a statement on them is written.
+	function localHolders(mutates self, mutates scene EmptiesScene)
+		let holder = scene.holder
+		if holder == EmptiesHolder.captured then self.closureDeclaration()
+		if holder == EmptiesHolder.method then self.growerDeclarations(scene.element)
+		self.boxDeclarations(scene.element)
+		scene.setup.push("{tabs(1)}{kwVar} a = {self.held(scene)}")
+		scene.setup.push("{tabs(1)}{kwVar} rec = {self.boxOf(scene)}")
+		let moves = holder == EmptiesHolder.local or holder == EmptiesHolder.coroutine
+		for name in ["a", "rec.items"] 'both'
+			scene.show(name)
+			scene.places.push(EmptiesPlace.plain(name.clone(), takes: moves, drains: moves))
+		end 'both'
+	end 'localHolders'
+
+	function fieldHolders(mutates self, mutates scene EmptiesScene)
+		self.boxDeclarations(scene.element)
+		scene.setup.push("{tabs(1)}{kwVar} rec = {self.boxOf(scene)}")
+		self.members(scene, names: ["rec.items", "rec.other"])
+	end 'fieldHolders'
+
+	function nestedHolders(mutates self, mutates scene EmptiesScene)
+		self.boxDeclarations(scene.element)
+		scene.setup.push("{tabs(1)}{kwVar} outer = ZOuter{scene.element.rawValue}.make({self.boxOf(scene)})")
+		self.members(scene, names: ["outer.inner.items", "outer.inner.other"])
+	end 'nestedHolders'
+
+	function tupleHolders(mutates self, mutates scene EmptiesScene)
+		let first = self.held(scene)
+		let second = self.held(scene)
+		scene.setup.push("{tabs(1)}{kwVar} pair = ({first}, {second})")
+		self.members(scene, names: ["pair.0", "pair.1"])
+	end 'tupleHolders'
+
+	// rowHolders are elements of an array, lent by get, by a 'for mutates' or to the parts of a parallel loop.
+	function rowHolders(mutates self, mutates scene EmptiesScene)
+		let k = scene.element.rawValue
+		if self.once("grid{k}") then declarations.append(["{kwTypealias} ZGrid{k} = Array {kwWith} {scene.element.arrayName()}", ""])
+		scene.setup.push("{tabs(1)}{kwVar} rows = ZGrid{k}.create(0)")
+		for _ in 0 upto 2 'pushed'
+			scene.setup.push("{tabs(1)}rows.push({self.held(scene)})")
+		end 'pushed'
+		// The index is one that no analysis knows to lie inside the rows.
+		for index in ["s {kwXor} s", "(s {kwXor} s) {kwOr} 1"] 'indexes'
+			let lend = "(try rows.get({index}) {kwOtherwise} panic({quoted("row")}))"
+			scene.show(lend)
+			let head = "try rows.set({index}, value: "
+			let tail = ") {kwOtherwise} panic({quoted("row")})"
+			if scene.holder == EmptiesHolder.element 'lentRow'
+				var place = EmptiesPlace.lent(lend.clone(), renewalHead: head.clone(), renewalTail: tail.clone())
+				place.takes = true
+				scene.places.push(place)
+			end 'lentRow' else 'walkedRow'
+				let n = self.next()
+				let opening = "{kwFor} {kwMutates} line {kwIn} rows 'r{n}'" if scene.holder == EmptiesHolder.walked else "{kwParallel} (_, line) {kwIn} rows.enumerated() 'r{n}'"
+				scene.places.push(EmptiesPlace.framed("line", before: [opening.clone()], lead: "", after: ["{kwEnd} 'r{n}'"], renewalHead: head.clone(), renewalTail: tail.clone()))
+			end 'walkedRow'
+		end 'indexes'
+	end 'rowHolders'
+
+	function mapHolders(mutates self, mutates scene EmptiesScene)
+		let k = scene.element.rawValue
+		if self.once("map{k}") then declarations.append(["{kwTypealias} ZMap{k} = Map {kwWith} (Count, {scene.element.arrayName()})", ""])
+		scene.setup.push("{tabs(1)}{kwVar} m = ZMap{k}.create()")
+		for key in 1 to 2 'keys'
+			scene.setup.push("{tabs(1)}m.upsert({key}, value: {self.held(scene)})")
+			let get = "try m.get({key}) {kwOtherwise} panic({quoted("key")})"
+			scene.show(get)
+			scene.places.push(EmptiesPlace.lent("({get})", renewalHead: "m.upsert({key}, value: ", renewalTail: ")"))
+		end 'keys'
+	end 'mapHolders'
+
+	function closureDeclaration(mutates self)
+		if not self.once("closure") then return
+		declarations.append(["{kwTypealias} ZGrow = {kwFunction}() {kwMutates} {kwCaptures}", "{kwTypealias} ZLook = {kwFunction}() {kwReturns} String {kwMutates} {kwCaptures}", ""])
+	end 'closureDeclaration'
+
+	// ownedScene is closures that each own an array, captured from a 'let', and grow it at each call: by the built-in in the
+	// closure's own code, which nothing outside can print, or by a function that is lent the capture and prints it.
+	function ownedScene(mutates self, element EmptiesElement)
+		self.elementDeclarations(element)
+		self.closureDeclaration()
+		var scene = EmptiesScene.new(EmptiesHolder.owned, element: element, dialect: EmptiesDialect.captured)
+		let k = element.rawValue
+		for _ in 0 upto rng.atLeast(emptiesStepsLeast, extra: emptiesStepsExtra) 'closures'
+			let n = self.next()
+			let growth = chosen(rng, from: self.growths(EmptiesDialect.direct, element: element))
+			if growth == EmptiesGrowth.put then self.putDeclaration()
+			let held = self.maker(element, kept: Option.none)
+			scene.body.push("{tabs(1)}{printedText("owned {n} {growth.rawValue}")}")
+			scene.body.push("{tabs(1)}{kwLet} c{n} = {held}")
+			if rng.chance(50) 'direct'
+				let statement = self.growth(growth, dialect: EmptiesDialect.direct, element: element, x: "c{n}")
+				scene.body.push("{tabs(1)}{kwVar} g{n} = ({kwFunction}() {kwGives} {statement}) {kwAs} ZGrow")
+				scene.body.append(indented(self.flowed(self.drawFlow(), lines: ["g{n}()"])))
+				scene.body.push("{tabs(1)}g{n}()")
+			end 'direct' else 'lentOn'
+				let statement = self.growth(growth, dialect: EmptiesDialect.direct, element: element, x: "xs")
+				scenes.push("{kwFunction} zOwned{n}({kwMutates} xs {element.arrayName()}, s Count) {kwReturns} String")
+				scenes.append(indented([statement.clone()]))
+				scenes.append(["{tabs(1)}{kwReturn} zShow{k}(xs)", "{kwEnd} 'zOwned{n}'", ""])
+				scene.body.push("{tabs(1)}{kwVar} g{n} = ({kwFunction}() {kwGives} zOwned{n}(c{n}, s: s)) {kwAs} ZLook")
+				scene.body.append(indented(self.flowed(self.drawFlow(), lines: [printed("g{n}()")])))
+				scene.body.push("{tabs(1)}{printed("g{n}()")}")
+			end 'lentOn'
+		end 'closures'
+		self.finishScene(scene, call: "")
+	end 'ownedScene'
+
+	function boxedHolders(mutates self, mutates scene EmptiesScene)
+		let k = scene.element.rawValue
+		self.unionDeclarations(scene.element)
+		let first = self.held(scene)
+		let second = self.held(scene)
+		scene.setup.push("{tabs(1)}{kwVar} u = ZBoxed{k}.two({first}, b: {second})")
+		scene.shown.push("zSeeBoxed{k}(u)")
+		for pattern in ["two({kwMutates} p, _)", "two(_, {kwMutates} p)"] 'payloads'
+			var place = self.armPlace("u", pattern: pattern, others: "none", renewal: "u = ZBoxed{k}.two(")
+			place.renewsTwice = true
+			scene.places.push(place)
+		end 'payloads'
+	end 'boxedHolders'
+
+	function optionHolders(mutates self, mutates scene EmptiesScene)
+		self.unionDeclarations(scene.element)
+		for name in ["u", "v"] 'two'
+			scene.setup.push("{tabs(1)}{kwVar} {name} = Option.some({self.held(scene)})")
+			scene.shown.push("zSeeOption{scene.element.rawValue}({name})")
+			scene.places.push(self.armPlace(name, pattern: "some({kwMutates} p)", others: "none", renewal: "{name} = Option.some("))
+		end 'two'
+	end 'optionHolders'
+
+	function taggedHolders(mutates self, mutates scene EmptiesScene)
+		let k = scene.element.rawValue
+		self.unionDeclarations(scene.element)
+		for (name, side, other) in [("u", "first", "second"), ("v", "second", "first")] 'two'
+			scene.setup.push("{tabs(1)}{kwVar} {name} = ZTagged{k}.{side}({self.held(scene)})")
+			scene.shown.push("zSeeTagged{k}({name})")
+			var place = self.armPlace(name, pattern: "{side}({kwMutates} p)", others: "none", renewal: "{name} = ZTagged{k}.{side}(")
+			var arms = ["{tabs(1)}{other}(_) {kwThen} panic({quoted(other)})"]
+			arms.append(place.after.clone())
+			place.after = arms
+			scene.places.push(place)
+		end 'two'
+	end 'taggedHolders'
+
+	function interfaceHolders(mutates self, mutates scene EmptiesScene)
+		let k = scene.element.rawValue
+		self.growerDeclarations(scene.element)
+		scene.setup.push("{tabs(1)}{kwVar} g = {self.held(scene)} {kwAs} ZGrows{k}")
+		scene.setup.push("{tabs(1)}{kwVar} grower = ZGrower{k}.make({self.held(scene)} {kwAs} ZGrows{k})")
+		for value in ["g", "grower.g"] 'values'
+			scene.show("{value}.zCopy()")
+			scene.places.push(EmptiesPlace.lent(value.clone(), renewalHead: "{value} = ", renewalTail: " {kwAs} ZGrows{k}"))
+		end 'values'
+	end 'interfaceHolders'
+
+	function lentHolders(mutates self, mutates scene EmptiesScene)
+		self.boxDeclarations(scene.element)
+		scene.setup.push("{tabs(1)}{kwVar} rec = {self.boxOf(scene)}")
+		scene.show("rec.items")
+		scene.places.push(EmptiesPlace.lent("rec.zPlace()", renewalHead: "rec.items = ", renewalTail: ""))
+	end 'lentHolders'
+
+	function tableHolders(mutates self, mutates scene EmptiesScene)
+		let k = scene.element.rawValue
+		if self.once("key") then declarations.append(["{kwTypealias} ZKey = int(0 {kwTo} i64.max) {kwImplements} TableKey", ""])
+		if self.once("table{k}") 'declared'
+			declarations.append(["{kwTypealias} ZTable{k} = Table {kwWith} (ZKey, {scene.element.elementName()})", ""])
+			declarations.append(["{kwFunction} zShowTable{k}(xs ZTable{k}) {kwReturns} String", "{tabs(1)}{kwVar} out = \"{braced("xs.count()")}\"", "{tabs(1)}{kwFor} x {kwIn} xs 'each'", "{tabs(2)}out = \"{braced("out")} {shownElement(scene.element)}\"", "{tabs(1)}{kwEnd} 'each'", "{tabs(1)}{kwReturn} out", "{kwEnd} 'zShowTable{k}'", ""])
+		end 'declared'
+		for name in ["a", "b"] 'two'
+			scene.setup.push("{tabs(1)}{kwVar} {name} = ZTable{k}.create()")
+			scene.shown.push("zShowTable{k}({name})")
+			scene.places.push(EmptiesPlace.plain(name.clone(), takes: false, drains: false))
+		end 'two'
+	end 'tableHolders'
+
+	// armPlace is the payload that an arm of the pattern lends out of the union in the variable.
+	function armPlace(mutates self, subject String, pattern String, others String, renewal String) returns EmptiesPlace
+		let n = self.next()
+		return EmptiesPlace.framed("p", before: ["{kwMatch} {subject} 'm{n}'"], lead: "{pattern} {kwThen} ", after: ["{tabs(1)}{others} {kwThen} panic({quoted(others)})", "{kwEnd} 'm{n}'"], renewalHead: renewal.clone(), renewalTail: ")")
+	end 'armPlace'
+
+	// serviceScene is a service whose state holds arrays that its messages grow, which grows an array a message gives it,
+	// and one that it gives back, and main's sends to it.
+	function serviceScene(mutates self, element EmptiesElement)
+		self.elementDeclarations(element)
+		self.putDeclaration()
+		let k = element.rawValue
+		let array = element.arrayName()
+		var scene = EmptiesScene.new(EmptiesHolder.served, element: element, dialect: EmptiesDialect.direct)
+		var methods = ["{kwService} ZKeeper{k} {drainClause}", "{tabs(1)}{kwVar} items {kwAs} {array}", "{tabs(1)}{kwVar} other {kwAs} {array}", ""]
+		methods.append(["{tabs(1)}{kwStatic} {kwFunction} create({kwConsumes} first {array}, s Count) {kwReturns} Self", "{tabs(2)}{kwVar} mine = first", "{tabs(2)}mine.push({self.value(element)})", "{tabs(2)}{kwReturn} Self{openBrace}items: mine, other: zNone{k}(){closeBrace}", "{tabs(1)}{kwEnd} 'create'", ""])
+		scene.setup.push("{tabs(1)}{kwLet} keeper = {kwSpawn} ZKeeper{k}.create({self.maker(element, kept: Option.none)}, s: s)")
+		let shown = "{printCall}\"{braced("try {kwAwait} keeper.zShown() {kwOtherwise} \"gone\"")}\\n\"{printClose}"
+		scene.body.push("{tabs(1)}{shown}")
+		for _ in 0 upto rng.atLeast(emptiesStepsLeast, extra: emptiesStepsExtra) 'messages'
+			let n = self.next()
+			let target = chosen(rng, from: ["items", "{kwSelf}.other"])
+			let growth = chosen(rng, from: self.growths(EmptiesDialect.direct, element: element))
+			let kind = rng.pick(4)
+			scene.body.push("{tabs(1)}{printedText("service {n} {growth.rawValue} {kind}")}")
+			if kind == 0 'stepped'
+				let statement = self.growth(growth, dialect: EmptiesDialect.direct, element: element, x: target)
+				methods.append(self.growingMessage("zStep{n}", signature: "({kwMutates} {kwSelf}, s Count)", before: StringList.create(0), statement: statement, after: StringList.create(0)))
+				scene.body.push("{tabs(1)}{kwTry} keeper.zStep{n}(s) {kwOtherwise} panic({quoted("sent")})")
+			end 'stepped' else if kind == 1 'given'
+				methods.append(self.takingMessage("zTake{n}", element: element, result: "", growth: growth, last: "{tabs(2)}{target}.append(mine)"))
+				scene.body.push("{tabs(1)}{kwTry} keeper.zTake{n}({self.maker(element, kept: Option.none)}, s: s) {kwOtherwise} panic({quoted("sent")})")
+			end 'given' else if kind == 2 'returned'
+				methods.append(self.takingMessage("zGive{n}", element: element, result: " {kwReturns} {array}", growth: growth, last: "{tabs(2)}{kwReturn} mine"))
+				scene.body.push("{tabs(1)}{kwVar} back{n} = try {kwAwait} keeper.zGive{n}({self.maker(element, kept: Option.none)}, s: s) {kwOtherwise} zNone{k}()")
+				scene.body.push("{tabs(1)}back{n}.push({self.value(element)})")
+				scene.body.push("{tabs(1)}{printed("zShow{k}(back{n})")}")
+			end 'returned' else 'renewed'
+				let emptyings = ["{target} = {self.maker(element, kept: Option.none)}", "{target}.clear()", "{target} = zNone{k}()"]
+				let emptying = chosen(rng, from: emptyings)
+				methods.append(["{tabs(1)}{kwExport} {kwFunction} zEmpty{n}({kwMutates} {kwSelf}, s Count)", "{tabs(2)}{emptying}", "{tabs(1)}{kwEnd} 'zEmpty{n}'", ""])
+				scene.body.push("{tabs(1)}{kwTry} keeper.zEmpty{n}(s) {kwOtherwise} panic({quoted("sent")})")
+			end 'renewed'
+			scene.body.push("{tabs(1)}{shown}")
+		end 'messages'
+		scene.body.push("{tabs(1)}keeper.stop()")
+		methods.append(["{tabs(1)}{kwExport} {kwFunction} zShown() {kwReturns} String", "{tabs(2)}{kwReturn} \"{braced("zShow{k}(items)")} | {braced("zShow{k}(other)")}\"", "{tabs(1)}{kwEnd} 'zShown'", "{kwEnd} 'ZKeeper{k}'", ""])
+		declarations.append(methods)
+		self.finishScene(scene, call: "")
+	end 'serviceScene'
+
+	// growingMessage is a message of a service, whose growth stands inside a flow between the lines before it and after it.
+	// signature is its parameters and result.
+	function growingMessage(mutates self, name String, signature String, before StringList, statement String, after StringList) returns StringList
+		var out = ["{tabs(1)}{kwExport} {kwFunction} {name}{signature}"]
+		out.append(before.clone())
+		out.append(indented(indented(self.flowed(self.drawFlow(), lines: [statement.clone()]))))
+		out.append(after.clone())
+		out.append(["{tabs(1)}{kwEnd} '{name}'", ""])
+		return out
+	end 'growingMessage'
+
+	// takingMessage is a message that takes an array, grows it in a variable of its own and ends with last.
+	function takingMessage(mutates self, name String, element EmptiesElement, result String, growth EmptiesGrowth, last String) returns StringList
+		let statement = self.growth(growth, dialect: EmptiesDialect.direct, element: element, x: "mine")
+		let signature = "({kwMutates} {kwSelf}, {kwConsumes} xs {element.arrayName()}, s Count){result}"
+		return self.growingMessage(name, signature: signature, before: ["{tabs(2)}{kwVar} mine = xs"], statement: statement, after: [last.clone()])
+	end 'takingMessage'
+
+	// program is every declaration, every scene and main.
+	function program() returns String
+		var out = declarations.clone()
+		out.append(scenes.clone())
+		out.append(["{kwFunction} main() {kwReturns} ExitCode", "{tabs(1)}{kwVar} s = 0 {kwAs} Count", "{tabs(1)}{kwWhile} s < {emptiesWord} 'seed'", "{tabs(2)}s = s + 1", "{tabs(1)}{kwEnd} 'seed'"])
+		out.append(calls.clone())
+		out.append(["{tabs(1)}{kwReturn} 0", "{kwEnd} 'main'", ""])
+		return out.joined(separator: "\n")
+	end 'program'
+end 'EmptiesWriter'
+
+// generateEmpties is the program of empty arrays of the seed, on the seeds that take one.
+export function generateEmpties(seed Count) returns Option with GeneratedProgram
+	var rng = Rand.new((seed mod maxWord) + emptiesSeedOffset)
+	if rng.pick(emptiesSeedsIn) != 0 then return Option.none
+	var writer = EmptiesWriter.new(rng)
+	for holder in EmptiesHolder.allCases 'holders'
+		let element = writer.drawElement()
+		writer.writeScene(holder, element: element)
+	end 'holders'
+	return Option.some(GeneratedProgram.oneFile(writer.program()))
+end 'generateEmpties'
+
+// seeing is a function that gives the text of what a union holds.
+function seeing(name String, subject String, arms StringList) returns StringList
+	var out = ["{kwFunction} {name}(u {subject}) {kwReturns} String", "{tabs(1)}{kwReturn} {kwMatch} u 'u'"]
+	for arm in arms 'each'
+		out.push("{tabs(2)}{arm}")
+	end 'each'
+	out.append(["{tabs(1)}{kwEnd} 'u'", "{kwEnd} '{name}'", ""])
+	return out
+end 'seeing'
+
+function extensionMethod(signature String, body StringList, name String) returns StringList
+	var out = ["{tabs(1)}{kwFunction} {signature}"]
+	let inside = indented(body)
+	out.append(indented(inside))
+	out.append(["{tabs(1)}{kwEnd} '{name}'", ""])
+	return out
+end 'extensionMethod'
+
+// shownElement is how a print writes an element x.
+function shownElement(element EmptiesElement) returns String
+	return match element 'element'
+		word or
+		byte or
+		text gives braced("x")
+		record gives "{braced("x.a")}.{braced("x.b")}"
+		row gives "({braced("zShowW(x)")})"
+	end 'element'
+end 'shownElement'
