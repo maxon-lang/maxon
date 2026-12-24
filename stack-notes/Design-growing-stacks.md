@@ -195,7 +195,7 @@ Left out: Go's adaptive first size, until a figure asks for it.
 | depth of the chains that stay, and which recurse | whether 800 bytes hold; what must move to the worker's stack | counted on x64 Linux: none recurses. Past 800 bytes: the fatal traces (1,168 to 1,776), the dumps (816 to 1,680), `heapProfileSample` (880), `capturedStack` (1,264, its panics counted), the holders of the page heap's and the central lists' locks (864 to 1,248, panics counted), `sha256KeyedBlocks` (824) and the AES-GCM ranges (888, panics counted) |
 | doubling up to 256 MiB, time and peak memory | nothing now: M2 is settled without it | not measured |
 | a call at a block's edge | worst case of areas | not yet measured |
-| clock read and 1-byte write on each stack | P1 on the hottest host calls | not yet measured |
+| clock read and 1-byte write, before and after P1 | P1 on the hottest host calls | x64 Windows 11, ns for each: a call of nothing 1.35 to 4.6, a clock read 27.5 to 30.1, a 1-byte write 310 to 317, so about 3 ns for each host call |
 | x28 reserved: spills, text, self compile on arm64 | the arm64 limit word | not yet measured |
 
 The chain depth is counted for x64 Linux only; the other targets are counted in P4, where the link refuses a chain too deep; P1 and arm64 need theirs before their pieces.
@@ -323,7 +323,7 @@ Added acceptance: units that return, offset, store and cross-store a frame addre
 
 Attacks that failed, not to be repeated: late addresses made by spilling, SSA destruction or address modes; zeroing by `rep stosq`; arguments on the stack; `async` lends that outlive the frame; `parallel` helpers after the caller has left; a changed return; a stop inside `rt.moreStack` or between the two steps of a take; overlapped records kept by the kernel. The language's own constructs gave no hole. Not read in that review: every routine body, the macOS libraries, and most of the 366 raw address sites of `runtime/`.
 
-**2026-12-25, from planning P4 in detail on top of P1, before any code of P4.** Where this part and an earlier one differ, this part holds.
+**2026-12-24, from planning P4 in detail on top of P1, before any code of P4.** Where this part and an earlier one differ, this part holds.
 
 1. **No compiled function stays.** What had to stay runs on the worker's stack: the traces, dumps and samples, the slow paths of the allocator, the judging of a stop (P2), the clone's child (P1). So the marks `stays` and `switches`, the tainted parameters, the callees recorded for each unit and the rows for library calls (items 1, 2, 4, 6 and the marks of item 5 above) have no user and are not built. An address passed to any call, a system or host call too, puts its object in an area. That is the rule under which the areas were measured. Only hand-written code runs unchecked on a green stack; the link adds up its chains and refuses more than 800 bytes by name. If a compiled function is ever to stay, those items are built with it.
 2. **The home of an object is decided once, after selection and before register allocation**, over the machine code, where every access names its object by its distance from the frame pointer. Item 3 above says before selection; its purpose, one home for each object, is kept and checked.
