@@ -5,9 +5,9 @@ REV: 1
 BASE: 3af0ccff, tree clean, 2026-12-24
 
 Issue: [#993](https://github.com/maxon-lang/maxon/issues/993). Paths are from the repository's root. Go's paths are under `src/runtime` of Go 1.27.5 unless they start with `cmd/`.
-Marks: **[S]** taken from a survey of the sources and not read a second time. **[A]** assumed, not read. **[derived]** follows from the cited lines. **[not established]** unknown. A figure marked **not yet measured** follows as an amendment. Only the entry check was built, as a probe that is not kept.
+Marks: **[S]** taken from a survey of the sources and not read a second time. **[A]** assumed, not read. **[derived]** follows from the cited lines. **[not established]** unknown. A figure marked **not yet measured** follows as an amendment. Only the entry check and the take and give of areas were built, as probes that are not kept.
 
-**In one paragraph.** A green thread gets two parts. Its **stack** is contiguous, starts small, is replaced by a copy of twice the size and is halved again, as Go's is. Its **area stack** is a chain of blocks that hold every frame object whose address can outlive the instruction that uses it. **Areas are linked and never moved.** This bends the words of the issue, which expects every address into the stack to be found and changed. A program behaves the same; the way there is not Go's. It needs the maintainer's yes (M1).
+**In one paragraph.** A green thread gets two parts. Its **stack** is contiguous, starts small, is replaced by a copy of twice the size and is halved again, as Go's is. Its **area stack** is a chain of blocks that hold every frame object whose address can outlive the instruction that uses it. **Areas are linked and never moved.** This bends the words of the issue, which expects every address into the stack to be found and changed. A program behaves the same; the way there is not Go's. That is accepted (M1).
 
 ## 1. The problem
 
@@ -148,7 +148,9 @@ By a text scan [derived]: of the spec cases that contain `async`, 171 in 35 file
 - **Edge of a block.** The function whose take linked a block has `base` equal to the block's first address. Its exit sees that and takes the slow path back to the block below, keeping one spare, so a call at the edge does not allocate each time. A block is twice the one below, up to 1 MiB; a larger need gets a block of its size.
 
 ### 3.3 The property "stays"
-A function that stays has no check and no area (its slots are in its frame whatever takes their address), calls only functions that stay, and never parks. The link proves the depth of each chain with `StackDepths` (`maxon-bin/backend/linker.maxon:1012-1080`), which already refuses recursion and code that says nothing of its stack. A chain deeper than the room is a link error that names the chain. A stays function may be passed an address into the moving stack; it may not keep it. The mark is a row of the runtime's entry table or a declaration in `runtime/`; which form the grammar accepts is [A], not compiled. Program leaves with a frame under 128 bytes are unchecked, as in Go, within the same room.
+A function that stays has no check and no area (its slots are in its frame whatever takes their address), calls only functions that stay, and never parks. The link proves the depth of each chain with `StackDepths` (`maxon-bin/backend/linker.maxon:1012-1080`), which already refuses recursion and code that says nothing of its stack. A chain deeper than the room is a link error that names the chain. A stays function may be passed an address into the moving stack; it may not keep it. The mark is a row of the runtime's entry table or a declaration in `runtime/`; which form the grammar accepts is [A], not compiled.
+
+**Which program functions have no check.** A function needs none when the unchecked code from it down fits in 128 bytes, where a checked callee counts as its return address only, since its own check grows the stack. A function that calls through a register keeps its check, and each recursion keeps one. The link computes this. 128 is Go's figure for unchecked leaves; it is apart from the 800 bytes, so a loop at the bottom of such a chain can still be stopped.
 
 ### 3.4 `onWorkerStack`
 One runtime door runs a function on the stack the worker saved when it switched to the green thread (`runtime/green.maxon:597`), and sets the running-stack word to the worker's record for the duration. It is Go's `systemstack`. `rt.moreStack`, host calls, `cloneExec` and the allocator's slow paths use it.
@@ -184,19 +186,19 @@ Left out: Go's adaptive first size, until a figure asks for it.
 
 | figure | what it decides | value |
 |---|---|---|
-| entry check, run time | the price all programs pay | x64 Linux, a virtual machine: self compile +2.4% and +0.3% (medians of paired runs in two sessions of 12 and 10 rounds; single runs spread about 8%, so it is at the edge of what that host resolves); `thread-ring` +0.2%, `ping-pong` +1.5%. `fib` -9% and `fannkuch` +5%: code layout is the likely cause, and a control run is not finished |
-| entry check, text size | size and self compile time (#106) | +941,593 bytes of the compiler's text, +4.6%; its file +4.2%. 36,615 of 38,626 functions have a check; 1,976 small leaves and 35 hand-written routines have none. Shorter branches would save part of it |
-| area take and give, run time (about 5 instructions at entry, 3 at exit [A]) | B's only cost over A; whether under 1% | not yet measured |
-| area take and give, text size | size | not yet measured |
-| share of functions and of calls that take an area | the same | not yet measured |
-| stack depth and live area bytes at a park | 2 KiB or 4 KiB; the 512-byte block (M3) | not yet measured |
+| entry check, run time | the price all programs pay | x64 Linux, a virtual machine that resolves about 3 to 5%: self compile +2.4% and +0.3% in two sessions; 12 programs between -3.0% and +2.7%, where a control with the same layout and the checks nopped reads -1.6% to +4.5%. No cost above the noise |
+| entry check, text size | size and self compile time (#106) | +941,593 bytes of the compiler's text, +4.6%, with a check in 36,615 of 38,626 functions. Under the rule of 3.3 about 16,700 checks are left and about 499 KB of it goes (counted, not built) |
+| area take and give, run time (5 instructions at entry, 3 at exit) | B's only cost over A | together with the check: self compile -1.9%, 12 programs between -3.4% and +3.0%, so none above the noise. The slots stayed where they are, so the cache lines and the zeroing of a second piece of memory are not in it |
+| area take and give, text size | size | +648,960 bytes; check and areas +7.9% as measured, about +5.4% with the rule of 3.3 |
+| share of functions and of calls that take an area | the same | 5,099 of 32,354 compiled functions (15.8%). Of all function entries: self compile 6.6%, concurrency programs 3 to 5%, fib, binary trees, map and sort 0.1% or less |
+| stack depth at a park, areas not split out | 2 KiB or 4 KiB (M3) | at most 576 bytes in five concurrency programs and in `main` of an HTTP server; coroutines in `HttpClient.send` a median of 1,400, at most 1,464 |
 | depth of the chains that stay, and which recurse | whether 800 bytes hold; what must move to the worker's stack | not yet measured |
-| doubling up to 256 MiB, time and peak memory | M2 | not yet measured |
+| doubling up to 256 MiB, time and peak memory | nothing now: M2 is settled without it | not measured |
 | a call at a block's edge | worst case of areas | not yet measured |
 | clock read and 1-byte write on each stack | P1 on the hottest host calls | not yet measured |
 | x28 reserved: spills, text, self compile on arm64 | the arm64 limit word | not yet measured |
 
-The area figures can be measured as an upper bound without moving any slot. The area and park figures and the chain depth are owed before P4 starts; P1 and arm64 need theirs before their pieces.
+The chain depth is owed before P4 starts; P1 and arm64 need theirs before their pieces.
 
 ## 4. Blast radius
 
@@ -255,17 +257,17 @@ Also required: the specs of 2b stay green; `tests/runtime` cases that pin guards
 | **P4** | the growing stack, one landing made of five commits: the record and x28; stays and its proof; the area stack, predicate and check; the entry check, `rt.moreStack`, size classes, fatal and headroom; shrinking, wipes, removal of guards and trims, docs, specs | P1, P2, P3 | no |
 | **P5** | the move-at-every-check mode and its gate step | with P4 | no; P4 is not accepted without it |
 
-P4 is one commit on main: the area stack alone costs time for nothing, and the entry check without it corrupts. P1 goes first, then P2 and P3 side by side. P4 and P5 need approval (M1, M2). P1, P2 and P3 follow from Go's design and #993 and can start now; P1 changes no rule a program meets.
+P4 is one commit on main: the area stack alone costs time for nothing, and the entry check without it corrupts. P1 goes first, then P2 and P3 side by side. No piece starts before M5 is accepted.
 
 ## 8. Open questions
 
-### The maintainer's points, each yes or no
+### The points that needed a ruling
 
-- **M1.** Accept two parts, with areas linked and never moved, in place of "every address into it found and changed"? This also means a thread that needs more area room gets another block rather than a replacement, and a deep thread holds up to two allocations and a spare block. **Recommended: yes.**
-- **M2.** Set the maximum to 256 MiB for the stack and 256 MiB for areas? (No means 1 GiB: four times the depth, and 1.5 GiB in memory before a runaway recursion is reported.) Either way #878's sentence and the specs' prose are made to agree in the same commit. **Recommended: yes.**
-- **M3.** If the depth at a park, not yet measured, shows that most threads park deeper than 1,120 bytes, amend #148 to a 4 KiB first stack on Linux and macOS? Not asked otherwise.
-- **M4.** Confirm: on a Windows host with AMX, a fault on a stack still at 8 KiB ends with #148's named fatal, where today it prints the fault's own panic?
-- **M5.** Accept the measured price in run time of the entry check and areas (self compile +0.3% to +2.4% and text +4.6% for the check; the areas are not yet measured), paid also by programs with no green thread, since the code is the same?
+- **M1. Settled: yes.** Two parts, with areas linked and never moved, in place of "every address into it found and changed".
+- **M2. Settled:** 256 MiB for the stack and 256 MiB for areas. #878's sentence and the specs' prose are made to agree in the same commit.
+- **M3. Not needed.** Threads park shallow enough for a first stack of 2 KiB; #148 stands as it is.
+- **M4. Settled: yes.** On a Windows host with AMX, a fault on a stack still at 8 KiB ends with #148's named fatal.
+- **M5. Open.** Accept the price: no run time above the noise, text about 5.4% larger (7.9% before the rule of 3.3), paid also by programs with no green thread, since the code is the same?
 
 ### Not yet settled
 - The written form of the stays mark, and whether the compiler that builds `runtime/` first accepts it.
