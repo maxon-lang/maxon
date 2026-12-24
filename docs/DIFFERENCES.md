@@ -2976,8 +2976,8 @@
       unknownAuthority; on macOS an expired chain, another host and an untrusted root, and every other code, a revocation
       among them, `platformRefused`. On Windows it is crypt32's chain engine and SSL policy, in Go's order
       (`windows_trust.maxon`: `CertGetCertificateChain` asked for server authentication with the lower-quality chains, each
-      chain's trust status, `CertVerifyCertificateChainPolicy`), reached by `LoadLibraryA` and `GetProcAddress`, which the
-      seed knows. On macOS it is Security.framework's trust evaluation under the SSL policy, in Go's order
+      chain's trust status, `CertVerifyCertificateChainPolicy`), reached by `LoadLibraryExA` and `GetProcAddress`.
+      On macOS it is Security.framework's trust evaluation under the SSL policy, in Go's order
       (`macos_trust.maxon`: Security and CoreFoundation opened with `dlopen` and their functions found with `dlsym`, the
       imports the seed knows since its renewal; `SecTrustCreateWithCertificates`, `SecTrustSetVerifyDate`,
       `SecTrustEvaluateWithError`, and the chain it built, `SecTrustCopyCertificateChain`). The verification time is a

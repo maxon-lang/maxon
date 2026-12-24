@@ -1,0 +1,39 @@
+// The first draw of the system's entropy finds ProcessPrng and keeps its address in the main thread's context, and a later
+// draw calls the address it finds there. The test puts kernel32's IsBadReadPtr in that place, which answers 0 for memory
+// that may be read, so a draw through it is refused, where a draw that looked ProcessPrng up again would be filled.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> first fill: true
+//> address kept: true
+//> second fill: true, other bytes: true
+//> fill through IsBadReadPtr: false
+//> fill through the kept address again: true
+
+let drawnBytes = 32 as Count
+
+function main() returns ExitCode
+	let first = keep(drawnBytes)
+	let second = keep(drawnBytes)
+	print("first fill: {fillEntropy(first, count: drawnBytes)}\n")
+	let main = mainContext(__Raw.threadContext())
+	let kept = __Raw.loadAcquire(main, offset: contextProcessPrngOffset)
+	print("address kept: {kept != 0}\n")
+	let filled = fillEntropy(second, count: drawnBytes)
+	print("second fill: {filled}, other bytes: {testDiffer(first, second: second)}\n")
+	let refusing = libraryFunction(libraryLoaded("kernel32.dll"), name: "IsBadReadPtr")
+	if refusing == 0 then panic("kernel32 has no IsBadReadPtr")
+	__Raw.storeRelease(main, offset: contextProcessPrngOffset, value: refusing)
+	print("fill through IsBadReadPtr: {fillEntropy(second, count: drawnBytes)}\n")
+	__Raw.storeRelease(main, offset: contextProcessPrngOffset, value: kept)
+	print("fill through the kept address again: {fillEntropy(second, count: drawnBytes)}\n")
+	return 0
+end 'main'
+
+// testDiffer is whether any word of one drawn area differs from the word of the other at its place.
+function testDiffer(first Count, second Count) returns bool
+	var offset = 0 as Count
+	while offset < drawnBytes 'words'
+		if __Raw.loadWord(first, offset: offset) != __Raw.loadWord(second, offset: offset) then return true
+		offset = __Raw.wrappingAdd(offset, right: wordBytes)
+	end 'words'
+	return false
+end 'testDiffer'

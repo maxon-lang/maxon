@@ -26,3 +26,21 @@ test 'a refused hash pin or tier ends the run with the runtime line'
 	expectRefusal("0123456789abcdef", tier: "sha", want: Option.some("MAXON_HASH_TIER=sha is not a hash tier: expected aes or software\n"))
 	expectRefusal("", tier: "aes", want: Option.some("MAXON_HASH_TIER=aes is not available on this host: its best hash tier is software\n"))
 end 'a refused hash pin or tier ends the run with the runtime line'
+
+// A run pinned by a MAXON_HASH_SEED draws the seeds that a program compiled by maxon draws from it, which
+// tests/runtime/a-pinned-process-draws-the-seeds-of-its-pin.maxon holds: the same pin and the same seeds.
+test 'a pinned run draws the seeds that a compiled program draws from the pin'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	for _ in 0 upto 4 'draws'
+		let drawn = b.runtime(ir.Rt.rtHashSeedDraw, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+		b.writeAnswer(drawn)
+	end 'draws'
+	let zero = b.konst(0)
+	let main = b.ret(zero)
+	let pins = HashPinning.pinned("0123456789abcdef", tier: "")
+	let out = runWith(p, main: main, others: ir.IrFunctionList.create(0), seed: 0, wantFrees: false, hash: pins)
+	expectClean("pinned draws", out: out, exit: 0)
+	let want = "14188167213728256872 520728428840944731 18091789915551573541 17423924166538729596 "
+	if out.stdout != want then panic("a pinned run drew {out.stdout}, where a compiled program draws {want}")
+end 'a pinned run draws the seeds that a compiled program draws from the pin'

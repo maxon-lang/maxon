@@ -1,11 +1,11 @@
 // The calls of a socket on Windows (socket.maxon): ws2_32's, each giving what it returned or -error, the Winsock error read at once
 // (WSAGetLastError, which is the calling thread's: the runtime's code is never stopped by the monitor, so the thread is the same
 // from the call to the read). A PE imports from kernel32 alone, so the runtime loads ws2_32 and mswsock and finds the functions of them, of
-// ntdll and of kernel32 that its sockets call by their names, once, at the first socket, as it finds ProcessPrng (hash.maxon): the table of them is
-// a block the scheduler's record points at (schedWinsockOffset), and the calls go by their addresses (__Raw.callHostN). A socket is
-// made, and an accepted one set, not to wait (FIONBIO) and not to be inherited by a child (WSA_FLAG_NO_HANDLE_INHERIT, and
-// HANDLE_FLAG_INHERIT cleared on an accepted one, as Go's and libuv's are); a read and a send of it are recv and send, which
-// raise no signal when a peer has gone. The readiness of a socket is windows_poll.maxon's.
+// ntdll and of kernel32 that its sockets call by their names, once, at the first socket (hash.maxon finds ProcessPrng so, at the
+// first draw): the table of them is a block the scheduler's record points at (schedWinsockOffset), and the calls go by their
+// addresses (__Raw.callHostN). A socket is made, and an accepted one set, not to wait (FIONBIO) and not to be inherited by a
+// child (WSA_FLAG_NO_HANDLE_INHERIT, and HANDLE_FLAG_INHERIT cleared on an accepted one, as Go's and libuv's are); a read and a
+// send of it are recv and send, which raise no signal when a peer has gone. The readiness of a socket is windows_poll.maxon's.
 
 #if os(Windows)
 	let afInet = 2 as Count
@@ -294,29 +294,44 @@
 		__Raw.storeWord(table, offset: connectExSlot, value: address)
 	end 'connectExFind'
 
-	// libraryLoad loads a library by its name and gives its module, or 0.
+	// libraryNameBytes is the frame's room for the name of a library or of its function, with the zero byte that ends it.
+	let libraryNameBytes = 64 as Count
+
+	let loadLibrarySearchSystem32 = 0x800 as Count
+
+	// libraryLoad loads a library of System32 by its name and gives its module, or 0: Go's windowsLoadSystemLib
+	// (runtime/os_windows.go), so that a library of the same name beside the program is never taken.
+	//
+	// It and the two below give the system their names from their frames, so that a call before main (fillEntropy) takes no
+	// page of the page heap.
 	function libraryLoad(name String) returns Count
-		let text = cStringOf(name)
-		let module = __Raw.callImport1("LoadLibraryA", arg1: text)
-		freeUncounted(text)
-		return module
+		let text = __Raw.frameBuffer(libraryNameBytes)
+		writeLibraryName(name, at: text)
+		return __Raw.callImport3("LoadLibraryExA", arg1: text, arg2: 0, arg3: loadLibrarySearchSystem32)
 	end 'libraryLoad'
 
 	// libraryLoaded gives the module of a library that the process has loaded already, by its name, or 0.
 	function libraryLoaded(name String) returns Count
-		let text = cStringOf(name)
-		let module = __Raw.callImport1("GetModuleHandleA", arg1: text)
-		freeUncounted(text)
-		return module
+		let text = __Raw.frameBuffer(libraryNameBytes)
+		writeLibraryName(name, at: text)
+		return __Raw.callImport1("GetModuleHandleA", arg1: text)
 	end 'libraryLoaded'
 
 	// libraryFunction gives the address of a function of a loaded library by its name, or 0 where it has none.
 	function libraryFunction(module Count, name String) returns Count
-		let text = cStringOf(name)
-		let address = __Raw.callImport2("GetProcAddress", arg1: module, arg2: text)
-		freeUncounted(text)
-		return address
+		let text = __Raw.frameBuffer(libraryNameBytes)
+		writeLibraryName(name, at: text)
+		return __Raw.callImport2("GetProcAddress", arg1: module, arg2: text)
 	end 'libraryFunction'
+
+	// writeLibraryName writes the name of a library or of a function of one, ended by a zero byte, into libraryNameBytes at
+	// an address.
+	function writeLibraryName(name String, at Count)
+		let length = __Raw.stringLength(name)
+		if length >= libraryNameBytes then panic("the name of a library or of its function is too long: {name}")
+		copyBytes(__Raw.stringBytes(name), target: at, count: length)
+		__Raw.storeByte(at, offset: length, value: 0 as Byte)
+	end 'writeLibraryName'
 
 	// winsockFind finds a function of a loaded library by its name and keeps its address in a slot of the table.
 	function winsockFind(table Count, slot Count, module Count, name String)
