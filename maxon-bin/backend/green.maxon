@@ -75,9 +75,11 @@ function emitStackSwitch(mutates u CodeUnit, system ast.TargetSystem)
 	end 'saveGprs'
 	emitSwitchVectors(u, record: switchFrom, saves: true)
 	u.asm.store(switchFrom, disp: imm32Of(switchSpOffset), src: target.X64Register.rsp)
+	if stackProbeArm(ast.TargetArch.x64, system: system) != 0 then emitSwitchProbeLimit(u, record: switchFrom, saves: true)
 	emitSwitchStackBounds(u, system: system, record: switchFrom, saves: true)
 	u.asm.load(target.X64Register.rsp, base: switchTo, disp: imm32Of(switchSpOffset))
 	emitSwitchStackBounds(u, system: system, record: switchTo, saves: false)
+	if stackProbeArm(ast.TargetArch.x64, system: system) != 0 then emitSwitchProbeLimit(u, record: switchTo, saves: false)
 	emitSwitchVectors(u, record: switchTo, saves: false)
 	for slot in 0 upto switchKeptGprs 'loadGprs'
 		u.asm.load(switchedStackRegister(slot), base: switchTo, disp: switchSlotOffset(slot))
@@ -86,6 +88,19 @@ function emitStackSwitch(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.ret()
 	u.setSectionStack(wordBytes)
 end 'emitStackSwitch'
+
+// emitSwitchProbeLimit keeps a stack's lowest address in its switch record and makes fs:8 the limit above it.
+function emitSwitchProbeLimit(mutates u CodeUnit, record target.X64Register, saves bool)
+	if saves 'save'
+		encodeLoadR10Fs(u.asm.code)
+		u.asm.subImm(tebScratch, imm: probeLimitAboveLow)
+		u.asm.store(record, disp: imm32Of(switchStackLowOffset), src: tebScratch)
+	end 'save' else 'load'
+		u.asm.load(tebScratch, base: record, disp: imm32Of(switchStackLowOffset))
+		u.asm.addImm(tebScratch, imm: probeLimitAboveLow)
+		encodeStoreFsR10(u.asm.code)
+	end 'load'
+end 'emitSwitchProbeLimit'
 
 // switchedVectors are the xmm registers a switch record holds, by their numbers among the vector registers, in the order of
 // its slots from switchXmmOffset (switchVectorOffset): those the internal convention keeps.
@@ -427,7 +442,18 @@ end 'emitLoadContext'
 // returns to the restorer. The code it calls keeps what System V has a handler keep, rbx, rbp and r12 to r15.
 function emitPreemptHandler(mutates u CodeUnit)
 	emitX64SignalHandlerEntry(u, symbol: ir.rtSymbol(ir.Rt.rtPreemptHandler), contextless: ContextlessThread.leave)
+	// PROBE: the code called runs on the signal stack, which the running stack's limit says nothing of.
+	let probes = stackProbeArm(ast.TargetArch.x64, system: ast.TargetSystem.linux) != 0
+	if probes 'clear'
+		encodePushFs(u.asm.code)
+		encodePushFs(u.asm.code)
+		encodeClearFs(u.asm.code)
+	end 'clear'
 	emitX64CallCodeAt(u, holder: x64HandlerContext, offset: contextSignalCodeOffset)
+	if probes 'restore'
+		encodePopFs(u.asm.code)
+		encodePopFs(u.asm.code)
+	end 'restore'
 	u.asm.ret()
 end 'emitPreemptHandler'
 

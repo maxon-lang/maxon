@@ -60,7 +60,8 @@ let freeGreensKept = 64 as Count
 
 let freeStacksKept = 16 as Count
 
-let schedStacksKept = 64 as Count
+// PROBE: on x64-linux and x64-windows a green thread's stack is a slot of one region (newStack), which is never given back.
+let schedStacksKept = 100000000 as Count
 
 // stackKeptBytes is how much of a stack a pooled one keeps committed, so the pages of one deep recursion do not stay in the
 // pool: where the system says how much a green thread committed, one that grew past it goes back to the system when it is
@@ -1365,7 +1366,11 @@ function pooledStackFloor(stack Count) returns Count
 end 'pooledStackFloor'
 
 function pastGuard(low Count) returns Count
-	#if os(Windows) or os(Linux) or os(macOS)
+	// PROBE: a green stack's slot has no guard.
+	#if os(Windows) or os(Linux)
+		return low
+	#endif
+	#if os(macOS)
 		return __Raw.wrappingAdd(low, right: stackGuardBytes)
 	#endif
 	#if os(Wasi)
@@ -1627,30 +1632,54 @@ end 'resumeAt'
 		return alignedUp(frame, unit: systemPageBytes)
 	end 'stackGuardBytesOfHost'
 
-	// newStack reserves a stack and commits its top, with the host's guard pages below the committed part
-	// (stackGuardBytesOfHost), so that the kernel commits a page more each time the stack reaches the guard and lays the
-	// guard again, by the TEB's bounds that rt.stackSwitch moves with the stack. Go's stackSystem is the room under a
-	// goroutine's committed stack for the same frame, fixed at 4 KB; here it is sized by the host, since AMX's frame passes it.
-	function newStack() returns Count
-		let low = __Raw.callImport4("VirtualAlloc", arg1: 0, arg2: stackReserveBytes, arg3: memReserve, arg4: pageReadWrite)
-		if low == 0 then runtimeFatal(outOfMemory)
-		let high = __Raw.wrappingAdd(low, right: stackReserveBytes)
-		let committed = __Raw.wrappingSub(high, right: stackFirstCommitBytes)
-		if __Raw.callImport4("VirtualAlloc", arg1: committed, arg2: stackFirstCommitBytes, arg3: memCommit, arg4: pageReadWrite) == 0 'commit'
+	// PROBE: where the region of the stacks' slots lies, the size of a slot, which holds a frame of a dispatched exception
+	// too, and the step in which the region is committed. The region's first step is its header: its lock, the bytes
+	// committed from its start and the slots taken.
+	let probeRegionAt = 0x200000000000 as Count
+
+	let probeRegionBytes = 8589934592 as Count
+
+	let probeSlotBytes = 16384 as Count
+
+	let probeCommitBytes = 1048576 as Count
+
+	let probeCommittedOffset = 8 as Count
+
+	let probeSlotsOffset = 16 as Count
+
+	// newRegion reserves the region and commits its header, once, before the first green thread.
+	function newRegion()
+		if __Raw.callImport4("VirtualAlloc", arg1: probeRegionAt, arg2: probeRegionBytes, arg3: memReserve, arg4: pageReadWrite) == 0 'reserve'
+			runtimeFatal("probe: cannot reserve the region of stacks")
+		end 'reserve'
+		if __Raw.callImport4("VirtualAlloc", arg1: probeRegionAt, arg2: probeCommitBytes, arg3: memCommit, arg4: pageReadWrite) == 0 'commit'
 			runtimeFatal(outOfMemory)
 		end 'commit'
-		let guard = __Raw.loadWord(schedulerOf(__Raw.threadContext()), offset: schedStackGuardBytesOffset)
-		if __Raw.callImport4("VirtualAlloc", arg1: __Raw.wrappingSub(committed, right: guard), arg2: guard, arg3: memCommit, arg4: pageReadWrite or pageGuard) == 0 'guard'
-			runtimeFatal(outOfMemory)
-		end 'guard'
-		return stackRecord(low, high: high, limit: committed)
+		__Raw.storeWord(probeRegionAt, offset: probeCommittedOffset, value: probeCommitBytes)
+	end 'newRegion'
+
+	// newStack takes the next slot of the region, committing another step where the slot passes what is committed: no
+	// mapping of its own, no reserve and no guard, so an overflow writes into the slot below.
+	function newStack() returns Count
+		lock(probeRegionAt, offset: 0)
+		let taken = __Raw.loadWord(probeRegionAt, offset: probeSlotsOffset)
+		let at = try probeCommitBytes + taken * probeSlotBytes otherwise panic("probe: past the region")
+		var committed = __Raw.loadWord(probeRegionAt, offset: probeCommittedOffset)
+		if at >= committed 'more'
+			if __Raw.callImport4("VirtualAlloc", arg1: __Raw.wrappingAdd(probeRegionAt, right: committed), arg2: probeCommitBytes, arg3: memCommit, arg4: pageReadWrite) == 0 'commit'
+				runtimeFatal(outOfMemory)
+			end 'commit'
+			committed = __Raw.wrappingAdd(committed, right: probeCommitBytes)
+			__Raw.storeWord(probeRegionAt, offset: probeCommittedOffset, value: committed)
+		end 'more'
+		__Raw.storeWord(probeRegionAt, offset: probeSlotsOffset, value: __Raw.wrappingAdd(taken, right: 1))
+		unlock(probeRegionAt, offset: 0)
+		let low = __Raw.wrappingAdd(probeRegionAt, right: at)
+		return stackRecord(low, high: __Raw.wrappingAdd(low, right: probeSlotBytes), limit: low)
 	end 'newStack'
 
-	// releaseStack gives a stack's reserve, its record with it, back to the system.
+	// releaseStack gives nothing back: a slot is never released (schedStacksKept).
 	function releaseStack(stack Count)
-		if dword(__Raw.callImport3("VirtualFree", arg1: __Raw.loadWord(stack, offset: pooledStackLowOffset), arg2: releaseWholeReserve, arg3: memRelease)) == 0 'failed'
-			panic("a green thread's stack cannot be given back to the system")
-		end 'failed'
 	end 'releaseStack'
 
 	// stackGrew is whether a stack's last green thread committed more of it than a pooled stack keeps, by the TEB's
@@ -1668,7 +1697,13 @@ end 'resumeAt'
 
 // pooledStackLow is the lowest address of the reserve of the pooled stack that starts under top (stackRecord).
 function pooledStackLow(top Count) returns Count
-	return __Raw.wrappingSub(__Raw.wrappingAdd(top, right: pooledStackBytes), right: stackReserveBytes)
+	// PROBE: the reserve of a pooled stack is its slot.
+	#if os(Windows) or os(Linux)
+		return __Raw.wrappingSub(__Raw.wrappingAdd(top, right: pooledStackBytes), right: probeSlotBytes)
+	#endif
+	#if os(macOS) or os(Wasi)
+		return __Raw.wrappingSub(__Raw.wrappingAdd(top, right: pooledStackBytes), right: stackReserveBytes)
+	#endif
 end 'pooledStackLow'
 
 // stackRecord is the record of a new stack, at the top of its reserve, below high, which the stack starts under.

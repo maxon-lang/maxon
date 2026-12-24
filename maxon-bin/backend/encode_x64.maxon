@@ -16,14 +16,25 @@ function encodeX64Function(mutates u CodeUnit, fn MirFunction, instance bool, st
 	lay.framed = needsFrame(fn)
 	u.beginSection(SectionKind.compiled)
 	u.alignSection(start)
+	let frame = try x64FrameSize(fn, framed: lay.framed) + fn.belowFrame otherwise panic("probe: a frame past memory")
+	let form = probeForm(fn, frame: frame)
 	if lay.heads 'loops'
 		lay.starts.clear()
+		let measured = u.asm.pos()
+		var trial = ProbeHead.none()
+		if u.stackProbe != 0 then trial = encodeProbeHead(u, form: form, frame: frame)
 		encodeLaidOut(u, fn: fn, lay: lay, arch: x64Arch, measure: true)
+		encodeProbeCold(u, head: trial, entry: measured)
 		u.rewindSection()
 		u.alignSection(codeLineBytes)
 	end 'loops'
 	u.defineFunction(fn.symbol, instance: instance)
+	let entry = u.asm.pos()
+	var head = ProbeHead.none()
+	if u.stackProbe != 0 then head = encodeProbeHead(u, form: form, frame: frame)
 	encodeLaidOut(u, fn: fn, lay: lay, arch: x64Arch, measure: false)
+	encodeProbeCold(u, head: head, entry: entry)
+	if head.written then u.setSectionChecked()
 end 'encodeX64Function'
 
 // encodeAt encodes instruction k of fn, or it and the one after it in its block, which ends at stop, as one, and is the

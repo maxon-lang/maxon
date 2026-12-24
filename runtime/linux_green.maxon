@@ -4,6 +4,11 @@
 // for each user event's event entry.
 
 #if os(Linux)
+	// PROBE: where the region of the stacks' slots lies and the size of a slot.
+	let probeRegionAt = 0x200000000000 as Count
+
+	let probeSlotBytes = 4096 as Count
+
 	// stackGuardBytes is the guard page at the bottom of a stack's reserve.
 	let stackGuardBytes = linuxPageBytes
 
@@ -112,6 +117,9 @@
 	// to a period early or late. It is registered edge-triggered, so its expiry is reported once and never read: an arm takes back
 	// an expiry no take has reported (eventTimerArm), and one thread at most waits in the event queue, so one timer serves.
 	function initEventQueue(scheduler Count)
+		// PROBE: the region of the stacks' slots: 8 GiB, its first word the count of slots taken.
+		let region = __Raw.syscall6(linuxSysMmap, arg1: probeRegionAt, arg2: 8589934592, arg3: linuxProtReadWrite, arg4: linuxMapAnonPrivate or linuxMapNoReserve or linuxMapFixed, arg5: noFd, arg6: noMappingOffset)
+		if failed(region) then panic("probe: cannot map the region of stacks")
 		let eventQueue = __Raw.syscall1(linuxSysEpollCreate1, arg1: linuxEpollCloexec)
 		if failed(eventQueue) then panic("cannot make the event queue")
 		__Raw.storeWord(scheduler, offset: schedEventQueueOffset, value: eventQueue)

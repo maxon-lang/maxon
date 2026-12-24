@@ -118,6 +118,8 @@ end 'definedGlobals'
 // stream's, the hash state's words, else a word.
 function globalBytes(rt ir.Rt) returns Count
 	if rt == ir.Rt.rtMainContext then return contextBytes
+	// PROBE: fs:8 is the stack limit of the main thread.
+	if rt == ir.Rt.rtTlsSlot then return 2 * wordBytes
 	if rt == ir.Rt.rtStdin or rt == ir.Rt.rtStdout or rt == ir.Rt.rtStderr then return slotBytes
 	if rt == ir.Rt.rtHashState then return hashStateBytes
 	return wordBytes
@@ -174,6 +176,7 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 		wasm32Wasi then panic("backend: a WebAssembly program's entry is written by emitWasmRuntime")
 	end 'faultHandler'
 	emitSignalReturn(u, stub: stub)
+	if stackProbeArm(target.arch, system: target.system) != 0 then emitProbeFatal(u)
 	match target.arch 'green'
 		x64 then emitGreenRoutines(u, system: target.system)
 		arm64 then emitArm64GreenRoutines(u, system: target.system)
@@ -988,6 +991,8 @@ function emitFaultExit(mutates u CodeUnit, system ast.TargetSystem, whereLine bo
 	emitLoadContext(u, system: system, dst: argWord())
 	u.asm.store(rsp, disp: faultContextSlot, src: argWord())
 	u.asm.jumpIfZero(argWord(), label: unclaimed)
+	// PROBE: what the door calls runs on the signal stack.
+	if stackProbeArm(ast.TargetArch.x64, system: system) != 0 then encodeClearFs(u.asm.code)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtExitClaim))
 	u.asm.bind(unclaimed)
 	u.asm.load(rax, base: rsp, disp: faultOpeningSlot)

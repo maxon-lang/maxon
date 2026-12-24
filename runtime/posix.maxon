@@ -656,10 +656,18 @@
 	// newStack maps a stack whose pages the system commits as they are touched, its lowest page the guard, as a worker
 	// thread's (startThread).
 	function newStack() returns Count
-		let low = mapReserve(stackReserveBytes)
-		if failed(low) then runtimeFatal(outOfMemory)
-		if failed(guardPage(low, bytes: stackGuardBytes)) then panic("cannot guard a green thread's stack")
-		return stackRecord(low, high: __Raw.wrappingAdd(low, right: stackReserveBytes), limit: low)
+		#if os(Linux)
+			// PROBE: a slot of one region, with no guard and no mapping of its own.
+			let index = __Raw.atomicAdd(probeRegionAt, offset: 0, value: 1)
+			let slot = __Raw.wrappingAdd(probeRegionAt + 4096, right: try index * probeSlotBytes otherwise panic("probe: past the region"))
+			return stackRecord(slot, high: __Raw.wrappingAdd(slot, right: probeSlotBytes), limit: slot)
+		#endif
+		#if os(macOS)
+			let low = mapReserve(stackReserveBytes)
+			if failed(low) then runtimeFatal(outOfMemory)
+			if failed(guardPage(low, bytes: stackGuardBytes)) then panic("cannot guard a green thread's stack")
+			return stackRecord(low, high: __Raw.wrappingAdd(low, right: stackReserveBytes), limit: low)
+		#endif
 	end 'newStack'
 
 	// releaseStackPages gives back the system pages of a stack's reserve between its guard and the part a pooled stack keeps
@@ -682,8 +690,11 @@
 
 	// releaseStack unmaps a stack's reserve, its record with it.
 	function releaseStack(stack Count)
-		if failed(unmapBlock(__Raw.loadWord(stack, offset: pooledStackLowOffset), bytes: stackReserveBytes)) 'failed'
-			panic("a green thread's stack cannot be given back to the system")
-		end 'failed'
+		// PROBE: a Linux slot is never unmapped (schedStacksKept).
+		#if os(macOS)
+			if failed(unmapBlock(__Raw.loadWord(stack, offset: pooledStackLowOffset), bytes: stackReserveBytes)) 'failed'
+				panic("a green thread's stack cannot be given back to the system")
+			end 'failed'
+		#endif
 	end 'releaseStack'
 #endif

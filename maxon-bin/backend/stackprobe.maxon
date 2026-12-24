@@ -1,0 +1,186 @@
+// PROBE, never to land: a stack check at the entry of each compiled x64-linux function and drop or copy routine,
+// against a limit word at fs:8, which a thread's start and every green switch set. Nothing grows: a failed check ends the
+// process. MAXON_PROBE_STACK=1 turns it on.
+
+let probeArmVariable = "MAXON_PROBE_STACK"
+
+export let probeSymbol = "rt.probeStackCheck"
+
+// Go's StackSmall and StackBig (internal/abi/stack.go).
+let probeStackSmall = 128
+
+let probeStackBig = 4096
+
+// probeLimitAboveLow is the limit less the lowest address of a stack, kept in the switch record. A green stack is a slot with no guard page, so the limit is Go's stackGuard without its system part above its low end.
+// The main thread's stack keeps its guard page under that room.
+export let probeLimitAboveLow = 928
+
+let probeMainLimitAboveLow = 5024
+
+// The forms of a compiled function's entry.
+let probeFormLeaf = 1 as Count
+
+let probeFormSmall = 2 as Count
+
+let probeFormBig = 3 as Count
+
+let probeFormHuge = 4 as Count
+
+export function stackProbeArm(arch ast.TargetArch, system ast.TargetSystem) returns Count
+	if arch != ast.TargetArch.x64 or system != ast.TargetSystem.linux then return 0
+	return 1 if (try Process.environmentVariable(probeArmVariable) otherwise "") == "1" else 0
+end 'stackProbeArm'
+
+// probeForm is the form of the check of a compiled function, whose frame takes frame bytes below the return address: none
+// for a leaf whose frame is small, Go's rule, where a call in a block that ends in a trap counts as none.
+function probeForm(fn MirFunction, frame Count) returns Count
+	var hotCalls = false
+	for b in 0 upto fn.blocks.count() 'blocks'
+		let first = fn.blockFirst(b as Count)
+		let stop = fn.blockEnd(b as Count)
+		if stop == first then continue 'blocks'
+		let lastAt = table.predecessor(stop)
+		if fn.kindAt(lastAt) == MKind.target and isTrap(fn.formAt(lastAt)) then continue 'blocks'
+		for k in first upto stop 'instrs'
+			let x = fn.instrAt(k)
+			if x.kind != MKind.target then continue 'instrs'
+			if isX64Form(x, form: X64Form.callRel32) or isX64Form(x, form: X64Form.callReg) or isX64Form(x, form: X64Form.callRip) then hotCalls = true
+		end 'instrs'
+	end 'blocks'
+	if not hotCalls and frame < probeStackSmall then return probeFormLeaf
+	if frame > probeStackBig then return probeFormHuge
+	if frame > probeStackSmall then return probeFormBig
+	return probeFormSmall
+end 'probeForm'
+
+// ProbeHead is where the branches of a check written at a function's entry are, for the cold block to fill in.
+type ProbeHead
+	export var first as Count
+	export var second as Count
+	export var two as bool
+	export var bytes as Count
+	export var written as bool
+
+	static function none() returns ProbeHead
+		return ProbeHead{first: 0, second: 0, two: false, bytes: 0, written: false}
+	end 'none'
+end 'ProbeHead'
+
+function probeBytes(mutates code ByteArray, a Byte, b Byte, c Byte, d Byte)
+	code.push(a)
+	code.push(b)
+	code.push(c)
+	code.push(d)
+end 'probeBytes'
+
+// probeFsSlot writes the SIB byte and the displacement that address fs:8.
+function probeFsSlot(mutates code ByteArray)
+	probeBytes(code, a: 0x25, b: 0x08, c: 0, d: 0)
+	code.push(0)
+end 'probeFsSlot'
+
+// cmp rsp, qword fs:[8]
+function encodeCmpRspFs(mutates code ByteArray)
+	probeBytes(code, a: 0x64, b: 0x48, c: 0x3B, d: 0x24)
+	probeFsSlot(code)
+end 'encodeCmpRspFs'
+
+// cmp r11, qword fs:[8]
+function encodeCmpR11Fs(mutates code ByteArray)
+	probeBytes(code, a: 0x64, b: 0x4C, c: 0x3B, d: 0x1C)
+	probeFsSlot(code)
+end 'encodeCmpR11Fs'
+
+// mov qword fs:[8], r10
+function encodeStoreFsR10(mutates code ByteArray)
+	probeBytes(code, a: 0x64, b: 0x4C, c: 0x89, d: 0x14)
+	probeFsSlot(code)
+end 'encodeStoreFsR10'
+
+// mov r10, qword fs:[8]
+function encodeLoadR10Fs(mutates code ByteArray)
+	probeBytes(code, a: 0x64, b: 0x4C, c: 0x8B, d: 0x14)
+	probeFsSlot(code)
+end 'encodeLoadR10Fs'
+
+// mov qword fs:[8], 0
+function encodeClearFs(mutates code ByteArray)
+	probeBytes(code, a: 0x64, b: 0x48, c: 0xC7, d: 0x04)
+	probeFsSlot(code)
+	probeBytes(code, a: 0, b: 0, c: 0, d: 0)
+end 'encodeClearFs'
+
+// push qword fs:[8]
+function encodePushFs(mutates code ByteArray)
+	code.push(0x64)
+	code.push(0xFF)
+	code.push(0x34)
+	probeFsSlot(code)
+end 'encodePushFs'
+
+// pop qword fs:[8]
+function encodePopFs(mutates code ByteArray)
+	code.push(0x64)
+	code.push(0x8F)
+	code.push(0x04)
+	probeFsSlot(code)
+end 'encodePopFs'
+
+// encodeProbeHead is Go's stacksplit: the compare and the branch to the cold block.
+function encodeProbeHead(mutates u CodeUnit, form Count, frame Count) returns ProbeHead
+	var head = ProbeHead.none()
+	if form == probeFormLeaf then return head
+	let start = u.asm.pos()
+	if form == probeFormSmall 'small'
+		encodeCmpRspFs(u.asm.code)
+	end 'small' else 'big'
+		let below = try frame - probeStackSmall otherwise panic("probe: a big frame below StackSmall")
+		if form == probeFormBig 'lea'
+			let disp = try (0 - (below as FullRangeInt)) as Imm32 otherwise panic("probe: a frame past 2 GiB")
+			encodeLeaRegBaseDisp(u.asm.code, dest: target.X64Register.r11, base: target.X64Register.rsp, disp: disp)
+		end 'lea' else 'huge'
+			encodeMovRegReg(u.asm.code, dest: target.X64Register.r11, src: target.X64Register.rsp)
+			encodeSubRegImm(u.asm.code, dest: target.X64Register.r11, imm: imm32Of(below))
+			encodeJccRel32(u.asm.code, cond: MCond.below, rel: 0)
+			head.second = lastField32(u.asm.code)
+			head.two = true
+		end 'huge'
+		encodeCmpR11Fs(u.asm.code)
+	end 'big'
+	encodeJccRel32(u.asm.code, cond: MCond.belowEqual, rel: 0)
+	head.first = lastField32(u.asm.code)
+	head.written = true
+	head.bytes = try u.asm.pos() - start otherwise panic("probe: a check before its start")
+	return head
+end 'encodeProbeHead'
+
+// probeRoutineHead writes the check ahead of a drop or copy routine's prologue.
+function probeRoutineHead(mutates u CodeUnit)
+	if u.stackProbe == 0 then return
+	u.probeEntry = u.asm.pos()
+	let head = encodeProbeHead(u, form: probeFormSmall, frame: 0)
+	u.probeHead = head
+end 'probeRoutineHead'
+
+// encodeProbeCold writes the cold block after a function's code: the call, and the jump back to the entry.
+function encodeProbeCold(mutates u CodeUnit, head ProbeHead, entry Count)
+	if not head.written then return
+	let label = u.asm.newLabel()
+	u.asm.bind(label)
+	u.asm.addLabelUse(label, kind: FixupKind.rel32, at: head.first)
+	if head.two then u.asm.addLabelUse(label, kind: FixupKind.rel32, at: head.second)
+	u.asm.callSymbol(probeSymbol)
+	let after = try u.asm.pos() + 5 otherwise panic("probe: code past memory")
+	let back = try ((entry as FullRangeInt) - (after as FullRangeInt)) as Imm32 otherwise panic("probe: a function past 2 GiB")
+	encodeJmpRel32(u.asm.code, rel: back)
+end 'encodeProbeCold'
+
+// emitProbeFatal writes the routine a failed check calls, which in this probe only ends the process.
+function emitProbeFatal(mutates u CodeUnit)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(probeSymbol)
+	let at = u.asm.newLabel()
+	emitContextlessPanic(u, at: at, message: "stack overflow (probe check)")
+	u.setSectionStack(wordBytes)
+	u.setSectionNeverReturns()
+end 'emitProbeFatal'

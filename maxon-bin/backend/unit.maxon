@@ -368,9 +368,11 @@ export type CodeSection
 	// neverReturns says that control never goes back to the caller. False wherever that is not known, which counts as
 	// coming back: a stack depth may then count too much, never too little.
 	export var neverReturns as bool
+	// checked says that the code starts with a stack check (stackprobe.maxon).
+	export var checked as bool
 
 	export static function make(code Count, symbolFixups Count, dataFixups Count, importFixups Count, alignment Count, consumes walk CodeWalk, kind SectionKind, steps Count) returns CodeSection
-		return CodeSection{code: code, symbolFixups: symbolFixups, dataFixups: dataFixups, importFixups: importFixups, alignment: alignment, walk: walk, kind: kind, steps: steps, stackBytes: 0, stackKnown: false, pushedBytes: 0, neverReturns: false}
+		return CodeSection{code: code, symbolFixups: symbolFixups, dataFixups: dataFixups, importFixups: importFixups, alignment: alignment, walk: walk, kind: kind, steps: steps, stackBytes: 0, stackKnown: false, pushedBytes: 0, neverReturns: false, checked: false}
 	end 'make'
 end 'CodeSection'
 
@@ -615,6 +617,10 @@ export type CodeUnit
 	// preemptible is whether the monitor may stop a green thread in the compiled sections it begins from now on
 	// (CodeWalk.program): in none until the unit's maker says that what it writes next is the program's own code.
 	export var preemptible as bool
+	export var stackProbe as Count
+	// PROBE: the check of the routine being written, whose cold block is written when the routine ends.
+	var probeHead as ProbeHead
+	var probeEntry as Count
 	// lines are where the code of each statement starts, of the functions whose IR kept spans (docs/COMPILER.md, "Debug info"): a row
 	// is an offset of the code, in lineOffsets, and the span there, in lineSpans, whose origin among lineOrigins names a site
 	// among the unit's inline sites, siteCallees and siteCalls, as an IR function's names its own, and in lineContinues whether it
@@ -666,7 +672,7 @@ export type CodeUnit
 	var typeSymbols as TypeSymbols
 
 	export static function new() returns CodeUnit
-		return CodeUnit{origin: "", asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), waitNames: WaitNameList.create(0), sections: CodeSectionList.create(0), steps: RoutineSteps.create(0), wasmFunctions: WasmFunctionList.create(0), needed: RoutineSet.new(), preemptible: false, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineContinues: Array.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugHeld: DebugHeldList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugData: DataSection.new(), debugDatumAt: StringOffsets.new(), shellAnchors: ast.U32List.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, tableEnd: 0, tableEnds: false, routineSites: table.StringMap.new(), typeSymbols: TypeSymbols.new()}
+		return CodeUnit{origin: "", asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), waitNames: WaitNameList.create(0), sections: CodeSectionList.create(0), steps: RoutineSteps.create(0), wasmFunctions: WasmFunctionList.create(0), needed: RoutineSet.new(), preemptible: false, stackProbe: 0, probeHead: ProbeHead.none(), probeEntry: 0, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineContinues: Array.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugHeld: DebugHeldList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugData: DataSection.new(), debugDatumAt: StringOffsets.new(), shellAnchors: ast.U32List.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, tableEnd: 0, tableEnds: false, routineSites: table.StringMap.new(), typeSymbols: TypeSymbols.new()}
 	end 'new'
 
 	// debugDatumOffset is where the value of the datum d is in debugData, where it is laid out once however many functions of
@@ -854,6 +860,7 @@ export type CodeUnit
 	// other sections only through symbols. A routine or intrinsic code is never preemptible, whichever function of the module the
 	// unit held last.
 	export function beginSection(mutates self, kind SectionKind)
+		self.flushProbe()
 		asm.endLabels()
 		sections.push(CodeSection.make(asm.pos(), symbolFixups: asm.symbolFixups.count(), dataFixups: asm.dataFixups.count(), importFixups: asm.importFixups.count(), alignment: functionAlignment, walk: self.walkOf(kind), kind: kind, steps: steps.count()))
 	end 'beginSection'
@@ -926,6 +933,27 @@ export type CodeUnit
 		let last = self.lastSection()
 		(try sections.get(last) otherwise panic("sections: index out of range")).pushedBytes = bytes
 	end 'setSectionPushes'
+
+	function setSectionChecked(mutates self)
+		let last = self.lastSection()
+		(try sections.get(last) otherwise panic("sections: index out of range")).checked = true
+	end 'setSectionChecked'
+
+	// flushProbe writes the cold block of the routine whose check is open, and marks its section.
+	function flushProbe(mutates self)
+		if not probeHead.written then return
+		let head = probeHead.clone()
+		let label = asm.newLabel()
+		asm.bind(label)
+		asm.addLabelUse(label, kind: FixupKind.rel32, at: head.first)
+		asm.callSymbol(probeSymbol)
+		let after = try asm.pos() + 5 otherwise panic("probe: code past memory")
+		let back = try ((probeEntry as FullRangeInt) - (after as FullRangeInt)) as Imm32 otherwise panic("probe: a routine past 2 GiB")
+		encodeJmpRel32(asm.code, rel: back)
+		let last = self.lastSection()
+		(try sections.get(last) otherwise panic("sections: index out of range")).checked = true
+		probeHead = ProbeHead.none()
+	end 'flushProbe'
 
 	// setSectionNeverReturns says that the code of the section begun last never goes back to its caller.
 	export function setSectionNeverReturns(mutates self)
