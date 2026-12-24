@@ -1,0 +1,116 @@
+let LintFixServiceMessagesCaseDirName = "cli-lint-fix-keeps-the-messages-of-a-service-it-unexports"
+
+let LintFixServiceMessagesMain = "function main() returns ExitCode\n\treturn lib.relay()\nend 'main'\n"
+
+let LintFixServiceMessagesCounter = "export service Counter\n\texport var total as ExitCode\n\n\texport static function create() returns Self\n\t\treturn Self\{total: 0\}\n\tend 'create'\n\n\texport function add(mutates self, more ExitCode)\n\t\ttotal = more\n\tend 'add'\n\n\texport function read() returns ExitCode\n\t\treturn total\n\tend 'read'\nend 'Counter'\n\nexport function relay() returns ExitCode\n\tlet counter = spawn Counter.create()\n\ttry counter.handle.add(3) otherwise panic(\"the counter stopped\")\n\tlet total = try await counter.handle.read() otherwise 1\n\tcounter.stop()\n\treturn total\nend 'relay'\n"
+
+let LintFixServiceMessagesCounterFixed = "service Counter\n\tvar total as ExitCode\n\n\tstatic function create() returns Self\n\t\treturn Self\{total: 0\}\n\tend 'create'\n\n\texport function add(mutates self, more ExitCode)\n\t\ttotal = more\n\tend 'add'\n\n\texport function read() returns ExitCode\n\t\treturn total\n\tend 'read'\nend 'Counter'\n\nexport function relay() returns ExitCode\n\tlet counter = spawn Counter.create()\n\ttry counter.handle.add(3) otherwise panic(\"the counter stopped\")\n\tlet total = try await counter.handle.read() otherwise 1\n\tcounter.stop()\n\treturn total\nend 'relay'\n"
+
+// An instance method of a service is a message only where it is marked, so its `export` stays with the service's gone.
+test 'lint --fix unexports a service that no other directory names and leaves its messages marked'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixServiceMessagesMain), harness.TreeFile.make("app/lib/counter.maxon", content: LintFixServiceMessagesCounter)]
+	let treeCase = harness.TreeCase.staged(LintFixServiceMessagesCaseDirName, files: files)
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: LintFixServiceMessagesMain), harness.TreeFile.make("app/lib/counter.maxon", content: LintFixServiceMessagesCounterFixed)]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 1 finding(s) in app/lib/counter.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app` of a service that only its own directory names")
+	treeCase.expectRun(["lint", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: repaired, what: "`maxon lint app` of the repaired program")
+	treeCase.discard()
+end 'lint --fix unexports a service that no other directory names and leaves its messages marked'
+
+let LintFixConditionalMembersCaseDirName = "cli-lint-fix-unexports-the-members-that-stand-in-a-conditional-group"
+
+let LintFixConditionalMembersMain = "function main() returns ExitCode\n\treturn lib.relay()\nend 'main'\n"
+
+let LintFixConditionalMembersBox = "export type Box\n\texport var n as ExitCode\n\n\texport static function create() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'create'\n\n\t#if not os(plan9)\n\t\texport function join(other Box) returns ExitCode\n\t\t\treturn other.n\n\t\tend 'join'\n\t#endif\n\t#if os(plan9)\n\t\texport function split() returns Box\n\t\t\treturn Box.create()\n\t\tend 'split'\n\t#endif\nend 'Box'\n\nexport function relay() returns ExitCode\n\tlet box = Box.create()\n\treturn box.join(box)\nend 'relay'\n"
+
+let LintFixConditionalMembersBoxFixed = "type Box\n\tvar n as ExitCode\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'create'\n\n\t#if not os(plan9)\n\t\tfunction join(other Box) returns ExitCode\n\t\t\treturn other.n\n\t\tend 'join'\n\t#endif\n\n\t#if os(plan9)\n\t\tfunction split() returns Box\n\t\t\treturn Box.create()\n\t\tend 'split'\n\t#endif\nend 'Box'\n\nexport function relay() returns ExitCode\n\tlet box = Box.create()\n\treturn box.join(box)\nend 'relay'\n"
+
+test 'lint --fix unexports the members of a type that stand inside a conditional group, built or not'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixConditionalMembersMain), harness.TreeFile.make("app/lib/box.maxon", content: LintFixConditionalMembersBox)]
+	let treeCase = harness.TreeCase.staged(LintFixConditionalMembersCaseDirName, files: files)
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: LintFixConditionalMembersMain), harness.TreeFile.make("app/lib/box.maxon", content: LintFixConditionalMembersBoxFixed)]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 1 finding(s) in app/lib/box.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app` of a type whose exported members stand inside `#if`")
+	treeCase.expectRun(["lint", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: repaired, what: "`maxon lint app` of the repaired program")
+	treeCase.discard()
+end 'lint --fix unexports the members of a type that stand inside a conditional group, built or not'
+
+let LintFixConditionalSignatureCaseDirName = "cli-lint-counts-the-signature-of-a-function-inside-a-conditional-group"
+
+let LintFixConditionalSignatureMain = "function main() returns ExitCode\n\tprint(\"\{lib.shown(3)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintFixConditionalSignatureShown = "export typealias Total = int(0 to 1000)\n\n#if not os(plan9)\n\texport function shown(n Total) returns String\n\t\treturn \"\{n\}\"\n\tend 'shown'\n#endif\n"
+
+test 'lint counts what the signature of a function inside a conditional group names'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixConditionalSignatureMain), harness.TreeFile.make("app/lib/shown.maxon", content: LintFixConditionalSignatureShown)]
+	let treeCase = harness.TreeCase.staged(LintFixConditionalSignatureCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: files, what: "`maxon lint --fix app` of a program whose exported function stands inside `#if`")
+	treeCase.discard()
+end 'lint counts what the signature of a function inside a conditional group names'
+
+let LintFixSplitSignatureCaseDirName = "cli-lint-counts-what-a-signature-names-on-its-second-line"
+
+let LintFixSplitSignatureMain = "function main() returns ExitCode\n\tprint(\"\{lib.shown(3)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintFixSplitSignatureShown = "export typealias Total = int(0 to 1000)\n\nexport function shown(\n\tn Total) returns String\n\treturn \"\{n\}\"\nend 'shown'\n"
+
+test 'lint counts what a signature written over several lines names'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixSplitSignatureMain), harness.TreeFile.make("app/lib/shown.maxon", content: LintFixSplitSignatureShown)]
+	let treeCase = harness.TreeCase.staged(LintFixSplitSignatureCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: files, what: "`maxon lint --fix app` of a program whose exported signature is written over two lines")
+	treeCase.discard()
+end 'lint counts what a signature written over several lines names'
+
+let LintFixOtherTargetCaseDirName = "cli-lint-counts-the-signature-of-a-declaration-only-another-target-has"
+
+let LintFixOtherTargetMain = "function main() returns ExitCode\n\t#if os(Windows)\n\t\tprint(\"\{lib.shown(3)\}\\n\")\n\t#endif\n\treturn 0\nend 'main'\n"
+
+let LintFixOtherTargetShown = "export typealias Total = int(0 to 1000)\n\n#if os(Windows)\n\texport function shown(n Total) returns String\n\t\treturn \"\{n\}\"\n\tend 'shown'\n#endif\n"
+
+// The check of a target that leaves the function out sees only its names, so they count as read.
+test 'lint keeps the export a declaration that only another target compiles needs'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixOtherTargetMain), harness.TreeFile.make("app/lib/shown.maxon", content: LintFixOtherTargetShown)]
+	let treeCase = harness.TreeCase.staged(LintFixOtherTargetCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: files, what: "`maxon lint --fix app` of a program whose only use of a typealias is a signature that one target compiles")
+	treeCase.discard()
+end 'lint keeps the export a declaration that only another target compiles needs'
+
+let LintFixOtherHelperCaseDirName = "cli-lint-fix-keeps-what-a-function-only-another-target-has-calls"
+
+let LintFixOtherHelperMain = "function helper() returns ExitCode\n\treturn 0\nend 'helper'\n\nfunction spare() returns ExitCode\n\treturn 1\nend 'spare'\n\n#if os(Windows)\n\tfunction onWindows() returns ExitCode\n\t\treturn helper()\n\tend 'onWindows'\n#endif\n\nfunction main() returns ExitCode\n\t#if os(Windows)\n\t\treturn onWindows()\n\t#else\n\t\treturn 0\n\t#endif\nend 'main'\n"
+
+let LintFixOtherHelperMainFixed = "function helper() returns ExitCode\n\treturn 0\nend 'helper'\n\n#if os(Windows)\n\tfunction onWindows() returns ExitCode\n\t\treturn helper()\n\tend 'onWindows'\n#endif\n\nfunction main() returns ExitCode\n\t#if os(Windows)\n\t\treturn onWindows()\n\t#else\n\t\treturn 0\n\t#endif\nend 'main'\n"
+
+test 'lint --fix keeps what a declaration that only another target compiles names'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixOtherHelperMain)]
+	let treeCase = harness.TreeCase.staged(LintFixOtherHelperCaseDirName, files: files)
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: LintFixOtherHelperMainFixed)]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 1 finding(s) in app/main.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app` of a program whose helper only a function of another target calls")
+	treeCase.expectRun(["lint", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: repaired, what: "`maxon lint app` of the repaired program")
+	treeCase.discard()
+end 'lint --fix keeps what a declaration that only another target compiles names'
+
+let LintFixOtherLocalCaseDirName = "cli-lint-fix-keeps-a-local-a-later-conditional-group-reads"
+
+let LintFixOtherLocalMain = "function main() returns ExitCode\n\t#if os(Windows) or os(Macos)\n\t\tlet code = 0 as ExitCode\n\t#endif\n\tprint(\"ran\\n\")\n\t#if os(Windows)\n\t\treturn code\n\t#else\n\t\treturn 0\n\t#endif\nend 'main'\n"
+
+test 'lint --fix keeps a local bound in a conditional group that a later one reads'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixOtherLocalMain)]
+	let treeCase = harness.TreeCase.staged(LintFixOtherLocalCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: files, what: "`maxon lint --fix app` of a program whose local is bound in one conditional group and read in a later one")
+	treeCase.discard()
+end 'lint --fix keeps a local bound in a conditional group that a later one reads'
+
+let LintFixGeneratedSurfaceCaseDirName = "cli-lint-fix-keeps-the-export-a-generated-signature-needs"
+
+let LintFixGeneratedSurfaceMain = "function main() returns ExitCode\n\treturn lib.relay()\nend 'main'\n"
+
+let LintFixGeneratedSurfaceTablesGen = "// Code generated by tools/gen/tables from maxon-bin/tables.tsv; DO NOT EDIT.\n\nexport function first(of Row) returns ExitCode\n\treturn of\nend 'first'\n"
+
+let LintFixGeneratedSurfaceRelay = "export typealias Row = int(0 to 9)\n\nexport function relay() returns ExitCode\n\treturn first(0)\nend 'relay'\n"
+
+// No fix changes a generated file, so what its export names must stay exported with it.
+test 'lint --fix keeps the export of what a signature exported by a generated file names'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixGeneratedSurfaceMain), harness.TreeFile.make("app/lib/tables_gen.maxon", content: LintFixGeneratedSurfaceTablesGen), harness.TreeFile.make("app/lib/relay.maxon", content: LintFixGeneratedSurfaceRelay)]
+	let treeCase = harness.TreeCase.staged(LintFixGeneratedSurfaceCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "", stderr: "error E3092: app/lib/tables_gen.maxon:3:17: exported function 'lib.first' is never referenced outside its declaring directory\n", left: files, what: "`maxon lint --fix app` of a program whose generated file exports a function nothing outside names")
+	treeCase.discard()
+end 'lint --fix keeps the export of what a signature exported by a generated file names'

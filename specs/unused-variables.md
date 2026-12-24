@@ -52,7 +52,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or use it
 ```
 
 <!-- test: unused-let -->
@@ -64,7 +64,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or use it
 ```
 
 <!-- test: used-var -->
@@ -133,7 +133,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3219: <fragment>:10:10: unused local: 'b' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:10:10: unused local: 'b' is bound and nothing reads it; write '_' in its place
 ```
 
 <!-- test: multiple-unused-each-reported -->
@@ -146,8 +146,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or discard its value with '_ = '
-error E3219: <fragment>:5:6: unused local: 'y' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or use it
+error E3219: <fragment>:5:6: unused local: 'y' is bound and nothing reads it; delete it, or use it
 ```
 
 <!-- test: only-an-unused-let-and-var-are-reported-of-the-unused-names-of-one-function -->
@@ -194,8 +194,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3219: <fragment>:19:6: unused local: 'spare' is bound and nothing reads it; delete it, or discard its value with '_ = '
-error E3219: <fragment>:20:6: unused local: 'idle' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:19:6: unused local: 'spare' is bound and nothing reads it; delete it, or use it
+error E3219: <fragment>:20:6: unused local: 'idle' is bound and nothing reads it; delete it, or use it
 ```
 
 <!-- test: two-functions-each-report-their-own-unused-locals -->
@@ -218,10 +218,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3219: <fragment>:4:6: unused local: 'a' is bound and nothing reads it; delete it, or discard its value with '_ = '
-error E3219: <fragment>:5:6: unused local: 'b' is bound and nothing reads it; delete it, or discard its value with '_ = '
-error E3219: <fragment>:10:6: unused local: 'c' is bound and nothing reads it; delete it, or discard its value with '_ = '
-error E3219: <fragment>:11:6: unused local: 'd' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:4:6: unused local: 'a' is bound and nothing reads it; delete it, or use it
+error E3219: <fragment>:5:6: unused local: 'b' is bound and nothing reads it; delete it, or use it
+error E3219: <fragment>:10:6: unused local: 'c' is bound and nothing reads it; delete it, or use it
+error E3219: <fragment>:11:6: unused local: 'd' is bound and nothing reads it; delete it, or use it
 ```
 
 <!-- test: a-for-in-variable-the-body-never-reads-is-accepted -->

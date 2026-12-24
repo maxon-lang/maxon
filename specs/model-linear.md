@@ -1924,7 +1924,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3219: specs/model-linear/model-hand-ab-m-destruct-then-use-self.maxon:13:7: unused local: 'ignored1' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: specs/model-linear/model-hand-ab-m-destruct-then-use-self.maxon:13:7: unused local: 'ignored1' is bound and nothing reads it; delete it, or use it
 ```
 
 <!-- test: model-hand-ab-m-use-self-field-before -->
@@ -27409,7 +27409,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/model-linear/error.an-owner-given-to-generic-code-whose-bound-does-not-end-it-is-refused.maxon:31:12: 'v' still holds its value when its scope ends, which drops it, but 'X' cannot be dropped (the type parameter 'X' is not known to be Droppable); add the bound 'where X implements Droppable', or end it with one of its destructors or move it on
+error E3919: specs/model-linear/error.an-owner-given-to-generic-code-whose-bound-does-not-end-it-is-refused.maxon:31:12: 'v' still holds its value when its scope ends, which drops it, but 'X' cannot be dropped (the type parameter 'X' is not known to be Droppable); add the bound 'where X implements Droppable', or move it on
 ```
 
 <!-- test: error.a-method-of-an-extension-of-the-owner-that-drops-it-is-refused -->

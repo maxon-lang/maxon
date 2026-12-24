@@ -4404,7 +4404,7 @@ end 'main'
 
 <!-- test: error.a-built-in-type-whose-built-in-method-a-conformance-may-not-use-is-told-to-be-wrapped -->
 A built-in type that no extension can make implement the interface, since the built-in method that would meet its
-requirement is checked where it is called (a service owner's `shutdown`), is told only to be wrapped in a type of the
+requirement is checked where it is called (a service owner's `stop`), is told only to be wrapped in a type of the
 program's own: an extension of it would be refused (E3016).
 ```maxon
 service Quiet drains
@@ -4415,12 +4415,12 @@ service Quiet drains
 	end 'create'
 end 'Quiet'
 
-interface Shuts
-	function shutdown(consumes self)
-end 'Shuts'
+interface Stops
+	function stop(consumes self)
+end 'Stops'
 
-function go(consumes v X) uses X where X implements Shuts
-	v.shutdown()
+function go(consumes v X) uses X where X implements Stops
+	v.stop()
 end 'go'
 
 function main() returns ExitCode
@@ -4429,7 +4429,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: specs/where-clauses/error.a-built-in-type-whose-built-in-method-a-conformance-may-not-use-is-told-to-be-wrapped.maxon:19:2: 'Quiet.owner' is built in and implements no interface, so it cannot be Shuts for 'X'; wrap it in a type of your own that declares 'implements Shuts'
+error E3017: specs/where-clauses/error.a-built-in-type-whose-built-in-method-a-conformance-may-not-use-is-told-to-be-wrapped.maxon:19:2: 'Quiet.owner' is built in and implements no interface, so it cannot be Stops for 'X'; wrap it in a type of your own that declares 'implements Stops'
 ```
 
 <!-- test: error.a-library-method-whose-where-a-conformance-does-not-give-is-met-by-declaring-that-where -->
@@ -5609,8 +5609,8 @@ end 'main'
 error E3017: specs/where-clauses/error.a-generic-interface-that-extends-droppable-is-not-met-by-a-box-with-a-destructor.maxon:31:2: the type argument 'Box with Digit' for 'X' must be Droppable, which Keeps extends, but 'Box with Digit' has a destructor: a 'Box with Digit' is ended only by calling one of its destructors; remove them if its values may be copied and dropped
 ```
 
-<!-- test: error.a-service-handles-shutdown-meets-no-requirement-of-an-interface -->
-A handle's `shutdown` is checked where it is called, so a conformance of the handle to an interface that asks for it is
+<!-- test: error.a-service-handles-request-stop-meets-no-requirement-of-an-interface -->
+A handle's `requestStop` is checked where it is called, so a conformance of the handle to an interface that asks for it is
 refused.
 ```maxon
 typealias Digit = int(0 to 99)
@@ -5632,27 +5632,27 @@ service Quiet drains implements Ends
 	end 'finish'
 end 'Quiet'
 
-interface Shuts
-	function shutdown()
-end 'Shuts'
+interface Stops
+	function requestStop()
+end 'Stops'
 
-extension __ServiceHandle implements Shuts
+extension __ServiceHandle implements Stops
 end '__ServiceHandle'
 
-function stopIt(h X) uses X where X implements Shuts
-	h.shutdown()
+function stopIt(h X) uses X where X implements Stops
+	h.requestStop()
 end 'stopIt'
 
 function main() returns ExitCode
 	let q = spawn Quiet.create()
 	stopIt(q.handle)
-	q.wait()
+	q.stop()
 	print("done\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/where-clauses/error.a-service-handles-shutdown-meets-no-requirement-of-an-interface.maxon:25:11: '__ServiceHandle' says it implements Shuts, but its built-in method 'shutdown' is checked where it is called, which a call through Shuts skips: wrap '__ServiceHandle' in a type of your own whose method calls it
+error E3016: specs/where-clauses/error.a-service-handles-request-stop-meets-no-requirement-of-an-interface.maxon:25:11: '__ServiceHandle' says it implements Stops, but its built-in method 'requestStop' is checked where it is called, which a call through Stops skips: wrap '__ServiceHandle' in a type of your own whose method calls it
 ```
 
 <!-- test: error.an-awaitable-condition-is-not-met-by-slots-of-a-plain-value -->
@@ -5843,8 +5843,8 @@ end 'main'
 error E3016: specs/where-clauses/error.a-service-owners-wait-meets-no-requirement-of-an-interface.maxon:25:11: '__ServiceOwner' says it implements Waits, but its built-in method 'wait' is checked where it is called, which a call through Waits skips: wrap '__ServiceOwner' in a type of your own whose method calls it
 ```
 
-<!-- test: error.a-service-owners-shutdown-meets-no-requirement-of-an-interface -->
-The owner's `shutdown` is checked where it is called, so a conformance of the owner that it would meet is refused.
+<!-- test: error.a-service-owners-stop-meets-no-requirement-of-an-interface -->
+The owner's `stop` is checked where it is called, so a conformance of the owner that it would meet is refused.
 ```maxon
 typealias Digit = int(0 to 99)
 
@@ -5865,15 +5865,15 @@ service Quiet drains implements Ends
 	end 'finish'
 end 'Quiet'
 
-interface Shuts
-	function shutdown(consumes self)
-end 'Shuts'
+interface Stops
+	function stop(consumes self)
+end 'Stops'
 
-extension __ServiceOwner implements Shuts
+extension __ServiceOwner implements Stops
 end '__ServiceOwner'
 
-function go(consumes v X) uses X where X implements Shuts
-	v.shutdown()
+function go(consumes v X) uses X where X implements Stops
+	v.stop()
 end 'go'
 
 function main() returns ExitCode
@@ -5883,7 +5883,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/where-clauses/error.a-service-owners-shutdown-meets-no-requirement-of-an-interface.maxon:25:11: '__ServiceOwner' says it implements Shuts, but its built-in method 'shutdown' is checked where it is called, which a call through Shuts skips: wrap '__ServiceOwner' in a type of your own whose method calls it
+error E3016: specs/where-clauses/error.a-service-owners-stop-meets-no-requirement-of-an-interface.maxon:25:11: '__ServiceOwner' says it implements Stops, but its built-in method 'stop' is checked where it is called, which a call through Stops skips: wrap '__ServiceOwner' in a type of your own whose method calls it
 ```
 
 <!-- test: error.an-arrays-contains-meets-no-requirement-of-an-unconditional-conformance -->
@@ -7406,8 +7406,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: <fragment>:15:42: this value is dropped when the statement ends, because nothing takes it, but 'Array with T' cannot be dropped ('Array with T' holds 'T' as its elements; the type parameter 'T' is not known to be Droppable); add the bound 'where T implements Droppable', or end it with one of its destructors or move it on; a parameter's default has the bounds of its function and of its type alone, so write the 'where' on 'dflt' or on 'Before'
-error E3919: <fragment>:27:42: this value is dropped when the statement ends, because nothing takes it, but 'Array with T' cannot be dropped ('Array with T' holds 'T' as its elements; the type parameter 'T' is not known to be Droppable); add the bound 'where T implements Droppable', or end it with one of its destructors or move it on; a parameter's default has the bounds of its function and of its type alone, so write the 'where' on 'dflt' or on 'After'
+error E3919: <fragment>:15:42: this value is dropped when the statement ends, because nothing takes it, but 'Array with T' cannot be dropped ('Array with T' holds 'T' as its elements; the type parameter 'T' is not known to be Droppable); add the bound 'where T implements Droppable', or move it on; a parameter's default has the bounds of its function and of its type alone, so write the 'where' on 'dflt' or on 'Before'
+error E3919: <fragment>:27:42: this value is dropped when the statement ends, because nothing takes it, but 'Array with T' cannot be dropped ('Array with T' holds 'T' as its elements; the type parameter 'T' is not known to be Droppable); add the bound 'where T implements Droppable', or move it on; a parameter's default has the bounds of its function and of its type alone, so write the 'where' on 'dflt' or on 'After'
 ```
 
 ### Statics that need a type's bounds

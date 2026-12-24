@@ -251,7 +251,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or use it
 ```
 
 <!-- test: an-unused-let-is-reported-and-a-var-that-is-read-is-not -->
@@ -265,7 +265,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3219: <fragment>:4:6: unused local: 'unused' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:4:6: unused local: 'unused' is bound and nothing reads it; delete it, or use it
 ```
 
 <!-- test: two-unused-vars-are-each-reported-as-unused-locals -->
@@ -279,8 +279,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or discard its value with '_ = '
-error E3219: <fragment>:5:6: unused local: 'y' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or use it
+error E3219: <fragment>:5:6: unused local: 'y' is bound and nothing reads it; delete it, or use it
 ```
 
 <!-- test: returned-alias-of-a-let-string-field -->

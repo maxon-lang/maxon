@@ -11,12 +11,13 @@ export type TopDecl
 	export var nameAt as ast.TextOffset
 	export var exportBegin as ast.TextOffset
 	export var exportUntil as ast.TextOffset
-	// memberExports are the `export` words that open the lines of its members: no other module sees the members of a type it
-	// does not see, so E3092's repair unexports them with it, where a member left exported that names the type is E3167.
+	// memberExports are the `export` words that open the lines of its members that E3092's repair deletes with its own
+	// (memberExportsOf), where a member left exported that names the type is E3167.
 	export var memberExports as ExportWords
 	export var linesBegin as ast.TextOffset
 	export var linesUntil as ast.TextOffset
-	// A generator writes this file. Only the audit knows which other declarations need a check for comments.
+	// A generator writes this file, so no tool changes the declaration: E3219 keeps what it names, and E3092 reads the
+	// surface of one that stays exported.
 	export var staysWhenDead as bool
 
 	static function make(consumes name String, kind ast.DeclKind, level ast.Visibility, entered bool, nameAt diag.U32, exportBegin diag.U32, exportUntil diag.U32, consumes memberExports ExportWords, linesBegin diag.U32, linesUntil diag.U32) returns TopDecl
@@ -48,7 +49,8 @@ export enum Exposure
 end 'Exposure'
 
 // TopRef is a name of a top-level declaration, by its module's path and its name, written in the module's declaration from
-// (hasFrom), or outside every declaration of it, and where it stands on from's surface.
+// (hasFrom), and where it stands on from's surface. A name in no declaration (hasFrom false) stands in one that `#if`
+// leaves out, whose surface no check of this target knows.
 export type TopRef
 	export var hasFrom as bool
 	export var from as Count
@@ -66,10 +68,19 @@ export typealias TopRefList = Array with TopRef
 // InactiveReferences are, by module, the references that the module's inactive code holds (inactiveReferences).
 export typealias InactiveReferences = Array with frozen with TopRefList
 
+// Ended is how the value that an unread local binds is done with: a drop is enough, or it cannot be dropped, and ending says
+// why and how it is ended (ast.Typing.undroppableLocals).
+export union Ended
+	dropped
+	byCall(ending String)
+end 'Ended'
+
 // UnreadLocal is a local `let` or `var` that nothing reads: where its name starts, the statement that binds it, where that
 // begins and where its value does, whether dropping the value there releases nothing (releasesNothing), which makes binding it
 // to `_` the one change keeping the program's meaning, and the lines from linesBegin until linesUntil that the statement
 // stands on, alone where nothing but blanks shares them. Which repair it takes is the verdict on its value (UnreadVerdict).
+// A value that cannot be dropped (ended) cannot be bound to `_` either. An element of a tuple taken apart has no statement
+// of its own.
 export type UnreadLocal
 	export var name as String
 	export var nameAt as ast.TextOffset
@@ -80,9 +91,11 @@ export type UnreadLocal
 	export var alone as bool
 	export var linesBegin as ast.TextOffset
 	export var linesUntil as ast.TextOffset
+	export var ended as Ended
+	export var element as bool
 
-	static function make(consumes name String, nameAt diag.U32, statement ast.NodeID, releasesNothing bool, bindBegin diag.U32, valueBegin diag.U32, alone bool, linesBegin diag.U32, linesUntil diag.U32) returns UnreadLocal
-		return UnreadLocal{name: name, nameAt: nameAt as ast.TextOffset, statement: statement, releasesNothing: releasesNothing, bindBegin: bindBegin as ast.TextOffset, valueBegin: valueBegin as ast.TextOffset, alone: alone, linesBegin: linesBegin as ast.TextOffset, linesUntil: linesUntil as ast.TextOffset}
+	static function make(consumes name String, nameAt diag.U32, statement ast.NodeID, releasesNothing bool, bindBegin diag.U32, valueBegin diag.U32, alone bool, linesBegin diag.U32, linesUntil diag.U32, consumes ended Ended, element bool) returns UnreadLocal
+		return UnreadLocal{name: name, nameAt: nameAt as ast.TextOffset, statement: statement, releasesNothing: releasesNothing, bindBegin: bindBegin as ast.TextOffset, valueBegin: valueBegin as ast.TextOffset, alone: alone, linesBegin: linesBegin as ast.TextOffset, linesUntil: linesUntil as ast.TextOffset, ended: ended, element: element}
 	end 'make'
 end 'UnreadLocal'
 
@@ -138,6 +151,12 @@ let exportWord = "export "
 
 let directiveStart = "#"
 
+let ifWord = "#if"
+
+let endifWord = "#endif"
+
+let functionWord = "function"
+
 let endWord = "end "
 
 let unreadDiscard = "_ = "
@@ -161,6 +180,49 @@ export typealias Marks = Array with bool
 // DeclOrdinals are places of declarations among a list of them.
 typealias DeclOrdinals = Array with Count
 
+// CodeLine is a code line of a module: where it starts, how deep it stands in blocks, and where the line that opens the
+// top-level declaration it is a line of starts (top), its own for that line itself.
+type CodeLine
+	var begin as diag.U32
+	var depth as Count
+	var top as diag.U32
+
+	static function make(begin diag.U32, depth Count, top diag.U32) returns CodeLine
+		return CodeLine{begin: begin, depth: depth, top: top}
+	end 'make'
+end 'CodeLine'
+
+typealias CodeLines = Array with CodeLine
+
+// codeLines are the code lines of t but its directives, a line that brackets span being one. A line's depth is its tabs less
+// the `#if` blocks around it, each of which indents what it holds by one tab.
+function codeLines(t ast.Tree) returns CodeLines
+	var lines = CodeLines.create(0)
+	var branches = 0 as Count
+	var top = 0 as diag.U32
+	for line in t.lines 'lines'
+		let begin = line.begin as Count
+		let first = afterTabs(t.text, at: begin)
+		if startsWith(t.text, at: first, word: directiveStart) 'directive'
+			if startsWith(t.text, at: first, word: ifWord) then branches = table.successor(branches)
+			if startsWith(t.text, at: first, word: endifWord) and branches > 0 then branches = table.predecessor(branches)
+			continue 'lines'
+		end 'directive'
+		// A branch that falls back to its `#if` is refused (E2001), and the audits of a refused program report nothing.
+		let tabs = tabCount(t.text, at: begin)
+		let depth = tabs - branches if tabs > branches else 0 as Count
+		if depth == 0 and not startsWith(t.text, at: first, word: endWord) then top = line.begin
+		lines.push(CodeLine.make(line.begin, depth: depth, top: top))
+	end 'lines'
+	return lines
+end 'codeLines'
+
+// lineAt is the place in lines of the last code line that starts at or before at, or of the first.
+function lineAt(lines CodeLines, at diag.U32) returns Count
+	let (low, _) = lines.binarySearchBy(function(line CodeLine) gives Ordering.lessThan if line.begin <= at else Ordering.greaterThan)
+	return table.predecessor(low as Count) if low > 0 else 0 as Count
+end 'lineAt'
+
 // RefSite is where a name is written: the declaration of the module that holds it (hasFrom, from) and where it stands on
 // that declaration's surface, which together are all that a TopRef records of the place.
 type RefSite
@@ -181,49 +243,38 @@ end 'RefSite'
 // is given the top-level declaration it is written in.
 type ReferenceWalk
 	var module as diag.ModuleID
-	var starts as ast.U32List
-	var ordinals as DeclOrdinals
+	// opened are the declarations of the module, by where the line that opens each starts.
+	var opened as table.IntMap with Count
 	var refs as TopRefList
 	var seen as table.StringMap with bool
 	// walked are the types addType walked, by the key of the site and the type: every name a type leads to is recorded alike
 	// from one site, so a type that many sites of one declaration name is walked once there.
 	var walked as table.StringMap with bool
 	var text as String
-	var lines as ast.LineTable
+	var lines as CodeLines
 	var kinds as Array with ast.DeclKind
 	// extensionNames are the names (methodOfExtension) of the methods of the extensions of the modules in scanned, by
 	// nodeWideKey of the module and the method.
 	var extensionNames as table.IntMap with String
 	var scanned as table.IntMap with bool
 
-	// over is the walk of the module, which knows where each of its declarations starts.
+	// over is the walk of the module, which knows the line that opens each of its declarations.
 	static function over(module ast.Module) returns ReferenceWalk
-		var walk = ReferenceWalk{module: module.id, starts: ast.U32List.create(0), ordinals: DeclOrdinals.create(0), refs: TopRefList.create(0), seen: table.StringMap.new(), walked: table.StringMap.new(), text: module.tree.text.clone(), lines: module.tree.lineTable.clone(), kinds: Array.create(0), extensionNames: table.IntMap.new(), scanned: table.IntMap.new()}
+		var walk = ReferenceWalk{module: module.id, opened: table.IntMap.new(), refs: TopRefList.create(0), seen: table.StringMap.new(), walked: table.StringMap.new(), text: module.tree.text.clone(), lines: codeLines(module.tree), kinds: Array.create(0), extensionNames: table.IntMap.new(), scanned: table.IntMap.new()}
 		for (ordinal, decl) in module.decls.enumerated() 'decls'
-			if not nestedIn(decl.kind(), name: decl.name()) then insertStart(walk, at: module.tree.startOf(decl.nodeID()), ordinal: ordinal as Count)
+			if not nestedIn(decl.kind(), name: decl.name()) then walk.opened.insert(table.itemAt(walk.lines, at: lineAt(walk.lines, at: module.tree.startOf(decl.nodeID()))).begin as Count, value: ordinal as Count)
 			walk.kinds.push(decl.kind())
 		end 'decls'
 		return walk
 	end 'over'
 
-	// enclosing is the declaration whose nodes hold node: the last of the module's declarations that starts at or before it.
-	function enclosing(at diag.U32) returns Option with Count
-		let (low, _) = starts.binarySearchBy(function(start diag.U32) gives Ordering.lessThan if start <= at else Ordering.greaterThan)
-		if low == 0 then return Option.none
-		return Option.some(try ordinals.get(table.predecessor(low as Count)) otherwise panic("check: a declaration past the ordinals"))
-	end 'enclosing'
-
-	// siteAt is the site of a name written at at, which stands on its declaration's surface where it demands any (demands).
-	function siteAt(at diag.U32, demands bool) returns RefSite
-		let from = self.enclosing(at)
-		let hasFrom = from.isSome()
-		let ordinal = from.unwrap() if hasFrom else 0 as Count
-		var surface = Exposure.inside
-		if demands and hasFrom 'surface'
-			let kind = try kinds.get(ordinal) otherwise panic("check: a declaration past the kinds")
-			surface = exposureOf(text, begin: lines.startOf(at as Count), kind: kind)
-		end 'surface'
-		return RefSite.make(hasFrom, from: ordinal, surface: surface)
+	// siteAt is the site of a name written at at. One in no declaration counts as standing on a surface (TopRef).
+	function siteAt(at diag.U32) returns RefSite
+		let line = table.itemAt(lines, at: lineAt(lines, at: at))
+		match opened.copied(line.top as Count) 'from'
+			some(ordinal) then return RefSite.make(true, from: ordinal, surface: exposureOf(text, line: line, kind: table.itemAt(kinds, at: ordinal)))
+			none then return RefSite.make(false, from: 0 as Count, surface: Exposure.declared)
+		end 'from'
 	end 'siteAt'
 
 	function addDecl(mutates self, p ast.Project, site RefSite, ref ast.DeclRef)
@@ -247,12 +298,12 @@ type ReferenceWalk
 	// addInactive names, from where it is written, what each name in a branch of `#if` the target leaves out may name
 	// (inactiveReferences): a bare name names its own module's (path) declaration, and a qualified one the declaration the
 	// qualifier leads to as resolve finds it (ast.qualifiedDeclRef), or, where the qualifier is no module, its own module's
-	// member of that spelling, a type's or an extension's. Such a name demands nothing, as no signature of the program holds it.
+	// member of that spelling, a type's or an extension's.
 	function addInactive(mutates self, p ast.Project, names ast.NameUses, path String)
 		for name in names 'names'
 			let word = text.sliceBytes(name.start as Count, endPos: name.endOffset()).clone()
 			let qualifier = qualifierBefore(text, at: name.start as Count)
-			let site = self.siteAt(name.start, demands: false)
+			let site = self.siteAt(name.start)
 			if qualifier.count() == 0 'bare'
 				self.addNamed(site, declaredIn: path, name: word)
 				continue 'names'
@@ -352,11 +403,11 @@ export function moduleReferences(p ast.Project, ms ast.ModuleState) returns Modu
 	var walk = ReferenceWalk.over(module)
 	var decls = TopDeclList.create(0)
 	for decl in module.decls 'decls'
-		decls.push(topDecl(p, t: module.tree, decl: decl, inLibrary: module.tier.isLibrary))
+		decls.push(topDecl(p, t: module.tree, lines: walk.lines, decl: decl, inLibrary: module.tier.isLibrary))
 	end 'decls'
 	for decl in module.decls 'extensions'
 		match consumes extensionOf(decl) 'extension'
-			some(xd) then addMethodDecls(decls, kinds: walk.kinds, t: module.tree, xd: xd, inLibrary: module.tier.isLibrary)
+			some(xd) then addMethodDecls(decls, kinds: walk.kinds, t: module.tree, lines: walk.lines, xd: xd, inLibrary: module.tier.isLibrary)
 			none then continue 'extensions'
 		end 'extension'
 	end 'extensions'
@@ -364,20 +415,20 @@ export function moduleReferences(p ast.Project, ms ast.ModuleState) returns Modu
 	leaveGenerated(decls, module: module, t: module.tree)
 	let resolution = p.resolutionAt(m)
 	for i in resolution.decls.inKeyOrder() 'resolved'
-		walk.addDecl(p, site: walk.siteAt(keyStart(module.tree, key: resolution.decls.keyAt(i)), demands: true), ref: resolution.decls.valueAt(i))
+		walk.addDecl(p, site: walk.siteAt(keyStart(module.tree, key: resolution.decls.keyAt(i))), ref: resolution.decls.valueAt(i))
 	end 'resolved'
 	for member in resolution.memberRefs 'members'
-		walk.addDecl(p, site: walk.siteAt(module.tree.startOf(member.node), demands: true), ref: member.owner)
+		walk.addDecl(p, site: walk.siteAt(module.tree.startOf(member.node)), ref: member.owner)
 	end 'members'
 	let typing = p.typingAt(m)
 	for i in typing.names.inKeyOrder() 'names'
-		let site = walk.siteAt(keyStart(module.tree, key: typing.names.keyAt(i)), demands: true)
+		let site = walk.siteAt(keyStart(module.tree, key: typing.names.keyAt(i)))
 		let info = typing.names.valueAt(i)
 		if info.hasDecl then walk.addDecl(p, site: site, ref: info.decl)
 		if info.kind == ast.NameKind.nameFunc then walk.addFunc(p, ms: ms, site: site, f: info.func)
 	end 'names'
 	for i in typing.members.inKeyOrder() 'members'
-		let site = walk.siteAt(keyStart(module.tree, key: typing.members.keyAt(i)), demands: true)
+		let site = walk.siteAt(keyStart(module.tree, key: typing.members.keyAt(i)))
 		let info = typing.members.valueAt(i)
 		if info.hasMethod then walk.addFunc(p, ms: ms, site: site, f: info.method)
 		walk.addType(p, ms: ms, site: site, t: info.ownerTy)
@@ -388,13 +439,13 @@ export function moduleReferences(p ast.Project, ms ast.ModuleState) returns Modu
 	addCalls(walk, p: p, ms: ms, t: module.tree, calls: typing.calls)
 	addCalls(walk, p: p, ms: ms, t: module.tree, calls: typing.hooks)
 	for i in typing.iterations.inKeyOrder() 'iterations'
-		let site = walk.siteAt(keyStart(module.tree, key: typing.iterations.keyAt(i)), demands: true)
+		let site = walk.siteAt(keyStart(module.tree, key: typing.iterations.keyAt(i)))
 		for call in typing.iterations.valueAt(i).calls() 'calls'
 			walk.addCall(p, ms: ms, site: site, call: call)
 		end 'calls'
 	end 'iterations'
 	for i in typing.structLits.inKeyOrder() 'literals'
-		walk.addType(p, ms: ms, site: walk.siteAt(keyStart(module.tree, key: typing.structLits.keyAt(i)), demands: true), t: typing.structLits.valueAt(i).ty)
+		walk.addType(p, ms: ms, site: walk.siteAt(keyStart(module.tree, key: typing.structLits.keyAt(i))), t: typing.structLits.valueAt(i).ty)
 	end 'literals'
 	let refs = exchange(walk.refs, value: TopRefList.create(0))
 	return ModuleReferences.make(ms.module, path: module.path.clone(), decls: decls, refs: refs, unread: unreadLocals(p, ms: ms, t: module.tree, typing: typing))
@@ -436,36 +487,34 @@ function readLocals(typing ast.Typing) returns table.IntMap with bool
 end 'readLocals'
 
 // isUnread is whether local is one that a `let` or a `var` of t binds and that nothing reads (read, by local) and no name in a
-// branch of `#if` that the target leaves out spells where it is in scope (namedInInactive).
-function isUnread(t ast.Tree, local ast.LocalEntry, read table.IntMap with bool) returns bool
+// branch of `#if` that the target leaves out spells where it is in scope (namedInInactive), where lines are t's (codeLines).
+function isUnread(t ast.Tree, lines CodeLines, local ast.LocalEntry, read table.IntMap with bool) returns bool
 	if local.isParam or local.isSelf or local.isCapture or local.name == ast.discardName then return false
 	if local.definedAt == 0 as ast.NodeID or t.kindOf(local.definedAt) != ast.NodeKind.letStmt then return false
-	return not read.has(local.id as Count) and not namedInInactive(t, local: local)
+	return not read.has(local.id as Count) and not namedInInactive(t, lines: lines, local: local)
 end 'isUnread'
 
 // namedInInactive is whether a name that a branch of `#if` the target leaves out writes, which no stage resolved, spells local
-// bare and stands in its scope: after its statement, on lines that the layout indents as far as that statement, which are the
+// bare and stands in its scope: after its statement, on lines that stand as deep in blocks as that statement, which are the
 // rest of the block that binds it. A name in another block or function that spells it the same credits nothing, and a name
 // after a dot is a member's.
-function namedInInactive(t ast.Tree, local ast.LocalEntry) returns bool
-	let bound = t.startOf(local.definedAt) as Count
-	let depth = indentWidth(t.text, begin: ast.logicalLineBegin(t, at: bound))
+function namedInInactive(t ast.Tree, lines CodeLines, local ast.LocalEntry) returns bool
+	let bound = t.startOf(local.definedAt)
+	let first = lineAt(lines, at: bound)
+	let depth = table.itemAt(lines, at: first).depth
 	for name in t.inactiveNames 'names'
 		let at = name.start as Count
-		if at <= bound or t.text.sliceBytes(at, endPos: name.endOffset()) != local.name or t.text.byteAt(table.predecessor(at)) == dotByte then continue 'names'
-		if blockReaches(t, depth: depth, from: bound, until: at) then return true
+		if at <= bound as Count or t.text.sliceBytes(at, endPos: name.endOffset()) != local.name or t.text.byteAt(table.predecessor(at)) == dotByte then continue 'names'
+		if blockReaches(lines, depth: depth, from: first, until: lineAt(lines, at: name.start)) then return true
 	end 'names'
 	return false
 end 'namedInInactive'
 
-// blockReaches is whether every line after the one that holds from, up to the one that holds until, is indented at least depth
-// tabs, where the lines that hold no code, blank, a comment or a directive, are not judged: the code is found past the comments,
-// so that no line inside a block comment is taken for code.
-function blockReaches(t ast.Tree, depth Count, from Count, until Count) returns bool
-	var at = ast.skipSpace(t, at: ast.logicalLineAfter(t, at: from))
-	while at <= until 'lines'
-		if not startsWith(t.text, at: at, word: directiveStart) and indentWidth(t.text, begin: ast.logicalLineBegin(t, at: at)) < depth then return false
-		at = ast.skipSpace(t, at: ast.logicalLineAfter(t, at: at))
+// blockReaches is whether every line of lines after the one at from, up to the one at until, stands at least depth deep in
+// blocks.
+function blockReaches(lines CodeLines, depth Count, from Count, until Count) returns bool
+	for i in table.successor(from) upto table.successor(until) 'lines'
+		if table.itemAt(lines, at: i).depth < depth then return false
 	end 'lines'
 	return true
 end 'blockReaches'
@@ -475,9 +524,10 @@ end 'blockReaches'
 // a site is of: the verdicts on those left choose the repairs of the unread locals (judgeReferences).
 function pruneDiscards(mutates typing ast.Typing, module ast.Module, t ast.Tree)
 	let read = readLocals(typing)
+	let lines = codeLines(t)
 	var unread = table.IntMap.new() as table.IntMap with bool
 	for local in typing.locals 'locals'
-		if isUnread(t, local: local, read: read) then unread.insert(local.definedAt as Count, value: true)
+		if isUnread(t, lines: lines, local: local, read: read) then unread.insert(local.definedAt as Count, value: true)
 	end 'locals'
 	var kept = ast.DiscardSites.create(0)
 	for site in typing.discards 'sites'
@@ -494,7 +544,7 @@ end 'keyStart'
 
 function addCalls(mutates walk ReferenceWalk, p ast.Project, ms ast.ModuleState, t ast.Tree, calls ast.NodeCallMap)
 	for i in calls.inKeyOrder() 'calls'
-		walk.addCall(p, ms: ms, site: walk.siteAt(keyStart(t, key: calls.keyAt(i)), demands: true), call: calls.valueAt(i))
+		walk.addCall(p, ms: ms, site: walk.siteAt(keyStart(t, key: calls.keyAt(i))), call: calls.valueAt(i))
 	end 'calls'
 end 'addCalls'
 
@@ -513,28 +563,11 @@ function qualifierBefore(text String, at Count) returns ast.StringList
 	return text.sliceBytes(begin, endPos: table.predecessor(at)).split(qualifierDot)
 end 'qualifierBefore'
 
-// insertStart enters the declaration ordinal, which starts at at, among walk's starts, which stay in source order: a module's
-// declarations are listed file by file, in the order its files were read.
-function insertStart(mutates walk ReferenceWalk, at diag.U32, ordinal Count)
-	walk.starts.push(at)
-	walk.ordinals.push(ordinal)
-	var slot = walk.starts.count() - 1
-	while slot > 0 and (try walk.starts.get(slot - 1) otherwise panic("check: a start past the starts")) > at 'back'
-		let before = try walk.starts.get(slot - 1) otherwise panic("check: a start past the starts")
-		let beforeOrdinal = try walk.ordinals.get(slot - 1) otherwise panic("check: a start past the ordinals")
-		try walk.starts.set(slot, value: before) otherwise panic("check: a start past the starts")
-		try walk.ordinals.set(slot, value: beforeOrdinal) otherwise panic("check: a start past the ordinals")
-		slot = slot - 1
-	end 'back'
-	try walk.starts.set(slot, value: at) otherwise panic("check: a start past the starts")
-	try walk.ordinals.set(slot, value: ordinal) otherwise panic("check: a start past the ordinals")
-end 'insertStart'
-
 // topDecl is the declaration decl of the module whose tree is t, as the audits judge it (TopDecl).
-function topDecl(p ast.Project, t ast.Tree, decl ast.Decl, inLibrary bool) returns TopDecl
+function topDecl(p ast.Project, t ast.Tree, lines CodeLines, decl ast.Decl, inLibrary bool) returns TopDecl
 	let start = t.startOf(decl.nodeID()) as Count
 	let entered = decl.testName() != "" or (decl.kind() == ast.DeclKind.funcDecl and (decl.name() == p.entry.name or offersTarget(p, name: decl.name(), marked: decl.level() != ast.Visibility.unexported))) or (inLibrary and anchors(decl))
-	return placedDecl(t, name: decl.name(), kind: decl.kind(), level: decl.level(), entered: entered, start: start, until: declarationUntil(t, begin: ast.logicalLineBegin(t, at: start)))
+	return placedDecl(t, lines: lines, name: decl.name(), kind: decl.kind(), level: decl.level(), entered: entered, members: memberExports(decl), start: start, until: declarationUntil(t, begin: ast.logicalLineBegin(t, at: start)))
 end 'topDecl'
 
 // anchors is whether decl is a module's anchor (ast.isModuleAnchor).
@@ -553,22 +586,22 @@ end 'anchors'
 
 // addMethodDecls adds to decls, and their kinds to kinds, the methods of the extension xd of the module whose tree is t, each a
 // function of its own (methodOfExtension), which E3092 audits as it does a free function.
-function addMethodDecls(mutates decls TopDeclList, mutates kinds Array with ast.DeclKind, t ast.Tree, xd ast.ExtensionDecl, inLibrary bool)
+function addMethodDecls(mutates decls TopDeclList, mutates kinds Array with ast.DeclKind, t ast.Tree, lines CodeLines, xd ast.ExtensionDecl, inLibrary bool)
 	for method in xd.methods 'methods'
 		let until = t.lineTable.afterOf(t.startOf(method.closer) as Count)
-		decls.push(placedDecl(t, name: methodOfExtension(t, xd: xd, method: method), kind: ast.DeclKind.funcDecl, level: ast.visibilityOf(method.visibility), entered: inLibrary and ast.builtinOfElementwise(method.name).isSome(), start: t.startOf(method.id) as Count, until: until))
+		decls.push(placedDecl(t, lines: lines, name: methodOfExtension(t, xd: xd, method: method), kind: ast.DeclKind.funcDecl, level: ast.visibilityOf(method.visibility), entered: inLibrary and ast.builtinOfElementwise(method.name).isSome(), members: MemberExports.noMembers, start: t.startOf(method.id) as Count, until: until))
 		kinds.push(ast.DeclKind.funcDecl)
 	end 'methods'
 end 'addMethodDecls'
 
 // placedDecl is the declaration whose first line holds start and whose lines end at until, as the audits judge it (TopDecl).
-function placedDecl(t ast.Tree, consumes name String, kind ast.DeclKind, level ast.Visibility, entered bool, start Count, until Count) returns TopDecl
+function placedDecl(t ast.Tree, lines CodeLines, consumes name String, kind ast.DeclKind, level ast.Visibility, entered bool, members MemberExports, start Count, until Count) returns TopDecl
 	let begin = t.lineTable.startOf(start)
 	let header = ast.declHeader(t, start: start)
 	let own = exportAt(t, at: header.lead)
 	let linesBegin = ast.textOffset(header.linesBegin)
 	let linesUntil = ast.textOffset(until)
-	return TopDecl.make(name, kind: kind, level: level, entered: entered, nameAt: ast.textOffset(nameStart(t, at: start)), exportBegin: own.begin as diag.U32, exportUntil: own.until as diag.U32, memberExports: memberExportsOf(t, kind: kind, begin: begin, until: until), linesBegin: linesBegin, linesUntil: linesUntil)
+	return TopDecl.make(name, kind: kind, level: level, entered: entered, nameAt: ast.textOffset(nameStart(t, at: start)), exportBegin: own.begin as diag.U32, exportUntil: own.until as diag.U32, memberExports: memberExportsOf(t, lines: lines, members: members, begin: begin, until: until), linesBegin: linesBegin, linesUntil: linesUntil)
 end 'placedDecl'
 
 // exportAt is the `export` at at with the blanks after it, empty at at where none stands there.
@@ -578,34 +611,47 @@ function exportAt(t ast.Tree, at Count) returns ExportWord
 	return ExportWord.make(ast.textOffset(at), until: ast.textOffset(until))
 end 'exportAt'
 
-// memberExportsOf are the `export` words that open the member lines of the declaration of kind whose lines run from begin
-// until until (TopDecl.memberExports): those of a type's body, one tab in.
-function memberExportsOf(t ast.Tree, kind ast.DeclKind, begin Count, until Count) returns ExportWords
-	var words = ExportWords.create(0)
-	if not hasMembers(kind) then return words
-	var at = ast.logicalLineAfter(t, at: begin)
-	while at < until 'lines'
-		let first = table.successor(at)
-		if t.text.byteAt(at) == tabByte and first < until and t.text.byteAt(first) != tabByte and startsWith(t.text, at: first, word: exportWord) then words.push(exportAt(t, at: first))
-		at = ast.logicalLineAfter(t, at: at)
-	end 'lines'
-	return words
-end 'memberExportsOf'
+// MemberExports is which `export` words on the member lines of a declaration E3092's repair of it deletes.
+enum MemberExports
+	// every is of a type that no other module sees once its own `export` is gone, nor its members.
+	every
+	// allButMessages is a service's: the `export` of an instance method makes it a message, which is sent only so marked
+	// (E3136) and which a service less visible than it may declare.
+	allButMessages
+	// noMembers is of a declaration with no member lines to mark: an interface's requirements carry no word, and an
+	// extension's methods are declarations of their own (addMethodDecls).
+	noMembers
+end 'MemberExports'
 
-// hasMembers is whether a declaration of kind has a body whose lines may mark members that another module sees: an interface's
-// requirements carry no word, and an extension's methods are declarations of their own (addMethodDecls).
-function hasMembers(kind ast.DeclKind) returns bool
-	return match kind 'k'
-		typeDecl or
+function memberExports(decl ast.Decl) returns MemberExports
+	return match decl 'k'
+		typeDecl(td) gives MemberExports.allButMessages if td.isService else MemberExports.every
 		unionDecl or
-		enumDecl gives true
+		enumDecl gives MemberExports.every
 		interfaceDecl or
 		extensionDecl or
 		funcDecl or
 		constDecl or
-		aliasDecl gives false
+		aliasDecl gives MemberExports.noMembers
 	end 'k'
-end 'hasMembers'
+end 'memberExports'
+
+// memberExportsOf are the `export` words that members says to delete of the member lines of the declaration whose lines run
+// from begin until until (TopDecl.memberExports): those one block deep.
+function memberExportsOf(t ast.Tree, lines CodeLines, members MemberExports, begin Count, until Count) returns ExportWords
+	var words = ExportWords.create(0)
+	if members == MemberExports.noMembers then return words
+	for i in lineAt(lines, at: ast.textOffset(begin) as diag.U32) upto lines.count() 'lines'
+		let line = table.itemAt(lines, at: i)
+		if line.begin as Count >= until then break 'lines'
+		let first = afterTabs(t.text, at: line.begin as Count)
+		if line.depth != 1 or not startsWith(t.text, at: first, word: exportWord) then continue 'lines'
+		let word = exportAt(t, at: first)
+		if members == MemberExports.allButMessages and t.text.sliceBytes(word.until as Count, endPos: ast.wordEnd(t.text, at: word.until as Count)) == functionWord then continue 'lines'
+		words.push(word)
+	end 'lines'
+	return words
+end 'memberExportsOf'
 
 // extensionOf is decl where it is an extension.
 function extensionOf(decl ast.Decl) returns Option with ast.ExtensionDecl
@@ -704,23 +750,32 @@ end 'startsWith'
 // unreadLocals are the locals of the module that a `let` or a `var` binds and that nothing reads, but those of its support files.
 function unreadLocals(p ast.Project, ms ast.ModuleState, t ast.Tree, typing ast.Typing) returns UnreadLocalList
 	let read = readLocals(typing)
+	let coded = codeLines(t)
 	var unread = UnreadLocalList.create(0)
 	for local in typing.locals 'locals'
-		if not isUnread(t, local: local, read: read) then continue 'locals'
+		if not isUnread(t, lines: coded, local: local, read: read) then continue 'locals'
 		let bind = local.definedAt
 		if p.moduleAt(ast.modIndex(ms.module)).inSupportFile(t.startOf(bind)) then continue 'locals'
 		let value = ast.letStmtInit(t, id: bind)
 		if value == 0 as ast.NodeID 'declared'
 			// A `let` or `var` with no value is no site, so it gets no verdict and no repair, which read nothing more of it.
 			let begin = t.startOf(bind)
-			unread.push(UnreadLocal.make(local.name.clone(), nameAt: t.declNameStart(bind), statement: bind, releasesNothing: false, bindBegin: begin, valueBegin: begin, alone: false, linesBegin: begin, linesUntil: begin))
+			unread.push(UnreadLocal.make(local.name.clone(), nameAt: t.declNameStart(bind), statement: bind, releasesNothing: false, bindBegin: begin, valueBegin: begin, alone: false, linesBegin: begin, linesUntil: begin, ended: endedOf(typing, local: local.id), element: false))
 			continue 'locals'
 		end 'declared'
 		let lines = StatementLines.of(t, statement: bind, value: value)
-		unread.push(UnreadLocal.make(local.name.clone(), nameAt: t.declNameStart(bind), statement: bind, releasesNothing: dropsNothing(p, ms: ms, t: local.ty), bindBegin: lines.begin, valueBegin: ast.textOffset(ast.exprStart(t, e: value)), alone: lines.alone, linesBegin: lines.linesBegin, linesUntil: lines.linesUntil))
+		unread.push(UnreadLocal.make(local.name.clone(), nameAt: t.declNameStart(bind), statement: bind, releasesNothing: dropsNothing(p, ms: ms, t: local.ty), bindBegin: lines.begin, valueBegin: ast.textOffset(ast.exprStart(t, e: value)), alone: lines.alone, linesBegin: lines.linesBegin, linesUntil: lines.linesUntil, ended: endedOf(typing, local: local.id), element: typing.elementLocals.has(local.id as Count)))
 	end 'locals'
 	return unread
 end 'unreadLocals'
+
+// endedOf is how the value of local, as typing has it, is done with.
+function endedOf(typing ast.Typing, local ast.LocalID) returns Ended
+	return match typing.undroppableLocals.copied(local as Count) 'words'
+		some(ending) gives Ended.byCall(ending.clone())
+		none gives Ended.dropped
+	end 'words'
+end 'endedOf'
 
 // dropsNothing is whether a value of the type t holds nothing that its drop releases.
 function dropsNothing(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
@@ -729,13 +784,13 @@ function dropsNothing(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns b
 	return kind == ast.TypeKind.primBool or kind == ast.TypeKind.intRange or kind == ast.TypeKind.constInt or kind == ast.TypeKind.floatRange or kind == ast.TypeKind.constFloat or kind == ast.TypeKind.primCharacter or kind == ast.TypeKind.enumTy
 end 'dropsNothing'
 
-// exposureOf is where a name on the line that starts at begin, in a declaration of kind, stands on its surface (Exposure): its own first lines start in
-// the first column, and in the body of a type, an interface's requirement and a case are seen as the declaration is, and a
-// member it marks visible as the member is.
-function exposureOf(text String, begin Count, kind ast.DeclKind) returns Exposure
-	let first = afterTabs(text, at: begin)
-	if first == begin then return Exposure.declared
-	if first != table.successor(begin) or kind == ast.DeclKind.funcDecl or kind == ast.DeclKind.constDecl then return Exposure.inside
+// exposureOf is where a name on line, of a declaration of kind, stands on its surface (Exposure): the declaration's first
+// lines stand in no block, and in the body of a type, an interface's requirement and a case are seen as the declaration is,
+// and a member it marks visible as the member is.
+function exposureOf(text String, line CodeLine, kind ast.DeclKind) returns Exposure
+	if line.depth == 0 then return Exposure.declared
+	if line.depth != 1 or kind == ast.DeclKind.funcDecl or kind == ast.DeclKind.constDecl then return Exposure.inside
+	let first = afterTabs(text, at: line.begin as Count)
 	for word in visibleWords 'visible'
 		if startsWith(text, at: first, word: word) then return Exposure.member
 	end 'visible'
@@ -988,12 +1043,14 @@ function refCarries(ref TopRef, spread MarkSpread, module ModuleReferences, from
 	end 'spread'
 end 'refCarries'
 
-// surfaceRead is whether another module reads the line ref of a declaration's surface.
+// surfaceRead is whether another module reads the line ref of a declaration's surface. A declaration that `#if` leaves out
+// counts as read: the check of the target that compiles it judges what it names.
 function surfaceRead(ref TopRef, module ModuleReferences, fromMarked bool) returns bool
+	if not ref.hasFrom then return true
 	let source = try module.decls.get(ref.from) otherwise panic("check: a reference from past the declarations")
 	return match source.level 'level'
 		everyone gives true
-		exported gives source.entered or fromMarked
+		exported gives source.entered or source.staysWhenDead or fromMarked
 		unexported gives ref.surface == Exposure.member
 	end 'level'
 end 'surfaceRead'
@@ -1038,7 +1095,8 @@ function reportUnusedDeclarations(p ast.Project, facts ModuleReferencesList, jud
 			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: diag.unusedUnexportedDeclaration(noun, name: decl.name.clone()), module: module.module, offset: decl.nameAt as diag.U32, fix: judgedFix(module.module, kind: diag.FixKind.deleteUnused, begin: decl.linesBegin as diag.U32, until: decl.linesUntil as diag.U32, text: "", rule: diag.FixRule.namedByNoneKept, holds: not table.itemAt(kept, at: flat)))
 		end 'decls'
 		for local in module.unread 'locals'
-			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: diag.unreadLocal(local.name.clone()), module: module.module, offset: local.nameAt as diag.U32, fix: unreadFix(module.module, local: local, verdicts: values))
+			let verdict = values.copied(ast.nodeWideKey(ast.modIndex(module.module), low: local.statement as Count))
+			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: unreadMessage(local, verdict: verdict), module: module.module, offset: local.nameAt as diag.U32, fix: unreadFix(module.module, local: local, verdict: verdict))
 		end 'locals'
 	end 'modules'
 end 'reportUnusedDeclarations'
@@ -1069,16 +1127,44 @@ end 'editsOf'
 // unreadFix is the repair of local, a `let` or a `var`, of module that the verdict on its value chooses, as maxon's repair does: an erased value's
 // statement is deleted where it stands alone on its lines, since `_ = ` of it is itself refused (E3064, E3067); a discarded
 // one is bound to `_`, the one change keeping the program's meaning where dropping it at once releases nothing, and one the
-// author chooses otherwise. A kept value, or a local with no verdict, gets none.
-function unreadFix(module diag.ModuleID, local UnreadLocal, verdicts VerdictValues) returns diag.Fix
-	let verdict = verdicts.copied(ast.nodeWideKey(ast.modIndex(module), low: local.statement as Count))
+// author chooses otherwise. A kept value, or a local with no verdict, gets none, and nor does a value that cannot be dropped
+// (UnreadLocal.ended) get the discard.
+function unreadFix(module diag.ModuleID, local UnreadLocal, verdict Option with UnreadValue) returns diag.Fix
 	if not verdict.isSome() then return diag.Fix.none()
-	return match verdict.unwrap() 'value'
+	return match verdict.clone().unwrap() 'value'
 		erased gives deletedLinesFix(module, begin: local.linesBegin as diag.U32, until: local.linesUntil as diag.U32) if local.alone else diag.Fix.none()
 		kept gives diag.Fix.none()
-		discarded gives judgedFix(module, kind: diag.FixKind.discardUnread, begin: local.bindBegin as diag.U32, until: local.valueBegin as diag.U32, text: unreadDiscard, rule: diag.FixRule.releasesNothing, holds: local.releasesNothing)
+		discarded gives unreadDiscardFix(module, local: local)
 	end 'value'
 end 'unreadFix'
+
+// unreadMessage is what E3219 says of local: how a value that cannot be dropped is ended, the `_` that takes the place of
+// an element's name, and no `_ = ` where verdict, on the value bound, is one whose discard is refused (E3064, E3067).
+function unreadMessage(local UnreadLocal, verdict Option with UnreadValue) returns String
+	match local.ended 'ended'
+		byCall(ending) then return diag.unreadHeldLocal(local.name.clone(), ending: ending.clone())
+		dropped then return unreadDroppedMessage(local, verdict: verdict)
+	end 'ended'
+end 'unreadMessage'
+
+// unreadDroppedMessage is unreadMessage of a value that can be dropped.
+function unreadDroppedMessage(local UnreadLocal, verdict Option with UnreadValue) returns String
+	if local.element then return diag.unreadElement(local.name.clone())
+	return diag.unreadUsedLocal(local.name.clone()) if refusesDiscard(verdict) else diag.unreadLocal(local.name.clone())
+end 'unreadDroppedMessage'
+
+function refusesDiscard(verdict Option with UnreadValue) returns bool
+	if not verdict.isSome() then return false
+	return verdict.clone().unwrap() != UnreadValue.discarded
+end 'refusesDiscard'
+
+// unreadDiscardFix is the repair that binds the value of local, of module, to `_`, or none where the value cannot be dropped.
+function unreadDiscardFix(module diag.ModuleID, local UnreadLocal) returns diag.Fix
+	return match local.ended 'ended'
+		dropped gives judgedFix(module, kind: diag.FixKind.discardUnread, begin: local.bindBegin as diag.U32, until: local.valueBegin as diag.U32, text: unreadDiscard, rule: diag.FixRule.releasesNothing, holds: local.releasesNothing)
+		byCall(_) gives diag.Fix.none()
+	end 'ended'
+end 'unreadDiscardFix'
 
 typealias VerdictValues = table.IntMap with UnreadValue
 

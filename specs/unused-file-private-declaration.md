@@ -490,7 +490,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3219: specs/unused-file-private-declaration/error.a-local-let-nothing-reads.maxon:3:6: unused local: 'unread' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: specs/unused-file-private-declaration/error.a-local-let-nothing-reads.maxon:3:6: unused local: 'unread' is bound and nothing reads it; delete it, or use it
 ```
 
 <!-- test: error.a-local-read-only-by-another-unread-local -->
@@ -503,7 +503,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3219: specs/unused-file-private-declaration/error.a-local-read-only-by-another-unread-local.maxon:4:6: unused local: 'second' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: specs/unused-file-private-declaration/error.a-local-read-only-by-another-unread-local.maxon:4:6: unused local: 'second' is bound and nothing reads it; delete it, or use it
 ```
 
 <!-- test: a-local-that-is-read-is-not-reported -->

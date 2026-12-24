@@ -1,9 +1,8 @@
-// The interpreter's oracle of service ends: a service that has not ended as main returns by itself is a violation, which an
-// owner's stop() and the end of the process by Process.exit are not.
+// The interpreter's oracle of service ends reports neither a service that its owner stopped nor any service of a process that
+// Process.exit ends. The compiler refuses every program that returns from main with a live one, so the interpreter's own tests
+// hold that report, on IR built by hand.
 
-let liveWorker = "service Worker implements Ends\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\texport function job()\n\tend 'job'\n\n\tfunction finish(consumes self)\n\t\tsleep(1000)\n\tend 'finish'\nend 'Worker'\n\n"
-
-let liveReport = "main returned while 1 service had not ended (Worker)"
+let liveWorker = "service Worker drains implements Ends\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\texport function job()\n\tend 'job'\n\n\tfunction finish(consumes self)\n\t\tsleep(1000)\n\tend 'finish'\nend 'Worker'\n\n"
 
 // liveRun is the interpreter's run of a program of the service Worker and a main of body.
 function liveRun(body String) returns interp.Outcome
@@ -22,11 +21,6 @@ function violationsOf(out interp.Outcome) returns String
 	return interp.violationReportsText(out.violations, separator: newlineText)
 end 'violationsOf'
 
-test 'a service that only a shutdown ends is live as main returns'
-	let out = liveRun("\tlet w = spawn Worker.create()\n\tw.shutdown()\n\treturn 0\n")
-	if not violationsOf(out).contains(liveReport) then panic("no report of the live service: {violationsOf(out)}{out.stderr}")
-end 'a service that only a shutdown ends is live as main returns'
-
 test 'a service that its owner stops has ended as main returns'
 	let out = liveRun("\tlet w = spawn Worker.create()\n\tw.stop()\n\treturn 0\n")
 	if out.violations.count() > 0 then panic("a stopped service is reported: {violationsOf(out)}{out.stderr}")
@@ -34,5 +28,5 @@ end 'a service that its owner stops has ended as main returns'
 
 test 'a process that exits asks nothing of its services'
 	let out = liveRun("\tlet w = spawn Worker.create()\n\ttry w.job() otherwise ignore\n\tProcess.exit(0)\n")
-	if violationsOf(out).contains(liveReport) then panic("an exit is held to main's return: {violationsOf(out)}{out.stderr}")
+	if out.violations.count() > 0 then panic("an exit is held to main's return: {violationsOf(out)}{out.stderr}")
 end 'a process that exits asks nothing of its services'

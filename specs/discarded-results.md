@@ -478,7 +478,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or use it
 ```
 
 <!-- test: underscore-exact-discard -->

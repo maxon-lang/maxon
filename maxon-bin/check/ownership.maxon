@@ -1585,12 +1585,18 @@ function apartCopy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	return editedText(ms.tree(), e: e, edits: cloneEdits(ms.tree(), e: e))
 end 'apartCopy'
 
-// oblige records a local that owns a value of a type that cannot be dropped.
+// oblige records a local that owns a value of a type that cannot be dropped, and, in a lint, how that value is ended, which
+// E3219 says of a local that nothing reads (ast.Typing.undroppableLocals).
 function oblige(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32)
 	let t = o.c.typing.localAt(l as Count).ty
-	if ast.isManagedType(ms.types, reads: p.types, t: t) and lacksDroppable(o, p: p, ms: ms, t: t) 'obliged'
-		o.obliged.push(OwnObliged.make(l, site: site, destroys: false))
-	end 'obliged'
+	if not ast.isManagedType(ms.types, reads: p.types, t: t) then return
+	let info = ast.lacksCap(p, ms: ms, search: o.c.caps, boundedFn: o.c.boundedFn, need: ast.CapNeed.droppable, t: t)
+	if not info.missing then return
+	o.obliged.push(OwnObliged.make(l, site: site, destroys: false))
+	if o.c.lints 'lints'
+		let words = "{whyNotDropped(p, ms: ms, t: t, info: info)}; {droppingAdvice(o.c, p: p, ms: ms, t: t, info: info)}"
+		o.c.typing.undroppableLocals.insert(l as Count, value: words)
+	end 'lints'
 end 'oblige'
 
 // requireDroppable is E3919: a value of type t is dropped implicitly, which only a type with Droppable allows.
@@ -1608,20 +1614,20 @@ end 'requireDroppable'
 function requirePartDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, t ast.TypeID, d OwnDrop)
 	let l = ast.partLacks(p, ms: ms, search: o.c.caps, boundedFn: o.c.boundedFn, need: ast.CapNeed.droppable, t: t)
 	if l.missing 'lacking'
-		let why = ast.lackWhyText(p, ms: ms, info: l, capName: "Droppable")
-		if lacksOnlyByOwners(o.c, p: p, ms: ms, t: t) and not ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinOwner) 'holder'
-			holderDropped(o, p: p, site: site, msg: "{d.text()}, but '{nameOfType(p, ms: ms, t: t)}' cannot be dropped ({why}); {endingAdvice(p, ms: ms, from: o.c.modID, t: t, info: l, otherwise: "end the owners it holds, or move it on")}")
+		if lacksOnlyByOwners(o.c, p: p, ms: ms, t: t) 'owners'
+			let msg = "{cannotDropText(p, ms: ms, what: d.text(), t: t, info: l)}; {droppingAdvice(o.c, p: p, ms: ms, t: t, info: l)}"
+			if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinOwner) 'owner'
+				ownerDropped(o, p: p, site: site, msg: msg)
+				return
+			end 'owner'
+			holderDropped(o, p: p, site: site, msg: msg)
 			return
-		end 'holder'
-		if lacksOnlyByOwners(o.c, p: p, ms: ms, t: t) 'owner'
-			ownerDropped(o, p: p, site: site, msg: "{d.text()}, but '{nameOfType(p, ms: ms, t: t)}' cannot be dropped ({why}); {endingAdvice(p, ms: ms, from: o.c.modID, t: t, info: l, otherwise: "end the owner with 'stop()', or move it on")}")
-			return
-		end 'owner'
+		end 'owners'
 		let message = boundedMessage(o, p: p, ms: ms)
 		var change = lackBoundFix(p, ms: ms, fn: message if o.defaultOf == ast.noFunc else o.defaultOf, info: l, capName: "Droppable")
 		let bounded = change.isSome()
 		if not change.isSome() then change = endingFixFor(o, p: p, ms: ms, site: site, t: t, d: d)
-		var msg = undroppableText(p, ms: ms, from: o.c.modID, what: d.text(), t: t, info: l)
+		var msg = undroppableText(p, ms: ms, from: o.c.modID, boundedFn: o.c.boundedFn, what: d.text(), t: t, info: l)
 		if bounded and o.defaultOf != ast.noFunc then msg = "{msg}; a parameter's default has the bounds of its function and of its type alone, so write the 'where' on {defaultHolders(p, ms: ms, fn: o.defaultOf)}"
 		if bounded and o.defaultOf == ast.noFunc and ast.heldRootOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: message) == ast.HeldRoot.message then msg = "{msg}; write it after the signature of the message '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: message).name}', since a bound on the service's own type parameter refuses its spawn"
 		if not change.isSome() and exitsInArm(ms.tree(), site: site) then msg = "{msg}; a match arm holds one statement, so set a result in the arm and leave after the match, or call a function that ends the value"

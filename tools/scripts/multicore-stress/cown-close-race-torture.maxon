@@ -1,6 +1,6 @@
-// Every message a send accepted must run although `shutdown()` lands mid-burst: the count of messages the victim ran,
-// which its `finish` hands to the recorder, must reach the accepted count. `i mod 5` yields vary how far the hammer
-// gets before the close.
+// Every message a send accepted must run although the victim is asked to stop mid-burst: the count of messages the
+// victim ran, which its `finish` hands to the recorder, must reach the accepted count. `i mod 5` yields vary how far
+// the hammer gets before the close.
 typealias Integer = int(i64.min to i64.max)
 
 let iterations = 400
@@ -9,7 +9,7 @@ let burst = 600
 
 let exitLost = 3
 
-service Recorder
+service Recorder drains
 	var ran as Integer
 
 	static function create() returns Self
@@ -25,7 +25,7 @@ service Recorder
 	end 'lastRan'
 end 'Recorder'
 
-service Victim implements Ends
+service Victim drains implements Ends
 	var ran as Integer
 	var bytes as Integer
 	var recorder as Recorder.handle
@@ -45,7 +45,7 @@ service Victim implements Ends
 	end 'finish'
 end 'Victim'
 
-service Hammer
+service Hammer drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -73,23 +73,20 @@ function main() returns ExitCode
 			Scheduler.yield()
 			turns = turns + 1
 		end 'letTheHammerRun'
-		victim.handle.shutdown()
+		victim.requestStop()
 		let accepted = await pending
-		victim.wait()
-		hammer.handle.shutdown()
-		hammer.wait()
+		victim.stop()
+		hammer.stop()
 		// The victim's `finish` sent its count before the victim ended, so it is queued ahead of this.
 		let ran = try await recorder.lastRan() otherwise panic("cown-close-race-torture: the recorder outlives every victim")
 		if ran != accepted 'lost'
 			print("iteration={i} accepted={accepted} ran={ran}\n")
-			recorder.handle.shutdown()
-			recorder.wait()
+			recorder.stop()
 			return exitLost
 		end 'lost'
 		i = i + 1
 	end 'eachRace'
-	recorder.handle.shutdown()
-	recorder.wait()
+	recorder.stop()
 	print("races={iterations}\n")
 	print("procs={Scheduler.processorCount()}\n")
 	return 0

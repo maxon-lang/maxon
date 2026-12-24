@@ -65,7 +65,7 @@ test 'a call of a library function that reaches an entry only through other func
 	if found.contains("program.maxon:2:") then panic("the call that makes the reader was refused, which reaches no entry: {found}")
 end 'a call of a library function that reaches an entry only through other functions of the library is blamed at the call that crosses'
 
-let constructProgram = "typealias Integer = int(i64.min to i64.max)\n\nfunction value(v Integer) returns Integer\n\tsleep(1)\n\treturn v\nend 'value'\n\nservice Plot\n\tvar n as Integer\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'create'\n\n\texport function at(mutates self, x Integer)\n\t\tself.n = x\n\tend 'at'\nend 'Plot'\n\nfunction main() returns ExitCode\n\tlet promise = async value(3)\n\tlet owner = spawn Plot.create()\n\ttry owner.at(1) otherwise panic(\"a send\")\n\t_ = await promise\n\treturn 0\nend 'main'\n"
+let constructProgram = "typealias Integer = int(i64.min to i64.max)\n\nfunction value(v Integer) returns Integer\n\tsleep(1)\n\treturn v\nend 'value'\n\nservice Plot drains\n\tvar n as Integer\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'create'\n\n\texport function at(mutates self, x Integer)\n\t\tself.n = x\n\tend 'at'\nend 'Plot'\n\nfunction main() returns ExitCode\n\tlet promise = async value(3)\n\tlet owner = spawn Plot.create()\n\ttry owner.at(1) otherwise panic(\"a send\")\n\t_ = await promise\n\treturn 0\nend 'main'\n"
 
 test 'a construct that lowers to an entry the target lacks is refused in its own words: an async start, a spawn and a send'
 	let found = reachedFor(constructProgram)
@@ -75,7 +75,7 @@ test 'a construct that lowers to an entry the target lacks is refused in its own
 	if not found.contains(refusalOf("a service", symbol: "rt.service.new")) then panic("the declaration of a service was not refused: {found}")
 end 'a construct that lowers to an entry the target lacks is refused in its own words: an async start, a spawn and a send'
 
-let idleServiceProgram = "typealias Integer = int(i64.min to i64.max)\n\nservice Idle\n\tvar n as Integer\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'create'\n\n\texport function at(mutates self, x Integer)\n\t\tself.n = x\n\tend 'at'\nend 'Idle'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+let idleServiceProgram = "typealias Integer = int(i64.min to i64.max)\n\nservice Idle drains\n\tvar n as Integer\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'create'\n\n\texport function at(mutates self, x Integer)\n\t\tself.n = x\n\tend 'at'\nend 'Idle'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
 
 test 'a service that nothing spawns is refused at its declaration, so that no program with behaviours reaches a link for a target with no scheduler'
 	let found = reachedFor(idleServiceProgram)
@@ -122,14 +122,14 @@ test 'an await of a promise a function takes is refused where it waits, though n
 	if not found.contains("program.maxon:2:") then panic("the refusal is not at the await: {found}")
 end 'an await of a promise a function takes is refused where it waits, though no async start of the program makes the promise'
 
-let handleProgram = "typealias Alarms = Array with InterruptAlarm.handle\n\nfunction stop(handles Alarms)\n\tfor each in handles 'each'\n\t\teach.shutdown()\n\tend 'each'\nend 'stop'\n\nfunction main() returns ExitCode\n\tstop(Alarms.create(0, zeroed: false))\n\treturn 0\nend 'main'\n"
+let handleProgram = "typealias Alarms = Array with InterruptAlarm.handle\n\nfunction stop(handles Alarms)\n\tfor each in handles 'each'\n\t\teach.requestStop()\n\tend 'each'\nend 'stop'\n\nfunction main() returns ExitCode\n\tstop(Alarms.create(0, zeroed: false))\n\treturn 0\nend 'main'\n"
 
-test 'a shutdown of a service handle is refused at the call, though no spawn of the program makes the handle'
+test 'a stop asked through a service handle is refused at the call, though no spawn of the program makes the handle'
 	let found = reachedFor(handleProgram)
-	requireWasmAlone(found, what: "a shutdown of a handle")
-	if not found.contains(refusalOf("'each.shutdown'", symbol: "rt.service.shutdown")) then panic("the shutdown is not refused: {found}")
+	requireWasmAlone(found, what: "a stop asked through a handle")
+	if not found.contains(refusalOf("'each.requestStop'", symbol: "rt.service.shutdown")) then panic("the stop asked for is not refused: {found}")
 	if not found.contains("program.maxon:5:") then panic("the refusal is not at the call: {found}")
-end 'a shutdown of a service handle is refused at the call, though no spawn of the program makes the handle'
+end 'a stop asked through a service handle is refused at the call, though no spawn of the program makes the handle'
 
 let statProgram = "function main() returns ExitCode\n\tlet path = FilePath.init(\"x\")\n\tlet info = try File.info(path) otherwise return 1\n\treturn 0\nend 'main'\n"
 

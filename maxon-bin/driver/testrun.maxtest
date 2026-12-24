@@ -142,6 +142,30 @@ test 'a death fails the last test that ended, and a test that failed keeps its o
 	if failed.outcome != UnitOutcome.failed or failed.output != "own words\ndied" then panic("testrun: a failed test whose process died is {outcomeLabel(failed.outcome)}: {failed.output}")
 end 'a death fails the last test that ended, and a test that failed keeps its own words'
 
+test 'a process that panics after every test has passed fails the last of them, with the text of the panic said once'
+	let panicked = "the stand-in panics after its tests"
+	let files = standInRun([0, 1], ending: "\tpanic(\"{panicked}\")\n")
+	let report = textReport(files)
+	for part in ["  ✓ a ledger\n  ✗ a journal                                       CRASHED\n", "CRASHED  a.maxtest > a journal\n  {diedAfterItsEndText} (the process exited 2);", panicked.clone(), " 1 pass\n 1 fail\n"] 'parts'
+		if not report.contains(part) then panic("testrun: the report of a process that panicked after its tests is\n{report}\nand not of\n{part}")
+	end 'parts'
+	if report.split(panicked).count() != 2 then panic("testrun: the panic is not reported once:\n{report}")
+	let document = jsonReport(files)
+	for part in ["\"passed\":1,\"failed\":1", "\"name\":\"a journal\",\"symbol\":\"__test_a_journal\",\"line\":5,\"state\":\"crashed\",\"output\":\"{diedAfterItsEndText}", panicked] 'fields'
+		if not document.contains(part) then panic("testrun: the JSON report of a process that panicked after its tests is\n{document}\nand not of\n{part}")
+	end 'fields'
+end 'a process that panics after every test has passed fails the last of them, with the text of the panic said once'
+
+test 'a process that is killed after every test has passed fails the last of them, and says how the process ended'
+	let outlived = "the stand-in outlived its kill"
+	let killed = "\tlet own = try Process.open(Process.id()) otherwise panic(\"the stand-in cannot open itself\")\n\ttry own.kill() otherwise panic(\"the stand-in cannot kill itself\")\n\tlet asked = Clock.nowNanos()\n\twhile Clock.elapsedNanos(asked) < 10000000000 'untilKilled'\n\t\tScheduler.yield()\n\tend 'untilKilled'\n\town.close()\n\tpanic(\"{outlived}\")\n"
+	let report = textReport(standInRun([0], ending: killed))
+	for part in ["CRASHED  a.maxtest > a ledger\n  {diedAfterItsEndText} (the process ", " 0 pass\n 1 fail\n"] 'parts'
+		if not report.contains(part) then panic("testrun: the report of a process that was killed after its test is\n{report}\nand not of\n{part}")
+	end 'parts'
+	if report.contains(outlived) or report.contains("stand-in cannot") then panic("testrun: the stand-in was not killed:\n{report}")
+end 'a process that is killed after every test has passed fails the last of them, and says how the process ended'
+
 test 'the end of what a test left running panics with the text of the error that kept it from finishing'
 	var group = TestGroup.make("/projects/tested/a.maxon", runner: "runA")
 	group.tests.push(DiscoveredTest.make("a ledger", line: 1, index: 7))
@@ -159,7 +183,7 @@ test 'the JSON report of a test that failed and then timed out names the error a
 	results.push(timedOutResult(twoTests(), index: 0, launch: launch))
 	var files = UnitResultFiles.create(0)
 	files.push(UnitResultFile.make("a.maxtest", results: results))
-	let document = runJson(files, root: "/projects/tested", flags: TestFlags.new(commandline.testCommandName), reason: "", compileMs: 0, runMs: 0, bailed: false, leftOut: 0, pins: HashPins.pinned("1", namedTier: "", hostTier: "aes"))
+	let document = jsonReport(files)
 	let expected = "\"state\":\"timedOut\",\"threw\":\{\"errorType\":\"Boom\",\"errorCase\":\"bang\",\"file\":\"a.maxtest\",\"line\":4\},\"failedAt\":\{\"file\":\"a.maxtest\",\"line\":4\},\"output\":\"said\\n{killedByDeadlineText}\""
 	if not document.contains(expected) then panic("testrun: the report of a test that failed and timed out is\n{document}\nand not of\n{expected}")
 end 'the JSON report of a test that failed and then timed out names the error and its line'
@@ -187,12 +211,53 @@ function expectDeath(stderr String, status TerminationStatus, dies bool)
 	if launch.deathReport(walkStream(launch)).isSome() != dies then panic("testrun: a process that {target.endWords(status)} and wrote {stderr} died is {not dies}")
 end 'expectDeath'
 
-function twoTests() returns TestGroup
-	var group = TestGroup.make("/projects/tested/a.maxon", runner: "runA")
+function twoTests(file String = "/projects/tested/a.maxon") returns TestGroup
+	var group = TestGroup.make(file.clone(), runner: "runA")
 	group.tests.push(DiscoveredTest.make("a ledger", line: 1, index: 0))
 	group.tests.push(DiscoveredTest.make("a journal", line: 5, index: 1))
 	return group
 end 'twoTests'
+
+// standInRun is what the runner makes of a launch of a stand-in for the executable of tests, which writes the record of each
+// test at indices as passed, no record of its own end, and then ends as the statements of ending do.
+function standInRun(indices Indices, ending String) returns UnitResultFiles
+	var records = ""
+	for index in indices 'each'
+		records = "{records}{testRecords(index, output: "")}"
+	end 'each'
+	let written = records.replace(ir.testProtocolSeparator, with: "\\u001f").replace("\n", with: "\\n")
+	var made = TestDirectory.make("testrun", of: "a stand-in for the executable of tests")
+	let source = FilePath.joinedSpelling(made.path, name: "standin.maxon")
+	writeTestFile(source, text: "function main() returns ExitCode\n\tprintError(\"{written}\")\n{ending}end 'main'\n")
+	let exe = stagedExecutable(made.path, name: "standin", target: hostTarget())
+	var options = made.process.options(checkoutHome())
+	options.answersErrors = true
+	let built = settledBuild(source, output: exe, options: options)
+	if built.errors.count() > 0 then panic("testrun: the stand-in does not compile: {joinErrors(built.errors)}")
+	let board = spawn TestBoard.create(ReportEntries.create(0), shardGroup: Indices.create(0), flags: TestFlags.new(commandline.testCommandName), color: false)
+	let scratch = RunScratch.prepare(made.process.scratches(), buildDirectory: made.path)
+	let compiler = try TestCompiler.path() otherwise panic("testrun: the test runs under no maxon test")
+	let plan = LaunchPlan.make(exe.clone(), compiler: compiler.path.clone(), timeoutMs: testRunDeadlineMs, pins: HashPins.forRun(), board: board.handle.clone(), scratch: scratch.clone())
+	let results = executeShard(plan, group: twoTests(FilePath.joinedSpelling(made.path, name: "a.maxtest")), indices: indices)
+	scratch.end()
+	board.handle.shutdown()
+	board.wait()
+	made.ended()
+	var files = UnitResultFiles.create(0)
+	files.push(UnitResultFile.make("a.maxtest", results: results))
+	return files
+end 'standInRun'
+
+// textReport is what a run of the one file of files prints: its block, then the summary.
+function textReport(files UnitResultFiles) returns String
+	let file = try files.get(0) otherwise panic("testrun: a run of no file")
+	let summary = testRunSummary(files, color: false, showTiming: false, compileMs: 0, runMs: 0, bailed: false, leftOut: 0, pins: HashPins.pinned("1", namedTier: "", hostTier: "aes"), rerun: "")
+	return "{testFileBlock(file, color: false, showTiming: false)}{summary}"
+end 'textReport'
+
+function jsonReport(files UnitResultFiles) returns String
+	return runJson(files, root: "/projects/tested", flags: TestFlags.new(commandline.testCommandName), reason: "", compileMs: 0, runMs: 0, bailed: false, leftOut: 0, pins: HashPins.pinned("1", namedTier: "", hostTier: "aes"))
+end 'jsonReport'
 
 function expectRootedAt(placed PathProject, root String)
 	if not placed.isRootedAt(root) then panic("testrun: a path of the tier at {root} is not rooted at it")

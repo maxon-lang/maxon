@@ -1,0 +1,56 @@
+let LintHeldLocalCaseDirName = "cli-lint-says-how-an-unread-local-that-cannot-be-dropped-is-ended"
+
+let LintHeldLocalMain = "service Counter\n\tvar total as ExitCode\n\n\tstatic function create() returns Self\n\t\treturn Self\{total: 0\}\n\tend 'create'\nend 'Counter'\n\ntype Gate\n\tvar n as ExitCode\n\n\tfunction close(destructs self)\n\t\tprint(\"closed \{n\}\\n\")\n\tend 'close'\n\n\tstatic function make() returns Gate\n\t\tprint(\"made\\n\")\n\t\treturn Gate\{n: 0\}\n\tend 'make'\nend 'Gate'\n\nfunction held() returns ExitCode\n\tlet counter = spawn Counter.create()\n\tpanic(\"stopped\")\nend 'held'\n\nfunction shut() returns ExitCode\n\tlet gate = Gate.make()\n\tpanic(\"stopped\")\nend 'shut'\n\nfunction main() returns ExitCode\n\t_ = held()\n\treturn shut()\nend 'main'\n"
+
+let LintHeldLocalFindings = "error E3219: app/main.maxon:23:6: unused local: 'counter' is bound and nothing reads it, but 'Counter.owner' cannot be dropped ('Counter.owner' is the owner of a service, the one value that ends it); end the owner with 'stop()', or move it on\nerror E3219: app/main.maxon:28:6: unused local: 'gate' is bound and nothing reads it, but 'Gate' cannot be dropped ('Gate' has a destructor); a 'Gate' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on\n"
+
+// No `_ =` takes a value that cannot be dropped, so the finding names what does, and no fix writes one.
+test 'lint says how the value of an unread local that cannot be dropped is ended, and offers no discard'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintHeldLocalMain)]
+	let treeCase = harness.TreeCase.staged(LintHeldLocalCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "", stderr: LintHeldLocalFindings, left: files, what: "`maxon lint --fix app` of a program that holds an owner and a value with a destructor to a panic")
+	treeCase.discard()
+end 'lint says how the value of an unread local that cannot be dropped is ended, and offers no discard'
+
+let LintElementLocalCaseDirName = "cli-lint-says-how-an-unread-name-of-a-tuple-taken-apart-is-mended"
+
+let LintElementLocalMain = "typealias Small = int(0 to 9)\ntypealias Pair = (Small, Small)\ntypealias Pairs = Array with Pair\n\ntype Gate\n\tvar n as Small\n\n\tfunction close(destructs self)\n\t\tprint(\"closed \{n\}\\n\")\n\tend 'close'\n\n\tstatic function make() returns Gate\n\t\tprint(\"made\\n\")\n\t\treturn Gate\{n: 0\}\n\tend 'make'\nend 'Gate'\n\nfunction pair() returns Pair\n\tprint(\"pair\\n\")\n\treturn (1, 2)\nend 'pair'\n\nfunction gated() returns (Small, Gate)\n\treturn (1, Gate.make())\nend 'gated'\n\nfunction declared() returns Small\n\tlet (first, second) = pair()\n\treturn first\nend 'declared'\n\nfunction assigned() returns Small\n\t(let first, var second) = pair()\n\treturn first\nend 'assigned'\n\nfunction looped(pairs Pairs) returns Small\n\tvar total = 0 as Small\n\tfor (first, second) in pairs 'each'\n\t\ttotal = first\n\tend 'each'\n\treturn total\nend 'looped'\n\nfunction held() returns Small\n\tlet (_, gate) = gated()\n\tpanic(\"stopped\")\nend 'held'\n\nfunction main() returns ExitCode\n\tvar pairs = Pairs.create(0)\n\tpairs.push(pair())\n\tprint(\"\{declared()\} \{assigned()\} \{looped(pairs)\} \{held()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintElementLocalFindings = "error E3219: app/main.maxon:28:14: unused local: 'second' is bound and nothing reads it; write '_' in its place\nerror E3219: app/main.maxon:33:18: unused local: 'second' is bound and nothing reads it; write '_' in its place\nerror E3219: app/main.maxon:39:14: unused local: 'second' is bound and nothing reads it; write '_' in its place\nerror E3219: app/main.maxon:46:10: unused local: 'gate' is bound and nothing reads it, but 'Gate' cannot be dropped ('Gate' has a destructor); a 'Gate' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on\n"
+
+// A name of a tuple taken apart has no statement of its own to delete or discard: `_` takes its place, but not that of a
+// value that cannot be dropped, which the finding says how to end.
+test 'lint says what takes the place of an unread name of a tuple taken apart'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintElementLocalMain)]
+	let treeCase = harness.TreeCase.staged(LintElementLocalCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "", stderr: LintElementLocalFindings, left: files, what: "`maxon lint --fix app` of a program that reads one name of each tuple it takes apart")
+	treeCase.discard()
+end 'lint says what takes the place of an unread name of a tuple taken apart'
+
+let LintHeldEndsCaseDirName = "cli-lint-names-the-ends-that-an-unread-local-has"
+
+let LintHeldEndsMain = "typealias Small = int(0 to 9)\n\nservice Counter\n\tvar total as Small\n\n\tstatic function create() returns Self\n\t\treturn Self\{total: 0\}\n\tend 'create'\nend 'Counter'\n\ntype Gate\n\tvar n as Small\n\n\tfunction close(destructs self)\n\t\tprint(\"closed \{n\}\\n\")\n\tend 'close'\n\n\tstatic function make() returns Gate\n\t\tprint(\"made\\n\")\n\t\treturn Gate\{n: 0\}\n\tend 'make'\nend 'Gate'\n\ntype Both\n\tvar owner as Counter.owner\n\tvar gate as Gate\n\n\tstatic function make() returns Both\n\t\treturn Both\{owner: spawn Counter.create(), gate: Gate.make()\}\n\tend 'make'\nend 'Both'\n\nfunction work() returns Small\n\tprint(\"working\\n\")\n\treturn 1\nend 'work'\n\nfunction mixed() returns ExitCode\n\tlet both = Both.make()\n\tpanic(\"stopped\")\nend 'mixed'\n\nfunction waits() returns ExitCode\n\tlet wait = async work()\n\tpanic(\"stopped\")\nend 'waits'\n\nfunction main() returns ExitCode\n\t_ = waits()\n\treturn mixed()\nend 'main'\n"
+
+let LintHeldEndsFindings = "error E3219: app/main.maxon:39:6: unused local: 'both' is bound and nothing reads it, but 'Both' cannot be dropped ('Both' holds 'Counter.owner' in its field 'owner'; 'Counter.owner' is the owner of a service, the one value that ends it); take a handle of the service with '.handle' of the owner, which a handle sends to as the owner does, or move it on\nerror E3219: app/main.maxon:44:6: unused local: 'wait' is bound and nothing reads it, but 'Promise with Small' cannot be dropped ('Promise with Small' owns a coroutine, which exactly one owner awaits); 'await' the promise, and copy or drop a value that holds its result, or move it on\n"
+
+// Neither a promise nor a record that holds an owner has a destructor to end it with.
+test 'lint names no destructor for an unread local whose value has none'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintHeldEndsMain)]
+	let treeCase = harness.TreeCase.staged(LintHeldEndsCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "", stderr: LintHeldEndsFindings, left: files, what: "`maxon lint --fix app` of a program that holds a promise and a record holding an owner to a panic")
+	treeCase.discard()
+end 'lint names no destructor for an unread local whose value has none'
+
+let LintBoundEndsCaseDirName = "cli-lint-names-destructors-only-where-a-bound-requires-one"
+
+let LintBoundEndsMain = "typealias Small = int(0 to 9)\n\ninterface Named\n\tfunction name() returns String\nend 'Named'\n\ninterface Closer\n\tfunction close(destructs self)\nend 'Closer'\n\ntype Gate implements Closer, Named\n\tvar n as Small\n\n\tfunction close(destructs self)\n\t\tprint(\"closed \{n\}\\n\")\n\tend 'close'\n\n\tfunction name() returns String\n\t\treturn \"gate \{n\}\"\n\tend 'name'\n\n\tstatic function make() returns Gate\n\t\treturn Gate\{n: 0\}\n\tend 'make'\nend 'Gate'\n\nfunction named(consumes item T) uses T where T implements Named\n\tprint(\"\{item.name()\}\\n\")\nend 'named'\n\nfunction closed(consumes item T) uses T where T implements Closer\n\tprint(\"closing\\n\")\nend 'closed'\n\nfunction main() returns ExitCode\n\tnamed(Gate.make())\n\tclosed(Gate.make())\n\treturn 0\nend 'main'\n"
+
+let LintBoundEndsFindings = "error E3919: app/main.maxon:27:16: 'item' still holds its value when its scope ends, which drops it, but 'T' cannot be dropped (the type parameter 'T' is not known to be Droppable); add the bound 'where T implements Droppable', or move it on\nerror E3919: app/main.maxon:31:17: 'item' still holds its value when its scope ends, which drops it, but 'T' cannot be dropped (the type parameter 'T' is not known to be Droppable); add the bound 'where T implements Droppable', or end it with one of its destructors or move it on\n"
+
+// A type parameter has a destructor to call only where a bound of it requires one.
+test 'lint names a destructor for a type parameter only where its bound requires one'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintBoundEndsMain)]
+	let treeCase = harness.TreeCase.staged(LintBoundEndsCaseDirName, files: files)
+	treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: LintBoundEndsFindings, left: files, what: "`maxon lint app` of generic functions that drop an argument of a type parameter")
+	treeCase.discard()
+end 'lint names a destructor for a type parameter only where its bound requires one'

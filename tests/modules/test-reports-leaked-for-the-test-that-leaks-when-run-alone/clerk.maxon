@@ -1,23 +1,8 @@
-service Clerk drains implements Ends
-	var entries as Count
-
-	static function create() returns Self
-		return Self{entries: 0}
-	end 'create'
-
-	export function record(mutates self)
-		self.entries = try self.entries + 1 otherwise 0
-	end 'record'
-
-	function finish(consumes self)
-		sleep(60000)
-	end 'finish'
-end 'Clerk'
-
-// keepsAClerk starts a clerk and shuts it down without waiting for it. The clerk's finish waits, and a process ends at the first
-// wait after main returns, so it ends with the clerk live: a leak.
+// keepsAClerk starts a clerk, a run of the compiler under test, waits for it and never releases it, so the process ends with the
+// runtime's records of the run live: a leak. The wait is what lets the test pass: a child still running as a test ends is ended
+// by the test's process, which fails the test.
 function keepsAClerk()
-	let clerk = spawn Clerk.create()
-	try clerk.record() otherwise ignore
-	clerk.shutdown()
+	let compiler = try TestCompiler.path() otherwise panic("the case runs under no maxon test")
+	var clerk = try StreamingSubprocess.spawn(Executable.path(compiler), arguments: ["version"]) otherwise panic("the clerk did not start")
+	_ = try clerk.wait(WaitDeadline.within(60000)) otherwise panic("the clerk did not end")
 end 'keepsAClerk'

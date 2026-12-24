@@ -379,7 +379,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3219: alpha/<fragment>:11:6: unused local: 'counter' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: alpha/<fragment>:11:6: unused local: 'counter' is bound and nothing reads it; delete it, or use it
 ```
 
 <!-- test: a-parameter-and-a-read-local-named-like-a-contested-binding-shadow-it -->

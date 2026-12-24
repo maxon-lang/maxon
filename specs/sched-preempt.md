@@ -1065,7 +1065,7 @@ let releaseName = "sched-preempt-long-compare"
 
 let rounds = 20
 
-service Spinner
+service Spinner drains
 	let release as SharedSegment
 
 	static function create() returns Self
@@ -1087,7 +1087,7 @@ service Spinner
 	end 'spin'
 end 'Spinner'
 
-service Bystander
+service Bystander drains
 	var n as Integer
 
 	static function create() returns Self
@@ -1113,10 +1113,8 @@ function main() returns ExitCode
 	try release.writeWord(0, value: 1) otherwise panic("the release word is mapped")
 	let seen = await spun
 	print("answered={answered} equal={seen} preempted={Scheduler.counters().preempts > 0}\n")
-	s.handle.shutdown()
-	s.wait()
-	b.handle.shutdown()
-	b.wait()
+	s.stop()
+	b.stop()
 	return 0
 end 'main'
 ```
@@ -1139,7 +1137,7 @@ let releaseName = "sched-preempt-long-search"
 
 let rounds = 20
 
-service Spinner
+service Spinner drains
 	let release as SharedSegment
 
 	static function create() returns Self
@@ -1159,7 +1157,7 @@ service Spinner
 	end 'spin'
 end 'Spinner'
 
-service Bystander
+service Bystander drains
 	var n as Integer
 
 	static function create() returns Self
@@ -1185,10 +1183,8 @@ function main() returns ExitCode
 	try release.writeWord(0, value: 1) otherwise panic("the release word is mapped")
 	let seen = await spun
 	print("answered={answered} found={seen} preempted={Scheduler.counters().preempts > 0}\n")
-	s.handle.shutdown()
-	s.wait()
-	b.handle.shutdown()
-	b.wait()
+	s.stop()
+	b.stop()
 	return 0
 end 'main'
 ```

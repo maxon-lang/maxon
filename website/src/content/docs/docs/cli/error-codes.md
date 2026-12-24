@@ -1310,7 +1310,7 @@ The compiler reports it as:
 
 ### E3219 — `semanticUnusedUnexportedDeclaration`
 
-An unexported top-level declaration that nothing live in its directory names, or a local 'let' or 'var' that nothing reads. The files of tests and, in the library, the spec cases and the tests of the library (`tests/library`) that a tier line stages in a module count as users. Delete it, or use it.
+An unexported top-level declaration that nothing live in its directory names, or a local 'let' or 'var' that nothing reads. The files of tests and, in the library, the spec cases and the tests of the library (`tests/library`) that a tier line stages in a module count as users. Delete it, or use it; a name of a tuple taken apart is written '\_' instead. A local that holds a value which cannot be dropped, such as the owner of a service or a value of a type with a destructor, cannot be bound to '\_' either: end the value, or move it on.
 
 A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
 
@@ -1318,6 +1318,9 @@ The compiler reports it as:
 
 - `unused {noun}: '{name}' is not exported and nothing live in its directory names it; delete it`
 - `unused local: '{name}' is bound and nothing reads it; delete it, or discard its value with '_ = '`
+- `unused local: '{name}' is bound and nothing reads it; write '_' in its place`
+- `unused local: '{name}' is bound and nothing reads it; delete it, or use it`
+- `unused local: '{name}' is bound and nothing reads it, but {ending}`
 
 ### E3220 — `semanticModuleLetCallsAFunction`
 

@@ -1903,7 +1903,7 @@ export type Sooner implements Tap
 	export function tap() returns Tag
 		let log = spawn Early.create()
 		try log.record(1) otherwise ignore
-		log.shutdown()
+		log.stop()
 		return 1
 	end 'tap'
 end 'Sooner'
@@ -1930,7 +1930,7 @@ export type Later implements Tap
 	export function tap() returns Tag
 		let log = spawn Late.create()
 		try log.record(1) otherwise ignore
-		log.shutdown()
+		log.stop()
 		return 1
 	end 'tap'
 end 'Later'
@@ -2123,7 +2123,7 @@ export type Later implements Tap
 	export function tap() returns Tag
 		let log = spawn Late.create()
 		try log.record(1) otherwise ignore
-		log.shutdown()
+		log.stop()
 		return 1
 	end 'tap'
 end 'Later'
@@ -2138,7 +2138,7 @@ export type Sooner implements Tap
 	export function tap() returns Tag
 		let log = spawn Early.create()
 		try log.record(1) otherwise ignore
-		log.shutdown()
+		log.stop()
 		return 1
 	end 'tap'
 end 'Sooner'
@@ -2330,7 +2330,7 @@ export type Sooner implements Tap
 	export function tap() returns Tag
 		let log = spawn Early.create()
 		try log.record(1) otherwise ignore
-		log.shutdown()
+		log.stop()
 		return 1
 	end 'tap'
 end 'Sooner'
@@ -2357,7 +2357,7 @@ export type Later implements Tap
 	export function tap() returns Tag
 		let log = spawn Late.create()
 		try log.record(1) otherwise ignore
-		log.shutdown()
+		log.stop()
 		return 1
 	end 'tap'
 end 'Later'

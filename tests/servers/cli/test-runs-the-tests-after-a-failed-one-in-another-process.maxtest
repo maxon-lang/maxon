@@ -9,15 +9,22 @@ let LeakBeforeAFailureCaseDirName = "cli-test-reports-leaked-for-a-passing-test-
 
 let StillRunningCaseDirName = "cli-test-fails-a-test-whose-coroutine-or-parallel-loop-still-runs"
 
-let LeakingClerk = "service Clerk drains implements Ends\n\tvar entries as Count\n\n\tstatic function create() returns Self\n\t\treturn Self\{entries: 0\}\n\tend 'create'\n\n\texport function record(mutates self)\n\t\tself.entries = try self.entries + 1 otherwise 0\n\tend 'record'\n\n\tfunction finish(consumes self)\n\t\tsleep(60000)\n\tend 'finish'\nend 'Clerk'\n\n// keepsAClerk starts a clerk and shuts it down without waiting for it. The clerk's finish waits, and a process ends at the first\n// wait after main returns, so it ends with the clerk live: a leak.\nfunction keepsAClerk()\n\tlet clerk = spawn Clerk.create()\n\ttry clerk.record() otherwise ignore\n\tclerk.shutdown()\nend 'keepsAClerk'\n"
+// LeakingClerk's clerk is a run of the compiler under test that is waited for and never released, so the process ends with the
+// runtime's records of the run live: a leak. The wait is what lets its test pass: a child still running as a test ends is ended
+// by the test's process, which fails the test.
+let LeakingClerk = "function keepsAClerk()\n\tlet compiler = try TestCompiler.path() otherwise panic(\"the case runs under no maxon test\")\n\tvar clerk = try StreamingSubprocess.spawn(Executable.path(compiler), arguments: [\"version\"]) otherwise panic(\"the clerk did not start\")\n\t_ = try clerk.wait(WaitDeadline.within(60000)) otherwise panic(\"the clerk did not end\")\nend 'keepsAClerk'\n"
 
-let LeakBeforeAFailureTests = "test 'a ledger whose clerk is never waited for'\n\tkeepsAClerk()\nend 'a ledger whose clerk is never waited for'\n\ntest 'an overdraft after it'\n\tExpect.equal(1 + 1, expected: 3)\nend 'an overdraft after it'\n"
+let LeakBeforeAFailureTests = "test 'a ledger whose clerk is never released'\n\tkeepsAClerk()\nend 'a ledger whose clerk is never released'\n\ntest 'an overdraft after it'\n\tExpect.equal(1 + 1, expected: 3)\nend 'an overdraft after it'\n"
 
 // StillRunningTests fails each of its tests but the last while a coroutine or the iterations of a parallel loop still run.
 let StillRunningTests = "enum Boom implements Error\n\tbang\nend 'Boom'\n\nfunction boom() throws Boom\n\tthrow Boom.bang\nend 'boom'\n\nfunction napsPastTheDeadline()\n\tsleep(600000)\nend 'napsPastTheDeadline'\n\nfunction napsInEveryIteration()\n\tparallel i in 0 upto 4 'naps'\n\t\tnapsPastTheDeadline()\n\tend 'naps'\nend 'napsInEveryIteration'\n\ntest 'fails while its coroutine sleeps'\n\tlet napping = async napsPastTheDeadline()\n\tScheduler.yield()\n\tboom()\n\tawait napping\nend 'fails while its coroutine sleeps'\n\ntest 'fails while the parallel loop of its coroutine sleeps'\n\tlet napping = async napsInEveryIteration()\n\tScheduler.yield()\n\tboom()\n\tawait napping\nend 'fails while the parallel loop of its coroutine sleeps'\n\ntest 'fails in one iteration while the others of its parallel loop run'\n\tparallel i in 0 upto 8 'iterations'\n\t\tif i == 0 then boom()\n\t\tsleep(20)\n\tend 'iterations'\nend 'fails in one iteration while the others of its parallel loop run'\n\ntest 'the test after them'\n\tExpect.equal(1 + 1, expected: 2)\nend 'the test after them'\n"
 
 // StillRunningOptions bound the case's process: a cancel that ends no sleep shows as a test that timed out.
 let StillRunningOptions = ["--timeout=5000"]
+
+// LeakedLead opens a leak report's first line. The count after it differs from host to host, and the lines below it, which say
+// where the boxes are, from run to run (settledLeaks).
+let LeakedLead = "  leaked allocations: "
 
 let LedgerBlock = "ledger.maxtest:\n  ✓ a first balance\n  ✗ a first overdraft\n  ✓ a second balance\n  ✗ a second overdraft\n  ✓ a closing balance\n"
 
@@ -40,6 +47,16 @@ end 'overdraftJson'
 function passedJson(file String, name String, symbol String, line Count) returns String
 	return "\{\"file\":\"{file}\",\"name\":\"{name}\",\"symbol\":\"{symbol}\",\"line\":{line},\"state\":\"passed\"\}"
 end 'passedJson'
+
+// settledLeaks is a report without what differs in a leak report from one run to another.
+function settledLeaks(report String) returns String
+	var kept = StringArray.create(0)
+	for line in harness.withoutCarriageReturns(report).split("\n") 'lines'
+		if line.startsWith("  heap ") or line.startsWith("  threads: ") then continue 'lines'
+		kept.push(LeakedLead.clone() if line.startsWith(LeakedLead) else line.clone())
+	end 'lines'
+	return harness.joined(kept, separator: "\n")
+end 'settledLeaks'
 
 test 'test reports the tests after a failed one in source order, in text and in JSON'
 	let staged = pastAFailureCase()
@@ -74,12 +91,15 @@ end 'the executable of tests stops at its first failed test'
 test 'test reports LEAKED for a passing test that leaks before one that fails'
 	let files = [harness.TreeFile.make("clerk.maxon", content: LeakingClerk), harness.TreeFile.make("ledger.maxtest", content: LeakBeforeAFailureTests)]
 	let staged = harness.CommandCase.stagedIn(LeakBeforeAFailureCaseDirName, files: files)
-	var report = "ledger.maxtest:\n  ✗ a ledger whose clerk is never waited for         LEAKED\n  ✗ an overdraft after it\n\n"
-	report = "{report}LEAKED  ledger.maxtest > a ledger whose clerk is never waited for\n  main returned before what it started had finished; behaviours and green threads still live: 1\n{ThrewTrailer}\n"
+	var report = "ledger.maxtest:\n  ✗ a ledger whose clerk is never released           LEAKED\n  ✗ an overdraft after it\n\n"
+	report = "{report}LEAKED  ledger.maxtest > a ledger whose clerk is never released\n{LeakedLead}\n{ThrewTrailer}\n"
 	report = "{report}FAIL  ledger.maxtest > an overdraft after it\n  FAIL ledger.maxtest:6: Expect.equal\n    expected: 3\n    received: 2\n{ThrewTrailer}\n"
 	report = "{report} 0 pass\n 2 fail\n\n 2 tests across 1 file.\n{rerunLine(StringArray.create(0))}"
 	let ran = staged.runWithEnvironment(testRunArguments(StringArray.create(0)), overrides: harness.pinnedHashOverrides())
-	harness.expectRun(ran, staged: staged.tree, exitCode: 1, stdout: report, stderr: "", tree: treeAfterTestRun(files, root: ""), what: "`maxon test`")
+	try Expect.equal(settledLeaks(ran.stdout), expected: report, message: "the report of `maxon test`. It wrote {quotedErrors(ran.stderr)}")
+	try Expect.equal(ran.exitCode(), expected: 1, message: "a run with a leak and a failure fails")
+	try Expect.equal(ran.stderr, expected: "", message: "`maxon test` writes nothing to standard error")
+	harness.expectTree(staged.tree, tree: treeAfterTestRun(files, root: ""), what: "`maxon test`")
 	staged.discard()
 end 'test reports LEAKED for a passing test that leaks before one that fails'
 

@@ -6,30 +6,32 @@ let PartialLineCaseDirName = "cli-test-reads-the-end-of-a-test-that-wrote-a-line
 
 let EchoedEndCaseDirName = "cli-test-takes-no-other-executable-s-record-of-its-end"
 
-// LateSource is a service that ends the process once every other processor has been idle for a while, which none is while the
-// test that started it runs: so it does once main has returned, and the shutdown waits for it, since the test waited until its
-// message ran.
-let LateSource = "enum LateEnd\n\tpanics\n\tisKilled\n\texits\nend 'LateEnd'\n\nservice Late drains\n\tvar ends as Count\n\n\tstatic function create() returns Self\n\t\treturn Self\{ends: 0\}\n\tend 'create'\n\n\texport function endOnceTheTestsEnded(how LateEnd) returns Count throws ReplyStopped\n\t\tlet started = reply.later()\n\t\tstarted.answer(0)\n\t\tuntilTheTestsEnded()\n\t\tmatch how 'how'\n\t\t\tpanics then panic(\"the service panics after its test\")\n\t\t\tisKilled then killItself()\n\t\t\texits then Process.exit(7)\n\t\tend 'how'\n\t\treturn\n\tend 'endOnceTheTestsEnded'\nend 'Late'\n\nfunction untilTheTestsEnded()\n\tvar idleSince = Clock.nowNanos()\n\twhile Clock.elapsedNanos(idleSince) < 50000000 'busy'\n\t\tif (try Scheduler.counters().idleProcessors + 1 otherwise 0) < Scheduler.processorCount() then idleSince = Clock.nowNanos()\n\tend 'busy'\nend 'untilTheTestsEnded'\n\nfunction killItself()\n\tlet own = try Process.open(Process.id()) otherwise panic(\"the process cannot open itself\")\n\ttry own.kill() otherwise panic(\"the process cannot kill itself\")\n\tlet asked = Clock.nowNanos()\n\twhile Clock.elapsedNanos(asked) < 10000000000 'untilKilled'\n\t\tScheduler.yield()\n\tend 'untilKilled'\n\town.close()\nend 'killItself'\n"
-
 let LateFile = "late.maxon"
 
 let LedgerFile = "ledger.maxtest"
+
+let LateWordFile = "late-exit"
+
+let LateWord = "exits"
 
 let DiedLead = "  the test had ended when its process died (the process "
 
 let ServicePanic = "the service panics after its test"
 
-// starts is a test that has a Late end the process as how names and ends itself, by an assertion that fails where fails says so.
-function starts(name String, how String, fails bool) returns String
-	let ending = "\tExpect.equal(1 + 1, expected: 3)\n" if fails else ""
-	return "test '{name}'\n\tlet late = spawn Late.create()\n\t_ = await late.endOnceTheTestsEnded(LateEnd.{how})\n\tlate.shutdown()\n{ending}end '{name}'\n"
-end 'starts'
+// lateModule is the module of a service that ends the process once every other processor has been idle for a while, which none is while the
+// test that started it runs: so it does once main has returned, which waits for it, since `drains` has a program finish a
+// behaviour that is running. A Late that exits writes LateWordFile first, so that a run shows that it did.
+function lateModule() returns harness.TreeFile
+	return harness.TreeFile.make(LateFile, content: "enum Abandoned implements Error\n\tlate\nend 'Abandoned'\n\nenum LateEnd\n\tpanics\n\texits\nend 'LateEnd'\n\nservice Late drains\n\tvar ends as Count\n\n\tstatic function create() returns Self\n\t\treturn Self\{ends: 0\}\n\tend 'create'\n\n\texport function endOnceTheTestsEnded(how LateEnd) returns Count throws ReplyStopped\n\t\tlet started = reply.later()\n\t\tstarted.answer(0)\n\t\tuntilTheTestsEnded()\n\t\tmatch how 'how'\n\t\t\tpanics then panic(\"the service panics after its test\")\n\t\t\texits then exitHavingSaidSo()\n\t\tend 'how'\n\t\treturn\n\tend 'endOnceTheTestsEnded'\nend 'Late'\n\nfunction untilTheTestsEnded()\n\tvar idleSince = Clock.nowNanos()\n\twhile Clock.elapsedNanos(idleSince) < 50000000 'busy'\n\t\tif (try Scheduler.counters().idleProcessors + 1 otherwise 0) < Scheduler.processorCount() then idleSince = Clock.nowNanos()\n\tend 'busy'\nend 'untilTheTestsEnded'\n\nfunction exitHavingSaidSo()\n\tlet word = try FilePath.from(\"{LateWordFile}\") otherwise panic(\"the word of an exit has no path\")\n\ttry File.writeText(word, content: \"{LateWord}\") otherwise panic(\"the service cannot write its word\")\n\tProcess.exit(7)\nend 'exitHavingSaidSo'\n")
+end 'lateModule'
+
+// failsLeavingALate is a test that has a Late end the process as how names, then fails and so leaves it running, which only a
+// failure that ends a test may.
+function failsLeavingALate(name String, how String) returns String
+	return "test '{name}'\n\tlet late = spawn Late.create()\n\t_ = await late.endOnceTheTestsEnded(LateEnd.{how})\n\tthrow Abandoned.late\nend '{name}'\n"
+end 'failsLeavingALate'
 
 let QuietTest = "test 'a balance'\n\tExpect.equal(1 + 1, expected: 2)\nend 'a balance'\n"
-
-function lateCase(ledger String) returns harness.CommandCase
-	return harness.CommandCase.stagedIn(DiedAfterCaseDirName, files: [harness.TreeFile.make(LateFile, content: LateSource), harness.TreeFile.make(LedgerFile, content: ledger)])
-end 'lateCase'
 
 // ranOnTwo is a run of the staged tests in which each process has two processors, so that a service runs beside main.
 function ranOnTwo(staged harness.CommandCase, words StringArray) returns MxCollectedOutput
@@ -47,39 +49,23 @@ function expectReport(ran MxCollectedOutput, parts StringArray) throws TestFailu
 	try Expect.equal(ran.exitCode(), expected: 1, message: "a run in which a process died fails. It said: {report}{ran.stderr}")
 end 'expectReport'
 
-function occurrences(text String, part String) returns Count
-	return (try text.split(part).count() - 1 otherwise panic("a split has a first part")) as Count
-end 'occurrences'
-
-test 'test fails the last test of a process that panics after it, with the text of the panic'
-	let staged = lateCase("{QuietTest}\n{starts("leaves a panic behind", how: "panics", fails: false)}")
-	let ran = ranOnTwo(staged, words: StringArray.create(0))
-	expectReport(ran, parts: ["  ✓ a balance\n", "leaves a panic behind                           CRASHED\n", "CRASHED  {LedgerFile} > leaves a panic behind\n{DiedLead}exited 2);", ServicePanic, " 1 pass\n 1 fail\n"])
-	Expect.equal(occurrences(ran.stdout, part: ServicePanic), expected: 1, message: "the panic is reported once: {ran.stdout}")
-	let asJson = ranOnTwo(staged, words: [JsonFlag])
-	expectReport(asJson, parts: ["\"passed\":1,\"failed\":1", "\"name\":\"leaves a panic behind\",\"symbol\":\"__test_leaves_a_panic_behind\",\"line\":5,\"state\":\"crashed\",\"output\":\"the test had ended when its process died", ServicePanic])
-	staged.expectTemporaryAreaEmpty("`maxon test`")
-	staged.discard()
-end 'test fails the last test of a process that panics after it, with the text of the panic'
-
-test 'test fails the last test of a process that is killed after it, and says how the process ended'
-	let staged = lateCase(starts("leaves a kill behind", how: "isKilled", fails: false))
-	expectReport(ranOnTwo(staged, words: StringArray.create(0)), parts: ["CRASHED  {LedgerFile} > leaves a kill behind\n{DiedLead}", " 0 pass\n 1 fail\n"])
-	staged.discard()
-end 'test fails the last test of a process that is killed after it, and says how the process ended'
-
 test 'test keeps the failure of a test whose process then panics, adds the panic, and runs the tests after it'
-	let staged = lateCase("{starts("fails and leaves a panic", how: "panics", fails: true)}\n{QuietTest}")
-	expectReport(ranOnTwo(staged, words: StringArray.create(0)), parts: ["  ✗ fails and leaves a panic\n  ✓ a balance\n", "FAIL  {LedgerFile} > fails and leaves a panic\n  FAIL {LedgerFile}:5: Expect.equal\n    expected: 3\n    received: 2\n{DiedLead}exited 2);", ServicePanic, " 1 pass\n 1 fail\n"])
+	let ledger = "{failsLeavingALate("fails and leaves a panic", how: "panics")}\n{QuietTest}"
+	let staged = harness.CommandCase.stagedIn(DiedAfterCaseDirName, files: [lateModule(), harness.TreeFile.make(LedgerFile, content: ledger)])
+	expectReport(ranOnTwo(staged, words: StringArray.create(0)), parts: ["  ✗ fails and leaves a panic\n  ✓ a balance\n", "FAIL  {LedgerFile} > fails and leaves a panic\n  threw Abandoned.late\n  at {LedgerFile}:4\n{DiedLead}exited 2);", ServicePanic, " 1 pass\n 1 fail\n"])
 	staged.discard()
 end 'test keeps the failure of a test whose process then panics, adds the panic, and runs the tests after it'
 
 test 'test fails nothing for an exit code that a test set, or gave to an exit after the tests'
 	let setsACode = "test 'sets a code'\n\tProcess.setExitCode(7)\nend 'sets a code'\n"
-	let files = [harness.TreeFile.make(LateFile, content: LateSource), harness.TreeFile.make("a.maxtest", content: setsACode), harness.TreeFile.make("b.maxtest", content: starts("leaves an exit behind", how: "exits", fails: false))]
+	let files = [lateModule(), harness.TreeFile.make("a.maxtest", content: setsACode), harness.TreeFile.make("b.maxtest", content: failsLeavingALate("leaves an exit behind", how: "exits"))]
 	let staged = harness.CommandCase.stagedIn(ChoseExitCaseDirName, files: files)
 	let ran = ranOnTwo(staged, words: StringArray.create(0))
-	harness.expectRun(ran, staged: staged.tree, exitCode: 0, stdout: "a.maxtest:\n  ✓ sets a code\nb.maxtest:\n  ✓ leaves an exit behind\n\n 2 pass\n 0 fail\n\n 2 tests across 2 files.\n", stderr: "", tree: treeAfterTestRun(staged.files, root: ""), what: "`maxon test`")
+	// Only a failed test leaves a Late running, so its failure is all that the report may say of the process that exits after it.
+	let report = "a.maxtest:\n  ✓ sets a code\nb.maxtest:\n  ✗ leaves an exit behind\n\nFAIL  b.maxtest > leaves an exit behind\n  threw Abandoned.late\n  at b.maxtest:4\n{ThrewTrailer}\n 1 pass\n 1 fail\n\n 2 tests across 2 files.\n{rerunLine(StringArray.create(0))}"
+	var left = treeAfterTestRun(staged.files, root: "")
+	left.push(harness.TreeFile.make(LateWordFile, content: LateWord))
+	harness.expectRun(ran, staged: staged.tree, exitCode: 1, stdout: report, stderr: "", tree: left, what: "`maxon test`")
 	staged.discard()
 end 'test fails nothing for an exit code that a test set, or gave to an exit after the tests'
 

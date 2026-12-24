@@ -267,7 +267,7 @@ end 'two runs of one program write the same offsets'
 let failsOnThreadSource = "function main() returns ExitCode\n\tlet late = newContext()\n\tinitThread(schedulerOfThread(), context: late)\n\t__Raw.storeWord(late, offset: contextStartCodeOffset, value: __Raw.codeAddress(\"failsAtOnce\"))\n\tstartThread(late)\n\t_ = eventWait(eventUserNew(), mode: eventRead, deadline: eventNoDeadline)\n\treturn 1\nend 'main'\n\nfunction failsAtOnce(context Count)\n\truntimeFatal(\"raised on a thread\")\nend 'failsAtOnce'\n"
 
 // heldServiceSource is a deadlock of main, which awaits a coroutine of its own strand that waits for a service that nothing ends.
-let heldServiceSource = "service Idle\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\nend 'Idle'\n\nfunction held() returns Count\n\tlet idle = spawn Idle.create()\n\tidle.wait()\n\treturn 0\nend 'held'\n\nfunction main() returns ExitCode\n\tlet waiting = async held()\n\treturn 0 if await waiting == 0 else 1\nend 'main'\n"
+let heldServiceSource = "service Idle drains\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\nend 'Idle'\n\nfunction held() returns Count\n\tlet idle = spawn Idle.create()\n\tawait idle.stopped()\n\tidle.stop()\n\treturn 0\nend 'held'\n\nfunction main() returns ExitCode\n\tlet waiting = async held()\n\treturn 0 if await waiting == 0 else 1\nend 'main'\n"
 
 test 'a failure on a thread of the scheduler lists a runtime stack, and a deadlock none'
 	let run = runtimeTraced("runtime-stack", source: failsOnThreadSource)

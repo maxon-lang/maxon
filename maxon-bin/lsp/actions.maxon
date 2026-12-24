@@ -77,15 +77,16 @@ function actionNode(session Session, asked Asked, title String, findings Finding
 	return action.finish(doc)
 end 'actionNode'
 
-// FileEdits are the edits of the fixes that one file takes, as the document of that file names them.
+// FileEdits are the edits of the fixes that one file takes, as the document of that file names them, and its text.
 type FileEdits
 	var path as String
 	var uri as String
+	var text as String
 	var lines as LineIndex
-	var edits as JsonNodeIdArray
+	var edits as syntax.Edits
 
-	static function of(consumes path String, consumes uri String, consumes lines LineIndex) returns FileEdits
-		return FileEdits{path: path, uri: uri, lines: lines, edits: JsonNodeIdArray.create(0)}
+	static function of(consumes path String, consumes uri String, consumes text String, consumes lines LineIndex) returns FileEdits
+		return FileEdits{path: path, uri: uri, text: text, lines: lines, edits: syntax.Edits.create(0)}
 	end 'of'
 end 'FileEdits'
 
@@ -102,13 +103,16 @@ function workspaceEditOf(session Session, asked Asked, findings Findings, mutate
 			taken.push(edit.clone())
 			let at = fileEditsAt(session, asked: asked, path: edit.file, into: files)
 			if at >= files.count() then panic("workspaceEditOf: the file's edits were just found")
-			let span = files.get(at).lines.spanOf(edit.fileBegin, until: edit.fileUntil)
-			files.get(at).edits.push(textEditNode(span, text: edit.text, doc: doc))
+			files.get(at).edits.push(syntax.Edit.make(edit.fileBegin, until: edit.fileUntil, replacement: edit.text.clone()))
 		end 'edits'
 	end 'findings'
 	var changes = jsonrpc.ObjectBuilder.create()
 	for file in files 'files'
-		changes.putNode(file.uri, node: doc.add(JsonNode.arrayNode(file.edits.clone())))
+		var nodes = JsonNodeIdArray.create(0)
+		for edit in syntax.takingEmptied(file.path, text: file.text, edits: file.edits) 'made'
+			nodes.push(textEditNode(file.lines.spanOf(edit.begin, until: edit.until), text: edit.replacement, doc: doc))
+		end 'made'
+		changes.putNode(file.uri, node: doc.add(JsonNode.arrayNode(nodes)))
 	end 'files'
 	let changesNode = changes.finish(doc)
 	var edit = jsonrpc.ObjectBuilder.create()
@@ -137,16 +141,17 @@ function fileEditsAt(session Session, asked Asked, path String, mutates into Fil
 end 'fileEditsAt'
 
 function newFileEdits(session Session, asked Asked, path String) returns FileEdits
-	if project.sameSpelling(asked.checkedPath, b: path) then return FileEdits.of(path.clone(), uri: asked.document.uri.clone(), lines: asked.document.lines())
+	if project.sameSpelling(asked.checkedPath, b: path) then return FileEdits.of(path.clone(), uri: asked.document.uri.clone(), text: asked.document.text.clone(), lines: asked.document.lines())
 	var uri = ""
 	match consumes asked.uriOf(path) 'uri'
 		some(named) then uri = named
 		none then panic("fileEditsAt: a fix edits a file whose path is no path")
 	end 'uri'
 	for open in session.documents 'documents'
-		if sameDocument(open.uri, b: uri) then return FileEdits.of(path.clone(), uri: open.uri.clone(), lines: open.lines())
+		if sameDocument(open.uri, b: uri) then return FileEdits.of(path.clone(), uri: open.uri.clone(), text: open.text.clone(), lines: open.lines())
 	end 'documents'
-	return FileEdits.of(path.clone(), uri: uri.clone(), lines: LineIndex.of(checkedTextOf(asked.snapshot, path: path)))
+	let checked = checkedTextOf(asked.snapshot, path: path)
+	return FileEdits.of(path.clone(), uri: uri.clone(), text: checked.clone(), lines: LineIndex.of(checked))
 end 'newFileEdits'
 
 // checkedTextOf is the text of the file at path as the snapshot's check read it.

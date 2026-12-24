@@ -2653,7 +2653,7 @@ and a check of several targets holds what it joins to the same (`check.withoutSi
 another target's check found. `lint`'s report halts and drops findings where a build does (`FixProgram.reportsAll`), so it prints what
 `check` prints with the lint tier; the compile that `lint --fix` repairs from reports all, as `fix`'s does.
 An export is credited by a name written outside its module's directory, and by the visible surface of a credited or public declaration
-that names it (`TopRef.demand`); a declaration is live when it is not judged (marked, an entry point, a test, a type that marks a member
+that names it (`TopRef.surface`), a generated file's exported declaration among them, since no fix unexports it; a declaration is live when it is not judged (marked, an entry point, a test, a type that marks a member
 visible) or a live declaration names it.
 
 In the library an `export` is a name another directory of the library writes: the audit of `maxon lint stdlib` reads the library's own
@@ -2672,7 +2672,9 @@ entered, never named (`ast.builtinOfElementwise`). A library that a program give
 names are read, with every file of tests of its modules and the spec cases and tests of the library staged in them, which every compile that judges the library
 tier whole reads as the library's lint does (`judgesLibraryWhole`, through `stageDiscovered`); its copy holds the library's files of
 tests, and its modules name each other qualified, as any two modules do. A name in a branch of `#if` that the target leaves out
-credits what it names, a qualified name and one inside a string's interpolation included, so that every target gives one verdict, and
+credits what it names, a qualified name and one inside a string's interpolation included, so that every target gives one verdict, and one that stands in no declaration of the target, the `#if` having left it out whole,
+credits an `export` from any directory and keeps a declaration live, since only the check of the target that compiles it can judge it. Where
+a line stands, in a declaration or on its surface, is its indentation less the `#if` blocks around it (`check/references.maxon`, `codeLines`).
 `maxon lint` gives the program the verdict of every target that `fix` does (below) and reports what any of its checks finds. The language server publishes
 E3092 and E3219 from its check of the project, which reads every file, and the uses of a library it judges whole as every compile does
 (`stageDiscovered`); it checks no file alone. The repair of an unread local is chosen

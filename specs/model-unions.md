@@ -12563,7 +12563,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3219: specs/model-unions/model-hand-fa23-p1-move-then-read.maxon:23:6: unused local: 'ignored1' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: specs/model-unions/model-hand-fa23-p1-move-then-read.maxon:23:6: unused local: 'ignored1' is bound and nothing reads it; delete it, or use it
 ```
 
 <!-- test: model-hand-fa23-p1-in-for -->

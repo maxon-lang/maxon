@@ -718,7 +718,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3219: <fragment>:13:7: unused local: 'unusedLocal' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:13:7: unused local: 'unusedLocal' is bound and nothing reads it; delete it, or use it
 ```
 
 <!-- test: interface-method-reports-every-unused-local-and-no-waived-parameter -->
@@ -751,8 +751,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3219: <fragment>:13:7: unused local: 'first' is bound and nothing reads it; delete it, or discard its value with '_ = '
-error E3219: <fragment>:14:7: unused local: 'second' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:13:7: unused local: 'first' is bound and nothing reads it; delete it, or use it
+error E3219: <fragment>:14:7: unused local: 'second' is bound and nothing reads it; delete it, or use it
 ```
 
 <!-- test: a-loop-variable-nothing-reads-in-an-interface-method-is-accepted -->

@@ -1,0 +1,16 @@
+let LintEmptiedCaseDirName = "cli-lint-fix-takes-the-conditional-it-empties"
+
+let LintEmptiedMain = "typealias Small = int(0 to 9)\n\n#if not os(plan9)\n\tfunction alone() returns Small\n\t\treturn 1\n\tend 'alone'\n#endif\n\n#if not os(plan9)\n\t#if not os(plan9)\n\t\tfunction nested() returns Small\n\t\t\treturn 1\n\t\tend 'nested'\n\t#endif\n#endif\n\n#if os(plan9)\n\tfunction elsewhere() returns Small\n\t\treturn 1\n\tend 'elsewhere'\n#else\n\tfunction here() returns Small\n\t\treturn 1\n\tend 'here'\n#endif\n\n#if not os(plan9) // only here\n\tfunction labelled() returns Small\n\t\treturn 1\n\tend 'labelled'\n#endif\n\n#if not os(plan9)\n\tfunction followed() returns Small\n\t\treturn 1\n\tend 'followed'\n\n\t// kept for a later release\n#endif\n\nfunction empties() returns ExitCode\n\t#if not os(plan9)\n\t\t_ = 3\n\t#endif\n\t#if not os(plan9)\n\t\t_ = 4\n\t\t// kept too\n\t#endif\n\treturn 0\nend 'empties'\n\nfunction main() returns ExitCode\n\treturn empties()\nend 'main'\n"
+
+let LintEmptiedRepaired = "typealias Small = int(0 to 9)\n\n#if os(plan9)\n\tfunction elsewhere() returns Small\n\t\treturn 1\n\tend 'elsewhere'\n#else\n#endif\n\n#if not os(plan9) // only here\n#endif\n\n#if not os(plan9)\n// kept for a later release\n#endif\n\nfunction empties() returns ExitCode\n\t#if not os(plan9)\n\t// kept too\n\t#endif\n\treturn 0\nend 'empties'\n\nfunction main() returns ExitCode\n\treturn empties()\nend 'main'\n"
+
+// A `#if` whose every branch a repair leaves with nothing goes with the code, as one nested in it does. A branch that holds
+// code or a comment keeps its conditional, as a comment on a directive line does.
+test 'lint --fix takes the conditional it empties and keeps one that holds something'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintEmptiedMain)]
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: LintEmptiedRepaired)]
+	let treeCase = harness.TreeCase.staged(LintEmptiedCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 7 finding(s) in app/main.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app` of a program whose dead code and dead statements stand alone in conditionals")
+	treeCase.expectRun(["lint", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: repaired, what: "`maxon lint app` of the repaired program")
+	treeCase.discard()
+end 'lint --fix takes the conditional it empties and keeps one that holds something'

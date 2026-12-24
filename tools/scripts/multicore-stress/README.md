@@ -135,7 +135,7 @@ family a program is in decides what its rows mean**, so it is the first column h
   its 64-message turn, so each one's 65th message starts no earlier than the other's 64th ended
   (`fairA=`, `fairB=`, `fair=yes`, read off the monotonic clock); a runner that drains without yielding
   starves the second and exits 4. Exit 3 is a wrong count.
-- **`cown-close-race-torture.maxon`** — `shutdown()` raced against a sender bursting 600 messages at the
+- **`cown-close-race-torture.maxon`** — `requestStop()` raced against a sender bursting 600 messages at the
   victim service, 400 times with a varying head start. Every message the send accepted must run:
   the count the victim's `finish` hands a recorder service must equal the sender's accepted count.
   Exit 3 is a lost message.

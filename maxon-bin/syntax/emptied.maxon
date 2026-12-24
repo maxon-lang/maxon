@@ -1,0 +1,111 @@
+// A repair that takes the last code out of a `#if` takes the directives with it, where no branch of them holds anything
+// for any target. A branch or a directive line that keeps a comment keeps the whole conditional.
+
+// Conditional is a `#if` with its `#endif`: the lines it takes, those of each of its branches, and whether one of its
+// directive lines holds a comment. While it is being read, branchBegin is where the branch read starts.
+type Conditional
+	var begin as Count
+	var until as Count
+	var branches as Spans
+	var branchBegin as Count
+	var commented as bool
+
+	static function make(begin Count, branchBegin Count, commented bool) returns Conditional
+		return Conditional{begin: begin, until: branchBegin, branches: Spans.create(0), branchBegin: branchBegin, commented: commented}
+	end 'make'
+end 'Conditional'
+
+typealias Conditionals = Array with Conditional
+
+// takingEmptied is edits, which do not overlap, with those inside a `#if` that they leave with nothing replaced by one
+// that deletes its lines, the other edits in their order.
+export function takingEmptied(path String, text String, edits Edits) returns Edits
+	var out = edits.clone()
+	for conditional in conditionalsOf(path, text: text) 'inner'
+		if empties(text, conditional: conditional, edits: out) then out = replacing(out, conditional: conditional)
+	end 'inner'
+	return out
+end 'takingEmptied'
+
+// conditionalsOf are the conditionals of text, each after those it holds, and none where the lexer refuses text.
+function conditionalsOf(path String, text String) returns Conditionals
+	var found = Conditionals.create(0)
+	var errs = diag.ErrorList.create(0)
+	let toks = try lexSource(sourceOf(text.clone(), path: path), errs: errs) otherwise return found
+	let lines = ast.LineTable.ofText(text)
+	var open = Conditionals.create(0)
+	for i in 0 upto toks.count() 'tokens'
+		let tok = toks.get(i)
+		if not isDirective(tok.kind) then continue 'tokens'
+		let lineBegin = lines.startOf(tok.start as Count)
+		let after = lines.afterOf(tok.start as Count)
+		let commented = text.sliceBytes(tok.endOffset(), endPos: after).contains("//")
+		if tok.kind == TokenKind.hashIf 'opens'
+			open.push(Conditional.make(lineBegin, branchBegin: after, commented: commented))
+			continue 'tokens'
+		end 'opens'
+		// A directive that no `#if` opened belongs to no conditional.
+		var held = try open.pop() otherwise continue 'tokens'
+		held.branches.push(Span.make(held.branchBegin, until: lineBegin))
+		held.branchBegin = after
+		held.commented = held.commented or commented
+		if tok.kind == TokenKind.hashEndif 'closes'
+			held.until = after
+			found.push(held)
+		end 'closes' else 'continues'
+			open.push(held)
+		end 'continues'
+	end 'tokens'
+	return found
+end 'conditionalsOf'
+
+// empties is whether edits take something out of conditional and leave none of its branches anything.
+function empties(text String, conditional Conditional, edits Edits) returns bool
+	if conditional.commented then return false
+	for edit in edits 'each'
+		if clearOf(edit, conditional: conditional) then continue 'each'
+		if not withinBranch(edit, conditional: conditional) then return false
+	end 'each'
+	var took = false
+	for branch in conditional.branches 'branches'
+		let before = text.sliceBytes(branch.begin, endPos: branch.until)
+		if before.trim().isEmpty() then continue 'branches'
+		var own = Edits.create(0)
+		for edit in edits 'edits'
+			if edit.begin >= branch.begin and edit.until <= branch.until and not clearOf(edit, conditional: conditional) 'held'
+				own.push(Edit.make(edit.begin - branch.begin, until: try edit.until - branch.begin otherwise panic("an edit ends before its branch"), replacement: edit.replacement.clone()))
+			end 'held'
+		end 'edits'
+		own.sortBy(function(a Edit, b Edit) gives table.countOrder(a.begin, b: b.begin))
+		if not applyEdits(before, edits: own).trim().isEmpty() then return false
+		took = true
+	end 'branches'
+	return took
+end 'empties'
+
+// clearOf is whether edit changes nothing of the lines of conditional.
+function clearOf(edit Edit, conditional Conditional) returns bool
+	return edit.until <= conditional.begin or edit.begin >= conditional.until
+end 'clearOf'
+
+function withinBranch(edit Edit, conditional Conditional) returns bool
+	for branch in conditional.branches 'branches'
+		if edit.begin >= branch.begin and edit.until <= branch.until then return true
+	end 'branches'
+	return false
+end 'withinBranch'
+
+// replacing is edits with those on the lines of conditional replaced, at the place of the first, by its deletion.
+function replacing(edits Edits, conditional Conditional) returns Edits
+	var out = Edits.create(0)
+	var deleted = false
+	for edit in edits 'edits'
+		if clearOf(edit, conditional: conditional) 'kept'
+			out.push(edit.clone())
+			continue 'edits'
+		end 'kept'
+		if not deleted then out.push(Edit.make(conditional.begin, until: conditional.until, replacement: ""))
+		deleted = true
+	end 'edits'
+	return out
+end 'replacing'

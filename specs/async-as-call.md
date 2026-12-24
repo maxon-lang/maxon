@@ -2229,7 +2229,7 @@ function main() returns ExitCode
 	try asked.add(4) otherwise ignore
 	let asking = async asked.handle.requestStop()
 	await asking
-	await async asked.wait()
+	await async asked.stop()
 	print("ended 4\n")
 	let parent = spawn Parent.create()
 	try parent.run(5) otherwise ignore

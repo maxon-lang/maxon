@@ -74,8 +74,8 @@ test 'the native run of a case with the directive is held to the chain before it
 	if crashed.outcome != TestOutcome.testFailed or not crashed.detail.contains("expected 2") then panic("deadlock claim: a deadlock that exits 1 passes or is not held to exit 2: {crashed.detail}")
 end 'the native run of a case with the directive is held to the chain before its exit code, and to exit 2 after it'
 
-// deadlockSource is a program in which main waits for a coroutine that waits for the end of a service that nothing shuts down.
-let deadlockSource = "typealias Tally = int(0 to 1000)\n\nservice Idle\n\tvar n as Tally\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'create'\n\n\texport function touch(mutates self)\n\t\tself.n = 1\n\tend 'touch'\nend 'Idle'\n\nfunction waitForTheService() returns Count\n\tlet idle = spawn Idle.create()\n\ttry idle.touch() otherwise panic(\"an open mailbox with room takes the send\")\n\tidle.wait()\n\treturn 0\nend 'waitForTheService'\n\nfunction main() returns ExitCode\n\tlet waiting = async waitForTheService()\n\tprint(\"waiting\\n\")\n\tlet index = await waiting\n\tprint(\"unreached \{index\}\\n\")\n\treturn 0\nend 'main'\n"
+// deadlockSource is a program in which main waits for a coroutine that waits for the end of a service that nothing stops.
+let deadlockSource = "typealias Tally = int(0 to 1000)\n\nservice Idle drains\n\tvar n as Tally\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'create'\n\n\texport function touch(mutates self)\n\t\tself.n = 1\n\tend 'touch'\nend 'Idle'\n\nfunction waitForTheService() returns Count\n\tlet idle = spawn Idle.create()\n\ttry idle.touch() otherwise panic(\"an open mailbox with room takes the send\")\n\tawait idle.stopped()\n\tidle.stop()\n\treturn 0\nend 'waitForTheService'\n\nfunction main() returns ExitCode\n\tlet waiting = async waitForTheService()\n\tprint(\"waiting\\n\")\n\tlet index = await waiting\n\tprint(\"unreached \{index\}\\n\")\n\treturn 0\nend 'main'\n"
 
 let deadlockPinnedSeed = "0123456789abcdef"
 

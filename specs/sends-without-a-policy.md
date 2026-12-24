@@ -47,7 +47,7 @@ end 'Route'
 export function logs(n Tag) returns Tag
 	let log = spawn Log.create()
 	try log.record(n) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return n
 end 'logs'
 
@@ -126,7 +126,7 @@ end 'Route'
 export function logs(n Tag) returns Tag
 	let log = spawn Log.create()
 	try log.record(n) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return n
 end 'logs'
 
@@ -208,7 +208,7 @@ export function logs(n Tag) returns Tag
 	let log = spawn Log.create()
 	try log.record(n) otherwise ignore
 	try log.note(n) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return n
 end 'logs'
 
@@ -276,7 +276,7 @@ export function logs(n Tag) returns Tag
 	let log = spawn Log.create()
 	try log.record(n) otherwise ignore
 	try log.note(n) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return n
 end 'logs'
 
@@ -343,7 +343,7 @@ end 'Route'
 export function logs(n Tag) returns Tag
 	let log = spawn Log.create()
 	try log.record(n) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return n
 end 'logs'
 
@@ -351,7 +351,7 @@ export function again(n Tag) returns Tag
 	let log = spawn Log.create()
 	try log.record(n) otherwise ignore
 	try log.record(n) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return n
 end 'again'
 
@@ -416,7 +416,7 @@ export function logs(n Tag) returns Tag
 	let log = spawn Log.create()
 	try log.record(n) otherwise ignore
 	try log.note(n) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return n
 end 'logs'
 
@@ -508,7 +508,7 @@ export function logs(n Tag) returns Tag
 	let log = spawn Log.create()
 	try log.record(n) otherwise ignore
 	try log.note(n) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return n
 end 'logs'
 
@@ -596,7 +596,7 @@ export function logs(n Tag) returns Tag
 	let log = spawn Log.create()
 	try log.record(n) otherwise ignore
 	try log.note(n) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return n
 end 'logs'
 
@@ -664,7 +664,7 @@ export function logs(n Tag) returns Tag
 	let log = spawn Log.create()
 	try log.record(n) otherwise ignore
 	try log.note(n) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return n
 end 'logs'
 
@@ -728,7 +728,7 @@ function logs(n Tag) returns Tag
 	let log = spawn Log.create()
 	try log.record(n) otherwise ignore
 	try log.note(n) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return n
 end 'logs'
 
@@ -747,7 +747,7 @@ end 'Desk'
 function main() returns ExitCode
 	let desk = spawn Desk.create()
 	print("{try await desk.handle(3) otherwise 0}\n")
-	desk.shutdown()
+	desk.stop()
 	Scheduler.quiesce()
 	return 0
 end 'main'

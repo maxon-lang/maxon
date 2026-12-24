@@ -96,6 +96,28 @@ function loadArrayOfUnreadLocal(mutates r table.CacheReader) returns Array with 
 	return a
 end 'loadArrayOfUnreadLocal'
 
+function storeEnded(mutates w table.CacheWriter, v Ended)
+	match v 'v'
+		dropped then w.word8(0 as Word64)
+		byCall(p0) then storeEndedByCall(w, p0: p0)
+	end 'v'
+end 'storeEnded'
+
+function storeEndedByCall(mutates w table.CacheWriter, p0 String)
+	w.word8(1 as Word64)
+	w.text(p0)
+end 'storeEndedByCall'
+
+function loadEnded(mutates r table.CacheReader) returns Ended
+	let tag = r.word8()
+	if tag == 0 then return Ended.dropped
+	if tag == 1 'byCall'
+		let theEnding = r.text()
+		return Ended.byCall(theEnding)
+	end 'byCall'
+	panic("cache: a stored Ended has no case {tag}")
+end 'loadEnded'
+
 function storeExportWord(mutates w table.CacheWriter, mutates held ast.HeldPlaces, v ExportWord)
 	ast.storePlace(w, held: held, v: v.begin as Count, field: "check.ExportWord.begin")
 	ast.storePlace(w, held: held, v: v.until as Count, field: "check.ExportWord.until")
@@ -203,6 +225,8 @@ function storeUnreadLocal(mutates w table.CacheWriter, mutates held ast.HeldPlac
 	w.flag(v.alone)
 	ast.storePlace(w, held: held, v: v.linesBegin as Count, field: "check.UnreadLocal.linesBegin")
 	ast.storePlace(w, held: held, v: v.linesUntil as Count, field: "check.UnreadLocal.linesUntil")
+	storeEnded(w, v: v.ended)
+	w.flag(v.element)
 end 'storeUnreadLocal'
 
 extension UnreadLocal
@@ -216,6 +240,8 @@ extension UnreadLocal
 		let theAlone = r.flag()
 		let theLinesBegin = try (r.word32() as ast.TextOffset) otherwise panic("cache: a stored ast.TextOffset is out of its range")
 		let theLinesUntil = try (r.word32() as ast.TextOffset) otherwise panic("cache: a stored ast.TextOffset is out of its range")
-		return UnreadLocal{name: theName, nameAt: theNameAt, statement: theStatement, releasesNothing: theReleasesNothing, bindBegin: theBindBegin, valueBegin: theValueBegin, alone: theAlone, linesBegin: theLinesBegin, linesUntil: theLinesUntil}
+		let theEnded = loadEnded(r)
+		let theElement = r.flag()
+		return UnreadLocal{name: theName, nameAt: theNameAt, statement: theStatement, releasesNothing: theReleasesNothing, bindBegin: theBindBegin, valueBegin: theValueBegin, alone: theAlone, linesBegin: theLinesBegin, linesUntil: theLinesUntil, ended: theEnded, element: theElement}
 	end 'cacheLoad'
 end 'UnreadLocal'
