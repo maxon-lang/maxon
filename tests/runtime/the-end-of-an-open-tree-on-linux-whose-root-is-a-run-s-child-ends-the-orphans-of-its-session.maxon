@@ -1,7 +1,8 @@
 // The tree of a run's child, ended by an open process of it, holds what the child left running on Linux: a process whose parent has
 // ended is the run's reaper's, and is of the tree where it is of the child's session. The child is a shell that leaves a process in the
 // background by a parent that ends at once, and starts another below a process that leads a session of its own, which ends as well:
-// that one is no more of the tree than the leader was, and runs on.
+// that one is no more of the tree than the leader was, and runs on. The shell becomes a member itself once it has waited for both of
+// those parents, so that the reaper has adopted what they left by the time all three members have come.
 // model-gap: files
 // with: runtime/members
 // with: runtime/runs
@@ -18,16 +19,20 @@ let leftLine = "left"
 
 let awayLine = "away"
 
-let script = "( \"$0\" await \"$1\" left & ) ; setsid sh -c '\"$0\" await \"$1\" away &' \"$0\" \"$1\"; exec sleep 600"
+let childLine = "child"
+
+let script = "( \"$0\" await \"$1\" left & ) ; setsid sh -c '\"$0\" await \"$1\" away &' \"$0\" \"$1\"; exec \"$0\" await \"$1\" child"
 
 function main() returns ExitCode
 	if servedAsMember() then return 0
 	let rendezvous = rendezvousOpen()
 	let run = scriptRun(script, port: portOfRendezvous(rendezvous), output: spawnOutputDiscard)
-	let one = memberMet(rendezvous, step: "the first process that the child left")
-	let other = memberMet(rendezvous, step: "the second process that the child left")
-	let left = memberThatSaid(leftLine, one: one, other: other)
-	let away = memberThatSaid(awayLine, one: one, other: other)
+	let first = memberMet(rendezvous, step: "the first of the run's processes")
+	let second = memberMet(rendezvous, step: "the second of the run's processes")
+	let third = memberMet(rendezvous, step: "the third of the run's processes")
+	let left = memberOfThree(leftLine, first: first, second: second, third: third)
+	let away = memberOfThree(awayLine, first: first, second: second, third: third)
+	let child = memberOfThree(childLine, first: first, second: second, third: third)
 	let wait = runWaitOf(run)
 	let childOpen = opened(wordAt(wait, offset: waitPidOffset))
 	let leftOpen = opened(memberPid(left))
@@ -45,7 +50,14 @@ function main() returns ExitCode
 	osProcessClose(childOpen)
 	memberLetGo(left)
 	memberLetGo(away)
+	memberLetGo(child)
 	subprocessReleaseHandle(run)
 	rendezvousClose(rendezvous)
 	return 0
 end 'main'
+
+// memberOfThree is the one of three members, which came in an order that nothing decides, that said a line.
+function memberOfThree(line String, first Count, second Count, third Count) returns Count
+	if streq(memberSaid(first), right: line) then return first
+	return memberThatSaid(line, one: second, other: third)
+end 'memberOfThree'
