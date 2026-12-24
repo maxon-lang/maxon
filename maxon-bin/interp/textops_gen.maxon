@@ -514,14 +514,163 @@ function strFindByteShort(text String, byte Byte, from Count) returns Count
 	return strFlagPlace(tail, flags: flags)
 end 'strFindByteShort'
 
-// strFindText is stringFind of a needle that is not one byte: the first byte of the needle is looked for a byte at a time, and
-// the rest of the needle is compared where it is found.
+// A last match is a first match with both byte sequences read backwards. No reversed string need exist.
+function strSearchByte(text String, at Count, reverse bool) returns Byte
+	if reverse then return text.byteAt(strSub(strSub(text.byteLength(), right: 1), right: at))
+	return text.byteAt(at)
+end 'strSearchByte'
+
+// strMaximalSuffix gives the start and period of the greatest suffix in one of the two byte orders.
+// cut and rival agree for matched bytes. Each comparison rules out a run of starts or extends that agreement.
+function strMaximalSuffix(needle String, reverse bool, descending bool, mutates period Count) returns Count
+	var cut = 0 as Count
+	var rival = 1 as Count
+	var matched = 0 as Count
+	period = 1
+	while strAdd(rival, right: matched) < needle.byteLength() 'suffixes'
+		let a = strSearchByte(needle, at: strAdd(cut, right: matched), reverse: reverse)
+		let b = strSearchByte(needle, at: strAdd(rival, right: matched), reverse: reverse)
+		if a == b 'equal'
+			matched = strAdd(matched, right: 1)
+			if matched == period 'repeat'
+				rival = strAdd(rival, right: period)
+				matched = 0
+			end 'repeat'
+		end 'equal' else if (a < b) != descending 'greater'
+			cut = rival
+			rival = strAdd(rival, right: 1)
+			matched = 0
+			period = 1
+		end 'greater' else 'less'
+			rival = strAdd(strAdd(rival, right: matched), right: 1)
+			matched = 0
+			period = strSub(rival, right: cut)
+		end 'less'
+	end 'suffixes'
+	return cut
+end 'strMaximalSuffix'
+
+// Crochemore and Perrin's Two-Way search. The later of the two maximal suffixes starts at a critical cut.
+// A mismatch in the right part rules out as many starts as the bytes examined there. Once the whole right
+// part matches, even a mismatch on the left allows a shift by the period, keeping the overlap for the next try.
+function strTwoWay(text String, needle String, from Count, reverse bool) returns Count
+	let length = needle.byteLength()
+	let last = strSub(text.byteLength(), right: length)
+	var period = 1 as Count
+	var otherPeriod = 1 as Count
+	var cut = strMaximalSuffix(needle, reverse: reverse, descending: false, period: period)
+	let other = strMaximalSuffix(needle, reverse: reverse, descending: true, period: otherPeriod)
+	if other > cut 'later'
+		cut = other
+		period = otherPeriod
+	end 'later'
+	// A period of the suffix extends to the whole needle exactly when the left part agrees at that shift.
+	// Otherwise the local period exceeds both the left part less one and the right part, and no overlap is assumed.
+	var overlap = strSub(length, right: period)
+	for i in 0 upto cut 'prefix'
+		if strSearchByte(needle, at: i, reverse: reverse) != strSearchByte(needle, at: strAdd(i, right: period), reverse: reverse) 'different'
+			let rightShift = strAdd(strSub(length, right: cut), right: 1)
+			period = cut if cut > rightShift else rightShift
+			overlap = 0
+			break 'prefix'
+		end 'different'
+	end 'prefix'
+	var at = from
+	var known = 0 as Count
+	while at <= last 'windows'
+		var i = cut if cut > known else known
+		while i < length 'right'
+			if strSearchByte(needle, at: i, reverse: reverse) != strSearchByte(text, at: strAdd(at, right: i), reverse: reverse) then break 'right'
+			i = strAdd(i, right: 1)
+		end 'right'
+		if i < length 'mismatch'
+			at = strAdd(at, right: strAdd(strSub(i, right: cut), right: 1))
+			known = 0
+			continue 'windows'
+		end 'mismatch'
+		i = cut
+		while i > known 'left'
+			let prev = i - 1
+			if strSearchByte(needle, at: prev, reverse: reverse) != strSearchByte(text, at: strAdd(at, right: prev), reverse: reverse) then break 'left'
+			i = prev
+		end 'left'
+		if i <= known then return strAdd(strSub(last, right: at) if reverse else at, right: 1)
+		at = strAdd(at, right: period)
+		known = overlap
+	end 'windows'
+	return 0
+end 'strTwoWay'
+
+// strShortNeedle bounds the work per position of the simple searches, in bytes.
+let strShortNeedle = 32 as Count
+
+// Like Go's internal/stringslite.Index, try likely starts before preparing a search. A fixed limit on failed
+// comparisons bounds the bytes read by those tries even for a long needle. Two-Way bounds the remaining work
+// even on repetitive inputs where a rolling hash could keep colliding.
+let strFalseStarts = 4 as Count
+
+// strFindLong checks the first byte as it advances. Only a candidate whose last byte agrees too needs a comparison.
+// A long needle leaves at least a word to read. A word without the first byte rules out eight starts at once.
+function strFindLong(text String, needle String, from Count) returns Count
+	let last = strSub(text.byteLength(), right: needle.byteLength())
+	let tail = strSub(needle.byteLength(), right: 1)
+	let firstByte = needle.byteAt(0)
+	let lastByte = needle.byteAt(tail)
+	let pattern = (firstByte as Word64) * strLowBits
+	var at = from
+	var failed = 0 as Count
+	while at <= last 'scan'
+		let head = try text.readWord64(at) otherwise panic("a long needle starts past the last word")
+		if strZeroBytes(head xor pattern) == 0 'skip'
+			at = strAdd(at, right: strWordBytes)
+			continue 'scan'
+		end 'skip'
+		if text.byteAt(at) == firstByte and text.byteAt(strAdd(at, right: tail)) == lastByte 'candidate'
+			if strMatchesAt(text, at: at, needle: needle) then return strAdd(at, right: 1)
+			failed = strAdd(failed, right: 1)
+			if failed == strFalseStarts and at < last then return strTwoWay(text, needle: needle, from: at + 1, reverse: false)
+		end 'candidate'
+		at = strAdd(at, right: 1)
+	end 'scan'
+	return 0
+end 'strFindLong'
+
+// strFindLongLast walks the ends of the windows, counting from the other end only when it switches to Two-Way.
+// Skip a word only where it has no last byte. The highest flag of strZeroBytes alone could be a false hit.
+function strFindLongLast(text String, needle String) returns Count
+	let size = text.byteLength()
+	let length = needle.byteLength()
+	let firstByte = needle.byteAt(0)
+	let lastByte = needle.byteAt(strSub(length, right: 1))
+	let pattern = (lastByte as Word64) * strLowBits
+	var past = size
+	var failed = 0 as Count
+	while past >= length and past >= strWordBytes 'scan'
+		let endWord = try text.readWord64(past - strWordBytes) otherwise panic("a long needle ends past the text")
+		if strZeroBytes(endWord xor pattern) == 0 'skip'
+			past = past - strWordBytes
+			continue 'scan'
+		end 'skip'
+		let endByte = past - 1
+		if text.byteAt(endByte) == lastByte and text.byteAt(past - length) == firstByte 'candidate'
+			let at = past - length
+			if strMatchesAt(text, at: at, needle: needle) then return strAdd(at, right: 1)
+			failed = strAdd(failed, right: 1)
+			if failed == strFalseStarts and at > 0 then return strTwoWay(text, needle: needle, from: strSub(size, right: endByte), reverse: true)
+		end 'candidate'
+		past = endByte
+	end 'scan'
+	return 0
+end 'strFindLongLast'
+
+// strFindText is stringFind of a needle that is not one byte. For a short needle compare at each first-byte match.
 function strFindText(text String, needle String, from Count) returns Count
 	let size = text.byteLength()
 	let length = needle.byteLength()
 	if from > size then return 0
 	if length == 0 then return strAdd(from, right: 1)
 	if length > size - from then return 0
+	if length > strShortNeedle then return strFindLong(text, needle: needle, from: from)
 	let firstByte = needle.byteAt(0)
 	if length > size then return 0
 	let last = size - length
@@ -563,6 +712,11 @@ function stringFindLast(text String, needle String) returns Count
 	let length = needle.byteLength()
 	if length == 0 then return strAdd(size, right: 1)
 	if length > size then return 0
+	if length > strShortNeedle 'long'
+		sanitizeText("rt.stringFindLast", text: text)
+		sanitizeText("rt.stringFindLast", text: needle)
+		return strFindLongLast(text, needle: needle)
+	end 'long'
 	var candidates = (size - length + 1) as Count
 	while candidates > 0 'scan'
 		let at = candidates - 1

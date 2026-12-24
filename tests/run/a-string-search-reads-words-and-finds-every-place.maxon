@@ -2,7 +2,7 @@
 // runtime/textops.maxon) reads the text a vector of 16 bytes at a time in a program that runs natively and a word at a time in
 // the interpreter, once 16 bytes are left to search, takes the last vector or word of the text over again for the bytes past
 // the last whole one, and the word search finds the byte by a trick that flags, above a byte of 0, a byte of 1 as well; a
-// needle of several bytes is searched byte by byte. Every case here is held to a search that compares byte by
+// needle of several bytes may have many false starts from either end. Every case here is held to a search that compares byte by
 // byte, or to the place a text was made to have the needle at: a hit at each place of texts of 0 to 40 bytes whose other
 // bytes differ from it by 1 or 3, are 0 or 1, or are 0x7F and 0, a second hit after it, no hit; needles of 2 to 12 bytes at
 // each place with their first byte before them and after; every needle of 1 to 4 bytes over two letters in texts that mix
@@ -88,20 +88,25 @@ function matchesAt(text String, at Count, needle String) returns bool
 	return true
 end 'matchesAt'
 
-// byByte is the place, plus 1, of the first occurrence of needle in text, or 0, found a byte at a time.
-function byByte(text String, needle String) returns Count
+// byByte is the place, plus 1, of the first or last occurrence of needle in text, or 0, found a byte at a time.
+function byByte(text String, needle String, last bool = false) returns Count
 	let size = text.byteLength()
 	let length = needle.byteLength()
 	if length > size then return 0
 	let places = plus(minus(size, right: length), right: 1)
-	for at in 0 upto places 'places'
+	for i in 0 upto places 'places'
+		let at = minus(size - length, right: i) if last else i
 		if matchesAt(text, at: at, needle: needle) then return plus(at, right: 1)
 	end 'places'
 	return 0
 end 'byByte'
 
-// bySearch is the same by findFirst.
-function bySearch(text String, needle String) returns Count
+// bySearch is the same by findFirst and findLast.
+function bySearch(text String, needle String, last bool = false) returns Count
+	if last 'back'
+		let found = try text.findLast(needle) otherwise return 0
+		return plus(found.bytePos(), right: 1)
+	end 'back'
 	let index = try text.findFirst(needle) otherwise return 0
 	return plus(index.bytePos(), right: 1)
 end 'bySearch'
@@ -276,6 +281,33 @@ function large(mutates t Tally)
 	end 'sizes'
 end 'large'
 
+function bothEnds(mutates t Tally, text String, needle String)
+	agree(t, text: text, needle: needle, place: byByte(text, needle: needle))
+	t.check(bySearch(text, needle: needle, last: true) == byByte(text, needle: needle, last: true))
+end 'bothEnds'
+
+function falseStarts(mutates t Tally)
+	bothEnds(t, text: "", needle: "")
+	bothEnds(t, text: "é", needle: "éé")
+	for seed in 1 to 8 'seeds'
+		let text = letters(512, seed: seed)
+		for size in [0 as Count, 1, 16, 32, 33, 64, 65, 127, 192] 'sizes'
+			let needle = letters(size, seed: plus(seed, right: 8))
+			bothEnds(t, text: text, needle: needle)
+			bothEnds(t, text: "{text}{needle}{text}", needle: needle)
+		end 'sizes'
+	end 'seeds'
+	// Long runs at both ends make each search pass many false starts before it reaches the overlapping hits.
+	let run = repeated("a", count: 320)
+	let half = repeated("a", count: 80)
+	for needle in ["{half}{half}b", "{half}b{half}", repeated("aabaa", count: 32), "{half}é{half}"] 'needles'
+		bothEnds(t, text: run, needle: needle)
+		let text = "{run}{needle}{needle}{run}"
+		bothEnds(t, text: text, needle: needle)
+		t.check(text.replace(needle, with: "#") == replacedByByte(text, old: needle, by: "#"))
+	end 'needles'
+end 'falseStarts'
+
 function main() returns ExitCode
 	var t = Tally.new()
 	fillers(t)
@@ -284,8 +316,9 @@ function main() returns ExitCode
 	highs(t)
 	replaced(t)
 	large(t)
+	falseStarts(t)
 	print("{t.cases} {t.wrong}\n")
 	return 0
 end 'main'
 
-//> 50936 0
+//> 51402 0
