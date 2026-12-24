@@ -1516,6 +1516,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 16:28:47 | aed84bd2 | A child's refused pipe, its refused end, its file limit and its first argument are as Go has them | 426544 | 8202 | 8277 | 8241 | 20094372 | 1638.1 | 1727.7 | eric-pc x64-windows | C2 +11.2% since 3148dadd, Cached +33.9% since cf5def37, Lint +13.1% since f6d02133 | 5760 | 96543 | 1.7 | 1.5 | 1.0 | 20622 | — | 202317347140 (index 94.454792, per 1000 lines) |
 | 2026-12-24 16:30:27 | 40c4c4f7 | interp: a reply's cell outlives the drop of its sender's promise | 426543 | 8327 | 8418 | 8307 | 20094372 | 1637.5 | 1728.5 | eric-pc x64-windows | C2 +12.1% since 3148dadd, Cached +33.9% since cf5def37, Lint +12.5% since f6d02133 | 5760 | 96543 | 0.8 | 1.7 | 1.2 | 20496 | — | 202347200285 (index 94.630033, aed84bd2) |
 | 2026-12-24 16:38:39 | 11fdd9c4 | Two specs of a child on Linux say how it ends, and start the program that they name | 426543 | 8235 | 8260 | 8287 | 20094372 | 1638.8 | 1728.7 | eric-pc x64-windows | C2 +11.8% since 3148dadd, Cached +33.7% since cf5def37, Lint +13.4% since f6d02133 | 5751 | 96543 | 1.9 | 0.4 | 1.0 | 20669 | — | 202375118097 (index 94.659816, 40c4c4f7) |
+| 2026-12-24 16:41:26 | 0b871f56 | fuzz: drop replies before their service has given them | 426564 | 8294 | 8349 | 8551 | 20095908 | 1636.2 | 1728.5 | eric-pc x64-windows | C2 +15.4% since 3148dadd, Cached +34.5% since cf5def37, Lint +14.1% since f6d02133 | 5788 | 96543 | 2.6 | 0.8 | 1.2 | 20793 | — | 202374816951 (index 94.672160, 11fdd9c4) |
 
 ## Accepted rises
 
@@ -2191,6 +2192,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 16:28:47 | aed84bd2 | eric-pc x64-windows | 6 | 77506229 | 11088.6 | 13640 | 1094.6 | 1.999 | 2.15 | 1.85 | — | 54022919 | 2.000 |
 | 2026-12-24 16:30:27 | 40c4c4f7 | eric-pc x64-windows | 6 | 77506229 | 11088.6 | 13828 | 1094.9 | 1.999 | 1.83 | 1.78 | — | 54022919 | 2.000 |
 | 2026-12-24 16:38:39 | 11fdd9c4 | eric-pc x64-windows | 6 | 77506229 | 11088.6 | 13453 | 1100.2 | 1.999 | 2.09 | 1.82 | — | 54022919 | 2.000 |
+| 2026-12-24 16:41:26 | 0b871f56 | eric-pc x64-windows | 6 | 77506229 | 11088.6 | 13328 | 1092.7 | 1.999 | 2.24 | 1.85 | — | 54022919 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
