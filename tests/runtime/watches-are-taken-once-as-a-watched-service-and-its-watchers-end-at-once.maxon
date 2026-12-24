@@ -1,0 +1,139 @@
+// A service ends as the services that watch its stop end, and as a watch of it is cancelled: each watch is taken once, by the end of
+// the watched service, the end of the one it tells or its cancel. Two watchers watch a third service and each other, and one that
+// stays. The three are held in a message each, their stops asked behind it, and let go together, so their ends run beside each
+// other. A watch taken twice frees its record twice, one missed by every end stays on the list of the service that stays, and a
+// watcher told twice of one end panics.
+//
+// with: runtime/calls
+// with: runtime/watches
+//> 200 rounds: no watcher was told twice, and no watch was left
+
+let rounds = 200
+
+export typealias Told = int(0 to 3)
+
+// The words of a round: what each of its three services sets once it is held, and what lets them go.
+let watchedHeldOffset = 0 as Count
+
+let firstHeldOffset = 8 as Count
+
+let secondHeldOffset = 16 as Count
+
+// The word that lets the watched service go, and the one that lets the watchers go.
+let watchedGoesOffset = 24 as Count
+
+let watchersGoOffset = 32 as Count
+
+let roundBytes = 40 as Count
+
+// A round lets the watched service go first, the watchers first, or all three together, in turn.
+let orders = 3
+
+service Watched has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function record() returns Count
+		return runningService()
+	end 'record'
+
+	export function hold(held Count, goes Count)
+		inCallUntilSet(held, goes: goes)
+	end 'hold'
+end 'Watched'
+
+service Watcher has stopPolicy Drain
+	var sawThird as bool
+	var sawPeer as bool
+
+	static function create() returns Self
+		return Self{sawThird: false, sawPeer: false}
+	end 'create'
+
+	export function watch(third Watched.handle, peer Watcher.handle, stays Watched.handle) returns Told
+		third.notifyStopped(self.handle.post(Watcher.Message.thirdEnded))
+		peer.notifyStopped(self.handle.post(Watcher.Message.peerEnded))
+		stays.notifyStopped(self.handle.post(Watcher.Message.stayingEnded))
+		return 3
+	end 'watch'
+
+	export function thirdEnded(mutates self)
+		if self.sawThird then panic("a watcher was told twice of one end")
+		self.sawThird = true
+	end 'thirdEnded'
+
+	export function peerEnded(mutates self)
+		if self.sawPeer then panic("a watcher was told twice of one end")
+		self.sawPeer = true
+	end 'peerEnded'
+
+	export function stayingEnded()
+		panic("a watcher was told of the end of a service that runs")
+	end 'stayingEnded'
+
+	export function hold(held Count, goes Count)
+		inCallUntilSet(held, goes: goes)
+	end 'hold'
+end 'Watcher'
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let stays = spawn Watched.create()
+	let staysAt = try await stays.record() otherwise panic("a running service answers")
+	for round in 0 upto rounds 'rounds'
+		let words = alloc(roundBytes)
+		__Raw.storeWord(words, offset: watchedHeldOffset, value: unset)
+		__Raw.storeWord(words, offset: firstHeldOffset, value: unset)
+		__Raw.storeWord(words, offset: secondHeldOffset, value: unset)
+		__Raw.storeWord(words, offset: watchedGoesOffset, value: unset)
+		__Raw.storeWord(words, offset: watchersGoOffset, value: unset)
+		let watched = spawn Watched.create()
+		let first = spawn Watcher.create()
+		let second = spawn Watcher.create()
+		_ = try await first.watch(watched.handle, peer: second.handle, stays: stays.handle) otherwise panic("a running service answers")
+		_ = try await second.watch(watched.handle, peer: first.handle, stays: stays.handle) otherwise panic("a running service answers")
+		let watchedGoes = __Raw.wrappingAdd(words, right: watchedGoesOffset)
+		let watchersGo = __Raw.wrappingAdd(words, right: watchersGoOffset)
+		let watchedHeld = __Raw.wrappingAdd(words, right: watchedHeldOffset)
+		let firstHeld = __Raw.wrappingAdd(words, right: firstHeldOffset)
+		let secondHeld = __Raw.wrappingAdd(words, right: secondHeldOffset)
+		try watched.hold(watchedHeld, goes: watchedGoes) otherwise panic("a running service takes the send")
+		try first.hold(firstHeld, goes: watchersGo) otherwise panic("a running service takes the send")
+		try second.hold(secondHeld, goes: watchersGo) otherwise panic("a running service takes the send")
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: watchedHeld)
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: firstHeld)
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: secondHeld)
+		let watchedEnded = watched.stopped()
+		let firstEnded = first.stopped()
+		let secondEnded = second.stopped()
+		let cancelled = watched.stopped()
+		watched.handle.requestStop()
+		first.handle.requestStop()
+		second.handle.requestStop()
+		if round mod orders == 0 then letGo(watchedGoes)
+		if round mod orders == 1 then letGo(watchersGo)
+		letGo(watchedGoes)
+		letGo(watchersGo)
+		cancelled.cancel()
+		await watchedEnded
+		await firstEnded
+		await secondEnded
+		watched.stop()
+		first.stop()
+		second.stop()
+		free(words)
+	end 'rounds'
+	if __Raw.loadAcquire(staysAt, offset: serviceWatchesOffset) != noWatch then panic("a watch of an ended watcher was left")
+	stays.stop()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	print("{rounds} rounds: no watcher was told twice, and no watch was left\n")
+	return 0
+end 'main'
+
+function letGo(goes Count)
+	__Raw.storeRelease(goes, offset: 0, value: set)
+	testStateChanged(schedulerOfThread())
+end 'letGo'
+
+// unsupported-targets: wasm32-wasi

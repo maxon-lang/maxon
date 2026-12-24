@@ -49,6 +49,7 @@ sender reads the record and compares the generation in runtime code with no park
 | `serviceHandledOffset` | How many of its messages have started |
 | `serviceReleaseAtOffset`, `serviceMutedOffset`, `serviceWaitOffset`, `serviceLinkOffset`, `serviceMarkOffset`, `serviceOnOffset`, `serviceMostOffset` | Slowed senders and muting (below) |
 | `serviceArmedOffset`, `servicePostedOffset`, `serviceSpareOffset` | Posted messages (below) |
+| `serviceWatchesOffset`, `serviceWatchLockOffset` | The watches of the service's stop that nothing has taken, and their lock (below) |
 | `serviceChildrenOffset`, `serviceParentOffset` | Completion: the services this one ended as their owner that have not completed |
 | `servicePendingOffset` | The pending words of the kinds of a coalescing policy |
 
@@ -56,6 +57,12 @@ A service **completes** once it has ended itself and every service it ended as t
 generation steps, the watches of its stop are given and its parent's count steps down. An owner's `stop()`, `stopped()` and
 `notifyStopped` come only after that. The record goes back to the table once it has completed and its last drop, which is
 always a behaviour thunk's in compiled code that knows the state's type, has run.
+
+A **watch** of a stop is on the list of the service it watches until one taker takes it off under that service's watches'
+lock: the service's completion, which gives its watches in the order they were made; the cancel of a `stopped()` promise; or,
+for a `notifyStopped` watch, the end of the service it tells, whose armed list holds its record ("Posted messages"). So an end
+and a cancel look at their own watches alone. The lock of an armed list is taken before the lock of a service's watches, and
+no lock is taken under the latter.
 
 An owner's end makes the service whose code runs it the parent (`serviceAdopt`). The child may end itself at the same moment,
 and the word that holds its parent is, once it has completed, the link of the table's free lists. So the adoption first counts

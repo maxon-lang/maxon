@@ -1,0 +1,87 @@
+// Timers armed and cancelled with no park between leave at most a few dead entries on their processor's heap, and never more than a
+// quarter of it: an arm that puts an entry on a heap first takes the dead off its head and tail (Go's cleanHead, in maybeAdd), and
+// scans it for them where they are more than a quarter of it (Go's check's force), which a loop that never parks reaches through no
+// search for work. No stop lands in the loops (testHoldNoPreempt), so every arm of them is on the heap of one processor.
+//
+// with: runtime/handservices
+//> armed and cancelled alone: the heap keeps a few
+//> behind a timer due earlier: the heap keeps a few
+//> behind many timers due earlier: the dead are a few
+//> each before a later one that stays: the dead are at most a quarter of the heap
+//> armed after every one of those was cancelled: the heap keeps a few
+
+let loops = 1000 as Count
+
+// fewEntries is the most a heap holds beyond nothing, the live timers of a phase among them.
+let fewEntries = 3 as Count
+
+let soonMs = 60000 as Count
+
+let laterMs = 7200000 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testHoldNoPreempt)
+	let proc = runningProc(__Raw.threadContext())
+	let svc = newHandService()
+	for _ in 0 upto loops 'alone'
+		timerCancel(armed(svc, ms: HourMs))
+	end 'alone'
+	requireFew(proc, phase: "armed and cancelled alone")
+	let soon = armed(svc, ms: soonMs)
+	for _ in 0 upto loops 'behind'
+		timerCancel(armed(svc, ms: HourMs))
+	end 'behind'
+	requireFew(proc, phase: "behind a timer due earlier")
+	let kept = alloc(loops * wordBytes)
+	for i in 0 upto loops 'many'
+		__Raw.storeWord(kept, offset: i * wordBytes, value: armed(svc, ms: soonMs))
+	end 'many'
+	for _ in 0 upto loops 'among'
+		timerCancel(armed(svc, ms: HourMs))
+	end 'among'
+	// Far under a quarter of the heap, which the live ones make large: the tail alone is what keeps them off.
+	let among = __Raw.loadWord(proc, offset: procTimerZombiesOffset)
+	if among > fewEntries then panic("behind many timers due earlier: {among} dead of {__Raw.loadWord(proc, offset: procTimerCountOffset)} on the heap")
+	print("behind many timers due earlier: the dead are a few\n")
+	for i in 0 upto loops 'many'
+		timerCancel(__Raw.loadWord(kept, offset: i * wordBytes))
+	end 'many'
+	for i in 0 upto loops 'between'
+		let first = armed(svc, ms: HourMs)
+		__Raw.storeWord(kept, offset: i * wordBytes, value: armed(svc, ms: laterMs))
+		timerCancel(first)
+	end 'between'
+	let count = __Raw.loadWord(proc, offset: procTimerCountOffset)
+	let dead = __Raw.loadWord(proc, offset: procTimerZombiesOffset)
+	// The last cancel comes after the last arm, which alone cleans.
+	if dead > __Raw.wrappingAdd(count shr 2, right: 1) then panic("each before a later one that stays: {dead} dead of {count} on the heap")
+	print("each before a later one that stays: the dead are at most a quarter of the heap\n")
+	for i in 0 upto loops 'cancels'
+		timerCancel(__Raw.loadWord(kept, offset: i * wordBytes))
+	end 'cancels'
+	timerCancel(armed(svc, ms: HourMs))
+	requireFew(proc, phase: "armed after every one of those was cancelled")
+	timerCancel(soon)
+	free(kept)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function armed(svc Count, ms Count) returns Count
+	return handTimer(svc, code: __Raw.codeAddress("hears"), ms: ms)
+end 'armed'
+
+// hears is each timer's message, which its cancel queues, to be dropped.
+function hears(record Count) returns Count
+	if handTimerStarts(record) then panic("a cancelled timer's message ran")
+	handEnds(record)
+	return 0
+end 'hears'
+
+function requireFew(proc Count, phase String)
+	let count = __Raw.loadWord(proc, offset: procTimerCountOffset)
+	if count > fewEntries then panic("{phase}: {count} entries on the heap, {__Raw.loadWord(proc, offset: procTimerZombiesOffset)} of them dead")
+	print("{phase}: the heap keeps a few\n")
+end 'requireFew'
+
+// unsupported-targets: wasm32-wasi

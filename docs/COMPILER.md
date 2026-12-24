@@ -6436,7 +6436,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   | join | what the coroutine or the chunk did | the await, take or drop of the promise; the end of the loop | the exchange of the promise's waiter; the job's count of its parts |
   | message | a send, a spawn's factory, a stop's last behaviour; the making of a posted message and each arm of its timer, socket or watch, a `reset` too | the start of the message, and a shedding policy's view of the queue | the exchange of the service's tail and the link behind it; the timers' lock |
   | turn | the end of a message, a factory or a finish | the start of the service's next | the release's link or tail |
-  | end of a service | its last behaviour, and the end of each service it ended as an owner | the await of `stopped()` and of an owner's `stop()`, a `notifyStopped` message, one asked for after the end too | the step of the handle's generation; the watchers' lock |
+  | end of a service | its last behaviour, and the end of each service it ended as an owner | the await of `stopped()` and of an owner's `stop()`, a `notifyStopped` message, one asked for after the end too | the step of the handle's generation; the lock of the service's watches |
   | reply | the answer, deferred or not, or the drop of an unanswered `Reply` | the await of the reply | the exchange of the cell's waiter |
   | pending message | the send that puts a message in its kind's pending word | the message's behaviour, or the send whose message replaces it | the exchange of the word |
   | stop asked | an owner's `stop()`, a `requestStop()`, a one-shot | an `isStopRequested()` that says true | the service's gate |

@@ -1,0 +1,89 @@
+// A service's end looks at the watches of its own stop and at those it is told by, and the cancel of a watch at that one, however many
+// watches others hold. The runtime adds each watch that an end or a cancel looks at to a count the test gives it
+// (schedWatchStepsOffset).
+//
+// with: runtime/handservices
+//> 100 cancels looked at 100 watches
+//> 100 ends of watched services looked at 100 watches
+//> 100 ends of watching services looked at 200 watches
+
+let heldWatches = 1000
+
+let rounds = 100
+
+// Each service here is asked to stop and awaited before its owner stops it, so that the owner's stop finds it ended and watches
+// nothing that an end would look at.
+service Watched has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+	export function work()
+	end 'work'
+end 'Watched'
+
+service Watcher has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function watch(other Watched.handle)
+		other.notifyStopped(self.handle.post(Watcher.Message.told))
+	end 'watch'
+	export function told()
+	end 'told'
+end 'Watcher'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	let idle = newHandService()
+	let cells = alloc(heldWatches * wordBytes)
+	for i in 0 upto heldWatches 'held'
+		__Raw.storeWord(cells, offset: i * wordBytes, value: serviceStopped(handleOf(idle)))
+	end 'held'
+	let looked = alloc(wordBytes)
+	__Raw.storeRelease(looked, offset: 0, value: 0)
+	__Raw.storeRelease(scheduler, offset: schedWatchStepsOffset, value: looked)
+	for i in 0 upto rounds 'cancels'
+		cancelWatch(__Raw.loadWord(cells, offset: i * wordBytes))
+	end 'cancels'
+	print("{rounds} cancels looked at {taken(looked)} watches\n")
+	for _ in 0 upto rounds 'watched'
+		let watched = spawn Watched.create()
+		let done = watched.stopped()
+		watched.handle.requestStop()
+		await done
+		watched.stop()
+	end 'watched'
+	print("{rounds} ends of watched services looked at {taken(looked)} watches\n")
+	let kept = spawn Watched.create()
+	for _ in 0 upto rounds 'watching'
+		let watcher = spawn Watcher.create()
+		try watcher.watch(kept.handle) otherwise panic("a running service takes the send")
+		let ended = watcher.stopped()
+		watcher.handle.requestStop()
+		await ended
+		watcher.stop()
+	end 'watching'
+	print("{rounds} ends of watching services looked at {taken(looked)} watches\n")
+	__Raw.storeRelease(scheduler, offset: schedWatchStepsOffset, value: 0)
+	for i in rounds upto heldWatches 'rest'
+		cancelWatch(__Raw.loadWord(cells, offset: i * wordBytes))
+	end 'rest'
+	kept.stop()
+	free(cells)
+	free(looked)
+	return 0
+end 'main'
+
+// cancelWatch cancels a watch, and takes its cell back.
+function cancelWatch(cell Count)
+	unwatch(cell)
+	_ = greenAwait(cell)
+end 'cancelWatch'
+
+// taken is the count since it was last taken.
+function taken(looked Count) returns Count
+	return __Raw.atomicExchange(looked, offset: 0, value: 0)
+end 'taken'
+
+// unsupported-targets: wasm32-wasi

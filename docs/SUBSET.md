@@ -4641,9 +4641,9 @@ maxon's surface, on the records of the service table, behaviours and green threa
   **A task watches a stop** with `let done = h.stopped()`, a promise of no value that the service's completion gives: once
   its mailbox is closed, its last message has ended, whichever stop closed it, and every service it ended as their owner has
   completed (`await done`). A watch of a service that has ended already completes at once, and its cancel or
-  drop takes it off without waiting. A message never awaits one (`E3221`), as it never awaits a reply. A watch is an entry of
-  the scheduler's list (`schedWatchersOffset`, "Watching a stop" in `runtime/service.maxon`), so a service nobody watches holds
-  nothing for it, and the end of a service reads the list's one word to find nobody watches.
+  drop takes it off without waiting. A message never awaits one (`E3221`), as it never awaits a reply. A watch is on the list
+  of the service it watches (`serviceWatchesOffset`, "Watching a stop" in `runtime/service.maxon`), so the end of a service
+  looks at its own watches alone, a cancel at its one, and a service nobody watches ends having read one word to find so.
   **A posted message** is a message the runtime posts to a service, which no sender awaits: `h.post(m)` makes one, the
   library's `PostedMessage` (`stdlib/services/Posted.maxon`), of `m`, a value of the service's own message union that may carry
   a key (`E3954`), of a kind whose handler returns and throws nothing, since nobody awaits it (`E3955`), and takes nothing that cannot be dropped at the
@@ -4664,9 +4664,10 @@ maxon's surface, on the records of the service table, behaviours and green threa
   kind that the handler of a posted kind sends names a policy (`E3957`, "Fed from outside" under "Backlog policies").
   **A service watches a stop** with `child.notifyStopped(self.handle.post(Sup.Message.childStopped(id)))`: the runtime posts
   the message to its service once the service of `child` has ended, as it would complete a watch, and at once where it has
-  ended already. The watch is an entry of the scheduler's list whose cell is the record, so it is not live: the watched
-  service keeps the program alive, not the watch; and a watcher that ends first is told nothing, its watch dropped on it. A
-  message posted to a service that has ended, by an arm or a watch made after its end, is dropped too, never handled, so
+  ended already. The watch is on the watched service's list and, as an arm is, on the armed list of the service it tells. It is
+  not live: the watched service keeps the program alive, not the watch; and a watcher that ends first is told nothing, its watch
+  taken off and dropped on it. A message posted to a service that has ended, by an arm or a watch made after its end, is
+  dropped too, never handled, so
   nothing runs on an ended service's state, which may be gone. The interpreter runs posted messages, timers and tickers as the runtime does, on its simulated clock (`maxon-bin/interp/posted.maxon`): a
   record is a behaviour that no send queued, a timer a row that holds the record it is armed with or the one of its fire queued and not started,
   and the clock moves to the earliest armed timer when nothing can run; a socket's readiness queues its arm's record as a

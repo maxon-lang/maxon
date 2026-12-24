@@ -244,6 +244,7 @@ function initServiceRecord(svc Count, state Count, pending Count, name Count)
 	__Raw.storeWord(svc, offset: serviceLinkOffset, value: noSender)
 	__Raw.storeWord(svc, offset: serviceWaitOffset, value: waitNone)
 	__Raw.storeWord(svc, offset: serviceArmedOffset, value: 0)
+	__Raw.storeWord(svc, offset: serviceWatchesOffset, value: noWatch)
 	__Raw.storeWord(svc, offset: servicePostedOffset, value: 0)
 	__Raw.storeWord(svc, offset: serviceMarkOffset, value: 0)
 	__Raw.storeWord(svc, offset: serviceOnOffset, value: noService)
@@ -886,54 +887,74 @@ end 'serviceSelfHandle'
 
 // Watching a stop (docs/SUBSET.md, "Stops"): `h.stopped()` is a promise of no value that the completion of the service gives: once
 // its mailbox is closed, its last message has ended and every service it ended as their owner has completed
-// (servicetable.maxon). Its cell is a reply's that names the service in its greenServiceOffset, which a reply's never does,
-// and an entry of the scheduler's list of watchers (schedWatchersOffset), under the scheduler's lock, holds it, so a service
-// nobody watches holds nothing for it, and a completion reads one word, the list's head, to find that nobody does. The
-// completion gives the cells of its entries (giveEndWatches); a watch registers before it reads whether its service's
-// generation has stepped, and a completion steps it before it takes the entries (registerWatch), so one of the two gives it.
-// The cancel of a watch's promise takes its entry off and gives its cell, so a drop of a watch that was never given does not
-// wait.
-let watchServiceOffset = 0 as Count
-
-let watchCellOffset = 8 as Count
-
-let watchNextOffset = 16 as Count
-
-let watchBytes = 24 as Count
-
+// (servicetable.maxon). Its cell is a reply's that names the service in its greenServiceOffset, which a reply's never does.
+// `h.notifyStopped` posts a message at that point instead.
+//
+// A watch (watchBytes) is on the list of the service it watches (serviceWatchesOffset) and names what it gives: a reply's cell, or
+// a posted record plus postedTag. Each names it back (greenWatchOffset, postedWatchOffset) while it is listed, and whoever takes
+// it off, under the watched service's watches' lock (serviceWatchLockOffset), clears that word and gives it or drops it. So the
+// completion of the watched service, the end of the one a posted watch tells and a cell's cancel take a watch once between
+// them, and none of them looks at a watch of another service, as Go's cancelCtx keeps its children under its own mutex
+// (context.go, propagateCancel and removeChild).
+//
+// A posted watch is on the armed list of the service it tells as well, whose end takes it back as it takes back an arm
+// (disarmArmed), so that service is told nothing. The lock of an armed list is taken before the lock of a service's watches, and
+// no lock is taken under the latter.
 let noWatch = 0 as Count
 
 function serviceStopped(given Count) returns Count
 	let handle = serviceRecord(given)
-	let context = __Raw.threadContext()
-	let cell = newCell(context)
+	let cell = newCell(__Raw.threadContext())
 	__Raw.storeWord(cell, offset: greenServiceOffset, value: handle)
+	__Raw.storeWord(cell, offset: greenWatchOffset, value: noWatch)
 	if not serviceLive(handle, given: given) 'stale'
 		// The service has ended, and its record may be another's: the watch is given at once, as an end gives it.
 		replyGive(cell, value: 0, error: 0)
 		return cell
 	end 'stale'
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	let watch = allocUncounted(watchBytes)
-	__Raw.storeWord(watch, offset: watchServiceOffset, value: handle)
-	__Raw.storeWord(watch, offset: watchCellOffset, value: cell)
-	registerWatch(scheduler, watch: watch)
-	if not serviceLive(handle, given: given) 'completed'
-		// The service completed as the watch was registered: the watch is given here unless its completion took it.
-		giveWatches(takeWatches(scheduler, svc: noService, cell: cell))
-	end 'completed'
+	let watch = newWatch(cell)
+	lock(handle, offset: serviceWatchLockOffset)
+	let listed = listWatch(handle, watch: watch, given: given, holder: cell, word: greenWatchOffset)
+	unlock(handle, offset: serviceWatchLockOffset)
+	if not listed then giveWatch(watch)
 	return cell
 end 'serviceStopped'
 
-// registerWatch puts a watch on the scheduler's list under its lock, under which a completion takes its service's watches
-// off once it has stepped the generation: a watch registered before that take is given by it, and one registered after finds
-// the generation stepped.
-function registerWatch(scheduler Count, watch Count)
-	lock(scheduler, offset: schedLockOffset)
-	__Raw.storeWord(watch, offset: watchNextOffset, value: __Raw.loadWord(scheduler, offset: schedWatchersOffset))
-	_ = __Raw.atomicExchange(scheduler, offset: schedWatchersOffset, value: watch)
-	unlock(scheduler, offset: schedLockOffset)
-end 'registerWatch'
+function newWatch(cell Count) returns Count
+	let watch = allocUncounted(watchBytes)
+	__Raw.storeWord(watch, offset: watchCellOffset, value: cell)
+	return watch
+end 'newWatch'
+
+// listWatch puts a watch on a service's list and names it in its holder's word, under the service's watches' lock, and says
+// whether it stayed there: not where the service completed meanwhile. A completion steps the generation and then reads the
+// list's head with no lock, so the head is stored by an exchange before the generation is read here, and one of the two sees
+// the other.
+function listWatch(svc Count, watch Count, given Count, holder Count, word Count) returns bool
+	dlistPush(svc, head: serviceWatchesOffset, item: watch, prev: watchPrevOffset, next: watchNextOffset)
+	_ = __Raw.atomicExchange(svc, offset: serviceWatchesOffset, value: watch)
+	__Raw.storeWord(holder, offset: word, value: watch)
+	if serviceLive(svc, given: given) then return true
+	_ = unlistWatch(svc, holder: holder, word: word)
+	return false
+end 'listWatch'
+
+// unlistWatch takes the watch that a holder's word names off a service's list, under the service's watches' lock, and gives it,
+// or noWatch where another has taken it.
+function unlistWatch(svc Count, holder Count, word Count) returns Count
+	let watch = __Raw.loadWord(holder, offset: word)
+	if watch == noWatch then return noWatch
+	dlistRemove(svc, head: serviceWatchesOffset, item: watch, prev: watchPrevOffset, next: watchNextOffset)
+	__Raw.storeWord(holder, offset: word, value: noWatch)
+	return watch
+end 'unlistWatch'
+
+// countWatchSteps adds the watches that an end or a cancel looked at to the count of a test of the runtime that takes one.
+function countWatchSteps(looked Count)
+	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	let count = __Raw.loadAcquire(scheduler, offset: schedWatchStepsOffset)
+	if count != 0 then _ = __Raw.atomicAdd(count, offset: 0, value: looked)
+end 'countWatchSteps'
 
 // Posted messages (docs/SUBSET.md, "Stops"; out/dev/step3-readiness-design.md): a behaviour of a service that no send queued and no
 // sender awaits, which the runtime queues once something it waits for comes: a watched service's end (notifyStopped). Its
@@ -963,6 +984,9 @@ let postedOnProcess = 32 as Count
 
 // postedOnInterrupt: a watch of interrupts was armed with it, which its postedInterruptOffset names (interrupts.maxon).
 let postedOnInterrupt = 64 as Count
+
+// postedOnWatch: it was registered on a watch of a service's stop (serviceNotifyStopped).
+let postedOnWatch = 128 as Count
 
 let postedRun = 0 as Count
 
@@ -1050,7 +1074,9 @@ function servicePostedStart(state Count, horizon Count) returns Count
 		end 'process' else if (postedMark(record) and postedOnInterrupt) != 0 'interrupt'
 			armedListRemove(handle, record: record)
 			interruptRecordStarts(record)
-		end 'interrupt' else 'other'
+		end 'interrupt' else if (postedMark(record) and postedOnWatch) != 0 'watch'
+			armedListRemove(handle, record: record)
+		end 'watch' else 'other'
 			postedSocketStarts(record)
 			armedListRemove(handle, record: record)
 		end 'other'
@@ -1091,27 +1117,39 @@ function onlyDropped(record Count) returns bool
 end 'onlyDropped'
 
 // serviceNotifyStopped registers a posted record to be queued once a service has ended, as serviceStopped registers a watch's
-// cell: the entry's cell is the record tagged. A watch is not live, as nothing but main keeps the process alive.
+// cell. The record goes on the armed list of the service it tells first, whose end then takes it back, and one whose service has
+// ended is queued cancelled at once, as a late arm is. A watch is not live, as nothing but main keeps the process alive.
 function serviceNotifyStopped(given Count, record Count)
 	let handle = serviceRecord(given)
-	let scheduler = schedulerOf(__Raw.threadContext())
 	if not serviceLive(handle, given: given) 'stale'
 		// The service has ended, and its record may be another's: the record is queued at once, as an end queues it.
 		postedQueue(record)
 		return
 	end 'stale'
-	let watch = allocUncounted(watchBytes)
-	__Raw.storeWord(watch, offset: watchServiceOffset, value: handle)
-	__Raw.storeWord(watch, offset: watchCellOffset, value: __Raw.wrappingAdd(record, right: postedTag))
-	registerWatch(scheduler, watch: watch)
-	if not serviceLive(handle, given: given) 'completed'
-		giveWatches(takeWatches(scheduler, svc: noService, cell: __Raw.wrappingAdd(record, right: postedTag)))
-	end 'completed'
+	setPostedMark(record, bit: postedOnWatch)
+	__Raw.storeWord(record, offset: postedWatchedOffset(), value: handle)
+	if not armedListAdd(__Raw.loadWord(record, offset: recordWordOffset(0)), record: record) 'ended'
+		postedQueue(record)
+		return
+	end 'ended'
+	let watch = newWatch(__Raw.wrappingAdd(record, right: postedTag))
+	var listed = false
+	lock(handle, offset: serviceWatchLockOffset)
+	// Asked under the lock, which the end of the service the record tells takes once it has taken the record off its list: where
+	// it has, it found no watch to take, so the record is queued here.
+	let takenBack = (postedMark(record) and postedListed) == 0
+	if not takenBack then listed = listWatch(handle, watch: watch, given: given, holder: record, word: postedWatchOffset())
+	unlock(handle, offset: serviceWatchLockOffset)
+	if listed then return
+	freeUncounted(watch)
+	if takenBack then setPostedMark(record, bit: postedCancelled)
+	postedQueue(record)
 end 'serviceNotifyStopped'
 
-// The armed list of a service (serviceArmedOffset): the posted records armed on event entries that would post to it, linked
-// through their prev and next words, so that its end takes each arm back (disarmArmed) and it can be freed and the program
-// end. Only the holder of the list's lock (serviceArmedLockOffset) changes it: an arm, a record's start and the end each take it
+// The armed list of a service (serviceArmedOffset): the posted records armed on a source that would post to it (an event entry,
+// a timer, a process, a watch of interrupts or of a service's stop), linked through their prev and next words, so that its end
+// takes each arm back (disarmArmed) and it can be freed and the program end. Only the holder of the list's lock
+// (serviceArmedLockOffset) changes it: an arm, a record's start and the end each take it
 // once. A record that was listed takes it at its start even once the end has taken it off, so the end never reads a record that
 // has run. armedEnded is added for good by the end (disarmArmed), under the lock, so an arm made after it is never listed:
 // armedListAdd marks it cancelled, and its caller queues it at once, so it drops what it holds.
@@ -1126,8 +1164,9 @@ function postedNextOffset() returns Count
 end 'postedNextOffset'
 
 // postedSocketOffset is where a posted record armed on a socket holds the socket, and postedSlotOffset the state word it is
-// armed in, the entry's address plus its mode's offset. A record a timer was armed with holds the timer in the socket's word
-// (postedTimerOffset), and postedOnTimer in its mark says which.
+// armed in, the entry's address plus its mode's offset. A record of another source holds that in those words, and the bit of its
+// mark says which: a timer (postedTimerOffset, postedOnTimer), or a watch of a service's stop, which holds the watch while it is
+// listed (postedWatchOffset) and the service it watches (postedWatchedOffset, postedOnWatch).
 function postedSocketOffset() returns Count
 	return recordWordOffset(4)
 end 'postedSocketOffset'
@@ -1151,6 +1190,14 @@ end 'postedInterruptOffset'
 function postedSlotOffset() returns Count
 	return recordWordOffset(5)
 end 'postedSlotOffset'
+
+function postedWatchOffset() returns Count
+	return recordWordOffset(4)
+end 'postedWatchOffset'
+
+function postedWatchedOffset() returns Count
+	return recordWordOffset(5)
+end 'postedWatchedOffset'
 
 // armedListAdd lists an armed record on the service it posts to, and says whether it did: a service that has ended lists
 // none, and the record is marked cancelled, for its caller to queue at once in place of arming it (a late arm to an ended
@@ -1181,9 +1228,10 @@ function armedListRemove(svc Count, record Count)
 	unlock(svc, offset: serviceArmedLockOffset)
 end 'armedListRemove'
 
-// disarmArmed takes back each arm of a service that has ended: a record still armed, on an event entry or on a timer
-// (timerDisarm), is queued cancelled, so its thunk drops what it holds and gives the service's hold back; one its event or its
-// timer queued already runs, as a message queued before a shutdown does. Each record is taken off under the lock, which its
+// disarmArmed takes back each arm of a service that has ended: a record still armed, on an event entry, on a timer
+// (timerDisarm) or on a watch of a service's stop, is queued cancelled, so its thunk drops what it holds and gives the service's
+// hold back; one its event, its timer or its watched service's end queued already runs, as a message queued before a shutdown
+// does. Each record is taken off under the lock, which its
 // start takes too, and armedEnded is left in the word, so no arm is listed after. The list stays in the word beside it until it has
 // been walked, so an end that comes again (a posted record queued on the ended service ends it once more as it goes) waits for the
 // lock where one is under way, and finds none.
@@ -1206,7 +1254,9 @@ function disarmArmed(svc Count)
 				notifyStop(__Raw.loadWord(record, offset: postedProcessOffset()))
 			end 'process' else if (postedMark(record) and postedOnInterrupt) != 0 'interrupt'
 				interruptDisarm(record)
-			end 'interrupt' else if slot != 0 and __Raw.compareExchange(slot, offset: 0, expected: __Raw.wrappingAdd(record, right: postedEntryTag), desired: eventNobody) == __Raw.wrappingAdd(record, right: postedEntryTag) 'disarmed'
+			end 'interrupt' else if (postedMark(record) and postedOnWatch) != 0 'watch'
+				watchDisarm(record)
+			end 'watch' else if slot != 0 and __Raw.compareExchange(slot, offset: 0, expected: __Raw.wrappingAdd(record, right: postedEntryTag), desired: eventNobody) == __Raw.wrappingAdd(record, right: postedEntryTag) 'disarmed'
 				let context = __Raw.threadContext()
 				stepLive(context, change: stepDown)
 				eventWaiterDone(__Raw.loadWord(context, offset: contextSchedulerOffset))
@@ -1224,6 +1274,19 @@ function disarmArmed(svc Count)
 		runtimeFatal(noSchedulerReason)
 	#endif
 end 'disarmArmed'
+
+// watchDisarm is what the end of a service does to a watch that tells it: one still listed on the watched service is taken off,
+// and its record queued cancelled. A record with no listed watch is queued by whoever took the watch or has yet to list it.
+function watchDisarm(record Count)
+	let watched = __Raw.loadWord(record, offset: postedWatchedOffset())
+	lock(watched, offset: serviceWatchLockOffset)
+	let watch = unlistWatch(watched, holder: record, word: postedWatchOffset())
+	unlock(watched, offset: serviceWatchLockOffset)
+	if watch == noWatch then return
+	countWatchSteps(1)
+	setPostedMark(record, bit: postedCancelled)
+	giveWatch(watch)
+end 'watchDisarm'
 
 // clearPostedMark takes a bit off a posted record's mark.
 function clearPostedMark(record Count, bit Count)
@@ -1268,66 +1331,61 @@ function endedIfClosed(handle Count)
 	if hasEnded(handle) then serviceOwnEnded(handle)
 end 'endedIfClosed'
 
-// giveEndWatches takes the watches of a service that has completed off the list, and gives each its cell.
-function giveEndWatches(handle Count)
-	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
-	if scheduler == 0 or __Raw.loadAcquire(scheduler, offset: schedWatchersOffset) == noWatch then return
-	giveWatches(takeWatches(scheduler, svc: handle, cell: noWatch))
-end 'giveEndWatches'
-
-// takeWatches takes off the scheduler's list the watches of a service, or the one of a cell, and gives them linked.
-function takeWatches(scheduler Count, svc Count, cell Count) returns Count
+// giveEndWatches takes the watches of a service that has completed off its list and gives them, the oldest first.
+function giveEndWatches(svc Count)
+	if __Raw.loadAcquire(svc, offset: serviceWatchesOffset) == noWatch then return
+	lock(svc, offset: serviceWatchLockOffset)
+	var watch = __Raw.loadWord(svc, offset: serviceWatchesOffset)
+	__Raw.storeRelease(svc, offset: serviceWatchesOffset, value: noWatch)
 	var taken = noWatch
-	lock(scheduler, offset: schedLockOffset)
-	var kept = noWatch
-	var watch = __Raw.loadWord(scheduler, offset: schedWatchersOffset)
+	var looked = 0 as Count
 	while watch != noWatch 'list'
 		let next = __Raw.loadWord(watch, offset: watchNextOffset)
-		var mine = __Raw.loadWord(watch, offset: watchCellOffset) == cell if cell != noWatch else __Raw.loadWord(watch, offset: watchServiceOffset) == svc
-		if not mine and cell == noWatch and watchedBy(watch, svc: svc) 'watcher'
-			// The service that a posted watch tells has ended: it is told nothing, and the watch's message is dropped.
-			setPostedMark(__Raw.wrappingSub(__Raw.loadWord(watch, offset: watchCellOffset), right: postedTag), bit: postedCancelled)
-			mine = true
-		end 'watcher'
-		if mine 'take'
-			__Raw.storeWord(watch, offset: watchNextOffset, value: taken)
-			taken = watch
-		end 'take' else 'keep'
-			__Raw.storeWord(watch, offset: watchNextOffset, value: kept)
-			kept = watch
-		end 'keep'
+		forgetWatch(watch)
+		__Raw.storeWord(watch, offset: watchNextOffset, value: taken)
+		taken = watch
+		looked = __Raw.wrappingAdd(looked, right: 1)
 		watch = next
 	end 'list'
-	_ = __Raw.atomicExchange(scheduler, offset: schedWatchersOffset, value: kept)
-	unlock(scheduler, offset: schedLockOffset)
-	return taken
-end 'takeWatches'
-
-function giveWatches(first Count)
-	var watch = first
-	while watch != noWatch 'given'
-		let next = __Raw.loadWord(watch, offset: watchNextOffset)
-		let cell = __Raw.loadWord(watch, offset: watchCellOffset)
-		if (cell and postedTag) != 0 'posted'
-			postedQueue(__Raw.wrappingSub(cell, right: postedTag))
-		end 'posted' else 'cell'
-			replyGive(cell, value: 0, error: 0)
-		end 'cell'
-		freeUncounted(watch)
-		watch = next
+	unlock(svc, offset: serviceWatchLockOffset)
+	countWatchSteps(looked)
+	while taken != noWatch 'given'
+		let next = __Raw.loadWord(taken, offset: watchNextOffset)
+		giveWatch(taken)
+		taken = next
 	end 'given'
-end 'giveWatches'
+end 'giveEndWatches'
 
-// watchedBy is whether a watch is a posted one that tells the service: a record whose service it is.
-function watchedBy(watch Count, svc Count) returns bool
+// forgetWatch clears the word by which a listed watch's cell or record names it, under the watched service's watches' lock.
+function forgetWatch(watch Count)
 	let cell = __Raw.loadWord(watch, offset: watchCellOffset)
-	return (cell and postedTag) != 0 and __Raw.loadWord(__Raw.wrappingSub(cell, right: postedTag), offset: recordWordOffset(0)) == svc
-end 'watchedBy'
+	if (cell and postedTag) != 0 'posted'
+		__Raw.storeWord(__Raw.wrappingSub(cell, right: postedTag), offset: postedWatchOffset(), value: noWatch)
+	end 'posted' else 'cell'
+		__Raw.storeWord(cell, offset: greenWatchOffset, value: noWatch)
+	end 'cell'
+end 'forgetWatch'
 
-// unwatch is the cancel of a watch's promise: its entry, if no end took it yet, is taken off and its cell given.
+// giveWatch gives what a watch that its taker took off names, and frees the watch.
+function giveWatch(watch Count)
+	let cell = __Raw.loadWord(watch, offset: watchCellOffset)
+	if (cell and postedTag) != 0 'posted'
+		postedQueue(__Raw.wrappingSub(cell, right: postedTag))
+	end 'posted' else 'cell'
+		replyGive(cell, value: 0, error: 0)
+	end 'cell'
+	freeUncounted(watch)
+end 'giveWatch'
+
+// unwatch is the cancel of a watch's promise: its watch, if nothing took it yet, is taken off and its cell given.
 function unwatch(cell Count)
-	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
-	giveWatches(takeWatches(scheduler, svc: noService, cell: cell))
+	let svc = __Raw.loadWord(cell, offset: greenServiceOffset)
+	lock(svc, offset: serviceWatchLockOffset)
+	let watch = unlistWatch(svc, holder: cell, word: greenWatchOffset)
+	unlock(svc, offset: serviceWatchLockOffset)
+	if watch == noWatch then return
+	countWatchSteps(1)
+	giveWatch(watch)
 end 'unwatch'
 
 // isWatch is whether an awaited cell is a watch's.

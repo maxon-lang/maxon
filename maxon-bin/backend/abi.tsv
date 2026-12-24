@@ -235,7 +235,15 @@ const	serviceParentOffset	20	words	runtime	-	where a service that its owner ende
 const	serviceMutedLockOffset	21	words	runtime	-	where a service holds the lock of its ring of slowed senders (serviceMutedOffset), a runtime lock (lock2): only its holder changes the ring.
 const	serviceArmedLockOffset	22	words	runtime	-	where a service holds the lock of its armed list (serviceArmedOffset), a runtime lock (lock2): only its holder changes the list.
 const	serviceNameOffset	23	words	runtime	-	where a service holds the name of its type, the address of its datum in the executable's read-only data (ir.serviceNameDatum): the text the report of a deadlock names its behaviours by; written once as the service is made, before any message can reach it.
-const	serviceBytes	24	words	runtime	-	the size of a service.
+const	serviceWatchesOffset	24	words	runtime	-	where a service holds the watches of its stop that nothing has taken yet, the newest first, linked through their prev and next words, 0 for none, changed under serviceWatchLockOffset.
+const	serviceWatchLockOffset	25	words	runtime	-	where a service holds the lock of its watches (serviceWatchesOffset), a runtime lock (lock2): only its holder changes the list, or the word by which a cancel or a telling service's end finds a watch on it.
+const	serviceBytes	32	words	runtime	-	the size of a service, a whole number of cache lines, so that a record's gate, handle and count of starts lie on one.
+
+# A watch of a service's stop (service.maxon, "Watching a stop").
+const	watchCellOffset	0	words	runtime	-	where a watch holds the cell it gives, a reply's, or a posted record plus postedTag.
+const	watchPrevOffset	1	words	runtime	-	where a watch holds the watch before it on its service's list, 0 for the first.
+const	watchNextOffset	2	words	runtime	-	where a watch holds the watch after it on its service's list, 0 for the last.
+const	watchBytes	3	words	runtime	-	the size of a watch.
 
 # A message's behaviour record: its header, its request slot, its service, and its captures.
 const	behaviourLinkOffset	0	words	runtime	-	where a runnable behaviour's record links to the next entry of the global run queue.
@@ -624,7 +632,7 @@ const	schedPreemptOffOffset	44	words	runtime	-	where the scheduler's record hold
 const	schedWriterCountOffset	45	words	runtime	-	where the scheduler's record holds how many fds the writers' list holds on Linux: those of the files this process has open for writing, which the child of a clone closes before its execve; changed under the lock by a thread that holds the fork lock shared, and read by a clone, which holds it alone.
 const	schedWritersOffset	46	words	runtime	-	where the scheduler's record holds the address of the writers' list on Linux, a list of the runtime's (trackedSlot) of fds of a word each, of which the first schedWriterCountOffset's count are listed, 0 until the first open for writing.
 const	schedWriterCapacityOffset	47	words	runtime	-	where the scheduler's record holds how many fds the writers' list has room for on Linux, which an open for writing that finds it full doubles (trackedSlot), so that the list refuses no open the kernel allows.
-const	schedWatchersOffset	62	words	runtime	-	where the scheduler's record holds the newest of the watches of services' stops (service.maxon, "Watching a stop"), linked from each to the one before, written under the lock and read without it, 0 for none.
+const	schedWatchStepsOffset	62	words	runtime	-	where a test of the runtime has the scheduler's record hold the address of a word to which each end of a service and each cancel of a watch add the watches they look at, 0 in every other program.
 const	schedFileLimitOffset	63	words	runtime	-	where the scheduler's record holds the open-file limit the process started with, on Linux and macOS, a struct rlimit of two words (the soft limit, then the hard one), which a child is given back on Linux.
 const	schedLiveTreesOffset	64	words	runtime	-	where the scheduler's record holds, on Windows, the program's record of the trees of its attached runs' outer jobs: those its live runs hold, and those that still ran when the run let its tree go (subprocess.maxon, runJobHeld, processWatchClose and liveTreesSwept), 0 until the first.
 const	schedFileLimitRaisedOffset	65	words	runtime	-	where the scheduler's record holds the soft open-file limit the process raised itself to, 0 while it has raised none.
@@ -1001,7 +1009,8 @@ const	greenSemWaiterOffset	94	words	runtime	-	where a green thread holds its ent
 # that wherever a return's address is rt.returnPreempt's, they say what it was.
 const	greenReturnSlotOffset	99	words	runtime backend debugger model	-	where a green thread holds the address of the word of its stack that holds the changed return, returnSlotLink where a register does, and noReturnSlot while no return is changed.
 const	greenReturnToOffset	100	words	runtime backend debugger model	-	where a green thread holds the address that the changed return had, which rt.returnPreempt goes on at. It stays as it is once the change has been taken, until the next one, so a green thread stopped anywhere in rt.returnPreempt goes on at it.
-const	greenBytes	101	words	runtime debugger model	-	the size of a green thread's record.
+const	greenWatchOffset	101	words	runtime	-	where the cell of a stop's watch holds the watch while it is on its service's list, 0 once it is taken, written under that service's serviceWatchLockOffset after the cell is made.
+const	greenBytes	102	words	runtime debugger model	-	the size of a green thread's record.
 
 # A waiter of a semaphore (runtime/sema.maxon, Go's sudog): in a green thread's record, or, for a thread that runs no green thread, in
 # its block, with a note after it. While it is queued its words but the green thread's are the root's, under the root's lock.
