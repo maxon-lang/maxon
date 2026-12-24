@@ -79,7 +79,7 @@ let walkHandlerPop = 0x1E as Count
 
 let walkHandlerRet = 0x1F as Count
 
-function walkSidecar(targetTriple String, prologue mxdbg.MxdbgIndex, handler String = "", room mxdbg.MxdbgIndex = 0) returns mxdbg.MxdbgReader
+function walkSidecar(targetTriple String, prologue mxdbg.MxdbgIndex, handler String = "", room mxdbg.MxdbgIndex = 0, after String = ir.rtSymbol(ir.Rt.rtAsyncPreempt)) returns mxdbg.MxdbgReader
 	var w = mxdbg.MxdbgWriter.create()
 	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtEntry), origin: mxdbg.MxdbgOrigin.synthesized, start: 0, past: 0x20, prologue: prologue)
 	addWalkFunction(w, name: "main", origin: mxdbg.MxdbgOrigin.authored, start: 0x20, past: 0x40, prologue: prologue)
@@ -91,7 +91,7 @@ function walkSidecar(targetTriple String, prologue mxdbg.MxdbgIndex, handler Str
 	if handler != "" 'handler'
 		addWalkFunction(w, name: handler, origin: mxdbg.MxdbgOrigin.synthesized, start: walkHandlerStart as mxdbg.MxdbgIndex, past: walkPreemptStart as mxdbg.MxdbgIndex, prologue: prologue, frameSize: room)
 	end 'handler'
-	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtAsyncPreempt), origin: mxdbg.MxdbgOrigin.synthesized, start: walkPreemptStart as mxdbg.MxdbgIndex, past: 0x400, prologue: target.asyncPreemptArm64PrologueBytes, frameSize: target.asyncPreemptArm64FrameBytes)
+	addWalkFunction(w, name: after, origin: mxdbg.MxdbgOrigin.synthesized, start: walkPreemptStart as mxdbg.MxdbgIndex, past: 0x400, prologue: target.asyncPreemptArm64PrologueBytes, frameSize: target.asyncPreemptArm64FrameBytes)
 	addWalkFunction(w, name: "runtime::park", origin: mxdbg.MxdbgOrigin.runtime, start: walkParkStart as mxdbg.MxdbgIndex, past: walkReturnStubStart as mxdbg.MxdbgIndex, prologue: prologue)
 	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtReturnPreempt), origin: mxdbg.MxdbgOrigin.synthesized, start: walkReturnStubStart as mxdbg.MxdbgIndex, past: walkCodeEnd as mxdbg.MxdbgIndex, prologue: 0, frameSize: 0)
 	return sidecarWithThreadKey(w, keyAt: walkKeyAt as mxdbg.MxdbgIndex, targetTriple: targetTriple)
@@ -616,3 +616,58 @@ test 'a walk of a signal delivered in rt.returnPreempt goes on to the caller of 
 		expectChangedWalk("{triple} signal in rt.returnPreempt", targetTriple: triple, frames: frames, wanted: "runtime::fault rt.sigreturn main rt.entry", returns: [walkMainReturn, walkEntryReturn])
 	end 'arches'
 end 'a walk of a signal delivered in rt.returnPreempt goes on to the caller of the changed return'
+
+// The switch record that the context of a thread in rt.stackSwitch names, and the frame pointer and the return address of the
+// stack that the switch goes off, whose frame record is all zeros.
+let walkSwitchRecord = 0x2600 as Count
+
+let walkLeftFp = 0x2D00 as Count
+
+let walkLeftReturn = 0x40C as Count
+
+let walkSwitchPush = 8 as Count
+
+let walkSwitchBody = target.stackSwitchArm64PushedBytes as Count
+
+// expectSwitchWalk walks a thread held in rt.stackSwitch at an offset, with the stack pointer raised above the word the new stack
+// goes on at, whose return address is resumed and whose frame pointer is resumedFp. The outermost frame's stack pointer, which
+// tells the stack, is ends.
+function expectSwitchWalk(what String, arch ast.TargetArch, at Count, sp Count, fp Count, link Count, resumed Count, resumedFp Count, onto Count, wanted String, ends Count)
+	let x64 = arch == ast.TargetArch.x64
+	let reader = walkSidecar("x64-linux" if x64 else "arm64-linux", prologue: x64FramedPrologue if x64 else arm64FramedPrologue, handler: ir.rtSymbol(ir.Rt.rtStackSwitch), room: 0, after: ir.rtSymbol(ir.Rt.rtGreenStart))
+	let code = ImageCode.of(reader, text: walkText(arch))
+	var words = walkWords(0, slot: walkTsdSlot(), entryFp: 0)
+	if x64 then placeWalkWord(words, address: sp, value: link)
+	placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextSwitchToOffsetFigureName)), value: walkSwitchRecord)
+	placeWalkWord(words, address: plus(walkSwitchRecord, by: figureNamed(mxdbg.SwitchSpOffsetFigureName)), value: onto)
+	placeWalkWord(words, address: plus(walkSwitchRecord, by: figureNamed(mxdbg.SwitchRbpOffsetFigureName)), value: resumedFp)
+	placeWalkWord(words, address: onto, value: resumed)
+	if resumed == walkPreemptStart then placeWalkWord(words, address: plus(onto, by: wordBytes), value: walkLeftReturn)
+	let seed = contextSeed(stoppedRegisters(arch, pc: plus(walkHandlerStart, by: at), sp: sp, fp: fp, link: link))
+	let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
+	let frames = walk.frames(WordMemory.of(walkMemoryBase, words: words), code: code, seed: seed, base: Option.some(walkLinuxBase(arch)))
+	expectWalked(what, names: walkedNames(code.sidecar(), frames: frames), wanted: wanted)
+	let outermost = table.itemAt(frames, at: table.predecessor(frames.count())).sp
+	if outermost != ends then panic("{what}: the walk ends at the stack pointer {hexWord(outermost)}, not {hexWord(ends)}")
+end 'expectSwitchWalk'
+
+test 'a thread held at any point of rt.stackSwitch is walked on the one stack its stack pointer is in, to the start of that stack'
+	let resumedNames = "rt.stackSwitch runtime::wait main rt.entry"
+	let startNames = "rt.stackSwitch rt.greenStart"
+	let started = walkPreemptStart
+	for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'
+		let x64 = arch == ast.TargetArch.x64
+		let onto = minus(walkWaitFp, by: target.switchReturnBytes(arch))
+		let after = onto if x64 else walkWaitFp
+		let ends = minus(walkEntryFp, by: frameRecordBytes) if x64 else walkEntryFp
+		expectSwitchWalk("{arch.name} with the new stack's registers", arch: arch, at: walkSwitchBody, sp: after, fp: walkWaitFp, link: walkWaitReturn, resumed: walkWaitReturn, resumedFp: walkWaitFp, onto: onto, wanted: resumedNames, ends: ends)
+		for fp in [walkLeftFp, walkWaitFp] 'pointers'
+			expectSwitchWalk("{arch.name} with the old stack's return address and the frame pointer {hexWord(fp)}", arch: arch, at: walkSwitchBody, sp: onto, fp: fp, link: walkLeftReturn, resumed: walkWaitReturn, resumedFp: walkWaitFp, onto: onto, wanted: resumedNames, ends: ends)
+		end 'pointers'
+		expectSwitchWalk("{arch.name} onto a stack that has not run", arch: arch, at: walkSwitchBody, sp: onto, fp: 0, link: walkLeftReturn, resumed: started, resumedFp: 0, onto: onto, wanted: startNames, ends: walkWaitFp)
+		for at in [walkSwitchPush, walkSwitchBody] 'leaving'
+			let sp = after if at == walkSwitchPush else onto
+			expectSwitchWalk("{arch.name} still on the old stack at {at}", arch: arch, at: at, sp: sp, fp: walkWaitFp, link: walkWaitReturn, resumed: started, resumedFp: 0, onto: walkLeftFp, wanted: resumedNames, ends: ends)
+		end 'leaving'
+	end 'arches'
+end 'a thread held at any point of rt.stackSwitch is walked on the one stack its stack pointer is in, to the start of that stack'

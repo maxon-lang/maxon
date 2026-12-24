@@ -95,6 +95,22 @@ type SystemRecord
 	end 'read'
 end 'SystemRecord'
 
+// SwitchedStack is where a thread's context names the switch record of the stack that rt.stackSwitch goes on, and where that
+// record holds the stack's pointers, and how far into arm64's rt.stackSwitch its return address is pushed.
+type SwitchedStack
+	var to as Count
+	var sp as Count
+	var fp as Count
+	var pushed as Count
+
+	static function read(reader mxdbg.MxdbgReader) returns Option with SwitchedStack
+		var lacks = false
+		let switched = SwitchedStack{to: figureOf(reader, name: mxdbg.ContextSwitchToOffsetFigureName, lacks: lacks), sp: figureOf(reader, name: mxdbg.SwitchSpOffsetFigureName, lacks: lacks), fp: figureOf(reader, name: mxdbg.SwitchRbpOffsetFigureName, lacks: lacks), pushed: figureOf(reader, name: mxdbg.StackSwitchArm64PushedBytesFigureName, lacks: lacks)}
+		if lacks then return Option.none
+		return Option.some(switched)
+	end 'read'
+end 'SwitchedStack'
+
 // ReturnStub is where a program's rt.returnPreempt stands and the figures by which a walk reads a changed return: a thread
 // stopped in the stub, and the words of the thread's context and of the green thread's record that lead to the original.
 type ReturnStub
@@ -216,6 +232,7 @@ type FrameWalk
 	var imageBase as Count
 	var route as Option with ContextRoute
 	var record as Option with SystemRecord
+	var switched as Option with SwitchedStack
 	var stub as Option with ReturnStub
 
 	// textRvaOf is where the sidecar places the image's code from its base, at the base where it places none.
@@ -229,7 +246,7 @@ type FrameWalk
 	static function of(reader mxdbg.MxdbgReader, imageBase Count, textRva Count) returns FrameWalk
 		let target = programTarget(reader)
 		let textBase = plus(imageBase, by: textRva)
-		return FrameWalk{arch: target.arch, system: target.system, textBase: textBase, imageBase: imageBase, route: ContextRoute.of(reader), record: SystemRecord.read(reader), stub: ReturnStub.of(reader, textBase: textBase)}
+		return FrameWalk{arch: target.arch, system: target.system, textBase: textBase, imageBase: imageBase, route: ContextRoute.of(reader), record: SystemRecord.read(reader), switched: SwitchedStack.read(reader), stub: ReturnStub.of(reader, textBase: textBase)}
 	end 'of'
 
 	// Every walk ends at its entry, rt.entry, rt.threadStart or a green thread's rt.greenStart: on Windows and macOS the
@@ -316,11 +333,48 @@ type FrameWalk
 	// program's code names it, or else the first of the system's frame records that does.
 	function programEntry(memory M, code C, seed PhysicalFrame, base Option with Count, changed Option with ChangedReturn) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
 		if seed.top and self.standsInReturnStub(seed.pc) then return self.returnedThrough(seed.pc, sp: seed.sp, fp: seed.fp, changed: changed)
-		if self.inProgramCode(code, frame: seed) then return Option.some(seed.clone())
+		if self.inProgramCode(code, frame: seed) then return Option.some(self.onOneStack(memory, code: code, seed: seed, base: base))
 		let recorded = self.systemEntry(memory, base: base)
 		if recorded.isSome() then return recorded
 		return self.linkEntry(memory, code: code, seed: seed, changed: changed)
 	end 'programEntry'
+
+	// onOneStack is the seed with the registers of the one stack it stands on. rt.stackSwitch loads the stack pointer of the stack
+	// it goes on before that stack's frame pointer and, on arm64, its return address, so a thread held between them has registers of
+	// both stacks: the record it loads them from has the whole of the new one's, as the switch leaves them. An arm64 thread held
+	// before that has its return address pushed on the stack it goes off.
+	function onOneStack(memory M, code C, seed PhysicalFrame, base Option with Count) uses M, C returns PhysicalFrame where M implements ProgramMemory, C implements CodeSource
+		var frame = seed.clone()
+		if not seed.top or not switched.isSome() or not self.isFunctionNamed(code, frame: seed, name: ir.rtSymbol(ir.Rt.rtStackSwitch)) then return frame
+		let context = self.contextOf(memory, base: base)
+		if context == 0 then return frame
+		let place = switched.clone().unwrap()
+		let onto = memory.knownWord(plus(context, by: place.to))
+		if onto == 0 then return frame
+		let resumed = memory.knownWord(plus(onto, by: place.sp))
+		let switches = seed.sp == resumed
+		if switches then frame.fp = memory.knownWord(plus(onto, by: place.fp))
+		match arch 'arch'
+			x64 then return frame
+			arm64 then return self.withLinkPopped(memory, code: code, frame: frame, switches: switches, resumed: resumed, pushed: place.pushed)
+			wasm32 then panic("debugger: wasm32 has no onOneStack")
+		end 'arch'
+	end 'onOneStack'
+
+	// withLinkPopped is an arm64 frame of rt.stackSwitch as it stands once the return address pushed on its stack, if one is, is back
+	// in the link register. Past the pop, the stack pointer is above the word the stack was resumed at.
+	function withLinkPopped(memory M, code C, consumes frame PhysicalFrame, switches bool, resumed Count, pushed Count) uses M, C returns PhysicalFrame where M implements ProgramMemory, C implements CodeSource
+		var popped = frame
+		let pair = target.switchReturnBytes(arch)
+		let above = plus(resumed, by: pair)
+		if switches 'onTheNew'
+			popped.link = memory.readWord(resumed)
+			popped.sp = above
+			return popped
+		end 'onTheNew'
+		if popped.sp != above and self.offsetInFunction(code, frame: popped) >= pushed then popped.sp = plus(popped.sp, by: pair)
+		return popped
+	end 'withLinkPopped'
 
 	// Where the system's code the seed stands in is a leaf, or has not yet saved the link register, the call's frame is the seed's
 	// stack and frame pointers. x64's call pushes its return, which code that keeps no frame pointer leaves the walk no way to find.
@@ -359,7 +413,7 @@ type FrameWalk
 	// returnedTo is the frame that a return word the system's code holds returns to, none where nothing keeps a changed one.
 	function returnedTo(code C, address Count, sp Count, fp Count, changed Option with ChangedReturn) uses C returns Option with PhysicalFrame where C implements CodeSource
 		return match consumes originalReturn(address, changed: changed) 'original'
-			some(at) gives Option.some(PhysicalFrame.make(at, sp: sp, fp: fp, link: Option.none, top: self.atTrampolineEntry(code, address: at)))
+			some(at) gives Option.some(self.resumedAt(code, address: at, sp: sp, fp: fp))
 			none gives Option.none
 		end 'original'
 	end 'returnedTo'
@@ -407,7 +461,7 @@ type FrameWalk
 			// A Linux x64 signal stub calls the runtime with the interrupted rbp, without making its own record.
 			if arch == ast.TargetArch.x64 and system == ast.TargetSystem.linux and linuxSignalHandler(reader.nameOf(reader.funcs, i: f)) 'handler'
 				let back = returnAt(memory, sp: frame.sp, pushes: size / wordBytes, fp: frame.fp)
-				if not back.isSome() or not self.atTrampolineEntry(code, address: back.clone().unwrap().address) then return Option.none
+				if not back.isSome() or not self.isEntryOf(code, address: back.clone().unwrap().address, name: ir.rtSymbol(ir.Rt.rtSigreturn)) then return Option.none
 				return back
 			end 'handler'
 			return callerFrameReturn(arch, memory: memory, frame: frame, frameSize: Option.some(size))
@@ -434,14 +488,14 @@ type FrameWalk
 			return self.programEntry(memory, code: code, seed: stopped.unwrap(), base: base, changed: changed)
 		end 'trampoline'
 		if self.unrecordedPreempt(code, frame: frame) then return self.preemptStopped(memory, code: code, frame: frame)
+		// Nothing called rt.greenStart: a stack starts in it, and the word above its return address is whatever the stack last held.
+		if self.isFunctionNamed(code, frame: frame, name: ir.rtSymbol(ir.Rt.rtGreenStart)) then return Option.none
 		let back = self.returnOf(memory, code: code, frame: frame, changed: changed)
 		if not back.isSome() then return Option.none
 		let r = back.unwrap()
 		if not walksOn(arch, frame: frame, back: r) then return Option.none
-		let preempted = self.isFunctionNamed(code, frame: frame, name: ir.rtSymbol(ir.Rt.rtAsyncPreempt))
-		var link = Option.none as Option with Count
-		if preempted then link = self.preemptedLink(memory, code: code, frame: frame)
-		return Option.some(PhysicalFrame.make(r.address, sp: r.sp, fp: r.fp, link: link, top: preempted or self.atTrampolineEntry(code, address: r.address)))
+		if not self.isFunctionNamed(code, frame: frame, name: ir.rtSymbol(ir.Rt.rtAsyncPreempt)) then return Option.some(self.resumedAt(code, address: r.address, sp: r.sp, fp: r.fp))
+		return Option.some(PhysicalFrame.make(r.address, sp: r.sp, fp: r.fp, link: self.preemptedLink(memory, code: code, frame: frame), top: true))
 	end 'callerOf'
 
 	// The stopped code may be a leaf that keeps its return in the link register, so the stub's saved copy is its caller's way
@@ -523,21 +577,27 @@ type FrameWalk
 	end 'functionWord'
 
 	// The trampoline's return is no return to the code the signal stopped. On Linux the handler's return lands on its first
-	// instruction (atTrampolineEntry), so a frame that is a return address may stand there too.
+	// instruction (resumedAt), so a frame that is a return address may stand there too.
 	function inTrampoline(code C, frame PhysicalFrame) uses C returns bool where C implements CodeSource
 		return self.isFunctionNamed(code, frame: frame, name: ir.rtSymbol(ir.Rt.rtSigreturn))
 	end 'inTrampoline'
 
-	// A return address at the trampoline's first instruction names the trampoline, though lookupOffset reads a caller's frame at
-	// the byte before it, which is the code before.
-	function atTrampolineEntry(code C, address Count) uses C returns bool where C implements CodeSource
+	// resumedAt is the frame that a return address goes on in. The first instruction of the trampoline and of rt.greenStart is where
+	// the kernel or the runtime placed a return that no call made, so the frame is a top one there: lookupOffset reads a caller's
+	// at the byte before, which is the code before.
+	function resumedAt(code C, address Count, sp Count, fp Count) uses C returns PhysicalFrame where C implements CodeSource
+		let placed = self.isEntryOf(code, address: address, name: ir.rtSymbol(ir.Rt.rtSigreturn)) or self.isEntryOf(code, address: address, name: ir.rtSymbol(ir.Rt.rtGreenStart))
+		return PhysicalFrame.make(address, sp: sp, fp: fp, link: Option.none, top: placed)
+	end 'resumedAt'
+
+	function isEntryOf(code C, address Count, name String) uses C returns bool where C implements CodeSource
 		let reader = code.sidecar()
 		let offset = minus(address, by: textBase)
 		return match consumes reader.functionAt(offset) 'f'
-			some(f) gives reader.nameOf(reader.funcs, i: f) == ir.rtSymbol(ir.Rt.rtSigreturn) and (reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count) == offset
+			some(f) gives reader.nameOf(reader.funcs, i: f) == name and (reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count) == offset
 			none gives false
 		end 'f'
-	end 'atTrampolineEntry'
+	end 'isEntryOf'
 
 	// The stopped code stands at its pc as a top frame, with every register the kernel saved, since it may be a leaf whose link
 	// register no call of its own set. The macOS trampoline holds the ucontext in its delivered register until its prologue has

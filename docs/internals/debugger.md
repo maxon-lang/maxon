@@ -91,8 +91,8 @@ whose return address is not 0. The walk goes through a signal trampoline to the 
 kernel's signal frame holds that code's registers. On x64 Linux a signal handler calling the runtime keeps the interrupted
 frame pointer. The walk finds the return to `rt.sigreturn` above the handler's stack space. On arm64 the interrupt handler
 reserves temporary storage while waking the hub, so the walk recovers its caller's stack pointer from the frame record.
-The walk continues below `rt.asyncPreempt` to the preempted code's caller. Every walk ends at
-its entry. A local's word is read from the register or the frame slot its record names, or taken from the record's constant or the
+The walk continues below `rt.asyncPreempt` to the preempted code's caller. A thread stopped amid a switch of stacks is walked
+on the one its stack pointer is in, by the registers its switch record holds. Every walk ends at its entry. A local's word is read from the register or the frame slot its record names, or taken from the record's constant or the
 sidecar's constant words. A known value that is an address (of a long String literal's bytes, of a constant's box) is a
 constant address, which is none of the program's: every value is read by `recordedBytes`, which serves a constant address from
 the sidecar's constant data and every other address from the program, and the value is rendered by its type.

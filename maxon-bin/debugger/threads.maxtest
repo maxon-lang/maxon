@@ -250,12 +250,14 @@ test 'a system record whose pc is 0 is no record, whatever its sp holds'
 	if not engine.frameWalk.systemEntry(engine.host, base: Option.some(tebOf(1))).isSome() then panic("a system record whose pc is not 0 names no frame")
 end 'a system record whose pc is 0 is no record, whatever its sp holds'
 
-// rt.returnPreempt after systemWriter's functions, and the green threads of a case: parked's switch record stands on a stack
+// rt.returnPreempt and rt.greenStart after systemWriter's functions, and the green threads of a case: parked's switch record stands on a stack
 // whose return into monitorMain's frame has a record that returns into main, changed, and switched's switch return was
 // changed itself.
 let parkedStubStart = monitorEnd
 
 let parkedStubEnd = 48 as Count
+
+let parkedStartEnd = 64 as Count
 
 let parkedRecordAt = 0x1800 as Count
 
@@ -266,6 +268,8 @@ let parkedFp = 0x1C20 as Count
 function parkedSidecar() returns mxdbg.MxdbgReader
 	var w = systemWriter()
 	addReturnStub(w, codeStart: parkedStubStart as mxdbg.MxdbgIndex, codeEnd: parkedStubEnd as mxdbg.MxdbgIndex)
+	let start = ir.rtSymbol(ir.Rt.rtGreenStart)
+	addFramelessFunction(w, name: start, displayName: start, origin: mxdbg.MxdbgOrigin.synthesized, codeStart: parkedStubEnd as mxdbg.MxdbgIndex, codeEnd: parkedStartEnd as mxdbg.MxdbgIndex)
 	return sidecarWithThreadKey(w, keyAt: systemKeyAddress as mxdbg.MxdbgIndex)
 end 'parkedSidecar'
 
@@ -279,7 +283,7 @@ function parkedNames(switched Count, recorded Count) returns String
 	placeWord(words, address: plus(parkedRecordAt, by: figureNamed(mxdbg.GreenReturnToOffsetFigureName)), value: mainReturn)
 	placeWord(words, address: parkedSp, value: switched)
 	placeWord(words, address: plus(parkedFp, by: wordBytes), value: recorded)
-	let engine = DebugEngine.make(CodeHost.stepping(ScriptedEvents.create(0), shown: ShownThreads.create(0), stack: WordMemory.of(systemMemoryBase, words: words), codeEnd: parkedStubEnd), reader: parkedSidecar(), textRva: 0, budgetMs: 1000)
+	let engine = DebugEngine.make(CodeHost.stepping(ScriptedEvents.create(0), shown: ShownThreads.create(0), stack: WordMemory.of(systemMemoryBase, words: words), codeEnd: parkedStartEnd), reader: parkedSidecar(), textRva: 0, budgetMs: 1000)
 	let layout = contractLayout()
 	var bytes = greenBytes(layout, id: 1, status: layout.waiting, sp: parkedSp)
 	putWord(bytes, at: plus(layout.switchRecord, by: layout.switchRbp), value: parkedFp)
@@ -298,3 +302,8 @@ test 'a parked green thread is walked through a changed return by the address it
 	let switched = parkedNames(parkedStubStart, recorded: outsideImage)
 	if switched != "main" then panic("a parked green thread whose switch return is the stub walks as '{switched}'")
 end 'a parked green thread is walked through a changed return by the address its own record keeps'
+
+test 'a green thread that has not run stands in rt.greenStart, which nothing called'
+	let unrun = parkedNames(parkedStubEnd, recorded: mainReturn)
+	if unrun != "rt.greenStart" then panic("a green thread that has not run walks as '{unrun}'")
+end 'a green thread that has not run stands in rt.greenStart, which nothing called'

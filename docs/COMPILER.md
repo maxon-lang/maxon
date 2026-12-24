@@ -4268,7 +4268,12 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     stack pointer by the stub's frame (`asyncPreemptX64FrameBytes`, `asyncPreemptArm64FrameBytes`) and the stopped code at the
     word below it, which the stop wrote. Past that prologue
     the frame below arm64's stub carries the stopped code's link register, which the stub saved `asyncPreemptArm64LinkBelowRecordBytes`
-    below its frame record, so that a stopped leaf, which keeps its return in it, is walked to its caller. A frame in the signal
+    below its frame record, so that a stopped leaf, which keeps its return in it, is walked to its caller. A thread stopped in
+    `rt.stackSwitch` may hold the stack pointer of the stack it goes on and the frame pointer, or arm64's link register, of the
+    one it leaves: where its stack pointer is the one of the record it switches to (the context's `contextSwitchToOffset`), the
+    walk takes the frame pointer and the return address from that record's stack (`onOneStack`). A return address at the first
+    instruction of `rt.greenStart`, which the runtime placed on a stack that has not run, is a top frame there (`resumedAt`). A
+    frame in the signal
     trampoline `rt.sigreturn` has its own range even where it shares a section with `rt.fault`. The model and the sidecar
     divide intrinsic code at each distinct symbol address, using the first name at that address. The walk goes on at
     the registers the kernel saved of the code the signal stopped, found by the system:

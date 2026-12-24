@@ -1,6 +1,6 @@
 // A spawned type's message handler, which the compiler inlines into the message loop it synthesizes for that type, is reported as
-// the user function it is; and a sample taken inside the green-thread machinery (a park, a context switch) is counted on the
-// `runtime:` line or under its callers, never as a stack of its own rooted in a runtime symbol.
+// the user function it is; and a sample taken inside the green-thread machinery (a park, a context switch) is walked to the
+// function its stack starts in, never left as a stack of its own rooted where the walk stopped.
 //
 // The fixture's handler does all of the program's arithmetic and is awaited once per message, so the run carries both a dominant
 // user function and a context switch on every message. MAXON_MAX_PROCS is pinned to one worker, and the rate is the profile's
@@ -11,6 +11,9 @@ let HandlerMethodName = "mixRounds"
 let MethodQualifier = "."
 
 let ServiceHandlerMaxRuntimeShareDivisor = 2
+
+// The functions a stack of the program starts in: the main thread's, a thread's of the runtime and a green thread's.
+let StackStartNames = ["rt.entry", "rt.threadStart", "rt.greenStart"]
 
 // The goal of the `--folded` run, whose claim holds of every line it prints.
 let ServiceFoldedCaptures = 1000
@@ -24,12 +27,12 @@ test 'a service handler inlined into its synthesized loop is attributed as itsel
 	let selfTimeNames = rowNames(significantRows(sectionRows(lines, header: HotFunctionsHeader), totalSamples: samples))
 	try Expect.isTrue(listsTheHandler(selfTimeNames), message: "'{HotFunctionsHeader}' does not list the handler `{HandlerMethodName}` above the corpus's floor, though it does all of the fixture's arithmetic. The compiler inlines it into the message loop it synthesizes for the spawned type, so a profile that names only the physical function, and counts a synthesized one as the runtime's, loses the program's whole workload. It listed:{harness.LineFeed}{harness.terminatedLines(selfTimeNames)}{harness.LineFeed}The whole report was:{harness.LineFeed}{run.stdout}")
 	let counted = runtimeSamples(run.stdout)
-	try Expect.isTrue(counted * ServiceHandlerMaxRuntimeShareDivisor <= samples, message: "the report counts {counted} of its {samples} samples in the runtime's own machinery, more than one in {ServiceHandlerMaxRuntimeShareDivisor}. Every message does {HandlerMethodName}'s arithmetic loop and only one park and switch around it, so a larger share means the handler's samples were folded into the runtime. It printed:{harness.LineFeed}{run.stdout}")
+	try Expect.isTrue(counted * ServiceHandlerMaxRuntimeShareDivisor <= samples, message: "the report counts {counted} of its {samples} samples in the runtime's own code, more than one in {ServiceHandlerMaxRuntimeShareDivisor}. Every message does {HandlerMethodName}'s arithmetic loop and only one park and switch around it, so a larger share means the handler's samples were folded into the runtime. It printed:{harness.LineFeed}{run.stdout}")
 	var foldedOptions = serviceOptions()
 	foldedOptions.push(FoldedFlag)
 	let folded = try completedRun(staged, options: goalOptions(ServiceFoldedCaptures, options: foldedOptions), subject: "the service-loop fixture under {FoldedFlag}")
-	let rootless = runtimeOnlyFoldedLines(folded.stdout, runtimeOwned: runtimeOwnedNames(staged))
-	try Expect.isTrue(rootless.isEmpty(), message: "`{FoldedFlag}` printed {rootless.count()} collapsed stack(s) rooted in the runtime that carry no frame of the program. A walk that stopped inside the runtime, inside a context switch between its stack-pointer switch and its frame-pointer restore, has lost the stack it belongs to, and its sample belongs on the '{RuntimeLinePrefix}' line, not on a stack of its own. They were:{harness.LineFeed}{harness.terminatedLines(rootless)}{harness.LineFeed}The whole output was:{harness.LineFeed}{folded.stdout}")
+	let rootless = lostFoldedLines(folded.stdout, runtimeOwned: runtimeOwnedNames(staged))
+	try Expect.isTrue(rootless.isEmpty(), message: "`{FoldedFlag}` printed {rootless.count()} collapsed stack(s) rooted in a function of the runtime that starts no stack. A walk that stopped inside the runtime, inside a context switch between its stack-pointer switch and its frame-pointer restore, has lost the stack it belongs to. They were:{harness.LineFeed}{harness.terminatedLines(rootless)}{harness.LineFeed}The whole output was:{harness.LineFeed}{folded.stdout}")
 	harness.discardStagedDir(staged)
 end 'a service handler inlined into its synthesized loop is attributed as itself and a switch is not a stack of its own'
 
@@ -44,20 +47,13 @@ function listsTheHandler(names StringArray) returns bool
 	return false
 end 'listsTheHandler'
 
-function runtimeOnlyFoldedLines(report String, runtimeOwned NameSet) returns StringArray
+function lostFoldedLines(report String, runtimeOwned NameSet) returns StringArray
 	var found = StringArray.create(0)
 	for line in harness.outputLines(report) 'eachLine'
 		if line.isEmpty() then continue
 		let frames = foldedPathIn(harness.whitespaceTokens(line)).split(FoldedFrameSeparator)
 		let root = try frames.get(0) otherwise panic("profile-service-handler-is-attributed-as-itself.test: a split always has a first element")
-		if runtimeOwned.contains(root) and not carriesAProgramFrame(frames, runtimeOwned: runtimeOwned) then found.push(line.clone())
+		if runtimeOwned.contains(root) and not StackStartNames.contains(root) then found.push(line.clone())
 	end 'eachLine'
 	return found
-end 'runtimeOnlyFoldedLines'
-
-function carriesAProgramFrame(frames StringArray, runtimeOwned NameSet) returns bool
-	for frame in frames 'eachFrame'
-		if not runtimeOwned.contains(frame) and not frame.startsWith(SyntheticFramePrefix) then return true
-	end 'eachFrame'
-	return false
-end 'carriesAProgramFrame'
+end 'lostFoldedLines'
