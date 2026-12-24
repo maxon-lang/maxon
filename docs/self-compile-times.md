@@ -1446,6 +1446,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 05:47:32 | dc842e51 | CI's wasm part runs the corpus on wasm32-wasi | 417706 | 8429 | 8240 | 8072 | 19600996 | 1604.7 | 1693.0 | eric-pc x64-windows | C2 +11.2% since 3148dadd, Cached +32.9% since cf5def37, Lint +10.2% since f6d02133 | 5601 | 94843 | 1.8 | 0.8 | 0.1 | 19679 | — | 198985857613 (index 94.502853, 677581c5) |
 | 2026-12-24 05:49:27 | e4e94f64 | The landing goes on with the gate built from moved sources, once | 417706 | 8482 | 8147 | 8116 | 19600996 | 1608.3 | 1694.1 | eric-pc x64-windows | C2 +11.8% since 3148dadd, Cached +33.5% since cf5def37, Lint +8.5% since f6d02133 | 5629 | 94843 | 1.6 | 1.5 | 1.1 | 19375 | — | 199049502105 (index 94.510003, dc842e51) |
 | 2026-12-24 05:57:36 | 31325afb | Lowering makes no placeholder and copies no fact that it only reads | 417796 | 8359 | 8066 | 8004 | 19605988 | 1606.9 | 1694.8 | eric-pc x64-windows | C2 +10.2% since 3148dadd, Cached +37.8% since cf5def37, Lint +7.4% since f6d02133 | 5810 | 94843 | 2.2 | 4.0 | 1.2 | 19180 | — | 197721685470 (index 93.866227, e4e94f64) |
+| 2026-12-24 06:10:22 | 99783a23 | The test of an orphan of another session waits until the reaper has it | 417796 | 8431 | 8064 | 8165 | 19605988 | 1612.3 | 1695.0 | eric-pc x64-windows | C2 +12.4% since 3148dadd, Cached +32.8% since cf5def37, Lint +7.7% since f6d02133 | 5598 | 94843 | 3.1 | 1.4 | 0.7 | 19238 | — | 197703723896 (index 93.910573, 31325afb) |
 
 ## Accepted rises
 
@@ -2051,6 +2052,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 05:47:32 | dc842e51 | eric-pc x64-windows | 6 | 82657557 | 11232.5 | 13484 | 1096.2 | 1.999 | 1.93 | 1.79 | — | 57984541 | 2.000 |
 | 2026-12-24 05:49:27 | e4e94f64 | eric-pc x64-windows | 6 | 82657557 | 11232.5 | 13593 | 1095.0 | 1.999 | 2.58 | 1.86 | — | 57984541 | 2.000 |
 | 2026-12-24 05:57:36 | 31325afb | eric-pc x64-windows | 6 | 77867440 | 11079.9 | 14250 | 1095.2 | 1.999 | 2.09 | 1.82 | — | 54272198 | 2.000 |
+| 2026-12-24 06:10:22 | 99783a23 | eric-pc x64-windows | 6 | 77867440 | 11079.9 | 13437 | 1097.6 | 1.999 | 2.17 | 1.84 | — | 54272198 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
