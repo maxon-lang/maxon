@@ -1,13 +1,13 @@
 // What a profiling run measured and its three renderings, the text report, the collapsed stacks `--folded` writes and the JSON
 // document. A profile is a set of stacks, each charged one count for each named column (pprof's sample types): the CPU profile has
 // one, samples, and the heap profile two, bytes and then objects. The first column is the weight, which orders the rows, makes the
-// percentages and is what `--min-percent=` and `--folded` read. The profiling loop charges each stack it reads to a
-// ProfileAccumulator, finish gives the ProfileReport, and the three renderings read that one report, so they cannot disagree about
+// percentages and is what `--min-percent=` and `--folded` read. A profile charges its stacks to a ProfileAccumulator, finish
+// gives the ProfileReport, and the three renderings read that one report, so they cannot disagree about
 // what was measured. Only the run's header, ProfileRunKind, says whether the report is of CPU time or of heap.
 
 typealias ProfileCounts = Array with Count
 
-// ProfileCharge is the samples one CPU capture carries: every period of CPU time its thread had spent since it was last charged.
+// ProfileCharge is the samples of one charge of CPU time.
 typealias ProfileCharge = int(1 to u64.max)
 
 // ProfileShare is a share of the run, in percent.
@@ -23,8 +23,14 @@ let unnamedTextName = "[unnamed .text]"
 
 let unreadableStackName = "[unreadable stack]"
 
-// heaviestShareDivisor bounds what one capture may carry, this fraction of the samples: a thread kept from its sampler is
-// charged all it ran meanwhile in one capture, and a heavier one would decide a share by where that single reading fell.
+let noCaptureName = "[no capture]"
+
+// noCaptureIdentity is the stack of every thread's samples that no capture found, one row for them all: no thread's id and no
+// stack pointer is it.
+let noCaptureIdentity = 0 as Count
+
+// heaviestShareDivisor bounds what one capture may carry, this fraction of the samples: a thread caught seldom beside what it
+// ran has heavy captures, and a heavier one would decide a share by where that single reading fell.
 let heaviestShareDivisor = 20 as Count
 
 // ProfileCaptureGoal is the captures a run is asked to rest on before the profile ends it, none below what makes them a
@@ -46,6 +52,27 @@ function evidenceOf(captures Count, heaviest Count, samples Count, goal Count) r
 	if spread > samples then return ProfileEvidence.heavyCapture
 	return ProfileEvidence.enough
 end 'evidenceOf'
+
+// CaptureEvidence is what charges rest on: their samples, the captures they came from and the most samples one of those carries.
+type CaptureEvidence
+	var samples as Count
+	var captures as Count
+	var heaviest as Count
+
+	static function make(samples Count, captures Count, heaviest Count) returns CaptureEvidence
+		return CaptureEvidence{samples: samples, captures: captures, heaviest: heaviest}
+	end 'make'
+
+	static function nothing() returns CaptureEvidence
+		return CaptureEvidence.make(0, captures: 0, heaviest: 0)
+	end 'nothing'
+
+	function add(mutates self, other CaptureEvidence)
+		samples = sum(samples, plus: other.samples)
+		captures = sum(captures, plus: other.captures)
+		if other.heaviest > heaviest then heaviest = other.heaviest
+	end 'add'
+end 'CaptureEvidence'
 
 // pathSeparator joins a tree node's path. It is not the `;` of the folded format: below a space, so that the ordinal order
 // of the paths puts a node's subtree right after it, whatever its siblings' names are.
@@ -187,6 +214,11 @@ export type ProfileFrame
 		return ProfileFrame{name: unreadableStackName, runtime: false}
 	end 'unreadable'
 
+	// noCapture is the frame of CPU time whose thread was never caught running.
+	static function noCapture() returns ProfileFrame
+		return ProfileFrame{name: noCaptureName, runtime: false}
+	end 'noCapture'
+
 	function synthetic() returns bool
 		return isSyntheticFrame(name)
 	end 'synthetic'
@@ -194,28 +226,50 @@ end 'ProfileFrame'
 
 export typealias ProfileFrames = Array with ProfileFrame
 
-// ChargedStack is one capture: the logical stack of a thread that owed samples, or of one heap bucket, frames outermost first
-// with at least one frame, and what it is charged: a count for each column of the report, the weight first.
+// ChargedStack is one charge of a logical stack: a thread's captures of it, a thread's samples that no capture found, or one
+// heap bucket, frames outermost first with at least one frame, and what it is charged: a count for each column of the report,
+// the weight first.
 type ChargedStack
 	var frames as ProfileFrames
-	// values is the charge of this capture, one count for each column; the weight is at least 1.
+	// values is the charge, one count for each column; the weight is at least 1.
 	var values as ProfileCounts
-	// identity is equal for the captures of one stack, an OS thread's or a green thread's, and tells it from every other.
+	// identity is equal for the charges of one stack, an OS thread's or a green thread's, and tells it from every other.
 	var identity as Count
 	// truncated is whether the walk stopped at its frame limit, so the outermost frames are missing.
 	var truncated as bool
 	// unreadable is whether the hold gave no registers, so frames is the one frame ProfileFrame.unreadable.
 	var unreadable as bool
+	// captures is how many captures the charge rests on, and heaviest the most weight one of them carries: one capture carrying
+	// the whole charge, unless sharedOver says otherwise.
+	var captures as Count
+	var heaviest as Count
 
 	static function make(consumes frames ProfileFrames, consumes values ProfileCounts, identity Count, truncated bool) returns ChargedStack
-		return ChargedStack{frames: frames, values: values, identity: identity, truncated: truncated, unreadable: false}
+		let weight = weightOf(values)
+		return ChargedStack{frames: frames, values: values, identity: identity, truncated: truncated, unreadable: false, captures: 1, heaviest: weight}
 	end 'make'
 
 	static function unreadableStack(consumes values ProfileCounts, identity Count) returns ChargedStack
 		var frames = ProfileFrames.create(0)
 		frames.push(ProfileFrame.unreadable())
-		return ChargedStack{frames: frames, values: values, identity: identity, truncated: false, unreadable: true}
+		var charged = ChargedStack.make(frames, values: values, identity: identity, truncated: false)
+		charged.unreadable = true
+		return charged
 	end 'unreadableStack'
+
+	// uncaptured is the charge of samples that rest on no capture.
+	static function uncaptured(consumes values ProfileCounts) returns ChargedStack
+		var frames = ProfileFrames.create(0)
+		frames.push(ProfileFrame.noCapture())
+		var charged = ChargedStack.make(frames, values: values, identity: noCaptureIdentity, truncated: false)
+		charged.sharedOver(0, carrying: 0)
+		return charged
+	end 'uncaptured'
+
+	function sharedOver(mutates self, taken Count, carrying Count)
+		captures = taken
+		heaviest = carrying
+	end 'sharedOver'
 end 'ChargedStack'
 
 // HeapView is which boxes a heap report counts.
@@ -335,7 +389,7 @@ type ProfileAccumulator
 	var functionNames as StringArray
 	var functionSelf as ProfileCounts
 	var functionTotal as ProfileCounts
-	// functionSeen is the serial of the last capture to count the function in its total: a recursive function appears once.
+	// functionSeen is the serial of the last charge to count the function in its total: a recursive function appears once.
 	var functionSeen as ProfileCounts
 	// nodeOf keys a node by its parent's row and its name, so that a capture reads a short key for every frame of its path.
 	var nodeOf as table.StringMap with Count
@@ -348,8 +402,10 @@ type ProfileAccumulator
 	var stackRoots as StringArray
 	var stackValues as ProfileCounts
 	var totals as ProfileCounts
+	// added is the charges added, the serial of the last of which marks the functions it counted.
+	var added as Count
+	// captures is the captures the charges rest on, and heaviest the most weight one of them carries.
 	var captures as Count
-	// heaviest is the most weight one capture carried.
 	var heaviest as Count
 	var unsymbolized as Count
 	var inRuntime as Count
@@ -370,10 +426,10 @@ type ProfileAccumulator
 		let width = columns.count()
 		var totals = ProfileCounts.create(0)
 		growRow(totals, width: width)
-		return ProfileAccumulator{columns: columns, width: width, functionOf: table.StringMap.new(), functionNames: StringArray.create(0), functionSelf: ProfileCounts.create(0), functionTotal: ProfileCounts.create(0), functionSeen: ProfileCounts.create(0), nodeOf: table.StringMap.new(), nodePaths: StringArray.create(0), nodeNames: StringArray.create(0), nodeDepths: ProfileCounts.create(0), nodeValues: ProfileCounts.create(0), nodeSelf: ProfileCounts.create(0), stackOf: table.IntMap.new(), stackRoots: StringArray.create(0), stackValues: ProfileCounts.create(0), totals: totals, captures: 0, heaviest: 0, unsymbolized: 0, inRuntime: 0, unreadable: 0, truncated: 0}
+		return ProfileAccumulator{columns: columns, width: width, functionOf: table.StringMap.new(), functionNames: StringArray.create(0), functionSelf: ProfileCounts.create(0), functionTotal: ProfileCounts.create(0), functionSeen: ProfileCounts.create(0), nodeOf: table.StringMap.new(), nodePaths: StringArray.create(0), nodeNames: StringArray.create(0), nodeDepths: ProfileCounts.create(0), nodeValues: ProfileCounts.create(0), nodeSelf: ProfileCounts.create(0), stackOf: table.IntMap.new(), stackRoots: StringArray.create(0), stackValues: ProfileCounts.create(0), totals: totals, added: 0, captures: 0, heaviest: 0, unsymbolized: 0, inRuntime: 0, unreadable: 0, truncated: 0}
 	end 'over'
 
-	// add charges one capture. Every capture is in the tables, so that their rows add up to the totals; a stack whose frames are all
+	// add takes one charge. Every charge is in the tables, so that their rows add up to the totals; a stack whose frames are all
 	// the runtime's is counted in the runtime's share besides.
 	function add(mutates self, stack ChargedStack)
 		let frameCount = stack.frames.count()
@@ -381,11 +437,12 @@ type ProfileAccumulator
 		if stack.values.count() != width then panic("profile: a charged stack of {stack.values.count()} figures in a report of {width} columns")
 		let weight = weightOf(stack.values)
 		if weight == 0 then panic("profile: a charged stack with no weight")
-		captures = table.successor(captures)
-		if weight > heaviest then heaviest = weight
+		added = table.successor(added)
+		captures = sum(captures, plus: stack.captures)
+		if stack.heaviest > heaviest then heaviest = stack.heaviest
 		addValues(totals, row: 0, values: stack.values)
-		if stack.truncated then truncated = table.successor(truncated)
-		if stack.unreadable then unreadable = table.successor(unreadable)
+		if stack.truncated then truncated = sum(truncated, plus: stack.captures)
+		if stack.unreadable then unreadable = sum(unreadable, plus: stack.captures)
 		if runtimeOnly(stack.frames) then inRuntime = sum(inRuntime, plus: weight)
 		let leaf = table.itemAt(stack.frames, at: table.predecessor(frameCount))
 		if leaf.synthetic() then unsymbolized = sum(unsymbolized, plus: weight)
@@ -393,8 +450,8 @@ type ProfileAccumulator
 		for at in 0 upto frameCount 'frames'
 			let frame = table.itemAt(stack.frames, at: at)
 			let row = self.functionRow(frame.name)
-			if table.itemAt(functionSeen, at: row) != captures 'firstSighting'
-				table.setItemAt(functionSeen, at: row, value: captures)
+			if table.itemAt(functionSeen, at: row) != added 'firstSighting'
+				table.setItemAt(functionSeen, at: row, value: added)
 				addValues(functionTotal, row: row, values: stack.values)
 			end 'firstSighting'
 			let node = self.nodeRow(parent.clone(), name: frame.name, depth: at)
@@ -460,15 +517,18 @@ type ProfileAccumulator
 		addValues(stackValues, row: row, values: values)
 	end 'chargeStack'
 
-	// restsOn is whether the captures charged are the evidence a run's goal asks for; a run with no goal asks for none.
-	function restsOn(goal Option with ProfileCaptureGoal) returns bool
+	// restsOn is whether the captures charged, with the unsettled ones yet to be charged, are the evidence a run's goal asks
+	// for; a run with no goal asks for none.
+	function restsOn(goal Option with ProfileCaptureGoal, unsettled CaptureEvidence = CaptureEvidence.nothing()) returns bool
+		var all = CaptureEvidence.make(weightOf(totals), captures: captures, heaviest: heaviest)
+		all.add(unsettled)
 		return match goal 'goal'
-			some(sought) gives evidenceOf(captures, heaviest: heaviest, samples: weightOf(totals), goal: sought as Count) == ProfileEvidence.enough
+			some(sought) gives evidenceOf(all.captures, heaviest: all.heaviest, samples: all.samples, goal: sought as Count) == ProfileEvidence.enough
 			none gives false
 		end 'goal'
 	end 'restsOn'
 
-	// finish is the report of the run over the captures charged.
+	// finish is the report of the run over the charges added.
 	function finish(run ProfileRun) returns ProfileReport
 		var functions = ProfileFunctionRows.create(0)
 		for at in 0 upto functionNames.count() 'functions'
@@ -493,8 +553,8 @@ end 'ProfileAccumulator'
 export type ProfileReport
 	var run as ProfileRun
 	var columns as ProfileColumns
-	// totals is what every capture was charged, a count for each column, and unsymbolized and inRuntime are the weight of the
-	// captures whose leaf has no name and of those in the runtime's own code.
+	// totals is every charge added up, a count for each column, and unsymbolized and inRuntime are the weight of the charges
+	// whose leaf has no name and of those in the runtime's own code.
 	var totals as ProfileCounts
 	var captures as Count
 	var heaviest as Count
@@ -510,7 +570,7 @@ export type ProfileReport
 		return ProfileReport{run: run, columns: columns, totals: totals, captures: captures, heaviest: heaviest, unsymbolized: unsymbolized, inRuntime: inRuntime, stacksUnreadable: stacksUnreadable, stacksTruncated: stacksTruncated, functions: functions, nodes: nodes, stacks: stacks}
 	end 'make'
 
-	// weight is what every capture was charged in the weight column.
+	// weight is every charge added up in the weight column.
 	function weight() returns Count
 		return weightOf(totals)
 	end 'weight'

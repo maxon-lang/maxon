@@ -1,0 +1,32 @@
+// unsupported-targets: wasm32-wasi
+// A SampleTimer of 1 ms, waited over and over at offsets that run over the interval: the k-th wait ends no earlier than k periods
+// and its offset after the timer was made. A wake's lateness only moves a wait later, so this holds at any load.
+//> 200 waits at an offset: none ended before its deadline and offset
+typealias Ticks = int(0 to 200)
+
+let TickCount = 200 as Ticks
+
+let PeriodNanos = 1000000
+
+// OffsetStep is coprime to the period, so the offsets differ from one another.
+let OffsetStep = 377771
+
+function main() returns ExitCode
+	if not Scheduler.pinToMachine() then panic("no machine to pin the timer's green thread to")
+	let made = Clock.nowNanos()
+	var timer = SampleTimer.create(PeriodNanos)
+	var early = 0 as Ticks
+	for i in 0 upto TickCount 'ticks'
+		let offset = (i * OffsetStep) mod PeriodNanos
+		timer.waitAt(offset as SampleOffsetNanos)
+		if Clock.elapsedNanos(made) < (i + 1) * PeriodNanos + offset then early = try early + 1 otherwise panic("more waits than were made")
+	end 'ticks'
+	timer.close()
+	Scheduler.unpinFromMachine()
+	if early == 0 'none'
+		print("{TickCount} waits at an offset: none ended before its deadline and offset\n")
+	end 'none' else 'some'
+		print("{TickCount} waits at an offset: {early} ended before\n")
+	end 'some'
+	return 0
+end 'main'

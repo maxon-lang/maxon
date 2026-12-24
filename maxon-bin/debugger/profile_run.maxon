@@ -158,7 +158,7 @@
 		// system does not report while a thread of it is left pending for the sampler to let go.
 		var endedAt = Option.none as Option with ProfileCaptureGoal
 		while not exit.isSome() 'ticks'
-			timer.wait()
+			awaitTick(timer, period: request.period())
 			lastTick = Clock.nowNanos() as Count
 			if ticks == 0 then firstTick = lastTick
 			ticks = table.successor(ticks)
@@ -171,14 +171,13 @@
 			exit = program.child.exitPolled()
 			if not exit.isSome() 'running'
 				// A kill the system refuses leaves the program's own end to a later poll.
-				if not endedAt.isSome() and charges.accumulator.restsOn(request.captureGoal) 'rests'
+				if not endedAt.isSome() and charges.restsOn(request.captureGoal) 'rests'
 					if program.child.signalled(Signal.kill) then endedAt = request.captureGoal.clone()
 				end 'rests'
 				if deadline.passed() then break
 			end 'running'
 		end 'ticks'
 		timer.close()
-		if not exit.isSome() then charges.tick(sampler, last: true)
 		let billed = match consumes sampler.billed() 'billed'
 			some(nanos) gives Option.some(nanos)
 			none gives program.child.billed.clone()
@@ -192,11 +191,22 @@
 		// The report comes before the close, which waits for a thread that stands in an uninterruptible wait, and a stalled disk makes
 		// one outlast even the kill. The finish comes after the close: the program's end is not reported while a thread of it is the
 		// sampler's to collect.
-		let code = writtenReport(charges.accumulator.finish(run), format: request.format)
+		let code = writtenReport(charges.finish(run), format: request.format)
 		sampler.close()
 		if not exited then program.child.finish()
 		return ProfileOutcome.reported(code)
 	end 'attachedProfile'
+
+	// awaitTick waits for the next tick, taken at a uniformly random point of its cell of the timer's grid, so that no period of
+	// the program's own can keep step with the ticks.
+	function awaitTick(mutates timer SampleTimer, period ProfilePeriodNanos)
+		#if bootstrap(true)
+			timer.wait()
+		#else
+			let offset = try Random.below(period as RandomBound) otherwise panic("profile: the system gave no random bytes for a tick's offset")
+			timer.waitAt(offset as SampleOffsetNanos)
+		#endif
+	end 'awaitTick'
 
 	// endingOf is how a run ended that saw this exit of the program, if any, having killed it at endedAt's goal, if it did.
 	function endingOf(consumes exit Option with Count, consumes endedAt Option with ProfileCaptureGoal) returns ProfileEnding
@@ -317,14 +327,15 @@
 			if holding.isFull() then panic("profile: thread {thread} was held while thread {holding.held().thread.id} stood held")
 			let sampled = self.threadOf(thread)
 			var process = self.processCell.take()
+			let dispatched = dispatchesOf(process, thread: sampled)
 			let hold = try process.hold(sampled) otherwise (e) 'holding'
 				panic("profile: a thread the sampler listed cannot be held: {e.name}")
 			end 'holding'
 			return match consumes hold 'outcome'
 				threadGone gives self.endedHold(process)
-				uninterruptible gives ThreadHold.waiting(self.clockOf(process, thread: sampled))
+				uninterruptible gives ThreadHold.offProcessor(self.clockOf(process, thread: sampled))
 				unreadable gives ThreadHold.unreadable(self.clockOf(process, thread: sampled))
-				held(h) gives self.keptHold(process, held: h)
+				held(h) gives self.keptHold(process, held: h, dispatched: dispatched)
 			end 'outcome'
 		end 'hold'
 
@@ -344,12 +355,14 @@
 		end 'clockOf'
 
 		// keptHold keeps a held thread for the walk or the resume that lets it go, its clock read while it stands still. A held thread
-		// reads as running only where the exit of its process took it out of its stop.
-		function keptHold(mutates self, consumes process SampledProcess, consumes held HeldThread) returns ThreadHold
+		// reads as running only where the exit of its process took it out of its stop. One the system put on a processor after the
+		// count `dispatched` was not on one when the hold came, so the stop itself ran it: it is let go again, unless the testing
+		// hold still looks for a parked thread, which the walk of such a one is likeliest to find.
+		function keptHold(mutates self, consumes process SampledProcess, consumes held HeldThread, dispatched Option with ThreadDispatches) returns ThreadHold
 			var reading = process
 			let clock = threadReading(reading, thread: held.thread)
 			let running = match clock 'clock'
-				settled gives false
+				notRunning gives false
 				running gives true
 			end 'clock'
 			if running 'left'
@@ -357,6 +370,11 @@
 				resumed(reading, held: held)
 				return self.endedHold(reading)
 			end 'left'
+			if not exitHold and dispatchedSince(reading, thread: held.thread, before: dispatched) 'waited'
+				resumed(reading, held: held)
+				self.processCell.fill(reading)
+				return ThreadHold.offProcessor(clock.least())
+			end 'waited'
 			self.processCell.fill(reading)
 			holding.fill(held)
 			return ThreadHold.held(clock.least())
@@ -482,10 +500,41 @@
 			panic("profile: the CPU time of a thread the sampler listed cannot be read: {e.name}")
 		end 'cycles'
 		return match read 'reading'
-			settled(cycles) gives ThreadReading.settled(cpuNanosOf(cycles))
+			settled(cycles) gives ThreadReading.notRunning(cpuNanosOf(cycles))
 			running(atLeast) gives ThreadReading.running(cpuNanosOf(atLeast))
 		end 'reading'
 	end 'threadReading'
+
+	// dispatchesOf is the times the thread has been put on a processor, none on a host that counts none. The seed's library has
+	// no such count.
+	function dispatchesOf(mutates process SampledProcess, thread SampledThread) returns Option with ThreadDispatches
+		#if bootstrap(true)
+			return Option.none
+		#else
+			let counted = try process.dispatches(thread) otherwise (e) 'counting'
+				panic("profile: a thread the sampler listed cannot be read: {e.name}")
+			end 'counting'
+			return match counted 'counted'
+				some(count) gives Option.some(count as ThreadDispatches)
+				none gives Option.none
+			end 'counted'
+		#endif
+	end 'dispatchesOf'
+
+	function dispatchedSince(mutates process SampledProcess, thread SampledThread, before Option with ThreadDispatches) returns bool
+		return match before 'before'
+			some(count) gives countedPast(dispatchesOf(process, thread: thread), count: count)
+			none gives false
+		end 'before'
+	end 'dispatchedSince'
+
+	// countedPast is false of a count the system gave no more, as of a thread that has ended.
+	function countedPast(now Option with ThreadDispatches, count ThreadDispatches) returns bool
+		return match now 'now'
+			some(later) gives later > count
+			none gives false
+		end 'now'
+	end 'countedPast'
 
 	function cpuNanosOf(cycles SampleCycles) returns ThreadCpuNanos
 		return try cycles as ThreadCpuNanos otherwise panic("profile: a thread's CPU time past a word")

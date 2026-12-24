@@ -18,9 +18,6 @@
 // The root segment is not written down here: every stack bottoms out in runtime code whose symbol is the runtime's business. What
 // is asserted is the fixture's own call chain as the path's tail, and that something lies below it.
 
-// The fewest words a `<path> <samples>` line can be: a frame name may carry a space of its own, and the count is the last word.
-let FoldedMinimumFields = 2
-
 // Well above the second path's real share, so a `--folded` that honoured it would print one line.
 let FoldedIgnoredFloorShare = "90"
 
@@ -30,8 +27,6 @@ let FoldedPathCount = 2
 let HottestPathPosition = 0 as ElementIndex
 
 let SecondPathPosition = 1 as ElementIndex
-
-typealias PrintedNumbers = Array with PrintedNumber
 
 // The frame between the program's own entry point, which is not the bottom of any stack, and the two leaves.
 let InteriorFrameName = "export::work"
@@ -57,28 +52,13 @@ function requirePathEndsWith(paths StringArray, position ElementIndex, leaf Stri
 	try Expect.endsWith(path, needle: tail, message: "the collapsed path at position {position} is `{path}`, which does not end in `{tail}`. The chain is one the fixture declares, so a different tail is a walk that lost a frame or a symbolizer that named the wrong one, and the order of the two paths is the order `{InteriorFrameName}` calls them in.")
 end 'requirePathEndsWith'
 
-// foldedPathsAboveFloor are the collapsed paths worth asserting about, in the order they were printed, with their counts dropped.
-// A line that is not `<path> <count>` is the format being wrong, so it is asserted: a consumer that cannot split a line gets
-// nothing from the run.
+// foldedPathsAboveFloor are the collapsed paths worth asserting about, in the order they were printed.
 function foldedPathsAboveFloor(report String) returns StringArray throws TestFailure
-	var paths = StringArray.create(0)
-	var counts = PrintedNumbers.create(0)
-	var total = 0 as PrintedNumber
-	for line in harness.outputLines(report) 'eachLine'
-		if line.isEmpty() then continue
-		let tokens = harness.whitespaceTokens(line)
-		try Expect.atLeast(tokens.count(), than: FoldedMinimumFields, message: "`{FoldedFlag}` printed '{line}', which is not the `path{FoldedCountSeparator}<count>` pair every consumer of this format splits on.")
-		let samples = (try tokens.get(tokens.count() - 1) otherwise panic("profile-folded.test: a list whose count was just asserted has a last element")).clone()
-		let path = foldedPathIn(tokens)
-		let count = wholeDecimalValue(samples, what: "the sample count on the collapsed path '{path}'")
-		total = try total + count otherwise panic("profile-folded.test: the sample counts of the collapsed paths pass a word")
-		paths.push(path)
-		counts.push(count)
-	end 'eachLine'
+	let lines = try foldedLines(report)
+	let total = foldedSamples(lines)
 	var kept = StringArray.create(0)
-	for (position, path) in paths.enumerated() 'eachPath'
-		let count = try counts.get(position) otherwise panic("profile-folded.test: every path was pushed with its count")
-		if isSignificant(count, totalSamples: total) then kept.push(path.clone())
-	end 'eachPath'
+	for line in lines 'lines'
+		if isSignificant(line.samples, totalSamples: total) then kept.push(line.path.clone())
+	end 'lines'
 	return kept
 end 'foldedPathsAboveFloor'

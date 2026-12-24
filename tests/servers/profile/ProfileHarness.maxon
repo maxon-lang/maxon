@@ -128,6 +128,9 @@ let TooFewSamplesPrefix = "TOO FEW SAMPLES:"
 
 let SyntheticFramePrefix = "["
 
+// The row of the CPU time of a thread that no tick found on a processor: a charge of no stack at all, so no walk that failed.
+let NoCaptureRowName = "[no capture]"
+
 // Which words of `samples: S from C captures, the heaviest of W, at …` carry the samples and the captures.
 let SamplesLineCountField = 1
 
@@ -660,11 +663,12 @@ function rowAt(rows StringArray, position ElementIndex) returns String
 	return (try rows.get(position) otherwise panic("profile tests: the gate could not run — position {position} came from this very list of {rows.count()} rows.")).clone()
 end 'rowAt'
 
-// syntheticNames are the names among names that no frame of the program gave: `[outside .text]`, `[unnamed .text]` and the like.
+// syntheticNames are the names among names that a walk gave and no frame of the program did: `[outside .text]`, `[unnamed .text]`
+// and the like.
 function syntheticNames(names StringArray) returns StringArray
 	var found = StringArray.create(0)
 	for name in names 'eachName'
-		if name.startsWith(SyntheticFramePrefix) then found.push(name.clone())
+		if name.startsWith(SyntheticFramePrefix) and name != NoCaptureRowName then found.push(name.clone())
 	end 'eachName'
 	return found
 end 'syntheticNames'
@@ -712,6 +716,46 @@ function wordOnLine(report String, prefix String, field ElementIndex) returns St
 	end 'eachLine'
 	panic("profile tests: the gate could not run — `{ProfileRunLabel}` printed no '{prefix}' line, so a figure its report rests on is unknown. It printed:{harness.LineFeed}{report}")
 end 'wordOnLine'
+
+// The fewest words a `<path> <samples>` line can be: a frame name may carry a space of its own, and the count is the last word.
+let FoldedMinimumFields = 2
+
+// FoldedLine is one line of `--folded`: a path that samples ended in, and their count.
+type FoldedLine
+	export var path as String
+	export var samples as PrintedNumber
+
+	static function make(consumes path String, samples PrintedNumber) returns FoldedLine
+		return FoldedLine{path: path, samples: samples}
+	end 'make'
+end 'FoldedLine'
+
+typealias FoldedLines = Array with FoldedLine
+
+// foldedLines are the lines of a `--folded` report, in the order printed. A line that is not `<path> <count>` is the format being
+// wrong, so it is asserted: a consumer that cannot split a line gets nothing from the run.
+function foldedLines(report String) returns FoldedLines throws TestFailure
+	var lines = FoldedLines.create(0)
+	for line in harness.outputLines(report) 'eachLine'
+		if line.isEmpty() then continue
+		let tokens = harness.whitespaceTokens(line)
+		try Expect.atLeast(tokens.count(), than: FoldedMinimumFields, message: "`{FoldedFlag}` printed '{line}', which is not the `path{FoldedCountSeparator}<count>` pair every consumer of this format splits on.")
+		let samples = (try tokens.get(tokens.count() - 1) otherwise panic("profile tests: a list whose count was just asserted has a last element")).clone()
+		let path = foldedPathIn(tokens)
+		let count = wholeDecimalValue(samples, what: "the sample count on the collapsed path '{path}'")
+		lines.push(FoldedLine.make(path, samples: count))
+	end 'eachLine'
+	return lines
+end 'foldedLines'
+
+// foldedSamples are the samples of all the lines together.
+function foldedSamples(lines FoldedLines) returns PrintedNumber
+	var total = 0 as PrintedNumber
+	for line in lines 'lines'
+		total = try total + line.samples otherwise panic("profile tests: the sample counts of the collapsed paths pass a word")
+	end 'lines'
+	return total
+end 'foldedSamples'
 
 // foldedPathIn is one `--folded` line's path: everything before the sample count, which is the last word.
 function foldedPathIn(tokens StringArray) returns String

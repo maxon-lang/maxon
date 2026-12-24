@@ -1,23 +1,26 @@
 // ThreadCpuNanos is a reading of a sampled thread's CPU clock.
 typealias ThreadCpuNanos = int(0 to i64.max)
 
+// ThreadDispatches is how many times a sampled thread has been put on a processor.
+typealias ThreadDispatches = int(0 to u64.max)
+
 // ProfilePeriodNanos is the CPU time one sample stands for, a second over the requested rate.
 typealias ProfilePeriodNanos = int(1 to 1000000000)
 
-// PhaseNanos is how far below its first reading a thread's charges start, less than a period.
+// PhaseNanos is how far below its first reading a thread's samples start, less than a period.
 typealias PhaseNanos = int(0 to 999999999)
 
 typealias OwedSamples = int(0 to i64.max)
 
-// LedgerNanos is the point of a thread's CPU clock its samples have paid up to, which can lie before the clock's start.
+// LedgerNanos is a point of a thread's CPU clock, which for the start of its samples can lie before the clock's.
 typealias LedgerNanos = int(i64.min to i64.max)
 
-// ChargeLedger is how much of one thread's CPU time its samples have paid for. A new thread's ledger starts a random part of a
-// period below its first reading, as Go's profiling timer first expires at a random point of its period (os_linux.go
+// ChargeLedger is which of one thread's CPU time its samples stand for: every whole period from a point a random part of a period
+// below its first reading, as Go's profiling timer first expires at a random point of its period (os_linux.go
 // setThreadCPUProfiler): started at the reading, a thread that runs less than a period would never be charged, and a program
 // of many short threads would lose their time.
 type ChargeLedger
-	var charged as LedgerNanos
+	var start as LedgerNanos
 
 	static function opened(baseline ThreadCpuNanos, period ProfilePeriodNanos) returns ChargeLedger throws RandomError
 		let drawn = try Random.below(period as RandomBound)
@@ -25,43 +28,39 @@ type ChargeLedger
 	end 'opened'
 
 	static function phased(baseline ThreadCpuNanos, phase PhaseNanos) returns ChargeLedger
-		return ChargeLedger{charged: (baseline as LedgerNanos) - (phase as LedgerNanos)}
+		return ChargeLedger{start: (baseline as LedgerNanos) - (phase as LedgerNanos)}
 	end 'phased'
 
-	// owed is the whole periods the thread has run since the ledger was last charged, at the reading cpu.
+	// owed is the samples of the thread at the reading cpu, the whole periods from the ledger's start to it.
 	function owed(cpu ThreadCpuNanos, period ProfilePeriodNanos) returns OwedSamples
-		let ran = try (cpu as LedgerNanos) - charged otherwise panic("profile: a thread's CPU time past a word")
-		if ran < 0 then panic("profile: a thread's CPU clock read {cpu}, behind the {charged} its samples paid for")
+		let ran = try (cpu as LedgerNanos) - start otherwise panic("profile: a thread's CPU time past a word")
+		if ran < 0 then panic("profile: a thread's CPU clock read {cpu}, behind the {start} its ledger starts at")
 		return (ran / (period as LedgerNanos)) as OwedSamples
 	end 'owed'
-
-	// charge pays for samples whole periods; what is left of a period carries to the next charge, as an interval timer's does.
-	function charge(mutates self, samples OwedSamples, period ProfilePeriodNanos)
-		let paid = try (samples as LedgerNanos) * (period as LedgerNanos) otherwise panic("profile: the periods of a charge past a word")
-		charged = try charged + paid otherwise panic("profile: a thread's charged CPU time past a word")
-	end 'charge'
 end 'ChargeLedger'
 
-// ThreadReading is a reading of a thread's CPU clock taken while it runs on: settled, or where the host reports it running, the
-// least it has run, since Linux and macOS may leave the clock of a running thread behind until it leaves its processor.
+// ThreadReading is a reading of a thread's CPU clock taken while it runs on, with what the host says of the thread: running,
+// where the clock is the least it has run, since a host may leave the clock of a running thread behind until it leaves its
+// processor; or not running.
 union ThreadReading
-	settled(cpu ThreadCpuNanos)
 	running(atLeast ThreadCpuNanos)
+	notRunning(cpu ThreadCpuNanos)
 
 	function least() returns ThreadCpuNanos
 		return match self 'reading'
-			settled(cpu) gives cpu
 			running(atLeast) gives atLeast
+			notRunning(cpu) gives cpu
 		end 'reading'
 	end 'least'
 end 'ThreadReading'
 
-// ThreadHold is what holding a thread came to: the thread had ended; it waits where the system can stop it only once the wait is
-// over; the system gave no registers of it, and it runs on with the least it has run; or it stands held, its clock read while it
-// stands still.
+// ThreadHold is what holding a thread came to: the thread had ended; it was on no processor when the hold came, and is not held,
+// whether it waits where the system can stop it only once the wait is over or, on Linux, was put on one by the hold itself; the
+// system gave no registers of it, and it runs on with the least it has run; or it stands held, its clock read while it stands
+// still.
 union ThreadHold
 	gone
-	waiting(atLeast ThreadCpuNanos)
+	offProcessor(atLeast ThreadCpuNanos)
 	unreadable(atLeast ThreadCpuNanos)
 	held(cpu ThreadCpuNanos)
 end 'ThreadHold'
@@ -75,6 +74,15 @@ type HeldStack
 	static function make(consumes frames ProfileFrames, identity Count, truncated bool) returns HeldStack
 		return HeldStack{frames: frames, identity: identity, truncated: truncated}
 	end 'make'
+
+	// key is equal for the walks of one stack that found the same frames.
+	function key() returns String
+		var names = StringArray.create(0)
+		for frame in frames 'frames'
+			names.push(frame.name.clone())
+		end 'frames'
+		return "{identity}{pathSeparator}{truncated}{pathSeparator}{names.joined(separator: pathSeparator)}"
+	end 'key'
 end 'HeldStack'
 
 // ThreadSampler is what a tick asks of the process it samples. A thread `hold` holds stands still until `stackOf` or `resume`
@@ -90,19 +98,193 @@ interface ThreadSampler
 	function resume(mutates self, thread Count)
 end 'ThreadSampler'
 
+// CaughtStack is what a capture found: the stack a held thread was walked in, or a running thread the system gave no registers of.
+union CaughtStack
+	walked(stack HeldStack)
+	unreadable(thread Count)
+
+	// key is equal for the captures of one thread that are one row of its charges; no walk's key is empty.
+	function key() returns String
+		return match self 'caught'
+			walked(stack) gives stack.key()
+			unreadable gives ""
+		end 'caught'
+	end 'key'
+
+	function charged(consumes values ProfileCounts) returns ChargedStack
+		return match self 'caught'
+			walked(stack) gives ChargedStack.make(stack.frames.clone(), values: values, identity: stack.identity, truncated: stack.truncated)
+			unreadable(thread) gives ChargedStack.unreadableStack(values, identity: thread)
+		end 'caught'
+	end 'charged'
+end 'CaughtStack'
+
+typealias CaughtStacks = Array with CaughtStack
+
+// ThreadCaptures are the stacks a thread was caught running in, each once, in the order first caught, and beside each the captures
+// that found it.
+type ThreadCaptures
+	var slotOf as table.StringMap with Count
+	var stacks as CaughtStacks
+	var counts as project.CountList
+	var total as Count
+
+	static function new() returns ThreadCaptures
+		return ThreadCaptures{slotOf: table.StringMap.new(), stacks: CaughtStacks.create(0), counts: project.CountList.create(0), total: 0}
+	end 'new'
+
+	function caught(mutates self, consumes stack CaughtStack)
+		total = table.successor(total)
+		let key = stack.key()
+		var slot as Count
+		if slotOf.find(key, slot: slot) 'known'
+			table.countUp(counts, at: slotOf.valueAt(slot))
+			return
+		end 'known'
+		slotOf.insert(key.clone(), value: stacks.count())
+		stacks.push(stack)
+		counts.push(1)
+	end 'caught'
+
+	// chargeTo shares samples over the stacks by their captures and charges each its share, whose captures carry at most heaviest
+	// each.
+	function chargeTo(mutates accumulator ProfileAccumulator, samples OwedSamples, heaviest Count)
+		let shares = apportioned(samples as Count, counts: counts)
+		for at in 0 upto stacks.count() 'stacks'
+			let share = table.itemAt(shares, at: at)
+			if share == 0 then continue
+			let found = table.itemAt(counts, at: at)
+			let owed = try share as OwedSamples otherwise panic("profile: a share past the samples it was taken from")
+			var charged = table.itemAt(stacks, at: at).charged(samplesOf(owed))
+			charged.sharedOver(share if share < found else found, carrying: heaviest)
+			accumulator.add(charged)
+		end 'stacks'
+	end 'chargeTo'
+end 'ThreadCaptures'
+
+// apportioned shares total over the counts in proportion to them by largest remainder, a tie to the earlier count, so that the
+// shares add up to the total.
+function apportioned(total Count, counts project.CountList) returns project.CountList
+	var counted = 0 as Count
+	for count in counts 'counts'
+		counted = try counted + count otherwise panic("profile: a thread's captures pass a word")
+	end 'counts'
+	var shares = project.CountList.create(0)
+	var remainders = project.CountList.create(0)
+	var left = total
+	for count in counts 'quotients'
+		let product = try total * count otherwise panic("profile: samples by captures pass a word")
+		let share = try product / counted otherwise panic("profile: samples shared over no capture")
+		shares.push(share)
+		remainders.push(try product mod counted otherwise panic("profile: samples shared over no capture"))
+		left = try left - share otherwise panic("profile: the shares of a thread's samples pass them")
+	end 'quotients'
+	var order = table.placesUpTo(counts.count())
+	order.sortBy(function(a Count, b Count) gives remainderOrder(table.itemAt(remainders, at: a), b: table.itemAt(remainders, at: b), first: a, second: b))
+	for at in 0 upto left 'remainders'
+		table.countUp(shares, at: table.itemAt(order, at: at))
+	end 'remainders'
+	return shares
+end 'apportioned'
+
+// remainderOrder puts the larger remainder first, and of two alike the earlier place.
+function remainderOrder(a Count, b Count, first Count, second Count) returns Ordering
+	let byRemainder = table.countOrder(b, b: a)
+	if byRemainder != Ordering.equalTo then return byRemainder
+	return table.countOrder(first, b: second)
+end 'remainderOrder'
+
+// carriedBy is what a thread's samples rest on once they are shared over its captures: one capture counts for a sample at most,
+// and each counted carries the samples over them, rounded up. Samples of a thread never caught running rest on none.
+function carriedBy(samples OwedSamples, captures Count) returns CaptureEvidence
+	let owed = samples as Count
+	if owed == 0 or captures == 0 then return CaptureEvidence.make(owed, captures: 0, heaviest: 0)
+	let counted = captures if captures < owed else owed
+	let raised = try owed + table.predecessor(counted) otherwise panic("profile: a thread's samples pass a word")
+	return CaptureEvidence.make(owed, captures: counted, heaviest: raised / counted)
+end 'carriedBy'
+
+// ProfiledThread is a thread the profile samples.
 type ProfiledThread
 	var id as Count
 	var ledger as ChargeLedger
+	// reached is the latest the thread's clock has been read, which says what the thread owes once no more is read of it.
+	var reached as ThreadCpuNanos
+	var captures as ThreadCaptures
 
-	static function make(id Count, consumes ledger ChargeLedger) returns ProfiledThread
-		return ProfiledThread{id: id, ledger: ledger}
-	end 'make'
+	static function opened(id Count, baseline ThreadCpuNanos, period ProfilePeriodNanos) returns ProfiledThread
+		return ProfiledThread{id: id, ledger: openedLedger(baseline, period: period), reached: baseline, captures: ThreadCaptures.new()}
+	end 'opened'
+
+	// ticked looks at the thread for one tick, and gives whether it is still there. It is held only where the host reports it
+	// running, so the profile wakes no thread that sleeps, and captured where its clock read while held is past the one read
+	// just before. Windows runs a waiting thread to suspend it, which moves its clock too: there the state alone keeps a sleeper
+	// out.
+	function ticked(mutates self, mutates sampler S) uses S returns bool where S implements ThreadSampler
+		let reading = sampler.readingOf(id)
+		let holds = match reading 'reading'
+			running gives true
+			notRunning gives false
+		end 'reading'
+		let before = reading.least()
+		self.reach(before)
+		if not holds then return true
+		match consumes sampler.hold(id) 'hold'
+			gone then return false
+			offProcessor(atLeast) then self.reach(atLeast)
+			unreadable(atLeast) then self.unwalked(atLeast, before: before)
+			held(cpu) then return self.walkedIfRunning(sampler, cpu: cpu, before: before)
+		end 'hold'
+		return true
+	end 'ticked'
+
+	function reach(mutates self, cpu ThreadCpuNanos)
+		if cpu > reached then reached = cpu
+	end 'reach'
+
+	function unwalked(mutates self, cpu ThreadCpuNanos, before ThreadCpuNanos)
+		self.reach(cpu)
+		if cpu > before then self.captures.caught(CaughtStack.unreadable(id))
+	end 'unwalked'
+
+	// walkedIfRunning walks a held thread that ran since the reading before its hold, and lets any other go unwalked. It gives
+	// false for one whose exit began while it stood held.
+	function walkedIfRunning(mutates self, mutates sampler S, cpu ThreadCpuNanos, before ThreadCpuNanos) uses S returns bool where S implements ThreadSampler
+		self.reach(cpu)
+		if cpu <= before 'stood'
+			sampler.resume(id)
+			return true
+		end 'stood'
+		match consumes sampler.stackOf(id) 'walked'
+			some(stack) then self.captures.caught(CaughtStack.walked(stack))
+			none then return false
+		end 'walked'
+		return true
+	end 'walkedIfRunning'
+
+	function evidence(period ProfilePeriodNanos) returns CaptureEvidence
+		return carriedBy(ledger.owed(reached, period: period), captures: captures.total)
+	end 'evidence'
+
+	// settle charges the thread's samples, once no more captures are taken of it, to the stacks it was caught in, or, never
+	// caught running, to no stack.
+	function settle(mutates self, mutates accumulator ProfileAccumulator, period ProfilePeriodNanos)
+		let owed = ledger.owed(reached, period: period)
+		if owed == 0 then return
+		let carried = carriedBy(owed, captures: captures.total)
+		if carried.captures == 0 'uncaught'
+			accumulator.add(ChargedStack.uncaptured(samplesOf(owed)))
+			return
+		end 'uncaught'
+		captures.chargeTo(accumulator, samples: owed, heaviest: carried.heaviest)
+	end 'settle'
 end 'ProfiledThread'
 
 typealias ProfiledThreads = Array with ProfiledThread
 
-// ThreadCharges is every thread the profile samples, each charged at a tick for the whole periods of CPU time it ran since its
-// last charge. A thread that is not running is held only when it owes a sample, so the profile never wakes a thread that sleeps.
+// ThreadCharges is every thread the profile samples. A tick captures the threads that are on a CPU at that instant, whether or
+// not they owe a sample, and a thread's samples are shared over its captures when it ends or the run does: its CPU time goes to
+// the stacks it ran, never to one it slept in when a period ran out.
 type ThreadCharges
 	var period as ProfilePeriodNanos
 	var threads as ProfiledThreads
@@ -112,103 +294,78 @@ type ThreadCharges
 		return ThreadCharges{period: period, threads: ProfiledThreads.create(0), accumulator: ProfileAccumulator.cpu()}
 	end 'new'
 
-	// refresh keeps the ledger of every thread the sampler still lists, and opens one at its first reading for a thread it lists
-	// for the first time.
+	// refresh keeps every thread the sampler still lists, opens one at its first reading for a thread it lists for the first
+	// time, and settles those it no longer lists.
 	function refresh(mutates self, mutates sampler S) uses S where S implements ThreadSampler
 		var kept = ProfiledThreads.create(0)
 		for id in sampler.listed() 'listed'
-			match consumes self.ledgerOf(id) 'known'
-				some(ledger) then kept.push(ProfiledThread.make(id, ledger: ledger))
-				none then kept.push(ProfiledThread.make(id, ledger: openedLedger(sampler.readingOf(id).least(), period: period)))
+			match consumes self.taken(id) 'known'
+				some(thread) then kept.push(thread)
+				none then kept.push(ProfiledThread.opened(id, baseline: sampler.readingOf(id).least(), period: period))
 			end 'known'
 		end 'listed'
+		self.settleAll()
 		threads = kept
 	end 'refresh'
 
-	function ledgerOf(id Count) returns Option with ChargeLedger
-		for thread in threads 'threads'
-			if thread.id == id then return Option.some(thread.ledger.clone())
+	// tick looks at every thread, and settles those that have ended.
+	function tick(mutates self, mutates sampler S) uses S where S implements ThreadSampler
+		var ended = project.CountList.create(0)
+		for mutates thread in threads 'threads'
+			if not thread.ticked(sampler) then ended.push(thread.id)
 		end 'threads'
-		return Option.none
-	end 'ledgerOf'
-
-	// tick holds every thread whose settled reading owes a sample, and every thread the host reports running, whose reading may
-	// lag what it ran. A held thread is charged from its clock read while it stands still: the stack it stands in carries every
-	// sample it owes in one capture, and a thread that owes none is let go unwalked. A thread that ended before its hold, or whose
-	// exit began while it stood held, is dropped uncharged. One that waits where no hold reaches it keeps what it owes for the tick
-	// that holds it, or drops it as gone: an exiting thread may wait so before the system shows its exit. The last tick of a program
-	// the profile ends charges it to no stack, since no later one comes.
-	function tick(mutates self, mutates sampler S, last bool = false) uses S where S implements ThreadSampler
-		var at = 0 as Count
-		while at < threads.count() 'threads'
-			let id = table.itemAt(threads, at: at).id
-			let holds = match sampler.readingOf(id) 'reading'
-				settled(cpu) gives self.owedAt(at, cpu: cpu) > 0
-				running gives true
-			end 'reading'
-			if holds and not self.chargedHold(sampler.hold(id), sampler: sampler, at: at, last: last) 'gone'
-				_ = try threads.remove(at) otherwise panic("profile: a thread past the threads sampled")
-				continue 'threads'
-			end 'gone'
-			at = table.successor(at)
-		end 'threads'
+		for id in ended 'ended'
+			match consumes self.taken(id) 'dropped'
+				some(thread) then self.settleEnded(thread)
+				none then panic("profile: thread {id} ended and is not among the threads sampled")
+			end 'dropped'
+		end 'ended'
 	end 'tick'
 
-	function owedAt(at Count, cpu ThreadCpuNanos) returns OwedSamples
-		return table.itemAt(threads, at: at).ledger.owed(cpu, period: period)
-	end 'owedAt'
+	// taken removes the thread of the id from those sampled.
+	function taken(mutates self, id Count) returns Option with ProfiledThread
+		for at in 0 upto threads.count() 'threads'
+			if table.itemAt(threads, at: at).id == id then return Option.some(try threads.remove(at) otherwise panic("profile: a thread past the threads sampled"))
+		end 'threads'
+		return Option.none
+	end 'taken'
 
-	// chargedHold charges a held thread what its reading owes and gives whether the thread was still there to be charged. One the
-	// system gave no registers of runs on, charged from the least it has run.
-	function chargedHold(mutates self, consumes hold ThreadHold, mutates sampler S, at Count, last bool) uses S returns bool where S implements ThreadSampler
-		match consumes hold 'hold'
-			gone then return false
-			waiting(atLeast) then self.chargedUnreadable(at, owed: self.owedAt(at, cpu: atLeast) if last else 0)
-			unreadable(atLeast) then self.chargedUnreadable(at, owed: self.owedAt(at, cpu: atLeast))
-			held(cpu) then return self.chargedHeld(sampler, at: at, owed: self.owedAt(at, cpu: cpu))
-		end 'hold'
-		return true
-	end 'chargedHold'
+	function settleEnded(mutates self, consumes thread ProfiledThread)
+		var ended = thread
+		ended.settle(accumulator, period: period)
+	end 'settleEnded'
 
-	function chargedUnreadable(mutates self, at Count, owed OwedSamples)
-		if owed == 0 then return
-		accumulator.add(ChargedStack.unreadableStack(samplesOf(owed), identity: table.itemAt(threads, at: at).id))
-		self.charge(at, owed: owed)
-	end 'chargedUnreadable'
+	function settleAll(mutates self)
+		for mutates thread in threads 'threads'
+			thread.settle(accumulator, period: period)
+		end 'threads'
+		threads.clear()
+	end 'settleAll'
 
-	function chargedHeld(mutates self, mutates sampler S, at Count, owed OwedSamples) uses S returns bool where S implements ThreadSampler
-		let id = table.itemAt(threads, at: at).id
-		if owed == 0 'owesNone'
-			sampler.resume(id)
-			return true
-		end 'owesNone'
-		match consumes sampler.stackOf(id) 'walked'
-			some(stack) then self.addStack(stack, owed: owed)
-			none then return false
-		end 'walked'
-		self.charge(at, owed: owed)
-		return true
-	end 'chargedHeld'
+	// restsOn is whether the run's captures, those of the threads still sampled among them, are the evidence its goal asks for.
+	function restsOn(goal Option with ProfileCaptureGoal) returns bool
+		if not goal.isSome() then return false
+		var unsettled = CaptureEvidence.nothing()
+		for thread in threads 'threads'
+			unsettled.add(thread.evidence(period))
+		end 'threads'
+		return accumulator.restsOn(goal, unsettled: unsettled)
+	end 'restsOn'
 
-	function addStack(mutates self, consumes stack HeldStack, owed OwedSamples)
-		var given = stack
-		accumulator.add(ChargedStack.make(exchange(given.frames, value: ProfileFrames.create(0)), values: samplesOf(owed), identity: given.identity, truncated: given.truncated))
-	end 'addStack'
-
-	function charge(mutates self, at Count, owed OwedSamples)
-		var thread = table.itemAt(threads, at: at).clone()
-		thread.ledger.charge(owed, period: period)
-		table.setItemAt(threads, at: at, value: thread)
-	end 'charge'
+	// finish settles every thread still sampled and is the report of the run.
+	function finish(mutates self, run ProfileRun) returns ProfileReport
+		self.settleAll()
+		return accumulator.finish(run)
+	end 'finish'
 end 'ThreadCharges'
 
 function openedLedger(baseline ThreadCpuNanos, period ProfilePeriodNanos) returns ChargeLedger
 	return try ChargeLedger.opened(baseline, period: period) otherwise panic("profile: the system gave no random bytes for a thread's first phase")
 end 'openedLedger'
 
-// samplesOf is the charge of a CPU capture: the samples its thread owed, in the one column of a CPU profile.
-function samplesOf(owed OwedSamples) returns ProfileCounts
-	let charge = try owed as ProfileCharge otherwise panic("profile: a capture charged no sample")
+// samplesOf is a charge of CPU samples, in the one column of a CPU profile.
+function samplesOf(samples OwedSamples) returns ProfileCounts
+	let charge = try samples as ProfileCharge otherwise panic("profile: a charge of no sample")
 	var values = ProfileCounts.create(0)
 	values.push(charge as Count)
 	return values

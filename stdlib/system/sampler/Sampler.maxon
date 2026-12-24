@@ -1,9 +1,15 @@
 #if not os(Wasi)
 	public typealias SampleCycles = int(0 to u64.max)
 
+	/// The times a thread has been put on a processor.
+	public typealias SampleDispatches = int(0 to u64.max)
+
 	public typealias SampledThreadId = int(0 to u64.max)
 
 	public typealias SampleIntervalNanos = int(1 to u64.max)
+
+	/// How far past a deadline of a `SampleTimer`'s grid a wait ends.
+	public typealias SampleOffsetNanos = int(0 to u64.max)
 
 	public enum SamplerError implements Error
 		noSuchProcess
@@ -115,6 +121,20 @@
 
 		let TebAbsent = 0
 
+		// SYSTEM_THREAD_INFORMATION of one thread (class ThreadSystemThreadInformation, Windows 10 and later). The word at
+		// ThreadStateWordOffset holds the thread's context switches in its low half and its KTHREAD_STATE in its high one.
+		let ThreadSystemInformationClass = 40
+
+		let SystemThreadInformationBytes = 80
+
+		let ThreadStateWordOffset = 0x40
+
+		let ThreadStateShift = 32
+
+		let ThreadStateWordSlot = (SampleThreadInformationSlot + ThreadStateWordOffset) as debuggee.ScratchOffset
+
+		let ThreadStateRunning = 2
+
 		// A thread's exit status is STILL_ACTIVE until its exit begins, which the exit of its process begins for every thread.
 		let ThreadStillActive = 0x103
 
@@ -221,11 +241,28 @@
 
 		let TraceStopPollMicros = 100
 
+		// A thread's schedstat is three words: the nanoseconds it has run, the nanoseconds it has waited for a processor, and the
+		// times it has been put on one.
 		let ProcSchedStatFile = "schedstat"
+
+		let ProcSchedStatRunField = 0
+
+		let ProcSchedStatDispatchesField = 2
 
 		let ProcFieldSeparator = " "
 
 		let NoThreadPointer = 0
+
+		typealias SchedulerWords = Array with SampleCycles
+
+		type SchedulerStat
+			export let nanos as SampleCycles
+			export let dispatches as SampleDispatches
+
+			static function of(nanos SampleCycles, dispatches SampleDispatches) returns SchedulerStat
+				return Self{nanos: nanos, dispatches: dispatches}
+			end 'of'
+		end 'SchedulerStat'
 
 		enum SeizeOutcome
 			held
@@ -238,11 +275,6 @@
 			refused
 			killed
 		end 'TraceProbe'
-
-		union CpuNanos
-			read(nanos SampleCycles)
-			unreadable
-		end 'CpuNanos'
 
 		// `owed` is the signal the stop was holding for delivery, and the detach hands it back: detaching
 		// with no signal from a signal-delivery-stop cancels it, and a cancelled preemption `SIGURG`
@@ -339,9 +371,11 @@
 	type ThreadWatch
 		export let id as SampledThreadId
 		var cycles as SampleCycles
+		// dispatches is the times the thread had been put on a processor at the latest reading, none where the host counts none.
+		var dispatches as core.Option with SampleDispatches
 
 		static function starting(id SampledThreadId, cycles SampleCycles) returns ThreadWatch
-			return Self{id: id, cycles: cycles}
+			return Self{id: id, cycles: cycles, dispatches: core.Option.none}
 		end 'starting'
 	end 'ThreadWatch'
 
@@ -414,8 +448,8 @@
 	end 'HeldThread'
 
 	/// A reading of a thread's CPU nanoseconds. `settled` is what the thread has run. `running` is a thread the host reported
-	/// running, whose reading Linux and macOS may leave behind what it ran until it leaves the processor: it ran at least
-	/// `atLeast`, and a reading taken while it is held is settled.
+	/// running, whose reading may be behind what it ran until it leaves the processor: it ran at least `atLeast`, and a reading
+	/// taken while it is held is settled.
 	public union SampleReading
 		settled(cycles SampleCycles)
 		running(atLeast SampleCycles)
@@ -707,13 +741,16 @@
 			dropped.release()
 		end 'dropThread'
 
-		/// The CPU nanoseconds `thread` has run, read without stopping it: settled, or where the host reports it running and may
-		/// leave the reading behind (Linux, macOS), the least it has run.
+		/// The CPU nanoseconds `thread` has run, read without stopping it: settled, or where the host reports it running, the
+		/// least it has run. On Windows running is on a processor; Linux counts a thread that waits for one as running too.
 		public function cycles(mutates self, thread SampledThread) returns SampleReading throws SamplerError
 			try self.requireHeld(thread)
 			self.letStoppedGo()
 			#if os(Windows) and arch(x64)
-				return SampleReading.settled(self.nanosOfCycles(__Builtins.profileThreadCycles(thread.rawHandle()) as debuggee.RegisterWord))
+				// The state is read before the clock, as on Linux.
+				let running = self.onProcessor(thread.rawHandle())
+				let cycles = self.nanosOfCycles(__Builtins.profileThreadCycles(thread.rawHandle()) as debuggee.RegisterWord)
+				return self.readingOf(thread, cycles: cycles, running: running)
 			#endif
 			#if os(Macos)
 				if not self.machReadBasicInfo(thread.rawHandle()) then return SampleReading.settled(self.lastCycles(thread.id))
@@ -723,13 +760,28 @@
 			#if os(Linux)
 				// The state is read before the clock: a thread that was not running then has run no more than the clock says.
 				let running = self.threadState(thread.rawHandle()).isIn(debuggee.TraceProcessState.running)
-				let cycles = match self.schedulerNanos(thread) 'reading'
-					read(nanos) gives self.settleWatch(thread.id, exact: nanos)
-					unreadable gives self.lastCycles(thread.id)
+				let cycles = match self.schedulerStat(thread) 'reading'
+					some(stat) gives self.settleStat(thread.id, stat: stat)
+					none gives self.lastCycles(thread.id)
 				end 'reading'
 				return self.readingOf(thread, cycles: cycles, running: running)
 			#endif
 		end 'cycles'
+
+		/// The times `thread` had been put on a processor at the latest `cycles` reading of it. A thread whose CPU time rose between
+		/// two readings with no rise of this count was on a processor at the first of them, where one that was asleep, or waiting for
+		/// a processor, has been put on one since. Linux counts them; none on Windows and macOS, and before a reading.
+		public function dispatches(thread SampledThread) returns core.Option with SampleDispatches throws SamplerError
+			try self.requireHeld(thread)
+			#if os(Windows)
+				return core.Option.none
+			#else
+				return match self.watchSlotOf(thread.id) 'known'
+					none gives core.Option.none
+					at(index) gives (try self.watches.get(index) otherwise panic("SampledProcess.dispatches: index {index} came from a search of the table")).dispatches.clone()
+				end 'known'
+			#endif
+		end 'dispatches'
 
 		/// The CPU nanoseconds the system has billed the process, every thread it ran, ended ones included: on Windows
 		/// `QueryProcessCycleTime` over the cycle rate `open` measured. None where the system bills no process through a handle, and
@@ -745,14 +797,12 @@
 			#endif
 		end 'billedCycles'
 
-		#if not os(Windows)
-			// readingOf is a reading of a thread's clock the host may leave behind while the thread runs: the clock moves when the
-			// thread leaves its processor, as a hold makes it.
-			function readingOf(thread SampledThread, cycles SampleCycles, running bool) returns SampleReading
-				if running and not self.isHeld(thread.rawHandle()) then return SampleReading.running(cycles)
-				return SampleReading.settled(cycles)
-			end 'readingOf'
-		#endif
+		// readingOf is a reading of a thread's clock the host may leave behind while the thread runs: the clock moves when the
+		// thread leaves its processor, as a hold makes it.
+		function readingOf(thread SampledThread, cycles SampleCycles, running bool) returns SampleReading
+			if running and not self.isHeld(thread.rawHandle()) then return SampleReading.running(cycles)
+			return SampleReading.settled(cycles)
+		end 'readingOf'
 
 		#if os(Windows) and arch(x64)
 			// cycleRate is what the calling thread's cycle counter counts in a nanosecond of the clock of Clock.nowNanos,
@@ -996,6 +1046,16 @@
 		end 'base'
 
 		#if os(Windows) and arch(x64)
+			// onProcessor is whether the kernel has the thread running on a processor, asked without stopping it. A suspension runs a
+			// thread that waits, and its cycle count with it, so neither tells this. The system gives no state of some threads that
+			// have ended.
+			function onProcessor(raw debuggee.RegisterWord) returns bool
+				let status = __Builtins.profileQueryThread(raw, ThreadSystemInformationClass, self.scratch.addressOf(SampleThreadInformationSlot), SystemThreadInformationBytes) as debuggee.RegisterWord
+				if status == NtStatusSuccess then return self.scratch.word(ThreadStateWordSlot) shr ThreadStateShift == ThreadStateRunning
+				if self.exiting(raw) then return false
+				panic("SampledProcess.cycles: the system gave no state of a thread that has not ended")
+			end 'onProcessor'
+
 			// readBasicInformation reads the thread's THREAD_BASIC_INFORMATION into the scratch, false where the system refuses it.
 			function readBasicInformation(raw debuggee.RegisterWord) returns bool
 				let status = __Builtins.profileQueryThread(raw, ThreadBasicInformationClass, self.scratch.addressOf(SampleThreadInformationSlot), ThreadBasicInformationBytes) as debuggee.RegisterWord
@@ -1068,13 +1128,34 @@
 				return self.trace.copyFrom(try self.pid as debuggee.DebuggeeProcessId otherwise panic("out of range"), address: try address as debuggee.DebuggeeAddress otherwise panic("out of range"), destination: self.window.addressOf(try windowOffset as debuggee.ScratchOffset otherwise panic("out of range")), count: count)
 			end 'readRemote'
 
-			function schedulerNanos(thread SampledThread) returns CpuNanos
-				let path = try filepath.FilePath.from("{debuggee.TraceProcRoot}/{self.pid}/{debuggee.TraceProcTaskDirectory}/{thread.rawHandle()}/{ProcSchedStatFile}") otherwise return CpuNanos.unreadable
-				let text = try File.readText(path) otherwise return CpuNanos.unreadable
-				let onCpu = (try text.split(ProcFieldSeparator).get(0) otherwise return CpuNanos.unreadable).clone()
-				let nanos = try int.fromString(onCpu.trim()) otherwise return CpuNanos.unreadable
-				return CpuNanos.read(try nanos as SampleCycles otherwise panic("out of range"))
-			end 'schedulerNanos'
+			// schedulerStat is what the thread's schedstat says, none where the system gives none.
+			function schedulerStat(thread SampledThread) returns core.Option with SchedulerStat
+				let path = try filepath.FilePath.from("{debuggee.TraceProcRoot}/{self.pid}/{debuggee.TraceProcTaskDirectory}/{thread.rawHandle()}/{ProcSchedStatFile}") otherwise return core.Option.none
+				let text = try File.readText(path) otherwise return core.Option.none
+				var words = SchedulerWords.create(0)
+				for word in text.split(ProcFieldSeparator) 'words'
+					let value = try int.fromString(word.trim()) otherwise return core.Option.none
+					words.push(try value as SampleCycles otherwise panic("out of range"))
+				end 'words'
+				let ran = try words.get(ProcSchedStatRunField) otherwise return core.Option.none
+				let dispatches = try words.get(ProcSchedStatDispatchesField) otherwise return core.Option.none
+				return core.Option.some(SchedulerStat.of(ran, dispatches: dispatches as SampleDispatches))
+			end 'schedulerStat'
+
+			function settleStat(mutates self, id SampledThreadId, stat SchedulerStat) returns SampleCycles
+				let cycles = self.settleWatch(id, exact: stat.nanos)
+				match self.watchSlotOf(id) 'known'
+					none then panic("SampledProcess.settleStat: thread {id} has no watch after its reading")
+					at(index) then self.countDispatches(index, dispatches: stat.dispatches)
+				end 'known'
+				return cycles
+			end 'settleStat'
+
+			function countDispatches(mutates self, index ElementIndex, dispatches SampleDispatches)
+				var watch = (try self.watches.get(index) otherwise panic("SampledProcess.countDispatches: index {index} came from a search of the table")).clone()
+				watch.dispatches = core.Option.some(dispatches)
+				try self.watches.set(index, value: watch.clone()) otherwise panic("SampledProcess.countDispatches: index {index} came from a search of the table")
+			end 'countDispatches'
 
 			export function threadState(id debuggee.RegisterWord) returns debuggee.TraceThreadState
 				return self.trace.threadState(try self.pid as debuggee.DebuggeeProcessId otherwise panic("out of range"), thread: try id as debuggee.DebuggeeThreadId otherwise panic("out of range"))
@@ -1377,7 +1458,8 @@
 	public typealias SampledModuleArray = Array with SampledModule
 
 	/// A periodic timer: each `wait()` parks the green thread until the next deadline of a grid, `create` plus a whole number
-	/// of intervals, so the other coroutines of its strand run between the samples. `wait()` after `close()` panics.
+	/// of intervals, and `waitAt()` until an offset past it, so the other coroutines of its strand run between the samples. A
+	/// wait after `close()` panics.
 	public type SampleTimer
 		let stepNanos as SampleIntervalNanos
 		export var deadline as InstantNanos
@@ -1392,12 +1474,26 @@
 		/// for a periodic timer that runs late.
 		public function wait(mutates self)
 			if self.closed then panic("SampleTimer.wait: the timer was closed")
+			self.takeNextDeadline()
+			__Builtins.sleepUntil(self.deadline)
+		end 'wait'
+
+		/// `wait()`, woken `offset` after the deadline it takes. A caller that draws each offset at random below the interval
+		/// samples at a random point of every cell of the grid: at the grid's rate on average, and in step with no period of
+		/// what it samples. Panics for an offset of an interval or more.
+		public function waitAt(mutates self, offset SampleOffsetNanos)
+			if self.closed then panic("SampleTimer.waitAt: the timer was closed")
+			if offset as InstantNanos >= self.stepNanos as InstantNanos then panic("SampleTimer.waitAt: an offset of an interval or more")
+			self.takeNextDeadline()
+			__Builtins.sleepUntil(try self.deadline + (offset as InstantNanos) otherwise panic("out of range"))
+		end 'waitAt'
+
+		function takeNextDeadline(mutates self)
 			let step = self.stepNanos as InstantNanos
 			let due = try self.deadline + step otherwise panic("out of range")
 			let late = Clock.elapsedNanos(due) as InstantNanos
 			self.deadline = try due + (late / step) * step otherwise panic("out of range")
-			__Builtins.sleepUntil(self.deadline)
-		end 'wait'
+		end 'takeNextDeadline'
 
 		public function close(mutates self)
 			self.closed = true

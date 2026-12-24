@@ -1,0 +1,36 @@
+// A period of a thread's CPU time runs out inside a burst, and the next tick may find the thread asleep. The sample is still
+// the burst's: the profile captures the thread only while it runs, and shares what it owes over those captures. So nearly every
+// sample of a thread that computes in two functions and sleeps between them is in one of the two, and only the runtime's own
+// threads, a twentieth of the program's CPU time or so, hold the rest.
+//
+// The share is statistical: the captures the run ends at put a tenth about five standard deviations above that twentieth, and
+// further below the quarter that a profile which charged the stack of the tick after a period ran out would give.
+
+let GappedFixtureName = "gapped"
+
+let GappedCaptures = 600
+
+// The fixture's bursts are one and four periods at this rate.
+let GappedRateHz = 1000
+
+let FirstBurstName = "export::first"
+
+let SecondBurstName = "export::second"
+
+let MaxOutsideShareDivisor = 10
+
+test 'a thread that sleeps between its bursts is charged in the functions it ran'
+	let staged = builtFixture("profile-a-thread-that-sleeps-between-its-bursts", fixture: GappedFixtureName)
+	let run = runProfile(staged, options: goalOptions(GappedCaptures, options: [FoldedFlag, "--rate={GappedRateHz}"]), programArguments: StringArray.create(0))
+	try expectCompleted(run, subject: "the gapped fixture")
+	let lines = try foldedLines(run.stdout)
+	var outside = 0 as PrintedNumber
+	for line in lines 'lines'
+		let frames = line.path.split(FoldedFrameSeparator)
+		if frames.contains(FirstBurstName) or frames.contains(SecondBurstName) then continue
+		outside = try outside + line.samples otherwise panic("profile tests: the samples outside the bursts pass a word")
+	end 'lines'
+	let total = foldedSamples(lines)
+	try Expect.isTrue(outside * MaxOutsideShareDivisor < total, message: "{outside} of {total} samples are in neither `{FirstBurstName}` nor `{SecondBurstName}`, a tenth or more: the profile charged the thread's CPU time to stacks that did not run it. The report was:{harness.LineFeed}{run.stdout}")
+	harness.discardStagedDir(staged)
+end 'a thread that sleeps between its bursts is charged in the functions it ran'

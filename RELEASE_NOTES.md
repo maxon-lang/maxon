@@ -752,6 +752,9 @@ release's version as its heading when the release is cut.
 - On Linux, `SampledProcess.base(held)` gives the held thread's thread pointer (x64's `fs_base`, arm64's `tpidr_el0`), as it gives the
   TEB on Windows and the TSD on macOS. 0.7.0 always gave none.
   Fix: a sampler that took none as the sign of a Linux process asks for the target with `#if os(Linux)`.
+- On Windows, `SampledProcess.cycles` answers `running` for a thread that is on a processor, as it does on Linux and macOS.
+  0.7.0 answered `settled` for every thread.
+  Fix: handle `running` in the `match`, or call `leastCycles()`.
 
 ### Added
 

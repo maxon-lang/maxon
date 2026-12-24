@@ -1,9 +1,11 @@
 // unsupported-targets: wasm32-wasi
 // native-only: streams
 // `cycles` reads a thread's CPU without stopping it: the program runs itself as a child that spins, reads the CPU of every
-// thread of the child many times over, and finds that the child's threads went on running between two readings. A held thread
-// is read too, settled, and the reading leaves it held: its memory still reads and its resume is the one that lets it go.
+// thread of the child many times over, and finds that the child's threads went on running between two readings and that the
+// spinning one reads as running, on every host. A held thread is read too, settled, and the reading leaves it held: its memory
+// still reads and its resume is the one that lets it go.
 //> the child ran between the readings true
+//> a spinning thread of the child read running true
 //> a held thread's reading leaves it held true
 let spinNanos = 60000000000 as DurationNanos
 
@@ -31,6 +33,23 @@ function totalCycles(mutates sampled SampledProcess, threads SampledThreadArray)
 	end 'eachThread'
 	return total
 end 'totalCycles'
+
+// readRunning reads the child's threads until one reads as running, as the spinning one does whenever it is on a processor,
+// or the child's spin is over.
+function readRunning(mutates sampled SampledProcess, threads SampledThreadArray) returns bool
+	let started = Clock.nowNanos()
+	while Clock.elapsedNanos(started) < spinNanos 'looking'
+		for thread in threads 'eachThread'
+			let reading = try sampled.cycles(thread) otherwise panic("a listed thread of a running child has a CPU reading")
+			let running = match reading 'reading'
+				settled gives false
+				running gives true
+			end 'reading'
+			if running then return true
+		end 'eachThread'
+	end 'looking'
+	return false
+end 'readRunning'
 
 function readingLeavesItHeld(mutates sampled SampledProcess, held HeldThread) returns bool
 	let reading = try sampled.cycles(held.thread) otherwise return false
@@ -69,6 +88,7 @@ function main() returns ExitCode
 	sleep(pauseMs)
 	let after = totalCycles(sampled, threads: threads)
 	print("the child ran between the readings {after > before}\n")
+	print("a spinning thread of the child read running {readRunning(sampled, threads: threads)}\n")
 	let thread = try threads.get(0) otherwise return abandoned(streaming, code: 8)
 	let outcome = try sampled.hold(thread) otherwise return abandoned(streaming, code: 9)
 	let kept = match outcome 'hold'
