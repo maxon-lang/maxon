@@ -1,10 +1,17 @@
 // A period of a thread's CPU time runs out inside a burst, and the next tick may find the thread asleep. The sample is still
-// the burst's: the profile captures the thread only while it runs, and shares what it owes over those captures. So nearly every
-// sample of a thread that computes in two functions and sleeps between them is in one of the two, and only the runtime's own
-// threads, a twentieth of the program's CPU time or so, hold the rest.
+// the burst's: the profile captures the thread only while it runs, and shares what it owes over those captures. So of a program
+// that computes in two functions and sleeps between them, the two hold the share of the samples that they had of the CPU time.
 //
-// The share is statistical: the captures the run ends at put a tenth about five standard deviations above that twentieth, and
-// further below the quarter that a profile which charged the stack of the tick after a period ran out would give.
+// How much CPU time the rest takes is the host's: the runtime wakes and sleeps for every burst, and its monitor wakes on a timer
+// of its own. So the program measures its bursts, the system bills the process, and the case compares the profile with the
+// two. The time outside the bursts has its place too, in the runtime's own stacks and in the program's calls that sleep and print.
+//
+// A share rests on captures at random instants, so its standard deviation is at most that of as many independent draws. The bound is
+// five of them, about 5 points of a hundred where the rest is a twentieth of the CPU time, against the ~20 points or more that
+// a profile which charged the stack of the tick after a period ran out takes from the bursts.
+//
+// The two functions are not held apart: a host that ends the program's sleep and the profile's in one late wake puts more
+// ticks into the burst after it.
 
 let GappedFixtureName = "gapped"
 
@@ -13,24 +20,182 @@ let GappedCaptures = 600
 // The fixture's bursts are one and four periods at this rate.
 let GappedRateHz = 1000
 
+let GappedPeriodMs = 1.0
+
+let GappedFormatFlag = "--json"
+
 let FirstBurstName = "export::first"
 
 let SecondBurstName = "export::second"
 
-let MaxOutsideShareDivisor = 10
+let GappedMainName = "export::main"
+
+let MonitorName = "runtime::monitorMain"
+
+// The calls of the fixture's main outside its bursts.
+let PauseNames = ["stdlib.system.sleep::sleep", "export::report"]
+
+// `bursts: <first> <second> ns at <rate> ticks/us`, the CPU time of the bursts so far.
+let BurstsLinePrefix = "bursts: "
+
+let BurstsFirstField = 1
+
+let BurstsSecondField = 2
+
+let BoundDeviations = 5.0
+
+let NanosPerMs = 1000000.0
+
+let MsPerSecond = 1000.0
+
+let Percent = 100.0
+
+let TenthsPerUnit = 10.0
 
 test 'a thread that sleeps between its bursts is charged in the functions it ran'
 	let staged = builtFixture("profile-a-thread-that-sleeps-between-its-bursts", fixture: GappedFixtureName)
-	let run = runProfile(staged, options: goalOptions(GappedCaptures, options: [FoldedFlag, "--rate={GappedRateHz}"]), programArguments: StringArray.create(0))
+	let run = runProfile(staged, options: goalOptions(GappedCaptures, options: [GappedFormatFlag, "--rate={GappedRateHz}"]), programArguments: StringArray.create(0))
 	try expectCompleted(run, subject: "the gapped fixture")
-	let lines = try foldedLines(run.stdout)
-	var outside = 0 as PrintedNumber
-	for line in lines 'lines'
-		let frames = line.path.split(FoldedFrameSeparator)
-		if frames.contains(FirstBurstName) or frames.contains(SecondBurstName) then continue
-		outside = try outside + line.samples otherwise panic("profile tests: the samples outside the bursts pass a word")
-	end 'lines'
-	let total = foldedSamples(lines)
-	try Expect.isTrue(outside * MaxOutsideShareDivisor < total, message: "{outside} of {total} samples are in neither `{FirstBurstName}` nor `{SecondBurstName}`, a tenth or more: the profile charged the thread's CPU time to stacks that did not run it. The report was:{harness.LineFeed}{run.stdout}")
+	let charged = GappedCharges.read(run.stdout, runtimeOwned: runtimeOwnedNames(staged))
+	let measured = MeasuredBursts.read(run.stderr)
+	// The bill holds the program's start, which no sample stands for, and the last line leaves out less than a pair of bursts: the
+	// one takes from the bursts' share of the bill and the other from their measured time.
+	let least = min(measured.ms() / charged.billedMs, 1.0)
+	let most = (measured.ms() + measured.pairMs()) / (charged.samples * GappedPeriodMs)
+	let bound = BoundDeviations * sqrt(least * (1.0 - least) / charged.captures)
+	let share = charged.inBursts() / charged.samples
+	let figures = "{measured.describe()}, of {charged.billedMs} ms billed. {charged.describe()}. The bursts hold {percentOf(share)} of the samples, and their CPU time asks for {percentOf(least)} to {percentOf(most)}, give or take {percentOf(bound)}."
+	// `maxon test --json` shows it of a run that passes.
+	printError("{figures}\n")
+	try Expect.isTrue(charged.elsewhere.isEmpty(), message: "the profile charged CPU time to stacks that are neither a burst, the way into or out of a sleep, nor the runtime's own:{harness.LineFeed}{harness.terminatedLines(charged.elsewhere)}{figures} The report was:{harness.LineFeed}{run.stdout}")
+	try Expect.isTrue(share >= least - bound, message: "the profile charged the thread's CPU time to stacks that did not run it. {figures} The report was:{harness.LineFeed}{run.stdout}")
+	try Expect.isTrue(share <= most + bound, message: "the profile charged the bursts CPU time that ran elsewhere. {figures} The report was:{harness.LineFeed}{run.stdout}")
 	harness.discardStagedDir(staged)
 end 'a thread that sleeps between its bursts is charged in the functions it ran'
+
+function percentOf(share FullRangeFloat) returns String
+	return "{toTenths(share * Percent)}%"
+end 'percentOf'
+
+function toTenths(value FullRangeFloat) returns FullRangeFloat
+	return round(value * TenthsPerUnit) as FullRangeFloat / TenthsPerUnit
+end 'toTenths'
+
+// MeasuredBursts is the CPU time that the fixture measured of its bursts, and how many pairs of them it is.
+type MeasuredBursts
+	var firstMs as FullRangeFloat
+	var secondMs as FullRangeFloat
+	var pairs as FullRangeFloat
+
+	static function read(written String) returns MeasuredBursts
+		var last = ""
+		var pairs = 0.0 as FullRangeFloat
+		for line in harness.outputLines(written) 'eachLine'
+			if not line.startsWith(BurstsLinePrefix) then continue
+			last = line.clone()
+			pairs = pairs + 1.0
+		end 'eachLine'
+		if last.isEmpty() then panic("profile tests: the gate could not run — the gapped fixture measured no burst. It wrote:{harness.LineFeed}{written}")
+		return MeasuredBursts{firstMs: MeasuredBursts.msIn(last, field: BurstsFirstField), secondMs: MeasuredBursts.msIn(last, field: BurstsSecondField), pairs: pairs}
+	end 'read'
+
+	static function msIn(line String, field ElementIndex) returns FullRangeFloat
+		let nanos = (try harness.whitespaceTokens(line).get(field) otherwise panic("profile tests: the gate could not run — the gapped fixture wrote '{line}'")).clone()
+		return wholeDecimalValue(nanos, what: "the bursts' CPU time in '{line}'") as FullRangeFloat / NanosPerMs
+	end 'msIn'
+
+	function ms() returns FullRangeFloat
+		return firstMs + secondMs
+	end 'ms'
+
+	function pairMs() returns FullRangeFloat
+		return self.ms() / pairs
+	end 'pairMs'
+
+	function describe() returns String
+		return "The program measured {toTenths(self.ms())} ms of CPU time in its bursts, {toTenths(firstMs)} in `{FirstBurstName}` and {toTenths(secondMs)} in `{SecondBurstName}`"
+	end 'describe'
+end 'MeasuredBursts'
+
+// GappedCharges is where a report puts the samples of the fixture's run.
+type GappedCharges
+	var billedMs as FullRangeFloat
+	var captures as FullRangeFloat
+	var samples as FullRangeFloat
+	var first as FullRangeFloat
+	var second as FullRangeFloat
+	var pauses as FullRangeFloat
+	var monitor as FullRangeFloat
+	var scheduler as FullRangeFloat
+	var uncaptured as FullRangeFloat
+	// elsewhere is the stacks in none of those places, each with its samples.
+	var elsewhere as StringArray
+
+	static function read(report String, runtimeOwned NameSet) returns GappedCharges
+		let doc = try Json.parse(report) otherwise panic("profile tests: the gate could not run — `{ProfileRunLabel} {GappedFormatFlag}` wrote no JSON document: {report}")
+		var charges = GappedCharges{billedMs: numberIn(doc, node: doc.root, key: "billedCpuSeconds") * MsPerSecond, captures: numberIn(doc, node: doc.root, key: "captures"), samples: numberIn(doc, node: doc.root, key: "samples"), first: 0.0, second: 0.0, pauses: 0.0, monitor: 0.0, scheduler: 0.0, uncaptured: 0.0, elsewhere: StringArray.create(0)}
+		let tree = try doc.getChild(doc.root, key: "tree") otherwise panic("profile tests: the gate could not run — the report has no tree: {report}")
+		let nodes = try doc.arrayLength(tree) otherwise panic("profile tests: the gate could not run — the report's tree is no list: {report}")
+		for at in 0 upto nodes 'nodes'
+			let node = try doc.arrayAt(tree, index: at) otherwise panic("profile tests: a list has every entry below its length")
+			let path = try doc.getString(node, key: "path") otherwise panic("profile tests: the gate could not run — a node of the report's tree has no path: {report}")
+			charges.charge(path, count: numberIn(doc, node: node, key: "selfSamples"), runtimeOwned: runtimeOwned)
+		end 'nodes'
+		return charges
+	end 'read'
+
+	function charge(mutates self, path String, count FullRangeFloat, runtimeOwned NameSet)
+		if count == 0.0 then return
+		let frames = path.split(FoldedFrameSeparator)
+		if frames.contains(FirstBurstName) 'first'
+			first = first + count
+		end 'first' else if frames.contains(SecondBurstName) 'second'
+			second = second + count
+		end 'second' else if path == NoCaptureRowName 'uncaptured'
+			uncaptured = uncaptured + count
+		end 'uncaptured' else if pausesIn(frames) 'pause'
+			pauses = pauses + count
+		end 'pause' else if not runtimeAlone(frames, runtimeOwned: runtimeOwned) 'elsewhere'
+			elsewhere.push("{path}{FoldedCountSeparator}{count}")
+		end 'elsewhere' else if frames.contains(MonitorName) 'monitor'
+			monitor = monitor + count
+		end 'monitor' else 'scheduler'
+			scheduler = scheduler + count
+		end 'scheduler'
+	end 'charge'
+
+	function inBursts() returns FullRangeFloat
+		return first + second
+	end 'inBursts'
+
+	function describe() returns String
+		return "The profile charged {samples} samples from {captures} captures: {first} to `{FirstBurstName}`, {second} to `{SecondBurstName}`, {pauses} to the calls that sleep and print, {monitor} to the runtime's monitor, {scheduler} to its scheduler, {uncaptured} to `{NoCaptureRowName}`"
+	end 'describe'
+end 'GappedCharges'
+
+function numberIn(doc JsonDoc, node JsonNodeId, key String) returns FullRangeFloat
+	let value = doc.get(try doc.getChild(node, key: key) otherwise panic("profile tests: the gate could not run — the report has no `{key}`: {Json.stringify(doc)}"))
+	return match value.kind 'kind'
+		jsonNumber gives value.numberValue
+		jsonNull or
+		jsonBool or
+		jsonString or
+		jsonArray or
+		jsonObject gives panic("profile tests: the gate could not run — the report's `{key}` is no number: {Json.stringify(doc)}")
+	end 'kind'
+end 'numberIn'
+
+function pausesIn(frames StringArray) returns bool
+	for name in PauseNames 'names'
+		if frames.contains(name) then return true
+	end 'names'
+	return false
+end 'pausesIn'
+
+// runtimeAlone is whether every frame is the runtime's, but for the loop of the fixture's main that makes the calls.
+function runtimeAlone(frames StringArray, runtimeOwned NameSet) returns bool
+	for frame in frames 'frames'
+		if not runtimeOwned.contains(frame) and frame != GappedMainName then return false
+	end 'frames'
+	return true
+end 'runtimeAlone'
