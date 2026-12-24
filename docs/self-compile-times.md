@@ -1437,6 +1437,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 04:53:40 | 4331521a | The fold of a word is copied into its callers instead of called | 417304 | 8363 | 8499 | 8274 | 19591332 | 1607.1 | 1692.7 | eric-pc x64-windows | C2 +14.1% since 3148dadd, Cached +40.3% since cf5def37, Lint +17.9% since f6d02133 | 5908 | 94799 | 2.8 | 0.9 | 0.7 | 21041 | — | 209609856250 (index 99.522041, ac9a94c3) |
 | 2026-12-24 04:57:26 | 5df3be24 | The range of an enum's raw integers is kept with its cases | 417450 | 8427 | 8875 | 8311 | 19595684 | 1602.1 | 1692.9 | eric-pc x64-windows | C2 +14.5% since 3148dadd, Cached +34.9% since cf5def37, Lint +13.8% since f6d02133 | 5685 | 94799 | 1.8 | 2.1 | 0.4 | 20317 | — | 202772700141 (index 96.341798, 4331521a) |
 | 2026-12-24 05:08:40 | 7bfa145e | The runtime with no sanitizer compiles where a block holds a hook's call alone | 417647 | 8595 | 8276 | 8271 | 19601572 | 1605.7 | 1695.1 | eric-pc x64-windows | C2 +13.9% since 3148dadd, Cached +35.5% since cf5def37, Lint +11.8% since f6d02133 | 5709 | 94799 | 2.9 | 1.1 | 0.2 | 19967 | — | 202839293900 (index 96.334369, 5df3be24) |
+| 2026-12-24 05:11:31 | 41d72a8c | Logging and the system roots run on wasm32-wasi | 417648 | 8403 | 8454 | 8251 | 19601572 | 1610.5 | 1696.5 | eric-pc x64-windows | C2 +13.7% since 3148dadd, Cached +36.2% since cf5def37, Lint +11.0% since f6d02133 | 5742 | 94841 | 0.4 | 1.8 | 1.1 | 19818 | — | 202879209177 (index 96.304806, 7bfa145e) |
 
 ## Accepted rises
 
@@ -2033,6 +2034,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 04:53:40 | 4331521a | eric-pc x64-windows | 6 | 89993048 | 11533.9 | 14031 | 1099.2 | 2.020 | 2.34 | 1.82 | — | 64368194 | 2.025 |
 | 2026-12-24 04:57:26 | 5df3be24 | eric-pc x64-windows | 6 | 88946793 | 11502.9 | 13671 | 1090.9 | 1.999 | 2.10 | 1.82 | — | 63324184 | 2.000 |
 | 2026-12-24 05:08:40 | 7bfa145e | eric-pc x64-windows | 6 | 88951957 | 11503.2 | 13359 | 1090.6 | 1.999 | 2.16 | 1.81 | — | 63324184 | 2.000 |
+| 2026-12-24 05:11:31 | 41d72a8c | eric-pc x64-windows | 6 | 88954476 | 11503.4 | 13640 | 1095.2 | 1.999 | 2.08 | 1.82 | — | 63324184 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
