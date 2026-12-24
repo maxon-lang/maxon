@@ -756,6 +756,10 @@ release's version as its heading when the release is cut.
   0.7.0 answered `settled` for every thread.
   Fix: handle `running` in the `match`, or call `leastCycles()`.
 
+- `Scheduler.processorCount()` keeps the count that the program started with. 0.7.0 worked it out again at each call, so it followed
+  a `MAXON_MAX_PROCS` that the program set for itself, an affinity mask or a CPU quota that changed, while the scheduler did not.
+  Fix: set `MAXON_MAX_PROCS` before the program starts.
+
 ### Added
 
 - **`async f(x)` starts whatever `f(x)` calls**: a method of a value, a closure or another function value, a call through an interface,

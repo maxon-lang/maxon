@@ -207,8 +207,9 @@
 		return __Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: noNewAction, arg3: found, arg4: linuxSignalMaskBytes)
 	end 'signalActionReadResult'
 
-	// affinityMaskBytes is the room for the mask of the processors a thread may run on: 1024 of them, a bit each.
-	let affinityMaskBytes = 128 as Count
+	// affinityMaskBytes is the room for the mask of the processors a thread may run on, a bit each. The kernel refuses a mask of
+	// fewer bits than the processors the machine may have. Go's getCPUCount reads 8192 bytes; a frame area holds at most these 4096.
+	let affinityMaskBytes = 4096 as Count
 
 	let directoryBufferBytes = 4096 as Count
 
@@ -1202,15 +1203,13 @@
 	// onlineProcessors is how many processors the process may run on, the bits of its affinity mask, which maxon's runtime
 	// counts too; 0 when the kernel does not say.
 	function onlineProcessors() returns Count
-		let mask = allocUncounted(affinityMaskBytes)
+		let mask = __Raw.frameBuffer(affinityMaskBytes)
 		let filled = __Raw.syscall3(linuxSysSchedGetaffinity, arg1: 0, arg2: affinityMaskBytes, arg3: mask)
+		if failed(filled) then return 0
 		var count = 0 as Count
-		if not failed(filled) 'counted'
-			for i in 0 upto filled 'bytes'
-				count = __Raw.wrappingAdd(count, right: countSetBits(__Raw.loadByte(mask, offset: i) as Count))
-			end 'bytes'
-		end 'counted'
-		freeUncounted(mask)
+		for i in 0 upto filled 'bytes'
+			count = __Raw.wrappingAdd(count, right: countSetBits(__Raw.loadByte(mask, offset: i) as Count))
+		end 'bytes'
 		return count
 	end 'onlineProcessors'
 
