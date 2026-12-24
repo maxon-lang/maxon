@@ -135,18 +135,26 @@ export function splitTrims(scheduler Count, pages Count)
 end 'splitTrims'
 
 // requireNoneClaimed trims, which finishes a trim that the monitor has under way, and panics where a page is still claimed: a trim
-// that lost count of its pages keeps them from everyone for good.
+// that lost count of its pages keeps them from everyone for good. It reads under the trim's lock and the central one, since the
+// monitor may begin a trim as soon as this one ends.
 export function requireNoneClaimed(pages Count)
 	trimCentral(pages)
-	if __Raw.loadWord(pages, offset: pagesClaimedOffset) != 0 then panic("a trim ended with pages claimed")
+	lock(pages, offset: pagesTrimLockOffset)
+	lock(pages, offset: pagesCentralLockOffset)
+	let claimed = __Raw.loadWord(pages, offset: pagesClaimedOffset)
+	var stuck = noPage
 	var arena = pages
-	while arena != noArena 'arenas'
+	while arena != noArena and stuck == noPage 'arenas'
 		let counts = coveredPlace(arena, page: 0)
 		for page in 0 upto __Raw.loadWord(arena, offset: arenaPagesOffset) 'pages'
-			if countAt(counts, page: page) == claimedPage then panic("page {page} is claimed and no trim gives it back")
+			if countAt(counts, page: page) == claimedPage then stuck = page
 		end 'pages'
 		arena = arenaAfter(arena)
 	end 'arenas'
+	unlock(pages, offset: pagesCentralLockOffset)
+	unlock(pages, offset: pagesTrimLockOffset)
+	if claimed != 0 then panic("a trim ended with pages claimed")
+	if stuck != noPage then panic("page {stuck} is claimed and no trim gives it back")
 end 'requireNoneClaimed'
 
 // requireFreeSlotsApart panics where a slot on a class stack, of a thread's heap or of the central record, is a place's box or

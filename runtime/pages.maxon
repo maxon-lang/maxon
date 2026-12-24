@@ -209,7 +209,7 @@ function lowestRun(pages Count, count Count, sets arena Count) returns Count
 		var next = arenaAfter(arena)
 		if next == noArena 'grow'
 			let grown = newArena(pages, count: count)
-			// A walk of the list may hold no lock of the page heap (recountStep), so the link is stored with release and read with
+			// A walk of the list may hold no lock of the page heap (claimStep, giveStep), so the link is stored with release and read with
 			// acquire (arenaAfter): a thread that reaches an arena by it sees the header that newArena wrote. Go's mheap.sysAlloc
 			// (malloc.go) publishes an arena's metadata by an atomic store.
 			__Raw.storeRelease(arena, offset: arenaNextOffset, value: grown)
@@ -244,8 +244,8 @@ function pageFree(pages Count, run Count, count Count)
 	setBits(arena, bitmap: bitmapUsed, first: first, count: count, value: false)
 	setBits(arena, bitmap: bitmapRecent, first: first, count: count, value: true)
 	markFreed(arena, first: first, count: count)
-	_ = addWord(pages, offset: pagesInUseOffset, change: __Raw.wrappingSub(0, right: count))
-	_ = addWord(pages, offset: pagesRetainedOffset, change: count)
+	_ = addShared(pages, offset: pagesInUseOffset, change: __Raw.wrappingSub(0, right: count))
+	_ = addShared(pages, offset: pagesRetainedOffset, change: count)
 	if first < __Raw.loadWord(arena, offset: arenaHintOffset) 'lower'
 		__Raw.storeWord(arena, offset: arenaHintOffset, value: first)
 	end 'lower'
@@ -279,7 +279,7 @@ end 'pageExtend'
 function pagesMonitored(pages Count)
 	lock(pages, offset: pagesLockOffset)
 	__Raw.storeWord(pages, offset: pagesTrimSliceOffset, value: trimSliceNanos)
-	__Raw.storeWord(pages, offset: pagesMonitoredOffset, value: set)
+	__Raw.storeRelease(pages, offset: pagesMonitoredOffset, value: set)
 	unlock(pages, offset: pagesLockOffset)
 end 'pagesMonitored'
 
@@ -296,7 +296,7 @@ function pagesTick(pages Count, now Count) returns bool
 	if trimRound(pages, starts: passDue(pages, now: now)) then return true
 	lock(pages, offset: pagesLockOffset)
 	if __Raw.loadWord(pages, offset: pagesScavengedAtOffset) == passUntimed 'start'
-		__Raw.storeWord(pages, offset: pagesScavengedAtOffset, value: now)
+		__Raw.storeRelease(pages, offset: pagesScavengedAtOffset, value: now)
 	end 'start' else if passDue(pages, now: now) 'due'
 		releasePass(pages, goal: retainGoal(pages), timedAt: now)
 	end 'due'
@@ -306,7 +306,7 @@ end 'pagesTick'
 
 // passDue is whether the last release pass has a time on the monitor's clock and that was a period ago.
 function passDue(pages Count, now Count) returns bool
-	let timed = __Raw.loadWord(pages, offset: pagesScavengedAtOffset)
+	let timed = __Raw.loadAcquire(pages, offset: pagesScavengedAtOffset)
 	return timed != passUntimed and __Raw.wrappingSub(now, right: timed) >= scavengePeriodNanos
 end 'passDue'
 
@@ -314,7 +314,7 @@ end 'passDue'
 // a period after the last release pass, or now while no pass is timed, since the round then starts the period, and while a trim is
 // under way, which the monitor's rest (monitorRest) would else leave until the pass.
 function pagesNextPass(pages Count, now Count) returns Count
-	let last = __Raw.loadWord(pages, offset: pagesScavengedAtOffset)
+	let last = __Raw.loadAcquire(pages, offset: pagesScavengedAtOffset)
 	if last == passUntimed or trimUnderWay(pages) then return now
 	return __Raw.wrappingAdd(last, right: scavengePeriodNanos)
 end 'pagesNextPass'
@@ -352,9 +352,9 @@ end 'readyBlock'
 
 // indexArena enters an arena of a number of pages in the arena index, before anything finds the arena: the leaves of every range it
 // touches, since a lookup of an address of its last range reads that range's word first, then the ranges whose last byte it holds.
-// The words are stored plainly: whoever holds an address of an arena got it after a run was taken there under the page heap's lock,
-// and so after this. A word that changes under a lookup is then that of a later arena, which starts above the address in the same
-// range, and which the lookup compares with the address and does not read (arenaOf).
+// A lookup reads the index without the page heap's lock, under the central record's among others, so a table is filled before it is
+// named: each word is stored with release and read with acquire. A word that changes under a lookup is that of a later arena, which
+// starts above the address in the same range, and which the lookup compares with the address and does not read (arenaOf).
 function indexArena(pages Count, arena Count, total Count)
 	let past = pageAddress(arena, page: total)
 	let first = arena shr arenaRangeShift
@@ -366,7 +366,7 @@ function indexArena(pages Count, arena Count, total Count)
 	var root = __Raw.loadWord(pages, offset: pagesArenaIndexOffset)
 	if root == noTable 'first'
 		root = indexTable(pages, words: arenaRootLeaves)
-		__Raw.storeWord(pages, offset: pagesArenaIndexOffset, value: root)
+		__Raw.storeRelease(pages, offset: pagesArenaIndexOffset, value: root)
 	end 'first'
 	for leaf in first shr arenaLeafShift upto __Raw.wrappingAdd(last shr arenaLeafShift, right: 1) 'leaves'
 		if tableWord(root, index: leaf) == noTable then storeTableWord(root, index: leaf, value: indexTable(pages, words: arenaLeafRanges))
@@ -386,11 +386,11 @@ function indexTable(pages Count, words Count) returns Count
 end 'indexTable'
 
 function tableWord(table Count, index Count) returns Count
-	return __Raw.loadWord(table, offset: try index * wordBytes otherwise panic("a word past the address space"))
+	return __Raw.loadAcquire(table, offset: try index * wordBytes otherwise panic("a word past the address space"))
 end 'tableWord'
 
 function storeTableWord(table Count, index Count, value Count)
-	__Raw.storeWord(table, offset: try index * wordBytes otherwise panic("a word past the address space"), value: value)
+	__Raw.storeRelease(table, offset: try index * wordBytes otherwise panic("a word past the address space"), value: value)
 end 'storeTableWord'
 
 // arenaAt makes the reserved range of total pages at arena an arena of the page heap pages, as newArena says of both. The first arena
@@ -515,8 +515,8 @@ function takeRun(pages Count, arena Count, first Count, count Count)
 	setBits(arena, bitmap: bitmapDirty, first: first, count: count, value: true)
 	setBits(arena, bitmap: bitmapRecent, first: first, count: count, value: false)
 	clearReleasable(arena, first: first, count: count)
-	_ = addWord(pages, offset: pagesInUseOffset, change: count)
-	_ = addWord(pages, offset: pagesRetainedOffset, change: __Raw.wrappingSub(0, right: __Raw.wrappingSub(count, right: released)))
+	_ = addShared(pages, offset: pagesInUseOffset, change: count)
+	_ = addShared(pages, offset: pagesRetainedOffset, change: __Raw.wrappingSub(0, right: __Raw.wrappingSub(count, right: released)))
 	if first == __Raw.loadWord(arena, offset: arenaHintOffset) 'past'
 		__Raw.storeWord(arena, offset: arenaHintOffset, value: __Raw.wrappingAdd(first, right: count))
 	end 'past'
@@ -568,14 +568,14 @@ end 'releaseForGrowth'
 
 // retainGoal is how many committed free pages a release pass leaves: a tenth of those in use.
 function retainGoal(pages Count) returns Count
-	return __Raw.loadWord(pages, offset: pagesInUseOffset) / retainDivisor
+	return __Raw.loadAcquire(pages, offset: pagesInUseOffset) / retainDivisor
 end 'retainGoal'
 
 // releasePass is a release pass, under the lock: it gives back the committed free pages that were free at the last pass
 // too, down to goal, and starts the next pass's count of frees and of recent pages, the pass's time on the monitor's clock
 // being timedAt.
 function releasePass(pages Count, goal Count, timedAt Count)
-	__Raw.storeWord(pages, offset: pagesScavengedAtOffset, value: timedAt)
+	__Raw.storeRelease(pages, offset: pagesScavengedAtOffset, value: timedAt)
 	__Raw.storeWord(pages, offset: pagesFreedOffset, value: 0)
 	releaseDown(pages, goal: goal, aged: true)
 	var arena = pages
@@ -646,7 +646,7 @@ function releaseRun(pages Count, arena Count, first Count, past Count)
 	setBits(arena, bitmap: bitmapReleased, first: first, count: count, value: true)
 	setBits(arena, bitmap: bitmapDirty, first: first, count: count, value: false)
 	clearReleasable(arena, first: first, count: count)
-	_ = addWord(pages, offset: pagesRetainedOffset, change: __Raw.wrappingSub(0, right: committed))
+	_ = addShared(pages, offset: pagesRetainedOffset, change: __Raw.wrappingSub(0, right: committed))
 end 'releaseRun'
 
 // groupPage is the first page of a group, of groups of span pages.
@@ -799,7 +799,7 @@ end 'arenaOf'
 // arenaAtEnd is the arena that holds the last byte of a range of the arena index, or noArena, as for a range the index has not: the
 // one before the first.
 function arenaAtEnd(pages Count, range Count) returns Count
-	let root = __Raw.loadWord(pages, offset: pagesArenaIndexOffset)
+	let root = __Raw.loadAcquire(pages, offset: pagesArenaIndexOffset)
 	if root == noTable or range >= arenaRanges then return noArena
 	let leaf = tableWord(root, index: range shr arenaLeafShift)
 	if leaf == noTable then return noArena
@@ -846,7 +846,7 @@ function coveredPlace(arena Count, page Count) returns Count
 end 'coveredPlace'
 
 function bitAt(arena Count, bitmap Count, page Count) returns bool
-	let word = __Raw.loadWord(bitmapOf(arena, bitmap: bitmap), offset: bitmapWord(page))
+	let word = __Raw.loadAcquire(bitmapOf(arena, bitmap: bitmap), offset: bitmapWord(page))
 	return ((word shr (page and bitmapBitMask)) and 1) != 0
 end 'bitAt'
 
@@ -870,9 +870,9 @@ function setBits(arena Count, bitmap Count, first Count, count Count, value bool
 		let at = bitmapWord(page)
 		let word = __Raw.loadWord(words, offset: at)
 		if value 'set'
-			__Raw.storeWord(words, offset: at, value: word or mask)
+			__Raw.storeRelease(words, offset: at, value: word or mask)
 		end 'set' else 'clear'
-			__Raw.storeWord(words, offset: at, value: word and not mask)
+			__Raw.storeRelease(words, offset: at, value: word and not mask)
 		end 'clear'
 		page = __Raw.wrappingAdd(page, right: span)
 	end 'words'

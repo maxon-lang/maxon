@@ -229,7 +229,7 @@ function retake(scheduler Count, now Count, mutates nap Count) returns bool
 		let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
 		var sliceOver = false
 		if status == procRunning or status == procSyscall 'held'
-			let tick = __Raw.loadWord(proc, offset: procSchedTickOffset)
+			let tick = __Raw.loadAcquire(proc, offset: procSchedTickOffset)
 			if __Raw.loadWord(proc, offset: procSeenTickOffset) != tick 'moved'
 				__Raw.storeWord(proc, offset: procSeenTickOffset, value: tick)
 				__Raw.storeWord(proc, offset: procSeenWhenOffset, value: now)
@@ -239,7 +239,7 @@ function retake(scheduler Count, now Count, mutates nap Count) returns bool
 			end 'same'
 		end 'held'
 		if status == procSyscall 'blocked'
-			let tick = __Raw.loadWord(proc, offset: procSyscallTickOffset)
+			let tick = __Raw.loadAcquire(proc, offset: procSyscallTickOffset)
 			if not sliceOver and __Raw.loadWord(proc, offset: procSeenSyscallTickOffset) != tick 'moved'
 				__Raw.storeWord(proc, offset: procSeenSyscallTickOffset, value: tick)
 				__Raw.storeWord(proc, offset: procSeenSyscallWhenOffset, value: now)
@@ -257,7 +257,7 @@ function retake(scheduler Count, now Count, mutates nap Count) returns bool
 			if __Raw.compareExchange(proc, offset: procStatusOffset, expected: procSyscall, desired: procIdle) == procSyscall 'taken'
 				// From the word as it is now: the thread may have entered other calls since the read above, and the tick never goes back, so
 				// that a call's end knows by it whether the processor was taken (exitBlocking).
-				_ = addWord(proc, offset: procSyscallTickOffset, change: 1)
+				stepCount(proc, offset: procSyscallTickOffset)
 				// Raised before the hand-off, whose idling of the processor may ask for the drain's end. The call may have ended since the
 				// exchange and its green thread lowered the count first: the word is then one below 0 until this raise, which is no fault. The
 				// processor is in this thread's hand meanwhile, so not every one is idle and nobody decides on it.

@@ -16,7 +16,14 @@ export function countGiven(pages Count)
 	unlock(pages, offset: pagesTrimLockOffset)
 end 'countGiven'
 
-// segmentsOf is how many segments a stack of the central record lies in.
+// endTrimUnderWay ends the trim that the monitor has under way. A test whose frees are to stay counted calls it once the monitor is
+// held and before it frees: a trim that ends later gives back the pages that those frees cover.
+export function endTrimUnderWay(pages Count)
+	lock(pages, offset: pagesTrimLockOffset)
+	finishTrim(pages)
+	unlock(pages, offset: pagesTrimLockOffset)
+end 'endTrimUnderWay'
+
 // fillSpares gives the record every spare segment it keeps, so that the next one a stack empties goes back to the page heap.
 export function fillSpares(pages Count)
 	var loose = noSegment
@@ -29,6 +36,7 @@ export function fillSpares(pages Count)
 	freeSegment(pages, segment: loose)
 end 'fillSpares'
 
+// segmentsOf is how many segments a stack of the central record lies in.
 export function segmentsOf(stack Count) returns Count
 	return (__Raw.wrappingAdd(__Raw.loadWord(stack, offset: centralHeldOffset), right: segmentRoom - 1)) / segmentRoom
 end 'segmentsOf'
@@ -165,7 +173,7 @@ end 'sparesFault'
 // walkFault is what is wrong with the walk of a trim that drops slots of the class of key, or nothing: it ends no higher than the mark, and
 // goes on at the place of a slot that the stack holds.
 function walkFault(pages Count, central Count, key Count) returns String
-	if __Raw.loadWord(pages, offset: pagesTrimPhaseOffset) != trimDrops or __Raw.loadWord(pages, offset: pagesTrimKeyOffset) != key then return ""
+	if __Raw.loadAcquire(pages, offset: pagesTrimPhaseOffset) != trimDrops or __Raw.loadWord(pages, offset: pagesTrimKeyOffset) != key then return ""
 	let stack = centralStack(central, key: key)
 	let past = __Raw.loadWord(pages, offset: pagesTrimEndOffset)
 	let position = __Raw.loadWord(pages, offset: pagesTrimPositionOffset)

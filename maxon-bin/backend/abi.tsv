@@ -289,7 +289,7 @@ const	contextStackRootOffset	2	words	runtime backend model	-	where a thread's co
 const	contextHeapOffset	3	words	runtime	-	where a thread's context holds the address of its heap's record, 0 until the thread's first alloc makes it.
 const	contextRandomOffset	4	words	runtime	-	where a thread's context holds the state of its random numbers, which pick the processor it steals from first.
 const	contextProcOffset	5	words	runtime	-	where a thread's context holds the address of the processor (Go's P) whose queues it runs, 0 while it has none; in a blocking call the processor it left (Go's m.oldp).
-const	contextGreenOffset	6	words	runtime backend debugger model	-	where a thread's context holds the green thread it runs (Go's m.curg), 0 while it runs its scheduler.
+const	contextGreenOffset	6	words	runtime backend debugger model	-	where a thread's context holds the green thread it runs (Go's m.curg), 0 while it runs its scheduler. Go's is plain; here it is stored with release, ordered with the acquire load of it by who asks the thread's green thread to stop (askHolder): what execute wrote of the green thread before, its ask word among it, comes before that ask, which it would else overwrite.
 const	contextSchedSwitchOffset	7	words	runtime	-	where a thread's context holds the address of its block (threadBlock rows), which starts with the switch record of its scheduler (Go's g0) that a green thread switches back to.
 const	contextSwitchFromOffset	8	words	runtime	-	where a thread's context holds the switch record that rt.stackSwitch saves the running stack's registers into.
 const	contextSwitchToOffset	9	words	runtime	-	where a thread's context holds the switch record that rt.stackSwitch loads the registers of the stack it goes on from: the word after contextSwitchFromOffset, so the pair is the switch's one argument.
@@ -814,8 +814,8 @@ const	procIdOffset	0	words	runtime	-	where a processor holds its index among the
 const	procStatusOffset	1	words	runtime	-	where a processor holds what it is doing (procIdle, procRunning, procSyscall), which the monitor takes it from a blocking call by with a compare-exchange.
 const	procThreadOffset	2	words	runtime	-	where a processor holds the context of the thread that holds it (Go's p.m), kept through that thread's blocking calls and, where the monitor takes the processor from one, until its next holder writes its own, 0 once a thread gives it up.
 const	procLinkOffset	3	words	runtime	-	where a processor holds the next idle processor, under the scheduler's lock.
-const	procSchedTickOffset	4	words	runtime	-	where a processor holds how many slices it has started (Go's schedtick): one for each green thread it starts that does not inherit the slice.
-const	procSyscallTickOffset	5	words	runtime	-	where a processor holds how many blocking calls its threads have entered and how many times the monitor has taken it from one (Go's syscalltick).
+const	procSchedTickOffset	4	words	runtime	-	where a processor holds how many slices it has started (Go's schedtick): one for each green thread it starts that does not inherit the slice. Go's is plain; here the thread that holds the processor steps it with a release store, ordered with the monitor's acquire load of it (retake), which holds no processor. A tick read late only delays an ask to stop.
+const	procSyscallTickOffset	5	words	runtime	-	where a processor holds how many blocking calls its threads have entered and how many times the monitor has taken it from one (Go's syscalltick). Go's is plain; here the thread that holds the processor, or the monitor that has taken it, steps it with a release store, ordered with the monitor's acquire load of it (retake). A tick read late only delays a retake.
 const	procSeenTickOffset	6	words	runtime	-	where a processor holds the schedtick the monitor saw last (Go's sysmontick.schedtick), noSchedTick until its first look, which only the monitor reads and writes.
 const	procSeenWhenOffset	7	words	runtime	-	where a processor holds when the monitor first saw that schedtick, in nanoseconds.
 const	procSeenSyscallTickOffset	8	words	runtime	-	where a processor holds the syscalltick the monitor saw last.
@@ -886,7 +886,7 @@ const	procBytes	320	words	runtime	-	the size of a processor.
 
 # A green thread (Go's g): its state, the code it runs and the word it runs it with, the arguments the code reads, the
 # word the code gave back, the stack it runs on once it runs and the registers of that stack while it does not.
-const	greenStatusOffset	0	words	runtime debugger	-	where a green thread holds its status (greenIdle, greenRunnable, ...), changed with compare-exchanges where a reader of another thread may race.
+const	greenStatusOffset	0	words	runtime debugger	-	where a green thread holds its status (greenIdle, greenRunnable, ...), changed by a compare-exchange or an exchange where another thread may change it at once, and otherwise by its one writer's release store.
 const	greenLinkOffset	1	words	runtime	-	where a green thread holds the next of the list it is on: the global run queue or a list of free records.
 const	greenStackOffset	2	words	runtime backend debugger model	-	where a green thread holds its pooled stack, 0 until it first runs and after it finishes.
 const	greenCodeOffset	3	words	runtime	-	where a green thread holds the address of the code it runs, which is called with greenArgOffset's word.
@@ -895,7 +895,7 @@ const	greenResultOffset	5	words	runtime	-	where a green thread holds the word it
 const	greenWaiterOffset	6	words	runtime	-	where a green thread holds the green thread that waits for it to finish, or greenFinished once it has, exchanged atomically.
 const	greenKindOffset	7	words	runtime	-	where a green thread holds whether it runs a behaviour, whose record the scheduler frees when it finishes, or is awaited.
 const	greenWhenOffset	8	words	runtime	-	where a green thread holds when its sleep or its deadline ends, in nanoseconds, and 0 (noTimer) while it has none, when its timer is dead where it is on a heap or on none, written under its timer lock (greenTimerLockOffset).
-const	greenPreemptOffset	9	words	runtime model	-	where a green thread holds 1 while the monitor asks that it be stopped (Go's g.preempt).
+const	greenPreemptOffset	9	words	runtime model	-	where a green thread holds 1 while the monitor asks that it be stopped (Go's g.preempt). Go's is plain; here every store is a release and every load from another thread an acquire, since the monitor's ask (askHolder) holds no lock. An ask that lands late is taken by whoever runs the record, or is made again (askAgain).
 const	greenArgsOffset	10	words	runtime backend	-	where a green thread's arguments begin, greenArgWords words that its code reads: an async call's arguments, which its thunk passes to the function, or, for a call of more, the address of the argument image that holds them all.
 const	greenArgWords	8	plain	runtime backend	-	how many words of arguments a green thread holds: an async call that passes more puts every word in an argument image, which its thunk frees.
 const	greenSwitchOffset	18	words	runtime debugger	-	where a green thread holds the switch record of its stack while it does not run.

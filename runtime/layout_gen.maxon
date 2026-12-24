@@ -339,7 +339,7 @@ let contextRandomOffset = 32 as Count
 // contextProcOffset is where a thread's context holds the address of the processor (Go's P) whose queues it runs, 0 while it has none; in a blocking call the processor it left (Go's m.oldp).
 let contextProcOffset = 40 as Count
 
-// contextGreenOffset is where a thread's context holds the green thread it runs (Go's m.curg), 0 while it runs its scheduler.
+// contextGreenOffset is where a thread's context holds the green thread it runs (Go's m.curg), 0 while it runs its scheduler. Go's is plain; here it is stored with release, ordered with the acquire load of it by who asks the thread's green thread to stop (askHolder): what execute wrote of the green thread before, its ask word among it, comes before that ask, which it would else overwrite.
 let contextGreenOffset = 48 as Count
 
 // contextSchedSwitchOffset is where a thread's context holds the address of its block (threadBlock rows), which starts with the switch record of its scheduler (Go's g0) that a green thread switches back to.
@@ -1257,10 +1257,10 @@ let procThreadOffset = 16 as Count
 // procLinkOffset is where a processor holds the next idle processor, under the scheduler's lock.
 let procLinkOffset = 24 as Count
 
-// procSchedTickOffset is where a processor holds how many slices it has started (Go's schedtick): one for each green thread it starts that does not inherit the slice.
+// procSchedTickOffset is where a processor holds how many slices it has started (Go's schedtick): one for each green thread it starts that does not inherit the slice. Go's is plain; here the thread that holds the processor steps it with a release store, ordered with the monitor's acquire load of it (retake), which holds no processor. A tick read late only delays an ask to stop.
 let procSchedTickOffset = 32 as Count
 
-// procSyscallTickOffset is where a processor holds how many blocking calls its threads have entered and how many times the monitor has taken it from one (Go's syscalltick).
+// procSyscallTickOffset is where a processor holds how many blocking calls its threads have entered and how many times the monitor has taken it from one (Go's syscalltick). Go's is plain; here the thread that holds the processor, or the monitor that has taken it, steps it with a release store, ordered with the monitor's acquire load of it (retake). A tick read late only delays a retake.
 let procSyscallTickOffset = 40 as Count
 
 // procSeenTickOffset is where a processor holds the schedtick the monitor saw last (Go's sysmontick.schedtick), noSchedTick until its first look, which only the monitor reads and writes.
@@ -1380,7 +1380,7 @@ let procGreenIdEndOffset = 2448 as Count
 // procBytes is the size of a processor.
 let procBytes = 2560 as Count
 
-// greenStatusOffset is where a green thread holds its status (greenIdle, greenRunnable, ...), changed with compare-exchanges where a reader of another thread may race.
+// greenStatusOffset is where a green thread holds its status (greenIdle, greenRunnable, ...), changed by a compare-exchange or an exchange where another thread may change it at once, and otherwise by its one writer's release store.
 let greenStatusOffset = 0 as Count
 
 // greenLinkOffset is where a green thread holds the next of the list it is on: the global run queue or a list of free records.
@@ -1407,7 +1407,7 @@ let greenKindOffset = 56 as Count
 // greenWhenOffset is where a green thread holds when its sleep or its deadline ends, in nanoseconds, and 0 (noTimer) while it has none, when its timer is dead where it is on a heap or on none, written under its timer lock (greenTimerLockOffset).
 let greenWhenOffset = 64 as Count
 
-// greenPreemptOffset is where a green thread holds 1 while the monitor asks that it be stopped (Go's g.preempt).
+// greenPreemptOffset is where a green thread holds 1 while the monitor asks that it be stopped (Go's g.preempt). Go's is plain; here every store is a release and every load from another thread an acquire, since the monitor's ask (askHolder) holds no lock. An ask that lands late is taken by whoever runs the record, or is made again (askAgain).
 let greenPreemptOffset = 72 as Count
 
 // greenArgsOffset is where a green thread's arguments begin, greenArgWords words that its code reads: an async call's arguments, which its thunk passes to the function, or, for a call of more, the address of the argument image that holds them all.

@@ -1491,7 +1491,7 @@ end 'parkSender'
 // where its cancel gave the place back (sendWithdrawn), whose word it clears.
 function keptPlace(g Count) returns bool
 	if __Raw.loadWord(g, offset: greenSendOnOffset) != sendWithdrawn then return true
-	__Raw.storeWord(g, offset: greenSendOnOffset, value: noService)
+	__Raw.storeRelease(g, offset: greenSendOnOffset, value: noService)
 	return false
 end 'keptPlace'
 
@@ -1506,7 +1506,7 @@ function cancelledLeaves(svc Count, g Count)
 	while gate < serviceClosed 'gate'
 		let seen = __Raw.compareExchange(svc, offset: serviceGateOffset, expected: gate, desired: __Raw.wrappingSub(gate, right: given))
 		if seen == gate 'back'
-			__Raw.storeWord(g, offset: greenSendOnOffset, value: sendWithdrawn)
+			__Raw.storeRelease(g, offset: greenSendOnOffset, value: sendWithdrawn)
 			return
 		end 'back'
 		gate = seen
@@ -1688,7 +1688,7 @@ function entriesLeave(svc Count, first Count, last Count)
 	while true 'entries'
 		if not isServiceSender(entry) 'task'
 			tasks = __Raw.wrappingAdd(tasks, right: 1)
-			__Raw.storeWord(entry, offset: greenSendOnOffset, value: noService)
+			__Raw.storeRelease(entry, offset: greenSendOnOffset, value: noService)
 		end 'task' else 'service'
 			__Raw.storeRelease(__Raw.wrappingSub(entry, right: senderService), offset: serviceOnOffset, value: noService)
 		end 'service'
@@ -1722,11 +1722,11 @@ end 'ringUnlink'
 // cancelSendWait ends the park of a cancelled task at a send to a service that slows it (endCoroutineWaits), as Go's selectgo
 // takes its sudog off the queue of each channel it did not win on (select.go, dequeueSudoG): it takes the task off the ring,
 // gives its place back (cancelledLeaves) and readies it, and the task's send fails with sendCancelled. The cancel's mark is
-// stored by a locked exchange before this load, itself a locked add, and parkSender exchanges the word before it loads the
-// mark: one of the two sees the other. The address the word held is a service's record for the life of the process (the
-// service table is type-stable), so its lock is one to take however long ago the task was let go and its service ended.
+// stored by a locked exchange before this load (cancelWaits), and parkSender exchanges the word before it loads the mark:
+// one of the two sees the other. The address the word held is a service's record for the life of the process (the service
+// table is type-stable), so its lock is one to take however long ago the task was let go and its service ended.
 function cancelSendWait(g Count)
-	let svc = __Raw.atomicAdd(g, offset: greenSendOnOffset, value: 0)
+	let svc = __Raw.loadAcquire(g, offset: greenSendOnOffset)
 	if svc == noService or svc == sendWithdrawn then return
 	lock(svc, offset: serviceMutedLockOffset)
 	if __Raw.loadWord(g, offset: greenSendOnOffset) != svc 'taken'

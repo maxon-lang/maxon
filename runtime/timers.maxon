@@ -79,7 +79,7 @@ end 'unlockEntry'
 // entryWhen is when an entry is due.
 function entryWhen(entry Count) returns Count
 	let offset = taggedOffset(entry, tag: timerEntryTag, record: timerWhenOffset, green: greenWhenOffset)
-	return __Raw.loadWord(entry, offset: offset)
+	return __Raw.loadAcquire(entry, offset: offset)
 end 'entryWhen'
 
 // entryKeyed is when an entry's slot says it is due, while it is on a heap.
@@ -98,7 +98,7 @@ end 'setEntryKeyed'
 // wake.
 function entryDead(entry Count) returns bool
 	if isTimerEntry(entry) then return timerArmed(__Raw.wrappingSub(entry, right: timerEntryTag)) == noRecord
-	return __Raw.loadWord(entry, offset: greenWhenOffset) == noTimer
+	return __Raw.loadAcquire(entry, offset: greenWhenOffset) == noTimer
 end 'entryDead'
 
 // entryChanged is whether an entry on a heap is dead or due at another time than its slot says (Go's timerModified). Read
@@ -210,7 +210,7 @@ function greenTimerArm(context Count, g Count, due Count, checkCancel bool) retu
 	end 'cancelled'
 	var wake = false
 	if proc != noProc 'push'
-		__Raw.storeWord(g, offset: greenWhenOffset, value: due)
+		__Raw.storeRelease(g, offset: greenWhenOffset, value: due)
 		timerPush(proc, due: due, entry: g)
 		wake = __Raw.loadWord(proc, offset: procTimerNextOffset) == due
 		unlockEntry(g)
@@ -231,10 +231,10 @@ end 'greenTimerArm'
 function greenTimerClear(g Count)
 	lockEntry(g)
 	if __Raw.loadWord(g, offset: greenWhenOffset) != noTimer 'live'
-		__Raw.storeWord(g, offset: greenWhenOffset, value: noTimer)
+		__Raw.storeRelease(g, offset: greenWhenOffset, value: noTimer)
 		countDead(entryHeap(g), change: 1)
 	end 'live'
-	__Raw.storeWord(g, offset: greenEventOffset, value: 0)
+	__Raw.storeRelease(g, offset: greenEventOffset, value: 0)
 	__Raw.storeWord(g, offset: greenSemTimedOffset, value: 0)
 	unlockEntry(g)
 end 'greenTimerClear'
@@ -393,7 +393,7 @@ end 'stealTimers'
 // timersCrowded is whether a processor's heap holds more dead entries than a quarter of it (Go's check's force).
 function timersCrowded(proc Count) returns bool
 	let dead = __Raw.loadAcquire(proc, offset: procTimerZombiesOffset)
-	return dead > 0 and (try dead * 4 otherwise dead) > __Raw.loadWord(proc, offset: procTimerCountOffset)
+	return dead > 0 and (try dead * 4 otherwise dead) > __Raw.loadAcquire(proc, offset: procTimerCountOffset)
 end 'timersCrowded'
 
 // runTimers readies the green threads whose timers on the running thread's own processor's heap are due, onto it, and
@@ -454,7 +454,7 @@ function runTimersAt(context Count, proc Count, now Count, own bool)
 			let timer = __Raw.wrappingSub(entry, right: timerEntryTag)
 			timerRemove(proc, entry: entry)
 			let record = timerArmed(timer)
-			__Raw.storeWord(timer, offset: timerRecordOffset, value: __Raw.wrappingAdd(record, right: timerInFlightTag))
+			__Raw.storeRelease(timer, offset: timerRecordOffset, value: __Raw.wrappingAdd(record, right: timerInFlightTag))
 			unlockEntry(entry)
 			freed = entryLetGo(entry, freed: freed)
 			__Raw.storeWord(record, offset: behaviourLinkOffset, value: fired)
@@ -463,7 +463,7 @@ function runTimersAt(context Count, proc Count, now Count, own bool)
 		end 'timer'
 		let claimed = deadlineWakes(entry)
 		timerRemove(proc, entry: entry)
-		__Raw.storeWord(entry, offset: greenWhenOffset, value: noTimer)
+		__Raw.storeRelease(entry, offset: greenWhenOffset, value: noTimer)
 		unlockEntry(entry)
 		if claimed 'claimed'
 			__Raw.storeWord(entry, offset: greenLinkOffset, value: due)
@@ -509,7 +509,7 @@ function timersAdjust(proc Count, now Count, force bool, freed Count) returns Co
 		end 'same'
 		lockEntry(entry)
 		if entryDead(entry) 'dead'
-			let last = addWord(proc, offset: procTimerCountOffset, change: stepDown)
+			let last = addShared(proc, offset: procTimerCountOffset, change: stepDown)
 			if i != last 'moved'
 				timerPlace(proc, index: i, due: timerWhen(proc, index: last), entry: timerAt(proc, index: last))
 			end 'moved'
@@ -622,7 +622,7 @@ end 'timerWhen'
 function timerPush(proc Count, due Count, entry Count)
 	let count = __Raw.loadWord(proc, offset: procTimerCountOffset)
 	if count == __Raw.loadWord(proc, offset: procTimerCapacityOffset) then growTimers(proc, count: count)
-	__Raw.storeWord(proc, offset: procTimerCountOffset, value: __Raw.wrappingAdd(count, right: 1))
+	__Raw.storeRelease(proc, offset: procTimerCountOffset, value: __Raw.wrappingAdd(count, right: 1))
 	timerSiftUp(proc, at: count, due: due, entry: entry)
 	setEntryKeyed(entry, due: due)
 	setEntryHeap(entry, proc: proc)
@@ -638,7 +638,7 @@ end 'timerPush'
 // there. The hold of a timer's slot is the caller's to let go of (entryLetGo).
 function timerRemove(proc Count, entry Count)
 	let at = timerIndexOf(entry)
-	let count = addWord(proc, offset: procTimerCountOffset, change: stepDown)
+	let count = addShared(proc, offset: procTimerCountOffset, change: stepDown)
 	if at != count 'moved'
 		timerPlaceAt(proc, at: at, due: timerWhen(proc, index: count), entry: timerAt(proc, index: count), count: count)
 	end 'moved'
@@ -810,7 +810,7 @@ let noRecord = 0 as Count
 
 // timerArmed is the record a timer is armed with, or noRecord, under its lock.
 function timerArmed(timer Count) returns Count
-	let word = __Raw.loadWord(timer, offset: timerRecordOffset)
+	let word = __Raw.loadAcquire(timer, offset: timerRecordOffset)
 	return noRecord if (word and timerInFlightTag) != 0 else word
 end 'timerArmed'
 
@@ -886,14 +886,14 @@ function timerArm(context Count, timer Count, record Count, due Count, period Co
 		dropped = record
 	end 'pending' else 'keyed'
 		timerDropInFlight(timer)
-		__Raw.storeWord(timer, offset: timerRecordOffset, value: record)
+		__Raw.storeRelease(timer, offset: timerRecordOffset, value: record)
 		if onGrid 'grid'
 			at = timerGrid(__Raw.loadWord(timer, offset: timerWhenOffset), period: __Raw.loadWord(timer, offset: timerPeriodOffset), now: due)
 		end 'grid' else 'period'
 			__Raw.storeWord(timer, offset: timerPeriodOffset, value: period)
 		end 'period'
 		if proc != noProc 'push'
-			__Raw.storeWord(timer, offset: timerWhenOffset, value: at)
+			__Raw.storeRelease(timer, offset: timerWhenOffset, value: at)
 			timerPush(proc, due: at, entry: entry)
 			wake = __Raw.loadWord(proc, offset: procTimerNextOffset) == at
 		end 'push' else 'inPlace'
@@ -947,7 +947,7 @@ function timerCancel(timer Count)
 	timerDropInFlight(timer)
 	let armed = timerArmed(timer)
 	if armed != noRecord 'armed'
-		__Raw.storeWord(timer, offset: timerRecordOffset, value: noRecord)
+		__Raw.storeRelease(timer, offset: timerRecordOffset, value: noRecord)
 		setPostedMark(armed, bit: postedCancelled)
 		countDead(entryHeap(__Raw.wrappingAdd(timer, right: timerEntryTag)), change: 1)
 	end 'armed'
@@ -964,7 +964,7 @@ function timerDropInFlight(timer Count)
 	let word = __Raw.loadWord(timer, offset: timerRecordOffset)
 	if (word and timerInFlightTag) != 0 'queued'
 		setPostedMark(__Raw.wrappingSub(word, right: timerInFlightTag), bit: postedCancelled)
-		__Raw.storeWord(timer, offset: timerRecordOffset, value: noRecord)
+		__Raw.storeRelease(timer, offset: timerRecordOffset, value: noRecord)
 	end 'queued'
 end 'timerDropInFlight'
 
@@ -980,7 +980,7 @@ function timerRecordStarts(record Count)
 	let timer = __Raw.loadWord(record, offset: postedTimerOffset())
 	lock(timer, offset: timerLockOffset)
 	if __Raw.loadWord(timer, offset: timerRecordOffset) == __Raw.wrappingAdd(record, right: timerInFlightTag) 'inFlight'
-		__Raw.storeWord(timer, offset: timerRecordOffset, value: noRecord)
+		__Raw.storeRelease(timer, offset: timerRecordOffset, value: noRecord)
 	end 'inFlight'
 	unlock(timer, offset: timerLockOffset)
 	if timerLetGo(timer) then freeUncounted(timer)
@@ -995,7 +995,7 @@ function timerDisarm(record Count)
 	lock(timer, offset: timerLockOffset)
 	let armed = timerArmed(timer) == record
 	if armed 'armed'
-		__Raw.storeWord(timer, offset: timerRecordOffset, value: noRecord)
+		__Raw.storeRelease(timer, offset: timerRecordOffset, value: noRecord)
 		countDead(entryHeap(__Raw.wrappingAdd(timer, right: timerEntryTag)), change: 1)
 	end 'armed'
 	unlock(timer, offset: timerLockOffset)

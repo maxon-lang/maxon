@@ -480,7 +480,7 @@ end 'nextHeapOwner'
 // green threads, then the monitor (monitorThread). The monitor allocates no heap box, so its heap stays noHeap but on macOS,
 // where its look at the held zombies frees one (heldZombiesLook), which its own heap then counts.
 function firstHeapThread(scheduler Count) returns Count
-	let first = __Raw.loadWord(scheduler, offset: schedAllThreadsOffset)
+	let first = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
 	if first == noThread then return monitorThread(scheduler)
 	return first
 end 'firstHeapThread'
@@ -536,13 +536,13 @@ end 'linkedCount'
 
 // countAlloc counts an allocation of a number of bytes in a heap.
 function countAlloc(heap Count, bytes Count)
-	_ = addWord(heap, offset: heapAllocsOffset, change: 1)
-	_ = addWord(heap, offset: heapAllocBytesOffset, change: bytes)
+	_ = addShared(heap, offset: heapAllocsOffset, change: 1)
+	_ = addShared(heap, offset: heapAllocBytesOffset, change: bytes)
 end 'countAlloc'
 
 // countFree counts a free in a heap.
 function countFree(heap Count)
-	_ = addWord(heap, offset: heapFreesOffset, change: 1)
+	_ = addShared(heap, offset: heapFreesOffset, change: 1)
 end 'countFree'
 
 // addWord adds a number, which wraps to subtract, to a word of a record by a plain load and store, and gives the sum: the
@@ -552,6 +552,14 @@ function addWord(record Count, offset Count, change Count) returns Count
 	__Raw.storeWord(record, offset: offset, value: sum)
 	return sum
 end 'addWord'
+
+// addShared is addWord for a word that another thread may read at any time without the writer's lock: the store is a release, as
+// Go's atomic Store of a word with one writer. The caller is still the word's one writer while it runs.
+function addShared(record Count, offset Count, change Count) returns Count
+	let sum = __Raw.wrappingAdd(__Raw.loadWord(record, offset: offset), right: change)
+	__Raw.storeRelease(record, offset: offset, value: sum)
+	return sum
+end 'addShared'
 
 // The runtime's intrusive lists: a word of a record holds a list's first item, and a word of each item, at the same offset
 // in every item, its successor. The caller is the list's one writer while it runs, by a lock or by owning the record.
@@ -565,6 +573,13 @@ function listPush(holder Count, head Count, item Count, link Count)
 	__Raw.storeWord(item, offset: link, value: __Raw.loadWord(holder, offset: head))
 	__Raw.storeWord(holder, offset: head, value: item)
 end 'listPush'
+
+// listPublish is listPush of a list that a thread walks without the holder's lock: the head's store is a release, after the item's
+// link and words, so a walker that reads the head by an acquire sees them (Go stores allm so, in mcommoninit).
+function listPublish(holder Count, head Count, item Count, link Count)
+	__Raw.storeWord(item, offset: link, value: __Raw.loadWord(holder, offset: head))
+	__Raw.storeRelease(holder, offset: head, value: item)
+end 'listPublish'
 
 // listPop takes the first item off a list and gives it, or gives listEnd when the list is empty. A caller's test of what it
 // gives is decided by the pop's own test once it is inlined, so it costs no second compare (the tests/ir pin
@@ -667,8 +682,8 @@ function processHeapCount(offset Count) returns Count
 	var sum = 0 as Count
 	var thread = firstHeapThread(scheduler)
 	while thread != noThread 'threads'
-		let heap = __Raw.loadWord(thread, offset: contextHeapOffset)
-		if heap != noHeap then sum = __Raw.wrappingAdd(sum, right: __Raw.loadWord(heap, offset: offset))
+		let heap = __Raw.loadAcquire(thread, offset: contextHeapOffset)
+		if heap != noHeap then sum = __Raw.wrappingAdd(sum, right: __Raw.loadAcquire(heap, offset: offset))
 		thread = nextHeapThread(scheduler, thread: thread)
 	end 'threads'
 	return sum
@@ -722,7 +737,7 @@ end 'heapScavenge'
 // newHeapRecord makes the running thread's heap.
 function newHeapRecord() returns Count
 	let heap = newClassRecord(processPages(__Raw.threadContext()))
-	__Raw.storeWord(__Raw.threadContext(), offset: contextHeapOffset, value: heap)
+	__Raw.storeRelease(__Raw.threadContext(), offset: contextHeapOffset, value: heap)
 	return heap
 end 'newHeapRecord'
 
@@ -929,8 +944,8 @@ function spillBatch(heap Count, key Count)
 	__Raw.storeWord(heap, offset: heapSpilledOffset, value: set)
 	giveCentral(heap, key: key, bytes: (batchSlots(heap, key: key) as Count) * wordBytes)
 	let pages = heapPages(heap)
-	let covered = __Raw.loadWord(pages, offset: pagesCoveredOffset)
-	if covered >= scavengeFreedPages and __Raw.loadWord(pages, offset: pagesMonitoredOffset) == unset and covered >= retainGoal(pages) then trimCentral(pages)
+	let covered = __Raw.loadAcquire(pages, offset: pagesCoveredOffset)
+	if covered >= scavengeFreedPages and __Raw.loadAcquire(pages, offset: pagesMonitoredOffset) == unset and covered >= retainGoal(pages) then trimCentral(pages)
 end 'spillBatch'
 
 // flushSpilled gives the central record every slot on the stacks of heap, the running thread's, where it has spilled since it
@@ -976,7 +991,7 @@ function giveCentral(heap Count, key Count, bytes Count)
 		loose = spareSegment(pages, segment: made)
 	end 'segment'
 	stackCentral(pages, stack: stack, from: from, slots: slots)
-	if __Raw.loadWord(pages, offset: pagesMonitoredOffset) == unset then countSlots(central, key: key, slots: slots)
+	if __Raw.loadAcquire(pages, offset: pagesMonitoredOffset) == unset then countSlots(central, key: key, slots: slots)
 	unlock(pages, offset: pagesCentralLockOffset)
 	freeSegment(pages, segment: loose)
 	let kept = __Raw.wrappingSub(__Raw.wrappingSub(top, right: base), right: bytes)
@@ -1003,7 +1018,7 @@ end 'stackHeld'
 function takeCentral(heap Count, key Count) returns bool
 	let central = centralOf(heap)
 	let stack = centralStack(central, key: key)
-	if __Raw.loadWord(stack, offset: centralHeldOffset) == 0 then return false
+	if __Raw.loadAcquire(stack, offset: centralHeldOffset) == 0 then return false
 	var left = batchSlots(heap, key: key) as Count
 	if stackCapacity(heap, key: key) <= addressesBytes(left) then _ = growStack(heap, key: key, most: stackRoomBytes(heap, key: key))
 	let base = stackBase(heap, key: key)
@@ -1131,7 +1146,7 @@ function stackCentral(pages Count, stack Count, from Count, slots Count)
 		left = __Raw.wrappingSub(left, right: count)
 	end 'segments'
 	__Raw.storeWord(stack, offset: centralTopOffset, value: top)
-	_ = addWord(stack, offset: centralHeldOffset, change: slots)
+	_ = addShared(stack, offset: centralHeldOffset, change: slots)
 end 'stackCentral'
 
 // addSegment puts a spare segment above the one of a stack's top, and gives the word below its first slot.
@@ -1154,7 +1169,7 @@ end 'addSegment'
 // with the slots below it.
 function lowerTop(pages Count, stack Count, slots Count) returns Count
 	let top = __Raw.loadWord(stack, offset: centralTopOffset)
-	let held = addWord(stack, offset: centralHeldOffset, change: __Raw.wrappingSub(0, right: slots))
+	let held = addShared(stack, offset: centralHeldOffset, change: __Raw.wrappingSub(0, right: slots))
 	let empties = slotsUpTo(top) == slots
 	let lowered = placeBelow(__Raw.wrappingSub(__Raw.wrappingAdd(top, right: wordBytes), right: addressesBytes(slots)))
 	__Raw.storeWord(stack, offset: centralTopOffset, value: lowered)
@@ -1261,10 +1276,10 @@ function addCovered(pages Count, counts Count, page Count, bytes Count, covering
 	if covering 'cover'
 		let after = __Raw.wrappingAdd(before, right: bytes)
 		__Raw.storeWord16(counts, offset: place, value: after)
-		if after == pageBytes then _ = addWord(pages, offset: pagesCoveredOffset, change: 1)
+		if after == pageBytes then _ = addShared(pages, offset: pagesCoveredOffset, change: 1)
 	end 'cover' else 'uncover'
 		__Raw.storeWord16(counts, offset: place, value: __Raw.wrappingSub(before, right: bytes))
-		if before == pageBytes then _ = addWord(pages, offset: pagesCoveredOffset, change: stepDown)
+		if before == pageBytes then _ = addShared(pages, offset: pagesCoveredOffset, change: stepDown)
 	end 'uncover'
 end 'addCovered'
 
@@ -1300,9 +1315,9 @@ end 'trimRound'
 // a release pass leaves (retainGoal): fewer are no more than the page heap would keep. The covered pages are all of them only
 // after the trim's first phase (countStep). The words are read without the locks they change under, since the trim reads its own again.
 function trimPays(pages Count) returns bool
-	let covered = __Raw.loadWord(pages, offset: pagesCoveredOffset)
-	if covered == 0 or covered < __Raw.loadWord(pages, offset: pagesInUseOffset) / roundTrimDivisor then return false
-	return __Raw.wrappingAdd(covered, right: __Raw.loadWord(pages, offset: pagesRetainedOffset)) > retainGoal(pages)
+	let covered = __Raw.loadAcquire(pages, offset: pagesCoveredOffset)
+	if covered == 0 or covered < __Raw.loadAcquire(pages, offset: pagesInUseOffset) / roundTrimDivisor then return false
+	return __Raw.wrappingAdd(covered, right: __Raw.loadAcquire(pages, offset: pagesRetainedOffset)) > retainGoal(pages)
 end 'trimPays'
 
 // trimCentral is a whole trim of the thread's own, a spill's or an explicit scavenge's, once it has finished the one under way: the
@@ -1324,7 +1339,7 @@ function finishTrim(pages Count)
 end 'finishTrim'
 
 function trimUnderWay(pages Count) returns bool
-	return __Raw.loadWord(pages, offset: pagesTrimPhaseOffset) != trimIdle
+	return __Raw.loadAcquire(pages, offset: pagesTrimPhaseOffset) != trimIdle
 end 'trimUnderWay'
 
 function beginTrim(pages Count)
@@ -1334,14 +1349,14 @@ end 'beginTrim'
 
 // startPhase starts a phase of the trim at the first page of the first arena, where the two that walk pages start.
 function startPhase(pages Count, phase Count)
-	__Raw.storeWord(pages, offset: pagesTrimPhaseOffset, value: phase)
+	__Raw.storeRelease(pages, offset: pagesTrimPhaseOffset, value: phase)
 	__Raw.storeWord(pages, offset: pagesTrimArenaOffset, value: pages)
 	__Raw.storeWord(pages, offset: pagesTrimPositionOffset, value: 0)
 end 'startPhase'
 
 // trimStep runs the next step of the trim under way, under the trim's lock.
 function trimStep(pages Count)
-	if (__Raw.loadWord(pages, offset: pagesTrimLockOffset) and mutexLocked) == 0 then panic("a step of a trim without the trim's lock")
+	if (__Raw.loadAcquire(pages, offset: pagesTrimLockOffset) and mutexLocked) == 0 then panic("a step of a trim without the trim's lock")
 	let phase = __Raw.loadWord(pages, offset: pagesTrimPhaseOffset)
 	if phase == trimCounts 'counts'
 		countStep(pages)
@@ -1388,10 +1403,17 @@ end 'countStep'
 // arena, or once no page is covered. A page that a spill covers in what is already walked stays covered for the next trim.
 function claimStep(pages Count)
 	lock(pages, offset: pagesCentralLockOffset)
-	var more as bool
-	let found = recountStep(pages, leftOffset: pagesCoveredOffset, from: pageBytes, to: claimedPage, gives: false, more: more)
-	_ = addWord(pages, offset: pagesClaimedOffset, change: found)
-	if not more 'claimed'
+	let arena = __Raw.loadWord(pages, offset: pagesTrimArenaOffset)
+	var page = __Raw.loadWord(pages, offset: pagesTrimPositionOffset)
+	let past = trimWalkPast(arena, page: page)
+	let most = __Raw.loadWord(pages, offset: pagesCoveredOffset)
+	var left = most
+	while page < past and left != 0 'runs'
+		left = __Raw.wrappingSub(left, right: recountRun(arena, past: past, from: pageBytes, to: claimedPage, page: page))
+	end 'runs'
+	__Raw.storeRelease(pages, offset: pagesCoveredOffset, value: left)
+	_ = addWord(pages, offset: pagesClaimedOffset, change: __Raw.wrappingSub(most, right: left))
+	if not passPages(pages, arena: arena, past: past, left: left) 'claimed'
 		if __Raw.loadWord(pages, offset: pagesClaimedOffset) == 0 'none'
 			startPhase(pages, phase: trimIdle)
 		end 'none' else 'some'
@@ -1490,13 +1512,23 @@ function dropCounted(pages Count, stack Count, place Count) returns Count
 	return lowerTop(pages, stack: stack, slots: 1)
 end 'dropCounted'
 
-// giveStep gives the claimed pages of the next trimPages of an arena back to the page heap. It needs no hold of the central lock, since
-// nothing else changes or reads the count of a claimed page.
+// giveStep gives the claimed pages of the next trimPages of an arena back to the page heap, a run at a time: the counts change under the
+// central lock, as every count does, and the run is given back outside it.
 function giveStep(pages Count)
-	var more as bool
-	_ = recountStep(pages, leftOffset: pagesTrimLeftOffset, from: claimedPage, to: uncoveredPage, gives: true, more: more)
-	if more then return
-	if __Raw.loadWord(pages, offset: pagesTrimLeftOffset) != 0 then panic("a trim claimed more pages than the arenas hold")
+	let arena = __Raw.loadWord(pages, offset: pagesTrimArenaOffset)
+	var page = __Raw.loadWord(pages, offset: pagesTrimPositionOffset)
+	let past = trimWalkPast(arena, page: page)
+	var left = __Raw.loadWord(pages, offset: pagesTrimLeftOffset)
+	while page < past and left != 0 'runs'
+		lock(pages, offset: pagesCentralLockOffset)
+		let run = recountRun(arena, past: past, from: claimedPage, to: uncoveredPage, page: page)
+		unlockTrimmed(pages)
+		if run != 0 then pageFree(pages, run: pageAddress(arena, page: __Raw.wrappingSub(page, right: run)), count: run)
+		left = __Raw.wrappingSub(left, right: run)
+	end 'runs'
+	__Raw.storeWord(pages, offset: pagesTrimLeftOffset, value: left)
+	if passPages(pages, arena: arena, past: past, left: left) then return
+	if left != 0 then panic("a trim claimed more pages than the arenas hold")
 	startPhase(pages, phase: trimIdle)
 end 'giveStep'
 
@@ -1516,42 +1548,38 @@ function countAt(counts Count, page Count) returns Count
 	return __Raw.loadWord16(counts, offset: __Raw.wrappingAdd(page, right: page))
 end 'countAt'
 
-// recountStep gives the count to to the pages whose count of covered bytes is from among the next trimPages of the trim's arena, at
-// most as many as the page heap's word at leftOffset says are left, which it takes them out of, gives them back to the page heap in
-// runs where gives says so, and says how many it found. It moves the trim's place past what it looked at, and sets whether a page
-// is left to find, and an arena to find it in.
-function recountStep(pages Count, leftOffset Count, from Count, to Count, gives bool, sets more bool) returns Count
-	let arena = __Raw.loadWord(pages, offset: pagesTrimArenaOffset)
-	let total = __Raw.loadWord(arena, offset: arenaPagesOffset)
+// trimWalkPast is the page past the last one of arena that a step of a trim, which starts at page, looks at.
+function trimWalkPast(arena Count, page Count) returns Count
+	return lesser(__Raw.wrappingAdd(page, right: trimPages), right: __Raw.loadWord(arena, offset: arenaPagesOffset))
+end 'trimWalkPast'
+
+// recountRun gives the count to to the next run of pages of arena from page on, below past, whose count of covered bytes is from. It
+// leaves page past the run and gives the run's length, 0 where page reached past first. The caller holds the central lock.
+function recountRun(arena Count, past Count, from Count, to Count, mutates page Count) returns Count
 	let counts = coveredPlace(arena, page: 0)
-	var page = __Raw.loadWord(pages, offset: pagesTrimPositionOffset)
-	var past = __Raw.wrappingAdd(page, right: trimPages)
-	if past > total then past = total
-	let most = __Raw.loadWord(pages, offset: leftOffset)
-	var left = most
-	while page < past and left != 0 'pages'
-		let first = page
-		while page < past and countAt(counts, page: page) == from 'run'
-			__Raw.storeWord16(counts, offset: __Raw.wrappingAdd(page, right: page), value: to)
-			page = __Raw.wrappingAdd(page, right: 1)
-		end 'run'
-		let run = __Raw.wrappingSub(page, right: first)
-		if gives and run != 0 then pageFree(pages, run: pageAddress(arena, page: first), count: run)
-		left = __Raw.wrappingSub(left, right: run)
+	while page < past and countAt(counts, page: page) != from 'others'
 		page = __Raw.wrappingAdd(page, right: 1)
-	end 'pages'
-	__Raw.storeWord(pages, offset: leftOffset, value: left)
-	more = left != 0
-	if past < total 'within'
+	end 'others'
+	let first = page
+	while page < past and countAt(counts, page: page) == from 'run'
+		__Raw.storeWord16(counts, offset: __Raw.wrappingAdd(page, right: page), value: to)
+		page = __Raw.wrappingAdd(page, right: 1)
+	end 'run'
+	return __Raw.wrappingSub(page, right: first)
+end 'recountRun'
+
+// passPages moves the trim past the pages of arena below past, to the next arena once past is the arena's end, and says whether pages
+// are left to find, left of them, and an arena to find them in.
+function passPages(pages Count, arena Count, past Count, left Count) returns bool
+	if past < __Raw.loadWord(arena, offset: arenaPagesOffset) 'within'
 		__Raw.storeWord(pages, offset: pagesTrimPositionOffset, value: past)
-	end 'within' else 'next'
-		let next = arenaAfter(arena)
-		__Raw.storeWord(pages, offset: pagesTrimArenaOffset, value: next)
-		__Raw.storeWord(pages, offset: pagesTrimPositionOffset, value: 0)
-		more = more and next != noArena
-	end 'next'
-	return __Raw.wrappingSub(most, right: left)
-end 'recountStep'
+		return left != 0
+	end 'within'
+	let next = arenaAfter(arena)
+	__Raw.storeWord(pages, offset: pagesTrimArenaOffset, value: next)
+	__Raw.storeWord(pages, offset: pagesTrimPositionOffset, value: 0)
+	return left != 0 and next != noArena
+end 'passPages'
 
 // freeLarge takes a large box out of the count of heap, the freeing thread's, and keeps its run in heap for a large box to
 // come.

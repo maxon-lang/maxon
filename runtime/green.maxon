@@ -95,16 +95,16 @@ function carvedRecord(context Count, code Count, kind Count, numbered bool) retu
 	let g = takeFreeGreen(scheduler, proc: proc)
 	// A debugger lists a record by its id and its status: the new id comes first, so the record is never listed as idle under
 	// the id of the green thread that held it before.
-	__Raw.storeWord(g, offset: greenIdOffset, value: takeGreenId(scheduler, proc: proc) if numbered else noGreenId)
-	__Raw.storeWord(g, offset: greenStatusOffset, value: greenIdle)
+	__Raw.storeRelease(g, offset: greenIdOffset, value: takeGreenId(scheduler, proc: proc) if numbered else noGreenId)
+	__Raw.storeRelease(g, offset: greenStatusOffset, value: greenIdle)
 	__Raw.storeWord(g, offset: greenLinkOffset, value: noGreen)
-	__Raw.storeWord(g, offset: greenStackOffset, value: noStack)
+	__Raw.storeRelease(g, offset: greenStackOffset, value: noStack)
 	__Raw.storeWord(g, offset: greenCodeOffset, value: code)
 	__Raw.storeWord(g, offset: greenArgOffset, value: g)
 	__Raw.storeWord(g, offset: greenResultOffset, value: 0)
 	__Raw.storeWord(g, offset: greenWaiterOffset, value: noGreen)
 	__Raw.storeWord(g, offset: greenKindOffset, value: kind)
-	__Raw.storeWord(g, offset: greenPreemptOffset, value: unset)
+	__Raw.storeRelease(g, offset: greenPreemptOffset, value: unset)
 	__Raw.storeWord(g, offset: greenStrandOffset, value: noGreen)
 	__Raw.storeWord(g, offset: greenStrandHolderOffset, value: noGreen)
 	__Raw.storeWord(g, offset: greenStrandHeadOffset, value: noGreen)
@@ -575,7 +575,7 @@ function execute(context Count, entry Count, inherit bool)
 	var inherits = inherit
 	while true 'runs'
 		let scheduler = __Raw.loadWord(thread, offset: contextSchedulerOffset)
-		if __Raw.loadWord(scheduler, offset: schedHoldsOffset) != 0 and heldBack(scheduler, entry: next) then return
+		if __Raw.loadAcquire(scheduler, offset: schedHoldsOffset) != 0 and heldBack(scheduler, entry: next) then return
 		let g = greenOf(thread, entry: next)
 		let proc = __Raw.loadWord(thread, offset: contextProcOffset)
 		stepProgress(proc)
@@ -584,20 +584,20 @@ function execute(context Count, entry Count, inherit bool)
 			asked = __Raw.loadWord(proc, offset: procSliceAskedOffset)
 			if postedAskTaken(proc) then asked = set
 		end 'inherit' else 'own'
-			_ = addWord(proc, offset: procSchedTickOffset, change: 1)
+			stepCount(proc, offset: procSchedTickOffset)
 		end 'own'
 		__Raw.storeWord(proc, offset: procSliceAskedOffset, value: unset)
 		if __Raw.atomicExchange(g, offset: greenStatusOffset, value: greenRunning) == greenNotified 'permit'
 			// A ready that came while the green thread ran or waited on a queue is still its permit (markReady, requeue).
 			_ = __Raw.compareExchange(g, offset: greenStatusOffset, expected: greenRunning, desired: greenNotified)
 		end 'permit'
-		__Raw.storeWord(g, offset: greenPreemptOffset, value: asked)
+		__Raw.storeRelease(g, offset: greenPreemptOffset, value: asked)
 		if __Raw.loadWord(g, offset: greenStackOffset) == noStack then giveStack(thread, g: g)
 		schedTrace(traceGoStart, subject: g)
 		runLogOpen(scheduler, proc: proc, g: g)
-		__Raw.storeWord(thread, offset: contextGreenOffset, value: g)
+		__Raw.storeRelease(thread, offset: contextGreenOffset, value: g)
 		switchStacks(thread, from: threadBlockSwitch(thread), onto: __Raw.wrappingAdd(g, right: greenSwitchOffset))
-		__Raw.storeWord(thread, offset: contextGreenOffset, value: noGreen)
+		__Raw.storeRelease(thread, offset: contextGreenOffset, value: noGreen)
 		let held = __Raw.loadWord(thread, offset: contextProcOffset)
 		if held != noProc 'held'
 			__Raw.storeWord(held, offset: procSliceAskedOffset, value: __Raw.loadAcquire(g, offset: greenPreemptOffset))
@@ -632,7 +632,7 @@ function execute(context Count, entry Count, inherit bool)
 			schedTrace(traceGoSysBlock, subject: g)
 			let idle = idleProcOrQueued(scheduler, g: g)
 			lostWakeHold(scheduler, mark: testRequeueDone, waitFor: 0)
-			__Raw.storeWord(thread, offset: contextSyscallOffset, value: unset)
+			__Raw.storeRelease(thread, offset: contextSyscallOffset, value: unset)
 			if idle == noProc then return
 			acquireProc(thread, proc: idle)
 			thread = __Raw.threadContext()
@@ -659,11 +659,11 @@ end 'execute'
 // (incidleLocked), since the program is no deadlock while a debugger may release it. A behaviour that starts has no green thread
 // yet, and none to hold.
 function heldBack(scheduler Count, entry Count) returns bool
-	if isBehaviourEntry(entry) or __Raw.loadWord(entry, offset: greenHoldOffset) != greenHeld then return false
+	if isBehaviourEntry(entry) or __Raw.loadAcquire(entry, offset: greenHoldOffset) != greenHeld then return false
 	lock(scheduler, offset: schedLockOffset)
 	setEntryLink(entry, next: __Raw.loadWord(scheduler, offset: schedHeldGreensOffset))
 	__Raw.storeRelease(scheduler, offset: schedHeldGreensOffset, value: entry)
-	_ = addWord(scheduler, offset: schedLockedThreadCountOffset, change: stepDown)
+	_ = addShared(scheduler, offset: schedLockedThreadCountOffset, change: stepDown)
 	unlock(scheduler, offset: schedLockOffset)
 	return true
 end 'heldBack'
@@ -681,7 +681,7 @@ function releaseHeldGreens(scheduler Count)
 	var g = __Raw.loadWord(scheduler, offset: schedHeldGreensOffset)
 	while g != noGreen 'walk'
 		let next = entryLink(g)
-		if __Raw.loadWord(g, offset: greenHoldOffset) == greenHeld 'held'
+		if __Raw.loadAcquire(g, offset: greenHoldOffset) == greenHeld 'held'
 			setEntryLink(g, next: kept)
 			kept = g
 		end 'held' else 'lifted'
@@ -721,12 +721,14 @@ function greenOf(context Count, entry Count) returns Count
 end 'greenOf'
 
 // parked is Go's park_m, the scheduler's half of a park: the green thread waits, unless a ready came while it switched, and
-// then it is runnable and on no queue, for the caller to run on (execute). It says whether the green thread waits.
+// then it is runnable and on no queue, for the caller to run on (execute). It says whether the green thread waits. The status is
+// changed by an exchange, as Go changes it only by casgstatus: a second ready, which found greenNotified, has only added 0, and a
+// plain or release store would overwrite its word without acquiring it.
 function parked(g Count) returns bool
 	if __Raw.compareExchange(g, offset: greenStatusOffset, expected: greenRunning, desired: greenWaiting) == greenRunning 'waits'
 		return true
 	end 'waits'
-	__Raw.storeWord(g, offset: greenStatusOffset, value: greenRunnable)
+	_ = __Raw.atomicExchange(g, offset: greenStatusOffset, value: greenRunnable)
 	schedTrace(traceGoUnblock, subject: g)
 	return false
 end 'parked'
@@ -782,9 +784,9 @@ function finished(context Count, g Count)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
 	let stack = __Raw.loadWord(g, offset: greenStackOffset)
 	__Raw.storeWord(stack, offset: pooledStackLimitOffset, value: __Raw.loadWord(g, offset: __Raw.wrappingAdd(greenSwitchOffset, right: switchStackLimitOffset)))
-	__Raw.storeWord(g, offset: greenStackOffset, value: noStack)
+	__Raw.storeRelease(g, offset: greenStackOffset, value: noStack)
 	putFreeStack(scheduler, proc: proc, stack: stack)
-	__Raw.storeWord(g, offset: greenStatusOffset, value: greenDead)
+	__Raw.storeRelease(g, offset: greenStatusOffset, value: greenDead)
 	if __Raw.loadWord(g, offset: greenLockedOffset) != noThread then unpinGreen(g)
 	if __Raw.loadWord(g, offset: greenDropHeadOffset) != noGreen then panic("a green thread finished with a dropped promise it never waited for")
 	let root = __Raw.loadWord(g, offset: greenStrandOffset)
@@ -816,7 +818,7 @@ function schedPinToken() returns Count
 	let pins = __Raw.loadWord(g, offset: greenPinsOffset)
 	if pins == 0 'first'
 		__Raw.storeWord(g, offset: greenLockedOffset, value: context)
-		__Raw.storeWord(threadBlockSwitch(context), offset: threadBlockLockedOffset, value: g)
+		__Raw.storeRelease(threadBlockSwitch(context), offset: threadBlockLockedOffset, value: g)
 		_ = __Raw.atomicAdd(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: schedPinnedOffset, value: 1)
 	end 'first'
 	__Raw.storeWord(g, offset: greenPinsOffset, value: __Raw.wrappingAdd(pins, right: 1))
@@ -885,7 +887,7 @@ end 'schedCurrentMachine'
 function unpinGreen(g Count)
 	let pinnedTo = __Raw.loadWord(g, offset: greenLockedOffset)
 	__Raw.storeWord(g, offset: greenPinsOffset, value: 0)
-	__Raw.storeWord(threadBlockSwitch(pinnedTo), offset: threadBlockLockedOffset, value: noGreen)
+	__Raw.storeRelease(threadBlockSwitch(pinnedTo), offset: threadBlockLockedOffset, value: noGreen)
 	__Raw.storeWord(g, offset: greenLockedOffset, value: noThread)
 	_ = __Raw.atomicAdd(__Raw.loadWord(pinnedTo, offset: contextSchedulerOffset), offset: schedPinnedOffset, value: stepDown)
 end 'unpinGreen'
@@ -947,7 +949,7 @@ end 'endTurn'
 // onto it returns into rt.greenStart, which calls greenMain with the green thread.
 function giveStack(context Count, g Count)
 	let stack = takeFreeStack(__Raw.loadWord(context, offset: contextSchedulerOffset), proc: __Raw.loadWord(context, offset: contextProcOffset))
-	__Raw.storeWord(g, offset: greenStackOffset, value: stack)
+	__Raw.storeRelease(g, offset: greenStackOffset, value: stack)
 	let record = __Raw.wrappingAdd(g, right: greenSwitchOffset)
 	let high = __Raw.loadWord(stack, offset: pooledStackHighOffset)
 	let sp = __Raw.wrappingSub(high, right: __Raw.wrappingAdd(wordBytes, right: wordBytes))
@@ -988,7 +990,7 @@ end 'takeFreeGreen'
 // scheduler's list when it keeps too many. A free record reads greenDead, a reply's cell too, which never ran, so that a
 // debugger lists no free record.
 function putFreeGreen(scheduler Count, proc Count, g Count)
-	__Raw.storeWord(g, offset: greenStatusOffset, value: greenDead)
+	__Raw.storeRelease(g, offset: greenStatusOffset, value: greenDead)
 	if proc == noProc 'shared'
 		lock(scheduler, offset: schedLockOffset)
 		listPush(scheduler, head: schedFreeGreensOffset, item: g, link: greenLinkOffset)
@@ -1131,7 +1133,7 @@ function enterBlocking()
 	end 'locked'
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
 	stepCount(proc, offset: procSyscallsOffset)
-	__Raw.storeWord(context, offset: contextSyscallOffset, value: addWord(proc, offset: procSyscallTickOffset, change: 1))
+	__Raw.storeRelease(context, offset: contextSyscallOffset, value: addShared(proc, offset: procSyscallTickOffset, change: 1))
 	blockingCallHold(context, hold: testHoldEnterBlocking, held: testEnterBlockingHeld)
 	_ = __Raw.atomicExchange(proc, offset: procStatusOffset, value: procSyscall)
 end 'enterBlocking'
@@ -1159,19 +1161,19 @@ function exitBlocking()
 		if __Raw.loadWord(proc, offset: procThreadOffset) != context then blockingCallHold(context, hold: testHoldClaimBack, held: testClaimBackHeld)
 		__Raw.storeRelease(proc, offset: procThreadOffset, value: context)
 		__Raw.storeRelease(proc, offset: procStatusOffset, value: procRunning)
-		__Raw.storeWord(context, offset: contextSyscallOffset, value: unset)
+		__Raw.storeRelease(context, offset: contextSyscallOffset, value: unset)
 		if __Raw.loadWord(proc, offset: procSyscallTickOffset) != entered then procTakenBack(context, proc: proc)
 		honourAsk(context, g: __Raw.loadWord(context, offset: contextGreenOffset))
 		return
 	end 'kept'
-	__Raw.storeWord(context, offset: contextProcOffset, value: noProc)
+	__Raw.storeRelease(context, offset: contextProcOffset, value: noProc)
 	setGreenClockAside(context)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	lock(scheduler, offset: schedLockOffset)
 	let idle = idleProcAfterCall(scheduler)
 	unlock(scheduler, offset: schedLockOffset)
 	if idle != noProc 'idle'
-		__Raw.storeWord(context, offset: contextSyscallOffset, value: unset)
+		__Raw.storeRelease(context, offset: contextSyscallOffset, value: unset)
 		acquireProc(context, proc: idle)
 		// The green thread runs on with no switch, so its run on the processor it takes opens here and not in execute.
 		runLogOpen(scheduler, proc: idle, g: __Raw.loadWord(context, offset: contextGreenOffset))
@@ -1240,7 +1242,7 @@ end 'asyncPreempted'
 
 // stopAsked is Go's gopreempt_m: the running green thread g, which the monitor asked to stop, goes to the global run queue.
 function stopAsked(context Count, g Count)
-	__Raw.storeWord(g, offset: greenPreemptOffset, value: unset)
+	__Raw.storeRelease(g, offset: greenPreemptOffset, value: unset)
 	stepCount(__Raw.loadWord(context, offset: contextProcOffset), offset: procPreemptsOffset)
 	countPreempt(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: preemptCountTakenOffset, value: 1)
 	leaveForScheduler(context, intent: intentPreempted)

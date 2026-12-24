@@ -32,8 +32,8 @@ let deadlockReason = "all green threads are asleep - deadlock!"
 // threadsRunning is Go's run in checkdead, under the lock. The count of the locked threads steps below 0 while a party holds
 // what a thread would run, so the counts are words that wrap, and a sum below 0 is the signed word's.
 function threadsRunning(scheduler Count) returns Count
-	let idle = __Raw.wrappingAdd(__Raw.loadWord(scheduler, offset: schedIdleThreadCountOffset), right: __Raw.loadWord(scheduler, offset: schedLockedThreadCountOffset))
-	return __Raw.wrappingSub(__Raw.loadWord(scheduler, offset: schedMachinesOffset), right: idle)
+	let idle = __Raw.wrappingAdd(__Raw.loadAcquire(scheduler, offset: schedIdleThreadCountOffset), right: __Raw.loadAcquire(scheduler, offset: schedLockedThreadCountOffset))
+	return __Raw.wrappingSub(__Raw.loadAcquire(scheduler, offset: schedMachinesOffset), right: idle)
 end 'threadsRunning'
 
 // checkDead is Go's checkdead, under the lock by the thread that has just been counted idle. It says whether it readied the
@@ -72,7 +72,7 @@ end 'deadlockFatal'
 // asked again (checkDead): a thread is woken for the waiter that this readied, where one was.
 function incidleLocked(scheduler Count)
 	lock(scheduler, offset: schedLockOffset)
-	_ = addWord(scheduler, offset: schedLockedThreadCountOffset, change: 1)
+	_ = addShared(scheduler, offset: schedLockedThreadCountOffset, change: 1)
 	let readied = checkDead(scheduler)
 	unlock(scheduler, offset: schedLockOffset)
 	testStateChanged(scheduler)
@@ -82,7 +82,7 @@ end 'incidleLocked'
 // decidleLocked is the other half: the thread, or the party's hold, counts as running again before what it waits for is given.
 function decidleLocked(scheduler Count)
 	lock(scheduler, offset: schedLockOffset)
-	_ = addWord(scheduler, offset: schedLockedThreadCountOffset, change: stepDown)
+	_ = addShared(scheduler, offset: schedLockedThreadCountOffset, change: stepDown)
 	unlock(scheduler, offset: schedLockOffset)
 end 'decidleLocked'
 
