@@ -134,9 +134,9 @@ test 'a cross-built host reaches what only it runs'
 end 'a cross-built host reaches what only it runs'
 
 // The parts of the gate (--part) are the whole of it, each lane in exactly one, and the steps that make CI's jobs long are where
-// the parts put them: the fuzz steps in `fuzz`, the compiles for the other targets in `cross`, the spec tests with what is compiled
-// and not run in `specs`, the corpus and the behaviours, compiled and run, in `run`, the server tests in `servers`, everything else in
-// `main`.
+// the parts put them: the fuzz steps and x64 Linux's memcheck in `fuzz`, the compiles for the other targets with what is
+// compiled and not run in `cross`, the spec tests in `specs`, the corpus in `run`, the server tests and the behaviours in `servers`,
+// everything else in `main`.
 test 'the parts of the gate are the whole of it'
 	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
 		let suite = Suite.make(repositoryRoot, host: h.clone(), compiler: "maxon")
@@ -148,7 +148,8 @@ test 'the parts of the gate are the whole of it'
 			if runBy != 1 then panic("{h.target}: the lane {lane} is run by {runBy} parts")
 		end 'lanes'
 		if h.crossBuilt() then continue 'hosts'
-		var wantCross = StringArray.create(0)
+		let wantBuilds = [scriptProgramsStep.clone(), "lint tools/scripts", "benchmarks compile", examplesStep.clone(), "self compiles for arm64", "cache", cacheRerunStep.clone()]
+		var wantCross = wantBuilds.clone()
 		for t in foreignTargets(h) 'foreign'
 			wantCross.push("compiles for {t}")
 		end 'foreign'
@@ -157,14 +158,14 @@ test 'the parts of the gate are the whole of it'
 			wantCross.push("{stdlibCompilesStep}{t}")
 		end 'library'
 		if inPart(suite, part: partCross) != wantCross then panic("{h.target}: the cross part is {inPart(suite, part: partCross).joined(separator: ",")}")
-		let wantSpecs = [scriptProgramsStep.clone(), "lint tools/scripts", "benchmarks compile", examplesStep.clone(), "self compiles for arm64", "cache", cacheRerunStep.clone(), "specs", specsUnsharedStep.clone()]
+		let wantSpecs = ["specs", specsUnsharedStep.clone()]
 		if inPart(suite, part: partSpecs) != wantSpecs then panic("{h.target}: the specs part is {inPart(suite, part: partSpecs).joined(separator: ",")}")
-		var wantRun = words("corpus behaviours")
+		var wantRun = words("corpus")
 		for t in otherRunTargets(h) 'others'
 			if not reached(suite).contains(t) then continue 'others'
 			wantRun.append(["selftest on {t}", "corpus on {t}", "behaviours on {t}"])
 		end 'others'
-		if h.target == wslTarget or reached(suite).contains(wslTarget) then wantRun.push(memcheckStep.clone())
+		if reached(suite).contains(wslTarget) then wantRun.push(memcheckStep.clone())
 		let run = inPart(suite, part: partRun)
 		if run.count() != wantRun.count() then panic("{h.target}: the run part is {run.joined(separator: ",")}")
 		for want in wantRun 'wantRun'
@@ -173,13 +174,13 @@ test 'the parts of the gate are the whole of it'
 		let wantWasm = "{corpusOnWasmStep},{specsOnWasmStep},{wasmRunsStep}" if h.runsLane(wasmLane) else ""
 		if inPart(suite, part: partWasm).joined(separator: ",") != wantWasm then panic("{h.target}: the wasm part is {inPart(suite, part: partWasm).joined(separator: ",")}")
 		let servers = inPart(suite, part: partServers)
-		if not servers.contains(serverTestsStep) then panic("{h.target}: the servers part is {servers.joined(separator: ",")}")
+		if not servers.contains(serverTestsStep) or not servers.contains("behaviours") then panic("{h.target}: the servers part is {servers.joined(separator: ",")}")
 		let rest = inPart(suite, part: partMain)
 		for want in ["selftest", "debug info"] 'wanted'
 			if not rest.contains(want) then panic("{h.target}: the main part has no step {want}")
 		end 'wanted'
 		for name in rest 'names'
-			if name.startsWith("fuzz") or name.startsWith("compiles for ") or name.startsWith(stdlibCompilesStep) or wantSpecs.contains(name) or wantRun.contains(name) or name == serverTestsStep then panic("{h.target}: the main part has the step {name}")
+			if name.startsWith("fuzz") or name.startsWith("compiles for ") or name.startsWith(stdlibCompilesStep) or wantBuilds.contains(name) or wantSpecs.contains(name) or wantRun.contains(name) or name == serverTestsStep or name == "behaviours" or name == memcheckStep then panic("{h.target}: the main part has the step {name}")
 		end 'names'
 	end 'hosts'
 end 'the parts of the gate are the whole of it'
@@ -211,16 +212,15 @@ test 'a lane is in the part the table names'
 		expectPart(h, lane: fuzzLane, part: partFuzz)
 		expectPart(h, lane: crossLane, part: partCross)
 		expectPart(h, lane: libraryLane, part: partCross)
-		expectPart(h, lane: serversLane, part: partServers)
+		expectPart(h, lane: buildsLane, part: partCross)
+		for lane in [serversLane, "{nativeLane}{behavioursSuffix}"] 'servers'
+			expectPart(h, lane: lane, part: partServers)
+		end 'servers'
 		for lane in [checksLane, debugInfoLane] 'main'
 			expectPart(h, lane: lane, part: partMain)
 		end 'main'
-		for lane in [specsLane, buildsLane] 'specs'
-			expectPart(h, lane: lane, part: partSpecs)
-		end 'specs'
-		for lane in [nativeLane, "{nativeLane}{behavioursSuffix}"] 'run'
-			expectPart(h, lane: lane, part: partRun)
-		end 'run'
+		expectPart(h, lane: specsLane, part: partSpecs)
+		expectPart(h, lane: nativeLane, part: partRun)
 		expectPart(h, lane: wasmLane, part: partWasm)
 		for t in otherRunTargets(h) 'others'
 			expectPart(h, lane: t, part: partRun)
@@ -349,16 +349,17 @@ function fuzzRunNamed(step String) returns FuzzRun
 	panic("the table of fuzz lanes has no step {step}")
 end 'fuzzRunNamed'
 
-test 'the fuzz part runs a step for each row of the table of fuzz lanes that the host runs, in the table\'s order'
+test 'the fuzz part runs a step for each row of the table of fuzz lanes that the host runs, in the table\'s order, and x64 Linux\'s memcheck'
 	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
 		let suite = Suite.make(repositoryRoot, host: h.clone(), compiler: "maxon")
 		var want = StringArray.create(0)
 		for run in fuzzRuns() 'runs'
 			if run.runsOn(h) then want.push(run.step.clone())
 		end 'runs'
+		if h.target == wslTarget then want.push(memcheckStep.clone())
 		if inPart(suite, part: partFuzz) != want then panic("{h.target}: the fuzz part is {inPart(suite, part: partFuzz).joined(separator: ",")}")
 	end 'hosts'
-end 'the fuzz part runs a step for each row of the table of fuzz lanes that the host runs, in the table\'s order'
+end 'the fuzz part runs a step for each row of the table of fuzz lanes that the host runs, in the table\'s order, and x64 Linux\'s memcheck'
 
 test 'the step of the scheduler lane is the one the table of fuzz lanes names for it'
 	if not fuzzRunNamed(schedulerFuzzStep).flags.contains("--scheduler") then panic("{schedulerFuzzStep} runs another lane")
