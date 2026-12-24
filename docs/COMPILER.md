@@ -5702,6 +5702,17 @@ quarters of the arrays made empty are dropped empty. A function's own array of a
 whatever their buffers, counts one allocation for an array either way
 (`tests/run/an-array-made-for-a-small-count-is-one-allocation.maxon`).
 
+**The shared empty array.** `rt.array.empty` is one box of zeros, a box's three words in the executable's read-only data,
+which the back end defines for every target (`newRuntimeUnit`) and the link keeps where live code names it
+(`__Raw.emptyArrayAddress` in the runtime). Every strand may read it, and nothing writes it: a shrink of an array to the
+length it has and a read that appended nothing store nothing. Nothing frees it: the drop routine of an array and of a byte
+array returns at its address (`beginArrayDrop`), at the price of one address and one compare in every such drop, and so does
+`freeCollection`. Nothing grows it: every growth of the runtime comes through `collectionMove`, which panics on it. A box of
+the heap's may hold the same three zero words, so the address alone tells it. The empty array that a program is given is
+`arrayNew`'s, `bytesNew`'s and, through them, that of room for no elements (a copy of an empty array): a box of its own, as
+`sharesEmptyArrays` in `runtime/arrays.maxon` is false. Runtime code that fills an array it has just made takes
+`arrayWithOwnBox` or `bytesWithOwnBox`, which give a box whatever that says.
+
 ### Frozen values and the engine under services in the IR
 
 A frozen value is a box with a count of owners, so it is the one kind of value that more than one place owns
@@ -8140,6 +8151,7 @@ are a `Count`:
 | `__Raw.wipeStack(bytes, floor: f)` | `rt.stackWipe`: zeroes the vector registers the internal convention lets a call change, then the words below the caller's stack pointer from the top down to the higher of `f` and that pointer less `bytes`, so that `wipeStack(calleeStackDepth(), floor: ...)` leaves nothing of what the calls before it kept in vectors or frames. It also zeroes the general registers a call may change, and on Linux and macOS it then zeroes the thread's signal stack where a signal's handler has run on it since the last wipe, since the system saved there the registers of the code the signal stopped (see "Signal stacks and the wipe"); every runtime entry that handles key material ends with it, floored at `stackFloor()` (a green thread's stack above its guard page, else 0; see "The entries that wipe"). A call that ends in a panic, a fatal error or a fault clears nothing, since the wipe runs only once the work has come back, and its process ends. `wasm32-wasi` has no `rt.stackWipe` |
 | `__Raw.framePointer()` | the address of the frame record of the function it is written in, the IR's `framepointer` (`mov` from `rbp` on x64, from `x29` on arm64): the instruction names the frame pointer, so the function keeps a record even as a leaf (`needsFrame`, `arm64NeedsFrame`), and the inliner never copies it into a caller, whose record it would then give (`meansOwnFrame`, as for `calleeStackDepth`). The walk of the chain of records starts there |
 | `__Raw.heapProfilePathAddress()` | the address of `rt.heapProfilePath`, the NUL-terminated path of the `.mxheap` file, which the start unit defines only in a build given `--heap-profile`: only the form of the runtime that such a build settles names it |
+| `__Raw.emptyArrayAddress()` | the address of `rt.array.empty`, the shared empty array ("The shared empty array") |
 | `__Raw.codeEndAddress()` | the address of `rt.codeEnd`, the byte past the program's code |
 | `__Raw.traceFactsAddress()` | the address of the link's record `g.traceFacts`, which the link lays out where live code names it (see "Stack traces") |
 | `__Raw.fatalBegunAddress()` | the address of `g.fatalBegun`, the word that says the program's ending has begun (see "Stack traces") |

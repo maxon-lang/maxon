@@ -511,6 +511,16 @@ function beginNonEmpty(mutates u CodeUnit, a ast.TargetArch, locals Count) retur
 	return branchOnWordAt(u, a: a, reg: rWork, base: rFrame, disp: routineArg, cond: MCond.equal)
 end 'beginNonEmpty'
 
+// beginArrayDrop is beginNonEmpty of the drop of an array or a byte array, which the shared empty array passes by too:
+// it is the executable's, and nothing frees it (runtime/arrays.maxon). It is told by its address, since a box of the
+// heap's may hold the same words.
+function beginArrayDrop(mutates u CodeUnit, a ast.TargetArch, locals Count) returns LabelID
+	let done = beginNonEmpty(u, a: a, locals: locals)
+	RoutineOp.address(rSecond, symbol: ir.rtSymbol(ir.Rt.rtArrayEmpty)).emit(u, a: a)
+	RoutineOp.branchCompare(MCond.equal, left: rWork, right: rSecond, label: done).emit(u, a: a)
+	return done
+end 'beginArrayDrop'
+
 // branchOnWordAt loads into reg the word at base plus disp and goes to the label it gives where that word compared with 0
 // meets cond.
 function branchOnWordAt(mutates u CodeUnit, a ast.TargetArch, reg RoutineReg, base RoutineReg, disp Imm32, cond MCond) returns LabelID
@@ -1430,7 +1440,7 @@ end 'endArrayCopy'
 // dropArray drops each element of an array, or each word of a buffer of groups, by its type, and then the
 // buffer and the header.
 function dropArray(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
-	let done = beginNonEmpty(u, a: a, locals: 1)
+	let done = beginArrayDrop(u, a: a, locals: 1)
 	testArgumentFreed(u, a: a, sanitizes: p.switches.sanitizes)
 	let columns = ArrayColumns.make(p, ms: ms, ty: ty)
 	if anyManagedColumn(ms.types, reads: p.types, columns: columns.types) 'managed'
@@ -2546,7 +2556,7 @@ function copyWords(mutates u CodeUnit, a ast.TargetArch)
 end 'copyWords'
 
 function dropBytes(mutates u CodeUnit, a ast.TargetArch, sanitizes bool)
-	let done = beginNonEmpty(u, a: a, locals: 0)
+	let done = beginArrayDrop(u, a: a, locals: 0)
 	testArgumentFreed(u, a: a, sanitizes: sanitizes)
 	freeBuffer(u, a: a)
 	endDrop(u, a: a, done: done)
