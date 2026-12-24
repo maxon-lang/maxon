@@ -455,14 +455,32 @@ function pageOutput(root FilePath, page String, from String, body String, mutate
 	return Option.some(OutputFile.make(page.clone(), from: from.clone(), path: path, current: held.current.clone(), next: generatedPage(held.frontMatter, body: body)))
 end 'pageOutput'
 
+function holdsGeneratedLine(frontMatter String) returns bool
+	for line in frontMatter.split("\n") 'lines'
+		if isGeneratedLine(line) then return true
+	end 'lines'
+	return false
+end 'holdsGeneratedLine'
+
 // handWrittenPageProblems refuses the generated line in the front matter of a page the sync does not write.
 function handWrittenPageProblems(label String, frontMatter String, mutates problems Problems)
-	for line in frontMatter.split("\n") 'lines'
-		if not isGeneratedLine(line) then continue 'lines'
-		problems.push("{label}: its front matter holds \"{generatedLine}\", and the sync does not write this page: the gate would leave its programs unchecked, so remove the line")
-		return
-	end 'lines'
+	if holdsGeneratedLine(frontMatter) then problems.push("{label}: its front matter holds \"{generatedLine}\", and the sync does not write this page: the gate would leave its programs unchecked, so remove the line")
 end 'handWrittenPageProblems'
+
+// isAtRoot is whether the page, below the docs pages' directory, stands in none of its directories.
+function isAtRoot(page String) returns bool
+	return not page.contains("/")
+end 'isAtRoot'
+
+// staleRootPageProblems refuses a generated page at the root of the docs pages that no source produces. path, in the content
+// collection, is one that is not produced.
+function staleRootPageProblems(path String, frontMatter String, mutates problems Problems)
+	let docsPrefix = "{docsDir}/"
+	if not path.startsWith(docsPrefix) then return
+	let page = path.sliceBytes(docsPrefix.byteLength(), endPos: path.byteLength()).clone()
+	if not isAtRoot(page) or handWrittenPages.contains(page) or not holdsGeneratedLine(frontMatter) then return
+	problems.push("{page}: no source produces this page — map it in syncedSources or delete it")
+end 'staleRootPageProblems'
 
 // filesUnder are the files below the directory at path from root, each as a path from it, sorted.
 function filesUnder(root FilePath, path String, mutates problems Problems) returns StringArray
@@ -554,6 +572,7 @@ function readHandWrittenPages(root FilePath, produced StringArray, mutates site 
 		if not read.isSome() then continue 'files'
 		let page = read.unwrap()
 		let label = fromRoot(path)
+		staleRootPageProblems(path, frontMatter: page.frontMatter, problems: problems)
 		handWrittenPageProblems(label, frontMatter: page.frontMatter, problems: problems)
 		let route = routeOf(path)
 		let above = "\n".repeated(page.frontMatter.countOccurrences("\n"))
@@ -575,7 +594,7 @@ function checkGeneratedDirectories(root FilePath, produced StringArray, mutates 
 	for directory in generatedDirs 'directories'
 		for name in filesUnder(root, path: "{websitePrefix}{contentDir}/{docsDir}/{directory}", problems: problems) 'names'
 			let page = "{directory}/{name}"
-			if produced.contains("{docsDir}/{page}") or handWrittenInGeneratedDirs.contains(page) then continue 'names'
+			if produced.contains("{docsDir}/{page}") or handWrittenPages.contains(page) then continue 'names'
 			problems.push("{page}: no source produces this page — map it in syncedSources or move it out of {directory}/")
 		end 'names'
 	end 'directories'
@@ -619,6 +638,7 @@ function modelSite(root FilePath, sources SourceSpecs, errorCodes Headings, muta
 	for spec in sources 'configured'
 		for name in spec.pageNames() 'names'
 			produced.push("{docsDir}/{name}")
+			site.addGeneratedPage(name)
 		end 'names'
 	end 'configured'
 	checkGeneratedDirectories(root, produced: produced, problems: problems)

@@ -238,12 +238,14 @@ end 'inlineTarget'
 type Site
 	var routes as ServedRoutes
 	var sources as SyncedSources
+	// The routes of the pages the sources are configured to make.
+	var generatedRoutes as StringArray
 	// Each code of the error codes' page, in lower case, and its heading's id.
 	var errorCodeSlugs as ErrorCodeSlugs
 	var linksResolved as Count
 
 	static function new() returns Self
-		return Self{routes: ServedRoutes.create(0), sources: SyncedSources.create(0), errorCodeSlugs: ErrorCodeSlugs.create(), linksResolved: 0}
+		return Self{routes: ServedRoutes.create(0), sources: SyncedSources.create(0), generatedRoutes: StringArray.create(0), errorCodeSlugs: ErrorCodeSlugs.create(), linksResolved: 0}
 	end 'new'
 
 	// serve enters the route, in place of what an earlier page entered at it.
@@ -260,6 +262,20 @@ type Site
 	function addSource(mutates self, consumes file String, consumes state SourceState)
 		sources.push(SyncedSource.make(file, state: state))
 	end 'addSource'
+
+	function addGeneratedPage(mutates self, page String)
+		generatedRoutes.push(routeOfDocsPage(page))
+	end 'addGeneratedPage'
+
+	// A generated directory's routes are refused whole, hand-written pages included; one at the root only where a source makes it.
+	function isGeneratedRoute(target String) returns bool
+		let (path, _) = splitAnchor(target)
+		if generatedRoutes.contains(path) then return true
+		for directory in generatedDirs 'directories'
+			if target.startsWith("/{docsDir}/{directory}/") then return true
+		end 'directories'
+		return false
+	end 'isGeneratedRoute'
 
 	function addErrorCodesPage(mutates self, headings Headings)
 		for heading in headings 'headings'
@@ -342,9 +358,7 @@ type Site
 	// source.
 	function routeOfSourceLink(target String, from String, place String, mutates problems Problems) returns Option with String
 		if not target.startsWith("/") then return self.sourceRoute(target, from: from, place: place, problems: problems)
-		for directory in generatedDirs 'directories'
-			if target.startsWith("/{docsDir}/{directory}/") then return refusedLink("{place}: \"{target}\" is a route to a generated page — link its source instead (#anchor, FILE.md#anchor, or {errorCodesLink()}#eXXXX)", problems: problems)
-		end 'directories'
+		if self.isGeneratedRoute(target) then return refusedLink("{place}: \"{target}\" is a route to a generated page — link its source instead (#anchor, FILE.md#anchor, or {errorCodesLink()}#eXXXX)", problems: problems)
 		return Option.some(target.clone())
 	end 'routeOfSourceLink'
 

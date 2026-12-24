@@ -104,9 +104,14 @@ page under `cli/`, `language/`, `stdlib/`, `spec/` and `best-practices/`, and th
   and run `gate generate` before syncing the pages.
 - `cli/error-codes.md` is built from `maxon-bin/diag/codes.tsv` and `messages.tsv`, grouped under the stage bands the header of
   `codes.tsv` names.
-- Four pages of `cli/` are written by hand, because no document is their source (`handWrittenInGeneratedDirs` in
-  `tools/sitesync/sources.maxon`): `compiler-development`, `debugging`, `editor` and `mcp-server`. The sync writes no
+- No document is the source of the pages `handWrittenPages` lists (in `tools/sitesync/sources.maxon`), which are written
+  by hand: `compiler-development`, `debugging`, `editor` and `mcp-server` of `cli/`, and `index.md`, `about.md`,
+  `contributing.md` and `release-notes.md` at the root. A source is never configured over one. The sync writes no
   compiler source.
+
+**What makes a page generated.** A source may be configured to make a page at the root of `docs/` or in one of the
+directories above. A page in one of those directories is generated unless `handWrittenPages` lists it; a page at the root
+is generated when its front matter holds the generated line. The sync refuses a generated page that no source produces.
 
 A page's front matter (`title`, `description`, `sidebar.order`) is the one part written by hand. **Quote any
 `description` containing a colon** — an unquoted `key: value` colon is a YAML parse error that fails the whole
@@ -138,7 +143,7 @@ generated and hand-written page, as Astro wrote them, to the ids the sync works 
   declare; and, in a source, to a `/docs/…` route of a generated page;
 - a row of `codes.tsv` or `messages.tsv` that lacks a column, a code declared twice, or a code whose leading digit
   no stage band of the header of `codes.tsv` names;
-- a file under a generated directory that no source produces;
+- a file under a generated directory, or a page at the root that holds the generated line, that no source produces;
 - a page the sync does not write whose front matter holds the generated line;
 - a backtick in `docs/**/*.md` that no other of its paragraph, list item or table row closes;
 - a backticked repository path in `docs/**/*.md` (outside fenced code blocks and the append-only historical
@@ -162,7 +167,8 @@ of the page that holds its target:
 | A page written for the site alone (`/docs/getting-started/…`, `/docs/contributing/`, `/docs/about/`, `/docs/release-notes/`, `/examples/`, `/blog/`) | its route, e.g. `[Contributing](/docs/contributing/)` |
 
 ⛔ A route to a generated page (`/docs/cli/…`, `/docs/language/…`, `/docs/stdlib/…`, `/docs/spec/…`,
-`/docs/best-practices/…`) is refused in a source: it is a dead link in the repository.
+`/docs/best-practices/…`, `/docs/philosophy/`, `/docs/inspirations/`) is refused in a source: it is a dead link in the
+repository.
 
 **A hand-written page is served as written**, so it links every page by its route and a heading of its own by
 `#anchor`; a relative link on it is refused. A section of a split source is on the page the section map gives
