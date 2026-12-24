@@ -1,7 +1,8 @@
 // A module's checked state is its export data, as Go's is (noder/linker.go, exportBody): of the bodies of its functions it holds
 // only those another module's stages read, and every stage enters another module's body through one door that holds the body to
 // that. A body left out is a hole that keeps every place of the module's tree and typing, since a node's place is its handle
-// (#454).
+// (#454). The door also records each generic body that a stage enters, whose text no public text holds (Surface.addBody), for the
+// key of the stage's module.
 
 // readsBodyAcross is whether the stages of other modules read the body of f, a function its module declares: a generic one,
 // whose instances are lowered where they are called (a method of a generic type and one that an extension of an interface adds
@@ -23,13 +24,79 @@ end 'bodyReadable'
 
 // enterBody is the door through which a stage of the module of ms reads the body of f: it stops the compile where the body is
 // one that a checked state of f's module leaves out, whether that module was compiled whole or restored, so that a reader the
-// predicate misses fails every build at once.
-export function enterBody(p Project, ms ModuleState, f FuncID)
+// predicate misses fails every build at once. A generic body of another module is recorded in ms.
+export function enterBody(p Project, mutates ms ModuleState, f FuncID)
+	enterUnrecorded(p, ms: ms, f: f)
+	match enteredBody(p, ms: ms, f: f) 'body'
+		some(body) then ms.entered.add(body)
+		none then return
+	end 'body'
+end 'enterBody'
+
+// enterUnrecorded is enterBody for a read that no key needs a record of: of a literal factory, which the public text holds, and by
+// a compile past a failure, which keeps nothing.
+export function enterUnrecorded(p Project, ms ModuleState, f FuncID)
 	match bodyRefusal(p, ms: ms, f: f) 'refusal'
 		some(text) panic("{text}")
 		none then return
 	end 'refusal'
-end 'enterBody'
+end 'enterUnrecorded'
+
+// enteredBody is the body that f, read by a stage of the module of ms, is or is an instance of, or none where it is of the module
+// itself or in the public text of its own.
+export function enteredBody(p Project, ms ModuleState, f FuncID) returns Option with EnteredBody
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: funcOrigin(ms.funcs, funcReads: p.funcs, f: f))
+	if entry.module == ms.module or entry.module == diag.stdlibID or entry.declNode() == 0 then return Option.none
+	let owner = p.moduleAt(modIndex(entry.module))
+	return match owner.surface.genericAt(owner.tree.startOf(entry.declNode())) 'generic'
+		some(at) gives Option.some(EnteredBody.make(entry.module, at: at))
+		none gives Option.none
+	end 'generic'
+end 'enteredBody'
+
+// EnteredBody is a generic function of module by its place among those that the module's surface has a digest of its own for.
+export type EnteredBody
+	export var module as diag.ModuleID
+	export var at as Count
+
+	static function make(module diag.ModuleID, at Count) returns EnteredBody
+		return EnteredBody{module: module, at: at}
+	end 'make'
+
+	function key() returns Count
+		return table.pairKey(modIndex(module), value: at)
+	end 'key'
+end 'EnteredBody'
+
+export typealias EnteredList = Array with EnteredBody
+
+// EnteredBodies are the generic bodies of other modules that the stages of one module entered, each once, in the order they did.
+export type EnteredBodies
+	export var list as EnteredList
+	var places as table.IntMap with Count
+
+	export static function none() returns EnteredBodies
+		return EnteredBodies{list: EnteredList.create(0), places: table.IntMap.new()}
+	end 'none'
+
+	function add(mutates self, body EnteredBody)
+		if places.has(body.key()) then return
+		places.insert(body.key(), value: list.count())
+		list.push(body.clone())
+	end 'add'
+
+	// addAll adds those of later, entered after these.
+	export function addAll(mutates self, later EnteredBodies)
+		for body in later.list 'later'
+			self.add(body)
+		end 'later'
+	end 'addAll'
+
+	// placeOf is the place of body in the list, or none where no stage entered it.
+	export function placeOf(body EnteredBody) returns Option with Count
+		return places.copied(body.key())
+	end 'placeOf'
+end 'EnteredBodies'
 
 // bodyRefusal is what enterBody stops the compile with where a stage of the module of ms reads the body of f.
 export function bodyRefusal(p Project, ms ModuleState, f FuncID) returns Option with String

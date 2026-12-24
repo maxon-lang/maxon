@@ -194,11 +194,13 @@ type ModuleWork
 	var entryName as CacheName
 	var found as Option with CachedEntry
 	// functions is the module's function table, which its inline makes or the entry holds; firstName and looked are the first key
-	// of its unit and the functions its inline looked at, which its emit keeps under that key (writeLooked); and pins are what the
+	// of its unit and what it looked at of other modules, which its emit keeps under that key (writeLooked), entered the generic bodies
+	// among it, which its stages up to its lower read; and pins are what the
 	// keys of settled modules took of the table the order predicted.
 	var functions as frozen with FunctionTable
 	var firstName as CacheName
 	var looked as LookedFunctions
+	var entered as ast.EnteredBodies
 	var pins as Pins
 	// speculated is whether keys of the compile took what the order predicted of the module (CacheSetup.speculates), and predicted
 	// are the facts of that. unconfirmed is whether something that a key took of the module is not what the module made, or is
@@ -263,7 +265,7 @@ type ModuleWork
 
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
-		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), pins: Pins.none(), speculated: false, predicted: table.Digest.none(), unconfirmed: false, declaresSound: false, entryFailed: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.none, inactive: freeze(check.TopRefList.create(0)), settling: Option.none, remade: false, cutsShort: false}
+		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), entered: ast.EnteredBodies.none(), pins: Pins.none(), speculated: false, predicted: table.Digest.none(), unconfirmed: false, declaresSound: false, entryFailed: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.none, inactive: freeze(check.TopRefList.create(0)), settling: Option.none, remade: false, cutsShort: false}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -938,7 +940,8 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, reader Strin
 	if not keepsNames then ms.parsed.tree.nameUses = ast.NameUses.create(0)
 	ms.parsed.leftOut = ast.Extents.create(0)
 	if holdsToPublished(c) 'published'
-		work.digests.outline = definedDigest(outlineDigest(work.draft, tree: ms.parsed.tree, files: ms.parsed.files), claims: work.claims, defines: c.options.defines)
+		if c.cache.enabled() then work.digests.outline = definedOutline(c, work: work, parsed: ms.parsed, holdsGenerics: false)
+		if c.taker.rechecks() then work.digests.wholeOutline = definedOutline(c, work: work, parsed: ms.parsed, holdsGenerics: true)
 		ms.parsed.sourceDigest = definedDigest(ms.parsed.sourceDigest, claims: work.claims, defines: c.options.defines)
 		work.digests.source = ms.parsed.sourceDigest.clone()
 	end 'published'
@@ -952,6 +955,10 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, reader Strin
 	work.parse = Option.some(freeze(KeptParse.of(work, errs: errs)))
 	return work.product(segmentsUpTo(Stage.parse))
 end 'parseTask'
+
+function definedOutline(c Compile, work ModuleWork, parsed ast.ParsedModule, holdsGenerics bool) returns table.Digest
+	return definedDigest(outlineDigest(work.draft, tree: parsed.tree, files: parsed.files, holdsGenerics: holdsGenerics), claims: work.claims, defines: c.options.defines)
+end 'definedOutline'
 
 // takeParse makes kept the parse of the module of work, with its errors, as one made for the compile's target.
 function takeParse(c Compile, mutates work ModuleWork, kept frozen with KeptParse, mutates errs diag.ErrorList) returns frozen with Product
@@ -1270,14 +1277,18 @@ function keysShown(c Compile) returns bool
 	return c.cache.enabled() or c.taker.compares()
 end 'keysShown'
 
-// closeSurface makes the surface of the module of work, which waits on the names of every module of the compile, and the digest
-// of the text it shows. The runtime's module has neither: its compile names no module, and no module is keyed by it.
+// closeSurface makes the surface of the module of work, which waits on the names of every module of the compile, and the digests
+// of the text it shows and of its generic bodies. The runtime's module has neither: its compile names no module, and no module is keyed by it.
 function closeSurface(c Compile, mutates work ModuleWork, p ast.Project, known Known, resolved ast.Resolution)
 	let m = ast.modIndex(work.home.module)
 	if p.moduleAt(m).tier.isRuntime then return
 	work.draft.resolveExtensions(p, m: p.moduleAt(m), resolved: resolved)
 	let surface = freeze(exchange(work.draft, value: ast.SurfaceDraft.none()).closed(known.names, language: check.languageMembers(), t: p.moduleAt(m).tree))
-	if keysShown(c) then work.digests.shown = definedDigest(publicDigest(p.moduleAt(m).path, tree: p.moduleAt(m).tree, files: p.moduleAt(m).files, surface: surface, places: ast.KeyedPlaces.of(p, m: p.moduleAt(m))), claims: work.claims, defines: c.options.defines)
+	if keysShown(c) 'keyed'
+		let places = ast.KeyedPlaces.of(p, m: p.moduleAt(m))
+		work.digests.shown = definedDigest(publicDigest(p.moduleAt(m).path, tree: p.moduleAt(m).tree, files: p.moduleAt(m).files, surface: surface, places: places), claims: work.claims, defines: c.options.defines)
+		work.digests.bodies = freeze(bodyTableOf(surface, t: p.moduleAt(m).tree, files: p.moduleAt(m).files, places: places))
+	end 'keyed'
 	work.home.setSurface(surface)
 end 'closeSurface'
 
@@ -1361,8 +1372,15 @@ function lendTask(c Compile, mutates work ModuleWork, stage Stage, lent ast.Lent
 end 'lendTask'
 
 // giveTask gives the module's home back what lendTask lent, and gives what the module's stages made up to stage, its
-// product.
+// product. The generic bodies that the stage entered are in the module's keys, which its inline makes: a later stage enters no other.
 function giveTask(mutates work ModuleWork, consumes ms ast.ModuleState, stage Stage) returns frozen with Product
+	if stage.ordinal <= Stage.lower.ordinal 'keyed'
+		work.entered.addAll(ms.entered)
+	end 'keyed' else 'after'
+		for body in ms.entered.list 'entered'
+			if not work.entered.placeOf(body).isSome() then panic("driver: the {stage} of module {work.home.display()} enters a generic body of module {body.module} that no stage up to its lower entered, so the module's key leaves it out")
+		end 'entered'
+	end 'after'
 	ast.returnHome(work.home, ms: ms)
 	return work.product(segmentsUpTo(stage))
 end 'giveTask'
@@ -1600,13 +1618,13 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, re
 	return product
 end 'inlineTask'
 
-// keyModule makes what the build cache takes of the module of work, m of p, whose inline left fns and looked at looks: its surface
-// digest, its function table, the name of its unit's entry, and the prediction it leaves the next compile. Where the order found
+// keyModule makes what the build cache takes of the module of work, m of p, whose lower ended with the bodies that work holds as
+// entered and whose inline left fns and looked at looks: its surface digest, its function table, the name of its unit's entry, and the prediction it leaves the next compile. Where the order found
 // its entry, each is held to the entry's, and where it predicted what the module makes, to what the keys of the settled modules
 // took of that: a difference has the compile be done again where it speculates, and is a fault of the keys where it does not.
 function keyModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.ModuleState, m Count, known Known, fns ir.IrFunctionList, looks opt.Looks)
 	let functions = ModuleFunctions.of(p, ms: ms, fns: fns, leaves: work.leaves, surface: p.moduleAt(m).surface)
-	let looked = ModuleLooks.of(c, p: p, ms: ms, m: m, known: known, looks: looks, functions: fns.count())
+	let looked = ModuleLooks.of(c, p: p, ms: ms, m: m, known: known, entered: work.entered, looks: looks, functions: fns.count())
 	let summary = summaryOf(c, p: p, m: m, own: work.digests, digests: known)
 	var name = CacheName.none()
 	match consumes unitNameOf(c, p: p, m: m, kind: UnitKeyKind.unit, own: work.digests, digests: known, order: work.order) 'first'
@@ -1625,7 +1643,7 @@ function keyModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.Mod
 		if standsOnUnconfirmed(c, p: p, m: m, known: known) then name = CacheName.none()
 		work.entryName = name.clone()
 		if not name.isNone() 'kept'
-			writePrediction(c.cache, unit: name, own: work.digests, surface: summary, functions: functions, looks: looked, raw: looks, p: p, ms: ms, fns: fns, leaves: work.leaves)
+			writePrediction(c.cache, unit: name, own: work.digests, surface: summary, functions: functions, entered: work.entered, looks: looked, raw: looks, p: p, ms: ms, fns: fns, leaves: work.leaves)
 			writeLatest(c.cache, key: speculationKeyOf(c, p: p, m: m, own: work.digests, digests: known, order: work.order), unit: name)
 		end 'kept'
 	end 'made'

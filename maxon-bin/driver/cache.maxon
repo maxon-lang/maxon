@@ -412,12 +412,16 @@ function cacheSetupOf(p ast.Project, compiled ast.CompiledSet, options Options) 
 end 'cacheSetupOf'
 
 // ModuleDigests are what a module's key and summary are made from: its source and the place of its directory, which its parse
-// makes, its outline (ast.SurfaceDraft.addOutline), its parse's too, its public text, which its resolve makes (closeSurface), the facts its check inferred from bodies (ast.exportedFacts),
+// makes, its outline (ast.SurfaceDraft.addOutline), its parse's too, its public text and the digests of its generic bodies, which its resolve makes (closeSurface), the facts its check inferred from bodies (ast.exportedFacts),
 // which its verify makes, and its summary, which its lower makes or the entry it was compiled from holds.
 type ModuleDigests
 	var source as table.Digest
+	// outline leaves the generic bodies out, as the keys of the build hold those that a module entered, and wholeOutline, which a
+	// check of the store makes, whose modules are held to no such list, holds them.
 	var outline as table.Digest
+	var wholeOutline as table.Digest
 	var shown as table.Digest
+	var bodies as frozen with FunctionTable
 	var place as CachePlace
 	var summary as table.Digest
 	// unit is the key of the module's unit (finalNameOf), which its inline makes or the entry it was compiled from was found under.
@@ -430,8 +434,13 @@ type ModuleDigests
 	var words as table.Digest
 
 	static function none() returns ModuleDigests
-		return ModuleDigests{source: table.Digest.none(), outline: table.Digest.none(), shown: table.Digest.none(), place: CachePlace.unkept, summary: table.Digest.none(), unit: table.Digest.none(), facts: table.Digest.none(), files: SourceReads.create(0), words: table.Digest.none()}
+		return ModuleDigests{source: table.Digest.none(), outline: table.Digest.none(), wholeOutline: table.Digest.none(), shown: table.Digest.none(), bodies: freeze(FunctionTable.none()), place: CachePlace.unkept, summary: table.Digest.none(), unit: table.Digest.none(), facts: table.Digest.none(), files: SourceReads.create(0), words: table.Digest.none()}
 	end 'none'
+
+	// showsAlike is whether the module shows the others what one of the digests other does: its public text and its generic bodies.
+	function showsAlike(other ModuleDigests) returns bool
+		return shown.equals(other.shown) and bodies.rows == other.bodies.rows
+	end 'showsAlike'
 end 'ModuleDigests'
 
 // CachePlace is a module's directory as its keys hold it: kept, the digest of the directory's physical identity
@@ -521,10 +530,11 @@ function publicDigest(path String, tree ast.Tree, files ast.FileSpanList, surfac
 	return h.digest()
 end 'publicDigest'
 
-// outlineDigest is the digest of the outline of a module whose parse left draft, tree and files (ast.SurfaceDraft.addOutline).
-function outlineDigest(draft ast.SurfaceDraft, tree ast.Tree, files ast.FileSpanList) returns table.Digest
+// outlineDigest is the digest of the outline of a module whose parse left draft, tree and files, which holds its generic bodies where
+// holdsGenerics (ast.SurfaceDraft.addOutline).
+function outlineDigest(draft ast.SurfaceDraft, tree ast.Tree, files ast.FileSpanList, holdsGenerics bool) returns table.Digest
 	var h = table.Hasher.new()
-	draft.addOutline(h, t: tree, files: files)
+	draft.addOutline(h, t: tree, files: files, holdsGenerics: holdsGenerics)
 	return h.digest()
 end 'outlineDigest'
 
@@ -1200,7 +1210,7 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 	end 'modules'
 	if not c.cache.enabled() then return plans
 	var digests = PlannedDigests.none(c.compiled.count(), known: known)
-	var planned = PlannedFunctions.of(c, p: p)
+	var planned = PlannedFunctions.of(c, p: p, known: known)
 	var checkedBase = checkedKeyBase(c, p: p, digests: digests)
 	var settled = Placed.create(0)
 	for _ in 0 upto c.compiled.count() 'none'
@@ -1291,7 +1301,7 @@ function namedCompiled(c Compile, p ast.Project, m Count) returns ast.ModuleInde
 	return named
 end 'namedCompiled'
 
-// PlannedEntry is an entry the order found for a module: its name, and the functions its name holds, with their digests.
+// PlannedEntry is an entry the order found for a module: its name, and the bodies and functions its name holds, with their digests.
 type PlannedEntry
 	var name as CacheName
 	var looked as LookedFunctions
@@ -1302,9 +1312,10 @@ type PlannedEntry
 	end 'make'
 end 'PlannedEntry'
 
-// findEntry is the entry of the module whose first key is first, under the digests that planned holds of the functions that its
-// inline looked at, for the first of the lists kept under that key (readLooked) whose digests are all known and give one; or
-// the entry of an inline that looked at none, which no list is kept for.
+// findEntry is the entry of the module whose first key is first, under the digests that planned holds of what the module looked at,
+// for the first of the lists kept under that key (readLooked) whose digests are all known and give one; or the entry of one that
+// looked at nothing (LookedFunctions.isNothing), which no list is kept for: a module that looks at anything under the key leaves
+// none there.
 function findEntry(c Compile, first CacheName, planned PlannedFunctions) returns Option with PlannedEntry
 	var lists = readLooked(c.cache, first: first)
 	lists.push(LookedFunctions.none())
@@ -1338,11 +1349,12 @@ function settleModule(c Compile, p ast.Project, m Count, consumes entry PlannedE
 end 'settleModule'
 
 // takeEntry marks in taken, by place among the modules the compile compiles, each module that module m of p, which the order
-// settled, reaches and whose summary it predicted, and pins there each digest of a function of one that m's name holds.
+// settled, reaches and whose summary it predicted, and pins there each digest of a function of one that m's name holds. The digest of
+// a generic body is no prediction, and needs no pin.
 function takeEntry(c Compile, p ast.Project, m Count, mutates plans Array with CachePlan, mutates taken Placed, planned PlannedFunctions)
 	takeEach(c, modules: ast.reachOf(p, m: m, fence: ast.EveryModule.new()), plans: plans, taken: taken)
 	let looked = exchange((try plans.get(c.compiled.slotOf(m)) otherwise panic("plans: index out of range")).looked, value: LookedFunctions.none())
-	for i in 0 upto looked.count() 'looks'
+	for i in looked.bodies upto looked.count() 'looks'
 		let slot = planned.slots.getOr(looked.pathAt(i), fallback: plans.count())
 		if not (try plans.get(slot) otherwise panic("plans: index out of range")).speculated then continue 'looks'
 		(try plans.get(slot) otherwise panic("plans: index out of range")).pins.add(looked.nameAt(i), digest: looked.digestAt(i))
@@ -2354,8 +2366,8 @@ end 'cacheRootCure'
 
 // The checked state of a module is kept in the store under its key and what the modules it reaches publish (checkedNameOf): it
 // names an entry of another module by its place, which the outline of that module decides (ast.HeldPlaces refuses any other), and
-// what it holds of what another module's check inferred follows from that module's summary, and of the code it copied from the
-// digests of the functions its inline looked at, which its unit's key holds (finalNameOf). A state is read back only where all are
+// what it holds of what another module's check inferred follows from that module's summary, and of the code it copied or made from
+// the digests of the functions its inline looked at and of the generic bodies it entered, which its unit's key holds (finalNameOf). A state is read back only where all are
 // the same, and nothing in it is ever relocated or checked after.
 let checkedMagic = "maxon module cache checked state"
 
@@ -2413,8 +2425,8 @@ end 'checkedNameOf'
 // ModuleSources are the digests of the modules' sources, by module, or none where no parse made one.
 typealias ModuleSources = Array with table.Digest
 
-// Published is what another module may take of a module: outline, the text of its declarations and of the bodies that others read
-// (ast.SurfaceDraft.addOutline), which decides the places of what its stages before its bodies made; and outward, what follows
+// Published is what another module may take of a module: outline, the text of its declarations and, in a check of the store alone, of
+// its generic bodies (ast.SurfaceDraft.addOutline), which decides the places of what its stages before its bodies made; and outward, what follows
 // from its bodies: its summary in a build, which its code is keyed by too, and in a check of the store the digest of the facts that
 // its check inferred (ast.exportedFacts), as no code is made. source is the digest of its source, for the modules that see every
 // declaration of it (addSeenSource). Each is none where nothing made it.

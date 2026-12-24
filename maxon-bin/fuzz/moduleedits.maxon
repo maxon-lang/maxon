@@ -155,6 +155,16 @@ export enum ModuleEditKind
 	handlerLine
 	// addedInstance has it ask, where it never comes, for an instance of shown at a tuple that no other body composes.
 	addedInstance
+	// genericResult changes the number that a side's shown adds, and genericRewritten names its result before it returns it,
+	// or no longer. genericComment adds a comment inside it above the line it tells, genericConstant changes the private
+	// constant that it alone reads, and reachedResult the generic of another module that it alone calls (genericedits.maxon).
+	genericResult
+	genericRewritten
+	genericComment
+	genericConstant
+	reachedResult
+	// askedInstance has relay ask for an instance of a side's shown at a type more, or no longer.
+	askedInstance
 	// addedDeclaration puts a function that nothing calls, and no other module can name, in the place of the lines of a comment above
 	// a side's other functions: the declarations below it are numbered anew, and no line moves.
 	addedDeclaration
@@ -202,6 +212,12 @@ export enum ModuleEditKind
 			headerValue or
 			handlerLine or
 			addedInstance or
+			genericResult or
+			genericRewritten or
+			genericComment or
+			genericConstant or
+			reachedResult or
+			askedInstance or
 			addedDeclaration or
 			privateConstant or
 			renamedPrivate or
@@ -226,11 +242,17 @@ export enum ModuleEditKind
 			rawLine or
 			headerValue or
 			privateConstant or
+			genericResult or
+			genericConstant or
+			reachedResult or
 			climbedConstant or
 			constantBack or
 			climbedStop gives true
 			shiftedLines or
-			addedComment gives tells
+			addedComment or
+			genericComment gives tells
+			genericRewritten or
+			askedInstance or
 			addedNodes or
 			addedInstance or
 			addedDeclaration or
@@ -247,11 +269,11 @@ export enum ModuleEditKind
 
 	// staysInModule is whether an edit after which the program prints the same changes nothing that another module is compiled from.
 	export function staysInModule() returns bool
-		return self != ModuleEditKind.handlerLine and self != ModuleEditKind.constantBack and self != ModuleEditKind.stopBack and not self.remakesCopier()
+		return self != ModuleEditKind.handlerLine and self != ModuleEditKind.constantBack and self != ModuleEditKind.stopBack and self != ModuleEditKind.genericComment and self != ModuleEditKind.askedInstance and not self.remakesCopier()
 	end 'staysInModule'
 
 	// remakesCopier is whether the edit changes what the build makes of a module beside the edited one, being made for the copies
-	// that relay holds or for two levels: a warm build that lowers one module after one takes a copy of what is no longer there.
+	// or instances that relay holds or for two levels: a warm build that lowers one module after one takes a copy of what is no longer there.
 	// An edit that takes such a change back may lower one: the cache holds what the others were.
 	export function remakesCopier() returns bool
 		return match self 'kind'
@@ -263,7 +285,11 @@ export enum ModuleEditKind
 			loopedCall or
 			stoppedCallee or
 			climbedConstant or
-			climbedStop gives true
+			climbedStop or
+			genericResult or
+			genericRewritten or
+			genericConstant or
+			reachedResult gives true
 			constantBack or
 			stopBack or
 			movedCall or
@@ -280,9 +306,17 @@ export enum ModuleEditKind
 			headerValue or
 			handlerLine or
 			addedInstance or
+			genericComment or
+			askedInstance or
 			addedDeclaration gives false
 		end 'kind'
 	end 'remakesCopier'
+
+	// remakes is remakesCopier, and too a comment inside shown where the program, which then prints otherwise, tells the line
+	// below it.
+	export function remakes(prints bool) returns bool
+		return self.remakesCopier() or (self == ModuleEditKind.genericComment and prints)
+	end 'remakes'
 end 'ModuleEditKind'
 
 // RefusedEditKind is what an edit after which the checker refuses the program changes.
@@ -328,6 +362,7 @@ type SideValues
 	var instances as Count
 	var spares as Count
 	var copied as CopiedValues
+	var generic as GenericValues
 
 	static function drawn(mutates rng Rand, offset Count) returns SideValues
 		let step = drawnValue(rng, least: leastStep, offset: offset)
@@ -337,7 +372,7 @@ type SideValues
 		let reply = drawnValue(rng, least: leastReply, offset: offset)
 		let picked = drawnValue(rng, least: leastPicked, offset: offset)
 		let defers = rng.chance(50)
-		return SideValues{step: step, lift: lift, pad: pad, weight: weight, lines: 0, comments: 0, letters: 0, conditions: 0, defers: defers, reply: reply, raws: 0, picked: picked, handled: 0, instances: 0, spares: 0, copied: CopiedValues.drawn(rng, offset: offset)}
+		return SideValues{step: step, lift: lift, pad: pad, weight: weight, lines: 0, comments: 0, letters: 0, conditions: 0, defers: defers, reply: reply, raws: 0, picked: picked, handled: 0, instances: 0, spares: 0, copied: CopiedValues.drawn(rng, offset: offset), generic: GenericValues.drawn(rng, offset: offset)}
 	end 'drawn'
 
 	// take makes the change of an edit drawn for this side.
@@ -358,6 +393,12 @@ type SideValues
 			handlerLine then self.handled = wrapAdd(self.handled, b: 1)
 			addedInstance then self.instances = wrapAdd(self.instances, b: 1)
 			addedDeclaration then self.spares = wrapAdd(self.spares, b: 1)
+			genericResult then self.generic.added = wrapAdd(self.generic.added, b: edit.change)
+			genericRewritten then self.generic.rewritten = not self.generic.rewritten
+			genericComment then self.generic.comments = wrapAdd(self.generic.comments, b: 1)
+			genericConstant then self.generic.secret = wrapAdd(self.generic.secret, b: edit.change)
+			reachedResult then self.generic.reached = wrapAdd(self.generic.reached, b: edit.change)
+			askedInstance then self.generic.asked = not self.generic.asked
 			privateConstant then self.copied.secret = wrapAdd(self.copied.secret, b: edit.change)
 			renamedPrivate then self.copied.renames = wrapAdd(self.copied.renames, b: 1)
 			movedPrivate then self.copied.below = not self.copied.below
@@ -374,7 +415,7 @@ type SideValues
 
 	// sharesNumber is whether a declaration of this side gives what the one of the same name of other's side gives.
 	function sharesNumber(other SideValues) returns bool
-		return self.step == other.step or self.lift == other.lift or self.pad == other.pad or self.weight == other.weight or self.reply == other.reply or self.picked == other.picked or self.copied.secret == other.copied.secret
+		return self.step == other.step or self.lift == other.lift or self.pad == other.pad or self.weight == other.weight or self.reply == other.reply or self.picked == other.picked or self.copied.secret == other.copied.secret or self.generic.sharesNumber(other.generic)
 	end 'sharesNumber'
 
 	function turnReply(mutates self, change Count)
@@ -430,8 +471,8 @@ function storedText(values SideValues, each Owner, form Form) returns String
 end 'storedText'
 
 // linesText are the declarations of the side each whose lines the edits of its noted move, after the numbers of values: told gives the
-// line of its call, above calls it before noted, and shown, a generic function after noted that other modules copy, calls it too where
-// the program tells its lines and gives how far apart the two calls are, which no other text of the program changes.
+// line of its call, above calls it before noted, and shown (genericedits.maxon), a generic function after noted that other modules
+// copy, calls it too where the program tells its lines and gives how far apart the two calls are.
 function linesText(values SideValues, each Owner, form Form, tells bool) returns String
 	let told = declaredAs(toldStem, side: each, form: form)
 	let above = declaredAs(aboveStem, side: each, form: form)
@@ -444,9 +485,8 @@ function linesText(values SideValues, each Owner, form Form, tells bool) returns
 	let instance = "\t{kwIf} n > {pastArgument} {kwThen} {kwReturn} {given}\n"
 	let body = "\t{kwIf} {condition} {kwThen} {kwReturn} {noted}(n - 1)\n{instance}{"\t{printCall}\"\"{printClose}\n".repeated(notedPrints)}{"\t// a line\n".repeated(values.comments)}{"\t{printCall}\"\"{printClose}\n".repeated(values.lines)}\t{printCall}\"noted{"d".repeated(values.letters)} \"{printClose}\n\t{kwReturn} n\n"
 	let apart = "{kwTry} {told}() - {above}() {kwOtherwise} panic(\"a line above\")" if tells else "n"
-	let last = "{kwExport} {kwFunction} {shown}(x T, n Count) {kwUses} T {kwReturns} Count\n\t{kwIf} n > {pastArgument} {kwThen} {kwReturn} {shown}(x, n: 1)\n\t_ = {noted}(n)\n\t{kwReturn} {apart}\n{kwEnd} '{shown}'\n\n"
 	let noting = privateFunction(noted, parameters: "n Count", body: body)
-	return "{telling}{first}{noting}{last}"
+	return "{telling}{first}{noting}{values.generic.shownText(each, form: form, shown: shown, noted: noted, apart: apart)}"
 end 'linesText'
 
 // sparesText are the places of as many declarations as the edits of a seed may add above the functions of the side each
@@ -704,6 +744,7 @@ type ModuleEdit
 		for each in [Owner.left, Owner.right] as OwnerList 'asides'
 			files.push(GeneratedFile.make(asideFile(each.name), text: self.valuesOf(each, made: made).copied.asideText(each)))
 		end 'asides'
+		files.push(GeneratedFile.make(moduleFile(reachedModule), text: "{trimTrailingNewlines(self.reachedAt(made))}\n"))
 		files.push(GeneratedFile.make(moduleFile(apartModule), text: "{trimTrailingNewlines(apartText())}\n"))
 		files.push(GeneratedFile.make(moduleFile(listedModule), text: "{trimTrailingNewlines(listedText())}\n"))
 		files.push(GeneratedFile.make(moduleFile(relayModule), text: "{trimTrailingNewlines(self.relayText(Form.split, made: made))}\n"))
@@ -716,11 +757,18 @@ type ModuleEdit
 		return "{trimTrailingNewlines(self.sideText(each, form: Form.split, made: made))}\n"
 	end 'sideFileText'
 
+	// reachedAt is what reachedModule declares after the first made of the edits.
+	function reachedAt(made Count) returns String
+		let left = self.valuesOf(Owner.left, made: made).generic.reachedText(Owner.left)
+		let right = self.valuesOf(Owner.right, made: made).generic.reachedText(Owner.right)
+		return "{left}{right}"
+	end 'reachedAt'
+
 	// joinedText is the addition's declarations in the one-module twin.
 	function joinedText() returns String
 		let left = self.sideText(Owner.left, form: Form.joined, made: 0)
 		let right = self.sideText(Owner.right, form: Form.joined, made: 0)
-		return "{trimTrailingNewlines("{left}{right}{apartText()}{listedText()}{self.relayText(Form.joined, made: 0)}{self.summitAt(Form.joined, made: 0)}")}\n"
+		return "{trimTrailingNewlines("{left}{right}{self.reachedAt(0)}{apartText()}{listedText()}{self.relayText(Form.joined, made: 0)}{self.summitAt(Form.joined, made: 0)}")}\n"
 	end 'joinedText'
 
 	// mainStatement is the line of the body of main, the same after every edit, that prints what each function of
@@ -799,7 +847,7 @@ type ModuleEdit
 		for each in [Owner.left, Owner.right] as OwnerList 'sides'
 			functions.push(RelayFunction.giving(sided("relayLifted", side: each), value: "{calledAs(liftedStem, side: each, form: form)}(n)"))
 			functions.push(RelayFunction.giving(sided("relayPadded", side: each), value: "{calledAs(paddedStem, side: each, form: form)}(n)"))
-			functions.push(RelayFunction.giving(sided("relayShown", side: each), value: "{calledAs(shownStem, side: each, form: form)}(true, n: n)"))
+			functions.push(RelayFunction.make(sided("relayShown", side: each), body: self.valuesOf(each, made: made).generic.relayedBody(calledAs(shownStem, side: each, form: form))))
 			functions.push(RelayFunction.giving(sided("relayWeighed", side: each), value: addingFailed("n + {calledAs(weightStem, side: each, form: form)}")))
 			functions.push(RelayFunction.giving(sided("relayHeader", side: each), value: "{calledAs(pickedStem, side: each, form: form)}(n)"))
 			let step = namedType(stepStem, side: each, form: form)

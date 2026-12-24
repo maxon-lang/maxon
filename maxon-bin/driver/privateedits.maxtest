@@ -16,8 +16,9 @@ end 'ModuleEdit'
 typealias ModuleEdits = Array with ModuleEdit
 
 // KeptStep is an edit of the module called module, made after those before it, what it does, how many modules the build after it
-// lowers, the other modules that the same build finds touched, the edits (also) that it finds beside it and
-// whether it is held to one compile (runsOnce).
+// lowers, the other modules that the same build finds touched, the edits (also) that it finds beside it,
+// whether it is held to one compile (runsOnce) and the diagnostic (refused) that the build after it stops with, where it is to stop.
+// Such a step is held to that diagnostic, from the cache and from nothing, and to no count.
 type KeptStep
 	let what as String
 	let module as String
@@ -27,10 +28,15 @@ type KeptStep
 	let touched as ast.StringList
 	let also as ModuleEdits
 	let runsOnce as bool
+	let refused as Option with String
 
 	static function make(what String, module String, before String, after String, lowers Count, touched ast.StringList = ast.StringList.create(0), also ModuleEdits = ModuleEdits.create(0), runsOnce bool = false) returns KeptStep
-		return KeptStep{what: what.clone(), module: module.clone(), before: before.clone(), after: after.clone(), lowers: lowers, touched: touched.clone(), also: also.clone(), runsOnce: runsOnce}
+		return KeptStep{what: what.clone(), module: module.clone(), before: before.clone(), after: after.clone(), lowers: lowers, touched: touched.clone(), also: also.clone(), runsOnce: runsOnce, refused: Option.none}
 	end 'make'
+
+	static function refusing(what String, module String, before String, after String, code String) returns KeptStep
+		return KeptStep{what: what.clone(), module: module.clone(), before: before.clone(), after: after.clone(), lowers: 0, touched: ast.StringList.create(0), also: ModuleEdits.create(0), runsOnce: false, refused: Option.some(code.clone())}
+	end 'refusing'
 end 'KeptStep'
 
 typealias KeptSteps = Array with KeptStep
@@ -58,12 +64,40 @@ function compilesText(metrics FilePath) returns String
 	return "its compiles lowered {counts.joined(separator: ", then ")}"
 end 'compilesText'
 
+// BesideFile is a second file, called name, of the module called module. An edit reaches it by the two, `<module>/<name>`.
+type BesideFile
+	let module as String
+	let name as String
+	let text as String
+
+	static function make(module String, name String, text String) returns BesideFile
+		return BesideFile{module: module.clone(), name: name.clone(), text: text.clone()}
+	end 'make'
+end 'BesideFile'
+
+typealias BesideFiles = Array with BesideFile
+
+// editFile replaces before by after in the file that module names: the file of a module, or `<module>/<name>` for a second file of one.
+function editFile(program LayeredProgram, edit ModuleEdit)
+	if not edit.module.contains("/") 'own'
+		program.edit(edit.module, before: edit.before, after: edit.after)
+		return
+	end 'own'
+	let file = FilePath.joinedSpelling(program.root.path, name: "{edit.module}.maxon")
+	let text = readText(file)
+	if not text.contains(edit.before) then panic("{edit.module} does not hold {edit.before}")
+	try File.writeText(FilePath.init(file), content: text.replace(edit.before, with: edit.after)) otherwise panic("{edit.module} cannot be written")
+end 'editFile'
+
 // expectSteps builds the program of modules, and again after each of steps, on the cache that the builds before filled. It holds each
 // build to lowering the modules that the step says and to leaving what a build that keeps nothing leaves, and then holds what the
 // cache has under a key of the compile to what the compile makes (--verify-cache).
-function expectSteps(use String, modules BesideModules, steps KeptSteps)
+function expectSteps(use String, modules BesideModules, steps KeptSteps, others BesideFiles = BesideFiles.create(0))
 	var made = TestDirectory.make(use, of: "layered")
 	let program = LayeredProgram.of(made, modules: modules)
+	for other in others 'others'
+		try File.writeText(FilePath.init(FilePath.joinedSpelling(program.root.path, name: "{other.module}/{other.name}.maxon")), content: other.text) otherwise panic("{other.name} cannot be written")
+	end 'others'
 	var anew = uncachedOptions(made)
 	let runtime = editRuntime(anew)
 	anew.debugInfo = true
@@ -76,11 +110,19 @@ function expectSteps(use String, modules BesideModules, steps KeptSteps)
 	for (at, step) in steps.enumerated() 'steps'
 		program.edit(step.module, before: step.before, after: step.after)
 		for edit in step.also 'also'
-			program.edit(edit.module, before: edit.before, after: edit.after)
+			editFile(program, edit: edit)
 		end 'also'
 		for name in step.touched 'touched'
 			program.touch(name, mark: at as Count)
 		end 'touched'
+		if step.refused.isSome() 'refusal'
+			let code = step.refused.clone().unwrap()
+			let kept = program.answerOf(buildCacheEdit(program, runtime: runtime, options: program.measured(options)))
+			let anewAnswer = program.answerOf(buildCacheEdit(program, runtime: runtime, options: anew))
+			if not anewAnswer.contains(code) then faults.push("after {step.what}, a build from nothing does not report {code}:\n{anewAnswer}")
+			if kept != anewAnswer then faults.push("after {step.what}, the build from the cache answers\n{kept}\nand one from nothing\n{anewAnswer}")
+			continue 'steps'
+		end 'refusal'
 		let (warm, warmBytes) = storedAnswer(program, runtime: runtime, options: program.measured(options))
 		let warmSidecar = readText(mxdbg.sidecarPathOf(program.exe))
 		let lowered = loweredIn(program.metrics)
@@ -124,7 +166,7 @@ end 'a build after a private edit keeps the module that calls a method an extens
 
 // No body of the four modules names low but names' typealias, whose brand mid gives and top calls a method of.
 test 'a build after an edit of a body that a module reaches through a typealias alone keeps it, or makes it again where the body ends otherwise'
-	expectSteps("private-alias", modules: [BesideModule.make("low", text: "export typealias Num = int(0 to 1000000)\n\nfunction inner(n Num) returns Num\n{uncopied()}\treturn n\nend 'inner'\n\nexport type Box uses T\n\texport var held as T\n\n\texport static function of(consumes held T) returns Self\n\t\treturn Self\{held: held\}\n\tend 'of'\n\n\texport function ending(n Num) returns Num\n{uncopied().replace("\t", with: "\t\t")}\t\tlet m = inner(n)\n\t\treturn m\n\tend 'ending'\nend 'Box'\n"), BesideModule.make("names", text: "export typealias NumBox = low.Box with low.Num\n"), BesideModule.make("mid", text: "export function made(n Count) returns names.NumBox\n\treturn names.NumBox.of(3)\nend 'made'\n"), BesideModule.make("top", text: "export function last(n Count) returns Count\n\tlet box = mid.made(n)\n\treturn box.ending(5) as Count\nend 'last'\n\nexport function also(n Count) returns Count\n\tlet box = mid.made(n)\n\tvar i = n\n\tif i > 2 'big'\n\t\t_ = box.ending(7)\n\t\ti = 1\n\tend 'big'\n\tprint(\"after \{i\}\\n\")\n\treturn i\nend 'also'\n"), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{top.also(5)\}\\n\")\n\treturn 0\nend 'main'\n")], steps: [KeptStep.make("a longer private body", module: "low", before: "\treturn n\nend 'inner'", after: "\tlet k = (n, n)\n\treturn k.1\nend 'inner'", lowers: 1), KeptStep.make("an edit of the root", module: layeredMain, before: "also(5)", after: "also(6)", lowers: 1), KeptStep.make("a method that stops the program", module: "low", before: "\t\tlet m = inner(n)\n\t\treturn m\n", after: "\t\tpanic(\"stop \{inner(n)\}\")\n", lowers: 5), KeptStep.make("an edit of the module on top", module: "top", before: "\"after ", after: "\"past ", lowers: 1)])
+	expectSteps("private-alias", modules: [BesideModule.make("low", text: "export typealias Num = int(0 to 1000000)\n\nfunction inner(n Num) returns Num\n{uncopied()}\treturn n\nend 'inner'\n\nexport type Box uses T\n\texport var held as T\n\n\texport static function of(consumes held T) returns Self\n\t\treturn Self\{held: held\}\n\tend 'of'\n\n\texport function ending(n Num) returns Num\n{uncopied().replace("\t", with: "\t\t")}\t\tlet m = inner(n)\n\t\treturn m\n\tend 'ending'\nend 'Box'\n"), BesideModule.make("names", text: "export typealias NumBox = low.Box with low.Num\n"), BesideModule.make("mid", text: "export function made(n Count) returns names.NumBox\n\treturn names.NumBox.of(3)\nend 'made'\n"), BesideModule.make("top", text: "export function last(n Count) returns Count\n\tlet box = mid.made(n)\n\treturn box.ending(5) as Count\nend 'last'\n\nexport function also(n Count) returns Count\n\tlet box = mid.made(n)\n\tvar i = n\n\tif i > 2 'big'\n\t\t_ = box.ending(7)\n\t\ti = 1\n\tend 'big'\n\tprint(\"after \{i\}\\n\")\n\treturn i\nend 'also'\n"), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{top.also(5)\}\\n\")\n\treturn 0\nend 'main'\n")], steps: [KeptStep.make("a longer private body", module: "low", before: "\treturn n\nend 'inner'", after: "\tlet k = (n, n)\n\treturn k.1\nend 'inner'", lowers: 1), KeptStep.make("an edit of the root", module: layeredMain, before: "also(5)", after: "also(6)", lowers: 1), KeptStep.make("a method that stops the program", module: "low", before: "\t\tlet m = inner(n)\n\t\treturn m\n", after: "\t\tpanic(\"stop \{inner(n)\}\")\n", lowers: 7), KeptStep.make("an edit of the module on top", module: "top", before: "\"after ", after: "\"past ", lowers: 1)])
 end 'a build after an edit of a body that a module reaches through a typealias alone keeps it, or makes it again where the body ends otherwise'
 
 // The constant of mid calls the function that holds the value of low (ast.valueStub), whose nodes the edit moves.
@@ -213,3 +255,141 @@ test 'a build done again finds what its first compile kept, however long the sto
 	expectRedoneFinds("redone-caller", build: buildCacheEdit)
 	expectRedoneFinds("redone-service", build: function(program LayeredProgram, _ SharedRuntime, options Options) gives settledBuild(program.root.path, output: program.exe, options: options))
 end 'a build done again finds what its first compile kept, however long the store takes to write it'
+
+// numberDecl opens the text of a module that the programs below declare their numbers in.
+let numberDecl = "export typealias Num = int(0 to 1000000)\n\n"
+
+// caller is a function named name, too large for another module to copy, that returns what it is given for n of call.
+function caller(name String, call String) returns String
+	return "export function {name}(n low.Num) returns low.Num\n{uncopied()}\treturn {call}\nend '{name}'\n"
+end 'caller'
+
+// idleRest is a module that names low and makes no instance of anything of it.
+function idleRest() returns BesideModule
+	return BesideModule.make("idle", text: caller("rest", call: "low.plain(n)"))
+end 'idleRest'
+
+function plainOfLow() returns String
+	return "export function plain(n Num) returns Num\n{uncopied()}\treturn n\nend 'plain'\n"
+end 'plainOfLow'
+
+// toldUserAndIdle is the root of a program that tells what idle and then user make of a number, the latter of n.
+function toldUserAndIdle(n Count) returns BesideModule
+	return BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{idle.rest(2)\}\\n\")\n\tprint(\"\{user.run({n})\}\\n\")\n\treturn 0\nend 'main'\n")
+end 'toldUserAndIdle'
+
+// genericProgram is low, which holds generic and a function that is no generic, a module that makes an instance by call, one that only
+// calls the other function, and the root.
+function genericProgram(generic String, call String, told Count) returns BesideModules
+	return [BesideModule.make("low", text: "{numberDecl}{generic}\n{plainOfLow()}"), BesideModule.make("user", text: caller("run", call: call)), idleRest(), toldUserAndIdle(told)]
+end 'genericProgram'
+
+// checkedGeneric is a generic function that stops the program past a hundred, with a line before the test.
+let checkedGeneric = "export function checked(x T, n Num) uses T returns Num\n\tlet m = n\n\tif m > 100 then panic(\"checked: over\")\n\treturn m\nend 'checked'\n"
+
+test 'a build after an edit of the text of a generic body lowers its module and the modules that make an instance of it'
+	expectSteps("generic-text", modules: genericProgram("export function same(x T, n Num) uses T returns Num\n\treturn try n + 1 otherwise n\nend 'same'\n", call: "low.same(\"a\", n: n)", told: 1), steps: [KeptStep.make("another result of the generic", module: "low", before: "try n + 1", after: "try n + 2", lowers: 2), KeptStep.make("the same result written otherwise", module: "low", before: "\treturn try n + 2 otherwise n\n", after: "\tlet m = n\n\treturn try m + 2 otherwise m\n", lowers: 2)])
+end 'a build after an edit of the text of a generic body lowers its module and the modules that make an instance of it'
+
+test 'a build after a comment above a generic body that panics lowers its module and the modules that make an instance of it'
+	expectSteps("generic-above", modules: genericProgram(checkedGeneric, call: "low.checked(\"a\", n: n)", told: 200), steps: [KeptStep.make("a comment above the generic", module: "low", before: "export function checked", after: "// above\n// it\nexport function checked", lowers: 2)])
+end 'a build after a comment above a generic body that panics lowers its module and the modules that make an instance of it'
+
+test 'a build after a comment inside a generic body above its panic lowers its module and the modules that make an instance of it'
+	expectSteps("generic-inside", modules: genericProgram(checkedGeneric, call: "low.checked(\"a\", n: n)", told: 200), steps: [KeptStep.make("a comment above the panic", module: "low", before: "\tif m > 100", after: "\t// inside\n\tif m > 100", lowers: 2)])
+end 'a build after a comment inside a generic body above its panic lowers its module and the modules that make an instance of it'
+
+// expectMethodEdits holds a build after each edit of the method checked, which low declares in declared and user runs as run, to
+// lowering low and user alone.
+function expectMethodEdits(use String, declared String, run String)
+	expectSteps(use, modules: [BesideModule.make("low", text: "{numberDecl}{declared}\n{plainOfLow()}"), BesideModule.make("user", text: run), idleRest(), toldUserAndIdle(200)], steps: [KeptStep.make("a comment above the method", module: "low", before: "\texport function checked", after: "\t// above\n\texport function checked", lowers: 2), KeptStep.make("a comment above the panic of the method", module: "low", before: "\t\tif m > 100", after: "\t\t// inside\n\t\tif m > 100", lowers: 2), KeptStep.make("another result of the method", module: "low", before: "\t\treturn m\n\tend 'checked'", after: "\t\treturn m + 1\n\tend 'checked'", lowers: 2)])
+end 'expectMethodEdits'
+
+test 'a build after an edit of a method of a generic type lowers its module and the modules that make an instance of the type'
+	let box = "export type Box uses T\n\texport var held as T\n\n\texport static function of(consumes held T) returns Self\n\t\treturn Self\{held: held\}\n\tend 'of'\n\n\texport function checked(n Num) returns Num\n\t\tlet m = n\n\t\tif m > 100 then panic(\"Box: over\")\n\t\treturn m\n\tend 'checked'\nend 'Box'\n"
+	expectMethodEdits("generic-method", declared: box, run: "typealias Held = low.Box with String\n\nexport function run(n low.Num) returns low.Num\n{uncopied()}\tlet box = Held.of(\"a\")\n\treturn box.checked(n)\nend 'run'\n")
+end 'a build after an edit of a method of a generic type lowers its module and the modules that make an instance of the type'
+
+test 'a build after an edit of a method that an extension of an interface adds lowers its module and the modules that call it'
+	let sized = "export interface Sized2\n\tfunction size() returns Num\nend 'Sized2'\n\nextension Sized2\n\texport function checked() returns Num\n\t\tlet m = self.size()\n\t\tif m > 100 then panic(\"Sized2: over\")\n\t\treturn m\n\tend 'checked'\nend 'Sized2'\n"
+	expectMethodEdits("generic-extension", declared: sized, run: "export type Item implements low.Sized2\n\texport var n as low.Num\n\n\texport static function of(n low.Num) returns Self\n\t\treturn Self\{n: n\}\n\tend 'of'\n\n\texport function size() returns low.Num\n\t\treturn n\n\tend 'size'\nend 'Item'\n\nexport function run(n low.Num) returns low.Num\n{uncopied()}\tlet item = Item.of(n)\n\treturn item.checked()\nend 'run'\n")
+end 'a build after an edit of a method that an extension of an interface adds lowers its module and the modules that call it'
+
+// In each program below every module that a step's edit can reach makes an instance of what it edits.
+
+// innerOfDeep is a generic function that mid's generic function calls, with what it adds to n.
+let innerOfDeep = "export typealias Num = int(0 to 1000000)\n\nexport function inner(x T, n Num) uses T returns Num\n\treturn try n + 1 otherwise n\nend 'inner'\n"
+
+// deepChainProgram is deep, mid, whose generic calls that of deep, user, which names mid alone, and the root.
+function deepChainProgram() returns BesideModules
+	return [BesideModule.make("deep", text: innerOfDeep), BesideModule.make("mid", text: "export function outer(x T, n deep.Num) uses T returns deep.Num\n\treturn deep.inner(x, n: n)\nend 'outer'\n\nexport function own(n deep.Num) returns deep.Num\n{uncopied()}\treturn outer(true, n: n)\nend 'own'\n"), BesideModule.make("user", text: "export function run() returns Count\n{uncopied()}\treturn mid.outer(\"a\", n: 1) as Count\nend 'run'\n"), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{user.run()\} \{mid.own(2)\} \{deep.inner(7, n: 3)\}\\n\")\n\treturn 0\nend 'main'\n")]
+end 'deepChainProgram'
+
+test 'a build after an edit of a generic that another generic calls remakes the instance of a module that does not name its module'
+	expectSteps("generic-chain", modules: deepChainProgram(), steps: [KeptStep.make("another result of the inner generic", module: "deep", before: "try n + 1", after: "try n + 2", lowers: 4)])
+end 'a build after an edit of a generic that another generic calls remakes the instance of a module that does not name its module'
+
+// hiddenProgram is low, whose generic reads a private constant and calls a private function that nothing else names, and two modules
+// that make an instance of it.
+function hiddenProgram() returns BesideModules
+	return [BesideModule.make("low", text: "{numberDecl}let bump = 3\n\nfunction helper(n Num) returns Num\n{uncopied()}\treturn n\nend 'helper'\n\nfunction tiny(n Num) returns Num\n\treturn try n + 7 otherwise n\nend 'tiny'\n\nexport function raised(x T, n Num) uses T returns Num\n\treturn try helper(n) + tiny(n) + bump otherwise n\nend 'raised'\n"), BesideModule.make("user", text: caller("run", call: "low.raised(\"a\", n: n)")), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{user.run(1)\} \{low.raised(true, n: 2)\}\\n\")\n\treturn 0\nend 'main'\n")]
+end 'hiddenProgram'
+
+test 'a build after an edit of a private constant or function that only a generic body uses remakes the instances'
+	expectSteps("generic-hidden", modules: hiddenProgram(), steps: [KeptStep.make("another value of the constant", module: "low", before: "bump = 3", after: "bump = 4", lowers: 3), KeptStep.make("another body of the function", module: "low", before: "\treturn n\nend 'helper'", after: "\treturn try n + 10 otherwise n\nend 'helper'", lowers: 1), KeptStep.make("another body of the function that is a leaf", module: "low", before: "try n + 7", after: "try n + 8", lowers: 3), KeptStep.make("the function never comes back", module: "low", before: "\treturn try n + 10 otherwise n\nend 'helper'", after: "\tpanic(\"helper \{n\}\")\nend 'helper'", lowers: 4)])
+end 'a build after an edit of a private constant or function that only a generic body uses remakes the instances'
+
+// callingProgram is deep, mid, whose generic outer the edits have call and stop calling, a user of outer and the root.
+function callingProgram() returns BesideModules
+	return [BesideModule.make("deep", text: innerOfDeep), BesideModule.make("mid", text: "function helper(n deep.Num) returns deep.Num\n{uncopied()}\treturn try n + 5 otherwise n\nend 'helper'\n\nexport function kept(x T, n deep.Num) uses T returns deep.Num\n\treturn helper(n)\nend 'kept'\n\nexport function outer(x T, n deep.Num) uses T returns deep.Num\n\treturn n\nend 'outer'\n\nexport function own(n deep.Num) returns deep.Num\n{uncopied()}\treturn try outer(true, n: n) + kept(true, n: n) otherwise n\nend 'own'\n"), BesideModule.make("user", text: "export function run(n deep.Num) returns deep.Num\n{uncopied()}\treturn mid.outer(\"a\", n: n)\nend 'run'\n"), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{user.run(1)\} \{mid.own(2)\} \{mid.outer(3, n: 3)\} \{deep.inner(7, n: 3)\}\\n\")\n\treturn 0\nend 'main'\n")]
+end 'callingProgram'
+
+test 'a build after a generic body starts or stops calling a private function or a generic of another module follows the call'
+	expectSteps("generic-calls", modules: callingProgram(), steps: [KeptStep.make("the generic starts to call the private function", module: "mid", before: "uses T returns deep.Num\n\treturn n\nend 'outer'", after: "uses T returns deep.Num\n\treturn helper(n)\nend 'outer'", lowers: 3), KeptStep.make("another body of the private function", module: "mid", before: "try n + 5", after: "try n + 6", lowers: 1), KeptStep.make("the generic starts to call the generic of another module", module: "mid", before: "\treturn helper(n)\nend 'outer'", after: "\treturn deep.inner(x, n: n)\nend 'outer'", lowers: 3), KeptStep.make("an edit of that generic", module: "deep", before: "try n + 1", after: "try n + 2", lowers: 4), KeptStep.make("the generic stops calling it", module: "mid", before: "\treturn deep.inner(x, n: n)\nend 'outer'", after: "\treturn n\nend 'outer'", lowers: 2)])
+end 'a build after a generic body starts or stops calling a private function or a generic of another module follows the call'
+
+// bumpedOfLow is a generic function whose type argument changes nothing of what it gives.
+let bumpedOfLow = "export typealias Num = int(0 to 1000000)\n\nexport function bumped(x T, n Num) uses T returns Num\n\treturn try n + 1 otherwise n\nend 'bumped'\n"
+
+test 'a build after an edit of a generic remakes a module that copies a leaf of another that holds the instance'
+	expectSteps("generic-leaf", modules: [BesideModule.make("low", text: bumpedOfLow), BesideModule.make("mid", text: "export function leaf(n low.Num) returns low.Num\n\treturn low.bumped(true, n: n)\nend 'leaf'\n"), BesideModule.make("top", text: caller("told", call: "mid.leaf(n)")), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{top.told(1)\} \{low.bumped(\"a\", n: 3)\}\\n\")\n\treturn 0\nend 'main'\n")], steps: [KeptStep.make("another result of the generic", module: "low", before: "try n + 1", after: "try n + 2", lowers: 4)])
+end 'a build after an edit of a generic remakes a module that copies a leaf of another that holds the instance'
+
+test 'a build after an edit of a generic that makes an instance of another module refused reports it, and the undoing builds again'
+	let taken = "\treturn n\nend 'deepened'"
+	let endless = "\tif n > 5 then return deepened((x, n), n: 0)\n\treturn n\nend 'deepened'"
+	expectSteps("generic-refused", modules: genericProgram("export function deepened(consumes x T, n Num) uses T returns Num where T implements Droppable\n{taken}\n", call: "low.deepened(\"a\", n: n)", told: 1), steps: [KeptStep.refusing("an edit that nests the type argument without end", module: "low", before: taken, after: endless, code: "E3906"), KeptStep.make("the generic as it was", module: "low", before: endless, after: taken, lowers: 0), KeptStep.refusing("the same edit again", module: "low", before: taken, after: endless, code: "E3906")])
+end 'a build after an edit of a generic that makes an instance of another module refused reports it, and the undoing builds again'
+
+// twiceMade is low's bumped beside two modules that make an instance of it.
+function twiceMade() returns BesideModules
+	return [BesideModule.make("low", text: bumpedOfLow), BesideModule.make("user", text: caller("run", call: "low.bumped(\"a\", n: n)")), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{user.run(1)\} \{low.bumped(true, n: 2)\}\\n\")\n\treturn 0\nend 'main'\n")]
+end 'twiceMade'
+
+test 'a build after an edit of a generic, its undoing and the edit again finds each what it was made from'
+	expectSteps("generic-undone", modules: twiceMade(), steps: [KeptStep.make("another result", module: "low", before: "try n + 1", after: "try n + 2", lowers: 3), KeptStep.make("the result as it was", module: "low", before: "try n + 2", after: "try n + 1", lowers: 0), KeptStep.make("the other result again", module: "low", before: "try n + 1", after: "try n + 2", lowers: 0)])
+end 'a build after an edit of a generic, its undoing and the edit again finds each what it was made from'
+
+test 'a build after an edit of a generic beside one that refutes a prediction of a module between remakes the instances'
+	expectSteps("generic-refuted", modules: [BesideModule.make("low", text: bumpedOfLow), BesideModule.make("mid", text: "function halt(n low.Num)\n{uncopied()}\tprint(\"\{n\}\\n\")\nend 'halt'\n\nexport function onward(n low.Num)\n{uncopied()}\thalt(n)\nend 'onward'\n\nexport function own(n low.Num) returns low.Num\n{uncopied()}\treturn low.bumped(false, n: n)\nend 'own'\n"), BesideModule.make("top", text: "export function told(n low.Num) returns low.Num\n\tif n > 100 'over'\n\t\tmid.onward(n)\n\tend 'over'\n\treturn low.bumped(\"a\", n: n)\nend 'told'\n"), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{top.told(5)\} \{mid.own(2)\} \{low.bumped(true, n: 3)\}\\n\")\n\treturn 0\nend 'main'\n")], steps: [KeptStep.make("a private body never comes back and the generic gives another result", module: "mid", before: "\tprint(\"\{n\}\\n\")\nend 'halt'", after: "\tpanic(\"\{n\}\")\nend 'halt'", lowers: 4, touched: ast.StringList from ["top"], also: [ModuleEdit.make("low", before: "try n + 1", after: "try n + 2")])])
+end 'a build after an edit of a generic beside one that refutes a prediction of a module between remakes the instances'
+
+test 'a build after a generic body that panics is moved to another file of its module names that file'
+	let generic = "export function checked(x T, n Num) uses T returns Num\n\tif n > 100 then panic(\"checked: over\")\n\treturn n\nend 'checked'\n\n"
+	let other = "export function beside() returns Num\n\treturn 1\nend 'beside'\n"
+	expectSteps("generic-moved-file", modules: [BesideModule.make("low", text: "{numberDecl}{generic}"), BesideModule.make("user", text: caller("run", call: "try low.checked(\"a\", n: n) + low.beside() otherwise n")), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{low.checked(true, n: 2)\}\\n\")\n\tprint(\"\{user.run(200)\}\\n\")\n\treturn 0\nend 'main'\n")], others: [BesideFile.make("low", name: "more", text: other)], steps: [KeptStep.make("the generic moves to the other file", module: "low", before: generic, after: "", lowers: 3, also: [ModuleEdit.make("low/more", before: "export function beside", after: "{generic}export function beside")])])
+end 'a build after a generic body that panics is moved to another file of its module names that file'
+
+// aliasProgram is a generic type of low, names, which names an instance of it, user, which names names alone, and the root.
+function aliasProgram() returns BesideModules
+	return [BesideModule.make("low", text: "{numberDecl}export type Box uses T\n\texport var held as T\n\n\texport static function of(consumes held T) returns Self\n\t\treturn Self\{held: held\}\n\tend 'of'\n\n\texport function bumped(n Num) returns Num\n\t\treturn try n + 1 otherwise n\n\tend 'bumped'\nend 'Box'\n"), BesideModule.make("names", text: "export typealias NumBox = low.Box with low.Num\n\nexport function own() returns low.Num\n{uncopied()}\tlet box = NumBox.of(1)\n\treturn box.bumped(2)\nend 'own'\n"), BesideModule.make("user", text: "export function run() returns Count\n{uncopied()}\tlet box = names.NumBox.of(3)\n\treturn box.bumped(4) as Count\nend 'run'\n"), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tlet box = names.NumBox.of(5)\n\tprint(\"\{user.run()\} \{names.own()\} \{box.bumped(6)\}\\n\")\n\treturn 0\nend 'main'\n")]
+end 'aliasProgram'
+
+test 'a build after an edit of a method of a generic type remakes a module that names the type by a typealias alone'
+	expectSteps("generic-alias", modules: aliasProgram(), steps: [KeptStep.make("another result of the method", module: "low", before: "try n + 1", after: "try n + 2", lowers: 4)])
+end 'a build after an edit of a method of a generic type remakes a module that names the type by a typealias alone'
+
+// user calls nothing of another module but the generic, whose instance is its own.
+test 'a build after an edit of a generic remakes a module whose inliner looks at no function of another'
+	expectSteps("generic-no-look", modules: [BesideModule.make("low", text: bumpedOfLow), BesideModule.make("user", text: "export function run(n low.Num) returns low.Num\n\treturn low.bumped(true, n: n)\nend 'run'\n"), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{user.run(1)\} \{low.bumped(\"a\", n: 2)\}\\n\")\n\treturn 0\nend 'main'\n")], steps: [KeptStep.make("another result of the generic", module: "low", before: "try n + 1", after: "try n + 2", lowers: 3)])
+end 'a build after an edit of a generic remakes a module whose inliner looks at no function of another'

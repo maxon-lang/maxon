@@ -1,7 +1,9 @@
 // A module's surface: what of its source another module can read, which the build cache digests as its public text. It is the
-// live text of the module's declarations without the body of each function that no other module copies, and without each
-// unexported constant and function that nothing another module reads names. One record says both what the public text leaves
-// out and which functions the digest of the facts skips (exportedFacts), so the two never disagree on what a module shows.
+// live text of the module's declarations without the body of each function that no other module copies, without each
+// unexported constant and function that nothing another module reads names, and without the body of each generic function, which
+// has a digest of its own (Surface.addBody) in the keys of the modules that entered it alone (enterBody). One record says both what
+// the public text leaves out and which functions the digest of the facts skips (exportedFacts), so the two never disagree on what a
+// module shows.
 //
 // A dependent that cannot see the module's unmarked declarations (seesUnexported) reads an unexported declaration only through
 // text of the module it reads itself, where the name is written, or as a member of a type that it finds by a name the module's
@@ -35,20 +37,26 @@ typealias Hideables = Array with Hideable
 
 // SurfaceDraft is what the parse of a module finds of its surface, which closed ends once every module of the compile is
 // parsed: omitted is the text no other module reads whatever names what (directives, the branches the build leaves out and the
-// bodies that stay in the module), placed the text that another module's code is made of (a body it copies, and stored code that
-// can panic), panics where a panic of the placed text starts, readsSlots whether the module's code may read a slot, which panics
-// at the read where it is empty (slotTypes), and named the names of the hideables that the rest of the text writes.
+// bodies that stay in the module), placed the text that another module's code is made of (a body it copies, and stored code
+// that can panic), generics the text of each function whose body has a digest of its own, from the start of its header's line,
+// bodies those bodies, panics where a panic of the text of either starts, readsSlots whether the module's code may read a slot,
+// which panics at the read where it is empty (slotTypes), and named the names of the hideables that the rest of the text
+// writes.
 export type SurfaceDraft
 	var omitted as Extents
 	var placed as Extents
+	var generics as Extents
+	var bodies as Extents
 	var panics as U32List
 	var readsSlots as bool
 	var hideables as Hideables
 	var named as NameSet
+	// awaiting are the bodies of the extensions' methods that the public text leaves out whichever declaration the target names.
+	var awaiting as Extents
 	var awaitsExtensions as bool
 
 	export static function none() returns SurfaceDraft
-		return SurfaceDraft{omitted: Extents.create(0), placed: Extents.create(0), panics: U32List.create(0), readsSlots: false, hideables: Hideables.create(0), named: NameSet.new(), awaitsExtensions: false}
+		return SurfaceDraft{omitted: Extents.create(0), placed: Extents.create(0), generics: Extents.create(0), bodies: Extents.create(0), panics: U32List.create(0), readsSlots: false, hideables: Hideables.create(0), named: NameSet.new(), awaiting: Extents.create(0), awaitsExtensions: false}
 	end 'none'
 
 	export static function of(m ParsedModule, resolves bool) returns SurfaceDraft
@@ -57,11 +65,11 @@ export type SurfaceDraft
 		for decl in m.decls 'decls'
 			draft.placeRaws(m.tree, decl: decl)
 			match decl 'decl'
-				funcDecl(f) then draft.addFunction(m.tree, f: f, copied: false, owner: Option.none)
+				funcDecl(f) then draft.addFunction(m.tree, f: f, generic: IsGeneric.no, owner: Option.none)
 				constDecl(cd) then draft.addTopLevelConstant(m.tree, cd: cd)
 				typeDecl(td) then draft.addRecord(m.tree, td: td)
-				enumDecl(ed) then draft.addMembers(m.tree, owner: ed.name, statics: ed.statics, methods: ed.methods, copied: false)
-				unionDecl(ud) then draft.addMembers(m.tree, owner: ud.name, statics: ud.statics, methods: ud.methods, copied: ud.typeParams.count() > 0)
+				enumDecl(ed) then draft.addMembers(m.tree, owner: ed.name, statics: ed.statics, methods: ed.methods, generic: IsGeneric.no)
+				unionDecl(ud) then draft.addMembers(m.tree, owner: ud.name, statics: ud.statics, methods: ud.methods, generic: IsGeneric.yes if ud.typeParams.count() > 0 else IsGeneric.no)
 				extensionDecl(xd) then draft.noteExtension(m.tree, xd: xd, resolves: resolves)
 				interfaceDecl(ifd) then draft.addRequirements(m.tree, ifd: ifd)
 				aliasDecl(_) then continue 'decls'
@@ -76,8 +84,11 @@ export type SurfaceDraft
 	function noteExtension(mutates self, t Tree, xd ExtensionDecl, resolves bool)
 		if resolves 'later'
 			self.awaitsExtensions = true
+			for method in xd.methods 'methods'
+				if method.closer != 0 and not showsBody(t, f: method, generic: IsGeneric.perhaps) then self.awaiting.push(bodyExtent(t, f: method))
+			end 'methods'
 		end 'later' else 'unbound'
-			self.addExtension(t, xd: xd, copied: true)
+			self.addExtension(t, xd: xd, generic: IsGeneric.perhaps)
 		end 'unbound'
 	end 'noteExtension'
 
@@ -86,7 +97,7 @@ export type SurfaceDraft
 		if not awaitsExtensions then return
 		for decl in m.decls 'decls'
 			match decl 'decl'
-				extensionDecl(xd) then self.addExtension(m.tree, xd: xd, copied: copiesExtension(p, resolved: resolved, xd: xd))
+				extensionDecl(xd) then self.addExtension(m.tree, xd: xd, generic: IsGeneric.perhaps if copiesExtension(p, resolved: resolved, xd: xd) else IsGeneric.no)
 				funcDecl(_) then continue 'decls'
 				constDecl(_) then continue 'decls'
 				typeDecl(_) then continue 'decls'
@@ -102,39 +113,46 @@ export type SurfaceDraft
 	function finishText(mutates self, t Tree)
 		self.omitted = merged(self.omitted)
 		self.placed = merged(self.placed)
+		self.generics = inTextOrder(self.generics)
+		self.bodies = inTextOrder(self.bodies)
 		self.addPanics(t)
 		self.nameUses(t)
 	end 'finishText'
 
 	function addPanics(mutates self, t Tree)
 		for record in t.records 'records'
-			if record.kind == NodeKind.panicExpr and holding(placed, at: record.start as Count).isSome() then panics.push(record.start as diag.U32)
+			if record.kind == NodeKind.panicExpr and self.givesCode(record.start as Count) then panics.push(record.start as diag.U32)
 		end 'records'
 	end 'addPanics'
+
+	// givesCode is whether another module's code is made of the text at offset.
+	function givesCode(offset Count) returns bool
+		return holding(placed, at: offset).isSome() or holding(generics, at: offset).isSome()
+	end 'givesCode'
 
 	function addRecord(mutates self, t Tree, td TypeDecl)
 		for field in td.fields 'fields'
 			self.placeStored(t, value: field.defaultRef)
 		end 'fields'
-		self.addMembers(t, owner: td.name, statics: td.statics, methods: td.methods, copied: td.typeParams.count() > 0)
+		self.addMembers(t, owner: td.name, statics: td.statics, methods: td.methods, generic: IsGeneric.yes if td.typeParams.count() > 0 else IsGeneric.no)
 	end 'addRecord'
 
-	function addMembers(mutates self, t Tree, owner String, statics ConstDeclList, methods FuncDeclList, copied bool)
+	function addMembers(mutates self, t Tree, owner String, statics ConstDeclList, methods FuncDeclList, generic IsGeneric)
 		for member in statics 'statics'
 			self.addConstant(t, cd: member, owner: Option.some(owner.clone()))
 		end 'statics'
 		for method in methods 'methods'
-			self.addFunction(t, f: method, copied: copied, owner: Option.some(owner.clone()))
+			self.addFunction(t, f: method, generic: generic, owner: Option.some(owner.clone()))
 		end 'methods'
 	end 'addMembers'
 
 	// addExtension adds an extension, whose every member another module sees through the type it extends.
-	function addExtension(mutates self, t Tree, xd ExtensionDecl, copied bool)
+	function addExtension(mutates self, t Tree, xd ExtensionDecl, generic IsGeneric)
 		for member in xd.statics 'statics'
 			self.placeStored(t, value: member.value)
 		end 'statics'
 		for method in xd.methods 'methods'
-			self.addFunctionText(t, f: method, copied: copied)
+			self.addFunctionText(t, f: method, generic: generic)
 		end 'methods'
 	end 'addExtension'
 
@@ -144,22 +162,29 @@ export type SurfaceDraft
 		end 'methods'
 	end 'addRequirements'
 
-	// addFunction adds the function f, a member of the type owner or of none, whose body every other module that uses it copies
-	// where copied says so of its owner.
-	function addFunction(mutates self, t Tree, f FuncDecl, copied bool, consumes owner Option with String)
-		self.addFunctionText(t, f: f, copied: copied)
+	// addFunction adds the function f, a member of the type owner or of none, whose methods are generic as generic says.
+	function addFunction(mutates self, t Tree, f FuncDecl, generic IsGeneric, consumes owner Option with String)
+		self.addFunctionText(t, f: f, generic: generic)
 		// A test and a message's policy are read by what they are, not by a name.
 		if f.testName != "" or f.clauseWord != "" or f.closer == 0 or owner.isSome() and not f.isStatic then return
 		if visibilityOf(f.visibility) == Visibility.unexported then self.hideables.push(Hideable.make(f.name, extent: functionExtent(t, f: f), member: shownMember("function", owner: owner, name: f.name)))
 	end 'addFunction'
 
-	function addFunctionText(mutates self, t Tree, f FuncDecl, copied bool)
-		if copied or copiesBody(t, f: f) 'copied'
+	function addFunctionText(mutates self, t Tree, f FuncDecl, generic IsGeneric)
+		if showsBody(t, f: f, generic: generic) 'copied'
 			self.placed.push(functionExtent(t, f: f))
-		end 'copied' else 'stays'
-			self.leaveBody(t, f: f)
-			self.placeDefaults(t, params: f.params)
-		end 'stays'
+			return
+		end 'copied'
+		if f.closer != 0 'leaves'
+			let body = bodyExtent(t, f: f)
+			if generic != IsGeneric.no or f.typeParams.count() > 0 'generic'
+				self.generics.push(Extent.make(textOffset(logicalLineBegin(t, at: t.startOf(f.id) as Count)), until: body.until))
+				self.bodies.push(body)
+			end 'generic' else 'stays'
+				self.omitted.push(body)
+			end 'stays'
+		end 'leaves'
+		self.placeDefaults(t, params: f.params)
 	end 'addFunctionText'
 
 	// addTopLevelConstant adds the constant cd unless it is a type's static let, which the type adds.
@@ -175,15 +200,6 @@ export type SurfaceDraft
 		let ends = exprEnd(t, e: cd.value)
 		if ends.isSome() then self.hideables.push(Hideable.make(cd.name, extent: Extent.make(t.startOf(cd.id), until: textOffset(ends.unwrap())), member: shownMember("let", owner: owner, name: cd.name)))
 	end 'addConstant'
-
-	// leaveBody omits the body of f, from the line of its first statement: the header shows with its `requires` clauses,
-	// which callers in other modules prove, and a default that holds a block has the header, whose every line shows, on
-	// several.
-	function leaveBody(mutates self, t Tree, f FuncDecl)
-		if f.closer == 0 then return
-		let first = f.closer if t.listLen(f.body) == 0 else t.listAt(f.body, index: 0) as NodeID
-		self.omitted.push(Extent.make(textOffset(logicalLineBegin(t, at: t.startOf(first) as Count)), until: textOffset(table.successor(t.startOf(f.closer) as Count))))
-	end 'leaveBody'
 
 	// placeRaws places the raw values that the cases of decl write, stored code where one is a function or a record (StoredCode).
 	function placeRaws(mutates self, t Tree, decl Decl)
@@ -249,9 +265,12 @@ export type SurfaceDraft
 	// reads whatever names what, so every declaration of it, those that no other module can name among them, and every body but
 	// those that stay in the module. It is what the module's stages before its bodies make its entries from, but for what the check
 	// infers of a body (exportedFacts), so where it stands every place among them stands (driver.addReach). It holds no place of a
-	// line and no line of comments, but the comment at the end of a line that it holds.
-	export function addOutline(mutates h table.Hasher, t Tree, files FileSpanList)
-		let all = Surface.make(omitted, hidden: Extents.create(0), placed: Extents.create(0), shown: ShownLines.holding(U32List.create(0)), members: StringList.create(0))
+	// line and no line of comments, but the comment at the end of a line that it holds. The body of a generic function is in it where
+	// holdsGenerics says so: what no key holds by the bodies that a module entered (enterBody) stands on all of them.
+	export function addOutline(mutates h table.Hasher, t Tree, files FileSpanList, holdsGenerics bool)
+		var left = omitted.clone()
+		if not holdsGenerics then left.append(awaiting.clone())
+		let all = Surface.make(left, hidden: Extents.create(0), placed: Extents.create(0), generics: Extents.create(0), bodies: Extents.create(0) if holdsGenerics else bodies.clone(), shown: ShownLines.holding(U32List.create(0)), members: StringList.create(0))
 		all.addText(h, t: t, files: files, places: KeyedPlaces.unspanned())
 	end 'addOutline'
 
@@ -285,12 +304,12 @@ export type SurfaceDraft
 			if hideable.member.isSome() then members.push(hideable.member.clone().unwrap())
 		end 'hidden'
 		members.sort()
-		return Surface.make(omitted, hidden: hidden, placed: placed, shown: self.shownLines(names, language: language, t: t), members: members)
+		return Surface.make(omitted, hidden: hidden, placed: placed, generics: generics.clone(), bodies: bodies.clone(), shown: self.shownLines(names, language: language, t: t), members: members)
 	end 'closed'
 
-	// shownLines are the lines of the placed text whose places another module's code shows when it runs: those that hold a panic,
-	// or a name that a function whose parameter's default is the line of its call has, which a call written there may call. A call
-	// that the compiler makes by a name of the language's is not looked for, nor is a read of a slot: either has every line.
+	// shownLines are the lines of the text that another module's code is made of whose places it shows when it runs: those that hold
+	// a panic, or a name that a function whose parameter's default is the line of its call has, which a call written there may call. A
+	// call that the compiler makes by a name of the language's is not looked for, nor is a read of a slot: either has every line.
 	function shownLines(names ProjectNames, language StringList, t Tree) returns ShownLines
 		if readsSlots then return ShownLines.every
 		for name in language 'language'
@@ -298,7 +317,7 @@ export type SurfaceDraft
 		end 'language'
 		var at = panics.clone()
 		for use in t.nameUses 'uses'
-			if holding(placed, at: use.start as Count).isSome() and names.tellsLine(t.text.sliceBytes(use.start as Count, endPos: use.endOffset())) then at.push(use.start)
+			if self.givesCode(use.start as Count) and names.tellsLine(t.text.sliceBytes(use.start as Count, endPos: use.endOffset())) then at.push(use.start)
 		end 'uses'
 		at.sortBy(function(a diag.U32, b diag.U32) gives table.countOrder(a as Count, b: b as Count))
 		return ShownLines.holding(at)
@@ -317,8 +336,8 @@ function namesSlots(t Tree) returns bool
 	return false
 end 'namesSlots'
 
-// ShownLines are the lines of a module's placed text whose places another module's code shows: every one, or those that hold one of
-// the offsets, in the order of the text.
+// ShownLines are the lines of a module's text that another module's code is made of whose places the code shows: every one, or those
+// that hold one of the offsets, in the order of the text.
 union ShownLines
 	every
 	holding(offsets U32List)
@@ -348,27 +367,31 @@ function shownMember(keyword String, owner Option with String, name String) retu
 end 'shownMember'
 
 // Surface is what a module shows the others: omitted is the text its public text leaves out, hidden the declarations among it
-// that no other module can name, placed the text that another module's code is made of, shown the lines of it whose places that
-// code shows when it runs, and members what shows of each hidden member of a type (shownMember), in the order of their text, so
-// that moving one shows nothing. made is whether the compile made the surface of the module: one that hides and places nothing is
-// not one that it made none of.
+// that no other module can name, placed the text that another module's code is made of, generics the generic functions, whose
+// bodies it leaves out too and each of which has a digest of its own (addBody), shown the lines of both whose places that code
+// shows when it runs, left all that the public text leaves out, and members what shows of each hidden member of a type
+// (shownMember), in the order of their text, so that moving one shows nothing. made is whether the compile made the surface of
+// the module: one that hides and places nothing is not one that it made none of.
 export type Surface
 	var made as bool
 	var omitted as Extents
 	var hidden as Extents
 	var placed as Extents
+	var generics as Extents
+	var left as Extents
 	var shown as ShownLines
 	var members as StringList
 
-	static function make(omitted Extents, consumes hidden Extents, placed Extents, consumes shown ShownLines, consumes members StringList) returns Surface
+	static function make(omitted Extents, consumes hidden Extents, placed Extents, consumes generics Extents, bodies Extents, consumes shown ShownLines, consumes members StringList) returns Surface
 		var left = omitted.clone()
 		left.append(hidden.clone())
-		return Surface{made: true, omitted: merged(left), hidden: hidden, placed: placed.clone(), shown: shown, members: members}
+		left.append(bodies.clone())
+		return Surface{made: true, omitted: merged(omitted), hidden: hidden, placed: placed.clone(), generics: generics, left: merged(left), shown: shown, members: members}
 	end 'make'
 
 	// whole hides nothing: the surface of a module that the compile made none of.
 	export static function whole() returns Surface
-		return Surface{made: false, omitted: Extents.create(0), hidden: Extents.create(0), placed: Extents.create(0), shown: ShownLines.every, members: StringList.create(0)}
+		return Surface{made: false, omitted: Extents.create(0), hidden: Extents.create(0), placed: Extents.create(0), generics: Extents.create(0), left: Extents.create(0), shown: ShownLines.every, members: StringList.create(0)}
 	end 'whole'
 
 	// hides is whether what stands at offset of the module's text belongs to a declaration that no other module can name.
@@ -376,16 +399,32 @@ export type Surface
 		return holding(hidden, at: offset as Count).isSome()
 	end 'hides'
 
-	// leavesOut is whether the public text leaves out what stands at offset of the module's text.
+	// leavesOut is whether no key of another module holds what stands at offset of the module's text, a body or a line not compiled.
 	function leavesOut(offset diag.U32) returns bool
 		return holding(omitted, at: offset as Count).isSome()
 	end 'leavesOut'
 
-	// keysPlace is whether the public text holds the place in its file of the line of t, the module's tree, that holds offset.
-	function keysPlace(t Tree, offset diag.U32) returns bool
+	// genericAt is the place among the module's generic functions of the one whose text holds offset, or none.
+	function genericAt(offset diag.U32) returns Option with Count
+		return holding(generics, at: offset as Count)
+	end 'genericAt'
+
+	// genericCount is how many generic functions have a digest of their own.
+	export function genericCount() returns Count
+		return generics.count()
+	end 'genericCount'
+
+	// keysPlace is whether the public text, or the digest of a body that entered holds of the module, holds the place in its file of the
+	// line of t, the module's tree, that holds offset.
+	function keysPlace(t Tree, offset diag.U32, entered EnteredBodies) returns bool
 		let begin = logicalLineBegin(t, at: offset as Count)
 		let until = logicalLineEnd(t, at: offset as Count)
-		return meets(placed, index: firstAfter(placed, from: 0, at: begin), until: until) and shown.holds(begin, until: until)
+		if not shown.holds(begin, until: until) then return false
+		if meets(placed, index: firstAfter(placed, from: 0, at: begin), until: until) then return true
+		return match self.genericAt(offset) 'generic'
+			some(at) gives entered.placeOf(EnteredBody.make(t.module, at: at)).isSome()
+			none gives false
+		end 'generic'
 	end 'keysPlace'
 
 	// addText adds to h the public text of the module whose tree is t and whose files are files, with what shows of its hidden
@@ -393,35 +432,77 @@ export type Surface
 	// shows in its file, which a panic names, and, where the compile keeps spans, that of every one by the anchor that holds it, as
 	// its span is kept.
 	export function addText(mutates h table.Hasher, t Tree, files FileSpanList, places KeyedPlaces)
-		var left = 0 as Count
+		var cursor = LineCursor.at(0)
 		var copied = 0 as Count
-		var at = 0 as Count
-		var anchor = noAnchor
 		h.addCount(members.count())
 		for member in members 'members'
 			h.addText(member)
 		end 'members'
 		for (f, file) in files.enumerated() 'files'
 			h.addText(lastComponent(file.path))
-			while at < t.lines.count() and t.lines.get(at).begin < file.endOff 'lines'
-				let begin = t.lines.get(at).begin as Count
-				let until = t.lines.get(at).until as Count
-				at = table.successor(at)
-				left = firstAfter(omitted, from: left, at: begin)
-				if meets(omitted, index: left, until: until) then continue 'lines'
-				h.addRange(t.text, begin: begin, finish: until)
-				copied = firstAfter(placed, from: copied, at: begin)
-				let holds = meets(placed, index: copied, until: until)
+			while cursor.moves(t, before: file.endOff as Count, left: left) 'lines'
+				h.addRange(t.text, begin: cursor.begin, finish: cursor.until)
+				copied = firstAfter(placed, from: copied, at: cursor.begin)
+				let holds = meets(placed, index: copied, until: cursor.until)
 				h.addBool(holds)
-				if not holds then continue 'lines'
-				let shows = places.showsEvery or shown.holds(begin, until: until)
-				h.addBool(shows)
-				if shows then h.addCount(t.lineTable.placeInFile(f as Count, at: begin))
-				if places.keepsSpans then anchor = places.addAnchored(h, at: textOffset(begin), last: anchor)
+				if holds then self.addPlace(h, t: t, file: f as Count, line: cursor, places: places)
 			end 'lines'
 		end 'files'
 	end 'addText'
+
+	// addPlace adds to h the place of the line of t that line is at in the file at file, as places says.
+	function addPlace(mutates h table.Hasher, t Tree, file Count, mutates line LineCursor, places KeyedPlaces)
+		let shows = places.showsEvery or shown.holds(line.begin, until: line.until)
+		h.addBool(shows)
+		if shows then h.addCount(t.lineTable.placeInFile(file, at: line.begin))
+		if places.keepsSpans then line.anchor = places.addAnchored(h, at: textOffset(line.begin), last: line.anchor)
+	end 'addPlace'
+
+	// addBodyKey adds to h what names the generic function at at in the records of the cache: the key of its anchor, which holds
+	// in every compile.
+	export function addBodyKey(mutates h table.Hasher, at Count, places KeyedPlaces)
+		places.anchors.addKey(h, at: places.anchors.anchorOf(table.itemAt(generics, at: at).begin))
+	end 'addBodyKey'
+
+	// addBody adds to h what a module that makes an instance of the generic function at at is made from of its text: the name of its
+	// file and its live lines, from its header's, whose `requires` clauses its instance holds, each with its place as places says.
+	export function addBody(mutates h table.Hasher, t Tree, files FileSpanList, at Count, places KeyedPlaces)
+		let whole = table.itemAt(generics, at: at).clone()
+		let file = findFileIndex(files, offset: whole.begin)
+		h.addText(lastComponent(table.itemAt(files, at: file).path))
+		var cursor = LineCursor.at(table.firstPlace(t.lines, key: whole.begin as Count))
+		while cursor.moves(t, before: whole.until as Count, left: omitted) 'lines'
+			h.addRange(t.text, begin: cursor.begin, finish: cursor.until)
+			self.addPlace(h, t: t, file: file, line: cursor, places: places)
+		end 'lines'
+	end 'addBody'
 end 'Surface'
+
+// LineCursor walks the live lines of a tree: it is at the one from begin to until, and next is the place of the one after. anchor is
+// the anchor that held the last line whose place was keyed (Surface.addPlace).
+type LineCursor
+	var next as Count
+	var begin as Count
+	var until as Count
+	var skipped as Count
+	var anchor as Count
+
+	static function at(next Count) returns LineCursor
+		return LineCursor{next: next, begin: 0, until: 0, skipped: 0, anchor: noAnchor}
+	end 'at'
+
+	// moves goes to the next line of t that left leaves in and that starts before the offset before, and is whether there is one.
+	function moves(mutates self, t Tree, before Count, left Extents) returns bool
+		while next < t.lines.count() and (t.lines.get(next).begin as Count) < before 'lines'
+			begin = t.lines.get(next).begin as Count
+			until = t.lines.get(next).until as Count
+			next = table.successor(next)
+			skipped = firstAfter(left, from: skipped, at: begin)
+			if not meets(left, index: skipped, until: until) then return true
+		end 'lines'
+		return false
+	end 'moves'
+end 'LineCursor'
 
 // KeyedPlaces is how a compile keys the places of a module's lines that another module's code is made of: keepsSpans is whether
 // it keeps spans, whose positions the anchors of the module name, and showsEvery whether that code shows the place of every
@@ -435,10 +516,15 @@ export type KeyedPlaces
 		return KeyedPlaces{anchors: share(m.anchors), keepsSpans: p.keepsSpans, showsEvery: p.keepsSpans and p.switches.sanitizes}
 	end 'of'
 
-	// unspanned is how a compile that keeps no spans keys them.
+	// unspanned is how a compile that keeps no spans keys them, where no body is named.
 	export static function unspanned() returns KeyedPlaces
-		return KeyedPlaces{anchors: freeze(AnchorTable.empty()), keepsSpans: false, showsEvery: false}
+		return KeyedPlaces.anchored(AnchorTable.empty())
 	end 'unspanned'
+
+	// anchored is how a compile that keeps no spans keys them in a module whose anchors are anchors, which name its bodies.
+	export static function anchored(consumes anchors AnchorTable) returns KeyedPlaces
+		return KeyedPlaces{anchors: freeze(anchors), keepsSpans: false, showsEvery: false}
+	end 'anchored'
 
 	// addAnchored adds to h the place of the line at at by the anchor that holds it, whose key it leaves out where it is last, that of
 	// the line before, and gives that anchor.
@@ -452,12 +538,12 @@ export type KeyedPlaces
 end 'KeyedPlaces'
 
 // holdPlaceToShown stops the compile where the code that the task of ms makes shows the place of offset in the text of another
-// module, whose surface does not key it: an edit above it would leave the code in the cache as it was. A reader that sees the
-// module's every declaration has its whole source in its key (holdToShown).
+// module, whose surface does not key it, nor the digest of a body that the task entered: an edit above it would leave the code
+// in the cache as it was. A reader that sees the module's every declaration has its whole source in its key (holdToShown).
 export function holdPlaceToShown(p Project, ms ModuleState, module diag.ModuleID, offset diag.U32)
 	if module == ms.module then return
 	let owner = p.moduleAt(modIndex(module))
-	if not owner.surface.made or owner.surface.keysPlace(owner.tree, offset: offset) or seesUnexported(owner, from: p.moduleAt(modIndex(ms.module))) then return
+	if not owner.surface.made or owner.surface.keysPlace(owner.tree, offset: offset, entered: ms.entered) or seesUnexported(owner, from: p.moduleAt(modIndex(ms.module))) then return
 	let at = locateModuleOffset(owner, offset: offset)
 	panic("ast: module {ms.module} shows the place {at.file}:{at.line} of {owner.display()}, which the surface of that module does not key (SurfaceDraft.shownLines)")
 end 'holdPlaceToShown'
@@ -581,16 +667,26 @@ function copiesExtension(p Project, resolved Resolution, xd ExtensionDecl) retur
 	return not moduleDecl(p, ref: ref).declaredTypeParams().isEmpty()
 end 'copiesExtension'
 
-// copiesBody is whether another module copies the body of f, which stands in no declaration whose every body it copies: what
-// readsBodyAcross says of the function's entry once it is declared. A function with a vector in its signature is copied into its
-// calls as well (expandedBy), but only the runtime's module names a vector, and no other module calls it by name.
-function copiesBody(t Tree, f FuncDecl) returns bool
-	if f.typeParams.count() > 0 or returnedLiteral(t, body: f.body, clauses: f.requiresList).isSome() then return true
+// IsGeneric is whether the methods of a declaration are generic functions: perhaps those of an extension whose target the parse
+// cannot tell, or is a family of numbers.
+enum IsGeneric
+	no
+	perhaps
+	yes
+end 'IsGeneric'
+
+// showsBody is whether the public text holds the body of f, a member of a declaration whose methods are generic as generic says:
+// that of a function with a lazy parameter, which each call copies, and that of the shape of a literal factory, which the check of
+// another module reads by no door that records it (isLiteralFactory) and a generic function never is (hasFactorySignature). A
+// function with a vector in its signature is copied into its calls as well (expandedBy), but only the runtime's module names a
+// vector, and no other module calls it by name.
+function showsBody(t Tree, f FuncDecl, generic IsGeneric) returns bool
+	if generic != IsGeneric.yes and f.typeParams.count() == 0 and returnedLiteral(t, body: f.body, clauses: f.requiresList).isSome() then return true
 	for param in f.params 'params'
 		if param.lazy != "" then return true
 	end 'params'
 	return false
-end 'copiesBody'
+end 'showsBody'
 
 // functionExtent is the text of f from its header to its `end`.
 function functionExtent(t Tree, f FuncDecl) returns Extent
@@ -598,6 +694,14 @@ function functionExtent(t Tree, f FuncDecl) returns Extent
 	let last = begin if f.closer == 0 else t.startOf(f.closer)
 	return Extent.make(begin, until: textOffset(table.successor(last as Count)))
 end 'functionExtent'
+
+// bodyExtent is the body of f, which has an `end`, from the line of its first statement: the header shows with its `requires`
+// clauses, which callers in other modules prove, and a default that holds a block has the header, whose every line shows, on
+// several.
+function bodyExtent(t Tree, f FuncDecl) returns Extent
+	let first = f.closer if t.listLen(f.body) == 0 else t.listAt(f.body, index: 0) as NodeID
+	return Extent.make(textOffset(logicalLineBegin(t, at: t.startOf(first) as Count)), until: textOffset(table.successor(t.startOf(f.closer) as Count)))
+end 'bodyExtent'
 
 // namesPlace is whether running the stored code at id can name a place in the text it stands in: one that is more than literals,
 // names and the operators and literals that join them, which run no statement and panic at no place of their own.
@@ -720,10 +824,15 @@ function anyNamesPlace(t Tree, ref diag.U32) returns bool
 	return false
 end 'anyNamesPlace'
 
-// merged are extents in the order of the text, those that touch made one.
-function merged(extents Extents) returns Extents
+function inTextOrder(extents Extents) returns Extents
 	var sorted = extents.clone()
 	sorted.sortBy(function(a Extent, b Extent) gives table.countOrder(a.begin as Count, b: b.begin as Count))
+	return sorted
+end 'inTextOrder'
+
+// merged are extents in the order of the text, those that touch made one.
+function merged(extents Extents) returns Extents
+	let sorted = inTextOrder(extents)
 	var out = Extents.create(0)
 	for extent in sorted 'extents'
 		if out.isEmpty() or out.last().until < extent.begin 'apart'

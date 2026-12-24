@@ -536,15 +536,23 @@ test 'an error sited in a module whose key found an entry is a fault of the key,
 	panic("an error sited in a module whose key found an entry is no fault of the key")
 end 'an error sited in a module whose key found an entry is a fault of the key, and nothing else is'
 
-// publicOf is the digest of the public text of one file of text, as a module's shown text is made.
-function publicOf(text String) returns table.Digest
-	let parsed = match consumes syntax.parseFile(0 as diag.ModuleID, path: "m.maxon", text: text.clone(), everyBranch: false) 'parsed'
+// soundParseOf is the module of one file at path of text.
+function soundParseOf(path String, text String) returns ast.ParsedModule
+	return match consumes syntax.parseFile(0 as diag.ModuleID, path: path, text: text.clone(), everyBranch: false) 'parsed'
 		ok(m) gives m
 		recovered gives panic("a module of the test has a syntax error:\n{text}")
 		err gives panic("a module of the test has a syntax error:\n{text}")
 	end 'parsed'
-	let surface = ast.SurfaceDraft.of(parsed, resolves: false).closed(ast.ProjectNames.unbuilt(), language: check.languageMembers(), t: parsed.tree)
-	return publicDigest("m", tree: parsed.tree, files: parsed.files, surface: surface, places: ast.KeyedPlaces.unspanned())
+end 'soundParseOf'
+
+function surfaceOf(parsed ast.ParsedModule) returns ast.Surface
+	return ast.SurfaceDraft.of(parsed, resolves: false).closed(ast.ProjectNames.unbuilt(), language: check.languageMembers(), t: parsed.tree)
+end 'surfaceOf'
+
+// publicOf is the digest of the public text of one file of text, as a module's shown text is made.
+function publicOf(text String) returns table.Digest
+	let parsed = soundParseOf("m.maxon", text: text)
+	return publicDigest("m", tree: parsed.tree, files: parsed.files, surface: surfaceOf(parsed), places: ast.KeyedPlaces.unspanned())
 end 'publicOf'
 
 test 'the clause of an interface that requires service is part of the public text of its module'
@@ -633,11 +641,45 @@ test 'a declaration that what another module reads names is part of the public t
 	let branches = "#if debugstream(true)\n\tlet trace = 1\n#else\n\tlet trace = 2\n#endif\n\n{copiedReader.replace("limit", with: "trace")}"
 	let stopped = "export let two = 2 if 1 < 2 else panic(\"stopped\")\n"
 	let raws = "export enum EnumStep\n\taddOne = function(n Count) gives try n + 1 otherwise panic(\"stopped\")\nend 'EnumStep'\n"
-	let panicking = copiedReader.replace("return limit", with: "panic(\"stopped\")")
+	let lines = "export function later(a Count, lazy b Count) returns Count\n\tif a > b then panic(\"stopped\")\n\treturn a\nend 'later'\n"
 	let handled = "export let guarded = function(n Count) gives try risky(n) otherwise (e) 'handled'\n\tprint(\"\{e\}\")\n\tpanic(\"stopped\")\nend 'handled'\n"
-	let wrong = wrongEdits([limitNamed("the body of a generic function", rest: copiedReader), limitNamed("the text of a string in the body of a generic function", rest: copiedReader.replace("return limit", with: "print(\"\{limit\}\")")), limitNamed("the default of a parameter", rest: "export function one(n Count = limit) returns Count\n\treturn n\nend 'one'\n"), limitNamed("the default of a field", rest: "export type Box\n\texport var room = limit\nend 'Box'\n"), limitNamed("an exported constant", rest: "export let double = limit + limit\n"), limitNamed("the precondition of a function", rest: "export function one(n Count) returns Count\n\trequires n < limit\n\n\treturn n\nend 'one'\n"), limitNamed("the body of an extension's method", rest: "extension String\n\texport function one() returns Count\n\t\treturn limit\n\tend 'one'\nend 'String'\n"), limitNamed("another unexported constant, and a generic function through an unexported one,", rest: through), ShownEdit.shown("the header of an unexported function that a generic body names", before: "function helper() returns Count\n\treturn 1\nend 'helper'\n\n{copiedReader.replace("limit", with: "helper()")}", after: "function helper() returns bool\n\treturn 1\nend 'helper'\n\n{copiedReader.replace("limit", with: "helper()")}"), ShownEdit.shown("the body of a function that a constant of another module folds", before: factory, after: factory.replace("a: 3", with: "a: 4")), ShownEdit.shown("a parameter on the second line of a header", before: broken, after: broken.replace("b Count", with: "b bool")), ShownEdit.shown("the body of a function with a lazy parameter on the second line of its header", before: lazily, after: lazily.replace("return b", with: "return a")), ShownEdit.shown("an unexported static function that a literal of its type calls", before: initial, after: initial.replace("n Count", with: "n bool")), ShownEdit.shown("the name of an unexported static function of an exported type", before: quiet, after: quiet.replace("probe", with: "prove")), ShownEdit.shown("an unexported static function that becomes a static let of its name", before: quiet, after: "export type Box\n\tstatic let probe = 3\nend 'Box'\n"), ShownEdit.shown("a constant of the branch that the build compiles", before: branches, after: branches.replace("trace = 2", with: "trace = 5")), ShownEdit.shown("the line of a body that another module copies, which names it in a panic", before: panicking, after: "// above\n{panicking}"), ShownEdit.hidden("the line of a body that another module copies, which names it nowhere", before: copiedReader, after: "// above\n{copiedReader}"), ShownEdit.shown("the line of a panic in a block of a closure that a constant holds", before: handled, after: handled.replace("\tpanic", with: "\t// above\n\tpanic")), ShownEdit.shown("the line of a panic in the raw value of a case", before: raws, after: "// above\n{raws}"), ShownEdit.shown("the line of a constant whose value panics", before: stopped, after: "// above\n{stopped}")])
+	let wrong = wrongEdits([limitNamed("the body of a generic function", rest: copiedReader), limitNamed("the text of a string in the body of a generic function", rest: copiedReader.replace("return limit", with: "print(\"\{limit\}\")")), limitNamed("the default of a parameter", rest: "export function one(n Count = limit) returns Count\n\treturn n\nend 'one'\n"), limitNamed("the default of a field", rest: "export type Box\n\texport var room = limit\nend 'Box'\n"), limitNamed("an exported constant", rest: "export let double = limit + limit\n"), limitNamed("the precondition of a function", rest: "export function one(n Count) returns Count\n\trequires n < limit\n\n\treturn n\nend 'one'\n"), limitNamed("the body of an extension's method", rest: "extension String\n\texport function one() returns Count\n\t\treturn limit\n\tend 'one'\nend 'String'\n"), limitNamed("another unexported constant, and a generic function through an unexported one,", rest: through), ShownEdit.shown("the header of an unexported function that a generic body names", before: "function helper() returns Count\n\treturn 1\nend 'helper'\n\n{copiedReader.replace("limit", with: "helper()")}", after: "function helper() returns bool\n\treturn 1\nend 'helper'\n\n{copiedReader.replace("limit", with: "helper()")}"), ShownEdit.shown("the body of a function that a constant of another module folds", before: factory, after: factory.replace("a: 3", with: "a: 4")), ShownEdit.shown("a parameter on the second line of a header", before: broken, after: broken.replace("b Count", with: "b bool")), ShownEdit.shown("the body of a function with a lazy parameter on the second line of its header", before: lazily, after: lazily.replace("return b", with: "return a")), ShownEdit.shown("an unexported static function that a literal of its type calls", before: initial, after: initial.replace("n Count", with: "n bool")), ShownEdit.shown("the name of an unexported static function of an exported type", before: quiet, after: quiet.replace("probe", with: "prove")), ShownEdit.shown("an unexported static function that becomes a static let of its name", before: quiet, after: "export type Box\n\tstatic let probe = 3\nend 'Box'\n"), ShownEdit.shown("a constant of the branch that the build compiles", before: branches, after: branches.replace("trace = 2", with: "trace = 5")), ShownEdit.hidden("the line of a body that another module copies, which names it nowhere", before: copiedReader, after: "// above\n{copiedReader}"), ShownEdit.shown("the line of a body that each call copies, which names it in a panic", before: lines, after: "// above\n{lines}"), ShownEdit.shown("the line of a panic in a block of a closure that a constant holds", before: handled, after: handled.replace("\tpanic", with: "\t// above\n\tpanic")), ShownEdit.shown("the line of a panic in the raw value of a case", before: raws, after: "// above\n{raws}"), ShownEdit.shown("the line of a constant whose value panics", before: stopped, after: "// above\n{stopped}")])
 	if wrong != "" then panic("{wrong}")
 end 'a declaration that what another module reads names is part of the public text of its module'
+
+// GenericEdit is an edit of a module with one generic function, what it does, and whether the digest of the function's body, which is in
+// the keys of the modules that entered it, holds it.
+type GenericEdit
+	let what as String
+	let before as String
+	let after as String
+	let keyed as bool
+
+	static function make(what String, before String, after String, keyed bool) returns GenericEdit
+		return GenericEdit{what: what.clone(), before: before.clone(), after: after.clone(), keyed: keyed}
+	end 'make'
+end 'GenericEdit'
+
+// bodyDigestsOf are the digests of the generic bodies of a module of one file at path of text.
+function bodyDigestsOf(path String, text String) returns String
+	let parsed = soundParseOf(path, text: text)
+	return bodyTableOf(surfaceOf(parsed), t: parsed.tree, files: parsed.files, places: ast.KeyedPlaces.anchored(ast.AnchorTable.of(parsed))).rows.clone()
+end 'bodyDigestsOf'
+
+test 'the text of a generic body is no part of the public text of its module, and is in the digest of its own with the lines that it shows'
+	let body = "export function same(x T, n Count) uses T returns Count\n\tif n > 3 then panic(\"stopped\")\n\treturn n\nend 'same'\n"
+	let quiet = body.replace("\tif n > 3 then panic(\"stopped\")\n", with: "")
+	let made = "export type Box uses T\n\texport var held as T\n\n\texport static function of(consumes held T) returns Self\n\t\treturn Self\{held: held\}\n\tend 'of'\nend 'Box'\n"
+	let edits = [GenericEdit.make("the text of the body", before: body, after: body.replace("return n", with: "return n + 1"), keyed: true), GenericEdit.make("the body of the shape of a factory of a generic type", before: made, after: made.replace("held: held\}", with: "held: (held)\}"), keyed: true), GenericEdit.make("a comment above a body that panics", before: body, after: "// above\n{body}", keyed: true), GenericEdit.make("a comment in a body above its panic", before: body, after: body.replace("\tif", with: "\t// here\n\tif"), keyed: true), GenericEdit.make("a comment in a body past its panic", before: body, after: body.replace("\treturn", with: "\t// here\n\treturn"), keyed: false), GenericEdit.make("a comment above a body that shows no line", before: quiet, after: "// above\n{quiet}", keyed: false)]
+	var wrong = ast.StringList.create(0)
+	for edit in edits 'edits'
+		if not publicOf(edit.before).equals(publicOf(edit.after)) then wrong.push("{edit.what}: the public text changes")
+		let changed = bodyDigestsOf("m.maxon", text: edit.before) != bodyDigestsOf("m.maxon", text: edit.after)
+		if changed != edit.keyed then wrong.push("{edit.what}: the digest of the body {"changes" if changed else "stays"}")
+	end 'edits'
+	if bodyDigestsOf("m.maxon", text: body) == bodyDigestsOf("n.maxon", text: body) then wrong.push("the name of the file: the digest of the body stays")
+	if not wrong.isEmpty() then panic("{wrong.joined(separator: "\n")}")
+end 'the text of a generic body is no part of the public text of its module, and is in the digest of its own with the lines that it shows'
 
 // bytesOf is the bytes of text, behind a word that is no part of a field.
 function bytesOf(text String) returns ByteArray
@@ -1769,6 +1811,20 @@ function manySteps() returns String
 	end 'steps'
 	return steps.joined(separator: "")
 end 'manySteps'
+
+// genericModules are a program whose module low has a generic body that no other module copies, which mid alone asks an instance of,
+// and looks at nothing else, while aside names low for another function.
+function genericModules() returns BesideModules
+	let low = "export typealias Num = int(0 to 1000000)\n\nlet limit = 90\n\nexport function grown(consumes x T, n Num) uses T returns Num where T implements Droppable\n{uncopied()}\tlet m = n\n\tif m > limit then panic(\"past\")\n\treturn m\nend 'grown'\n\nexport function plain(n Num) returns Num\n{uncopied()}\treturn n\nend 'plain'\n"
+	let mid = "export function held(n low.Num) returns low.Num\n\treturn low.grown(true, n: n)\nend 'held'\n"
+	let aside = "export function quiet(n low.Num) returns low.Num\n\treturn low.plain(n)\nend 'quiet'\n"
+	let top = "export function told(n Count) returns Count\n\tprint(\"\{aside.quiet(3)\}\\n\")\n\treturn mid.held(4) as Count\nend 'told'\n"
+	return [BesideModule.make("low", text: low), BesideModule.make("mid", text: mid), BesideModule.make("aside", text: aside), BesideModule.make("top", text: top), toldMain(1)]
+end 'genericModules'
+
+test 'an edit of a generic body lowers the modules that ask for an instance of it, and no other that names its module'
+	expectSteps("generic-body", modules: genericModules(), steps: [KeptStep.make("another text of the generic body", module: "low", before: "\tlet m = n\n", after: "\tlet m = n / 2\n", lowers: 2, runsOnce: true), KeptStep.make("a comment above it", module: "low", before: "export function grown", after: "// above\nexport function grown", lowers: 2, runsOnce: true), KeptStep.make("a comment in it above its panic", module: "low", before: "\tlet m = n / 2\n", after: "\t// here\n\tlet m = n / 2\n", lowers: 2, runsOnce: true), KeptStep.make("a comment in it past its panic", module: "low", before: "\treturn m\n", after: "\t// there\n\treturn m\n", lowers: 2, runsOnce: true), KeptStep.make("the first text again", module: "low", before: "// above\nexport function grown(consumes x T, n Num) uses T returns Num where T implements Droppable\n{uncopied()}\t// here\n\tlet m = n / 2\n", after: "export function grown(consumes x T, n Num) uses T returns Num where T implements Droppable\n{uncopied()}\tlet m = n\n", lowers: 2, runsOnce: true)])
+end 'an edit of a generic body lowers the modules that ask for an instance of it, and no other that names its module'
 
 test 'an edit of what no other module can name lowers its module alone, and one of what another reads remakes what reads it'
 	let looped = "function steps(n Count) returns Count\n\tvar total = 0 as Count\n\tfor i in 0 upto n 'each'\n\t\ttotal = try total + i otherwise panic(\"past a word\")\n\tend 'each'\n\treturn total\nend 'steps'\n\n"

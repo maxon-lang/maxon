@@ -122,7 +122,7 @@ end 'every kind of edit is drawn within the stated seeds'
 
 // sidesMetSeed is a seed whose first edit draws a change that takes the step of left's tally to that of right's, and whose
 // second moves the call.
-let sidesMetSeed = 4433 as Count
+let sidesMetSeed = 76 as Count
 
 function checkSidesApart(seed Count)
 	let edit = ModuleEdit.draw(seed)
@@ -149,15 +149,27 @@ let leastApplied = 4 as Count
 // leastClimbed is how many times those seeds apply each form of the edit at two levels at least.
 let leastClimbed = 5 as Count
 
+// countedAsApplied is whether the seeds are held to applying kind: it changes what relay copies or instantiates, or which
+// instances relay asks for.
+function countedAsApplied(kind ModuleEditKind) returns bool
+	return kind.remakesCopier() or kind == ModuleEditKind.genericComment or kind == ModuleEditKind.askedInstance
+end 'countedAsApplied'
+
 // wayOf is which way the edit of kind left what it switches in a side whose values are after, and empty for one that switches
 // nothing.
-function wayOf(kind ModuleEditKind, after CopiedValues) returns String
+function wayOf(kind ModuleEditKind, after SideValues) returns String
 	return match kind 'kind'
-		movedPrivate gives "below {after.below}"
-		refiledPrivate gives "aside {after.aside}"
-		resizedBody gives "grown {after.grown}"
-		loopedCall gives "looped {after.looped}"
-		stoppedCallee gives "halts {after.halts}"
+		movedPrivate gives "below {after.copied.below}"
+		refiledPrivate gives "aside {after.copied.aside}"
+		resizedBody gives "grown {after.copied.grown}"
+		loopedCall gives "looped {after.copied.looped}"
+		stoppedCallee gives "halts {after.copied.halts}"
+		genericRewritten gives "rewritten {after.generic.rewritten}"
+		askedInstance gives "asked {after.generic.asked}"
+		genericResult or
+		genericConstant or
+		reachedResult or
+		genericComment or
 		privateConstant or
 		renamedPrivate gives ""
 		movedCall or
@@ -197,13 +209,13 @@ test 'each edit of what relay copies is applied, both ways where it switches, wi
 		let edit = ModuleEdit.draw(seed)
 		for at in 0 upto edit.steps.count() 'edits'
 			let step = edit.stepAt(at)
-			if not step.kind.remakesCopier() then continue 'edits'
+			if not countedAsApplied(step.kind) then continue 'edits'
 			kinds.push(step.kind.name.clone())
-			ways.push("{step.kind.name} {wayOf(step.kind, after: edit.valuesOf(step.side, made: table.successor(at)).copied)}")
+			ways.push("{step.kind.name} {wayOf(step.kind, after: edit.valuesOf(step.side, made: table.successor(at)))}")
 		end 'edits'
 	end 'seeds'
 	for kind in ModuleEditKind.allCases 'every'
-		if not kind.remakesCopier() then continue 'every'
+		if not countedAsApplied(kind) then continue 'every'
 		let times = timesIn(kinds, sought: kind.name)
 		if times < leastApplied then panic("seeds up to {appliedWithin} apply the edit {kind.name} {times} times")
 	end 'every'
@@ -211,7 +223,7 @@ test 'each edit of what relay copies is applied, both ways where it switches, wi
 		let times = timesIn(kinds, sought: form.name)
 		if times < leastClimbed then panic("seeds up to {appliedWithin} apply the edit {form.name} {times} times")
 	end 'forms'
-	for way in ["movedPrivate below true", "movedPrivate below false", "refiledPrivate aside true", "refiledPrivate aside false", "resizedBody grown true", "resizedBody grown false", "loopedCall looped true", "loopedCall looped false", "stoppedCallee halts true", "stoppedCallee halts false"] as StringList 'ways'
+	for way in ["movedPrivate below true", "movedPrivate below false", "refiledPrivate aside true", "refiledPrivate aside false", "resizedBody grown true", "resizedBody grown false", "loopedCall looped true", "loopedCall looped false", "stoppedCallee halts true", "stoppedCallee halts false", "genericRewritten rewritten true", "genericRewritten rewritten false", "askedInstance asked true", "askedInstance asked false"] as StringList 'ways'
 		if timesIn(ways, sought: way) == 0 then panic("no seed up to {appliedWithin} applies an edit that leaves {way}")
 	end 'ways'
 end 'each edit of what relay copies is applied, both ways where it switches, within the stated seeds'
@@ -235,8 +247,8 @@ function moduleOf(path String) returns String
 	return (try parts.get(0) otherwise panic("fuzz: a file of no path")).clone()
 end 'moduleOf'
 
-// requireEditWithinOneModule panics unless changed, the files that the edit of kind changed, are of relay where a call moves,
-// of summit and one side where the edit is of two levels, and of one side otherwise: one file of it, but both where the private
+// requireEditWithinOneModule panics unless changed, the files that the edit of kind changed, are of relay where a call moves or
+// relay asks for another instance, of reached where the generic there changes, of summit and one side where the edit is of two levels, and of one side otherwise: one file of it, but both where the private
 // functions go to its other file, or are renamed while they stand there.
 function requireEditWithinOneModule(changed StringList, kind ModuleEditKind, seed Count)
 	var rest = changed.clone()
@@ -244,7 +256,9 @@ function requireEditWithinOneModule(changed StringList, kind ModuleEditKind, see
 		rest = rest.filter(function(path String) gives path != moduleFile(summitModule))
 		if rest.count() == changed.count() then panic("seed {seed}: the edit {kind.name} leaves summit as it was")
 	end 'climbs'
-	let wanted = [relayModule.clone()] if kind == ModuleEditKind.movedCall else [Owner.left.name.clone(), Owner.right.name.clone()]
+	var wanted = [Owner.left.name.clone(), Owner.right.name.clone()]
+	if kind == ModuleEditKind.movedCall or kind == ModuleEditKind.askedInstance then wanted = [relayModule.clone()]
+	if kind == ModuleEditKind.reachedResult then wanted = [reachedModule.clone()]
 	let first = try rest.get(0) otherwise panic("seed {seed}: the edit {kind.name} changes no file")
 	let module = moduleOf(first)
 	var within = wanted.contains(module)
@@ -269,6 +283,12 @@ function requireEditWithinOneModule(changed StringList, kind ModuleEditKind, see
 		headerValue or
 		handlerLine or
 		addedInstance or
+		genericResult or
+		genericRewritten or
+		genericComment or
+		genericConstant or
+		reachedResult or
+		askedInstance or
 		addedDeclaration or
 		privateConstant or
 		movedPrivate or

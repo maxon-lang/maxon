@@ -2869,8 +2869,8 @@ The check of the first target compiles every module the program reaches. The che
   changed, the first target's check did not check it, or a module it names *moved*. Any other is the first target's from there on, and its
   stages after `settle` do nothing.
 - **What moved.** A module that is checked again moved where what it shows the others changed, or where a module it names moved. What it
-  shows includes the text another module can read, with the branches the target takes, and the facts its check inferred. The check
-  compares those two digests (see "Build cache") and what the declarations read of the target (`ast.Module.declaredReads`).
+  shows includes the text another module can read and its generic bodies, with the branches the target takes, and the facts its check inferred. The check
+  compares those digests (see "Build cache", `ModuleDigests.showsAlike`) and what the declarations read of the target (`ast.Module.declaredReads`).
   A branch that changes only a local flag in `File.replace`, a method of an extension, costs the check of its own module alone.
   A change to its signature or to whether it waits reaches its callers. The modules that name a moved one read it as the target
   has it. They read every other module as the first target left it. The audits still use the effects, references and untaken
@@ -3352,18 +3352,20 @@ or changes a record without naming the store's layout. None of the four makes a 
   is the key order (`inKeyOrder`), which the cache is written in.
 - **A module's digests** (`ModuleDigests`) are, made by its parse, its *source* (`project.sourceDigest`, which the module keeps as
   `Module.sourceDigest`, so that a program's compile holds the runtime's source in its base after the runtime's body was
-  taken), its path and each file's name and bytes; and its
-  *shown text*, made by its resolve: its path and the lines of its surface (`publicDigest`).
+  taken), its path and each file's name and bytes; and, made by its resolve, its
+  *shown text*, its path and the lines of its surface (`publicDigest`), and the digest of each of its *generic bodies* (`bodyTableOf`, below).
 - **A module's surface** (`ast.Surface`) is what of its source another module can read, so an edit of anything else leaves its
   shown text as it was: it remakes a module that names it only where it changes a fact or a function that module's inline looked
   at (below). It leaves out:
   - the comments, the directives and the branches that the build does not compile;
-  - the body of each function, method or test that no other module copies.
-    The surface keeps the body where the function or its type has `uses`, the function has a lazy parameter or its one statement
-    returns a record literal that another module's constant may fold (`copiesBody`, `ast.readsBodyAcross`). When the resolve
+  - the body of each function, method or test. Its header shows, with its `requires` clauses and the defaults of its parameters.
+    The surface keeps the body where the function has a lazy parameter, which each call copies, or where its one statement
+    returns a record literal that another module's constant may fold (`showsBody`, `ast.readsBodyAcross`).
+    A function that has `uses`, or whose type or union does, is generic, and never such a factory. So is a method of an extension
+    of an interface, of a generic type or of a target with no bound declaration, a primitive family among them, but one of the
+    factory's shape shows, since the target does not always say that it is no factory. When the resolve
     binds an extension to a record, enum or union without type parameters, its methods follow the same rule as methods declared
-    in the type. The surface keeps all method bodies of interfaces and of extensions of interfaces, generic types and targets
-    with no bound declaration, including primitive families.
+    in the type.
   - each unexported constant, top-level function, static function and static `let` whose name stands nowhere in the rest of the
     shown text, taken to a fixpoint, so that a constant that only another hidden function names is hidden with it. A name in a
     comment or in the text of a string does not count, and one in an interpolation does. A module that sees another's unexported
@@ -3371,6 +3373,11 @@ or changes a record without naming the store's layout. None of the four makes a 
     (`ModuleTier.stagedModule`) sees that module's, may name any of them and copy the body of any generic among them with every
     name the body reads, which the surface hides: its key holds the owner's whole source (`addNamedSummaries`), so an edit of
     a hidden declaration remakes it all the same.
+
+  The names that a generic body writes count as written in the shown text, though the body is not in it, so a private constant or
+  helper that only such a body uses keeps its text, its facts and its row in the function table in the keys of the modules above.
+  What a body that a module instantiates means is then its text, which that module's key holds as below, and what the shown text
+  and the facts say of the names in it.
 
   Everything else shows: types, fields, cases, instance methods, extensions, interfaces, tests and functions with a `has` clause. A name in
   no shown text can still lead another module to a *member* of a type, so a static function or `let` shows under any name that is
@@ -3388,20 +3395,18 @@ or changes a record without naming the store's layout. None of the four makes a 
   the module that meets it is refused. The hidden names of a module itself need not show: the resolve alone meets one, and every
   compile runs the resolve of every module.
 
-  Of the lines that another module's code is made of (a body it copies, and stored code that can panic), those whose place that code
+  Of the lines of the surface that another module's code is made of (a body it copies, and stored code that can panic), those whose place that code
   shows when it runs go in with their line number: a line that holds a panic, or the name of a function that takes the line of its
   call (`__line__`), and every such line of a module that names a slot array, whose reads panic at an empty slot
-  (`SurfaceDraft.shownLines`). So an edit that moves such a line changes the shown text, and one of a body that no other
-  module copies, which moves no such line, leaves it as it was. The surface keeps every generic body and a panic is seldom far
-  below, so many an edit of a private body still remakes the modules that name its own: of 30 lines sampled over the private bodies
-  of the compiler's `table`, `ast` and `driver`, about 2 edits in 5 that added a line, and 5 in 6 that kept the number of lines,
-  lowered the edited module alone.
+  (`SurfaceDraft.shownLines`). So an edit that moves such a line changes the shown text, and one of a body that the surface
+  leaves out, which moves no such line, leaves it as it was.
   In a build that keeps spans each of those lines also goes in as its span is kept, by the anchor
   that holds it and how far it is from where that starts (see "Spans in the IR"), which an edit elsewhere in the module does not
   change; under `--sanitize`, whose report names the statement of a failed access, every one goes in with its line number too
-  (`ast.KeyedPlaces`). A lower that writes a place of another module into its code which that module's surface does not hold stops
+  (`ast.KeyedPlaces`). A lower that writes a place of another module into its code which neither that module's surface nor the digest
+  of a generic body that the lower entered holds stops
   the compile with an internal error (`ast.holdPlaceToShown`). The verify of a module stops the compile with an internal error where its surface leaves out
-  a body that other modules' stages read (`holdToSurface`), and, in a compile that uses the cache, so does the lower of a module
+  a body that other modules' stages read and that no digest of its own stands for (`holdToSurface`), and, in a compile that uses the cache, so does the lower of a module
   whose code calls a function that the surface of another module hides (`holdToSurfaces`).
 
   A compile with `--verify-reads`, `--verify-cache` or `--verify-ir`, and every program that the runners of the corpora and of
@@ -3425,6 +3430,18 @@ or changes a record without naming the store's layout. None of the four makes a 
   the module may not name (`E3008`, or as unknown).
   A module kept from an earlier compile is held to nothing, since its surface was made among that compile's
   names.
+- **The digest of a generic body** (`ast.Surface.addBody`) holds the name of the function's file and its live lines from its header's
+  to its `end`, each with its line number where another module's code shows its place and, in a build that keeps spans, with its
+  place by its anchor, as the surface keys the lines it keeps. A comment above the function moves it only where the body shows a
+  line, and one inside it also in a build that keeps spans. The function's anchor key names it. The parse and the resolve of every
+  module run before the order plans, so the digest is known as the keys are made and is never predicted.
+- **What a module enters** (`ast.EnteredBodies`) is each generic body of another module that one of its stages read: every such read
+  goes through one door, `ast.enterBody`, which records it, once, in the order of the search for instances. A module makes the
+  instances that its own code asks for and those that their bodies ask for in turn, so the list holds bodies of modules that it does
+  not name. It also holds those that the search for endless constants reads at a conformance of the module
+  (`ir.refuseEndlessConstants`), which no instance may be made of. A module whose leaf holds an instance entered its body itself.
+  A read that no key needs a record of, of a literal factory or by a lint past a failure, goes through `ast.enterUnrecorded`. A
+  stage after the lower that enters a body which no stage up to the lower did stops the compile with an internal error (`giveTask`).
 - **The facts** of a module, made at the end of its verify (`ast.exportedFacts`), are the digest of what the check of a module
   that names it reads of it that its shown text leaves out, because its check infers them from bodies: each function's
   `FuncFacts` (whether it diverges or only throws, whether its receiver keeps its tables and stores no keys, its CPU level,
@@ -3446,8 +3463,8 @@ or changes a record without naming the store's layout. None of the four makes a 
 - **The surface digest** of a module (`summaryOf`), made by its inline, is the digest of its shown text, of its facts and of
   the surface digests of the modules its stages wait on (`ast.stageReads`, below in "The modules phase"), with the source of each
   that shows the module its unexported declarations and the shown text of each module it names by typealiases of instances alone:
-  its declarations, layouts, constants and the bodies its surface keeps, and, folded in, what those depend on. It holds no IR, so
-  an edit of a body that the surface leaves out changes the module's own keys, and its surface digest only where the edit changes
+  its declarations, layouts, constants and the bodies its surface keeps, and, folded in, what those depend on. It holds no IR and no
+  generic body, so an edit of a body that the surface leaves out changes the module's own keys, and its surface digest only where the edit changes
   its facts or moves a line that the surface holds.
 - **The function table** of a module (`FunctionTable`, which `ModuleFunctions.of` makes of what the inline left, and its entry
   holds) is, for each of its functions that gives a module that looks at it something, the digest of the function's link name
@@ -3479,9 +3496,10 @@ or changes a record without naming the store's layout. None of the four makes a 
   of a user and a module's path, as `main`, is not one per project), its source, its shown text, and the surface digests and shown
   texts the surface digest holds of other modules, with the source of each that shows the module its unexported declarations
   (`ast.isVisibleFrom`), as a module of the library does one staged in it, and that module's final key, since the module may copy
-  a function that the function table leaves out. The **final key** (`finalNameOf`) is the first with, for each function the module
-  looked at, its module's path, the digest of its name and the digest that module's function table gives it; a module that looks
-  at none, as the runtime's, has its first key for its final one. The module's entry and checked state are under its final key.
+  a function that the function table leaves out. The **final key** (`finalNameOf`) is the first with, for each generic body the module
+  entered and then for each function it looked at, its module's path, the digest of its name and the digest of the body, or the one
+  that module's function table gives the function; a module that entered and looked at
+  none (`LookedFunctions.isNothing`), as the runtime's, has its first key for its final one. The module's entry and checked state are under its final key.
   `CompileKeyInputs` and `UnitKeyInputs` are records whose digests
   `tools/gen/cache` generates (`digest` rows), so a field added to one is in every key, and `unitNaming` is the one place a name
   of a module's unit begins. One hasher makes every key of one list of its inputs (`NameHasher`). Handles, the
@@ -3624,13 +3642,17 @@ or changes a record without naming the store's layout. None of the four makes a 
   seconds a file that Windows refuses for a moment (busy or denied: a rename replacing it, as robustio does), and a delete that
   meets a file another process holds open, or one that is gone, is left. `maxon cache` reports, `cache trim` trims now, to the bound too, and
   `cache clear` deletes every file the cache wrote (the table above).
-- **The looked record** (a record of kind `looked`). No compile knows which functions a module looks at before its inline, so
-  the module's emit, once it has written its entry, or found one that the order had not, puts under the module's first key the list of the functions
-  looked at, each by its module's path and the digest of its name, without their digests. A record keeps the four latest lists,
+- **The looked record** (a record of kind `looked`). No compile knows which bodies a module enters before its lower, nor which functions it
+  looks at before its inline, so
+  the module's emit, once it has written its entry, or found one that the order had not, puts under the module's first key one list of the bodies
+  entered and then the functions looked at, each by its module's path and the digest of its name, without their digests. The two are one
+  list, since which functions the inline looks at follows from the bodies. A record keeps the four latest lists,
   the latest first, so that an edit of a copied body and the edit back each find their entry. The order (`findEntry`) fills each
-  list with the digests the functions have now and takes the first whose digests are all known and whose final key holds an
-  entry, or else the entry of an inline that looked at none, which needs no record. A compile under one first key looks at the
-  same first function and, where that has the digest it had, at the same second one, and so on: an entry under the digests of a
+  list with the digests the bodies and functions have now and takes the first whose digests are all known and whose final key holds an
+  entry, or else the entry of a module that entered and looked at none, which needs no record. A compile under one first key enters the
+  same first body and, where that has the digest it had, the same second one, and so on to the functions its inline looks at: a call of a
+  generic function is in the module's own source or in a body before it in the list, so a body that is not asked for needs no
+  entry of its own. An entry under the digests of a
   whole list is what the compile would make.
 - **The order decides** (`planModules`), in the modules' order: a module is *settled* when every module it names is settled or
   predicted (Speculation, below) and the cache holds an entry under its final key, whose surface digest and function table it
@@ -3703,8 +3725,9 @@ or changes a record without naming the store's layout. None of the four makes a 
   (`Leaves.sharesLeaf`).
   So the checked key adds to the module's final key only the paths of the modules before the compiled ones and, for the module and each module it
   reaches, its path and place, which its slot and its handles are made of, and what that module *publishes* (`Published`, `addReach`,
-  `checkedNameOf`): its **outline**, the digest of the text of its declarations and of the bodies that other modules' stages read
-  (`ast.SurfaceDraft.addOutline`), which decides every place of what its stages before the bodies made, and its surface digest. An edit of a private body
+  `checkedNameOf`): its **outline**, the digest of the text of its declarations and of the bodies that its surface keeps
+  (`ast.SurfaceDraft.addOutline`), which decides every place of what its stages before the bodies made, and its surface digest. The generic
+  bodies that the state's instances were made from are in the final key. An edit of a private or a generic body
   that changes no fact changes neither, so the modules above it are restored by a later build that needs them, and adding or removing a module, or a declaration
   of a module that is reached, has them check again. A module that is reached through typealiases alone may have no surface digest yet where the key
   is made, and the state then has no name: it is neither looked up nor kept. Two fields are no
@@ -3722,7 +3745,8 @@ or changes a record without naming the store's layout. None of the four makes a 
   of `UnitKeyKind.speculation`), holds the name of the unit the module was compiled to last, made or found: that inline puts it
   too (`writeLatest`), and so does the order for each module it settles, so that after an edit is taken back the next one is
   predicted from what the module went back to. The predicted surface digest is the one the prediction holds. A function that
-  another module may copy is predicted *unknown* where the text of its declaration differs, or it holds a copy of a function of
+  another module may copy is predicted *unknown* where the text of its declaration differs, it is an instance of a generic body of
+  another module whose digest is another, or it holds a copy of a function of
   another module whose digest is not the one it saw, or of one of its own module for which that holds; every other function is
   predicted to give what it gave, one that gave nothing among them. A looked list with an unknown function in it finds no entry.
   The inline of a predicted module compares its surface digest, and the digest of each function that the key of a settled module
@@ -3787,7 +3811,8 @@ and the compiler's side of it, which the server asks for a check, is `driver/ser
   in their text (`KeptChecks.namedPlaces`, `ast.placeText`, which records the module it words a place of). The
   next check compiles a `ast.CompiledSet` of the fresh modules, whose tasks give what each found when it last ran
   (`KeptChecks`) instead of running again, and holds each of them to what it was checked under, twice. At the order it holds it first to
-  the outlines of the modules it reaches (`movedOutlines`, over the reach part of the build's checked key, `addReach`): what the module
+  the outlines of the modules it reaches (`movedOutlines`, over the reach part of the build's checked key, `addReach`), which here hold every generic
+  body too (`ModuleDigests.wholeOutline`), as no record says which of them the module entered: what the module
   recorded names the declarations of others by their places, and nothing before that reads any of it but which modules it names, since a
   module it names may have other declarations now. Then it holds it to its order part (`CheckInputs.orderPart`: what the
   modules before it in the order made of it). A module that sees every declaration of another, as a program staged in a module of the
@@ -7065,7 +7090,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   comment is, a string changes its length, or a condition gains nodes; or, of what relay copies: a private constant that such a
   function reads changes its value, the private functions that one calls are renamed, moved past it in their file or to the side's
   other file, one grows past what a module copies or shrinks back, a function of its module begins or stops calling one in a loop,
-  or a private function that one calls begins or stops never coming back. The edit at two levels changes, in one build, a side and
+  or a private function that one calls begins or stops never coming back; or, of a generic function of a side that relay has an
+  instance of: its result, its text with the same result, a comment above the line it tells, a private constant that it alone reads,
+  the generic function of the module `reached` that it alone calls, or relay asks for one instance more or fewer. The edit at two levels changes, in one build, a side and
   the module `summit`, which names relay alone: beside what `summit` gives, either the private constant of the side, or whether the
   private function that a method of a type of the side calls comes back, which `summit` reads through a value that relay makes; the
   edit after it takes the side's change back and leaves `summit`'s. The split program is built into a
