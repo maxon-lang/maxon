@@ -723,6 +723,7 @@ the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` 
 | `tools/scripts/` | `script programs` |
 | `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `specs/`, `tests/`, `vscode-extension/`, `RELEASE_NOTES.md` (the sources of the site's generated reference pages, the pages, and the trees whose paths the documents cite) | `site pages`: `node scripts/sync-docs.mjs --check` in `website/`, which fails on a page that differs from what its source generates, printing the page and its source, and on a link of any page of the docs that leads to no page or to no heading of its page, printing the file, the line and the link |
 | `vscode-extension/` | `extension types`: `node node_modules/typescript/bin/tsc --noEmit` there (what `npx tsc --noEmit` and the extension's `npm run check-types` run), which fails on any type error of the extension's TypeScript, its tests' included, and prints it |
+| a support file of the corpus (a `.maxon` file below `tests/support/`) | `lint support files`, of the changed ones alone |
 | a checked document ("The samples of the documents", above) | `samples`, of the changed documents alone |
 
 `site pages` and `extension types` need `node` on `PATH` and the modules that `npm ci` installs in `website/` and `vscode-extension/`,
@@ -743,7 +744,7 @@ runs through `test files`), `real git tests` (likewise), the corpus but the case
 and the unshared spec step and every spec file the change does not touch, the behaviours, `benchmarks compile`, the debug info for any
 other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `stdlib's tests` of every module whose files of
 tests the change does not touch, the generators' tests but for a generator change, the converter, the driver files, `driver tasks`,
-`examples and benchmarks`, `lint support files`, `compile grows linearly`, the fuzz steps (`fuzz scheduler` among them), the fuzz, bench
+`examples and benchmarks`, `lint support files` but for the changed ones, `compile grows linearly`, the fuzz steps (`fuzz scheduler` among them), the fuzz, bench
 and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, `memcheck of a preempted program`, the cache and
 `cache after a rerun`, `stdlib compiles for <target>` and the chain for a change outside what calls for them, and every
 cross and other-target lane: the compiles of the corpus and of the other units of every target for each other target, and the corpus of each other target but a changed case the host skips. The run prints the steps it chose and the paths or cases that called for each,

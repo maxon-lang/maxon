@@ -243,6 +243,7 @@ step that selects nothing prints `ran no case` and why.
 | `tools/scripts/` | `script programs`: the programs under it built by the scripts that hold which they are, none run (`lint tools/scripts` lints them as the same scripts stage them) |
 | `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `specs/`, `tests/`, `vscode-extension/`, `RELEASE_NOTES.md` | `site pages` (`node scripts/sync-docs.mjs --check` in `website/`, which checks every repository path the documents cite: regenerate with `node website/scripts/sync-docs.mjs` and commit the pages) |
 | `vscode-extension/` | `extension types` (`node node_modules/typescript/bin/tsc --noEmit` there, what `npx tsc --noEmit` and its `npm run check-types` run: it fails on any type error of the extension's TypeScript, its tests' included) |
+| a support file of the corpus (a `.maxon` file below `tests/support/`) | `lint support files`, of the changed ones alone |
 | a checked document (every `.md` or `.mdx` file that git tracks but those below `specs/`, `tests/` or the site's blog, and the pages that `sync-docs` generates) | `samples`, of the changed documents alone |
 
 `site pages` and `extension types` need `node` on `PATH` and `npm ci` run in `website/` and `vscode-extension/`. A step that needs `node`
@@ -258,7 +259,7 @@ runs through `test files`), `real git tests` (likewise), the corpus but the case
 `--sanitize`, and `specs unshared`) and every spec file the change does not touch, the behaviours, `benchmarks compile`, the debug info
 outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `stdlib's tests` of every module whose files of tests the
 change does not touch, `generators' tests` but for a generator change, the converter, `driver tasks`, `examples and benchmarks`,
-`lint support files`, `compile grows linearly`, the fuzz steps (`fuzz scheduler` among them), the fuzz, bench and nightly runners,
+`lint support files` but for the changed ones, `compile grows linearly`, the fuzz steps (`fuzz scheduler` among them), the fuzz, bench and nightly runners,
 `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache and `cache after a rerun`, `stdlib compiles for
 <target>` and the chain for a change outside what calls for them, and every cross and other-target lane: the compiles of the corpus and of
 the other units of every target for each other target, the corpus on `wasm32-wasi` but for the changed cases that
