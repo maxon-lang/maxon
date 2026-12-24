@@ -19,7 +19,7 @@ beyond maxon, which handles no SIGINT, SIGTERM or SIGHUP. The interpreter runs t
 | `next(deadline)` | `Reading with Signal` | — | Parks until a signal is pending and takes the lowest, or gives `ended` where the deadline passed first and where the coroutine was cancelled. |
 | `take()` | `Signals` | — | Takes every pending signal, the lowest number first, without waiting. |
 | `rearm(message:)` | — | — | Arms the watch again, posting at once where a signal is pending. A message it was armed with and that has not started is dropped. |
-| `cancel()` | — | — | Ends the watch: nothing is given to it or posted by it. The last cancel of a signal gives it the action its first watch found. |
+| `cancel()` | `Signals` | — | Ends the watch and gives the signals that came and were never taken, the lowest number first: nothing is given to it or posted by it after. The last cancel of a signal gives it the action its first watch found. |
 
 | Type | Definition |
 |------|------------|
@@ -39,7 +39,8 @@ gives a program. It names the first refused in the set's order, and a refused se
 
 ## Pending signals
 
-A signal that comes again before it is taken is still one pending signal, and every watch of a signal gets its own copy. The watch is linear, as a
+A signal that comes again before it is taken is still one pending signal, and every watch of a signal gets its own copy. None is lost: each
+is taken, or given by the watch's `cancel()`, or meets the action that the last cancel gave back. The watch is linear, as a
 `Timer` is: only `cancel()` ends it, forgetting it is `E3919`, and a service's state that holds one implements `Ends` and its `finish` cancels it.
 Every watch of a program shares one green thread of the runtime, so a watch costs no thread of its own.
 
@@ -48,14 +49,15 @@ waits for something that never comes while it holds a watch waits until a signal
 lives.
 
 **The second-Ctrl-C idiom.** On the first `interrupt` the program cancels its watch and begins its graceful stop; a second Ctrl-C then ends it at
-once through the default action. On Linux and macOS a program that started with SIGINT ignored, as a non-interactive shell starts a background
+once through the default action, and one that came before the cancel is in what `cancel()` gives: `if not watch.cancel().isEmpty() then return 130`.
+On Linux and macOS a program that started with SIGINT ignored, as a non-interactive shell starts a background
 job, gets the ignore back at the cancel, as in Go, and a second Ctrl-C is dropped.
 
 ```maxon
 function main() returns ExitCode
 	var watch = try InterruptWatch.watch([Signal.interrupt, Signal.terminate]) otherwise panic("interrupt and terminate are watched on every host")
 	let first = watch.next()
-	watch.cancel()
+	if not watch.cancel().isEmpty() then return 130
 	return match first 'first'
 		value(signal) gives 130
 		unsupported gives 1
@@ -83,7 +85,7 @@ function main() returns ExitCode
 	let shutdown = spawn Shutdown.create()
 	var watch = try InterruptWatch.notify([Signal.interrupt], message: shutdown.handle.post(Shutdown.Message.signalled)) otherwise panic("interrupt is watched on every host")
 	watch.rearm(shutdown.handle.post(Shutdown.Message.signalled))
-	watch.cancel()
+	_ = watch.cancel()
 	shutdown.stop()
 	return 0
 end 'main'
@@ -103,8 +105,9 @@ comes. It costs a service, one posted message per signal and one held reply per 
 | `whenSignalled()` | `Promise with (Signal, ReplyStopped)` | Answered at once with the lowest pending signal, taken, or else with the next signal to come, which answers every request then waiting. |
 | `take()` | `Signals` | Takes the pending signals without waiting. |
 
-The alarm's end, the owner's `stop()`, cancels the watch, so the signal's default is back, and fails a request still waiting with
-`serviceStopped`. An `awaitAny` array holds promises of one type (`E3098`), so work of another type is joined through a coroutine that awaits the
+The alarm's end, the owner's `stop()`, cancels the watch, so the signal's default is back. A request still waiting is answered with the
+lowest signal that came before the cancel, and fails with `serviceStopped` where none came. The signals that no request takes go with
+the alarm: call `take()` before `stop()` to have them. An `awaitAny` array holds promises of one type (`E3098`), so work of another type is joined through a coroutine that awaits the
 reply and gives the work's type.
 
 This program does its work but stops early at Ctrl-C. `interrupted` turns the alarm's answer into the exit code, so that `main` waits for both in

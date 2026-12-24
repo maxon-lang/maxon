@@ -347,15 +347,16 @@ const	systemRecordPcOffset	2	words	runtime backend debugger	-	where a system rec
 const	systemRecordBytes	3	words	backend	-	the size of a system record.
 
 # The interrupts' hub (runtime/interrupts.maxon): what rt.interruptHandler reads and writes of it. A word for each signal's
-# number, 1 while the signal has come and the hub has not taken it, which the handler stores plainly and the hub takes with an
-# exchange; the wake that the handler gives the hub, by the system: on Linux the eventfd of the hub's user entry, written; on macOS
+# number, 1 while the signal has come and nothing has taken it, which the handler stores and the hub, a cancel, or the handler of a
+# signal that no watch has takes with an exchange; the wake that the handler gives the hub, by the system: on Linux the eventfd of the hub's user entry, written; on macOS
 # the write end of a pipe whose read end the hub's entry is, written a byte; on Windows the port, which a packet keyed by the hub's
-# entry is posted to. The watched set, by number, which the Windows handler answers by.
+# entry is posted to. The watched set, by number, which the handler looks at once it has stored the word, and the Windows handler
+# before that too.
 const	interruptPendingOffset	0	words	runtime backend model	-	where the hub holds the word of signal 0, the first of interruptSignalLimit, each the one of its number.
 const	interruptSignalLimit	32	plain	runtime ir backend model	-	how many signals' numbers the hub has a word and a bit of a watch's set for, 0 to 31: every signal of macOS, and the standard signals of Linux.
 const	interruptWakeOffset	32	words	runtime backend model	-	where the hub holds what the handler wakes it by: the eventfd (Linux), the pipe's write end (macOS), the port (Windows).
 const	interruptEntryOffset	33	words	runtime backend	-	where the hub holds its event entry, the key of the packet the Windows handler posts.
-const	interruptWatchedOffset	34	words	runtime backend	-	where the hub holds the set of the numbers that a watch has, bit n for number n, which the Windows handler answers an event of the console by.
+const	interruptWatchedOffset	34	words	runtime backend model	-	where the hub holds the set of the numbers that a watch has or whose handler is kept, bit n for number n: the handler of any other gives the signal back to the system.
 const	interruptConsoleSignal	2	plain	runtime backend	-	the number a Windows watch takes Ctrl-C and Ctrl-Break by, Go's syscall.SIGINT.
 const	interruptCloseSignal	15	plain	runtime backend	-	the number a Windows watch takes the close of the console, a logoff and a shutdown by, Go's syscall.SIGTERM.
 const	windowsCtrlCEvent	0	plain	backend	-	CTRL_C_EVENT: the event of the console that Ctrl-C gives its handler.
@@ -1242,7 +1243,7 @@ const	linuxSysRtSigprocmask	14	plain	runtime backend model	135	rt_sigprocmask(ho
 const	linuxSysRtSigpending	127	plain	runtime	136	rt_sigpending(set, size of the signal mask): the signals that wait for the caller to unblock them.
 const	linuxSysRtSigreturn	15	plain	backend model	139	rt_sigreturn(), which a signal handler's restorer calls.
 const	linuxSysSchedYield	24	plain	runtime model	124	sched_yield().
-const	linuxSysGetpid	39	plain	runtime model	172	getpid().
+const	linuxSysGetpid	39	plain	runtime backend model	172	getpid().
 const	linuxSysGetpriority	140	plain	runtime model	141	getpriority(which, who): 20 minus the nice value, as the kernel answers it.
 const	linuxSysSetpriority	141	plain	runtime model	140	setpriority(which, who, nice): the nice value of the calling thread, and of the threads and processes it starts.
 const	linuxPrioProcess	0	plain	runtime model	-	PRIO_PROCESS: getpriority and setpriority of a thread by its id, the calling thread's by 0, which the kernel scopes a nice value to; the threads and processes it starts afterwards inherit it.
@@ -1251,7 +1252,7 @@ const	linuxSysClone	56	plain	runtime backend model	220	clone(flags, stack, paren
 const	linuxSysExecve	59	plain	runtime model	221	execve(path, argv, envp).
 const	linuxSysExit	60	plain	runtime backend model	93	exit(code), which ends the calling thread alone.
 const	linuxSysWait4	61	plain	runtime model	260	wait4(pid, status, options, usage).
-const	linuxSysKill	62	plain	runtime model	129	kill(pid, signal): a negative pid names the process group of its absolute value.
+const	linuxSysKill	62	plain	runtime backend model	129	kill(pid, signal): a negative pid names the process group of its absolute value.
 const	linuxSysPtrace	101	plain	runtime model	117	ptrace(request, pid, address, data): a debugger's request of a traced thread (the library's ProcessTrace).
 const	linuxSysProcessVmReadv	310	plain	runtime model	270	process_vm_readv(pid, local iovecs, count, remote iovecs, count, flags): bytes of another process's memory.
 const	linuxSysSetpgid	109	plain	runtime model	154	setpgid(pid, group): 0 and 0 make the calling process the leader of a process group of its own.
@@ -1402,6 +1403,7 @@ const	linuxSigIgnore	1	plain	runtime model	-	SIG_IGN: the action that drops a si
 const	linuxSaSiginfo	4	plain	model	-	SA_SIGINFO: the action's handler is given a siginfo, which the kernel fills in the signal's frame.
 const	linuxSaOnstack	0x08000000	plain	model	-	SA_ONSTACK: the action's handler runs on the thread's alternate signal stack, where the thread has one and does not run on it already.
 const	linuxSaRestart	0x10000000	plain	model	-	SA_RESTART: a call that the signal broke off, of those Linux makes again, is made again once the handler returns.
+const	linuxSaResethand	0x80000000	plain	runtime model	-	SA_RESETHAND: the signal has its default action again as the action's handler is entered.
 const	linuxSaNodefer	0x40000000	plain	model	-	SA_NODEFER: the action's handler runs with its own signal not blocked.
 const	linuxSaRestorer	0x04000000	plain	model	-	SA_RESTORER: the action holds the code its handler returns through, which x86-64 requires of every action.
 # The ucontext_t that a handler is given holds the registers of the code the signal stopped.
@@ -1868,6 +1870,7 @@ const	macosTrampolineActionFlagsOffset	20	plain	runtime	-	where a struct __sigac
 const	macosTrampolineActionBytes	24	plain	runtime backend	-	the size of a struct __sigaction.
 const	macosSigreturnFlavor	30	plain	backend	-	UC_FLAVOR: the style of the context __sigreturn restores, the ucontext and its mcontext64, as libSystem's _sigtramp passes it.
 const	macosFaultActionFlags	0x441	plain	backend	-	SA_SIGINFO | SA_ONSTACK | SA_VALIDATE_SIGRETURN_FROM_SIGTRAMP: the flags of the fault handler's action, which runs on the thread's signal stack and is handed the siginfo and the context, and whose __sigreturn the kernel holds to the token it delivered, as libSystem's sigaction asks of every action.
+const	macosSaResethand	0x4	plain	runtime	-	SA_RESETHAND: the signal has its default action again as the action's handler is entered.
 const	macosPreemptActionFlags	0x443	plain	runtime	-	SA_SIGINFO | SA_ONSTACK | SA_RESTART | SA_VALIDATE_SIGRETURN_FROM_SIGTRAMP: the flags of the preemption signal's action and of a watched interrupt's, which also has a call that the signal broke off made again where it can be.
 const	macosTrampolineContextBelow	2	words	backend debugger	-	how far below the frame record of rt.sigreturn, the macOS trampoline, it keeps the ucontext it was delivered, from the end of its prologue until __sigreturn: the token is the word above it.
 const	macosTrampolinePrologueBytes	12	plain	backend	-	the bytes of rt.sigreturn's prologue, its frame record and the pair below it, before whose end the ucontext it was delivered is still in x4 alone.

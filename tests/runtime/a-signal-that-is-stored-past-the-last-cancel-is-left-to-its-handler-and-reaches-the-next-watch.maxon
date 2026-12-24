@@ -1,0 +1,27 @@
+// A handler that began before the last cancel of its signal may store the signal's word after it. The hub leaves that word alone, as it is
+// the handler's to take and send to the process again, and where a watch of the signal is made before the handler does, the signal is that
+// watch's. The test stores the word as the handler does, and calls the hub's delivery itself.
+// unsupported-targets: wasm32-wasi
+//> the hub leaves the word to its handler: true
+//> the next watch has the signal: true
+
+// testSignal is Ctrl-C's on every host, which any host lets a program watch.
+let testSignal = 2 as Count
+
+function main() returns ExitCode
+	let cancelled = osInterruptCancel(osInterruptWatch(signalBit(testSignal), record: 0))
+	if cancelled != 0 then panic("a watch that no signal came to gave one")
+	let hub = hubOf()
+	let word = signalSlot(interruptPendingOffset, signal: testSignal, slotBytes: wordBytes)
+	__Raw.storeRelease(hub, offset: word, value: 1)
+	hubDelivers(hub)
+	testWrite("the hub leaves the word to its handler: {__Raw.loadAcquire(hub, offset: word) == 1}\n")
+	let next = osInterruptWatch(signalBit(testSignal), record: 0)
+	hubDelivers(hub)
+	testWrite("the next watch has the signal: {osInterruptCancel(next) == signalBit(testSignal)}\n")
+	return 0
+end 'main'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'

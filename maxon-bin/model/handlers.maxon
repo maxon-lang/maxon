@@ -118,7 +118,8 @@ function dumpHandler(mutates m Machine, step Count, start Count)
 end 'dumpHandler'
 
 // interruptHandler is rt.interruptHandler: where the hub is made and the signal has a word in it, it stores pendingStored in the
-// signal's word and writes a word of it to the hub's eventfd from the stack, and returns.
+// signal's word and writes a word of it to the hub's eventfd from the stack, and returns; but takes the word back and sends the signal to
+// the process again where the watched set does not have it. The step is one, so nothing takes the word between the two.
 function interruptHandler(mutates m Machine, step Count)
 	if step != stubStart 'inside'
 		m.gap(GapKind.unmodelled, what: "a jump into {backend.interruptSymbol()} past its start")
@@ -129,7 +130,15 @@ function interruptHandler(mutates m Machine, step Count)
 	let hub = m.loadWord(ir.wrapAdd(scheduler, b: schedInterruptsOffset))
 	let signal = HandlerArgs.of(m).signal
 	if hub != backend.hubUnmade and signal < interruptSignalLimit 'pending'
-		m.storeWord(ir.wrapAdd(wordsPast(hub, words: signal), b: interruptPendingOffset), value: backend.pendingStored)
+		let word = ir.wrapAdd(wordsPast(hub, words: signal), b: interruptPendingOffset)
+		m.storeWord(word, value: backend.pendingStored)
+		let watched = m.loadWord(ir.wrapAdd(hub, b: interruptWatchedOffset))
+		if ((watched shr signal) and 1) == 0 'again'
+			m.storeWord(word, value: backend.pendingTaken)
+			_ = m.syscall(linuxSysKill, args: [modelProcessId, signal] as Words)
+			m.returnFrom()
+			return
+		end 'again'
 		let wake = m.loadWord(ir.wrapAdd(hub, b: interruptWakeOffset))
 		m.push(backend.pendingStored)
 		_ = m.syscall(linuxSysWrite, args: [wake, m.thread.regs.sp(), bytesPerWord] as Words)

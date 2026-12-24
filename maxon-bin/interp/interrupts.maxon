@@ -3,8 +3,8 @@
 // queued by. A signal that the program sends itself and a watch takes (processes.maxon) sets the hub's word of the signal and
 // returns; the hub's step, which the runtime's green thread makes when it wakes, takes every word that is set and gives each signal
 // to every watch of it, the newest watch first, in one step: a bit of the pending set (so a signal that comes twice before it is
-// taken is taken once), the thread parked in next readied, and the record armed queued. A watch that was cancelled before the
-// step has none of it, and a signal that no watch has by then is dropped.
+// taken is taken once), the thread parked in next readied, and the record armed queued. A cancel makes the step first, so that it gives
+// the signals that were sent before it, and every other watch has them too: no word is set whose signal no watch has.
 //
 // The hub's step runs at a turn of the scheduler, which a stream of its own draws (InterruptWatches.draws), so that no schedule
 // of a program that sends no signal moves; and it runs for sure where the scheduler finds nothing that can run, before time moves
@@ -348,14 +348,17 @@ function entryOsInterruptRearm(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	if dropped != 0 then postedQueue(vm, record: dropped)
 end 'entryOsInterruptRearm'
 
-// entryOsInterruptCancel ends a watch: nothing is given to it or posted by it after, and its record is dropped. A cancel of a
+// entryOsInterruptCancel ends a watch and gives the set of the signals that came and were never taken: nothing is given to it or
+// posted by it after, and its record is dropped, before the hub's step, so that the step posts no message of it. A cancel of a
 // watch that a next waits on is the program's mistake, as the runtime's.
 function entryOsInterruptCancel(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let w = watchArg(vm, f: f, x: x, i: 0)
 	if vm.watches.at(w).waiter != 0 then panic("a watch of interrupts is cancelled while a next waits on it")
+	let dropped = watchDrops(vm, w: w)
+	_ = deliverHub(vm)
+	giveCount(vm, x: x, n: vm.watches.at(w).pending)
 	vm.watches.at(w).live = false
 	vm.watches.at(w).pending = 0
-	let dropped = watchDrops(vm, w: w)
 	if dropped != 0 then postedQueue(vm, record: dropped)
 end 'entryOsInterruptCancel'
 

@@ -1,0 +1,40 @@
+// The last cancel of a signal may be made while a handler of it runs that has not stored the signal yet: the handler then finds that no
+// watch has the signal, and sends it to the process again, which meets the action that the cancel gave back. The test makes that state:
+// the action is the default again as the handler is entered (SA_RESETHAND), and the signal is out of the watched set. A signal whose
+// default ignores it keeps its handler and stays in the set, so its handler sends nothing, and the program goes on.
+// with: runtime/signals
+// unsupported-targets: x64-windows, wasm32-wasi
+// expect-exit: 143
+//> a signal with a kept handler is dropped
+
+#if os(Linux)
+	let testSignal = linuxSigterm
+
+	let testKeptSignal = linuxSigwinch
+
+	let testResetsAction = linuxSaResethand
+#else
+	let testSignal = macosSigterm
+
+	let testKeptSignal = macosSigwinch
+
+	let testResetsAction = macosSaResethand
+#endif
+
+// testWaitMs is far longer than the system takes to end the process.
+let testWaitMs = 10000 as Count
+
+function main() returns ExitCode
+	let kept = osInterruptWatch(signalBit(testKeptSignal), record: 0)
+	_ = osInterruptCancel(kept)
+	signalOwnThread(testKeptSignal)
+	write(standardOutputStream, text: "a signal with a kept handler is dropped\n")
+	let watch = osInterruptWatch(signalBit(testSignal), record: 0)
+	let action = __Raw.frameBuffer(sigactionBytes)
+	if not signalActionTaken(testSignal, handler: interruptHandlerAddress(), flags: preemptActionFlags or testResetsAction, action: action, found: noOldAction) then panic("the system refused the action")
+	_ = __Raw.atomicExchange(hubOf(), offset: interruptWatchedOffset, value: 0)
+	signalOwnThread(testSignal)
+	let got = osInterruptNext(watch, ms: testWaitMs)
+	write(standardOutputStream, text: "the program outlived the signal: next gave {got}\n")
+	return 1
+end 'main'

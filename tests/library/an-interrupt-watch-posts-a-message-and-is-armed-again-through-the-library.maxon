@@ -3,6 +3,7 @@
 // that is posted and not yet started, here behind a message that keeps its service busy; and the end of the service drops the
 // message the watch is armed with, while the watch goes on taking signals. A second watch of the signal paces each step: its
 // `next` returns once the hub has handed the signal to every watch of it, the armed one's message queued by then.
+// with: signals
 // unsupported-targets: x64-windows, wasm32-wasi
 //> a notify posts its message when a signal comes, once: true
 //> a rearm posts at once where a signal is pending, and again when one comes: true
@@ -42,29 +43,6 @@ function told(c Catcher.handle) returns Amount
 	return await pending
 end 'told'
 
-function signalSelf(signal Signal) returns bool
-	let own = try Process.open(Process.id()) otherwise return false
-	let sent = sendTo(own, signal: signal)
-	own.close()
-	return sent
-end 'signalSelf'
-
-function sendTo(handle ProcessHandle, signal Signal) returns bool
-	try handle.signal(signal) otherwise return false
-	return true
-end 'sendTo'
-
-// paced sends the process user1 and waits until the pacing watch has it.
-function paced(mutates pacer InterruptWatch) returns bool
-	if not signalSelf(Signal.user1) then return false
-	return match pacer.next() 'got'
-		value(signal) gives signal == Signal.user1
-		unsupported or
-		denied or
-		ended gives false
-	end 'got'
-end 'paced'
-
 function watching(signals Signals) returns InterruptWatch
 	return try InterruptWatch.watch(signals) otherwise panic("user1 is watched on Linux and macOS")
 end 'watching'
@@ -77,10 +55,10 @@ function postsOnce() returns bool
 	let c = spawn Catcher.create()
 	var pacer = watching([Signal.user1])
 	var w = notifying(c.handle)
-	let first = paced(pacer) and told(c.handle) == 1
-	let second = paced(pacer) and told(c.handle) == 1
-	w.cancel()
-	pacer.cancel()
+	let first = paced(pacer, signal: Signal.user1) and told(c.handle) == 1
+	let second = paced(pacer, signal: Signal.user1) and told(c.handle) == 1
+	_ = w.cancel()
+	_ = pacer.cancel()
 	c.stop()
 	return first and second
 end 'postsOnce'
@@ -89,15 +67,15 @@ function rearms() returns bool
 	let c = spawn Catcher.create()
 	var pacer = watching([Signal.user1])
 	var w = notifying(c.handle)
-	let first = paced(pacer) and told(c.handle) == 1
+	let first = paced(pacer, signal: Signal.user1) and told(c.handle) == 1
 	w.rearm(c.post(Catcher.Message.seen))
 	let atOnce = told(c.handle) == 2
 	let taken = w.take().count() == 1
 	w.rearm(c.post(Catcher.Message.seen))
 	let waits = told(c.handle) == 2
-	let again = paced(pacer) and told(c.handle) == 3
-	w.cancel()
-	pacer.cancel()
+	let again = paced(pacer, signal: Signal.user1) and told(c.handle) == 3
+	_ = w.cancel()
+	_ = pacer.cancel()
 	c.stop()
 	return first and atOnce and taken and waits and again
 end 'rearms'
@@ -107,10 +85,10 @@ function takenBack() returns bool
 	var pacer = watching([Signal.user1])
 	try c.handle.busy() otherwise panic("a send to a service that runs")
 	var w = notifying(c.handle)
-	let queued = paced(pacer)
-	w.cancel()
+	let queued = paced(pacer, signal: Signal.user1)
+	_ = w.cancel()
 	let none = told(c.handle) == 0
-	pacer.cancel()
+	_ = pacer.cancel()
 	c.stop()
 	return queued and none
 end 'takenBack'
@@ -126,7 +104,7 @@ function serviceEnds() returns bool
 		denied or
 		ended gives false
 	end 'got'
-	w.cancel()
+	_ = w.cancel()
 	return sent and got
 end 'serviceEnds'
 

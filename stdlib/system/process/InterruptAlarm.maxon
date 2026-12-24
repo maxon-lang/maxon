@@ -9,6 +9,25 @@ function lowestOf(set Count) returns Count
 	panic("InterruptAlarm: the lowest signal of an empty set")
 end 'lowestOf'
 
+// answered answers every request waiting with the lowest pending signal, which it takes, where one is pending, and gives the signals
+// left pending.
+function answered(mutates waiting SignalWaiters, pending Count) returns Count
+	if waiting.count() == 0 or pending == 0 then return pending
+	let n = lowestOf(pending)
+	let signal = signalOf(n)
+	while waiting.count() > 0 'each'
+		let asked = waiting.pop()
+		asked.answer(signal)
+	end 'each'
+	return pending and not signalBitOf(n)
+end 'answered'
+
+// alarmEnds cancels the watch of an alarm and answers every request waiting with the lowest signal that came before the cancel. Where none
+// came, the requests are left to the end of the service, which fails them.
+function alarmEnds(consumes watch InterruptWatch, mutates waiting SignalWaiters, pending Count)
+	_ = answered(waiting, pending: pending or watch.cancelSet())
+end 'alarmEnds'
+
 /// A service that holds an `InterruptWatch` armed with a message of its own and answers `whenSignalled()` when a signal
 /// comes: the notify form, packaged, so that `main` awaits a signal in one call, or keeps the reply in its `awaitAny` array
 /// beside its work. It is the way a program waits for a signal or other work (docs/DIFFERENCES.md, "`InterruptWatch` is this compiler's").
@@ -18,8 +37,9 @@ end 'lowestOf'
 /// - **Every waiter is answered.** A signal that comes while requests wait answers every one of them, with the lowest signal
 ///   pending, which is taken once: a signal is a request to stop, which each part of a program that waits for it is to see.
 /// - **Its end.** `stop()` of its owner runs the requests queued and returns once `finish` has cancelled the watch, so the
-///   signal's found action is back and a second Ctrl-C ends the program; a request still waiting fails with
-///   `ReplyStopped.serviceStopped`.
+///   signal's found action is back and a second Ctrl-C ends the program. A request still waiting is answered with the lowest
+///   signal that came before the cancel, and fails with `ReplyStopped.serviceStopped` where none came. The signals that no
+///   request takes go with the alarm: call `take()` before `stop()` to have them.
 ///
 /// `start(signals)` watches and starts it in one call, and gives its owner; `create(watch)` gives the alarm's state over a watch
 /// the program made, which `spawn InterruptAlarm.create(watch)` starts, as `start` does. Its requests, `whenSignalled()` and
@@ -51,7 +71,7 @@ public service InterruptAlarm drains implements services.Ends
 	end 'start'
 
 	/// The lowest pending signal, taken, at once; or else the next signal to come, which every request waiting then is
-	/// answered with. Its await fails with `serviceStopped` where the alarm ends first.
+	/// answered with. Its await fails with `serviceStopped` where the alarm ends before one comes.
 	public function whenSignalled(mutates self) returns Signal throws services.ReplyStopped
 		let asked = reply.later()
 		self.waiting.push(asked)
@@ -81,20 +101,12 @@ public service InterruptAlarm drains implements services.Ends
 		self.pending = self.pending or self.watch.takeSet()
 	end 'gather'
 
-	// answer answers every request waiting with the lowest pending signal, which it takes, where one is pending.
 	function answer(mutates self)
-		if self.waiting.count() == 0 or self.pending == 0 then return
-		let n = lowestOf(self.pending)
-		self.pending = self.pending and not signalBitOf(n)
-		let signal = signalOf(n)
-		while self.waiting.count() > 0 'each'
-			let asked = self.waiting.pop()
-			asked.answer(signal)
-		end 'each'
+		self.pending = answered(self.waiting, pending: self.pending)
 	end 'answer'
 
 	function finish(consumes self)
-		var watching = self.watch
-		watching.cancel()
+		var requests = self.waiting
+		alarmEnds(self.watch, waiting: requests, pending: self.pending)
 	end 'finish'
 end 'InterruptAlarm'

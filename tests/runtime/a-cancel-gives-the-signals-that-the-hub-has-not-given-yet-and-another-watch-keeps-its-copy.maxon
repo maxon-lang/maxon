@@ -1,0 +1,78 @@
+// The cancel of a watch gives a signal that the handler has stored and the hub's green thread has not given yet, and leaves another watch
+// of the signal its copy; the last cancel gives one too, though it waits for that green thread to end after. A debugger's hold keeps the
+// hub's green thread from running from before the signal until after the cancel has taken its set.
+// with: runtime/watches
+// with: runtime/signals
+//> the cancel gave the signal: true
+//> the other watch has its copy: true
+//> the last cancel gave the signal: true
+//> a cancel with nothing pending gave none: true
+
+// testSignal is Ctrl-C's on every host, which any host lets a program watch.
+let testSignal = 2 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let first = osInterruptWatch(signalBit(testSignal), record: 0)
+	let second = osInterruptWatch(signalBit(testSignal), record: 0)
+	let serving = testHubHeld(scheduler)
+	testSignalled(serving)
+	let given = osInterruptCancel(first)
+	testWrite("the cancel gave the signal: {given == signalBit(testSignal)}\n")
+	let copy = osInterruptTake(second)
+	testWrite("the other watch has its copy: {copy == signalBit(testSignal)}\n")
+	holdGreen(scheduler, g: serving, held: false)
+	let emptied = osInterruptCancel(second)
+	let last = osInterruptWatch(signalBit(testSignal), record: 0)
+	let servingLast = testHubHeld(scheduler)
+	testSignalled(servingLast)
+	let canceller = greenSpawn(__Raw.codeAddress("testCancels"))
+	greenSetArgument(canceller, index: 0, value: last)
+	greenReady(canceller)
+	awaitParked(canceller)
+	holdGreen(scheduler, g: servingLast, held: false)
+	let left = greenAwait(canceller)
+	testWrite("the last cancel gave the signal: {left == signalBit(testSignal)}\n")
+	testWrite("a cancel with nothing pending gave none: {emptied == 0}\n")
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'testCoordinator'
+
+// testHubHeld waits until the hub's green thread is parked, holds it and gives it.
+function testHubHeld(scheduler Count) returns Count
+	let serving = __Raw.loadAcquire(hubOf(), offset: hubGreenOffset)
+	awaitParked(serving)
+	holdGreen(scheduler, g: serving, held: true)
+	return serving
+end 'testHubHeld'
+
+// testSignalled has the signal come while the hub's green thread is held, and returns once the hold has taken that thread's wake. Windows
+// has no signal that a program sends itself: the word is stored as the handler stores it, and nothing wakes the hub.
+function testSignalled(serving Count)
+	let word = signalSlot(interruptPendingOffset, signal: testSignal, slotBytes: wordBytes)
+	#if os(Windows)
+		__Raw.storeRelease(hubOf(), offset: word, value: 1)
+	#else
+		signalOwnThread(testSignal)
+		awaitGreenHeld(serving)
+	#endif
+	if __Raw.loadAcquire(hubOf(), offset: word) != 1 then panic("the word of the signal is not set while the hub is held")
+end 'testSignalled'
+
+function testCancels(g Count) returns Count
+	return osInterruptCancel(greenArgument(g, index: 0))
+end 'testCancels'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'
+
+// unsupported-targets: wasm32-wasi

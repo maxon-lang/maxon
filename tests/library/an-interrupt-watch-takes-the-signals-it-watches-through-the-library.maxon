@@ -5,6 +5,7 @@
 // signals paces each test: its `next` returns once the hub has handed the signal to every watch of it. A signal whose default
 // ignores it (`windowChange`), watched and cancelled again and again while a service sends it to the process, is lived through,
 // and a watch after it takes it.
+// with: signals
 // unsupported-targets: x64-windows, wasm32-wasi
 //> a signal the process sends itself is the next of its watch: true
 //> a next whose deadline passes first gives ended: true
@@ -38,34 +39,6 @@ service Stormer drains
 	end 'storm'
 end 'Stormer'
 
-// signalSelf sends the process a signal, and says whether the system took it.
-function signalSelf(signal Signal) returns bool
-	let own = try Process.open(Process.id()) otherwise return false
-	let sent = sendTo(own, signal: signal)
-	own.close()
-	return sent
-end 'signalSelf'
-
-function sendTo(handle ProcessHandle, signal Signal) returns bool
-	try handle.signal(signal) otherwise return false
-	return true
-end 'sendTo'
-
-function nameOf(signal Signal) returns String
-	return match signal 'name'
-		interrupt gives "interrupt"
-		hangup gives "hangup"
-		terminate gives "terminate"
-		quit gives "quit"
-		kill gives "kill"
-		stop gives "stop"
-		resume gives "resume"
-		user1 gives "user1"
-		user2 gives "user2"
-		windowChange gives "windowChange"
-	end 'name'
-end 'nameOf'
-
 // readingOf is what a next gave, as the test spells it.
 function readingOf(reading Reading with Signal) returns String
 	return match reading 'reading'
@@ -76,15 +49,6 @@ function readingOf(reading Reading with Signal) returns String
 	end 'reading'
 end 'readingOf'
 
-// spelled is the signals that a take gave, as the test spells them.
-function spelled(signals Signals) returns String
-	var out = ""
-	for signal in signals 'each'
-		out = "{out}{nameOf(signal)};"
-	end 'each'
-	return out
-end 'spelled'
-
 function watching(signals Signals) returns InterruptWatch
 	return try InterruptWatch.watch(signals) otherwise panic("the signals of the test are watched on Linux and macOS")
 end 'watching'
@@ -93,14 +57,14 @@ function selfDelivered() returns bool
 	var w = watching([Signal.user1, Signal.user2])
 	let sent = signalSelf(Signal.user1)
 	let got = readingOf(w.next())
-	w.cancel()
+	_ = w.cancel()
 	return sent and got == "user1"
 end 'selfDelivered'
 
 function expires() returns bool
 	var w = watching([Signal.user1])
 	let got = readingOf(w.next(WaitDeadline.within(shortDeadlineMs)))
-	w.cancel()
+	_ = w.cancel()
 	return got == "ended"
 end 'expires'
 
@@ -115,8 +79,8 @@ function coalesced() returns bool
 	let first = spelled(idle.take())
 	let second = spelled(idle.take())
 	let after = readingOf(idle.next(WaitDeadline.within(shortDeadlineMs)))
-	idle.cancel()
-	paced.cancel()
+	_ = idle.cancel()
+	_ = paced.cancel()
 	return clean and first == "user1;user2;" and second == "" and after == "ended"
 end 'coalesced'
 
@@ -128,9 +92,9 @@ function twoWatches() returns bool
 	let first = readingOf(one.next())
 	let second = readingOf(two.next())
 	let none = spelled(other.take())
-	one.cancel()
-	two.cancel()
-	other.cancel()
+	_ = one.cancel()
+	_ = two.cancel()
+	_ = other.cancel()
 	return sent and first == "user1" and second == "user1" and none == ""
 end 'twoWatches'
 
@@ -139,8 +103,8 @@ function namedTwice() returns bool
 	var paced = watching([Signal.user1])
 	let sent = signalSelf(Signal.user1) and readingOf(paced.next()) == "user1"
 	let got = spelled(twice.take())
-	twice.cancel()
-	paced.cancel()
+	_ = twice.cancel()
+	_ = paced.cancel()
 	return sent and got == "user1;"
 end 'namedTwice'
 
@@ -149,13 +113,13 @@ function stormed() returns bool
 	let storm = try stormer.storm(stormSignals) otherwise panic("a send to a service that runs")
 	for _ in 0 upto stormRounds 'rounds'
 		var w = watching([Signal.windowChange])
-		w.cancel()
+		_ = w.cancel()
 	end 'rounds'
 	let sent = await storm
 	var after = watching([Signal.windowChange])
 	let again = signalSelf(Signal.windowChange)
 	let got = readingOf(after.next())
-	after.cancel()
+	_ = after.cancel()
 	stormer.stop()
 	return sent and again and got == "windowChange"
 end 'stormed'

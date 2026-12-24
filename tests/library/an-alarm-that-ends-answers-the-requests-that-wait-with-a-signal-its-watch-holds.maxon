@@ -1,0 +1,54 @@
+// The end of an `InterruptAlarm` (alarmEnds, which its `finish` calls) answers the requests that wait with the lowest signal that the
+// cancel of its watch gives, and leaves them to fail with `serviceStopped` where none came. The alarm's own message takes a signal nearly
+// always before its end, so the service here holds a watch that no message is armed on, and requests that wait, and ends as an alarm does.
+// A second watch of the same signals paces it: its `next` returns once the hub has handed the signal to every watch of it.
+// with: signals
+// tier: stdlib/system/process
+// unsupported-targets: x64-windows, wasm32-wasi
+//> both requests are answered with the lowest signal: true
+//> with no signal both fail as the service stops: true
+
+service Ending drains implements Ends
+	var watch as InterruptWatch
+	var waiting as SignalWaiters
+
+	static function create(consumes watch InterruptWatch) returns Self
+		return Self{watch: watch, waiting: SignalWaiters.create(0)}
+	end 'create'
+
+	export function ask(mutates self) returns Signal throws ReplyStopped
+		let asked = reply.later()
+		self.waiting.push(asked)
+		return
+	end 'ask'
+
+	function finish(consumes self)
+		var requests = self.waiting
+		alarmEnds(self.watch, waiting: requests, pending: 0)
+	end 'finish'
+end 'Ending'
+
+// ended has two requests wait, sends the process the signals and ends the service, and says what each request was answered with.
+function ended(signals Signals) returns String
+	var pacer = watchingUsers()
+	let ending = spawn Ending.create(watchingUsers())
+	let first = try ending.ask() otherwise panic("a send to a service that runs")
+	let second = try ending.ask() otherwise panic("a send to a service that runs")
+	for signal in signals 'each'
+		if not paced(pacer, signal: signal) then panic("this process may signal itself")
+	end 'each'
+	ending.stop()
+	_ = pacer.cancel()
+	return "{answerOf(first)} {answerOf(second)}"
+end 'ended'
+
+function answerOf(consumes answer Promise with (Signal, ReplyStopped)) returns String
+	let signal = try await answer otherwise return "stopped"
+	return "user1" if signal == Signal.user1 else "another"
+end 'answerOf'
+
+function main() returns ExitCode
+	print("both requests are answered with the lowest signal: {ended([Signal.user2, Signal.user1]) == "user1 user1"}\n")
+	print("with no signal both fail as the service stops: {ended(Signals.create(0)) == "stopped stopped"}\n")
+	return 0
+end 'main'

@@ -17,6 +17,7 @@
 // Nothing here waits a limit of its own for a break or for a child: a late one is no defect, and the test's own deadline ends a run that
 // a break was to end and did not (the grandchild then reads its input, which nothing ends, so it never gives a code of its own). A wrong
 // answer says what happened: the middle child's exit code is the step that failed or one of the codes below, which the parent names.
+// with: signals
 // with: library/breaks
 // native-only: streams
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
@@ -82,21 +83,6 @@ function told(c Catcher.handle) returns Amount
 	return await pending
 end 'told'
 
-function nameOf(signal Signal) returns String
-	return match signal 'name'
-		interrupt gives "interrupt"
-		hangup gives "hangup"
-		terminate gives "terminate"
-		quit gives "quit"
-		kill gives "kill"
-		stop gives "stop"
-		resume gives "resume"
-		user1 gives "user1"
-		user2 gives "user2"
-		windowChange gives "windowChange"
-	end 'name'
-end 'nameOf'
-
 // readingOf is what a next gave, as the test spells it.
 function readingOf(reading Reading with Signal) returns String
 	return match reading 'reading'
@@ -106,15 +92,6 @@ function readingOf(reading Reading with Signal) returns String
 		ended gives "ended"
 	end 'reading'
 end 'readingOf'
-
-// spelled is the signals that a take gave, as the test spells them.
-function spelled(signals Signals) returns String
-	var out = ""
-	for signal in signals 'each'
-		out = "{out}{nameOf(signal)};"
-	end 'each'
-	return out
-end 'spelled'
 
 function watching(signals Signals) returns InterruptWatch
 	return try InterruptWatch.watch(signals) otherwise panic("interrupt and terminate are watched on Windows")
@@ -153,9 +130,9 @@ function watched() returns ExitCode
 	failed = judged(failed, step: 9, ok: readingOf(p.next()) == "interrupt")
 	failed = judged(failed, step: 10, ok: told(c.handle) == 3)
 	failed = judged(failed, step: 11, ok: spelled(w.take()) == "interrupt;")
-	n.cancel()
-	p.cancel()
-	w.cancel()
+	_ = n.cancel()
+	_ = p.cancel()
+	_ = w.cancel()
 	c.stop()
 	return failed
 end 'watched'
@@ -166,7 +143,7 @@ function cancelled() returns ExitCode
 	var w = watching([Signal.interrupt])
 	print("ready\n")
 	let got = readingOf(w.next())
-	w.cancel()
+	_ = w.cancel()
 	if got != "interrupt" then return 1
 	print("stopping\n")
 	inputEnded()
@@ -191,7 +168,7 @@ function alarmed() returns ExitCode
 	failed = judged(failed, step: 4, ok: second == Signal.interrupt)
 	let taking = try alarm.handle.take() otherwise panic("a send to a service that runs")
 	failed = judged(failed, step: 5, ok: spelled(await taking) == "")
-	p.cancel()
+	_ = p.cancel()
 	alarm.stop()
 	if failed != 0 then return failed
 	print("stopping\n")

@@ -7069,7 +7069,7 @@ same routines and the same image.
   function's start and `model.interruptOffset`, in a leaf the first byte past its pushes that the runtime's search reads as no
   pop, return or push of rbp, for a routine its section's address and for the intrinsic code its symbol's.
   `rt_sigreturn` loads them back, and the IR function goes on where it stopped. `SA_SIGINFO`, `SA_RESTORER`, `SA_ONSTACK`,
-  `SA_NODEFER` and `SA_RESTART` are honoured; any other flag, an action that stops the process and a frame left at any other
+  `SA_NODEFER`, `SA_RESTART` and `SA_RESETHAND` are honoured; any other flag, an action that stops the process and a frame left at any other
   place are gaps of `unmodelled`. A fault, a trap or a division by zero is the synchronous signal of its kind at the operation
   that raised it, which the thread takes at once, and the kernel's default action, where the thread blocks or ignores it. The
   runtime's handlers (`rt.preemptHandler`, `rt.interruptHandler`, `rt.dumpHandler`, `rt.fault` with its fatal door,

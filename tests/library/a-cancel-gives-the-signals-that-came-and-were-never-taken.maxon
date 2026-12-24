@@ -1,0 +1,74 @@
+// Each signal that comes while a watch lives is taken, or given by its `cancel()`: a watch's cancel gives the signals that nothing took,
+// the lowest number first, that of a message posted and not started among them, and none where each was taken. A second watch of the
+// same signals paces each step: its `next` returns once the hub has handed the signal to every watch of it.
+// with: signals
+// with: spins
+// unsupported-targets: x64-windows, wasm32-wasi
+//> the cancel of a watch gives the signals that nothing took, the lowest first: true
+//> the cancel gives the signal of a message that it takes back: true
+//> a watch whose signals were taken gives none: true
+
+service Catcher drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function seen()
+		print("a message that was taken back ran\n")
+	end 'seen'
+
+	// busy keeps the service from what is queued behind it until the line to the port is closed.
+	export function busy(port NetworkPort)
+		spinUntilClosed(port)
+	end 'busy'
+end 'Catcher'
+
+// are is whether the signals are those wanted, in their order.
+function are(signals Signals, wanted Signals) returns bool
+	if signals.count() != wanted.count() then return false
+	for (at, signal) in signals.enumerated() 'each'
+		let expected = try wanted.get(at) otherwise return false
+		if signal != expected then return false
+	end 'each'
+	return true
+end 'are'
+
+function untaken() returns bool
+	var pacer = watchingUsers()
+	let w = watchingUsers()
+	let sent = paced(pacer, signal: Signal.user2) and paced(pacer, signal: Signal.user1)
+	let left = w.cancel()
+	_ = pacer.cancel()
+	return sent and are(left, wanted: [Signal.user1, Signal.user2])
+end 'untaken'
+
+function takenBack() returns bool
+	let c = spawn Catcher.create()
+	var pacer = watchingUsers()
+	let listener = lineListener()
+	try c.handle.busy(listener.port()) otherwise panic("a send to a service that runs")
+	var line = lineTaken(listener)
+	let w = try InterruptWatch.notify([Signal.user1], message: c.post(Catcher.Message.seen)) otherwise panic("user1 is watched on Linux and macOS")
+	let sent = paced(pacer, signal: Signal.user1)
+	let left = w.cancel()
+	_ = pacer.cancel()
+	try line.close() otherwise ignore
+	c.stop()
+	return sent and are(left, wanted: [Signal.user1])
+end 'takenBack'
+
+function taken() returns bool
+	var pacer = watchingUsers()
+	var w = watchingUsers()
+	let sent = paced(pacer, signal: Signal.user1) and are(w.take(), wanted: [Signal.user1])
+	let left = w.cancel()
+	let leftOfPacer = pacer.cancel()
+	return sent and left.isEmpty() and leftOfPacer.isEmpty()
+end 'taken'
+
+function main() returns ExitCode
+	print("the cancel of a watch gives the signals that nothing took, the lowest first: {untaken()}\n")
+	print("the cancel gives the signal of a message that it takes back: {takenBack()}\n")
+	print("a watch whose signals were taken gives none: {taken()}\n")
+	return 0
+end 'main'

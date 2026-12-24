@@ -58,8 +58,13 @@ function takesAll(mutates b Fn, watch ir.Reg)
 	b.writeAnswer(set)
 end 'takesAll'
 
+// endsWatch cancels the watch and gives the register of the set that the cancel gives.
+function endsWatch(mutates b Fn, watch ir.Reg) returns ir.Reg
+	return b.runtime(ir.Rt.rtOsInterruptCancel, kind: ir.IrKind.kindScalar, args: ir.regs1(watch))
+end 'endsWatch'
+
 function cancelsWatch(mutates b Fn, watch ir.Reg)
-	_ = b.runtime(ir.Rt.rtOsInterruptCancel, kind: ir.IrKind.kindScalar, args: ir.regs1(watch))
+	_ = endsWatch(b, watch: watch)
 end 'cancelsWatch'
 
 function rearmsWatch(mutates b Fn, watch ir.Reg, record ir.Reg)
@@ -259,6 +264,27 @@ test 'a cancel drops the armed or queued record, and a rearm with a signal pendi
 		expectLinux(p, main: b.idle(), seed: seed, wanted: "0 10 0 12 busy;told 1;told 0;")
 	end 'seeds'
 end 'a cancel drops the armed or queued record, and a rearm with a signal pending posts at once'
+
+// A cancel gives the signals that came and were never taken, those that the hub's step had not given yet among them, and another watch
+// of one of them has its own copy; a cancel after it, with nothing pending, gives none.
+test 'a cancel gives the signals never taken, and another watch keeps its copy'
+	for seed in 0 upto seedsToTry 'seeds'
+		var p = ir.irProject(target: linuxMachine())
+		var b = Fn.main(p)
+		let none = b.konst(0)
+		let handle = openSelf(b)
+		let ended = watchOf(b, mask: bothUsers, record: none)
+		let kept = watchOf(b, mask: userOneBit, record: none)
+		sendsSelf(b, handle: handle, number: userTwo)
+		sendsSelf(b, handle: handle, number: userOne)
+		let left = endsWatch(b, watch: ended)
+		b.writeAnswer(left)
+		waitsNext(b, watch: kept, ms: 0)
+		let nothing = endsWatch(b, watch: kept)
+		b.writeAnswer(nothing)
+		expectLinux(p, main: b.idle(), seed: seed, wanted: "0 0 5120 10 0 ")
+	end 'seeds'
+end 'a cancel gives the signals never taken, and another watch keeps its copy'
 
 // A signal that no watch takes has its default action: this one ends the program, as the system ends a process, and the run's
 // status is the signal's number, which the runner reads as the child that a signal ended.

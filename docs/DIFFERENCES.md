@@ -1249,10 +1249,12 @@
   of the console always, and a logoff or a shutdown where the system delivers one to the program, which it does to a service and not
   to an interactive console program (nor to one whose process loaded user32 or gdi32). A signal that comes again before it is
   taken is still one pending signal (Go's queue coalesces each signal), and
-  every watch of a signal gets its own copy. `next(deadline)` parks until a signal is pending and gives the lowest as a `Reading with
+  every watch of a signal gets its own copy. No signal is lost: each is taken, or given by the watch's `cancel()`, or meets the action
+  that the last cancel gave back. `next(deadline)` parks until a signal is pending and gives the lowest as a `Reading with
   Signal`: `ended` where the deadline passed first and also where the coroutine was cancelled, a `Reading` having no cause that tells
   the two apart. `take()` takes every pending signal, the lowest number first, without waiting. The watch is linear, as a `Timer` is:
-  `cancel()` ends it, and a service's state that holds one implements `Ends`, whose `finish` cancels it. `notify(signals, message)`
+  `cancel()` ends it and gives the signals that came and were never taken, where Go's `Stop` leaves them in the program's channel; and a
+  service's state that holds one implements `Ends`, whose `finish` cancels it. `notify(signals, message)`
   watches as `watch` does and arms the watch with a posted message, which the runtime posts once when a signal comes, and
   `rearm(message)` arms it again (posting at once where a signal is pending); a refused `notify` drops its message. The rows' `-1`, a
   host that refused an action, is a panic naming the host's refusal, since the library refuses every signal the host would refuse
@@ -1271,7 +1273,7 @@
   `terminate` and exits 0. The third outcome was measured by hand on Windows alone: a program that watched `terminate` and had long
   work left was ended by the system at 5011 ms, the default time-out. **The second-Ctrl-C idiom**: on the first `interrupt` the program cancels its watch, the last of `interrupt`, and
   begins its graceful stop, and a second Ctrl-C ends it at once through the default action, where the program started with SIGINT
-  at its default. On Linux and macOS a program that started with SIGINT ignored (as a non-interactive shell starts a background job)
+  at its default; one that came before the cancel is in what `cancel()` gives (`if not w.cancel().isEmpty() then return 130`). On Linux and macOS a program that started with SIGINT ignored (as a non-interactive shell starts a background job)
   gets the ignore back at the cancel, as in Go, and a second Ctrl-C is dropped.
 
   **To wait for a signal or other work, the way is the notify form through a service, and the library's is `InterruptAlarm`.**
@@ -1284,7 +1286,8 @@
   as any service's are: `whenSignalled()` is answered at once with the lowest pending signal, taken, or
   else with the next signal to come, which answers every request then waiting (a signal is a request to stop, which each part of a
   program that waits for it is to see), and `take()` takes the pending signals without waiting. Its end, the owner's `stop()`,
-  cancels the watch in its `finish`, so the signal's default is back, and fails a request still waiting with `serviceStopped`. A
+  cancels the watch in its `finish`, so the signal's default is back; a request still waiting is answered with the lowest signal that came
+  before the cancel, and fails with `serviceStopped` where none came, and the signals that no request takes go with the alarm. A
   reply of `whenSignalled()` is a `Promise with (Signal, ReplyStopped)`; an `awaitAny` array holds promises of one type (`E3098`), so
   work of another type is joined through a coroutine that awaits the reply and gives the work's type. It costs a service, one posted
   message per signal and one held reply per request, and no green thread while it waits; the coroutine costs one more. A whole
@@ -1607,8 +1610,11 @@
   `__Builtins.dieOfSignal(signal)` ends the process by the signal, Go's `dieFromSignal`, whatever
   watches or ignores it (Windows panics). The three are the compiler's alone, by which `execute` and `run` leave their signals to
   their program (CLI_REFERENCE.md, "A program that a command runs"): no library call gives any of them to a program. Go's `go run`
-  waits for its program too, but exits 1 after an interrupt and passes no other signal on. `interruptCancel(watch)` ends the watch and returns nothing: it is off the hub's list before it returns, so nothing is given to
-  it or posted after (Go's `Stop`), and a message armed, or posted and not started, is dropped. **Nothing is installed until the
+  waits for its program too, but exits 1 after an interrupt and passes no other signal on. `interruptCancel(watch)` ends the watch and gives the set of its signals that came and were never taken: it is off the hub's list before it returns, so nothing is given to
+  it or posted after (Go's `Stop`), and a message armed, or posted and not started, is dropped. A signal whose handler still runs as its
+  last watch is cancelled is not lost either, where Go's `Stop` waits for such a handler (`signalWaitUntilIdle`): the handler stores the
+  signal, finds that no watch has it, takes it back and sends it to the process again, to the action that is back (on Windows it answers
+  the event as one that no watch has). **Nothing is installed until the
   first watch of a signal**: a program that watches nothing keeps the system's default and dies by the signal, as it did; the first
   watch makes `rt.interruptHandler` (a stub of the back end, `maxon-bin/backend/interrupt.maxon`) the signal's action with the preemption
   signal's flags and keeps the action it found, which the last cancel gives back, and lets the signal through to its thread (and to

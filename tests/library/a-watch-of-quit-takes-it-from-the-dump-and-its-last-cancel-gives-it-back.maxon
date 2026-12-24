@@ -7,6 +7,7 @@
 // that end in a sleep that outlasts the test's deadline, so that only the dump ends it, however late; one that the dump does not
 // end is ended by the test's own deadline.
 // native-only: foreignProgram
+// with: signals
 // unsupported-targets: x64-windows, wasm32-wasi
 // deadline-ms: 60000
 // expect-exit: 2
@@ -27,18 +28,6 @@ let ignoringScript = "trap '' QUIT; exec \"$0\" child"
 let dumpHeader = "maxon: SIGQUIT: runtime state"
 
 let dumpExitCode = 2
-
-function signalSelf(signal Signal) returns bool
-	let own = try Process.open(Process.id()) otherwise return false
-	let sent = sendTo(own, signal: signal)
-	own.close()
-	return sent
-end 'signalSelf'
-
-function sendTo(handle ProcessHandle, signal Signal) returns bool
-	try handle.signal(signal) otherwise return false
-	return true
-end 'sendTo'
 
 function took(mutates w InterruptWatch) returns bool
 	return match w.next() 'reading'
@@ -87,10 +76,10 @@ function main() returns ExitCode
 	var second = watching()
 	let both = signalSelf(Signal.quit) and took(first) and took(second)
 	print("two watches of quit each take it, and the program lives: {both}\n")
-	first.cancel()
+	_ = first.cancel()
 	let left = signalSelf(Signal.quit) and took(second)
 	print("the watch left after a cancel takes the next: {left}\n")
-	second.cancel()
+	_ = second.cancel()
 	print("the last cancel gives quit back to the dump\n")
 	if not signalSelf(Signal.quit) then panic("the program could not send itself quit")
 	parkedUntilTheDump()

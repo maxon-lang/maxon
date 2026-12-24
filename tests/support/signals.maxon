@@ -1,0 +1,52 @@
+// Signals that a test sends its own process, and their names as a test prints them.
+
+export function signalSelf(signal Signal) returns bool
+	let own = try Process.open(Process.id()) otherwise return false
+	let sent = sendTo(own, signal: signal)
+	own.close()
+	return sent
+end 'signalSelf'
+
+export function sendTo(handle ProcessHandle, signal Signal) returns bool
+	try handle.signal(signal) otherwise return false
+	return true
+end 'sendTo'
+
+// paced sends the process a signal and waits until the pacing watch has it, so that the hub has given it to every watch by then.
+export function paced(mutates pacer InterruptWatch, signal Signal) returns bool
+	if not signalSelf(signal) then return false
+	return match pacer.next() 'got'
+		value(got) gives got == signal
+		unsupported or
+		denied or
+		ended gives false
+	end 'got'
+end 'paced'
+
+export function watchingUsers() returns InterruptWatch
+	return try InterruptWatch.watch([Signal.user1, Signal.user2]) otherwise panic("user1 and user2 are watched on Linux and macOS")
+end 'watchingUsers'
+
+export function nameOf(signal Signal) returns String
+	return match signal 'name'
+		interrupt gives "interrupt"
+		hangup gives "hangup"
+		terminate gives "terminate"
+		quit gives "quit"
+		kill gives "kill"
+		stop gives "stop"
+		resume gives "resume"
+		user1 gives "user1"
+		user2 gives "user2"
+		windowChange gives "windowChange"
+	end 'name'
+end 'nameOf'
+
+// spelled is the signals that a take gave, each name with a semicolon after it.
+export function spelled(signals Signals) returns String
+	var out = ""
+	for signal in signals 'each'
+		out = "{out}{nameOf(signal)};"
+	end 'each'
+	return out
+end 'spelled'

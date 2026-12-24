@@ -86,6 +86,11 @@ function signalOf(n Count) returns Signal
 	panic("InterruptWatch: the runtime gave {n}, which names no signal that a watch takes")
 end 'signalOf'
 
+// setOf is the set of signals that a row gave.
+function setOf(given FullRangeInt) returns Count
+	return try given as Count otherwise panic("InterruptWatch: the runtime gave {given}, which is no set")
+end 'setOf'
+
 // signalsOf is the signals of a set of the rows, the lowest number first.
 function signalsOf(set Count) returns Signals
 	var out = Signals.create(0)
@@ -99,6 +104,7 @@ end 'signalsOf'
 /// the process is a **pending signal of the watch** instead of the signal's default action. Ctrl-C no longer ends the program;
 /// the program reads it. `next` takes the lowest pending signal and `take` takes them all. A signal that comes again before it
 /// is taken is still one pending signal (signals coalesce, as Go's queue does), and every watch of a signal gets its own copy.
+/// None is lost: each is taken, or given by the watch's `cancel()`, or meets the action that the last cancel gave back.
 /// The watch is linear: it has no copy and no drop, and only `cancel()` ends it, so forgetting it is E3919. A service's state
 /// that holds one implements `Ends`, and its `finish` cancels it. It is an addition beyond maxon, which handles no SIGINT,
 /// SIGTERM or SIGHUP.
@@ -142,12 +148,13 @@ end 'signalsOf'
 /// alone, as Go does).
 ///
 /// **The second-Ctrl-C idiom.** On the first `interrupt`, `cancel()` the watch (the last of `interrupt`) and begin the graceful
-/// stop: a second Ctrl-C then ends the program at once through the default action.
+/// stop: a second Ctrl-C then ends the program at once through the default action, and one that came before the cancel is in what
+/// `cancel()` gives.
 ///
 /// ```
 /// var w = try InterruptWatch.watch([Signal.interrupt]) otherwise panic("interrupt is watched on every host")
 /// _ = w.next()
-/// w.cancel()
+/// if not w.cancel().isEmpty() then return 130
 /// gracefulStop()
 /// ```
 /// @category System
@@ -199,8 +206,7 @@ public type InterruptWatch is noncopyable
 
 	// takeSet takes the pending signals of the watch as a set of the rows.
 	function takeSet(mutates self) returns Count
-		let pending = __Builtins.interruptTake(word)
-		return try pending as Count otherwise panic("InterruptWatch.take: the runtime gave {pending}, which is no set")
+		return setOf(__Builtins.interruptTake(word))
 	end 'takeSet'
 
 	/// Arms the watch with `message`, whatever state it is in: the message is posted at once where a signal is pending, and
@@ -210,10 +216,16 @@ public type InterruptWatch is noncopyable
 		__Builtins.interruptRearm(word, message.registered())
 	end 'rearm'
 
-	/// Ends the watch, as Go's `Stop` does: no signal is given to it and no message posted by it after this returns, and a
-	/// message it was armed with, or posted and not started, is dropped. The last watch of a signal gives the signal its found
-	/// action back (see the type).
-	public function cancel(destructs self)
-		__Builtins.interruptCancel(word)
+	/// Ends the watch, as Go's `Stop` does, and gives the signals that came and were never taken, the lowest number first: an empty
+	/// array where there are none. No signal is given to the watch and no message posted by it after this returns, and a
+	/// message it was armed with, or posted and not started, is dropped, its signal in what this gives. The last watch of a signal
+	/// gives the signal its found action back (see the type), which a signal that comes from then on meets.
+	public function cancel(destructs self) returns Signals
+		return signalsOf(self.cancelSet())
 	end 'cancel'
+
+	// cancelSet ends the watch and gives its untaken signals as a set of the rows.
+	function cancelSet(destructs self) returns Count
+		return setOf(__Builtins.interruptCancel(word))
+	end 'cancelSet'
 end 'InterruptWatch'
