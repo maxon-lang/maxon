@@ -298,7 +298,7 @@ done
 Sending a message and discarding its reply with `_ =` is an explicit fire-and-forget.
 
 ```maxon
-service Echo drains
+service Echo has stopPolicy Drain
 	var n as Count
 
 	static function create() returns Self
@@ -329,7 +329,7 @@ sent
 Binding the reply makes it a promise in a local, so the end of `main` drops it.
 
 ```maxon
-service Echo drains
+service Echo has stopPolicy Drain
 	var n as Count
 
 	static function create() returns Self
@@ -473,7 +473,7 @@ to take each promise out, await it and end its value, and then end the empty arr
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -1032,7 +1032,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -1904,7 +1904,7 @@ ended.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -1921,7 +1921,7 @@ service Quiet drains implements Ends
 	end 'finish'
 end 'Quiet'
 
-service W drains
+service W has stopPolicy Drain
 	var n as Digit
 
 	static function create() returns Self
@@ -2342,7 +2342,7 @@ The `_` of the arm discards the promise of a coroutine that gives the owner of a
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -2400,7 +2400,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Maker drains
+service Maker has stopPolicy Drain
 	var n as Digit
 
 	static function create() returns Self
@@ -2443,7 +2443,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Maker drains
+service Maker has stopPolicy Drain
 	var n as Digit
 
 	static function create() returns Self

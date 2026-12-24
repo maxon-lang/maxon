@@ -464,19 +464,6 @@ type Parser
 		return startsTest(src, toks: toks, at: pos)
 	end 'atTestDecl'
 
-	// atServiceEnd is whether the name here is the word that declares a service's end, which stands right after the name of a
-	// `service`: anywhere else it is a name, and after a type's name it is no word the header takes.
-	function atServiceEnd() returns bool
-		return self.namesEndAt(pos) and pos > 1 and self.tokAt(table.predecessor(table.predecessor(pos))).kind == TokenKind.kw_service
-	end 'atServiceEnd'
-
-	// namesEndAt is whether the token at at is a word that says a service's end after its name.
-	function namesEndAt(at Count) returns bool
-		if at >= toks.count() or self.tokAt(at).kind != TokenKind.name then return false
-		let word = self.text(self.tokAt(at))
-		return word == ast.drainsWord or word == ast.discardsWord
-	end 'namesEndAt'
-
 	// atHasClause is whether the name here is `has` before the word of a clause.
 	function atHasClause() returns bool
 		return self.hasClauseAt(pos)
@@ -515,28 +502,13 @@ type Parser
 		panic("parser: a clause stands after no header")
 	end 'headerKeyword'
 
-	// annotatedAt is whether the line that holds the token at at stands under an `@` line.
-	function annotatedAt(at Count) returns bool
-		return self.followsAttributeLineAt(firstOfLine(toks, at: at))
-	end 'annotatedAt'
-
-	// atServiceHas, atFunctionHas and atLoopHas are whether `has` here opens the clause of the header: of a service that says
-	// no end after its name, and of a function or a parallel loop with no `@` line above it. A type and a `for` take none.
+	// atServiceHas and atLoopHas are whether `has` here opens the clause of the header. A type and a `for` take none.
 	function atServiceHas() returns bool
-		if not self.atHasClause() then return false
-		let keyword = self.headerKeyword()
-		if self.tokAt(keyword).kind != TokenKind.kw_service then return false
-		return not self.namesEndAt(table.successor(table.successor(keyword)))
+		return self.atHasClause() and self.tokAt(self.headerKeyword()).kind == TokenKind.kw_service
 	end 'atServiceHas'
 
-	function atFunctionHas() returns bool
-		return self.atHasClause() and not self.annotatedAt(self.headerKeyword())
-	end 'atFunctionHas'
-
 	function atLoopHas() returns bool
-		if not self.atHasClause() then return false
-		let keyword = self.headerKeyword()
-		return self.tokAt(keyword).kind == TokenKind.kw_parallel and not self.annotatedAt(keyword)
+		return self.atHasClause() and self.tokAt(self.headerKeyword()).kind == TokenKind.kw_parallel
 	end 'atLoopHas'
 
 	// atUnrun is whether the name here, after a function's end, is the word that opens a message's unrun body.
@@ -809,7 +781,7 @@ type Parser
 		if format.displaced.count() > 0 then panic("the formatter took comments out of a line that did not end")
 		var rule = blanks
 		blanks = BlankRule.noBlanks
-		if rule == BlankRule.noBlanks and prevKind == TokenKind.newline and self.startsFunction() and not self.followsAttributeLineAt(pos) 'function'
+		if rule == BlankRule.noBlanks and prevKind == TokenKind.newline and self.startsFunction() 'function'
 			rule = BlankRule.beforeFunction
 		end 'function' else if rule == BlankRule.noBlanks and prevKind == TokenKind.newline and format.owesBlank and self.cur().kind != TokenKind.fileEnd and (try toks.get(self.pastBlockTokens(pos)) otherwise panic("toks: index out of range")).kind != TokenKind.kw_end 'clauses'
 			rule = BlankRule.afterClauses
@@ -1145,31 +1117,8 @@ type Parser
 		while (try toks.get(first) otherwise panic("toks: index out of range")).kind == TokenKind.dedent and table.successor(first) < toks.count() 'dedents'
 			first = table.successor(first)
 		end 'dedents'
-		let k = (try toks.get(first) otherwise panic("toks: index out of range")).kind
-		let next = table.successor(first)
-		if k == TokenKind.at 'annotated'
-			// A message's attribute on a line of its own above it, '@policy T', starts the function the next line declares.
-			let third = try first + 2 otherwise panic("the tokens are too many")
-			if next >= toks.count() or toks.get(next).kind != TokenKind.name or third >= toks.count() then return false
-			// An operand joined to the word, the old `@policy(T)` before the function on its line, is refused as such
-			// (expected), not as a blank line before what is no function.
-			if toks.get(third).kind == TokenKind.lParen then return self.lineOpensBody(first)
-			var line = third
-			while line < toks.count() and toks.get(line).kind != TokenKind.newline 'attribute'
-				line = line + 1
-			end 'attribute'
-			if line >= toks.count() then return false
-			return self.declaresFunctionAt(table.successor(line))
-		end 'annotated'
 		return self.declaresFunctionAt(first)
 	end 'startsFunction'
-
-	// followsAttributeLineAt is whether the line before the one that starts at the token first is an attribute,
-	// `@word operand`, which the line it stands above follows with no blank line between.
-	function followsAttributeLineAt(first Count) returns bool
-		if first < 2 then return false
-		return self.tokAt(firstOfLine(toks, at: table.predecessor(first))).kind == TokenKind.at
-	end 'followsAttributeLineAt'
 
 	// declaresFunctionAt is whether the line that starts at the token first declares a function: its visibility, `static`
 	// or `function`, and a body, or a requirement set apart.
@@ -1266,12 +1215,6 @@ type Parser
 	function textRef(t Token) returns diag.U32
 		return ast.textRef(t.start)
 	end 'textRef'
-
-	// lowerAnnotation makes clauseWord, the word after an `@` above a function, the word of the clause that says the same.
-	// Another word keeps its `@`, so that the checker takes it for no clause's.
-	function lowerAnnotation(mutates clauseWord String) throws SyntaxError
-		clauseWord = ast.backlogPolicyWord.clone() if clauseWord == ast.policyAnnotationWord else "@{clauseWord}"
-	end 'lowerAnnotation'
 
 	function errorAt(at Count) returns borrowed diag.CompileError
 		return try errors.get(at) otherwise panic("Parser.errors: an index past the end")
@@ -1602,7 +1545,7 @@ end 'pushDecl'
 // (ast.unrunName). An unrun body anywhere else stays where it is written, and the checker refuses it there.
 function withUnrunMethods(consumes d ast.Decl) returns ast.Decl
 	match consumes d 'k'
-		typeDecl(written) then return ast.Decl.typeDecl(withUnrunBodies(withLoweredEnd(written)))
+		typeDecl(written) then return ast.Decl.typeDecl(withUnrunBodies(written))
 		funcDecl(f) then return ast.Decl.funcDecl(f)
 		constDecl(cd) then return ast.Decl.constDecl(cd)
 		enumDecl(ed) then return ast.Decl.enumDecl(ed)
@@ -1612,15 +1555,6 @@ function withUnrunMethods(consumes d ast.Decl) returns ast.Decl
 		extensionDecl(xd) then return ast.Decl.extensionDecl(xd)
 	end 'k'
 end 'withUnrunMethods'
-
-// withLoweredEnd is written with the word after a service's name said as its stop policy's clause says it.
-function withLoweredEnd(consumes written ast.TypeDecl) returns ast.TypeDecl
-	var td = written
-	if td.libraryPolicy == "" then return td
-	td.clauseWord = ast.stopPolicyWord.clone()
-	td.libraryPolicy = ast.discardStopPolicy.clone() if td.libraryPolicy == ast.discardsWord else ast.drainStopPolicy.clone()
-	return td
-end 'withLoweredEnd'
 
 function withUnrunBodies(consumes written ast.TypeDecl) returns ast.TypeDecl
 	var td = written
@@ -2047,7 +1981,7 @@ end 'noteLostCases'
 // lostMemberName is the name that the words of the member at the token at write, read no further than until, or none where
 // they write none.
 function lostMemberName(p Parser, at Count, until Count, place StubPlace) returns Option with String
-	let keyword = keywordAfterModifiers(p.toks, at: afterAttribute(p, at: at, until: until))
+	let keyword = keywordAfterModifiers(p.toks, at: at)
 	let kind = p.tokAt(keyword).kind
 	var nameAt = keyword
 	if kind == TokenKind.kw_function or kind == TokenKind.kw_let or kind == TokenKind.kw_var or kind == TokenKind.kw_typealias then nameAt = table.successor(keyword)
@@ -2276,7 +2210,7 @@ function headMayImplement(p Parser) returns bool
 end 'headMayImplement'
 
 // abandonedMembers are the tokens that start the lines of the members of the abandoned declaration at the parser's place:
-// the lines indented once under its head, but for an `end`, which closes one, and an attribute, which stands over one.
+// the lines indented once under its head, but for an `end`, which closes one.
 function abandonedMembers(p Parser) returns Offsets
 	var members = Offsets.create(0)
 	var depth = 0 as Count
@@ -2291,7 +2225,7 @@ function abandonedMembers(p Parser) returns Offsets
 		end 'shallower' else if startsLine(p.tokAt(table.predecessor(i)).kind) 'line'
 			// A declaration at the margin before any member is the next one.
 			if depth == 0 and startsDeclaration(kind) then break 'tokens'
-			if depth == 1 and kind != TokenKind.kw_end and kind != TokenKind.at and kind != TokenKind.newline then members.push(i)
+			if depth == 1 and kind != TokenKind.kw_end and kind != TokenKind.newline then members.push(i)
 		end 'line'
 	end 'tokens'
 	return members
@@ -2377,28 +2311,12 @@ function fileNestedStub(mutates tree ast.Tree, words StubWords, mutates aliases 
 end 'fileNestedStub'
 
 // declaresUnread is whether what stands at the token at may declare a name that was not read: a declaration's keyword,
-// after its attribute and modifiers, or a line that the lexer refused. Any other word starts no declaration, and a test is
-// named by no use of it.
+// after its modifiers, or a line that the lexer refused. Any other word starts no declaration, and a test is named by no use
+// of it.
 function declaresUnread(p Parser, at Count) returns bool
-	let kind = p.tokAt(keywordAfterModifiers(p.toks, at: afterAttribute(p, at: at, until: p.toks.count()))).kind
-	return kind == TokenKind.refused or (kind != TokenKind.at and startsDeclaration(kind))
+	let kind = p.tokAt(keywordAfterModifiers(p.toks, at: at)).kind
+	return kind == TokenKind.refused or startsDeclaration(kind)
 end 'declaresUnread'
-
-// afterAttribute is where the declaration or the member at the token at goes on past its attribute, which stands on the line
-// above what it applies to, read no further than until.
-function afterAttribute(p Parser, at Count, until Count) returns Count
-	if p.tokAt(at).kind != TokenKind.at then return at
-	var from = at
-	while from < until 'line'
-		// A function written on the attribute's own line is refused, but its stub still needs its modifiers and name.
-		let keyword = keywordAfterModifiers(p.toks, at: from)
-		if keyword >= until then return until
-		if p.tokAt(keyword).kind == TokenKind.kw_function then return from
-		from = keyword + 1
-		if p.tokAt(keyword).kind == TokenKind.newline then break 'line'
-	end 'line'
-	return from
-end 'afterAttribute'
 
 function keepAbandoned(mutates tree ast.Tree, mutates decls ast.DeclList, consumes stub ast.Decl)
 	tree.abandoned.push(stub.nodeID())
@@ -2462,8 +2380,7 @@ end 'writesName'
 // stubWords are the words of the declaration or the member at the token at, read no further than until, where they name what
 // a stub keeps at place (keepsName).
 function stubWords(p Parser, at Count, until Count, place StubPlace) returns Option with StubWords
-	let from = afterAttribute(p, at: at, until: until)
-	let keyword = keywordAfterModifiers(p.toks, at: from)
+	let keyword = keywordAfterModifiers(p.toks, at: at)
 	var kind = p.tokAt(keyword).kind
 	var nameAt = table.successor(keyword)
 	if kind == TokenKind.name and place != StubPlace.caseBody and nameAt < until and p.tokAt(nameAt).kind == TokenKind.lParen 'lostKeyword'
@@ -2474,12 +2391,11 @@ function stubWords(p Parser, at Count, until Count, place StubPlace) returns Opt
 	end 'lostKeyword'
 	if nameAt >= until or not writesName(p, keyword: kind, nameAt: nameAt, until: until) then return Option.none
 	var isStatic = false
-	for i in from upto keyword 'modifiers'
+	for i in at upto keyword 'modifiers'
 		if p.tokAt(i).kind == TokenKind.kw_static then isStatic = true
 	end 'modifiers'
 	if not keepsName(place, keyword: kind, isStatic: isStatic) then return Option.none
-	// The stub starts where the declaration does, past its attribute, which is where a reader of it looks for its name.
-	return Option.some(StubWords.make(kind, start: p.tokAt(from).start, name: p.text(p.tokAt(nameAt)), visibility: writtenVisibility(p, at: from, keyword: keyword), isStatic: isStatic))
+	return Option.some(StubWords.make(kind, start: p.tokAt(at).start, name: p.text(p.tokAt(nameAt)), visibility: writtenVisibility(p, at: at, keyword: keyword), isStatic: isStatic))
 end 'stubWords'
 
 // writtenVisibility is the visibility that the modifiers from the token at up to the keyword write, empty where they write none.
@@ -2527,9 +2443,9 @@ function stubDecl(mutates tree ast.Tree, words StubWords) returns ast.Decl
 	return ast.Decl.typeDecl(td)
 end 'stubDecl'
 
-// startsDeclaration is whether a token of kind starts a declaration: its annotation, its visibility or its keyword.
+// startsDeclaration is whether a token of kind starts a declaration: its visibility or its keyword.
 function startsDeclaration(kind TokenKind) returns bool
-	return kind == TokenKind.kw_function or kind == TokenKind.kw_let or kind == TokenKind.kw_type or kind == TokenKind.kw_service or kind == TokenKind.kw_enum or kind == TokenKind.kw_union or kind == TokenKind.kw_typealias or kind == TokenKind.kw_interface or kind == TokenKind.kw_extension or kind == TokenKind.kw_export or kind == TokenKind.kw_public or kind == TokenKind.at
+	return kind == TokenKind.kw_function or kind == TokenKind.kw_let or kind == TokenKind.kw_type or kind == TokenKind.kw_service or kind == TokenKind.kw_enum or kind == TokenKind.kw_union or kind == TokenKind.kw_typealias or kind == TokenKind.kw_interface or kind == TokenKind.kw_extension or kind == TokenKind.kw_export or kind == TokenKind.kw_public
 end 'startsDeclaration'
 
 // refusedMayDeclare is whether the refused line at the token at may be a declaration: it starts at the margin, or with a

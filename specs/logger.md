@@ -247,7 +247,7 @@ level=INFO msg=infoFromB
 <!-- test: a-level-change-takes-effect-on-the-next-call-of-its-logger -->
 A level change takes effect on the next call of the logger it was made on, whether `main` made it or a service did on its own logger. A logger carries its own copy of its floor, so the change reaches no other logger: the `log` `main` keeps writes from INFO after the service lowered its own.
 ```maxon
-service Tuner drains
+service Tuner has stopPolicy Drain
 	var log as Logger
 	var tuned as Integer
 
@@ -406,7 +406,7 @@ type Collect implements LogWriter
 	end 'finish'
 end 'Collect'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var log as Logger
 	var runs as Integer
 

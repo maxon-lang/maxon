@@ -602,7 +602,7 @@ end 'main'
 <!-- test: multi-line-call-service-send -->
 ```maxon
 // --- file: sub/calc.maxon
-export service Calc drains
+export service Calc has stopPolicy Drain
 	var count as Integer
 
 	export static function create() returns Self

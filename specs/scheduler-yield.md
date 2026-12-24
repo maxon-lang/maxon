@@ -86,7 +86,7 @@ yields did anything, and the case would pass with the yield removed. Checked the
 with the thousand yields taken out, this case reads `2`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-service Flag drains
+service Flag has stopPolicy Drain
 	var value as Integer
 	static function create() returns Self
 		return Self{value: 0}
@@ -158,7 +158,7 @@ spin, `7` means a thousand yields went by without it running once. The worker re
 service that `main` asks once the spin is over; with the yields taken out this case reads `7`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-service Flag drains
+service Flag has stopPolicy Drain
 	var value as Integer
 	static function create() returns Self
 		return Self{value: 0}
@@ -281,7 +281,7 @@ function textOf(read LineOrEnd) returns String
 		ended gives ""
 	end 'read'
 end 'textOf'
-service Stage drains
+service Stage has stopPolicy Drain
 	var value as Integer
 	static function create() returns Self
 		return Self{value: 0}
@@ -293,7 +293,7 @@ service Stage drains
 		return self.value
 	end 'current'
 end 'Stage'
-service Reader drains
+service Reader has stopPolicy Drain
 	var id as Integer
 	static function create() returns Self
 		return Self{id: 0}
@@ -355,7 +355,7 @@ function textOf(read LineOrEnd) returns String
 		ended gives ""
 	end 'read'
 end 'textOf'
-service Stage drains
+service Stage has stopPolicy Drain
 	var value as Integer
 	static function create() returns Self
 		return Self{value: 0}
@@ -367,7 +367,7 @@ service Stage drains
 		return self.value
 	end 'current'
 end 'Stage'
-service Reader drains
+service Reader has stopPolicy Drain
 	var id as Integer
 	static function create() returns Self
 		return Self{id: 0}
@@ -436,7 +436,7 @@ function textOf(read LineOrEnd) returns String
 		ended gives ""
 	end 'read'
 end 'textOf'
-service Stage drains
+service Stage has stopPolicy Drain
 	var value as Integer
 	static function create() returns Self
 		return Self{value: 0}
@@ -448,7 +448,7 @@ service Stage drains
 		return self.value
 	end 'current'
 end 'Stage'
-service Reader drains
+service Reader has stopPolicy Drain
 	var id as Integer
 	static function create() returns Self
 		return Self{id: 0}

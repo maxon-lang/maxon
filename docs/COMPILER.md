@@ -1302,7 +1302,10 @@ directory of the home's own corpus, the file's physical place compared with the 
 link along it and the file itself followed: a link that leads into the tier makes its file a test, a link inside the tier that
 leads out of it does not, and a network path to a file of the corpus, `\\localhost\c$\...` on Windows, is another place and so
 ordinary; only a checkout's home has a corpus, `project.homeFrom`, and a directory called `tests` anywhere else grants no
-tier), and the corpus, `maxon check <file>`, `maxon build <file>` and the language
+tier). It is compiled with the standard library (`project.getsLibrary`), as a support file of the runtime's tier is, and a
+name it writes is its own, else the runtime's declaration, else a built-in, else the library's: a test of the runtime reaches
+the library, the core included, only through the names it writes, and the runtime's own source finds nothing there
+(`resolve.findsLibrary`), so that it means in that compile what it means alone. The corpus, `maxon check <file>`, `maxon build <file>` and the language
 server's check of the open document all ask that one predicate and load it the same way (`project.discoverSingleFile`), so no
 command reports a call there as `E3152` that the corpus compiles. It is run natively, since the interpreter does not run the runtime's source, and, in a run for the host's own target and when its targets include x64-linux, a second time on the machine model by a job of its own (`name [model]`; see "The machine model"). It may
 carry `// expect-ir:` directives as well, which are held, before it runs, to the host's IR of the compile, its own functions' and
@@ -1623,7 +1626,7 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   `Array`, `String`, `Character`, `FilePath`, the integers and the floats is written in the module that declares the
   interfaces, and what a type has beside them is in its own module (the core also holds the two iterators that those
   conformances return, `ArrayIterator` and `StringIterator`, and `FilePath`'s `comparisonSpelling`, which
-  its `equals` and `hash` read). The `core` is the one module that every program reaches, and every other module of the
+  its `equals` and `hash` read). The `core` is the one module that every program but a test of the runtime reaches, and every other module of the
   library depends on it (`resolve.noteCoreDependency`), but for `_helpers`, which is the library's own: the helpers that the
   core names (`slotScan`, `ByteOrder`), whose every declaration is `export`, so no program names one. The names of the modules
   that the compiler itself looks for are constants in one place (`ast.libraryCoreModule`, `libraryMapModule`,
@@ -1847,7 +1850,8 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   its parse waits on the scans. A library module's parse
   waits for the program's parses and for the scans of every library module, and runs only when a word the program's code
   writes reaches it, closed over what those name (`reachedLibrary`, the one rule of reach, the same whether the scans read the
-  files or the index), the core being reached always (its parse waits for its own scan only), a superset of what the resolves
+  files or the index), the core being reached always by every program but a test of the runtime, which reaches it as it does
+  any module (`LibraryHeads.reachedAlways`; a core reached always is parsed as soon as it is scanned), a superset of what the resolves
   name (a known over-reach: a word is of a module whatever type the program writes it for, so `FilePath`'s member words `join`,
   `parent`, `isEmpty`, `empty`, `resolve`, `startsWith` and `separator`
   still reach the `filepath` module in a program that uses no `FilePath`). A library file that nothing reaches is no error
@@ -3334,7 +3338,7 @@ or changes a record without naming the store's layout. None of the four makes a 
     name the body reads, which the surface hides: its key holds the owner's whole source (`addNamedSummaries`), so an edit of
     a hidden declaration remakes it all the same.
 
-  Everything else shows: types, fields, cases, instance methods, extensions, interfaces, tests and annotated functions. A name in
+  Everything else shows: types, fields, cases, instance methods, extensions, interfaces, tests and functions with a `has` clause. A name in
   no shown text can still lead another module to a *member* of a type, so a static function or `let` shows under any name that is
   a requirement of an interface of the compile, a member that an extension of the compile adds (`ProjectNames.metsMember`), or
   one that the language calls by a name of its own: `init`, which a literal calls, and `create`, which a range value calls. Those

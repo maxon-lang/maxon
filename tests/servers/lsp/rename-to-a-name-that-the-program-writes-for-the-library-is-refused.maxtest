@@ -1,0 +1,101 @@
+// rename-to-a-name-that-the-program-writes-for-the-library-is-refused.maxtest — a declaration of the program takes a bare name
+// from the library's, so a rename to a name that the code within its reach writes bare for the library's would change what
+// that code means: it is refused, for the operand of a clause as for any other code.
+
+function capturingProgram() returns String
+	return String.from(b"typealias Index = int(0 to 1000)\n\ntypealias Indices = Array with Index\n\ntype Widget\n\tvar n as Index\n\n\tstatic function make() returns Self\n\t\treturn Self{n: 3}\n\tend 'make'\n\n\tfunction shout()\n\t\tprint(\"{n}\\n\")\n\tend 'shout'\n\n\tfunction quiet() returns Index\n\t\treturn n\n\tend 'quiet'\nend 'Widget'\n\nservice Jobs has stopPolicy Drain\n\tvar n as Index\n\n\tstatic function make() returns Self\n\t\treturn Self{n: 3}\n\tend 'make'\n\n\texport function put(mutates self, v Index) has backlogPolicy Latest\n\t\tn = v\n\tend 'put'\nend 'Jobs'\n\nfunction helper() returns Count\n\tlet total = Indices.create(0)\n\treturn total.count()\nend 'helper'\n\nfunction main() returns ExitCode\n\tlet w = Widget.make()\n\tw.shout()\n\tlet jobs = spawn Jobs.make()\n\ttry jobs.put(w.quiet()) otherwise ignore\n\tjobs.stop()\n\tprint(\"{helper()}\\n\")\n\treturn 0\nend 'main'\n")
+end 'capturingProgram'
+
+let CaptureWidgetLine = 4 as LspCoordinate
+
+let CaptureWidgetColumn = 5 as LspCoordinate
+
+let CaptureShoutLine = 11 as LspCoordinate
+
+let CaptureMethodColumn = 10 as LspCoordinate
+
+let CaptureHelperLine = 32 as LspCoordinate
+
+let CaptureHelperColumn = 9 as LspCoordinate
+
+let CaptureTotalLine = 33 as LspCoordinate
+
+let CaptureTotalColumn = 5 as LspCoordinate
+
+test 'a rename that would capture a name the program writes for the library is refused'
+	let source = capturingProgram()
+	try expectRenameRefusal(source, line: CaptureWidgetLine, character: CaptureWidgetColumn, name: "Drain", warning: "line 21 writes the standard library's `Drain`")
+	try expectRenameRefusal(source, line: CaptureWidgetLine, character: CaptureWidgetColumn, name: "Latest", warning: "line 28 writes the standard library's `Latest`")
+	try expectRenameRefusal(source, line: CaptureWidgetLine, character: CaptureWidgetColumn, name: "Array", warning: "line 3 writes the standard library's `Array`")
+	try expectRenameRefusal(source, line: CaptureHelperLine, character: CaptureHelperColumn, name: "print", warning: "line 13 writes the standard library's `print`")
+	try expectRenameRefusal(source, line: CaptureShoutLine, character: CaptureMethodColumn, name: "print", warning: "line 13 writes the standard library's `print`")
+end 'a rename that would capture a name the program writes for the library is refused'
+
+test 'a rename to a library name that nothing in its reach writes bare is made'
+	let source = capturingProgram()
+	// A local reaches its own function, and a member the declarations of the type that holds it.
+	let local = try renamedDocument(source, line: CaptureTotalLine, character: CaptureTotalColumn, newName: "Drain")
+	try Expect.equal(local, expected: source.replace("total", with: "Drain"), message: "a local of 'helper' reaches no 'Drain'")
+	let helper = try renamedDocument(source, line: CaptureHelperLine, character: CaptureHelperColumn, newName: "Widest")
+	try Expect.equal(helper, expected: source.replace("helper", with: "Widest"), message: "a name the library does not write here")
+	let qualified = source.replace("has stopPolicy Drain", with: "has stopPolicy stdlib.Drain")
+	let widget = try renamedDocument(qualified, line: CaptureWidgetLine, character: CaptureWidgetColumn, newName: "Drain")
+	try Expect.equal(widget, expected: qualified.replace("Widget", with: "Drain"), message: "a qualified name is not captured")
+end 'a rename to a library name that nothing in its reach writes bare is made'
+
+test 'a rename of an exported declaration is refused for a bare library name of another directory'
+	var files = harness.TreeFileArray.create(0)
+	files.push(harness.TreeFile.make("shapes/shapes.maxon", content: "export typealias Extent = int(0 to 9)\n"))
+	files.push(harness.TreeFile.make(harness.StagedProgramFileName, content: "function main() returns ExitCode\n\tlet e = 3 as shapes.Extent\n\tlet names = Array.create(0) as ByteArray\n\tprint(\"\{e\} \{names.count()\}\")\n\treturn 0\nend 'main'\n"))
+	// The same files take a name that nothing writes, so the refusal is the capture's.
+	try expectIndexedRename(files, asked: "shapes/shapes.maxon", line: 0, character: 17, old: "Extent", replacement: "Reach")
+	let texts = try renamedModules(files, asked: "shapes/shapes.maxon", line: 0, character: 17, newName: "Array")
+	for (i, file) in files.enumerated() 'files'
+		let written = try texts.get(i) otherwise panic("missing file {file.path} after refusal")
+		try Expect.equal(written, expected: file.content, message: "the capture in another directory should prevent edits in {file.path}")
+	end 'files'
+end 'a rename of an exported declaration is refused for a bare library name of another directory'
+
+// A default of an interface is found bare in every type that implements it, and a local only in its scope.
+function scopedProgram() returns String
+	return String.from(b"interface Shows\n\tfunction base() returns Count\nend 'Shows'\n\nextension Shows\n\tfunction show(text String)\n\t\tprintError(\"{self.base()} {text}\")\n\tend 'show'\n\n\tfunction low() returns Count\n\t\treturn self.base()\n\tend 'low'\nend 'Shows'\n\ntype Sheet implements Shows\n\tstatic function make() returns Self\n\t\treturn Self{}\n\tend 'make'\n\n\tfunction base() returns Count\n\t\treturn min(3 as Count, 4)\n\tend 'base'\n\n\tfunction run()\n\t\tprint(\"hello\\n\")\n\tend 'run'\nend 'Sheet'\n\nextension Sheet\n\tfunction again() returns Count\n\t\treturn max(1 as Count, 2)\n\tend 'again'\nend 'Sheet'\n\ntype Apart\n\tstatic function make() returns Self\n\t\treturn Self{}\n\tend 'make'\n\n\tfunction high() returns Count\n\t\treturn 2\n\tend 'high'\nend 'Apart'\n\nfunction after() returns Count\n\tlet early = min(3 as Count, 4)\n\tlet late = early\n\treturn late\nend 'after'\n\nunion Held\n\tone(v Count)\n\tempty\nend 'Held'\n\ntypealias Counts = Array with Count\n\nfunction scopes(held Held, xs Counts) returns Count\n\tif xs.count() > 0 'first'\n\t\tlet block = 3 as Count\n\t\tprint(\"{block}\\n\")\n\tend 'first'\n\n\tlet inside = 3 as Count\n\tlet total = max(max(inside, 2), max(xs.map(function(item Count) gives max(item, 2)).count(), min(1 as Count, 2)))\n\tprint(\"{total}\\n\")\n\n\tfor step in 0 upto min(2 as Count, 3) 'steps'\n\t\tprint(\"{step}\\n\")\n\tend 'steps'\n\n\treturn match held 'kind'\n\t\tone(inner) gives max(inner, 2)\n\t\tempty gives min(1 as Count, 2)\n\tend 'kind'\nend 'scopes'\n\nfunction main() returns ExitCode\n\tlet w = Sheet.make()\n\tw.run()\n\tw.show(\"x\")\n\tprint(\"{w.low()} {w.again()} {Apart.make().high()} {scopes(Held.empty, xs: [1, 2])} {after()}\\n\")\n\treturn 0\nend 'main'\n")
+end 'scopedProgram'
+
+test 'a rename is refused where the renamed name is found bare'
+	let source = scopedProgram()
+	try expectRenameRefusal(source, line: 5, character: 10, name: "print", warning: "line 25 writes the standard library's `print`")
+	try expectRenameRefusal(source, line: 9, character: 10, name: "min", warning: "line 21 writes the standard library's `min`")
+	try expectRenameRefusal(source, line: 9, character: 10, name: "max", warning: "line 31 writes the standard library's `max`")
+	try expectRenameRefusal(source, line: 63, character: 5, name: "max", warning: "line 65 writes the standard library's `max`")
+	try expectRenameRefusal(source, line: 63, character: 5, name: "min", warning: "line 65 writes the standard library's `min`")
+	try expectRenameRefusal(source, line: 64, character: 53, name: "max", warning: "line 65 writes the standard library's `max`")
+	try expectRenameRefusal(source, line: 72, character: 6, name: "max", warning: "line 73 writes the standard library's `max`")
+end 'a rename is refused where the renamed name is found bare'
+
+test 'a rename is made where the renamed name is found nowhere that writes the library name bare'
+	let source = scopedProgram()
+	let renamed0 = try renamedDocument(source, line: 39, character: 10, newName: "min")
+	try Expect.equal(renamed0, expected: source.replace(String.from(b"\tfunction high() returns Count"), with: String.from(b"\tfunction min() returns Count")).replace(String.from(b"\tend 'high'"), with: String.from(b"\tend 'min'")).replace(String.from(b"\tprint(\"{w.low()} {w.again()} {Apart.make().high()} {scopes(Held.empty, xs: [1, 2])} {after()}\\n\")"), with: String.from(b"\tprint(\"{w.low()} {w.again()} {Apart.make().min()} {scopes(Held.empty, xs: [1, 2])} {after()}\\n\")")), message: "'high' takes 'min'")
+	let renamed1 = try renamedDocument(source, line: 59, character: 6, newName: "min")
+	try Expect.equal(renamed1, expected: source.replace(String.from(b"\t\tlet block = 3 as Count"), with: String.from(b"\t\tlet min = 3 as Count")).replace(String.from(b"\t\tprint(\"{block}\\n\")"), with: String.from(b"\t\tprint(\"{min}\\n\")")), message: "'block' takes 'min'")
+	let renamed2 = try renamedDocument(source, line: 46, character: 5, newName: "min")
+	try Expect.equal(renamed2, expected: source.replace(String.from(b"\tlet late = early"), with: String.from(b"\tlet min = early")).replace(String.from(b"\treturn late"), with: String.from(b"\treturn min")), message: "'late' takes 'min'")
+	let renamed3 = try renamedDocument(source, line: 64, character: 53, newName: "min")
+	try Expect.equal(renamed3, expected: source.replace(String.from(b"\tlet total = max(max(inside, 2), max(xs.map(function(item Count) gives max(item, 2)).count(), min(1 as Count, 2)))"), with: String.from(b"\tlet total = max(max(inside, 2), max(xs.map(function(min Count) gives max(min, 2)).count(), min(1 as Count, 2)))")), message: "'item' takes 'min'")
+	let renamed4 = try renamedDocument(source, line: 67, character: 5, newName: "min")
+	try Expect.equal(renamed4, expected: source.replace(String.from(b"\tfor step in 0 upto min(2 as Count, 3) 'steps'"), with: String.from(b"\tfor min in 0 upto min(2 as Count, 3) 'steps'")).replace(String.from(b"\t\tprint(\"{step}\\n\")"), with: String.from(b"\t\tprint(\"{min}\\n\")")), message: "'step' takes 'min'")
+	let renamed5 = try renamedDocument(source, line: 72, character: 6, newName: "min")
+	try Expect.equal(renamed5, expected: source.replace(String.from(b"\t\tone(inner) gives max(inner, 2)"), with: String.from(b"\t\tone(min) gives max(min, 2)")), message: "'inner' takes 'min'")
+end 'a rename is made where the renamed name is found nowhere that writes the library name bare'
+
+test 'a member of a type reaches no type of the same name in another directory'
+	var files = harness.TreeFileArray.create(0)
+	files.push(harness.TreeFile.make("shapes/shapes.maxon", content: String.from(b"export type Weight\n\texport static function make() returns Self\n\t\treturn Self{}\n\tend 'make'\n\n\texport function heft() returns Count\n\t\treturn 1\n\tend 'heft'\nend 'Weight'\n\nexport interface Draws\n\tfunction ink() returns Count\nend 'Draws'\n\nexport extension Draws\n\texport function paint() returns Count\n\t\treturn self.ink()\n\tend 'paint'\nend 'Draws'\n")))
+	files.push(harness.TreeFile.make(harness.StagedProgramFileName, content: String.from(b"type Weight implements shapes.Draws\n\tstatic function make() returns Self\n\t\treturn Self{}\n\tend 'make'\n\n\texport function ink() returns Count\n\t\treturn min(3 as Count, 4)\n\tend 'ink'\nend 'Weight'\n\nfunction main() returns ExitCode\n\tprint(\"{shapes.Weight.make().heft()} {Weight.make().paint()}\")\n\treturn 0\nend 'main'\n")))
+	try expectIndexedRename(files, asked: "shapes/shapes.maxon", line: 5, character: 17, old: "heft", replacement: "min")
+	let texts = try renamedModules(files, asked: "shapes/shapes.maxon", line: 16, character: 17, newName: "min")
+	for (i, file) in files.enumerated() 'files'
+		let written = try texts.get(i) otherwise panic("missing file {file.path} after refusal")
+		try Expect.equal(written, expected: file.content, message: "an implementer of another directory finds the default bare in {file.path}")
+	end 'files'
+end 'a member of a type reaches no type of the same name in another directory'

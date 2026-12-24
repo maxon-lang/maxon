@@ -39,7 +39,7 @@ union Link
 	to(peer Echo.handle)
 end 'Link'
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var count as Tally
 	var link as Link
 
@@ -94,7 +94,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias EchoHandleArray = Array with Echo.handle
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var count as Tally
 	var receivers as EchoHandleArray
 
@@ -151,7 +151,7 @@ typealias PongHandleArray = Array with Pong.handle
 
 typealias PingHandleArray = Array with Ping.handle
 
-service Ping drains
+service Ping has stopPolicy Drain
 	var peers as PongHandleArray
 	var seen as Tally
 
@@ -179,7 +179,7 @@ service Ping drains
 	end 'total'
 end 'Ping'
 
-service Pong drains
+service Pong has stopPolicy Drain
 	var peers as PingHandleArray
 	var seen as Tally
 
@@ -242,7 +242,7 @@ interface Listener
 	function note(mutates self, by Tally)
 end 'Listener'
 
-service Hub drains implements Listener
+service Hub implements Listener has stopPolicy Drain
 	var count as Tally
 	var listeners as ListenerHandleArray
 
@@ -307,7 +307,7 @@ type Rec uses T
 	end 'create'
 end 'Rec'
 
-service Sv drains
+service Sv has stopPolicy Drain
 	var r as TallyRec
 
 	static function create() returns Self
@@ -347,7 +347,7 @@ function forward(target Echo.handle, by Tally) returns Tally
 	return by
 end 'forward'
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var count as Tally
 	var notify as Notifier
 
@@ -408,7 +408,7 @@ function nudgePing(target Ping.handle, by Tally) returns Tally
 	return by
 end 'nudgePing'
 
-service Ping drains
+service Ping has stopPolicy Drain
 	var hook as Notifier
 	var poked as Tally
 
@@ -429,7 +429,7 @@ service Ping drains
 	end 'total'
 end 'Ping'
 
-service Pong drains
+service Pong has stopPolicy Drain
 	var hook as Notifier
 	var poked as Tally
 
@@ -501,7 +501,7 @@ typealias EchoBox = Box with Echo.handle
 
 typealias TallyBox = Box with Tally
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var sink as Sink
 
 	static function create() returns Self
@@ -555,7 +555,7 @@ function forward(target Logger.handle, by Tally) returns Tally
 	return by
 end 'forward'
 
-service Logger drains
+service Logger has stopPolicy Drain
 	var total as Tally
 
 	static function create() returns Self
@@ -571,7 +571,7 @@ service Logger drains
 	end 'seen'
 end 'Logger'
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var notify as Notifier
 
 	static function create() returns Self
@@ -611,7 +611,7 @@ end 'main'
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Back drains
+service Back has stopPolicy Drain
 	var total as Tally
 
 	static function create() returns Self
@@ -623,7 +623,7 @@ service Back drains
 	end 'add'
 end 'Back'
 
-service Middle drains
+service Middle has stopPolicy Drain
 	let back as Back.handle
 
 	static function create(back Back.handle) returns Self
@@ -635,7 +635,7 @@ service Middle drains
 	end 'relay'
 end 'Middle'
 
-service Front drains
+service Front has stopPolicy Drain
 	let middle as Middle.handle
 
 	static function create(middle Middle.handle) returns Self
@@ -682,7 +682,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Oracle drains
+service Oracle has stopPolicy Drain
 	var asked as Tally
 
 	static function create() returns Self
@@ -695,7 +695,7 @@ service Oracle drains
 	end 'ask'
 end 'Oracle'
 
-service Asker drains
+service Asker has stopPolicy Drain
 	var got as Tally
 	var waiting as TallyReplyArray
 
@@ -790,7 +790,7 @@ typealias TallyGen = Gen with Tally
 
 typealias EchoWrap = Wrap with Echo.handle
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var sink as Sink
 
 	static function create() returns Self
@@ -865,7 +865,7 @@ typealias TallyGen = Gen with Tally
 
 typealias TallyWrap = Wrap with Tally
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var gen as TallyGen
 
 	static function create() returns Self

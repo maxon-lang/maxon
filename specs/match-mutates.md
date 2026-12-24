@@ -5654,7 +5654,7 @@ function grow(mutates s String)
 	s = "{s}+"
 end 'grow'
 
-service Sampler drains
+service Sampler has stopPolicy Drain
 	var keep as Tag
 	var handled as Amount
 
@@ -5662,8 +5662,7 @@ service Sampler drains
 		return Self{keep: Tag.text("a policy text that lies on the heap, x"), handled: 0}
 	end 'create'
 
-	@policy self.keep
-	export function sample(mutates self, n Amount)
+	export function sample(mutates self, n Amount) has backlogPolicy self.keep
 		self.handled = try self.handled + n otherwise 0
 	end 'sample'
 

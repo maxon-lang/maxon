@@ -531,7 +531,7 @@ typealias Grips = Array with Grip
 
 typealias Parts = Array with Part
 
-service Clerk drains
+service Clerk has stopPolicy Drain
 	var served as Tally
 
 	static function create() returns Self

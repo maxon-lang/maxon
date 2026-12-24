@@ -1605,7 +1605,7 @@ A function's 'requires' clause is not a conjunction of comparisons of its intege
 
 ### E3976 — `requiresUnproven`
 
-A call of a function that states a precondition with 'requires', or a case of a service's message union whose message inherits one from a requirement it meets, does not prove a comparison of it from what the range analysis knows of the arguments where the call or the case is made. Establish it there, with an 'if' that tests it or a 'requires' of the calling function. A test is called by no code, so a comparison of its own 'requires' clause that its constants do not satisfy is refused where it is written: change the clause or remove it.
+A call of a function that states a precondition with 'requires', or a case of a service's message union whose message inherits one from a requirement it meets, does not prove a comparison of it from what the range analysis knows of the arguments where the call or the case is made. Establish it there, with an 'if' that tests it or a 'requires' of the calling function. A test, the program's 'main', and each target or task of a project file are started with no written call, so a comparison of their own 'requires' clause that its constants do not satisfy is refused where it is written: change the clause or remove it.
 
 ### E3977 — `requiresRestated`
 

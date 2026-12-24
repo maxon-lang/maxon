@@ -576,7 +576,7 @@ end 'Failure'
 
 typealias Integer = int(i64.min to i64.max)
 
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self

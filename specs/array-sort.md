@@ -1169,7 +1169,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias IntArray = Array with Integer
 
-service Tally drains
+service Tally has stopPolicy Drain
 	var calls as Integer
 
 	static function create() returns Self
@@ -1251,7 +1251,7 @@ let ComparesPerItemBound = 64
 
 let RunBreakerStride = 8
 
-service Adversary drains
+service Adversary has stopPolicy Drain
 	var values as IntArray
 	var solid as Integer
 	var candidate as Integer
@@ -1364,7 +1364,7 @@ let ComparesPerItemBound = 96
 
 let RunBreakerStride = 8
 
-service Adversary drains
+service Adversary has stopPolicy Drain
 	var values as IntArray
 	var solid as Integer
 	var candidate as Integer

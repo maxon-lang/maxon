@@ -1,0 +1,93 @@
+// A generic `Discard` service sends itself a value that only a destructor the message's `where` asks for can end, and asks for
+// its end behind the send: the stop drops it, and its unrun body ends the value at the instance that a generic function spawned.
+//> unrun door 1
+//> door 2
+//> main: end
+typealias Ids = int(0 to 1000)
+
+interface Closing requires service
+	function shut(destructs self)
+end 'Closing'
+
+type Door implements Closing
+	let id as Ids
+
+	static function make(id Ids) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function shut(destructs self)
+		print("door {self.id}\n")
+	end 'shut'
+end 'Door'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Keep uses T has stopPolicy Discard
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function fill(consumes crate Crate with T) returns bool where T implements Closing
+		try self.handle.take(crate) otherwise (e) 'x'
+			match consumes e 'w'
+				serviceStopped(back) then back.open().shut()
+				cancelled(back) then back.open().shut()
+			end 'w'
+		end 'x'
+		self.handle.requestStop()
+		return true
+	end 'fill' unrun 'unfilled'
+		var item = crate.open()
+		item.shut()
+	end 'unfilled'
+
+	export function take(consumes crate Crate with T) where T implements Closing
+		var item = crate.open()
+		item.shut()
+	end 'take' unrun 'd'
+		print("unrun ")
+		var item = crate.open()
+		item.shut()
+	end 'd'
+end 'Keep'
+
+function drive(consumes tag Tag with T, consumes a T, consumes b T) uses T where T implements Closing
+	let k = spawn Keep.create(tag)
+	let filled = try k.fill(Crate.make(a)) otherwise (e) 'x'
+		match consumes e 'w'
+			serviceStopped(back) then back.open().shut()
+			cancelled(back) then back.open().shut()
+		end 'w'
+		panic("a running service takes the send")
+	end 'x'
+	_ = try await filled otherwise panic("the message that runs as its service stops answers")
+	k.stop()
+	b.shut()
+end 'drive'
+
+typealias DoorTag = Tag with Door
+
+function main() returns ExitCode
+	drive(DoorTag.make(), a: Door.make(1), b: Door.make(2))
+	print("main: end\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

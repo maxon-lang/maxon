@@ -419,7 +419,7 @@ move the column this case reads.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Adder drains
+service Adder has stopPolicy Drain
 	var total as Integer
 
 	static function create() returns Self
@@ -524,7 +524,7 @@ typealias Byte = int(0 to u8.max)
 
 typealias Bytes = Array with Byte
 
-service Churn drains
+service Churn has stopPolicy Drain
 	var rounds as Integer
 
 	static function create() returns Self
@@ -646,7 +646,7 @@ typealias Byte = int(0 to u8.max)
 
 typealias Bytes = Array with Byte
 
-service Idle drains
+service Idle has stopPolicy Drain
 	var calls as Integer
 
 	static function create() returns Self
@@ -718,7 +718,7 @@ typealias Byte = int(0 to u8.max)
 
 typealias Bytes = Array with Byte
 
-service Churn drains
+service Churn has stopPolicy Drain
 	var rounds as Integer
 
 	static function create() returns Self

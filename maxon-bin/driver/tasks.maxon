@@ -870,7 +870,7 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, reader Strin
 	var view as ast.Project
 	var ms = lendTask(c, work: work, stage: Stage.parse, lent: ast.Lent.source, known: known, reader: reader, view: view)
 	let ofLibrary = c.laterOf(m)
-	if ofLibrary and not c.heads.coreModule().holds(m) and not reachedByProgram(c, known: known, m: m) 'unreached'
+	if ofLibrary and not c.heads.reachedAlways().holds(m) and not reachedByProgram(c, known: known, m: m) 'unreached'
 		work.texts = project.SourceFileList.create(0)
 		return giveTask(work, ms: ms, stage: Stage.parse)
 	end 'unreached'
@@ -892,7 +892,8 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, reader Strin
 	if c.options.measuresCompile() then work.lines = sourceLines(ms.parsed.tree.text)
 	let ofProgram = not view.moduleAt(m).tier.isLibrary and not view.moduleAt(m).tier.isRuntime
 	if ofProgram and not c.options.defines.isEmpty() then work.claims = bindDefines(c.options.defines, parsed: ms.parsed, path: ms.source.path)
-	if not ofLibrary and c.hasLibrary() 'program'
+	// The runtime's own source finds no name in the library (resolve.findsLibrary), so what it writes reaches none of it.
+	if not ofLibrary and not view.moduleAt(m).tier.isRuntimeSource() and c.hasLibrary() 'program'
 		work.words = programWords(ms.parsed.tree, decls: ms.parsed.decls, library: libraryWords(c, known: known), everyTarget: c.options.everyTarget)
 	end 'program'
 	if makesSurface(c, tree: ms.parsed.tree) and not view.moduleAt(m).tier.isRuntime then work.draft = ast.SurfaceDraft.of(ms.parsed, resolves: true)
@@ -952,9 +953,9 @@ function scanTask(c Compile, mutates work ModuleWork, m Count, memory project.So
 end 'scanTask'
 
 // reachedByProgram is whether the program reaches library module m: the words of the program's modules, whose parses the parse
-// of m waited on, with PostedMessage where they post and spawn (postedWritten), reach the library's core, each library module
-// one of whose words they are, and what those may name, as the scans of the modules, which the parse of m waited on too, found
-// them (reachedLibrary).
+// of m waited on, with PostedMessage where they post and spawn (postedWritten), reach each library module one of whose words
+// they are, and what those may name, as the scans of the modules, which the parse of m waited on too, found them
+// (reachedLibrary).
 function reachedByProgram(c Compile, known Known, m Count) returns bool
 	var written = scannedWords(c, known: known, ofLibrary: false)
 	postedWritten(written)
@@ -962,16 +963,16 @@ function reachedByProgram(c Compile, known Known, m Count) returns bool
 	return try reached.get(c.compiled.slotOf(m)) otherwise panic("driver: a library module past the compile's")
 end 'reachedByProgram'
 
-// reachedLibrary are, by slot, the library modules that a program whose text writes the words written reaches: the core, which
-// is reached always, as is a module that was not scanned, each module that the kept check read, each module one of whose
-// words the program writes, and what those may name, to the end. This is the one rule of what a program reaches of the
-// library, whether the scans read the files or the cache's index.
+// reachedLibrary are, by slot, the library modules that a program whose text writes the words written reaches: the one reached
+// whatever it writes (project.LibraryHeads.reachedAlways), as is a module that was not scanned, each module that the kept check
+// read, each module one of whose words the program writes, and what those may name, to the end. This is the one rule of what
+// a program reaches of the library, whether the scans read the files or the cache's index.
 function reachedLibrary(c Compile, known Known, written WordSet) returns Placed
 	var reached = Placed.create(0)
 	for _ in 0 upto known.count() 'none'
 		reached.push(false)
 	end 'none'
-	match c.heads.coreModule() 'core'
+	match c.heads.reachedAlways() 'core'
 		some(core) then try reached.set(c.compiled.slotOf(core), value: true) otherwise panic("driver: the core is no module of the compile")
 		none then break
 	end 'core'

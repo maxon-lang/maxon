@@ -432,7 +432,7 @@ typealias ReplyPromise = Promise with Integer
 
 typealias ReplyPromiseArray = Array with ReplyPromise
 
-service Slow drains
+service Slow has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -445,7 +445,7 @@ service Slow drains
 	end 'value'
 end 'Slow'
 
-service Quick drains
+service Quick has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -721,7 +721,7 @@ let rounds = 300
 
 let services = 4
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var served as Integer
 
 	static function create() returns Self
@@ -796,7 +796,7 @@ let rounds = 300
 
 let services = 4
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var served as Integer
 
 	static function create() returns Self
@@ -886,7 +886,7 @@ let slotStride = 7
 
 let roundStride = 5
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var served as Integer
 
 	static function create() returns Self
@@ -970,7 +970,7 @@ let slotStride = 7
 
 let roundStride = 5
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var served as Integer
 
 	static function create() returns Self

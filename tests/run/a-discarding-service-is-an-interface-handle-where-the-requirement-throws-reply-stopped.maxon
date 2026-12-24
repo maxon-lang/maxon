@@ -1,0 +1,61 @@
+// A requirement that throws the library's ReplyStopped has the case serviceStopped, so a `Discard` service meets it through
+// an interface handle: a reply it answers arrives, and a deferred one that it holds as it stops fails serviceStopped.
+//> 4
+//> serviceStopped
+typealias Ids = int(0 to 1000)
+
+typealias Held = Array with Reply with Ids
+
+interface Asked
+	function q(mutates self) returns Ids throws ReplyStopped
+end 'Asked'
+
+service Answering implements Asked has stopPolicy Discard
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function q(mutates self) returns Ids throws ReplyStopped
+		return 4
+	end 'q'
+end 'Answering'
+
+service Holding implements Asked has stopPolicy Discard
+	var held as Held
+
+	static function create() returns Self
+		return Self{held: Held.create(0)}
+	end 'create'
+
+	export function q(mutates self) returns Ids throws ReplyStopped
+		let l = reply.later()
+		self.held.push(l)
+		return
+	end 'q'
+end 'Holding'
+
+function ask(h Asked.handle) returns String
+	let reply = try h.q() otherwise return "refused"
+	let answer = try await reply otherwise (e) 'failed'
+		return "{e.name}"
+	end 'failed'
+	return "{answer}"
+end 'ask'
+
+function asked(consumes h Asked.handle)
+	print("{ask(h)}\n")
+end 'asked'
+
+function main() returns ExitCode
+	let answering = spawn Answering.create()
+	print("{ask(answering.handle as Asked.handle)}\n")
+	answering.stop()
+	let holding = spawn Holding.create()
+	let waiting = async asked(holding.handle as Asked.handle)
+	sleep(20)
+	holding.stop()
+	await waiting
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

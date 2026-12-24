@@ -449,7 +449,7 @@ one that follows the wait, and the wait answers 0. wasm32-wasi has no green thre
 ```maxon
 typealias Greetings = int(0 to 1000)
 
-service Greeter drains
+service Greeter has stopPolicy Drain
 	var greeted as Greetings
 
 	static function create() returns Self
@@ -541,7 +541,7 @@ let releaseName = "cpu-parallel-pin-release"
 
 let releasePollMs = 1
 
-service Holder drains
+service Holder has stopPolicy Drain
 	let release as SharedSegment
 	var held as Count
 

@@ -694,7 +694,7 @@ bare failed
 <!-- test: one-arm-a-call-that-gives-a-promise-and-one-a-send -->
 A branch may be anything an `await` takes: a call that gives a promise, a send, an `async` call.
 ```maxon
-service Counter drains
+service Counter has stopPolicy Drain
 	var n as Count
 
 	static function create() returns Self

@@ -1244,7 +1244,7 @@ type Word
 	end 'create'
 end 'Word'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	let word as Word
 
 	static function create() returns Self

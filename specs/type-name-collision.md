@@ -3505,7 +3505,7 @@ typealias Fault = int(0 to 10)
 
 typealias Integer = int(i64.min to i64.max)
 
-export service Calc drains
+export service Calc has stopPolicy Drain
 	var count as Integer
 	var seen as Fault
 
@@ -3548,7 +3548,7 @@ end 'Fault'
 // --- file: calc/calc.maxon
 export typealias Count = int(i64.min to i64.max)
 
-export service Calc drains
+export service Calc has stopPolicy Drain
 	var count as Count
 
 	export static function create() returns Self
@@ -3604,7 +3604,7 @@ end 'Fault'
 // --- file: calc/calc.maxon
 export typealias Count = int(i64.min to i64.max)
 
-export service Calc drains
+export service Calc has stopPolicy Drain
 	var count as Count
 
 	export static function create() returns Self
@@ -3642,7 +3642,7 @@ end 'Fault'
 // --- file: calc/calc.maxon
 export typealias Count = int(i64.min to i64.max)
 
-export service Calc drains
+export service Calc has stopPolicy Drain
 	var count as Count
 
 	export static function create() returns Self
@@ -4246,7 +4246,7 @@ enum MathError implements Error
 	end 'code'
 end 'MathError'
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self

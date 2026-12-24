@@ -339,15 +339,14 @@ end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-service OrderCell drains
+service OrderCell has stopPolicy Drain
 	var order as Integer
 
 	static function create() returns OrderCell
 		return OrderCell{order: 0}
 	end 'create'
 
-	@policy Keep
-	export function record(mutates self, digit Integer)
+	export function record(mutates self, digit Integer) has backlogPolicy Keep
 		self.order = try self.order * 4 + digit otherwise panic("out of range")
 	end 'record'
 
@@ -459,15 +458,14 @@ end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-service OrderCell drains
+service OrderCell has stopPolicy Drain
 	var order as Integer
 
 	static function create() returns OrderCell
 		return OrderCell{order: 0}
 	end 'create'
 
-	@policy Keep
-	export function record(mutates self, digit Integer)
+	export function record(mutates self, digit Integer) has backlogPolicy Keep
 		self.order = try self.order * 10 + digit otherwise panic("out of range")
 	end 'record'
 
@@ -537,15 +535,14 @@ end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-service OrderCell drains
+service OrderCell has stopPolicy Drain
 	var order as Integer
 
 	static function create() returns OrderCell
 		return OrderCell{order: 0}
 	end 'create'
 
-	@policy Keep
-	export function record(mutates self, digit Integer)
+	export function record(mutates self, digit Integer) has backlogPolicy Keep
 		self.order = try self.order * 10 + digit otherwise panic("out of range")
 	end 'record'
 
@@ -839,15 +836,14 @@ end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-service DoneCell drains
+service DoneCell has stopPolicy Drain
 	var done as Integer
 
 	static function create() returns DoneCell
 		return DoneCell{done: 0}
 	end 'create'
 
-	@policy Keep
-	export function tally(mutates self)
+	export function tally(mutates self) has backlogPolicy Keep
 		self.done = try self.done + 1 otherwise panic("out of range")
 	end 'tally'
 
@@ -1016,15 +1012,14 @@ end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-service DoneCell drains
+service DoneCell has stopPolicy Drain
 	var done as Integer
 
 	static function create() returns DoneCell
 		return DoneCell{done: 0}
 	end 'create'
 
-	@policy Keep
-	export function tally(mutates self)
+	export function tally(mutates self) has backlogPolicy Keep
 		self.done = try self.done + 1 otherwise panic("out of range")
 	end 'tally'
 

@@ -2194,15 +2194,14 @@ let ReleaseSection = "maxon-spec-http-server-release"
 
 let Released = 1 as SegmentWord
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var entered as bool
 
 	static function create() returns Gate
 		return Gate{entered: false}
 	end 'create'
 
-	@policy Keep
-	export function enter(mutates self)
+	export function enter(mutates self) has backlogPolicy Keep
 		self.entered = true
 	end 'enter'
 
@@ -2274,15 +2273,14 @@ quick answered beside the loop: true, spin answered once released: true
 <!-- test: http-server.connections-share-state-through-a-service-the-handler-holds -->
 <!-- procs: 1 -->
 ```maxon
-service Tally drains
+service Tally has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Tally
 		return Tally{seen: 0}
 	end 'create'
 
-	@policy Keep
-	export function record(mutates self) returns Count
+	export function record(mutates self) returns Count has backlogPolicy Keep
 		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return self.seen
 	end 'record'

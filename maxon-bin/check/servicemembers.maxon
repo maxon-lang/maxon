@@ -270,6 +270,8 @@ union NameRefusal
 	// writes a policy that was refused.
 	builtinAnswers(why String, error ast.BuiltinSendError, mayFix bool)
 	unanswered(why String)
+	// unsettled is a name whose answer turns on a clause that was refused, so it is a consequence of that refusal.
+	unsettled(why String)
 end 'NameRefusal'
 
 // refuseMemberName refuses name, a member of a message that no type answers to, with the reason.
@@ -279,12 +281,13 @@ function refuseMemberName(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		owner or
 		request gives panic("check: '{member.word()}' named after a message")
 		sendError gives unknownSendError(c, p: p, ms: ms, nt: name.nt, message: name.site.message)
-		awaitError gives NameRefusal.unanswered(unknownAwaitError(p, ms: ms, nt: name.nt, message: name.site.message))
+		awaitError gives unknownAwaitError(p, ms: ms, nt: name.nt, message: name.site.message)
 	end 'member'
 	let head = "Unknown type '{name.site.written}':"
 	match consumes refusal 'refusal'
 		builtinAnswers(why, error, mayFix) then refuseForSendError(c, ms: ms, site: name.site, why: "{head} {why}", error: error, mayFix: mayFix, errs: errs)
 		unanswered(why) then checkFail(c.modID, off: name.site.off, code: diag.errUnknownType, msg: "{head} {why}", errs: errs)
+		unsettled(why) then diag.pushConsequence(errs, code: diag.errUnknownType, message: "{head} {why}", module: c.modID, offset: name.site.off)
 	end 'refusal'
 end 'refuseMemberName'
 
@@ -373,29 +376,32 @@ end 'noErrorOfItsOwn'
 // unknownAwaitError says why the message of the service or interface nt named so has no error of its await to name: an await
 // through an interface's handle fails with what its requirement throws, the service has no such message, the message has no
 // reply, its await fails with what its handler throws alone, or its error was refused where it is declared.
-function unknownAwaitError(p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns String
+function unknownAwaitError(p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns NameRefusal
 	let owner = nameOfType(p, ms: ms, t: nt)
-	if not ast.typeEntry(ms.types, reads: p.types, t: nt).isService then return "an await through '{owner}.{ast.serviceHandleMember}' fails with what the requirement '{owner}.{message}' throws, and the compiler makes no error of its own for it: name what the requirement throws"
+	if not ast.typeEntry(ms.types, reads: p.types, t: nt).isService then return NameRefusal.unanswered("an await through '{owner}.{ast.serviceHandleMember}' fails with what the requirement '{owner}.{message}' throws, and the compiler makes no error of its own for it: name what the requirement throws")
 	match consumes messageRefusal(p, ms: ms, nt: nt, message: message) 'message'
-		some(why) then return why
+		some(why) then return NameRefusal.unanswered(why)
 		none then break
 	end 'message'
 	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: methodNamed(p, ms: ms, t: nt, name: message))
 	let thrown = ast.replyErrorOf(f)
 	match awaitFailureOf(p, ms: ms, nt: nt, f: f) 'failure'
-		noReply then return "'{owner}.{message}' has no reply, so nothing awaits it"
+		noReply then return NameRefusal.unanswered("'{owner}.{message}' has no reply, so nothing awaits it")
+		unsettled then return NameRefusal.unsettled("what the await of '{owner}.{message}' fails with is unknown: a clause was refused where it is declared")
 		handlerAlone then break
-		more(_, _) then return "the error of the await of '{owner}.{message}' was refused where it is declared"
+		more(_, _) then return NameRefusal.unanswered("the error of the await of '{owner}.{message}' was refused where it is declared")
 	end 'failure'
 	let alone = "neither the policy of '{owner}.{message}' sheds it nor may a stop of '{owner}' drop it, so its await"
-	if thrown == ast.noType then return "{alone} cannot fail, since its handler throws nothing"
-	return "{alone} fails with what its handler throws: write 'throws {sourceOfType(p, ms: ms, t: thrown)}'"
+	if thrown == ast.noType then return NameRefusal.unanswered("{alone} cannot fail, since its handler throws nothing")
+	return NameRefusal.unanswered("{alone} fails with what its handler throws: write 'throws {sourceOfType(p, ms: ms, t: thrown)}'")
 end 'unknownAwaitError'
 
 // AwaitFailure is what the await of the reply of a message may fail with (docs/SUBSET.md, "Stops").
 union AwaitFailure
 	// noReply is a message with no reply, which nothing awaits.
 	noReply
+	// unsettled is a reply a clause of which was refused (ast.awaitUnsettled), so that no error is made for its await.
+	unsettled
 	// handlerAlone is a reply that fails with what its handler throws alone.
 	handlerAlone
 	// more is a reply that fails with busy too where busy says so, since its policy sheds it, and with serviceStopped where stops
@@ -405,6 +411,7 @@ end 'AwaitFailure'
 
 function awaitFailureOf(p ast.Project, ms ast.ModuleState, nt ast.TypeID, f ast.FuncEntry) returns AwaitFailure
 	if not ast.hasReply(f, voidTy: p.builtins.voidTy) then return AwaitFailure.noReply
+	if ast.awaitUnsettled(ms.types, reads: p.types, f: f, nt: nt) then return AwaitFailure.unsettled
 	let busy = f.shedPolicy != ast.noShedPolicy
 	let stops = ast.declaredDiscards(ms.types, reads: p.types, nt: nt)
 	if not (busy or stops) then return AwaitFailure.handlerAlone
@@ -515,6 +522,8 @@ function refuseUnmade(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		end 'other'
 		// One marked refused is of a message whose growth is refused at its parameter (refuseGrowingTypes).
 		if ast.typeEntry(ms.types, reads: p.types, t: pending.ty).cases.count() != 0 or ast.typeEntry(ms.types, reads: p.types, t: pending.ty).refused then continue 'pending'
+		// The name was written and no case answers to it, so what a use of it lacks follows from that refusal.
+		ms.types.openEntry(pending.ty).refused = true
 		for name in pending.names 'names'
 			refuseMemberName(c, p: p, ms: ms, name: name, member: member, errs: errs)
 		end 'names'

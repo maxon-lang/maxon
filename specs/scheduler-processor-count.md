@@ -227,7 +227,7 @@ services then run on.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var done as Tally
 
 	static function create() returns Self

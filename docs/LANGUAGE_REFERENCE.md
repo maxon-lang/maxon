@@ -4017,8 +4017,8 @@ end 'main'
   `requires` clause of the calling function, proves it. A call with no call syntax is held the same way: a comparison's
   `equals` or `compare`, an interpolation's `toString`, `Type from` a literal, a `for`'s iteration calls, and a case of
   a service's message union.
-- A test may state clauses too. No code calls a test, so each comparison of them has to hold of constants alone, and one
-  that does not is **E3976** at the comparison.
+- A test, `main`, and each target or task of a project file may state clauses too. Each is started with no written call,
+  so every comparison of them has to hold of constants alone, and one that does not is **E3976** at the comparison.
 - A method that meets a requirement of an interface has exactly the requirement's preconditions and states none itself,
   so a call through the interface proves what the method's body relies on; a method that meets several requirements needs
   the same clauses on each (**E3977**).

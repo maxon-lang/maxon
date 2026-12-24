@@ -245,7 +245,7 @@ typealias Word = bits(64)
 
 typealias Cells = FixedArray with Word
 
-service Settings drains
+service Settings has stopPolicy Drain
 	var cells as Cells
 
 	static function create(count ElementIndex) returns Self
@@ -300,7 +300,7 @@ typealias Word = bits(64)
 
 typealias Cells = FixedArray with Word
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var cells as Cells
 
 	static function create() returns Self
@@ -976,7 +976,7 @@ type Holder
 	end 'around'
 end 'Holder'
 
-service Reader drains
+service Reader has stopPolicy Drain
 	var reads as Word
 
 	static function create() returns Self
@@ -1243,7 +1243,7 @@ typealias Word = bits(64)
 
 typealias Planes = FixedArray with 4 Word
 
-service Settings drains
+service Settings has stopPolicy Drain
 	var planes as Planes
 
 	static function create() returns Self

@@ -44,7 +44,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Plotter drains
+service Plotter has stopPolicy Drain
 	var total as Integer
 
 	static function create() returns Self
@@ -90,7 +90,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Plotter drains
+service Plotter has stopPolicy Drain
 	var pt as Point
 
 	static function create() returns Self
@@ -125,7 +125,7 @@ union Outcome
 	missing
 end 'Outcome'
 
-service Finder drains
+service Finder has stopPolicy Drain
 	var calls as Integer
 
 	static function create() returns Self
@@ -174,7 +174,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Plotter drains
+service Plotter has stopPolicy Drain
 	var total as Integer
 
 	static function create() returns Self
@@ -224,7 +224,7 @@ type Square implements Shape
 	end 'area'
 end 'Square'
 
-service Painter drains
+service Painter has stopPolicy Drain
 	var painted as Integer
 
 	static function create() returns Self
@@ -264,7 +264,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Plotter drains
+service Plotter has stopPolicy Drain
 	var total as Integer
 
 	static function create(consumes origin Point) returns Self
@@ -305,7 +305,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Plotter drains
+service Plotter has stopPolicy Drain
 	var total as Integer
 
 	static function create(origin frozen with Point) returns Self
@@ -363,7 +363,7 @@ union Outcome
 	missing
 end 'Outcome'
 
-service Finder drains
+service Finder has stopPolicy Drain
 	var weight as Integer
 
 	static function create(consumes first Outcome) returns Self
@@ -435,7 +435,7 @@ enum Mode
 	slow
 end 'Mode'
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var calls as Integer
 
 	static function create(start Integer, label String, mode Mode) returns Self
@@ -472,7 +472,7 @@ service Echo drains
 	end 'read'
 end 'Echo'
 
-service Relay drains
+service Relay has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -523,7 +523,7 @@ type Token is noncopyable
 	end 'create'
 end 'Token'
 
-service Vault drains
+service Vault has stopPolicy Drain
 	var held as Integer
 
 	static function create() returns Self
@@ -562,7 +562,7 @@ A `TcpListener` and a `TcpClient` each own an OS socket, so each is `unique`: th
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Acceptor drains implements Ends
+service Acceptor implements Ends has stopPolicy Drain
 	var listener as TcpListener
 	var accepted as Tally
 
@@ -650,7 +650,7 @@ type Door
 	end 'close'
 end 'Door'
 
-service Gatehouse drains
+service Gatehouse has stopPolicy Drain
 	var visits as NetworkPort
 
 	static function create() returns Self
@@ -705,7 +705,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -750,7 +750,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -806,7 +806,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var pending as IntPromiseArray
 
 	static function create() returns Self
@@ -842,7 +842,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 	var count as Integer
 
@@ -904,7 +904,7 @@ type Triangle implements Shape
 	end 'sides'
 end 'Triangle'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var last as Shape
 
 	static function create(consumes first Shape) returns Self
@@ -950,7 +950,7 @@ type Chunk
 	end 'create'
 end 'Chunk'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var total as Integer
 
 	static function create() returns Self
@@ -993,7 +993,7 @@ A message parameter spells its number type with a typealias. The refused declara
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -1031,7 +1031,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Plotter drains
+service Plotter has stopPolicy Drain
 	var total as Integer
 
 	static function create() returns Self
@@ -1083,7 +1083,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Plotter drains
+service Plotter has stopPolicy Drain
 	var total as Integer
 
 	static function create() returns Self
@@ -1129,7 +1129,7 @@ interface Greeter
 	function greet(mutates self, point Point) returns Count
 end 'Greeter'
 
-service Polite drains implements Greeter
+service Polite implements Greeter has stopPolicy Drain
 	var calls as Count
 
 	static function create() returns Self
@@ -1157,7 +1157,7 @@ end 'main'
 <!-- test: error.distinguishes-the-messages-of-two-services-with-the-same-name -->
 ```maxon
 // --- file: remote/desk.maxon
-export service Desk drains
+export service Desk has stopPolicy Drain
 	var n as Count
 
 	export static function create() returns Self
@@ -1170,7 +1170,7 @@ export service Desk drains
 end 'Desk'
 
 // --- file: main.maxon
-service Desk drains
+service Desk has stopPolicy Drain
 	var n as Count
 
 	static function create() returns Self

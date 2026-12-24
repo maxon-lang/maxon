@@ -186,7 +186,7 @@ typealias ReplyPromise = Promise with Integer
 
 typealias ReplyPromiseArray = Array with ReplyPromise
 
-service Marker drains
+service Marker has stopPolicy Drain
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -247,7 +247,7 @@ typealias Integer = int(i64.min to i64.max)
 typealias DoneReply = Reply with bool
 typealias DoneReplyArray = Array with DoneReply
 let totalBounces = 30000000
-service Ping drains
+service Ping has stopPolicy Drain
 	var seen as Integer
 	var stopped as bool
 	var done as bool
@@ -281,7 +281,7 @@ service Ping drains
 		return
 	end 'whenDone'
 end 'Ping'
-service Pong drains
+service Pong has stopPolicy Drain
 	var seen as Integer
 	static function create() returns Self
 		return Self{seen: 0}
@@ -293,7 +293,7 @@ service Pong drains
 		end 'bounce'
 	end 'hit'
 end 'Pong'
-service Bystander drains
+service Bystander has stopPolicy Drain
 	var poked as Integer
 	static function create() returns Self
 		return Self{poked: 0}
@@ -715,7 +715,7 @@ function spinner(steps Integer) returns Integer
 	return acc
 end 'spinner'
 
-service Hub drains
+service Hub has stopPolicy Drain
 	var pokes as Integer
 
 	static function create() returns Self
@@ -790,7 +790,7 @@ function spinner(steps Integer) returns Integer
 	return acc
 end 'spinner'
 
-service Hub drains
+service Hub has stopPolicy Drain
 	var pokes as Integer
 
 	static function create() returns Self
@@ -868,7 +868,7 @@ that made. The program then stops at the reply that never comes.
 ```maxon
 typealias SinkHandleArray = Array with Sink.owner
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -964,7 +964,7 @@ single publish per round would, and 6,000 remains a floor rather than a number t
 service free to migrate between Ps splits its wakes across several rings and each one advances more slowly,
 which is the one change that could put 6,000 rounds back under the threshold.
 ```maxon
-service Step drains
+service Step has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -1058,7 +1058,7 @@ let fairnessInterval = 61
 
 // The 301st service, and the only shared sequence in the program. A send is an ENQUEUE, so the order these
 // arrive in is the order the leaves ran — with no word two green threads both step.
-service Tally drains
+service Tally has stopPolicy Drain
 	var n as Integer
 	var wanted as Integer
 	var waiting as IntegerReplyArray
@@ -1099,7 +1099,7 @@ service Tally drains
 	end 'slicesWaited'
 end 'Tally'
 
-service Leaf drains
+service Leaf has stopPolicy Drain
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -1186,7 +1186,7 @@ guards is the yielder's publication to the global queue when its strand has no o
 (`greenYield` and `queueGlobal`).
 
 ⚠ **EACH SPAWNEE IS STOPPED BEFORE IT HAS RUN, AND THAT IS THE POINT AT WHICH IT IS STILL QUEUED.**
-A stop in a service's code waits for nothing, and a service that `drains` runs what is already queued — so the
+A stop in a service's code waits for nothing, and a `Drain` service runs what is already queued — so the
 message survives and the service still runs it once.
 
 ⛔⛔ **THE POSITIONS COME OFF A COLLECTOR'S MAILBOX AND NOT OFF A MODULE-LEVEL `var`, WHICH
@@ -1217,7 +1217,7 @@ let latestId = 2
 let yielderId = 3
 
 // The only shared sequence in the program — see the note above.
-service Tally drains
+service Tally has stopPolicy Drain
 	var n as Integer
 	var kickedPos as Integer
 	var latestPos as Integer
@@ -1268,7 +1268,7 @@ service Tally drains
 	end 'yielderPosition'
 end 'Tally'
 
-service Spawnee drains
+service Spawnee has stopPolicy Drain
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -1287,7 +1287,7 @@ function launch(sink Tally.handle, id Integer)
 	child.stop()
 end 'launch'
 
-service Spawner drains
+service Spawner has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -1300,7 +1300,7 @@ service Spawner drains
 	end 'go'
 end 'Spawner'
 
-service Yielder drains
+service Yielder has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -1359,7 +1359,7 @@ and nothing else can produce one.
 ```maxon
 typealias WorkHandleArray = Array with Work.owner
 
-service Work drains
+service Work has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self

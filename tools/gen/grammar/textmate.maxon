@@ -25,20 +25,10 @@ end 'KeywordRowKind'
 // The conditions of a contextual word's neighbours that are not tokens of Maxon.g4, each the only word of its cell.
 let lineStartCondition = "lineStart"
 
-// The word follows `service` and the name it declares.
-let serviceNameCondition = "serviceName"
-
-// declaredServiceRegex matches `service` and the name it declares, each captured, since the name's length is no lookbehind's.
-let declaredServiceRegex = "\\b(service)[ \\t]+([A-Za-z_][A-Za-z0-9_]*)[ \\t]+"
-
-let declaredTypeScope = "entity.name.type.maxon"
-
 // The word follows a quoted label and a space, as the layout writes them.
 let labelCondition = "label"
 
 let afterLabelRegex = "(?<=' )"
-
-let keywordsInclude = "#keywords"
 
 let nameCondition = "name"
 
@@ -178,7 +168,7 @@ function contextualWord(m Model, row tsv.Row, classes WordClasses, at Count, see
 	if not isName(word) then throw KeywordProblem.notName(row.line, word: word)
 	let place = row.column(3)
 	if not hasPlace(m, place: place) then throw KeywordProblem.noPlace(row.line, word: word, place: place)
-	let before = try neighbours(m, row: row, word: word, cell: row.column(4), conditions: [lineStartCondition, serviceNameCondition, labelCondition], seen: seen)
+	let before = try neighbours(m, row: row, word: word, cell: row.column(4), conditions: [lineStartCondition, labelCondition], seen: seen)
 	let after = try neighbours(m, row: row, word: word, cell: row.column(5), conditions: [nameCondition, typeCondition, quotedCondition], seen: seen)
 	return ContextualWord.make(word, scope: (try classes.get(at) otherwise panic("classOf gives a place among the classes")).scope.clone(), before: before, after: after)
 end 'contextualWord'
@@ -267,8 +257,7 @@ end 'neighbours'
 
 // contextualPattern is the pattern of a contextual word, which matches it only between its neighbours.
 function contextualPattern(c ContextualWord) returns String
-	let declared = c.before.contains(serviceNameCondition)
-	var regex = "{declaredServiceRegex if declared else beforeRegex(c.before)}({c.word})"
+	var regex = "{beforeRegex(c.before)}({c.word})"
 	var declares = false
 	if c.after.contains(quotedCondition) 'quoted'
 		regex = "{regex}{spacesRegex}{quotedNameRegex}"
@@ -281,11 +270,7 @@ function contextualPattern(c ContextualWord) returns String
 	var w = "{keywordsIndent}{jsonIndent}{jsonIndent}\{\n"
 	w = "{w}{field}\"match\": {jsonString(regex)},\n"
 	w = "{w}{field}\"captures\": \{\n"
-	if declared 'afterService'
-		w = "{w}{includingEntry(capture, number: "1", include: keywordsInclude)},\n{captureEntry(capture, number: "2", scope: declaredTypeScope)},\n{captureEntry(capture, number: "3", scope: c.scope)}"
-	end 'afterService' else 'alone'
-		w = "{w}{captureEntry(capture, number: "1", scope: c.scope)}"
-	end 'alone'
+	w = "{w}{captureEntry(capture, number: "1", scope: c.scope)}"
 	if declares then w = "{w},\n{captureEntry(capture, number: "2", scope: declaredNameScope)}"
 	return "{w}\n{field}\}\n{keywordsIndent}{jsonIndent}{jsonIndent}\}"
 end 'contextualPattern'
@@ -293,11 +278,6 @@ end 'contextualPattern'
 function captureEntry(indent String, number String, scope String) returns String
 	return "{indent}\"{number}\": \{\n{indent}{jsonIndent}\"name\": {jsonString(scope)}\n{indent}\}"
 end 'captureEntry'
-
-// includingEntry is a capture whose text the patterns of include colour.
-function includingEntry(indent String, number String, include String) returns String
-	return "{indent}\"{number}\": \{\n{indent}{jsonIndent}\"patterns\": [\{ \"include\": {jsonString(include)} \}]\n{indent}\}"
-end 'includingEntry'
 
 // classPattern is the pattern of a class's keywords, each a whole word.
 function classPattern(scope String, words StringArray) returns String

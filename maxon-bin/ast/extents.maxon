@@ -782,58 +782,50 @@ function opensPolicyClause(t Tree, at Count, past Count) returns bool
 	return word == stopPolicyWord or word == backlogPolicyWord
 end 'opensPolicyClause'
 
-// conformancesEnd is where the interfaces of the header of the type that starts at at and ends at finish end, or where they
-// would go: before its `where` and its clause, which follow them.
-export function conformancesEnd(t Tree, at Count, finish Count) returns Count
-	var i = at
-	while i < finish 'header'
-		let next = tokenEnd(t, at: i)
-		if t.text.sliceBytes(i, endPos: next) == whereWord or opensPolicyClause(t, at: i, past: next) then break 'header'
-		i = next
-	end 'header'
-	return codeEnd(t, from: at, until: i)
-end 'conformancesEnd'
-
-// boundPlace is where a bound on the type parameter param goes in the header of the function that starts at at and ends at
-// finish, its line as the lexer reads it: after the last bound of param's constraint, after the last constraint of the where
-// clause, or at the end of the header when there is no where clause, which its `has` and `requires` clauses follow. A header
-// that ends in a comment, after which nothing can be written, has none.
-export function boundPlace(t Tree, at Count, finish Count, param String) returns Option with BoundPlace
-	var stop = finish
-	var clause = Option.none as Option with Count
+// clauseStart is where the header from at until finish comes to its first clause that follows what is being written into
+// it: its `has` or `requires` clause, and where whereOpens its `where` too; finish where it has none.
+function clauseStart(t Tree, at Count, finish Count, whereOpens bool) returns Count
 	var depth = 0 as Count
 	var i = at
 	while i < finish 'header'
 		let c = t.text.byteAt(i)
 		let next = tokenEnd(t, at: i)
-		if c == slashByte and next == finish and table.successor(i) < finish and t.text.byteAt(table.successor(i)) == slashByte 'comment'
-			return Option.none
-		end 'comment'
 		if isOpening(c) 'open'
 			depth = table.successor(depth)
 		end 'open' else if isClosing(c) 'close'
 			depth = try depth - 1 otherwise panic("a bracket of a declaration's header closes none that it opened: the brackets of a line that parsed balance")
-		end 'close' else if depth == 0 and t.text.sliceBytes(i, endPos: next) == whereWord 'where'
-			clause = Option.some(i)
-		end 'where' else if depth == 0 and (opensPolicyClause(t, at: i, past: next) or t.text.sliceBytes(i, endPos: next) == requiresWord and not namesFunction(t.text, at: i, from: at)) 'clauses'
-			stop = i
-			break 'header'
-		end 'clauses'
+		end 'close' else if depth == 0 'word'
+			let word = t.text.sliceBytes(i, endPos: next)
+			let opens = opensPolicyClause(t, at: i, past: next) or word == requiresWord or (whereOpens and word == whereWord)
+			// A function may be named by any keyword.
+			if opens and not namesFunction(t.text, at: i, from: at) then return i
+		end 'word'
 		i = next
 	end 'header'
-	if not clause.isSome() 'noClause'
-		return Option.some(BoundPlace.make(spaceBefore(t.text, at: stop, from: at), form: BoundForm.newClause))
-	end 'noClause'
-	var part = skipSpace(t, at: wordEnd(t.text, at: clause.unwrap()))
+	return finish
+end 'clauseStart'
+
+// conformancesEnd is where the interfaces of the header of the type that starts at at and ends at finish end, or where they
+// would go: before its `where` and its clause, which follow them.
+export function conformancesEnd(t Tree, at Count, finish Count) returns Count
+	return codeEnd(t, from: at, until: clauseStart(t, at: at, finish: finish, whereOpens: true))
+end 'conformancesEnd'
+
+// boundPlace is where a bound on the type parameter param goes in the header of the function that starts at at and ends at
+// finish, its line as the lexer reads it: after the last bound of param's constraint, after the last constraint of the where
+// clause, or at the end of the header when there is no where clause, which its `has` and `requires` clauses follow.
+export function boundPlace(t Tree, at Count, finish Count, param String) returns BoundPlace
+	let stop = clauseStart(t, at: at, finish: finish, whereOpens: false)
+	let clause = clauseStart(t, at: at, finish: stop, whereOpens: true)
+	if clause == stop then return BoundPlace.make(codeEnd(t, from: at, until: stop), form: BoundForm.newClause)
+	var part = skipSpace(t, at: wordEnd(t.text, at: clause))
 	while part < stop 'constraints'
 		let partEnd = bracketEnd(t, at: part, finish: stop, closes: false)
-		if t.text.sliceBytes(part, endPos: wordEnd(t.text, at: part)) == param 'own'
-			return Option.some(BoundPlace.after(spaceBefore(t.text, at: partEnd, from: part), from: part))
-		end 'own'
+		if t.text.sliceBytes(part, endPos: wordEnd(t.text, at: part)) == param then return BoundPlace.after(codeEnd(t, from: part, until: partEnd), from: part)
 		if partEnd == stop then break 'constraints'
 		part = skipSpace(t, at: table.successor(partEnd))
 	end 'constraints'
-	return Option.some(BoundPlace.make(spaceBefore(t.text, at: stop, from: at), form: BoundForm.newConstraint))
+	return BoundPlace.make(codeEnd(t, from: at, until: stop), form: BoundForm.newConstraint)
 end 'boundPlace'
 
 // namesFunction is whether the word at at of the header that starts at from is the name of its function.

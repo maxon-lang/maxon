@@ -422,7 +422,7 @@ function makePad(fill String, length Tally) returns String
 	return sb
 end 'makePad'
 
-service Churn drains
+service Churn has stopPolicy Drain
 	var pad as String
 	var padLength as Tally
 	var fillByte as Tally
@@ -600,7 +600,7 @@ function makePad(fill String, length Tally) returns String
 	return sb
 end 'makePad'
 
-service Churn drains
+service Churn has stopPolicy Drain
 	var pad as String
 	var padLength as Tally
 	var fillByte as Tally
@@ -652,7 +652,7 @@ service Churn drains
 	end 'wrongCount'
 end 'Churn'
 
-service Scavenger drains
+service Scavenger has stopPolicy Drain
 	var passes as Tally
 
 	static function create() returns Self
@@ -793,7 +793,7 @@ function makePad(fill String, length Tally) returns String
 	return sb
 end 'makePad'
 
-service Churn drains
+service Churn has stopPolicy Drain
 	var pad as String
 	var padLength as Tally
 	var fillByte as Tally
@@ -963,7 +963,7 @@ function makePad(fill String, length Tally) returns String
 	return sb
 end 'makePad'
 
-service Churn drains
+service Churn has stopPolicy Drain
 	var pad as String
 	var padLength as Tally
 	var fillByte as Tally
@@ -1015,7 +1015,7 @@ service Churn drains
 	end 'wrongCount'
 end 'Churn'
 
-service Scavenger drains
+service Scavenger has stopPolicy Drain
 	var passes as Tally
 
 	static function create() returns Self

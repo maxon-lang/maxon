@@ -2208,7 +2208,7 @@ end 'Wide'
 
 typealias Wides = Array with Wide
 
-service Keeper discards
+service Keeper has stopPolicy Discard
 	var held as Wide
 
 	static function create() returns Self

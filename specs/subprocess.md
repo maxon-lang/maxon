@@ -4100,7 +4100,7 @@ typealias PingArray = Array with ProcessIdentity
 
 // A ping is named by the identity of the handle its start gives, which opens only that ping, so a process that takes the id of a
 // ping that has ended is not mistaken for it.
-service Spawner drains
+service Spawner has stopPolicy Drain
 	var started as Tally
 	var pings as PingArray
 

@@ -21,7 +21,7 @@ The model (`core-m3w-fa25`) refuses it by `R5-HOLDWAIT`; the compiler refuses it
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service Sv drains
+service Sv has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -33,7 +33,7 @@ service Sv drains
 	end 'ask'
 end 'Sv'
 
-service Sw drains
+service Sw has stopPolicy Drain
 	var n as Num
 	var r as Sv.handle
 
@@ -89,7 +89,7 @@ The model (`core-m3w-fa25`) refuses it by `R5-HOLDWAIT`; the compiler refuses it
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service Sv drains
+service Sv has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -101,7 +101,7 @@ service Sv drains
 	end 'ask'
 end 'Sv'
 
-service Sw drains
+service Sw has stopPolicy Drain
 	var n as Num
 	var r as Sv.handle
 
@@ -191,7 +191,7 @@ type Kb
 	end 'm'
 end 'Kb'
 
-service Sv drains
+service Sv has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -203,7 +203,7 @@ service Sv drains
 	end 'ask'
 end 'Sv'
 
-service Sw drains
+service Sw has stopPolicy Drain
 	var n as Num
 	var r as Sv.handle
 
@@ -256,7 +256,7 @@ type Hd
 	end 'create'
 end 'Hd'
 
-service S drains
+service S has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -292,7 +292,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service Sf drains
+service Sf has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -338,7 +338,7 @@ type Tok is noncopyable
 	end 'create'
 end 'Tok'
 
-service Hr2 drains
+service Hr2 has stopPolicy Drain
 	var n as Num
 	var t as Tok
 
@@ -386,7 +386,7 @@ type Tok is noncopyable
 	end 'create'
 end 'Tok'
 
-service Kq drains
+service Kq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -424,7 +424,7 @@ The compiler refuses it with E3919, where the earlier model accepted it, by the 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service B drains
+service B has stopPolicy Drain
 	var k as Num
 
 	static function create(x Num) returns Self
@@ -432,7 +432,7 @@ service B drains
 	end 'create'
 end 'B'
 
-service A drains
+service A has stopPolicy Drain
 	var k as Num
 	var b as B.handle
 
@@ -457,7 +457,7 @@ The compiler refuses it with E3919, where the earlier model accepted it, by the 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service Pl drains
+service Pl has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -473,7 +473,7 @@ service Pl drains
 	end 'plain'
 end 'Pl'
 
-service Qq drains
+service Qq has stopPolicy Drain
 	var n as Num
 
 	static function create(p Pl.handle) returns Self
@@ -481,7 +481,7 @@ service Qq drains
 	end 'create'
 end 'Qq'
 
-service Rr drains
+service Rr has stopPolicy Drain
 	var n as Num
 	var q as Qq.handle
 
@@ -508,7 +508,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service Q drains
+service Q has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -524,7 +524,7 @@ service Q drains
 	end 'poke'
 end 'Q'
 
-service Fw drains
+service Fw has stopPolicy Drain
 	var n as Num
 
 	static function create(o Q.handle) returns Self
@@ -550,7 +550,7 @@ The model (`core-m3w-fa25`) refuses it by `R5-HOLDWAIT`; the compiler refuses it
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service Q drains
+service Q has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -566,7 +566,7 @@ service Q drains
 	end 'poke'
 end 'Q'
 
-service Mw drains
+service Mw has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -600,7 +600,7 @@ The model (`core-m3w-fa25`) refuses it by `R5-HOLDWAIT`; the compiler refuses it
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service S2 drains
+service S2 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -612,7 +612,7 @@ service S2 drains
 	end 'plain'
 end 'S2'
 
-service D drains
+service D has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -655,7 +655,7 @@ type Hx
 	end 'create'
 end 'Hx'
 
-service Fx drains
+service Fx has stopPolicy Drain
 	var n as Num
 	var h as Hx
 
@@ -732,7 +732,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-service Su drains
+service Su has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -839,7 +839,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-service Su drains
+service Su has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -949,7 +949,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-service Su drains
+service Su has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1055,7 +1055,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-service Su drains
+service Su has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1162,7 +1162,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-service Su drains
+service Su has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1272,7 +1272,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-service Su drains
+service Su has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1387,7 +1387,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-service Su drains
+service Su has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1505,7 +1505,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-service Su drains
+service Su has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1609,7 +1609,7 @@ type Tj is noncopyable
 	end 'create'
 end 'Tj'
 
-service Su drains
+service Su has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1702,7 +1702,7 @@ type Tj is noncopyable
 	end 'create'
 end 'Tj'
 
-service Su drains
+service Su has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1795,7 +1795,7 @@ type Tj is noncopyable
 	end 'create'
 end 'Tj'
 
-service Su drains
+service Su has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1867,7 +1867,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sa drains
+service Sa has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1920,7 +1920,7 @@ type Hs2
 	end 'create'
 end 'Hs2'
 
-service Sa drains
+service Sa has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1966,7 +1966,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sa drains
+service Sa has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2012,7 +2012,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sa drains
+service Sa has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2058,7 +2058,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sa drains
+service Sa has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2106,7 +2106,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sa drains
+service Sa has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2167,7 +2167,7 @@ type Hs2
 	end 'create'
 end 'Hs2'
 
-service Sa drains
+service Sa has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2223,7 +2223,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sk drains
+service Sk has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2270,7 +2270,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sk drains
+service Sk has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2301,7 +2301,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service Sc drains
+service Sc has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2313,7 +2313,7 @@ service Sc drains
 	end 'poke'
 end 'Sc'
 
-service Cap1 drains
+service Cap1 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2402,7 +2402,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2469,7 +2469,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2537,7 +2537,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2606,7 +2606,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2673,7 +2673,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2742,7 +2742,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2811,7 +2811,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2879,7 +2879,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2948,7 +2948,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3018,7 +3018,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3085,7 +3085,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3153,7 +3153,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3222,7 +3222,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3291,7 +3291,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3361,7 +3361,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3432,7 +3432,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3500,7 +3500,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3569,7 +3569,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3639,7 +3639,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3707,7 +3707,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3776,7 +3776,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3851,7 +3851,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3923,7 +3923,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3996,7 +3996,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4070,7 +4070,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4144,7 +4144,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4218,7 +4218,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4291,7 +4291,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4366,7 +4366,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4440,7 +4440,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4515,7 +4515,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4589,7 +4589,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4658,7 +4658,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4737,7 +4737,7 @@ type Kp
 	end 'create'
 end 'Kp'
 
-service Sw drains
+service Sw has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4787,7 +4787,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -4840,7 +4840,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sv3 drains
+service Sv3 has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -4894,7 +4894,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -4959,7 +4959,7 @@ type Ar is noncopyable
 	end 'create'
 end 'Ar'
 
-service SAr drains
+service SAr has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5012,7 +5012,7 @@ type Ar is noncopyable
 	end 'create'
 end 'Ar'
 
-service SAr drains
+service SAr has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5067,7 +5067,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service SQi drains
+service SQi has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5113,7 +5113,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5161,7 +5161,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5211,7 +5211,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service SaT drains
+service SaT has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5257,7 +5257,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5311,7 +5311,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sh3 drains
+service Sh3 has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5354,7 +5354,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service SaT drains
+service SaT has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5398,7 +5398,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service SaT drains
+service SaT has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5439,7 +5439,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service SaT drains
+service SaT has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5493,7 +5493,7 @@ type Ta is noncopyable
 	end 'create'
 end 'Ta'
 
-service SAr2 drains
+service SAr2 has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5540,7 +5540,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5585,7 +5585,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5633,7 +5633,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5683,7 +5683,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5693,7 +5693,7 @@ service Sy drains
 	end 'take'
 end 'Sy'
 
-service Bp drains
+service Bp has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5738,7 +5738,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5748,7 +5748,7 @@ service Sy drains
 	end 'take'
 end 'Sy'
 
-service Bp drains
+service Bp has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5798,7 +5798,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5858,7 +5858,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sh3 drains
+service Sh3 has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5909,7 +5909,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5966,7 +5966,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6023,7 +6023,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6078,7 +6078,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6138,7 +6138,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sh3 drains
+service Sh3 has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6200,7 +6200,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sh3 drains
+service Sh3 has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6270,7 +6270,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sh3 drains
+service Sh3 has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6336,7 +6336,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6346,7 +6346,7 @@ service Sy drains
 	end 'take'
 end 'Sy'
 
-service Sh3 drains
+service Sh3 has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6405,7 +6405,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6450,7 +6450,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6507,7 +6507,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6556,7 +6556,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6601,7 +6601,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6650,7 +6650,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6705,7 +6705,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6753,7 +6753,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6803,7 +6803,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6854,7 +6854,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6900,7 +6900,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6952,7 +6952,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Kt drains
+service Kt has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7010,7 +7010,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sk drains
+service Sk has stopPolicy Drain
 	var t as Tk
 
 	static function create(x Tk) returns Self
@@ -7046,7 +7046,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sr drains
+service Sr has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7089,7 +7089,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Kq drains
+service Kq has stopPolicy Drain
 	var n as Num
 	var item as Bx
 
@@ -7139,7 +7139,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7180,7 +7180,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sk drains
+service Sk has stopPolicy Drain
 	var u as UT
 
 	static function create(consumes x UT) returns Self
@@ -7218,7 +7218,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7267,7 +7267,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sk drains
+service Sk has stopPolicy Drain
 	var u as UT
 
 	static function create(consumes x UT) returns Self
@@ -7313,7 +7313,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7363,7 +7363,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sk drains
+service Sk has stopPolicy Drain
 	var u as UT
 
 	static function create(consumes x UT) returns Self
@@ -7410,7 +7410,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7467,7 +7467,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sk drains
+service Sk has stopPolicy Drain
 	var u as UT
 
 	static function create(consumes x UT) returns Self
@@ -7529,7 +7529,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sh3 drains
+service Sh3 has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7584,7 +7584,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sh3 drains
+service Sh3 has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7630,7 +7630,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7675,7 +7675,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7728,7 +7728,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7785,7 +7785,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7843,7 +7843,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7898,7 +7898,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7953,7 +7953,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8008,7 +8008,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8062,7 +8062,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8124,7 +8124,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sh3 drains
+service Sh3 has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8175,7 +8175,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8185,7 +8185,7 @@ service Sy drains
 	end 'take'
 end 'Sy'
 
-service Sk drains
+service Sk has stopPolicy Drain
 	var u as UT
 
 	static function create(consumes x UT) returns Self
@@ -8232,7 +8232,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8281,7 +8281,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8337,7 +8337,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8386,7 +8386,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8440,7 +8440,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8493,7 +8493,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sk drains
+service Sk has stopPolicy Drain
 	var u as UT
 
 	static function create(consumes x UT) returns Self
@@ -8543,7 +8543,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8588,7 +8588,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8641,7 +8641,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8699,7 +8699,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8752,7 +8752,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8805,7 +8805,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8860,7 +8860,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8915,7 +8915,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8969,7 +8969,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9032,7 +9032,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9084,7 +9084,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9134,7 +9134,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9191,7 +9191,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9247,7 +9247,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9302,7 +9302,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9366,7 +9366,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9431,7 +9431,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sy drains
+service Sy has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self

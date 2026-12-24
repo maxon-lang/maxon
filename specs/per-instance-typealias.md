@@ -1417,7 +1417,7 @@ type Token
 	end 'end'
 end 'Token'
 
-service Box drains uses T where T implements sendable
+service Box uses T where T implements sendable has stopPolicy Drain
 	typealias Mine = Wrapper with T
 	typealias Kept = Array with Mine.Items
 	typealias KeptAdded = Array with Mine.Added
@@ -1512,7 +1512,7 @@ typealias T = int(0 to 99)
 
 typealias Names = Array with String
 
-service Box drains uses T where T implements sendable
+service Box uses T where T implements sendable has stopPolicy Drain
 	export typealias Items = Array with T
 	typealias Kept = Array with Items
 

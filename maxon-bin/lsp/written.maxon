@@ -5,10 +5,6 @@
 
 let QualifierSeparator = "."
 
-let AnnotationByte = 64 as Byte
-
-let FunctionWord = "function"
-
 let SelfTypeWord = "Self"
 
 // writtenSites are those names of module that its file holds.
@@ -337,7 +333,7 @@ end 'addPolicyFields'
 
 // policyFieldStart is where the field stands in the `self.field` that the policy of the message id names, none in a file
 // that does not lex. The tree keeps no place of it, and it is the first name after a `self.` that follows the word of the
-// policy, wherever that is written: in the header's clause, on its line or below it, or on a `@policy` line above.
+// policy in the header's clause, on its line or below it.
 function policyFieldStart(tree ast.Tree, file ModuleFile, id ast.NodeID) returns Option with Count
 	let tokens = try documentTokens(tree.text.sliceBytes(file.start, endPos: file.finish).clone()) otherwise return Option.none
 	let from = file.byteOf(tree.startOf(id) as Count)
@@ -349,15 +345,10 @@ function policyFieldStart(tree ast.Tree, file ModuleFile, id ast.NodeID) returns
 		if token.kind == syntax.TokenKind.dot then continue 'tokens'
 		afterSelf = afterWord and token.kind == syntax.TokenKind.kw_self
 		let word = tree.text.sliceBytes(file.offsetOf(token.start as Count), endPos: file.offsetOf(token.endOffset()))
-		afterWord = word == ast.backlogPolicyWord or word == ast.policyAnnotationWord
+		afterWord = word == ast.backlogPolicyWord
 	end 'tokens'
 	panic("lsp: a message whose policy a field holds, with no 'self.' after the word of its policy")
 end 'policyFieldStart'
-
-// wordAfter is where the word that follows the one at at starts.
-function wordAfter(tree ast.Tree, at Count) returns Count
-	return ast.skipSpace(tree, at: ast.wordEnd(tree.text, at: at))
-end 'wordAfter'
 
 // addPreconditionNames adds the parameters and the fields that the `requires` clauses of a function, or of a requirement, name:
 // the check lowers those lines apart from the bodies, so no other record holds them.
@@ -619,20 +610,3 @@ function addStaticOwners(p ast.Project, module Count, file ModuleFile, mutates i
 		addName(tree, file: file, node: node, start: start, referent: Referent.declaration(target.module, node: decl.nodeID()), into: into)
 	end 'names'
 end 'addStaticOwners'
-
-// declarationNameStart is where the name that the node id declares starts, past the attribute a method may have above its
-// header.
-function declarationNameStart(tree ast.Tree, id ast.NodeID) returns Count
-	let start = tree.startOf(id) as Count
-	if tree.text.byteAt(start) != AnnotationByte then return tree.declNameStart(id) as Count
-	// The attribute may share the function's line, which the parser refuses with the declaration in the tree, so the keyword
-	// is searched for past whatever the attribute writes.
-	var at = start
-	var after = ast.wordEnd(tree.text, at: at)
-	while tree.text.sliceBytes(at, endPos: after) != FunctionWord 'header'
-		if at >= tree.text.byteLength() then panic("lsp: an annotated function with no '{FunctionWord}'")
-		at = ast.skipSpace(tree, at: after if after > at else table.successor(at))
-		after = ast.wordEnd(tree.text, at: at)
-	end 'header'
-	return wordAfter(tree, at: at)
-end 'declarationNameStart'

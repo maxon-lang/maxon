@@ -388,7 +388,7 @@ function give(v Index = 'a' + 1) returns Index
 	return v
 end 'give'
 
-service Keeper discards
+service Keeper has stopPolicy Discard
 	var i as Index
 
 	static function create() returns Self
@@ -1097,7 +1097,7 @@ type Steps implements Iterator with Index
 	end 'advance'
 end 'Steps'
 
-service Keeper discards
+service Keeper has stopPolicy Discard
 	var i as Index
 
 	static function create(i Index) returns Self
@@ -4358,7 +4358,7 @@ function run(f MakeIndex) returns Index
 	return f()
 end 'run'
 
-service Keeper discards
+service Keeper has stopPolicy Discard
 	var i as Word
 
 	static function create(i Word) returns Self
@@ -4416,7 +4416,7 @@ function run(f MakeIndex) returns Index
 	return f()
 end 'run'
 
-service Keeper discards
+service Keeper has stopPolicy Discard
 	var i as Index
 
 	static function create(i Index) returns Self

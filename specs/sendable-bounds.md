@@ -605,7 +605,7 @@ end 'Pool'
 
 typealias HolderPool = Pool with frozen with Holder
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -688,7 +688,7 @@ end 'Pool'
 
 typealias HolderPool = Pool with frozen with Holder
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -3629,7 +3629,7 @@ A service handle reaches its service by message, so it is sendable as it stands.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-service Counter drains
+service Counter has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -3677,7 +3677,7 @@ typealias Tally = int(0 to 1024)
 
 typealias Step = function(Tally) returns Tally
 
-service Stepper drains
+service Stepper has stopPolicy Drain
 	var step as Step
 
 	static function create() returns Self
@@ -3721,7 +3721,7 @@ end 'main'
 ```maxon
 typealias Tally = int(0 to 1024)
 
-service Keeper drains uses T where T implements sendable
+service Keeper uses T where T implements sendable has stopPolicy Drain
 	var item as T
 	var seen as Tally
 
@@ -3768,7 +3768,7 @@ bounds nothing and `Pool with Counter.handle with T` meets the bound there.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-service Counter drains uses T
+service Counter uses T has stopPolicy Drain
 	var item as T
 	var seen as Tally
 
@@ -4028,7 +4028,7 @@ type Job
 	end 'create'
 end 'Job'
 
-service Keeper drains uses T where T implements sendable
+service Keeper uses T where T implements sendable has stopPolicy Drain
 	var item as T
 	var seen as Tally
 
@@ -4070,7 +4070,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Keeper drains uses T where T implements sendable
+service Keeper uses T where T implements sendable has stopPolicy Drain
 	var item as T
 	var seen as Tally
 
@@ -4114,7 +4114,7 @@ type Job
 	end 'create'
 end 'Job'
 
-service Keeper drains uses T where T implements sendable
+service Keeper uses T where T implements sendable has stopPolicy Drain
 	var item as T
 	var seen as Tally
 
@@ -4190,7 +4190,7 @@ and the service runs.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-service Keeper drains uses T where T implements sendable
+service Keeper uses T where T implements sendable has stopPolicy Drain
 	var item as T
 	var seen as Tally
 
@@ -4226,7 +4226,7 @@ service runs.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-service Counter drains
+service Counter has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -4239,7 +4239,7 @@ service Counter drains
 	end 'bump'
 end 'Counter'
 
-service Keeper drains uses T where T implements sendable
+service Keeper uses T where T implements sendable has stopPolicy Drain
 	var item as T
 	var seen as Tally
 
@@ -4281,7 +4281,7 @@ typealias Tally = int(0 to 1024)
 
 typealias Names = Array with String
 
-service Keeper drains uses T where T implements sendable
+service Keeper uses T where T implements sendable has stopPolicy Drain
 	typealias Items = Array with T
 	var items as Items
 	var seen as Tally
@@ -4715,7 +4715,7 @@ A service handle is on the list both bounds read, so an `isolated` bound takes `
 ```maxon
 typealias Tally = int(0 to 1024)
 
-service Counter drains
+service Counter has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self

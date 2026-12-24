@@ -43,7 +43,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Ledger drains
+service Ledger has stopPolicy Drain
 	var total as Tally
 	var waiting as TallyReplyArray
 
@@ -91,7 +91,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Clerk drains
+service Clerk has stopPolicy Drain
 	var served as Tally
 
 	static function create() returns Self
@@ -104,7 +104,7 @@ service Clerk drains
 	end 'look'
 end 'Clerk'
 
-service Desk drains
+service Desk has stopPolicy Drain
 	let clerk as Clerk.handle
 
 	static function create(clerk Clerk.handle) returns Self
@@ -139,7 +139,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Clerk drains
+service Clerk has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -153,7 +153,7 @@ service Clerk drains
 	end 'look'
 end 'Clerk'
 
-service Desk drains
+service Desk has stopPolicy Drain
 	let clerk as Clerk.handle
 
 	static function create(clerk Clerk.handle) returns Self
@@ -189,7 +189,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Clerk drains
+service Clerk has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -205,7 +205,7 @@ service Clerk drains
 	end 'look'
 end 'Clerk'
 
-service Desk drains
+service Desk has stopPolicy Drain
 	let clerk as Clerk.handle
 
 	static function create(clerk Clerk.handle) returns Self
@@ -241,7 +241,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Sink drains
+service Sink has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -274,7 +274,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Parker drains
+service Parker has stopPolicy Drain
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -310,7 +310,7 @@ end 'main'
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Waker drains
+service Waker has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -348,7 +348,7 @@ end 'main'
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Twice drains
+service Twice has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -378,7 +378,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Sink drains
+service Sink has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -411,7 +411,7 @@ function answerTwice(consumes waiting TallyReply)
 	waiting.answer(2)
 end 'answerTwice'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -449,7 +449,7 @@ function relay(consumes waiting TallyReply)
 	answerNow(waiting)
 end 'relay'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -494,7 +494,7 @@ function drain(consumes slot Slot)
 	end 'second'
 end 'drain'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -523,7 +523,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Sink drains
+service Sink has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -551,7 +551,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -585,7 +585,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -617,7 +617,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -649,7 +649,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -704,7 +704,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -735,7 +735,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -770,7 +770,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -806,7 +806,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -853,7 +853,7 @@ end 'Box'
 
 typealias ReplyBox = Box with TallyReply
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -890,7 +890,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -929,7 +929,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -967,7 +967,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -1002,7 +1002,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1054,7 +1054,7 @@ function keep(sink Sink) returns Tally
 	return sink.weight()
 end 'keep'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1099,7 +1099,7 @@ function wrap(pending TallyReply) returns Sink
 	return Slot.waiting(pending)
 end 'wrap'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1149,7 +1149,7 @@ type Shelf
 	end 'create'
 end 'Shelf'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1182,7 +1182,7 @@ function answerNow(consumes waiting TallyReply)
 	waiting.answer(3)
 end 'answerNow'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1216,7 +1216,7 @@ function answerNow(consumes waiting TallyReply)
 	waiting.answer(3)
 end 'answerNow'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1250,7 +1250,7 @@ function parkIn(consumes waiting TallyReply, mutates shelf TallyReplyArray)
 	shelf.push(waiting)
 end 'parkIn'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var shelf as TallyReplyArray
 
 	static function create() returns Self
@@ -1286,7 +1286,7 @@ function answerNow(consumes waiting TallyReply)
 	waiting.answer(3)
 end 'answerNow'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1321,7 +1321,7 @@ function answerNow(consumes waiting TallyReply)
 	waiting.answer(3)
 end 'answerNow'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1357,7 +1357,7 @@ function answerNow(waiting TallyReply)
 	waiting.answer(3)
 end 'answerNow'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1387,7 +1387,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Sink drains
+service Sink has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1397,7 +1397,7 @@ service Sink drains
 	end 'take'
 end 'Sink'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	let sink as Sink.handle
 
 	static function create(sink Sink.handle) returns Self
@@ -1429,7 +1429,7 @@ No declaration in the program names `Reply`, yet `reply.later()` makes a unique 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Twice drains
+service Twice has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1459,7 +1459,7 @@ error E3102: specs/deferred-reply/error.a-reply-answered-in-a-branch-and-after-i
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Twice drains
+service Twice has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1503,7 +1503,7 @@ type Hold
 	end 'create'
 end 'Hold'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var served as Tally
 
 	static function create() returns Self
@@ -1564,7 +1564,7 @@ type Holder
 	end 'ask'
 end 'Holder'
 
-service Desk drains
+service Desk has stopPolicy Drain
 	var reply as Later
 
 	static function create() returns Self
@@ -1577,7 +1577,7 @@ service Desk drains
 	end 'ask'
 end 'Desk'
 
-service Clerk drains
+service Clerk has stopPolicy Drain
 	var served as Tally
 
 	static function create() returns Self
@@ -1635,7 +1635,7 @@ end 'Later'
 
 let reply = Later.create(5)
 
-service Desk drains
+service Desk has stopPolicy Drain
 	var served as Tally
 
 	static function create() returns Self

@@ -1,0 +1,308 @@
+// A declaration of the program takes a bare name from the library's, in the code that may find the declaration by it: a
+// rename to a name that such code writes bare for the library's would change what the code means, and is refused.
+
+typealias Reach = Array with ModuleFile
+
+let colonByte = 58 as Byte
+
+// CapturedUse is a bare name of the library's that a rename would capture: the file and line that write it.
+type CapturedUse
+	var path as String
+	var line as Count
+
+	static function make(consumes path String, line Count) returns CapturedUse
+		return CapturedUse{path: path, line: line}
+	end 'make'
+
+	function warning(name String, newName String) returns String
+		// `print` and `printError` have no declaration that `stdlib.` could name.
+		let qualifies = newName != check.printWord and newName != check.printErrorWord
+		let way = ", or write it `{ast.stdlibQualifier}.{newName}` there first" if qualifies else ""
+		return "Cannot rename `{name}` to `{newName}`: {path} line {line} writes the standard library's `{newName}` by its bare name, which the new name would capture. Choose another name{way}."
+	end 'warning'
+end 'CapturedUse'
+
+// capturedUse is the first bare name of the library's that renaming the declarations to newName would capture: where the
+// library has the name, a bare use of it within their reach that the index does not know to be the program's. It is judged
+// that way round because the index says nothing of some names of the library's, `print` among them.
+function capturedUse(p ast.Project, declarations DeclarationPlaces, newName String) returns Option with CapturedUse
+	if not libraryHas(p, name: newName) then return Option.none
+	var others = ProjectReading.new()
+	for range in reachOf(p, declarations: declarations, others: others) 'ranges'
+		let module = p.moduleAt(range.module)
+		var bare = SelectedUses.new()
+		var programs = SelectedUses.new()
+		for at in 1 upto module.tree.records.count() 'records'
+			let id = ast.nodeOf(at)
+			if not range.holds(module.tree.startOf(id) as Count) then continue 'records'
+			match consumes bareNameStart(module.tree, id: id) 'name'
+				some(start) then bare.insert(start, value: true)
+				none then continue 'records'
+			end 'name'
+		end 'records'
+		for site in sitesOf(p, module: range.module, file: range, others: others) 'sites'
+			if namesProgram(p, referent: site.referent) 'own'
+				programs.insert(site.at, value: true)
+			end 'own' else if not isLabel(module.tree, until: site.until) 'library'
+				bare.insert(site.at, value: true)
+			end 'library'
+		end 'sites'
+		for slot in bare.inKeyOrder() 'bare'
+			let start = bare.keyAt(slot)
+			if programs.has(start) or nameSpelledAt(module.tree, start: start) != newName or isQualified(module.tree.text, at: start) then continue 'bare'
+			return Option.some(capturedAt(p, module: range.module, at: start))
+		end 'bare'
+	end 'ranges'
+	return Option.none
+end 'capturedUse'
+
+// libraryHas is whether a program finds something of the library's by the bare name.
+function libraryHas(p ast.Project, name String) returns bool
+	if name == check.printWord or name == check.printErrorWord or p.stdlib.names.has(name) then return true
+	for m in 0 upto p.moduleCount() 'modules'
+		let module = p.moduleAt(m)
+		if not isOfLibrary(p, module: module.id) then continue 'modules'
+		let ord = try module.names.get(name) otherwise continue 'modules'
+		if module.declAt(ord as Count).level() == ast.Visibility.everyone then return true
+	end 'modules'
+	return false
+end 'libraryHas'
+
+// bareNameStart is where the name that the node id looks up starts: an expression's or a type's.
+function bareNameStart(tree ast.Tree, id ast.NodeID) returns Option with Count
+	if tree.kindOf(id) == ast.NodeKind.structLitExpr then return ast.textStart(ast.structLitExprTypeNameRef(tree, id: id))
+	return ast.useNameStart(tree, id: id)
+end 'bareNameStart'
+
+function capturedAt(p ast.Project, module Count, at Count) returns CapturedUse
+	let file = match consumes PlacedFile.holding(p.moduleAt(module), at: at) 'held'
+		some(held) gives held
+		none gives panic("capturedAt: a name of a source in no file of its module")
+	end 'held'
+	let line = try file.lines.lineOf(file.byteOf(at)) + 1 otherwise panic("capturedAt: a line past every count")
+	return CapturedUse.make(file.path.clone(), line: line)
+end 'capturedAt'
+
+// reachOf are the bytes where a bare name may find one of the declarations once renamed: a local or a parameter in its scope,
+// a member in the declarations and extensions of its type, and a declaration at the top of a module in that module, each in
+// every other module of the program too that sees the declaration. A case is never found by its bare name.
+function reachOf(p ast.Project, declarations DeclarationPlaces, mutates others ProjectReading) returns Reach
+	var reach = Reach.create(0)
+	for place in declarations 'declarations'
+		let home = moduleIndex(place.module)
+		match consumes declaredAt(p.moduleAt(home), at: place.at) 'declared'
+			some(declared) then addDeclaredReach(p, home: home, declared: declared, others: others, into: reach)
+			none then reach.push(localReach(p, m: home, at: place.at))
+		end 'declared'
+	end 'declarations'
+	return reach
+end 'reachOf'
+
+// localReach are the bytes of the scope of the local or the parameter named at at: what holds it, where the check made no
+// local of it.
+function localReach(p ast.Project, m Count, at Count) returns ModuleFile
+	let module = p.moduleAt(m)
+	let declarer = localDeclarerAt(p, m: m, at: at)
+	if not declarer.isSome() 'unchecked'
+		let bytes = bytesHolding(module, at: at)
+		return ModuleFile.of(m, start: bytes.from, finish: bytes.until)
+	end 'unchecked'
+	let node = declarer.unwrap()
+	let kind = module.tree.kindOf(node)
+	if kind == ast.NodeKind.closureParam then return ModuleFile.of(m, start: at, finish: closureStop(module.tree, at: at))
+	// A pattern's bindings are the arm's alone, which is one logical line.
+	if kind == ast.NodeKind.patternBinding then return ModuleFile.of(m, start: at, finish: ast.logicalLineEnd(module.tree, at: at))
+	// A statement binds its names after it has read its value. A parameter's scope opens in the header, whose clauses read it.
+	let from = at if kind == ast.NodeKind.param else ast.logicalLineEnd(module.tree, at: at)
+	return ModuleFile.of(m, start: from, finish: blockStopHolding(module, at: at))
+end 'localReach'
+
+// localDeclarerAt is the node that declares the local whose name starts at at.
+function localDeclarerAt(p ast.Project, m Count, at Count) returns Option with ast.NodeID
+	let typing = p.typingAt(m)
+	for (i, entry) in typing.locals.enumerated() 'locals'
+		if entry.definedAt == NoNode then continue 'locals'
+		var declared as Place
+		match consumes localPlace(p, module: p.moduleAt(m).id, local: try i as ast.LocalID otherwise panic("localDeclarerAt: more locals than their ids")) 'place'
+			some(place) then declared = place
+			none then continue 'locals'
+		end 'place'
+		if declared.at == at then return Option.some(entry.definedAt)
+	end 'locals'
+	return Option.none
+end 'localDeclarerAt'
+
+// closureStop is past the innermost closure that holds the byte at, or past its logical line where no end is known.
+function closureStop(tree ast.Tree, at Count) returns Count
+	var stop = ast.logicalLineEnd(tree, at: at)
+	for record in 1 upto tree.records.count() 'records'
+		let id = ast.nodeOf(record)
+		if tree.kindOf(id) != ast.NodeKind.closureExpr then continue 'records'
+		var held as ast.Extent
+		match consumes ast.exprExtent(tree, e: id) 'extent'
+			some(x) then held = x
+			none then continue 'records'
+		end 'extent'
+		if held.begin as Count <= at and held.until as Count > at and (held.until as Count) < stop then stop = held.until as Count
+	end 'records'
+	return stop
+end 'closureStop'
+
+// blockStopHolding is past the innermost block, a declaration's or a statement's, that holds the byte at.
+function blockStopHolding(module ast.Module, at Count) returns Count
+	let whole = module.tree.text.byteLength()
+	let span = FileTree.of(0, finish: whole)
+	var blocks = Blocks.create(0)
+	addDeclarationBlocks(module.tree, decls: module.decls, span: span, into: blocks)
+	addStatementBlocks(module.tree, span: span, into: blocks)
+	var opener = 0 as Count
+	var stop = whole
+	for block in blocks 'blocks'
+		var until = whole
+		match block.until 'closed'
+			some(closed) then until = closed
+			none then break
+		end 'closed'
+		if block.opener > at or until <= at or block.opener < opener then continue 'blocks'
+		opener = block.opener
+		stop = until
+	end 'blocks'
+	return stop
+end 'blockStopHolding'
+
+function addDeclaredReach(p ast.Project, home Count, declared ModuleDeclaration, mutates others ProjectReading, mutates into Reach)
+	if declared.kind == DeclaredKind.caseOfType then return
+	var holder as Option with Count
+	holder = Option.none
+	if declared.owner.isSome() 'member'
+		holder = holderAt(p, module: home, at: declared.at)
+		// An extension that the check refused has no type, and its members are found in itself alone.
+		if not holder.isSome() 'untyped'
+			let bytes = bytesHolding(p.moduleAt(home), at: declared.at)
+			into.push(ModuleFile.of(home, start: bytes.from, finish: bytes.until))
+			return
+		end 'untyped'
+	end 'member'
+	// An interface's methods are its implementers' too.
+	let inherited = declared.kind == DeclaredKind.method or declared.kind == DeclaredKind.requirement
+	let owner = p.moduleAt(home).id
+	for m in 0 upto p.moduleCount() 'modules'
+		let module = p.moduleAt(m)
+		if m != home and (isOfLibrary(p, module: module.id) or not ast.isVisibleFrom(p, v: declared.level, owner: owner, from: module.id)) then continue 'modules'
+		match holder 'holder'
+			some(t) then addHolderReach(p, m: m, holder: t, inherited: inherited, others: others, into: into)
+			none then into.push(ModuleFile.of(m, start: 0, finish: module.tree.text.byteLength()))
+		end 'holder'
+	end 'modules'
+end 'addDeclaredReach'
+
+// addHolderReach adds the bytes of each declaration of the module m that gives the type holder members, its own and each
+// extension of it, and where inherited those of each type that implements or extends it.
+function addHolderReach(p ast.Project, m Count, holder Count, inherited bool, mutates others ProjectReading, mutates into Reach)
+	let module = p.moduleAt(m)
+	for (ordinal, decl) in module.decls.enumerated() 'decls'
+		if not isDeclaredInSource(module.tree, decl: decl) then continue 'decls'
+		var held as Count
+		match consumes memberType(p, module: m, ordinal: ordinal as Count) 'type'
+			some(found) then held = found
+			none then continue 'decls'
+		end 'type'
+		if held != holder and not (inherited and others.programAncestors(p, child: held).contains(holder)) then continue 'decls'
+		let bytes = bytesOfDeclaration(module, id: decl.nodeID())
+		into.push(ModuleFile.of(m, start: bytes.from, finish: bytes.until))
+	end 'decls'
+end 'addHolderReach'
+
+// holderAt is the type of the declaration that holds the member named at at.
+function holderAt(p ast.Project, module Count, at Count) returns Option with Count
+	let m = p.moduleAt(module)
+	for (ordinal, decl) in m.decls.enumerated() 'decls'
+		if not isDeclaredInSource(m.tree, decl: decl) then continue 'decls'
+		let bytes = bytesOfDeclaration(m, id: decl.nodeID())
+		if at < bytes.from or at >= bytes.until then continue 'decls'
+		let held = memberType(p, module: module, ordinal: ordinal as Count)
+		if held.isSome() then return held
+	end 'decls'
+	return Option.none
+end 'holderAt'
+
+// memberType is the handle of the type that the declaration at ordinal of module gives members, its own or the one it
+// extends.
+function memberType(p ast.Project, module Count, ordinal Count) returns Option with Count
+	let m = p.moduleAt(module)
+	return match m.declAt(ordinal) 'decl'
+		typeDecl or
+		enumDecl or
+		unionDecl or
+		interfaceDecl gives declaredHandle(p, module: m.id, ordinal: ordinal)
+		extensionDecl(x) gives extendedHandle(p, module: module, x: x)
+		funcDecl or
+		constDecl or
+		aliasDecl gives Option.none
+	end 'decl'
+end 'memberType'
+
+function declaredHandle(p ast.Project, module diag.ModuleID, ordinal Count) returns Option with Count
+	return match moduleOf(p, id: module).tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("declaredHandle: more declarations than their ordinals")) 'declared'
+		some(t) gives Option.some(typeHandleOf(p, t: t))
+		none gives Option.none
+	end 'declared'
+end 'declaredHandle'
+
+// A primitive type has no declaration for the extension's target to name, so its methods say it.
+function extendedHandle(p ast.Project, module Count, x ast.ExtensionDecl) returns Option with Count
+	match consumes p.resolutionAt(module).decls.copied(x.target as Count) 'target'
+		some(target) then return declaredHandle(p, module: target.module, ordinal: target.ordinal as Count)
+		none then break
+	end 'target'
+	for method in x.methods 'methods'
+		match consumes p.moduleAt(module).tables.nodeFunc(method.id) 'function'
+			some(func) then return Option.some(typeHandleOf(p, t: funcEntryOf(p, func: func).ownerTy))
+			none then continue 'methods'
+		end 'function'
+	end 'methods'
+	return Option.none
+end 'extendedHandle'
+
+// isQualified is whether a '.' stands before the name at at, which then finds it in what stands before the '.'.
+function isQualified(text String, at Count) returns bool
+	var before = at
+	while before > 0 and ast.isLineBlank(text.byteAt(before - 1)) 'blanks'
+		before = before - 1
+	end 'blanks'
+	return before > 0 and text.byteAt(before - 1) == DotByte
+end 'isQualified'
+
+// isLabel is whether the name that ends at until labels an argument or a field, which the callee or the literal reads.
+function isLabel(tree ast.Tree, until Count) returns bool
+	var after = until
+	while after < tree.text.byteLength() and ast.isLineBlank(tree.text.byteAt(after)) 'blanks'
+		after = table.successor(after)
+	end 'blanks'
+	return after < tree.text.byteLength() and tree.text.byteAt(after) == colonByte
+end 'isLabel'
+
+function isOfLibrary(p ast.Project, module diag.ModuleID) returns bool
+	if module == diag.stdlibID then return true
+	return p.moduleAt(moduleIndex(module)).tier.isLibrary or p.moduleAt(moduleIndex(module)).tier.isScriptlib
+end 'isOfLibrary'
+
+// namesProgram is whether the referent is a declaration, a member or a local that the program's own code declares.
+function namesProgram(p ast.Project, referent Referent) returns bool
+	return match referent 'referent'
+		declaration(module, _) gives not isOfLibrary(p, module: module)
+		local(module, _) gives not isOfLibrary(p, module: module)
+		function(func) gives func != ast.noFunc and not isOfLibrary(p, module: funcEntryOf(p, func: func).module)
+		type(t) gives not isLibraryType(p, t: t)
+		field(owner, _) gives not isLibraryType(p, t: owner)
+		caseOf(owner, _) gives not isLibraryType(p, t: owner)
+		view gives false
+	end 'referent'
+end 'namesProgram'
+
+function isLibraryType(p ast.Project, t ast.TypeID) returns bool
+	let slot = ast.TypeSlot.none()
+	let entry = ast.typeEntry(slot, reads: p.types, t: ast.originOf(slot, reads: p.types, t: t))
+	if entry.kind == ast.TypeKind.typeParam then return false
+	return not entry.hasDecl or isOfLibrary(p, module: entry.decl.module)
+end 'isLibraryType'

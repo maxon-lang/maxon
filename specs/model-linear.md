@@ -158,7 +158,7 @@ type Rl
 	end 'fin'
 end 'Rl'
 
-service S drains
+service S has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -480,7 +480,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service S drains
+service S has stopPolicy Drain
 	var k as Num
 	var b as Bx
 
@@ -1607,7 +1607,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Auth drains
+service Auth has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2555,7 +2555,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Auth drains
+service Auth has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2608,7 +2608,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Auth drains
+service Auth has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2661,7 +2661,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Auth drains
+service Auth has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2716,7 +2716,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Auth drains
+service Auth has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2777,7 +2777,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Auth drains
+service Auth has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3893,7 +3893,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Sv drains
+service Sv has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3997,7 +3997,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Sv drains
+service Sv has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4097,7 +4097,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Sv drains
+service Sv has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4193,7 +4193,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Sv drains
+service Sv has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4292,7 +4292,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Sv drains
+service Sv has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4383,7 +4383,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Sv drains
+service Sv has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5526,7 +5526,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Sfn drains
+service Sfn has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5570,7 +5570,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Sfn drains
+service Sfn has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6112,7 +6112,7 @@ type Fz
 	end 'g'
 end 'Fz'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6161,7 +6161,7 @@ type Fz
 	end 'g'
 end 'Fz'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6356,7 +6356,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service H2 drains
+service H2 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6407,7 +6407,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service H2 drains
+service H2 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6455,7 +6455,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6511,7 +6511,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6566,7 +6566,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6622,7 +6622,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6689,7 +6689,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6744,7 +6744,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6798,7 +6798,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6847,7 +6847,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6859,7 +6859,7 @@ service Hq drains
 	end 'take'
 end 'Hq'
 
-service Kq drains
+service Kq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6909,7 +6909,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6921,7 +6921,7 @@ service Hq drains
 	end 'take'
 end 'Hq'
 
-service Kq drains
+service Kq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6976,7 +6976,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6988,7 +6988,7 @@ service Hq drains
 	end 'take'
 end 'Hq'
 
-service Kq drains
+service Kq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7155,7 +7155,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Pk drains
+service Pk has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7202,7 +7202,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Pk drains
+service Pk has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7248,7 +7248,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Pk drains
+service Pk has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7603,7 +7603,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq5 drains
+service Hq5 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8219,7 +8219,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq5 drains
+service Hq5 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8262,7 +8262,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq6 drains
+service Hq6 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8303,7 +8303,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq9 drains
+service Hq9 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8872,7 +8872,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8921,7 +8921,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8975,7 +8975,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9024,7 +9024,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9077,7 +9077,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9128,7 +9128,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9184,7 +9184,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9241,7 +9241,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9290,7 +9290,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9339,7 +9339,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9466,7 +9466,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Kq drains
+service Kq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10256,7 +10256,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Kq drains
+service Kq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10359,7 +10359,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Kb drains
+service Kb has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10426,7 +10426,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Kb drains
+service Kb has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10493,7 +10493,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Kb drains
+service Kb has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10905,7 +10905,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq2 drains
+service Hq2 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10955,7 +10955,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq2 drains
+service Hq2 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -11655,7 +11655,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq3 drains
+service Hq3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -12372,7 +12372,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq4 drains
+service Hq4 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -12432,7 +12432,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq4 drains
+service Hq4 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -12501,7 +12501,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hu drains
+service Hu has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -14749,7 +14749,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -14837,7 +14837,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -14912,7 +14912,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -14986,7 +14986,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15060,7 +15060,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15465,7 +15465,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15548,7 +15548,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15632,7 +15632,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15713,7 +15713,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16054,7 +16054,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Kf drains
+service Kf has stopPolicy Drain
 	var n as Num
 
 	static function create(consumes r Resp) returns Self
@@ -16804,7 +16804,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service S drains
+service S has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -18697,7 +18697,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Bk drains
+service Bk has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -18947,7 +18947,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Kx drains
+service Kx has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -19012,7 +19012,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Kx drains
+service Kx has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -19139,7 +19139,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Kx drains
+service Kx has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -19207,7 +19207,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Kx drains
+service Kx has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -19272,7 +19272,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Kx drains
+service Kx has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -19349,7 +19349,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Kx drains
+service Kx has stopPolicy Drain
 	var n as Num
 	var b as Bx
 
@@ -19553,7 +19553,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service K drains
+service K has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -19640,7 +19640,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service K drains
+service K has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -20141,7 +20141,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service K drains
+service K has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -20316,7 +20316,7 @@ type Hq
 	end 'create'
 end 'Hq'
 
-service Cap1 drains
+service Cap1 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -20469,7 +20469,7 @@ type Hq
 	end 'create'
 end 'Hq'
 
-service Cap1 drains
+service Cap1 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -22312,7 +22312,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Kb drains
+service Kb has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -22903,7 +22903,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sk drains
+service Sk has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -22915,7 +22915,7 @@ service Sk drains
 	end 'takeW'
 end 'Sk'
 
-service Bm drains
+service Bm has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23022,7 +23022,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sk drains
+service Sk has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23034,7 +23034,7 @@ service Sk drains
 	end 'takeW'
 end 'Sk'
 
-service Bm drains
+service Bm has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23131,7 +23131,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Sm drains
+service Sm has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23287,7 +23287,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Sm drains
+service Sm has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23567,7 +23567,7 @@ type Rf
 	end 'peek'
 end 'Rf'
 
-service SRf drains
+service SRf has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -24083,7 +24083,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Zr drains
+service Zr has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24158,7 +24158,7 @@ type Fz
 	end 'g'
 end 'Fz'
 
-service Zr2 drains
+service Zr2 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24204,7 +24204,7 @@ type Fz
 	end 'g'
 end 'Fz'
 
-service Zr2 drains
+service Zr2 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24314,7 +24314,7 @@ type Fz
 	end 'w'
 end 'Fz'
 
-service Zr2 drains
+service Zr2 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24376,7 +24376,7 @@ type Fz
 	end 'w'
 end 'Fz'
 
-service Zr2 drains
+service Zr2 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24621,7 +24621,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Zr drains
+service Zr has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24753,7 +24753,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Zr drains
+service Zr has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24819,7 +24819,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Zs drains
+service Zs has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24960,7 +24960,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Zr drains
+service Zr has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25662,7 +25662,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Sm3 drains
+service Sm3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25745,7 +25745,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Sm3 drains
+service Sm3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25838,7 +25838,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Sm3 drains
+service Sm3 has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25910,7 +25910,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Kx drains
+service Kx has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25979,7 +25979,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service S drains
+service S has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -26196,7 +26196,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service S drains
+service S has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -26263,7 +26263,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service S drains
+service S has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -26331,7 +26331,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service S drains
+service S has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -26751,7 +26751,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service S drains
+service S has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -26847,7 +26847,7 @@ parameter is.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -26864,7 +26864,7 @@ service Quiet drains implements Ends
 	end 'finish'
 end 'Quiet'
 
-service Cell drains uses T
+service Cell uses T has stopPolicy Drain
 	var held as T
 
 	static function create(consumes v T) returns Self
@@ -26907,7 +26907,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -26980,7 +26980,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -27030,7 +27030,7 @@ The handler names the error, and leaving it still holding the owner of a service
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -27086,7 +27086,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -27177,7 +27177,7 @@ The owner stays with the scope that holds it, so a closure takes a handle of its
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -27213,7 +27213,7 @@ A discard drops the value, and an owner ends its service and is never dropped: o
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -27250,7 +27250,7 @@ Nothing takes the owner the call returns, so the end of the statement would drop
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -27287,7 +27287,7 @@ The `_` of the pattern discards the owner that the tuple holds.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -27324,7 +27324,7 @@ An interface value crosses between threads with what it holds, and the owner of 
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -27370,7 +27370,7 @@ the owner passed to it would be lost.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -27418,7 +27418,7 @@ The method takes the owner and returns without ending its service.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -27458,7 +27458,7 @@ The method prints and returns with the owner still held, which drops it.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -27498,7 +27498,7 @@ The error would cross back to the sender, which cannot hold an owner, and the di
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -27519,7 +27519,7 @@ union Lost implements Error
 	held(q Quiet.owner)
 end 'Lost'
 
-service Maker drains
+service Maker has stopPolicy Drain
 	var n as Digit
 
 	static function create() returns Self
@@ -27551,7 +27551,7 @@ service stops.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -27568,7 +27568,7 @@ service Quiet drains implements Ends
 	end 'finish'
 end 'Quiet'
 
-service Cell drains uses T
+service Cell uses T has stopPolicy Drain
 	var held as Option with T
 
 	static function create() returns Self
@@ -27601,7 +27601,7 @@ The alias names the instance of the service whose type argument is a plain numbe
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Cell drains uses T
+service Cell uses T has stopPolicy Drain
 	var held as Array with T
 	var n as Digit
 
@@ -27638,7 +27638,7 @@ The coroutine only borrows the owner, so it is not dropped by a cancel, and the 
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -27689,7 +27689,7 @@ end 'Plain'
 
 typealias N = Promise with Digit
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -27873,7 +27873,7 @@ An extension of the service owner adds `pong`, which reads the owner without end
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -27922,7 +27922,7 @@ An extension of the service handle adds `pong`, which a handle in `q.handle` cal
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self

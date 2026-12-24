@@ -14,12 +14,27 @@ enum PolicyClause
 			backlogPolicy gives "backlog policy"
 		end 'clause'
 	end 'noun'
+
+	function word() returns String
+		return match self 'clause'
+			stopPolicy gives ast.stopPolicyWord.clone()
+			backlogPolicy gives ast.backlogPolicyWord.clone()
+		end 'clause'
+	end 'word'
+
+	// libraryPolicies are the names of the policies of the clause that the library declares.
+	function libraryPolicies() returns ast.StringList
+		return match self 'clause'
+			stopPolicy gives ast.stopPolicyNames()
+			backlogPolicy gives ["Keep", "Refuse", "DropNewest", "DropOldest", "Latest", "PerClientFair"]
+		end 'clause'
+	end 'libraryPolicies'
 end 'PolicyClause'
 
-// clauseOperand is the type that the operand tr of a clause names. A generic type written bare, as the library's backlog
+// clauseOperand is the type that the operand tr of the clause names. A generic type written bare, as the library's backlog
 // policies are, is its instance at messages, the message union that the clause reads, or its declaration where the clause
 // reads none. It is noType where the operand names no type, which is refused.
-function clauseOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, messages ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+function clauseOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, clause PolicyClause, tr ast.NodeID, messages ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let bare = ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: tr)) == 0 and not ast.typeRefIsTuple(ms.tree(), id: tr)
 	let origin = namedOrigin(p, ms: ms, tr: tr)
 	if bare and origin != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.count() == 1 'generic'
@@ -28,8 +43,26 @@ function clauseOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		args.push(messages)
 		return ast.instantiateType(ms.types, reads: p.types, origin: origin, args: args)
 	end 'generic'
+	if not bare and refusesHiddenPolicy(c, p: p, ms: ms, clause: clause, tr: tr, errs: errs) then return ast.noType
 	return resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: ast.noType, errs: errs)
 end 'clauseOperand'
+
+// refusesHiddenPolicy refuses a 'with' on an operand that writes a library policy's name and means a declaration of the
+// program's that takes no type parameter, with the advice that any hidden policy's name gets.
+function refusesHiddenPolicy(c Checker, p ast.Project, ms ast.ModuleState, clause PolicyClause, tr ast.NodeID, mutates errs diag.ErrorList) returns bool
+	if ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: tr)) == 0 or ast.typeRefIsTuple(ms.tree(), id: tr) then return false
+	let written = ast.typeRefName(ms.tree(), id: tr)
+	if not clause.libraryPolicies().contains(written) then return false
+	var named as ast.DeclRef
+	match consumes ast.nodeDecl(p, ms: ms, node: tr as Count) 'named'
+		some(ref) then named = ref
+		none then return false
+	end 'named'
+	if named.module == diag.stdlibID or ast.isLibraryModule(p, modID: named.module) or ast.moduleDecl(p, ref: named).declaredTypeParams().count() > 0 then return false
+	let msg = policyAdvice(ms.tree(), clause: clause, tr: tr, advice: diag.baseNotGeneric(written))
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: tr), code: diag.errBaseNotGeneric, msg: msg, errs: errs)
+	return true
+end 'refusesHiddenPolicy'
 
 // namedOrigin is the type of the declaration that the type reference tr names, or noType where it names none.
 function namedOrigin(p ast.Project, ms ast.ModuleState, tr ast.NodeID) returns ast.TypeID
@@ -76,58 +109,49 @@ end 'declareStopPolicies'
 function declareStopPolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates errs diag.ErrorList)
 	// An abandoned declaration stands by its name alone.
 	if not td.isService or ms.tree().isAbandoned(td.id) then return
+	ms.types.openEntry(tid).stopUnsettled = true
 	if td.clauseWord == "" 'unsaid'
 		requireStopPolicy(c, p: p, ms: ms, td: td, errs: errs)
-		c.unsettledStops.insert(tid as Count, value: true)
 		return
 	end 'unsaid'
 	if td.clauseWord != ast.stopPolicyWord 'word'
 		refuseClauseWord(c, off: offsetOf(c, p: p, ms: ms, node: td.id), word: td.clauseWord, holder: "a service", takes: ast.stopPolicyWord, errs: errs)
-		c.unsettledStops.insert(tid as Count, value: true)
 		return
 	end 'word'
-	// The word after a service's name is the library's policy itself, which no name of the program's is read for.
-	if td.libraryPolicy != "" 'library'
-		ms.types.openEntry(tid).discards = td.libraryPolicy == ast.discardStopPolicy
-		return
-	end 'library'
-	let policy = clauseOperand(c, p: p, ms: ms, tr: td.policy, messages: ast.noType, errs: errs)
+	let policy = clauseOperand(c, p: p, ms: ms, clause: PolicyClause.stopPolicy, tr: td.policy, messages: ast.noType, errs: errs)
 	let at = offsetOf(c, p: p, ms: ms, node: td.policy)
-	if policy == ast.noType or not requirePolicy(c, p: p, ms: ms, clause: PolicyClause.stopPolicy, policy: policy, at: at, advice: stopPolicyAdvice(ms.tree(), tr: td.policy), errs: errs) 'refused'
-		c.unsettledStops.insert(tid as Count, value: true)
-		return
-	end 'refused'
-	ms.types.openEntry(tid).discards = ast.isLibraryServiceType(p, tt: ms.types, reads: p.types, t: policy, name: ast.discardStopPolicy)
+	if policy == ast.noType then return
+	let advice = policyAdvice(ms.tree(), clause: PolicyClause.stopPolicy, tr: td.policy, advice: stopPolicyTaken())
+	if not requirePolicy(c, p: p, ms: ms, clause: PolicyClause.stopPolicy, policy: policy, at: at, advice: advice, errs: errs) then return
+	settleStopPolicy(ms, tid: tid, discards: ast.isLibraryServiceType(p, tt: ms.types, reads: p.types, t: policy, name: ast.discardStopPolicy))
 end 'declareStopPolicy'
 
-// stopPolicyAdvice says what a stop policy clause takes, after the refusal of the operand tr. An operand that is written as
-// one of the two and refused is a declaration of the program's that hides the library's.
-function stopPolicyAdvice(tree ast.Tree, tr ast.NodeID) returns String
-	let advice = "the stop policies are the library's '{ast.drainStopPolicy}', which runs the messages queued at a stop, and '{ast.discardStopPolicy}', which drops them"
-	if ast.typeRefIsTuple(tree, id: tr) then return advice
-	let written = ast.typeRefName(tree, id: tr)
-	if written != ast.drainStopPolicy and written != ast.discardStopPolicy then return advice
-	return "{advice}; the '{written}' named here is your program's own, so write '{ast.stopPolicyClause("{ast.stdlibQualifier}.{written}")}', or give your declaration another name"
-end 'stopPolicyAdvice'
+// settleStopPolicy records the accepted stop policy of the service tid.
+function settleStopPolicy(mutates ms ast.ModuleState, tid ast.TypeID, discards bool)
+	ms.types.openEntry(tid).discards = discards
+	ms.types.openEntry(tid).stopUnsettled = false
+end 'settleStopPolicy'
 
-// stopPolicySpelling is how the header of the type td of module m writes the library's stop policy named policy, which a
-// declaration of that name in the module or in the type's body hides.
-export function stopPolicySpelling(m ast.Module, td ast.TypeDecl, policy String) returns String
-	var hidden = m.names.has(policy)
-	for alias in td.aliases 'aliases'
-		if alias.name == policy then hidden = true
-	end 'aliases'
-	for member in td.statics 'statics'
-		if member.name == policy then hidden = true
-	end 'statics'
-	return "{ast.stdlibQualifier}.{policy}" if hidden else policy.clone()
-end 'stopPolicySpelling'
+// stopPolicyTaken says what a stop policy clause takes.
+function stopPolicyTaken() returns String
+	return "the stop policies are the library's '{ast.drainStopPolicy}', which runs the messages queued at a stop, and '{ast.discardStopPolicy}', which drops them"
+end 'stopPolicyTaken'
+
+// policyAdvice is advice, what a clause takes, after the refusal of the operand tr. A refused operand that is written as one
+// of the library's policies of the clause is a declaration of the program's that hides the library's.
+function policyAdvice(tree ast.Tree, clause PolicyClause, tr ast.NodeID, advice String) returns String
+	if ast.typeRefIsTuple(tree, id: tr) then return advice.clone()
+	let written = ast.typeRefName(tree, id: tr)
+	if not clause.libraryPolicies().contains(written) then return advice.clone()
+	let write = "{ast.hasWord} {clause.word()} {ast.stdlibQualifier}.{written}"
+	return "{advice}; {ast.ownNameAdvice(written, write: write)}"
+end 'policyAdvice'
 
 // requireStopPolicy refuses a `service` that names no stop policy (E3908), at its declaration, with the fix that writes the
 // policy that runs what is queued.
 function requireStopPolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, mutates errs diag.ErrorList)
-	let drain = ast.stopPolicyClause(stopPolicySpelling(p.moduleAt(c.modIdx), td: td, policy: ast.drainStopPolicy))
-	let discard = ast.stopPolicyClause(stopPolicySpelling(p.moduleAt(c.modIdx), td: td, policy: ast.discardStopPolicy))
+	let drain = ast.stopPolicyClause(ast.resolutionOf(p, ms: ms).policySpelling(td.id, policy: ast.drainStopPolicy))
+	let discard = ast.stopPolicyClause(ast.resolutionOf(p, ms: ms).policySpelling(td.id, policy: ast.discardStopPolicy))
 	diag.pushFixedError(errs, code: diag.errServiceEndUnsaid, message: diag.serviceEndUnsaid(td.name, drain: drain.clone(), discard: discard), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: td.id), fix: stopPolicyFix(ms.tree(), td: td, clause: drain))
 end 'requireStopPolicy'
 
@@ -223,7 +247,7 @@ function resolvePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	if f.policyOfSelf 'field'
 		let found = ast.typeEntry(ms.types, reads: p.types, t: nt).findField(f.policyField)
 		if not found.isSome() 'missing'
-			checkFail(c.modID, off: off, code: diag.errUnknownField, msg: "'{serviceName}' has no field '{f.policyField}' to hold the policy of '{name}': declare one whose type implements '{ast.backlogPolicyName}', and set it in the factory", errs: errs)
+			checkFail(c.modID, off: off, code: diag.errUnknownField, msg: "'{serviceName}' has no field '{f.policyField}' to hold the policy of '{name}': declare one whose type implements '{ast.headerPolicySpelling(p, tt: ms.types, reads: p.types, t: nt, policy: ast.backlogPolicyName)}', and set it in the factory", errs: errs)
 			return Option.none
 		end 'missing'
 		let i = found.unwrap()
@@ -232,11 +256,13 @@ function resolvePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	end 'field' else 'type'
 		at = offsetOf(c, p: p, ms: ms, node: f.policy)
 		let own = atOwnParams(p, ms: ms, t: messages)
-		policy = clauseOperand(c, p: p, ms: ms, tr: f.policy, messages: own, errs: errs)
+		policy = clauseOperand(c, p: p, ms: ms, clause: PolicyClause.backlogPolicy, tr: f.policy, messages: own, errs: errs)
 	end 'type'
 	if policy == ast.noType then return Option.none
-	let advice = "name one of Keep, Refuse, DropNewest, DropOldest, Latest and PerClientFair, or a type that implements '{ast.backlogPolicyName} with {writableName(p, ms: ms, name: serviceName.clone(), t: nt)}.Message'"
-	if not requirePolicy(c, p: p, ms: ms, clause: PolicyClause.backlogPolicy, policy: policy, at: at, advice: advice, errs: errs) then return Option.none
+	let interfaceName = ast.headerPolicySpelling(p, tt: ms.types, reads: p.types, t: nt, policy: ast.backlogPolicyName)
+	let advice = "name one of {listed(PolicyClause.backlogPolicy.libraryPolicies(), last: andWord)}, or a type that implements '{interfaceName} with {writableName(p, ms: ms, name: serviceName.clone(), t: nt)}.Message'"
+	let told = advice.clone() if f.policyOfSelf else policyAdvice(ms.tree(), clause: PolicyClause.backlogPolicy, tr: f.policy, advice: advice)
+	if not requirePolicy(c, p: p, ms: ms, clause: PolicyClause.backlogPolicy, policy: policy, at: at, advice: told, errs: errs) then return Option.none
 	let policyName = nameOfType(p, ms: ms, t: policy)
 	let read = ast.policyMessage(p, tt: ms.types, reads: p.types, t: policy)
 	let ownMessages = atOwnParams(p, ms: ms, t: messages)
@@ -427,6 +453,8 @@ end 'fedFromOutside'
 // function than root makes the send or it lies past a call nested too deep, and whether the receiver is an interface, whose handle sends a requirement, which names no
 // policy, to services the sender does not know.
 type PolicySend
+	// interfaceName is how the receiver's header writes the interface of a policy.
+	var interfaceName as String
 	var receiver as String
 	var name as String
 	var by as String
@@ -439,12 +467,13 @@ type PolicySend
 		let past = " at {ast.tooDeepWords()}" if sent.via != ast.noFunc and sent.depth.isPast(sent.via) else pastWords(p, tt: ms.types, ft: ms.funcs, depth: sent.depth)
 		var by = "" if past.isEmpty() else ", in a send{past}"
 		if sent.via != ast.noFunc and sent.via != root then by = ", in a send that '{funcTitle(p, ms: ms, f: sent.via)}' makes{past}"
-		return PolicySend{receiver: nameOfType(p, ms: ms, t: entry.ownerTy), name: entry.name.clone(), by: by, throughInterface: ast.typeKind(ms.types, reads: p.types, t: entry.ownerTy) == ast.TypeKind.interfaceTy, ofLibrary: (entry.module == diag.stdlibID or ast.isLibraryModule(p, modID: entry.module)) and not ast.isLibraryModule(p, modID: ms.module)}
+		let interfaceName = ast.headerPolicySpelling(p, tt: ms.types, reads: p.types, t: entry.ownerTy, policy: ast.backlogPolicyName)
+		return PolicySend{interfaceName: interfaceName, receiver: nameOfType(p, ms: ms, t: entry.ownerTy), name: entry.name.clone(), by: by, throughInterface: ast.typeKind(ms.types, reads: p.types, t: entry.ownerTy) == ast.TypeKind.interfaceTy, ofLibrary: (entry.module == diag.stdlibID or ast.isLibraryModule(p, modID: entry.module)) and not ast.isLibraryModule(p, modID: ms.module)}
 	end 'of'
 
 	// advice says what to write so that the work has a policy, after a text that says who sends the kind.
 	function advice() returns String
 		if ofLibrary then return "and '{receiver}' is the standard library's, so your program cannot give '{name}' a policy: send a message of a service of your own that has a 'has backlogPolicy' clause, and send '{receiver}.{name}' in its handler"
-		return "so '{receiver}' must say what happens to that work when it falls behind. Put one of these on the header of 'export function {name}' (or your own, 'has backlogPolicy YourType', a type that implements '{ast.backlogPolicyName}'):{policyMenu}"
+		return "so '{receiver}' must say what happens to that work when it falls behind. Put one of these on the header of 'export function {name}' (or your own, 'has backlogPolicy YourType', a type that implements '{interfaceName}'):{policyMenu}"
 	end 'advice'
 end 'PolicySend'

@@ -1,0 +1,31 @@
+// A test of the runtime is compiled with the library, and the runtime's own source finds nothing there, so that it means in
+// that compile, the one where both are resolved, what it means alone.
+
+test 'a name the library declares and the runtime does not is unknown in the source of the runtime'
+	var made = TestDirectory.make("runtime-library", of: "name")
+	var home = checkoutHome()
+	let runtime = made.root.join(project.runtimeDirName)
+	copySourceTree(home.runtime.clone().unwrap(), to: runtime.path)
+	let probe = runtime.join("LibraryProbe.maxon")
+	try File.writeText(probe, content: "function probeStop(policy Drain)\nend 'probeStop'\n") otherwise panic("the runtime file cannot be written")
+	home.runtime = Option.some(runtime.path.clone())
+	// The test names the policy, so that the compile parses the library's module that declares it.
+	let file = made.root.join("policy.maxon")
+	try File.writeText(file, content: "service Holder has stopPolicy Drain\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\nend 'Holder'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n") otherwise panic("the test of the runtime cannot be written")
+	var errs = diag.ErrorList.create(0)
+	_ = compileRuntimeTest(file.path, output: stagedExecutable(made.path, name: "runtime-test", target: hostTarget()), options: made.process.options(home, cache: TestCache.cold), errs: errs)
+	made.ended()
+	expectCodes(file.path, errs: errs, codes: diag.errUnknownType)
+	if not errs.get(0).file.endsWith(probe.filename()) then panic("the unknown name is reported in {errs.get(0).file}, not the runtime's file")
+end 'a name the library declares and the runtime does not is unknown in the source of the runtime'
+
+test 'the enums of the runtime ask nothing of the library where a test of the runtime reaches its core'
+	var made = TestDirectory.make("runtime-library", of: "keys")
+	let corpus = CorpusOptions.new(made.process.options(checkoutHome(), cache: TestCache.cold).blank())
+	// The local has a name that the core declares, so that the compile parses the core, which nothing then depends on.
+	let file = made.root.join("core-word.maxon")
+	try File.writeText(file, content: "function main() returns ExitCode\n\tlet Ordering = 1 as Count\n\tif Ordering == 0 then return 1\n\treturn 0\nend 'main'\n") otherwise panic("the test of the runtime cannot be written")
+	let lowered = loweredByRuntimeTest(made, file: file.path, corpus: corpus)
+	made.ended()
+	if lowered != 2 then panic("the compile lowered {lowered} modules, not the runtime and the test alone")
+end 'the enums of the runtime ask nothing of the library where a test of the runtime reaches its core'

@@ -137,24 +137,16 @@ testDecl builds FuncDecl
 // `borrowed` is a word only between `returns` and a type, so it stays a name everywhere else. A function's name, as a
 // parameter's, may be any keyword, since nothing else stands there. A message of a service may say
 // `has backlogPolicy T`, the backlog policy of its kind, or `has backlogPolicy self.field`, a policy with state that a field
-// of the service holds (docs/SUBSET.md, "Backlog policies"); the checker refuses another word after `has`. `@policy T` on a
-// line of its own above the message says the same, and the parser refuses an operand in brackets joined to the word
-// (`@policy(T)`), as it does a loop setting's.
+// of the service holds (docs/SUBSET.md, "Backlog policies"); the checker refuses another word after `has`.
 funcDecl
-    : ('@' clauseWord=annotationWord{lowerAnnotation(clauseWord)} (policyOfSelf='self' ^'.' policyField=Name | policy=typeRef) Newline)?
-      visibility=('export' | 'public')? isStatic='static'? 'function' name=(Name | Keyword){declares}
+    : visibility=('export' | 'public')? isStatic='static'? 'function' name=(Name | Keyword){declares}
       ^'(' ( receiver=('mutates' | 'consumes' | 'destructs') 'self' (',' params+=param)*
           | params+=param (',' params+=param)*
           )?
       ')' typeParams=usesClause? ('returns' ({atBorrowedResult}? resultMode=Name)? returns=typeRef)? ('throws' throws=typeRef)? where=whereClause?
-      ({atFunctionHas}? Name{clause} clauseWord=Name (policyOfSelf='self' ^'.' policyField=Name | policy=typeRef))? (requires+=requiresStmt)*
+      ({atHasClause}? Name{clause} clauseWord=Name (policyOfSelf='self' ^'.' policyField=Name | policy=typeRef))? (requires+=requiresStmt)*
       body=funcBody
       closer=blockEnd end=endLabel? ({atUnrun}? unrun+=unrunDecl)?
-    ;
-
-// The word after an `@`, as written.
-annotationWord returns [string word]
-    : word=Name
     ;
 
 // The second body of a message of a service whose stop policy is `Discard`, `end 'write' unrun 'dropped'` ...
@@ -210,10 +202,9 @@ constDecl
 
 // A `service` has the body of a type, and its export and public instance methods are its messages by declaration, where `self.handle` and
 // `reply.later()` are written (docs/SUBSET.md, "Services"). It is a reserved word, so no module is named `service`.
-// A service's `has stopPolicy T` declares the end a stop gives it, and `drains` or `discards` right after its name says the
-// same of the library's two policies; each is a word only there.
+// A service's `has stopPolicy T` declares the end a stop gives it.
 typeDecl
-    : visibility=('export' | 'public')? ('type' | isService='service') name=Name{declares} ({atServiceEnd}? libraryPolicy=Name)? ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause?
+    : visibility=('export' | 'public')? ('type' | isService='service') name=Name{declares} ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause?
       ({atServiceHas}? Name{clause} clauseWord=Name policy=typeRef)? Newline{opensMembers}
       (Indent{passesMembers} ((aliases+=aliasDecl | fields+=fieldDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline{passesMembers})+ Dedent)?
       closer=blockEnd end=endLabel?
@@ -543,23 +534,17 @@ whileStmt
 // A parallel loop, `parallel i in a upto b 'l'`, runs its body once for each index of a range or each element of an array, on
 // every processor, the body reading what it does not declare and changing only the element it is lent. It shares the for
 // statement's node, told apart by isParallel; a `for` after the keyword, its first spelling, is a syntax error. A parallel loop
-// may say `has workers n` before its label, or follow settings, one on each line above it (`@workers n`), which a plain for
-// may not. `for mutates x in xs` lends each
+// may say `has workers n` before its label, which a plain for may not. `for mutates x in xs` lends each
 // element of an array the function may change to the variable to change, where a plain for lends it read-only.
 forStmt
-    : ((settings+=loopSetting)* isParallel='parallel' | 'for' isMutates='mutates'?) (var=(Name | 'from' | 'to' | '_') | '(' vars+=bindName (',' vars+=bindName)+ ')') 'in' from=expr ((inclusive='to' | 'upto') to=expr)? ({atLoopHas}? settings+=loopClause)? label=Label
+    : (isParallel='parallel' | 'for' isMutates='mutates'?) (var=(Name | 'from' | 'to' | '_') | '(' vars+=bindName (',' vars+=bindName)+ ')') 'in' from=expr ((inclusive='to' | 'upto') to=expr)? ({atLoopHas}? settings+=loopSetting)? label=Label
       body=block
       closer=blockEnd end=endLabel?
     ;
 
-// A loop setting is `@word operand` on a line of its own above a parallel loop: `@workers n` caps how many of the loop's chunks
-// run at once. The operand runs to the end of the line and is evaluated once, before the loop; the checker knows the words.
+// A loop setting, `has workers n`: at most `n` of the loop's chunks run at once. The operand is evaluated once, before the
+// loop; the checker knows the words.
 loopSetting
-    : '@' name=Name value=expr Newline
-    ;
-
-// `has workers n`, the setting as a clause of the loop's header.
-loopClause builds LoopSetting
     : Name{clause} name=Name value=expr
     ;
 
@@ -887,7 +872,6 @@ LineComment : '//' ~[\n]* -> skip ;
 /** a block comment */
 BlockComment : '/*' (~'*' | '*'+ ~[*/])* '*'+ '/' -> skip ;
 
-At : '@' -> noSpaceAfter ;
 LParen : '(' -> noSpaceAfter ;
 RParen : ')' -> noSpaceBefore ;
 LBrace : '{' -> noSpace ;

@@ -68,18 +68,21 @@ export type LibraryHeads
 	// modules are the project's modules that the heads name, in order.
 	export var modules as CountList
 	var heads as LibraryHeadList
-	// core is the place of the core among the heads, if the library has one, and testing that of the testing module, whose
-	// TestFailure a module that declares a test throws (declaresTest).
+	// core is the place of the core among the heads, if the library has one, which every module of the library names, and testing
+	// that of the testing module, whose TestFailure a module that declares a test throws (declaresTest). coreAlways is whether a
+	// program of the compile reaches the core whatever it writes (reachedAlways): no scan reads it, since the cache's index holds
+	// what the scans found for every compile.
 	var core as Option with Count
+	var coreAlways as bool
 	var testing as Option with Count
 
-	static function make(consumes modules CountList, consumes heads LibraryHeadList, consumes core Option with Count, consumes testing Option with Count) returns LibraryHeads
-		return LibraryHeads{modules: modules, heads: heads, core: core, testing: testing}
+	static function make(consumes modules CountList, consumes heads LibraryHeadList, consumes core Option with Count, coreAlways bool, consumes testing Option with Count) returns LibraryHeads
+		return LibraryHeads{modules: modules, heads: heads, core: core, coreAlways: coreAlways, testing: testing}
 	end 'make'
 
 	// none is the heads of a compile that has no library.
 	export static function none() returns LibraryHeads
-		return LibraryHeads.make(CountList.create(0), heads: LibraryHeadList.create(0), core: Option.none, testing: Option.none)
+		return LibraryHeads.make(CountList.create(0), heads: LibraryHeadList.create(0), core: Option.none, coreAlways: false, testing: Option.none)
 	end 'none'
 
 	// of is the heads of the library modules of p that compiled compiles.
@@ -107,7 +110,8 @@ export type LibraryHeads
 			end 'library'
 			m = table.successor(m)
 		end 'modules'
-		return LibraryHeads.make(modules, heads: heads, core: core, testing: testing)
+		let coreAlways = not p.moduleAt(ast.modIndex(p.rootModule)).tier.testsRuntime
+		return LibraryHeads.make(modules, heads: heads, core: core, coreAlways: coreAlways, testing: testing)
 	end 'of'
 
 	// modulesAt are the places among the project's modules of the library modules whose paths below the library's root are
@@ -122,13 +126,15 @@ export type LibraryHeads
 		return places
 	end 'modulesAt'
 
-	// coreModule is the core's place among the project's modules, if the library has one.
-	export function coreModule() returns Option with Count
+	// reachedAlways is the place among the project's modules of the library's module that a program reaches whatever it writes:
+	// the core, but none for a test of the runtime, which reaches the library, the core included, only through the names it writes.
+	export function reachedAlways() returns Option with Count
+		if not coreAlways then return Option.none
 		return match core.clone() 'core'
 			some(k) gives Option.some(try modules.get(k) otherwise panic("project: the core is no module of the library"))
 			none gives Option.none
 		end 'core'
-	end 'coreModule'
+	end 'reachedAlways'
 end 'LibraryHeads'
 
 // LibraryScan is what the scan of the files of one library module found, or that a file could not be read.

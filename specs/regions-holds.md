@@ -132,7 +132,7 @@ type Shelf
 	end 'create'
 end 'Shelf'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -179,7 +179,7 @@ type Shelf
 	end 'create'
 end 'Shelf'
 
-service Holder drains
+service Holder has stopPolicy Drain
 	var label as String
 	var tag as Tally
 

@@ -3377,7 +3377,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias IntPromise = Promise with Integer
 
-service Flag drains
+service Flag has stopPolicy Drain
 	var value as Integer
 
 	static function create() returns Self
@@ -3436,7 +3436,7 @@ typealias IntPromise = Promise with Integer
 typealias PromiseArray = Array with IntPromise
 
 // TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-service Flag drains
+service Flag has stopPolicy Drain
 	var value as Integer
 
 	static function create() returns Self

@@ -36,7 +36,7 @@ A message body never waits, so the chain is made of coroutines of `main` and the
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Z drains
+service Z has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -81,7 +81,7 @@ The same chain at four processors.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Z drains
+service Z has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -128,7 +128,7 @@ sleep while `waitFor` is still parked on the reply.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Waiter drains
+service Waiter has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -175,7 +175,7 @@ The same shape at four processors.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Waiter drains
+service Waiter has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -226,7 +226,7 @@ slow host cannot turn the order into a race. Nothing the service waits on lies u
 typealias Integer = int(i64.min to i64.max)
 
 
-service Slow drains
+service Slow has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -281,7 +281,7 @@ function flip(v Integer) returns Integer
 	return try v + 1 otherwise panic("out of range")
 end 'flip'
 
-service Handler drains
+service Handler has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -333,7 +333,7 @@ function child() returns Integer
 	return 1
 end 'child'
 
-service S drains
+service S has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -423,7 +423,7 @@ function handOffSpinUntil(deadline InstantMs) returns HandOffTurns
 	return turns
 end 'handOffSpinUntil'
 
-service HandOffThread drains
+service HandOffThread has stopPolicy Drain
 	var held as HandOffTurns
 
 	static function create() returns Self

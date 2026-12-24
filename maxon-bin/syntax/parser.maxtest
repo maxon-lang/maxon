@@ -502,7 +502,7 @@ end 'clauseFields'
 
 function serviceFields(tree ast.Tree, td ast.TypeDecl) returns String
 	var declared = "-"
-	if td.clauseWord != "" then declared = td.libraryPolicy.clone() if td.policy == 0 else ast.typeRefName(tree, id: td.policy).clone()
+	if td.clauseWord != "" then declared = ast.typeRefName(tree, id: td.policy).clone()
 	var out = "{td.name}: {td.clauseWord} {declared}; "
 	for method in td.methods 'methods'
 		out = "{out}{functionFields(tree, f: method)}"
@@ -516,17 +516,13 @@ function functionFields(tree ast.Tree, f ast.FuncDecl) returns String
 	return "{f.name}: {f.clauseWord} {operand}; "
 end 'functionFields'
 
-test 'the words after a service and the attribute lines fill the tree as clauses of has do'
-	let words = "service S drains\n\t@policy Latest\n\texport function f()\n\tend 'f'\n\n\t@policy self.p\n\texport function g()\n\tend 'g'\nend 'S'\n\nservice D discards\nend 'D'\n\nfunction h()\n\t@workers 2\n\tparallel i in 0 upto 3 'l'\n\t\th()\n\tend 'l'\nend 'h'\n"
+test 'the clauses of has fill the tree'
 	let clauses = "service S has stopPolicy Drain\n\texport function f() has backlogPolicy Latest\n\tend 'f'\n\n\texport function g()\n\t\thas backlogPolicy self.p\n\n\tend 'g'\nend 'S'\n\nservice D\n\thas stopPolicy Discard\nend 'D'\n\nfunction h()\n\tparallel i in 0 upto 3\n\t\thas workers 2 'l'\n\n\t\th()\n\tend 'l'\nend 'h'\n"
 	let want = "S: stopPolicy Drain; f: backlogPolicy Latest; g: backlogPolicy self.p; D: stopPolicy Discard; loop workers; "
-	table.assertEqStr(clauseFields(parsedClean(words)), expected: want, label: "the words and the attributes")
 	table.assertEqStr(clauseFields(parsedClean(clauses)), expected: want, label: "the clauses")
 	table.assertEqStr(clauseFields(parsedClean("service E uses T where T implements isolated has stopPolicy Drain\nend 'E'\n")), expected: "E: stopPolicy Drain; ", label: "a clause after a capability word")
-	table.assertEqStr(clauseFields(parsedClean("@limit T\nfunction f()\nend 'f'\n")), expected: "f: @limit T; ", label: "another word after an at")
-	table.assertEqStr(clauseFields(parsedClean("@backlogPolicy T\nfunction f()\nend 'f'\n")), expected: "f: @backlogPolicy T; ", label: "a clause's word after an at")
-	table.assertEqStr(clauseFields(parsedClean("function f() has policy T\nend 'f'\n")), expected: "f: policy T; ", label: "an attribute's word after has")
-end 'the words after a service and the attribute lines fill the tree as clauses of has do'
+	table.assertEqStr(clauseFields(parsedClean("function f() has policy T\nend 'f'\n")), expected: "f: policy T; ", label: "another word after has")
+end 'the clauses of has fill the tree'
 
 test 'the words of the clauses of has are names everywhere else'
 	// The first line of each body is one tab below its header, where a clause would continue it.
@@ -548,9 +544,6 @@ test 'a clause of has stands in one place, once, on a declaration that takes it'
 	expectRefused("has on a requirement", text: "interface I\n\tfunction f() has backlogPolicy T\nend 'I'\n", expectedMessage: late)
 	expectRefused("has on a for", text: inMain("\tfor i in 0 upto 3 has workers 2 'l'\n\t\tf()\n\tend 'l'"), expectedMessage: "Expected a label but got 'has'")
 	expectRefused("has after a loop's label", text: inMain("\tparallel i in 0 upto 3 'l' has workers 2\n\t\tf()\n\tend 'l'"), expectedMessage: late)
-	expectRefused("a word after a service's name and has", text: "service S drains has stopPolicy Drain\nend 'S'\n", expectedMessage: late)
-	expectRefused("an attribute and has", text: "@policy T\nfunction f() has backlogPolicy T\nend 'f'\n", expectedMessage: late)
-	expectRefused("a loop setting and has", text: inMain("\t@workers 2\n\tparallel i in 0 upto 3 has workers 2 'l'\n\t\tf()\n\tend 'l'"), expectedMessage: "Expected a label but got 'has'")
 	expectRefused("a service with its clause below and no blank line", text: "service S\n\thas stopPolicy Drain\n\tvar x as Count\nend 'S'\n", expectedMessage: "Expected a blank line but got 'var'")
 	expectRefused("a clause no deeper than its header", text: "function f()\nhas backlogPolicy T\nend 'f'\n", expectedMessage: "Expected 'end' but got 'has'")
 end 'a clause of has stands in one place, once, on a declaration that takes it'

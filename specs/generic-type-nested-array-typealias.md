@@ -4212,7 +4212,7 @@ end 'Cell'
 
 typealias IntCell = Cell with Level
 
-service Sink drains uses T
+service Sink uses T has stopPolicy Drain
 	var tag as T
 
 	static function create(tag T) returns Self where T implements Copyable
@@ -4241,7 +4241,7 @@ end 'main'
 
 <!-- test: a-service-message-without-arguments-fills-a-default-that-reads-sizeof -->
 ```maxon
-service Sink drains uses T
+service Sink uses T has stopPolicy Drain
 	var tag as T
 
 	static function create(tag T) returns Self where T implements Copyable

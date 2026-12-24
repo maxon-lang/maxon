@@ -265,7 +265,7 @@ function makePad(fill String, length Tally) returns String
 	return sb
 end 'makePad'
 
-service Churn drains
+service Churn has stopPolicy Drain
 	var pad as String
 	var padLength as Tally
 	var fillByte as Tally

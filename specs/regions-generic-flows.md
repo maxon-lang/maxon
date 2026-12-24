@@ -2124,7 +2124,7 @@ type Leaf
 	end 'create'
 end 'Leaf'
 
-service Reader drains
+service Reader has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -2161,7 +2161,7 @@ type Leaf
 	end 'create'
 end 'Leaf'
 
-service Reader drains
+service Reader has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'

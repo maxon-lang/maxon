@@ -29,8 +29,8 @@
   internally.
 - **`test` names the files of tests run by hand that it left out.** A `*.manual.maxtest` file is this compiler's (see "Manual tests" in COMPILER.md),
   and the line ` N manual files, left out: ...` under the summary is this compiler's own.
-- **`test` puts its entry beside the tested directory and writes the protocol inline** (see "Conditional compilation, tests and
-  annotations" in SUBSET.md).
+- **`test` puts its entry beside the tested directory and writes the protocol inline** (see "Conditional compilation and
+  tests" in SUBSET.md).
 - **The default processor count is the processors available to the process.** When `MAXON_MAX_PROCS` sets none, the runtime counts
   as Go's default GOMAXPROCS does (`availableProcessors`): the bits of the process's affinity mask (`GetProcessAffinityMask` on
   Windows, where a job object's own affinity is in the mask; `sched_getaffinity` on Linux), and on Linux no more than the CPU quota of
@@ -2268,11 +2268,11 @@
   of the gate and not of the compiler, with no MCP tool: it builds a ladder of generated programs and holds the growth of the
   allocations made to linear (see "Tests" in COMPILER.md), and `gate selftime` times the build of `maxon-bin/`.
 - **`#elseif` adds an arm to an `#if`.** maxon has `#if`, `#else` and `#endif` alone; here `#elseif condition` stands between
-  an `#if` and its `#else` or `#endif`, and the arm compiled is the first whose condition holds ("Conditional compilation,
-  tests and annotations" in SUBSET.md).
+  an `#if` and its `#else` or `#endif`, and the arm compiled is the first whose condition holds ("Conditional compilation and
+  tests" in SUBSET.md).
 - **A directive stands at the indent of the code around it, and every branch parses.** maxon writes a directive at the
   first column whatever the depth of the code it stands among, and reads nothing of a branch the target leaves out; here a
-  directive starts its line and a branch is indented ("Conditional compilation, tests and annotations"), and `fmt` lays out
+  directive starts its line and a branch is indented ("Conditional compilation and tests"), and `fmt` lays out
   every branch and a branch that does not parse (a call it leaves open) is refused by `fmt`, and by the conversion, which
   lays a program out through it. The conversion writes maxon's directives at the indent of the code they stand among.
 - **A single-quoted string ends at its line.** maxon reads a `'...'` literal across a line break and keeps the newline in

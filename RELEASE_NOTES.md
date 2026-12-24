@@ -47,6 +47,10 @@ release's version as its heading when the release is cut.
   one line to the compiler, so no directive stands inside it.
   Fix: write the whole declaration, its header, clauses and body, in each branch of the `#if`.
 
+- A `requires` clause of `main`, or of a target or task of a project file, that its constants do not satisfy is refused
+  (`E3976`), since nothing calls them that could prove it; 0.7.0 accepted the program and never tested the clause.
+  Fix: change the clause so that it holds, or remove it.
+
 - A message's policy and a parallel loop's worker setting are clauses of the declaration: `has backlogPolicy T` on the
   message's header replaces `@policy T` on the line above it, `has workers n` before the loop's label replaces
   `@workers n` on the line above the loop, and the interface `OverloadPolicy` is `BacklogPolicy`. The language has no `@`

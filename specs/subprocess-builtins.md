@@ -1110,15 +1110,14 @@ let collectDeadlineMs = 10000
 
 let holdStdin = 4
 
-service ParkBoard drains
+service ParkBoard has stopPolicy Drain
 	var mark as SchedulerEventCount
 
 	static function create() returns ParkBoard
 		return ParkBoard{mark: 0}
 	end 'create'
 
-	@policy Keep
-	export function publish(mutates self, value SchedulerEventCount)
+	export function publish(mutates self, value SchedulerEventCount) has backlogPolicy Keep
 		self.mark = value
 	end 'publish'
 
@@ -1205,15 +1204,14 @@ let collectDeadlineMs = 10000
 
 let holdStdin = 4
 
-service ParkBoard drains
+service ParkBoard has stopPolicy Drain
 	var mark as SchedulerEventCount
 
 	static function create() returns ParkBoard
 		return ParkBoard{mark: 0}
 	end 'create'
 
-	@policy Keep
-	export function publish(mutates self, value SchedulerEventCount)
+	export function publish(mutates self, value SchedulerEventCount) has backlogPolicy Keep
 		self.mark = value
 	end 'publish'
 
@@ -2653,15 +2651,14 @@ function appendToken(mutates out String, token String)
 	out = "{out}{token}\0"
 end 'appendToken'
 
-service FifoReader drains
+service FifoReader has stopPolicy Drain
 	var summary as String
 
 	static function create() returns Self
 		return Self{summary: ""}
 	end 'create'
 
-	@policy Keep
-	export function catFrom(mutates self, fifo String)
+	export function catFrom(mutates self, fifo String) has backlogPolicy Keep
 		var argv = ""
 		appendToken(argv, token: "/bin/cat")
 		let empty = ""
@@ -2727,7 +2724,7 @@ function appendToken(mutates out String, token String)
 	out = "{out}{token}\0"
 end 'appendToken'
 
-service FifoReader drains
+service FifoReader has stopPolicy Drain
 	var summary as String
 
 	static function create() returns Self

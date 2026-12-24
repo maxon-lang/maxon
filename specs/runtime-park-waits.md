@@ -19,7 +19,7 @@ category: concurrency
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Settler drains
+service Settler has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -47,7 +47,7 @@ A spawn factory holds its own service while it runs, so it may not park either. 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Booted drains
+service Booted has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -76,7 +76,7 @@ function drain() returns Tally
 	return __Builtins.gtQuiesce() as Tally
 end 'drain'
 
-service Relay drains
+service Relay has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -142,7 +142,7 @@ An `int(…)` spelled inline in a message's return type is not what the grammar 
 ```maxon
 typealias Money = int(i64.min to i64.max)
 
-service Account drains
+service Account has stopPolicy Drain
 	var balance as Money
 
 	static function create(opening Money) returns Self
@@ -167,7 +167,7 @@ error E2010: <fragment>:11:43: Expected the end of the line but got '('
 ```maxon
 typealias Money = int(i64.min to i64.max)
 
-service Account drains
+service Account has stopPolicy Drain
 	var balance as Money
 
 	static function create(opening Money) returns Self
@@ -192,7 +192,7 @@ error E2010: <fragment>:11:32: Expected ')' but got '('
 ```maxon
 typealias Money = int(i64.min to i64.max)
 
-service Account drains
+service Account has stopPolicy Drain
 	var balance as Money
 
 	static function create(opening Money) returns Self
@@ -217,7 +217,7 @@ error E2010: <fragment>:11:46: Expected ')' but got '('
 ```maxon
 typealias Money = int(i64.min to i64.max)
 
-service Account drains
+service Account has stopPolicy Drain
 	var balance as Money
 
 	static function create(opening Money) returns Self
@@ -248,7 +248,7 @@ typealias Narrow = int(0 to 9)
 
 typealias Pair = (Money, Narrow)
 
-service Account drains
+service Account has stopPolicy Drain
 	var balance as Money
 
 	static function create(opening Money) returns Self
@@ -297,7 +297,7 @@ end 'main'
 // held, reached through interpolation.
 export typealias Amount = int(0 to 1000000)
 
-service Store drains
+service Store has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -322,7 +322,7 @@ type Probe
 	end 'toString'
 end 'Probe'
 
-service Asker drains
+service Asker has stopPolicy Drain
 	var store as Store.handle
 
 	static function create(consumes store Store.handle) returns Self
@@ -357,7 +357,7 @@ error E3221: <fragment>:38:2: the message 'ask' may wait on another party while 
 // coroutine: the coroutine's park is the message's family's, while Asker is held.
 export typealias Amount = int(0 to 1000000)
 
-service Store drains
+service Store has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -387,7 +387,7 @@ function measure(consumes p Probe) returns Amount
 	return try text.count() as Amount otherwise 0
 end 'measure'
 
-service Asker drains
+service Asker has stopPolicy Drain
 	var store as Store.handle
 
 	static function create(consumes store Store.handle) returns Self
@@ -421,7 +421,7 @@ error E3221: <fragment>:43:2: the message 'ask' may wait on another party while 
 // this is a wait on another party while Asker is held.
 export typealias Amount = int(0 to 1000000)
 
-service Store drains
+service Store has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -446,7 +446,7 @@ type Probe
 	end 'toString'
 end 'Probe'
 
-service Asker drains implements Ends
+service Asker implements Ends has stopPolicy Drain
 	var store as Store.handle
 
 	static function create(consumes store Store.handle) returns Self
@@ -488,7 +488,7 @@ enum Refused implements Error
 	never
 end 'Refused'
 
-service Store drains
+service Store has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -513,7 +513,7 @@ type Probe
 	end 'toString'
 end 'Probe'
 
-service Asker drains
+service Asker has stopPolicy Drain
 	var seen as Amount
 
 	static function create(store Store.handle) returns Self throws Refused

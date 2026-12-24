@@ -2933,7 +2933,7 @@ union Reading
 	missing
 end 'Reading'
 
-service Thermometer drains
+service Thermometer has stopPolicy Drain
 	var shown as Integer
 
 	static function create() returns Self

@@ -1166,7 +1166,7 @@ union Holder
 	full(d Data)
 end 'Holder'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var kept as Data
 
 	static function create() returns Self
@@ -1831,7 +1831,7 @@ union Pack
 	full(b Box, label String)
 end 'Pack'
 
-service Opener drains
+service Opener has stopPolicy Drain
 	var opened as Count
 
 	static function create() returns Self
@@ -2044,7 +2044,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -2095,7 +2095,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -2150,7 +2150,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var u as Slot
 
 	static function create(consumes x Slot) returns Self
@@ -2198,7 +2198,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -2253,7 +2253,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -2311,7 +2311,7 @@ end 'Slot'
 
 typealias Slots = Array with Slot
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -2361,7 +2361,7 @@ end 'Slot'
 
 typealias Slots = Array with Slot
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -2425,7 +2425,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -2482,7 +2482,7 @@ end 'Slot'
 
 typealias Slots = Array with Slot
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var u as Slot
 
 	static function create(consumes x Slot) returns Self
@@ -2536,7 +2536,7 @@ end 'Slot'
 
 typealias Slots = Array with Slot
 
-service Vault drains
+service Vault has stopPolicy Drain
 	var served as Count
 
 	static function create() returns Self
@@ -2646,7 +2646,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Vault drains
+service Vault has stopPolicy Drain
 	var served as Count
 
 	static function create() returns Self
@@ -2752,7 +2752,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var u as Slot
 
 	static function create(consumes x Slot) returns Self
@@ -2804,7 +2804,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Vault drains
+service Vault has stopPolicy Drain
 	var served as Count
 
 	static function create() returns Self
@@ -2905,7 +2905,7 @@ end 'Slot'
 
 typealias Slots = Array with Slot
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -2972,7 +2972,7 @@ type Bag
 	end 'create'
 end 'Bag'
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -3049,7 +3049,7 @@ type Crate
 	end 'create'
 end 'Crate'
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -3122,7 +3122,7 @@ type Crate
 	end 'create'
 end 'Crate'
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -3204,7 +3204,7 @@ type Shelf
 	end 'create'
 end 'Shelf'
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -3458,7 +3458,7 @@ end 'Slot'
 
 typealias Slots = Array with Slot
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -3515,7 +3515,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -3577,7 +3577,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -3652,7 +3652,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var u as Slot
 
 	static function create(consumes x Slot) returns Self
@@ -3711,7 +3711,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var u as Slot
 
 	static function create(consumes x Slot) returns Self
@@ -3769,7 +3769,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Vault drains
+service Vault has stopPolicy Drain
 	var served as Count
 
 	static function create() returns Self
@@ -3949,7 +3949,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -4058,7 +4058,7 @@ union Slot
 	held(b Box)
 end 'Slot'
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -4155,7 +4155,7 @@ end 'Slot'
 
 typealias Slots = Array with Slot
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var taken as Count
 
 	static function create() returns Self
@@ -4208,7 +4208,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var u as Slot
 
 	static function create(consumes x Slot) returns Self
@@ -4259,7 +4259,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Vault drains
+service Vault has stopPolicy Drain
 	var served as Count
 
 	static function create() returns Self

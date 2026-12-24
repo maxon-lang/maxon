@@ -166,7 +166,7 @@ type Table
 	end 'add'
 end 'Table'
 
-service Auditor drains
+service Auditor has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -2257,7 +2257,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var total as Tally
 
 	static function create() returns Self
@@ -2305,7 +2305,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var total as Tally
 
 	static function create() returns Self

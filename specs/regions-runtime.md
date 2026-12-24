@@ -56,7 +56,7 @@ type Forest
 	end 'total'
 end 'Forest'
 
-service Reader drains
+service Reader has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'

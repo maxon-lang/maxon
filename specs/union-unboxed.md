@@ -435,7 +435,7 @@ union FileCount
 	unreadable
 end 'FileCount'
 
-service Counter drains
+service Counter has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -492,7 +492,7 @@ union Shape
 	nothing
 end 'Shape'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen = 0 as Coord
 
 	static function create() returns Self
@@ -551,7 +551,7 @@ union Shape
 	nothing
 end 'Shape'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen = 0 as Coord
 
 	static function create() returns Self
@@ -607,7 +607,7 @@ union Shape
 	nothing
 end 'Shape'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen = 0 as Coord
 
 	static function create() returns Self
@@ -657,7 +657,7 @@ union Note
 	blank
 end 'Note'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen = 0 as Count
 
 	static function create() returns Self
@@ -714,7 +714,7 @@ union Blob
 	nothing
 end 'Blob'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen = 0 as Count
 
 	static function create() returns Self
@@ -1464,7 +1464,7 @@ union Wide
 	ten
 end 'Wide'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen = 0 as Weight
 
 	static function create() returns Self
@@ -2251,7 +2251,7 @@ interface Counting
 	function count() returns Mass
 end 'Counting'
 
-service Sink drains implements Counting
+service Sink implements Counting has stopPolicy Drain
 	var handled as Mass
 
 	static function create() returns Self
@@ -2648,7 +2648,7 @@ union Keep implements SheddingPolicy with Sampler.Message
 	end 'shed'
 end 'Keep'
 
-service Sampler drains
+service Sampler has stopPolicy Drain
 	var keep as Keep
 	var handled as Amount
 
@@ -2656,8 +2656,7 @@ service Sampler drains
 		return Self{keep: keep, handled: 0}
 	end 'create'
 
-	@policy self.keep
-	export function sample(mutates self, n Amount)
+	export function sample(mutates self, n Amount) has backlogPolicy self.keep
 		self.handled = try self.handled + 1 otherwise 0
 	end 'sample'
 

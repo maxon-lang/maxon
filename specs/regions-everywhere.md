@@ -678,7 +678,7 @@ end 'main'
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Doubler drains
+service Doubler has stopPolicy Drain
 	var calls as Tally
 
 	static function create() returns Self

@@ -201,7 +201,7 @@ let wholeAgain = "x64-linux: whole"
 
 // wholeThenRefusedOnWasm is wholeAgain for a program that starts a service: wasm32-wasi lacks the runtime entry of a spawn, so its own check finds
 // the refusal (E3104) that the first target's check does not, which ends its verdict at the module of the call.
-let wholeThenRefusedOnWasm = "x64-linux: whole\nwasm32-wasi: pick"
+let wholeThenRefusedOnWasm = "x64-linux: whole\nwasm32-wasi: pick, stdlib.services, stdlib.system.clock"
 
 test 'an exported signature that differs on a later target remakes what calls the function'
 	let pick = onLinux("export function word(n Count = 2) returns Count\n\treturn n\nend 'word'\n", other: "export function word() returns Count\n\treturn 1\nend 'word'\n")
@@ -269,20 +269,20 @@ test 'a function that only throws on the first target alone leaves its caller wi
 end 'a function that only throws on the first target alone leaves its caller without a return on a later one'
 
 test 'a function that waits on a later target alone is refused in a message there'
-	let pick = "service Echo drains\n\tvar n as Count\n\n\tstatic function create() returns Echo\n\t\treturn Echo\{n: 1\}\n\tend 'create'\n\n\texport function told() returns Count\n\t\treturn n\n\tend 'told'\nend 'Echo'\n\nexport function fetch() returns Count\n\tlet echo = spawn Echo.create()\n{indented(onLinux("let told = try await echo.told() otherwise 0\n", other: "let told = 3\n"))}\techo.stop()\n\treturn told\nend 'fetch'\n"
-	let main = "service Desk drains\n\tvar n as Count\n\n\tstatic function create() returns Desk\n\t\treturn Desk\{n: 1\}\n\tend 'create'\n\n\texport function ask() returns Count\n\t\treturn pick.fetch()\n\tend 'ask'\nend 'Desk'\n\nfunction main() returns ExitCode\n\tlet desk = spawn Desk.create()\n\tprint(\"\{try await desk.ask() otherwise 0\}\\n\")\n\tdesk.stop()\n\treturn 0\nend 'main'\n"
+	let pick = "service Echo has stopPolicy Drain\n\tvar n as Count\n\n\tstatic function create() returns Echo\n\t\treturn Echo\{n: 1\}\n\tend 'create'\n\n\texport function told() returns Count\n\t\treturn n\n\tend 'told'\nend 'Echo'\n\nexport function fetch() returns Count\n\tlet echo = spawn Echo.create()\n{indented(onLinux("let told = try await echo.told() otherwise 0\n", other: "let told = 3\n"))}\techo.stop()\n\treturn told\nend 'fetch'\n"
+	let main = "service Desk has stopPolicy Drain\n\tvar n as Count\n\n\tstatic function create() returns Desk\n\t\treturn Desk\{n: 1\}\n\tend 'create'\n\n\texport function ask() returns Count\n\t\treturn pick.fetch()\n\tend 'ask'\nend 'Desk'\n\nfunction main() returns ExitCode\n\tlet desk = spawn Desk.create()\n\tprint(\"\{try await desk.ask() otherwise 0\}\\n\")\n\tdesk.stop()\n\treturn 0\nend 'main'\n"
 	requirePick("waits", pick: pick, main: main, remade: wholeThenRefusedOnWasm, codes: ["E3221"])
 end 'a function that waits on a later target alone is refused in a message there'
 
 test 'a later target that refuses a call it cannot run is not compiled whole'
-	let main = "service Desk drains\n\tvar n as Count\n\n\tstatic function create() returns Desk\n\t\treturn Desk\{n: 1\}\n\tend 'create'\n\n\texport function ask() returns Count\n\t\treturn n\n\tend 'ask'\nend 'Desk'\n\nfunction main() returns ExitCode\n\tlet desk = spawn Desk.create()\n\tprint(\"\{try await desk.ask() otherwise 0\}\\n\")\n\tdesk.stop()\n\treturn 0\nend 'main'\n"
-	requireLater("refuses", files: [LaterFile.of("", text: main)], remade: "wasm32-wasi: main", codes: noCodes())
+	let main = "service Desk has stopPolicy Drain\n\tvar n as Count\n\n\tstatic function create() returns Desk\n\t\treturn Desk\{n: 1\}\n\tend 'create'\n\n\texport function ask() returns Count\n\t\treturn n\n\tend 'ask'\nend 'Desk'\n\nfunction main() returns ExitCode\n\tlet desk = spawn Desk.create()\n\tprint(\"\{try await desk.ask() otherwise 0\}\\n\")\n\tdesk.stop()\n\treturn 0\nend 'main'\n"
+	requireLater("refuses", files: [LaterFile.of("", text: main)], remade: "wasm32-wasi: main, stdlib.services, stdlib.system.clock", codes: noCodes())
 end 'a later target that refuses a call it cannot run is not compiled whole'
 
 test 'a later target that refuses a call it cannot run checks no module that names the module of the call'
-	let pick = "service Echo drains\n\tvar n as Count\n\n\tstatic function create() returns Echo\n\t\treturn Echo\{n: 1\}\n\tend 'create'\n\n\texport function told() returns Count\n\t\treturn n\n\tend 'told'\nend 'Echo'\n\nexport function fetch() returns Count\n\tlet echo = spawn Echo.create()\n\techo.stop()\n\treturn 3\nend 'fetch'\n"
+	let pick = "service Echo has stopPolicy Drain\n\tvar n as Count\n\n\tstatic function create() returns Echo\n\t\treturn Echo\{n: 1\}\n\tend 'create'\n\n\texport function told() returns Count\n\t\treturn n\n\tend 'told'\nend 'Echo'\n\nexport function fetch() returns Count\n\tlet echo = spawn Echo.create()\n\techo.stop()\n\treturn 3\nend 'fetch'\n"
 	let main = "function main() returns ExitCode\n\tprint(\"\{pick.fetch()\}\\n\")\n\treturn 0\nend 'main'\n"
-	requirePick("refuses-below", pick: pick, main: main, remade: "wasm32-wasi: pick", codes: noCodes())
+	requirePick("refuses-below", pick: pick, main: main, remade: "wasm32-wasi: pick, stdlib.services, stdlib.system.clock", codes: noCodes())
 end 'a later target that refuses a call it cannot run checks no module that names the module of the call'
 
 let unreadMain = "function main() returns ExitCode\n\tlet n = pick.word()\n\treturn 0\nend 'main'\n"

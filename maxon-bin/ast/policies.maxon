@@ -476,6 +476,55 @@ export function declaredDiscards(tt TypeSlot, reads TypeTable, nt TypeID) return
 	return typeEntry(tt, reads: reads, t: typeEntry(tt, reads: reads, t: nt).effectiveOrigin()).discards
 end 'declaredDiscards'
 
+// stopPolicyNames are the library's stop policies.
+export function stopPolicyNames() returns StringList
+	var names = StringList.create(0)
+	names.push(drainStopPolicy.clone())
+	names.push(discardStopPolicy.clone())
+	return names
+end 'stopPolicyNames'
+
+// headerPolicySpelling is how the header of the declaration of the type t writes the library's policy name policy.
+export function headerPolicySpelling(p Project, tt TypeSlot, reads TypeTable, t TypeID, policy String) returns String
+	let entry = typeEntry(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).effectiveOrigin())
+	if not entry.hasDecl or entry.decl.module == diag.stdlibID then return policy.clone()
+	return match consumes moduleDecl(p, ref: entry.decl).record() 'declared'
+		some(td) gives p.resolutionAt(modIndex(entry.decl.module)).policySpelling(td.id, policy: policy)
+		none gives policy.clone()
+	end 'declared'
+end 'headerPolicySpelling'
+
+// declaredServiceHeader is serviceHeaderText of the type t, named name, with the stop policy that it declares.
+export function declaredServiceHeader(p Project, tt TypeSlot, reads TypeTable, t TypeID, name String, conformances String) returns String
+	let policy = discardStopPolicy if declaredDiscards(tt, reads: reads, nt: t) else drainStopPolicy
+	return serviceHeaderText(name, policy: headerPolicySpelling(p, tt: tt, reads: reads, t: t, policy: policy), conformances: conformances)
+end 'declaredServiceHeader'
+
+// headerPolicyNames are the names of the library's that a diagnostic writes for a header or a body to say.
+export function headerPolicyNames() returns StringList
+	var names = stopPolicyNames()
+	names.push(backlogPolicyName.clone())
+	return names
+end 'headerPolicyNames'
+
+// ownNameAdvice is what follows the refusal of name, which a declaration of the program's takes from the library's: write is
+// what means the library's.
+export function ownNameAdvice(name String, write String) returns String
+	return "the '{name}' named here is your program's own, so write '{write}', or give your declaration another name"
+end 'ownNameAdvice'
+
+// stopUnsettled is whether the header of the service type nt was refused its stop policy, so that what a stop of it does is
+// not known. The declaration alone holds it, as it holds declaredDiscards.
+export function stopUnsettled(tt TypeSlot, reads TypeTable, nt TypeID) returns bool
+	return typeEntry(tt, reads: reads, t: typeEntry(tt, reads: reads, t: nt).effectiveOrigin()).stopUnsettled
+end 'stopUnsettled'
+
+// awaitUnsettled is whether what an await of the reply of the message f of the service type nt fails with is not known, since
+// the stop policy of nt or the backlog policy of f was refused: what turns on it is a consequence of that refusal.
+export function awaitUnsettled(tt TypeSlot, reads TypeTable, f FuncEntry, nt TypeID) returns bool
+	return f.policyUnsettled or stopUnsettled(tt, reads: reads, nt: nt)
+end 'awaitUnsettled'
+
 // Ends (docs/SUBSET.md, "Stops"): a service type that implements the library's Ends is given its state by its finish once it has
 // stopped, or where its last handle goes, so the state's linear fields are closed rather than dropped.
 let endsName = "Ends"

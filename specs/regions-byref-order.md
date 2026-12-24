@@ -5884,7 +5884,7 @@ A `view` of a cell-resident `var` keeps the record it read after the `var` is re
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -5931,7 +5931,7 @@ A `let` of a cell-resident `var` owns the record it read after the `var` is rebo
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -6454,7 +6454,7 @@ A message operand takes a copy of a local and a later operand hands the local by
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -6494,7 +6494,7 @@ A message operand is the local itself, and a later operand hands the local by re
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -6531,7 +6531,7 @@ The same statement with a callee that only reads the cell lends nothing, so the 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -6570,7 +6570,7 @@ A service factory operand takes a copy of a local and a later operand hands the 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Tally
 
 	static function create(text String, n Tally) returns Self
@@ -6609,7 +6609,7 @@ A service factory operand is the local itself, and a later operand hands the loc
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Tally
 
 	static function create(text String, n Tally) returns Self
@@ -6645,7 +6645,7 @@ A factory operand that reads the cell and a later operand whose callee only read
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Tally
 
 	static function create(text String, n Tally) returns Self
@@ -7183,7 +7183,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self

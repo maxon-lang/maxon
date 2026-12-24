@@ -661,10 +661,15 @@ one recompiles the callers. The body knows them from its first statement on, as 
 comparison from what the analysis knows of its arguments where it is made, the receiver included, with the parameters
 replaced by the arguments: a guard, a loop's invariant, the caller's own `requires`, a constant or an argument's span; one it
 cannot prove is `E3976`, which names the comparison, its line, the function and what each parameter is at the call. A clause is
-never evaluated: there is no check and no trap, and a function that states none costs a call nothing. No code calls a test
-(the call `test` generates is nobody's to change), so each comparison of a test's clauses is proven where it is written,
-from constants alone (`check.rangeProveTestRequires`): `E3976` at the comparison, by `check --tests` as by `test`
-(`tests/servers/cli/test-refuses-a-clause-of-a-test-that-does-not-hold-at-the-clause.maxtest`). A recursive call proves
+never evaluated: there is no check and no trap, and a function that states none costs a call nothing. A test, the
+program's `main`, and each target or task of a project file are started with no written call (the one that `test` generates
+is nobody's to change), so each comparison of their clauses is proven where it is written, from constants alone
+(`check.rangeProveUncalledRequires`): `E3976` at the comparison, a test's by `check --tests` as by `test`
+(`tests/servers/cli/test-refuses-a-clause-of-a-test-that-does-not-hold-at-the-clause.maxtest`,
+`tests/errors/a-requires-line-of-main-that-does-not-hold-is-refused-where-it-is-written.maxon`,
+`tests/servers/cli/check-refuses-a-clause-of-a-target-or-a-task-that-does-not-hold-at-the-clause.maxtest`). Every other
+function that the compiler's code or the runtime calls with no written call meets a requirement or is a message, which
+states no clause of its own. A recursive call proves
 the clauses its body knows. An `async` call proves them where it is made, as its arguments are taken there. A call the code
 makes with no call syntax proves them as a written one does: the `equals` or `compare` of a comparison on its left operand,
 the `toString` of an interpolated value on the value, the `init` of `Type from` a literal, and a `for`'s calls of the

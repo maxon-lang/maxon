@@ -1374,7 +1374,7 @@ type Token
 	end 'end'
 end 'Token'
 
-service Store drains
+service Store has stopPolicy Drain
 	var puts as Small
 
 	static function create() returns Self

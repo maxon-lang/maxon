@@ -900,7 +900,7 @@ union Drain
 	unreadable(reason String)
 end 'Drain'
 
-service Collector drains
+service Collector has stopPolicy stdlib.Drain
 	var served = 0 as Count
 
 	static function create() returns Self
@@ -1042,7 +1042,7 @@ type Shelf
 	end 'holding'
 end 'Shelf'
 
-service Collector drains
+service Collector has stopPolicy stdlib.Drain
 	var served = 0 as Count
 
 	static function create() returns Self
@@ -2657,7 +2657,7 @@ type Shelf
 	end 'holding'
 end 'Shelf'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var held as Count
 
 	static function create() returns Self
@@ -6829,7 +6829,7 @@ type Hd
 	end 'create'
 end 'Hd'
 
-service S drains
+service S has stopPolicy Drain
 	var served as Code
 
 	static function create() returns Self
@@ -6987,7 +6987,7 @@ type Shelf
 	end 'holding'
 end 'Shelf'
 
-service Collector drains
+service Collector has stopPolicy stdlib.Drain
 	var served = 0 as Count
 
 	static function create() returns Self
@@ -7095,7 +7095,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Code
 
 	static function create() returns Self
@@ -7160,7 +7160,7 @@ type Shelf
 	end 'release'
 end 'Shelf'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Code
 
 	static function create() returns Self
@@ -7221,7 +7221,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Code
 
 	static function create() returns Self

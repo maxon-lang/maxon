@@ -1214,7 +1214,7 @@ enum Boom implements Error
 	bang
 end 'Boom'
 
-service Meter drains
+service Meter has stopPolicy Drain
 	var count as Count
 
 	static function create() returns Self
@@ -2589,7 +2589,7 @@ function reserve(order Order) throws StockError
 	try lock.release() otherwise panic("release")
 end 'reserve'
 
-service Clerk drains
+service Clerk has stopPolicy Drain
 	var count as Count
 
 	static function create() returns Self
@@ -2673,7 +2673,7 @@ union Box
 	empty
 end 'Box'
 
-service Meter drains
+service Meter has stopPolicy Drain
 	var count as Count
 
 	static function create() returns Self
@@ -2850,7 +2850,7 @@ type Token
 	end 'end'
 end 'Token'
 
-service Meter drains
+service Meter has stopPolicy Drain
 	var count as Count
 
 	static function create() returns Self
@@ -2862,7 +2862,7 @@ service Meter drains
 	end 'total'
 end 'Meter'
 
-service Clerk drains
+service Clerk has stopPolicy Drain
 	var count as Count
 
 	static function create() returns Self
@@ -2964,8 +2964,7 @@ end 'a token, a promise, an owner and a drain from before the loop'
 
 test 'a loop in a loop whose handler ends its token'
 	let t = Token.make()
-	@workers 1
-	parallel i in 0 upto 4 'outer'
+	parallel i in 0 upto 4 has workers 1 'outer'
 		parallel j in 0 upto 4 'inner'
 			let u = Token.make()
 			try nothing(j == 1) otherwise (e) 'failed'

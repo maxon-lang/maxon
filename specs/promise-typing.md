@@ -356,7 +356,7 @@ in the library tier; `library-tier-surface.md` pins the door on an `async` promi
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -414,7 +414,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias IntPromiseArray = Array with Promise with Integer
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self

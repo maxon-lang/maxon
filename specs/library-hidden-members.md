@@ -586,12 +586,12 @@ error E3006: specs/library-hidden-members/error.a-method-the-library-shows-is-st
 `overlayFilledAs` runs the library's `fill` on the tank, which awaits a service: that the program's `fill` waits for nothing
 says nothing of the call.
 ```maxon
-// --- stdlib-overlay: core/StringHash.maxon
+// --- stdlib-overlay: services/Ends.maxon
 public interface OverlayFills
 	function fill() returns String
 end 'OverlayFills'
 
-service OverlayClock drains
+service OverlayClock has stopPolicy Drain
 	var ticks as Count
 
 	export static function create() returns Self
@@ -628,7 +628,7 @@ extension OverlayTank
 	end 'fill'
 end 'OverlayTank'
 
-service Asker drains
+service Asker has stopPolicy Drain
 	var asked as Count
 
 	static function create() returns Self
@@ -787,7 +787,7 @@ type Parcel
 	end 'fin'
 end 'Parcel'
 
-service Courier drains uses T
+service Courier uses T has stopPolicy Drain
 	typealias Shelf = OverlayShelf with T
 
 	var item as T

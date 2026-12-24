@@ -57,7 +57,7 @@ function step(acc Integer, depth Integer) returns Integer
 	return step(try (acc * 17 + depth) mod 1000003 otherwise panic("out of range"), depth: try depth - 1 otherwise panic("out of range"))
 end 'step'
 
-service Spinner drains
+service Spinner has stopPolicy Drain
 	let release as SharedSegment
 
 	static function create() returns Self
@@ -77,7 +77,7 @@ service Spinner drains
 	end 'spin'
 end 'Spinner'
 
-service Bystander drains
+service Bystander has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -136,7 +136,7 @@ function down(n Integer, acc Integer) returns Integer
 	return down(try n - 1 otherwise panic("out of range"), acc: try (acc * 31 + n) mod 1000003 otherwise panic("out of range"))
 end 'down'
 
-service Recurser drains
+service Recurser has stopPolicy Drain
 	let release as SharedSegment
 
 	static function create() returns Self
@@ -157,7 +157,7 @@ service Recurser drains
 	end 'churn'
 end 'Recurser'
 
-service Bystander drains
+service Bystander has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -218,7 +218,7 @@ function step(acc Integer, depth Integer) returns Integer
 	return step(try (acc * 17 + depth) mod 1000003 otherwise panic("out of range"), depth: try depth - 1 otherwise panic("out of range"))
 end 'step'
 
-service Spinner drains
+service Spinner has stopPolicy Drain
 	let release as SharedSegment
 
 	static function create() returns Self
@@ -238,7 +238,7 @@ service Spinner drains
 	end 'spin'
 end 'Spinner'
 
-service Bystander drains
+service Bystander has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -446,7 +446,7 @@ function mix(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer, g
 	return mix(h, b: a, c: b, d: c, e: d, f: e, g: f, h: g, p: w, q: p, r: q, s: r, t: s, u: t, v: u, w: v, depth: try depth - 1 otherwise panic("out of range"))
 end 'mix'
 
-service Mixer drains
+service Mixer has stopPolicy Drain
 	var shift as Integer
 	var scale as Real
 
@@ -513,7 +513,7 @@ let releaseName = "sched-preempt-call-free"
 
 let chunkSteps = 1000000
 
-service Spinner drains
+service Spinner has stopPolicy Drain
 	let release as SharedSegment
 
 	static function create() returns Self
@@ -537,7 +537,7 @@ service Spinner drains
 	end 'spin'
 end 'Spinner'
 
-service Bystander drains
+service Bystander has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -593,7 +593,7 @@ let releaseName = "sched-preempt-each"
 
 let chunkSteps = 1000000
 
-service Spinner drains
+service Spinner has stopPolicy Drain
 	let release as SharedSegment
 
 	static function create() returns Self
@@ -617,7 +617,7 @@ service Spinner drains
 	end 'spin'
 end 'Spinner'
 
-service Bystander drains
+service Bystander has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -687,7 +687,7 @@ let rounds = 40
 
 let stepsPerRound = 2000000
 
-service Churner drains
+service Churner has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -816,7 +816,7 @@ function step(acc Integer, depth Integer) returns Integer
 	return step(try (acc * 17 + depth) mod 1000003 otherwise panic("out of range"), depth: try depth - 1 otherwise panic("out of range"))
 end 'step'
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -895,7 +895,7 @@ function step(acc Integer, depth Integer) returns Integer
 	return step(try (acc * 17 + depth) mod 1000003 otherwise panic("out of range"), depth: try depth - 1 otherwise panic("out of range"))
 end 'step'
 
-service Marker drains
+service Marker has stopPolicy Drain
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -1006,7 +1006,7 @@ typealias ReplyPromiseArray = Array with ReplyPromise
 
 typealias OwnerArray = Array with Doubler.owner
 
-service Doubler drains
+service Doubler has stopPolicy Drain
 	var index as Integer
 
 	static function create(index Integer) returns Self
@@ -1065,7 +1065,7 @@ let releaseName = "sched-preempt-long-compare"
 
 let rounds = 20
 
-service Spinner drains
+service Spinner has stopPolicy Drain
 	let release as SharedSegment
 
 	static function create() returns Self
@@ -1087,7 +1087,7 @@ service Spinner drains
 	end 'spin'
 end 'Spinner'
 
-service Bystander drains
+service Bystander has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -1137,7 +1137,7 @@ let releaseName = "sched-preempt-long-search"
 
 let rounds = 20
 
-service Spinner drains
+service Spinner has stopPolicy Drain
 	let release as SharedSegment
 
 	static function create() returns Self
@@ -1157,7 +1157,7 @@ service Spinner drains
 	end 'spin'
 end 'Spinner'
 
-service Bystander drains
+service Bystander has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -1210,7 +1210,7 @@ let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 typealias Integer = int(i64.min to i64.max)
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self

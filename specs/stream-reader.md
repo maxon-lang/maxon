@@ -634,7 +634,7 @@ function shown(read LineOrEnd) returns String
 	end 'read'
 end 'shown'
 
-service LineService drains
+service LineService has stopPolicy Drain
 	var reader as ChildOutputReader
 	let name as String
 

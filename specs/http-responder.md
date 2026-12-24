@@ -28,15 +28,14 @@ answer: the connection reads nothing more until the answer arrives, and there is
 ```maxon
 typealias Looks = int(0 to 1000000)
 
-service Directory drains
+service Directory has stopPolicy Drain
 	var looked as Looks
 
 	static function create() returns Self
 		return Self{looked: 0}
 	end 'create'
 
-	@policy Keep
-	export function lookup(mutates self, name String, consumes responder HttpResponder)
+	export function lookup(mutates self, name String, consumes responder HttpResponder) has backlogPolicy Keep
 		self.looked = try self.looked + 1 otherwise panic("out of range")
 		responder.respondWith(StatusCode.ok, body: "found {name}", contentType: HttpFieldValue.plainText)
 	end 'lookup'
@@ -46,15 +45,14 @@ service Directory drains
 	end 'lookedUp'
 end 'Directory'
 
-service Auth drains
+service Auth has stopPolicy Drain
 	let directory as Directory.handle
 
 	static function create(directory Directory.handle) returns Self
 		return Self{directory: directory.clone()}
 	end 'create'
 
-	@policy Keep
-	export function check(token String, consumes responder HttpResponder)
+	export function check(token String, consumes responder HttpResponder) has backlogPolicy Keep
 		try self.directory.lookup(token.clone(), responder: responder) otherwise (e) 'busy'
 			match consumes e 'why'
 				serviceStopped(_, back) then back.fail(StatusCode.serviceUnavailable)

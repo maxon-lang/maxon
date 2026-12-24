@@ -1,0 +1,30 @@
+// A target or a task is started by the command line, with no written call, so a `requires` clause of one is proven where it is
+// written and refused there, the clause of the first and of every other alike.
+
+let DriverClauseCaseDirName = "cli-check-refuses-a-clause-of-a-target-or-a-task-at-the-clause"
+
+let DriverClauseProjectSource = "export function build() returns ExitCode requires 5 < 4\n\treturn 0\nend 'build'\n\nexport function other() returns ExitCode\n\trequires 2 > 3\n\n\treturn 0\nend 'other'\n"
+
+let DriverClauseTasksSource = "let limit = 9\n\nexport function greet() returns ExitCode requires limit < 4\n\tprint(\"ran\\n\")\n\treturn 0\nend 'greet'\n"
+
+let DriverClauseTrueTasksSource = "let limit = 3\n\nexport function greet() returns ExitCode requires limit < 4\n\tprint(\"ran\\n\")\n\treturn 0\nend 'greet'\n"
+
+function driverClauseRefusal(at String, name String, comparison String) returns String
+	return "error E3976: {at}: '{name}' does not prove '{comparison}' of its precondition 'requires {comparison}': the command line starts it with no written call, so its constants alone have to prove the line; change the line, or remove it\n"
+end 'driverClauseRefusal'
+
+test 'a clause of a target or a task that does not hold is refused at the clause'
+	let files = [harness.TreeFile.make("app/app.maxproj", content: DriverClauseProjectSource), harness.TreeFile.make("tasks/dev.maxtasks", content: DriverClauseTasksSource)]
+	let treeCase = harness.TreeCase.staged("{DriverClauseCaseDirName}-refused", files: files)
+	let targets = "{driverClauseRefusal("app/app.maxproj:1:53", name: "build", comparison: "5 < 4")}{driverClauseRefusal("app/app.maxproj:6:13", name: "other", comparison: "2 > 3")}"
+	treeCase.expectRun(["check", "app/app.maxproj"], exitCode: 1, stdout: "", stderr: targets, left: files, what: "`maxon check` of a project file whose targets have clauses that do not hold")
+	treeCase.expectRun(["check", "tasks/dev.maxtasks"], exitCode: 1, stdout: "", stderr: driverClauseRefusal("tasks/dev.maxtasks:3:57", name: "greet", comparison: "limit < 4"), left: files, what: "`maxon check` of a task file whose task has a clause that does not hold")
+	treeCase.discard()
+end 'a clause of a target or a task that does not hold is refused at the clause'
+
+test 'a task whose clause holds checks clean'
+	let files = [harness.TreeFile.make("tasks/dev.maxtasks", content: DriverClauseTrueTasksSource)]
+	let treeCase = harness.TreeCase.staged("{DriverClauseCaseDirName}-held", files: files)
+	treeCase.expectRun(["check", "tasks/dev.maxtasks"], exitCode: 0, stdout: "", stderr: "", left: files, what: "`maxon check` of a task file whose clause holds")
+	treeCase.discard()
+end 'a task whose clause holds checks clean'

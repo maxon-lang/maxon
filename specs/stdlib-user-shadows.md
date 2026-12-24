@@ -1286,7 +1286,7 @@ end 'main'
 A program that declares its own `RunEnd` spawns the library's `RunEnd` as a service by writing
 `stdlib.RunEnd`, the spelling a direct call and an `async` spawn accept.
 ```maxon
-public service RunEnd drains
+public service RunEnd has stopPolicy Drain
 	export var y as Count
 end 'RunEnd'
 

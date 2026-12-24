@@ -1,7 +1,7 @@
-// What the compiler calls where the source writes no call of it: a service's `finish`, the hooks of an overload policy and
+// What the compiler calls where the source writes no call of it: a service's `finish`, the hooks of a backlog policy and
 // the `write` of a log sink's writer.
 
-let ServiceProgram = "typealias Mark = int(0 to 1000)\n\ninterface Sink\n\tfunction push(mutates self, n Mark)\nend 'Sink'\n\nservice Store drains implements Ends, Sink\n\tvar total as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{total: 0\}\n\tend 'create'\n\n\t@policy Turnaway\n\texport function push(mutates self, n Mark)\n\t\tself.total = n\n\tend 'push'\n\n\t@policy Turnaway\n\texport function pull(mutates self, n Mark)\n\t\tself.total = n\n\tend 'pull'\n\n\texport function clear(mutates self)\n\t\tself.total = 0\n\tend 'clear'\n\n\tfunction finish(consumes self)\n\t\tprint(\"\{self.total\}\\n\")\n\tend 'finish'\nend 'Store'\n\ntype Turnaway implements SheddingPolicy with Store.Message\n\tstatic function admit(arrival Arrival, message Store.Message) returns Admission\n\t\treturn Admission.queue\n\tend 'admit'\n\n\tfunction shed(mutates self, pending PendingView with Store.Message)\n\tend 'shed'\nend 'Turnaway'\n\nservice Feed drains\n\tvar seen as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{seen: 0\}\n\tend 'create'\n\n\t@policy DropOldest\n\texport function sample(mutates self, n Mark)\n\t\tself.seen = n\n\tend 'sample'\nend 'Feed'\n\nfunction fill(store Store.handle)\n\ttry store.push(1) otherwise ignore\n\ttry store.pull(2) otherwise ignore\nend 'fill'\n\nfunction wipe(store Store.handle)\n\ttry store.clear() otherwise ignore\nend 'wipe'\n\nfunction relay(sink Sink.handle)\n\ttry sink.push(3) otherwise ignore\nend 'relay'\n\nfunction offer(feed Feed.handle)\n\ttry feed.sample(1) otherwise ignore\nend 'offer'\n\nfunction main() returns ExitCode\n\tlet store = spawn Store.create()\n\tfill(store.handle)\n\twipe(store.handle)\n\trelay(store.handle)\n\tstore.handle.requestStop()\n\tstore.stop()\n\tlet feed = spawn Feed.create()\n\toffer(feed.handle)\n\tfeed.handle.requestStop()\n\tfeed.stop()\n\treturn 0\nend 'main'\n\ntype Plain implements Sink\n\tvar last as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{last: 0\}\n\tend 'create'\n\n\tfunction push(mutates self, n Mark)\n\t\tself.last = n\n\tend 'push'\nend 'Plain'\n\nfunction nudge(mutates sink Sink)\n\tsink.push(4)\nend 'nudge'\n"
+let ServiceProgram = "typealias Mark = int(0 to 1000)\n\ninterface Sink\n\tfunction push(mutates self, n Mark)\nend 'Sink'\n\nservice Store implements Ends, Sink has stopPolicy Drain\n\tvar total as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{total: 0\}\n\tend 'create'\n\n\texport function push(mutates self, n Mark) has backlogPolicy Turnaway\n\t\tself.total = n\n\tend 'push'\n\n\texport function pull(mutates self, n Mark) has backlogPolicy Turnaway\n\t\tself.total = n\n\tend 'pull'\n\n\texport function clear(mutates self)\n\t\tself.total = 0\n\tend 'clear'\n\n\tfunction finish(consumes self)\n\t\tprint(\"\{self.total\}\\n\")\n\tend 'finish'\nend 'Store'\n\ntype Turnaway implements SheddingPolicy with Store.Message\n\tstatic function admit(arrival Arrival, message Store.Message) returns Admission\n\t\treturn Admission.queue\n\tend 'admit'\n\n\tfunction shed(mutates self, pending PendingView with Store.Message)\n\tend 'shed'\nend 'Turnaway'\n\nservice Feed has stopPolicy Drain\n\tvar seen as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{seen: 0\}\n\tend 'create'\n\n\texport function sample(mutates self, n Mark) has backlogPolicy DropOldest\n\t\tself.seen = n\n\tend 'sample'\nend 'Feed'\n\nfunction fill(store Store.handle)\n\ttry store.push(1) otherwise ignore\n\ttry store.pull(2) otherwise ignore\nend 'fill'\n\nfunction wipe(store Store.handle)\n\ttry store.clear() otherwise ignore\nend 'wipe'\n\nfunction relay(sink Sink.handle)\n\ttry sink.push(3) otherwise ignore\nend 'relay'\n\nfunction offer(feed Feed.handle)\n\ttry feed.sample(1) otherwise ignore\nend 'offer'\n\nfunction main() returns ExitCode\n\tlet store = spawn Store.create()\n\tfill(store.handle)\n\twipe(store.handle)\n\trelay(store.handle)\n\tstore.handle.requestStop()\n\tstore.stop()\n\tlet feed = spawn Feed.create()\n\toffer(feed.handle)\n\tfeed.handle.requestStop()\n\tfeed.stop()\n\treturn 0\nend 'main'\n\ntype Plain implements Sink\n\tvar last as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{last: 0\}\n\tend 'create'\n\n\tfunction push(mutates self, n Mark)\n\t\tself.last = n\n\tend 'push'\nend 'Plain'\n\nfunction nudge(mutates sink Sink)\n\tsink.push(4)\nend 'nudge'\n"
 
 let WriterProgram = "type Collect implements LogWriter\n\tvar kept as ByteArray\n\n\tstatic function create() returns Self\n\t\treturn Self\{kept: ByteArray.create(0)\}\n\tend 'create'\n\n\tfunction write(mutates self, bytes ByteArray)\n\t\tself.kept.append(bytes.clone())\n\tend 'write'\n\n\tfunction finish(consumes self)\n\t\tprint(\"\{String.from(self.kept)\}\")\n\tend 'finish'\nend 'Collect'\n\nfunction main() returns ExitCode\n\tvar root = LogRoot.create()\n\ttry root.addWriter(\"collect\", writer: Collect.create(), format: LogFormat.text(LogOptions.create(addTime: false, addSource: false))) otherwise panic(\"addWriter\")\n\troot.logger().info(\"hello\")\n\t_ = try root.end() otherwise panic(\"end\")\n\treturn 0\nend 'main'\n"
 
@@ -28,7 +28,7 @@ end 'entryHolding'
 function finishProbes(mutates client LspClient, root FilePath, a String) returns StringArray throws LspClientError
 	try client.openedAtRoot(root, uri: a, content: ServiceProgram)
 	var answers = StringArray.create(0)
-	let ended = try incomingCallsOn(client, uri: a, content: ServiceProgram, line: 27, word: "finish")
+	let ended = try incomingCallsOn(client, uri: a, content: ServiceProgram, line: 25, word: "finish")
 	answers.push(entryTexts(ended))
 	answers.push(entryTexts(try client.outgoingCalls(expanded(ended, name: "Store").item)))
 	answers.push((try client.takeWarnings()).joined(separator: " "))
@@ -46,20 +46,20 @@ test 'a service finish is called by the declaration of its service, at no site'
 	client.release()
 	harness.discardStagedDir(root)
 	let ending = "Store|23|run when the service ends|{a}:{spanOn(ServiceProgram, line: 6, word: "Store")}"
-	let finish = "Store.finish|6|run when the service ends|{a}:{spanOn(ServiceProgram, line: 27, word: "finish")}"
+	let finish = "Store.finish|6|run when the service ends|{a}:{spanOn(ServiceProgram, line: 25, word: "finish")}"
 	try Expect.equal(answers.joined(separator: "\n--\n"), expected: [ending, finish, ""].joined(separator: "\n--\n"), message: "the finish the compiler calls when a service ends, seen from both ends")
 end 'a service finish is called by the declaration of its service, at no site'
 
 function policyProbes(mutates client LspClient, root FilePath, a String) returns StringArray throws LspClientError
 	try client.openedAtRoot(root, uri: a, content: ServiceProgram)
 	var answers = StringArray.create(0)
-	answers.push(entryTexts(try outgoingCallsOn(client, uri: a, content: ServiceProgram, line: 54, word: "fill")))
-	answers.push(entryTexts(try outgoingCallsOn(client, uri: a, content: ServiceProgram, line: 59, word: "wipe")))
-	answers.push(entryTexts(try outgoingCallsOn(client, uri: a, content: ServiceProgram, line: 63, word: "relay")))
-	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: ServiceProgram, line: 33, word: "admit")))
-	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: ServiceProgram, line: 37, word: "shed")))
-	answers.push(entryTexts(try outgoingCallsOn(client, uri: a, content: ServiceProgram, line: 97, word: "nudge")))
-	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: ServiceProgram, line: 92, word: "push")))
+	answers.push(entryTexts(try outgoingCallsOn(client, uri: a, content: ServiceProgram, line: 51, word: "fill")))
+	answers.push(entryTexts(try outgoingCallsOn(client, uri: a, content: ServiceProgram, line: 56, word: "wipe")))
+	answers.push(entryTexts(try outgoingCallsOn(client, uri: a, content: ServiceProgram, line: 60, word: "relay")))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: ServiceProgram, line: 31, word: "admit")))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: ServiceProgram, line: 35, word: "shed")))
+	answers.push(entryTexts(try outgoingCallsOn(client, uri: a, content: ServiceProgram, line: 94, word: "nudge")))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: ServiceProgram, line: 89, word: "push")))
 	answers.push((try client.takeWarnings()).joined(separator: " "))
 	return answers
 end 'policyProbes'
@@ -70,44 +70,44 @@ test 'a send calls the admit of its policy and the shed of each shedding policy 
 	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
 	var client = LspClient.start()
 	let answers = try policyProbes(client, root: root, a: a) otherwise (e) 'failed'
-		try abandonedStagedSession(client, staged: root, failure: e, doing: "reading the calls of an overload policy")
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "reading the calls of a backlog policy")
 		return
 	end 'failed'
 	client.release()
 	harness.discardStagedDir(root)
 	let hooked = "made by the compiler for a backlog policy"
 	let through = "{hooked}, through Sink.push"
-	let pushed = spanOn(ServiceProgram, line: 55, word: "push")
-	let pulled = spanOn(ServiceProgram, line: 56, word: "pull")
-	let cleared = spanOn(ServiceProgram, line: 60, word: "clear")
-	let relayed = spanOn(ServiceProgram, line: 64, word: "push")
-	let admitAt = "{a}:{spanOn(ServiceProgram, line: 33, word: "admit")}"
-	let shedAt = "{a}:{spanOn(ServiceProgram, line: 37, word: "shed")}"
-	let push = "Store.push|6||{a}:{spanOn(ServiceProgram, line: 14, word: "push")} @ {pushed}"
-	let pull = "Store.pull|6||{a}:{spanOn(ServiceProgram, line: 19, word: "pull")} @ {pulled}"
-	let clear = "Store.clear|6||{a}:{spanOn(ServiceProgram, line: 23, word: "clear")} @ {cleared}"
+	let pushed = spanOn(ServiceProgram, line: 52, word: "push")
+	let pulled = spanOn(ServiceProgram, line: 53, word: "pull")
+	let cleared = spanOn(ServiceProgram, line: 57, word: "clear")
+	let relayed = spanOn(ServiceProgram, line: 61, word: "push")
+	let admitAt = "{a}:{spanOn(ServiceProgram, line: 31, word: "admit")}"
+	let shedAt = "{a}:{spanOn(ServiceProgram, line: 35, word: "shed")}"
+	let push = "Store.push|6||{a}:{spanOn(ServiceProgram, line: 13, word: "push")} @ {pushed}"
+	let pull = "Store.pull|6||{a}:{spanOn(ServiceProgram, line: 17, word: "pull")} @ {pulled}"
+	let clear = "Store.clear|6||{a}:{spanOn(ServiceProgram, line: 21, word: "clear")} @ {cleared}"
 	let filled = ["{push}", "Turnaway.admit|6|{hooked}|{admitAt} @ {pushed} {pulled}", "Turnaway.shed|6|{hooked}|{shedAt} @ {pushed} {pulled}", "{pull}"].joined(separator: "\n")
 	let wiped = ["{clear}", "Turnaway.shed|6|{hooked}|{shedAt} @ {cleared}"].joined(separator: "\n")
 	let required = "Sink.push|6||{a}:{spanOn(ServiceProgram, line: 3, word: "push")} @ {relayed}"
-	let met = "Store.push|6|through Sink.push|{a}:{spanOn(ServiceProgram, line: 14, word: "push")} @ {relayed}"
+	let met = "Store.push|6|through Sink.push|{a}:{spanOn(ServiceProgram, line: 13, word: "push")} @ {relayed}"
 	let relays = [required, met, "Turnaway.admit|6|{through}|{admitAt} @ {relayed}", "Turnaway.shed|6|{through}|{shedAt} @ {relayed}"].joined(separator: "\n")
-	let fill = "fill|12|{hooked}|{a}:{spanOn(ServiceProgram, line: 54, word: "fill")} @ {pushed} {pulled}"
-	let relay = "relay|12|{through}|{a}:{spanOn(ServiceProgram, line: 63, word: "relay")} @ {relayed}"
-	let wipe = "wipe|12|{hooked}|{a}:{spanOn(ServiceProgram, line: 59, word: "wipe")} @ {cleared}"
+	let fill = "fill|12|{hooked}|{a}:{spanOn(ServiceProgram, line: 51, word: "fill")} @ {pushed} {pulled}"
+	let relay = "relay|12|{through}|{a}:{spanOn(ServiceProgram, line: 60, word: "relay")} @ {relayed}"
+	let wipe = "wipe|12|{hooked}|{a}:{spanOn(ServiceProgram, line: 56, word: "wipe")} @ {cleared}"
 	let admitted = "{fill}\n{relay}"
 	let shedded = "{fill}\n{wipe}\n{relay}"
-	let nudged = spanOn(ServiceProgram, line: 98, word: "push")
+	let nudged = spanOn(ServiceProgram, line: 95, word: "push")
 	let value = "Sink.push|6||{a}:{spanOn(ServiceProgram, line: 3, word: "push")} @ {nudged}"
-	let stored = "Store.push|6|through Sink.push|{a}:{spanOn(ServiceProgram, line: 14, word: "push")} @ {nudged}"
-	let plain = "Plain.push|6|through Sink.push|{a}:{spanOn(ServiceProgram, line: 92, word: "push")} @ {nudged}"
+	let stored = "Store.push|6|through Sink.push|{a}:{spanOn(ServiceProgram, line: 13, word: "push")} @ {nudged}"
+	let plain = "Plain.push|6|through Sink.push|{a}:{spanOn(ServiceProgram, line: 89, word: "push")} @ {nudged}"
 	let nudges = [value, stored, plain].joined(separator: "\n")
-	let nudge = "nudge|12|through Sink.push|{a}:{spanOn(ServiceProgram, line: 97, word: "nudge")} @ {nudged}"
+	let nudge = "nudge|12|through Sink.push|{a}:{spanOn(ServiceProgram, line: 94, word: "nudge")} @ {nudged}"
 	try Expect.equal(answers.joined(separator: "\n--\n"), expected: [filled, wiped, relays, admitted, shedded, nudges, nudge, ""].joined(separator: "\n--\n"), message: "the hooks each send runs, one entry for two kinds of one shedding policy, and the senders of each hook")
 end 'a send calls the admit of its policy and the shed of each shedding policy of its service'
 
 function libraryPolicyCalls(mutates client LspClient, root FilePath, a String) returns HierarchyEntries throws LspClientError
 	try client.openedAtRoot(root, uri: a, content: ServiceProgram)
-	return try outgoingCallsOn(client, uri: a, content: ServiceProgram, line: 67, word: "offer")
+	return try outgoingCallsOn(client, uri: a, content: ServiceProgram, line: 64, word: "offer")
 end 'libraryPolicyCalls'
 
 test 'a send calls the hooks of a policy the library declares'
@@ -121,7 +121,7 @@ test 'a send calls the hooks of a policy the library declares'
 	client.release()
 	harness.discardStagedDir(root)
 	let texts = entryTexts(calls)
-	let sent = spanOn(ServiceProgram, line: 68, word: "sample")
+	let sent = spanOn(ServiceProgram, line: 65, word: "sample")
 	try Expect.contains(texts, needle: "DropOldest.admit|6|made by the compiler for a backlog policy|", message: "the library's admit")
 	try Expect.contains(texts, needle: "DropOldest.shed|6|made by the compiler for a backlog policy|", message: "the library's shed")
 	try Expect.contains(entryHolding(calls, needle: "DropOldest.shed").text(), needle: " @ {sent}", message: "the send that runs it")
@@ -183,7 +183,7 @@ test 'a log sink whose writer is a type parameter calls the write its bound requ
 	try Expect.contains(callers, needle: "PouredSink.pour|6|made by the compiler for a log sink|", message: "a write through the bound of the writer")
 end 'a log sink whose writer is a type parameter calls the write its bound requires'
 
-let PostProgram = "typealias Mark = int(0 to 1000)\ntypealias Boxes = Array with Box\n\ntype Box implements Equatable\n\texport var n as Mark\n\n\tstatic function create(n Mark) returns Self\n\t\treturn Self\{n: n\}\n\tend 'create'\n\n\tfunction equals(other Self) returns bool\n\t\treturn self.n == other.n\n\tend 'equals'\nend 'Box'\n\nservice Watch drains\n\tvar seen as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{seen: 0\}\n\tend 'create'\n\n\texport function rang(mutates self, n Mark)\n\t\tself.seen = n\n\tend 'rang'\n\n\texport function idle(mutates self)\n\t\tself.seen = 0\n\tend 'idle'\n\n\texport function ask(mutates self) returns Mark\n\t\treturn self.seen\n\tend 'ask'\nend 'Watch'\n\nservice Feed drains\n\tvar seen as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{seen: 0\}\n\tend 'create'\n\n\t@policy DropOldest\n\texport function sample(mutates self, n Mark)\n\t\tself.seen = n\n\tend 'sample'\n\n\texport function clear(mutates self)\n\t\tself.seen = 0\n\tend 'clear'\n\n\tfunction unseen(mutates self)\n\t\tself.seen = 0\n\tend 'unseen'\nend 'Feed'\n\nservice Cell drains uses Item\n\tvar seen as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{seen: 0\}\n\tend 'create'\n\n\texport function tick(mutates self)\n\t\tself.seen = 1\n\tend 'tick'\n\n\texport function arm(mutates self)\n\t\tlet timer = Timer.notifyAfter(1, message: self.handle.post(Cell.Message.tick))\n\t\ttimer.cancel()\n\tend 'arm'\nend 'Cell'\n\ntypealias MarkCell = Cell with Mark\n\nfunction ring(watch Watch.handle)\n\tlet timer = Timer.notifyAfter(1, message: watch.post(Watch.Message.rang(1)))\n\ttimer.cancel()\nend 'ring'\n\nfunction rest(watch Watch.handle)\n\tlet timer = Timer.notifyAfter(1, message: watch.post(Watch.Message.idle))\n\ttimer.cancel()\nend 'rest'\n\nfunction relay(feed Feed.handle, consumes message Feed.Message)\n\tlet timer = Timer.notifyAfter(1, message: feed.post(message))\n\ttimer.cancel()\nend 'relay'\n\nfunction holds(boxes Boxes) returns bool\n\treturn boxes.contains(Box.create(1))\nend 'holds'\n\nfunction main() returns ExitCode\n\tlet watch = spawn Watch.create()\n\tring(watch.handle)\n\trest(watch.handle)\n\twatch.stop()\n\tlet feed = spawn Feed.create()\n\trelay(feed.handle, message: Feed.Message.clear)\n\tfeed.stop()\n\tlet cell = spawn MarkCell.create()\n\ttry cell.handle.arm() otherwise ignore\n\tcell.stop()\n\tprint(\"\{holds(Boxes.create(0))\}\\n\")\n\treturn 0\nend 'main'\n"
+let PostProgram = "typealias Mark = int(0 to 1000)\ntypealias Boxes = Array with Box\n\ntype Box implements Equatable\n\texport var n as Mark\n\n\tstatic function create(n Mark) returns Self\n\t\treturn Self\{n: n\}\n\tend 'create'\n\n\tfunction equals(other Self) returns bool\n\t\treturn self.n == other.n\n\tend 'equals'\nend 'Box'\n\nservice Watch has stopPolicy Drain\n\tvar seen as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{seen: 0\}\n\tend 'create'\n\n\texport function rang(mutates self, n Mark)\n\t\tself.seen = n\n\tend 'rang'\n\n\texport function idle(mutates self)\n\t\tself.seen = 0\n\tend 'idle'\n\n\texport function ask(mutates self) returns Mark\n\t\treturn self.seen\n\tend 'ask'\nend 'Watch'\n\nservice Feed has stopPolicy Drain\n\tvar seen as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{seen: 0\}\n\tend 'create'\n\n\texport function sample(mutates self, n Mark) has backlogPolicy DropOldest\n\t\tself.seen = n\n\tend 'sample'\n\n\texport function clear(mutates self)\n\t\tself.seen = 0\n\tend 'clear'\n\n\tfunction unseen(mutates self)\n\t\tself.seen = 0\n\tend 'unseen'\nend 'Feed'\n\nservice Cell uses Item has stopPolicy Drain\n\tvar seen as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{seen: 0\}\n\tend 'create'\n\n\texport function tick(mutates self)\n\t\tself.seen = 1\n\tend 'tick'\n\n\texport function arm(mutates self)\n\t\tlet timer = Timer.notifyAfter(1, message: self.handle.post(Cell.Message.tick))\n\t\ttimer.cancel()\n\tend 'arm'\nend 'Cell'\n\ntypealias MarkCell = Cell with Mark\n\nfunction ring(watch Watch.handle)\n\tlet timer = Timer.notifyAfter(1, message: watch.post(Watch.Message.rang(1)))\n\ttimer.cancel()\nend 'ring'\n\nfunction rest(watch Watch.handle)\n\tlet timer = Timer.notifyAfter(1, message: watch.post(Watch.Message.idle))\n\ttimer.cancel()\nend 'rest'\n\nfunction relay(feed Feed.handle, consumes message Feed.Message)\n\tlet timer = Timer.notifyAfter(1, message: feed.post(message))\n\ttimer.cancel()\nend 'relay'\n\nfunction holds(boxes Boxes) returns bool\n\treturn boxes.contains(Box.create(1))\nend 'holds'\n\nfunction main() returns ExitCode\n\tlet watch = spawn Watch.create()\n\tring(watch.handle)\n\trest(watch.handle)\n\twatch.stop()\n\tlet feed = spawn Feed.create()\n\trelay(feed.handle, message: Feed.Message.clear)\n\tfeed.stop()\n\tlet cell = spawn MarkCell.create()\n\ttry cell.handle.arm() otherwise ignore\n\tcell.stop()\n\tprint(\"\{holds(Boxes.create(0))\}\\n\")\n\treturn 0\nend 'main'\n"
 
 function postProbes(mutates client LspClient, root FilePath, a String) returns StringArray throws LspClientError
 	try client.openedAtRoot(root, uri: a, content: PostProgram)
@@ -191,12 +191,12 @@ function postProbes(mutates client LspClient, root FilePath, a String) returns S
 	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: PostProgram, line: 22, word: "rang")))
 	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: PostProgram, line: 26, word: "idle")))
 	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: PostProgram, line: 30, word: "ask")))
-	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: PostProgram, line: 43, word: "sample")))
-	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: PostProgram, line: 47, word: "clear")))
-	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: PostProgram, line: 51, word: "unseen")))
-	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: PostProgram, line: 63, word: "tick")))
-	answers.push(entryTexts(entriesIn(try outgoingCallsOn(client, uri: a, content: PostProgram, line: 75, word: "ring"), a: a, b: a)))
-	answers.push(entryTexts(entriesIn(try outgoingCallsOn(client, uri: a, content: PostProgram, line: 85, word: "relay"), a: a, b: a)))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: PostProgram, line: 42, word: "sample")))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: PostProgram, line: 46, word: "clear")))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: PostProgram, line: 50, word: "unseen")))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: PostProgram, line: 62, word: "tick")))
+	answers.push(entryTexts(entriesIn(try outgoingCallsOn(client, uri: a, content: PostProgram, line: 74, word: "ring"), a: a, b: a)))
+	answers.push(entryTexts(entriesIn(try outgoingCallsOn(client, uri: a, content: PostProgram, line: 84, word: "relay"), a: a, b: a)))
 	answers.push((try client.takeWarnings()).joined(separator: " "))
 	return answers
 end 'postProbes'
@@ -214,21 +214,21 @@ test 'a post runs the handler of the message it writes, and may run any handler 
 	harness.discardStagedDir(root)
 	let runs = "run when the posted message is delivered"
 	let mayRun = "may run when the posted message is delivered"
-	let rung = "ring|12|{runs}|{a}:{spanOn(PostProgram, line: 75, word: "ring")} @ {spanOn(PostProgram, line: 76, word: "post")}"
-	let rested = "rest|12|{runs}|{a}:{spanOn(PostProgram, line: 80, word: "rest")} @ {spanOn(PostProgram, line: 81, word: "post")}"
-	let relayedAt = spanOn(PostProgram, line: 86, word: "post")
-	let relayed = "relay|12|{mayRun}|{a}:{spanOn(PostProgram, line: 85, word: "relay")} @ {relayedAt}"
-	let armed = "Cell.arm|6|{runs}|{a}:{spanOn(PostProgram, line: 67, word: "arm")} @ {spanOn(PostProgram, line: 68, word: "post")}"
-	let rang = "Watch.rang|6|{runs}|{a}:{spanOn(PostProgram, line: 22, word: "rang")} @ {spanOn(PostProgram, line: 76, word: "post")}"
-	let sample = "Feed.sample|6|{mayRun}|{a}:{spanOn(PostProgram, line: 43, word: "sample")} @ {relayedAt}"
-	let clear = "Feed.clear|6|{mayRun}|{a}:{spanOn(PostProgram, line: 47, word: "clear")} @ {relayedAt}"
+	let rung = "ring|12|{runs}|{a}:{spanOn(PostProgram, line: 74, word: "ring")} @ {spanOn(PostProgram, line: 75, word: "post")}"
+	let rested = "rest|12|{runs}|{a}:{spanOn(PostProgram, line: 79, word: "rest")} @ {spanOn(PostProgram, line: 80, word: "post")}"
+	let relayedAt = spanOn(PostProgram, line: 85, word: "post")
+	let relayed = "relay|12|{mayRun}|{a}:{spanOn(PostProgram, line: 84, word: "relay")} @ {relayedAt}"
+	let armed = "Cell.arm|6|{runs}|{a}:{spanOn(PostProgram, line: 66, word: "arm")} @ {spanOn(PostProgram, line: 67, word: "post")}"
+	let rang = "Watch.rang|6|{runs}|{a}:{spanOn(PostProgram, line: 22, word: "rang")} @ {spanOn(PostProgram, line: 75, word: "post")}"
+	let sample = "Feed.sample|6|{mayRun}|{a}:{spanOn(PostProgram, line: 42, word: "sample")} @ {relayedAt}"
+	let clear = "Feed.clear|6|{mayRun}|{a}:{spanOn(PostProgram, line: 46, word: "clear")} @ {relayedAt}"
 	let expected = [rung, rested, "", relayed.clone(), relayed, "", armed, rang, "{sample}\n{clear}", ""]
 	try Expect.equal(answers.joined(separator: "\n--\n"), expected: expected.joined(separator: "\n--\n"), message: "the handlers each post runs or may run, seen from both ends")
 end 'a post runs the handler of the message it writes, and may run any handler where it writes none'
 
 function standInProbes(mutates client LspClient, root FilePath, a String) returns HierarchyEntries throws LspClientError
 	try client.openedAtRoot(root, uri: a, content: PostProgram)
-	return try outgoingCallsOn(client, uri: a, content: PostProgram, line: 90, word: "holds")
+	return try outgoingCallsOn(client, uri: a, content: PostProgram, line: 89, word: "holds")
 end 'standInProbes'
 
 test 'a built-in call that the library method runs in place of says the compiler made it'

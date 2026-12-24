@@ -539,7 +539,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:5:2: Expected '@', 'export', 'function', 'public', 'static' or 'typealias' but got 'var'
+error E2010: <fragment>:5:2: Expected 'export', 'function', 'public', 'static' or 'typealias' but got 'var'
 ```
 
 <!-- test: error.byte-is-not-an-extendable-primitive -->

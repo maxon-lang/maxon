@@ -250,7 +250,7 @@ function thrv(c Code) returns Code throws Oops
 	return c
 end 'thrv'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Code
 
 	static function create() returns Self
@@ -309,7 +309,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Code
 
 	static function create() returns Self
@@ -514,7 +514,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Code
 
 	static function create() returns Self
@@ -1453,7 +1453,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Factory drains
+service Factory has stopPolicy Drain
 	var n as Code
 
 	static function create() returns Self
@@ -1601,7 +1601,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Code
 
 	static function create() returns Self
@@ -1793,7 +1793,7 @@ function thrv(c Code) returns Code throws Oops
 	return c
 end 'thrv'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Code
 
 	static function create() returns Self
@@ -1846,7 +1846,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Code
 
 	static function create() returns Self
@@ -2063,7 +2063,7 @@ function ansNow(consumes waiting CodeReply)
 	waiting.answer(3)
 end 'ansNow'
 
-service Dr drains
+service Dr has stopPolicy Drain
 	var n as Code
 
 	static function create() returns Self
@@ -2611,7 +2611,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Doubler drains
+service Doubler has stopPolicy Drain
 	var n as Code
 
 	static function create() returns Self
@@ -2686,7 +2686,7 @@ enum SinkError implements Error
 	refused
 end 'SinkError'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Code
 
 	static function create(consumes r Resp) returns Self throws SinkError
@@ -3391,7 +3391,7 @@ error E3919: <fragment>:19:11: 'self' still holds its value when its scope ends,
 
 <!-- test: a-linear-message-queued-when-the-service-shuts-down-is-consumed-by-the-service -->
 <!-- procs: 1 -->
-One processor and no yield in `main` keep the service from running while two sends queue behind its start. `requestStop()` closes the mailbox of a service that `drains`, so both queued messages still reach `take`, which consumes each, and a send after the request hands its value back in `serviceStopped`. The refused send is consumed first because the service has not run yet.
+One processor and no yield in `main` keep the service from running while two sends queue behind its start. `requestStop()` closes the mailbox of a `Drain` service, so both queued messages still reach `take`, which consumes each, and a send after the request hands its value back in `serviceStopped`. The refused send is consumed first because the service has not run yet.
 ```maxon
 typealias Code = int(0 to 999)
 
@@ -3411,7 +3411,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Code
 
 	static function create() returns Self
@@ -5318,7 +5318,7 @@ function settle(consumes m Maybe)
 	end 'which'
 end 'settle'
 
-service Desk drains
+service Desk has stopPolicy Drain
 	var served as Code
 
 	static function create() returns Self
@@ -5483,7 +5483,7 @@ type Rl
 	end 'fin'
 end 'Rl'
 
-service Starter drains
+service Starter has stopPolicy Drain
 	var k as Num
 
 	static function create(consumes r Rl) returns Self
@@ -5551,7 +5551,7 @@ function drain(consumes m Mp)
 	end 'drained'
 end 'drain'
 
-service Starter drains
+service Starter has stopPolicy Drain
 	var k as Num
 
 	static function create(consumes m Mp) returns Self
@@ -5674,7 +5674,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker drains
+service TpTaker has stopPolicy Drain
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -5735,7 +5735,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker drains
+service TpTaker has stopPolicy Drain
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -5797,7 +5797,7 @@ type Tp is noncopyable
 	end 'create'
 end 'Tp'
 
-service TpTaker drains
+service TpTaker has stopPolicy Drain
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -5847,7 +5847,7 @@ union Sn
 	notSent(r Rl)
 end 'Sn'
 
-service Hq drains
+service Hq has stopPolicy Drain
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5916,7 +5916,7 @@ type Reply
 	end 'finish'
 end 'Reply'
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var n as Count
 
 	static function create(n Count) returns Self
@@ -6083,7 +6083,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker drains
+service TpTaker has stopPolicy Drain
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -6143,7 +6143,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker drains
+service TpTaker has stopPolicy Drain
 	var seen as Num
 
 	static function create(seen Num) returns Self

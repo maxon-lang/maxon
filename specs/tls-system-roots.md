@@ -263,7 +263,7 @@ let keyP256Hex = "3041020100301306072a8648ce3d020106082a8648ce3d0301070427302502
 
 typealias ReadCount = int(0 to 4)
 
-service Readers drains
+service Readers has stopPolicy Drain
 	var arrived as ReadCount
 
 	static function create() returns Self

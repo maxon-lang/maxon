@@ -83,7 +83,7 @@ type OneClient uses M implements ClientKey with M
 	end 'clientOf'
 end 'OneClient'
 
-service Keeper discards uses T implements Ends, Sink
+service Keeper uses T implements Ends, Sink has stopPolicy Discard
 	typealias Single = OneClient with Keeper.Message
 	var seen as Tally
 	var held as Option with (frozen with (Array with T))
@@ -97,13 +97,11 @@ service Keeper discards uses T implements Ends, Sink
 		self.seen = try self.seen + 1 otherwise 0
 	end 'bump'
 
-	@policy Latest
-	export function take(mutates self, consumes label String, extra String)
+	export function take(mutates self, consumes label String, extra String) has backlogPolicy Latest
 		self.bump()
 	end 'take'
 
-	@policy self.fair
-	export function last(mutates self, consumes label String)
+	export function last(mutates self, consumes label String) has backlogPolicy self.fair
 		self.bump()
 	end 'last'
 
@@ -112,13 +110,13 @@ service Keeper discards uses T implements Ends, Sink
 		self.bump()
 	end 'keep'
 
-	@policy Latest
-	export function latest(mutates self, consumes crate Crate with T, consumes name String)
+	export function latest(mutates self, consumes crate Crate with T, consumes name String) has backlogPolicy Latest
 		self.bump()
 	end 'latest'
 
-	@policy DropOldest
 	export function oldest(mutates self, consumes crate Crate with T, items frozen with (Array with T)) returns frozen with (Array with T)
+		has backlogPolicy DropOldest
+
 		self.bump()
 		return share(items)
 	end 'oldest'
@@ -142,7 +140,7 @@ service Keeper discards uses T implements Ends, Sink
 	end 'finish'
 end 'Keeper'
 
-service Drainer drains uses T implements Ends, Sink
+service Drainer uses T implements Ends, Sink has stopPolicy Drain
 	typealias Single = OneClient with Drainer.Message
 	var seen as Tally
 	var held as Option with (frozen with (Array with T))
@@ -161,13 +159,11 @@ service Drainer drains uses T implements Ends, Sink
 		self.seen = try self.seen + 1 otherwise 0
 	end 'bump'
 
-	@policy Latest
-	export function take(mutates self, consumes label String, extra String)
+	export function take(mutates self, consumes label String, extra String) has backlogPolicy Latest
 		self.bump()
 	end 'take'
 
-	@policy self.fair
-	export function last(mutates self, consumes label String)
+	export function last(mutates self, consumes label String) has backlogPolicy self.fair
 		self.bump()
 	end 'last'
 
@@ -176,13 +172,13 @@ service Drainer drains uses T implements Ends, Sink
 		self.bump()
 	end 'keep'
 
-	@policy Latest
-	export function latest(mutates self, consumes crate Crate with T, consumes name String)
+	export function latest(mutates self, consumes crate Crate with T, consumes name String) has backlogPolicy Latest
 		self.bump()
 	end 'latest'
 
-	@policy DropOldest
 	export function oldest(mutates self, consumes crate Crate with T, items frozen with (Array with T)) returns frozen with (Array with T)
+		has backlogPolicy DropOldest
+
 		self.bump()
 		return share(items)
 	end 'oldest'
@@ -287,7 +283,7 @@ function ends(items frozen with (Array with T), consumes first Tag with T, consu
 	ownerStops(fifth, items: share(items))
 end 'ends'
 
-service Launcher drains
+service Launcher has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -329,21 +325,19 @@ function throughInterfaceAtOnce()
 end 'throughInterfaceAtOnce'
 
 // Holder's type argument is a type that only a destructor ends, so no message it takes may hold one that a policy throws away.
-service Holder drains uses T
+service Holder uses T has stopPolicy Drain
 	var taken as Tally
 
 	static function create(consumes like Tag with T) returns Self
 		return Self{taken: 0}
 	end 'create'
 
-	@policy Keep
-	export function take(mutates self, consumes token Token, consumes tag Tag with T)
+	export function take(mutates self, consumes token Token, consumes tag Tag with T) has backlogPolicy Keep
 		self.taken = try self.taken + tag.n otherwise 0
 		token.end()
 	end 'take'
 
-	@policy Latest
-	export function latest(mutates self, consumes tag Tag with T)
+	export function latest(mutates self, consumes tag Tag with T) has backlogPolicy Latest
 		self.taken = try self.taken + 1 otherwise 0
 	end 'latest'
 

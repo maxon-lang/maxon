@@ -104,7 +104,7 @@ A dropped thread's body NEVER RUNS. `incFlag` would send the service the value 1
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Flag drains
+service Flag has stopPolicy Drain
 	var value as Integer
 
 	static function create() returns Self

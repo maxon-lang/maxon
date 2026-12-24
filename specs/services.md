@@ -13,7 +13,7 @@ A **service** is declared with `service`: it has the body of a `type` (fields, s
 `spawn` starts it, a call-site prefix like `async`:
 
 ```text
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as int
 
 	static function create() returns Self
@@ -32,8 +32,8 @@ end 'Calc'
 let c = spawn Calc.create()    // a `Calc.owner`; `c.handle` is a `Calc.handle`, whose methods are the messages
 ```
 
-The word after the name says what a stop does with the messages queued: a service declared `drains` runs them, one
-declared `discards` drops them.
+The stop policy says what a stop does with the messages queued: a service declared `has stopPolicy Drain` runs them, one
+declared `has stopPolicy Discard` drops them.
 
 ### The export boundary IS the isolation boundary
 
@@ -94,7 +94,7 @@ the message's own `<Svc>.<msg>.sendError`, whose `serviceStopped` and `cancelled
 has no capacity, so no send fails for want of room. A stop takes no slot and cannot fail. No drop of a handle ends a
 service: its owner's `stop()` does, which returns once the service has ended, and a handle's holder or the service itself
 may ask for the end with `requestStop()`, which waits for nothing. A message queued before the stop runs in a service
-declared `drains`, and is dropped in one declared `discards`. An awaited send also fails with `serviceStopped` when the
+declared `has stopPolicy Drain`, and is dropped in one declared `has stopPolicy Discard`. An awaited send also fails with `serviceStopped` when the
 service stops before it answers.
 
 ### A service runs only while it has messages
@@ -165,7 +165,7 @@ standing in front of the unresolved name. ⇒ **This
 case's gate is "the companions exist and the program runs"; the DIAGNOSTIC for an absent one is the
 cross-file case's, and one claim may not be filed under both.**
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -218,7 +218,7 @@ the pre-fold token walk, this case reports `error E3011: Unknown type 'Calc.hand
 to completion — its `spawn` is in the other file — so the unresolved companion is actually reached.
 ```maxon
 // --- file: calc.maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -263,7 +263,7 @@ companion unresolved.
 references is E3092. Both would have made this case pass without ever building the spawn it is about.
 ```maxon
 // --- file: calc.maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -309,7 +309,7 @@ end 'main'
 and the spawn starts that type as a service.
 ```maxon
 // --- file: sub/calc.maxon
-export service Calc drains
+export service Calc has stopPolicy Drain
 	var count as Integer
 
 	export static function create() returns Self
@@ -340,7 +340,7 @@ end 'main'
 spawn starts that type as a service exactly as it does for a one-segment qualifier.
 ```maxon
 // --- file: outer/inner/calc.maxon
-public service Calc drains
+public service Calc has stopPolicy Drain
 	var count as Integer
 
 	public static function create() returns Self
@@ -381,7 +381,7 @@ end 'Calc'
 
 export typealias Integer = int(i64.min to i64.max)
 // --- file: sub/Calc/inner.maxon
-public service Inner drains
+public service Inner has stopPolicy Drain
 	var count as sub.Integer
 
 	public static function create() returns Self
@@ -439,7 +439,7 @@ error E3134: <fragment>:3:10: `spawn Calc.create(…)` does not start a service:
 A module's name before a type of that module names the module where a local of that name is in scope: with a local `sub` beside it, `spawn sub.Calc.create()` starts the service of the directory `sub`, whose total the program awaits (7).
 ```maxon
 // --- file: sub/calc.maxon
-export service Calc drains
+export service Calc has stopPolicy Drain
 	var count as Integer
 
 	export static function create() returns Self
@@ -488,7 +488,7 @@ type, though the directory `sub` declares a `Calc`: the refusal is the one a fie
 service is started for the directory's `Calc`.
 ```maxon
 // --- file: sub/calc.maxon
-export service Calc drains
+export service Calc has stopPolicy Drain
 	var count as Integer
 
 	export static function create() returns Self
@@ -518,7 +518,7 @@ error E3018: <fragment>:21:20: type 'String' has no field named 'Calc'
 `bump` is a message, not a factory. A `spawn` calls its factory DIRECTLY — there is no service yet for a
 message to reach — so the target must be a `static`.
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -544,7 +544,7 @@ error E3134: <fragment>:15:10: `spawn Calc.bump(…)` does not start a service: 
 <!-- test: error.spawn-of-a-static-that-returns-something-else-refused -->
 A static that does not hand back the type has produced no state for the message loop to own.
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -603,7 +603,7 @@ diagnostic fires at the `spawn`, because that is what made `Calc` a service.
 ```maxon
 typealias IntPromise = Promise with Integer
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -632,7 +632,7 @@ parameter of a function type is refused.
 ```maxon
 typealias IntOp = function(Integer) returns Integer
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -670,7 +670,7 @@ function forever() returns Integer
 	return 1
 end 'forever'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -704,7 +704,7 @@ typealias IntPromise = Promise with Integer
 
 typealias PromiseArray = Array with IntPromise
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -741,7 +741,7 @@ union Slot
 	held(p IntPromise)
 end 'Slot'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -787,7 +787,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -822,7 +822,7 @@ function forever() returns Integer
 	return 1
 end 'forever'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Integer
 
 	static function create(consumes p IntPromise) returns Self
@@ -865,7 +865,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Integer
 
 	static function create(consumes h Holder) returns Self
@@ -908,7 +908,7 @@ type Square implements Shape
 	end 'area'
 end 'Square'
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -946,7 +946,7 @@ MOVES its argument, and the send site cannot know from an opaque `T` whether wha
 all. The RETURN road is the asymmetry that makes this a rule rather than a gap — `peek() returns T` is legal
 in `a-generic-service-is-supported`, because the value is produced where the descriptor is.
 ```maxon
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -976,7 +976,7 @@ interface Peekable requires service
 	function tag() returns Whole
 end 'Peekable'
 
-service Box drains uses T where T implements Peekable
+service Box uses T where T implements Peekable has stopPolicy Drain
 	var item as T
 
 	static function create(consumes item T) returns Self
@@ -1045,7 +1045,7 @@ The same rule one level out: a `spawn` inside a generic type's method fixes the 
 the ENCLOSING declaration's type parameters, which name no layout. `Box.__behave` is synthesized per
 instantiation and has no dictionary to read one from.
 ```maxon
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -1091,7 +1091,7 @@ typealias Whole = int(i64.min to i64.max)
 
 typealias IntPromise = Promise with Whole
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -1133,7 +1133,7 @@ position uses.
 STATIC CALL on a type"*), which is a sentence about a program the author did not write. The whole-program
 discovery walk reads the same two names, and the two must widen together or one accepts a spawn the other minted no companions for.
 ```maxon
-service Reader drains
+service Reader has stopPolicy Drain
 	var n as Integer
 
 	static function from(path Integer) returns Self
@@ -1218,7 +1218,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -1277,7 +1277,7 @@ A service whose whole state is one small immutable field answers and then shuts 
 ```maxon
 typealias Count = int(0 to 1000)
 
-service A drains
+service A has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -1314,7 +1314,7 @@ its own green thread and, above one processor, on another OS thread — so `main
 ordered by nothing. Every expectation below is therefore built out of prints made by ONE service at a time,
 whose order is its own mailbox's FIFO.
 ```maxon
-service Counter drains
+service Counter has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -1351,7 +1351,7 @@ n=2
 <!-- test: messages-are-serialized-in-fifo-order -->
 Handlers run one at a time, in send order — so three digits pushed in order read back as one number.
 ```maxon
-service Log drains
+service Log has stopPolicy Drain
 	var acc as Integer
 
 	static function create() returns Self
@@ -1401,7 +1401,7 @@ let backlog = 100 as Tally
 
 let edge = 3
 
-service FifoTape drains
+service FifoTape has stopPolicy Drain
 	var seen as Tally
 	var misplaced as Tally
 	var trail as String
@@ -1462,7 +1462,7 @@ let backlog = 19 as Tally
 
 let edge = 2
 
-service InboxTape drains
+service InboxTape has stopPolicy Drain
 	var seen as Tally
 	var misplaced as Tally
 	var trail as String
@@ -1522,7 +1522,7 @@ let backlog = 100 as Tally
 
 let replyEvery = 25 as Tally
 
-service Backlog drains
+service Backlog has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -1591,7 +1591,7 @@ let firstBatch = 6 as Tally
 
 let secondBatch = 18 as Tally
 
-service WrapTape drains
+service WrapTape has stopPolicy Drain
 	var seen as Tally
 	var misplaced as Tally
 
@@ -1661,7 +1661,7 @@ typealias Tally = int(0 to 1000)
 
 let burst = 40 as Tally
 
-service ShrinkTape drains
+service ShrinkTape has stopPolicy Drain
 	var seen as Tally
 	var misplaced as Tally
 
@@ -1727,7 +1727,7 @@ services printing on two green threads with nothing between them would be ordere
 `a`'s handle to `b`'s handler is what buys that ordering; `borrow.a-sent-handle-may-be-kept-by-the-handler`
 pins a sent handle on its own.
 ```maxon
-service Counter drains
+service Counter has stopPolicy Drain
 	var id as Integer
 	var n as Integer
 
@@ -1774,7 +1774,7 @@ typealias Integer = int(i64.min to i64.max)
 <!-- test: error.a-private-method-is-absent-from-the-handle -->
 A private helper is not on the handle, so a call to it through the handle is not a message.
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -1799,10 +1799,10 @@ error E3136: specs/services/error.a-private-method-is-absent-from-the-handle.max
 ```
 
 <!-- test: shutdown-drains-what-is-queued -->
-A stop of a service declared `drains` is graceful, not a kill: everything already queued runs before the service ends,
+A stop of a service declared `has stopPolicy Drain` is graceful, not a kill: everything already queued runs before the service ends,
 and the owner's `stop()` returns once it has.
 ```maxon
-service Log drains
+service Log has stopPolicy Drain
 	var acc as Integer
 
 	static function create() returns Self
@@ -1862,7 +1862,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var taken as Tally
 
 	static function create() returns Self
@@ -1925,7 +1925,7 @@ after `requestStop()`, so the mailbox is closed and the send is refused with `se
 back: the `String` the `let` moved is dropped. The first `keep`, queued before the stop, still runs, and the owner's
 `stop()` waits for it. Exit 0 says the refused `String` was released once and the queued one by the service (a leak is exit 99).
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -1976,7 +1976,7 @@ The owner is moved by `stop()` and then sent to.
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var total as Tally
 
 	static function create() returns Self
@@ -2004,7 +2004,7 @@ The send is met again in a later lap, after the `stop()` below it.
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var total as Tally
 
 	static function create() returns Self
@@ -2036,7 +2036,7 @@ Only one path stopped the owner, and no path ended it any other way.
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var total as Tally
 
 	static function create() returns Self
@@ -2070,7 +2070,7 @@ The owner was moved away, so no rewrite keeps the send.
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var total as Tally
 
 	static function create() returns Self
@@ -2102,7 +2102,7 @@ One path moved the owner away, which a request to stop through the handle would 
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var total as Tally
 
 	static function create() returns Self
@@ -2142,7 +2142,7 @@ The use is another end of the owner and not one through its handle.
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var total as Tally
 
 	static function create() returns Self
@@ -2170,7 +2170,7 @@ The use met again in a later lap is the `stop()` itself, which is not one throug
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var total as Tally
 
 	static function create() returns Self
@@ -2201,7 +2201,7 @@ A field's owner is ended by what holds it, so the message names the move alone.
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var total as Tally
 
 	static function create() returns Self
@@ -2243,7 +2243,7 @@ The rewrite is legal in a message, whose `stop()` waits for nothing.
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var total as Tally
 
 	static function create() returns Self
@@ -2255,7 +2255,7 @@ service Calc drains
 	end 'add'
 end 'Calc'
 
-service Boss drains
+service Boss has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -2283,7 +2283,7 @@ The message `run` calls `helper`, where the rewrite is legal as in any function.
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var total as Tally
 
 	static function create() returns Self
@@ -2301,7 +2301,7 @@ function helper()
 	try s.add(1) otherwise ignore
 end 'helper'
 
-service Boss drains
+service Boss has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -2338,7 +2338,7 @@ service's own rules would never see it: this one awaits its own service while it
 ```maxon
 typealias Amount = int(0 to 1000000)
 
-service Holder drains
+service Holder has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -2378,7 +2378,7 @@ export typealias Amount = int(0 to 1000000)
 
 export typealias Amounts = Array with Amount
 
-service Holder drains
+service Holder has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -2414,7 +2414,7 @@ service's factories never saw it.
 ```maxon
 typealias Amount = int(0 to 1000000)
 
-service Holder drains
+service Holder has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -2447,7 +2447,7 @@ The service says it implements `Ends`, and only a `finish` its own body declares
 ```maxon
 typealias Amount = int(0 to 1000000)
 
-service Holder drains implements Ends
+service Holder implements Ends has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -2483,7 +2483,7 @@ a method no stop ever runs.
 ```maxon
 typealias Amount = int(0 to 1000000)
 
-service Holder drains
+service Holder has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -2517,7 +2517,7 @@ conformance, however the body's `finish` is written.
 ```maxon
 typealias Amount = int(0 to 1000000)
 
-service Holder drains
+service Holder has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -2553,7 +2553,7 @@ service's own module.
 // --- file: sub/holder.maxon
 export typealias Amount = int(0 to 1000000)
 
-export service Holder drains
+export service Holder has stopPolicy Drain
 	var n as Amount
 
 	export static function create() returns Self
@@ -2598,7 +2598,7 @@ type Gauge
 	end 'make'
 end 'Gauge'
 
-service Holder drains
+service Holder has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -2643,7 +2643,7 @@ the service's own code calls.
 ```maxon
 typealias Amount = int(0 to 1000000)
 
-service Holder drains
+service Holder has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -2692,7 +2692,7 @@ extension Sized
 	end 'twiceSize'
 end 'Sized'
 
-service Holder drains implements Sized
+service Holder implements Sized has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -2733,7 +2733,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder drains implements Logger
+service Holder implements Logger has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -2774,7 +2774,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder drains implements Logger
+service Holder implements Logger has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -2817,7 +2817,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder drains implements Logger
+service Holder implements Logger has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -2852,7 +2852,7 @@ error E3994: specs/services/error.an-exported-extension-method-that-meets-a-requ
 A send runs its policy's `shed` whatever the code that sends sees, so the policy's declaration has it: an extension of a
 type that implements `SheddingPolicy` may not add it.
 ```maxon
-service Feed drains
+service Feed has stopPolicy Drain
 	var sampler as Halve
 	var seen as Count
 
@@ -2860,8 +2860,7 @@ service Feed drains
 		return Self{sampler: Halve.create(), seen: 0}
 	end 'create'
 
-	@policy self.sampler
-	export function sample(mutates self, n Count)
+	export function sample(mutates self, n Count) has backlogPolicy self.sampler
 		self.seen = n
 	end 'sample'
 end 'Feed'
@@ -2896,15 +2895,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/services/error.an-extension-shed-of-a-shedding-policy-is-refused.maxon:16:6: Partial interface implementation: type 'Halve' is missing 1 method(s):
+error E3016: specs/services/error.an-extension-shed-of-a-shedding-policy-is-refused.maxon:15:6: Partial interface implementation: type 'Halve' is missing 1 method(s):
   - shed(mutates self, pending PendingView with Feed.Message) returns void: an extension's 'shed' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Halve'
-error E3994: specs/services/error.an-extension-shed-of-a-shedding-policy-is-refused.maxon:29:11: An extension of 'Halve' adds the method 'shed', which meets a requirement of `SheddingPolicy`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of 'Halve'
+error E3994: specs/services/error.an-extension-shed-of-a-shedding-policy-is-refused.maxon:28:11: An extension of 'Halve' adds the method 'shed', which meets a requirement of `SheddingPolicy`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of 'Halve'
 ```
 
-<!-- test: error.an-extension-admit-of-an-overload-policy-is-refused -->
+<!-- test: error.an-extension-admit-of-a-backlog-policy-is-refused -->
 The same holds for the `admit` of a type that implements `BacklogPolicy`.
 ```maxon
-service Feed drains
+service Feed has stopPolicy Drain
 	var sampler as Gate
 	var seen as Count
 
@@ -2912,8 +2911,7 @@ service Feed drains
 		return Self{sampler: Gate.create(), seen: 0}
 	end 'create'
 
-	@policy self.sampler
-	export function sample(mutates self, n Count)
+	export function sample(mutates self, n Count) has backlogPolicy self.sampler
 		self.seen = n
 	end 'sample'
 end 'Feed'
@@ -2940,16 +2938,16 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/services/error.an-extension-admit-of-an-overload-policy-is-refused.maxon:16:6: Partial interface implementation: type 'Gate' is missing 1 method(s):
+error E3016: specs/services/error.an-extension-admit-of-a-backlog-policy-is-refused.maxon:15:6: Partial interface implementation: type 'Gate' is missing 1 method(s):
   - static admit(arrival Arrival, message Feed.Message) returns Admission: an extension's 'admit' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Gate'
-error E3994: specs/services/error.an-extension-admit-of-an-overload-policy-is-refused.maxon:25:18: An extension of 'Gate' adds the method 'admit', which meets a requirement of `BacklogPolicy`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of 'Gate'
+error E3994: specs/services/error.an-extension-admit-of-a-backlog-policy-is-refused.maxon:24:18: An extension of 'Gate' adds the method 'admit', which meets a requirement of `BacklogPolicy`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of 'Gate'
 ```
 
 <!-- test: error.an-extension-that-makes-a-policy-shed-is-refused -->
 How a policy treats a message is read from its declaration: an extension may not make an `BacklogPolicy` a
 `SheddingPolicy`, which its sends would never shed for.
 ```maxon
-service Feed drains
+service Feed has stopPolicy Drain
 	var sampler as Halve
 	var seen as Count
 
@@ -2957,8 +2955,7 @@ service Feed drains
 		return Self{sampler: Halve.create(), seen: 0}
 	end 'create'
 
-	@policy self.sampler
-	export function sample(mutates self, n Count)
+	export function sample(mutates self, n Count) has backlogPolicy self.sampler
 		self.seen = n
 	end 'sample'
 end 'Feed'
@@ -2989,14 +2986,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3994: specs/services/error.an-extension-that-makes-a-policy-shed-is-refused.maxon:28:11: An extension of 'Halve' adds the conformance to `SheddingPolicy with Feed.Message`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of 'Halve'
+error E3994: specs/services/error.an-extension-that-makes-a-policy-shed-is-refused.maxon:27:11: An extension of 'Halve' adds the conformance to `SheddingPolicy with Feed.Message`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of 'Halve'
 ```
 
 <!-- test: error.an-extension-in-another-module-that-makes-a-policy-shed-is-refused -->
 Nor may an extension in another module, whose sends of the service would see the policy otherwise than its own module.
 ```maxon
 // --- file: sub/feed.maxon
-export service Feed drains
+export service Feed has stopPolicy Drain
 	var sampler as Halve
 	var seen as Count
 
@@ -3004,8 +3001,7 @@ export service Feed drains
 		return Self{sampler: Halve.create(), seen: 0}
 	end 'create'
 
-	@policy self.sampler
-	export function sample(mutates self, n Count)
+	export function sample(mutates self, n Count) has backlogPolicy self.sampler
 		self.seen = n
 	end 'sample'
 end 'Feed'
@@ -3037,7 +3033,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3994: specs/services/error.an-extension-in-another-module-that-makes-a-policy-shed-is-refused.maxon:30:11: An extension of 'Halve' adds the conformance to `SheddingPolicy with Feed.Message`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of 'Halve'
+error E3994: specs/services/error.an-extension-in-another-module-that-makes-a-policy-shed-is-refused.maxon:29:11: An extension of 'Halve' adds the conformance to `SheddingPolicy with Feed.Message`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of 'Halve'
 ```
 
 <!-- test: error.an-extension-of-ends-adds-no-finish -->
@@ -3053,7 +3049,7 @@ extension Ends
 	end 'finish'
 end 'Ends'
 
-service Holder drains implements Ends
+service Holder implements Ends has stopPolicy Drain
 	var n as Count
 
 	static function create() returns Self
@@ -3093,7 +3089,7 @@ extension Finisher
 	end 'finish'
 end 'Finisher'
 
-service Holder drains implements Finisher
+service Holder implements Finisher has stopPolicy Drain
 	var n as Count
 
 	static function create() returns Self
@@ -3136,7 +3132,7 @@ extension MyShed
 	end 'shed'
 end 'MyShed'
 
-service Feed drains
+service Feed has stopPolicy Drain
 	var sampler as Halve
 	var seen as Count
 
@@ -3144,8 +3140,7 @@ service Feed drains
 		return Self{sampler: Halve.create(), seen: 0}
 	end 'create'
 
-	@policy self.sampler
-	export function sample(mutates self, n Count)
+	export function sample(mutates self, n Count) has backlogPolicy self.sampler
 		self.seen = n
 	end 'sample'
 end 'Feed'
@@ -3171,7 +3166,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3994: specs/services/error.an-extension-of-an-interface-that-extends-a-shedding-policy-adds-no-shed.maxon:8:11: An extension of 'MyShed' adds the method 'shed', which meets a requirement of `SheddingPolicy`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of each type that implements 'MyShed'
-error E3016: specs/services/error.an-extension-of-an-interface-that-extends-a-shedding-policy-adds-no-shed.maxon:27:6: Partial interface implementation: type 'Halve' is missing 1 method(s):
+error E3016: specs/services/error.an-extension-of-an-interface-that-extends-a-shedding-policy-adds-no-shed.maxon:26:6: Partial interface implementation: type 'Halve' is missing 1 method(s):
   - shed(mutates self, pending PendingView with Feed.Message) returns void (from SheddingPolicy): an extension's 'shed' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Halve'
 ```
 
@@ -3191,7 +3186,7 @@ extension Shedder
 	end 'shed'
 end 'Shedder'
 
-service Feed drains
+service Feed has stopPolicy Drain
 	var sampler as Halve
 	var seen as Count
 
@@ -3199,8 +3194,7 @@ service Feed drains
 		return Self{sampler: Halve.create(), seen: 0}
 	end 'create'
 
-	@policy self.sampler
-	export function sample(mutates self, n Count)
+	export function sample(mutates self, n Count) has backlogPolicy self.sampler
 		self.seen = n
 	end 'sample'
 end 'Feed'
@@ -3229,7 +3223,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/services/error.a-shed-from-an-extension-of-another-interface-meets-no-requirement-of-a-shedding-policy.maxon:28:6: Partial interface implementation: type 'Halve' is missing 1 method(s):
+error E3016: specs/services/error.a-shed-from-an-extension-of-another-interface-meets-no-requirement-of-a-shedding-policy.maxon:27:6: Partial interface implementation: type 'Halve' is missing 1 method(s):
   - shed(mutates self, pending PendingView with Feed.Message) returns void: an extension's 'shed' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Halve'
 ```
 
@@ -3248,7 +3242,7 @@ extension Finisher
 	end 'finish'
 end 'Finisher'
 
-service Holder drains implements Ends, Finisher
+service Holder implements Ends, Finisher has stopPolicy Drain
 	var n as Count
 
 	static function create() returns Self
@@ -3292,7 +3286,7 @@ extension Finisher
 	end 'doubled'
 end 'Finisher'
 
-service Holder drains implements Finisher
+service Holder implements Finisher has stopPolicy Drain
 	var n as Count
 
 	static function create() returns Self
@@ -3336,7 +3330,7 @@ interface Sized
 	function size() returns Amount
 end 'Sized'
 
-service Holder drains
+service Holder has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -3398,7 +3392,7 @@ The stop ends the state by its `finish`, which the state lacks.
 ```maxon
 typealias Amount = int(0 to 1000)
 
-service Holder drains implements Ends
+service Holder implements Ends has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -3429,7 +3423,7 @@ The owner's drop stops the service and ends its state by its `finish`, which the
 ```maxon
 typealias Amount = int(0 to 1000)
 
-service Holder drains implements Ends
+service Holder implements Ends has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -3456,7 +3450,7 @@ error E3016: specs/services/error.an-owner-dropped-whose-state-lacks-its-finish-
 <!-- test: error.a-send-under-a-shedding-policy-that-lacks-shed-reports-its-declaration -->
 The send runs the policy's `admit`, and its queue the policy's `shed`, which the policy lacks.
 ```maxon
-service Feed drains
+service Feed has stopPolicy Drain
 	var sampler as Halve
 	var seen as Count
 
@@ -3464,8 +3458,7 @@ service Feed drains
 		return Self{sampler: Halve.create(), seen: 0}
 	end 'create'
 
-	@policy self.sampler
-	export function sample(mutates self, n Count)
+	export function sample(mutates self, n Count) has backlogPolicy self.sampler
 		self.seen = n
 	end 'sample'
 end 'Feed'
@@ -3490,7 +3483,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/services/error.a-send-under-a-shedding-policy-that-lacks-shed-reports-its-declaration.maxon:16:6: Partial interface implementation: type 'Halve' is missing 1 method(s):
+error E3016: specs/services/error.a-send-under-a-shedding-policy-that-lacks-shed-reports-its-declaration.maxon:15:6: Partial interface implementation: type 'Halve' is missing 1 method(s):
   - shed(mutates self, pending PendingView with Feed.Message) returns void
 ```
 
@@ -3561,7 +3554,7 @@ state lacks its `finish`, so the caller reaches the refused declaration though n
 ```maxon
 typealias Amount = int(0 to 1000)
 
-service Holder drains implements Ends
+service Holder implements Ends has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -3630,7 +3623,7 @@ typealias ValuePromise = Promise with (Integer, StoreError)
 
 typealias ValuePromiseArray = Array with ValuePromise
 
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -3682,7 +3675,7 @@ value=5
 <!-- test: error.a-bare-send-requires-try -->
 A send can fail, so a send with no `try` is the ordinary refusal of a throwing call made without one.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -3712,7 +3705,7 @@ A message that returns or throws sent as a statement drops its reply, and with i
 handler's error. The send's own error is handled here, so the drop is the only fault: await the reply,
 store it, or discard it with `_ =`.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -3742,7 +3735,7 @@ error E3190: specs/services/error.a-reply-bearing-message-sent-as-a-statement-is
 A bare `try` propagates the send's error through a function declared to throw `SendError`, and the caller that
 catches it matches `serviceStopped`.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -3796,7 +3789,7 @@ union Wrap
 	empty
 end 'Wrap'
 
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 	var tag as Integer
 
@@ -3880,7 +3873,7 @@ union Wrap
 	empty
 end 'Wrap'
 
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -3983,7 +3976,7 @@ type Holder
 	end 'measure'
 end 'Holder'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -4029,7 +4022,7 @@ the original measures 1
 <!-- preempt: off -->
 The binding that caught a send's error owns it alone, so `throw e` hands it on to the caller, which matches `serviceStopped`.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -4075,7 +4068,7 @@ kept s1
 <!-- test: a-throws-clause-over-a-send-whose-error-is-handled-is-allowed -->
 A send's error caught with `otherwise` leaves nothing for the declared clause to carry, and the clause is allowed all the same: a `throws` that nothing in the body throws is no error, so `poke` is called and returns.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -4107,7 +4100,7 @@ typealias Integer = int(i64.min to i64.max)
 <!-- test: a-send-error-may-be-thrown-from-a-value-the-function-was-handed -->
 A send-error a function is handed may be thrown by it: the catcher and the function each hold the error, and the program runs through to its end.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -4154,7 +4147,7 @@ typealias Count = int(0 to 1000000)
 
 let flood = 200 as Count
 
-service Tape drains implements Ends
+service Tape implements Ends has stopPolicy Drain
 	var listener as TcpListener
 	var seen as Count
 	var misplaced as Count
@@ -4235,7 +4228,7 @@ typealias Count = int(0 to 1000000)
 
 let flood = 200 as Count
 
-service Counter drains
+service Counter has stopPolicy Drain
 	var n as Count
 
 	static function create() returns Self
@@ -4251,7 +4244,7 @@ service Counter drains
 	end 'total'
 end 'Counter'
 
-service Store drains
+service Store has stopPolicy Drain
 	var counter as Counter.handle
 
 	static function create(consumes counter Counter.handle) returns Self
@@ -4264,7 +4257,7 @@ service Store drains
 	end 'keep'
 end 'Store'
 
-service Closer drains
+service Closer has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -4318,7 +4311,7 @@ every message that was sent ran: true
 
 <!-- test: a-message-with-a-defaulted-first-parameter-may-name-it -->
 ```maxon
-service Meter drains
+service Meter has stopPolicy Drain
 	var n as Integer
 
 	static function create(start Integer = 0) returns Self
@@ -4356,7 +4349,7 @@ total=11
 
 <!-- test: a-message-with-a-defaulted-first-parameter-takes-it-positionally -->
 ```maxon
-service Meter drains
+service Meter has stopPolicy Drain
 	var n as Integer
 
 	static function create(start Integer = 0) returns Self
@@ -4405,7 +4398,7 @@ typealias Count = int(0 to 1000000)
 
 let flood = 200 as Count
 
-service Store drains implements Ends
+service Store implements Ends has stopPolicy Drain
 	var listener as TcpListener
 
 	static function create(consumes listener TcpListener) returns Self
@@ -4427,7 +4420,7 @@ service Store drains implements Ends
 	end 'finish'
 end 'Store'
 
-service Closer drains
+service Closer has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -4492,7 +4485,7 @@ typealias Count = int(0 to 1000000)
 
 let flood = 200 as Count
 
-service Store drains implements Ends
+service Store implements Ends has stopPolicy Drain
 	var listener as TcpListener
 	var kept as Count
 
@@ -4578,7 +4571,7 @@ typealias Count = int(0 to 1000000)
 
 let flood = 200 as Count
 
-service Store drains implements Ends
+service Store implements Ends has stopPolicy Drain
 	var listener as TcpListener
 	var kept as Count
 
@@ -4668,7 +4661,7 @@ typealias Count = int(0 to 1000000)
 
 let flood = 200 as Count
 
-service Store drains implements Ends
+service Store implements Ends has stopPolicy Drain
 	var listener as TcpListener
 
 	static function create(consumes listener TcpListener) returns Self
@@ -4690,7 +4683,7 @@ service Store drains implements Ends
 	end 'finish'
 end 'Store'
 
-service Relay drains
+service Relay has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -4707,7 +4700,7 @@ service Relay drains
 	end 'ping'
 end 'Relay'
 
-service Closer drains
+service Closer has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -4767,7 +4760,7 @@ typealias Count = int(0 to 1000000)
 
 let flood = 200 as Count
 
-service Counter drains
+service Counter has stopPolicy Drain
 	var n as Count
 	var refusals as Count
 	var refusedAt as Count
@@ -4798,7 +4791,7 @@ service Counter drains
 	end 'sent'
 end 'Counter'
 
-service Store drains implements Ends
+service Store implements Ends has stopPolicy Drain
 	var listener as TcpListener
 	var counter as Counter.handle
 
@@ -4900,7 +4893,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Store drains implements Ends
+service Store implements Ends has stopPolicy Drain
 	var listener as TcpListener
 
 	static function create(consumes listener TcpListener) returns Self
@@ -4984,7 +4977,7 @@ end (`ForeverMs`), so only the drop ends the sleep, and `Store` has nothing queu
 ```maxon
 typealias Count = int(0 to 1000)
 
-service Store drains
+service Store has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -5043,7 +5036,7 @@ type AlwaysQueue implements BacklogPolicy with Store.Message
 	end 'admit'
 end 'AlwaysQueue'
 
-service Store drains implements Ends
+service Store implements Ends has stopPolicy Drain
 	var listener as TcpListener
 	var asks as Count
 
@@ -5057,8 +5050,7 @@ service Store drains implements Ends
 		print("held\n")
 	end 'hold'
 
-	@policy AlwaysQueue
-	export function ask(mutates self, n Count) returns Count
+	export function ask(mutates self, n Count) returns Count has backlogPolicy AlwaysQueue
 		self.asks = try self.asks + 1 otherwise panic("out of range")
 		return n
 	end 'ask'
@@ -5133,7 +5125,7 @@ type AlwaysQueue implements BacklogPolicy with Store.Message
 	end 'admit'
 end 'AlwaysQueue'
 
-service Store drains implements Ends
+service Store implements Ends has stopPolicy Drain
 	var listener as TcpListener
 	var kept as Count
 
@@ -5151,8 +5143,7 @@ service Store drains implements Ends
 		self.kept = try self.kept + 1 otherwise panic("out of range")
 	end 'keep'
 
-	@policy AlwaysQueue
-	export function ask(n Count) returns Count throws AskError
+	export function ask(n Count) returns Count throws AskError has backlogPolicy AlwaysQueue
 		print("asked {n}\n")
 		if n == 0 then throw AskError.nothing
 		if n > flood then throw AskError.tooMany
@@ -5254,7 +5245,7 @@ interface Keeper
 	function take(consumes r Resp)
 end 'Keeper'
 
-service Store drains implements Keeper, Ends
+service Store implements Keeper, Ends has stopPolicy Drain
 	var listener as TcpListener
 
 	static function create(consumes listener TcpListener) returns Self
@@ -5369,7 +5360,7 @@ held
 `SendError` has two cases, `serviceStopped` and `cancelled`, and a match over it that names both is exhaustive. A send to
 a service that has stopped fails with the first.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -5408,7 +5399,7 @@ the sender was cancelled
 A message may send to the service it runs in: `stall` sends two `fill`s to its own mailbox, which has no limit to fill and
 no send that waits, and returns once both are queued. The service runs both after `stall`, in order.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -5448,7 +5439,7 @@ fill 2
 A message may send to another service: `push` sends one `fill` to a `Store` and returns once it is queued, with no wait for room
 that could hold its own service. The `Store` runs the `fill` and the program prints the count.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -5464,7 +5455,7 @@ service Store drains
 	end 'count'
 end 'Store'
 
-service Pusher drains
+service Pusher has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -5506,7 +5497,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias IntPromise = Promise with Integer
 
-service Peer drains
+service Peer has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -5526,7 +5517,7 @@ function begin(p Peer.handle) returns IntPromise
 	return async waitsOnPeer(p.clone())
 end 'begin'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -5556,7 +5547,7 @@ inside it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Peer drains
+service Peer has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -5572,7 +5563,7 @@ function waitsOnPeer(p Peer.handle) returns Integer
 	return try await p.ping() otherwise 0
 end 'waitsOnPeer'
 
-service Probe drains
+service Probe has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -5605,7 +5596,7 @@ typealias IntegerReply = Reply with Integer
 
 typealias IntegerReplyArray = Array with IntegerReply
 
-service Oracle drains
+service Oracle has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -5617,7 +5608,7 @@ service Oracle drains
 	end 'ask'
 end 'Oracle'
 
-service Asker drains
+service Asker has stopPolicy Drain
 	var got as Integer
 	var waiting as IntegerReplyArray
 
@@ -5671,7 +5662,7 @@ answer=42
 <!-- test: a-message-may-declare-a-parameter-named-send-timeout -->
 A message parameter named `sendTimeout` is an ordinary parameter: no send has a timeout to tell it from, so the call names it as it names any other and the handler reads it.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -5706,7 +5697,7 @@ kept a1 7
 Each owner is stopped where its work is done, and `stop()` returns once the service has ended, so `inner`'s message has
 run before `outer` is sent its own and the two lines come in that order.
 ```maxon
-service Beeper drains
+service Beeper has stopPolicy Drain
 	var tag as Integer
 
 	static function create(tag Integer) returns Self
@@ -5744,7 +5735,7 @@ beep 2
 A handle is an ordinary box, so `.clone()` reaches it — and on a handle the clone is a second HANDLE to the
 SAME service, not a second service. A drop of either leaves the service running: its owner's `stop()` ends it.
 ```maxon
-service Counter drains
+service Counter has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -5790,7 +5781,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder drains implements Logger
+service Holder implements Logger has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -5832,7 +5823,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder drains implements Logger
+service Holder implements Logger has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -5871,7 +5862,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder drains implements Logger
+service Holder implements Logger has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -5915,7 +5906,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder drains implements Logger
+service Holder implements Logger has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -5957,7 +5948,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder drains implements Logger
+service Holder implements Logger has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -6003,7 +5994,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder drains implements Logger
+service Holder implements Logger has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -6044,7 +6035,7 @@ public interface Logger
 	function level() returns Amount
 end 'Logger'
 
-public service Holder drains implements Logger
+public service Holder implements Logger has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -6086,7 +6077,7 @@ public interface Logger
 	function level() returns Amount
 end 'Logger'
 
-public service Holder drains implements Logger
+public service Holder implements Logger has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -6125,7 +6116,7 @@ public interface Logger
 	function level() returns Amount
 end 'Logger'
 
-public service Holder drains implements Logger
+public service Holder implements Logger has stopPolicy Drain
 	var n as Amount
 
 	static function create() returns Self
@@ -6164,7 +6155,7 @@ declares, the `spawn` that starts it, and the `requestStop` and `stop` that end 
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Counter drains
+service Counter has stopPolicy Drain
 	var n as Tally
 
 	static function create() returns Self
@@ -6203,7 +6194,7 @@ A handle is a transferable message payload: `Worker` is handed the `Logger`'s ha
 DROPS it — the un-consumed payload drop the loop owes for every message it runs. `logger` is a `var`, so the
 send MOVES it. The drop ends nothing: the logger's owner stops it.
 ```maxon
-service Logger drains
+service Logger has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -6215,7 +6206,7 @@ service Logger drains
 	end 'say'
 end 'Logger'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -6248,7 +6239,7 @@ log: from the worker
 <!-- test: handles-in-an-array -->
 Owners live in containers too: each is drained out of the array and stopped.
 ```maxon
-service Counter drains
+service Counter has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -6296,7 +6287,7 @@ alike, two sends are the deadlock (exit 2) and a `.clone()` of the element read 
 exit 89 (`slabFreeOfParkedSpan`)** — a heap corruption, not a diagnostic. This case
 therefore sends THREE times through three separate reads, and its answer is the accumulated total.
 ```maxon
-service Counter drains
+service Counter has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -6358,7 +6349,7 @@ of calling `byteLength()` on it interns one name fewer and the program compiles.
 carrier's own header records the lexer's keyword map having — *"a read that is right only while two
 independent insertion orders agree is a wrong answer waiting"*.
 ```maxon
-service Logger drains
+service Logger has stopPolicy Drain
 	var bytes as Integer
 
 	static function create() returns Self
@@ -6374,7 +6365,7 @@ service Logger drains
 	end 'report'
 end 'Logger'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -6411,7 +6402,7 @@ box's one owner. Nothing is increfed at the send and nothing is dropped by the s
 the plain refcount correct across a green thread. The bare literal is an immortal `.rdata` record, promoted
 to a fresh owned copy at the send; a `let` local is moved exactly as a `var` is.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -6461,7 +6452,7 @@ enum StoreError
 	full
 end 'StoreError'
 
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -6498,7 +6489,7 @@ kept a1
 The synthesized request union is an ordinary union, so its `.unionCases` companion exists — and the first
 message an author declares is variant 0, the next variant 1.
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -6533,7 +6524,7 @@ typealias Integer = int(i64.min to i64.max)
 <!-- test: an-idle-service-that-is-never-sent-to-still-exits-zero -->
 A service that is never sent to holds no green thread, and its owner's `stop()` must still return and the process exit.
 ```maxon
-service Idler drains
+service Idler has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -6562,7 +6553,7 @@ typealias Integer = int(i64.min to i64.max)
 programs. `A` names `B`'s handle in a message and `B` names `A`'s, which is a ring of services and no wait at
 all, because neither send waits.
 ```maxon
-service A drains
+service A has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -6578,7 +6569,7 @@ service A drains
 	end 'ack'
 end 'A'
 
-service B drains
+service B has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -6618,7 +6609,7 @@ typealias IntegerReply = Reply with Integer
 
 typealias IntegerReplyArray = Array with IntegerReply
 
-service A drains
+service A has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -6635,7 +6626,7 @@ service A drains
 	end 'ack'
 end 'A'
 
-service B drains
+service B has stopPolicy Drain
 	var heard as Integer
 	var waiting as IntegerReplyArray
 
@@ -6693,7 +6684,7 @@ every service whose handle is the only caller. It is credited by the send op nam
 `maxonOpCalleeKind` road an ordinary call is credited by, which is why this needs no arm of its own.
 ```maxon
 // --- file: calc/calc.maxon
-export service Calc drains
+export service Calc has stopPolicy Drain
 	var count as Integer
 
 	export static function create() returns Self
@@ -6727,7 +6718,7 @@ at the send (`promoteToOwnedString`) — which leaves the source readable, corre
 given a copy and never the author's record. Only an OWNED String is moved, so only an owned one can be read
 back too soon.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -6756,7 +6747,7 @@ error E3102: specs/services/error.a-sent-value-is-moved-and-reading-it-back-is-r
 <!-- test: error.a-sent-let-is-moved-and-reading-it-back-is-refused -->
 A `let` argument MOVES exactly as a `var` does: the send consumes the binding and a later read is E3102.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -6785,7 +6776,7 @@ error E3102: specs/services/error.a-sent-let-is-moved-and-reading-it-back-is-ref
 <!-- test: a-sent-let-is-moved-and-the-service-frees-it -->
 The service becomes the sole owner of a `let` it was sent, and releases it exactly once.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var sum as Integer
 
 	static function create() returns Self
@@ -6826,7 +6817,7 @@ kept hello padded out long enough to heap allocate 1
 A String a container also holds has a second owner on this green thread, and a send of it is correct: the box
 counts its owners, so the service and the sender each hold a counted reference to one String.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -6876,7 +6867,7 @@ type Payload
 	end 'create'
 end 'Payload'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -6922,7 +6913,7 @@ type Payload
 	end 'create'
 end 'Payload'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -6965,7 +6956,7 @@ type Payload
 	end 'create'
 end 'Payload'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -7010,7 +7001,7 @@ type Payload
 	end 'create'
 end 'Payload'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -7053,7 +7044,7 @@ type Payload
 	end 'create'
 end 'Payload'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -7103,7 +7094,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -7145,7 +7136,7 @@ type Payload
 	end 'create'
 end 'Payload'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -7186,7 +7177,7 @@ type Config
 	end 'create'
 end 'Config'
 
-service Cell drains
+service Cell has stopPolicy Drain
 	var setting as frozen with Config
 
 	static function create(consumes setting frozen with Config) returns Self
@@ -7198,7 +7189,7 @@ service Cell drains
 	end 'read'
 end 'Cell'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -7244,7 +7235,7 @@ type Config
 	end 'create'
 end 'Config'
 
-service Cell drains
+service Cell has stopPolicy Drain
 	var setting as frozen with Config
 
 	static function create(consumes setting frozen with Config) returns Self
@@ -7256,7 +7247,7 @@ service Cell drains
 	end 'read'
 end 'Cell'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -7305,7 +7296,7 @@ re-point it at `wasm32-wasi` beside an existing wasm sibling, and do not re-add 
 loses the facility.** While wasm refuses the facility, the wasm case carries the rule by itself.
 
 ```maxon
-service Plot drains
+service Plot has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -7345,7 +7336,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Plot drains
+service Plot has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -7406,7 +7397,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var held as Holder
 
 	static function create(consumes held Holder) returns Self
@@ -7441,7 +7432,7 @@ nothing to refuse and the awaiter takes the container whole.
 ```maxon
 typealias IntegerArray = Array with Integer
 
-service Source drains
+service Source has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -7486,7 +7477,7 @@ type Note
 	end 'create'
 end 'Note'
 
-service Author drains
+service Author has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -7528,7 +7519,7 @@ end 'Cell'
 
 typealias CellArray = Array with Cell
 
-service Store drains
+service Store has stopPolicy Drain
 	var cells as CellArray
 
 	static function create() returns Self
@@ -7576,7 +7567,7 @@ end 'Cell'
 
 typealias CellArray = Array with Cell
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -7622,7 +7613,7 @@ two sides, so the service's lines land before `main` reads `a` back.
 ```maxon
 typealias IntegerArray = Array with Integer
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -7673,7 +7664,7 @@ A `String` moved by a send is walked like every other managed argument. A clone 
 so the walk finds nothing outside the graph and the temporary crosses while `main` goes on reading and writing
 the source it was copied from. The reply sequences the two sides.
 ```maxon
-service Svc drains
+service Svc has stopPolicy Drain
 	var last as String
 
 	static function create() returns Self
@@ -7712,7 +7703,7 @@ A slice is a temporary too: each `slice` form hands back the fresh record `slice
 the source's bytes that nothing but the send can name. It moves, the walk detaches the view onto bytes of its
 own, and `main` goes on reading and writing the source.
 ```maxon
-service Svc drains
+service Svc has stopPolicy Drain
 	var last as String
 
 	static function create() returns Self
@@ -7755,7 +7746,7 @@ record's second owner, so the record's count turns shared at the view and every 
 atomic: the service drops the String on its own green thread while this one drops the view, and neither frees the
 bytes early nor leaks them. The send is a plain move and nothing walks the String.
 ```maxon
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -7802,7 +7793,7 @@ let serviceCount = 8
 
 let rounds = 100000
 
-service Reader drains
+service Reader has stopPolicy Drain
 	var sum as Integer
 
 	static function create() returns Self
@@ -7867,7 +7858,7 @@ let serviceCount = 8
 
 let rounds = 100000
 
-service Reader drains
+service Reader has stopPolicy Drain
 	var sum as Integer
 
 	static function create() returns Self
@@ -7927,7 +7918,7 @@ owner and the whole chain moves.
 ```maxon
 typealias Texts = List with String
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -7995,7 +7986,7 @@ type Pair
 	end 'around'
 end 'Pair'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -8047,7 +8038,7 @@ function pairedCellsAround(kept Cell, pairs Integer) returns CellArray
 	return cs
 end 'pairedCellsAround'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var cells as CellArray
 
 	static function create(consumes cells CellArray) returns Self
@@ -8087,7 +8078,7 @@ type Holder
 	end 'around'
 end 'Holder'
 
-service Reader drains
+service Reader has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -8130,7 +8121,7 @@ end 'Cell'
 
 typealias CellArray = Array with Cell
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -8170,7 +8161,7 @@ end 'Cell'
 
 typealias Cells = Map with (String, Cell)
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -8210,7 +8201,7 @@ end 'Cell'
 
 typealias Cells = List with Cell
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -8245,7 +8236,7 @@ case for `Map`, which is the point: a record that holds containers is a record.
 ```maxon
 typealias Names = Map with (String, String)
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -8286,7 +8277,7 @@ map would free them under `main`.
 ```maxon
 typealias Texts = Map with (String, String)
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -8344,7 +8335,7 @@ end 'Cell'
 
 typealias Cells = Set with Cell
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -8392,7 +8383,7 @@ end 'Cell'
 
 typealias Cells = Map with (String, Cell)
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -8436,7 +8427,7 @@ A set that keeps a member after `remove` crosses with that member, and `main` ke
 ```maxon
 typealias Names = Set with String
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -8487,7 +8478,7 @@ end 'Cell'
 
 typealias Cells = Map with (String, Cell)
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -8530,7 +8521,7 @@ union Shape
 	labelled(text String)
 end 'Shape'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -8577,7 +8568,7 @@ union Shape
 	held(c Cell)
 end 'Shape'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -9191,7 +9182,7 @@ type S63
 	end 'create'
 end 'S63'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var seen as Level
 
 	static function create() returns Self
@@ -9260,7 +9251,7 @@ type Pair
 	end 'create'
 end 'Pair'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var held as Pair
 
 	static function create(consumes held Pair) returns Self
@@ -9306,7 +9297,7 @@ function oneCellTwice() returns CellArray
 	return cs
 end 'oneCellTwice'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var cells as CellArray
 
 	static function create(consumes cells CellArray) returns Self
@@ -9357,7 +9348,7 @@ type Frame
 	end 'create'
 end 'Frame'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var frame as Frame
 
 	static function create(consumes frame Frame) returns Self
@@ -9395,7 +9386,7 @@ type Holder
 	end 'around'
 end 'Holder'
 
-service Reader drains
+service Reader has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -9446,7 +9437,7 @@ function oneCellUnderTwoKeys() returns Cells
 	return m
 end 'oneCellUnderTwoKeys'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var cells as Cells
 
 	static function create(consumes cells Cells) returns Self
@@ -9492,7 +9483,7 @@ function oneCellTwice() returns Cells
 	return xs
 end 'oneCellTwice'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var cells as Cells
 
 	static function create(consumes cells Cells) returns Self
@@ -9540,7 +9531,7 @@ function pairedCells(pairs Integer) returns CellArray
 	return cs
 end 'pairedCells'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var cells as CellArray
 
 	static function create(consumes cells CellArray) returns Self
@@ -9569,7 +9560,7 @@ error E3102: <fragment>:17:11: use of moved value 'c': its ownership moved to pa
 A `let` local handed to a message is MOVED: the service becomes its owner, and the sender's binding is gone
 even after the reply it awaited.
 ```maxon
-service Meter drains
+service Meter has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -9600,7 +9591,7 @@ error E3102: specs/services/borrow.error.a-let-string-read-after-its-awaited-sen
 A clone bound to a `let` is moved by the send, and its walk meets a record of its own: the source it was
 copied from is not part of the graph, so `main` may go on writing it after the send.
 ```maxon
-service Meter drains
+service Meter has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -9670,7 +9661,7 @@ type Shelf
 	end 'weight'
 end 'Shelf'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	let shelf as Shelf
 
 	static function create(consumes shelf Shelf) returns Self
@@ -9724,7 +9715,7 @@ A `toByteArray()` view of an owned `String` counts the String's own record, beca
 send turns that count shared, so the service's release and the view's release step one atomic count
 (`deepmove.a-string-whose-bytes-the-sender-still-views-crosses-the-send`).
 ```maxon
-service Meter drains
+service Meter has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -9804,7 +9795,7 @@ function digest(d Doc) returns Integer
 	return try total + noteLength(d.note) otherwise panic("out of range")
 end 'digest'
 
-service Reader drains
+service Reader has stopPolicy Drain
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -9871,7 +9862,7 @@ type Tree
 	end 'create'
 end 'Tree'
 
-service Tally drains
+service Tally has stopPolicy Drain
 	var sends as Integer
 	var letters as Integer
 
@@ -9947,7 +9938,7 @@ type Tree
 	end 'create'
 end 'Tree'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var seen as String
 
 	static function create() returns Self
@@ -10013,7 +10004,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -10080,7 +10071,7 @@ type Pair
 	end 'create'
 end 'Pair'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -10147,7 +10138,7 @@ type Pair
 	end 'create'
 end 'Pair'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -10195,7 +10186,7 @@ type Holder
 	end 'around'
 end 'Holder'
 
-service Reader drains
+service Reader has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -10231,7 +10222,7 @@ sends through it in a later message, while `main` goes on sending through its ow
 send and answers without waiting for the counter's reply, and `relay.forward` is answered before `main`'s own
 send goes out, so the counter has `5` in its mailbox ahead of `main`'s `2` and `main`'s reply is `7`.
 ```maxon
-service Counter drains
+service Counter has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -10246,7 +10237,7 @@ end 'Counter'
 
 typealias CounterHandles = Array with Counter.handle
 
-service Relay drains
+service Relay has stopPolicy Drain
 	var peers as CounterHandles
 
 	static function create() returns Self
@@ -10309,7 +10300,7 @@ enum Route
 	toArray
 end 'Route'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -10380,7 +10371,7 @@ enum Route
 	toArray
 end 'Route'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -10439,7 +10430,7 @@ enum Route
 	toArray
 end 'Route'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -10501,7 +10492,7 @@ enum Route
 	toArray
 end 'Route'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -10570,7 +10561,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -10609,7 +10600,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -10657,7 +10648,7 @@ type Pair
 	end 'create'
 end 'Pair'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -10704,7 +10695,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -10749,7 +10740,7 @@ union Wrap
 	held(b Box)
 end 'Wrap'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -10790,7 +10781,7 @@ end 'Box'
 
 typealias Boxes = Array with Box
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -10829,7 +10820,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -10871,7 +10862,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -10911,7 +10902,7 @@ end 'Box'
 
 typealias Boxes = Array with Box
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var kept as Boxes
 
 	static function create() returns Self
@@ -10958,7 +10949,7 @@ end 'Pair'
 
 typealias Boxes = Array with Box
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var kept as Boxes
 
 	static function create() returns Self
@@ -10996,7 +10987,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -11038,7 +11029,7 @@ type Box
 	end 'bump'
 end 'Box'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -11088,7 +11079,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -11142,7 +11133,7 @@ function nudge(mutates t Holder)
 	t.inner.bump()
 end 'nudge'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -11186,7 +11177,7 @@ function pick(t Holder) returns Counts
 	return t.items
 end 'pick'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -11229,7 +11220,7 @@ function work() returns Integer
 	return 5
 end 'work'
 
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -11259,7 +11250,7 @@ typealias Wide = int(0 to u64.max)
 
 typealias Narrow = int(0 to 16)
 
-service Store drains
+service Store has stopPolicy Drain
 	var n as Wide
 
 	static function create() returns Self
@@ -11286,7 +11277,7 @@ error E3005: specs/services/error.a-send-argument-of-another-alias-names-the-cas
 Two services' handles are two nominal types, so handing one where the other is expected is the ordinary
 struct-identity mismatch and needs no rule of its own.
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -11298,7 +11289,7 @@ service Calc drains
 	end 'bump'
 end 'Calc'
 
-service Logger drains
+service Logger has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -11331,7 +11322,7 @@ awaitable, which is why the diagnostic names what would give this one a reply. T
 `try h.bump() otherwise …` is the one a send takes, so it is the spelling that must get this sentence rather
 than the generic "does not return a value".
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -11358,7 +11349,7 @@ error E2015: specs/services/error.a-message-that-returns-nothing-and-throws-noth
 <!-- test: send-and-await-a-reply -->
 A value-returning message is awaitable RPC.
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -11397,7 +11388,7 @@ enum MathError implements Error
 	divideByZero
 end 'MathError'
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -11436,7 +11427,7 @@ typealias Integer = int(i64.min to i64.max)
 <!-- test: a-call-after-shutdown-fails-service-stopped -->
 A call to a stopped service fails at the send with `serviceStopped`, so the awaiter never has a reply to wait for.
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -11472,7 +11463,7 @@ typealias Integer = int(i64.min to i64.max)
 <!-- test: error.a-reply-may-not-alias-service-state -->
 A message may not reply with its service's type: the reply would be a state, which stays with its service, and `self` the one record the service still names. The message is refused at its name.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -11506,7 +11497,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Items = Array with Integer
 
-service Store drains
+service Store has stopPolicy Drain
 	var items as Items
 
 	static function create() returns Self
@@ -11548,7 +11539,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Items = Array with Integer
 
-service Store drains
+service Store has stopPolicy Drain
 	var items as Items
 
 	static function create() returns Self
@@ -11589,7 +11580,7 @@ error E3900: <fragment>:18:18: 'self.items' is borrowed, not owned, so it cannot
 gives the awaiter a counted reference to the same String, which is correct because the String's box counts its
 owners.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -11634,7 +11625,7 @@ type Shelf
 	end 'describe'
 end 'Shelf'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	let shelf as Shelf
 
 	static function create(shelf Shelf) returns Self
@@ -11667,7 +11658,7 @@ shelf of 4
 Mutual reentrancy is made unrepresentable rather than diagnosed at run time: a message never waits for another
 service's reply, so two services cannot wait on each other, and each message that awaits one is refused.
 ```maxon
-service A drains
+service A has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -11683,7 +11674,7 @@ service A drains
 	end 'ack'
 end 'A'
 
-service B drains
+service B has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -11716,7 +11707,7 @@ error E3221: specs/services/error.two-services-that-await-each-other-are-refused
 <!-- test: a-reply-error-type-with-one-member-is-nameable -->
 A message that throws nothing fails only at the send, and that error has a name. The awaited `total()` can fail only because the service has stopped, so its error type is `SendError`, which a `throws` clause can spell: that is what lets a bare `try` propagate it out of an intermediate function. A message that also throws has its handler's error beside the send's, and a bare propagating `try await` of it is refused (see `error.bare-try-propagation-of-a-two-member-reply-is-refused`).
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -11756,7 +11747,7 @@ enum MathError implements Error
 	divideByZero
 end 'MathError'
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -11795,7 +11786,7 @@ enum MathError implements Error
 	divideByZero
 end 'MathError'
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -11842,7 +11833,7 @@ enum Halt implements Error
 	halted
 end 'Halt'
 
-service Guard drains
+service Guard has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -11880,7 +11871,7 @@ runs, so its stored reply resolves with the handler's value; a message sent afte
 `serviceStopped`, so there is no reply to wait for. The case passes by TERMINATING at all, and its exit code
 says which road each took.
 ```maxon
-service Slow drains
+service Slow has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -11920,7 +11911,7 @@ The reply carries a MANAGED value across green threads. It is sound for the reas
 handler's result is freshly minted in the handler's own frame, so the service gives up its only reference and
 the awaiter takes it — one owner throughout, which is what a plain refcount requires.
 ```maxon
-service Echo drains
+service Echo has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -11955,7 +11946,7 @@ is dropped at statement end while the cell is still PENDING. The dropper may not
 it — so it adds the consumer ticket only, and the reply's own completion supplies the runner's half. The managed
 result nobody took is released by whichever arrives second.
 ```maxon
-service Echo drains
+service Echo has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -11987,7 +11978,7 @@ service runs, so the replier writes into a cell its awaiter has already renounce
 teardown rendezvous exists for, and freeing the cell at the drop is a clobbered green thread rather than a
 leak.
 ```maxon
-service Echo drains
+service Echo has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12024,7 +12015,7 @@ The other order: `p`'s first cell COMPLETES while `main` is parked on the middle
 finds the runner ticket already there and reclaims; an arm that took a completed cell as merely queued would
 strand the struct invisibly, because the green-thread count the exit gate reads has already been debited.
 ```maxon
-service Echo drains
+service Echo has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12060,7 +12051,7 @@ typealias Integer = int(i64.min to i64.max)
 reply that completes the cell readies the awaiter. A message body never waits, so the awaiter is `main`'s
 coroutine and the service stays a leaf; the answer comes back through the coroutine's promise.
 ```maxon
-service Inner drains
+service Inner has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12099,7 +12090,7 @@ E3142 and not the linearity pass's E3100: the second `await` READS a name whose 
 already handed back, and that is a use of a spent promise before it is a second await. See
 `async-linearity.md`'s *Documentation* for the one statement of how the three codes divide this family.
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -12129,7 +12120,7 @@ error E3142: <fragment>:18:16: this promise was already consumed by an earlier '
 Every send throws, whatever the message itself declares — so a plain `await` of a send is E3057 by construction.
 Only the promise a send returns is awaited without `try`, when the handler cannot throw.
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -12160,7 +12151,7 @@ union Trouble implements Error
 	detail(text String)
 end 'Trouble'
 
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12198,7 +12189,7 @@ no
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var total as Tally
 
 	static function create() returns Self
@@ -12221,7 +12212,7 @@ function relay()
 	ended()
 end 'relay'
 
-service Boss drains
+service Boss has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -12253,7 +12244,7 @@ function relay(b B.handle, peer A.handle) returns Integer
 	return try await b.pong(peer.clone()) otherwise 0
 end 'relay'
 
-service A drains
+service A has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12269,7 +12260,7 @@ service A drains
 	end 'ack'
 end 'A'
 
-service B drains
+service B has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12300,7 +12291,7 @@ HIT.** Two instances of the same service could not actually deadlock, but the re
 body — it holds its own service while it waits — and not of which instance answers. The message says the
 workaround: send the request with this service's handle and handle the reply in another message.
 ```maxon
-service Worker drains
+service Worker has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12335,7 +12326,7 @@ appended**: a refusal that kept only whichever wait it saw LAST would name the i
 looked only at the first would stop at the first. **Delete the `C` await and the case still refuses — which is
 the point: it must refuse WITH it, at the earliest wait.**
 ```maxon
-service A drains
+service A has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12353,7 +12344,7 @@ service A drains
 	end 'ack'
 end 'A'
 
-service B drains
+service B has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12365,7 +12356,7 @@ service B drains
 	end 'pong'
 end 'B'
 
-service C drains
+service C has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12406,7 +12397,7 @@ services awaiting each other is unrepresentable even behind an indirect call.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service A drains
+service A has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12423,7 +12414,7 @@ service A drains
 	end 'ack'
 end 'A'
 
-service B drains
+service B has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12467,7 +12458,7 @@ no such wait: `awaitAny` panics before it parks, `specs/await-any.md`.)
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Idle drains
+service Idle has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12515,7 +12506,7 @@ typealias IntegerReplyArray = Array with IntegerReply
 
 let arrivals = 3
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var count as Integer
 	var sum as Integer
 	var waiting as IntegerReplyArray
@@ -12548,7 +12539,7 @@ service Sink drains
 	end 'total'
 end 'Sink'
 
-service C drains
+service C has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12560,7 +12551,7 @@ service C drains
 	end 'value'
 end 'C'
 
-service B drains
+service B has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12573,7 +12564,7 @@ service B drains
 	end 'value'
 end 'B'
 
-service A drains
+service A has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12629,7 +12620,7 @@ typealias ReplyPromise = Promise with Integer
 typealias ReplyPromiseArray = Array with ReplyPromise
 typealias ReplySlots = Slots with ReplyPromise
 
-service Slow drains
+service Slow has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12675,7 +12666,7 @@ typealias DivideReply = Promise with (Integer, MathError)
 typealias DivideReplyArray = Array with DivideReply
 typealias DivideReplySlots = Slots with DivideReply
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -12728,7 +12719,7 @@ type Tally
 	end 'create'
 end 'Tally'
 
-service Counter drains
+service Counter has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -12779,7 +12770,7 @@ typealias ReplyPromise = Promise with (Integer, OtherError)
 
 typealias ReplyPromiseArray = Array with ReplyPromise
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -12817,7 +12808,7 @@ typealias ReplyPromise = Promise with Integer
 
 typealias ReplyPromiseArray = Array with ReplyPromise
 
-service Slow drains
+service Slow has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12867,7 +12858,7 @@ typealias BarePromise = Promise with Integer
 
 typealias BarePromiseArray = Array with BarePromise
 
-service Slow drains
+service Slow has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -12900,7 +12891,7 @@ every generic body in the compiler already compiles under — the companions nev
 LAYOUTS do.
 
 ```maxon
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -12928,7 +12919,7 @@ end 'main'
 The factory's argument is the result of a generic function call, whose type is known only once that
 function's instance is: the spawn reads the instantiation off it all the same.
 ```maxon
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -12991,7 +12982,7 @@ Nothing about a companion names a type argument, so this is the case that would 
 slot were typed rather than opaque — and it is the reason a per-instantiation companion pair is not needed.
 `Small` and `Large` are two TYPES over two ranges, so the two spawns are two `GenericInstanceId`s.
 ```maxon
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13029,7 +13020,7 @@ The reply IS the state, at a type the body cannot see: one body serves every ins
 the caller and the service's own green thread each hold a counted reference to one string record, which is
 correct because the String's box counts its owners.
 ```maxon
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13068,7 +13059,7 @@ type Item
 	end 'create'
 end 'Item'
 
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	export typealias Items = List with T
 	var seen as Count
 
@@ -13099,7 +13090,7 @@ end 'main'
 An alias of the type parameter is refused where it is WRITTEN, which is what lets the reply rule ask about a
 bare `T` and nothing else: no message can reach the state through a second spelling of `T`.
 ```maxon
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	export typealias Item = T
 	var item as T
 
@@ -13128,7 +13119,7 @@ what carries it anywhere else — the companion is a generic instance like any o
 `Array with Byte` is. ⚠ There is no INLINE spelling here or anywhere: `function f(xs Array with Whole)` is
 E2010 for every generic in the language, so the alias is not a service quirk.
 ```maxon
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13169,7 +13160,7 @@ co-owning store fall through to `__mm_incref` — which steps the box while the 
 `handles` share, a `refs` share AND the box. The mailbox handle count then reaches zero under a live handle,
 the service drains, and the next send fails with `serviceStopped`. **Exit 0 is the failure here**, not a crash.
 ```maxon
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13217,7 +13208,7 @@ The third road the spelling opens, and the one that proves the element type surv
 SmallBoxHandle` holds a real 8-byte handle box, and `get` hands back something a `T`-replying message can
 still be sent through.
 ```maxon
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13252,7 +13243,7 @@ typealias Small = int(0 to 100)
 <!-- test: error.a-type-parameter-reply-through-a-bare-handle-slot-is-refused -->
 A slot typed at the bare `Box.handle` names no instantiation, so a message that replies at `T` through it would have no type to reply with. A generic type is named with its arguments where it is written, so the slot is refused there (E2056); `Box.handle with Small` is the spelling that carries the reply's type.
 ```maxon
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13291,7 +13282,7 @@ steps a `handles` share, a `refs` share AND the box; the mailbox handle count re
 handle, the service drains, and the SECOND ask fails with `serviceStopped`. **This case answers 6, and 3 under that
 sabotage**, with a concrete-typed field unchanged in both directions as the control.
 ```maxon
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13344,7 +13335,7 @@ co-owns the handle box through a plain `__mm_incref`, so a program whose ONLY in
 retain must still install `__mm_incref`. Nothing here allocates but the handle, which is what makes the
 case discriminating.
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Whole
 
 	static function create() returns Self
@@ -13390,7 +13381,7 @@ A reply declared at a type parameter is judged where an instantiation fixes the 
 by the `spawn`. `float` is what it fixes here, and a float travels in the reply cell like any other value: the awaiter
 reads the 1.5 the service holds.
 ```maxon
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13425,7 +13416,7 @@ MESSAGE gets one rule over (`error.void-message-sent-for-its-value`). It is the 
 a message of the service, so it is refused where its value is wanted instead of being looked up on the message
 roster, where it is not.
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Whole
 
 	static function create() returns Self
@@ -13463,7 +13454,7 @@ reservation makes unreachable.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var n as Whole
 
 	static function create(n Whole) returns Self
@@ -13504,7 +13495,7 @@ The enclosing factory fixes **nothing at all**, so `Outer` would stand at its ba
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var n as Whole
 
 	static function create(n Whole) returns Self
@@ -13551,7 +13542,7 @@ type Other
 	end 'make'
 end 'Other'
 
-service Counter drains
+service Counter has stopPolicy Drain
 	export var n as Whole
 
 	static function create(seed Whole) returns Other
@@ -13609,7 +13600,7 @@ type Holder
 	end 'take'
 end 'Holder'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var total as Integer
 
 	static function create() returns Self
@@ -13669,7 +13660,7 @@ end 'Stack'
 
 typealias JobStack = Stack with Job
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var total as Integer
 
 	static function create() returns Self
@@ -13708,7 +13699,7 @@ written. A borrowed struct parameter that nothing writes is shared instead
 ⚠ A bare LITERAL is promoted the same way (`a-string-argument-moves-into-the-service`'s third send), and a
 `String` the frame built itself is MOVED, as before; the copy is only for a `String` this frame does not own.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -13760,7 +13751,7 @@ one frame out. A body that BINDS what it returns has statements between the cons
 so it is fresh only when every use of the local is one that cannot take a second reference (the
 `a-reply-a-sibling-builds-in-a-local` cases at the end of this file).
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 	var last as String
 
@@ -13823,7 +13814,7 @@ type Payload
 	end 'count'
 end 'Payload'
 
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -13872,7 +13863,7 @@ one, building at the send needs nothing. `a-borrowed-parameter-may-be-sent-as-a-
 is `return sliceBytes(…)`: a call to a function that IS fresh by `noteFreshReturnShape`'s criterion, ONE HOP
 away. `ProgramSignatures.closeFreshReturnForwards` is that hop.
 ```maxon
-service Store drains
+service Store has stopPolicy Drain
 	var n as Integer
 	var last as String
 
@@ -13926,7 +13917,7 @@ compile and exit **8** — `isComplete()` answering `true` off a reclaimed cell.
 cannot stand in for it — a bare rebind consumes nothing, so there is no second consume for that pass to
 find.
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -13959,7 +13950,7 @@ the value that will eventually produce an `Integer`, not an `Integer`. An untype
 compile and print the green thread's raw cell address (a different number on every run), which is the wrong
 answer this pins against.
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -13991,7 +13982,7 @@ error E3005: specs/services/error.return-a-reply-as-its-result-type.maxon:15:2: 
 A reply is not a number, so it has no arithmetic. On an untyped cell word, `p + 1` would be pointer
 arithmetic on a green-thread cell address.
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -14021,7 +14012,7 @@ error E2004: specs/services/error.arithmetic-on-a-reply.maxon:17:17: Cannot oper
 An `Integer` parameter does not take a reply. The cure is to `await` it and pass the RESULT — which is also
 the only spelling that keeps the cell's one owner intact. A reply renders as a `Promise` instance over its result.
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -14054,7 +14045,7 @@ teardown rendezvous between the awaiter and the service loop, and exactly one ow
 `p.clone()` would hand back a second copy of the cell word, with nothing to say which of the two owned it.
 `Promise` declares no `clone`, and synthesizing one is refused at the receiver.
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -14086,7 +14077,7 @@ A reply's `.inner` is library-tier surface: `promise-typing.md:promise-typing.er
 is this program refused in the user tier. A library-tier source reads it as the reply → `int` conversion. It peeks at the cell word without consuming
 the reply, so the `await` that follows still reclaims it and the program still balances to zero.
 ```maxon
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -14130,7 +14121,7 @@ function work(n Integer) returns Integer
 	return try n * 2 otherwise panic("out of range")
 end 'work'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var total as Integer
 
 	static function create() returns Self
@@ -14181,7 +14172,7 @@ let services = 100
 
 let carveBound = 64
 
-service Probe drains
+service Probe has stopPolicy Drain
 	var n as Integer
 
 	static function create(n Integer) returns Self
@@ -14230,7 +14221,7 @@ function compute() returns Count
 	return 3
 end 'compute'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var size as Sizer
 
 	static function create() returns Self
@@ -14279,7 +14270,7 @@ let backlog = 5000
 let batchPlusOne = 65
 let halfABatch = 32
 
-service Board drains
+service Board has stopPolicy Drain
 	var countA as Count
 	var countB as Count
 	var seenByA as Count
@@ -14314,7 +14305,7 @@ service Board drains
 	end 'interleaved'
 end 'Board'
 
-service Ticker drains
+service Ticker has stopPolicy Drain
 	var n as Count
 	var waiting as CountReplyArray
 	let isA as bool
@@ -14394,7 +14385,7 @@ function work() returns Integer
 	return 5
 end 'work'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var pending as IntPromiseArray
 
 	static function create() returns Self
@@ -14436,7 +14427,7 @@ function work() returns Integer
 	return 5
 end 'work'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var held as IntPromise
 
 	static function create() returns Self
@@ -14478,7 +14469,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var slot as Holder
 
 	static function create() returns Self
@@ -14519,7 +14510,7 @@ typealias IntegerReplyArray = Array with IntegerReply
 
 let pollMs = 1
 
-service Slow drains
+service Slow has stopPolicy Drain
 	var parked as IntegerReplyArray
 
 	static function create() returns Self
@@ -14581,7 +14572,7 @@ whose body the first never built.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Reader drains
+service Reader has stopPolicy Drain
 	var id as Integer
 
 	static function create() returns Self
@@ -14611,7 +14602,7 @@ program spawns.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -14642,7 +14633,7 @@ message it dispatches is reached — including `Inner.read`, which nobody sends 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Inner drains
+service Inner has stopPolicy Drain
 	var id as Integer
 
 	static function create() returns Self
@@ -14655,7 +14646,7 @@ service Inner drains
 	end 'read'
 end 'Inner'
 
-service Outer drains
+service Outer has stopPolicy Drain
 	var id as Integer
 
 	static function create() returns Self
@@ -14695,7 +14686,7 @@ type Report
 	end 'create'
 end 'Report'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var scale as Tally
 
 	static function create() returns Self
@@ -14740,7 +14731,7 @@ function buildReport(n Tally) returns Report
 	return Report.create(try n * 2 otherwise panic("out of range"))
 end 'buildReport'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var calls as Tally
 
 	static function create() returns Self
@@ -14774,7 +14765,7 @@ enum SetupError implements Error
 	zeroScale
 end 'SetupError'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var scale as Tally
 
 	static function prepare(scale Tally) returns Self throws SetupError
@@ -14810,7 +14801,7 @@ A factory of a service is not a function value, since a call of it through one w
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var scale as Tally
 
 	static function create(scale Tally) returns Self
@@ -14833,7 +14824,7 @@ A closure in a factory may run once the factory has returned, so it makes no sta
 typealias Tally = int(0 to u64.max)
 typealias Tallies = Array with Tally
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var scale as Tally
 
 	static function create(scales Tallies) returns Self
@@ -14855,7 +14846,7 @@ A frozen value is shared, and the state of a service is its service's alone (E31
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var scale as Tally
 
 	static function create() returns Self
@@ -14887,7 +14878,7 @@ function describe(one Named) returns String
 	return "<{one.label()}>"
 end 'describe'
 
-service Worker drains implements Named
+service Worker implements Named has stopPolicy Drain
 	var name as String
 
 	static function create() returns Self
@@ -14924,7 +14915,7 @@ type Report
 	end 'create'
 end 'Report'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var report as Report
 
 	static function create() returns Self
@@ -14967,7 +14958,7 @@ type Report
 	end 'create'
 end 'Report'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var history as ReportArray
 
 	static function create() returns Self
@@ -15017,7 +15008,7 @@ function buildReport(n Tally) returns Report
 	return Report.create(try n * 2 otherwise panic("out of range"))
 end 'buildReport'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var report as Report
 
 	static function create() returns Self
@@ -15062,7 +15053,7 @@ type Shelf
 	end 'create'
 end 'Shelf'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var shelf as Shelf
 
 	static function create(consumes shelf Shelf) returns Self
@@ -15113,7 +15104,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Surveyor drains
+service Surveyor has stopPolicy Drain
 	var settings as Settings
 
 	static function create(consumes settings Settings) returns Self
@@ -15144,7 +15135,7 @@ A borrowed `String` a factory keeps in the service's state is copied, exactly as
 readable in `start`. Every other borrowed argument is still refused
 (`error.spawn-factory-argument-borrowed-from-a-parameter-refused`).
 ```maxon
-service Greeter drains
+service Greeter has stopPolicy Drain
 	var name as String
 
 	static function create(name String) returns Self
@@ -15206,7 +15197,7 @@ type Outer
 	end 'create'
 end 'Outer'
 
-service Surveyor drains
+service Surveyor has stopPolicy Drain
 	var settings as Settings
 
 	static function create(consumes settings Settings) returns Self
@@ -15251,7 +15242,7 @@ type Report
 	end 'echo'
 end 'Report'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var report as Report
 
 	static function create() returns Self
@@ -15294,7 +15285,7 @@ type Clock
 	end 'make'
 end 'Clock'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var scale as Tally
 
 	static function create() returns Self
@@ -15332,7 +15323,7 @@ enum MathError implements Error
 	divideByZero
 end 'MathError'
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var calls as Tally
 
 	static function create() returns Self
@@ -15387,7 +15378,7 @@ type Cell
 	end 'create'
 end 'Cell'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var calls as Tally
 
 	static function create() returns Self
@@ -15434,7 +15425,7 @@ type Cell
 	end 'create'
 end 'Cell'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var calls as Tally
 
 	static function create() returns Self
@@ -15469,7 +15460,7 @@ A message of a generic service may not return the field of type `T` that holds t
 ```maxon
 typealias Flags = Array with bool
 
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 
 	static function create(consumes item T) returns Self
@@ -15532,7 +15523,7 @@ end 'Holder'
 
 typealias Holders = List with Holder
 
-service Maker drains
+service Maker has stopPolicy Drain
 	var items as Holders
 
 	static function create(side Integer) returns Self
@@ -15566,7 +15557,7 @@ handle: its box counts its owners, and a `TcpListener` crosses when its sender h
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Maker drains uses T
+service Maker uses T has stopPolicy Drain
 	export typealias Items = Array with T
 	var seen as Integer
 
@@ -15607,7 +15598,7 @@ type Report
 	end 'create'
 end 'Report'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var scale as Tally
 
 	static function create() returns Self
@@ -15653,7 +15644,7 @@ type Report
 	end 'create'
 end 'Report'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var scale as Tally
 
 	static function create() returns Self
@@ -15698,7 +15689,7 @@ type Report
 	end 'create'
 end 'Report'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var last as Tally
 
 	static function create() returns Self
@@ -15748,7 +15739,7 @@ type Report
 	end 'keepIn'
 end 'Report'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var history as ReportArray
 
 	static function create() returns Self
@@ -15801,7 +15792,7 @@ type Report implements Hashable, Equatable
 	end 'equals'
 end 'Report'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var ranks as ReportRanks
 
 	static function create() returns Self
@@ -15853,7 +15844,7 @@ type Report
 	end 'create'
 end 'Report'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var kept as Inner
 
 	static function create() returns Self
@@ -15905,7 +15896,7 @@ type Square implements Shape
 	end 'area'
 end 'Square'
 
-service Surveyor drains
+service Surveyor has stopPolicy Drain
 	var shape as Shape
 
 	static function create(side Tally) returns Self
@@ -15951,7 +15942,7 @@ type Square implements Shape
 	end 'area'
 end 'Square'
 
-service Factory drains
+service Factory has stopPolicy Drain
 	var made as Tally
 
 	static function create() returns Self
@@ -16002,7 +15993,7 @@ function squareOf(side Tally) returns Shape
 	return Square.create(side)
 end 'squareOf'
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Tally
 
 	static function create() returns Self
@@ -16068,7 +16059,7 @@ function crateOf(consumes cells Cells) returns Shape
 	return Crate.create(cells)
 end 'crateOf'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -16119,7 +16110,7 @@ function labelOf(width Tally) returns Shape
 	return Label.create("w{width}")
 end 'labelOf'
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Tally
 
 	static function create() returns Self
@@ -16172,7 +16163,7 @@ type Label implements Shape
 	end 'area'
 end 'Label'
 
-service Factory drains
+service Factory has stopPolicy Drain
 	var made as Tally
 
 	static function create() returns Self
@@ -16215,7 +16206,7 @@ interface Shape requires service
 	function area() returns Tally
 end 'Shape'
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Tally
 
 	static function create() returns Self
@@ -16261,7 +16252,7 @@ function sign(consumes text String) returns Shape
 	return Sign.create(text)
 end 'sign'
 
-service Shelf drains uses T
+service Shelf uses T has stopPolicy Drain
 	var item as T
 
 	static function create(consumes item T) returns Self
@@ -16321,7 +16312,7 @@ function squareOf(side Tally) returns Shape
 	return Square.create(side)
 end 'squareOf'
 
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -16366,7 +16357,7 @@ type Label implements Shape
 	end 'area'
 end 'Label'
 
-service Factory drains
+service Factory has stopPolicy Drain
 	var made as Tally
 
 	static function create() returns Self
@@ -16455,7 +16446,7 @@ function labelOf(width Tally) returns Shape
 	return Label.create("w{width}")
 end 'labelOf'
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var calls as Tally
 
 	static function create() returns Self
@@ -16512,7 +16503,7 @@ function counterOf() returns Counter
 	return Tick.create()
 end 'counterOf'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -16562,7 +16553,7 @@ function squareOf(side Tally) returns Shape
 	return Square.create(side)
 end 'squareOf'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var last as Shape
 
 	static function create() returns Self
@@ -16610,7 +16601,7 @@ end 'Wrapper'
 
 typealias Wrapped = Wrapper with Tally
 
-service Surveyor drains
+service Surveyor has stopPolicy Drain
 	var shape as Shape
 
 	static function create(side Tally) returns Self
@@ -16660,7 +16651,7 @@ function portOf(pin MachinePin) returns Shape
 	return Port.create(pin)
 end 'portOf'
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Tally
 
 	static function create() returns Self
@@ -16705,7 +16696,7 @@ type Port implements Shape
 	end 'area'
 end 'Port'
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Tally
 
 	static function create() returns Self
@@ -16748,7 +16739,7 @@ type Square implements Shape
 	end 'area'
 end 'Square'
 
-service Surveyor drains
+service Surveyor has stopPolicy Drain
 	var shape as Shape
 
 	static function create(side Tally) returns Self
@@ -16784,7 +16775,7 @@ type Settings
 	end 'create'
 end 'Settings'
 
-service Surveyor drains
+service Surveyor has stopPolicy Drain
 	var settings as Settings
 
 	static function prepare(consumes settings Settings) returns Self
@@ -16839,7 +16830,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var kept as Tally
 
 	static function create() returns Self
@@ -16885,7 +16876,7 @@ type Settings
 	end 'create'
 end 'Settings'
 
-service Surveyor drains
+service Surveyor has stopPolicy Drain
 	var settings as Settings
 	var label as String
 
@@ -16944,7 +16935,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Surveyor drains
+service Surveyor has stopPolicy Drain
 	var settings as Settings
 
 	static function create(consumes settings Settings) returns Self
@@ -16993,7 +16984,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var kept as Tally
 
 	static function create() returns Self
@@ -17056,7 +17047,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var kept as Tally
 
 	static function create() returns Self
@@ -17114,7 +17105,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Surveyor drains
+service Surveyor has stopPolicy Drain
 	var settings as Settings
 
 	static function create(consumes settings Settings) returns Self
@@ -17152,7 +17143,7 @@ A send moves the reference and consumes the sender's `var`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -17183,7 +17174,7 @@ error E3102: specs/services/services.a-var-string-sent-to-a-service-is-moved.max
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -17222,7 +17213,7 @@ The same cell-resident `var`, read after the send.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -17259,7 +17250,7 @@ value moves to the service while the closure goes on reading the first.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -17293,7 +17284,7 @@ use after move.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Echo drains
+service Echo has stopPolicy Drain
 	var count as Integer
 
 	static function create() returns Self
@@ -17339,7 +17330,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -17377,7 +17368,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -17420,7 +17411,7 @@ type Box
 	end 'doubled'
 end 'Box'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -17457,7 +17448,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -17496,7 +17487,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Words = Array with String
 
-service Summer drains
+service Summer has stopPolicy Drain
 	var total as Integer
 
 	static function create() returns Self
@@ -17535,7 +17526,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Words = Array with String
 
-service Summer drains
+service Summer has stopPolicy Drain
 	var total as Integer
 
 	static function create() returns Self
@@ -17574,7 +17565,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Words = Array with String
 
-service Summer drains
+service Summer has stopPolicy Drain
 	var total as Integer
 
 	static function create() returns Self
@@ -17632,7 +17623,7 @@ type Outer
 	end 'create'
 end 'Outer'
 
-service Holder drains
+service Holder has stopPolicy Drain
 	var total as Integer
 
 	static function create() returns Self
@@ -17675,7 +17666,7 @@ type Job
 	end 'create'
 end 'Job'
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Tally
 
 	static function create() returns Self
@@ -17705,7 +17696,7 @@ typealias Tally = int(0 to 1000)
 
 typealias Op = function(Tally) returns Tally
 
-service Maker drains
+service Maker has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -17735,7 +17726,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias WorkerHandleArray = Array with Worker.owner
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var total as Integer
 
 	static function create() returns Self
@@ -17780,7 +17771,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias WorkerHandleArray = Array with Worker.owner
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var total as Integer
 
 	static function create() returns Self
@@ -17842,7 +17833,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -17891,7 +17882,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -17933,7 +17924,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store drains
+service Store has stopPolicy Drain
 	var kept as Box
 
 	static function create() returns Self
@@ -17976,7 +17967,7 @@ type Person
 	end 'create'
 end 'Person'
 
-service Greeter drains
+service Greeter has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -18028,7 +18019,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store drains
+service Store has stopPolicy Drain
 	var kept as Box
 
 	static function create() returns Self
@@ -18068,7 +18059,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -18112,7 +18103,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -18166,7 +18157,7 @@ type Picker
 	end 'pick'
 end 'Picker'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -18213,7 +18204,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -18261,7 +18252,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -18303,7 +18294,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -18352,7 +18343,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -18396,7 +18387,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var held as Box
 
 	static function create(consumes held Box) returns Self
@@ -18437,7 +18428,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -18482,7 +18473,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -18532,7 +18523,7 @@ end 'Cell'
 
 typealias CountCell = Cell with Count
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -18574,7 +18565,7 @@ union Note
 	blank
 end 'Note'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -18627,7 +18618,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -18669,7 +18660,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -18716,7 +18707,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -18793,7 +18784,7 @@ A message parameter spelled `lib.Names`, an alias of `Array with String` declare
 export typealias Names = Array with String
 
 // --- file: main.maxon
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -18855,7 +18846,7 @@ export type Plate implements Named
 end 'Plate'
 
 // --- file: main.maxon
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -18896,10 +18887,10 @@ end 'main'
 A library function whose body writes `spawn Probe.create()`, outside any default value, makes `Probe` a service in a
 program that reaches that body: `main` calls `startProbe`, which gets its answer from the running service and ends it.
 ```maxon
-// --- stdlib-overlay: core/Interfaces.maxon
+// --- stdlib-overlay: services/Ends.maxon
 public typealias ProbeCount = int(i64.min to i64.max)
 
-public service Probe drains
+public service Probe has stopPolicy Drain
 	var calls as ProbeCount
 
 	public static function create() returns Self
@@ -18936,10 +18927,10 @@ A library body that spawns reaches the green-thread substrate exactly as a `spaw
 target with none the call that crosses into it is refused with `E3104` at its own span, naming the entry the
 spawn lowers to. The scheduler install is never reached.
 ```maxon
-// --- stdlib-overlay: core/Interfaces.maxon
+// --- stdlib-overlay: services/Ends.maxon
 public typealias ProbeCount = int(0 to 1000)
 
-public service Probe drains
+public service Probe has stopPolicy Drain
 	var calls as ProbeCount
 
 	public static function create() returns Self
@@ -18974,10 +18965,10 @@ error E3104: specs/services/error.a-library-spawn-is-rejected-at-its-crossing-on
 A library body that sends a message to a service it was handed reaches the substrate the same way, so the call
 into it is refused with `E3104` naming the reply cell the awaited send mints, beside the `spawn` the program itself writes.
 ```maxon
-// --- stdlib-overlay: core/Interfaces.maxon
+// --- stdlib-overlay: services/Ends.maxon
 public typealias ProbeCount = int(0 to 1000)
 
-public service Probe drains
+public service Probe has stopPolicy Drain
 	var calls as ProbeCount
 
 	public static function create() returns Self
@@ -19024,7 +19015,7 @@ service's `finish` closes the connection when `main` ends the service.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Echo drains implements Ends
+service Echo implements Ends has stopPolicy Drain
 	var client as TcpClient
 
 	static function create(consumes client TcpClient) returns Self
@@ -19082,7 +19073,7 @@ it has the bytes it waits for, because a read answers what has arrived, which ma
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Echo drains implements Ends
+service Echo implements Ends has stopPolicy Drain
 	var client as TcpClient
 
 	static function create(consumes client TcpClient) returns Self
@@ -19144,7 +19135,7 @@ typealias Tally = int(0 to 1000000)
 
 typealias Clients = Array with TcpClient
 
-service Echo drains implements Ends
+service Echo implements Ends has stopPolicy Drain
 	var client as TcpClient
 
 	static function create(consumes client TcpClient) returns Self
@@ -19203,7 +19194,7 @@ error E3102: <fragment>:34:31: use of moved value 'accepted': its ownership move
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Echo drains implements Ends
+service Echo implements Ends has stopPolicy Drain
 	var client as TcpClient
 
 	static function create(consumes client TcpClient) returns Self
@@ -19268,7 +19259,7 @@ type Port implements Speaker
 	end 'speak'
 end 'Port'
 
-service Stage drains
+service Stage has stopPolicy Drain
 	var heard as Tally
 	var speaker as Speaker
 
@@ -19332,7 +19323,7 @@ service in the first place.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Acceptor drains implements Ends
+service Acceptor implements Ends has stopPolicy Drain
 	var listener as TcpListener
 	var accepted as Tally
 
@@ -19405,7 +19396,7 @@ owner and crosses back to the caller.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Dialer drains
+service Dialer has stopPolicy Drain
 	var port as NetworkPort
 	var dialled as Tally
 
@@ -19491,7 +19482,7 @@ type Box
 	end 'makeExtra'
 end 'Box'
 
-service Maker drains
+service Maker has stopPolicy Drain
 	var made as Tally
 
 	static function create() returns Self
@@ -19540,7 +19531,7 @@ type Box
 	end 'makeExtra'
 end 'Box'
 
-service Shelf drains
+service Shelf has stopPolicy Drain
 	var held as Box
 
 	static function create() returns Self
@@ -19593,7 +19584,7 @@ function forever() returns Integer
 	return 1
 end 'forever'
 
-service Sleeper drains
+service Sleeper has stopPolicy Drain
 	var held as Napped
 
 	static function create() returns Self
@@ -19633,7 +19624,7 @@ function forever() returns Integer
 	return 1
 end 'forever'
 
-service Sleepers drains
+service Sleepers has stopPolicy Drain
 	var held as NapArray
 
 	static function create(naps Count) returns Self
@@ -19668,7 +19659,7 @@ and the factory's output appears only once the spawner waits for the service.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Greeter drains
+service Greeter has stopPolicy Drain
 	var greeted as Tally
 
 	static function create() returns Self
@@ -19708,7 +19699,7 @@ service's thread, and the one it keeps is the service's to release.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 	var extra as Whole
 
@@ -19744,7 +19735,7 @@ The `spawn` of `create` and of `createCounted` runs the factory it names on the 
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var seen as Whole
 
 	static function create(label String) returns Self
@@ -19795,7 +19786,7 @@ thread, so the service starts from exactly the values an ordinary call would hav
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var value as Whole
 
 	static function create(first Whole, scale Whole = 10, offset Whole = 1) returns Self
@@ -19857,7 +19848,7 @@ type Square implements Shape
 	end 'area'
 end 'Square'
 
-service Plot drains
+service Plot has stopPolicy Drain
 	var count as Whole
 	var span as Area
 
@@ -19895,7 +19886,7 @@ enum StartError implements Error
 	refused
 end 'StartError'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var open as Whole
 
 	static function create(ok bool) returns Self throws StartError
@@ -19944,7 +19935,7 @@ enum StartError implements Error
 	exhausted
 end 'StartError'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var open as Whole
 
 	static function create(code Whole) returns Self throws StartError
@@ -19996,7 +19987,7 @@ union StartError implements Error
 	exhausted(limit Whole)
 end 'StartError'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var open as Whole
 
 	static function create(code Whole) returns Self throws StartError
@@ -20049,7 +20040,7 @@ enum StartError implements Error
 	refused
 end 'StartError'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var open as Whole
 
 	static function create(ok bool) returns Self throws StartError
@@ -20104,7 +20095,7 @@ enum StartError implements Error
 	refused
 end 'StartError'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var open as Whole
 
 	static function create(ok bool) returns Self throws StartError
@@ -20153,7 +20144,7 @@ enum StartError implements Error
 	refused
 end 'StartError'
 
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 	var extra as Whole
 
@@ -20205,7 +20196,7 @@ enum StartError implements Error
 	refused
 end 'StartError'
 
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 	var extra as Whole
 
@@ -20268,7 +20259,7 @@ type Square implements Shape
 	end 'area'
 end 'Square'
 
-service Plot drains
+service Plot has stopPolicy Drain
 	var count as Whole
 	var span as Area
 
@@ -20322,7 +20313,7 @@ enum StartError implements Error
 	refused
 end 'StartError'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var id as Whole
 
 	static function create(ok bool) returns Self throws StartError
@@ -20337,7 +20328,7 @@ service Worker drains
 	end 'ident'
 end 'Worker'
 
-service Manager drains
+service Manager has stopPolicy Drain
 	var launched as Whole
 
 	static function create() returns Self
@@ -20371,7 +20362,7 @@ against the new service itself.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var id as Whole
 
 	static function create(id Whole) returns Self
@@ -20384,7 +20375,7 @@ service Worker drains
 end 'Worker'
 
 typealias Workers = Array with Worker.owner
-service Manager drains implements Ends
+service Manager implements Ends has stopPolicy Drain
 	var launched as Whole
 	var workers as Workers
 
@@ -20450,7 +20441,7 @@ enum StartError implements Error
 	refused
 end 'StartError'
 
-service Ledger drains
+service Ledger has stopPolicy Drain
 	var label as String
 	var total as Whole
 
@@ -20515,7 +20506,7 @@ enum StartError implements Error
 	refused
 end 'StartError'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var open as Whole
 
 	static function create(ok bool) returns Self throws StartError
@@ -20545,7 +20536,7 @@ A `try` handles a failure, so a factory that cannot throw makes `try spawn` refu
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
-service Gate drains
+service Gate has stopPolicy Drain
 	var open as Whole
 
 	static function create() returns Self
@@ -20574,7 +20565,7 @@ every start sees its own arguments.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
-service Worker drains uses T
+service Worker uses T has stopPolicy Drain
 	typealias Items = Array with T
 	var items as Items
 	var extra as Whole
@@ -20642,7 +20633,7 @@ end 'main'
 Directories `a/` and `b/` each export a `service Calc`, and each spawns the bare `Calc` of its own directory: the name resolves against the spawning file's directory, so each handle's `bump` runs in its own directory's service.
 ```maxon
 // --- file: a/calc.maxon
-export service Calc drains
+export service Calc has stopPolicy Drain
 	var count as ExitCode
 
 	export static function create() returns Self
@@ -20663,7 +20654,7 @@ export function runA() returns ExitCode
 end 'runA'
 
 // --- file: b/calc.maxon
-export service Calc drains
+export service Calc has stopPolicy Drain
 	var count as ExitCode
 
 	export static function create() returns Self

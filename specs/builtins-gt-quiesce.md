@@ -34,7 +34,7 @@ line that follows the wait.
 ```maxon
 typealias Count = int(0 to 1000)
 
-service Greeter drains
+service Greeter has stopPolicy Drain
 	var greeted as Count
 
 	static function create() returns Self
@@ -89,7 +89,7 @@ shutdown finds none.
 ```maxon
 typealias Count = int(0 to 1000)
 
-service Greeter drains
+service Greeter has stopPolicy Drain
 	var greeted as Count
 
 	static function create() returns Self
@@ -197,7 +197,7 @@ function coroutineSum(v Integer) returns Integer
 	return try (await a) + (await b) + (await c) otherwise panic("out of range")
 end 'coroutineSum'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var answered as Integer
 
 	static function create() returns Self
@@ -277,7 +277,7 @@ function coroutineSum(v Integer) returns Integer
 	return try (await a) + (await b) + (await c) otherwise panic("out of range")
 end 'coroutineSum'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var answered as Integer
 
 	static function create() returns Self
@@ -362,7 +362,7 @@ and a second wait after the shutdown finds none either.
 ```maxon
 typealias Count = int(0 to 1000)
 
-service Greeter drains
+service Greeter has stopPolicy Drain
 	var greeted as Count
 
 	static function create() returns Self

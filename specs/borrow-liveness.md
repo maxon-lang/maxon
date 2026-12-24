@@ -3135,7 +3135,7 @@ type Holder
 	end 'reset'
 end 'Holder'
 
-service Joiner drains
+service Joiner has stopPolicy Drain
 	var seen as String
 
 	static function create() returns Self
@@ -3477,7 +3477,7 @@ type Holder
 	end 'reset'
 end 'Holder'
 
-service Joiner drains
+service Joiner has stopPolicy Drain
 	var seen as String
 
 	static function create() returns Self
@@ -3538,7 +3538,7 @@ type Holder
 	end 'reset'
 end 'Holder'
 
-service Joiner drains
+service Joiner has stopPolicy Drain
 	var seen as String
 
 	static function create() returns Self
@@ -8986,7 +8986,7 @@ type Holder
 	end 'reset'
 end 'Holder'
 
-service Joiner drains
+service Joiner has stopPolicy Drain
 	var seen as String
 
 	static function create() returns Self

@@ -639,7 +639,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:7:2: Expected '@', 'export', 'function', 'public', 'static' or 'typealias' but got 'var'
+error E2010: <fragment>:7:2: Expected 'export', 'function', 'public', 'static' or 'typealias' but got 'var'
 ```
 
 <!-- test: error.an-enum-extension-takes-no-where-clause -->

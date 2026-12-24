@@ -3300,7 +3300,7 @@ typealias Num = int(0 to 1000)
 
 typealias Pair = (Num, Num)
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var pair as Pair
 
 	static function create(pair Pair) returns Self
@@ -3344,7 +3344,7 @@ type Spot
 	end 'create'
 end 'Spot'
 
-service Tally drains
+service Tally has stopPolicy Drain
 	var sum as Num
 
 	static function create() returns Self
@@ -3395,7 +3395,7 @@ typealias Num = int(0 to 1000)
 
 typealias Pair = (Num, Num)
 
-service Tally drains
+service Tally has stopPolicy Drain
 	var sum as Num
 
 	static function create() returns Self
@@ -3474,7 +3474,7 @@ typealias Num = int(0 to 1000)
 
 typealias Nums = Array with Num
 
-service Tally drains
+service Tally has stopPolicy Drain
 	var sum as Num
 
 	static function create() returns Self
@@ -3517,7 +3517,7 @@ typealias Num = int(0 to 1000)
 
 typealias Pair = (Num, Num)
 
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 	var tag as Num
 
@@ -3557,7 +3557,7 @@ function echo(p Pair) returns Pair
 	return p.clone()
 end 'echo'
 
-service Tally drains
+service Tally has stopPolicy Drain
 	var sum as Num
 
 	static function create() returns Self
@@ -3593,7 +3593,7 @@ handed a copy. Returns 43.
 ```maxon
 typealias Num = int(0 to 1000)
 
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 	var tag as Num
 
@@ -5123,7 +5123,7 @@ interface Sink
 	function total() returns Wide
 end 'Sink'
 
-service Adder drains implements Sink
+service Adder implements Sink has stopPolicy Drain
 	var sum as Wide
 
 	static function create(sum Wide) returns Self
@@ -5396,7 +5396,7 @@ The owner of a service written in a tuple literal under a cast stands for its ha
 ```maxon
 typealias Wide = int(0 to 1000)
 
-service Counter drains
+service Counter has stopPolicy Drain
 	var n as Wide
 
 	static function create(n Wide) returns Self
@@ -5684,7 +5684,7 @@ end 'main'
 ```maxon
 typealias Wide = int(0 to 1000)
 
-service Box drains uses T
+service Box uses T has stopPolicy Drain
 	var item as T
 
 	static function create(consumes item T) returns Self
@@ -5776,7 +5776,7 @@ typealias Narrow = int(0 to 255)
 
 typealias Wide = int(0 to 1000)
 
-service Adder drains
+service Adder has stopPolicy Drain
 	var sum as Wide
 
 	static function create(sum Wide) returns Self

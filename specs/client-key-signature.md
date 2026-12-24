@@ -17,7 +17,7 @@ category: type-system
 ```maxon
 typealias Count = int(0 to 9)
 
-service Api drains
+service Api has stopPolicy Drain
 	export function read() returns Count
 		return 1
 	end 'read'

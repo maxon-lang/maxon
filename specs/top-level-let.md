@@ -3636,7 +3636,7 @@ typealias Tally = int(0 to 1000)
 
 typealias Op = function(Tally) returns Tally
 
-service Maker drains uses T
+service Maker uses T has stopPolicy Drain
 	var seen as Tally
 
 	static function create(seed T) returns Self
@@ -3707,7 +3707,7 @@ typealias Tally = int(0 to 1000)
 
 typealias Op = function(Tally) returns Tally
 
-service Maker drains uses T
+service Maker uses T has stopPolicy Drain
 	var seen as Tally
 
 	static function create(seed T) returns Self

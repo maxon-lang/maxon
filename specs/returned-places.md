@@ -185,7 +185,7 @@ typealias Small = int(0 to 10)
 
 typealias Wide = int(0 to 1000)
 
-service Teller drains
+service Teller has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -194,7 +194,7 @@ service Teller drains
 	end 'tag'
 end 'Teller'
 
-service Other drains
+service Other has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -232,7 +232,7 @@ error E3005: specs/returned-places/error.branch-converted-to-the-result.maxon:36
 ### A branch that spawns the owner of the handle returned
 
 ```maxon
-service Teller drains
+service Teller has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1835,7 +1835,7 @@ type Sized uses U
 	end 'of'
 end 'Sized'
 
-service Box drains uses T where T implements Droppable
+service Box uses T where T implements Droppable has stopPolicy Drain
 	var n as Tally
 
 	export function own(mutates self, consumes x Sized with T)

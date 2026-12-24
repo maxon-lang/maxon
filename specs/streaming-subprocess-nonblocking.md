@@ -176,15 +176,14 @@ function shown(read LineOrEnd) returns String
 	end 'read'
 end 'shown'
 
-service LineService drains
+service LineService has stopPolicy Drain
 	var reader as ChildOutputReader
 
 	static function create(consumes reader ChildOutputReader) returns Self
 		return Self{reader: reader}
 	end 'create'
 
-	@policy Keep
-	export function next(mutates self) returns String
+	export function next(mutates self) returns String has backlogPolicy Keep
 		let read = try self.reader.readLine() otherwise (e) 'unread'
 			return "threw {e.name}"
 		end 'unread'
@@ -267,15 +266,14 @@ function shown(read LineOrEnd) returns String
 	end 'read'
 end 'shown'
 
-service LineService drains
+service LineService has stopPolicy Drain
 	var reader as ChildOutputReader
 
 	static function create(consumes reader ChildOutputReader) returns Self
 		return Self{reader: reader}
 	end 'create'
 
-	@policy Keep
-	export function next(mutates self) returns String
+	export function next(mutates self) returns String has backlogPolicy Keep
 		let read = try self.reader.readLine() otherwise (e) 'unread'
 			return "threw {e.name}"
 		end 'unread'

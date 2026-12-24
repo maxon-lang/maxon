@@ -519,7 +519,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -592,7 +592,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: specs/view-binding/view-binding.error.a-view-field-is-refused.maxon:5:2: Expected '@', 'export', 'function', 'let', 'public', 'static', 'typealias' or 'var' but got 'view'
+error E2010: specs/view-binding/view-binding.error.a-view-field-is-refused.maxon:5:2: Expected 'export', 'function', 'let', 'public', 'static', 'typealias' or 'var' but got 'view'
 ```
 
 <!-- test: view-binding.error.a-module-level-view-is-refused -->
@@ -638,7 +638,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: specs/view-binding/view-binding.error.a-view-in-an-extension-body-is-refused.maxon:13:2: Expected '@', 'export', 'function', 'public', 'static' or 'typealias' but got 'view'
+error E2010: specs/view-binding/view-binding.error.a-view-in-an-extension-body-is-refused.maxon:13:2: Expected 'export', 'function', 'public', 'static' or 'typealias' but got 'view'
 ```
 
 <!-- test: view-binding.error.a-let-of-a-record-local-moves-it -->

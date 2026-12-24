@@ -136,12 +136,6 @@ suite('TextMate Grammar Validation', () => {
 		}
 	});
 
-	test('Attributes have their pattern', () => {
-		const attribute = grammar.repository.attributes.patterns.find((p: any) => p.captures?.['1']?.name === 'entity.other.attribute-name.maxon');
-		assert.ok(attribute, 'Attribute pattern should exist');
-		assert.ok(new RegExp(attribute.match).test('\t@workers 4'), 'Attribute pattern should match @workers');
-	});
-
 	// ⚠ THE BUILT-IN TYPES ARE PAINTED AS TYPES AND THE STDLIB'S TYPES UNDER THEIR OWN SCOPE, which is why
 	// they sit under two scopes in one repository. 'string', 'character' and 'map' are stdlib types, so they
 	// are `support.type.maxon` under their real spellings and never `entity.name.type.maxon`.

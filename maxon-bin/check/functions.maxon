@@ -384,13 +384,14 @@ end 'firstRequirement'
 // only in place of a message of a service whose stop policy is Discard. A service whose header has no accepted stop policy
 // is told of that alone.
 function refuseStrayUnrun(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, nt ast.TypeID, mutates errs diag.ErrorList)
-	let discard = ast.stopPolicyClause(ast.discardStopPolicy)
 	for body in f.unrun 'bodies'
-		var why = "an unrun body runs only in place of a message that the stop of a service drops, one that '{discard}', and '{f.name}' is no message: remove it"
+		var why = "an unrun body runs only in place of a message that the stop of a service drops, one that '{ast.stopPolicyClause(ast.discardStopPolicy)}', and '{f.name}' is no message: remove it"
 		if nt != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).isService and ast.isMessageKind(f) 'message'
-			if c.unsettledStops.has(ast.originOf(ms.types, reads: p.types, t: nt) as Count) or ast.declaredDiscards(ms.types, reads: p.types, nt: nt) then continue 'bodies'
+			if ast.stopUnsettled(ms.types, reads: p.types, nt: nt) or ast.declaredDiscards(ms.types, reads: p.types, nt: nt) then continue 'bodies'
 			let serviceName = nameOfType(p, ms: ms, t: nt)
-			why = "the service '{serviceName}' {ast.stopPolicyClause(ast.drainStopPolicy)}, so a stop runs every message queued, and the unrun body of '{f.name}' never runs: remove it, or declare the service '{discard}'"
+			let drain = ast.stopPolicyClause(ast.headerPolicySpelling(p, tt: ms.types, reads: p.types, t: nt, policy: ast.drainStopPolicy))
+			let discard = ast.stopPolicyClause(ast.headerPolicySpelling(p, tt: ms.types, reads: p.types, t: nt, policy: ast.discardStopPolicy))
+			why = "the service '{serviceName}' {drain}, so a stop runs every message queued, and the unrun body of '{f.name}' never runs: remove it, or declare the service '{discard}'"
 		end 'message'
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: body.id), code: diag.errStrayUnrun, msg: why, errs: errs)
 	end 'bodies'
@@ -537,7 +538,9 @@ function checkMain(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates
 	let mark = errs.count()
 	checkEntryShape(c, p: p, ms: ms, f: f, errs: errs)
 	if errs.count() != mark then return ast.noFunc
-	return mainFuncOf(c, p: p, ms: ms, f: f)
+	let fid = mainFuncOf(c, p: p, ms: ms, f: f)
+	c.entryPoints.push(fid)
+	return fid
 end 'checkMain'
 
 // checkEntryShape reports each way the function f is not one a program may start in. In a project file, which a build runs
@@ -579,7 +582,14 @@ end 'checkProjectFileExports'
 
 function checkOfferedShape(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, mutates errs diag.ErrorList)
 	if not offersTarget(p, name: f.name, marked: f.visibility != "") or ms.tree().isAbandoned(f.id) then return
+	let mark = errs.count()
 	checkEntryShape(c, p: p, ms: ms, f: f, errs: errs)
+	if errs.count() != mark then return
+	match ast.nodeFunc(p, ms: ms, module: c.modID, node: f.id) 'fn'
+		some(fid) then c.entryPoints.push(fid)
+		// A declaration that an error refused has no function.
+		none then return
+	end 'fn'
 end 'checkOfferedShape'
 
 // offersTarget is whether a build of the project file that p's entry drives may run, in place of that entry, the function of
@@ -651,7 +661,7 @@ function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		return
 	end 'both'
 	if shedding and field == ast.noPolicyField and ast.typeEntry(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: policy).effectiveOrigin()).fields.count() > 0 'state'
-		checkFail(c.modID, off: at, code: diag.errPolicyStateNotHeld, msg: "'{policyName}' has state, which its shed changes, so a field of the service holds it: declare 'var name as {sourceOfType(p, ms: ms, t: policy)}', set it in the factory, and write 'has backlogPolicy self.name'", errs: errs)
+		checkFail(c.modID, off: at, code: diag.errPolicyStateNotHeld, msg: "'{policyName}' has state, which its shed changes, so a field of the service holds it: declare 'var name as {sourceOfType(p, ms: ms, t: policy)}', set it in the factory, and write '{ast.hasWord} {ast.backlogPolicyWord} self.name' on the message's header", errs: errs)
 		return
 	end 'state'
 	var holder = PathSteps.create(0)
@@ -886,6 +896,7 @@ function awaitErrorSites(c Checker, p ast.Project, ms ast.ModuleState) returns A
 			match awaitFailureOf(p, ms: ms, nt: nt, f: f) 'failure'
 				more(busy, stops) then sites.push(AwaitErrorSite.make(nt, fid: m.func, busy: busy, stops: stops))
 				noReply or
+				unsettled or
 				handlerAlone then continue 'methods'
 			end 'failure'
 		end 'methods'

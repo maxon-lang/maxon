@@ -2135,7 +2135,7 @@ function top(one Count) returns Count
 	return try one shl 63 otherwise panic("out of range")
 end 'top'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var seen = 0 as Count
 
 	static function create() returns Self
@@ -2172,7 +2172,7 @@ On wasm32-wasi this case's expected diagnostic is displaced by E3104 ('spawn' lo
 
 `i - 1` is arithmetic over a counted loop's counter, so the `-1` it reaches is known at compile time: it is taken under its own `try`, and the handler's `Count` parameter refuses the value at the send with E3005.
 ```maxon
-service Sink drains
+service Sink has stopPolicy Drain
 	var seen = 0 as Count
 
 	static function create() returns Self
@@ -2292,7 +2292,7 @@ borrowed
 <!-- test: a-negative-difference-bound-for-a-service-handler-fails-at-the-subtraction -->
 The difference is unknown to the compiler, so the borrow is caught where it is computed, before the value is sent to the handler's `Count` parameter. The difference is taken before the `spawn`, so the early return holds no service owner.
 ```maxon
-service Sink drains
+service Sink has stopPolicy Drain
 	var seen = 0 as Count
 
 	static function create() returns Self

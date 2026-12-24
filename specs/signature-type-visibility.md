@@ -1253,7 +1253,7 @@ type Report
 	end 'create'
 end 'Report'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	var seed as Tally
 
 	static function create(seed Tally) returns Self
@@ -1299,7 +1299,7 @@ type Report
 	end 'create'
 end 'Report'
 
-public service Worker drains
+public service Worker has stopPolicy Drain
 	var seed as Tally
 
 	static function create(seed Tally) returns Self
@@ -1343,7 +1343,7 @@ export type Report
 	end 'create'
 end 'Report'
 
-public service Worker drains
+public service Worker has stopPolicy Drain
 	var seed as Tally
 
 	export static function create() returns Self
@@ -2654,7 +2654,7 @@ end 'main'
 A service's handle is the service's own tier, so an alias naming `Worker.handle` names `Worker`.
 ```maxon
 // --- file: api/lib.maxon
-service Worker drains
+service Worker has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -2687,7 +2687,7 @@ The control, and the reason the demand is filed against `Worker` and not against
 `api/lib.maxon` names `Worker`, and the audit would call it unused if the alias's demand did not reach it.
 ```maxon
 // --- file: api/lib.maxon
-export service Worker drains
+export service Worker has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'

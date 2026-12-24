@@ -247,7 +247,7 @@ end 'main'
 typealias Count = int(0 to 100)
 ```
 ```maxoncstderr
-error E2010: specs/directory-scope/error.module-before-a-member-is-a-stray-word.maxon:3:2: Expected '@', 'export', 'function', 'let', 'public', 'static', 'typealias' or 'var' but got 'module'
+error E2010: specs/directory-scope/error.module-before-a-member-is-a-stray-word.maxon:3:2: Expected 'export', 'function', 'let', 'public', 'static', 'typealias' or 'var' but got 'module'
 ```
 
 <!-- test: error.module-after-export-is-a-stray-word -->

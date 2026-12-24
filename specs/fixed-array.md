@@ -1688,7 +1688,7 @@ A `<Service>.handle` is a pointer to a cown box, so `Slots.create()` would publi
 ```maxon
 typealias Digit = int(0 to 9)
 
-service Worker drains
+service Worker has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1716,7 +1716,7 @@ Every slot starts as the one handle, so a send through any slot reaches the serv
 ```maxon
 typealias Digit = int(0 to 9)
 
-service Worker drains
+service Worker has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -3535,7 +3535,7 @@ type Cell
 	end 'describe'
 end 'Cell'
 
-service Svc drains
+service Svc has stopPolicy Drain
 	var held as Cell
 
 	static function create(consumes held Cell) returns Self

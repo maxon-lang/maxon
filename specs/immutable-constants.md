@@ -1002,7 +1002,7 @@ type Tok
 	end 'create'
 end 'Tok'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var seen = 0 as Count
 
 	static function create() returns Self
@@ -2004,7 +2004,7 @@ type Reading
 	end 'create'
 end 'Reading'
 
-service Meter drains
+service Meter has stopPolicy Drain
 	var total as Total
 
 	static function create() returns Self
@@ -2465,7 +2465,7 @@ function identityOf(name ByteArray) returns ByteArray
 	return name.clone()
 end 'identityOf'
 
-service Shelf drains
+service Shelf has stopPolicy Drain
 	var registry as Registry
 
 	static function create(consumes registry Registry) returns Self

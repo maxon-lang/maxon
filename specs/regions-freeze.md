@@ -262,7 +262,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -397,7 +397,7 @@ type Holder
 	end 'show'
 end 'Holder'
 
-service Reader drains
+service Reader has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -438,7 +438,7 @@ frozen-tag-with-a-heap-string:2 300 300
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -510,7 +510,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias Step = function(Tally) returns Tally
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -659,7 +659,7 @@ type Holder
 	end 'run'
 end 'Holder'
 
-service HolderCell drains
+service HolderCell has stopPolicy Drain
 	let held as Holder
 
 	static function create(consumes held Holder) returns Self
@@ -671,7 +671,7 @@ service HolderCell drains
 	end 'run'
 end 'HolderCell'
 
-service Idle drains
+service Idle has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -968,7 +968,7 @@ type Stepper implements Shape
 	end 'area'
 end 'Stepper'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1037,7 +1037,7 @@ type Stepper
 	end 'create'
 end 'Stepper'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1092,7 +1092,7 @@ interface Shape extends Copyable
 	function area() returns Tally
 end 'Shape'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1240,7 +1240,7 @@ type Stepper
 	end 'create'
 end 'Stepper'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1326,7 +1326,7 @@ type Stepper
 	end 'create'
 end 'Stepper'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1424,7 +1424,7 @@ type Plain implements Shape
 	end 'area'
 end 'Plain'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1496,7 +1496,7 @@ interface Sink
 	function total() returns Tally
 end 'Sink'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1586,7 +1586,7 @@ type Plain implements Shape
 	end 'area'
 end 'Plain'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1734,7 +1734,7 @@ interface Sink
 	function total() returns Tally
 end 'Sink'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1808,7 +1808,7 @@ type Stepper
 	end 'create'
 end 'Stepper'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1898,7 +1898,7 @@ type Plain implements Shape
 	end 'area'
 end 'Plain'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -2024,7 +2024,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -2129,7 +2129,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -2231,7 +2231,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -2333,7 +2333,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -2435,7 +2435,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -2541,7 +2541,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -2647,7 +2647,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -2742,7 +2742,7 @@ extension String implements Shape
 	end 'area'
 end 'String'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -2841,7 +2841,7 @@ end 'Tagged'
 
 typealias Entry = Tagged with (Plain, Tally)
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -3036,7 +3036,7 @@ end 'Froze'
 
 typealias PlainFroze = Froze with Plain
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -3166,7 +3166,7 @@ type H3
 	end 'create'
 end 'H3'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -3244,7 +3244,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self

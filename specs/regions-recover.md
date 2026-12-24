@@ -498,7 +498,7 @@ function settle(consumes p Parcel)
 	end 'which'
 end 'settle'
 
-service Bay drains
+service Bay has stopPolicy Drain
 	var loads as Count
 
 	static function create() returns Self
@@ -621,7 +621,7 @@ function settle(consumes p Parcel)
 	end 'which'
 end 'settle'
 
-service Shed drains
+service Shed has stopPolicy Drain
 	var item as Box
 
 	static function create(consumes item Box) returns Self
@@ -681,7 +681,7 @@ function settle(consumes p Parcel)
 	end 'which'
 end 'settle'
 
-service Counter drains
+service Counter has stopPolicy Drain
 	var seen as Count
 
 	static function create() returns Self
@@ -753,7 +753,7 @@ function drain(consumes m Mp)
 	end 'drained'
 end 'drain'
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -817,7 +817,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker drains
+service TpTaker has stopPolicy Drain
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -875,7 +875,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker drains
+service TpTaker has stopPolicy Drain
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -937,7 +937,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker drains
+service TpTaker has stopPolicy Drain
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -949,7 +949,7 @@ service TpTaker drains
 	end 'take'
 end 'TpTaker'
 
-service Forwarder drains
+service Forwarder has stopPolicy Drain
 	var keep as Bx
 	var out as TpTaker.handle
 
@@ -1009,7 +1009,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker drains
+service TpTaker has stopPolicy Drain
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -1021,7 +1021,7 @@ service TpTaker drains
 	end 'take'
 end 'TpTaker'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var t as Tp
 
 	static function create(consumes t Tp) returns Self
@@ -1082,7 +1082,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker drains
+service TpTaker has stopPolicy Drain
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -1094,7 +1094,7 @@ service TpTaker drains
 	end 'take'
 end 'TpTaker'
 
-service Maker drains
+service Maker has stopPolicy Drain
 	var keep as Bx
 
 	static function create() returns Self
@@ -1146,7 +1146,7 @@ union Link
 	next(u U)
 end 'Link'
 
-service UTaker drains
+service UTaker has stopPolicy Drain
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -1192,7 +1192,7 @@ type U is noncopyable
 	end 'create'
 end 'U'
 
-service UTaker drains
+service UTaker has stopPolicy Drain
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -1240,7 +1240,7 @@ union Link
 	next(u U)
 end 'Link'
 
-service UTaker drains
+service UTaker has stopPolicy Drain
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -1288,7 +1288,7 @@ type U is noncopyable
 	end 'create'
 end 'U'
 
-service UTaker drains
+service UTaker has stopPolicy Drain
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -1352,7 +1352,7 @@ function settle(consumes p Parcel)
 	end 'which'
 end 'settle'
 
-service Shed drains
+service Shed has stopPolicy Drain
 	var item as Bx
 
 	static function create(consumes item Bx) returns Self
@@ -1402,7 +1402,7 @@ type Rl
 	end 'fin'
 end 'Rl'
 
-service RlTaker drains
+service RlTaker has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -1473,7 +1473,7 @@ function drainQ(consumes m Mq)
 	end 'drained'
 end 'drainQ'
 
-service QTaker drains
+service QTaker has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -1553,7 +1553,7 @@ function raise(consumes y Bx)
 	print("raised {z.n}\n")
 end 'raise'
 
-service Taker drains
+service Taker has stopPolicy Drain
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -1621,7 +1621,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker drains
+service TpTaker has stopPolicy Drain
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -1818,7 +1818,7 @@ type Ko
 	end 'create'
 end 'Ko'
 
-service Taker drains
+service Taker has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1960,7 +1960,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Keeper drains
+service Keeper has stopPolicy Drain
 	var total as Count
 
 	static function create() returns Self

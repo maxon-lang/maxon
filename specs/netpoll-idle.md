@@ -136,7 +136,7 @@ function forever() returns Integer
 	return 1
 end 'forever'
 
-service Napper drains
+service Napper has stopPolicy Drain
 	let napped as SharedSegment
 
 	static function create(consumes napped SharedSegment) returns Self

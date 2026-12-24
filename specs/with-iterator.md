@@ -209,7 +209,7 @@ enum MathError implements Error
 	divideByZero
 end 'MathError'
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var calls as Tally
 
 	static function create() returns Self

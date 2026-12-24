@@ -243,7 +243,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store drains
+service Store has stopPolicy Drain
 	var kept as Tally
 
 	static function create() returns Self

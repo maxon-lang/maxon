@@ -259,7 +259,7 @@ typealias ReplyPromiseArray = Array with ReplyPromise
 
 let shares = 4
 
-service Share drains
+service Share has stopPolicy Drain
 	var id as Integer
 
 	static function create(id Integer) returns Self

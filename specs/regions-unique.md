@@ -1755,7 +1755,7 @@ A `Reply` is noncopyable, so `let moved = pending` moves it out of `pending` and
 ```maxon
 typealias Number = int(0 to 999)
 
-service Desk drains
+service Desk has stopPolicy Drain
 	var n as Number
 
 	static function create() returns Self
@@ -2482,7 +2482,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Shelf drains
+service Shelf has stopPolicy Drain
 	var token as Token
 
 	static function create(consumes token Token) returns Self
@@ -2525,7 +2525,7 @@ union Slot
 	have(t Token)
 end 'Slot'
 
-service Shelf drains
+service Shelf has stopPolicy Drain
 	var token as Token
 
 	static function create(consumes token Token) returns Self
@@ -2576,7 +2576,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var count as Tally
 
 	static function create() returns Self
@@ -2615,7 +2615,7 @@ type Token is noncopyable
 	end 'create'
 end 'Token'
 
-service Shelf drains
+service Shelf has stopPolicy Drain
 	var token as Token
 
 	static function create(consumes token Token) returns Self
@@ -3809,7 +3809,7 @@ type Conn
 	end 'create'
 end 'Conn'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var total as Integer
 
 	static function create() returns Self
@@ -3878,7 +3878,7 @@ type Conn
 	end 'create'
 end 'Conn'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var total as Integer
 
 	static function create() returns Self

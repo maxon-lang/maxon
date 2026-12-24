@@ -1030,7 +1030,7 @@ error E2015: specs/refused-names/error.an-extension-of-a-typealias-is-the-only-e
 // --- file: its/its.maxon
 typealias Count = int(0 to 10)
 
-export service Counter drains implements Nope
+export service Counter implements Nope has stopPolicy Drain
 	var n as Count
 
 	export static function create() returns Self
@@ -1392,7 +1392,7 @@ export interface Ifo
 end 'Ifo'
 
 // --- file: main.maxon
-service Mine drains implements low.Nope
+service Mine implements low.Nope has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1417,7 +1417,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: specs/refused-names/error.a-handle-of-a-service-whose-interface-is-refused-is-no-second-error.maxon:10:32: module low declares no 'Nope'
+error E2073: specs/refused-names/error.a-handle-of-a-service-whose-interface-is-refused-is-no-second-error.maxon:10:25: module low declares no 'Nope'
 ```
 
 <!-- test: error.a-function-that-ends-in-a-refused-call-is-not-judged-to-come-back -->

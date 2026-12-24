@@ -58,7 +58,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Replies = Array with Promise with Integer
 
-service Peer drains
+service Peer has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -70,7 +70,7 @@ service Peer drains
 	end 'ping'
 end 'Peer'
 
-service Probe drains
+service Probe has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -152,7 +152,7 @@ typealias Tally = int(0 to u64.max)
 
 let RequestBytes = 4096
 
-service Fetcher drains
+service Fetcher has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self

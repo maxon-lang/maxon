@@ -45,7 +45,7 @@ interface Tally
 	function total(mutates self) returns Integer
 end 'Tally'
 
-service Counter drains implements Tally
+service Counter implements Tally has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -90,7 +90,7 @@ interface Source
 	function value() returns Integer
 end 'Source'
 
-service Fixed drains implements Source
+service Fixed implements Source has stopPolicy Drain
 	let n as Integer
 
 	static function create(n Integer) returns Self
@@ -110,7 +110,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Relay drains
+service Relay has stopPolicy Drain
 	var asked as Integer
 
 	static function create() returns Self
@@ -174,7 +174,7 @@ interface Bumper
 	function read() returns Integer
 end 'Bumper'
 
-service Counter drains implements Bumper
+service Counter implements Bumper has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -218,7 +218,7 @@ interface Tally
 	function total(mutates self) returns Integer
 end 'Tally'
 
-service Counter drains implements Tally
+service Counter implements Tally has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -263,7 +263,7 @@ interface Tally
 	function total(mutates self) returns Integer
 end 'Tally'
 
-service Counter drains implements Tally
+service Counter implements Tally has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -279,7 +279,7 @@ service Counter drains implements Tally
 	end 'total'
 end 'Counter'
 
-service Ledger drains implements Tally
+service Ledger implements Tally has stopPolicy Drain
 	let label as String
 	var adds as Integer
 	var sum as Integer
@@ -330,7 +330,7 @@ interface Echo
 	function echo(mutates self) returns Integer
 end 'Echo'
 
-service Innocent drains implements Echo
+service Innocent implements Echo has stopPolicy Drain
 	var calls as Integer
 
 	static function create() returns Self
@@ -343,7 +343,7 @@ service Innocent drains implements Echo
 	end 'echo'
 end 'Innocent'
 
-service Relay drains implements Echo
+service Relay implements Echo has stopPolicy Drain
 	var calls as Integer
 
 	static function create() returns Self
@@ -357,7 +357,7 @@ service Relay drains implements Echo
 	end 'echo'
 end 'Relay'
 
-service Bouncer drains
+service Bouncer has stopPolicy Drain
 	var calls as Integer
 
 	static function create() returns Self
@@ -392,7 +392,7 @@ error E3221: <fragment>:40:2: the message 'back' may wait on another party while
 A message with no reply takes a `float` argument. A reply cell carries one integer word (E3140), so the
 awaited answer is the average in hundredths.
 ```maxon
-service Averager drains
+service Averager has stopPolicy Drain
 	var total as FullRangeFloat
 	var count as Integer
 
@@ -451,7 +451,7 @@ interface Worker
 	function work(mutates self) returns Integer throws LeftError
 end 'Worker'
 
-service Left drains implements Worker
+service Left implements Worker has stopPolicy Drain
 	var runs as Integer
 
 	static function create() returns Self
@@ -467,7 +467,7 @@ service Left drains implements Worker
 	end 'work'
 end 'Left'
 
-service Right drains implements Worker
+service Right implements Worker has stopPolicy Drain
 	var runs as Integer
 
 	static function create() returns Self
@@ -510,7 +510,7 @@ interface Source
 	function bump(mutates self, by Integer)
 end 'Source'
 
-service Fixed drains implements Source
+service Fixed implements Source has stopPolicy Drain
 	var n as Integer
 
 	static function create(n Integer) returns Self
@@ -564,7 +564,7 @@ interface Source
 	function value() returns Integer
 end 'Source'
 
-service Fixed drains implements Source
+service Fixed implements Source has stopPolicy Drain
 	let n as Integer
 
 	static function create(n Integer) returns Self
@@ -598,7 +598,7 @@ interface Tally
 	function total(mutates self) returns Integer
 end 'Tally'
 
-service Counter drains implements Tally
+service Counter implements Tally has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -661,7 +661,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service A drains implements Pinger
+service A implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -673,7 +673,7 @@ service A drains implements Pinger
 	end 'ping'
 end 'A'
 
-service B drains implements Pinger
+service B implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -708,7 +708,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service A drains implements Pinger
+service A implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -720,7 +720,7 @@ service A drains implements Pinger
 	end 'ping'
 end 'A'
 
-service B drains implements Pinger
+service B implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -755,7 +755,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service B drains implements Pinger
+service B implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -767,7 +767,7 @@ service B drains implements Pinger
 	end 'value'
 end 'B'
 
-service A drains implements Pinger
+service A implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -802,7 +802,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service B drains implements Pinger
+service B implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -836,7 +836,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service A drains implements Pinger
+service A implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -848,7 +848,7 @@ service A drains implements Pinger
 	end 'ping'
 end 'A'
 
-service B drains implements Pinger
+service B implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -882,7 +882,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service A drains implements Pinger
+service A implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -894,7 +894,7 @@ service A drains implements Pinger
 	end 'ping'
 end 'A'
 
-service B drains implements Pinger
+service B implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -936,7 +936,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service A drains implements Pinger
+service A implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -948,7 +948,7 @@ service A drains implements Pinger
 	end 'ping'
 end 'A'
 
-service B drains implements Pinger
+service B implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -988,7 +988,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service A drains implements Pinger
+service A implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -1000,7 +1000,7 @@ service A drains implements Pinger
 	end 'ping'
 end 'A'
 
-service B drains implements Pinger
+service B implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -1038,7 +1038,7 @@ interface Sub extends Pinger
 	function tag() returns Count
 end 'Sub'
 
-service A drains implements Sub
+service A implements Sub has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -1054,7 +1054,7 @@ service A drains implements Sub
 	end 'tag'
 end 'A'
 
-service B drains implements Pinger
+service B implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -1096,7 +1096,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service A drains implements Pinger
+service A implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -1108,7 +1108,7 @@ service A drains implements Pinger
 	end 'ping'
 end 'A'
 
-service B drains implements Pinger
+service B implements Pinger has stopPolicy Drain
 	let n as Count
 
 	static function create() returns Self
@@ -1147,7 +1147,7 @@ interface Ledger
 	function total() returns Count
 end 'Ledger'
 
-service Tally drains implements Ledger
+service Tally implements Ledger has stopPolicy Drain
 	var n as Count
 
 	static function create() returns Self
@@ -1163,7 +1163,7 @@ service Tally drains implements Ledger
 	end 'total'
 end 'Tally'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	let k as Count
 	let ledger as Ledger.handle
 
@@ -1214,7 +1214,7 @@ interface Greeter
 	function greet(mutates self) returns Count
 end 'Greeter'
 
-service Stranger drains
+service Stranger has stopPolicy Drain
 	var calls as Count
 
 	static function create() returns Self
@@ -1250,7 +1250,7 @@ interface Sink
 	function put(mutates self, n Count)
 end 'Sink'
 
-service Collector drains implements Sink
+service Collector implements Sink has stopPolicy Drain
 	var received as Count
 
 	static function create() returns Self
@@ -1263,7 +1263,7 @@ service Collector drains implements Sink
 	end 'put'
 end 'Collector'
 
-service Worker drains
+service Worker has stopPolicy Drain
 	let sink as Sink.handle
 	var worked as Count
 
@@ -1307,7 +1307,7 @@ interface Greeter
 	function greet(mutates self) returns Count
 end 'Greeter'
 
-service Polite drains implements Greeter
+service Polite implements Greeter has stopPolicy Drain
 	var calls as Count
 
 	static function create() returns Self
@@ -1493,7 +1493,7 @@ type Config
 	end 'create'
 end 'Config'
 
-service Reader drains
+service Reader has stopPolicy Drain
 	var reads as Count
 
 	static function create() returns Self
@@ -1541,7 +1541,7 @@ type Board
 	end 'create'
 end 'Board'
 
-service Summer drains
+service Summer has stopPolicy Drain
 	var sums as Count
 
 	static function create() returns Self
@@ -1593,7 +1593,7 @@ type Ladder
 	end 'create'
 end 'Ladder'
 
-service Lookup drains
+service Lookup has stopPolicy Drain
 	var looks as Count
 
 	static function create() returns Self
@@ -1636,7 +1636,7 @@ type Config
 	end 'create'
 end 'Config'
 
-service Reader drains
+service Reader has stopPolicy Drain
 	var reads as Count
 
 	static function create() returns Self
@@ -1675,7 +1675,7 @@ typealias Tally = int(0 to 1024)
 
 typealias Step = function(Tally) returns Tally
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1756,7 +1756,7 @@ type Config
 	end 'create'
 end 'Config'
 
-service Reader drains
+service Reader has stopPolicy Drain
 	var reads as Count
 
 	static function create() returns Self
@@ -1819,7 +1819,7 @@ function work() returns Tally
 	return 7
 end 'work'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self

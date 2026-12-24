@@ -560,12 +560,12 @@ test 'the clause of an interface that requires service is part of the public tex
 end 'the clause of an interface that requires service is part of the public text of its module'
 
 test 'the parameters of a message are part of the public text of its module, which makes the error of its send'
-	let linear = "service Sink drains\n\texport function take(consumes token Token)\n\t\ttoken.end()\n\tend 'take'\nend 'Sink'\n"
-	let droppable = "service Sink drains\n\texport function take(consumes token Count)\n\t\ttoken.end()\n\tend 'take'\nend 'Sink'\n"
+	let linear = "service Sink has stopPolicy Drain\n\texport function take(consumes token Token)\n\t\ttoken.end()\n\tend 'take'\nend 'Sink'\n"
+	let droppable = "service Sink has stopPolicy Drain\n\texport function take(consumes token Count)\n\t\ttoken.end()\n\tend 'take'\nend 'Sink'\n"
 	if publicOf(linear).equals(publicOf(droppable)) 'same'
 		panic("the summary of a module is the same whether its message takes a value that cannot be dropped or not")
 	end 'same'
-	let other = "service Sink drains\n\texport function take(consumes token Token)\n\t\ttoken.close()\n\tend 'take'\nend 'Sink'\n"
+	let other = "service Sink has stopPolicy Drain\n\texport function take(consumes token Token)\n\t\ttoken.close()\n\tend 'take'\nend 'Sink'\n"
 	if not publicOf(linear).equals(publicOf(other)) 'bodies'
 		panic("the summary of a module changes with the body of a message that no other module copies")
 	end 'bodies'
@@ -1874,7 +1874,7 @@ test 'an unexported member that the conformance or the extension of another modu
 end 'an unexported member that the conformance or the extension of another module meets is read by that module'
 
 test 'the request union of a service of another module is one type after an edit of its messages'
-	let base = "function note()\n\tprint(\"\")\nend 'note'\n\nexport service Store drains\n\tvar puts as Count\n\n\texport static function create() returns Self\n\t\treturn Self\{puts: 0\}\n\tend 'create'\n\n\texport function put(mutates self, earlier Array with Store.request, n Count)\n{manySteps().replace("\t", with: "\t\t")}\t\tself.puts = n\n\tend 'put'\n\n\texport function get() returns Count\n\t\treturn self.puts\n\tend 'get'\nend 'Store'\n\nexport function named(all Array with Store.request) returns String\n\tvar names = \"\"\n\tfor r in all 'each'\n\t\tnames = \"\{names\} \{r.name\}\{r.rawValue\}\"\n\tend 'each'\n\treturn names\nend 'named'\n"
+	let base = "function note()\n\tprint(\"\")\nend 'note'\n\nexport service Store has stopPolicy Drain\n\tvar puts as Count\n\n\texport static function create() returns Self\n\t\treturn Self\{puts: 0\}\n\tend 'create'\n\n\texport function put(mutates self, earlier Array with Store.request, n Count)\n{manySteps().replace("\t", with: "\t\t")}\t\tself.puts = n\n\tend 'put'\n\n\texport function get() returns Count\n\t\treturn self.puts\n\tend 'get'\nend 'Store'\n\nexport function named(all Array with Store.request) returns String\n\tvar names = \"\"\n\tfor r in all 'each'\n\t\tnames = \"\{names\} \{r.name\}\{r.rawValue\}\"\n\tend 'each'\n\treturn names\nend 'named'\n"
 	let top = "typealias Requests = Array with base.Store.request\n\nexport function two() returns Count\n\tvar all = Requests.create(0)\n\tall.push(base.Store.request.get)\n\tall.push(base.Store.request.put(all.clone(), n: 3))\n\tprint(\"\{base.named(all)\}\\n\")\n\treturn 1\nend 'two'\n"
 	let main = "function main() returns ExitCode\n\tif top.two() == 1 then return 0\n\treturn 1\nend 'main'\n"
 	expectEdits("cache-requests", base: base, top: top, main: main, edits: [BaseEdit.make("a message before the others", before: "\texport function put(", after: "\texport function first(to Count)\n\t\treturn\n\tend 'first'\n\n\texport function put(", remakesTop: true), BaseEdit.make("a message without its last parameter", before: "put(mutates self, earlier Array with Store.request, n Count)", after: "put(mutates self, earlier Array with Store.request)", remakesTop: true), BaseEdit.make("another body of a message that is too large to copy", before: "self.puts = n", after: "self.puts = 5", remakesTop: false)])
@@ -1908,7 +1908,7 @@ function languageReads() returns LanguageReads
 	let box = "export interface InitableFromArrayLiteral uses Element\nend 'InitableFromArrayLiteral'\n\nexport type Box implements InitableFromArrayLiteral with Count\n\texport var held as Count\n\n\tstatic function init(all Array with Count) returns Box\n\t\treturn Box\{held: all.count()\}\n\tend 'init'\nend 'Box'\n"
 	let boxed = "export function two() returns Count\n\tlet made = base.Box from [4, 5, 6]\n\tprint(\"\{made.held\}\\n\")\n\treturn 1\nend 'two'\n"
 	let hue = "export enum Hue\n\tred\n\tgreen\nend 'Hue'\n"
-	let gauge = "export service Gauge drains\n\tvar level as Count\n\n\texport static function make() returns Gauge\n\t\treturn Gauge\{level: 0\}\n\tend 'make'\n\n\texport function set(mutates self, to Count)\n\t\tlevel = to\n\tend 'set'\nend 'Gauge'\n"
+	let gauge = "export service Gauge has stopPolicy Drain\n\tvar level as Count\n\n\texport static function make() returns Gauge\n\t\treturn Gauge\{level: 0\}\n\tend 'make'\n\n\texport function set(mutates self, to Count)\n\t\tlevel = to\n\tend 'set'\nend 'Gauge'\n"
 	let asked = "function named(r base.Gauge.request) returns String\n\treturn r.name.clone()\nend 'named'\n\nexport function two() returns Count\n\tprint(\"\{named(base.Gauge.request.set(3))\}\\n\")\n\treturn 1\nend 'two'\n"
 	let counted = "export function two() returns Count\n\tprint(\"\{base.Hue.LIST.count()\}\\n\")\n\treturn 1\nend 'two'\n"
 	return [LanguageRead.make("init", base: box, top: boxed, before: "held: all.count()", after: "held: 40"), shadowed("allCases", base: hue, label: "Hue", top: counted.replace("LIST", with: "allCases")), shadowed("allCaseNames", base: hue, label: "Hue", top: counted.replace("LIST", with: "allCaseNames")), shadowed("request", base: gauge, label: "Gauge", top: asked)]

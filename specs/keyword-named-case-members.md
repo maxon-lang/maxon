@@ -965,7 +965,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: specs/keyword-named-case-members/error.two-enum-cases-on-one-line-report-only-the-syntax-error.maxon:3:2: Expected '@', a label, a name, a string or a test name but got 'red'
+error E2010: specs/keyword-named-case-members/error.two-enum-cases-on-one-line-report-only-the-syntax-error.maxon:3:2: Expected a label, a name, a string or a test name but got 'red'
 ```
 
 <!-- test: error.two-enum-cases-on-one-line-are-refused -->
@@ -981,6 +981,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:3:2: Expected '@', a label, a name, a string or a test name but got 'enum'
+error E2010: <fragment>:3:2: Expected a label, a name, a string or a test name but got 'enum'
 ```
 

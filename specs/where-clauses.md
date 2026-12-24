@@ -4454,7 +4454,7 @@ A built-in type that no extension can make implement the interface, since the bu
 requirement is checked where it is called (a service owner's `stop`), is told only to be wrapped in a type of the
 program's own: an extension of it would be refused (E3016).
 ```maxon
-service Quiet drains
+service Quiet has stopPolicy Drain
 	var n as Count
 
 	static function create() returns Self
@@ -4531,7 +4531,7 @@ end the empty array with `dropEmpty()`.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains
+service Quiet has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -4840,7 +4840,7 @@ not.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -5662,7 +5662,7 @@ refused.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -5851,7 +5851,7 @@ The owner's `stop` is checked where it is called, so a conformance of the owner 
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self
@@ -5922,7 +5922,7 @@ its own.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet drains implements Ends
+service Quiet implements Ends has stopPolicy Drain
 	var id as Digit
 
 	static function create() returns Self

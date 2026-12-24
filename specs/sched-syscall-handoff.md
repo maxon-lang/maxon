@@ -97,7 +97,7 @@ let readerCount = 8
 // Ten bytes, so the aggregate is 80 and one lost round-trip is visible as 70 rather than as a rounding.
 let payload = "0123456789"
 
-service Reader drains
+service Reader has stopPolicy Drain
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -118,7 +118,7 @@ service Reader drains
 	end 'roundTrip'
 end 'Reader'
 
-service Sentinel drains
+service Sentinel has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -199,7 +199,7 @@ typealias ReplyPromiseArray = Array with ReplyPromise
 
 let runnerCount = 8
 
-service Runner drains
+service Runner has stopPolicy Drain
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -222,7 +222,7 @@ service Runner drains
 	end 'child'
 end 'Runner'
 
-service Sentinel drains
+service Sentinel has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -320,7 +320,7 @@ end 'textOf'
 
 typealias Integer = int(i64.min to i64.max)
 
-service Reader drains
+service Reader has stopPolicy Drain
 	var id as Integer
 
 	static function create() returns Self
@@ -339,7 +339,7 @@ service Reader drains
 	end 'read'
 end 'Reader'
 
-service Sentinel drains
+service Sentinel has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -405,7 +405,7 @@ end 'textOf'
 
 typealias Integer = int(i64.min to i64.max)
 
-service Reader drains
+service Reader has stopPolicy Drain
 	var id as Integer
 
 	static function create() returns Self
@@ -424,7 +424,7 @@ service Reader drains
 	end 'read'
 end 'Reader'
 
-service Sentinel drains
+service Sentinel has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -493,7 +493,7 @@ end 'textOf'
 
 typealias Integer = int(i64.min to i64.max)
 
-service Reader drains
+service Reader has stopPolicy Drain
 	var id as Integer
 
 	static function create() returns Self
@@ -513,7 +513,7 @@ service Reader drains
 	end 'read'
 end 'Reader'
 
-service Sentinel drains
+service Sentinel has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -652,7 +652,7 @@ function exitedOnItsOwn(child StreamingSubprocess) returns bool
 	return true
 end 'exitedOnItsOwn'
 
-service Waiter drains
+service Waiter has stopPolicy Drain
 	var id as Integer
 
 	static function create() returns Self
@@ -673,7 +673,7 @@ service Waiter drains
 	end 'outlast'
 end 'Waiter'
 
-service Sentinel drains
+service Sentinel has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -753,7 +753,7 @@ let startedWord = 0
 
 let releasedWord = 8
 
-service Reader drains
+service Reader has stopPolicy Drain
 	var id as Integer
 
 	static function create() returns Self
@@ -772,7 +772,7 @@ service Reader drains
 	end 'read'
 end 'Reader'
 
-service Sentinel drains
+service Sentinel has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -784,7 +784,7 @@ service Sentinel drains
 	end 'ping'
 end 'Sentinel'
 
-service Spinner drains
+service Spinner has stopPolicy Drain
 	let flags as SharedSegment
 
 	static function create() returns Self
@@ -801,7 +801,7 @@ service Spinner drains
 	end 'spin'
 end 'Spinner'
 
-service Probe drains
+service Probe has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -881,7 +881,7 @@ end 'textOf'
 
 typealias Integer = int(i64.min to i64.max)
 
-service Sentinel drains
+service Sentinel has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -935,7 +935,7 @@ function textOf(read LineOrEnd) returns String
 		ended gives ""
 	end 'read'
 end 'textOf'
-service Stage drains
+service Stage has stopPolicy Drain
 	var value as Integer
 	static function create() returns Self
 		return Self{value: 0}
@@ -947,7 +947,7 @@ service Stage drains
 		return self.value
 	end 'current'
 end 'Stage'
-service Reader drains
+service Reader has stopPolicy Drain
 	var id as Integer
 	static function create() returns Self
 		return Self{id: 0}
@@ -960,7 +960,7 @@ service Reader drains
 		return line.count()
 	end 'read'
 end 'Reader'
-service Worker drains
+service Worker has stopPolicy Drain
 	var id as Integer
 	static function create() returns Self
 		return Self{id: 0}

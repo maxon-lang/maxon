@@ -106,8 +106,14 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	var method as ast.FuncID
 	if not methodOf(c, p: p, ms: ms, t: state, name: name, node: call, method: method, errs: errs) then return ast.noType
 	if not isMessage(p, ms: ms, method: method) 'notMessage'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errNotAMessage, msg: "'{name}' is not a message of '{nameOfType(p, ms: ms, t: handle)}': a handle reaches the export and public instance methods of '{nameOfType(p, ms: ms, t: state)}' that declare no type parameters of their own, each a message; export it, or call it inside a message", errs: errs)
-		if method != ast.noFunc then callsRefused(c, p: p, ms: ms, call: call, target: method, mark: mark, errs: errs)
+		let refusal = "'{name}' is not a message of '{nameOfType(p, ms: ms, t: handle)}': a handle reaches the export and public instance methods of '{nameOfType(p, ms: ms, t: state)}' that declare no type parameters of their own, each a message; export it, or call it inside a message"
+		// A name the type lacks may be one that a syntax error took from it.
+		if method == ast.noFunc 'lacked'
+			failAtUnlessRefused(c, p: p, ms: ms, t: state, wanted: ast.Wanted.member(name.clone()), node: call, code: diag.errNotAMessage, msg: refusal, errs: errs)
+			return ast.noType
+		end 'lacked'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errNotAMessage, msg: refusal, errs: errs)
+		callsRefused(c, p: p, ms: ms, call: call, target: method, mark: mark, errs: errs)
 		return ast.noType
 	end 'notMessage'
 	// A message of a generic service runs at the instance the handle is of.
@@ -132,6 +138,11 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
 	let awaited = ast.substituteType(ms.types, reads: p.types, t: ast.awaitErrorOf(entry), params: ast.cloneTypeArgs(entry.generics), args: info.typeArgs)
 	let args = info.typeArgs.clone()
+	// What an await of this reply fails with is not known, so the body that sends goes no further on it.
+	if kept and ast.awaitUnsettled(ms.types, reads: p.types, f: entry, nt: state) 'unsettled'
+		diag.pushConsequence(errs, code: diag.errUnknownType, message: "what the await of '{name}' fails with is unknown: a clause was refused where it is declared", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: call))
+		return ast.noType
+	end 'unsettled'
 	c.typing.calls.insert(call as Count, value: info)
 	// The send runs the instances of its type's generic policies, and of a generic service's finish, which are found where the
 	// send is (ir.noteServiceRuns).
@@ -634,7 +645,7 @@ function refuseSpawnOfType(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		failAt(c, p: p, ms: ms, node: e, code: diag.errSpawnTarget, msg: "`spawn` starts a `service`, and '{name}' is no service: spawn a type declared `service` through its static factory", errs: errs)
 		return
 	end 'notDeclared'
-	let msg = "`spawn` starts a `service`, and '{name}' is declared with `{typeKeyword}`: declare it `{ast.serviceHeaderText(entry.name, discards: false)}`, or `{ast.serviceHeaderText(entry.name, discards: true)}` to drop what waits at a stop"
+	let msg = "`spawn` starts a `service`, and '{name}' is declared with `{typeKeyword}`: declare it `{ast.serviceHeaderText(entry.name, policy: ast.headerPolicySpelling(p, tt: ms.types, reads: p.types, t: state, policy: ast.drainStopPolicy))}`, or `{ast.serviceHeaderText(entry.name, policy: ast.headerPolicySpelling(p, tt: ms.types, reads: p.types, t: state, policy: ast.discardStopPolicy))}` to drop what waits at a stop"
 	diag.pushFixedError(errs, code: diag.errSpawnTarget, message: msg, module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e), fix: serviceHeaderFix(p, ref: entry.decl.clone()))
 end 'refuseSpawnOfType'
 
@@ -751,7 +762,8 @@ function missingUnrun(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'params'
 	var fix = diag.Fix.none()
 	if endsEach then fix = unrunBodyFix(ms.tree(), method: declOfMethod(td, node: entry.declNode()), service: td.name, calls: endings.calls, sole: endings.sole)
-	let msg = ast.missingUnrunText(stateName, kind: entry.name, linear: ast.linearText(p, ms: ms, param: linear), other: ast.unnamedRemedy(lostOf))
+	let drain = ast.headerPolicySpelling(p, tt: ms.types, reads: p.types, t: state, policy: ast.drainStopPolicy)
+	let msg = ast.missingUnrunText(stateName, kind: entry.name, linear: ast.linearText(p, ms: ms, param: linear), drain: drain, other: ast.unnamedRemedy(lostOf))
 	checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: entry.declNode()), code: diag.errMissingUnrun, msg: msg, fix: fix, errs: errs)
 end 'missingUnrun'
 
@@ -818,7 +830,7 @@ end 'stateOwnersUnended'
 
 // stateHeaderText is the header that declares the service whose state is state, named stateName, Ends, as a message writes it.
 function stateHeaderText(p ast.Project, mutates ms ast.ModuleState, consumes stateName String, state ast.TypeID) returns String
-	return ast.serviceHeaderText(writableName(p, ms: ms, name: stateName, t: state), discards: ast.declaredDiscards(ms.types, reads: p.types, nt: state), conformances: " implements Ends")
+	return ast.declaredServiceHeader(p, tt: ms.types, reads: p.types, t: state, name: writableName(p, ms: ms, name: stateName, t: state), conformances: " implements Ends")
 end 'stateHeaderText'
 
 // endsAtDecl is E3956 at the declaration of the state type, with its fix.

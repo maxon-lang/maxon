@@ -1824,7 +1824,7 @@ function toHex(bytes ByteArray) returns String
 	return text
 end 'toHex'
 
-service Drawer drains
+service Drawer has stopPolicy Drain
 	var made as Tally
 
 	static function create() returns Self

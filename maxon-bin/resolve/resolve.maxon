@@ -391,7 +391,7 @@ end 'layerLookup'
 // captures a name of the program, which the module then writes qualified. That is asked only of a name the library has, so a
 // program pays for it only where it names the library.
 function libraryLookup(r Resolver, p ast.Project, name String) returns LookupResult
-	if p.moduleAt(ast.modIndex(r.modID)).tier.isLibrary then return LookupResult.miss()
+	if p.moduleAt(ast.modIndex(r.modID)).tier.isLibrary or not findsLibrary(r, p: p) then return LookupResult.miss()
 	let seen = layerLookup(r, p: p, declarers: p.names().libraryDeclarers(name), name: name)
 	if seen.found then return seen
 	match consumes ast.libraryHider(p, name: name, from: r.modID) 'hidden'
@@ -399,6 +399,13 @@ function libraryLookup(r Resolver, p ast.Project, name String) returns LookupRes
 		none then return LookupResult.miss()
 	end 'hidden'
 end 'libraryLookup'
+
+// findsLibrary is whether the resolver's module may find a declaration of the standard library, for a name it writes or one
+// the compiler reads for it. The runtime's own source finds none, whatever program it is compiled into, so that it means in a
+// test of the runtime what it means alone.
+function findsLibrary(r Resolver, p ast.Project) returns bool
+	return not p.moduleAt(ast.modIndex(r.modID)).tier.isRuntimeSource()
+end 'findsLibrary'
 
 // hiddenLibraryDecl is the lookup of the name of ref, a declaration of the library the module cannot see, where the program
 // declares it nowhere the module sees. A module of the program that declares the name without reaching this module is the one
@@ -750,8 +757,34 @@ end 'noteValueSendError'
 function isShadowedType(mutates r Resolver, p ast.Project, name String) returns bool
 	if r.typeParams.has(name) then return true
 	let found = bareLookup(r, p: p, name: name)
-	return not found.found or found.decl.module != diag.stdlibID
+	if found.found then return not isLibraryDecl(p, ref: found.decl)
+	// A miss that nothing of the program's explains is of a module of the library that the project has not loaded yet.
+	return found.hider.isSome() or programDeclares(r, p: p, name: name)
 end 'isShadowedType'
+
+function isLibraryDecl(p ast.Project, ref ast.DeclRef) returns bool
+	return ref.module == diag.stdlibID or ast.isLibraryModule(p, modID: ref.module)
+end 'isLibraryDecl'
+
+// noteHiddenPolicyNames records the policy names that do not mean the library's at the header of td, where the scope is that
+// of its clause: what a diagnostic and a fix that write one there qualify. No fix edits the library.
+function noteHiddenPolicyNames(mutates r Resolver, p ast.Project, td ast.TypeDecl)
+	if p.moduleAt(ast.modIndex(r.modID)).tier.isLibrary then return
+	var hidden = ast.StringList.create(0)
+	for name in ast.headerPolicyNames() 'policies'
+		if isShadowedType(r, p: p, name: name) then hidden.push(name.clone())
+	end 'policies'
+	if hidden.count() > 0 then r.res.hiddenPolicyNames.insert(td.id as Count, value: hidden)
+end 'noteHiddenPolicyNames'
+
+// hiddenTypeAdvice is what the refusal of name, which ref declares and is no type, adds where the library has a type of the
+// name that ref hides.
+function hiddenTypeAdvice(r Resolver, p ast.Project, ref ast.DeclRef, name String) returns String
+	if isLibraryDecl(p, ref: ref) then return ""
+	let library = compilerLookup(r, p: p, name: name)
+	if not library.found or not isRefType(p, ref: library.decl) then return ""
+	return ": {ast.ownNameAdvice(name, write: "{ast.stdlibQualifier}.{name}")}"
+end 'hiddenTypeAdvice'
 
 // isShadowedHead is whether `name.member` would not read name as the library type: beside a local or a field of that name,
 // where isShadowedType, or where the head of the chain is read as a module's name.
@@ -825,7 +858,7 @@ end 'resolveUnqualDeclType'
 
 function checkTypeKindAndBind(mutates r Resolver, p ast.Project, tr ast.NodeID, consumes ref ast.DeclRef, tName String, off diag.U32, mutates errs diag.ErrorList)
 	if not isRefType(p, ref: ref) 'notTy'
-		refuseName(r, node: tr, error: refusal(r, off: off, code: diag.errUnknownType, msg: "'{tName}' is not a type"), reaches: Option.none, errs: errs)
+		refuseName(r, node: tr, error: refusal(r, off: off, code: diag.errUnknownType, msg: "'{tName}' is not a type{hiddenTypeAdvice(r, p: p, ref: ref, name: tName)}"), reaches: Option.none, errs: errs)
 		return
 	end 'notTy'
 	r.res.bindDecl(tr, d: ref)
@@ -1144,7 +1177,7 @@ end 'resolveMatchCore'
 // with the same name does not shadow it, since the program wrote no name. what is the expression, for the messages.
 function resolveLibraryType(mutates r Resolver, p ast.Project, id ast.NodeID, module String, name String, what String, mutates errs diag.ErrorList)
 	let off = r.tree.startOf(id)
-	if not p.library.isSome() 'none'
+	if not p.library.isSome() or not findsLibrary(r, p: p) 'none'
 		refuseName(r, node: id, error: refusal(r, off: off, code: diag.errExpressionError, msg: "{what} makes the standard library's '{name}', and this compile has no library: build the value with code"), reaches: Option.none, errs: errs)
 		return
 	end 'none'
@@ -1702,6 +1735,7 @@ function resolveTypeDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 	resolveConforms(r, p: p, s: s, conforms: td.conforms, errs: errs)
 	// A stop policy is read as a message's backlog policy is (resolveFuncDecl).
 	resolveResultType(r, p: p, tr: td.policy, errs: errs)
+	noteHiddenPolicyNames(r, p: p, td: td)
 	var fNames = BoolStrMap.new()
 	for i in 0 upto td.fields.count() 'flds'
 		fNames.insert(td.fields.get(i).name.clone(), value: true)
@@ -1796,10 +1830,10 @@ end 'resolveFieldlessBody'
 // resolveEnumKeys records the declarations of the library's core module that a payload-free enum is a key by (ast.KeyNames),
 // which the declare stage gives it, as maxon makes every such enum Hashable and Equatable. Naming them makes the module
 // depend on the core, as a written name would. A compile with no library, or a core that does not declare them all, gives
-// none, and so does the library's helper module, which the core depends on.
+// none, and so do the library's helper module, which the core depends on, and the runtime's own source (findsLibrary).
 function resolveEnumKeys(mutates r Resolver, p ast.Project, ed ast.EnumDecl)
 	let core = ast.libraryModuleNamed(p, name: ast.libraryCoreModule)
-	if not core.isSome() then return
+	if not core.isSome() or not findsLibrary(r, p: p) then return
 	let helpers = ast.libraryModuleNamed(p, name: ast.libraryHelpersModule)
 	if helpers.isSome() and r.modID == helpers.unwrap() then return
 	let coreModule = core.unwrap()

@@ -1072,7 +1072,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1174,7 +1174,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1314,7 +1314,7 @@ typealias HeldB = B with A
 
 typealias TextNest = Nest with String
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1448,7 +1448,7 @@ typealias HeldJ = J with Plain0
 
 typealias TextFoo = Foo with String
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1557,7 +1557,7 @@ typealias HeldA = A with A
 
 typealias TextP = P with String
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1674,7 +1674,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1765,7 +1765,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1880,7 +1880,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self
@@ -1994,7 +1994,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Door drains
+service Door has stopPolicy Drain
 	var seen as Tally
 
 	static function create() returns Self

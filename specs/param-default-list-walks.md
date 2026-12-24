@@ -320,7 +320,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Small = int(0 to 5)
 
-service Meter drains
+service Meter has stopPolicy Drain
 	var n as Integer
 
 	static function create() returns Self
@@ -465,7 +465,7 @@ while the handler counts two.
 ```maxon
 typealias Cells = Array with Integer
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -504,7 +504,7 @@ The same message with a handler that only reads `p`.
 ```maxon
 typealias Cells = Array with Integer
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self
@@ -557,7 +557,7 @@ end 'Tag'
 
 typealias Cells = Array with Integer
 
-service Store drains
+service Store has stopPolicy Drain
 	var seen as Integer
 
 	static function create() returns Self

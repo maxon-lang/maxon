@@ -102,7 +102,7 @@ records its completion order into a service (`order = order * 10 + tag`, one mes
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Order drains
+service Order has stopPolicy Drain
 	var value as Integer
 
 	static function create() returns Self
@@ -167,7 +167,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Millis = int(0 to u64.max)
 
-service Order drains
+service Order has stopPolicy Drain
 	var value as Integer
 
 	static function create() returns Self

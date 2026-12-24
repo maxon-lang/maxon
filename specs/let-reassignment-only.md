@@ -673,7 +673,7 @@ type Cfg
 	end 'create'
 end 'Cfg'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	var total as Count
 
 	static function create() returns Self
@@ -755,7 +755,7 @@ type Bag
 	end 'create'
 end 'Bag'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -790,7 +790,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Sink drains
+service Sink has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
