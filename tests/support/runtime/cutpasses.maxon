@@ -52,18 +52,25 @@
 		return boxOver(data, bytes: bytes)
 	end 'countedBox'
 
-	// armCut has the running thread's next access of the cut's page stop it with a signal. The thread runs no scheduler, so nothing
-	// but the signal's code reads the word of its id, which holds the cut.
+	// armCut has the running thread's next access of the cut's page stop it with a signal, whose code finds the cut in the word of the
+	// thread's argument, which the thread has read by then. The first cut of a thread claims its preemption signal for good, before the
+	// signal's code is the test's: one that the monitor sent would open the page ahead of the pass.
 	export function armCut(cut Count)
 		let context = __Raw.threadContext()
-		__Raw.storeWord(context, offset: contextThreadOffset, value: cut)
-		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("cutSignal"))
+		let code = __Raw.codeAddress("cutSignal")
+		if __Raw.loadWord(context, offset: contextSignalCodeOffset) != code 'first'
+			while not claimPreemptSignal(context) 'answered'
+				__Raw.spinPause()
+			end 'answered'
+		end 'first'
+		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: cut)
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: code)
 		if not setAction(cutFault, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags) then panic("the fault's action was not set")
 		if failed(guardPage(__Raw.loadWord(cut, offset: cutPageOffset), bytes: cutPageBytes)) then panic("the cut's page was not closed")
 	end 'armCut'
 
 	function cutSignal(signalContext Count)
-		let cut = __Raw.loadWord(__Raw.threadContext(), offset: contextThreadOffset)
+		let cut = __Raw.loadWord(__Raw.threadContext(), offset: contextTestArgumentOffset)
 		if failed(openCutPage(__Raw.loadWord(cut, offset: cutPageOffset))) then panic("the cut's page was not opened")
 		countUp(cut, offset: cutSignalsOffset, by: 1)
 		countUp(cut, offset: cutHeldOffset, by: secretsHeld(cut))
