@@ -1,0 +1,185 @@
+// An integer written where a payload of a generic case is a float is the double of its value, as where a float is declared by
+// name: in an Option held in no box and in one of an Option, in a case with a box, by the case's name, in a message, in an error
+// that is thrown, in a constant laid out before the program runs and in a default. A number alone, a let of one, a negative one
+// and a sum are such integers.
+//> placed 1.0
+//> negative -3.0
+//> let 6.0
+//> constant 9.0
+//> sum 3.0
+//> chosen 5.0
+//> whole 9007199254740992.0
+//> returned 7.0
+//> assigned 8.0
+//> branch 2.0
+//> named 4.0
+//> cast 5.0
+//> laid out 5.0
+//> laid out -6.0
+//> default 3.0
+//> field 2.0
+//> element 1.0
+//> element 0.5
+//> part 2.0
+//> nested 3.0
+//> both 1.0 0.5
+//> both 0.5 1.0
+//> by name 1.0 0.5
+//> named both 1.0 2.0
+//> message 1.0 0.5
+//> thrown 5.0
+//> sum of payloads 3.5
+// unsupported-targets: wasm32-wasi
+typealias Price = float(-100.0 to 100.0)
+
+typealias Amount = int(0 to 100)
+
+typealias Held = Option with Price
+
+typealias Whole = Option with FullRangeFloat
+
+typealias Outer = Option with Held
+
+typealias Helds = Array with Held
+
+typealias Part = (Held, String)
+
+let limit = 9
+
+let laidOut = Option.some(5) as Held
+
+let negative = Held.some(-6)
+
+union Two uses T
+	both(a T, b T)
+	other
+end 'Two'
+
+typealias Prices = Two with Price
+
+union Failure uses T implements Error
+	at(v T)
+	unknown
+end 'Failure'
+
+typealias PriceFailure = Failure with Price
+
+service Crate uses T where T implements sendable and Droppable
+	var kept as T
+
+	export static function create(consumes first T) returns Self
+		return Self{kept: first}
+	end 'create'
+
+	export function both(mutates self, consumes a T, consumes b T)
+		self.kept = a
+		self.kept = b
+	end 'both'
+end 'Crate'
+
+type Shelf
+	export var held = Option.some(2) as Held
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Shelf'
+
+function half() returns Price
+	return 0.5
+end 'half'
+
+function isLong(text String) returns bool
+	return text.count() > 3
+end 'isLong'
+
+function show(name String, held Held)
+	match held 'held'
+		some(v) then print("{name} {v}\n")
+		none then print("{name} none\n")
+	end 'held'
+end 'show'
+
+function showWhole(held Whole)
+	match held 'held'
+		some(v) then print("whole {v}\n")
+		none then print("whole none\n")
+	end 'held'
+end 'showWhole'
+
+function showTwo(name String, two Prices)
+	match two 'two'
+		both(a, b) then print("{name} {a} {b}\n")
+		other then print("{name} other\n")
+	end 'two'
+end 'showTwo'
+
+function showPart(part Part)
+	show("part", held: part.0)
+end 'showPart'
+
+function given() returns Held
+	return Option.some(7)
+end 'given'
+
+function orDefault(held Held = Option.some(3))
+	show("default", held: held)
+end 'orDefault'
+
+function fails() throws PriceFailure
+	throw Failure.at(5) as PriceFailure
+end 'fails'
+
+function total(held Held) returns FullRangeFloat
+	return match held 'held'
+		some(v) gives v + 0.5
+		none gives 0.0
+	end 'held'
+end 'total'
+
+function main() returns ExitCode
+	let six = 6
+	show("placed", held: Option.some(1))
+	show("negative", held: Option.some(-3))
+	show("let", held: Option.some(six))
+	show("constant", held: Option.some(limit))
+	show("sum", held: Option.some(2 + 1))
+	show("chosen", held: Option.some(5 if isLong("long") else 5))
+	showWhole(Option.some(9007199254740993))
+	show("returned", held: given())
+	var held = Option.some(half())
+	held = Option.some(8)
+	show("assigned", held: held)
+	show("branch", held: Option.some(1) if isLong("no") else Option.some(2))
+	show("named", held: Held.fromName("some", value: 4))
+	let cast = Option.some(5) as Held
+	show("cast", held: cast)
+	show("laid out", held: laidOut)
+	show("laid out", held: negative)
+	orDefault()
+	show("field", held: Shelf.create().held)
+	for each in Helds from [Option.some(1), Option.some(half())] 'each'
+		show("element", held: each)
+	end 'each'
+	showPart((Option.some(2), "s"))
+	match Outer.some(Option.some(3)) 'outer'
+		some(inner) then show("nested", held: inner)
+		none then print("none\n")
+	end 'outer'
+	showTwo("both", two: Two.both(1, b: half()))
+	showTwo("both", two: Two.both(half(), b: 1))
+	showTwo("by name", two: Two.fromName("both", a: 1, b: half()))
+	showTwo("named both", two: Prices.both(1, b: 2))
+	match Crate.Message.both(1, b: half()) 'message'
+		both(a, b) then print("message {a} {b}\n")
+		default panic("another message")
+	end 'message'
+	try fails() otherwise (e) 'failed'
+		match e 'e'
+			at(v) then print("thrown {v}\n")
+			unknown then print("unknown\n")
+		end 'e'
+	end 'failed'
+	print("sum of payloads {total(Option.some(3))}\n")
+	return 0
+end 'main'

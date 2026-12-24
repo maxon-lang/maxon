@@ -531,6 +531,9 @@ release's version as its heading when the release is cut.
 - `maxon lint --fix` and `maxon fix` deleted statements that do something: a discarded call in a generic function whose
   method has an effect only at a type that another module gives, an unread value whose `try` leaves the function or the loop
   (`let a = try n / z otherwise return 5`), and one that reads a `lazy` parameter. They keep them now.
+- An integer written as a payload of a generic case that is a float there held another number: `Option.some(1)` as an
+  `Option with Price`, and `Two.both(1, b: price())`, a message of a generic service and a thrown case alike, read as
+  `5e-324` where it is `1.0`. A named instance, `Prices.some(1)`, was right. A program needs no change.
 - `_ = "{x}"` and `_ = a == b` were `E3067`, which says that they do nothing, though they run a method of the program.
 - `Array.sortUnstable` and `Array.sortUnstableBy` left an array of more than 32 elements out of order where values repeat.
   `sort` and `sortBy` were right.

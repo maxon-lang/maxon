@@ -1,0 +1,359 @@
+// The integers that a program writes where a float is declared, which each program's `doubles` runs: at every door through which
+// a number reaches a place of a declared type, the double of the integer has to come out. A program prints the line that the
+// generator writes from the integer by itself (wantedLine) before the line of the value, since the interpreter runs what the
+// executable is lowered from and gives the same wrong double.
+
+let doublesSeedOffset = 482371 as Count
+
+// doublesDrawn is how many doors a program goes through.
+let doublesDrawn = 4 as Count
+
+// doublesMost is the greatest number that a program writes, which both float types hold.
+let doublesMost = 90 as Count
+
+// DoubleDoor is the place that a number is written for.
+enum DoubleDoor
+	argument
+	lazyArgument
+	parameterDefault
+	genericArgument
+	returned
+	closureReturned
+	assigned
+	field
+	fieldDefault
+	branch
+	fallback
+	element
+	mapped
+	tuplePart
+	constant
+	payload
+	payloadBeside
+	option
+	optionReturned
+	optionNested
+	optionConstant
+	optionElement
+	genericPayload
+	genericPayloadByName
+	thrown
+
+	// readsLocals is whether the number stands in a body, where it may be a local's.
+	function readsLocals() returns bool
+		return match self 'door'
+			parameterDefault or
+			returned or
+			field or
+			fieldDefault or
+			constant or
+			optionReturned or
+			optionConstant or
+			thrown gives false
+			argument or
+			lazyArgument or
+			genericArgument or
+			closureReturned or
+			assigned or
+			branch or
+			fallback or
+			element or
+			mapped or
+			tuplePart or
+			payload or
+			payloadBeside or
+			option or
+			optionNested or
+			optionElement or
+			genericPayload or
+			genericPayloadByName gives true
+		end 'door'
+	end 'readsLocals'
+end 'DoubleDoor'
+
+// DoubleDraw is one door that a program goes through: number names what it declares, float the type of the place, and written
+// the integer as the program writes it.
+type DoubleDraw
+	var number as Count
+	var float as String
+	var written as String
+	var out as StringList
+	var body as StringList
+
+	static function make(number Count, consumes float String, consumes written String) returns Self
+		return Self{number: number, float: float, written: written, out: StringList.create(0), body: StringList.create(0)}
+	end 'make'
+
+	// declare writes a declaration of lines, headed by head, and ended with name.
+	function declare(mutates self, head String, name String, lines StringList)
+		self.out.push(head.clone())
+		for line in lines 'lines'
+			self.out.push("{tabs(1)}{line}")
+		end 'lines'
+		self.out.push("{kwEnd} '{name}'")
+		self.out.push("")
+	end 'declare'
+
+	// passing declares the function that gives its parameter, a float headed by before and ended with after, and prints a call.
+	function passing(mutates self, before String, after String, argument String)
+		let name = "double{self.number}"
+		self.declare("{kwFunction} {name}({before}x {self.float}{after}) {kwReturns} {self.float}", name: name, lines: ["{kwReturn} x"])
+		self.body.push(printed("{name}({argument})"))
+	end 'passing'
+
+	// shown prints, at the depth of blocks, the payload that arm binds of the union value.
+	function shown(mutates self, value String, arm String, depth Count = 0)
+		let label = "double{self.number}"
+		self.body.push("{tabs(depth)}{kwMatch} {value} '{label}'")
+		self.body.push("{tabs(table.successor(depth))}{arm} {kwThen} {printed("x")}")
+		self.body.push("{tabs(table.successor(depth))}neither {kwThen} {printedText("neither")}")
+		self.body.push("{tabs(depth)}{kwEnd} '{label}'")
+	end 'shown'
+
+	// holder declares an Option of the float, which it names.
+	function holder(mutates self) returns String
+		let name = "DoubleHeld{self.number}"
+		self.out.push("{kwTypealias} {name} = Option {kwWith} {self.float}")
+		self.out.push("")
+		return name
+	end 'holder'
+
+	// shower declares the function that prints an Option of the float, which it names.
+	function shower(mutates self) returns String
+		let held = self.holder()
+		let name = "showDouble{self.number}"
+		self.declare("{kwFunction} {name}(o {held})", name: name, lines: ["{kwMatch} o 'o'", "{tabs(1)}some(x) {kwThen} {printed("x")}", "{tabs(1)}none {kwThen} {printedText("none")}", "{kwEnd} 'o'"])
+		return name
+	end 'shower'
+
+	// pair declares a generic union with a case of two payloads, which it names.
+	function pair(mutates self, implementing String) returns String
+		let name = "DoublePair{self.number}"
+		self.declare("{kwUnion} {name} {kwUses} T{implementing}", name: name, lines: ["both(x T, y T)", "neither"])
+		return name
+	end 'pair'
+
+	// record declares a record of one float field, which its make gives value or, where that is empty, its default.
+	function record(mutates self, field String, value String)
+		let name = "DoubleRecord{self.number}"
+		self.declare("{kwType} {name}", name: name, lines: ["{kwExport} {kwVar} {field}", "", "{kwStatic} {kwFunction} make() {kwReturns} Self", "{tabs(1)}{kwReturn} Self{braced(value)}", "{kwEnd} 'make'"])
+		self.body.push(printed("{name}.make().x"))
+	end 'record'
+
+	// spelled binds the value of a literal as the collection or tuple type whose text is of, and gives the name.
+	function spelled(mutates self, of String, literal String) returns String
+		self.out.push("{kwTypealias} DoubleList{self.number} = {of}")
+		self.out.push("")
+		self.body.push("{kwLet} double{self.number} = {literal} {kwAs} DoubleList{self.number}")
+		return "double{self.number}"
+	end 'spelled'
+
+	// The functions below each write one door of DoubleDoor, for the number whose text is v, and go through it (go).
+	function returns(mutates self, v String)
+		let n = self.number
+		self.declare("{kwFunction} double{n}() {kwReturns} {self.float}", name: "double{n}", lines: ["{kwReturn} {v}"])
+		self.body.push(printed("double{n}()"))
+	end 'returns'
+
+	function closureReturns(mutates self, v String)
+		let n = self.number
+		self.out.push("{kwTypealias} DoubleMaking{n} = {kwFunction}() {kwReturns} {self.float}")
+		self.out.push("")
+		self.declare("{kwFunction} double{n}(f DoubleMaking{n}) {kwReturns} {self.float}", name: "double{n}", lines: ["{kwReturn} f()"])
+		self.body.push(printed("double{n}({kwFunction}() {kwGives} {v})"))
+	end 'closureReturns'
+
+	function assigns(mutates self, v String)
+		let n = self.number
+		self.body.push("{kwVar} double{n} = doubleHalf() {kwAs} {self.float}")
+		self.body.push("double{n} = {v}")
+		self.body.push(printed("double{n}"))
+	end 'assigns'
+
+	function fallsBack(mutates self, v String)
+		let name = "doubleRefused{self.number}"
+		self.declare("{kwFunction} {name}() {kwReturns} {self.float} {kwThrows} DoubleRefusal", name: name, lines: ["{kwIf} doubleHalf() < 1.0 {kwThen} {kwThrow} DoubleRefusal.refused", "{kwReturn} 0.5"])
+		self.passing("", after: "", argument: "{kwTry} {name}() {kwOtherwise} {v}")
+	end 'fallsBack'
+
+	function elements(mutates self, v String)
+		let n = self.number
+		let list = self.spelled("Array {kwWith} {self.float}", literal: "[{v}]")
+		self.body.push("{kwFor} x {kwIn} {list} 'each{n}'")
+		self.body.push("{tabs(1)}{printed("x")}")
+		self.body.push("{kwEnd} 'each{n}'")
+	end 'elements'
+
+	function maps(mutates self, v String)
+		let list = self.spelled("Map {kwWith} (String, {self.float})", literal: "[\"k\": {v}]")
+		self.body.push(printed("{kwTry} {list}.get({quoted("k")}) {kwOtherwise} 0.25"))
+	end 'maps'
+
+	function tuples(mutates self, v String)
+		let pair = self.spelled("({self.float}, String)", literal: "({v}, \"s\")")
+		self.body.push(printed("{pair}.0"))
+	end 'tuples'
+
+	function constants(mutates self, v String)
+		let n = self.number
+		self.out.push("{kwLet} DOUBLE{n} = {v} {kwAs} {self.float}")
+		self.out.push("")
+		self.body.push(printed("DOUBLE{n}"))
+	end 'constants'
+
+	function payloads(mutates self, v String)
+		let n = self.number
+		self.declare("{kwUnion} DoubleCase{n}", name: "DoubleCase{n}", lines: ["one(x {self.float})", "neither"])
+		self.shown("DoubleCase{n}.one({v})", arm: "one(x)")
+	end 'payloads'
+
+	function payloadsBeside(mutates self, v String)
+		let n = self.number
+		self.declare("{kwUnion} DoubleCase{n}", name: "DoubleCase{n}", lines: ["one(s String, x {self.float})", "neither"])
+		self.shown("DoubleCase{n}.one(\"s\", x: {v})", arm: "one(_, x)")
+	end 'payloadsBeside'
+
+	function options(mutates self, v String)
+		let show = self.shower()
+		self.body.push("{show}(Option.some({v}))")
+	end 'options'
+
+	function optionReturns(mutates self, v String)
+		let n = self.number
+		let show = self.shower()
+		self.declare("{kwFunction} double{n}() {kwReturns} DoubleHeld{n}", name: "double{n}", lines: ["{kwReturn} Option.some({v})"])
+		self.body.push("{show}(double{n}())")
+	end 'optionReturns'
+
+	function optionNests(mutates self, v String)
+		let n = self.number
+		let show = self.shower()
+		self.out.push("{kwTypealias} DoubleOuter{n} = Option {kwWith} DoubleHeld{n}")
+		self.out.push("")
+		self.body.push("{kwMatch} DoubleOuter{n}.some(Option.some({v})) 'outer{n}'")
+		self.body.push("{tabs(1)}some(o) {kwThen} {show}(o)")
+		self.body.push("{tabs(1)}none {kwThen} {printedText("none")}")
+		self.body.push("{kwEnd} 'outer{n}'")
+	end 'optionNests'
+
+	function optionConstants(mutates self, v String)
+		let n = self.number
+		let show = self.shower()
+		self.out.push("{kwLet} DOUBLE{n} = Option.some({v}) {kwAs} DoubleHeld{n}")
+		self.out.push("")
+		self.body.push("{show}(DOUBLE{n})")
+	end 'optionConstants'
+
+	function optionElements(mutates self, v String)
+		let n = self.number
+		let show = self.shower()
+		self.out.push("{kwTypealias} DoubleHelds{n} = Array {kwWith} DoubleHeld{n}")
+		self.out.push("")
+		self.body.push("{kwFor} o {kwIn} DoubleHelds{n} {kwFrom} [Option.some({v})] 'each{n}'")
+		self.body.push("{tabs(1)}{show}(o)")
+		self.body.push("{kwEnd} 'each{n}'")
+	end 'optionElements'
+
+	function genericPayloads(mutates self, v String)
+		let pair = self.pair("")
+		self.shown("{pair}.both({v}, y: doubleHalf() {kwAs} {self.float})", arm: "both(x, _)")
+	end 'genericPayloads'
+
+	function genericPayloadsByName(mutates self, v String)
+		let pair = self.pair("")
+		self.shown("{pair}.fromName(\"both\", x: {v}, y: doubleHalf() {kwAs} {self.float})", arm: "both(x, _)")
+	end 'genericPayloadsByName'
+
+	function throwsPayload(mutates self, v String)
+		let n = self.number
+		let pair = self.pair(" {kwImplements} Error")
+		self.out.push("{kwTypealias} DoubleError{n} = {pair} {kwWith} {self.float}")
+		self.out.push("")
+		self.declare("{kwFunction} double{n}() {kwThrows} DoubleError{n}", name: "double{n}", lines: ["{kwThrow} {pair}.both({v}, y: doubleHalf() {kwAs} {self.float})"])
+		self.body.push("{kwTry} double{n}() {kwOtherwise} (e) 'thrown{n}'")
+		self.shown("e", arm: "both(x, _)", depth: 1)
+		self.body.push("{kwEnd} 'thrown{n}'")
+	end 'throwsPayload'
+
+	// go writes the draw at door, and prints the number that comes out of it.
+	function go(mutates self, door DoubleDoor)
+		let v = self.written.clone()
+		let half = "doubleHalf() {kwAs} {self.float}"
+		match door 'door'
+			argument then self.passing("", after: "", argument: v)
+			lazyArgument then self.passing("{kwLazy} ", after: "", argument: v)
+			parameterDefault then self.passing("", after: " = {v}", argument: "")
+			genericArgument then self.passing("", after: "", argument: "doubleFirst({v}, b: {half})")
+			returned then self.returns(v)
+			closureReturned then self.closureReturns(v)
+			assigned then self.assigns(v)
+			field then self.record("x {kwAs} {self.float}", value: "x: {v}")
+			fieldDefault then self.record("x = {v} {kwAs} {self.float}", value: "")
+			branch then self.passing("", after: "", argument: "{v} {kwIf} doubleHalf() < 1.0 {kwElse} {half}")
+			fallback then self.fallsBack(v)
+			element then self.elements(v)
+			mapped then self.maps(v)
+			tuplePart then self.tuples(v)
+			constant then self.constants(v)
+			payload then self.payloads(v)
+			payloadBeside then self.payloadsBeside(v)
+			option then self.options(v)
+			optionReturned then self.optionReturns(v)
+			optionNested then self.optionNests(v)
+			optionConstant then self.optionConstants(v)
+			optionElement then self.optionElements(v)
+			genericPayload then self.genericPayloads(v)
+			genericPayloadByName then self.genericPayloadsByName(v)
+			thrown then self.throwsPayload(v)
+		end 'door'
+	end 'go'
+end 'DoubleDraw'
+
+// drawnDouble draws an integer and how the program writes it, and is the door's draw. wanted is the text of its double.
+function drawnDouble(mutates rng Rand, number Count, door DoubleDoor, sets wanted String) returns DoubleDraw
+	let size = rng.atLeast(1, extra: doublesMost)
+	let isNegative = rng.chance(quarterTheTime)
+	let plain = "-{size}" if isNegative else "{size}"
+	wanted = "{plain}.0"
+	let form = rng.pick(4)
+	let named = form == 1 and door.readsLocals()
+	var written = plain.clone()
+	if named then written = "number{number}"
+	if form == 2 then written = "({plain})"
+	if form == 3 then written = "(-1 - {table.predecessor(size)})" if isNegative else "(1 + {table.predecessor(size)})"
+	var drawn = DoubleDraw.make(number, float: chosen(rng, from: ["DoubleNear", "DoubleWide"]), written: written)
+	if named then drawn.body.push("{kwLet} number{number} = {plain}")
+	return drawn
+end 'drawnDouble'
+
+// doubleDeclarations are what the doors share.
+function doubleDeclarations() returns StringList
+	var out = ["{kwTypealias} DoubleNear = float(-100.0 {kwTo} 100.0)", "", "{kwTypealias} DoubleWide = float(f64.min {kwTo} f64.max)", ""]
+	out.append(["{kwEnum} DoubleRefusal {kwImplements} Error", "{tabs(1)}refused", "{kwEnd} 'DoubleRefusal'", ""])
+	out.append(["{kwFunction} doubleHalf() {kwReturns} DoubleNear", "{tabs(1)}{kwReturn} 0.5", "{kwEnd} 'doubleHalf'", ""])
+	out.append(["{kwFunction} doubleFirst({kwConsumes} a T, {kwConsumes} b T) {kwUses} T {kwReturns} T {kwWhere} T {kwImplements} Droppable", "{tabs(1)}{kwReturn} a", "{kwEnd} 'doubleFirst'", ""])
+	return out
+end 'doubleDeclarations'
+
+// doublesLines are the declarations of the doors that the seed's program goes through and of `doubles`, which goes.
+function doublesLines(seed Count) returns StringList
+	var rng = Rand.new((seed mod maxWord) + doublesSeedOffset)
+	var out = doubleDeclarations()
+	var body = StringList.create(0)
+	for number in 0 upto doublesDrawn 'doors'
+		let door = chosen(rng, from: DoubleDoor.allCases)
+		var wanted as String
+		var drawn = drawnDouble(rng, number: number, door: door, wanted: wanted)
+		drawn.go(door)
+		out.append(drawn.out)
+		body.push(printedText("{wantedLine}{wanted}"))
+		body.append(drawn.body)
+	end 'doors'
+	out.push("{kwFunction} doubles()")
+	for line in body 'body'
+		out.push("{tabs(1)}{line}")
+	end 'body'
+	out.push("{kwEnd} 'doubles'")
+	out.push("")
+	return out
+end 'doublesLines'
