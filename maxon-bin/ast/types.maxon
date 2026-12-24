@@ -4922,28 +4922,42 @@ export function returnedForm(tree Tree, typing Typing, e NodeID) returns Returne
 	return ReturnedForm.conditional if k == NodeKind.condExpr else ReturnedForm.matched(matchExprMatch(tree, id: e))
 end 'returnedForm'
 
+// ReturnedValue is a value that a return may give, and the node whose type it is returned as: its own, or the outermost cast
+// that re-brands a conditional or a match it is a branch of.
+export type ReturnedValue
+	export let value as NodeID
+	export let typed as NodeID
+
+	static function make(value NodeID, typed NodeID) returns Self
+		return Self{value: value, typed: typed}
+	end 'make'
+end 'ReturnedValue'
+
+export typealias ReturnedValues = Array with ReturnedValue
+
 // returnedValues are the values that a return of the operand e may give, in the order of the source: e itself, or those
 // of each branch it distributes over. One that never comes is none.
-export function returnedValues(tree Tree, typing Typing, e NodeID) returns NodeIDList
-	var out = NodeIDList.create(0)
-	addReturnedValues(tree, typing: typing, e: e, out: out)
+export function returnedValues(tree Tree, typing Typing, e NodeID) returns ReturnedValues
+	var out = ReturnedValues.create(0)
+	addReturnedValues(tree, typing: typing, e: e, rebrand: 0 as NodeID, out: out)
 	return out
 end 'returnedValues'
 
-function addReturnedValues(tree Tree, typing Typing, e NodeID, mutates out NodeIDList)
+// rebrand is the outermost cast that re-brands what e is a branch of, and 0 where none does.
+function addReturnedValues(tree Tree, typing Typing, e NodeID, rebrand NodeID, mutates out ReturnedValues)
 	match returnedForm(tree, typing: typing, e: e) 'form'
-		value then out.push(e)
+		value then out.push(ReturnedValue.make(e, typed: e if rebrand == 0 else rebrand))
 		never then break
 		conditional or
-		matched then addBranchesReturned(tree, typing: typing, e: e, out: out)
-		tried(inner) then addReturnedValues(tree, typing: typing, e: inner, out: out)
-		rebranded(inner) then addReturnedValues(tree, typing: typing, e: inner, out: out)
+		matched then addBranchesReturned(tree, typing: typing, e: e, rebrand: rebrand, out: out)
+		tried(inner) then addReturnedValues(tree, typing: typing, e: inner, rebrand: rebrand, out: out)
+		rebranded(inner) then addReturnedValues(tree, typing: typing, e: inner, rebrand: e if rebrand == 0 else rebrand, out: out)
 	end 'form'
 end 'addReturnedValues'
 
-function addBranchesReturned(tree Tree, typing Typing, e NodeID, mutates out NodeIDList)
+function addBranchesReturned(tree Tree, typing Typing, e NodeID, rebrand NodeID, mutates out ReturnedValues)
 	for branch in branchValues(tree, e: e) 'branches'
-		addReturnedValues(tree, typing: typing, e: branch, out: out)
+		addReturnedValues(tree, typing: typing, e: branch, rebrand: rebrand, out: out)
 	end 'branches'
 end 'addBranchesReturned'
 

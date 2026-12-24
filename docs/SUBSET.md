@@ -23,8 +23,8 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   value (`f(x)`, `self.op(x)`, a module-level `let`), and a cast to another function type (`h as Callback`).
 - A cast to a type that is not a number is the value itself, which takes the operand as `let` does (a cast between two brands of one place reads it): to the type the value
   has (a literal is written as the target, `[1, 2] as Ages`), or between two instances of one generic whose type
-  arguments are one type or integer aliases of one name, range and domain (the library's `Byte` and the author's), as
-  maxon retags a container. A cast to another instance is `E3131`, and to any other type that is not the value's `E3009`.
+  arguments are one type or integer aliases of one name, range and domain (the library's `Byte` and the author's), neither of
+  which implements `TableKey` (a key is one declaration), as maxon retags a container. A cast to another instance is `E3131`, and to any other type that is not the value's `E3009`.
   A cast between two tuple types is the exception: it converts each element as `element as T` would (see "Tuples"). No cast copies.
 - `extension` blocks (see "Extensions"): methods, static functions, static lets and conformances added to a type, an enum, a
   union, `Array`, `Map`, `String`, `bool`, `int`, `float` or a built-in record from outside its body.
@@ -888,12 +888,14 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   at any depth or what another such call gives of one, which the checker proves from the body (`check.lendsInSelf`, kept in
   the module's typing), lends that place at its address (`ast.lendsByAddress`, the one function that lowering, the
   interpreter and the tables of interface values ask). What another call gives is decided once every body of the module
-  is typed, in the verify (`check.decideLenders`), as the least set that holds, so the order of the declarations and of
-  the modules changes nothing: methods that lend only through one another lend by no address, and neither does one that
-  lends through itself on any path, whatever else it returns. A method with an error in it is taken to lend, so that no
+  is typed, in the verify (`check.decideLenders`), as the greatest set that holds, so the order of the declarations and of
+  the modules changes nothing: a call that goes round a cycle of methods gives a place that another of their returns gives,
+  so it decides nothing. Every method of a cycle lends by address where the other returns of its methods do; methods that
+  lend only through one another lend nothing. A method with an error in it is taken to lend, so that no
   write through it is refused for that error alone. Each such place must also be of the declared result's type, held
   alike and with the same range, as a `mutates` argument is (`check.writableAs`: a typealias is its own type, and two
-  function types of one shape are one place). A method that returns a place of another type, an int field as a float, a
+  function types of one shape are one place), or be re-branded as it by a cast (`ast.rebrandsPlace`); a cast of a number
+  or of a function is a value. A method that returns a place of another type, an int field as a float, a
   packed byte as a wider int, a range or a subtype as another alias, lends the value that the return converts, read-only:
   writing through it is `E2013`. A method that reaches a place through a `let` field on any `return` lends what it returns
   only to be read, on whatever receiver: a change through it is `E2013`. Called on a receiver the caller may change (a
@@ -1204,7 +1206,8 @@ layout and one compiled body, under two brands, and a value of one does not reac
 argument, a store, a struct literal's field and a payload; `E2028` at a conditional, `E3005` at a match's arms and `E3059` at
 an `otherwise`) until `xs as Ys` re-brands it, which costs nothing and which `fix` writes. A re-brand (a cast that retags,
 `Typing.rebrands`, `ast.rebrandsPlace`) is its operand's place under the other brand: it lends the place wherever the operand
-would be lent (a `let` or `mutates` parameter, a receiver, a call that lends a borrowed result) and moves it only where the
+would be lent (a `let` or `mutates` parameter, a receiver, a call that lends a borrowed result, the `return` of a method
+that lends one, whichever way it takes `self`) and moves it only where the
 operand would move, so `String.from(u as ByteArray)` reads a borrowed `u`, and exclusivity (`E3186`) and moves (`E3102`) see
 through it. Every module's typealias and the
 library's are brands alike, whatever their visibility. A brand is compared only where the two typealiases name one instance.

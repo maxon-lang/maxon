@@ -1,0 +1,136 @@
+// unsupported-targets: wasm32-wasi
+// Pins that the await of an async call of itself is a call of itself: what a method gives by one is a place that its other
+// return gives, and a caller changes it through an await and gives it to a coroutine to change.
+typealias Word = int(0 to 1000000)
+
+typealias Depth = int(0 to 100)
+
+typealias Small = int(0 to 200)
+
+typealias Names = Array with String
+
+typealias Tags = Array with String
+
+typealias Row = (String, Word)
+
+type Leaf
+	export var text as String
+	export var n as Word
+	export var small as Small
+
+	static function make(n Word) returns Self
+		return Self{text: "leaf {n}, long enough to lie on the heap, it is", n: n, small: 3}
+	end 'make'
+end 'Leaf'
+
+type Box
+	export var leaf as Leaf
+	export var names as Names
+	export var row as Row
+
+	static function make() returns Self
+		return Self{leaf: Leaf.make(3), names: ["a {1} long enough to lie on the heap, it is"], row: ("row {1}", 4)}
+	end 'make'
+
+	function leafOf(n Depth) returns borrowed Leaf
+		Scheduler.yield()
+		return leaf as Leaf if n == 0 else leafOf(n - 1)
+	end 'leafOf'
+
+	function nOf(n Depth) returns borrowed Word
+		return leaf.n if n == 0 else nOf(n - 1)
+	end 'nOf'
+
+	function smallOf(n Depth) returns borrowed Small
+		return (leaf as Leaf).small if n == 0 else smallOf(n - 1)
+	end 'smallOf'
+
+	function rowOf(n Depth) returns borrowed Row
+		Scheduler.yield()
+		return row as Row if n == 0 else rowOf(n - 1) as Row
+	end 'rowOf'
+
+	function viaAwait(n Depth) returns borrowed Leaf
+		return leaf if n == 0 else await async viaAwait(n - 1)
+	end 'viaAwait'
+
+	function viaAwaitCast(n Depth) returns borrowed Leaf
+		return leaf if n == 0 else (await async viaAwaitCast(n - 1)) as Leaf
+	end 'viaAwaitCast'
+
+	function rowAwait(n Depth) returns borrowed Row
+		return row if n == 0 else (await async rowAwait(n - 1)) as Row
+	end 'rowAwait'
+
+	function numAwait(n Depth) returns borrowed Word
+		return leaf.n if n == 0 else await async numAwait(n - 1)
+	end 'numAwait'
+
+	function partAwait(n Depth) returns borrowed Word
+		return leaf.n if n == 0 else (await async viaAwait(n - 1)).n
+	end 'partAwait'
+
+	function tags(n Depth) returns borrowed Tags
+		return names as Tags if n == 0 else await async tags(n - 1)
+	end 'tags'
+end 'Box'
+
+function bump(mutates n Word)
+	n = n + 1 if n < 1000 else n
+end 'bump'
+
+function slowSet(mutates n Word)
+	Scheduler.yield()
+	n = 777
+end 'slowSet'
+
+function slowSmall(mutates n Small)
+	Scheduler.yield()
+	n = 77
+end 'slowSmall'
+
+function slowLeaf(mutates l Leaf)
+	Scheduler.yield()
+	l = Leaf.make(600)
+end 'slowLeaf'
+
+function slowRead(l Leaf) returns String
+	Scheduler.yield()
+	return l.text.clone()
+end 'slowRead'
+
+function main() returns ExitCode
+	var b = Box.make()
+	let p = async b.leafOf(3)
+	print("{(await p).n}\n")
+	(await async b.leafOf(3)).n = 50
+	print("{b.leaf.n}\n")
+	(await async b.rowOf(3)).1 = 51
+	print("{b.row.1}\n")
+	b.viaAwait(3).n = 52
+	b.viaAwaitCast(3).text = "viaAwaitCast {b.leaf.n}, long enough to lie on the heap"
+	b.rowAwait(3).0 = "rowAwait {b.leaf.n}, long enough to lie on the heap"
+	bump(b.numAwait(3))
+	bump(b.partAwait(3))
+	b.tags(3).push("t")
+	print("{b.leaf.n} {b.leaf.text} {b.row.0} {b.names.count()}\n")
+	await async slowSet(b.nOf(3))
+	await async slowSmall(b.smallOf(3))
+	print("{b.leaf.n} {b.leaf.small}\n")
+	await async slowSet(b.partAwait(3))
+	await async slowLeaf(b.leafOf(3))
+	print("{b.leaf.n} {b.leaf.text}\n")
+	let r = async slowRead(b.leafOf(2))
+	print("{await r}\n")
+	print("{await async b.nOf(2)} {await async b.smallOf(2)}\n")
+	return 0
+end 'main'
+
+//> 3
+//> 50
+//> 51
+//> 54 viaAwaitCast 52, long enough to lie on the heap rowAwait 52, long enough to lie on the heap 2
+//> 777 77
+//> 600 leaf 600, long enough to lie on the heap, it is
+//> leaf 600, long enough to lie on the heap, it is
+//> 600 3

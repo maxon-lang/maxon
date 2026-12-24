@@ -270,7 +270,7 @@ end 'main'
 | literal → alias | checked at compile time: `256 as Byte` is **E3005** (`Value 256 is outside the range of 'Byte'`) |
 | float → integer | **E3009** `Cannot cast from float to int` — use a rounding function |
 | `bool` ↔ number, `String` → number, struct ↔ anything | **E3009** |
-| one container instance to a different one | **E3131**, unless the elements are same-named declarations of one layout, which re-brands the container |
+| one container instance to a different one | **E3131**, unless the elements are same-named declarations of one layout, neither a table's key (`implements TableKey`), which re-brands the container |
 | a cast of a cast (`x as A as B`, `(x as A) as B`) | **E2079** `a cast cannot take another cast as its operand — cast directly to 'B'` |
 | tuple → tuple of the same number of elements | converts element by element, each element as its own cast would (see [Tuple Casts](/docs/language/composite-types/#tuple-casts)) |
 | tuple → tuple of a different number of elements | **E3009** `a tuple converts only to a tuple with the same number of elements` |

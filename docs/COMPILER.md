@@ -2992,7 +2992,7 @@ other:
 A link name is a type's identity in the program: the link merges by it the code of a type's methods, its tables, its routines
 and its description in the debug info, and a cast out of an interface value tells types apart by it.
 So two types have one link name only where they differ in nothing but the modules of integer typealiases of one name, range and
-domain, since a cast retags an instance over one as an instance over the other (`ast.retags`). An integer type is named by its
+domain, since a cast retags an instance over one as an instance over the other (`ast.retags`), but for the keys of a table. An integer type is named by its
 alias, its range and its domain (a number or a bit pattern) and by no module, while an interface, a float range and a function
 type of a typealias are named by their modules. `ast.linkNameModule` is the module that a type's link name says, where it says
 one: the names are spelled by it, and the module of a conformance is left out of an instance's name only where its type

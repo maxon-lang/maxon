@@ -315,7 +315,7 @@ function checkFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		assumeLender(c, p: p, ms: ms, fid: fid)
 	end 'unproven' else 'proven'
 		match consumes lendsInSelf(c, p: p, ms: ms, f: f, fid: fid) 'lender'
-			some(calls) then c.pendingLenders.push(PendingLender.make(fid, calls: calls))
+			some(values) then c.pendingLenders.push(PendingLender.make(fid, values: values))
 			none then break
 		end 'lender'
 	end 'proven'
@@ -398,63 +398,89 @@ end 'mayLendInSelf'
 // assumeLender takes a method whose body holds an error, or was not read, to lend by address where its signature may, so
 // that no write through what it lends is refused for that error alone.
 function assumeLender(mutates c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID)
-	if mayLendInSelf(p, ms: ms, fid: fid) then c.pendingLenders.push(PendingLender.make(fid, calls: ast.FuncIDList.create(0)))
+	if mayLendInSelf(p, ms: ms, fid: fid) then c.pendingLenders.push(PendingLender.make(fid, values: [ast.FuncIDList.create(0)]))
 end 'assumeLender'
 
 // lendsInSelf is, for f, a method that may lend by address (mayLendInSelf) and at every return gives a place that lies in
-// self and may be written as the declared result (writableAs), the methods that those places are lent through, and none for
-// any other function. Such a place is a field of self at any depth, or what a call gives of such a place where the call
-// lends by address (ast.lendsByAddress), so f lends by address where every one of them does (decideLenders), and then lends
-// with the access its caller has to the receiver, at the place's address. An element of a collection (a byte of a byte array
+// self and may be written as the declared result (writableAs), the methods that each of those places is lent through, and none
+// for any other function. Such a place is a field of self at any depth, or what a call gives of such a place where the call
+// lends by address (ast.lendsByAddress), and a cast that re-brands one is the place (ast.rebrandsPlace). So f lends by address
+// where every one of the methods does (decideLenders), and then lends with the access its caller has to the receiver, at the
+// place's address. An element of a collection (a byte of a byte array
 // and a record held in place have no word of their own), the contents of a frozen value and a place of another type than
 // the result, whose address a reader would read and a writer write as that result, keep lending the value, which a return
 // converts. A conformance changes nothing, wherever it is declared: the method's module cannot see every one, and a table
 // gives the requirement's form itself (ir.witnessTable).
-function lendsInSelf(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID) returns Option with ast.FuncIDList
+function lendsInSelf(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID) returns Option with LentThrough
 	if not mayLendInSelf(p, ms: ms, fid: fid) then return Option.none
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).retTy
-	var lent = 0 as Count
-	var calls = ast.FuncIDList.create(0)
+	var values = LentThrough.create(0)
 	for n in (f.id as Count) upto (f.closer as Count) 'nodes'
 		let id = n as ast.NodeID
 		if ms.tree().kindOf(id) != ast.NodeKind.returnStmt then continue 'nodes'
 		let value = ast.returnStmtValue(ms.tree(), id: id)
 		if value == 0 then return Option.none
 		for given in ast.returnedValues(ms.tree(), typing: c.typing, e: value) 'values'
-			if not placeInSelf(c, p: p, ms: ms, e: given, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, calls: calls) then return Option.none
-			if not writableAs(p, ms: ms, t: ast.nodeType(c.typing, node: given), want: declared, targetReads: c.reads) then return Option.none
-			lent = try lent + 1 otherwise lent
+			var calls = ast.FuncIDList.create(0)
+			if not placeInSelf(c, p: p, ms: ms, e: given.value, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, calls: calls) then return Option.none
+			if not writableAs(p, ms: ms, t: ast.nodeType(c.typing, node: given.typed), want: declared, targetReads: c.reads) then return Option.none
+			values.push(calls)
 		end 'values'
 	end 'nodes'
-	if lent == 0 then return Option.none
-	return Option.some(calls)
+	if values.isEmpty() then return Option.none
+	return Option.some(values)
 end 'lendsInSelf'
 
-// decideLenders records the methods of the module that lend by address (CallFacts.lendsPlace): the least set of the pending
-// lenders in which every method that one lends through lends by address. It grows until a pass adds none, so the order of
-// the declarations changes nothing, and methods that lend only through one another are in none. It reads the lenders of the
-// modules this one names, whose verify has run.
+// decideLenders records the methods of the module that lend by address (CallFacts.lendsPlace): the most of the pending
+// lenders in which every method that one lends through lends by address, and in which one of its values comes from a place that
+// a method names (placedLenders). A call that goes round a cycle of methods gives what another return of theirs gives, so it
+// decides nothing, and a cycle of such calls alone lends nothing. The order of the declarations changes nothing. It reads the
+// lenders of the modules this one names, whose verify has run.
 function decideLenders(mutates c Checker, p ast.Project, ms ast.ModuleState)
-	var undecided = exchange(c.pendingLenders, value: PendingLenderList.create(0))
+	let pending = exchange(c.pendingLenders, value: PendingLenderList.create(0))
+	var lending = ast.FuncFlagMap.new()
+	for lender in pending 'pending'
+		lending.insert(lender.fn as Count, value: true)
+	end 'pending'
+	var before = 0 as Count
+	while lending.count() != before 'passes'
+		before = lending.count()
+		for lender in pending 'lenders'
+			for calls in lender.values 'values'
+				if not everyOneLends(c, p: p, ms: ms, methods: calls, lending: lending) then _ = lending.remove(lender.fn as Count)
+			end 'values'
+		end 'lenders'
+		lending = placedLenders(c, p: p, ms: ms, pending: pending, lending: lending)
+	end 'passes'
+	for lender in pending 'decided'
+		if lending.has(lender.fn as Count) then c.typing.facts.lendsPlace.insert(lender.fn as Count, value: true)
+	end 'decided'
+end 'decideLenders'
+
+// placedLenders are those of lending that give, by some return, a place that they name or that a method which is one of them or
+// of another module lends. It grows until a pass adds none.
+function placedLenders(c Checker, p ast.Project, ms ast.ModuleState, pending PendingLenderList, lending ast.FuncFlagMap) returns ast.FuncFlagMap
+	var placed = ast.FuncFlagMap.new()
 	var grew = true
 	while grew 'passes'
 		grew = false
-		var left = PendingLenderList.create(0)
-		for lender in undecided 'lenders'
-			if everyOneLends(c, p: p, ms: ms, methods: lender.calls) 'lends'
-				c.typing.facts.lendsPlace.insert(lender.fn as Count, value: true)
+		for lender in pending 'lenders'
+			if placed.has(lender.fn as Count) or not lending.has(lender.fn as Count) then continue 'lenders'
+			for calls in lender.values 'values'
+				if not everyOneLends(c, p: p, ms: ms, methods: calls, lending: placed) then continue 'values'
+				placed.insert(lender.fn as Count, value: true)
 				grew = true
-			end 'lends' else 'waits'
-				left.push(lender.clone())
-			end 'waits'
+				break 'values'
+			end 'values'
 		end 'lenders'
-		undecided = left
 	end 'passes'
-end 'decideLenders'
+	return placed
+end 'placedLenders'
 
-// everyOneLends is whether each of methods lends by address, as far as is decided.
-function everyOneLends(c Checker, p ast.Project, ms ast.ModuleState, methods ast.FuncIDList) returns bool
+// everyOneLends is whether each of methods lends by address, where the methods of the module in lending do.
+function everyOneLends(c Checker, p ast.Project, ms ast.ModuleState, methods ast.FuncIDList, lending ast.FuncFlagMap) returns bool
 	for f in methods 'each'
+		if f != ast.noFunc and lending.has(ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f) as Count) then continue 'each'
 		if not ast.lendsByAddress(p, typing: c.typing, module: c.modID, ft: ms.funcs, funcReads: p.funcs, f: f) then return false
 	end 'each'
 	return true
@@ -476,7 +502,7 @@ end 'lendsAtAddress'
 // self, a type owner, or of such a place, or what a call of a method gives of one, where that method, which it adds to
 // calls, lends by address. Self itself is the caller's, passed as a value.
 function placeInSelf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, owner ast.TypeID, mutates calls ast.FuncIDList) returns bool
-	var at = ast.through(ms.tree(), e: e)
+	var at = ast.throughPlace(ms.tree(), typing: c.typing, e: e)
 	var steps = 0 as Count
 	var fields = PathSteps.create(0)
 	while true 'walk'
@@ -497,7 +523,7 @@ function placeInSelf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID,
 			let member = c.typing.members.expect(at as Count, what: "member")
 			if member.kind != ast.MemberKind.memberField then return false
 			fields.push(PathStep.fieldOf(member.ownerTy, field: member.fieldIndex))
-			at = ast.through(ms.tree(), e: ast.memberExprObj(ms.tree(), id: at))
+			at = ast.throughPlace(ms.tree(), typing: c.typing, e: ast.memberExprObj(ms.tree(), id: at))
 			steps = try steps + 1 otherwise steps
 		end 'member' else if k == ast.NodeKind.selfExpr 'self'
 			return steps > 0 and not firstLetField(p, ms: ms, steps: fields).isSome()
@@ -507,7 +533,7 @@ function placeInSelf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID,
 			let receiver = ast.callReceiver(ms.tree(), e: at, kind: info.kind)
 			if receiver == 0 then return false
 			calls.push(info.fn)
-			at = ast.through(ms.tree(), e: receiver)
+			at = ast.throughPlace(ms.tree(), typing: c.typing, e: receiver)
 			steps = try steps + 1 otherwise steps
 		end 'call' else 'other'
 			return false

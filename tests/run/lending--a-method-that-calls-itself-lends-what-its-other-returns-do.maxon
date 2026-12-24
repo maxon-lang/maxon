@@ -1,0 +1,154 @@
+// Pins that a call that goes round a cycle of methods decides nothing of how they lend: where every other return gives a place in
+// 'self', a change through the lend is a change of that place, of a record, a tuple, a number, an array and a generic type's
+// parameter, in one module and at any depth of the calls.
+// with: overwrites
+
+typealias Row = (String, Word)
+
+type Leaf
+	export var text as String
+	export var n as Word
+
+	static function make(consumes text String, n Word) returns Self
+		return Self{text: text, n: n}
+	end 'make'
+end 'Leaf'
+
+type Twig
+	export var leaf as Leaf
+	export var row as Row
+
+	static function make(name String) returns Self
+		return Self{leaf: Leaf.make(long("{name}l"), n: 1), row: (long("{name}r"), 2)}
+	end 'make'
+
+	// The cycle goes through another value that lies in 'self', and through another type.
+	function leafOf(branch Branch, n Word) returns borrowed Leaf
+		return leaf if n <= 0 else self.leafOf(branch, n: n - 1)
+	end 'leafOf'
+
+	function rowOf(n Word) returns borrowed Row
+		if n <= 0 then return row
+		return rowOf(n - 1)
+	end 'rowOf'
+end 'Twig'
+
+type Branch
+	export var near as Twig
+	export var far as Twig
+	export var texts as Names
+	export var count as Word
+
+	static function make() returns Self
+		return Self{near: Twig.make("near"), far: Twig.make("far"), texts: Names.create(0), count: 7}
+	end 'make'
+
+	function first(n Word) returns borrowed Leaf
+		return near.leaf if n <= 0 else second(n - 1)
+	end 'first'
+
+	function second(n Word) returns borrowed Leaf
+		return far.leaf if n <= 0 else third(n - 1)
+	end 'second'
+
+	// It lends through a method outside the cycle too.
+	function third(n Word) returns borrowed Leaf
+		if n == 1 then return near.leafOf(self, n: 2)
+		return match n 'n'
+			0 gives far.leaf
+			default gives first(0)
+		end 'n'
+	end 'third'
+
+	// It is in no cycle, and lends what one gives.
+	function anyRow() returns borrowed Row
+		return far.rowOf(3)
+	end 'anyRow'
+
+	function textsOf(n Word) returns borrowed Names
+		return texts if n <= 0 else textsOf(n - 1)
+	end 'textsOf'
+
+	function countOf(n Word) returns borrowed Word
+		return count if n <= 0 else countOf(n - 1)
+	end 'countOf'
+
+	function open(mutates self, n Word) returns borrowed String
+		return near.leaf.text if n <= 0 else open(n - 1)
+	end 'open'
+end 'Branch'
+
+type Holder uses T
+	export var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function even(n Word) returns borrowed T
+		return item if n <= 0 else odd(n - 1)
+	end 'even'
+
+	function odd(n Word) returns borrowed T
+		return item if n <= 0 else even(n - 1)
+	end 'odd'
+end 'Holder'
+
+typealias TextHolder = Holder with String
+
+typealias RowHolder = Holder with Row
+
+typealias WordHolder = Holder with Word
+
+function bump(mutates n Word)
+	n = try n + 1 otherwise n
+end 'bump'
+
+function rename(mutates text String, name String)
+	text = long(name)
+end 'rename'
+
+function replace(mutates leaf Leaf, name String)
+	leaf = Leaf.make(long(name), n: 40)
+end 'replace'
+
+function main() returns ExitCode
+	var b = Branch.make()
+	b.first(0).n = 10
+	b.first(1).n = 11
+	b.first(2).text = long("x")
+	replace(b.first(5), name: "y")
+	_ = overwrite()
+	print("{b.near.leaf.text} {b.near.leaf.n}\n{b.far.leaf.text} {b.far.leaf.n}\n")
+	b.anyRow().0 = long("row")
+	bump(b.anyRow().1)
+	let old = exchange(b.near.rowOf(1), value: (long("new"), 30))
+	_ = overwrite()
+	print("{b.far.row.0} {b.far.row.1}\n{b.near.row.0} {b.near.row.1}\n{old.0} {old.1}\n")
+	b.textsOf(2).push(long("t"))
+	bump(b.countOf(3))
+	rename(b.open(2), name: "o")
+	_ = overwrite()
+	print("{b.textsOf(1).count()} {b.count}\n{b.near.leaf.text}\n")
+	var text = TextHolder.make(long("held"))
+	var row = RowHolder.make((long("held"), 1))
+	var word = WordHolder.make(5)
+	rename(text.even(3), name: "even")
+	row.odd(3).1 = 60
+	row.even(2).0 = long("odd")
+	bump(word.even(1))
+	_ = overwrite()
+	print("{text.item}\n{row.item.0} {row.item.1}\n{word.item}\n")
+	return 0
+end 'main'
+
+//> y in text of its own that is long enough to lie on the heap 40
+//> x in text of its own that is long enough to lie on the heap 11
+//> row in text of its own that is long enough to lie on the heap 3
+//> new in text of its own that is long enough to lie on the heap 30
+//> nearr in text of its own that is long enough to lie on the heap 2
+//> 1 8
+//> o in text of its own that is long enough to lie on the heap
+//> even in text of its own that is long enough to lie on the heap
+//> odd in text of its own that is long enough to lie on the heap 60
+//> 6

@@ -75,6 +75,17 @@ end 'LentSeal'
 
 typealias LentSeals = Array with LentSeal
 
+// LentRound is how the method that lends the place reaches it: at once, or through a method that calls itself first, by itself
+// or by another.
+enum LentRound
+	straight
+	itself
+	another
+end 'LentRound'
+
+// roundCalls is how many calls deep a method that calls itself returns the place.
+let roundCalls = 2 as Count
+
 // keptField is the field of a lent record that holds the word.
 let keptField = "kept"
 
@@ -134,6 +145,9 @@ type LentDraw
 	// sealed is whether the seal holds: a calmed case keeps the seal's shape, with the field a 'var' that holds no frozen value.
 	var seal as LentSeal
 	var sealed as bool
+	var round as LentRound
+	// recast is whether the return writes the type of the place after it, which converts nothing.
+	var recast as bool
 
 	static function draw(mutates rng Rand) returns LentDraw
 		let words = [LentWord.text, LentWord.pair, LentWord.tuple, LentWord.tag, LentWord.level, LentWord.spot, LentWord.real, LentWord.flag, LentWord.hue]
@@ -152,7 +166,9 @@ type LentDraw
 		let changes = LentChange.allCases
 		let change = try changes.get(rng.pick(changes.count())) otherwise panic("fuzz: a draw past the changes")
 		let form = rng.pick(lentFormChoices)
-		return LentDraw{word: word, listed: listed, deep: false, place: place, reach: reach, converts: converts, late: late, mutating: mutating, throwing: throwing, fixed: fixed, inner: inner, change: change, form: form, write: rng.pick(lentWriteForms), seal: LentSeal.open, sealed: true}
+		let rounds = LentRound.allCases
+		let round = try rounds.get(rng.pick(rounds.count())) otherwise panic("fuzz: a draw past the rounds")
+		return LentDraw{word: word, listed: listed, deep: false, place: place, reach: reach, converts: converts, late: late, mutating: mutating, throwing: throwing, fixed: fixed, inner: inner, change: change, form: form, write: rng.pick(lentWriteForms), seal: LentSeal.open, sealed: true, round: round, recast: rng.chance(halfTheTime)}
 	end 'draw'
 
 	// formOf is which of count forms of its use a door writes.
@@ -673,9 +689,10 @@ function heldParameter(generic bool) returns String
 	return ""
 end 'heldParameter'
 
-// lentHead is the head of a method that lends a place declared as given.
-function lentHead(l Lending, name String, given String) returns String
-	let receiver = "{kwMutates} {kwSelf}" if l.d.mutating else ""
+// lentHead is the head of a method that lends a place declared as given, with a parameter where one is written.
+function lentHead(l Lending, name String, given String, parameter String = "") returns String
+	var receiver = "{kwMutates} {kwSelf}" if l.d.mutating else ""
+	if parameter != "" then receiver = "{receiver}, {parameter}" if l.d.mutating else parameter.clone()
 	let fails = " {kwThrows} ArrayError" if l.d.throwing else ""
 	return "{kwFunction} {name}({receiver}) {kwReturns} {kwBorrowed} {given}{fails}"
 end 'lentHead'
@@ -698,7 +715,7 @@ function shelfType(l Lending) returns StringList
 	let held = heldType(l)
 	let name = l.named("Kept") if generic else l.named("Shelf")
 	let exact = l.d.converts == 0 or (l.d.chained() and l.d.late)
-	let lent = member(block(lentHead(l, name: l.lentName(), given: held.clone() if exact else l.givenType()), label: l.lentName(), body: ["{kwReturn} {lentReturn(l)}"]))
+	let lent = lentMethods(l, given: held.clone() if exact else l.givenType())
 	var body = joined(shelfFields(l, held: held), after: shelfMake(l, held: held))
 	if l.d.reach == LentReach.outerFirst then body.append(outerMethod(l, through: kwSelf, given: l.usedType()))
 	body.append(lent)
@@ -714,11 +731,37 @@ function member(method StringList) returns StringList
 	return joined([""], after: method)
 end 'member'
 
+// lentMethods is the method that lends the place as given, and those that it lends through.
+function lentMethods(l Lending, given String) returns StringList
+	// A number's cast is a value made there.
+	let recast = l.d.recast and l.d.converts == 0 and (l.d.managed() or l.d.tailed())
+	let place = "{kwReturn} ({lentReturn(l)}) {kwAs} {given}" if recast else "{kwReturn} {lentReturn(l)}"
+	let first = roundCall(l, name: "round", depth: "{roundCalls}")
+	return match l.d.round 'round'
+		straight gives member(block(lentHead(l, name: l.lentName(), given: given), label: l.lentName(), body: [place]))
+		itself gives joined(member(block(lentHead(l, name: l.lentName(), given: given), label: l.lentName(), body: [first])), after: roundMethod(l, name: "round", next: "round", given: given, place: place))
+		another gives joined(joined(roundMethod(l, name: "turn", next: "round", given: given, place: place), after: member(block(lentHead(l, name: l.lentName(), given: given), label: l.lentName(), body: [first]))), after: roundMethod(l, name: "round", next: "turn", given: given, place: place))
+	end 'round'
+end 'lentMethods'
+
+// roundMethod is the method name, which returns the place at depth 0 and else what next gives at one less.
+function roundMethod(l Lending, name String, next String, given String, place String) returns StringList
+	return member(block(lentHead(l, name: name, given: given, parameter: "depth Tag"), label: name, body: ["{kwIf} depth == 0 {kwThen} {place}", roundCall(l, name: next, depth: "depth - 1")]))
+end 'roundMethod'
+
+function roundCall(l Lending, name String, depth String) returns String
+	return "{kwReturn} {coveredBy(l)}{kwSelf}.{name}({depth})"
+end 'roundCall'
+
+// coveredBy is the try that a call of a method that lends takes in another.
+function coveredBy(l Lending) returns String
+	return "{kwTry} " if l.d.throwing else ""
+end 'coveredBy'
+
 // outerMethod lends as given what the method that lends the place itself does, called on through.
 function outerMethod(l Lending, through String, given String) returns StringList
-	let covered = "{kwTry} " if l.d.throwing else ""
 	let selected = ".{keptField}" if l.d.seal == LentSeal.forwarded else ""
-	return member(block(lentHead(l, name: "outer", given: given), label: "outer", body: ["{kwReturn} {covered}{through}.{l.lentName()}(){selected}"]))
+	return member(block(lentHead(l, name: "outer", given: given), label: "outer", body: ["{kwReturn} {coveredBy(l)}{through}.{l.lentName()}(){selected}"]))
 end 'outerMethod'
 
 function shelfFields(l Lending, held String) returns StringList
@@ -2426,7 +2469,8 @@ function lenderText(d LentDraw) returns String
 	let given = " as a {convertedType(d.word, which: d.converts)}" if d.converts > 0 else ""
 	let how = " by a mutates self method" if d.mutating else ""
 	let read = ", the receiver only read" if d.fixed else ""
-	return "{what}{given}, {placeText(d.place)}, lent{how} {reachText(d.reach)}{read}"
+	let recast = ", cast to its own type" if d.recast else ""
+	return "{what}{given}, {placeText(d.place)}, lent{how} {reachText(d.reach)}{roundText(d.round)}{recast}{read}"
 end 'lenderText'
 
 function placeText(place LentPlace) returns String
@@ -2458,6 +2502,14 @@ function reachText(reach LentReach) returns String
 		boundRack gives "through a generic type that calls the one it holds through its bound"
 	end 'reach'
 end 'reachText'
+
+function roundText(round LentRound) returns String
+	return match round 'round'
+		straight gives ""
+		itself gives ", by a method that calls itself"
+		another gives ", by a method that calls itself through another"
+	end 'round'
+end 'roundText'
 
 function changeText(change LentChange) returns String
 	return match change 'change'

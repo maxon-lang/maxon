@@ -1,0 +1,172 @@
+// Pins that a generic method that calls itself, or that calls itself at other type arguments, lends the place that its other
+// return gives at each instance of its type, through a cast to the place's own type too.
+typealias Word = int(0 to 1000000)
+
+typealias Depth = int(0 to 100)
+
+typealias Small = int(0 to 200)
+
+typealias Row = (String, Word)
+
+type Pt
+	export let x as Word
+	export let y as Word
+
+	static function make(x Word) returns Self
+		return Self{x: x, y: 2}
+	end 'make'
+end 'Pt'
+
+type Plain
+	export var n as Word
+	export var m as Word
+
+	static function make() returns Self
+		return Self{n: 1, m: 2}
+	end 'make'
+
+	function own(v V, k Depth) uses V returns borrowed Word
+		if k == 0 then return n
+		if k == 1 then return m
+		let next = k - 2
+		return own(true, k: next as Depth)
+	end 'own'
+
+	// The type argument changes at each turn of the cycle, and comes back.
+	function swap(v V, w W, k Depth) uses V, W returns borrowed Word
+		if k == 0 then return n
+		if k == 1 then return m
+		let next = k - 1
+		return swap(w, w: v, k: next as Depth)
+	end 'swap'
+end 'Plain'
+
+type Pair uses A, B
+	export var a as A
+	export var b as B
+
+	static function make(consumes a A, consumes b B) returns Self
+		return Self{a: a, b: b}
+	end 'make'
+
+	function first(k Depth) returns borrowed A
+		return a as A if k == 0 else first(k - 1) as A
+	end 'first'
+
+	function second(k Depth) returns borrowed B
+		if k > 0 then return second(k - 1)
+		return b as B
+	end 'second'
+end 'Pair'
+
+type Nest uses T
+	export typealias Inner = Pair with (T, T)
+	export typealias List = Array with T
+	export var inner as Inner
+	export var list as List
+
+	static function make(consumes a T, consumes b T, consumes list List) returns Self
+		return Self{inner: Inner.make(a, b: b), list: list}
+	end 'make'
+
+	function innerOf(k Depth) returns borrowed Inner
+		return inner as Inner if k == 0 else innerOf(k - 1)
+	end 'innerOf'
+
+	function deep(k Depth) returns borrowed T
+		return (inner as Inner).a if k == 0 else innerOf(k).second(k) if k == 1 else deep(k - 2)
+	end 'deep'
+
+	function at(k Depth) returns borrowed T
+		if k > 0 then return at(k - 1) as T
+		return (try (list as List).get(0) otherwise panic("list")) as T
+	end 'at'
+end 'Nest'
+
+typealias Words = Nest with Word
+
+typealias Smalls = Nest with Small
+
+typealias Flags = Nest with bool
+
+typealias Texts = Nest with String
+
+typealias Rows = Nest with Row
+
+typealias Pts = Nest with Pt
+
+typealias Mixed = Pair with (Pt, bool)
+
+union Tree
+	leaf(row Row)
+	node(row Row, n Word)
+
+	function row(k Depth) returns borrowed Row
+		if k > 0 then return row(k - 1)
+		match self 's'
+			leaf(r) then return r as Row
+			node(r, _) then return r
+		end 's'
+	end 'row'
+end 'Tree'
+
+function put(mutates place T, consumes v T) uses T where T implements Droppable
+	place = v
+end 'put'
+
+function main() returns ExitCode
+	var p = Plain.make()
+	put(p.own("x", k: 4), v: 41)
+	put(p.own("x", k: 5), v: 51)
+	print("{p.n} {p.m}\n")
+	put(p.swap("x", w: 3, k: 5), v: 61)
+	print("{p.n} {p.m} {p.swap(1, w: true, k: 0)}\n")
+	var w = Words.make(1, b: 2, list: [3, 4])
+	put(w.deep(4), v: 10)
+	put(w.deep(5), v: 20)
+	put(w.innerOf(3).first(3), v: 30)
+	put(w.at(3), v: 40)
+	print("{w.inner.a} {w.inner.b} {try w.list.get(0) otherwise 0} {w.at(2)}\n")
+	var s = Smalls.make(1, b: 2, list: [3, 4])
+	put(s.deep(4), v: 10)
+	put(s.deep(5), v: 20)
+	put(s.at(3), v: 40)
+	print("{s.inner.a} {s.inner.b} {try s.list.get(0) otherwise 0} {try s.list.get(1) otherwise 0} {s.at(2)}\n")
+	var f = Flags.make(false, b: false, list: [false, false])
+	put(f.deep(5), v: true)
+	put(f.at(3), v: true)
+	print("{f.inner.a} {f.inner.b} {try f.list.get(0) otherwise false} {try f.list.get(1) otherwise false} {f.at(2)}\n")
+	var t = Texts.make("a", b: "b", list: ["c"])
+	put(t.deep(4), v: "a {1} long enough to lie on the heap")
+	put(t.deep(5), v: "b {2} long enough to lie on the heap")
+	put(t.at(3), v: "c {3} long enough to lie on the heap")
+	print("{t.inner.a} {t.inner.b} {t.at(1)} {t.deep(1)}\n")
+	var r = Rows.make(("a", 1), b: ("b", 2), list: [("c", 3)])
+	r.deep(4).1 = 11
+	put(r.deep(5), v: ("b {2} long enough to lie on the heap", 12))
+	r.at(3).0 = "c {3} long enough to lie on the heap"
+	print("{r.inner.a.1} {r.inner.b.0} {r.at(1).0} {r.deep(1).1}\n")
+	var q = Pts.make(Pt.make(1), b: Pt.make(2), list: [Pt.make(3), Pt.make(4)])
+	put(q.deep(4), v: Pt.make(10))
+	put(q.deep(5), v: Pt.make(20))
+	put(q.at(3), v: Pt.make(30))
+	print("{q.inner.a.x} {q.inner.b.x} {q.at(1).x} {q.at(0).y} {q.deep(1).x}\n")
+	var m = Mixed.make(Pt.make(1), b: false)
+	put(m.first(3), v: Pt.make(5))
+	put(m.second(3), v: true)
+	print("{m.a.x} {m.b}\n")
+	let tree = Tree.leaf(("tree {1} long enough to lie on the heap", 6))
+	print("{tree.row(3).0} {tree.row(2).1}\n")
+	return 0
+end 'main'
+
+//> 41 51
+//> 41 61 41
+//> 30 20 40 40
+//> 10 20 40 4 40
+//> false true true false true
+//> a 1 long enough to lie on the heap b 2 long enough to lie on the heap c 3 long enough to lie on the heap b 2 long enough to lie on the heap
+//> 11 b 2 long enough to lie on the heap c 3 long enough to lie on the heap 12
+//> 10 20 30 2 20
+//> 5 true
+//> tree 1 long enough to lie on the heap 6

@@ -1,0 +1,95 @@
+// expect-error: E2013 at 87:2
+// expect-error: E2013 at 88:2
+// expect-error: E2013 at 89:9
+// expect-error: E2013 at 90:2
+// expect-error: E2013 at 91:2
+// expect-error: E2013 at 92:2
+// expect-error: E2013 at 93:2
+// A method that calls itself lends to be read only where another return gives no place of 'self' that may be changed as the
+// result: a place in a parameter, one behind a 'let' field, a value converted, or a tuple made there. So does every method of
+// a cycle that one such method is in, and one that lends through the cycle, whatever the order.
+typealias Word = int(i64.min to i64.max)
+
+typealias Depth = int(0 to 100)
+
+typealias Row = (Word, Word)
+
+type Cell
+	export var n as Word
+
+	static function make(n Word) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Cell'
+
+type Pair
+	export var cell as Cell
+	export let fixed as Cell
+	export var row as Row
+	export var small as Depth
+
+	static function make() returns Self
+		return Self{cell: Cell.make(1), fixed: Cell.make(2), row: (3, 4), small: 5}
+	end 'make'
+
+	function ofParameter(other Pair, n Depth) returns borrowed Cell
+		if n == 0 then return other.cell
+		return ofParameter(other, n: n - 1)
+	end 'ofParameter'
+
+	function ofLet(n Depth) returns borrowed Cell
+		return cell if n == 1 else fixed if n == 0 else ofLet(n - 1)
+	end 'ofLet'
+
+	function converted(n Depth) returns borrowed Word
+		return small if n == 0 else converted(n - 1)
+	end 'converted'
+
+	function made(n Depth) returns borrowed Row
+		return (row.0, row.1) if n == 0 else made(n - 1)
+	end 'made'
+
+	function through() returns borrowed Cell
+		return even(2)
+	end 'through'
+
+	function even(n Depth) returns borrowed Cell
+		return cell if n == 0 else odd(n - 1)
+	end 'even'
+
+	function odd(n Depth) returns borrowed Cell
+		return fixed if n == 0 else even(n - 1)
+	end 'odd'
+
+	// The cycle of these two lends, and the other's method is no part of what decides it.
+	function up(n Depth) returns borrowed Cell
+		return cell if n == 0 else down(n - 1)
+	end 'up'
+
+	function down(n Depth) returns borrowed Cell
+		return cell if n == 0 else up(n - 1)
+	end 'down'
+end 'Pair'
+
+function bump(mutates n Word)
+	n = try n + 1 otherwise n
+end 'bump'
+
+function changedWhereLent(mutates p Pair)
+	p.up(1).n = 9
+	p.down(1).n = 9
+end 'changedWhereLent'
+
+function main() returns ExitCode
+	var p = Pair.make()
+	let other = Pair.make()
+	changedWhereLent(p)
+	p.ofParameter(other, n: 1).n = 9
+	p.ofLet(1).n = 9
+	bump(p.converted(1))
+	p.made(1).0 = 9
+	p.even(2).n = 9
+	p.odd(1).n = 9
+	p.through().n = 9
+	return 0
+end 'main'

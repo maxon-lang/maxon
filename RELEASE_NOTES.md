@@ -193,6 +193,15 @@ release's version as its heading when the release is cut.
   out. 0.7.0 compiled such a change, and the view then read freed memory.
   Fix: change the array after that scope, give what is taken out a block of its own that ends before the change, or copy out
   what is used later: `.toArray()` of a view, `.clone()` of a `String`.
+- The key type of a `Table` is one declaration, so `as` no longer re-brands a container of keys over another module's typealias of
+  that name and range, one that implements `TableKey` or not: with `typealias NodeKey = int(0 to i64.max) implements TableKey`
+  in two modules, `keys as Array with other.NodeKey` is `E3131`. 0.7.0 compiled it, and a number pushed through the cast was
+  read as a key of the table with no check.
+  Fix: use one module's typealias in both places, or make a new array and cast each number, `k as other.NodeKey`.
+- A method that lends a table, or a place that holds keys, cast to an instance over another module's typealias of an element's
+  name and range is held to the rules of keys as one that lends it with no cast is: replacing the table while its owner holds
+  keys of it, or storing a key that nothing proves, is `E3057`.
+  Fix: name the owner and check the key, `try owner.nodes.check(k)`, or replace the owner whole.
 
 #### Loops, iterators and views
 

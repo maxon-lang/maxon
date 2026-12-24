@@ -1,0 +1,67 @@
+// Pins that a generic type whose values hold others of it lends a part of one at any depth, by methods that call each other on
+// what an element lends.
+typealias Word = int(0 to 1000000)
+
+typealias Depth = int(0 to 100)
+
+typealias Row = (String, Word)
+
+type Cell uses T
+	export typealias Kids = Array with Cell with T
+	export var item as T
+	export var kids as Kids
+
+	static function make(consumes item T) returns Self
+		return Self{item: item, kids: Kids.create(0)}
+	end 'make'
+
+	function end(k Depth) returns borrowed T
+		if k == 0 or kids.count() == 0 then return item as T
+		return kids.get(0).other(k - 1)
+	end 'end'
+
+	function other(k Depth) returns borrowed T
+		if k == 0 or kids.count() == 0 then return self.item
+		return (kids.get(0) as Cell with T).end(k - 1) as T
+	end 'other'
+
+	function node(k Depth) returns borrowed Cell with T
+		if k <= 1 or kids.count() == 0 then return try kids.get(0) otherwise panic("leaf")
+		return kids.get(0).node(k - 1) as Cell with T
+	end 'node'
+end 'Cell'
+
+typealias Rows = Cell with Row
+
+typealias Words = Cell with Word
+
+typealias Outer = Cell with Words
+
+function bump(mutates n Word)
+	n = 77
+end 'bump'
+
+function main() returns ExitCode
+	var a = Rows.make(("a {1} long enough to lie on the heap", 1))
+	var b = Rows.make(("b {1} long enough to lie on the heap", 2))
+	b.kids.push(Rows.make(("c {1} long enough to lie on the heap", 3)))
+	a.kids.push(b)
+	a.end(2).1 = 30
+	a.end(1).0 = "b {2} long enough to lie on the heap"
+	a.node(2).item.0 = "c {2} long enough to lie on the heap"
+	a.node(1).kids.push(Rows.make(("d", 4)))
+	print("{a.end(0).0} {a.end(1).0} {a.end(2).0} {a.end(2).1} {a.node(1).kids.count()}\n")
+	let old = exchange(a.node(1), value: Rows.make(("e", 5)))
+	print("{a.end(4).0} {old.kids.count()} {old.end(5).0}\n")
+	var w = Words.make(1)
+	w.kids.push(Words.make(2))
+	var o = Outer.make(w)
+	bump(o.end(3).end(1))
+	bump(o.end(3).item)
+	print("{o.item.item} {o.item.end(1)} {o.end(0).other(9)}\n")
+	return 0
+end 'main'
+
+//> a 1 long enough to lie on the heap b 2 long enough to lie on the heap c 2 long enough to lie on the heap 30 2
+//> e 2 c 2 long enough to lie on the heap
+//> 77 77 77

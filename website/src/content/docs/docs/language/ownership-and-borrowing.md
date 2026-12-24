@@ -415,8 +415,15 @@ with a read-only receiver that returns a place of another type (an `int` field a
 typealias, a subtype as its parent) gives the converted value, to be read only (**E2013** to change it), and a
 `mutates self` method that does is **E3926**; declare the result with the place's type.
 
+A cast that converts nothing of a record, a tuple or a container is the place itself, under the type that the cast names, and
+a method that returns one (`return row as Row`, `return names as Tags`) lends it as it lends the place. A cast of a number or
+of a function, to its own type too, makes a value, so a change through the lend cannot leave the range of the place: it is lent
+only to be read, and is **E3926** in a `mutates self` method.
+
 A method that returns what another such method lends is changed through where that one is, whatever order the two, their
-types and their modules are declared in. A method that lends through itself, directly or through others, is only read.
+types and their modules are declared in. A call that a method makes of itself, directly or through others, decides nothing:
+its place is one that another `return` gives, so the method lends as its other `return`s do. Methods whose
+every `return` calls one another lend no place, and what they give is only read.
 
 
 ```maxon

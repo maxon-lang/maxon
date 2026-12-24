@@ -145,9 +145,22 @@ export function tableKeyOf(p Project, ms ModuleState, t TypeID) returns TypeID
 	return tableKeyType(ms.types, reads: p.types, t: content)
 end 'tableKeyOf'
 
+// tableKeyName is the built-in alias that every key of a Table implements.
+let tableKeyName = "TableKey"
+
+// implementsTableKey is whether the integer alias t implements TableKey, over whatever range.
+function implementsTableKey(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	var parent = typeEntry(tt, reads: reads, t: t).supertype
+	while parent != noType 'up'
+		if typeEntry(tt, reads: reads, t: parent).decl.module == diag.stdlibID and typeEntry(tt, reads: reads, t: parent).name == tableKeyName then return true
+		parent = typeEntry(tt, reads: reads, t: parent).supertype
+	end 'up'
+	return false
+end 'implementsTableKey'
+
 // isKeyType is whether t is a key of a Table: an alias that implements TableKey over its whole range.
 export function isKeyType(p Project, ms ModuleState, t TypeID) returns bool
-	if not isSubtypeOf(ms.types, reads: p.types, sub: t, sup: p.builtins.tableKeyTy) then return false
+	if not implementsTableKey(ms.types, reads: p.types, t: t) then return false
 	return typeEntry(ms.types, reads: p.types, t: t).sameRange(typeEntry(ms.types, reads: p.types, t: p.builtins.tableKeyTy))
 end 'isKeyType'
 
@@ -159,13 +172,13 @@ export function isGrowOnlyTable(p Project, ms ModuleState, t TypeID) returns boo
 	return origin == p.builtins.tableOrigin or origin == p.builtins.sideTableOrigin
 end 'isGrowOnlyTable'
 
-// isTableField is whether the place of the type t may be the table at the field f of the owner. A place is lent and changed as its own type
-// alone, whatever the typealiases that name it, so a table of the same key and of other elements is another; t names a type
-// parameter where only an instance says what its elements are.
+// isTableField is whether the place of the type t may be the table at the field f of the owner. A place is lent and changed as its own type,
+// or as one that a cast retags it as, so a table of the same key and of other elements is another; t names a type parameter where
+// only an instance says what its elements are.
 export function isTableField(p Project, ms ModuleState, owner TypeID, f Count, t TypeID) returns bool
 	let content = contentType(ms.types, reads: p.types, t: t)
 	let field = typeEntry(ms.types, reads: p.types, t: contentType(ms.types, reads: p.types, t: owner)).fieldAt(f).ty
-	return contentType(ms.types, reads: p.types, t: field) == content or mentionsTypeParam(ms.types, reads: p.types, t: content)
+	return retags(ms.types, reads: p.types, a: contentType(ms.types, reads: p.types, t: field), b: content) or mentionsTypeParam(ms.types, reads: p.types, t: content)
 end 'isTableField'
 
 // keysOutsideTable is the first field of the record t but table, its Table of the key, that can hold a key of the key.
@@ -310,7 +323,8 @@ function placeContent(p Project, ms ModuleState, owner TypeID, declared TypeID) 
 	return contentType(ms.types, reads: p.types, t: boundType(ms.types, reads: p.types, owner: owner, declared: contentType(ms.types, reads: p.types, t: declared)))
 end 'placeContent'
 
-// Standing is what two types themselves say of whether a place of the one may be of the other.
+// Standing is what two types themselves say of whether a place of the one may be of the other, or be lent as it by a cast that
+// retags it.
 enum Standing
 	may
 	mayNot
@@ -318,7 +332,7 @@ enum Standing
 end 'Standing'
 
 function standingOf(p Project, ms ModuleState, content TypeID, want TypeID) returns Standing
-	if content == want or typeKind(ms.types, reads: p.types, t: content) == TypeKind.typeParam then return Standing.may
+	if typeKind(ms.types, reads: p.types, t: content) == TypeKind.typeParam or retags(ms.types, reads: p.types, a: content, b: want) then return Standing.may
 	if not mentionsTypeParam(ms.types, reads: p.types, t: content) or originOf(ms.types, reads: p.types, t: content) != originOf(ms.types, reads: p.types, t: want) then return Standing.mayNot
 	if typeEntry(ms.types, reads: p.types, t: content).typeArgs.count() > typeEntry(ms.types, reads: p.types, t: want).typeArgs.count() then return Standing.mayNot
 	return Standing.byArguments
