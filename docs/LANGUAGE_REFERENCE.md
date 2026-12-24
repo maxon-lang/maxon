@@ -2161,13 +2161,18 @@ function main() returns ExitCode
 end 'main'
 ```
 
-A call infers `T` from the arguments whose parameters are declared `T`:
+A call infers `T` from its arguments, whichever is written first:
 
 - Arguments of one alias give that alias. An argument with no alias (a literal, arithmetic over literals)
   adopts the other arguments' alias. Two different aliases give their nearest common ancestor under
-  [`implements`](#subtypes-with-implements), and two with none are **E3180**.
-- A type parameter binds a number, `String`, `bool`, `Character`, a typealias, a record or an enum; any
-  other argument is an error. A type parameter no parameter is declared with is **E3179**.
+  [`implements`](#subtypes-with-implements), and two with none are **E3180**. A value and an interface it implements give the
+  interface.
+- A tuple, array or map literal adopts what the other arguments declare part by part, as a number does:
+  `exchange(best, value: ("a", 1))` over a `best` of `(String, Score)` puts a `(String, Score)` there. Where no argument
+  declares a type, the literals take the one that the result needs where it goes, and else what they have by themselves.
+  A call that only literals fixed adopts it too: `Option.some(5)` beside an `Option with Score` is an `Option with Score`.
+- A type parameter binds a value of any type but one that holds a borrow, a view or an iterator (**E3927**). A type
+  parameter no parameter is declared with is **E3179**.
 - An inferred type that does not conform to a `where` interface is **E3017**.
 
 A generic body is checked once, against its bounds, not once for each type. Every integer and float type, every

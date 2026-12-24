@@ -84,18 +84,18 @@ function joinShapes(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b a
 	return at
 end 'joinShapes'
 
-// joinArgs is joinShapes of two instances of one generic declaration.
+// joinArgs is joinShapes of two instances of one generic declaration. Only a message union, and an open form (openForm), names the
+// erased type.
 function joinArgs(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, over Joining, mutates met JoinedPairs, mutates targetReads ast.TargetReads) returns ast.TypeID
-	let opens = isMessages(p, ms: ms, t: a)
-	let within = Joining.fixed if opens else over
+	let within = Joining.fixed if isMessages(p, ms: ms, t: a) else over
 	var args = ast.TypeIDList.create(0)
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: a).typeArgs.count() 'args'
 		let x = ast.typeArgAt(ms.types, reads: p.types, t: a, index: i)
 		let y = ast.typeArgAt(ms.types, reads: p.types, t: b, index: i)
 		var arg as ast.TypeID
-		if opens and x == p.builtins.erasedTy 'open'
+		if x == p.builtins.erasedTy 'open'
 			arg = y
-		end 'open' else if opens and y == p.builtins.erasedTy 'otherOpen'
+		end 'open' else if y == p.builtins.erasedTy 'otherOpen'
 			arg = x
 		end 'otherOpen' else 'both'
 			arg = joinShapes(p, ms: ms, a: x, b: y, over: within, met: met, targetReads: targetReads)
@@ -192,14 +192,20 @@ function pairApart(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b as
 	return Option.none
 end 'pairApart'
 
-// twoInstancesText refuses the join of two messages of the unions of pair. It names them in one order, whichever is written
-// first.
-function twoInstancesText(p ast.Project, ms ast.ModuleState, pair MessagePair) returns String
-	let clash = clashTypes(p, ms: ms, a: pair.first, b: pair.second)
+// clashSorted are the names of a and b against each other, in one order whichever of the two is written first.
+function clashSorted(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns ast.StringList
+	let clash = clashTypes(p, ms: ms, a: a, b: b)
 	var names = ast.StringList.create(0)
 	names.push(clash.first.clone())
 	names.push(clash.second.clone())
 	names.sort()
+	return names
+end 'clashSorted'
+
+// twoInstancesText refuses the join of two messages of the unions of pair. It names them in one order, whichever is written
+// first.
+function twoInstancesText(p ast.Project, ms ast.ModuleState, pair MessagePair) returns String
+	let names = clashSorted(p, ms: ms, a: pair.first, b: pair.second)
 	return "the messages that meet here name two instances, '{table.itemAt(names, at: 0)}' and '{table.itemAt(names, at: 1)}', and no one type holds both: make each a message of the same instance"
 end 'twoInstancesText'
 
@@ -300,12 +306,12 @@ function noteLiteral(mutates parts JoinedParts)
 	end 'typed'
 end 'noteLiteral'
 
-// isOfBareLiteral is whether want is a type of bare numbers that a literal among parts has by itself: no place states it,
-// so no literal is read for it.
+// isOfBareLiteral is whether want is a type of bare numbers that a literal among parts has by itself: no place states it, so
+// a literal that has no type alone is not read for it, which would tell of a range that nothing written names.
 function isOfBareLiteral(p ast.Project, ms ast.ModuleState, parts JoinedParts, want ast.TypeID) returns bool
 	if not holdsBareNumbers(p, ms: ms, t: want) then return false
 	for part in parts 'literals'
-		if part.literal and part.ty == want then return true
+		if part.ty == want and isWrittenForItsPlace(ms.tree(), e: part.node) then return true
 	end 'literals'
 	return false
 end 'isOfBareLiteral'
@@ -436,7 +442,7 @@ function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		// What was read as another type than its place wants of it now is read for that, whatever else is so of it.
 		if stated == ast.noType 'first'
 			if parts.get(i).settled then continue 'waiting'
-			let misfits = parts.get(i).literal and not assignable(p, ms: ms, src: parts.get(i).ty, dst: want, targetReads: c.reads) and not isOfBareLiteral(p, ms: ms, parts: parts, want: want)
+			let misfits = parts.get(i).literal and not assignable(p, ms: ms, src: parts.get(i).ty, dst: want, targetReads: c.reads)
 			if not misfits and not waitsFor(p, ms: ms, t: parts.get(i).ty, want: want, targetReads: c.reads) then continue 'waiting'
 		end 'first'
 		let first = exchange(parts.get(i).reading, value: noReading())
@@ -592,21 +598,22 @@ end 'refusesTwoInstances'
 
 // refusesArgumentsApart refuses the first argument of a call, in the order of the source, that gives a type parameter messages
 // of another instance than the arguments before it, and is whether it did. ordered are the arguments given for the parameters
-// specs, whose types name params, which the call fixed at args.
-function refusesArgumentsApart(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, args ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
-	var holds = false
-	for arg in args 'args'
-		holds = holds or holdsMessages(p, ms: ms, t: arg)
-	end 'args'
-	if not holds then return false
+// specs, whose types name params, and given what they give, at their open forms: a message whose instance only a literal
+// chose is of any.
+function refusesArgumentsApart(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList, given GivenArguments, mutates errs diag.ErrorList) returns bool
 	var before = openArgs(params.count())
 	for i in inSourceOrder(c, p: p, ms: ms, ordered: ordered) 'given'
 		let e = table.itemAt(ordered, at: i)
-		let given = ast.nodeType(c.typing, node: e)
-		let declared = table.itemAt(specs, at: i).ty
-		let expected = atFixed(p, ms: ms, t: declared, params: params, args: before)
-		if refusesTwoInstances(c, p: p, ms: ms, before: expected, e: e, t: given, errs: errs) then return true
-		unifyType(p, ms: ms, param: declared, arg: given, params: params, args: before, targetReads: c.reads)
+		let form = formAt(given, slot: i)
+		let expected = atFixed(p, ms: ms, t: table.itemAt(specs, at: i).ty, params: params, args: before)
+		if refusesTwoInstances(c, p: p, ms: ms, before: expected, e: e, t: form, errs: errs) then return true
+		for (pi, param) in params.enumerated() 'params'
+			let index = pi as Count
+			var join = GivenJoin.new()
+			var types = partsGiven(p, ms: ms, param: param, declared: table.itemAt(specs, at: i).ty, arg: form)
+			if table.itemAt(before, at: index) != ast.noType then types.insert(0, value: table.itemAt(before, at: index))
+			table.setItemAt(before, at: index, value: joinWritten(p, ms: ms, parts: types, over: Joining.values, join: join, targetReads: c.reads))
+		end 'params'
 	end 'given'
 	return false
 end 'refusesArgumentsApart'

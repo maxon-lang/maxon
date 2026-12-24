@@ -1,0 +1,247 @@
+// A generic call, a case of a generic union and a message given as an argument take the type that another argument or the place of
+// the result fixes, in either order, where only literals fixed theirs, and so do those given as a payload of a case or a message.
+// Such a call is read again for that type, with all that it holds: a closure and what it captures, a value that it consumes, a
+// lazy argument, a call that throws and one that is started, each of which runs once.
+//> 3+5 5+3
+//> 3+5 5+3
+//> 3+5 5+3
+//> 5+6
+//> 5 3
+//> 3 5
+//> 6 9
+//> 9 6
+//> 7 1
+//> 1 7
+//> 8
+//> a=1
+//> s=3
+//> b=2
+//> 4
+//> made 2 true
+//> 5
+//> made 1 false
+//> 3
+//> made 2 true late
+//> 9
+//> tried
+//> 3
+//> 7
+//> 5 5
+//> 80 5
+//> shown
+//> shown
+//> 5
+//> 2
+// unsupported-targets: wasm32-wasi
+typealias Amount = int(0 to 100)
+
+typealias Tiny = int(0 to 50) implements Amount
+
+typealias Word = int(0 to 1000)
+
+typealias Stock = (String, Amount)
+
+typealias Held = Option with Amount
+
+typealias HeldStock = Option with Stock
+
+typealias Names = Array with String
+
+typealias OnAmount = function(Amount) returns bool
+
+type Cell uses T where T implements Droppable
+	export var kept as T
+
+	static function create(consumes first T) returns Self
+		return Self{kept: first}
+	end 'create'
+end 'Cell'
+
+typealias WordCell = Cell with Word
+
+service Box uses T where T implements sendable and Droppable
+	var kept as T
+
+	export static function create(consumes first T) returns Self
+		return Self{kept: first}
+	end 'create'
+
+	export function put(mutates self, consumes value T)
+		self.kept = value
+	end 'put'
+end 'Box'
+
+typealias WordBox = Box with Word
+
+union Refused
+	odd
+
+	function toString() returns String
+		return "odd"
+	end 'toString'
+end 'Refused'
+
+function held() returns Held
+	return Option.some(3)
+end 'held'
+
+function heldStock() returns HeldStock
+	return Option.some(("s", 3))
+end 'heldStock'
+
+function wordCell() returns WordCell
+	return Cell.create(9)
+end 'wordCell'
+
+function message() returns WordBox.Message
+	return WordBox.Message.put(1)
+end 'message'
+
+function later(consumes a T, consumes b T) uses T returns T where T implements Droppable
+	return b
+end 'later'
+
+function earlier(consumes a T, consumes b T) uses T returns T where T implements Droppable
+	return a
+end 'earlier'
+
+function same(consumes a T) uses T returns T where T implements Droppable
+	return a
+end 'same'
+
+union Either uses T
+	both(first T, second T)
+	neither
+end 'Either'
+
+service Pair drains uses T where T implements Droppable
+	var n as Amount
+
+	export static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function both(mutates self, consumes a T, consumes b T)
+		self.n = 1
+	end 'both'
+end 'Pair'
+
+typealias HeldPair = Pair with Held
+
+function partsOfMessage(m HeldPair.Message) returns String
+	return match m 'message'
+		both(a, b) gives "{sizeOf(a)}+{sizeOf(b)}"
+		default panic("partsOfMessage: another message")
+	end 'message'
+end 'partsOfMessage'
+
+function sizeOf(o Held) returns Amount
+	return match o 'held'
+		some(n) gives n
+		none gives 0
+	end 'held'
+end 'sizeOf'
+
+function takeStock(o HeldStock)
+	match o 'stock'
+		some(s) then print("{s.0}={s.1}\n")
+		none then print("none\n")
+	end 'stock'
+end 'takeStock'
+
+function wordOf(m WordBox.Message) returns Word
+	return match m 'message'
+		put(n) gives n
+		default panic("wordOf: another message")
+	end 'message'
+end 'wordOf'
+
+function made(consumes value T, test OnAmount, consumes names Names) uses T returns Option with T where T implements Droppable
+	print("made {names.count()} {test(8)}\n")
+	return Option.some(value)
+end 'made'
+
+function madeLate(consumes value T, test OnAmount, consumes names Names, lazy note String) uses T returns Option with T where T implements Droppable
+	print("made {names.count()} {test(8)} {note}\n")
+	return Option.some(value)
+end 'madeLate'
+
+function tried(consumes value T, fails bool) uses T returns Option with T throws Refused where T implements Droppable
+	if fails then throw Refused.odd
+	print("tried\n")
+	return Option.some(value)
+end 'tried'
+
+function when(consumes a T, lazy b T, reads bool) uses T returns T where T implements Droppable and Copyable
+	if reads then return b.clone()
+	return a
+end 'when'
+
+function shown(consumes a T, consumes b T) uses T returns T where T implements Droppable
+	print("shown\n")
+	return later(a, b: b)
+end 'shown'
+
+function named(consumes first String) returns Names
+	return [first]
+end 'named'
+
+function depth(o Option with (Option with Stock)) returns Amount
+	return match o 'outer'
+		some(inner) gives match inner 'inner'
+			some(s) gives s.1
+			none gives 0
+		end 'inner'
+		none gives 0
+	end 'outer'
+end 'depth'
+
+// The two calls differ in the alias that a tuple in them names, and join at the wider.
+function wide(t Tiny, n Amount) returns Amount
+	return depth(later(Option.some(Option.some(("t", t))), b: Option.some(Option.some(("n", n)))))
+end 'wide'
+
+function wideMirrored(t Tiny, n Amount) returns Amount
+	return depth(later(Option.some(Option.some(("n", n))), b: Option.some(Option.some(("t", t)))))
+end 'wideMirrored'
+
+function partsOf(either Either with Held) returns String
+	return match either 'either'
+		both(a, b) gives "{sizeOf(a)}+{sizeOf(b)}"
+		neither gives "neither"
+	end 'either'
+end 'partsOf'
+
+function main() returns ExitCode
+	print("{partsOf(Either.both(held(), second: Option.some(5)))} {partsOf(Either.both(Option.some(5), second: held()))}\n")
+	print("{partsOf(Either.fromName("both", first: held(), second: Option.some(5)))} {partsOf(Either.fromName("both", first: Option.some(5), second: held()))}\n")
+	print("{partsOfMessage(Pair.Message.both(held(), b: Option.some(5)))} {partsOfMessage(Pair.Message.both(Option.some(5), b: held()))}\n")
+	print("{partsOfMessage(later(Pair.Message.both(held(), b: held()), b: Pair.Message.both(Option.some(5), b: Option.some(6))))}\n")
+	print("{sizeOf(earlier(Option.some(5), b: held()))} {sizeOf(later(Option.some(5), b: held()))}\n")
+	print("{sizeOf(earlier(held(), b: Option.some(5)))} {sizeOf(later(held(), b: Option.some(5)))}\n")
+	print("{earlier(Cell.create(6), b: wordCell()).kept} {later(Cell.create(6), b: wordCell()).kept}\n")
+	print("{earlier(wordCell(), b: Cell.create(6)).kept} {later(wordCell(), b: Cell.create(6)).kept}\n")
+	print("{wordOf(earlier(Box.Message.put(7), b: message()))} {wordOf(later(Box.Message.put(7), b: message()))}\n")
+	print("{wordOf(earlier(message(), b: Box.Message.put(7)))} {wordOf(later(message(), b: Box.Message.put(7)))}\n")
+	print("{sizeOf(same(Option.some(8)))}\n")
+	takeStock(earlier(Option.some(("a", 1)), b: heldStock()))
+	takeStock(later(Option.some(("a", 1)), b: heldStock()))
+	takeStock(later(heldStock(), b: Option.some(("b", 2))))
+	print("{sizeOf(same(same(later(Option.some(3), b: same(Option.some(4))))) if held().isSome() else held())}\n")
+	let limit = 5 as Amount
+	var first = named("x")
+	first.push("y")
+	print("{sizeOf(earlier(made(5, test: function(n Amount) gives n > limit, names: first), b: held()))}\n")
+	print("{sizeOf(later(made(5, test: function(n Amount) gives n < limit, names: named("z")), b: held()))}\n")
+	var second = named("x")
+	second.push("w")
+	print("{sizeOf(earlier(madeLate(9, test: function(n Amount) gives n > limit, names: second, note: "late".clone()), b: held()))}\n")
+	print("{sizeOf(try later(tried(6, fails: false), b: held()) otherwise held())}\n")
+	print("{sizeOf(try earlier(held(), b: tried(6, fails: true)) otherwise Option.some(7))}\n")
+	print("{sizeOf(when(held(), b: Option.some(5), reads: true))} {sizeOf(when(Option.some(5), b: held(), reads: false))}\n")
+	print("{wide(5, n: 80)} {wideMirrored(5, n: 80)}\n")
+	let started = async shown(Option.some(2), b: shown(held(), b: Option.some(5)))
+	print("{sizeOf(await started)}\n")
+	print("{sizeOf(earlier(earlier(later(Option.some(1), b: Option.some(2)), b: Option.some(4)), b: held()))}\n")
+	return 0
+end 'main'

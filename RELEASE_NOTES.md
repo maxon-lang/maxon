@@ -267,6 +267,13 @@ release's version as its heading when the release is cut.
 
 #### Generics and bounds
 
+- A type parameter that a literal and a value of an alias both name is of that alias whichever is written first, where a literal
+  written first could make it the type that its own numbers have: a float beside a `Price`, or an integer in a literal in
+  another beside an `Amount`. So with `lastOf(a Array with T, b T)`, `lastOf([2.5], b: price())` is a `Price` where it was a
+  `FullRangeFloat`, and `lastOf([("a", 1)], b: ("b", amount()))` a `(String, Amount)`. A use that needs the wider type is
+  `E3005`, as it was with the arguments the other way round, and a literal beside values of two aliases that share none is
+  `E3180`, as those two alone are: `[2.5]` before the arrays `[price]` and `[rate]`.
+  Fix: cast the result to the type the use needs (`lastOf([2.5], b: price()) as FullRangeFloat`), or the value where it is given.
 - A user-declared generic union's `fromName` call is `E3179` when nothing supplies its type arguments. A `Droppable` bound on
   `T` leaves `T` unknown even when `Choice.fromName("empty")` selects a case without a payload.
   Fix: declare `typealias StringChoice = Choice with String` and call `StringChoice.fromName("empty")`, or give
@@ -528,6 +535,17 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- A literal argument of a generic call takes the type that a declared value or the place of the result gives, whichever
+  is written first. `later(("food", 12), b: stock())` over a `stock()` that returns `(String, Amount)`,
+  `take(later(("food", 12), b: ("coal", 3)))` over a `take(s Stock)`, and `(Box.Message.put(5), 14)` beside a message of
+  a named instance were `E3005`, and compiled only with the arguments the other way round or not at all. So were two
+  literals whose numbers differ, `later(("a", 1), b: ("b", 2))`, and a value before an interface it implements,
+  `later(Quiet.of(), b: told())`. The payloads of a message and of a case made by `fromName` were `E3005` with the
+  literal first or last: `Either.fromName("both", first: ("a", 1), second: stock())`. A call that a literal array of
+  bare numbers alone fixes, `firstOf([1, 2])` over a `firstOf(a Array with T)`, was `E3179`.
+- So does a generic call, a case of a generic union or a message given as the argument, where only literals fixed its type:
+  `later(Option.some(5), b: opt())` over an `opt()` that returns an `Option with Amount`,
+  `later(Box.create(5), b: wordBox())` and `take(same(Option.some(5)))` were `E3005` in either order.
 - `maxon lint --fix` and `maxon fix` deleted statements that do something: a discarded call in a generic function whose
   method has an effect only at a type that another module gives, an unread value whose `try` leaves the function or the loop
   (`let a = try n / z otherwise return 5`), and one that reads a `lazy` parameter. They keep them now.

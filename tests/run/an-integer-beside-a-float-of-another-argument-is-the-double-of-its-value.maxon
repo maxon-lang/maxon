@@ -1,0 +1,124 @@
+// An integer that one argument writes where another gives a float is the double of its value, whichever is written first: in an
+// Option, a tuple, an array, a union case and a message, beside a float that no alias names and one of an alias, and past the
+// integers that a double counts one by one.
+//> 1.0 2.5
+//> 2.5 1.0
+//> 1.0 0.5
+//> 0.5 1.0
+//> -3.0 0.5
+//> 1.0 2 3.5 4
+//> 3.5 4 1.0 2
+//> 1.0 0.5
+//> 0.5 1.0
+//> 1.0
+//> 2.5
+//> 2.5
+//> 1.0
+//> 18446744073709552000.0 -1.0
+//> case 1.0 0.5
+//> case 0.5 1.0
+//> message 1.0 0.5
+//> message 0.5 1.0
+// unsupported-targets: wasm32-wasi
+typealias Price = float(-100.0 to 100.0)
+
+typealias Amount = int(0 to 100)
+
+typealias Real = Option with FullRangeFloat
+
+typealias Prices = Option with Price
+
+union Two uses T
+	both(a T, b T)
+	other
+end 'Two'
+
+service Crate drains uses T where T implements Droppable
+	var n as Amount
+
+	export static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function both(mutates self, consumes a T, consumes b T)
+		self.n = 1
+	end 'both'
+end 'Crate'
+
+function earlier(consumes a T, consumes b T) uses T returns T where T implements Droppable
+	return a
+end 'earlier'
+
+function later(consumes a T, consumes b T) uses T returns T where T implements Droppable
+	return b
+end 'later'
+
+function half() returns Price
+	return 0.5
+end 'half'
+
+function real(o Real) returns FullRangeFloat
+	return match o 'held'
+		some(v) gives v
+		none gives 0.0
+	end 'held'
+end 'real'
+
+function price(o Prices) returns Price
+	return match o 'held'
+		some(v) gives v
+		none gives 0.0
+	end 'held'
+end 'price'
+
+function showTwo(two Two with (Option with Price))
+	match two 'two'
+		both(a, b) then print("case {price(a)} {price(b)}\n")
+		other then print("other\n")
+	end 'two'
+end 'showTwo'
+
+function main() returns ExitCode
+	print("{real(earlier(Option.some(1), b: Option.some(2.5)))} {real(later(Option.some(1), b: Option.some(2.5)))}\n")
+	print("{real(earlier(Option.some(2.5), b: Option.some(1)))} {real(later(Option.some(2.5), b: Option.some(1)))}\n")
+	print("{price(earlier(Option.some(1), b: Option.some(half())))} {price(later(Option.some(1), b: Option.some(half())))}\n")
+	print("{price(earlier(Option.some(half()), b: Option.some(1)))} {price(later(Option.some(half()), b: Option.some(1)))}\n")
+	print("{price(later(Option.some(half()), b: Option.some(-3)))} {price(later(Option.some(-3), b: Option.some(half())))}\n")
+	let first = earlier((1, 2), b: (3.5, 4))
+	let last = later((1, 2), b: (3.5, 4))
+	print("{first.0} {first.1} {last.0} {last.1}\n")
+	let turned = earlier((3.5, 4), b: (1, 2))
+	let back = later((3.5, 4), b: (1, 2))
+	print("{turned.0} {turned.1} {back.0} {back.1}\n")
+	let inside = earlier((Option.some(1), 1), b: (Option.some(half()), 2))
+	let beside = later((Option.some(1), 1), b: (Option.some(half()), 2))
+	print("{price(inside.0)} {price(beside.0)}\n")
+	let mirrored = later((Option.some(1), 1), b: (Option.some(half()), 2))
+	let mirror = later((Option.some(half()), 2), b: (Option.some(1), 1))
+	print("{price(mirrored.0)} {price(mirror.0)}\n")
+	for o in earlier([Option.some(1)], b: [Option.some(2.5)]) 'integers'
+		print("{real(o)}\n")
+	end 'integers'
+	for o in later([Option.some(1)], b: [Option.some(2.5)]) 'floats'
+		print("{real(o)}\n")
+	end 'floats'
+	for o in earlier([Option.some(2.5)], b: [Option.some(1)]) 'first'
+		print("{real(o)}\n")
+	end 'first'
+	for o in later([Option.some(2.5)], b: [Option.some(1)]) 'second'
+		print("{real(o)}\n")
+	end 'second'
+	let big = earlier((0xFFFFFFFFFFFFFFFF, -1), b: (0.5, 0.5))
+	print("{big.0} {big.1}\n")
+	showTwo(Two.both(Option.some(1), b: Option.some(half())))
+	showTwo(Two.fromName("both", a: Option.some(half()), b: Option.some(1)))
+	match Crate.Message.both(Option.some(1), b: Option.some(half())) 'integerFirst'
+		both(a, b) then print("message {price(a)} {price(b)}\n")
+		default panic("another message")
+	end 'integerFirst'
+	match Crate.Message.both(Option.some(half()), b: Option.some(1)) 'floatFirst'
+		both(a, b) then print("message {price(a)} {price(b)}\n")
+		default panic("another message")
+	end 'floatFirst'
+	return 0
+end 'main'

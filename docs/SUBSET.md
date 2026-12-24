@@ -1569,26 +1569,55 @@ end 'wrap'
   the type the call's result must have where it is used: a return value, an argument of a function that is not
   generic, the value of an assignment or a field of a literal, and the branches of a conditional or a match that is
   one of these (`return Option.none`, `Shelf{items: Array.create(0)}`). Otherwise a static function or a case is called
-  through a typealias of the instance: `Counts.create(0)`. Arguments of a sized fixed array and a runtime-sized one of its element fix a type parameter at the runtime-sized one, whichever is written first, as maxon's do. A static with type parameters of its own, called through a typealias of an instance, takes the instance's arguments and infers its own from the signature they fill in (`Readings.from(3 to 6)` over `from(source S) uses S, I`). An integer constant or the range of an expression names no
-  alias, so it infers nothing from where it meets another type. A type parameter that only bare literal arguments could
-  fix, and that where the result goes leaves open, is the range they span (`pick(2, b: 1)` gives `T` = `int(1 to 2)`),
-  and `FullRangeFloat` where they are float literals; a `let` of a bare number is the literal it holds (`let n = 100`
-  passed as an argument is `100`). An argument whose integer type is a range that names no alias, arithmetic or a call
-  that literals fixed, joins the span (`pick(n, b: 1)` over an `n` of `int(1 to 2)` gives `int(1 to 2)`, and
-  `larger(larger(3, b: 9), b: 5)` gives `int(3 to 9)`); a named alias still fixes `T` itself. Literals of no common word
-  (`-1` beside `u64.max`), integers beside floats, and a parameter that another argument reaches inside its type (a
-  closure's parameter over a literal array), fix nothing. A type parameter that a bound binds an associated type to
-  (`where T implements Base with X`) is fixed by the conformances the call's module sees of the argument's type, when they
-  give one binding that agrees with the arguments already fixed; where two modules give it two, the bound leaves `X` open, and where
-  the result goes, or an argument whose type names it, fixes it, and a bare literal never chooses between the two. The
-  order is the arguments, the bounds, where the result goes and the bounds again, so the order of the `where` clauses never decides.
-  With nothing else to go by the call is `E3179` (`E3162`
-  for a user-declared static called through a generic type's bare name), and where two bindings are the reason it names both.
-  A tuple, array, map or byte string literal given as an argument, or a conditional or a match that gives one, takes part
-  in that with the type it has by itself, and where the type arguments then make its parameter another type, it is typed
-  again as where that type is written: `exchange(e, value: ("food", 12))` over an `e` of `(String, Amount)`. One with no
-  type by itself, a conditional between `("a", 1)` and `("b", 2)`, fixes nothing and takes the type the others give. A
-  type of bare numbers that a literal has by itself is one no place states, and no other literal is typed as it.
+  through a typealias of the instance: `Counts.create(0)`. A static with type parameters of its own, called through a typealias of an instance, takes the instance's arguments and infers its own from the signature they fill in (`Readings.from(3 to 6)` over `from(source S) uses S, I`).
+
+  A type parameter takes its type in this order, which the order of the arguments never changes:
+
+  1. **From the arguments with a declared type**: every argument but a literal and a call that only literals fixed (4). Where several name one parameter, two numbers
+     give the nearest alias that both implement, and `E3180` where they share none; a value and an interface give the
+     interface; a float that no alias names and one of an alias give `FullRangeFloat`, or the alias where it holds both; a
+     sized fixed array and a runtime-sized one of its element give the runtime-sized one. Any other two types do not join: the
+     first parameter's stands, and the other argument is refused where it goes.
+  2. **From the bounds.** A type parameter that a bound binds an associated type to (`where T implements Base with X`) is fixed
+     by the conformances the call's module sees of the argument's type, when they give one binding that agrees with the
+     arguments already fixed; where two modules give it two, the bound leaves `X` open, and where the result goes, or an
+     argument whose type names it, fixes it, and a bare number never chooses between the two.
+  3. **From where the result goes**, for a parameter that only literals name: `take(later(("food", 12), b: ("coal", 3)))` over a
+     `take(s Stock)` gives `T` = `Stock`, and each literal is built as one, as in `take(("food", 12))`. A literal that the place
+     converts, into the box of an interface, keeps its own type, and the result is converted.
+  4. **From the literals**: a tuple, an array, a map or a byte string, a conditional or a match that gives one of these or a
+     number, and a `let` of a literal of bare numbers. So are the payload of a message and of a case made by its name
+     (`Either.fromName("both", first: ("a", 1), second: stock())`). They join part by part, all that stand at one part at
+     once: the declared types first, and then the numbers are fitted to what those join at. A part that a declaration gives, a variable or a
+     cast in the literal, joins the others as arguments do, and a part that none gives is open, and takes the type that another
+     argument gives there: `later(("bare", 1), b: ("lead", n))` over an `n` of `Amount` gives `(String, Amount)`, in either
+     order. So is a type argument that only open parts fixed, of a case of a generic union or a message, or of a call of a
+     generic function or static, that is written after no instance, as the argument or in a literal: `Option.some(5)` beside an
+     `Option with Amount` is one, and `(Box.Message.put(5), 1)` beside `(WordBox.Message.put(1), 2)` is a message of
+     `WordBox`. A `try` with an `otherwise` value and an `await` have the type of what they give. A literal's number that the alias of another literal's part does not
+     hold gives the range that both span, as in an array, and one beside the alias of an argument is refused where it is written.
+  5. The bounds, where the result goes and the bounds again, for the parameters still open.
+  6. **From bare numbers alone**, whose type is the range they span: `pick(2, b: 1)` gives `T` = `int(1 to 2)`, `firstOf([1, 2])`
+     over a `firstOf(a Array with T)` gives `int(1 to 2)`, and float literals give `FullRangeFloat`. A `let` of a bare number is
+     the literal it holds (`let n = 100` passed as an argument is `100`). An argument whose integer type is a range that names
+     no alias, arithmetic or a call that literals fixed, joins the span (`pick(n, b: 1)` over an `n` of `int(1 to 2)` gives
+     `int(1 to 2)`, and `larger(larger(3, b: 9), b: 5)` gives `int(3 to 9)`).
+
+  A part that every literal leaves open takes what the literals have there by themselves: a string, a character or a bool its
+  own type, the bytes of a byte string `Byte`, floats `FullRangeFloat`, and integers the range they span, so
+  `earlier(("a", 1), b: ("b", 300))` gives `(String, int(1 to 300))`. Inside another literal integers have the whole word where
+  every argument nests them so, and beside one that does not the range that all of them span: `[[1], [2]]` as an array of
+  what `[3, 4]` is gives an array of `int(1 to 4)`, in either order. An
+  integer in a literal beside a float or a byte is read as one. Numbers of no common word (`-1` beside `u64.max`), an integer
+  argument beside a float one, and bare numbers beside an argument that names the parameter only in what a function takes or
+  gives, a closure, fix nothing.
+
+  A literal argument, or such a call, that is no value of its parameter's type once the type arguments are fixed is typed again
+  as where that type is written: `exchange(e, value: ("food", 12))` over an `e` of `(String, Amount)`. One whose type the place
+  of the result gives is typed once, for that. One with no type by itself, a
+  conditional between `("a", 1)` and `("b", 2)`, fixes nothing and takes the type the others give. With nothing to go by the call
+  is `E3179` (`E3162` for a user-declared static called through a generic type's bare name), and where two bindings are the
+  reason it names both.
   A static called through the bare name (`Box.probe()`) may leave
   a parameter of its type open where its signature never names it: the parameter is erased (`Builtins.erasedTy`), its
   bounds are not asked, and the one instance made at it is linked once as any instance is. A message of a generic service

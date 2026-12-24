@@ -1,0 +1,312 @@
+// What the arguments of a call give one type parameter is joined part by part, in either order: a value and an interface at
+// the interface, two numbers at the alias both implement, and what only literals give at the range they span. Where the
+// result goes comes before the declared parts of a literal, which is built there. The payload of a case takes its type alike,
+// of a message and by its name too.
+//> told 7
+//> told 8
+//> x=3
+//> y=4
+//> x=3
+//> y=2
+//> x=3
+//> x=3
+//> 300 300
+//> 1 2 1 9
+//> 1 5
+//> 1.5
+//> 2 1
+//> 9
+//> 5 2
+//> 3 1
+//> 98 1
+//> 97 1
+//> 1.5 2.0
+//> 6 2
+//> 7
+//> 3
+//> 3 5
+//> 2 3
+//> 1 2
+//> k=9 k=9
+//> 4 4
+//> 500 500
+//> 2.5 1.5
+//> true true
+//> a=1 s=3
+//> s=3 a=2
+//> a=4 s=3
+//> s=3 a=5
+//> 5 7
+//> 7 6
+//> 1/3
+//> 3/1
+//> 500 500
+//> 3 3
+//> 4 4
+//> 60 60 60
+//> number 1
+//> number 1
+//> number 4
+//> number 4
+//> 1
+// unsupported-targets: wasm32-wasi
+typealias Amount = int(0 to 100)
+
+typealias Tiny = int(0 to 50) implements Amount
+
+typealias Stock = (String, Amount)
+
+typealias Amounts = Array with Amount
+
+typealias Held = Option with Amount
+
+typealias Word = int(0 to 1000)
+
+typealias Price = float(0.0 to 100.0)
+
+typealias OnAmount = function(Amount) returns bool
+
+service Box uses T where T implements sendable and Droppable
+	var kept as T
+
+	export static function create(consumes first T) returns Self
+		return Self{kept: first}
+	end 'create'
+
+	export function put(mutates self, consumes value T)
+		self.kept = value
+	end 'put'
+end 'Box'
+
+typealias WordBox = Box with Word
+
+interface Told
+	function tell() returns Amount
+end 'Told'
+
+// Crate takes any value in its messages, which are made here and never sent.
+service Crate drains uses T where T implements Droppable
+	var n as Amount
+
+	export static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function both(mutates self, consumes a T, consumes b T)
+		self.n = 1
+	end 'both'
+end 'Crate'
+
+typealias StockCrate = Crate with Stock
+
+typealias AmountCrate = Crate with Amount
+
+union Either uses T
+	both(first T, second T)
+	neither
+end 'Either'
+
+type Quiet implements Told
+	var n as Amount
+
+	static function of(n Amount) returns Self
+		return Self{n: n}
+	end 'of'
+
+	export function tell() returns Amount
+		return n
+	end 'tell'
+end 'Quiet'
+
+function told(n Amount) returns Told
+	return Quiet.of(n)
+end 'told'
+
+function held() returns Held
+	return Option.some(3)
+end 'held'
+
+function amounts() returns Amounts
+	return [6, 7]
+end 'amounts'
+
+function later(consumes a T, consumes b T) uses T returns T where T implements Droppable
+	return b
+end 'later'
+
+function earlier(consumes a T, consumes b T) uses T returns T where T implements Droppable
+	return a
+end 'earlier'
+
+function third(consumes a T, consumes b T, consumes c T) uses T returns T where T implements Droppable
+	return c
+end 'third'
+
+function same(consumes a T) uses T returns T where T implements Droppable
+	return a
+end 'same'
+
+function firstOf(a Array with T) uses T returns T where T implements Copyable
+	return (try a.first() otherwise panic("firstOf: an empty array")).clone()
+end 'firstOf'
+
+function pairOf(a (T, String)) uses T returns T where T implements Copyable
+	return a.0.clone()
+end 'pairOf'
+
+function lastOr(a Array with T, consumes b T) uses T returns T where T implements Copyable and Droppable
+	return (try a.last() otherwise b).clone()
+end 'lastOr'
+
+function orLast(consumes b T, a Array with T) uses T returns T where T implements Copyable and Droppable
+	return (try a.last() otherwise b).clone()
+end 'orLast'
+
+function take(s Stock)
+	print("{s.0}={s.1}\n")
+end 'take'
+
+function takeTold(t Told)
+	print("told {t.tell()}\n")
+end 'takeTold'
+
+function takeView(v ArrayView with Amount)
+	print("{try v.last() otherwise 0}\n")
+end 'takeView'
+
+function stock() returns Stock
+	return ("s", 3)
+end 'stock'
+
+function takeMessage(m StockCrate.Message)
+	match m 'message'
+		both(a, b) then print("{a.0}={a.1} {b.0}={b.1}\n")
+		default panic("takeMessage: another message")
+	end 'message'
+end 'takeMessage'
+
+function takeAmounts(m AmountCrate.Message)
+	match m 'message'
+		both(a, b) then print("{a} {b}\n")
+		default panic("takeAmounts: another message")
+	end 'message'
+end 'takeAmounts'
+
+function takeEither(e Either with Stock)
+	match e 'either'
+		both(a, b) then print("{a.1}/{b.1}\n")
+		neither then panic("takeEither: neither")
+	end 'either'
+end 'takeEither'
+
+function isSmall(n Amount) returns bool
+	return n < 10
+end 'isSmall'
+
+function isShort(n Word) returns bool
+	return n < 10
+end 'isShort'
+
+function sizeOf(o Held) returns Amount
+	return match o 'held'
+		some(n) gives n
+		none gives 0
+	end 'held'
+end 'sizeOf'
+
+function takeNumber(n Amount)
+	print("number {n}\n")
+end 'takeNumber'
+
+function main() returns ExitCode
+	takeTold(later(Quiet.of(6), b: told(7)))
+	takeTold(later(told(6), b: Quiet.of(8)))
+	let t = 3 as Tiny
+	let n = 4 as Amount
+	take(earlier(("x", t), b: ("y", n)))
+	take(earlier(("y", n), b: ("x", t)))
+	take(later(("y", n), b: ("x", t)))
+	take(later(("x", t), b: ("y", 2)))
+	take(earlier(("x", t), b: ("y", 2)))
+	take(same(("x", t)))
+	let up = later(("a", 1), b: ("b", 300))
+	let down = earlier(("b", 300), b: ("a", 1))
+	print("{up.1} {down.1}\n")
+	print("{firstOf([1, 2])} {firstOf([2, 1])} {pairOf((1, "s"))} {lastOr([3, 9], b: 1)}\n")
+	print("{orLast(5, a: [3, 1])} {lastOr([3, 5], b: n)}\n")
+	print("{firstOf([1.5])}\n")
+	let put = later((Box.Message.put(5), 1), b: (Box.Message.put(6), 2))
+	let first = earlier((Box.Message.put(5), 1), b: (Box.Message.put(6), 2))
+	print("{put.1} {first.1}\n")
+	let named = later((Box.Message.put(5), 1), b: (WordBox.Message.put(6), 9))
+	print("{named.1}\n")
+	let some = earlier((Option.some(5), 1), b: (held(), 2))
+	let other = later((held(), 1), b: (Option.some(5), 2))
+	print("{sizeOf(some.0)} {other.1 as Amount}\n")
+	let lead = later(("bare", 1), b: ("lead", 3 as Amount))
+	let bare = later(("lead", 3 as Amount), b: ("bare", 1))
+	print("{lead.1} {bare.1}\n")
+	let bytes = earlier(b"ab", b: [1])
+	print("{try bytes.last() otherwise 0} {try later(b"ab", b: [1]).last() otherwise 0}\n")
+	let mirrored = later([1], b: b"ab")
+	print("{try mirrored.first() otherwise 0} {try earlier([1], b: b"ab").first() otherwise 0}\n")
+	let real = later((2, "b"), b: (1.5, "a"))
+	let whole = earlier((2, "b"), b: (1.5, "a"))
+	print("{real.0} {whole.0}\n")
+	let xs = [1, 2]
+	print("{try later(xs, b: amounts()).first() otherwise 0} {try earlier(xs, b: amounts()).last() otherwise 0}\n")
+	takeView(same(amounts()))
+	takeView(same([1, 3]))
+	let small = earlier((same(("in", 3)), 1), b: (same(("on", 5 as Amount)), 1))
+	let big = later((same(("in", 3)), 1), b: (same(("on", 5 as Amount)), 1))
+	print("{small.0.1} {big.0.1}\n")
+	let deep = later((1, (2, n)), b: (n, (2 as Amount, 3)))
+	print("{deep.1.0} {deep.1.1}\n")
+	let shallow = earlier((1, (2, n)), b: (n, (2 as Amount, 3)))
+	print("{shallow.0} {shallow.1.0}\n")
+	let map = later(["k": 1], b: ["k": 9 as Amount])
+	let pam = earlier(["k": 9 as Amount], b: ["k": 1])
+	print("k={try map.get("k") otherwise 0} k={try pam.get("k") otherwise 0}\n")
+	print("{lastOr([n], b: t)} {orLast(t, a: [n])}\n")
+	let over = later(("a", n), b: ("b", 500))
+	let under = earlier(("b", 500), b: ("a", n))
+	print("{over.1} {under.1}\n")
+	let price = 1.5 as Price
+	print("{later(price, b: 2.5 if n > 3 else 1.0)} {later(2.5 if n > 3 else 1.0, b: price)}\n")
+	let check = later(isSmall, b: isShort) as OnAmount
+	let kcehc = later(isShort, b: isSmall) as OnAmount
+	print("{check(n)} {kcehc(n)}\n")
+	let messageFirst = Crate.Message.both(("a", 1), b: stock())
+	takeMessage(messageFirst)
+	let messageLast = Crate.Message.both(stock(), b: ("a", 2))
+	takeMessage(messageLast)
+	let namedFirst = Crate.Message.fromName("both", a: ("a", 4), b: stock())
+	takeMessage(namedFirst)
+	let namedLast = Crate.Message.fromName("both", a: stock(), b: ("a", 5))
+	takeMessage(namedLast)
+	let chosenFirst = Crate.Message.both(5 if n > 3 else 6, b: 7 as Amount)
+	takeAmounts(chosenFirst)
+	let chosenLast = Crate.Message.both(7 as Amount, b: 5 if n > 4 else 6)
+	takeAmounts(chosenLast)
+	let caseFirst = Either.fromName("both", first: ("a", 1), second: stock())
+	takeEither(caseFirst)
+	let caseLast = Either.fromName("both", first: stock(), second: ("a", 1))
+	takeEither(caseLast)
+	print("{third(("n", n), b: ("t", t), c: ("x", 500)).1} {third(("t", t), b: ("n", n), c: ("x", 500)).1}\n")
+	print("{third(("n", n), b: ("x", 500), c: ("t", t)).1} {third(("x", 500), b: ("n", n), c: ("t", t)).1}\n")
+	print("{third(("t", t), b: ("x", 500), c: ("n", n)).1} {third(("x", 500), b: ("t", t), c: ("n", n)).1}\n")
+	let i = third(("t", t), b: ("n", n), c: ("x", 60)).1 as Amount
+	let j = third(("t", t), b: stock(), c: ("x", 60)).1 as Amount
+	let k = third(stock(), b: ("t", t), c: ("x", 60)).1 as Amount
+	print("{i} {j} {k}\n")
+	takeNumber(orLast(("a", 2), a: [("k", 1)]).1)
+	takeNumber(lastOr([("k", 1)], b: ("a", 2)).1)
+	for x in orLast([1, 2], a: [[3], [4]]) 'flatFirst'
+		takeNumber(x)
+	end 'flatFirst'
+	for x in lastOr([[3], [4]], b: [1, 2]) 'nestedFirst'
+		takeNumber(x)
+	end 'nestedFirst'
+	print("{later(same(("a", n + 1)), b: ("a", 1) if n > 3 else ("b", 2)).1}\n")
+	return 0
+end 'main'

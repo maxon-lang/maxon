@@ -264,20 +264,32 @@ end 'orderArgs'
 // arguments come from them. An argument with no type and no error of its own, a call of a function whose declaration was
 // refused, leaves the call unjudged: its type arguments cannot be told from what is unknown, and the refusal is reported where
 // the function was declared. params are the type parameters that the call is to fix, result what it gives, of which the
-// context may say what messages the arguments hold (hintedArguments), and parts takes the arguments that hold some, and
-// the literals, which are read for their parameters once the type arguments are known (closeArguments).
+// context may say what messages the arguments hold (hintedArguments), and parts takes the arguments that hold some, the
+// literals, and the calls whose type arguments literals alone fixed (noteRead), which are read for their parameters once the
+// type arguments are known (closeArguments). A literal or a call whose parameter's type is known from where the result
+// goes (statedWant) is read for that at once: a call in a call in a call, each read alone and then for its place, would be read
+// as often at each level as there are levels around it.
 function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, params ast.TypeIDList, result ast.TypeID, sets ordered ast.NodeIDList, mutates parts JoinedParts, mutates errs diag.ErrorList) returns bool
 	let mark = errs.count()
 	if not orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: fn, names: names, specs: specs, ordered: ordered, errs: errs) then return false
 	let hints = hintedArguments(c, p: p, ms: ms, params: params, specs: specs, result: result)
 	// A lone argument that nothing is hinted of has nothing to join.
 	let joins = hints.count() > 0 or ordered.count() > 1
+	let places = hints.isEmpty() and c.expect != ast.noType
+	let known = statedTypes(c, p: p, ms: ms, params: params, result: result) if hints.isEmpty() else openArgs(params.count())
 	var untyped = false
 	for i in 0 upto ordered.count() 'each'
 		let e = ordered.get(i)
 		if e == 0 then continue 'each'
 		let hint = hintAt(hints, index: i)
-		if hint == ast.noType and isWrittenForItsPlace(ms.tree(), e: e) 'literal'
+		let literal = isWrittenForItsPlace(ms.tree(), e: e)
+		let called = ms.tree().kindOf(ast.through(ms.tree(), e: e)) == ast.NodeKind.callExpr
+		if hint == ast.noType and (literal or called) 'stated'
+			let want = statedWant(p, ms: ms, spec: table.itemAt(specs, at: i), params: params, known: known)
+			if want != ast.noType and readsAsStated(c, p: p, ms: ms, call: call, e: e, want: want, parts: parts, slot: i, errs: errs) then continue 'each'
+			if failedSince(errs, mark: mark) then break 'each'
+		end 'stated'
+		if hint == ast.noType and literal 'literal'
 			// One that has no type alone waits for the other arguments to say it, and a lone one, which has none, is read
 			// as any value, which tells what is wrong with it.
 			if typesAlone(c, p: p, ms: ms, e: e, parts: parts, slot: i) or ordered.count() > 1 'kept'
@@ -286,15 +298,37 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			end 'kept'
 			_ = try parts.pop() otherwise panic("checkedArgs: typesAlone added no part")
 		end 'literal'
-		let marks = marksBefore(c, ms: ms, node: e, joins: joins)
+		let marks = marksBefore(c, ms: ms, node: e, joins: joins or (called and places))
 		let t = checkExpecting(c, p: p, ms: ms, e: e, want: hint, errs: errs, isHint: true)
-		if joins then notePart(c, p: p, ms: ms, parts: parts, node: e, t: t, marks: marks, erred: failedSince(errs, mark: mark), slot: i)
+		let erred = failedSince(errs, mark: mark)
+		if t != ast.noType and marks.isSome() and hint == ast.noType and not erred 'read'
+			_ = noteRead(c, p: p, ms: ms, parts: parts, e: e, t: t, from: marks.unwrap(), slot: i)
+			continue 'each'
+		end 'read'
+		if joins then notePart(c, p: p, ms: ms, parts: parts, node: e, t: t, marks: marks, erred: erred, slot: i)
 		if t != ast.noType then continue 'each'
 		if failedSince(errs, mark: mark) then break 'each'
 		untyped = true
 	end 'each'
 	return not untyped and not failedSince(errs, mark: mark)
 end 'checkedArgs'
+
+// noteRead adds the argument e at slot, whose first reading, from from on, gave it the type t, to parts where the types of the
+// others may have it read again: one that holds messages (notePart), and one that is read for its place, a literal or a call that
+// literals alone fixed (noteLiteral), which is what it returns.
+function noteRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, e ast.NodeID, t ast.TypeID, from LeftMarks, slot Count) returns bool
+	let before = parts.count()
+	notePart(c, p: p, ms: ms, parts: parts, node: e, t: t, marks: Option.some(from.clone()), erred: false, slot: slot)
+	if not isWrittenForItsPlace(ms.tree(), e: e) and not isUnfixedCall(c, p: p, ms: ms, e: e, t: t) then return false
+	if parts.count() == before then parts.push(settledPart(c, e: e, t: t, from: from, slot: slot))
+	noteLiteral(parts)
+	return true
+end 'noteRead'
+
+// settledPart is the argument e at slot, read as a value of t from from on, as a part that is judged no further.
+function settledPart(c Checker, e ast.NodeID, t ast.TypeID, from LeftMarks, slot Count) returns JoinedPart
+	return JoinedPart.make(e, ty: t, reading: Option.some(Reading.since(e, from: from.clone(), c: c)), settled: true, slot: slot, statedAt: statedAt(c, node: e))
+end 'settledPart'
 
 // typesAlone types the expression e, which has the type then, and is whether it has one whatever the place it stands in expects.
 // Where it has none nothing of the attempt is kept, neither its errors nor what it left for later passes: the caller types e
@@ -324,8 +358,8 @@ function typesAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	c.typing.unsoundValues = values
 	if typed 'kept'
 		let before = parts.count()
-		notePart(c, p: p, ms: ms, parts: parts, node: e, t: t, marks: Option.some(from.clone()), erred: false, slot: slot)
-		if parts.count() == before then parts.push(JoinedPart.make(e, ty: t, reading: Option.some(Reading.since(e, from: from, c: c)), settled: true, slot: slot, statedAt: statedAt(c, node: e)))
+		_ = noteRead(c, p: p, ms: ms, parts: parts, e: e, t: t, from: from, slot: slot)
+		if parts.count() == before then parts.push(settledPart(c, e: e, t: t, from: from, slot: slot))
 		if reachesRefused then noteReachesRefused(c)
 		return true
 	end 'kept'
@@ -711,19 +745,55 @@ function indexOfType(types ast.TypeIDList, t ast.TypeID) returns Option with Cou
 	return Option.none
 end 'indexOfType'
 
-// unifyType fixes the type parameters that the type of an argument gives, where the parameter's type mentions them.
-function unifyType(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, arg ast.TypeID, params ast.TypeIDList, mutates args ast.TypeIDList, mutates targetReads ast.TargetReads)
-	if param == ast.noType or arg == ast.noType then return
-	let kind = ast.typeKind(ms.types, reads: p.types, t: param)
-	if kind == ast.TypeKind.typeParam 'parameter'
-		match consumes indexOfType(params, t: param) 'index'
-			some(i) then fixArg(p, ms: ms, arg: arg, index: i, args: args, targetReads: targetReads)
-			none then break
-		end 'index'
-		return
-	end 'parameter'
-	if unifiesArguments(p, ms: ms, param: param, arg: arg) then unifyTypeArgs(p, ms: ms, param: param, arg: arg, params: params, args: args, targetReads: targetReads)
+// unifyType fixes the type parameters that the type of an argument gives, where the parameter's type mentions them. isBound is
+// whether param is a bound and arg the binding of its interface, whose type arguments say those of the bound.
+function unifyType(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, arg ast.TypeID, params ast.TypeIDList, mutates args ast.TypeIDList, mutates targetReads ast.TargetReads, isBound bool = false)
+	for (i, open) in params.enumerated() 'params'
+		for part in partsGiven(p, ms: ms, param: open, declared: param, arg: arg, isBound: isBound) 'parts'
+			fixArg(p, ms: ms, arg: part, index: i as Count, args: args, targetReads: targetReads)
+		end 'parts'
+	end 'params'
 end 'unifyType'
+
+// partsGiven are the types that an argument of the type arg gives the type parameter param, one for each place where declared,
+// the type of the parameter it goes to, names it, or a bound where isBound (unifyType).
+function partsGiven(p ast.Project, ms ast.ModuleState, param ast.TypeID, declared ast.TypeID, arg ast.TypeID, isBound bool = false) returns ast.TypeIDList
+	var parts = ast.TypeIDList.create(0)
+	var met = ast.TypeIDList.create(0)
+	if isBound 'bound'
+		addArgumentParts(p, ms: ms, param: param, declared: declared, arg: arg, met: met, parts: parts)
+	end 'bound' else 'type'
+		addParts(p, ms: ms, param: param, declared: declared, arg: arg, met: met, parts: parts)
+	end 'type'
+	return parts
+end 'partsGiven'
+
+function addParts(p ast.Project, ms ast.ModuleState, param ast.TypeID, declared ast.TypeID, arg ast.TypeID, mutates met ast.TypeIDList, mutates parts ast.TypeIDList)
+	if declared == ast.noType or arg == ast.noType then return
+	if declared == param 'named'
+		parts.push(arg)
+		return
+	end 'named'
+	if unifiesArguments(p, ms: ms, param: declared, arg: arg) then addArgumentParts(p, ms: ms, param: param, declared: declared, arg: arg, met: met, parts: parts)
+end 'addParts'
+
+// addArgumentParts is addParts of each type argument of declared with arg's at the same index, where arg has one. A pair of
+// arguments gives nothing more the second time, so met holds those walked: a type that names a part twice at each level would
+// be walked twice as often at each.
+function addArgumentParts(p ast.Project, ms ast.ModuleState, param ast.TypeID, declared ast.TypeID, arg ast.TypeID, mutates met ast.TypeIDList, mutates parts ast.TypeIDList)
+	let given = ast.typeEntry(ms.types, reads: p.types, t: arg).typeArgs.count()
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: declared).typeArgs.count() 'each'
+		if i >= given then return
+		let inner = ast.typeEntry(ms.types, reads: p.types, t: declared).typeArgAt(i)
+		let part = ast.typeEntry(ms.types, reads: p.types, t: arg).typeArgAt(i)
+		if ast.typeEntry(ms.types, reads: p.types, t: inner).typeArgs.count() > 0 'instance'
+			if ast.metPair(met, a: inner, b: part) then continue 'each'
+			met.push(inner)
+			met.push(part)
+		end 'instance'
+		addParts(p, ms: ms, param: param, declared: inner, arg: part, met: met, parts: parts)
+	end 'each'
+end 'addArgumentParts'
 
 // unifiesArguments is whether the type arguments of arg fix what those of param name.
 function unifiesArguments(p ast.Project, ms ast.ModuleState, param ast.TypeID, arg ast.TypeID) returns bool
@@ -739,9 +809,9 @@ function isViewOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, origin ast.Ty
 	return ast.originOf(ms.types, reads: p.types, t: t) == p.builtins.arrayViewOrigin and (origin == p.builtins.arrayOrigin or origin == p.builtins.fixedArrayOrigin)
 end 'isViewOf'
 
-// fixArg fixes the type argument at index at arg where nothing fixed it. One that a message left open gives way to another, and
-// two that messages keep apart are joined (joinOpen); otherwise the first stands, and the argument that gave another is
-// refused where it goes.
+// fixArg fixes the type argument at index at arg, which a bound or the place of the result gives, where nothing fixed it. One
+// that a message left open gives way to another, and two that messages keep apart are joined (joinOpen); otherwise the first
+// stands.
 function fixArg(p ast.Project, mutates ms ast.ModuleState, arg ast.TypeID, index Count, mutates args ast.TypeIDList, mutates targetReads ast.TargetReads)
 	if not nameable(p, ms: ms, t: arg) then return
 	let fixed = try args.get(index) otherwise panic("args: index out of range")
@@ -752,38 +822,6 @@ function fixArg(p ast.Project, mutates ms ast.ModuleState, arg ast.TypeID, index
 	if joined == ast.noType then return
 	try args.set(index, value: joined) otherwise panic("check: no element {index} in args")
 end 'fixArg'
-
-// unifyTypeArgs unifies each type argument of param with arg's at the same index, where arg has one.
-function unifyTypeArgs(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, arg ast.TypeID, params ast.TypeIDList, mutates args ast.TypeIDList, mutates targetReads ast.TargetReads)
-	if ast.forks(ms.types, reads: p.types, t: param) 'forked'
-		var met = ast.TypeIDList.create(0)
-		unifyEachOnce(p, ms: ms, param: param, arg: arg, params: params, args: args, met: met, targetReads: targetReads)
-		return
-	end 'forked'
-	let given = ast.typeEntry(ms.types, reads: p.types, t: arg).typeArgs.count()
-	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: param).typeArgs.count() 'each'
-		if i < given then unifyType(p, ms: ms, param: ast.typeEntry(ms.types, reads: p.types, t: param).typeArgAt(i), arg: ast.typeEntry(ms.types, reads: p.types, t: arg).typeArgAt(i), params: params, args: args, targetReads: targetReads)
-	end 'each'
-end 'unifyTypeArgs'
-
-// unifyEachOnce is unifyTypeArgs of a param that forks: a pair of arguments fixes nothing more the second time, so met holds
-// those unified.
-function unifyEachOnce(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, arg ast.TypeID, params ast.TypeIDList, mutates args ast.TypeIDList, mutates met ast.TypeIDList, mutates targetReads ast.TargetReads)
-	let given = ast.typeEntry(ms.types, reads: p.types, t: arg).typeArgs.count()
-	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: param).typeArgs.count() 'each'
-		if i >= given then continue 'each'
-		let inner = ast.typeEntry(ms.types, reads: p.types, t: param).typeArgAt(i)
-		let given = ast.typeEntry(ms.types, reads: p.types, t: arg).typeArgAt(i)
-		if ast.typeEntry(ms.types, reads: p.types, t: inner).typeArgs.count() == 0 'leaf'
-			unifyType(p, ms: ms, param: inner, arg: given, params: params, args: args, targetReads: targetReads)
-			continue 'each'
-		end 'leaf'
-		if ast.metPair(met, a: inner, b: given) then continue 'each'
-		met.push(inner)
-		met.push(given)
-		if given != ast.noType and unifiesArguments(p, ms: ms, param: inner, arg: given) then unifyEachOnce(p, ms: ms, param: inner, arg: given, params: params, args: args, met: met, targetReads: targetReads)
-	end 'each'
-end 'unifyEachOnce'
 
 // An Undecided is a bound whose associated types the conformances that the module sees bind two ways, as first and second
 // say of the argument subject, and which neither the arguments nor where the result goes chose between.
@@ -833,7 +871,7 @@ end 'unifyBounds'
 // unifiedBound is whether unifying the bound with the binding that the argument's conformance gives fixed another parameter.
 function unifiedBound(p ast.Project, mutates ms ast.ModuleState, bound ast.TypeID, binding ast.TypeID, params ast.TypeIDList, mutates args ast.TypeIDList, mutates targetReads ast.TargetReads) returns bool
 	let before = args.clone()
-	unifyTypeArgs(p, ms: ms, param: bound, arg: binding, params: params, args: args, targetReads: targetReads)
+	unifyType(p, ms: ms, param: bound, arg: binding, params: params, args: args, targetReads: targetReads, isBound: true)
 	return not before.equals(args)
 end 'unifiedBound'
 
@@ -843,7 +881,7 @@ function agreeingBindings(p ast.Project, mutates ms ast.ModuleState, from diag.M
 	var out = ast.ConformanceList.create(0)
 	for candidate in ast.seenBindings(p, ms: ms, from: from, t: arg, origin: ast.originOf(ms.types, reads: p.types, t: bound)) 'each'
 		var trial = args.clone()
-		unifyTypeArgs(p, ms: ms, param: bound, arg: candidate.reached, params: params, args: trial, targetReads: targetReads)
+		unifyType(p, ms: ms, param: bound, arg: candidate.reached, params: params, args: trial, targetReads: targetReads, isBound: true)
 		if bindingAgrees(p, ms: ms, bound: bound, binding: candidate.reached, params: params, fixed: trial) then out.push(candidate.clone())
 	end 'each'
 	return out
@@ -877,33 +915,46 @@ function openArgs(count Count) returns ast.TypeIDList
 	return args
 end 'openArgs'
 
-// infer chooses the type arguments of a call from its arguments' types, then from what the declarations the module sees bind
-// the associated types of the bounds to, then from the type the context expects of result, the type the call gives before its
-// type arguments are known, then from the bounds again, which the result may have fixed a type of, and last from the bare
-// literals given them (inferRest): where the bounds leave a parameter to two bindings, only an argument or where the result
-// goes chooses. code is the refusal of a call that fixes some of them by none. erasable are
-// the parameters that may stay open (inferRest). parts are the arguments' (checkedArgs): a literal among them that has no
-// type alone is not read yet, and where the type arguments are not all fixed, what refuses it is told in place of that.
+// infer chooses the type arguments of a call, in an order that the order of its arguments never changes: from the arguments of
+// declared types (fixDeclared); from what the declarations the module sees bind the associated types of the bounds to; for a
+// parameter that only literals name, from where the call's result goes, result being the type it gives before its type
+// arguments are known (fixPlaced), and then from the literals (fixWritten); from the bounds, where the result goes and the
+// bounds again; and last from bare numbers (bareSpans). Where the bounds leave a parameter to two bindings, only an argument
+// or where the result goes chooses. A literal that is no value of what it goes to then is read again for it (closeArguments).
+// code is the refusal of a call that fixes some of them by none. erasable are the parameters that may stay open (inferRest).
+// parts are the arguments' (checkedArgs): a literal among them that has no type alone is not read yet, and where the type
+// arguments are not all fixed, what refuses it is told in place of that.
 function infer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, callee String, params ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList, parts JoinedParts, result ast.TypeID, erasable ast.TypeIDList, code String, sets args ast.TypeIDList, mutates errs diag.ErrorList) returns bool
 	args = openArgs(params.count())
 	let mark = errs.count()
-	joinDirectArgs(c, p: p, ms: ms, node: node, callee: callee, params: params, specs: specs, ordered: ordered, args: args, errs: errs)
+	var given = argumentsGiven(c, p: p, ms: ms, ordered: ordered, parts: parts)
+	fixDeclared(c, p: p, ms: ms, node: node, callee: callee, params: params, specs: specs, given: given, args: args, errs: errs)
 	if failedSince(errs, mark: mark) then return false
-	for i in 0 upto specs.count() 'each'
-		if (try ordered.get(i) otherwise panic("ordered: index out of range")) == 0 then continue 'each'
-		unifyType(p, ms: ms, param: specs.get(i).ty, arg: ast.nodeType(c.typing, node: try ordered.get(i) otherwise panic("ordered: index out of range")), params: params, args: args, targetReads: c.reads)
-	end 'each'
+	var written = false
+	for each in given 'given'
+		written = written or each.written
+	end 'given'
+	if written 'written'
+		_ = unifyBounds(p, ms: ms, from: c.modID, params: params, args: args, targetReads: c.reads)
+		fixPlaced(c, p: p, ms: ms, params: params, specs: specs, given: given, result: result, args: args)
+		takeForms(c, p: p, ms: ms, params: params, specs: specs, given: given, ordered: ordered, args: args)
+		fixWritten(c, p: p, ms: ms, node: node, callee: callee, params: params, specs: specs, given: given, args: args, errs: errs)
+		if failedSince(errs, mark: mark) then return false
+	end 'written'
 	var undecided = unifyBounds(p, ms: ms, from: c.modID, params: params, args: args, targetReads: c.reads)
 	unifyExpected(c, p: p, ms: ms, params: params, result: result, args: args)
 	if undecided.count() > 0 then undecided = unifyBounds(p, ms: ms, from: c.modID, params: params, args: args, targetReads: c.reads)
-	let spans = literalSpans(c, p: p, ms: ms, params: params, specs: specs, ordered: ordered)
+	let spans = bareSpans(c, p: p, ms: ms, params: params, specs: specs, given: given, args: args)
 	let chosen = inferRest(c, p: p, ms: ms, node: node, callee: callee, params: params, args: args, advice: openArgumentAdvice(c, p: p, ms: ms, params: params, specs: specs, ordered: ordered, args: args), spans: spans, undecided: undecided, erasable: erasable, code: code, errs: errs)
 	args = chosen
 	if failedSince(errs, mark: mark) 'unfixed'
 		refuseWaitingLiteral(c, p: p, ms: ms, call: node, parts: parts, mark: mark, errs: errs)
 		return false
 	end 'unfixed'
-	return not refusesArgumentsApart(c, p: p, ms: ms, params: params, args: args, specs: specs, ordered: ordered, errs: errs)
+	for arg in args 'args'
+		if holdsMessages(p, ms: ms, t: arg) then return not refusesArgumentsApart(c, p: p, ms: ms, params: params, specs: specs, ordered: ordered, given: given, errs: errs)
+	end 'args'
+	return true
 end 'infer'
 
 // runtimeSizedJoin is the fixed array that a and b both go into where one states its count and the other, of the same
@@ -917,102 +968,25 @@ function runtimeSizedJoin(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast
 	return b if aSized else a
 end 'runtimeSizedJoin'
 
-// joinDirectArgs fixes each type parameter that is the declared type of parameters whose arguments have types of their own
-// to the nearest alias that every one of them implements, as maxon joins aliases of numbers at their nearest common
-// ancestor under `implements`, and refuses a call whose arguments give one type parameter two aliases that share none
-// (E3180), and a sized fixed array and a runtime-sized one of its element at the runtime-sized one (runtimeSizedJoin). A
-// literal has no type of its own and takes the type the others give.
-function joinDirectArgs(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, callee String, params ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList, mutates args ast.TypeIDList, mutates errs diag.ErrorList)
-	for pi in 0 upto params.count() 'params'
-		var joined = ast.noType
-		var aliases = 0 as Count
-		for i in 0 upto specs.count() 'given'
-			if (try ordered.get(i) otherwise panic("ordered: index out of range")) == 0 or specs.get(i).ty != params.get(pi) then continue 'given'
-			let given = ast.nodeType(c.typing, node: try ordered.get(i) otherwise panic("ordered: index out of range"))
-			if given == ast.noType or not nameable(p, ms: ms, t: given) or given == joined then continue 'given'
-			if joined == ast.noType 'first'
-				joined = given
-				continue 'given'
-			end 'first'
-			let wider = runtimeSizedJoin(p, ms: ms, a: joined, b: given)
-			if wider != ast.noType 'wider'
-				joined = wider
-				aliases = aliases + 1
-				continue 'given'
-			end 'wider'
-			// A value of any other type goes in where the first fixed the parameter, or is refused there.
-			if not isNamedNumber(p, ms: ms, t: joined) or not isNamedNumber(p, ms: ms, t: given) then continue 'given'
-			let common = ast.commonSupertype(ms.types, reads: p.types, a: joined, b: given)
-			if common == ast.noType 'none'
-				let param = ast.typeEntry(ms.types, reads: p.types, t: params.get(pi)).name.clone()
-				let names = clashTypes(p, ms: ms, a: joined, b: given)
-				checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errNoCommonTypeArgument, msg: diag.noCommonTypeArgument(callee, param: param, first: names.first, second: names.second), errs: errs)
-				return
-			end 'none'
-			joined = common
-			aliases = aliases + 1
-		end 'given'
-		// One type given is fixed where the parameter's types name it, in their order, as any type argument is.
-		if aliases > 0 then try args.set(pi, value: joined) otherwise panic("check: no element {pi} in args")
-	end 'params'
-end 'joinDirectArgs'
-
 // isNamedNumber is whether t is a typealias of an integer or a float range, which joins another at an alias they both
 // implement.
 function isNamedNumber(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	return typeIsNamedInt(ms.types, reads: p.types, t: t) or typeIsNamedFloat(ms.types, reads: p.types, t: t)
 end 'isNamedNumber'
 
-// literalSpans is, for each type parameter, the type that the bare literals given it span (literalSpan).
-function literalSpans(c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList) returns ast.TypeIDList
-	var spans = ast.TypeIDList.create(0)
-	for param in params 'each'
-		spans.push(literalSpan(c, p: p, ms: ms, param: param, specs: specs, ordered: ordered))
-	end 'each'
-	return spans
-end 'literalSpans'
-
-// literalSpan is the type a type parameter takes where only bare literal arguments could fix it (docs/DIFFERENCES.md, "Where it differs
-// from Maxon"): the range that its integer literals span, joined with the range of each argument of an unnamed range given
-// it (arithmetic, or a call that literals fixed), or FullRangeFloat, the float type, for float literals. A let of a bare
-// number is the literal it holds. It is none where an argument of a named type reaches the parameter, or none does, and
-// where the literals mix integers and floats, or span more than one word holds.
-function literalSpan(c Checker, p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, specs ast.ParamSpecList, ordered ast.NodeIDList) returns ast.TypeID
-	var integers = 0 as Count
-	var floats = 0 as Count
-	var low = ast.I128.zero()
-	var high = ast.I128.zero()
-	for k in 0 upto specs.count() 'args'
-		let node = try ordered.get(k) otherwise panic("check.literalSpan: an argument for each parameter")
-		let declared = specs.get(k).ty
-		if node == 0 or declared == ast.noType or not ast.mentionsType(ms.types, reads: p.types, t: declared, target: param) 'unrelated'
-			continue 'args'
-		end 'unrelated'
-		let given = ast.nodeType(c.typing, node: node)
-		if declared != param then return ast.noType
-		if isConstFloat(p, ms: ms, t: given) 'float'
-			floats = floats + 1
-			continue 'args'
-		end 'float'
-		if not isConstInt(p, ms: ms, t: given) and not typeIsAnonInt(ms.types, reads: p.types, t: given) 'notALiteral'
-			return ast.noType
-		end 'notALiteral'
-		// A literal is its value, and a value of an unnamed range, arithmetic or a call that literals fixed, its range.
-		let least = heldLo(ms.types, reads: p.types, t: given)
-		let most = heldHi(ms.types, reads: p.types, t: given)
-		if integers == 0 or least.lt(low) then low = least.clone()
-		if integers == 0 or most.gt(high) then high = most.clone()
-		integers = integers + 1
-	end 'args'
-	if floats > 0 then return p.builtins.fullRangeFloatTy if integers == 0 else ast.noType
-	if integers == 0 or ast.noWordHolds(low, high: high) then return ast.noType
-	return ast.internIntRange(ms.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(low, hi: high), inferred: true)
-end 'literalSpan'
-
 // unifyExpected fixes the type parameters that the type the context expects of the call's result gives, where the result's
 // type mentions them.
 function unifyExpected(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, result ast.TypeID, mutates args ast.TypeIDList)
-	if c.expect != ast.noType then unifyType(p, ms: ms, param: result, arg: c.expect, params: params, args: args, targetReads: c.reads)
+	if c.expect == ast.noType then return
+	unifyType(p, ms: ms, param: result, arg: c.expect, params: params, args: args, targetReads: c.reads)
+	if c.expectIsHint or params.contains(result) then return
+	// What a type argument of the place is, a range that no alias names too, only that type is.
+	for (i, param) in params.enumerated() 'params'
+		if table.itemAt(args, at: i as Count) != ast.noType then continue 'params'
+		for part in partsGiven(p, ms: ms, param: param, declared: result, arg: c.expect) 'parts'
+			if typeIsAnonInt(ms.types, reads: p.types, t: part) then table.setItemAt(args, at: i as Count, value: part)
+		end 'parts'
+	end 'params'
 end 'unifyExpected'
 
 let openArgumentHow = "pass an argument whose type names it, use the result where its type is declared (a return, an argument, an assignment), or call it through a typealias of the instance"
@@ -1035,7 +1009,7 @@ function openArgumentAdvice(c Checker, p ast.Project, ms ast.ModuleState, params
 	return openArgumentHow
 end 'openArgumentAdvice'
 
-// inferRest fills the type arguments that are still open from the bare literals given them, spans (literalSpan), but for one
+// inferRest fills the type arguments that are still open from the bare numbers given them, spans (bareSpans), but for one
 // that two conformances the module sees bind two ways, undecided: no literal chooses between conformances. One of erasable
 // that both leave open stays open, as the erased type (ast.Builtins.erasedTy): it is a type parameter of a generic type whose
 // static is called through the type's bare name and whose signature never names it, and the body is judged where the
