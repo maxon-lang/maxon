@@ -142,7 +142,7 @@ end 'no edit of a seed gives the two sides one number'
 
 // appliedWithin is how many seeds from the first apply each edit that is made for the copies relay holds at least leastApplied
 // times, and each way of one that switches something at least once.
-let appliedWithin = 100 as Count
+let appliedWithin = 200 as Count
 
 let leastApplied = 4 as Count
 
@@ -154,6 +154,14 @@ let leastClimbed = 5 as Count
 function countedAsApplied(kind ModuleEditKind) returns bool
 	return kind.remakesCopier() or kind == ModuleEditKind.genericComment or kind == ModuleEditKind.askedInstance
 end 'countedAsApplied'
+
+// requireTimes panics unless seen, of the seeds up to within, holds each of wanted at least least times.
+function requireTimes(seen StringList, wanted StringList, least Count, within Count)
+	for sought in wanted 'every'
+		let times = timesIn(seen, sought: sought)
+		if times < least then panic("seeds up to {within} give {sought} {times} times")
+	end 'every'
+end 'requireTimes'
 
 // wayOf is which way the edit of kind left what it switches in a side whose values are after, and empty for one that switches
 // nothing.
@@ -188,7 +196,12 @@ function wayOf(kind ModuleEditKind, after SideValues) returns String
 		addedInstance or
 		addedDeclaration or
 		constantBack or
-		stopBack gives panic("fuzz: {kind.name} is no edit that changes what another module holds")
+		stopBack or
+		laidLiteral or
+		laidStatement or
+		laidDefault or
+		laidConstant or
+		laidMoved gives panic("fuzz: {kind.name} is no edit that changes what another module holds")
 		climbedConstant or
 		climbedStop gives ""
 	end 'kind'
@@ -223,9 +236,7 @@ test 'each edit of what relay copies is applied, both ways where it switches, wi
 		let times = timesIn(kinds, sought: form.name)
 		if times < leastClimbed then panic("seeds up to {appliedWithin} apply the edit {form.name} {times} times")
 	end 'forms'
-	for way in ["movedPrivate below true", "movedPrivate below false", "refiledPrivate aside true", "refiledPrivate aside false", "resizedBody grown true", "resizedBody grown false", "loopedCall looped true", "loopedCall looped false", "stoppedCallee halts true", "stoppedCallee halts false", "genericRewritten rewritten true", "genericRewritten rewritten false", "askedInstance asked true", "askedInstance asked false"] as StringList 'ways'
-		if timesIn(ways, sought: way) == 0 then panic("no seed up to {appliedWithin} applies an edit that leaves {way}")
-	end 'ways'
+	requireTimes(ways, wanted: ["movedPrivate below true", "movedPrivate below false", "refiledPrivate aside true", "refiledPrivate aside false", "resizedBody grown true", "resizedBody grown false", "loopedCall looped true", "loopedCall looped false", "stoppedCallee halts true", "stoppedCallee halts false", "genericRewritten rewritten true", "genericRewritten rewritten false", "askedInstance asked true", "askedInstance asked false"] as StringList, least: 1, within: appliedWithin)
 end 'each edit of what relay copies is applied, both ways where it switches, within the stated seeds'
 
 // requireOneSideChanged panics where the files after the refused edit of the seed are not those of earlier but one side's.
@@ -259,6 +270,7 @@ function requireEditWithinOneModule(changed StringList, kind ModuleEditKind, see
 	var wanted = [Owner.left.name.clone(), Owner.right.name.clone()]
 	if kind == ModuleEditKind.movedCall or kind == ModuleEditKind.askedInstance then wanted = [relayModule.clone()]
 	if kind == ModuleEditKind.reachedResult then wanted = [reachedModule.clone()]
+	if kind.editsLaid() then wanted = [laidModule.clone(), deepModule.clone()]
 	let first = try rest.get(0) otherwise panic("seed {seed}: the edit {kind.name} changes no file")
 	let module = moduleOf(first)
 	var within = wanted.contains(module)
@@ -267,7 +279,8 @@ function requireEditWithinOneModule(changed StringList, kind ModuleEditKind, see
 	end 'changed'
 	let files = rest.count()
 	let counted = match kind 'kind'
-		refiledPrivate gives files == 2
+		refiledPrivate or
+		laidMoved gives files == 2
 		renamedPrivate gives files <= 2
 		movedCall or
 		loopedBody or
@@ -298,7 +311,11 @@ function requireEditWithinOneModule(changed StringList, kind ModuleEditKind, see
 		climbedConstant or
 		constantBack or
 		climbedStop or
-		stopBack gives files == 1
+		stopBack or
+		laidLiteral or
+		laidStatement or
+		laidDefault or
+		laidConstant gives files == 1
 	end 'kind'
 	if not within or not counted then panic("seed {seed}: the edit {kind.name} changes {changed.joined(separator: " ")}")
 end 'requireEditWithinOneModule'
@@ -324,3 +341,39 @@ test 'each edit of a seed changes the modules that its kind names'
 		requireOneSideChanged(earlier, files: programs.refused.files, seed: seed)
 	end 'seeds'
 end 'each edit of a seed changes the modules that its kind names'
+
+// laidWithin is how many seeds from the first draw each part of what a module lays out from others, and apply each edit of it to
+// each way it goes, at least leastLaid times.
+let laidWithin = 600 as Count
+
+let leastLaid = 3 as Count
+
+// laidWayOf is which way the edit of kind goes in a shape that is after once it is made.
+function laidWayOf(kind ModuleEditKind, after LaidValues) returns String
+	if kind == ModuleEditKind.laidLiteral then return "of a generic factory {after.layer(after.literalAt).generic}"
+	if kind == ModuleEditKind.laidStatement then return "of a generic factory {after.layer(after.statementAt).generic}, built {after.built}"
+	if kind == ModuleEditKind.laidDefault then return "that shows {after.showsDefault()}"
+	if kind == ModuleEditKind.laidMoved then return "aside {after.aside}"
+	return ""
+end 'laidWayOf'
+
+test 'each part of what a module lays out from others is drawn, and each edit of it is applied every way, within the stated seeds'
+	var parts = StringList.create(0)
+	var ways = StringList.create(0)
+	for seed in 1 upto laidWithin + 1 'seeds'
+		for part in LaidValues.draw(seed).parts() 'parts'
+			parts.push(part.name.clone())
+		end 'parts'
+		let edit = ModuleEdit.draw(seed)
+		for at in 0 upto edit.steps.count() 'edits'
+			let kind = edit.stepAt(at).kind
+			if kind.editsLaid() then ways.push("{kind.name} {laidWayOf(kind, after: edit.laidAfter(table.successor(at)))}")
+		end 'edits'
+	end 'seeds'
+	var named = StringList.create(0)
+	for part in LaidPart.allCases 'every'
+		named.push(part.name.clone())
+	end 'every'
+	requireTimes(parts, wanted: named, least: leastLaid, within: laidWithin)
+	requireTimes(ways, wanted: ["laidLiteral of a generic factory true", "laidLiteral of a generic factory false", "laidStatement of a generic factory true, built true", "laidStatement of a generic factory true, built false", "laidStatement of a generic factory false, built true", "laidStatement of a generic factory false, built false", "laidDefault that shows true", "laidDefault that shows false", "laidConstant ", "laidMoved aside true", "laidMoved aside false"] as StringList, least: leastLaid, within: laidWithin)
+end 'each part of what a module lays out from others is drawn, and each edit of it is applied every way, within the stated seeds'

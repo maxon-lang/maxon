@@ -7182,6 +7182,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   of the lane holds, beside its shapes, a module `relay` of thin functions that call functions of one name in `left` and `right`, which
   `main` prints, and a module that names none, which every warm build takes from the cache. Each side also holds small exported
   functions that relay copies (`maxon-bin/fuzz/copiededits.maxon`), and private functions that stand in its file or in its second one.
+  Each program also holds a constant of the module `taker`, or of `laid` that `taker` reads, which a literal factory of `laid`
+  makes, and whose record holds records that the defaults of fields and of parameters make, one in another, by factories that
+  are plain or of a generic type, some of them of the module `deep`, which `taker` does not name; the innermost reads a named
+  constant, an enum's raw value or a `static let`, at times through another constant (`maxon-bin/fuzz/laidedits.maxon`).
   An edit is one of: two of relay's calls move to the function of one name in the other module, a side's function
   body changes, a side's leaf body changes, a side's constant changes, a side's default changes, on the first line of its header or on a later one, the message of a side's service that returned its reply defers it or the reverse, a line is added between two cases whose raw values are functions that tell their lines or inside the block that ends a constant closure, or, in a side's body that no other
   module copies and that stands between two copied ones, whose lines every second program prints, a line and a statement are added, a
@@ -7190,7 +7194,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   other file, one grows past what a module copies or shrinks back, a function of its module begins or stops calling one in a loop,
   or a private function that one calls begins or stops never coming back; or, of a generic function of a side that relay has an
   instance of: its result, its text with the same result, a comment above the line it tells, a private constant that it alone reads,
-  the generic function of the module `reached` that it alone calls, or relay asks for one instance more or fewer. The edit at two levels changes, in one build, a side and
+  the generic function of the module `reached` that it alone calls, or relay asks for one instance more or fewer; or, of
+  what a constant is laid out from: a number that a factory's literal writes, a default's expression or the constant that a
+  factory reads changes, a factory gains or loses a statement before its return, or a record moves with its factory to its
+  module's other file or back. The edit at two levels changes, in one build, a side and
   the module `summit`, which names relay alone: beside what `summit` gives, either the private constant of the side, or whether the
   private function that a method of a type of the side calls comes back, which `summit` reads through a value that relay makes; the
   edit after it takes the side's change back and leaves `summit`'s. The split program is built into a
@@ -7201,7 +7208,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   executable prints and exits as that of the program before it does. An edit that adds nodes, or that moves lines no program text
   tells, must print the same, and its warm build must lower the edited module alone; one of what relay copies, but for the
   constant, prints the same too, and its warm build must lower more than the edited module (a second edit that takes the first back
-  gives a program that the cache has built, of which neither is asked); one inside the block that ends a constant closure prints the same too, and moves a line that another module is compiled with. The executables of one seed in four are built with `--coverage`, whose points a warm build names in modules that it takes from the cache. The edited programs are not run under the
+  gives a program that the cache has built, of which neither is asked); after an edit of what a constant is laid out from, but for the move and for a default that nothing reads, the warm build
+  must lower more than the edited module; one inside the block that ends a constant closure prints the same too, and moves a line that another module is compiled with. The executables of one seed in four are built with `--coverage`, whose points a warm build names in modules that it takes from the cache. The edited programs are not run under the
   interpreter. Of every fourth seed, the language server's store checks the split program, and again after each of three edits that move declarations: one
   written above another, two exchanged, or one taken out (`maxon-bin/fuzz/moveddecls.maxon`, `maxon-bin/driver/fuzzstore.maxon`). They
   may leave the program refused, and what the last check finds must be what a store that keeps nothing finds. So that the order has an ordinal

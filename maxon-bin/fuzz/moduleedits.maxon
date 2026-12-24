@@ -2,7 +2,7 @@
 // functions of one name in left and right, with an enum or a union and a service of one name, the module relay whose thin functions call
 // them, the module apart that names none, the module listed that relay names by a typealias of an instance alone, whose stages relay's
 // then wait on none of (ast.stageReads), and a line
-// of main that prints what the two modules' functions give. It is written for both forms, and for the split program after each of the drawn edits, one after the other.
+// of main that prints what the two modules' functions give and what a module lays out from others' code (laidedits.maxon). It is written for both forms, and for the split program after each of the drawn edits, one after the other.
 
 // moduleEditSeedOffset keeps the edit's draws apart from those of the seed's shapes and of their bodies.
 let moduleEditSeedOffset = 7919 as Count
@@ -190,6 +190,15 @@ export enum ModuleEditKind
 	constantBack
 	climbedStop
 	stopBack
+	// laidLiteral changes a number that the literal of a factory writes, laidStatement has a factory run a statement before its
+	// return, so that it is no literal factory, or no longer, laidDefault changes the expression of a default, laidConstant the
+	// constant that a factory reads and laidMoved moves a record with its factory to its module's other file or back
+	// (laidedits.maxon).
+	laidLiteral
+	laidStatement
+	laidDefault
+	laidConstant
+	laidMoved
 
 	// isDrawn is whether a seed draws the edit among its others: the edits at two levels come after those, in their order.
 	export function isDrawn() returns bool
@@ -225,7 +234,12 @@ export enum ModuleEditKind
 			refiledPrivate or
 			resizedBody or
 			loopedCall or
-			stoppedCallee gives true
+			stoppedCallee or
+			laidLiteral or
+			laidStatement or
+			laidDefault or
+			laidConstant or
+			laidMoved gives true
 		end 'kind'
 	end 'isDrawn'
 
@@ -247,7 +261,12 @@ export enum ModuleEditKind
 			reachedResult or
 			climbedConstant or
 			constantBack or
-			climbedStop gives true
+			climbedStop or
+			laidLiteral or
+			laidStatement or
+			laidDefault or
+			laidConstant gives true
+			laidMoved gives false
 			shiftedLines or
 			addedComment or
 			genericComment gives tells
@@ -269,8 +288,13 @@ export enum ModuleEditKind
 
 	// staysInModule is whether an edit after which the program prints the same changes nothing that another module is compiled from.
 	export function staysInModule() returns bool
-		return self != ModuleEditKind.handlerLine and self != ModuleEditKind.constantBack and self != ModuleEditKind.stopBack and self != ModuleEditKind.genericComment and self != ModuleEditKind.askedInstance and not self.remakesCopier()
+		return self != ModuleEditKind.handlerLine and self != ModuleEditKind.constantBack and self != ModuleEditKind.stopBack and self != ModuleEditKind.genericComment and self != ModuleEditKind.askedInstance and not self.editsLaid() and not self.remakesCopier()
 	end 'staysInModule'
+
+	// editsLaid is whether the edit changes what a module lays out from the code of others.
+	export function editsLaid() returns bool
+		return self == ModuleEditKind.laidLiteral or self == ModuleEditKind.laidStatement or self == ModuleEditKind.laidDefault or self == ModuleEditKind.laidConstant or self == ModuleEditKind.laidMoved
+	end 'editsLaid'
 
 	// remakesCopier is whether the edit changes what the build makes of a module beside the edited one, being made for the copies
 	// or instances that relay holds or for two levels: a warm build that lowers one module after one takes a copy of what is no longer there.
@@ -308,14 +332,25 @@ export enum ModuleEditKind
 			addedInstance or
 			genericComment or
 			askedInstance or
-			addedDeclaration gives false
+			addedDeclaration or
+			laidLiteral or
+			laidStatement or
+			laidDefault or
+			laidConstant or
+			laidMoved gives false
 		end 'kind'
 	end 'remakesCopier'
 
-	// remakes is remakesCopier, and too a comment inside shown where the program, which then prints otherwise, tells the line
-	// below it.
+	// remakesReader is whether the edit changes what a module that the edit leaves as it was lays out, or must lay out no longer.
+	function remakesReader(prints bool) returns bool
+		if self == ModuleEditKind.laidDefault then return prints
+		return self == ModuleEditKind.laidLiteral or self == ModuleEditKind.laidStatement or self == ModuleEditKind.laidConstant
+	end 'remakesReader'
+
+	// remakes is remakesCopier or remakesReader, and too a comment inside shown where the program, which then prints otherwise,
+	// tells the line below it.
 	export function remakes(prints bool) returns bool
-		return self.remakesCopier() or (self == ModuleEditKind.genericComment and prints)
+		return self.remakesCopier() or self.remakesReader(prints) or (self == ModuleEditKind.genericComment and prints)
 	end 'remakes'
 end 'ModuleEditKind'
 
@@ -410,6 +445,11 @@ type SideValues
 			constantBack then self.copied.secret = try self.copied.secret - edit.change otherwise panic("fuzz: a constant taken back past what it was")
 			climbedStop then self.copied.bars = true
 			stopBack then self.copied.bars = false
+			laidLiteral or
+			laidStatement or
+			laidDefault or
+			laidConstant or
+			laidMoved then break
 		end 'kind'
 	end 'take'
 
@@ -648,6 +688,7 @@ type ModuleEdit
 	var refused as RefusedEdit
 	// climbSide is the side that has a door, whose private declarations the edit at two levels changes.
 	var climbSide as Owner
+	var laid as LaidValues
 	// refuses is whether the texts are those after the refused edit too.
 	var refuses as bool
 
@@ -655,7 +696,7 @@ type ModuleEdit
 		var rng = Rand.new(wrapAdd(seed, b: moduleEditSeedOffset))
 		let leftValues = SideValues.drawn(rng, offset: 0)
 		let rightValues = SideValues.drawn(rng, offset: rightOffset)
-		var edit = ModuleEdit{steps: EditSteps.create(0), leftValues: leftValues, rightValues: rightValues, tells: false, refused: RefusedEdit.draw(seed), climbSide: Owner.left, refuses: false}
+		var edit = ModuleEdit{steps: EditSteps.create(0), leftValues: leftValues, rightValues: rightValues, tells: false, refused: RefusedEdit.draw(seed), climbSide: Owner.left, laid: LaidValues.draw(seed), refuses: false}
 		for _ in 0 upto drawnEdits 'steps'
 			var step = EditStep.drawn(rng, earlier: edit.steps)
 			if edit.bringsSidesTogether(step) then step.change = wrapAdd(step.change, b: 1)
@@ -720,8 +761,20 @@ type ModuleEdit
 
 	// prints is whether the program prints otherwise after the edit at at.
 	function prints(at Count) returns bool
-		return self.stepAt(at).kind.prints(tells)
+		let kind = self.stepAt(at).kind
+		if kind == ModuleEditKind.laidDefault then return laid.showsDefault()
+		return kind.prints(tells)
 	end 'prints'
+
+	// laidAfter is the laid shape after the first made of the edits.
+	function laidAfter(made Count) returns LaidValues
+		var values = laid.clone()
+		for at in 0 upto made 'steps'
+			let step = self.stepAt(at)
+			values.take(step.kind, change: step.change)
+		end 'steps'
+		return values
+	end 'laidAfter'
 
 	// splitFiles is the split program base with the addition as it is after the first made of the edits: each side's
 	// declarations after what base's file of that side holds, in a file of their own where base has none, and relay's file.
@@ -749,6 +802,7 @@ type ModuleEdit
 		files.push(GeneratedFile.make(moduleFile(listedModule), text: "{trimTrailingNewlines(listedText())}\n"))
 		files.push(GeneratedFile.make(moduleFile(relayModule), text: "{trimTrailingNewlines(self.relayText(Form.split, made: made))}\n"))
 		files.push(GeneratedFile.make(moduleFile(summitModule), text: "{trimTrailingNewlines(self.summitAt(Form.split, made: made))}\n"))
+		self.laidAfter(made).splitFiles(files)
 		return files
 	end 'splitFiles'
 
@@ -768,7 +822,7 @@ type ModuleEdit
 	function joinedText() returns String
 		let left = self.sideText(Owner.left, form: Form.joined, made: 0)
 		let right = self.sideText(Owner.right, form: Form.joined, made: 0)
-		return "{trimTrailingNewlines("{left}{right}{self.reachedAt(0)}{apartText()}{listedText()}{self.relayText(Form.joined, made: 0)}{self.summitAt(Form.joined, made: 0)}")}\n"
+		return "{trimTrailingNewlines("{left}{right}{self.reachedAt(0)}{apartText()}{listedText()}{self.relayText(Form.joined, made: 0)}{self.summitAt(Form.joined, made: 0)}{laid.joinedText()}")}\n"
 	end 'joinedText'
 
 	// mainStatement is the line of the body of main, the same after every edit, that prints what each function of
@@ -786,6 +840,8 @@ type ModuleEdit
 			if form == Form.split then name = "{summitModule}.{summited}"
 			parts = "{parts} {slot("{name}({editArgument})")}"
 		end 'summit'
+		let taken = takenFunction.clone() if form == Form.joined else "{takerModule}.{takenFunction}"
+		parts = "{parts} {slot("{taken}()")}"
 		return "{printCall}\"edit{parts}\\n\"{printClose}"
 	end 'mainStatement'
 
