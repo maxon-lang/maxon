@@ -1,0 +1,50 @@
+// Temporary directories under the name that the repository's table gives a script's, so that one a killed run left is swept.
+
+let temporaryNames = "tools/scripts/lib/temp-names.tsv"
+
+let scriptRow = "script"
+
+let secondsPerMinute = 60
+
+typealias StaleMinutes = int(0 to 1000000)
+
+// TemporaryName is how the directories of the table's row are named, and the age past which one is taken as left behind.
+type TemporaryName
+	var prefix as String
+	var staleMinutes as StaleMinutes
+
+	static function ofScripts(checkout Checkout) returns Self throws Failure
+		let table = checkout.root.joinPath(FilePath.init(temporaryNames))
+		for line in (try readText(table)).lines() 'rows'
+			let fields = line.split("\t")
+			if fields.count() != 3 or fields.get(0) != scriptRow then continue 'rows'
+			let prefix = fields.get(1).clone()
+			let minutes = fields.get(2)
+			let stale = try StaleMinutes.fromString(minutes.trim()) otherwise throw Failure.build("{table.path} states no number of minutes: {minutes}")
+			return Self{prefix: prefix, staleMinutes: stale}
+		end 'rows'
+		throw Failure.build("{table.path} has no row named {scriptRow:q}")
+	end 'ofScripts'
+
+	// sweep removes the directories of this name below root that are older than the age. One that cannot be removed is said
+	// and left.
+	function sweep(root FilePath) throws Failure
+		let horizon = try WallClock.nowUnixSeconds() - staleMinutes * secondsPerMinute otherwise panic("temporary: an age before the clock")
+		for entry in try listed(root) 'entries'
+			if not entry.filename().startsWith(prefix) or not isOwnDirectory(entry) then continue 'entries'
+			let info = try File.info(entry) otherwise continue 'entries'
+			if info.modifiedTime.unixSeconds() >= horizon then continue 'entries'
+			try removeWhole(entry) otherwise (failure) 'kept'
+				printError("left {entry.path}: {failure.report()}\n")
+			end 'kept'
+		end 'entries'
+	end 'sweep'
+end 'TemporaryName'
+
+// temporaryDirectory makes a directory of the run's own in the system's temporary directory, which the caller removes.
+export function temporaryDirectory(checkout Checkout, label String) returns FilePath throws Failure
+	let name = try TemporaryName.ofScripts(checkout)
+	let root = try Directory.temporary() otherwise throw Failure.build("the system names no temporary directory")
+	try name.sweep(root)
+	return try Directory.createTemporary("{name.prefix}{label}-*", parent: root) otherwise throw Failure.build("cannot create a temporary directory in {root.path}")
+end 'temporaryDirectory'

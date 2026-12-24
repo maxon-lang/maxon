@@ -1,0 +1,51 @@
+function measured() returns Collected
+	var collected = Collected.create()
+	for (arm, nanos) in [("slot-aes", 400000), ("slot-software", 800000), ("go", 200000), ("go-software", 400000)] 'arms'
+		collected.take(Row.make("row", bytesPerOp: 8, iterations: 100, repeats: 5, nanos: try nanos as Count otherwise panic("a time below zero"), digest: "7"), arm: arm)
+	end 'arms'
+	return collected
+end 'measured'
+
+let measuredArms = ["slot-aes", "slot-software", "go", "go-software"]
+
+function printed(tables RatioTables) returns String
+	return throughputTables(measured(), arms: measuredArms, unit: PerOpUnit.nanoseconds(), tables: tables)
+end 'printed'
+
+test 'the throughput table shows every arm in MB per second for a workload that hashes bytes'
+	let text = printed(RatioTables.create(0))
+	try Expect.contains(text, needle: "slot-software")
+	try Expect.contains(text, needle: "2.0 MB/s")
+	try Expect.contains(text, needle: "4.0 MB/s")
+end 'the throughput table shows every arm in MB per second for a workload that hashes bytes'
+
+// rowsAfter is the table's `row` line past the heading given, with its cells one space apart.
+function rowAfter(text String, heading String) returns String
+	var found = false
+	for line in text.lines() 'lines'
+		if line.contains(heading) then found = true
+		if not found or not line.trim().startsWith("row ") then continue 'lines'
+		var cells = StringArray.create(0)
+		for cell in line.split(" ") 'cells'
+			if cell != "" then cells.push(cell.clone())
+		end 'cells'
+		return cells.joined(separator: " ")
+	end 'lines'
+	panic("no row under {heading:q} in {text:q}")
+end 'rowAfter'
+
+test 'a table of pairs shows each ratio against its own partner'
+	var pairs = ArmPairs.create(0)
+	pairs.push(ArmPair.make("slot-aes", peer: "go"))
+	pairs.push(ArmPair.make("slot-software", peer: "go-software"))
+	let text = printed(ratioTableOfPairs(pairs))
+	try Expect.contains(text, needle: "slot-aes vs go")
+	try Expect.contains(text, needle: "slot-software vs go-software")
+	if rowAfter(text, heading: "below 1.00") != "row 2.00 2.00" then panic("the ratios are {rowAfter(text, heading: "below 1.00")}")
+end 'a table of pairs shows each ratio against its own partner'
+
+test 'the tables of each Maxon arm show every Go arm'
+	let text = printed(ratioTablesPerMaxonArm(["slot-aes"], peerArms: ["go", "go-software"]))
+	try Expect.contains(text, needle: "ratios, slot-aes time / Go time")
+	if rowAfter(text, heading: "below 1.00") != "row 2.00 1.00" then panic("the ratios are {rowAfter(text, heading: "below 1.00")}")
+end 'the tables of each Maxon arm show every Go arm'

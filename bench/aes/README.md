@@ -120,7 +120,8 @@ The script needs Python 3 and only the standard library.
   holds an OS lock on `out/` for its whole life; a second run on the same `out/` is refused, naming the
   holder, and takes its own `--out-dir`. `--out-dir` may not be a checkout (a directory holding `.git`)
   or this repository's root or one of its parents.
-- **Verification.** Every run of every arm must exit 0; a Maxon arm's exit 101 is reported as a LEAK.
+- **Verification.** Every run of every arm must exit 0; a Maxon arm's leak exit (`leakExitCode` of
+  `maxon-bin/backend/abi.tsv`) is reported as a LEAK.
   For each workload, every arm must print the same bytes per op, iterations, repeats and digest, and
   every Go arm must print every workload, and so must a Maxon arm unless it is a control compiler built
   before the workload existed, whose cells then read `-` and which gets no log row for it. Every Go arm must

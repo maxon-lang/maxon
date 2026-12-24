@@ -1,0 +1,117 @@
+// A program that a harness runs to its end: what it is started with, and what it gave and used.
+
+// How long a program may take before it and every process it started are ended: a backstop against a hang, not a measure.
+export let buildDeadlineMs = 1200000 as WaitDeadlineMs
+
+// The seed's build of a ref's compiler, or the download of the seed.
+let scriptDeadlineMs = 3600000 as WaitDeadlineMs
+
+export let runDeadlineMs = 1800000 as WaitDeadlineMs
+
+export type Command
+	export var program as String
+	export var arguments as StringArray
+	// directory is where the program starts, "" for this process's own.
+	export var directory as String
+	// environment is added to this process's own.
+	export var environment as EnvMap
+	export var deadlineMs as WaitDeadlineMs
+	export var runEnd as Option with RunEnd.handle
+	// outputTo takes standard output byte for byte, where it is not to be read as text.
+	export var outputTo as Option with FilePath
+
+	export static function make(program String, arguments StringArray) returns Self
+		return Self{program: program.clone(), arguments: arguments.clone(), directory: "", environment: EnvMap.create(), deadlineMs: buildDeadlineMs, runEnd: Option.none, outputTo: Option.none}
+	end 'make'
+
+	export function text() returns String
+		if arguments.count() == 0 then return program.clone()
+		return "{program} {arguments.joined(separator: " ")}"
+	end 'text'
+
+	export function run() returns Completed throws MxSubprocessError
+		var config = Configuration.create(Executable.name(program.clone()), deadline: deadlineMs)
+		config.arguments = arguments.clone()
+		if environment.count() > 0 then config.environment = Environment.inheritUpdating(environment.clone())
+		if directory != "" then config.workingDirectory = WorkingDirectory.at(FilePath.init(directory))
+		config.runEnd = runEnd.clone()
+		match outputTo 'output'
+			some(path) then config.standardOutput = OutputDestination.file(path.clone())
+			none then break
+		end 'output'
+		let started = Clock.nowNanos()
+		let out = try config.run()
+		let elapsed = Clock.elapsedNanos(started)
+		return Completed.make(out, wallNanos: elapsed)
+	end 'run'
+end 'Command'
+
+export type Completed
+	export var status as TerminationStatus
+	export var stdout as String
+	export var stderr as String
+	export var wallNanos as DurationNanos
+	// cpu and peakBytes are what the process used, where the system measured it.
+	export var cpu as Option with DurationNanos
+	export var peakBytes as Option with ByteCount
+
+	static function make(out MxCollectedOutput, wallNanos DurationNanos) returns Self
+		return Self{status: out.status.clone(), stdout: out.stdout.clone(), stderr: out.stderr.clone(), wallNanos: wallNanos, cpu: cpuOf(out.usage.cpu), peakBytes: peakOf(out.usage.peakResident)}
+	end 'make'
+
+	export function succeeded() returns bool
+		return status.isSuccess()
+	end 'succeeded'
+
+	// transcript is how a program ended and what it printed, for a failure that reports it.
+	export function transcript() returns String
+		return "({status.description()}):\n{stdout}\n{stderr}"
+	end 'transcript'
+end 'Completed'
+
+function cpuOf(reading Reading with CpuTime) returns Option with DurationNanos
+	return match reading 'cpu'
+		value(time) gives Option.some(time.total())
+		unsupported or
+		denied or
+		ended gives Option.none
+	end 'cpu'
+end 'cpuOf'
+
+function peakOf(reading Reading with ByteCount) returns Option with ByteCount
+	return match reading 'peak'
+		value(bytes) gives Option.some(bytes)
+		unsupported or
+		denied or
+		ended gives Option.none
+	end 'peak'
+end 'peakOf'
+
+// unfinished says why a program gave no status.
+function unfinished(command Command, error MxSubprocessError) returns String
+	if error.deadlineFired() then return "{command.text()} timed out after {command.deadlineMs / millisPerSecond} s"
+	return "{command.text()}: {error.displayReason()}"
+end 'unfinished'
+
+let millisPerSecond = 1000 as WaitDeadlineMs
+
+// ranForBuild runs a step of a build: one that cannot be run, or does not finish, is a build failure.
+function ranForBuild(command Command) returns Completed throws Failure
+	return try command.run() otherwise (error) 'unfinished'
+		throw Failure.build(unfinished(command, error: error))
+	end 'unfinished'
+end 'ranForBuild'
+
+// ranForVerification runs a program whose figures are wanted: one that cannot be run, or does not finish, is not verified.
+export function ranForVerification(command Command, name String) returns Completed throws Failure
+	return try command.run() otherwise (error) 'unfinished'
+		throw Failure.verification("{name}: {unfinished(command, error: error)}")
+	end 'unfinished'
+end 'ranForVerification'
+
+// printedBy is what a step of a build printed, without the white space around it, and the step must succeed.
+function printedBy(command Command) returns String throws Failure
+	let done = try ranForBuild(command)
+	if not done.succeeded() then throw Failure.build("{command.text()} failed {done.transcript()}")
+	return done.stdout.trim().clone()
+end 'printedBy'

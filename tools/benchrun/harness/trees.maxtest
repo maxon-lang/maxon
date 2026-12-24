@@ -1,0 +1,71 @@
+test 'a tree with a read-only directory is removed, and what cannot be removed is named'
+	let dir = try scratchDirectory("locked")
+	let victim = dir.join("tree")
+	try writeFile(victim.joinPath(FilePath.init("sub/locked.txt")), text: "x")
+	#if not os(Windows)
+		_ = try printedBy(Command.make("chmod", arguments: ["-R", "a-w", victim.path.clone()]))
+	#endif
+	try removeWhole(victim)
+	if Directory.exists(victim) then panic("the tree is left")
+	try removeWhole(dir, removing: keepingRemoval) otherwise (failure) 'kept'
+		requireRefusal(failure, kind: exitBuild, part: "cannot remove {dir.path}: still there are {dir.path}")
+		try removeWhole(dir)
+		return
+	end 'kept'
+	panic("what was not removed went unsaid")
+end 'a tree with a read-only directory is removed, and what cannot be removed is named'
+
+// keepingRemoval removes nothing, as a system that refuses would.
+function keepingRemoval(directory FilePath) returns FilePathArray
+	return [directory.clone()]
+end 'keepingRemoval'
+
+// refusingOnce fails the first removal of a tree, which makes removeWhole change modes before it removes again.
+function refusingOnce(directory FilePath) returns FilePathArray
+	let tried = FilePath.init("{directory.path}.tried")
+	if File.exists(tried) then return plainRemoval(directory)
+	try File.writeText(tried, content: "") otherwise panic("cannot record the try")
+	return keepingRemoval(directory)
+end 'refusingOnce'
+
+// stickyWritable is the mode 1777, as `chmod` set it.
+let stickyWritable = 1023 as PermissionBits
+
+test 'removing a tree never changes a mode above its root'
+	#if not os(Windows)
+		let dir = try scratchDirectory("shared")
+		let parent = dir.join("shared")
+		let victim = parent.join("victim")
+		try makeDirectories(victim.join("sub"))
+		_ = try printedBy(Command.make("chmod", arguments: ["a-w", victim.join("sub").path.clone(), victim.path.clone()]))
+		_ = try printedBy(Command.make("chmod", arguments: ["1777", parent.path.clone()]))
+		try removeWhole(victim, removing: refusingOnce)
+		if Directory.exists(victim) then panic("the tree is left")
+		let mode = try File.mode(parent) otherwise panic("no parent")
+		let kept = match mode.permissions 'permissions'
+			bits(value) gives value
+			notReported panic("no mode of the parent")
+		end 'permissions'
+		if kept != stickyWritable then panic("the parent's mode is {kept}")
+		try removeWhole(dir)
+	#endif
+end 'removing a tree never changes a mode above its root'
+
+test 'a temporary directory left past the table s age is swept, and a young or a foreign one is not'
+	let dir = try scratchDirectory("sweep")
+	let name = try TemporaryName.ofScripts(Checkout.at(repositoryRoot()))
+	let stale = dir.join("{name.prefix}stale")
+	let young = dir.join("{name.prefix}young")
+	let foreign = dir.join("other-stale")
+	for made in [stale.clone(), young.clone(), foreign.clone()] 'directories'
+		try writeFile(made.join("file.txt"), text: "x")
+	end 'directories'
+	let longAgo = Timestamp.fromUnixSeconds(1)
+	for old in [stale.clone(), foreign.clone()] 'aged'
+		try File.setTimes(old, accessedTime: longAgo, modifiedTime: longAgo) otherwise panic("cannot age {old.path}")
+	end 'aged'
+	try name.sweep(dir)
+	if Directory.exists(stale) then panic("a stale directory was left")
+	if not Directory.exists(young) or not Directory.exists(foreign) then panic("a directory that is not stale was swept")
+	try removeWhole(dir)
+end 'a temporary directory left past the table s age is swept, and a young or a foreign one is not'

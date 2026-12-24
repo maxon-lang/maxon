@@ -1,0 +1,279 @@
+// The compiler arms of a run: the compilers it compares, each under a label that names its output directory and its column, what
+// identifies each one, and the sources each one compiles.
+
+let slotLabel = "slot"
+
+let defaultRuns = 5 as Count
+
+let defaultKeepRefs = 8 as Count
+
+// spreadRuns is the fewest runs that say how far apart an arm's times are.
+let spreadRuns = 3 as Count
+
+// ArmOptions are what a command line says about the arms and their runs.
+export type ArmOptions
+	export var runs as Count
+	export var warmup as Count
+	export var compilers as StringArray
+	export var labels as StringArray
+	export var refs as StringArray
+	export var noSlot as bool
+	export var keepRefs as Count
+
+	export static function create(warmup Count) returns Self
+		return Self{runs: defaultRuns, warmup: warmup, compilers: StringArray.create(0), labels: StringArray.create(0), refs: StringArray.create(0), noSlot: false, keepRefs: defaultKeepRefs}
+	end 'create'
+
+	export function check() throws Failure
+		if labels.count() > 0 and labels.count() != compilers.count() then throw Failure.usage("--label must be given once per --compiler")
+		if runs < spreadRuns then printError("warning: {runs} run(s) per arm cannot show the spread; use {spreadRuns} or more for a row\n")
+	end 'check'
+end 'ArmOptions'
+
+// countFrom is the value of a flag that counts something, which is at least `least`.
+export function countFrom(text String, flag String, least Count) returns Count throws Failure
+	let number = try FullRangeInt.fromString(text) otherwise throw Failure.usage("--{flag} is a whole number, not {text:q}")
+	if number < 0 then throw Failure.usage("--{flag} must not be negative")
+	let count = number as Count
+	if count < least then throw Failure.usage("--{flag} must be at least {least}")
+	return count
+end 'countFrom'
+
+export function keepRefsFrom(text Option with String) returns Count throws Failure
+	return match text 'flag'
+		some(value) gives try countFrom(value, flag: "keep-refs", least: 0)
+		none gives defaultKeepRefs
+	end 'flag'
+end 'keepRefsFrom'
+
+// ArmOrigin is where an arm's compiler comes from.
+export union ArmOrigin
+	// ref is a commit, by its short hash, whose compiler the harness builds.
+	ref(sha String)
+	compiler(path String)
+end 'ArmOrigin'
+
+export type PlannedArm
+	export var label as String
+	export var origin as ArmOrigin
+
+	export static function make(label String, consumes origin ArmOrigin) returns Self
+		return Self{label: label.clone(), origin: origin}
+	end 'make'
+
+	export static function ofRef(sha String) returns Self
+		return Self{label: refLabel(sha), origin: ArmOrigin.ref(sha.clone())}
+	end 'ofRef'
+
+	export function refSha() returns Option with String
+		return match origin 'from'
+			ref(sha) gives Option.some(sha.clone())
+			compiler gives Option.none
+		end 'from'
+	end 'refSha'
+end 'PlannedArm'
+
+export typealias Plan = Array with PlannedArm
+
+// refShas are the commits that the plan's ref arms name.
+function refShas(plan Plan) returns StringArray
+	var shas = StringArray.create(0)
+	for arm in plan 'arms'
+		match arm.refSha() 'ref'
+			some(sha) then shas.push(sha.clone())
+			none then continue 'arms'
+		end 'ref'
+	end 'arms'
+	return shas
+end 'refShas'
+
+// planArms is every arm in run order with its final label: the ref arms first, so that an A/B's control is the first one. A ref
+// is resolved to its commit here and built from that commit later, so that every label is known before a compiler is built and
+// a label stays true to its binary where the ref moves during the run. `reserved` are the names of the bench's own arms.
+export function planArms(checkout Checkout, options ArmOptions, reserved StringArray, allowNoArms bool = false) returns Plan throws Failure
+	var plan = Plan.create(0)
+	for ref in options.refs 'refs'
+		plan.push(PlannedArm.ofRef(try checkout.git(["rev-parse", "--short", ref.clone()])))
+	end 'refs'
+	for (i, compiler) in options.compilers.enumerated() 'compilers'
+		var label = "compiler{try i + 1 otherwise panic("planArms: more compilers than a count holds")}"
+		if options.labels.count() > 0 then label = try options.labels.get(i).clone() otherwise panic("planArms: a compiler with no label")
+		let at = try absolute(compiler)
+		plan.push(PlannedArm.make(label, origin: ArmOrigin.compiler(at.path.clone())))
+	end 'compilers'
+	if not options.noSlot then plan.push(PlannedArm.make(slotLabel, origin: ArmOrigin.compiler(slotCompiler(checkout))))
+	if plan.count() == 0 and not allowNoArms then throw Failure.usage("nothing to run")
+	try requireDistinctLabels(plan, reserved: reserved)
+	return plan
+end 'planArms'
+
+// slotCompiler is the compiler that the gate builds in the checkout.
+export function slotCompiler(checkout Checkout) returns String
+	return checkout.root.joinPath(FilePath.init(defaultCompiler())).normalize().path.clone()
+end 'slotCompiler'
+
+function requireDistinctLabels(plan Plan, reserved StringArray) throws Failure
+	var seen = StringArray.create(0)
+	for arm in plan 'arms'
+		let key = foldedCase(arm.label)
+		for name in reserved 'reserved'
+			if foldedCase(name) == key then throw Failure.usage("an arm may not be labelled {arm.label:q}; {name:q} names this bench's own reference arm")
+		end 'reserved'
+		for other in seen 'seen'
+			if foldedCase(other) == key then throw Failure.usage("two arms are labelled {other:q} and {arm.label:q}; a label names an arm's output directory (case-insensitively on Windows) and its timing list, so they would share both and report a ratio of 1.00 as verified")
+		end 'seen'
+		seen.push(arm.label.clone())
+	end 'arms'
+end 'requireDistinctLabels'
+
+let capitalA = 65 as Byte
+
+let capitalZ = 90 as Byte
+
+let caseBit = 32 as Byte
+
+// foldedCase is the text with its ASCII capitals made small, which is how a file system that ignores case compares names.
+function foldedCase(text String) returns String
+	var bytes = ByteArray.create(0)
+	for b in text.toByteArray() 'bytes'
+		bytes.push(b or caseBit if b >= capitalA and b <= capitalZ else b)
+	end 'bytes'
+	return String.from(bytes)
+end 'foldedCase'
+
+// armCompiler is the compiler of the arm, built first where it is a ref's.
+function armCompiler(checkout Checkout, planned PlannedArm, outDir FilePath) returns String throws Failure
+	return match planned.origin 'from'
+		ref(sha) gives try buildCompilerFromRef(checkout, sha: sha, outDir: outDir)
+		compiler(path) gives try presentCompiler(planned.label, path: path)
+	end 'from'
+end 'armCompiler'
+
+function presentCompiler(label String, path String) returns String throws Failure
+	if not File.exists(FilePath.init(path)) then throw Failure.build("arm {label} has no compiler at {path}; build it or drop the arm")
+	return path.clone()
+end 'presentCompiler'
+
+// relativeToRoot is the path below the checkout's root, with `/` separators, where it is inside it.
+function relativeToRoot(checkout Checkout, path FilePath) returns Option with String
+	let below = try path.relativeTo(checkout.root) otherwise return Option.none
+	return Option.some(FilePath.toSlash(below.path))
+end 'relativeToRoot'
+
+// armSource is the file that the arm compiles for a source of the checkout: a ref arm compiles what its commit holds, never
+// this tree's, and a source outside the checkout is every arm's.
+function armSource(checkout Checkout, planned PlannedArm, outDir FilePath, source FilePath) returns FilePath throws Failure
+	let relative = match relativeToRoot(checkout, path: source) 'inside'
+		some(path) gives path.clone()
+		none gives ""
+	end 'inside'
+	if relative == "" then return source.clone()
+	match planned.refSha() 'ref'
+		some(sha) then return try writeRefSource(checkout, sha: sha, outDir: outDir, relative: relative)
+		none then break
+	end 'ref'
+	let path = checkout.root.joinPath(FilePath.init(relative))
+	if not File.exists(path) then throw Failure.build("arm {planned.label} has no {relative} in its checkout {checkout.root.path}")
+	return path
+end 'armSource'
+
+// armCompanions are the sources that the arm compiles beside its program. A companion that a ref's commit lacks, whose
+// program is older than the shared source, is left out.
+function armCompanions(checkout Checkout, planned PlannedArm, outDir FilePath, companions Paths) returns Paths throws Failure
+	var held = Paths.create(0)
+	for companion in companions 'companions'
+		let lacked = try commitLacks(checkout, planned: planned, file: companion)
+		if lacked then continue 'companions'
+		held.push(try armSource(checkout, planned: planned, outDir: outDir, source: companion))
+	end 'companions'
+	return held
+end 'armCompanions'
+
+// commitLacks is whether the arm is a ref's whose commit has no such file of the checkout.
+function commitLacks(checkout Checkout, planned PlannedArm, file FilePath) returns bool throws Failure
+	let sha = planned.refSha()
+	let relative = relativeToRoot(checkout, path: file)
+	if not sha.isSome() or not relative.isSome() then return false
+	return not try checkout.holds(sha.unwrap(), path: relative.unwrap())
+end 'commitLacks'
+
+export typealias Paths = Array with FilePath
+
+// ArmIdentity says which compiler an arm ran.
+export type ArmIdentity
+	export var compiler as String
+	export var bytes as Count
+	export var modified as String
+	// tree is the checkout the compiler is in, where it is in one.
+	export var tree as Option with TreeIdentity
+
+	static function make(compiler String, bytes Count, modified String, consumes tree Option with TreeIdentity) returns Self
+		return Self{compiler: compiler.clone(), bytes: bytes, modified: modified.clone(), tree: tree}
+	end 'make'
+
+	export function description() returns String
+		let held = match tree 'checkout'
+			some(identity) gives identity.marked()
+			none gives "no checkout"
+		end 'checkout'
+		return "{compiler}  [{held}, {grouped(bytes)} B, {modified}]"
+	end 'description'
+end 'ArmIdentity'
+
+function armIdentity(checkout Checkout, planned PlannedArm, compiler String) returns ArmIdentity throws Failure
+	let at = try absolute(compiler)
+	let info = try File.info(at) otherwise throw Failure.build("cannot read {at.path}")
+	let tree = try compilerTree(checkout, planned: planned, compiler: at)
+	return ArmIdentity.make(at.path, bytes: info.size as Count, modified: utcSecond(info.modifiedTime), tree: tree)
+end 'armIdentity'
+
+// compilerTree is the checkout that the arm's compiler is in, where it is in one.
+function compilerTree(checkout Checkout, planned PlannedArm, compiler FilePath) returns Option with TreeIdentity throws Failure
+	// A ref's compiler was built in a worktree of exactly its commit, so it is clean. The checkout above it is not asked: the
+	// output directory may be inside another one, whose commit it would report.
+	let sha = planned.refSha()
+	if sha.isSome() then return Option.some(TreeIdentity.make(sha.unwrap(), dirty: false))
+	let above = checkoutAbove(compiler)
+	if not above.isSome() then return Option.none
+	return Option.some(try TreeIdentity.of(checkout, directory: above.unwrap()))
+end 'compilerTree'
+
+// SourceDigests are the programs that one arm compiles, each by name with the digest of its text.
+export type SourceDigests
+	export var names as StringArray
+	export var digests as StringArray
+
+	export static function create() returns Self
+		return Self{names: StringArray.create(0), digests: StringArray.create(0)}
+	end 'create'
+
+	export function add(mutates self, name String, digest String)
+		names.push(name.clone())
+		digests.push(digest.clone())
+	end 'add'
+
+	function digestOf(name String) returns String
+		for (i, held) in names.enumerated() 'names'
+			if held == name then return try digests.get(i).clone() otherwise panic("SourceDigests: a name with no digest")
+		end 'names'
+		panic("SourceDigests: the arms compile different sets of programs: none is named {name}")
+	end 'digestOf'
+end 'SourceDigests'
+
+export typealias SourceDigestsArray = Array with SourceDigests
+
+export function describeSources(arms SourceDigestsArray) returns String
+	let first = try arms.get(0) otherwise return "every arm compiles the same program"
+	var differing = StringArray.create(0)
+	for name in first.names 'names'
+		let digest = first.digestOf(name)
+		for arm in arms 'arms'
+			if arm.digestOf(name) != digest 'other'
+				differing.push(name.clone())
+				break 'arms'
+			end 'other'
+		end 'arms'
+	end 'names'
+	if differing.count() == 0 then return "every arm compiles the same program"
+	return "the arms compile DIFFERENT programs, each from its own checkout, for: {differing.joined(separator: ", ")}"
+end 'describeSources'

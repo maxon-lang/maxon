@@ -1,0 +1,59 @@
+// `tidy`: marks a harness's output directories as generated and deletes the ref compilers that they no longer need: the
+// entries with no compiler, then the least recently used past --keep-refs.
+
+function tidyUsage() returns StringArray
+	return ["  benchrun tidy <out-dir>... [--keep-refs=8]", "      Mark output directories of a harness and delete the ref compilers that they no longer need."]
+end 'tidyUsage'
+
+// TidyLine is the command line: flags may stand between and after the directories.
+type TidyLine
+	var directories as StringArray
+	var keepRefs as Option with String
+
+	static function of(flags Flags) returns Self throws Failure
+		try flags.requireOnly(["keep-refs"])
+		var directories = StringArray.create(0)
+		var given = flags.all("keep-refs")
+		var words = flags.rest.clone()
+		while words.count() > 0 'words'
+			directories.push(words.get(0).clone())
+			var after = StringArray.create(0)
+			for i in 1 upto words.count() 'after'
+				after.push(words.get(i).clone())
+			end 'after'
+			let more = try parseFlags(after)
+			try more.requireOnly(["keep-refs"])
+			given.append(more.all("keep-refs"))
+			words = more.rest.clone()
+		end 'words'
+		if directories.count() == 0 then throw refuse("tidy needs an output directory, as a harness's --out-dir names it")
+		var keepRefs = Option.none as Option with String
+		if given.count() > 0 then keepRefs = Option.some(given.last().clone())
+		return Self{directories: directories, keepRefs: keepRefs}
+	end 'of'
+end 'TidyLine'
+
+function tidyCommand(flags Flags, stop Stop) returns ExitCode throws Failure
+	let line = try TidyLine.of(flags)
+	let checkout = harness.Checkout.at(try absolute("."), runEnd: Option.some(stop.runEnd()))
+	var directories = harness.Paths.create(0)
+	for directory in line.directories 'directories'
+		directories.push(try absolute(directory))
+	end 'directories'
+	try tidyRoots(checkout, directories: directories, keepRefs: line.keepRefs.clone()) otherwise (reason) 'refused'
+		throw Failure.benched(reason)
+	end 'refused'
+	return exitDone
+end 'tidyCommand'
+
+function tidyRoots(checkout harness.Checkout, directories harness.Paths, keepRefs Option with String) throws harness.Failure
+	let kept = try harness.keepRefsFrom(keepRefs)
+	// Every one is checked before any is changed.
+	for directory in directories 'checked'
+		if not Directory.exists(directory) then throw harness.Failure.usage("{directory.path} is not a directory")
+	end 'checked'
+	for directory in directories 'tidied'
+		var held = try harness.openOutputRoot(checkout, outDir: directory, keepRefs: kept, plan: harness.Plan.create(0))
+		held.close()
+	end 'tidied'
+end 'tidyRoots'

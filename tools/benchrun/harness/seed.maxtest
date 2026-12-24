@@ -1,0 +1,101 @@
+let tagA = "seed-2026-01-01-aaaaaaaaaaaa"
+
+let tagB = "seed-2026-01-02-bbbbbbbbbbbb"
+
+// SeedRepo is a repository that holds the seed scripts of this one, and a tree that a ref build would place a seed in, whose
+// own fetch script records that it ran.
+type SeedRepo
+	var dir as FilePath
+	var checkout as Checkout
+	var tree as FilePath
+	var target as String
+
+	static function make(label String) returns Self throws Failure
+		let dir = try scratchDirectory(label)
+		let repo = dir.join("repo")
+		let tree = dir.join("tree")
+		try copyTree(repositoryRoot().joinPath(FilePath.init("tools/scripts/lib")), to: repo.joinPath(FilePath.init("tools/scripts/lib")))
+		try copyTree(repositoryRoot().joinPath(FilePath.init("tools/scripts/targets")), to: repo.joinPath(FilePath.init("tools/scripts/targets")))
+		try writeFile(tree.joinPath(FilePath.init(seedFetchScript)), text: "echo fetched > fetched\n")
+		let checkout = Checkout.at(repo)
+		var asking = Command.make(try checkout.bash(), arguments: ["-c", ". tools/scripts/lib/host-binaries.sh && maxon_host_target"])
+		asking.directory = checkout.root.path.clone()
+		return Self{dir: dir, checkout: checkout, tree: tree, target: try printedBy(asking)}
+	end 'make'
+
+	function seedIn(root FilePath) returns FilePath
+		return root.joinPath(FilePath.init(".bootstrap/maxon{executableSuffix()}"))
+	end 'seedIn'
+
+	// pinned writes the tag that the tree pins.
+	function pinned() throws Failure
+		try writeFile(tree.joinPath(FilePath.init("tools/scripts/seed-tag")), text: "{tagA}\n")
+	end 'pinned'
+
+	// staged puts a seed in the repository, with the record given where it is not empty.
+	function staged(record String) throws Failure
+		let seed = seedIn(checkout.root)
+		try writeFile(seed, text: "#!/bin/sh\necho seed-a\n")
+		#if not os(Windows)
+			_ = try printedBy(Command.make("chmod", arguments: ["u+x", seed.path.clone()]))
+		#endif
+		let tag = FilePath.init("{seed.path}.tag")
+		if File.exists(tag) then try File.delete(tag) otherwise throw fail("cannot delete {tag.path}")
+		if record != "" then try writeText(tag, text: "{record}\n")
+	end 'staged'
+
+	function place() throws Failure
+		try placeRefSeed(checkout, shell: try checkout.bash(), tree: tree)
+	end 'place'
+
+	function fetched() returns bool
+		return File.exists(tree.join("fetched"))
+	end 'fetched'
+end 'SeedRepo'
+
+test 'a ref s tree takes the checkout s seed and its record where they are current, and fetches nothing'
+	let repo = try SeedRepo.make("seed-current")
+	try repo.pinned()
+	try repo.staged("{tagA} {repo.target}")
+	try repo.place()
+	if repo.fetched() then panic("a current seed was fetched again")
+	try Expect.contains(try readText(repo.seedIn(repo.tree)), needle: "seed-a")
+	let record = try readText(FilePath.init("{repo.seedIn(repo.tree).path}.tag"))
+	if record.trim() != "{tagA} {repo.target}" then panic("the record copied is {record:q}")
+	try removeWhole(repo.dir)
+end 'a ref s tree takes the checkout s seed and its record where they are current, and fetches nothing'
+
+test 'a seed with no record, of another tag or of another target makes the ref s tree fetch its own'
+	let repo = try SeedRepo.make("seed-stale")
+	try repo.pinned()
+	let otherTarget = "x64-windows" if repo.target == "x64-linux" else "x64-linux"
+	for record in ["", "{tagB} {repo.target}", "{tagA} {otherTarget}"] 'records'
+		try repo.staged(record)
+		try repo.place()
+		if not repo.fetched() then panic("nothing was fetched for the record {record:q}")
+		if File.exists(repo.seedIn(repo.tree)) then panic("a stale seed was copied for the record {record:q}")
+		try File.delete(repo.tree.join("fetched")) otherwise panic("cannot forget the fetch")
+	end 'records'
+	try removeWhole(repo.dir)
+end 'a seed with no record, of another tag or of another target makes the ref s tree fetch its own'
+
+function refusedPlacing(repo SeedRepo, part String) throws Failure
+	try repo.place() otherwise (failure) 'refused'
+		requireRefusal(failure, kind: exitBuild, part: part)
+		if repo.fetched() then panic("a seed was fetched after the refusal")
+		try removeWhole(repo.dir)
+		return
+	end 'refused'
+	panic("a seed was placed despite {part}")
+end 'refusedPlacing'
+
+test 'a ref s tree that pins no seed is refused'
+	try refusedPlacing(try SeedRepo.make("seed-untagged"), part: "seed-tag is missing")
+end 'a ref s tree that pins no seed is refused'
+
+test 'a seed library that fails is refused rather than fetched past'
+	let repo = try SeedRepo.make("seed-broken")
+	try repo.pinned()
+	try File.delete(repo.checkout.root.joinPath(FilePath.init(seedLibrary))) otherwise panic("cannot break the library")
+	try refusedPlacing(repo, part: "cannot read SeedExitNotCurrent")
+end 'a seed library that fails is refused rather than fetched past'

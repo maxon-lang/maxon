@@ -62,7 +62,7 @@ python tools/scripts/bench-fannkuch.py --n 12 --runs 5 --note "..."         # th
 It builds the C reference (cached on source hash + clang version + flags), builds the example with
 each arm's compiler into `out/<arm>/`, runs every binary interleaved after one warm-up, verifies
 stdout and the exit code on every run
-(exit 101 is reported as a LEAK, and no row is written on any failure), and prints min / median / max
+(the leak exit, `leakExitCode` of `maxon-bin/backend/abi.tsv`, is reported as a LEAK, and no row is written on any failure), and prints min / median / max
 per arm with the ratio against C. With `--profile` it prints the `maxon profile run` hot-function
 table. `--note` appends a row per Maxon arm to
 `docs/fannkuch-benchmark-log.md`. `--ref <sha>` builds a compiler from that commit in a worktree under

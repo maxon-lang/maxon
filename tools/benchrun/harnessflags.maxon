@@ -1,0 +1,57 @@
+// What the harnesses' verbs read of a command line alike: the arms' flags and the Go that builds their peer. A command line
+// that a harness does not take, and whatever stops it, ends it with the harnesses' exit codes (main.maxon).
+
+let armFlags = ["compiler", "label", "ref", "no-slot", "keep-refs", "runs", "warmup"]
+
+let armUsageLine = "      [--compiler=<file> [--label=<name>]]... [--ref=<commit>]... [--no-slot] [--keep-refs=8] [--runs=5] [--warmup=<n>]"
+
+// requireHarnessLine refuses a flag that is neither the arms' nor one of the verb's own, and whatever follows the flags.
+function requireHarnessLine(flags Flags, own StringArray) throws Failure
+	var allowed = armFlags.clone()
+	allowed.append(own.clone())
+	try flags.requireOnly(allowed)
+	try flags.requireNoArguments()
+end 'requireHarnessLine'
+
+// armOptionsOf are the arms' flags of the line; warmup is the verb's number of warmups where the line gives none.
+function armOptionsOf(flags Flags, warmup Count) returns harness.ArmOptions throws harness.Failure
+	var options = harness.ArmOptions.create(warmup)
+	match flags.given("runs") 'runs'
+		some(text) then options.runs = try harness.countFrom(text, flag: "runs", least: 1)
+		none then break
+	end 'runs'
+	match flags.given("warmup") 'warmup'
+		some(text) then options.warmup = try harness.countFrom(text, flag: "warmup", least: 0)
+		none then break
+	end 'warmup'
+	options.keepRefs = try harness.keepRefsFrom(flags.given("keep-refs"))
+	options.compilers = flags.all("compiler")
+	options.labels = flags.all("label")
+	options.refs = flags.all("ref")
+	options.noSlot = flags.has("no-slot")
+	return options
+end 'armOptionsOf'
+
+// harnessGo is the go command where there is one; a MAXON_GO that names no program ends the harness as a build does.
+function harnessGo() returns Option with String throws harness.Failure
+	return try findGo() otherwise (failure) 'unrunnable'
+		throw harness.Failure.build(failure.text())
+	end 'unrunnable'
+end 'harnessGo'
+
+// peerGo is the go command that builds a harness's Go arms. Without one the run measures what it can and says last what it
+// left out, except where --note would record rows that are half a comparison.
+function peerGo(note String, leftOut String, mutates skipped Skipped) returns Option with String throws harness.Failure
+	let go = try harnessGo()
+	if go.isSome() then return go.clone()
+	if note != "" then throw harness.Failure.build("{noGo()}: --note writes rows that are half a comparison without it, so install Go or set {goPathVariable}")
+	skipped.add("{noGo()}: {leftOut}")
+	return Option.none
+end 'peerGo'
+
+// neededGo is the go command of a run that is nothing without it, for the purpose given.
+function neededGo(purpose String) returns String throws harness.Failure
+	return try requireGo(purpose) otherwise (failure) 'missing'
+		throw harness.Failure.build(failure.text())
+	end 'missing'
+end 'neededGo'

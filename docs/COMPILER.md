@@ -1349,7 +1349,13 @@ copy of the executable, a fresh one for every run on Windows. The runner exits n
 printed a wrong answer. It times the child on the target, so WSL startup is outside the measurement for x64 Linux on
 Windows. Code size in bytes comes from the same executable readers as `gate selftime`
 (`tools/gate/selftime/size.maxon`, copied by `gen benchrun` into `tools/benchrun/size_gen.maxon`). `gen benchrun` also
-copies the flags and file helpers of `tools/probes/` (`flags.maxon`, `files.maxon`) into `tools/benchrun/`.
+copies the flags and file helpers of `tools/probes/` (`flags.maxon`, `files.maxon`) into `tools/benchrun/`, and the
+file helpers into its module `tools/benchrun/harness/` too.
+
+The harnesses' verbs of benchrun time the programs of `bench/`, one Maxon compiler against another and against Go
+([Benchmarks against Go](benchmarks.md#the-harnesses)). The module `tools/benchrun/harness/` holds what they share:
+compiler arms, the ref compilers' cache, the output directory's lock, the Maxon and Go builds, the interleaving, the
+verification of the rows, the tables and the logs.
 
 Each program prints its phase times as `<phase> ns <nanoseconds>` lines before its `work ns` line. Its Go counterpart
 in `tests/bench/go/<name>/main.go` does the same work and prints the same lines. `benchrun run` builds both and

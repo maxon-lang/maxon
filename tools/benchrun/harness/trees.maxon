@@ -1,0 +1,59 @@
+// Copies and removals of whole files and directories.
+
+// copyFile copies a file with what a build reads of it: whether it runs, and when it was written.
+function copyFile(from FilePath, to FilePath) throws Failure
+	let info = try File.info(from) otherwise throw Failure.build("cannot read {from.path}")
+	let permission = try permissionOf(from)
+	let bytes = try File.readBinary(from) otherwise throw Failure.build("cannot read {from.path}")
+	try File.writeBinary(to, content: bytes, mode: permission) otherwise throw Failure.build("cannot write {to.path}")
+	try File.setTimes(to, accessedTime: info.accessedTime, modifiedTime: info.modifiedTime) otherwise throw Failure.build("cannot set the times of {to.path}")
+end 'copyFile'
+
+// copyProgram puts a program in place whole: what is at `to` is the old file or the new one, never a part of one.
+export function copyProgram(from FilePath, to FilePath) throws Failure
+	let info = try File.info(from) otherwise throw Failure.build("cannot read {from.path}")
+	try copyWhole(from, to: to, mode: FilePermission.executable, sweep: BesideSweep.byWriter) otherwise throw Failure.build("cannot copy {from.path} to {to.path}")
+	try File.setTimes(to, accessedTime: info.accessedTime, modifiedTime: info.modifiedTime) otherwise throw Failure.build("cannot set the times of {to.path}")
+end 'copyProgram'
+
+function permissionOf(path FilePath) returns FilePermission throws Failure
+	let mode = try File.mode(path) otherwise throw Failure.build("cannot read {path.path}")
+	return FilePermission.executable if mode.isExecutableByOwner() else FilePermission.normal
+end 'permissionOf'
+
+// copyTree copies a directory and everything in it, a link as what it names.
+export function copyTree(from FilePath, to FilePath) throws Failure
+	try makeDirectories(to)
+	for entry in try listed(from) 'entries'
+		let target = to.join(entry.filename())
+		if Directory.isDirectory(entry) 'directory'
+			try copyTree(entry, to: target)
+		end 'directory' else 'file'
+			try copyFile(entry, to: target)
+		end 'file'
+	end 'entries'
+end 'copyTree'
+
+// TreeRemover removes a directory tree and answers what stays.
+typealias TreeRemover = function(FilePath) returns FilePathArray
+
+function plainRemoval(directory FilePath) returns FilePathArray
+	return Directory.removeTree(directory, waitForBusy: Directory.afterRunWait)
+end 'plainRemoval'
+
+// removeWhole removes a directory tree that must go, one with read-only directories included: what stays is made writable,
+// from the tree's own root down and nothing above it, and removed again.
+function removeWhole(directory FilePath, removing TreeRemover = plainRemoval) throws Failure
+	if removing(directory).count() == 0 then return
+	#if not os(Windows)
+		let unlocked = try ranForBuild(Command.make("chmod", arguments: ["-R", "u+rwX", directory.path.clone()]))
+		if not unlocked.succeeded() then printError("{unlocked.stderr}")
+	#endif
+	let kept = removing(directory)
+	if kept.count() == 0 then return
+	var paths = StringArray.create(0)
+	for path in kept 'kept'
+		paths.push(path.path.clone())
+	end 'kept'
+	throw Failure.build("cannot remove {directory.path}: still there are {paths.joined(separator: ", ")}")
+end 'removeWhole'
