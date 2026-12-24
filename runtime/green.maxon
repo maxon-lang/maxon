@@ -463,11 +463,14 @@ function switchToScheduler(context Count, intent Count)
 	// Go's schedule throws on m.locks: the count is the thread's, and a green thread that runs again on another thread would leave
 	// this one counting a lock it no longer holds, which its next blocking call would refuse.
 	if __Raw.loadWord(context, offset: contextLocksOffset) != 0 then lockFatal("a green thread switched away while its thread holds a lock of the runtime's")
+	// Go's mcall throws on g0's stack: the switch would keep a place on the worker's stack for the green thread's, and the worker would
+	// go on over it.
+	if offGreenStack(context) then lockFatal("a green thread switched away while its thread is off the green thread's stack")
 	leaveForScheduler(context, intent: intent)
 end 'switchToScheduler'
 
-// leaveForScheduler is the switch without switchToScheduler's check, for a stop alone: a stop is refused to a thread that holds a lock
-// (stopFinding, honourAsk), and the link bounds the depth of the asynchronous stop's calls, which the fatal error's would pass.
+// leaveForScheduler is the switch without switchToScheduler's checks, for a stop alone: a stop is refused to a thread that holds a lock or
+// is off its green thread's stack (stopFinding, honourAsk), and the link bounds the depth of the asynchronous stop's calls, which the fatal error's would pass.
 function leaveForScheduler(context Count, intent Count)
 	#if os(Windows) or os(Linux) or os(macOS)
 		let g = __Raw.loadWord(context, offset: contextGreenOffset)
@@ -489,6 +492,12 @@ function leaveForScheduler(context Count, intent Count)
 		runtimeFatal(noSchedulerReason)
 	#endif
 end 'leaveForScheduler'
+
+// offGreenStack is whether the thread of a context is in a call that its green thread may have left its stack for (rt.hostCall,
+// rt.onWorkerStack): such a call holds the thread's system record from before it leaves the stack until it is back.
+function offGreenStack(context Count) returns bool
+	return __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset) != 0
+end 'offGreenStack'
 
 // shiftGreenHeap keeps a green thread's heap figures (heapThreadAllocs) across a switch: leaving the heap of context, the
 // green thread g's words take in what that heap has counted, and arriving on one, they give up what it has counted so far,
@@ -1144,6 +1153,9 @@ end 'trimStack'
 function enterBlocking()
 	let context = __Raw.threadContext()
 	if __Raw.loadWord(context, offset: contextGreenOffset) == noGreen then return
+	// A blocking call that a function on the worker's stack makes, or the fatal door after a fault of the system's code there, keeps the
+	// processor: a call's end that found none would switch away (exitBlocking).
+	if offGreenStack(context) then return
 	// A thread that sleeps on a lock keeps its processor (lock2), which a holder whose call's end found no processor would wait for.
 	// The fatal door takes the exit claim and may enter a blocking call, so the failure ends the process as a broken lock does. A
 	// claimant that ends the process with a lock held, as a fatal error raised under one does, keeps its processor through the call.
@@ -1170,7 +1182,7 @@ end 'blockingCallHold'
 function exitBlocking()
 	let context = __Raw.threadContext()
 	let entered = __Raw.loadWord(context, offset: contextSyscallOffset)
-	if entered == unset then return
+	if entered == unset or offGreenStack(context) then return
 	// Go's exitsyscall leaves for its slow path at a freeze (freezetheworld's stopwait), which stops there.
 	if stopsAtFreeze(__Raw.loadWord(context, offset: contextSchedulerOffset), context: context) then freezeStop(context)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
@@ -1306,9 +1318,10 @@ function takeAsk(context Count, g Count)
 end 'takeAsk'
 
 // stopHeldOff is whether no ask may stop a thread's green thread now: the thread holds a lock of the runtime's (Go's canPreemptM),
-// since a stop switches away, which switchToScheduler refuses then, or a test keeps every green thread unstopped (testHoldNoPreempt).
+// or is off the green thread's stack, since a stop switches away, which switchToScheduler refuses then, or a test keeps every green
+// thread unstopped (testHoldNoPreempt).
 function stopHeldOff(context Count) returns bool
-	if __Raw.loadWord(context, offset: contextLocksOffset) != 0 then return true
+	if __Raw.loadWord(context, offset: contextLocksOffset) != 0 or offGreenStack(context) then return true
 	return testHeld(__Raw.loadWord(context, offset: contextSchedulerOffset), bits: testHoldNoPreempt)
 end 'stopHeldOff'
 
@@ -1321,12 +1334,16 @@ end 'stopHeldOff'
 // It is preemptCountArmedOffset where the instruction alone is in the way: the green thread may then stop at a return (stopAtReturn),
 // whatever locks it holds, since the return looks at them again (honourAsk).
 //
+// A thread that has a system record is judged by it, and its registers by nothing: they are of the system's code, or of the runtime's on
+// the worker's stack, and an ask that comes during a call, however short, is taken as the function that made it returns.
+//
 // A thread that has just parked its green thread names it still (leaveGreen) and is on its scheduler's stack, which lies in no green
 // thread's (switchedStackTop). Go's wantAsyncPreempt looks at the M's current g instead, which is g0 there.
 function stopFinding(context Count, g Count, instruction Count, stackPointer Count) returns Count
 	if g == noGreen or __Raw.loadWord(context, offset: contextGreenOffset) != g then return preemptCountUnaskedOffset
 	if not askPending(g) then return preemptCountUnaskedOffset
 	if __Raw.loadWord(context, offset: contextSyscallOffset) != unset then return preemptCountCallOffset
+	if recordedCall(context) then return preemptCountArmedOffset if leftGreenStack(context, g: g) else preemptCountUnsafeOffset
 	let top = switchedStackTop(g)
 	if stackPointer < switchedStackFloor(top) or stackPointer > top then return preemptCountUnsafeOffset
 	if not preemptibleAt(instruction) then return preemptCountArmedOffset
@@ -1362,8 +1379,9 @@ end 'countStop'
 // stackFloor is the lowest address of the running stack that code may write: a green thread's pooled stack above its
 // guard page, or 0 on a thread's own stack, which its system grows.
 function stackFloor() returns Count
-	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
-	if g == noGreen then return 0
+	let context = __Raw.threadContext()
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	if g == noGreen or offGreenStack(context) then return 0
 	let stack = __Raw.loadWord(g, offset: greenStackOffset)
 	if stack == noStack then return 0
 	return pooledStackFloor(stack)
@@ -1467,19 +1485,19 @@ end 'resumeAt'
 	// nearest is changed already, and rt.asyncPreempt's where a stop is being taken, whose own record holds the address it resumes and
 	// no return.
 	//
-	// Code of the system may hold anything in the frame pointer, so a thread in it is followed from the record of the call it is in
-	// (contextSystemRecordOffset), and not at all without one.
+	// Code of the system may hold anything in the frame pointer, and a call into it runs on the worker's stack, so a thread that has a
+	// record of a call is followed from it (contextSystemRecordOffset), and one that is in the system's code with none not at all.
 	function stopAtReturn(context Count, g Count, instruction Count, stackPointer Count, framePointer Count, link Count) returns bool
 		var row = codeRowAt(instruction)
 		var place = noReturnSlot
 		var frame = framePointer
 		var low = stackPointer
-		if (row and codeRowKindMask) == codeOutside 'system'
+		if recordedCall(context) 'called'
 			let record = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
 			row = codeRowAt(__Raw.loadWord(record, offset: systemRecordPcOffset))
 			frame = __Raw.loadWord(record, offset: systemRecordFpOffset)
 			low = __Raw.loadWord(record, offset: systemRecordSpOffset)
-		end 'system' else 'image'
+		end 'called' else if (row and codeRowKindMask) != codeOutside 'image'
 			#if arch(arm64)
 				if codeKindAt(__Raw.loadWord(link, offset: 0)) == codeOpaque then return false
 				if (row and codeRowKindMask) == codeLeaf or __Raw.loadWord32(instruction, offset: 0) == arm64Return then place = link
@@ -1488,18 +1506,16 @@ end 'resumeAt'
 			#endif
 		end 'image'
 		if (row and codeRowKindMask) == codeOpaque or (row and codeRowKindMask) == codeOutside then return false
-		let high = switchedStackTop(g)
+		let top = switchedStackTop(g)
+		var high = top
 		while true 'returns'
-			if place == noReturnSlot 'record'
-				place = __Raw.wrappingAdd(frame, right: frameReturnOffset)
-				if not nextFrameRecord(frame, low: low, high: high) then return false
-			end 'record'
+			if place == noReturnSlot and not nextFrameRecord(g, frame: frame, low: low, high: high, slot: place) then return false
 			let returned = __Raw.loadWord(place, offset: 0)
 			let kind = codeKindAt(returned)
 			if kind == codeProgram 'program'
 				// The stack pointer that the return leaves, or on arm64 one below it.
 				let left = stackPointer if place == link else __Raw.wrappingAdd(place, right: wordBytes)
-				if not stopHasRoom(high, stackPointer: left) then return false
+				if not stopHasRoom(top, stackPointer: left) then return false
 				if __Raw.loadWord(g, offset: greenReturnSlotOffset) != noReturnSlot and not returnPutBack(g, frame: frame, low: low, high: high) then return false
 				// In this order, so that who stops the thread or walks its stack between two of them finds what every return
 				// into rt.returnPreempt was.
@@ -1521,9 +1537,10 @@ end 'resumeAt'
 	function returnPutBack(g Count, frame Count, low Count, high Count) returns bool
 		var next = frame
 		var least = low
+		var most = high
+		var place = noReturnSlot
 		while true 'records'
-			let place = __Raw.wrappingAdd(next, right: frameReturnOffset)
-			if not nextFrameRecord(next, low: least, high: high) then return false
+			if not nextFrameRecord(g, frame: next, low: least, high: most, slot: place) then return false
 			if __Raw.loadWord(place, offset: 0) != __Raw.returnPreemptAddress() then continue 'records'
 			__Raw.storeRelease(place, offset: 0, value: __Raw.loadWord(g, offset: greenReturnToOffset))
 			return true

@@ -389,6 +389,21 @@
 		exitBlocking()
 	end 'reapClone'
 
+	// The words that cloneExec hands cloneChild.
+	let cloneRunOffset = 0 as Count
+
+	let clonePathOffset = 8 as Count
+
+	let cloneVectorOffset = 16 as Count
+
+	let cloneDirectoryOffset = 24 as Count
+
+	let cloneEnvpOffset = 32 as Count
+
+	let cloneWritersOffset = 40 as Count
+
+	let cloneWordsBytes = 48 as Count
+
 	// cloneExec clones the process as vfork does, with every signal blocked, and has the child execute (execChild); it gives the
 	// child's pid or -errno once the child has executed or exited. The caller holds what orders the clone (the fork lock of the run's start).
 	// The caller keeps the signals of the set kept blocked from the clone on, with no moment between in which one could come, and
@@ -397,13 +412,29 @@
 		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: fieldAt(run, offset: runAllSignalsOffset), arg3: fieldAt(run, offset: runCloneMaskOffset), arg4: linuxSignalMaskBytes)
 		_ = __Raw.syscall2(linuxSysRtSigpending, arg1: fieldAt(run, offset: runWaitingOffset), arg2: linuxSignalMaskBytes)
 		if wordAt(run, offset: runLaunchKindOffset) == launchReaper then startNoted(wordAt(run, offset: runWaitingOffset))
-		let pid = __Raw.syscall5(linuxSysClone, arg1: linuxCloneChildFlags, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
-		if pid == 0 then execChild(run, path: path, vector: vector, directory: directory, envp: envp, writers: writers)
+		let words = __Raw.frameBuffer(cloneWordsBytes)
+		__Raw.storeWord(words, offset: cloneRunOffset, value: run)
+		__Raw.storeWord(words, offset: clonePathOffset, value: path)
+		__Raw.storeWord(words, offset: cloneVectorOffset, value: vector)
+		__Raw.storeWord(words, offset: cloneDirectoryOffset, value: directory)
+		__Raw.storeWord(words, offset: cloneEnvpOffset, value: envp)
+		__Raw.storeWord(words, offset: cloneWritersOffset, value: writers)
+		let pid = __Raw.onWorkerStack(__Raw.codeAddress("cloneChild"), arg1: words)
 		// The child has executed or exited (CLONE_VFORK), and no longer reads the mask it gave itself back.
 		__Raw.storeWord(run, offset: runCloneMaskOffset, value: wordAt(run, offset: runCloneMaskOffset) or kept)
 		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: fieldAt(run, offset: runCloneMaskOffset), arg3: 0, arg4: linuxSignalMaskBytes)
 		return pid
 	end 'cloneExec'
+
+	// cloneChild is the clone and its child, on the worker's stack (__Raw.onWorkerStack): the child runs below this frame until it executes
+	// or exits, and so on a stack that no code of it can outgrow or replace while the parent waits in the clone. The one word it is given
+	// is the address of the arguments of execChild, by the offsets above. Go's child runs on the goroutine's stack, whose growth it forbids
+	// (stackFork).
+	function cloneChild(words Count) returns Count
+		let pid = __Raw.syscall5(linuxSysClone, arg1: linuxCloneChildFlags, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
+		if pid == 0 then execChild(wordAt(words, offset: cloneRunOffset), path: wordAt(words, offset: clonePathOffset), vector: wordAt(words, offset: cloneVectorOffset), directory: wordAt(words, offset: cloneDirectoryOffset), envp: wordAt(words, offset: cloneEnvpOffset), writers: wordAt(words, offset: cloneWritersOffset))
+		return pid
+	end 'cloneChild'
 
 	// givenMask is whether a clone is a reaper's, whose child gets the mask that the program had, and the signals that waited for the reaper.
 	function givenMask(run Count) returns bool
@@ -439,7 +470,7 @@
 	// that the streams of the reaper itself never hold them. The clone of the reaper or the launcher does nothing else: the starter's
 	// own start did the rest for it. When a step fails it writes the errno down the status pipe and exits.
 	//
-	// The child shares its parent's memory and runs on its stack below the frame of cloneExec, while the parent's thread waits in the
+	// The child shares its parent's memory and runs on its worker's stack below the frame of cloneChild, while the parent's thread waits in the
 	// clone, as Go's forkAndExecInChild1 does. So it makes only raw system calls and reads what the parent made for it before the clone
 	// and the writers' list: it allocates nothing, takes no lock, changes no state of the scheduler, and returns from nothing (execve
 	// or exit_group ends it), so no frame of the parent's is used again. The words it writes to the parent's frame past the clone are

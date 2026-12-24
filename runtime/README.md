@@ -372,6 +372,11 @@ goroutine's is. Where it differs from Go, and why:
 - **Stacks never move.** A borrow is an address in a frame, so a stack cannot be copied to grow it as Go's is: each green
   thread's stack is a reserve of the main thread's size, `stackReserveBytes`, that the system commits a page at a time, its
   lowest page a guard, taken from a pool when the green thread first runs and given back when it finishes.
+- **A library's code runs on the worker's stack.** Every call of a DLL's or libSystem's function, and the clone that starts a
+  process on Linux, runs on the stack that the thread had when it switched to the green thread, as Go's run on g0's (`asmcgocall`, `systemstack`): the backend's
+  `rt.hostCall` and `rt.onWorkerStack` (docs/COMPILER.md, "The worker's stack"), which the runtime reaches as `__Raw.callImportN`, `__Raw.callHostN`
+  and `__Raw.onWorkerStack`. A function given to the last may not park (`offGreenStack`). On Linux a raw system
+  call stays on the green thread's stack, of which the kernel uses nothing.
 - **No stack maps, no garbage collector.** There is nothing to scan, so a stop needs no safe point beyond the code being
   the program's.
 - **Preemption is asynchronous only.** maxon's guard-word checks in prologues are not ported, nor Go's cooperative

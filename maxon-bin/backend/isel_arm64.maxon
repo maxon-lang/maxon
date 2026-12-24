@@ -790,51 +790,33 @@ function arm64FixedWords(system ast.TargetSystem, host ast.HostImport, count Cou
 	return fixed
 end 'arm64FixedWords'
 
-// emitArm64HostCall calls the code a register holds by the host convention with the count words from start of the call's
-// arguments: the first fixed of them, as far as the convention has registers, in their registers, and every later word,
-// the variadic words of a convention that passes them on the stack and the words past its last register, stored a word each
-// in order from the stack pointer, in the room the frame keeps for the most any call of the function passes there. The call goes
-// through rt.hostCall where the system's do (hostCallsThroughDoor); elsewhere the system record is written around it here (enterSystem),
-// past those words where the context's is not the call's. arm64's host conventions keep the registers the internal one keeps, so the call
-// is one of the internal convention as the allocator sees it.
+// emitArm64HostCall calls the code a register holds by the host convention, through rt.hostCall, which runs it on the worker's stack,
+// with the count words from start of the call's arguments: the first fixed of them, as far as the convention has registers, in their
+// registers, and every later word, the variadic words of a convention that passes them on the stack and the words past its last
+// register, stored a word each in order from the stack pointer, in the room the frame keeps for the most any call of the function
+// passes there. arm64's host conventions keep the registers the internal one keeps, so the call is one of the internal convention as
+// the allocator sees it.
 function emitArm64HostCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, start Count, count Count, fixed Count, code MReg)
 	if conventionKeptBy(sel.arch, kind: ConventionKind.host, system: sel.system) != conventionKeptBy(sel.arch, kind: ConventionKind.internal, system: sel.system) 'kept'
 		panic("backend: an arm64 host convention keeps other registers than the internal one, so a host call is not one of the internal convention")
 	end 'kept'
 	let inRegisters = argsInRegisters(sel.arch, kind: ConventionKind.host, system: sel.system, count: fixed)
-	let sp = arm64PhysReg(target.Arm64Register.sp)
+	let stackWords = try count - inRegisters otherwise panic("backend: more arguments in registers than a call has")
 	for i in inRegisters upto count 'stacked'
 		let at = try (i - inRegisters) * wordBytes otherwise panic("backend: more arguments than memory")
-		sel.arm64Store(sp, disp: arm64Disp(at), src: argAt(fn, start: start, index: i), float: false)
+		sel.arm64Store(arm64PhysReg(target.Arm64Register.sp), disp: arm64Disp(at), src: argAt(fn, start: start, index: i), float: false)
 	end 'stacked'
-	let stackWords = try count - inRegisters otherwise panic("backend: more arguments in registers than a call has")
-	let room = target.product(stackWords, b: wordBytes)
-	let argRegs = wordArgRegs(sel.arch, kind: ConventionKind.host, system: sel.system, count: fixed)
-	if hostCallsThroughDoor(sel.system) 'door'
-		sel.mir.outgoingBytes = maxOf(sel.mir.outgoingBytes, b: room)
-		arm64PassHostRegisters(sel, fn: fn, start: start, count: inRegisters)
-		sel.copy(arm64PhysReg(arm64HostCallCode), src: code)
-		sel.constantInto(arm64PhysReg(arm64HostCallStackWords), value: imm32Of(stackWords) as FullRangeInt)
-		let door = sel.symbolRef(ir.rtSymbol(ir.Rt.rtHostCall))
-		sel.emit(newArm64Call(Arm64Form.bl, a: noMReg, ref: door.ref, aux: door.aux, argRegs: argRegs or arm64RegMaskOf(arm64HostCallCode) or arm64RegMaskOf(arm64HostCallStackWords)))
-		sel.arm64TakeFrom(ins.dst, r: arm64HostResult(sel.system))
-	end 'door' else 'here'
-		sel.mir.outgoingBytes = maxOf(sel.mir.outgoingBytes, b: target.sum(room, b: systemRecordBytes))
-		let scratch = sel.offset(sp, disp: imm32Of(room))
-		let record = enterSystem(sel, scratch: scratch)
-		arm64PassHostRegisters(sel, fn: fn, start: start, count: inRegisters)
-		sel.emit(newArm64Call(Arm64Form.blr, a: code, ref: MRef.none, aux: 0, argRegs: argRegs))
-		sel.arm64TakeFrom(ins.dst, r: arm64HostResult(sel.system))
-		leaveSystem(sel, record: record)
-	end 'here'
-end 'emitArm64HostCall'
-
-// arm64PassHostRegisters is passHostRegisters on arm64.
-function arm64PassHostRegisters(mutates sel Selector, fn ir.IrFunction, start Count, count Count)
-	for i in 0 upto count 'registers'
+	sel.mir.outgoingBytes = maxOf(sel.mir.outgoingBytes, b: try stackWords * wordBytes otherwise panic("backend: more arguments than memory"))
+	for i in 0 upto inRegisters 'registers'
 		sel.copy(arm64PhysReg(arm64HostArg(sel.system, index: i)), src: argAt(fn, start: start, index: i))
 	end 'registers'
-end 'arm64PassHostRegisters'
+	sel.copy(arm64PhysReg(arm64HostCallCode), src: code)
+	sel.constantInto(arm64PhysReg(arm64HostCallStackWords), value: imm32Of(stackWords) as FullRangeInt)
+	let argRegs = wordArgRegs(sel.arch, kind: ConventionKind.host, system: sel.system, count: fixed) or arm64RegMaskOf(arm64HostCallCode) or arm64RegMaskOf(arm64HostCallStackWords)
+	let door = sel.symbolRef(ir.rtSymbol(ir.Rt.rtHostCall))
+	sel.emit(newArm64Call(Arm64Form.bl, a: noMReg, ref: door.ref, aux: door.aux, argRegs: argRegs))
+	sel.arm64TakeFrom(ins.dst, r: arm64HostResult(sel.system))
+end 'emitArm64HostCall'
 
 // emitArm64Bounds goes to the failure block of a bounds check where the index is not below the length, unsigned. The
 // branch ends the block, as x64's does.

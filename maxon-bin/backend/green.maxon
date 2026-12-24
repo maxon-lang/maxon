@@ -75,9 +75,9 @@ function emitStackSwitch(mutates u CodeUnit, system ast.TargetSystem)
 	end 'saveGprs'
 	emitSwitchVectors(u, record: switchFrom, saves: true)
 	u.asm.store(switchFrom, disp: imm32Of(switchSpOffset), src: target.X64Register.rsp)
-	emitSwitchStackBounds(u, system: system, record: switchFrom, saves: true)
+	if movesStackBounds(system) then emitWindowsStackBounds(u, record: switchFrom, at: 0, zero: tebBase, scratch: tebScratch, saves: true)
 	u.asm.load(target.X64Register.rsp, base: switchTo, disp: imm32Of(switchSpOffset))
-	emitSwitchStackBounds(u, system: system, record: switchTo, saves: false)
+	if movesStackBounds(system) then emitWindowsStackBounds(u, record: switchTo, at: 0, zero: tebBase, scratch: tebScratch, saves: false)
 	emitSwitchVectors(u, record: switchTo, saves: false)
 	for slot in 0 upto switchKeptGprs 'loadGprs'
 		u.asm.load(switchedStackRegister(slot), base: switchTo, disp: switchSlotOffset(slot))
@@ -115,31 +115,33 @@ function emitSwitchVectors(mutates u CodeUnit, record target.X64Register, saves 
 	end 'vectors'
 end 'emitSwitchVectors'
 
-// emitSwitchStackBounds moves the TEB's bounds of the running stack into a switch record, or from it into the TEB, on
-// Windows, whose kernel grows a stack and raises its overflow by them; Linux's kernel reads no bounds of a stack.
-function emitSwitchStackBounds(mutates u CodeUnit, system ast.TargetSystem, record target.X64Register, saves bool)
-	match system 'system'
-		windows then emitWindowsStackBounds(u, record: record, saves: saves)
-		linux then return
-		macos then panic("backend: x64 has no green threads for macOS")
-		wasi then panic("backend: x64 has no green threads for Wasi")
+// movesStackBounds is whether the TEB's bounds of the running stack go with the stack pointer to another stack: on Windows, whose
+// kernel grows a stack and raises its overflow by them; Linux's kernel reads no bounds of a stack.
+function movesStackBounds(system ast.TargetSystem) returns bool
+	return match system 'system'
+		windows gives true
+		linux gives false
+		macos gives panic("backend: x64 has no green threads for macOS")
+		wasi gives panic("backend: x64 has no green threads for Wasi")
 	end 'system'
-end 'emitSwitchStackBounds'
+end 'movesStackBounds'
 
-function emitWindowsStackBounds(mutates u CodeUnit, record target.X64Register, saves bool)
-	u.asm.movImm(tebBase, imm: 0)
-	emitSwitchStackBound(u, record: record, slot: switchStackBaseOffset, teb: tebStackBaseOffset, saves: saves)
-	emitSwitchStackBound(u, record: record, slot: switchStackLimitOffset, teb: tebStackLimitOffset, saves: saves)
-	emitSwitchStackBound(u, record: record, slot: switchStackLowOffset, teb: tebDeallocationStackOffset, saves: saves)
+// emitWindowsStackBounds moves the TEB's bounds of the running stack into the switch record at of a record, or from it into the TEB,
+// through a register it makes 0, the base of the TEB's words, and a scratch.
+function emitWindowsStackBounds(mutates u CodeUnit, record target.X64Register, at Count, zero target.X64Register, scratch target.X64Register, saves bool)
+	u.asm.movImm(zero, imm: 0)
+	emitSwitchStackBound(u, record: record, slot: addCounts(at, b: switchStackBaseOffset), teb: tebStackBaseOffset, zero: zero, scratch: scratch, saves: saves)
+	emitSwitchStackBound(u, record: record, slot: addCounts(at, b: switchStackLimitOffset), teb: tebStackLimitOffset, zero: zero, scratch: scratch, saves: saves)
+	emitSwitchStackBound(u, record: record, slot: addCounts(at, b: switchStackLowOffset), teb: tebDeallocationStackOffset, zero: zero, scratch: scratch, saves: saves)
 end 'emitWindowsStackBounds'
 
-function emitSwitchStackBound(mutates u CodeUnit, record target.X64Register, slot Count, teb Count, saves bool)
+function emitSwitchStackBound(mutates u CodeUnit, record target.X64Register, slot Count, teb Count, zero target.X64Register, scratch target.X64Register, saves bool)
 	if saves 'save'
-		u.asm.loadGs(tebScratch, base: tebBase, disp: imm32Of(teb))
-		u.asm.store(record, disp: imm32Of(slot), src: tebScratch)
+		u.asm.loadGs(scratch, base: zero, disp: imm32Of(teb))
+		u.asm.store(record, disp: imm32Of(slot), src: scratch)
 	end 'save' else 'load'
-		u.asm.load(tebScratch, base: record, disp: imm32Of(slot))
-		u.asm.storeGs(tebBase, disp: imm32Of(teb), src: tebScratch)
+		u.asm.load(scratch, base: record, disp: imm32Of(slot))
+		u.asm.storeGs(zero, disp: imm32Of(teb), src: scratch)
 	end 'load'
 end 'emitSwitchStackBound'
 

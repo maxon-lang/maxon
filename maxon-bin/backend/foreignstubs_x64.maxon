@@ -1,10 +1,12 @@
 // The code of the stubs of foreign functions (foreignstubs.maxon) on x64 Windows, which moves each piece of a call to the place that
 // the table of conventions gives it (foreignconventions.maxon). The errors it writes into the record are GetLastError and errno.
 //
-// Every stub begins `push rbp; mov rbp, rsp`, leaves rbp so through C's call, and saves any register below it. The worker
-// registers one unwind entry for the whole image that describes that frame (the caller's rbp at rbp, the return address a
-// word above): without it Windows cannot walk the frames above C, and a fault in C ends the worker with another code than
-// the fault's.
+// C runs on the stack of the worker thread, as every call of the system's code does (rt.hostCall).
+//
+// Every stub begins `push rbp; mov rbp, rsp`, leaves rbp so through its calls, and saves any register below it, and rt.hostCall gives
+// rbp such a frame on the stack that C runs on. The worker registers one unwind entry for the whole image that describes that frame
+// (the caller's rbp at rbp, the return address a word above): without it Windows cannot walk the frames above C, and a fault in C ends
+// the worker with another code than the fault's.
 
 // The words of a stub's frame by their place below rbp: the record's address, and the C function's result while
 // GetLastError is called.
@@ -60,7 +62,7 @@ type StubFrame
 
 	static function of(signature ast.ForeignSignature, places CCallPlaces) returns StubFrame
 		var arguments = StubArguments.create(0)
-		var at = target.alignUp(stubStackArgument(places.stackBytes), alignment: x64StackAlignment)
+		var at = target.alignUp(places.stackBytes, alignment: x64StackAlignment)
 		for (i, value) in signature.args.enumerated() 'args'
 			let passing = (try places.args.get(i) otherwise panic("backend: an argument with no place")).clone()
 			let isCopy = passing.isCopy()
@@ -100,14 +102,13 @@ function emitX64ForeignStub(mutates u CodeUnit, signature ast.ForeignSignature, 
 	u.asm.load(rax, base: r10, disp: foreignCallErrnoPlaceOffset)
 	u.asm.bitXor(rcx, src: rcx)
 	u.asm.storeWord32(rax, disp: 0, src: rcx)
-	u.asm.load(r11, base: r10, disp: foreignCallFunctionOffset)
 	// The copies go first, since the processor's loop takes rcx, and the stack arguments next, since they pass through rax and xmm0,
 	// and xmm0 holds the first argument of a float.
 	stubCopyArguments(u, arguments: frame.arguments)
 	stubPassArguments(u, arguments: frame.arguments, onStack: true)
 	stubPassArguments(u, arguments: frame.arguments, onStack: false)
 	stubPassResultRoom(u, result: places.result, room: frame.resultRoom)
-	stubCallC(u)
+	stubCallC(u, stackWords: places.stackBytes / wordBytes)
 	stubKeepResult(u, result: places.result)
 	stubKeepErrors(u)
 	stubGiveResult(u, signature: signature, inMemory: stubReturnsInMemory(places.result), room: frame.resultRoom)
@@ -115,16 +116,12 @@ function emitX64ForeignStub(mutates u CodeUnit, signature ast.ForeignSignature, 
 	u.asm.ret()
 end 'emitX64ForeignStub'
 
-// stubCallC calls the C function, whose address is in r11, with its arguments in their places.
-function stubCallC(mutates u CodeUnit)
-	u.asm.callRegister(r11)
+// stubCallC calls the C function that the record at r10 names, with its arguments in their places, stackWords of them from the stack
+// pointer up.
+function stubCallC(mutates u CodeUnit, stackWords Count)
+	u.asm.load(x64HostCallCode, base: r10, disp: foreignCallFunctionOffset)
+	callThroughHostCall(u, stackWords: stackWords)
 end 'stubCallC'
-
-// stubStackArgument is how far from the stack pointer the stack argument lies that is offset bytes past the first: C has the shadow
-// space below them.
-function stubStackArgument(offset Count) returns Count
-	return addCounts(x64WindowsHostShadowBytes, b: offset)
-end 'stubStackArgument'
 
 // stubArgumentDisp is where the argument word index lies from the record.
 function stubArgumentDisp(index Count) returns Imm32
@@ -227,7 +224,7 @@ end 'stubWordRegister'
 function stubStoreOnStack(mutates u CodeUnit, place CPlace, src target.X64Register)
 	match place 'place'
 		register(_, _) then return
-		stack(offset) then u.asm.store(rsp, disp: imm32Of(stubStackArgument(offset)), src: src)
+		stack(offset) then u.asm.store(rsp, disp: imm32Of(offset), src: src)
 	end 'place'
 end 'stubStoreOnStack'
 
@@ -282,8 +279,8 @@ function stubLoadFloat(mutates u CodeUnit, into target.X64Register, t ast.CType,
 	if t == ast.CType.float32 then u.asm.narrowFloat(into, src: into)
 end 'stubLoadFloat'
 
-// stubPassOnStack stores the argument index offset bytes past the first stack argument: the low half of the word of a
-// 32-bit float holds the float.
+// stubPassOnStack stores the argument index offset bytes from the stack pointer up, where rt.hostCall takes it: the low half of the word
+// of a 32-bit float holds the float.
 function stubPassOnStack(mutates u CodeUnit, t ast.CType, index Count, offset Count)
 	let disp = stubArgumentDisp(index)
 	if t == ast.CType.float32 'narrowed'
@@ -293,7 +290,7 @@ function stubPassOnStack(mutates u CodeUnit, t ast.CType, index Count, offset Co
 	end 'narrowed' else 'word'
 		u.asm.load(rax, base: r10, disp: disp)
 	end 'word'
-	u.asm.store(rsp, disp: imm32Of(stubStackArgument(offset)), src: rax)
+	u.asm.store(rsp, disp: imm32Of(offset), src: rax)
 end 'stubPassOnStack'
 
 // stubKeepResult holds the C function's result, where it has one in a register, in the frame while GetLastError is called.
@@ -317,9 +314,9 @@ function stubHoldResult(mutates u CodeUnit, pieces CPieces)
 end 'stubHoldResult'
 
 // stubKeepErrors writes GetLastError and then errno of the call into the record: GetLastError first, since nothing may run
-// between the C function and it.
+// between the C function and it but the code of rt.hostCall, which calls nothing of the system's.
 function stubKeepErrors(mutates u CodeUnit)
-	u.asm.callImport(ast.HostImport.getLastError)
+	callHostImport(u, host: ast.HostImport.getLastError, stackWords: 0)
 	// GetLastError gives 32 bits, and errno is an int.
 	stubExtend(u, reg: rax, bits: cIntBits, signed: false)
 	u.asm.load(rcx, base: rbp, disp: stubRecordSlot)

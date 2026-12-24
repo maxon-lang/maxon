@@ -328,18 +328,19 @@ type FrameWalk
 		end 'original'
 	end 'returnedThrough'
 
-	// A seed outside the program's code is in a call into the system's: its system record names the call, as it does for one in rt.hostCall,
-	// which may have left the green thread's stack for the worker's with the call's record made (the backend's workerstack.maxon), and
-	// without one (a call the stub makes with no record, such as the macOS trampoline's __sigreturn) an arm64 link register that returns into the
+	// A seed outside the program's code is in a call into the system's: its system record names the call, as it does for a seed in a door to the
+	// worker's stack, which may have left the green thread's, and without one (a call
+	// the stub makes with no record, such as the macOS trampoline's __sigreturn) an arm64 link register that returns into the
 	// program's code names it, or else the first of the system's frame records that does.
 	function programEntry(memory M, code C, seed PhysicalFrame, base Option with Count, changed Option with ChangedReturn) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
 		if seed.top and self.standsInReturnStub(seed.pc) then return self.returnedThrough(seed.pc, sp: seed.sp, fp: seed.fp, changed: changed)
-		let inside = self.inProgramCode(code, frame: seed)
-		if not inside or self.isFunctionNamed(code, frame: seed, name: ir.rtSymbol(ir.Rt.rtHostCall)) 'called'
-			let recorded = self.systemEntry(memory, base: base)
-			if recorded.isSome() then return recorded
-		end 'called'
-		if inside then return Option.some(self.onOneStack(memory, code: code, seed: seed, base: base))
+		if self.inWorkerStackDoor(code, frame: seed) 'door'
+			let left = self.systemEntry(memory, base: base)
+			if left.isSome() then return left
+		end 'door'
+		if self.inProgramCode(code, frame: seed) then return Option.some(self.onOneStack(memory, code: code, seed: seed, base: base))
+		let recorded = self.systemEntry(memory, base: base)
+		if recorded.isSome() then return recorded
 		return self.linkEntry(memory, code: code, seed: seed, changed: changed)
 	end 'programEntry'
 
@@ -494,6 +495,11 @@ type FrameWalk
 		if self.unrecordedPreempt(code, frame: frame) then return self.preemptStopped(memory, code: code, frame: frame)
 		// Nothing called rt.greenStart: a stack starts in it, and the word above its return address is whatever the stack last held.
 		if self.isFunctionNamed(code, frame: frame, name: ir.rtSymbol(ir.Rt.rtGreenStart)) then return Option.none
+		// A function that a door runs on the worker's stack was called from the green thread's, where the thread's system record says.
+		if self.inWorkerStackDoor(code, frame: frame) 'door'
+			let left = self.systemEntry(memory, base: base)
+			if left.isSome() then return left
+		end 'door'
 		let back = self.returnOf(memory, code: code, frame: frame, changed: changed)
 		if not back.isSome() then return Option.none
 		let r = back.unwrap()
@@ -501,6 +507,13 @@ type FrameWalk
 		if not self.isFunctionNamed(code, frame: frame, name: ir.rtSymbol(ir.Rt.rtAsyncPreempt)) then return Option.some(self.resumedAt(code, address: r.address, sp: r.sp, fp: r.fp))
 		return Option.some(PhysicalFrame.make(r.address, sp: r.sp, fp: r.fp, link: self.preemptedLink(memory, code: code, frame: frame), top: true))
 	end 'callerOf'
+
+	// inWorkerStackDoor is whether a frame is of a door through which a thread leaves a green thread's stack (the backend's
+	// workerstack.maxon). A door that did not leave it, or that has not yet or is back, has no record of its own and its frame on the stack
+	// it was called on, whose record leads to its caller.
+	function inWorkerStackDoor(code C, frame PhysicalFrame) uses C returns bool where C implements CodeSource
+		return ir.isWorkerStackDoor(self.functionNameOf(code, frame: frame))
+	end 'inWorkerStackDoor'
 
 	// The stopped code may be a leaf that keeps its return in the link register, so the stub's saved copy is its caller's way
 	// back. None on x64, whose call pushes the return.
@@ -686,10 +699,15 @@ type FrameWalk
 
 	// The frame below rt.asyncPreempt's stands at the instruction the thread was stopped at, not after a call.
 	function isFunctionNamed(code C, frame PhysicalFrame, name String) uses C returns bool where C implements CodeSource
+		return self.functionNameOf(code, frame: frame) == name
+	end 'isFunctionNamed'
+
+	// functionNameOf is the name of the function that a frame is of, empty where the sidecar has none there.
+	function functionNameOf(code C, frame PhysicalFrame) uses C returns String where C implements CodeSource
 		let reader = code.sidecar()
 		return match consumes reader.functionAt(lookupOffset(frame, textBase: textBase)) 'f'
-			some(f) gives reader.nameOf(reader.funcs, i: f) == name
-			none gives false
+			some(f) gives reader.nameOf(reader.funcs, i: f)
+			none gives ""
 		end 'f'
-	end 'isFunctionNamed'
+	end 'functionNameOf'
 end 'FrameWalk'

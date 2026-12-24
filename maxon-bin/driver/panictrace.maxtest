@@ -398,3 +398,13 @@ test 'a panic under a changed return lists the caller it was to'
 	let run = runtimeTraced("changed-return", source: changedReturn)
 	requireInOrderWithout(run.named, parts: ["::failing at ", "::changed at ", "::main at "], left: "returnPreempt", what: "changed-return")
 end 'a panic under a changed return lists the caller it was to'
+
+// panicsOnWorker is a test of the runtime that parks, which leaves a switch record of other calls, and then panics in a function that runs on
+// the worker's stack.
+let panicsOnWorker = "function main() returns ExitCode\n\tsleepMs(1)\n\treturn 0 if leaving(__Raw.codeAddress(\"failing\")) == 1 else 1\nend 'main'\n\nfunction leaving(code Count) returns Count\n\treturn __Raw.wrappingAdd(__Raw.onWorkerStack(code, arg1: 7), right: 1)\nend 'leaving'\n\nfunction failing(n Count) returns Count\n\tpanic(\"failed\")\nend 'failing'\n"
+
+test 'a panic on the worker stack goes on from the door to the callers of the green thread that left its own'
+	let run = runtimeTraced("worker-stack", source: panicsOnWorker)
+	requireInOrder(run.stderr, parts: ["panic at worker-stack.maxon:", "\nstack trace, build ", "\ngreen thread 0x", " running, id 1: 0x"], what: "a panic on the worker's stack")
+	requireInOrderWithout(run.named, parts: ["::failing at ", "rt.onWorkerStack", "::leaving at ", "::main at "], left: "switchStacks", what: "worker-stack")
+end 'a panic on the worker stack goes on from the door to the callers of the green thread that left its own'

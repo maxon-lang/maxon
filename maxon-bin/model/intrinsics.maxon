@@ -30,6 +30,10 @@ function runIntrinsic(mutates m Machine, symbol String, start Count)
 		greenStart(m, step: step, start: start)
 		return
 	end 'green'
+	if symbol == ir.rtSymbol(ir.Rt.rtOnWorkerStack) 'door'
+		onWorkerStack(m, step: step, start: start)
+		return
+	end 'door'
 	if runHandlerCode(m, symbol: symbol, step: step, start: start) then return
 	if step != stubStart 'inside'
 		m.gap(GapKind.unmodelled, what: "a jump into {symbol} past its start")
@@ -107,6 +111,92 @@ function threadStart(mutates m Machine, step Count, start Count)
 	end 'exit'
 	m.gap(GapKind.unmodelled, what: "a jump into rt.threadStart past its steps")
 end 'threadStart'
+
+// The steps of rt.onWorkerStack: its start, and the return of the function it calls.
+let doorFunctionReturned = 1 as Count
+
+// onWorkerStack is rt.onWorkerStack: it keeps the caller's registers in its frame, writes the thread's system record where that is
+// free, goes on the stack that the thread's switch to the running green thread kept where it was called on the green thread's, and calls
+// the function there with the word; once that returns it is back on the stack it was called on, and clears the record it wrote.
+function onWorkerStack(mutates m Machine, step Count, start Count)
+	if step == stubStart 'start'
+		doorOut(m, start: start)
+		return
+	end 'start'
+	if step == doorFunctionReturned 'returned'
+		doorBack(m)
+		return
+	end 'returned'
+	m.gap(GapKind.unmodelled, what: "a jump into rt.onWorkerStack past its steps")
+end 'onWorkerStack'
+
+function doorOut(mutates m Machine, start Count)
+	let called = m.thread.regs.sp()
+	m.push(m.thread.regs.fp())
+	let frame = m.thread.regs.sp()
+	for r in backend.doorSaves() 'saves'
+		m.push(m.thread.regs.of(r))
+	end 'saves'
+	let context = m.threadContext()
+	let record = ir.wrapAdd(context, b: contextSystemRecordOffset)
+	let writes = context != 0 and m.loadWord(ir.wrapAdd(record, b: systemRecordSpOffset)) == 0
+	if writes 'record'
+		m.storeWord(ir.wrapAdd(record, b: systemRecordSpOffset), value: wordsPast(called, words: 1))
+		m.storeWord(ir.wrapAdd(record, b: systemRecordFpOffset), value: m.thread.regs.fp())
+		let returned = m.loadWord(called)
+		m.storeWord(ir.wrapAdd(record, b: systemRecordPcOffset), value: returned)
+	end 'record'
+	m.thread.regs.set(backend.doorContext, value: context if writes else 0)
+	m.thread.regs.set(backend.doorFrame, value: frame)
+	m.thread.regs.setFp(frame)
+	if context != 0 then doorLeaves(m, context: context, frame: frame)
+	if m.halted() then return
+	let code = m.thread.regs.word(argNumber(0))
+	m.thread.regs.setWord(argNumber(0), value: m.thread.regs.word(argNumber(1)))
+	m.thread.regs.setSp(ir.wrapSub(m.thread.regs.sp(), b: m.thread.regs.sp() mod doorAlignment))
+	m.push(ir.wrapAdd(start, b: doorFunctionReturned))
+	m.thread.pc = code
+end 'doorOut'
+
+// doorAlignment is the alignment of the stack pointer at a call.
+let doorAlignment = 16 as Count
+
+// doorLeaves goes on the worker's stack where a door's frame is on the stack of the green thread that the context names.
+function doorLeaves(mutates m Machine, context Count, frame Count)
+	let green = m.loadWord(ir.wrapAdd(context, b: contextGreenOffset))
+	if m.halted() or green == 0 then return
+	let switched = ir.wrapAdd(green, b: greenSwitchOffset)
+	let base = m.loadWord(ir.wrapAdd(switched, b: switchStackBaseOffset))
+	let low = m.loadWord(ir.wrapAdd(switched, b: switchStackLowOffset))
+	if m.halted() or frame >= base or frame < low then return
+	let worker = m.loadWord(ir.wrapAdd(context, b: contextSchedSwitchOffset))
+	let kept = m.loadWord(ir.wrapAdd(worker, b: switchSpOffset))
+	let workerFp = m.loadWord(ir.wrapAdd(worker, b: switchRbpOffset))
+	if m.halted() then return
+	m.thread.regs.setSp(kept)
+	m.push(workerFp)
+	m.thread.regs.setFp(m.thread.regs.sp())
+end 'doorLeaves'
+
+function doorBack(mutates m Machine)
+	let frame = m.thread.regs.of(backend.doorFrame)
+	let context = m.thread.regs.of(backend.doorContext)
+	m.thread.regs.setFp(frame)
+	m.thread.regs.setSp(frame)
+	if context != 0 'cleared'
+		let record = ir.wrapAdd(context, b: contextSystemRecordOffset)
+		m.storeWord(ir.wrapAdd(record, b: systemRecordPcOffset), value: 0)
+		m.storeWord(ir.wrapAdd(record, b: systemRecordSpOffset), value: 0)
+	end 'cleared'
+	for (i, r) in backend.doorSaves().enumerated() 'restores'
+		let held = m.loadWord(ir.wrapSub(frame, b: ir.wrapMul(ir.wrapAdd(i as Count, b: 1), b: bytesPerWord)))
+		m.thread.regs.set(r, value: held)
+	end 'restores'
+	let callerFp = m.loadWord(frame)
+	m.thread.regs.setFp(callerFp)
+	m.thread.regs.setSp(wordsPast(frame, words: 1))
+	m.returnFrom()
+end 'doorBack'
 
 // The steps of rt.greenStart: its start, and the return of the code it calls, which is its trap.
 let greenCodeReturned = 1 as Count
