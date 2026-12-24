@@ -671,3 +671,50 @@ test 'a thread held at any point of rt.stackSwitch is walked on the one stack it
 		end 'leaving'
 	end 'arches'
 end 'a thread held at any point of rt.stackSwitch is walked on the one stack its stack pointer is in, to the start of that stack'
+
+// The frames of a function that rt.onWorkerStack runs on the worker's stack, runtime::park's and the door's, whose own return is into the
+// scheduler's code there and never the green thread's; and the door's frame on the stack that runtime::wait called it on.
+let walkRunFp = 0x2C00 as Count
+
+let walkDoorFp = 0x2C40 as Count
+
+let walkDoorCalledFp = 0x2EC0 as Count
+
+let walkDoorReturn = 0xF0 as Count
+
+// doorWalk is the walk of a thread stopped at a pc with a frame pointer, whose system record says where runtime::wait called the door from,
+// or, where it is not recorded, is no record.
+function doorWalk(arch ast.TargetArch, door ir.Rt, recorded bool, pc Count, fp Count) returns String
+	let x64 = arch == ast.TargetArch.x64
+	let reader = walkSidecar("x64-linux" if x64 else "arm64-linux", prologue: x64FramedPrologue if x64 else arm64FramedPrologue, handler: ir.rtSymbol(door), room: walkFrameBytes)
+	var text = walkText(arch)
+	if x64 'framed'
+		for k in 0 upto x64FramedPrologue as Count 'prologue'
+			try text.set(plus(walkHandlerStart, by: k), value: text.get(plus(walkMainStart, by: k))) otherwise panic("a prologue past the code")
+		end 'prologue'
+	end 'framed'
+	let code = ImageCode.of(reader, text: text)
+	var words = walkWords(0, slot: walkTsdSlot(), entryFp: 0)
+	let record = contractRecord()
+	if not recorded then placeWalkWord(words, address: plus(walkContext, by: plus(record.at, by: record.pc)), value: 0)
+	placeWalkWord(words, address: walkRunFp, value: walkDoorFp)
+	placeWalkWord(words, address: plus(walkRunFp, by: wordBytes), value: walkDoorReturn)
+	placeWalkWord(words, address: walkDoorFp, value: walkEntryFp)
+	placeWalkWord(words, address: plus(walkDoorFp, by: wordBytes), value: walkEntryReturn)
+	placeWalkWord(words, address: walkDoorCalledFp, value: walkWaitFp)
+	placeWalkWord(words, address: plus(walkDoorCalledFp, by: wordBytes), value: walkWaitReturn)
+	return walkedBy(code, memory: WordMemory.of(walkMemoryBase, words: words), seed: contextSeed(stoppedRegisters(arch, pc: pc, sp: fp, fp: fp, link: walkOutsideImage)), base: Option.some(walkLinuxBase(arch)))
+end 'doorWalk'
+
+test 'a thread off its green thread stack is walked on from the call that left it, and one in a door that has not left it by its frame'
+	for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'
+		let inside = doorWalk(arch, door: ir.Rt.rtOnWorkerStack, recorded: true, pc: plus(walkParkStart, by: 8), fp: walkRunFp)
+		expectWalked("{arch.name} in a function on the worker's stack", names: inside, wanted: "runtime::park rt.onWorkerStack runtime::wait main rt.entry")
+		for door in [ir.Rt.rtOnWorkerStack, ir.Rt.rtHostCall] as ir.RtList 'doors'
+			let off = doorWalk(arch, door: door, recorded: true, pc: walkDoorReturn, fp: walkDoorFp)
+			expectWalked("{arch.name} in {ir.rtSymbol(door)} on the worker's stack", names: off, wanted: "runtime::wait main rt.entry")
+			let on = doorWalk(arch, door: door, recorded: false, pc: walkDoorReturn, fp: walkDoorCalledFp)
+			expectWalked("{arch.name} in {ir.rtSymbol(door)} with no record", names: on, wanted: "{ir.rtSymbol(door)} runtime::wait main rt.entry")
+		end 'doors'
+	end 'arches'
+end 'a thread off its green thread stack is walked on from the call that left it, and one in a door that has not left it by its frame'
