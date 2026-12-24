@@ -1075,7 +1075,7 @@ end 'endDrain'
 // lapYields is how many laps of a wait give the processor up before the laps sleep (lapWait).
 let lapYields = 100 as Count
 
-// lapWait is one lap, counted from 0, of a wait for what another thread or the system is about to do, which no event tells of and which
+// lapWait is one lap, counted from 0, of takeInHand's wait for what the system is about to do, which no event tells of and which
 // nearly always comes within microseconds: the first laps yield, and the later ones sleep, twice as long each, within the monitor's
 // bounds, so that a wait that lasts keeps no core busy.
 function lapWait(context Count, lap Count)
@@ -1098,8 +1098,12 @@ end 'lapWait'
 // Where the drain may be over and a completion is owed (schedOwedOffset), the take may have come before it: a cancel that finds its
 // operation completing on another processor returns before the completion is on the port. The party waits for it, its hand up, and
 // takes again. The wait ends: the system completes every operation that was cancelled, and whoever takes the completion lowers the
-// count while it holds a processor, the claim or a hand of its own, which the decision is refused over. A driver may be
-// slow to honour the cancel, so the laps come to sleep (lapWait).
+// count while it holds a processor, the claim or a hand of its own, which the decision is refused over.
+//
+// It waits for the system and for no thread, so it makes laps (lapWait) in place of a sleep on a note: the completion is on no port
+// yet and the party that waits is often the only one left to take it, so nobody could wake a note, and a wait in the port would miss
+// the other ends of this wait, an entry queued or a drain no longer due. A driver may be slow to honour the cancel, so the laps come
+// to sleep.
 function takeInHand(context Count, scheduler Count)
 	var lap = 0 as Count
 	var list = takeEventsAtOnce(context, scheduler: scheduler)
@@ -1908,6 +1912,19 @@ function procyield(cycles Count)
 	end 'pauses'
 end 'procyield'
 
+// spinRound is round i, counted from 0, of what a waiter for another thread's word does before it sleeps, the rounds that Go's lock2
+// spins: pauses for each of the first spin rounds, then a yield of the thread for each of mutexPassiveSpinCount more. It says false
+// once both are spent.
+function spinRound(i Count, spin Count) returns bool
+	if i < spin 'active'
+		procyield(mutexActiveSpinSize)
+		return true
+	end 'active'
+	if i >= __Raw.wrappingAdd(spin, right: mutexPassiveSpinCount) then return false
+	osyield()
+	return true
+end 'spinRound'
+
 // osyield is Go's osyield: the processor the thread runs on given to another thread of the system.
 function osyield()
 	#if os(Windows)
@@ -1932,8 +1949,9 @@ function semaBlock(context Count) returns Count
 end 'semaBlock'
 
 // semasleep is Go's semasleep with no timeout, on the running thread's block: it takes one count, sleeping until there is one.
-// On Linux it is lock_futex.go's, a futex on the low 32 bits of the count's word; on Windows os_windows.go's, an auto-reset event;
-// on macOS os_darwin.go's, a count under a pthread mutex and condition.
+// On Linux it is lock_futex.go's, a futex on the low 32 bits of the count's word; on Windows os_windows.go's, an auto-reset event,
+// whose wait that fails is fatal, as Go's: a sleep that returned with no count would be taken for a wake. On macOS it is
+// os_darwin.go's, a count under a pthread mutex and condition.
 function semasleep(block Count)
 	#if os(Linux)
 		var v = __Raw.wrappingSub(__Raw.atomicAdd(block, offset: threadBlockSemaOffset, value: stepDown), right: 1)
@@ -1943,7 +1961,8 @@ function semasleep(block Count)
 		end 'sleep'
 	#endif
 	#if os(Windows)
-		_ = __Raw.callImport2("WaitForSingleObject", arg1: __Raw.loadWord(block, offset: threadBlockSemaOffset), arg2: waitForever)
+		let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: __Raw.loadWord(block, offset: threadBlockSemaOffset), arg2: waitForever))
+		if waited != waitObjectSignalled then lockFatal(semaSleepFailed)
 	#endif
 	#if os(macOS)
 		let mutex = __Raw.wrappingAdd(block, right: threadBlockSemaMutexOffset)
@@ -1958,14 +1977,15 @@ function semasleep(block Count)
 	#endif
 end 'semasleep'
 
-// semawakeup is Go's semawakeup of the thread whose block it is: one count, which wakes it where it sleeps.
+// semawakeup is Go's semawakeup of the thread whose block it is: one count, which wakes it where it sleeps. A wake that Linux or
+// Windows refuses is fatal, as Go's; macOS's results are not looked at, as Go's os_darwin.go does not look at them.
 function semawakeup(block Count)
 	#if os(Linux)
 		let v = __Raw.wrappingAdd(__Raw.atomicAdd(block, offset: threadBlockSemaOffset, value: 1), right: 1)
-		if (v and semaCountMask) == 0 then futexWakeOne(__Raw.wrappingAdd(block, right: threadBlockSemaOffset))
+		if (v and semaCountMask) == 0 then futexWake(__Raw.wrappingAdd(block, right: threadBlockSemaOffset), sleepers: wakeOneSleeper)
 	#endif
 	#if os(Windows)
-		_ = __Raw.callImport1("SetEvent", arg1: __Raw.loadWord(block, offset: threadBlockSemaOffset))
+		if dword(__Raw.callImport1("SetEvent", arg1: __Raw.loadWord(block, offset: threadBlockSemaOffset))) == 0 then lockFatal("semawakeup: a thread's event could not be set")
 	#endif
 	#if os(macOS)
 		let mutex = __Raw.wrappingAdd(block, right: threadBlockSemaMutexOffset)
@@ -1997,7 +2017,7 @@ end 'noteclear'
 function notewakeup(record Count, offset Count)
 	#if os(Linux)
 		if __Raw.atomicExchange(record, offset: offset, value: noteWoken) != 0 then lockFatal("notewakeup: double wakeup")
-		futexWakeOne(__Raw.wrappingAdd(record, right: offset))
+		futexWake(__Raw.wrappingAdd(record, right: offset), sleepers: wakeOneSleeper)
 	#endif
 	#if os(Windows) or os(macOS)
 		let v = __Raw.atomicExchange(record, offset: offset, value: noteWoken)
@@ -2123,10 +2143,13 @@ end 'shortWaitsHeld'
 				noteDumpAsked(scheduler, waited: waited)
 				return false
 			end 'dump'
-			if waited != waitTimeout then lockFatal("semasleep: the wait on a thread's event failed")
+			if waited != waitTimeout then lockFatal(semaSleepFailed)
 		end 'wait'
 		panic("a timed sleep on a thread's event left its loop")
 	end 'semasleepFor'
+
+	// The fatal error of a sleep on a thread's event that the system refuses, timed or not.
+	let semaSleepFailed = "semasleep: the wait on a thread's event failed"
 
 	// semaWaitSignalled is WAIT_OBJECT_0 + 1, the answer of a timed sleep's wait that took the thread's event, its second handle.
 	let semaWaitSignalled = 1 as Count
@@ -2226,16 +2249,10 @@ function wordWait(record Count, offset Count, busy Count) returns Count
 	while true 'wait'
 		let v = __Raw.loadAcquire(record, offset: offset)
 		if v != busy and (v and waitingTag) == 0 then return v
-		if i < spin 'active'
-			procyield(mutexActiveSpinSize)
+		if spinRound(i, spin: spin) 'spun'
 			i = __Raw.wrappingAdd(i, right: 1)
 			continue 'wait'
-		end 'active'
-		if i < __Raw.wrappingAdd(spin, right: mutexPassiveSpinCount) 'passive'
-			osyield()
-			i = __Raw.wrappingAdd(i, right: 1)
-			continue 'wait'
-		end 'passive'
+		end 'spun'
 		let block = semaBlock(context)
 		__Raw.storeWord(block, offset: threadBlockWaitNextOffset, value: __Raw.wrappingSub(v, right: waitingTag) if v != busy else noThread)
 		if __Raw.compareExchange(record, offset: offset, expected: v, desired: context or waitingTag) == v 'pushed'

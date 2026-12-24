@@ -42,6 +42,9 @@
 		unlistedByJob(job Count, pid Count)
 		// Every processor of the scheduler is idle: the thread that puts the last one on the idle list tells nobody a test could wait on.
 		everyProcessorIdle
+		// The take of a socket's poll on Windows has told the poll's holder that it waits, with the exchange after which it sleeps: a lock
+		// taken there, as a change of the holds takes one, would share the sleep's one event.
+		takeAwaitsHolder(entry Count, taker Count)
 	end 'UnsignalledState'
 
 	// lookUntil looks until the state has come, for at most withinNanos, and is whether it has. The clock is read before each look, so that
@@ -92,6 +95,7 @@
 			asleepOnRuntimeLock(lockAddress, sleepers) gives lockSleepers(lockAddress) >= sleepers
 			unlistedByJob(job, pid) gives not jobLists(job, pid: pid)
 			everyProcessorIdle gives allProcsIdle(schedulerOfThread())
+			takeAwaitsHolder(entry, taker) gives awaitsHolder(entry, taker: taker)
 		end 'state'
 	end 'hasCome'
 
@@ -113,6 +117,17 @@
 		end 'walk'
 		return count
 	end 'lockSleepers'
+
+	#if os(Windows)
+		// awaitsHolder is whether the take of a thread, whose context taker is, waits for the holder of an entry's poll.
+		function awaitsHolder(entry Count, taker Count) returns bool
+			return (__Raw.loadAcquire(entry, offset: pollStateOffset) and pollWaited) != 0 and __Raw.loadAcquire(entry, offset: pollWaiterOffset) == taker
+		end 'awaitsHolder'
+	#else
+		function awaitsHolder(entry Count, taker Count) returns bool
+			panic("the take of the poll of entry {entry}, which thread {taker} would make, is Windows's alone")
+		end 'awaitsHolder'
+	#endif
 
 	// isStopped and hasLeftTable are one look, for a test that asks where a process stands once the event it waited for has come.
 	#if os(Linux)

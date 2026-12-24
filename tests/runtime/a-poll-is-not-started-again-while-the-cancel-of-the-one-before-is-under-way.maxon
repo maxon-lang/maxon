@@ -1,65 +1,59 @@
 // The take of a poll's completion waits for a thread that is about to cancel that poll, so that the cancel never meets the poll that
 // the take starts next, whose completion nobody would count. A thread of the test's wants to write beside a wait to read, and is held
-// before its cancel; main has the poll complete meanwhile and takes, and another thread lets the first go once the take waits.
+// before its cancel; main has the poll complete meanwhile and takes, and another thread lets the first go once the take has told the
+// holder, in the entry, whom to wake.
 // with: runtime/drains
+// with: runtime/heldcancels
+// with: runtime/looks
 // with: runtime/members
 // with: runtime/polls
 // with: runtime/threads
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
 //> the take waited for the cancel: true
+//> the take announced itself to the holder: true
 //> the take found the room to write: true
 //> the wait to read was ended
+
+// What the releaser is given, and where it says what it saw.
+let seenEntryOffset = 0 as Count
+
+let seenTakerOffset = 8 as Count
+
+let seenAnnouncedOffset = 16 as Count
+
+let seenBytes = 24 as Count
 
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	let record = claimedPair(scheduler)
 	let entry = pairEntry(record)
+	let seen = alloc(seenBytes)
+	__Raw.storeWord(seen, offset: seenEntryOffset, value: entry)
+	__Raw.storeWord(seen, offset: seenTakerOffset, value: __Raw.threadContext())
+	__Raw.storeWord(seen, offset: seenAnnouncedOffset, value: unset)
 	_ = startParty(__Raw.codeAddress("pairReader"), argument: record)
 	awaitPlaced(scheduler, watching: 0)
-	testHoldsChange(scheduler, clear: 0, add: testHoldPollCancelCall)
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("wanter"), argument: entry)
-	watchOnThread(__Raw.codeAddress("cancelIsHeld"), argument: scheduler)
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("releaser"), argument: 0)
-	pollCancel(entry)
-	// The completion may come after the cancel has returned, so main takes until a take has found it.
-	var waited = false
-	var told = false
-	while not waited and not told 'takes'
-		if takeEventsAtOnce(__Raw.threadContext(), scheduler: scheduler) != noGreen then panic("the take readied a green thread")
-		waited = takeHasWaited(scheduler) != unset
-		told = __Raw.loadAcquire(entry, offset: eventWrite) == eventQueued
-	end 'takes'
-	// Lets both threads go where the take did not wait.
-	testHoldsChange(scheduler, clear: testHoldPollCancelCall, add: testPollTakeWaits)
-	awaitPlaced(scheduler, watching: 0)
+	let waited = takeWithCancelHeld(scheduler, entry: entry, releaser: __Raw.codeAddress("releaser"), argument: seen)
 	print("the take waited for the cancel: {waited}\n")
-	print("the take found the room to write: {told}\n")
+	print("the take announced itself to the holder: {__Raw.loadWord(seen, offset: seenAnnouncedOffset) == set}\n")
+	print("the take found the room to write: {__Raw.loadAcquire(entry, offset: eventWrite) == eventQueued}\n")
 	eventEvict(entry)
 	giveClaimBack(scheduler)
+	free(seen)
 	return 0
 end 'main'
-
-function wanter(context Count) returns Count
-	setThreadIdentity(context)
-	let entry = testThreadArgument(context)
-	if not pollWant(entry, mode: eventWrite) then panic("the want was refused")
-	endTestThread(context)
-	return 0
-end 'wanter'
 
 function releaser(context Count) returns Count
 	setThreadIdentity(context)
 	let scheduler = schedulerOf(context)
+	let seen = testThreadArgument(context)
 	watchOnThread(__Raw.codeAddress("takeHasWaited"), argument: scheduler)
+	let announced = UnsignalledState.takeAwaitsHolder(__Raw.loadWord(seen, offset: seenEntryOffset), taker: __Raw.loadWord(seen, offset: seenTakerOffset))
+	if lookUntil(announced, withinNanos: announcedWithinNanos) then __Raw.storeWord(seen, offset: seenAnnouncedOffset, value: set)
 	testHoldsChange(scheduler, clear: testHoldPollCancelCall, add: 0)
 	endTestThread(context)
 	return 0
 end 'releaser'
 
-function cancelIsHeld(scheduler Count) returns Count
-	return set if testHeld(scheduler, bits: testPollCancelHeld) else unset
-end 'cancelIsHeld'
-
-function takeHasWaited(scheduler Count) returns Count
-	return set if testHeld(scheduler, bits: testPollTakeWaits) else unset
-end 'takeHasWaited'
+// Within the runner's deadline, so that a take that announces nothing fails the test by its output.
+let announcedWithinNanos = 5000 * nanosPerMilli

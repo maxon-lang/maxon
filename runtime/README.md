@@ -143,7 +143,10 @@ systems'. So the readiness of a socket is a poll of AFD, the driver under Winsoc
   completed, where a mode is still wanted. A want that the pending poll does not ask for has it cancelled, and its completion
   asks again. Every cancel goes through one door (`pollSettle`), whose thread holds the poll: no completion ends it or starts
   the next one meanwhile, so a cancel never meets a later poll, and the thread that makes a poll, which holds it too, sees a
-  want that came while it did. The completion of a cancelled poll is owed until it has been acted on, and the drain's end waits
+  want that came while it did. A take of a completion that finds the poll held spins as a lock's waiter does and then sleeps on
+  its thread's sema: it puts its context in the entry and a bit in the state word (`pollSleep`), and the exchange that ends the
+  hold clears both and wakes it, without a later look at the entry (`pollLetGo`). The completion of a cancelled poll is owed until
+  it has been acted on, and the drain's end waits
   for it, since a cancel that finds the poll completing already returns before the completion is on the port. A wait that ends
   by its deadline or its cancel takes its want back and cancels the poll where nothing else is wanted, so a socket that nothing
   waits for has none, as a file that nothing waits for has no operation.
@@ -414,7 +417,11 @@ goroutine's is. Where it differs from Go, and why:
   thread a test's hold holds (`holdAt`) sleeps among the hold's sleepers, which every change of the hold set wakes, until its
   release or the test's end of the hold, whichever comes first (`holdsChangeLocked`), as does a test's green thread that waits for a
   state of the runtime (`watchUntil`), which the runtime tells of as it comes (`testStateChanged`). The sema is made
-  with the block, as Go's semacreate is lazily: every thread of the scheduler has one before it can wait.
+  with the block, as Go's semacreate is lazily: every thread of the scheduler has one before it can wait. A sleep or a wake of a
+  thread that Windows refuses, and a futex wake that Linux refuses, is a fatal error, as in Go (semasleep, semawakeup,
+  futexwakeup): a lost wake hangs in silence, and a sleep that returns with no wake breaks a lock's list of sleepers. The one wait
+  for what the system is about to do, the drain's end's for a completion that is owed, makes laps of yields and then sleeps
+  (`lapWait`), since no party could wake it.
 - **A pin is Go's LockOSThread** (`Scheduler.pinToMachine()`): a green thread pinned to its thread runs on it alone, and the
   thread runs no other. When it parks, yields or loses the processor in a blocking call, its thread hands its processor on
   and waits (Go's stoplockedm), and the thread that takes it from a queue hands that thread its processor (startlockedm), as

@@ -16,13 +16,14 @@
 // ask for a mode wanted, nothing is wanted any more or the socket is closing, is cancelled (NtCancelIoFileEx), and its completion
 // then starts the poll again for what is wanted. Every cancel goes through one door (pollSettle), by a thread that holds the poll
 // (pollHeld): no other may start, cancel or end it meanwhile, so a cancel never meets a later poll of the entry, or of its next
-// owner. The thread that makes a poll holds it too, and looks for what came to be wanted meanwhile once it has. The completion of a
-// cancelled poll is owed until it has been acted on (schedOwedOffset), since the cancel may return before it is on the port. A
-// completion tells the modes that are wanted and ready, and starts the next poll in its place where something is still wanted;
-// it clears the pending bit only when nothing is, which is the last it does with the entry. A close (pollRelease) says the
-// socket is closing; the entry is given back by the completion, or at once where no poll is pending, so the kernel never writes
-// into an entry that has another owner. A wait that ends otherwise than by an event takes its want back, and no poll is left on
-// a socket that nothing waits for, as no operation of a file is.
+// owner. The thread that makes a poll holds it too, and looks for what came to be wanted meanwhile once it has. A take of the poll's
+// completion that finds it held sleeps until the holder lets it go (pollSleep), which every holder does through one door
+// (pollLetGo). The completion of a cancelled poll is owed until it has been acted on (schedOwedOffset), since the cancel may return
+// before it is on the port. A completion tells the modes that are wanted and ready, and starts the next poll in its place where
+// something is still wanted; it clears the pending bit only when nothing is, which is the last it does with the entry. A close
+// (pollRelease) says the socket is closing; the entry is given back by the completion, or at once where no poll is pending, so the
+// kernel never writes into an entry that has another owner. A wait that ends otherwise than by an event takes its want back, and
+// no poll is left on a socket that nothing waits for, as no operation of a file is.
 //
 // A poll names its sockets' base handle (SIO_BASE_HANDLE) and goes to a group's AFD handle: at most afdGroupSockets sockets
 // share one handle, since a cancel costs as many steps as the handle has requests pending. A new socket joins the first group
@@ -94,8 +95,8 @@
 	let pollStateOffset = (entryReadOverlappedOffset + 56) as Count
 
 	// The bits of the state word: a poll is pending, the socket is closing, a mode is wanted, the pending poll was cancelled and its
-	// completion is owed, a thread that makes or cancels the pending poll holds it, and, pollAskedFactor times the bit of its want, a
-	// mode that the pending poll asks for.
+	// completion is owed, a thread that makes or cancels the pending poll holds it, pollAskedFactor times the bit of its want, a mode
+	// that the pending poll asks for, and a take of the completion sleeps until the holder lets go, its context at pollWaiterOffset.
 	let pollPending = 1 as Count
 
 	let pollClosing = 2 as Count
@@ -113,6 +114,8 @@
 	let pollAskedFactor = 16 as Count
 
 	let pollAsked = (pollWants * pollAskedFactor) as Count
+
+	let pollWaited = 256 as Count
 
 	let pollAll = 0xFFFFFFFFFFFFFFFF as Count
 
@@ -278,8 +281,8 @@
 	end 'pollChange'
 
 	// pollSettle is the end of a thread's hold of the pending poll, which it cancels first where the poll is unfit by then. The
-	// completion is owed from before the cancel (schedOwedOffset). The hold is let go last: the completion waits for that (pollNext),
-	// and may then give the entry back.
+	// completion is owed from before the cancel (schedOwedOffset). The hold is let go last (pollLetGo): the completion waits for that
+	// (pollNext), and may then give the entry back.
 	function pollSettle(entry Count)
 		let scheduler = schedulerOf(__Raw.threadContext())
 		while true 'settle'
@@ -291,9 +294,21 @@
 				if not testHeld(scheduler, bits: testHoldPollCancel) then pollCancel(entry)
 				continue 'settle'
 			end 'cancels'
-			if __Raw.compareExchange(entry, offset: pollStateOffset, expected: state, desired: state and pollWithout(pollHeld)) == state then return
+			if pollLetGo(entry, state: state, keeping: pollAll) then return
 		end 'settle'
 	end 'pollSettle'
+
+	// pollLetGo is the one end of a thread's hold of a socket's poll: one exchange, from the state its caller read, clears pollHeld
+	// and pollWaited and keeps of the other bits those the mask keeps; where the state has changed since, it says false and the hold
+	// stands. It then wakes the take that sleeps until the hold ends (Go's lock_sema.go notewakeup, for pollSleep). After the exchange
+	// that take may give the entry back, so the context is read before it and the wake goes to the thread's block alone.
+	function pollLetGo(entry Count, state Count, keeping Count) returns bool
+		var waiter = noThread
+		if (state and pollWaited) != 0 then waiter = __Raw.loadAcquire(entry, offset: pollWaiterOffset)
+		if __Raw.compareExchange(entry, offset: pollStateOffset, expected: state, desired: state and keeping and pollWithout(pollHeld or pollWaited)) != state then return false
+		if waiter != noThread then semawakeup(threadBlockSwitch(waiter))
+		return true
+	end 'pollLetGo'
 
 	// pollOwedDone is the end of what a completion was owed for, where the state it was found in says that it was.
 	function pollOwedDone(state Count)
@@ -380,10 +395,14 @@
 	end 'pollCompleted'
 
 	// pollRefused ends the start of a poll that the system refused: every want is spent, and each mode wanted but the one whose bit is
-	// besides, whose caller knows, is told, so that its call is made and gives the error.
+	// besides, whose caller knows, is told, so that its call is made and gives the error. The entry is still this poll's once the hold
+	// is let go: pollPending stays set, and no completion comes whose take could sleep on the hold or give the entry back.
 	function pollRefused(entry Count, besides Count, list Count) returns Count
-		let wanted = pollStateChange(entry, add: 0, keeping: pollWithout(pollWants or pollHeld)) and pollWithout(besides)
-		return pollTold(entry, modes: wanted, list: list)
+		var state = __Raw.loadAcquire(entry, offset: pollStateOffset)
+		while not pollLetGo(entry, state: state, keeping: pollWithout(pollWants)) 'letsGo'
+			state = __Raw.loadAcquire(entry, offset: pollStateOffset)
+		end 'letsGo'
+		return pollTold(entry, modes: state and pollWants and pollWithout(besides), list: list)
 	end 'pollRefused'
 
 	// pollTold tells the modes whose bits modes holds of an event, joining what that readies to the list, which it gives back.
@@ -397,18 +416,21 @@
 	// pollNext starts the poll that follows a completion where a mode is still wanted, in the entry's place, and otherwise ends the
 	// poll: the entry is given back where its socket was closed meanwhile. A poll that the system refuses tells the modes wanted,
 	// whose calls then give the error. A poll of a socket that is ready already completes as it is made, so one that is started sets
-	// more: the event queue may hold an event that had come before this take. A thread that holds the poll is waited for: it uses the entry,
-	// and its cancel is of this poll.
+	// more: the event queue may hold an event that had come before this take. A thread that holds the poll is waited for, since it uses
+	// the entry and its cancel is of this poll: the take spins as wordWait does, and then sleeps (pollSleep).
 	function pollNext(entry Count, list Count, mutates more bool) returns Count
 		let context = __Raw.threadContext()
+		let spin = __Raw.loadWord(schedulerOf(context), offset: schedSpinOffset)
 		var told = list
-		var lap = 0 as Count
+		var round = 0 as Count
 		while true 'next'
 			let state = __Raw.loadAcquire(entry, offset: pollStateOffset)
 			if (state and pollHeld) != 0 'held'
-				testMarkOnce(schedulerOf(context), hold: testHoldPollCancelCall, mark: testPollTakeWaits)
-				lapWait(context, lap: lap)
-				lap = __Raw.wrappingAdd(lap, right: 1)
+				if spinRound(round, spin: spin) 'spins'
+					round = __Raw.wrappingAdd(round, right: 1)
+				end 'spins' else 'sleeps'
+					pollSleep(entry, context: context, state: state)
+				end 'sleeps'
 				continue 'next'
 			end 'held'
 			if (state and pollWants) != 0 and (state and pollClosing) == 0 'wanted'
@@ -430,6 +452,20 @@
 		end 'next'
 		panic("pollNext's loop left without a return")
 	end 'pollNext'
+
+	// pollSleep is the sleep of a take of a poll's completion until the thread that holds the poll lets it go, Go's lock_sema.go
+	// notesleep with the entry's state word as its key: the take puts its context in the entry, says that it sleeps (pollWaited) by an
+	// exchange from the held state it read, and sleeps on its thread's sema until pollLetGo wakes it. An exchange that fails leaves
+	// the caller to look again, as it does after the sleep, when another thread may hold the poll. It is no note on a word of the
+	// entry: notewakeup writes its key, so after the hold's end it would write into an entry that may be another socket's, and before
+	// it would wake a take that finds the poll still held. The test's mark comes before the exchange, since its lock sleeps on the
+	// same sema, and on Windows two wakes of the thread's event are one.
+	function pollSleep(entry Count, context Count, state Count)
+		if (state and pollWaited) != 0 then panic("runtime: a second take of a socket's poll sleeps until the poll is let go")
+		testMarkOnce(schedulerOf(context), hold: testHoldPollCancelCall, mark: testPollTakeWaits)
+		__Raw.storeRelease(entry, offset: pollWaiterOffset, value: context)
+		if __Raw.compareExchange(entry, offset: pollStateOffset, expected: state, desired: state or pollWaited) == state then semasleep(semaBlock(context))
+	end 'pollSleep'
 
 	// groupAcquire is the group of AFD handles that a new socket joins, whose count of sockets it raises, or noGroup where a handle cannot
 	// be opened.

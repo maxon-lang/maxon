@@ -1,0 +1,43 @@
+// The take of a poll's completion that finds a thread holding the poll sleeps until that thread lets it go. A thread of the test's wants
+// to write beside a wait to read, and is held before its cancel; main has the poll complete meanwhile and takes. Another thread clears
+// the mark that the take sets each time it comes to its wait, leaves the poll held for longer than many laps of a wait by sleeps
+// take, and looks at the mark again.
+// with: runtime/drains
+// with: runtime/heldcancels
+// with: runtime/members
+// with: runtime/polls
+// with: runtime/threads
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> the take waited for the cancel: true
+//> the take came to its wait again while the poll was held: false
+//> the wait to read was ended
+
+// Longer than many laps of a wait that sleeps between its looks.
+let heldMicros = 200000 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	let record = claimedPair(scheduler)
+	let entry = pairEntry(record)
+	let again = keep(wordBytes)
+	_ = startParty(__Raw.codeAddress("pairReader"), argument: record)
+	awaitPlaced(scheduler, watching: 0)
+	let waited = takeWithCancelHeld(scheduler, entry: entry, releaser: __Raw.codeAddress("releaser"), argument: again)
+	print("the take waited for the cancel: {waited}\n")
+	print("the take came to its wait again while the poll was held: {__Raw.loadWord(again, offset: 0) == set}\n")
+	eventEvict(entry)
+	giveClaimBack(scheduler)
+	return 0
+end 'main'
+
+function releaser(context Count) returns Count
+	setThreadIdentity(context)
+	let scheduler = schedulerOf(context)
+	watchOnThread(__Raw.codeAddress("takeHasWaited"), argument: scheduler)
+	testHoldsChange(scheduler, clear: testPollTakeWaits, add: 0)
+	sleepMicros(context, micros: heldMicros)
+	__Raw.storeWord(testThreadArgument(context), offset: 0, value: takeHasWaited(scheduler))
+	testHoldsChange(scheduler, clear: testHoldPollCancelCall, add: 0)
+	endTestThread(context)
+	return 0
+end 'releaser'

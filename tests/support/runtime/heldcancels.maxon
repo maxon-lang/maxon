@@ -1,0 +1,47 @@
+// A take of a socket's poll that meets a thread which holds the poll, held before its cancel, on Windows.
+// with: runtime/drains
+// with: runtime/members
+// with: runtime/polls
+// with: runtime/threads
+
+// The poll of AFD is Windows's alone, so what follows is compiled for it alone, as the runtime's own file of it is.
+#if os(Windows)
+	// takeWithCancelHeld has a thread of the test's want to write beside a wait to read on a pair's entry and be held before its cancel
+	// (testHoldPollCancelCall), has the poll complete meanwhile and takes until a take has waited for the holder (testPollTakeWaits) or
+	// found the room to write, and says whether one waited. The releaser, the code of a thread of the test's, lets the holder go.
+	export function takeWithCancelHeld(scheduler Count, entry Count, releaser Count, argument Count) returns bool
+		testHoldsChange(scheduler, clear: 0, add: testHoldPollCancelCall)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("cancellingWanter"), argument: entry)
+		watchOnThread(__Raw.codeAddress("cancelIsHeld"), argument: scheduler)
+		_ = startTestThread(scheduler, code: releaser, argument: argument)
+		pollCancel(entry)
+		// The completion may come after the cancel has returned, so this takes until a take has found it.
+		var waited = false
+		var told = false
+		while not waited and not told 'takes'
+			if takeEventsAtOnce(__Raw.threadContext(), scheduler: scheduler) != noGreen then panic("the take readied a green thread")
+			waited = takeHasWaited(scheduler) != unset
+			told = __Raw.loadAcquire(entry, offset: eventWrite) == eventQueued
+		end 'takes'
+		// Lets both threads go where the take did not wait.
+		testHoldsChange(scheduler, clear: testHoldPollCancelCall, add: testPollTakeWaits)
+		awaitPlaced(scheduler, watching: 0)
+		return waited
+	end 'takeWithCancelHeld'
+
+	function cancellingWanter(context Count) returns Count
+		setThreadIdentity(context)
+		let entry = testThreadArgument(context)
+		if not pollWant(entry, mode: eventWrite) then panic("the want was refused")
+		endTestThread(context)
+		return 0
+	end 'cancellingWanter'
+
+	function cancelIsHeld(scheduler Count) returns Count
+		return set if testHeld(scheduler, bits: testPollCancelHeld) else unset
+	end 'cancelIsHeld'
+
+	export function takeHasWaited(scheduler Count) returns Count
+		return set if testHeld(scheduler, bits: testPollTakeWaits) else unset
+	end 'takeHasWaited'
+#endif
