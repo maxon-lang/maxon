@@ -730,3 +730,129 @@ end 'main'
 error E3006: specs/compiler-directives-positions/error.refused-field-after-gated-first-field-poisons-the-type.maxon:10:13: Duplicate field 'value': `Holder.value` is already a method declared earlier in the body of `Holder` at specs/compiler-directives-positions/error.refused-field-after-gated-first-field-poisons-the-type.maxon:7:18; give the field a name of its own
 error E2004: specs/compiler-directives-positions/error.refused-field-after-gated-first-field-poisons-the-type.maxon:19:16: Cannot operate on String and int
 ```
+
+<!-- test: error.branch-statement-syntax-error -->
+A syntax error in a branch is reported as it is outside one, and not as a block that the branch leaves open, though the
+line it is on reads as the header of a block.
+```maxon
+#if not os(Plan9)
+	function two()
+		if try x != 1 then print("b")
+	end 'two'
+#endif
+```
+```maxoncstderr
+error E2010: specs/compiler-directives-positions/error.branch-statement-syntax-error.maxon:4:17: Expected a label but got 'then'
+```
+
+<!-- test: error.left-out-branch-syntax-error -->
+A branch that the target leaves out has to end its blocks, so the error that keeps one from doing so is reported there too.
+```maxon
+#if os(Plan9)
+	function two()
+		if try x != 1 then print("b")
+	end 'two'
+#endif
+```
+```maxoncstderr
+error E2010: specs/compiler-directives-positions/error.left-out-branch-syntax-error.maxon:4:17: Expected a label but got 'then'
+```
+
+<!-- test: error.else-branch-syntax-error -->
+```maxon
+function two()
+	#if os(Plan9)
+		print("a")
+	#else
+		if try x != 1 then print("b")
+	#endif
+end 'two'
+```
+```maxoncstderr
+error E2010: specs/compiler-directives-positions/error.else-branch-syntax-error.maxon:6:17: Expected a label but got 'then'
+```
+
+<!-- test: error.branch-declaration-syntax-error -->
+A declaration whose first word is no keyword opens no block, so its `end` is one too many for the branch.
+```maxon
+#if not os(Plan9)
+	funtion two()
+	end 'two'
+#endif
+```
+```maxoncstderr
+error E2010: specs/compiler-directives-positions/error.branch-declaration-syntax-error.maxon:3:2: Expected a declaration but got 'funtion'
+```
+
+<!-- test: error.branch-member-syntax-error -->
+```maxon
+#if os(Plan9)
+	type Point
+		var x as int
+
+		funtion width() returns int
+			return self.x
+		end 'width'
+	end 'Point'
+#endif
+```
+```maxoncstderr
+error E2010: specs/compiler-directives-positions/error.branch-member-syntax-error.maxon:6:3: Expected the end of the indented lines but got 'funtion'
+```
+
+<!-- test: error.nested-branch-syntax-error -->
+```maxon
+#if os(Plan9)
+	function two()
+		#if arch(x64)
+			if try x != 1 then print("b")
+		#endif
+	end 'two'
+#endif
+```
+```maxoncstderr
+error E2010: specs/compiler-directives-positions/error.nested-branch-syntax-error.maxon:5:18: Expected a label but got 'then'
+```
+
+<!-- test: error.branch-syntax-error-before-an-open-block -->
+The branch leaves its loop and its function open, and the syntax error above them is reported.
+```maxon
+#if os(Plan9)
+	function two()
+		let x = = 1
+		while true 'forever'
+	end 'two'
+#endif
+```
+```maxoncstderr
+error E2004: specs/compiler-directives-positions/error.branch-syntax-error-before-an-open-block.maxon:4:11: Expected expression but got '='
+```
+
+<!-- test: error.syntax-error-after-a-nested-branch -->
+The error stands in the outer branch, above the `#if` in it that leaves a block open.
+```maxon
+#if not os(Plan9)
+	function two()
+		let x = = 1
+		#if os(Plan9)
+			while true 'forever'
+		#endif
+	end 'two'
+#endif
+```
+```maxoncstderr
+error E2004: specs/compiler-directives-positions/error.syntax-error-after-a-nested-branch.maxon:4:11: Expected expression but got '='
+```
+
+<!-- test: error.branch-lexical-error-is-the-only-error -->
+The lexer refused the line that opens the block, so the `end` it leaves over is no second error.
+```maxon
+#if os(Plan9)
+	$function two()
+		print("a")
+	end 'two'
+#endif
+```
+```maxoncstderr
+error E1010: specs/compiler-directives-positions/error.branch-lexical-error-is-the-only-error.maxon:3:2: unexpected character '$'; remove it, or move it into a string literal or a comment
+```

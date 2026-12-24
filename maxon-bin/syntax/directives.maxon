@@ -99,7 +99,8 @@ end 'Cut'
 
 // DirectiveFrame is a `#if` that is open: whether the branch being read is part of the program, which includes every `#if`
 // around it, whether a branch of it has been taken, where the file is cut if nothing closes it, how many blocks its branches are held
-// inside (blockDepth), and whether it has been found that no `#endif` closes it.
+// inside (blockDepth), whether it has been found that no `#endif` closes it, and whether it holds the token that the walk
+// stops at, which then chooses its branch in place of the conditions.
 type DirectiveFrame
 	var live as bool
 	var taken as bool
@@ -109,10 +110,11 @@ type DirectiveFrame
 	var arm as Count
 	var floor as Count
 	var unclosed as bool
+	var holdsStop as bool
 
-	static function make(live bool, taken bool, parentLive bool, consumes opened Cut, depth Count, floor Count) returns DirectiveFrame
+	static function make(live bool, taken bool, parentLive bool, consumes opened Cut, depth Count, floor Count, holdsStop bool) returns DirectiveFrame
 		let arm = opened.at
-		return DirectiveFrame{live: live, taken: taken, parentLive: parentLive, opened: opened, depth: depth, arm: arm, floor: floor, unclosed: false}
+		return DirectiveFrame{live: live, taken: taken, parentLive: parentLive, opened: opened, depth: depth, arm: arm, floor: floor, unclosed: false, holdsStop: holdsStop}
 	end 'make'
 end 'DirectiveFrame'
 
@@ -135,6 +137,14 @@ end 'takesCondition'
 function continuesOrCloses(kind TokenKind) returns bool
 	return kind == TokenKind.hashElseif or kind == TokenKind.hashElse or kind == TokenKind.hashEndif
 end 'continuesOrCloses'
+
+// atOrBefore is whether the token at at stands no later than the one at last, where there is one.
+function atOrBefore(at Count, last Option with Count) returns bool
+	match last 'ends'
+		some(token) then return at <= token
+		none then return true
+	end 'ends'
+end 'atOrBefore'
 
 // holdsDirective is whether the tokens hold a directive, or a refused line, which may be one.
 function holdsDirective(toks Tokens) returns bool
@@ -183,11 +193,14 @@ type DirectiveWalker
 	var recovers as bool
 	var cut as Cut
 	var lostNames as bool
-	// fileFirst is the number of tokens passed on before the file being read.
+	// fileFirst is the number of tokens passed on before the file being read, and fileStart where that file starts in raw.
 	var fileFirst as Count
+	var fileStart as Count
+	// stop is set for a walk that reads one file only up to a token of it, in a build that takes the branches holding it.
+	var stop as Option with Count
 
 	static function make(src Source, consumes raw Tokens, conditions BuildConditions, formatting bool, recovers bool) returns DirectiveWalker
-		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), inactive: ast.NameUses.create(0), leftOut: ast.Extents.create(0), conditionalOtherwise: ast.TargetSet.none(), frames: DirectiveFrames.create(0), branchBlocks: BranchBlocks.new(), indents: PassedIndents.create(0), pos: 0 as Count, file: 0 as Count, conditions: conditions.clone(), formatting: formatting, errors: diag.ErrorList.create(0), recovers: recovers, cut: Cut.make(0 as Count, kept: 0 as Count), lostNames: false, fileFirst: 0 as Count}
+		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), inactive: ast.NameUses.create(0), leftOut: ast.Extents.create(0), conditionalOtherwise: ast.TargetSet.none(), frames: DirectiveFrames.create(0), branchBlocks: BranchBlocks.new(), indents: PassedIndents.create(0), pos: 0 as Count, file: 0 as Count, conditions: conditions.clone(), formatting: formatting, errors: diag.ErrorList.create(0), recovers: recovers, cut: Cut.make(0 as Count, kept: 0 as Count), lostNames: false, fileFirst: 0 as Count, fileStart: 0 as Count, stop: Option.none}
 	end 'make'
 
 	function kindAt(at Count) returns TokenKind
@@ -216,12 +229,33 @@ type DirectiveWalker
 		return false
 	end 'lineRefused'
 
-	// live is whether the token being read is part of the program. A formatting walk keeps every branch, since it only
-	// lays the code out.
+	// keepsEveryBranch is whether no condition leaves a branch out: a formatting walk only lays the code out.
+	function keepsEveryBranch() returns bool
+		return formatting and not stop.isSome()
+	end 'keepsEveryBranch'
+
+	// live is whether the token being read is part of the program.
 	function live() returns bool
-		if formatting or frames.count() == 0 then return true
+		if self.keepsEveryBranch() or frames.count() == 0 then return true
 		return frames.get(frames.count() - 1).live
 	end 'live'
+
+	// stopsWithin is whether the walk stops inside the `#if` that the directive at at opens or goes on, or with armOnly inside
+	// the branch that the directive opens.
+	function stopsWithin(at Count, armOnly bool) returns bool
+		match stop 'walk'
+			some(through) then return at < through and atOrBefore(through, last: self.endAfter(table.successor(at), armOnly: armOnly))
+			none then return false
+		end 'walk'
+	end 'stopsWithin'
+
+	// stopsAt is whether the walk reads no further than the token at at.
+	function stopsAt(at Count) returns bool
+		match stop 'walk'
+			some(through) then return at >= through
+			none then return false
+		end 'walk'
+	end 'stopsAt'
 
 	// keep passes the token on, unless it ends the indentation that the tokens before it began and nothing was left in: a
 	// body whose every line was in a branch that is left out has no body.
@@ -289,7 +323,7 @@ type DirectiveWalker
 	function branchClosed(mutates self, at Count) returns bool
 		if frames.count() == 0 then panic("no open #if")
 		if frames.get(frames.count() - 1).unclosed then return false
-		if self.closedAfter(at) then return true
+		if self.endAfter(at, armOnly: false).isSome() then return true
 		var frame = frames.pop()
 		frame.unclosed = true
 		frames.push(frame)
@@ -303,30 +337,65 @@ type DirectiveWalker
 		try self.splitBlock(at, opens: false)
 	end 'readBlockToken'
 
+	// splitBlock refuses a branch whose blocks do not balance at pos. Blocks are counted from the words of their lines, so a
+	// syntax error can leave one open or close one too many: a line of the `#if` that the lexer refused, or else the first
+	// error the parser meets before pos, is reported in place of the imbalance.
 	function splitBlock(mutates self, at Count, opens bool) throws SyntaxError
 		if not self.branchClosed(pos) then return
 		let frame = try frames.get(table.predecessor(frames.count())) otherwise panic("no open #if")
 		let arm = self.textOf(frame.arm)
 		let expected = "an 'end' in the {arm} branch that opens this block" if opens else "a block opened in this {arm} branch"
 		cut = frame.opened.clone()
-		throw self.refuse(diag.errExpectedToken, message: diag.expectedToken(expected, got: self.describeAt(at)), at: at)
+		let outermost = try frames.get(0) otherwise panic("no open #if")
+		for i in outermost.opened.at upto pos 'lexed'
+			if self.kindAt(i) == TokenKind.refused then throw SyntaxError.refused
+		end 'lexed'
+		match consumes self.syntaxErrorBefore(pos) 'parsed'
+			some(error) then errors.push(error)
+			none then _ = self.refuse(diag.errExpectedToken, message: diag.expectedToken(expected, got: self.describeAt(at)), at: at)
+		end 'parsed'
+		throw SyntaxError.refused
 	end 'splitBlock'
 
-	// closedAfter is whether an `#endif` of the file, at or after the token at at, closes the `#if` open there.
-	function closedAfter(at Count) returns bool
+	// syntaxErrorBefore is the first syntax error of the file that stands before the token at through, in a build that takes
+	// the branches holding that token.
+	function syntaxErrorBefore(through Count) returns Option with diag.CompileError
+		var partial = DirectiveWalker.make(src, raw: raw.clone(), conditions: conditions, formatting: formatting, recovers: true)
+		partial.stop = Option.some(through)
+		partial.file = file
+		partial.pos = fileStart
+		// The parser numbers a file by the ends of the files before it.
+		for i in 0 upto fileStart 'earlier'
+			if self.kindAt(i) == TokenKind.fileEnd then partial.out.push((try raw.get(i) otherwise panic("raw: index out of range")).clone())
+		end 'earlier'
+		partial.fileFirst = partial.out.count()
+		try partial.walk() otherwise panic("a directive walk that recovers refuses nothing")
+		partial.out.push((try raw.get(table.predecessor(raw.count())) otherwise panic("raw: index out of range")).clone())
+		var found = exchange(partial.errors, value: diag.ErrorList.create(0))
+		found.append(syntaxErrors(src.clone(), toks: exchange(partial.out, value: Tokens.create(0))))
+		if found.count() == 0 then return Option.none
+		diag.sortErrors(found)
+		let first = try found.get(0) otherwise panic("found: index out of range")
+		if first.site.offset >= (try raw.get(through) otherwise panic("raw: index out of range")).start then return Option.none
+		return Option.some(first.clone())
+	end 'syntaxErrorBefore'
+
+	// endAfter is the directive of the file, at or after the token at at, that closes the `#if` open there, or with armOnly
+	// ends the branch.
+	function endAfter(at Count, armOnly bool) returns Option with Count
 		var nested = 0 as Count
 		for i in at upto raw.count() 'file'
 			let kind = self.kindAt(i)
-			if kind == TokenKind.fileEnd then return false
+			if kind == TokenKind.fileEnd then return Option.none
+			if nested == 0 and (kind == TokenKind.hashEndif or (armOnly and continuesOrCloses(kind))) then return Option.some(i)
 			if kind == TokenKind.hashIf 'open'
 				nested = table.successor(nested)
 			end 'open' else if kind == TokenKind.hashEndif 'close'
-				if nested == 0 then return true
 				nested = table.predecessor(nested)
 			end 'close'
 		end 'file'
-		return false
-	end 'closedAfter'
+		return Option.none
+	end 'endAfter'
 
 	// atLineStart is whether the token at a starts its line.
 	function atLineStart(a Count) returns bool
@@ -383,7 +452,7 @@ type DirectiveWalker
 	function walk(mutates self) throws SyntaxError
 		while pos < raw.count() 'tokens'
 			cut = Cut.make(pos, kept: out.count())
-			var broken = recovers and self.atRefusedDirective(pos)
+			var broken = self.stopsAt(pos) or (recovers and self.atRefusedDirective(pos))
 			if not broken 'read'
 				try 'token'
 					self.walkToken()
@@ -392,7 +461,10 @@ type DirectiveWalker
 					broken = true
 				end 'refused'
 			end 'read'
-			if broken then self.cutFile()
+			if broken 'cut'
+				self.cutFile()
+				if stop.isSome() then return
+			end 'cut'
 		end 'tokens'
 	end 'walk'
 
@@ -442,6 +514,7 @@ type DirectiveWalker
 		file = table.successor(file)
 		fileFirst = out.count()
 		pos = table.successor(pos)
+		fileStart = pos
 	end 'endFile'
 
 	function walkToken(mutates self) throws SyntaxError
@@ -519,15 +592,17 @@ type DirectiveWalker
 		end 'inLine'
 		let parentLive = self.live()
 		pos = table.successor(pos)
-		let holds = try self.armCondition(parentLive)
-		frames.push(DirectiveFrame.make(holds, taken: holds, parentLive: parentLive, opened: cut.clone(), depth: self.blockDepth(), floor: branchBlocks.depth()))
+		let holdsStop = self.stopsWithin(at, armOnly: false)
+		var holds = try self.armCondition(parentLive and not holdsStop)
+		if holdsStop then holds = self.stopsWithin(at, armOnly: true)
+		frames.push(DirectiveFrame.make(holds, taken: holds, parentLive: parentLive, opened: cut.clone(), depth: self.blockDepth(), floor: branchBlocks.depth(), holdsStop: holdsStop))
 		try self.endLine(at, opens: true)
 	end 'open'
 
 	// armCondition reads the condition from pos to the end of the directive line, and is whether it holds. It is read only
-	// where the arm can be taken and the walk is not the formatter's; an unread one does not hold.
+	// where it can choose the arm; an unread one does not hold.
 	function armCondition(mutates self, canBeTaken bool) returns bool throws SyntaxError
-		if not canBeTaken or formatting 'unread'
+		if not canBeTaken or self.keepsEveryBranch() 'unread'
 			while self.kindAt(pos) != TokenKind.newline and self.kindAt(pos) != TokenKind.fileEnd and self.kindAt(pos) != TokenKind.eof 'line'
 				pos = table.successor(pos)
 			end 'line'
@@ -567,8 +642,9 @@ type DirectiveWalker
 		let closes = kind == TokenKind.hashEndif
 		if not closes 'alternate'
 			frame.arm = at
-			frame.live = frame.parentLive and not frame.taken
+			frame.live = frame.parentLive and not frame.taken and not frame.holdsStop
 			if takesCondition(kind) then frame.live = try self.armCondition(frame.live)
+			if frame.holdsStop then frame.live = self.stopsWithin(at, armOnly: true)
 			frame.taken = frame.taken or frame.live
 			frames.push(frame)
 		end 'alternate'
