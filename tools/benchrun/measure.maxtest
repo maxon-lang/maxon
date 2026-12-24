@@ -1,0 +1,89 @@
+let oneProgram = "target\tx64-windows\ncompiler\tmaxon\nprogram\tarray-indexing\nexpect\tarray-indexing\t123\n"
+
+test 'native measurement keeps Maxon alone or alternates the implementations each round'
+	let alone = try Manifest.parse(oneProgram, host: "x64-windows") otherwise panic("Maxon batch was refused")
+	if not alone.order(2).equals(["maxon"]) then panic("a Maxon-only batch needs Go")
+	let both = try Manifest.parse("{oneProgram}go\tgo1.25\n", host: "x64-windows") otherwise panic("comparison batch was refused")
+	if not both.order(1).equals(["maxon", "go"]) then panic("wrong first round")
+	if not both.order(2).equals(["go", "maxon"]) then panic("wrong second round")
+	if not both.order(3).equals(both.order(1)) then panic("wrong third round")
+end 'native measurement keeps Maxon alone or alternates the implementations each round'
+
+test 'native measurement refuses foreign hardware and unsafe or incomplete manifests'
+	let accepted = try Manifest.parse(oneProgram, host: "arm64-linux") otherwise 'foreign'
+		for bad in ["program\t../other", "program\tC:\\other", "program\ta/b", "program\tarray-indexing", "program\tno-expected", "expect\tabsent\t0", "target\tx64-windows", "unknown\tbad"] 'entries'
+			let accepted = try Manifest.parse("{oneProgram}{bad}\n", host: "x64-windows") otherwise continue 'entries'
+			panic("accepted {accepted.programs.count()} programs with manifest row {bad:q}")
+		end 'entries'
+		return
+	end 'foreign'
+	panic("accepted {accepted.programs.count()} Windows programs on Linux")
+end 'native measurement refuses foreign hardware and unsafe or incomplete manifests'
+
+test 'native measurement sends times and only the first answer through the results format'
+	let batch = try Manifest.parse(oneProgram, host: "x64-windows") otherwise panic("manifest refused")
+	let p = try batch.programs.get(0) otherwise panic("program missing")
+	var lines = batch.header.clone()
+	lines.push("size\tmaxon\tarray-indexing\t444")
+	for round in 1 to 2 'rounds'
+		let child = ChildMeasurement.make("one phase ns 30\r\n123\r\nwork ns 45\r\n", status: TerminationStatus.exited(0), wall: 60, rss: Option.some(7))
+		try recordMeasurement(lines, p: p, impl: implMaxon, round: round, run: ChildRun.finished(child)) otherwise panic("output refused")
+	end 'rounds'
+	var read = Results.of("test")
+	for line in lines 'rows'
+		try read.addLine(line.split("\t")) otherwise panic("bad row {line:q}")
+	end 'rows'
+	let entry = try read.benchmarks.get(0) otherwise panic("measurement missing")
+	let m = entry.measure(maxonAt)
+	if m.failures.count() > 0 then panic("right answer marked wrong")
+	if not m.result.equals(entry.expected) or not m.result.equals(["123"]) then panic("wrong answers")
+	if not m.exits.equals([0, 0]) or m.size != 444 then panic("wrong exits or size")
+	if not m.wallNanos.equals([60, 60]) or not m.rssKB.equals([7, 7]) then panic("wrong resource figures")
+	if not m.phaseNames().equals(["one phase", "work"]) then panic("wrong phases")
+	let work = try m.phases.get(1) otherwise panic("no work")
+	if not work.times.equals([45, 45]) then panic("wrong work time")
+end 'native measurement sends times and only the first answer through the results format'
+
+// recordedFault is the one fault that the runner records of a run in round 2, read back from a results file's lines.
+function recordedFault(batch Manifest, run ChildRun) returns Fault throws Failure
+	let p = try batch.programs.get(0) otherwise throw fail("program missing")
+	var lines = batch.header.clone()
+	lines.push("meta\trounds\t2")
+	try recordMeasurement(lines, p: p, impl: implMaxon, round: 2, run: run)
+	let read = try resultsOf("test", lines: lines)
+	let entry = try read.benchmarks.get(0) otherwise throw fail("measurement missing")
+	let m = entry.measure(maxonAt)
+	if m.failures.count() != 1 then throw fail("{m.failures.count()} faults recorded in {lines.joined(separator: "; ")}")
+	return m.failures.get(0).clone()
+end 'recordedFault'
+
+test 'native measurement marks a bad later round, in a results file that can still be read'
+	let batch = try Manifest.parse(oneProgram, host: "x64-windows") otherwise panic("manifest refused")
+	let outputs = ["work ns 12\n456", "123", "work ns 3\n123\nwork ns 4", "work ns -2\n123", "work ns 99999999999999999999\n123\n", "a\tb\nwork ns 1\n123"]
+	let labels = [wrongOutputLabel, noWorkTimeLabel, repeatedWorkTimeLabel, wrongOutputLabel, wrongOutputLabel, printedTabLabel]
+	for (i, output) in outputs.enumerated() 'cases'
+		let child = ChildMeasurement.make(output.clone(), status: TerminationStatus.exited(0), wall: 60, rss: Option.none)
+		let fault = try recordedFault(batch, run: ChildRun.finished(child)) otherwise (error) 'refused'
+			panic("{output:q}: {error.text()}")
+		end 'refused'
+		let label = try labels.get(i as Count) otherwise panic("no label")
+		if fault.label != label then panic("{output:q} marked {fault.label}, not {label}")
+		if not fault.rounds.equals(["2"]) then panic("{output:q} marked in the rounds {fault.rounds.joined(separator: ",")}")
+	end 'cases'
+	let failed = ChildMeasurement.make("123\nwork ns 1", status: TerminationStatus.exited(3), wall: 60, rss: Option.none)
+	let signalled = ChildMeasurement.make("", status: TerminationStatus.signalled(11), wall: 60, rss: Option.none)
+	let exit = try recordedFault(batch, run: ChildRun.finished(failed)) otherwise panic("exit not recorded")
+	let signal = try recordedFault(batch, run: ChildRun.finished(signalled)) otherwise panic("signal not recorded")
+	let unstarted = try recordedFault(batch, run: ChildRun.failed(Fault.of(didNotStartLabel, detail: "did not start:\ta\nb"))) otherwise panic("failed start not recorded")
+	if exit.label != "EXIT CODE 3" or signal.label != "SIGNAL 11" then panic("endings marked {exit.label} and {signal.label}")
+	if unstarted.label != didNotStartLabel or unstarted.detail != "did not start: a b" then panic("failed start marked {unstarted.label}: {unstarted.detail:q}")
+end 'native measurement marks a bad later round, in a results file that can still be read'
+
+test 'a processor is named by the first key of the list that says something'
+	let cpuinfo = "processor\t: 0\nmodel\t\t: 85\nmodel name\t: Fast: 2 @ 3GHz\n"
+	let lscpu = "Architecture:          aarch64\nModel name:            Neoverse-N1\n"
+	if colonField(cpuinfo, keys: cpuinfoKeys).unwrap() != "Fast: 2 @ 3GHz" then panic("wrong name of cpuinfo")
+	if colonField("processor\t: 0\nCPU part\t: 0xd0c\n", keys: cpuinfoKeys).isSome() then panic("an arm64 cpuinfo names no model")
+	if colonField(lscpu, keys: lscpuKey).unwrap() != "Neoverse-N1" then panic("wrong name of lscpu")
+	if colonField("Model name:  -\n", keys: lscpuKey).isSome() then panic("lscpu's dash is no name")
+end 'a processor is named by the first key of the list that says something'

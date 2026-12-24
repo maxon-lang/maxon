@@ -1,0 +1,156 @@
+// One run of a benchmark: the file it starts from, and what it gave.
+
+type ChildMeasurement
+	var stdout as String
+	var status as TerminationStatus
+	var wall as Count
+	var rss as Option with Count
+
+	static function make(consumes stdout String, consumes status TerminationStatus, wall Count, consumes rss Option with Count) returns Self
+		return Self{stdout: stdout, status: status, wall: wall, rss: rss}
+	end 'make'
+
+	// code is the run's exit code, or a shell's for the signal that ended it.
+	function code() returns Count
+		return match status 'ended'
+			exited(code) gives code as Count
+			signalled(signal) gives signalExitBase + (signal as Count)
+		end 'ended'
+	end 'code'
+end 'ChildMeasurement'
+
+// ChildRun is what a run of a benchmark gave, or why there is nothing to measure.
+union ChildRun
+	finished(measurement ChildMeasurement)
+	failed(fault Fault)
+end 'ChildRun'
+
+let residentBytesPerKiB = 1024 as Count
+
+function residentKiB(reading Reading with ByteCount) returns Option with Count
+	return match reading 'peak'
+		value(bytes) gives Option.some((bytes as Count) / residentBytesPerKiB)
+		unsupported or
+		denied or
+		ended gives Option.none
+	end 'peak'
+end 'residentKiB'
+
+// childRunDeadlineMs is how long one run of a benchmark may take: a backstop against a hang, far above the longest benchmark
+// on the slowest host.
+let childRunDeadlineMs = 600000 as WaitDeadlineMs
+
+// RunImages gives each run the file that it starts, a copy of the benchmark that is made and removed outside the clock.
+// Windows can keep one load address for each executable file, biasing all runs of that file alike, so there each run has a
+// fresh copy beside the original, as gate selftouch does. Elsewhere one copy of each serves the whole batch, in a temporary
+// directory, since a batch can be on a share that does not allow execution.
+type RunImages
+	// directory holds the copies of the batch, once there is one.
+	var directory as Option with FilePath
+	// copies is the copy of each executable that has one.
+	var copies as ImagePaths
+
+	static function none() returns Self
+		return Self{directory: Option.none, copies: ImagePaths.create()}
+	end 'none'
+
+	function imageOf(mutates self, exe String) returns FilePath throws Failure
+		let name = try baseName(exe)
+		#if os(Windows)
+			let source = try pathOf(exe)
+			let parent = try source.parent() otherwise throw fail("cannot find the directory of {exe}")
+			let dir = try Directory.createTemporary("fresh-*", parent: parent) otherwise throw fail("cannot create a directory beside {exe}")
+			let copy = dir.join(name)
+			try copied(exe, to: copy.path, mode: FilePermission.executable) otherwise (error) 'uncopied'
+				removeTree(dir.path)
+				throw error
+			end 'uncopied'
+			return copy.clone()
+		#else
+			if let made = try copies.get(exe).clone() 'known'
+				return try pathOf(made)
+			end 'known'
+			if not directory.isSome() 'first'
+				let made = try Directory.createTemporary("maxon-bench-run-*") otherwise throw fail("cannot create a temporary directory for {exe}")
+				directory = Option.some(made)
+			end 'first'
+			// The two implementations of a benchmark have one name, so each copy is in a directory named as its original's is.
+			let source = try pathOf(exe)
+			let parent = try source.parent() otherwise throw fail("cannot find the directory of {exe}")
+			let own = directory.clone().unwrap().join(parent.filename())
+			try makeDirectories(own.path)
+			let copy = own.join(name)
+			try copied(exe, to: copy.path, mode: FilePermission.executable)
+			copies.upsert(exe.clone(), value: copy.path.clone())
+			return copy
+		#endif
+	end 'imageOf'
+
+	// ran is told of the end of the run that started the image.
+	function ran(image FilePath)
+		#if os(Windows)
+			let dir = try image.parent() otherwise panic("benchrun: a copy with no directory")
+			removeTree(dir.path)
+		#endif
+	end 'ran'
+
+	function removeAll()
+		match directory 'made'
+			some(dir) then removeTree(dir.path)
+			none then return
+		end 'made'
+	end 'removeAll'
+end 'RunImages'
+
+typealias ImagePaths = Map with String, String
+
+// temporaryHint ends the refusal of a program that benchrun put in the temporary directory, where the system has one that can
+// forbid running it.
+function temporaryHint() returns String
+	#if os(Windows)
+		return ""
+	#else
+		return "; if the temporary directory does not allow programs to run, set TMPDIR to one that does"
+	#endif
+end 'temporaryHint'
+
+// cannotStart says what a run that did not start was, naming the copy, which is the file that the system refused.
+function cannotStart(exe String, image FilePath, reason String) returns Fault
+	return Fault.of(didNotStartLabel, detail: "did not start: cannot run {image.path}, the copy of {exe}: {reason}{temporaryHint()}")
+end 'cannotStart'
+
+// unfinished is why a run of the image gave no status.
+function unfinished(error MxSubprocessError, exe String, image FilePath, deadline WaitDeadlineMs) returns Fault
+	if error.deadlineFired() then return Fault.of(timedOutLabel, detail: "did not finish within {deadline} ms")
+	return match error 'error'
+		executableNotFound or
+		spawnFailed or
+		busy gives cannotStart(exe, image: image, reason: error.displayReason())
+		ioFailed or
+		treeNotEnded or
+		statusLost or
+		outputHeld gives Fault.of(runFailedLabel, detail: "failed: {error.displayReason()}")
+		timeout or
+		detachRefused or
+		inputTooLarge panic("benchrun: a run cannot fail with {error.displayReason()} here")
+	end 'error'
+end 'unfinished'
+
+function measureChild(exe String, mutates images RunImages, stop Stop, deadline WaitDeadlineMs) returns ChildRun throws Failure
+	let image = try images.imageOf(exe) otherwise (error) 'uncopied'
+		return ChildRun.failed(Fault.of(didNotStartLabel, detail: "did not start: {error.text()}"))
+	end 'uncopied'
+	var config = Configuration.create(Executable.path(image.clone()), deadline: deadline)
+	config.standardError = OutputDestination.inherit
+	config.runEnd = Option.some(stop.runEnd())
+	let started = Clock.nowNanos()
+	let out = try config.run() otherwise (error) 'unfinished'
+		images.ran(image)
+		try stop.requireNone()
+		return ChildRun.failed(unfinished(error, exe: exe, image: image, deadline: deadline))
+	end 'unfinished'
+	let elapsed = Clock.elapsedNanos(started)
+	images.ran(image)
+	try stop.requireNone()
+	return ChildRun.finished(ChildMeasurement.make(out.stdout.clone(), status: out.status.clone(), wall: elapsed as Count, rss: residentKiB(out.usage.peakResident)))
+end 'measureChild'

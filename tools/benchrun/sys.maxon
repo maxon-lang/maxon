@@ -4,10 +4,12 @@
 // Failure is a command that cannot go on, with what it says.
 union Failure implements Error
 	failed(message String)
+	interrupted(signal Signal)
 
 	function text() returns String
 		return match self 'failure'
 			failed(message) gives message.clone()
+			interrupted(signal) gives "stopped by the signal {signal}"
 		end 'failure'
 	end 'text'
 end 'Failure'
@@ -28,8 +30,8 @@ function endingOf(status TerminationStatus) returns String
 	end 'status'
 end 'endingOf'
 
-// benchStepDeadlineMs is how long a program benchrun runs may run: a backstop against a hang, far above the longest benchmark step
-// on the slowest host.
+// benchStepDeadlineMs is how long a command that builds or describes a batch may run: a backstop against a hang, far above the
+// longest one on the slowest host.
 let benchStepDeadlineMs = 7200000 as WaitDeadlineMs
 
 // configured is a run of the program in dir ("" for benchrun's own) with benchrun's environment updated by env, ended at
@@ -42,12 +44,16 @@ function configured(dir String, env EnvMap, name String, args StringArray) retur
 	return config
 end 'configured'
 
-// runCommand runs a command in dir with the environment's additions, and reports its output if it fails.
-function runCommand(dir String, env EnvMap, name String, args StringArray) throws Failure
-	let config = try configured(dir, env: env, name: name, args: args)
+// runCommand runs a command in dir with the environment's additions, and reports its output if it fails. A signal that asks
+// benchrun to end ends the command.
+function runCommand(dir String, env EnvMap, name String, args StringArray, stop Stop) throws Failure
+	var config = try configured(dir, env: env, name: name, args: args)
+	config.runEnd = Option.some(stop.runEnd())
 	let out = try config.run() otherwise (e) 'unstarted'
+		try stop.requireNone()
 		throw fail("{commandText(name, args: args)}: {e.displayReason()}")
 	end 'unstarted'
+	try stop.requireNone()
 	if not out.status.isSuccess() then throw fail("{commandText(name, args: args)}: {endingOf(out.status)}\n{out.stdout}{out.stderr}")
 end 'runCommand'
 
@@ -65,20 +71,9 @@ function commandLine(dir String, name String, args StringArray) returns String
 	return lines.get(0).trim().clone()
 end 'commandLine'
 
-// streamCommand runs a command with its standard error shown, which is where the scripts say which program they are on.
-function streamCommand(env EnvMap, name String, args StringArray) throws Failure
-	var config = try configured("", env: env, name: name, args: args)
-	config.standardOutput = OutputDestination.discard
-	config.standardError = OutputDestination.inherit
-	let out = try config.run() otherwise (e) 'unstarted'
-		throw fail("{name}: {e.displayReason()}")
-	end 'unstarted'
-	if not out.status.isSuccess() then throw fail("{name}: {endingOf(out.status)}")
-end 'streamCommand'
-
 // outputOf runs a command with its standard error shown and gives what it printed, without the white space around it.
-function outputOf(name String, args StringArray) returns String throws Failure
-	var config = try configured("", env: EnvMap.create(), name: name, args: args)
+function outputOf(name String, args StringArray, env EnvMap = EnvMap.create()) returns String throws Failure
+	var config = try configured("", env: env, name: name, args: args)
 	config.standardError = OutputDestination.inherit
 	let out = try config.run() otherwise (e) 'unstarted'
 		throw fail("{commandText(name, args: args)}: {e.displayReason()}")
@@ -105,6 +100,11 @@ function makeDirectories(path String) throws Failure
 	let dir = try pathOf(path)
 	try Directory.createAll(dir) otherwise throw fail("cannot create {path}")
 end 'makeDirectories'
+
+function readBytes(path String) returns ByteArray throws Failure
+	let filePath = try pathOf(path)
+	return try File.readBinary(filePath) otherwise throw fail("cannot read {path}")
+end 'readBytes'
 
 function readText(path String) returns String throws Failure
 	let filePath = try pathOf(path)

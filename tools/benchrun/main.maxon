@@ -1,22 +1,26 @@
 // benchrun compares maxon with Go on every target: it builds the programs of tests/bench with the compiler and their Go
-// counterparts (tests/bench/go) into a batch that a script runs (anywhere, arm64 hardware included), and reports the results
+// counterparts (tests/bench/go) into a batch that a native program runs (anywhere, arm64 hardware included), and reports the results
 // (docs/benchmarks.md). The Go counterparts are the subjects of the comparison, built with the go command where Go is installed.
 
 // usageText is what a refused command line is told.
 function usageText() returns String
 	var lines = StringArray.create(0)
 	lines.push("usage:")
-	lines.push("  benchrun build --target=<arch>-<os> --out=<dir> [--compiler=maxon-bin/.maxon/maxon.exe] [--root=.]")
-	lines.push("      Builds each program of tests/bench with the compiler and its Go counterpart (tests/bench/go) for the target into <dir>,")
-	lines.push("      with a manifest and run.sh (POSIX sh) and run.ps1 (Windows) that run them and write one results file.")
-	lines.push("  benchrun run --target=x64-windows|x64-linux [--rounds=7] [--results=bench-<target>.txt] [--compiler=...] [--root=.]")
-	lines.push("      Builds the batch, runs it on this machine (x64-linux through WSL on Windows) and reports. An arm64 target is refused:")
-	lines.push("      emulated timings mean nothing, so ship the batch to arm64 hardware.")
+	lines.push("  benchrun build --target=<arch>-<os> --out=<dir> [--compiler=<file>] [--root=.]")
+	lines.push("      Package the Maxon and Go programs, manifest and native runner for the target.")
+	lines.push("  benchrun run --target=<arch>-<os> [--rounds=7] [--results=<file>] [--compiler=<file>] [--root=.]")
+	lines.push("      Build, run and compare here, or on x64 Linux through WSL on Windows.")
+	lines.push("  benchrun maxon [--target=<arch>-<os>] [--rounds=7] [--results=<file>] [--compiler=<file>] [--root=.]")
+	lines.push("      Measure code size, work and process time without Go. Defaults to this machine.")
+	lines.push("      Add --program=<name> to any build, run or maxon command to select one benchmark.")
+	lines.push("  run measure [--dir=.] [--rounds=7] [--results=<file>]")
+	lines.push("      Run a prebuilt batch on its own hardware. BENCH_ROUNDS and BENCH_RESULTS supply defaults.")
 	lines.push("  benchrun report [--cpu=<name>] <results-file>...")
 	lines.push("      Writes the Markdown report of the results of one or more targets, side by side. A machine that cannot tell its CPU")
 	lines.push("      (a Linux VM on a Mac) leaves it out of its results file; --cpu names it for the files that have none.")
 	lines.push("")
 	lines.push("Run from the repository's root. Times are the best of the rounds, and a ratio below 1 means maxon is faster.")
+	lines.push("run, maxon and measure exit {exitInvalid} when a program was invalid: the report says why.")
 	return lines.joined(separator: "\n")
 end 'usageText'
 
@@ -24,12 +28,16 @@ let exitError = 1 as ExitCode
 
 let exitUsage = 2 as ExitCode
 
+// exitInvalid ends a command that measured a whole batch in which a program was invalid.
+let exitInvalid = 3 as ExitCode
+
 let defaultRounds = 7 as Count
 
 // defaultCompilerName is the compiler that tools/gate.ps1 check builds, without its extension.
 let defaultCompilerName = "maxon-bin/.maxon/maxon"
 
 function main() returns ExitCode
+	Wsl.serveLaunch()
 	var args = StringArray.create(0)
 	for (i, arg) in CommandLine.args().enumerated() 'args'
 		if i > 1 then args.push(arg.clone())
@@ -47,11 +55,23 @@ function main() returns ExitCode
 		refused gives Flags.empty()
 	end 'parsed'
 	if flags.refused then return usage()
-	if command == "build" then return finished(buildCommand(flags))
-	if command == "run" then return finished(runCommandLine(flags))
 	if command == "report" then return finished(reportCommand(flags))
-	return usage()
+	if not workingCommands.contains(command) then return usage()
+	let stop = Stop.watching()
+	let outcome = workingCommand(command, flags: flags, stop: stop)
+	stop.end()
+	return finished(outcome)
 end 'main'
+
+// workingCommands build or run programs, so each watches the signals that ask it to end.
+let workingCommands = ["build", "run", "maxon", "measure"]
+
+function workingCommand(command String, flags Flags, stop Stop) returns Outcome
+	if command == "build" then return buildCommand(flags, stop: stop)
+	if command == "run" or command == "maxon" then return runCommandLine(flags, maxonOnly: command == "maxon", stop: stop)
+	if command == "measure" then return measureCommand(flags, stop: stop)
+	panic("benchrun: {command} is no command that builds or runs")
+end 'workingCommand'
 
 function usage() returns ExitCode
 	printError("{usageText()}\n")
@@ -62,7 +82,9 @@ end 'usage'
 function finished(outcome Outcome) returns ExitCode
 	return match outcome 'outcome'
 		done gives 0 as ExitCode
+		invalid gives exitInvalid
 		failed(message) gives failedWith(message)
+		interrupted(signal) gives stoppedBy(signal)
 	end 'outcome'
 end 'finished'
 
@@ -71,14 +93,25 @@ function failedWith(message String) returns ExitCode
 	return exitError
 end 'failedWith'
 
+function stoppedBy(signal Signal) returns ExitCode
+	printError("benchrun: {Failure.interrupted(signal).text()}\n")
+	return interruptedExit(signal)
+end 'stoppedBy'
+
 // Outcome is how a command ended.
 union Outcome
 	done
+	// invalid is a batch that was measured whole, with a program that gives no times; what was wrong has been told.
+	invalid
 	failed(message String)
+	interrupted(signal Signal)
 end 'Outcome'
 
 function outcomeOf(failure Failure) returns Outcome
-	return Outcome.failed(failure.text())
+	return match failure 'failure'
+		failed(message) gives Outcome.failed(message.clone())
+		interrupted(signal) gives Outcome.interrupted(signal)
+	end 'failure'
 end 'outcomeOf'
 
 // Flags are the flags of a command line, by name, and the arguments after them.
@@ -96,13 +129,21 @@ type Flags
 		return Self{names: StringArray.create(0), values: StringArray.create(0), rest: StringArray.create(0), refused: false}
 	end 'accepted'
 
-	// value is the value of the flag of that name, or fallback when the line does not give it.
-	function value(name String, fallback String) returns String
-		var found = fallback.clone()
+	// given is the value of the flag of that name, where the line gives it.
+	function given(name String) returns Option with String
+		var found = Option.none as Option with String
 		for (i, n) in names.enumerated() 'names'
-			if n == name then found = (try values.get(i as Count) otherwise panic("Flags: a name with no value")).clone()
+			if n == name then found = Option.some((try values.get(i as Count) otherwise panic("Flags: a name with no value")).clone())
 		end 'names'
 		return found
+	end 'given'
+
+	// value is the value of the flag of that name, or fallback when the line does not give it.
+	function value(name String, fallback String) returns String
+		return match self.given(name) 'flag'
+			some(value) gives value.clone()
+			none gives fallback.clone()
+		end 'flag'
 	end 'value'
 
 	// only is whether the line gives no flag but those named.
@@ -174,40 +215,117 @@ function defaultCompiler() returns String
 end 'defaultCompiler'
 
 // buildOptionsOf are the flags that say what a batch is made from and for, and the target they name.
-function buildOptionsOf(flags Flags, out String) returns BuildOptions throws Failure
-	let t = try findTarget(flags.value("target", fallback: ""))
-	return BuildOptions.make(flags.value("root", fallback: "."), compiler: flags.value("compiler", fallback: defaultCompiler()), target: t, out: out)
+function buildOptionsOf(flags Flags, out String, maxonOnly bool) returns BuildOptions throws Failure
+	let t = try findTarget(flags.value("target", fallback: nativeTarget() if maxonOnly else ""))
+	var build = BuildOptions.make(flags.value("root", fallback: "."), compiler: flags.value("compiler", fallback: defaultCompiler()), target: t, out: out)
+	build.maxonOnly = maxonOnly
+	build.only = flags.value("program", fallback: "")
+	return build
 end 'buildOptionsOf'
 
-function buildCommand(flags Flags) returns Outcome
-	if not flags.only(["compiler", "root", "target", "out"]) or flags.rest.count() > 0 then return Outcome.failed(usageText())
+function buildCommand(flags Flags, stop Stop) returns Outcome
+	if not flags.only(["compiler", "root", "target", "out", "program"]) or flags.rest.count() > 0 then return Outcome.failed(usageText())
 	let out = flags.value("out", fallback: "")
 	if out == "" then return Outcome.failed("build needs --out=<dir>")
-	let o = try buildOptionsOf(flags, out: out) otherwise (e) 'options'
+	let o = try buildOptionsOf(flags, out: out, maxonOnly: false) otherwise (e) 'options'
 		return outcomeOf(e)
 	end 'options'
-	try buildBatch(o) otherwise (e) 'built'
+	try buildBatch(o, stop: stop) otherwise (e) 'built'
 		return outcomeOf(e)
 	end 'built'
 	return Outcome.done
 end 'buildCommand'
 
-function runCommandLine(flags Flags) returns Outcome
-	if not flags.only(["compiler", "root", "target", "rounds", "results"]) or flags.rest.count() > 0 then return Outcome.failed(usageText())
-	let o = try buildOptionsOf(flags, out: "") otherwise (e) 'options'
+// environmentSetting is a variable of the environment, where it is set to something.
+function environmentSetting(name String) returns Option with String
+	let value = try Process.environmentVariable(name) otherwise return Option.none
+	if value == "" then return Option.none
+	return Option.some(value)
+end 'environmentSetting'
+
+// roundsIn is the number of rounds of a text; a refusal names where the text was given.
+function roundsIn(text String, source String) returns Count throws Failure
+	let rounds = try Count.fromString(text) otherwise 0
+	if rounds < 1 or rounds > 1000 then throw fail("{source} must be between 1 and 1000, not {text:q}")
+	return rounds
+end 'roundsIn'
+
+// roundsGiven is the number of rounds of the flag, else of the variable's value, else the default.
+function roundsGiven(flag Option with String, variable Option with String) returns Count throws Failure
+	match flag 'flagged'
+		some(value) then return try roundsIn(value, source: "--rounds")
+		none then break
+	end 'flagged'
+	return match variable 'environment'
+		some(value) gives try roundsIn(value, source: roundsVariable)
+		none gives defaultRounds
+	end 'environment'
+end 'roundsGiven'
+
+let roundsVariable = "BENCH_ROUNDS"
+
+let resultsVariable = "BENCH_RESULTS"
+
+// verdictOf ends a command whose batch was measured: the report is printed, and an invalid program fails the command.
+function verdictOf(r Results) returns Outcome
+	var all = ResultsArray.create(0)
+	all.push(r.clone())
+	let written = try reportOf(all) otherwise (e) 'unreported'
+		return outcomeOf(e)
+	end 'unreported'
+	print(written)
+	let invalid = invalidPrograms(r)
+	if invalid.count() == 0 then return Outcome.done
+	printError("benchrun: invalid results for {invalid.joined(separator: ", ")}; the report says why\n")
+	return Outcome.invalid
+end 'verdictOf'
+
+function measureCommand(flags Flags, stop Stop) returns Outcome
+	if not flags.only(["dir", "rounds", "results"]) or flags.rest.count() > 0 then return Outcome.failed(usageText())
+	let rounds = try roundsGiven(flags.given("rounds"), variable: environmentSetting(roundsVariable)) otherwise (e) 'rounds'
+		return outcomeOf(e)
+	end 'rounds'
+	let dir = try absolute(flags.value("dir", fallback: ".")) otherwise (e) 'dir'
+		return outcomeOf(e)
+	end 'dir'
+	var fallback = ""
+	match environmentSetting(resultsVariable) 'environment'
+		some(value) then fallback = value.clone()
+		none then break
+	end 'environment'
+	let file = flags.value("results", fallback: fallback)
+	var results = ""
+	if file != "" 'path'
+		results = try absolute(file) otherwise (e) 'results'
+			return outcomeOf(e)
+		end 'results'
+	end 'path'
+	let measured = try measureBatch(dir, results: results, rounds: rounds, stop: stop) otherwise (e) 'run'
+		return outcomeOf(e)
+	end 'run'
+	return verdictOf(measured)
+end 'measureCommand'
+
+function runCommandLine(flags Flags, maxonOnly bool, stop Stop) returns Outcome
+	if not flags.only(["compiler", "root", "target", "rounds", "results", "program"]) or flags.rest.count() > 0 then return Outcome.failed(usageText())
+	let o = try buildOptionsOf(flags, out: "", maxonOnly: maxonOnly) otherwise (e) 'options'
 		return outcomeOf(e)
 	end 'options'
-	let roundsText = flags.value("rounds", fallback: "{defaultRounds}")
-	let rounds = try Count.fromString(roundsText) otherwise 0
-	if rounds < 1 then return Outcome.failed("--rounds must be at least 1")
+	let rounds = try roundsGiven(flags.given("rounds"), variable: Option.none) otherwise (e) 'rounds'
+		return outcomeOf(e)
+	end 'rounds'
 	var file = flags.value("results", fallback: "")
-	if file == "" then file = "bench-{o.target.name}.txt"
-	try runLocal(RunOptions.make(o, rounds: rounds, results: file)) otherwise (e) 'ran'
+	if file == "" then file = "bench-maxon-{o.target.name}.txt" if maxonOnly else "bench-{o.target.name}.txt"
+	try requireWritable(file) otherwise (e) 'unwritable'
+		return outcomeOf(e)
+	end 'unwritable'
+	let code = try runLocal(RunOptions.make(o, rounds: rounds, results: file), stop: stop) otherwise (e) 'ran'
 		return outcomeOf(e)
 	end 'ran'
-	var files = StringArray.create(0)
-	files.push(file)
-	return reportFiles(files, unknownCPU: "")
+	// The runner has written the report and told what was wrong.
+	if code == 0 then return Outcome.done
+	if code == exitInvalid as ExitInt then return Outcome.invalid
+	return Outcome.failed("the batch's runner failed with exit status {code}")
 end 'runCommandLine'
 
 function reportCommand(flags Flags) returns Outcome
@@ -226,6 +344,9 @@ function reportFiles(files StringArray, unknownCPU String) returns Outcome
 		if unknownCPU != "" and r.metaValue("cpu") == missing then r.setMeta("cpu", value: unknownCPU)
 		all.push(r)
 	end 'files'
-	print(report(all))
+	let written = try reportOf(all) otherwise (e) 'unreported'
+		return outcomeOf(e)
+	end 'unreported'
+	print(written)
 	return Outcome.done
 end 'reportFiles'

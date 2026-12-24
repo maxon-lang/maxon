@@ -1,6 +1,6 @@
 # Benchmarks of whole programs
 
-The micro-benchmarks of the code generator are `tests/bench/` (`tools/bench.ps1`). This directory holds the benchmarks that
+The micro-benchmarks of the code generator are `tests/bench/` ([`benchrun maxon`](../docs/benchmarks.md#measuring-the-code-generator)). This directory holds the benchmarks that
 need a peer process or the system's limits.
 
 ## idle: idle connections

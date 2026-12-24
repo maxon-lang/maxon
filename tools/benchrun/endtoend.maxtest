@@ -1,0 +1,290 @@
+// A probe stands for the benchmarks of a batch: one program, which does what the name of its file says.
+function probeSource() returns String
+	var lines = StringArray.create(0)
+	lines.push("function ending(printed String, code ExitCode) returns ExitCode")
+	lines.push("\tprint(printed)")
+	lines.push("\treturn code")
+	lines.push("end 'ending'")
+	lines.push("")
+	lines.push("function note(file String, text String)")
+	lines.push("\tlet at = try FilePath.from(\"@DIR@/\{file\}\") otherwise panic(\"no path\")")
+	lines.push("\tlet out = try FileWriter.openAppend(at) otherwise panic(\"cannot open\")")
+	lines.push("\ttry out.writeAllText(text) otherwise panic(\"cannot write\")")
+	lines.push("end 'note'")
+	lines.push("")
+	lines.push("function read(file String) returns String")
+	lines.push("\tlet at = try FilePath.from(\"@DIR@/\{file\}\") otherwise panic(\"no path\")")
+	lines.push("\treturn try File.readText(at) otherwise panic(\"cannot read\")")
+	lines.push("end 'read'")
+	lines.push("")
+	lines.push("function signalTheTest()")
+	lines.push("\tlet test = try Process.open(@PID@) otherwise panic(\"no test process\")")
+	lines.push("\ttry test.signal(Signal.terminate) otherwise panic(\"the test cannot be signalled\")")
+	lines.push("\ttest.close()")
+	lines.push("end 'signalTheTest'")
+	lines.push("")
+	lines.push("function main() returns ExitCode")
+	lines.push("\tlet own = try Process.executablePath() otherwise return 1")
+	lines.push("\tlet name = own.filename()")
+	lines.push("\tnote(\"ran.log\", text: \"\{own.path\}\\n\")")
+	lines.push("\tlet right = \"1\\nwork ns 5000000\\n\"")
+	lines.push("\tif name.startsWith(\"hang\") then sleep(600000)")
+	lines.push("\tif name.startsWith(\"exit3\") then return ending(right, code: 3)")
+	lines.push("\tif name.startsWith(\"tab\") then return ending(\"a\\tb\\n\{right\}\", code: 0)")
+	lines.push("\tif name.startsWith(\"huge\") then return ending(\"1\\nwork ns 99999999999999999999\\n\", code: 0)")
+	lines.push("\tif name.startsWith(\"silent\") then return ending(\"1\\n\", code: 0)")
+	lines.push("\tif name.startsWith(\"after\") 'after'")
+	lines.push("\t\tif not read(\"results.txt\").contains(\"exit\\tmaxon\\tsteady\\t1\\t0\") then return ending(\"2\\nwork ns 1\\n\", code: 0)")
+	lines.push("\tend 'after'")
+	lines.push("\tif name.startsWith(\"late\") 'late'")
+	lines.push("\t\tnote(\"late.log\", text: \"x\")")
+	lines.push("\t\tif read(\"late.log\").byteLength() == 4 then return ending(\"2\\nwork ns 1\\n\", code: 0)")
+	lines.push("\tend 'late'")
+	lines.push("\tif name.startsWith(\"interrupt\") 'interrupt'")
+	lines.push("\t\tsignalTheTest()")
+	lines.push("\t\tsleep(600000)")
+	lines.push("\tend 'interrupt'")
+	lines.push("\tif name.startsWith(\"relayed\") 'relayed'")
+	lines.push("\t\tvar watch = try InterruptWatch.watch([Signal.terminate]) otherwise return 1")
+	lines.push("\t\tvar heard = false")
+	lines.push("\t\tsignalTheTest()")
+	lines.push("\t\tmatch watch.next(WaitDeadline.within(1500)) 'relay'")
+	lines.push("\t\t\tvalue(_) then heard = true")
+	lines.push("\t\t\tunsupported or")
+	lines.push("\t\t\tdenied or")
+	lines.push("\t\t\tended then heard = false")
+	lines.push("\t\tend 'relay'")
+	lines.push("\t\twatch.cancel()")
+	lines.push("\t\tif heard then note(\"heard.log\", text: \"heard\")")
+	lines.push("\tend 'relayed'")
+	lines.push("\treturn ending(right, code: 0)")
+	lines.push("end 'main'")
+	return "{lines.joined(separator: "\n")}\n"
+end 'probeSource'
+
+// ProbeBatch is a directory with a probe compiled in it.
+type ProbeBatch
+	var root as FilePath
+	var probe as String
+
+	static function build(stop Stop) returns Self throws Failure
+		let root = try Directory.createTemporary("maxon-bench-batch-*") otherwise throw fail("no batch directory")
+		let compiler = try TestCompiler.path() otherwise throw fail("missing test compiler")
+		let source = root.join("probe.maxon")
+		let probe = root.join("probe{executableSuffix()}")
+		let dir = root.path.replace("\\", with: "/")
+		try writeText(source.path, text: probeSource().replace("@DIR@", with: dir).replace("@PID@", with: "{Process.id()}"))
+		try runCommand("", env: EnvMap.create(), name: compiler.path, args: ["build", source.path.clone(), "--no-debug-info", "--output={probe.path}"], stop: stop)
+		return Self{root: root, probe: probe.path.clone()}
+	end 'build'
+
+	// stage writes the batch of the programs, each a copy of the probe under its name.
+	function stage(programs StringArray, comparison bool) throws Failure
+		var lines = StringArray.create(0)
+		lines.push("target\t{nativeTarget()}")
+		lines.push("compiler\tmaxon")
+		if comparison then lines.push("go\tgo1.27")
+		for name in programs 'programs'
+			lines.push("program\t{name}")
+			lines.push("expect\t{name}\t1")
+		end 'programs'
+		try writeText(root.join(manifestName).path, text: "{lines.joined(separator: "\n")}\n")
+		for impl in impls() 'impls'
+			if impl == implGo and not comparison then continue 'impls'
+			try makeDirectories(root.join(impl).path)
+			for name in programs 'copies'
+				try copied(probe, to: batchExecutable(root.path, impl: impl, name: name), mode: FilePermission.executable)
+			end 'copies'
+		end 'impls'
+	end 'stage'
+
+	function results() returns String
+		return root.join("results.txt").path.clone()
+	end 'results'
+
+	// copiesRun is the files that the runs started from, in the order of the runs.
+	function copiesRun() returns StringArray throws Failure
+		var paths = StringArray.create(0)
+		for line in (try readText(root.join("ran.log").path)).lines() 'ran'
+			if line != "" then paths.push(line.clone())
+		end 'ran'
+		return paths
+	end 'copiesRun'
+
+	// requireCopiesRemoved refuses a copy, or a directory of one, that the batch left behind.
+	function requireCopiesRemoved() throws Failure
+		for path in try self.copiesRun() 'copies'
+			let copy = try pathOf(path)
+			let parent = try copy.parent() otherwise throw fail("{path} has no directory")
+			if File.exists(copy) or Directory.exists(parent) then throw fail("{path} was left behind")
+		end 'copies'
+	end 'requireCopiesRemoved'
+end 'ProbeBatch'
+
+// labelsOf is the labels of the faults of maxon's runs of a program, none for a program with valid runs.
+function labelsOf(r Results, name String) returns String
+	for b in r.benchmarks 'benchmarks'
+		if b.name != name then continue 'benchmarks'
+		var labels = StringArray.create(0)
+		for fault in faults(b.measure(maxonAt), expected: b.expected, rounds: r.rounds) 'faults'
+			labels.push(fault.label.clone())
+		end 'faults'
+		return "[{labels.joined(separator: ", ")}]"
+	end 'benchmarks'
+	panic("no results for {name}")
+end 'labelsOf'
+
+function checkComparison(batch ProbeBatch, stop Stop) throws Failure
+	try batch.stage(["late", "steady"], comparison: true)
+	let r = try measureBatch(batch.root.path, results: batch.results(), rounds: 2, stop: stop)
+	if not invalidPrograms(r).equals(["late"]) then throw fail("invalid: {invalidPrograms(r).joined(separator: ", ")}")
+	var all = ResultsArray.create(0)
+	all.push(r.clone())
+	let written = try reportOf(all)
+	for part in ["maxon printed [\"2\"], not the expected [\"1\"] (round 2)", "| {r.target} | 1.00 (1) | 1.00 (1) | steady / work 1.00 |"] 'parts'
+		if not written.contains(part) then throw fail("missing {part:q} in {written}")
+	end 'parts'
+	try batch.requireCopiesRemoved()
+	let copies = try batch.copiesRun()
+	var distinct = StringArray.create(0)
+	for copy in copies 'copies'
+		if not distinct.contains(copy) then distinct.push(copy.clone())
+	end 'copies'
+	#if os(Windows)
+		let wanted = copies.count()
+	#else
+		let wanted = 4 as Count
+	#endif
+	if copies.count() != 8 or distinct.count() != wanted then throw fail("{copies.count()} runs started {distinct.count()} files")
+end 'checkComparison'
+
+function checkFailedRuns(batch ProbeBatch, stop Stop) throws Failure
+	let programs = ["broken", "exit3", "huge", "silent", "steady", "tab", "after"]
+	try batch.stage(programs, comparison: false)
+	try writeText(batchExecutable(batch.root.path, impl: implMaxon, name: "broken"), text: "no program")
+	let r = try measureBatch(batch.root.path, results: batch.results(), rounds: 1, stop: stop)
+	let labels = ["[{didNotStartLabel}]", "[EXIT CODE 3]", "[{wrongOutputLabel}]", "[{noWorkTimeLabel}]", "[]", "[{printedTabLabel}]", "[]"]
+	for (i, name) in programs.enumerated() 'programs'
+		let label = try labels.get(i as Count) otherwise panic("no label")
+		if labelsOf(r, name: name) != label then throw fail("{name} was judged {labelsOf(r, name: name)}, not {label}")
+	end 'programs'
+	let read = try readResults(batch.results())
+	if read.metaValue("uname") == missing then throw fail("the results file has no header")
+	let broken = try readText(batch.results())
+	#if not os(Windows)
+		if not broken.contains("maxon-bench-run-") or not broken.contains("set TMPDIR") then throw fail("a start that failed names no copy: {broken}")
+	#endif
+	try batch.requireCopiesRemoved()
+end 'checkFailedRuns'
+
+function checkHungRun(batch ProbeBatch, stop Stop) throws Failure
+	try batch.stage(["hang", "steady"], comparison: false)
+	let r = try measureBatch(batch.root.path, results: batch.results(), rounds: 1, stop: stop, deadline: 700)
+	if labelsOf(r, name: "hang") != "[{timedOutLabel}]" then throw fail("a hung run was judged {labelsOf(r, name: "hang")}")
+	if labelsOf(r, name: "steady") != "[]" then throw fail("the run after a hung one was judged {labelsOf(r, name: "steady")}")
+	try batch.requireCopiesRemoved()
+end 'checkHungRun'
+
+// expectInterrupted requires that what was run ended with the signal that the probe sent.
+function requireTerminated(failure Failure) throws Failure
+	let terminated = match failure 'failure'
+		interrupted(signal) gives signal == Signal.terminate
+		failed gives false
+	end 'failure'
+	if not terminated then throw failure.clone()
+end 'requireTerminated'
+
+function checkInterrupted(batch ProbeBatch, stop Stop) throws Failure
+	try batch.stage(["interrupt", "steady"], comparison: false)
+	_ = try measureBatch(batch.root.path, results: batch.results(), rounds: 1, stop: stop) otherwise (error) 'stopped'
+		try requireTerminated(error)
+		try batch.requireCopiesRemoved()
+		if (try batch.copiesRun()).count() != 1 then throw fail("a run followed the signal")
+		if (try readText(batch.results())).contains("\tinterrupt\t1\t") then throw fail("the run that the signal ended was recorded")
+		return
+	end 'stopped'
+	throw fail("the batch went on past a signal")
+end 'checkInterrupted'
+
+function checkRelayed(batch ProbeBatch, stop Stop) throws Failure
+	try batch.stage(["relayed"], comparison: false)
+	let runner = batchExecutable(batch.root.path, impl: implMaxon, name: "relayed")
+	_ = try runRunner(runner, args: StringArray.create(0), stop: stop) otherwise (error) 'stopped'
+		try requireTerminated(error)
+		if (try readText(batch.root.join("heard.log").path)) != "heard" then throw fail("the runner was not passed the signal")
+		return
+	end 'stopped'
+	throw fail("the runner's end hid the signal")
+end 'checkRelayed'
+
+// ProbeCheck is what a test does with a batch of probes.
+enum ProbeCheck
+	comparison
+	failedRuns
+	hungRun
+	interrupted
+	relayed
+end 'ProbeCheck'
+
+function checkOf(check ProbeCheck, batch ProbeBatch, stop Stop) throws Failure
+	match check 'check'
+		comparison then try checkComparison(batch, stop: stop)
+		failedRuns then try checkFailedRuns(batch, stop: stop)
+		hungRun then try checkHungRun(batch, stop: stop)
+		interrupted then try checkInterrupted(batch, stop: stop)
+		relayed then try checkRelayed(batch, stop: stop)
+	end 'check'
+end 'checkOf'
+
+// withProbe runs a check on a batch of its own, which is removed afterwards.
+function withProbe(check ProbeCheck)
+	let stop = Stop.watching()
+	let batch = try ProbeBatch.build(stop) otherwise (error) 'unbuilt'
+		panic("{error.text()}")
+	end 'unbuilt'
+	try checkOf(check, batch: batch, stop: stop) otherwise (error) 'failed'
+		removeTree(batch.root.path)
+		panic("{error.text()}")
+	end 'failed'
+	removeTree(batch.root.path)
+	stop.end()
+end 'withProbe'
+
+test 'a batch is measured from its own copies, and a wrong later round of one implementation withholds its times'
+	withProbe(ProbeCheck.comparison)
+end 'a batch is measured from its own copies, and a wrong later round of one implementation withholds its times'
+
+test 'a run that fails is recorded with its reason, in a results file written as the batch goes on'
+	withProbe(ProbeCheck.failedRuns)
+end 'a run that fails is recorded with its reason, in a results file written as the batch goes on'
+
+test 'a hung run is ended at its deadline, recorded and followed by the rest of the batch'
+	withProbe(ProbeCheck.hungRun)
+end 'a hung run is ended at its deadline, recorded and followed by the rest of the batch'
+
+// Windows gives no process a signal of another, so there is none to send.
+test 'a signal ends the run it finds, removes its copies and ends the batch'
+	#if not os(Windows)
+		withProbe(ProbeCheck.interrupted)
+	#endif
+end 'a signal ends the run it finds, removes its copies and ends the batch'
+
+test 'a signal is passed on to the native runner, which is waited for'
+	#if not os(Windows)
+		withProbe(ProbeCheck.relayed)
+	#endif
+end 'a signal is passed on to the native runner, which is waited for'
+
+test 'a results file that cannot be written is refused before the first run'
+	let dir = try Directory.createTemporary("maxon-bench-refused-*") otherwise panic("no directory")
+	let stop = Stop.watching()
+	try writeText(dir.join(manifestName).path, text: "target\t{nativeTarget()}\ncompiler\tmaxon\nprogram\tloop\nexpect\tloop\t1\n") otherwise panic("no manifest")
+	_ = try measureBatch(dir.path, results: dir.path, rounds: 1, stop: stop) otherwise (error) 'refused'
+		if not error.text().contains("cannot write") then panic("refused as {error.text()}")
+		stop.end()
+		removeTree(dir.path)
+		return
+	end 'refused'
+	removeTree(dir.path)
+	panic("a directory took the results")
+end 'a results file that cannot be written is refused before the first run'

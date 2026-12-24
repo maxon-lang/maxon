@@ -1,5 +1,5 @@
 // The batch: the targets it is built for, the programs of tests/bench and their Go counterparts, and the build of both with
-// the manifest and the scripts that run them.
+// a manifest and a native runner.
 
 // Target is a system the benchmarks are built for, named as the compiler's --target is: <arch>-<os>.
 type Target
@@ -8,12 +8,9 @@ type Target
 	var goarch as String
 	// exeSuffix ends the name of an executable of the system.
 	var exeSuffix as String
-	// foreignHere is set where this repository's development machine does not run the target's hardware, and an emulator's
-	// timings say nothing about it.
-	var foreignHere as bool
 
-	static function make(name String, goos String, goarch String, exeSuffix String, foreignHere bool) returns Self
-		return Self{name: name.clone(), goos: goos.clone(), goarch: goarch.clone(), exeSuffix: exeSuffix.clone(), foreignHere: foreignHere}
+	static function make(name String, goos String, goarch String, exeSuffix String) returns Self
+		return Self{name: name.clone(), goos: goos.clone(), goarch: goarch.clone(), exeSuffix: exeSuffix.clone()}
 	end 'make'
 end 'Target'
 
@@ -21,10 +18,10 @@ typealias Targets = Array with Target
 
 function targets() returns Targets
 	var all = Targets.create(0)
-	all.push(Target.make("x64-windows", goos: "windows", goarch: "amd64", exeSuffix: ".exe", foreignHere: false))
-	all.push(Target.make("x64-linux", goos: "linux", goarch: "amd64", exeSuffix: "", foreignHere: false))
-	all.push(Target.make("arm64-linux", goos: "linux", goarch: "arm64", exeSuffix: "", foreignHere: true))
-	all.push(Target.make("arm64-macos", goos: "darwin", goarch: "arm64", exeSuffix: "", foreignHere: true))
+	all.push(Target.make("x64-windows", goos: "windows", goarch: "amd64", exeSuffix: ".exe"))
+	all.push(Target.make("x64-linux", goos: "linux", goarch: "amd64", exeSuffix: ""))
+	all.push(Target.make("arm64-linux", goos: "linux", goarch: "arm64", exeSuffix: ""))
+	all.push(Target.make("arm64-macos", goos: "darwin", goarch: "arm64", exeSuffix: ""))
 	return all
 end 'targets'
 
@@ -64,9 +61,8 @@ end 'Program'
 
 typealias Programs = Array with Program
 
-// findPrograms lists the benchmarks of the repository at root, by name, and fails on a program that has no Go counterpart,
-// so that a benchmark added to one language is never silently left out of the comparison.
-function findPrograms(root String) returns Programs throws Failure
+// findPrograms lists selected sources in name order. Only a comparison requires a Go counterpart.
+function findPrograms(root String, only String, maxonOnly bool) returns Programs throws Failure
 	let dir = FilePath.joinedSpelling(root, name: benchDir)
 	let dirPath = try pathOf(dir)
 	let listed = try Directory.list(dirPath) otherwise throw fail("open {dir}: cannot list it")
@@ -79,12 +75,15 @@ function findPrograms(root String) returns Programs throws Failure
 	names.sort()
 	var programs = Programs.create(0)
 	for name in names 'names'
+		if only != "" and name != only then continue 'names'
 		let source = "{benchDir}/{name}{sourceExtension}"
 		let goMain = FilePath.joinedSpelling(FilePath.joinedSpelling(FilePath.joinedSpelling(dir, name: goCounterparts), name: name), name: "main.go")
-		if not File.exists(try pathOf(goMain)) then throw fail("{source} has no Go counterpart: {goMain} does not exist")
+		if not maxonOnly and not File.exists(try pathOf(goMain)) then throw fail("{source} has no Go counterpart: {goMain} does not exist")
 		let expected = try readExpected(FilePath.joinedSpelling(root, name: source))
+		if maxonOnly and expected.count() == 0 then throw fail("{source} has no //> line giving its expected result")
 		programs.push(Program.make(name, source: source, goPackage: "./{name}", expected: expected))
 	end 'names'
+	if programs.count() == 0 then throw fail("no matching benchmark in {dir} for {only:q}")
 	return programs
 end 'findPrograms'
 
@@ -99,17 +98,9 @@ end 'readExpected'
 
 let manifestName = "manifest.txt"
 
-let runShellName = "run.sh"
+let runnerName = "run"
 
-let runPowerShellName = "run.ps1"
-
-// scriptsDir is where the scripts that run a batch are kept, relative to the repository: benchrun's own directory.
-let scriptsDir = "tools/benchrun"
-
-// freshCopyScript is what run.ps1 dot-sources from the batch to run a fresh copy of each program, shared with tools/bench.ps1.
-let freshCopyScript = "tools/freshcopy.ps1"
-
-let freshCopyName = "freshcopy.ps1"
+let runnerSource = "tools/benchrun"
 
 // BuildOptions say what a batch is made from and for.
 type BuildOptions
@@ -118,9 +109,11 @@ type BuildOptions
 	var compiler as String
 	var target as Target
 	var out as String
+	var maxonOnly as bool
+	var only as String
 
 	static function make(root String, compiler String, target Target, out String) returns Self
-		return Self{root: root.clone(), compiler: compiler.clone(), target: target.clone(), out: out.clone()}
+		return Self{root: root.clone(), compiler: compiler.clone(), target: target.clone(), out: out.clone(), maxonOnly: false, only: ""}
 	end 'make'
 end 'BuildOptions'
 
@@ -130,14 +123,15 @@ function goTool() returns String throws Failure
 	return "go"
 end 'goTool'
 
-// buildBatch compiles every benchmark with maxon and with Go for the target into out, with the manifest and the scripts
-// that run them.
-function buildBatch(o BuildOptions) throws Failure
-	let goCommand = try goTool()
-	let programs = try findPrograms(o.root)
+// buildBatch ships the same program that built the batch, compiled for its destination.
+function buildBatch(o BuildOptions, stop Stop) throws Failure
+	var goCommand = ""
+	if not o.maxonOnly then goCommand = try goTool()
+	let programs = try findPrograms(o.root, only: o.only, maxonOnly: o.maxonOnly)
 	let compiler = try absolute(o.compiler)
 	let out = try absolute(o.out)
 	for impl in impls() 'impls'
+		if o.maxonOnly and impl == implGo then continue 'impls'
 		try makeDirectories(FilePath.joinedSpelling(out, name: impl))
 	end 'impls'
 	let goModule = FilePath.joinedSpelling(FilePath.joinedSpelling(o.root, name: benchDir), name: goCounterparts)
@@ -154,38 +148,38 @@ function buildBatch(o BuildOptions) throws Failure
 		mx.push("build")
 		mx.push(p.source.clone())
 		mx.push("--hash-env")
+		if o.maxonOnly then mx.push("--no-debug-info")
 		mx.push("--target={o.target.name}")
 		mx.push("--output={FilePath.joinedSpelling(FilePath.joinedSpelling(out, name: implMaxon), name: exe)}")
-		try runCommand(o.root, env: EnvMap.create(), name: compiler, args: mx)
+		try runCommand(o.root, env: EnvMap.create(), name: compiler, args: mx, stop: stop)
+		if o.maxonOnly then continue 'programs'
 		var g = StringArray.create(0)
 		g.push("build")
 		g.push("-o")
 		g.push(FilePath.joinedSpelling(FilePath.joinedSpelling(out, name: implGo), name: exe))
 		g.push(p.goPackage.clone())
-		try runCommand(goModule, env: goEnv, name: goCommand, args: g)
+		try runCommand(goModule, env: goEnv, name: goCommand, args: g, stop: stop)
 	end 'programs'
+	let runner = FilePath.joinedSpelling(out, name: "{runnerName}{o.target.exeSuffix}")
+	try runCommand(o.root, env: EnvMap.create(), name: compiler, args: ["build", runnerSource.clone(), "--target={o.target.name}", "--no-debug-info", "--output={runner}"], stop: stop)
 	try writeManifest(FilePath.joinedSpelling(out, name: manifestName), o: o, goCommand: goCommand, compiler: compiler, programs: programs)
-	let scripts = FilePath.joinedSpelling(o.root, name: scriptsDir)
-	try copied(FilePath.joinedSpelling(scripts, name: runShellName), to: FilePath.joinedSpelling(out, name: runShellName), mode: FilePermission.executable)
-	try copied(FilePath.joinedSpelling(scripts, name: runPowerShellName), to: FilePath.joinedSpelling(out, name: runPowerShellName), mode: FilePermission.normal)
-	try copied(FilePath.joinedSpelling(o.root, name: freshCopyScript), to: FilePath.joinedSpelling(out, name: freshCopyName), mode: FilePermission.normal)
 end 'buildBatch'
 
-// copied copies the file at from over to whole (copyWhole), made with mode, as the batch's scripts are placed.
+// copied copies the file at from over to whole (copyWhole), made with mode, for a fresh run.
 function copied(from String, to String, mode FilePermission) throws Failure
 	let source = try pathOf(from)
 	let target = try pathOf(to)
 	try copyWhole(source, to: target, mode: mode, sweep: BesideSweep.byWriter) otherwise throw fail("cannot copy {from} to {to}")
 end 'copied'
 
-// writeManifest writes what run.sh and run.ps1 need to know about the batch: its target, its programs and each program's
+// writeManifest writes what the runner needs to know about the batch: its target, its programs and each program's
 // expected output, tab-separated, a line for each.
 function writeManifest(file String, o BuildOptions, goCommand String, compiler String, programs Programs) throws Failure
 	var lines = StringArray.create(0)
 	lines.push("target\t{o.target.name}")
 	var version = StringArray.create(0)
 	version.push("version")
-	lines.push("go\t{commandLine(o.root, name: goCommand, args: version)} GOOS={o.target.goos} GOARCH={o.target.goarch}")
+	if not o.maxonOnly then lines.push("go\t{commandLine(o.root, name: goCommand, args: version)} GOOS={o.target.goos} GOARCH={o.target.goarch}")
 	var rev = StringArray.create(0)
 	rev.push("rev-parse")
 	rev.push("--short")

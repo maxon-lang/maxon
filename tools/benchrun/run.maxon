@@ -11,52 +11,99 @@ type RunOptions
 	end 'make'
 end 'RunOptions'
 
-// runLocal builds the batch of a target into a temporary directory, runs it on this machine and writes the results file. A
-// target that is not this machine's is refused: timings under an emulator say nothing about the hardware, and none is used.
-function runLocal(o RunOptions) throws Failure
+enum BatchRoute
+	native
+	wsl
+	unavailable
+end 'BatchRoute'
+
+// Even when an emulator would run the image its timings cannot represent that target.
+function batchRoute(host String, target String) returns BatchRoute
+	if host == target then return BatchRoute.native
+	if host == "x64-windows" and target == "x64-linux" then return BatchRoute.wsl
+	return BatchRoute.unavailable
+end 'batchRoute'
+
+// runLocal builds a batch and has its runner measure it, and gives the runner's exit code.
+function runLocal(o RunOptions, stop Stop) returns ExitInt throws Failure
 	let t = o.build.target.name.clone()
-	if o.build.target.foreignHere then throw fail("{t} does not run on this machine, and no emulator is used, whose timings mean nothing: build the batch with `benchrun build --target={t} --out=<dir>`, run its run.sh on {t} hardware and give the results file to `benchrun report`")
-	let made = try Directory.createTemporary("maxon-bench-*") otherwise throw fail("cannot create a directory maxon-bench-* in the system's directory of temporary files")
+	let route = batchRoute(nativeTarget(), target: t)
+	if route == BatchRoute.unavailable then throw fail("{t} cannot run natively on {hostName()}. Build with `benchrun build --target={t} --out=<dir>` and run the batch on {t} hardware.")
+	let made = try Directory.createTemporary("maxon-bench-*") otherwise throw fail("cannot create a temporary benchmark directory")
 	let dir = made.path
 	var build = o.build.clone()
 	build.out = dir.clone()
-	try ranInBatch(build, rounds: o.rounds, results: o.results) otherwise (e) 'failed'
+	let code = try ranInBatch(build, route: route, rounds: o.rounds, results: o.results, stop: stop) otherwise (e) 'failed'
 		removeTree(dir)
 		throw e
 	end 'failed'
 	removeTree(dir)
+	return code
 end 'runLocal'
 
-function ranInBatch(build BuildOptions, rounds Count, results String) throws Failure
-	try buildBatch(build)
+function measureArguments(dir String, rounds Count, results String) returns StringArray
+	return ["measure", "--dir={dir}", "--rounds={rounds}", "--results={results}"]
+end 'measureArguments'
+
+function ranInBatch(build BuildOptions, route BatchRoute, rounds Count, results String, stop Stop) returns ExitInt throws Failure
+	try buildBatch(build, stop: stop)
+	let dir = try absolute(build.out)
 	let file = try absolute(results)
-	let goos = build.target.goos.clone()
-	#if os(Windows)
-		if goos == "windows" 'windows'
-			try runWindows(build.out, results: file, rounds: rounds)
-			return
-		end 'windows'
-		if goos == "linux" 'wsl'
-			try runInWSL(build.out, results: file, rounds: rounds)
-			return
-		end 'wsl'
-	#endif
-	#if os(Linux)
-		#if arch(x64)
-			if goos == "linux" and build.target.goarch == "amd64" 'native'
-				try runShellScript(build.out, results: file, rounds: rounds)
-				return
-			end 'native'
-		#endif
-		#if arch(arm64)
-			if goos == "linux" and build.target.goarch == "arm64" 'native'
-				try runShellScript(build.out, results: file, rounds: rounds)
-				return
-			end 'native'
-		#endif
-	#endif
-	throw fail("{build.target.name} cannot run on {hostName()}")
+	let runner = FilePath.joinedSpelling(dir, name: "{runnerName}{build.target.exeSuffix}")
+	return match route 'route'
+		native gives try runRunner(runner, args: measureArguments(dir, rounds: rounds, results: file), stop: stop)
+		wsl gives try runInWSL(runner, dir: dir, rounds: rounds, results: file, stop: stop)
+		unavailable gives panic("benchrun: built a local batch for a foreign machine")
+	end 'route'
 end 'ranInBatch'
+
+// runRunner runs the native runner, or the transport to it, and gives its exit code. It has no deadline of its own, since
+// each of its runs has one. A signal that asks benchrun to end is passed on to it, and it is waited for, so that it removes
+// what it made.
+function runRunner(name String, args StringArray, stop Stop, route Option with LauncherRoute = Option.none) returns ExitInt throws Failure
+	try stop.requireNone()
+	var child = try StreamingSubprocess.spawnTraceable(Executable.name(name.clone()), arguments: args.clone(), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise (e) 'unstarted'
+		throw fail("cannot run {name}: {e.displayReason()}{temporaryHint()}")
+	end 'unstarted'
+	try child.setLauncherRoute(route) otherwise (e) 'unrouted'
+		_ = child.endTree()
+		child.release()
+		throw fail("{name}: {e.displayReason()}")
+	end 'unrouted'
+	stop.relayTo(try child.processId() otherwise panic("benchrun: a child that runs has no process id"))
+	let code = try child.wait() otherwise (e) 'unwaited'
+		stop.relayOver()
+		_ = child.endTree()
+		child.release()
+		throw fail("{name}: {e.displayReason()}")
+	end 'unwaited'
+	stop.relayOver()
+	child.release()
+	try stop.requireNone()
+	return code
+end 'runRunner'
+
+function runInWSL(runner String, dir String, rounds Count, results String, stop Stop) returns ExitInt throws Failure
+	let launch = try wslBatch(runner, dir: dir, rounds: rounds, results: results)
+	return try runRunner(Wsl.executable().displayName(), args: launch.arguments, stop: stop, route: Option.some(launch.route.clone()))
+end 'runInWSL'
+
+function wslBatch(runner String, dir String, rounds Count, results String) returns WslRun throws Failure
+	let mounted = try Wsl.path(dir) otherwise throw fail("WSL needs a temporary directory on a drive: {dir}")
+	let output = try Wsl.path(results) otherwise throw fail("WSL needs a results file on a drive: {results}")
+	let args = measureArguments(mounted, rounds: rounds, results: output)
+	// The batch runner serves its own launcher. A unique directory name identifies this run to the deadline route.
+	let token = try baseName(dir)
+	return try Wsl.maxonRun(runner, launcher: runner, arguments: args, token: token, ends: WslLauncherEnds.atHangup) otherwise throw fail("WSL cannot launch {runner}")
+end 'wslBatch'
+
+function nativeTarget() returns String
+	let host = hostName()
+	for t in targets() 'targets'
+		if "{t.goos}/{t.goarch}" == host then return t.name.clone()
+	end 'targets'
+	panic("benchrun: no target for {host}")
+end 'nativeTarget'
 
 // hostName is this system as Go names it, GOOS/GOARCH.
 function hostName() returns String
@@ -78,62 +125,3 @@ function hostName() returns String
 		panic("benchrun: the runner runs on no Wasi system")
 	#endif
 end 'hostName'
-
-function runWindows(dir String, results String, rounds Count) throws Failure
-	var shell = "pwsh"
-	if not onPath(shell) then shell = "powershell"
-	var args = StringArray.create(0)
-	for arg in ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", FilePath.joinedSpelling(dir, name: runPowerShellName), "-Rounds", "{rounds}", "-Results", results.clone()] 'args'
-		args.push(arg.clone())
-	end 'args'
-	try streamCommand(EnvMap.create(), name: shell, args: args)
-end 'runWindows'
-
-function runShellScript(dir String, results String, rounds Count) throws Failure
-	var env = EnvMap.create()
-	env.upsert("BENCH_ROUNDS", value: "{rounds}")
-	env.upsert("BENCH_RESULTS", value: results.clone())
-	var args = StringArray.create(0)
-	args.push(FilePath.joinedSpelling(dir, name: runShellName))
-	try streamCommand(env, name: "sh", args: args)
-end 'runShellScript'
-
-// wslOutput runs a command in WSL's default distribution and gives what it printed.
-function wslOutput(args StringArray) returns String throws Failure
-	return try outputOf(Wsl.executable().displayName(), args: wslArguments(args))
-end 'wslOutput'
-
-// wslArguments are the arguments of wsl.exe that run a command, a program of the distribution's own and its arguments
-// (Wsl.distributionProgram), with no launcher: no program benchrun starts in WSL is a Maxon program. The batch's run.sh starts
-// each benchmark and waits for it, and its results come back as a file, never as the tail of a stream.
-function wslArguments(command StringArray) returns StringArray
-	var arguments = StringArray.create(0)
-	for i in 1 upto command.count() 'arguments'
-		arguments.push(command.get(i).clone())
-	end 'arguments'
-	let program = try command.get(0) otherwise panic("a command of WSL names no program")
-	return Wsl.distributionProgram(program, arguments: arguments)
-end 'wslArguments'
-
-// copyScript copies the batch at $1 to a new directory of the distribution's /tmp and prints its name.
-let copyScript = "d=$(mktemp -d /tmp/maxon-bench.XXXXXX) && cp -r \"$1/.\" \"$d\" && chmod -R u+x \"$d/maxon\" \"$d/go\" && echo \"$d\""
-
-// runInWSL runs the batch from a copy in the distribution's own /tmp, so that neither the start of WSL nor its view of the
-// Windows drives is timed, and brings the results file back.
-function runInWSL(dir String, results String, rounds Count) throws Failure
-	let from = try wslOutput(["wslpath", "-a", FilePath.toSlash(dir)])
-	let copied = try wslOutput(["sh", "-c", copyScript, "sh", from.clone()])
-	try ranInWSL(copied, results: results, rounds: rounds) otherwise (e) 'failed'
-		_ = try wslOutput(["rm", "-rf", copied.clone()]) otherwise ""
-		throw e
-	end 'failed'
-	_ = try wslOutput(["rm", "-rf", copied.clone()]) otherwise ""
-end 'runInWSL'
-
-function ranInWSL(copied String, results String, rounds Count) throws Failure
-	let remoteResults = "{copied}/results.txt"
-	let args = wslArguments(["env", "BENCH_ROUNDS={rounds}", "BENCH_RESULTS={remoteResults}", "sh", "{copied}/{runShellName}"])
-	try streamCommand(EnvMap.create(), name: Wsl.executable().displayName(), args: args)
-	let text = try wslOutput(["cat", remoteResults.clone()])
-	try writeText(results, text: "{text}\n")
-end 'ranInWSL'

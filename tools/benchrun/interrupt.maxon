@@ -1,0 +1,142 @@
+// How a signal that asks benchrun to end reaches what it runs. Each run holds the RunEnd, so the signal ends the program that
+// benchrun started, and benchrun goes on to remove what it made. The native runner is passed the signal instead, so that it
+// removes what it made itself, and it is waited for.
+
+// stoppingSignals ask benchrun to end. A hangup is not one: a watch takes a signal that the program was started ignoring, as
+// under nohup, and a program cannot ask whether it was.
+let stoppingSignals = [Signal.interrupt, Signal.terminate]
+
+let signalExitBase = 128 as Count
+
+// Relay is the program that a signal is passed on to, where there is one.
+union Relay
+	nobody
+	runner(program ProcessHandle)
+end 'Relay'
+
+// Interrupts hears the signals that ask benchrun to end: it keeps the first, and passes them on to the runner while there
+// is one. It holds the watch that ends the RunEnd too, whose message the runtime posts to the RunEnd itself.
+service Interrupts implements Ends
+	var heard as InterruptWatch
+	var ending as InterruptWatch
+	var first as Option with Signal
+	var relay as Relay
+
+	static function create(consumes heard InterruptWatch, consumes ending InterruptWatch) returns Self
+		var state = Self{heard: heard, ending: ending, first: Option.none, relay: Relay.nobody}
+		state.heard.rearm(self.handle.post(Interrupts.Message.signalled))
+		return state
+	end 'create'
+
+	// came is the first signal that came, one that the watch has not posted yet among them.
+	export function came(mutates self) returns Option with Signal
+		self.gather()
+		return self.first.clone()
+	end 'came'
+
+	// relayTo passes what comes from now on, and what has come, to the program of an id that its starter has not waited for yet.
+	export function relayTo(mutates self, pid Pid) returns bool
+		self.gather()
+		let program = try Process.open(pid) otherwise panic("benchrun: a child that has not been waited for cannot be opened")
+		letGo(exchange(self.relay, value: Relay.runner(program)))
+		match self.first 'came'
+			some(signal) then self.passOn(signal)
+			none then break
+		end 'came'
+		return true
+	end 'relayTo'
+
+	export function relayOver(mutates self) returns bool
+		letGo(exchange(self.relay, value: Relay.nobody))
+		return true
+	end 'relayOver'
+
+	export function signalled(mutates self)
+		self.gather()
+		self.heard.rearm(self.handle.post(Interrupts.Message.signalled))
+	end 'signalled'
+
+	function gather(mutates self)
+		for signal in self.heard.take() 'each'
+			if not self.first.isSome() then self.first = Option.some(signal)
+			self.passOn(signal)
+		end 'each'
+	end 'gather'
+
+	// The console of Windows gives the runner its signals itself, and one that the runner cannot be given changes nothing: it
+	// is waited for.
+	function passOn(signal Signal)
+		match relay 'relay'
+			runner(program) then try program.signal(signal) otherwise ignore
+			nobody then return
+		end 'relay'
+	end 'passOn'
+
+	// finish drops a signal that came and was not taken: the command's work is over by then, so there is nothing left to end.
+	function finish(consumes self)
+		var listening = self.heard
+		_ = listening.cancel()
+		var watching = self.ending
+		_ = watching.cancel()
+		letGo(self.relay)
+	end 'finish'
+end 'Interrupts'
+
+function letGo(consumes relay Relay)
+	match consumes relay 'relay'
+		runner(program) then program.close()
+		nobody then return
+	end 'relay'
+end 'letGo'
+
+// Stop is the watch of the signals that ask benchrun to end, for a command that makes what it has to remove. A signal that
+// comes does nothing by itself: what runs is ended, and requireNone ends the command.
+type Stop
+	var runs as RunEnd.owner
+	var interrupts as Interrupts.owner
+
+	static function watching() returns Self
+		let runs = spawn RunEnd.create()
+		let ending = try InterruptWatch.notify(stoppingSignals, message: RunEnd.cancelOf(runs.handle)) otherwise panic("benchrun: every system gives a program an interrupt and a terminate")
+		let heard = try InterruptWatch.watch(stoppingSignals) otherwise panic("benchrun: every system gives a program an interrupt and a terminate")
+		let interrupts = spawn Interrupts.create(heard, ending: ending)
+		return Self{runs: runs, interrupts: interrupts}
+	end 'watching'
+
+	// runEnd is what every run that a signal is to end holds.
+	function runEnd() returns RunEnd.handle
+		return runs.handle
+	end 'runEnd'
+
+	// end gives the signals back their own actions.
+	function end(destructs self)
+		interrupts.stop()
+		runs.stop()
+	end 'end'
+
+	function relayTo(pid Pid)
+		_ = try await interrupts.relayTo(pid) otherwise panic("benchrun: the watch of the signals has ended")
+	end 'relayTo'
+
+	function relayOver()
+		_ = try await interrupts.relayOver() otherwise panic("benchrun: the watch of the signals has ended")
+	end 'relayOver'
+
+	function requireNone() throws Failure
+		let came = try await interrupts.came() otherwise panic("benchrun: the watch of the signals has ended")
+		match came 'came'
+			some(signal) then throw Failure.interrupted(signal)
+			none then return
+		end 'came'
+	end 'requireNone'
+end 'Stop'
+
+// interruptedExit is the exit code of a command that the signal ended: a shell's for it, where the system numbers it.
+function interruptedExit(signal Signal) returns ExitCode
+	return match signal.number() 'number'
+		value(number) gives try (signalExitBase + (number as Count)) as ExitCode otherwise panic("benchrun: a signal's number past an exit code")
+		unsupported or
+		denied or
+		ended gives exitError
+	end 'number'
+end 'interruptedExit'

@@ -1,0 +1,278 @@
+// A batch can travel to a machine with neither the repository nor a compiler. Only its manifest and the executables
+// beside it supply the measurements.
+type Manifest
+	var programs as Benchmarks
+	var header as StringArray
+	var comparison as bool
+
+	static function parse(text String, host String) returns Self throws Failure
+		var names = StringArray.create(0)
+		var meta = StringArray.create(0)
+		var header = StringArray.create(0)
+		var programs = Benchmarks.create(0)
+		for line in text.lines() 'rows'
+			if line == "" then continue 'rows'
+			let parts = line.split("\t")
+			if parts.count() < 2 then throw fail("invalid manifest row {line:q}")
+			let kind = parts.get(0)
+			let value = parts.get(1)
+			if kind == "expect" 'expect'
+				if parts.count() != 3 then throw fail("invalid expectation {line:q}")
+				for i in 0 upto programs.count() 'lookup'
+					if programs.get(i).name != value then continue 'lookup'
+					programs.get(i).expected.push(parts.get(2).clone())
+					header.push(line.clone())
+					continue 'rows'
+				end 'lookup'
+				throw fail("no benchmark named {value:q} in the manifest")
+			end 'expect'
+			if parts.count() != 2 or value.isEmpty() then throw fail("invalid manifest row {line:q}")
+			if kind == "program" 'program'
+				if not safeProgramName(value) then throw fail("invalid program name {value:q}")
+				if names.contains(value) then throw fail("duplicate program {value:q}")
+				names.push(value.clone())
+				programs.push(Benchmark.named(value))
+				continue 'rows'
+			end 'program'
+			if kind != "target" and kind != "compiler" and kind != "go" then throw fail("unknown manifest entry {kind:q}")
+			if meta.contains(kind) then throw fail("duplicate {kind} entry in manifest")
+			if kind == "target" and value != host then throw fail("this batch needs {value} hardware, this machine runs {host}")
+			meta.push(kind.clone())
+			header.push("meta\t{line}")
+		end 'rows'
+		if not meta.contains("target") or not meta.contains("compiler") then throw fail("manifest needs a target and compiler")
+		if programs.count() == 0 then throw fail("no programs in manifest")
+		for p in programs 'programs'
+			if p.expected.count() == 0 then throw fail("no expected output for {p.name}")
+		end 'programs'
+		return Manifest{programs: programs, header: header, comparison: meta.contains("go")}
+	end 'parse'
+
+	function order(round Count) returns StringArray
+		if not comparison then return [implMaxon.clone()]
+		if round mod 2 == 0 then return [implGo.clone(), implMaxon.clone()]
+		return impls()
+	end 'order'
+end 'Manifest'
+
+// The manifest names files directly under the implementation directory on every host, including Windows.
+function safeProgramName(name String) returns bool
+	if name.isEmpty() then return false
+	for b in name.toByteArray() 'bytes'
+		if b >= 48 and b <= 57 or b >= 65 and b <= 90 or b >= 97 and b <= 122 then continue 'bytes'
+		if b != dashByte and b != 95 then return false
+	end 'bytes'
+	return true
+end 'safeProgramName'
+
+// colonField is the value of the first `key: value` line of text whose key is one of keys and whose value says something.
+function colonField(text String, keys StringArray) returns Option with String
+	for line in text.lines() 'lines'
+		let at = indexOfByte(line, byte: colonByte)
+		if at >= line.byteLength() then continue 'lines'
+		let key = line.sliceBytes(0, endPos: at).trim().clone()
+		if not keys.contains(key) then continue 'lines'
+		let value = line.sliceBytes(at + 1, endPos: line.byteLength()).trim().clone()
+		if value == "" or value == missing then continue 'lines'
+		return Option.some(value)
+	end 'lines'
+	return Option.none
+end 'colonField'
+
+let colonByte = 58 as Byte
+
+// cpuinfoKeys name the processor in /proc/cpuinfo, which on most arm64 machines names none; lscpuKey names it in what
+// lscpu lists.
+let cpuinfoKeys = ["model name", "Model", "Hardware"]
+
+let lscpuKey = ["Model name"]
+
+// lscpuName is the processor as lscpu names it, in the words of the C locale, where there is an lscpu that knows it.
+function lscpuName() returns String
+	var cLocale = EnvMap.create()
+	cLocale.upsert("LC_ALL", value: "C")
+	let listed = try outputOf("lscpu", args: StringArray.create(0), env: cLocale) otherwise ""
+	return match colonField(listed, keys: lscpuKey) 'name'
+		some(name) gives name.clone()
+		none gives missing.clone()
+	end 'name'
+end 'lscpuName'
+
+function cpuName() returns String
+	#if os(Windows)
+		let key = "HKLM\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"
+		let output = try outputOf("reg.exe", args: ["query", key.clone(), "/v", "ProcessorNameString"]) otherwise ""
+		for line in output.lines() 'values'
+			let parts = line.split("REG_SZ")
+			if parts.count() == 2 then return parts.get(1).trim().clone()
+		end 'values'
+		return try Process.environmentVariable("PROCESSOR_IDENTIFIER") otherwise missing.clone()
+	#endif
+	#if os(Linux)
+		let info = try readText("/proc/cpuinfo") otherwise ""
+		return match colonField(info, keys: cpuinfoKeys) 'name'
+			some(name) gives name.clone()
+			none gives lscpuName()
+		end 'name'
+	#endif
+	#if os(macOS)
+		return try outputOf("/usr/sbin/sysctl", args: ["-n", "machdep.cpu.brand_string"]) otherwise missing.clone()
+	#endif
+	#if os(Wasi)
+		return missing.clone()
+	#endif
+end 'cpuName'
+
+function measurementHeader(rounds Count) returns StringArray
+	var lines = StringArray.create(0)
+	#if os(Windows)
+		let computer = try Process.hostname() otherwise missing.clone()
+		let system = "{hostName()} {computer}"
+	#else
+		let system = try outputOf("uname", args: ["-a"]) otherwise hostName()
+	#endif
+	lines.push("meta\tuname\t{oneField(system)}")
+	lines.push("meta\tcpu\t{oneField(cpuName())}")
+	lines.push("meta\tcores\t{Scheduler.processorCount()}")
+	lines.push("meta\trounds\t{rounds}")
+	lines.push("meta\tdate\t{WallClock.rfc3339Millis(WallClock.nowUnixNanos())}")
+	lines.push("meta\tpeak-memory\trecorded as the process's peak resident set where available")
+	return lines
+end 'measurementHeader'
+
+let phaseSeparator = " ns "
+
+// phaseNanos is the time of a phase line's value: a number that the report reads, and no negative one.
+function phaseNanos(text String) returns Option with FullRangeInt
+	return match parseValue(text) 'number'
+		some(nanos) gives Option.some(nanos) if nanos >= 0 else Option.none
+		none gives Option.none
+	end 'number'
+end 'phaseNanos'
+
+// recordMeasurement adds the lines of one run: its figures, its answer on the first round, and why it gives no times.
+function recordMeasurement(mutates lines StringArray, p Benchmark, impl String, round Count, run ChildRun) throws Failure
+	let row = "{impl}\t{p.name}\t{round}"
+	match run 'run'
+		finished(child) then try recordFigures(lines, p: p, impl: impl, round: round, child: child)
+		failed(fault) then lines.push(failureLine(row, fault: fault))
+	end 'run'
+end 'recordMeasurement'
+
+function failureLine(row String, fault Fault) returns String
+	return "fail\t{row}\t{oneField(fault.label)}\t{oneField(fault.detail)}"
+end 'failureLine'
+
+function recordFigures(mutates lines StringArray, p Benchmark, impl String, round Count, child ChildMeasurement) throws Failure
+	let row = "{impl}\t{p.name}\t{round}"
+	lines.push("exit\t{row}\t{child.code()}")
+	lines.push("wall\t{row}\t{child.wall}")
+	let rss = match child.rss 'usage'
+		some(kb) gives "{kb}"
+		none gives missing.clone()
+	end 'usage'
+	lines.push("rss\t{row}\t{rss}")
+	var result = StringArray.create(0)
+	var work = 0 as Count
+	var tabbed = Option.none as Option with String
+	for line in child.stdout.lines() 'output'
+		if line.isEmpty() then continue 'output'
+		if line.contains("\t") 'tab'
+			tabbed = Option.some(line.clone())
+			continue 'output'
+		end 'tab'
+		let split = line.split(phaseSeparator)
+		if split.count() == 2 and not split.get(0).isEmpty() and phaseNanos(split.get(1)).isSome() 'time'
+			let phase = split.get(0)
+			if phase == workPhase then work = try work + 1 otherwise throw fail("{p.name} printed too many `{workPhase}` times")
+			lines.push("phase\t{row}\t{phase}\t{split.get(1)}")
+		end 'time' else 'answer'
+			if round == 1 then lines.push("result\t{impl}\t{p.name}\t{line}")
+			result.push(line.clone())
+		end 'answer'
+	end 'output'
+	// Only the first round's answer is carried, so every round is judged here.
+	match runFault(child, result: result, expected: p.expected, work: work, tabbed: tabbed) 'judged'
+		some(fault) then lines.push(failureLine(row, fault: fault))
+		none then return
+	end 'judged'
+end 'recordFigures'
+
+// runFault is what is wrong with a run that finished. Only the first cause is told, since the rest follows from it.
+function runFault(child ChildMeasurement, result StringArray, expected StringArray, work Count, tabbed Option with String) returns Option with Fault
+	if not child.status.isSuccess() then return Option.some(endingFault(child.status))
+	match tabbed 'tab'
+		some(line) then return Option.some(Fault.of(printedTabLabel, detail: "printed a tab in {Strconv.quote(shortened(line))}"))
+		none then break
+	end 'tab'
+	if not result.equals(expected) then return Option.some(outputFault(result, expected: expected))
+	if work == 0 then return Option.some(noWorkTimeFault())
+	if work > 1 then return Option.some(Fault.of(repeatedWorkTimeLabel, detail: "printed more than one `{workPhase}` time"))
+	return Option.none
+end 'runFault'
+
+function batchExecutable(dir String, impl String, name String) returns String
+	return FilePath.joinedSpelling(FilePath.joinedSpelling(dir, name: impl), name: "{name}{executableSuffix()}")
+end 'batchExecutable'
+
+// imageSize is what the results file says an executable's size is: the whole file's in a comparison, where Go's holds its
+// runtime and symbols too, and else the code's.
+function imageSize(exe String, comparison bool) returns Count throws Failure
+	if not comparison then return try codeSize(exe)
+	let image = try pathOf(exe)
+	let info = try File.info(image) otherwise throw fail("cannot read {exe}")
+	return info.size as Count
+end 'imageSize'
+
+// sizeLine is the size line of an executable. One whose size cannot be read is measured on: its runs say what is wrong with it.
+function sizeLine(exe String, impl String, name String, comparison bool) returns String
+	let size = try imageSize(exe, comparison: comparison) otherwise (error) 'unread'
+		printError("benchrun: no size for {exe}: {error.text()}\n")
+		return "size\t{impl}\t{name}\t{missing}"
+	end 'unread'
+	return "size\t{impl}\t{name}\t{size}"
+end 'sizeLine'
+
+// measureRuns runs every round of the batch in dir, and adds each run to the results file once it is over.
+function measureRuns(dir String, batch Manifest, rounds Count, stop Stop, deadline WaitDeadlineMs, mutates images RunImages, mutates out ResultsFile) throws Failure
+	for round in 1 to rounds 'rounds'
+		let order = batch.order(round)
+		for p in batch.programs 'programs'
+			printError("round {round}/{rounds}: {p.name}\n")
+			for impl in order 'implementations'
+				try stop.requireNone()
+				let run = try measureChild(batchExecutable(dir, impl: impl, name: p.name), images: images, stop: stop, deadline: deadline)
+				var lines = StringArray.create(0)
+				try recordMeasurement(lines, p: p, impl: impl, round: round, run: run)
+				try out.append(lines)
+			end 'implementations'
+		end 'programs'
+	end 'rounds'
+end 'measureRuns'
+
+// measureBatch measures the batch in dir into the results file (by default out/bench-<target>.txt two directories up from
+// the batch) and gives what the file holds. deadline is how long each run may take.
+function measureBatch(dir String, results String, rounds Count, stop Stop, deadline WaitDeadlineMs = childRunDeadlineMs) returns Results throws Failure
+	if rounds == 0 then throw fail("the number of rounds must be positive")
+	let host = nativeTarget()
+	let manifest = try readText(FilePath.joinedSpelling(dir, name: manifestName))
+	let batch = try Manifest.parse(manifest, host: host)
+	let file = FilePath.joinedSpelling(dir, name: "../../out/bench-{host}.txt") if results == "" else results.clone()
+	var out = try ResultsFile.create(file)
+	var lines = measurementHeader(rounds)
+	lines.append(batch.header.clone())
+	for impl in batch.order(1) 'sizes'
+		for p in batch.programs 'programs'
+			lines.push(sizeLine(batchExecutable(dir, impl: impl, name: p.name), impl: impl, name: p.name, comparison: batch.comparison))
+		end 'programs'
+	end 'sizes'
+	try out.append(lines)
+	var images = RunImages.none()
+	try measureRuns(dir, batch: batch, rounds: rounds, stop: stop, deadline: deadline, images: images, out: out) otherwise (error) 'stopped'
+		images.removeAll()
+		throw error
+	end 'stopped'
+	images.removeAll()
+	printError("results: {file}\n")
+	return try resultsOf(file, lines: out.lines)
+end 'measureBatch'

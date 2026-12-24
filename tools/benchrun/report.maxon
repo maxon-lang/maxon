@@ -74,13 +74,20 @@ typealias Comparisons = Array with Comparison
 
 typealias Ratios = Array with FullRangeFloat
 
+// validMillis is the best time of a phase of one implementation of a benchmark, unmeasured where its runs are not valid.
+function validMillis(b Benchmark, at Count, phase String, rounds Count) returns Millis
+	let m = b.measure(at)
+	if faults(m, expected: b.expected, rounds: rounds).count() > 0 then return Millis.unmeasured()
+	return bestMillis(m, phase: phase)
+end 'validMillis'
+
 // comparisons lists the phases that both implementations measured, benchmark by benchmark, the whole run last.
 function comparisons(r Results) returns Comparisons
 	var all = Comparisons.create(0)
 	for b in r.benchmarks 'benchmarks'
 		for phase in phaseOrder(b) 'phases'
-			let mx = bestMillis(b.measure(maxonAt), phase: phase)
-			let g = bestMillis(b.measure(goAt), phase: phase)
+			let mx = validMillis(b, at: maxonAt, phase: phase, rounds: r.rounds)
+			let g = validMillis(b, at: goAt, phase: phase, rounds: r.rounds)
 			if mx.ok and g.ok and g.value > 0.0 and mx.value > 0.0 then all.push(Comparison.make(b.name, phase: phase, maxon: mx.value, goTime: g.value))
 		end 'phases'
 	end 'benchmarks'
@@ -122,8 +129,24 @@ function formatRatio(mx Millis, g Millis) returns String
 	return "{mx.value / g.value:.2}"
 end 'formatRatio'
 
-// report is the Markdown report of the results of several targets, side by side.
-function report(all ResultsArray) returns String
+// reportOf is the Markdown report of some results files: of maxon alone, or of its comparison with Go, as the files are.
+function reportOf(all ResultsArray) returns String throws Failure
+	var alone = StringArray.create(0)
+	for r in all 'results'
+		if r.implementations().count() == 1 then alone.push(r.file.clone())
+	end 'results'
+	if alone.count() == 0 then return comparisonReport(all)
+	if alone.count() < all.count() then throw fail("one report cannot hold results of maxon alone and of its comparison with Go: {alone.joined(separator: ", ")} of maxon alone")
+	if all.count() == 1 then return soloReport(all.get(0))
+	var w = StringArray.create(0)
+	for r in all 'tables'
+		w.push("## {r.target}\n\n{soloReport(r)}\n")
+	end 'tables'
+	return w.joined()
+end 'reportOf'
+
+// comparisonReport is the report of the comparisons of several targets, side by side.
+function comparisonReport(all ResultsArray) returns String
 	var w = StringArray.create(0)
 	w.push("# maxon against Go\n\n{ratioNote}\n\n")
 	writeSystems(w, all: all)
@@ -133,7 +156,7 @@ function report(all ResultsArray) returns String
 	end 'names'
 	writeFootprint(w, all: all)
 	return w.joined()
-end 'report'
+end 'comparisonReport'
 
 function benchmarkNames(all ResultsArray) returns StringArray
 	var names = StringArray.create(0)
@@ -222,8 +245,8 @@ function writeBenchmark(mutates w StringArray, all ResultsArray, name String)
 			var g = Millis.unmeasured()
 			for b in r.benchmarks 'benchmarks'
 				if b.name != name then continue 'benchmarks'
-				mx = bestMillis(b.measure(maxonAt), phase: p)
-				g = bestMillis(b.measure(goAt), phase: p)
+				mx = validMillis(b, at: maxonAt, phase: p, rounds: r.rounds)
+				g = validMillis(b, at: goAt, phase: p, rounds: r.rounds)
 			end 'benchmarks'
 			w.push(" {formatMillis(mx)} | {formatMillis(g)} | {formatRatio(mx, g: g)} |")
 		end 'cells'
@@ -233,7 +256,7 @@ function writeBenchmark(mutates w StringArray, all ResultsArray, name String)
 	for r in all 'problems'
 		for b in r.benchmarks 'benchmarks'
 			if b.name != name then continue 'benchmarks'
-			for problem in problems(b) 'each'
+			for problem in problems(b, rounds: r.rounds, implementations: r.implementations()) 'each'
 				w.push("- {r.target}: {problem}\n")
 			end 'each'
 		end 'benchmarks'
@@ -258,26 +281,6 @@ function numberList(values Values) returns String
 	end 'values'
 	return "[{texts.joined(separator: " ")}]"
 end 'numberList'
-
-// problems lists what is wrong with the runs of a benchmark: a run that failed, or one that printed other than the expected
-// result, which makes its times meaningless.
-function problems(b Benchmark) returns StringArray
-	var found = StringArray.create(0)
-	for (i, m) in b.measures.enumerated() 'measures'
-		let impl = implName(i as Count)
-		if m.exits.count() == 0 'notRun'
-			found.push("{impl} did not run")
-			continue 'measures'
-		end 'notRun'
-		var failed = false
-		for code in m.exits 'exits'
-			if code != 0 then failed = true
-		end 'exits'
-		if failed then found.push("{impl} exited with a failure (exit codes {numberList(m.exits)})")
-		if b.expected.count() > 0 and not m.result.equals(b.expected) then found.push("{impl} printed {quotedList(m.result)}, not the expected {quotedList(b.expected)}")
-	end 'measures'
-	return found
-end 'problems'
 
 function writeFootprint(mutates w StringArray, all ResultsArray)
 	w.push("## Peak memory and executable size\n\nPeak memory is the largest resident set of the runs, in MiB; size is the file's, in KiB.\n\n| program |")

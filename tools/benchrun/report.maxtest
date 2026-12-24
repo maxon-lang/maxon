@@ -1,0 +1,52 @@
+function resultsFixture(file String, lines StringArray) returns Results
+	var all = StringArray.create(0)
+	all.push("meta\ttarget\tx64-linux")
+	all.push("meta\trounds\t1")
+	all.append(lines.clone())
+	return try resultsOf(file, lines: all) otherwise panic("invalid results fixture")
+end 'resultsFixture'
+
+// ran is the lines of one valid round of an implementation of a benchmark whose work took nanos.
+function ran(impl String, name String, nanos Count) returns StringArray
+	return ["result\t{impl}\t{name}\t1", "exit\t{impl}\t{name}\t1\t0", "wall\t{impl}\t{name}\t1\t9000000", "phase\t{impl}\t{name}\t1\twork\t{nanos}"]
+end 'ran'
+
+function comparedFixture() returns Results
+	var lines = StringArray.create(0)
+	lines.push("meta\tgo\tgo1.27")
+	for name in ["bad", "good"] 'names'
+		lines.push("expect\t{name}\t1")
+		lines.append(ran(implMaxon, name: name, nanos: 2000000))
+		lines.append(ran(implGo, name: name, nanos: 4000000))
+	end 'names'
+	lines.push("fail\tmaxon\tbad\t1\tWRONG OUTPUT\tprinted other")
+	return resultsFixture("compared", lines: lines)
+end 'comparedFixture'
+
+test 'an invalid implementation has no time, counts in no mean and is listed under its table'
+	var all = ResultsArray.create(0)
+	all.push(comparedFixture())
+	let written = try reportOf(all) otherwise panic("comparison refused")
+	for part in ["| x64-linux | 0.50 (1) | 0.50 (1) | good / work 0.50 |", "| work | - | 4.00 | - |", "| work | 2.00 | 4.00 | 0.50 |", "- x64-linux: maxon printed other (round 1)"] 'parts'
+		if not written.contains(part) then panic("missing {part:q} in {written}")
+	end 'parts'
+	if not invalidPrograms(comparedFixture()).equals(["bad"]) then panic("wrong invalid programs")
+end 'an invalid implementation has no time, counts in no mean and is listed under its table'
+
+test 'a results file of maxon alone is reported as its table, and not beside a comparison'
+	var lines = StringArray.create(0)
+	lines.push("expect\tloop\t1")
+	lines.push("size\tmaxon\tloop\t1234")
+	lines.append(ran(implMaxon, name: "loop", nanos: 2000000))
+	var all = ResultsArray.create(0)
+	all.push(resultsFixture("alone", lines: lines))
+	let written = try reportOf(all) otherwise panic("Maxon-only results refused")
+	if not written.startsWith("| Program | Text bytes |") or not written.contains("| loop | 1234 | 2.0 (+0.0) | 9.0 (+0.0) |") then panic("unexpected report {written}")
+	if written.contains("did not run") then panic("asked Go of a Maxon-only file in {written}")
+	all.push(comparedFixture())
+	let mixed = try reportOf(all) otherwise (error) 'refused'
+		if not error.text().contains("alone") then panic("refused as {error.text()}")
+		return
+	end 'refused'
+	panic("mixed results reported as {mixed}")
+end 'a results file of maxon alone is reported as its table, and not beside a comparison'

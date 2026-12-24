@@ -1,0 +1,129 @@
+// Whether the runs of a benchmark give times that may be shown and counted.
+
+// The labels that name a fault in a table's cell.
+let wrongOutputLabel = "WRONG OUTPUT"
+
+let noWorkTimeLabel = "NO WORK TIME"
+
+let repeatedWorkTimeLabel = "REPEATED WORK TIME"
+
+let printedTabLabel = "PRINTED A TAB"
+
+let timedOutLabel = "TIMED OUT"
+
+let didNotStartLabel = "DID NOT START"
+
+let runFailedLabel = "RUN FAILED"
+
+let didNotRunLabel = "DID NOT RUN"
+
+let incompleteLabel = "INCOMPLETE"
+
+let noExpectedLabel = "NO EXPECTED OUTPUT"
+
+// quotedBytes is how much of what a program printed a fault's detail quotes.
+let quotedBytes = 200 as Count
+
+// Fault is why runs give no times: label names it in a table's cell, detail says what was seen, after the name of the
+// implementation, and rounds are those that the runner saw it in.
+type Fault
+	var label as String
+	var detail as String
+	var rounds as StringArray
+
+	static function of(label String, detail String) returns Self
+		return Self{label: label.clone(), detail: detail.clone(), rounds: StringArray.create(0)}
+	end 'of'
+
+	function sentence() returns String
+		if rounds.count() == 0 then return detail.clone()
+		let word = "round" if rounds.count() == 1 else "rounds"
+		return "{detail} ({word} {rounds.joined(separator: ", ")})"
+	end 'sentence'
+end 'Fault'
+
+typealias Faults = Array with Fault
+
+function exitLabel(code FullRangeInt) returns String
+	return "EXIT CODE {code}"
+end 'exitLabel'
+
+function noWorkTimeFault() returns Fault
+	return Fault.of(noWorkTimeLabel, detail: "printed no `{workPhase}` time")
+end 'noWorkTimeFault'
+
+// endingFault is the fault of a run that did not exit with 0.
+function endingFault(status TerminationStatus) returns Fault
+	return match status 'ended'
+		exited(code) gives Fault.of(exitLabel(code as FullRangeInt), detail: "exited with code {code}")
+		signalled(signal) gives Fault.of("SIGNAL {signal}", detail: "was ended by signal {signal}")
+	end 'ended'
+end 'endingFault'
+
+// shortened is the start of a text that may be of any length, cut between characters.
+function shortened(text String) returns String
+	if text.byteLength() <= quotedBytes then return text.clone()
+	var cut = quotedBytes
+	// A byte of the form 10xxxxxx continues a character.
+	while cut > 0 and text.byteAt(cut) >= 128 and text.byteAt(cut) < 192 'continued'
+		cut = cut - 1
+	end 'continued'
+	return "{text.sliceBytes(0, endPos: cut)}..."
+end 'shortened'
+
+function outputFault(printed StringArray, expected StringArray) returns Fault
+	return Fault.of(wrongOutputLabel, detail: "printed {shortened(quotedList(printed))}, not the expected {shortened(quotedList(expected))}")
+end 'outputFault'
+
+// faults is why the runs of one implementation of a benchmark give no times, and is empty for a valid one. Every decision to
+// show or to count a time is this one. A failure that the runner recorded says more than what the figures that are left can
+// tell; those are judged too, since a results file can be of a batch that was stopped.
+function faults(m Measure, expected StringArray, rounds Count) returns Faults
+	if m.failures.count() > 0 then return m.failures.clone()
+	var found = Faults.create(0)
+	if m.exits.count() == 0 'notRun'
+		found.push(Fault.of(didNotRunLabel, detail: "did not run"))
+		return found
+	end 'notRun'
+	for code in m.exits 'exits'
+		if code == 0 then continue 'exits'
+		found.push(Fault.of(exitLabel(code), detail: "exited with a failure (exit codes {numberList(m.exits)})"))
+		break 'exits'
+	end 'exits'
+	if expected.count() == 0 'unknown'
+		found.push(Fault.of(noExpectedLabel, detail: "has no expected output"))
+	end 'unknown' else if not m.result.equals(expected) 'wrong'
+		found.push(outputFault(m.result, expected: expected))
+	end 'wrong'
+	var work = 0 as Count
+	for p in m.phases 'phases'
+		if p.phase == workPhase then work = p.times.count()
+	end 'phases'
+	if work == 0 then found.push(noWorkTimeFault())
+	if work > rounds then found.push(Fault.of(repeatedWorkTimeLabel, detail: "printed {work} `{workPhase}` times in {rounds} rounds"))
+	var least = min(m.exits.count(), m.wallNanos.count())
+	if work > 0 then least = min(least, work)
+	if least < rounds or m.exits.count() > rounds then found.push(Fault.of(incompleteLabel, detail: "has the figures of {least} of {rounds} rounds"))
+	return found
+end 'faults'
+
+// problems lists what is wrong with the runs of a benchmark, of each implementation that its results file is of.
+function problems(b Benchmark, rounds Count, implementations Places) returns StringArray
+	var found = StringArray.create(0)
+	for at in implementations 'implementations'
+		for fault in faults(b.measure(at), expected: b.expected, rounds: rounds) 'faults'
+			found.push("{implName(at)} {fault.sentence()}")
+		end 'faults'
+	end 'implementations'
+	return found
+end 'problems'
+
+// invalidPrograms names the benchmarks of a results file that have a problem.
+function invalidPrograms(r Results) returns StringArray
+	var names = StringArray.create(0)
+	let implementations = r.implementations()
+	for b in r.benchmarks 'benchmarks'
+		if problems(b, rounds: r.rounds, implementations: implementations).count() > 0 then names.push(b.name.clone())
+	end 'benchmarks'
+	return names
+end 'invalidPrograms'

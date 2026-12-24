@@ -1,0 +1,38 @@
+function soloFixture(rounds Count) returns Results
+	var r = Results.of("trial")
+	for line in ["meta\trounds\t{rounds}", "expect\tloop\tanswer", "size\tmaxon\tloop\t1234", "result\tmaxon\tloop\tanswer", "phase\tmaxon\tloop\t1\twork\t3500000", "wall\tmaxon\tloop\t1\t5000000", "exit\tmaxon\tloop\t1\t0"] 'lines'
+		try r.addLine(line.split("\t")) otherwise panic("invalid solo fixture")
+	end 'lines'
+	return r
+end 'soloFixture'
+
+test 'the Maxon-only report takes the best and spread of work and process separately'
+	var r = soloFixture(2)
+	for line in ["phase\tmaxon\tloop\t2\twork\t2000000", "wall\tmaxon\tloop\t2\t7500000", "exit\tmaxon\tloop\t2\t0"] 'lines'
+		try r.addLine(line.split("\t")) otherwise panic("invalid second round")
+	end 'lines'
+	let report = soloReport(r)
+	if not report.contains("| loop | 1234 | 2.0 (+1.5) | 5.0 (+2.5) |") then panic("unexpected report {report}")
+	try r.addLine("fail\tmaxon\tloop\t2\tWRONG OUTPUT\tprinted something else".split("\t")) otherwise panic("invalid fault")
+	let marked = soloReport(r)
+	if not marked.contains("| loop | 1234 | WRONG OUTPUT | |") then panic("bad second round timed")
+	if not marked.contains("- loop: maxon printed something else (round 2)") then panic("bad second round not listed in {marked}")
+end 'the Maxon-only report takes the best and spread of work and process separately'
+
+test 'the Maxon-only report withholds times for missing or wrong output and failed exits'
+	let problemsGiven = ["expected", "answer", "exits", "status", "work", "extra", "wall"]
+	let cells = ["NO EXPECTED OUTPUT |", "WRONG OUTPUT |", "DID NOT RUN |", "EXIT CODE 1 |", "NO WORK TIME |", "REPEATED WORK TIME |", "INCOMPLETE |"]
+	for (i, problem) in problemsGiven.enumerated() 'problems'
+		var b = Benchmark.named("loop")
+		var m = Measure.empty()
+		if problem != "expected" then b.expected.push("answer")
+		if problem != "answer" then m.result.push("answer")
+		if problem != "exits" then m.exits.push(1 if problem == "status" else 0)
+		if problem != "work" then m.addPhase(workPhase, nanos: 1)
+		if problem == "extra" then m.addPhase(workPhase, nanos: 1)
+		if problem != "wall" then m.wallNanos.push(1)
+		let cell = try cells.get(i as Count) otherwise panic("no cell")
+		let shown = soloTimes(b, m: m, rounds: 1)
+		if shown != cell then panic("{problem} shown as {shown}")
+	end 'problems'
+end 'the Maxon-only report withholds times for missing or wrong output and failed exits'

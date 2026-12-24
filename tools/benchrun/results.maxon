@@ -1,4 +1,4 @@
-// A results file: what run.sh or run.ps1 wrote for a target, read into the measures of each benchmark.
+// The runner's tab-separated results, read into the measures of each benchmark.
 
 // The two implementations of each benchmark, as the directories of a batch and the columns of a report name them.
 let implMaxon = "maxon"
@@ -32,6 +32,20 @@ end 'implName'
 
 typealias Values = Array with FullRangeInt
 
+// Places are positions in impls.
+typealias Places = Array with Count
+
+// parseValue is the number of a field of a results file, none where the text is no number that the report can hold.
+function parseValue(text String) returns Option with FullRangeInt
+	let value = try FullRangeInt.fromString(text) otherwise return Option.none
+	return Option.some(value)
+end 'parseValue'
+
+// oneField is a text as a field of a results file holds it, which its separators cannot be in.
+function oneField(text String) returns String
+	return text.replace("\t", with: " ").replace("\r", with: " ").replace("\n", with: " ")
+end 'oneField'
+
 // PhaseTimes is the nanoseconds of one phase, one for each round.
 type PhaseTimes
 	var phase as String
@@ -55,10 +69,23 @@ type Measure
 	var size as FullRangeInt
 	// result is the lines the first round printed besides its timings.
 	var result as StringArray
+	// failures is what the runner saw wrong with any round.
+	var failures as Faults
 
 	static function empty() returns Self
-		return Self{phases: PhaseTimesArray.create(0), rssKB: Values.create(0), wallNanos: Values.create(0), exits: Values.create(0), size: 0, result: StringArray.create(0)}
+		return Self{phases: PhaseTimesArray.create(0), rssKB: Values.create(0), wallNanos: Values.create(0), exits: Values.create(0), size: 0, result: StringArray.create(0), failures: Faults.create(0)}
 	end 'empty'
+
+	// addFailure records a fault of a round, one fault for all the rounds that it was seen in.
+	function addFailure(mutates self, round String, label String, detail String)
+		var at = failures.count()
+		for (i, f) in failures.enumerated() 'failures'
+			if f.label == label and f.detail == detail then at = i as Count
+		end 'failures'
+		if at == failures.count() then failures.push(Fault.of(label, detail: detail))
+		if at >= failures.count() then panic("addFailure: the fault {label} was not added")
+		failures.get(at).rounds.push(round.clone())
+	end 'addFailure'
 
 	function phaseNames() returns StringArray
 		var names = StringArray.create(0)
@@ -132,6 +159,11 @@ type Benchmark
 		measures.get(at).addPhase(phase, nanos: nanos)
 	end 'addPhase'
 
+	function addFailure(mutates self, at Count, round String, label String, detail String)
+		if at >= measures.count() then panic("addFailure: no implementation at {at}")
+		measures.get(at).addFailure(round, label: label, detail: detail)
+	end 'addFailure'
+
 	function record(mutates self, at Count, kind String, value FullRangeInt)
 		if at >= measures.count() then panic("record: no implementation at {at}")
 		measures.get(at).record(kind, value: value)
@@ -155,11 +187,13 @@ typealias MetaLines = Array with MetaLine
 type Results
 	var file as String
 	var target as String
+	// rounds is how often each program was to run.
+	var rounds as Count
 	var meta as MetaLines
 	var benchmarks as Benchmarks
 
 	static function of(file String) returns Self
-		return Self{file: file.clone(), target: "", meta: MetaLines.create(0), benchmarks: Benchmarks.create(0)}
+		return Self{file: file.clone(), target: "", rounds: 0, meta: MetaLines.create(0), benchmarks: Benchmarks.create(0)}
 	end 'of'
 
 	function metaValue(key String) returns String
@@ -168,6 +202,12 @@ type Results
 		end 'meta'
 		return missing.clone()
 	end 'metaValue'
+
+	// implementations is the places of the implementations that the file is of: maxon alone, unless it names a Go.
+	function implementations() returns Places
+		if self.metaValue("go") == missing then return [maxonAt]
+		return [maxonAt, goAt]
+	end 'implementations'
 
 	// setMeta gives a line of the system a value, replacing the one it has.
 	function setMeta(mutates self, key String, value String)
@@ -200,6 +240,7 @@ type Results
 		if kind == "meta" 'meta'
 			meta.push(MetaLine.make(field(fields, at: 1), value: field(fields, at: 2)))
 			if field(fields, at: 1) == "target" then target = field(fields, at: 2)
+			if field(fields, at: 1) == "rounds" then rounds = try Count.fromString(field(fields, at: 2)) otherwise throw fail("rounds: {field(fields, at: 2):q} is no count")
 			return
 		end 'meta'
 		if kind == "expect" 'expect'
@@ -215,9 +256,15 @@ type Results
 			benchmarks.get(at).addResult(i, line: field(fields, at: 3))
 			return
 		end 'result'
+		if kind == "fail" 'fail'
+			benchmarks.get(at).addFailure(i, round: field(fields, at: 3), label: field(fields, at: 4), detail: field(fields, at: 5))
+			return
+		end 'fail'
 		let last = field(fields, at: fields.count() - 1)
 		if last == missing then return
-		let value = try FullRangeInt.fromString(last) otherwise throw fail("{kind}: parsing {last:q}: invalid syntax")
+		let number = parseValue(last)
+		if not number.isSome() then throw fail("{kind}: parsing {last:q}: invalid syntax")
+		let value = number.unwrap()
 		if kind == "phase" 'phase'
 			benchmarks.get(at).addPhase(i, phase: field(fields, at: 4), nanos: value)
 			return
@@ -234,9 +281,14 @@ function field(fields StringArray, at Count) returns String
 end 'field'
 
 function readResults(file String) returns Results throws Failure
+	return try resultsOf(file, lines: (try readText(file)).lines())
+end 'readResults'
+
+// resultsOf reads the lines of the results file of that name.
+function resultsOf(file String, lines StringArray) returns Results throws Failure
 	var r = Results.of(file)
 	var lineNumber = 0 as Count
-	for line in (try readText(file)).lines() 'lines'
+	for line in lines 'lines'
 		lineNumber = try lineNumber + 1 otherwise panic("readResults: more lines than a count holds")
 		if line == "" then continue 'lines'
 		try r.addLine(line.split("\t")) otherwise (e) 'line'
@@ -244,15 +296,16 @@ function readResults(file String) returns Results throws Failure
 		end 'line'
 	end 'lines'
 	if r.target == "" then throw fail("{file}: no target line")
+	if r.rounds == 0 then throw fail("{file}: no rounds line")
 	return r
-end 'readResults'
+end 'resultsOf'
 
 // fieldCount is how many tab-separated fields a line of the kind has, its kind included, or 0 for a kind that is unknown.
 function fieldCount(kind String) returns Count
 	if kind == "meta" or kind == "expect" then return 3
 	if kind == "size" or kind == "result" then return 4
 	if kind == "exit" or kind == "wall" or kind == "rss" then return 5
-	if kind == "phase" then return 6
+	if kind == "phase" or kind == "fail" then return 6
 	return 0
 end 'fieldCount'
 
@@ -262,3 +315,42 @@ function implIndex(impl String) returns Count throws Failure
 	end 'impls'
 	throw fail("unknown implementation {impl:q}")
 end 'implIndex'
+
+// makeParent creates the directory that a file is to be in.
+function makeParent(file String) throws Failure
+	let path = try pathOf(file)
+	let parent = try path.parent() otherwise return
+	try makeDirectories(parent.path)
+end 'makeParent'
+
+// requireWritable refuses a results file that could not be written, before the work whose results it is for, and leaves no file
+// that was not there.
+function requireWritable(file String) throws Failure
+	try makeParent(file)
+	let path = try pathOf(file)
+	let existed = File.exists(path)
+	let probe = try FileWriter.openAppend(path) otherwise throw fail("cannot write the results file {file}")
+	try probe.close() otherwise throw fail("cannot write the results file {file}")
+	if not existed then try File.delete(path) otherwise throw fail("cannot remove the results file {file}")
+end 'requireWritable'
+
+// ResultsFile is the results file of a batch, written as the batch goes, so that what was measured is there whatever ends it.
+type ResultsFile
+	var path as String
+	// lines is all that the file holds.
+	var lines as StringArray
+
+	// create empties the file, or makes it.
+	static function create(path String) returns Self throws Failure
+		try makeParent(path)
+		try writeText(path, text: "")
+		return Self{path: path.clone(), lines: StringArray.create(0)}
+	end 'create'
+
+	function append(mutates self, added StringArray) throws Failure
+		let at = try pathOf(path)
+		let writer = try FileWriter.openAppend(at) otherwise throw fail("cannot write the results file {path}")
+		try writer.writeAllText("{added.joined(separator: "\n")}\n") otherwise throw fail("cannot write the results file {path}")
+		lines.append(added.clone())
+	end 'append'
+end 'ResultsFile'

@@ -702,7 +702,7 @@ the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` 
 | Changed path | Adds |
 |---|---|
 | a compiler build input under `maxon-bin/`, `runtime/` or `stdlib/` (sources, project and ignore files, tables and generator inputs), or the seed pin `tools/scripts/seed-tag`; documents alone leave it out | `compiler reproduces itself` (C2 and C3 are the same bytes, and on a clean commit the time of C2's build is recorded) |
-| a generator change: `tools/gen/`, a generator's input outside it (`maxon-bin/diag/codes.tsv`, `messages.tsv`, `maxon-bin/syntax/Maxon.g4`, `runtime/hashfold.maxon`, `runtime/hashfinish.maxon`, `runtime/growth.maxon`, `runtime/textops.maxon`, `docs/WRITING_MAXON_CODE.md`, the back end's tables) or a `*_gen.*` file | the generators, which fail on a stale generated file, and the generators' tests |
+| a generator change: `tools/gen/`, a generator's input outside it (`maxon-bin/diag/codes.tsv`, `messages.tsv`, `maxon-bin/syntax/Maxon.g4`, `runtime/hashfold.maxon`, `runtime/hashfinish.maxon`, `runtime/growth.maxon`, `runtime/textops.maxon`, `tools/gate/selftime/size.maxon`, `docs/WRITING_MAXON_CODE.md`, the back end's tables) or a `*_gen.*` file | the generators, which fail on a stale generated file, and the generators' tests |
 | `stdlib/crypto/`, `tools/gate/library/` | `curve tables`, the check that the library's one generated file, `stdlib/crypto/curves/CombTables.maxon`, is what `gate stdlib` writes |
 | a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `runtime/`, `stdlib/` or `tools/`, or any file of `tools/dupes/` | the duplication ledger (above) |
 | a source below `tests/`, a spec file, a `.maxtest` or `.maxonignore` file under `maxon-bin/`, `stdlib/` or `tools/`, any file of `tools/waits/`, or the sources of the scan, of the spec runner (whose reader the scan uses) or of the step | the waits ledger (above) |
@@ -1261,17 +1261,19 @@ every program on a library of its own already (`tests/errors`, `tests/run`).
 `tests/bench/` holds the benchmarks: a counted loop, nested loops over an array, string building, records and unions, P-256 key agreement and signatures, P-384 signatures and a
 recursive function, each deterministic and ending in the checksum it prints (its `//>` line). The corpus runner leaves
 the directory out, since the programs run long enough to time. Each times its work with `Clock.nowNanos` and prints it last,
-as a `work ns` line. `.\tools\bench.ps1 [-Compiler maxon-bin\.maxon\maxon.exe] [-Target x64-windows|x64-linux] [-Runs 7]` builds each with
-the compiler and prints a table of the executable's code size (`.text` bytes, read from the PE section header, or the ELF
-code segment, by `tools/textsize.ps1`), the best time of its work and of its process over the runs, each with the spread of the
-runs, and reports a program whose output is not its checksum; it is how a change to the code generator is measured. The
-process is started with `CreateProcessW` from a fresh copy of the program for each run (`tools/freshcopy.ps1`, as `gate selfab`
-and `gate selftime` run a fresh copy of the compiler), its output going to a file, and for `x64-linux` from a copy in WSL's `/tmp` by a
-shell there, so neither PowerShell nor the start of WSL is in the time. There the program starts under a launcher that the script
-builds with the same compiler, a program that calls `Wsl.serveLaunch()`, so the launcher's own start and its start of the program
-are in the process time. `.\tools\gate.ps1 selftime` records the `.text` bytes of the compiler it built in `docs/self-compile-times.md`.
+as a `work ns` line. The gate builds `tools/benchrun/` as `bin\benchrun.exe` (`bin/benchrun` on Linux and macOS). To measure a code generator change,
+run `benchrun maxon [--compiler=<path>] [--target=<target>] [--rounds=7] [--program=<name>]`. It checks the checksum
+and reports the best time and spread for both the work and the whole process. Each measurement runs a temporary
+copy of the executable, a fresh one for every run on Windows. The runner exits non-zero when a program failed or
+printed a wrong answer. It times the child on the target, so WSL startup is outside the measurement for x64 Linux on
+Windows. Code size in bytes comes from the same executable readers as `gate selftime`
+(`tools/gate/selftime/size.maxon`, copied by `gen benchrun` into `tools/benchrun/size_gen.maxon`).
 
-Each program also prints the time of its phases as `<phase> ns <nanoseconds>` lines before its `work ns` line, and has a Go counterpart in `tests/bench/go/<name>/main.go` that does the same work and prints the same lines. `tools/benchrun/`, a Maxon program (`bin\benchrun.exe`, which the gate builds), builds both for any target into a batch that a script runs, on arm64 hardware too, the Go counterparts with the `go` command where Go is installed, and reports maxon against Go as Markdown tables (`benchrun report --cpu=<name>` names the CPU of a results file that has none, as a Linux VM on a Mac writes it); `docs/benchmarks.md` says how to run it.
+Each program prints its phase times as `<phase> ns <nanoseconds>` lines before its `work ns` line. Its Go counterpart
+in `tests/bench/go/<name>/main.go` does the same work and prints the same lines. `benchrun run` builds both and
+reports the comparison as Markdown tables. For another machine, `benchrun build` packages both implementations
+with a native runner for the target. Run `./run measure` there and give the results to `benchrun report`.
+See [Benchmarks against Go](benchmarks.md) for examples.
 
 Directives in comments say what the program must do:
 
@@ -1913,7 +1915,7 @@ without the library. Such a module must compile with the seed, which builds C1 f
 `main.maxon`, in the root module, runs `driver.run`. Each module's tests are its own, in its `.maxtest` files (see "Tests"). The generators are a Maxon program of their own, `tools/gen/`, the gate is another, `tools/gate/`, and the converter is a Maxon program of its own, `tools/convert/` (see
 "Use"); so is `tools/fuzzshards/`, which the nightly fuzz workflow runs (see "Continuous integration") and
 the gate builds in the same way (step `nightly fuzz runner`); so is `tools/wsllauncher/`, WSL's launcher of a Linux program,
-which the gate and `tools/bench.ps1` build (step `WSL launcher`); and so is `tools/benchrun/`, the comparison with Go (`docs/benchmarks.md`), which the gate builds in the same way (step `bench runner`); nothing in `maxon-bin/` depends on them. A module exports only what another module uses.
+which the gate builds (step `WSL launcher`); and so is `tools/benchrun/`, the benchmark runner (`docs/benchmarks.md`), which the gate builds in the same way (step `bench runner`); nothing in `maxon-bin/` depends on them. A module exports only what another module uses.
 
 ### Generated code
 

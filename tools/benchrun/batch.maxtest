@@ -1,0 +1,83 @@
+function expectDiscoveryFailure(root String, only String, maxonOnly bool, reason String) throws Failure
+	_ = try findPrograms(root, only: only, maxonOnly: maxonOnly) otherwise (error) 'refused'
+		if not error.text().contains(reason) then throw fail("expected {reason:q}, got {error.text():q}")
+		return
+	end 'refused'
+	throw fail("discovery accepted {only:q} despite {reason:q}")
+end 'expectDiscoveryFailure'
+
+function checkDiscovery(root FilePath) throws Failure
+	let dir = root.join("tests").join("bench")
+	try makeDirectories(dir.path)
+	try writeText(dir.join("loop.maxon").path, text: "//> first\n// a comment\n//> second result\n")
+	try writeText(dir.join("empty.maxon").path, text: "// no result\n")
+	let selected = try findPrograms(root.path, only: "loop", maxonOnly: true)
+	if selected.count() != 1 then throw fail("selected {selected.count()} programs")
+	let p = selected.get(0)
+	if p.name != "loop" or p.source != "tests/bench/loop.maxon" then throw fail("selected {p.source}")
+	if p.expected.joined(separator: "|") != "first|second result" then throw fail("wrong expected output")
+	try expectDiscoveryFailure(root.path, only: "loop", maxonOnly: false, reason: "no Go counterpart")
+	try expectDiscoveryFailure(root.path, only: "empty", maxonOnly: true, reason: "no //> line")
+	try expectDiscoveryFailure(root.path, only: "loo", maxonOnly: true, reason: "no matching benchmark")
+end 'checkDiscovery'
+
+test 'benchmark discovery requires expected output for Maxon alone and Go for a comparison'
+	let root = try Directory.createTemporary("maxon-bench-discovery-*") otherwise panic("no discovery directory")
+	try checkDiscovery(root) otherwise (error) 'failed'
+		removeTree(root.path)
+		panic("{error.text()}")
+	end 'failed'
+	removeTree(root.path)
+end 'benchmark discovery requires expected output for Maxon alone and Go for a comparison'
+
+test 'benchmark PE code size excludes file alignment padding'
+	let section = 88
+	var pe = ByteArray.create(section)
+	try pe.writeWord32(peHeaderOffsetAt, value: 64) otherwise panic("missing PE offset")
+	try pe.writeWord16(70, value: 1) otherwise panic("missing section count")
+	pe.append(".text".toByteArray())
+	pe.append(ByteArray.create(35))
+	try pe.writeWord32(section + sectionVirtualSizeAt, value: 317) otherwise panic("missing virtual size")
+	try pe.writeWord32(section + 16, value: 512) otherwise panic("missing raw size")
+	let size = try peCodeSize(Image.of(pe)) otherwise panic("PE section refused")
+	if size != 317 then panic("PE code size was {size}")
+end 'benchmark PE code size excludes file alignment padding'
+
+test 'benchmark ELF code size excludes headers in the executable segment'
+	var elf = ByteArray.create(120)
+	try elf.writeWord64(elfProgramHeadersAt, value: 64) otherwise panic("missing program headers")
+	try elf.writeWord16(elfProgramHeaderSizeAt, value: 56) otherwise panic("missing entry size")
+	try elf.writeWord16(elfProgramHeaderCountAt, value: 1) otherwise panic("missing entry count")
+	try elf.writeWord32(64, value: 1) otherwise panic("missing load segment")
+	try elf.writeWord32(68, value: 5) otherwise panic("missing executable flag")
+	try elf.writeWord64(96, value: 420) otherwise panic("missing segment size")
+	let size = try elfCodeSize(Image.of(elf)) otherwise panic("ELF segment refused")
+	if size != 300 then panic("ELF code size was {size}")
+end 'benchmark ELF code size excludes headers in the executable segment'
+
+function setName(mutates bytes ByteArray, at Count, name String)
+	var place = at
+	for b in name.toByteArray() 'bytes'
+		try bytes.set(place, value: b) otherwise panic("no room for {name}")
+		place = try place + 1 otherwise panic("a name past the range of a count")
+	end 'bytes'
+end 'setName'
+
+test 'benchmark Mach-O code size is the size of the text section'
+	let segment = 48
+	let text = segment + segmentSectionsAt + machoSectionBytes
+	var macho = ByteArray.create(text + machoSectionBytes)
+	try macho.writeWord32(0, value: machoMagic64) otherwise panic("missing magic")
+	try macho.writeWord32(machoCommandCountAt, value: 2) otherwise panic("missing command count")
+	try macho.writeWord32(machoHeaderBytes, value: 2) otherwise panic("missing first command")
+	try macho.writeWord32(machoHeaderBytes + machoCommandSizeAt, value: segment - machoHeaderBytes) otherwise panic("missing first size")
+	try macho.writeWord32(segment, value: machoSegment64) otherwise panic("missing segment")
+	try macho.writeWord32(segment + machoCommandSizeAt, value: segmentSectionsAt + 2 * machoSectionBytes) otherwise panic("missing segment size")
+	try macho.writeWord32(segment + segmentSectionCountAt, value: 2) otherwise panic("missing section count")
+	setName(macho, at: segment + segmentSectionsAt, name: "__stubs")
+	setName(macho, at: text, name: "__text")
+	try macho.writeWord64(text + machoSectionSizeAt, value: 317) otherwise panic("missing text size")
+	try macho.writeWord64(segment + segmentSectionsAt + machoSectionSizeAt, value: 99) otherwise panic("missing stubs size")
+	let size = try machoCodeSize(Image.of(macho)) otherwise panic("Mach-O section refused")
+	if size != 317 then panic("Mach-O code size was {size}")
+end 'benchmark Mach-O code size is the size of the text section'

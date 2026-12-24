@@ -1,0 +1,41 @@
+function bestWithSpread(times Values) returns String
+	let least = match best(times) 'best'
+		some(value) gives value
+		none gives panic("a benchmark with no times")
+	end 'best'
+	var most = least
+	for value in times 'times'
+		if value > most then most = value
+	end 'times'
+	let spread = try most - least otherwise panic("a spread past the range of a time")
+	return "{(least as FullRangeFloat) / nanosPerMilli:.1} (+{(spread as FullRangeFloat) / nanosPerMilli:.1})"
+end 'bestWithSpread'
+
+// soloTimes is the two time cells of a benchmark that maxon alone ran, or the cell that says why it has none.
+function soloTimes(b Benchmark, m Measure, rounds Count) returns String
+	let wrong = faults(m, expected: b.expected, rounds: rounds)
+	if wrong.count() > 0 then return "{wrong.get(0).label} |"
+	for p in m.phases 'phases'
+		if p.phase == workPhase then return "{bestWithSpread(p.times)} | {bestWithSpread(m.wallNanos)}"
+	end 'phases'
+	panic("soloTimes: valid runs of {b.name} with no `{workPhase}` time")
+end 'soloTimes'
+
+function soloReport(r Results) returns String
+	var lines = StringArray.create(0)
+	var wrong = StringArray.create(0)
+	lines.push("| Program | Text bytes | Work ms, best of {r.rounds} | Process ms, best of {r.rounds} |\n|---|---:|---:|---:|\n")
+	for b in r.benchmarks 'benchmarks'
+		let m = b.measure(maxonAt)
+		let size = missing.clone() if m.size == 0 else "{m.size}"
+		lines.push("| {b.name} | {size} | {soloTimes(b, m: m, rounds: r.rounds)} |\n")
+		for problem in problems(b, rounds: r.rounds, implementations: r.implementations()) 'problems'
+			wrong.push("- {b.name}: {problem}\n")
+		end 'problems'
+	end 'benchmarks'
+	if wrong.count() > 0 'listed'
+		lines.push("\n")
+		lines.append(wrong)
+	end 'listed'
+	return lines.joined()
+end 'soloReport'

@@ -1,0 +1,57 @@
+function runChildProbe(exe FilePath, mutates images RunImages, stop Stop) returns String throws Failure
+	let run = try measureChild(exe.path, images: images, stop: stop, deadline: childRunDeadlineMs)
+	let child = match run 'run'
+		finished(measurement) gives measurement.clone()
+		failed(fault) gives panic("the probe did not run: {fault.detail}")
+	end 'run'
+	if child.code() != 17 then throw fail("probe exited with {child.code()}")
+	let own = try pathOf(child.stdout)
+	if own.filename() != exe.filename() or own.path == exe.path then throw fail("probe ran from {own.path}")
+	#if os(Windows)
+		let original = try exe.parent() otherwise throw fail("probe has no directory")
+		let parent = try own.parent() otherwise throw fail("probe path {own.path} has no directory")
+		let beside = try parent.parent() otherwise throw fail("fresh copy has no parent directory")
+		if original.path != beside.path then throw fail("fresh copy outside {original.path}")
+		if Directory.exists(parent) then throw fail("probe directory {parent.path} was left behind")
+	#endif
+	return own.path.clone()
+end 'runChildProbe'
+
+function checkChildRuns(dir FilePath, stop Stop) throws Failure
+	let compiler = try TestCompiler.path() otherwise throw fail("missing test compiler")
+	let source = dir.join("probe.maxon")
+	let exe = dir.join("child probe{executableSuffix()}")
+	try writeText(source.path, text: "function main() returns ExitCode\n\tlet own = try Process.executablePath() otherwise return 1\n\tprint(own.path)\n\treturn 17\nend 'main'\n")
+	try runCommand("", env: EnvMap.create(), name: compiler.path, args: ["build", source.path.clone(), "--no-debug-info", "--output={exe.path}"], stop: stop)
+	var images = RunImages.none()
+	let first = try runChildProbe(exe, images: images, stop: stop)
+	let second = try runChildProbe(exe, images: images, stop: stop)
+	images.removeAll()
+	#if os(Windows)
+		if first == second then throw fail("both runs used {first}")
+	#else
+		if first != second then throw fail("the runs used two copies, {first} and {second}")
+	#endif
+	let copy = try pathOf(first)
+	let parent = try copy.parent() otherwise throw fail("probe path {first} has no directory")
+	if Directory.exists(parent) then throw fail("probe directory {parent.path} was left behind")
+	if not File.exists(exe) then throw fail("the original probe is missing")
+end 'checkChildRuns'
+
+test 'a benchmark runs from a copy with its own name, fresh for each run on Windows, and reports its exit code'
+	let dir = try Directory.createTemporary("maxon-bench-probe-*") otherwise panic("no probe directory")
+	let stop = Stop.watching()
+	try checkChildRuns(dir, stop: stop) otherwise (error) 'failed'
+		removeTree(dir.path)
+		panic("{error.text()}")
+	end 'failed'
+	stop.end()
+	removeTree(dir.path)
+end 'a benchmark runs from a copy with its own name, fresh for each run on Windows, and reports its exit code'
+
+test 'a benchmark reports resident KiB only when the system measured it'
+	if residentKiB(Reading.value(4096)).unwrap() != 4 then panic("wrong resident memory")
+	if residentKiB(Reading.unsupported).isSome() then panic("unsupported memory given a value")
+	if residentKiB(Reading.denied).isSome() then panic("denied memory given a value")
+	if residentKiB(Reading.ended).isSome() then panic("ended memory given a value")
+end 'a benchmark reports resident KiB only when the system measured it'
