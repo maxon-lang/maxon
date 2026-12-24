@@ -278,13 +278,44 @@ type Ranges
 	end 'handlerAt'
 end 'Ranges'
 
-// checkRanges analyses the defaults of the module's record fields and its other values where values, then the bodies of
+// HeldValues is what the passes that follow values do with the values that the declarations of a module hold outside any function:
+// follow each, telling what they find; judge the defaults of its fields alone and tell nothing (judged), in a module that an
+// error keeps them from following, its own or one of a module it reaches; or leave them, where the error lies in declarations,
+// whose types such a value may lack. The check of another module reads what a field's default lends (ast.CallFacts.defaultLends),
+// so whether that is known must not turn on a refusal elsewhere: a module that the build cache restores holds it as it was
+// judged with none. Nothing else that these values give is read by the check of another module.
+enum HeldValues
+	followed
+	judged
+	left
+end 'HeldValues'
+
+// heldValues is what the passes do with those values in a module that is sound or not, whose declarations are where declared.
+function heldValues(sound bool, declared bool) returns HeldValues
+	if sound then return HeldValues.followed
+	return HeldValues.judged if declared else HeldValues.left
+end 'heldValues'
+
+// soundFieldDefaults are the defaults of the fields of the declaration of the module at ord, but those that no error of its
+// check left with no types to judge them by.
+function soundFieldDefaults(typing ast.Typing, module diag.ModuleID, p ast.Project, ms ast.ModuleState, ord ast.DeclOrdinal) returns ast.NodeIDList
+	var defaults = ast.NodeIDList.create(0)
+	if p.moduleAt(ast.modIndex(module)).declAt(ord as Count).kind() != ast.DeclKind.typeDecl then return defaults
+	let tid = declTypeOf(p, ms: ms, ref: ast.DeclRef.make(module, ordinal: ord))
+	for field in ast.typeEntry(ms.types, reads: p.types, t: tid).fields 'fields'
+		if field.hasDefault and not typing.unsoundValues.has(field.defaultExpr as Count) then defaults.push(field.defaultExpr)
+	end 'fields'
+	return defaults
+end 'soundFieldDefaults'
+
+// checkRanges analyses the defaults of the module's record fields and its other values as values says, then the bodies of
 // functions, and gives needless the tries that cover only proven accesses. A function it finds an error in is unsound to the
 // ownership pass after it (ast.Typing.unsoundBodies).
-function checkRanges(mutates c Checker, p ast.Project, ms ast.ModuleState, functions ast.FuncIDList, values bool, mutates errs diag.ErrorList, mutates needless diag.ErrorList)
+function checkRanges(mutates c Checker, p ast.Project, ms ast.ModuleState, functions ast.FuncIDList, values HeldValues, mutates errs diag.ErrorList, mutates needless diag.ErrorList)
+	if values == HeldValues.judged then rangeJudged(c, p: p, ms: ms)
 	var r = Ranges.lentBy(c)
 	var unsound = ast.FuncIDList.create(0)
-	if values 'values'
+	if values == HeldValues.followed 'values'
 		for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
 			let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
 			rangeCheckValues(r, p: p, ms: ms, ord: ord)
@@ -303,6 +334,18 @@ function checkRanges(mutates c Checker, p ast.Project, ms ast.ModuleState, funct
 	errs.append(found.errs)
 	needless.append(found.needless)
 end 'checkRanges'
+
+// rangeJudged analyses the defaults of the module's fields for the judgement of what they lend, and tells nothing it finds.
+function rangeJudged(mutates c Checker, p ast.Project, ms ast.ModuleState)
+	var r = Ranges.lentBy(c)
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
+		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
+		for e in soundFieldDefaults(r.typing, module: r.modID, p: p, ms: ms, ord: ord) 'defaults'
+			_ = rangeSettled(r, p: p, ms: ms, walked: Walked.value(e))
+		end 'defaults'
+	end 'decls'
+	_ = r.handBack(c)
+end 'rangeJudged'
 
 // Walked is what a walk analyses: the body of a function, or an expression outside any function, a constant's value or a default.
 union Walked

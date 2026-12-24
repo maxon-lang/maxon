@@ -6,7 +6,10 @@
 //
 // It leaves out what surface, the module's, hides, and what it infers alike of a function and its generic: the instances a
 // module holds are its own, which only its own bodies ask for, so an instance is in it only where the two differ.
-export function exportedFacts(p Project, ms ModuleState, typing Typing, surface Surface) returns table.Digest
+//
+// Whether an error kept the check from judging every default (CallFacts.judgedDefaults) is no fact of the module: a default that
+// it left unjudged is missing from defaultLends, and it is that which a reader meets.
+export function exportedFacts(p Project, ms ModuleState, mutates typing Typing, surface Surface) returns table.Digest
 	var names = LinkNames.new(surface)
 	var own = FuncIDList.create(0)
 	for l in 0 upto ms.funcs.listCount() 'lists'
@@ -22,10 +25,30 @@ export function exportedFacts(p Project, ms ModuleState, typing Typing, surface 
 		addFuncLinkName(h, p: p, ms: ms, names: names, fid: fid)
 		addInferred(h, p: p, ms: ms, names: names, fid: fid)
 	end 'functions'
+	let judged = exchange(typing.facts.judgedDefaults, value: false)
 	digestCallFacts(h, names: names, p: p, ms: ms, v: typing.facts)
+	typing.facts.judgedDefaults = judged
 	h.addBool(resolutionOf(p, ms: ms).namesTables)
 	return h.digest()
 end 'exportedFacts'
+
+// namesTwice is whether two functions of the module of ms that surface, the module's, shows share a link name, which exportedFacts
+// takes for a fault: an error that the module's verify finds, as of an extension's method of a name that the type has, leaves two.
+export function namesTwice(p Project, ms ModuleState, surface Surface) returns bool
+	var names = LinkNames.new(surface)
+	var met as table.StringMap with bool
+	met = table.StringMap.new()
+	for l in 0 upto ms.funcs.listCount() 'lists'
+		for i in 0 upto ms.funcs.listLength(l) 'functions'
+			let fid = try handleWord(ms.funcs.slot, list: l, index: i) as FuncID otherwise panic("a function handle past its bits")
+			if not names.shows(p, ms: ms, fid: fid) then continue 'functions'
+			let name = names.of(p, ms: ms, fid: fid)
+			if met.has(name) then return true
+			met.insert(name, value: true)
+		end 'functions'
+	end 'lists'
+	return false
+end 'namesTwice'
 
 // addInferred adds to h what the check infers of the function fid and its parameters, which its entry holds.
 function addInferred(mutates h table.Hasher, p Project, ms ModuleState, mutates names LinkNames, fid FuncID)
