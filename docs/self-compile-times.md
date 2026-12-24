@@ -1534,6 +1534,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 19:16:14 | 96e129da | A float prints the fewest digits that read back as it, found by one source in word arithmetic | 428928 | 8404 | 8500 | 8585 | 20219172 | 1646.7 | 1739.8 | eric-pc x64-windows | C2 +15.3% since 3148dadd, Cached +34.9% since cf5def37, Lint +17.3% since f6d02133 | 5832 | 96868 | 2.3 | 1.3 | 0.1 | 21485 | — | 203673872600 (index 94.467479, 09dd2789) |
 | 2026-12-24 19:29:44 | 70daae02 | The test of a refused kill waits for the end of the shell it started | 428928 | 8289 | 8387 | 8347 | 20219172 | 1648.2 | 1741.8 | eric-pc x64-windows | C2 +12.1% since 3148dadd, Cached +35.7% since cf5def37, Lint +14.1% since f6d02133 | 5869 | 96868 | 0.8 | 2.7 | 0.9 | 20897 | — | 203908035044 (index 94.424056, 96e129da) |
 | 2026-12-24 19:32:59 | 18d6c995 | Files, the environment and directories behave as Go's os package has them | 429005 | 8320 | 8434 | 8421 | 20222372 | 1653.1 | 1744.6 | eric-pc x64-windows | C2 +13.0% since 3148dadd, Cached +34.6% since cf5def37, Lint +13.6% since f6d02133 | 5825 | 97100 | 2.0 | 0.5 | 0.5 | 20820 | — | 203656852162 (index 94.252350, per 1000 lines) |
+| 2026-12-24 19:35:04 | 37f070f4 | The runtime and the drops take a shared empty array, which no maker gives yet | 429046 | 8386 | 8775 | 8491 | 20255460 | 1647.5 | 1739.8 | eric-pc x64-windows | C2 +13.9% since 3148dadd, Cached +35.2% since cf5def37, Lint +13.7% since f6d02133 | 5849 | 97129 | 1.2 | 1.4 | 0.2 | 20851 | — | 203603235556 (index 94.210920, 18d6c995) |
 
 ## Accepted rises
 
@@ -2227,6 +2228,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 19:16:14 | 96e129da | eric-pc x64-windows | 6 | 77584748 | 11108.3 | 14859 | 1093.2 | 1.999 | 2.24 | 1.90 | — | 54052022 | 2.000 |
 | 2026-12-24 19:29:44 | 70daae02 | eric-pc x64-windows | 6 | 77584748 | 11108.3 | 14250 | 1096.9 | 1.999 | 2.14 | 1.85 | — | 54052022 | 2.000 |
 | 2026-12-24 19:32:59 | 18d6c995 | eric-pc x64-windows | 6 | 77608572 | 11111.8 | 13484 | 1098.8 | 1.999 | 2.14 | 1.82 | — | 54052523 | 2.000 |
+| 2026-12-24 19:35:04 | 37f070f4 | eric-pc x64-windows | 6 | 77614174 | 11112.2 | 13531 | 1097.0 | 1.999 | 2.23 | 1.83 | — | 54052538 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
