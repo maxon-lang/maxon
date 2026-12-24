@@ -499,6 +499,10 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- `maxon lint --fix` and `maxon fix` deleted statements that do something: a discarded call in a generic function whose
+  method has an effect only at a type that another module gives, an unread value whose `try` leaves the function or the loop
+  (`let a = try n / z otherwise return 5`), and one that reads a `lazy` parameter. They keep them now.
+- `_ = "{x}"` and `_ = a == b` were `E3067`, which says that they do nothing, though they run a method of the program.
 - `Array.sortUnstable` and `Array.sortUnstableBy` left an array of more than 32 elements out of order where values repeat.
   `sort` and `sortBy` were right.
 - On a file system that ignores case, opening `Main.maxon` as `main.maxon` could make the language server count

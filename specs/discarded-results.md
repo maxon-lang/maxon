@@ -3790,3 +3790,276 @@ error E3064: <fragment>:39:2: result of pure function 'fillsItsOwn' must be used
 error E3064: <fragment>:40:2: result of pure function 'appliesItsOwn' must be used
 error E3065: <fragment>:41:2: result of 'fillsLent' is not used (use '_ = expr' to discard)
 ```
+
+<!-- test: error.a-generic-function-that-only-reads-through-another-is-e3064-in-a-generic-body -->
+A generic function or method does the same at every type argument where it takes by `let` what names a type parameter,
+runs nothing of one and calls only such functions at one: a set's `count`, which asks its map's, an option's `isSome`,
+which reads the case, an array's `slice`, which makes a view, and a function of the program that calls them.
+```maxon
+typealias Small = int(0 to 1000)
+
+typealias Names = Set with String
+
+typealias MaybeName = Option with String
+
+typealias Texts = Array with String
+
+function isHeld(o Option with T) uses T returns bool
+	return o.isSome()
+end 'isHeld'
+
+function relay(s Set with E, o Option with T, ts Array with T) uses E, T where E implements Hashable and Equatable
+	_ = s.count()
+	_ = o.isSome()
+	_ = isHeld(o)
+	_ = ts.slice(0, endIndex: 0)
+end 'relay'
+
+function main() returns ExitCode
+	relay(Names.create(), o: MaybeName.none, ts: Texts.create(0))
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3064: <fragment>:15:2: result of pure function 'Set.count' must be used
+error E3064: <fragment>:16:2: result of pure function 'Option.isSome' must be used
+error E3064: <fragment>:17:2: result of pure function 'isHeld' must be used
+error E3064: <fragment>:18:2: result of pure function 'Array.slice' must be used
+```
+
+<!-- test: a-discard-of-a-value-that-leaves-or-reads-a-lazy-parameter-does-something -->
+A discard does something where its value may leave the statement, by a `return`, a jump or a failure that a `try` passes
+on or a `try` block takes, where it reads a lazy parameter, which runs the caller's argument, and where an operator, an
+interpolation or a default runs a method. None of them is E3067.
+```maxon
+typealias Tally = int(0 to 1000)
+
+enum Bad implements Error
+	bad
+end 'Bad'
+
+type Loud implements Stringable, Equatable
+	var n as Tally
+
+	static function of() returns Self
+		return Self{n: 1}
+	end 'of'
+
+	export function toString() returns String
+		print("shown ")
+		return "loud"
+	end 'toString'
+
+	export function equals(other Self) returns bool
+		print("equals ")
+		return self.n == other.n
+	end 'equals'
+end 'Loud'
+
+function loud() returns Tally
+	print("loud ")
+	return 3
+end 'loud'
+
+function returned(n Tally, z Tally) returns Tally
+	_ = try n / z otherwise return 5
+	return 8
+end 'returned'
+
+function passed(n Tally, z Tally) returns Tally throws ArithmeticError
+	_ = try n / z
+	return 8
+end 'passed'
+
+function jumped(z Tally) returns Tally
+	for i in 0 upto 3 'each'
+		_ = try i / z otherwise break 'each'
+		return 1
+	end 'each'
+	return 8
+end 'jumped'
+
+function blocked(n Tally, z Tally) returns Tally
+	try 't'
+		_ = n / z
+		return 1
+	end 't' otherwise 'o'
+		return 5
+	end 'o'
+end 'blocked'
+
+function armed(n Tally) returns Tally throws Bad
+	_ = match n 'm'
+		0 throws Bad.bad
+		default gives 2
+	end 'm'
+	return 8
+end 'armed'
+
+function read(lazy m Tally)
+	_ = m
+	print("read ")
+end 'read'
+
+function main() returns ExitCode
+	print("{returned(3, z: 0)} {try passed(3, z: 0) otherwise 44} {jumped(0)} {blocked(3, z: 0)} {try armed(0) otherwise 9}\n")
+	read(loud())
+	let a = Loud.of()
+	_ = "{a}"
+	_ = a == a
+	print("\n")
+	return 0
+end 'main'
+```
+```stdout
+5 44 8 5 9
+loud read shown equals 
+```
+
+<!-- test: a-discard-in-a-generic-body-that-runs-a-type-arguments-method-is-not-judged -->
+The module that judges a generic body makes instances of it at some type arguments, and another may make one whose method
+prints. So a discard there of a call that runs something of a type argument is judged by none of them: a method called
+through a bound, a generic function or a method of a generic type or of an extension at the body's own type parameter, and
+`contains`, which compares elements. Every instance here is at a type whose methods print nothing.
+```maxon
+typealias Small = int(0 to 1000)
+
+interface Told extends Equatable
+	function tell() returns Small
+end 'Told'
+
+type Quiet implements Told
+	static function of() returns Self
+		return Self{}
+	end 'of'
+
+	export function tell() returns Small
+		return 1
+	end 'tell'
+
+	export function equals(other Self) returns bool
+		return other.tell() == 1
+	end 'equals'
+end 'Quiet'
+
+extension Told
+	function relayed() returns Small
+		return self.tell()
+	end 'relayed'
+
+	function viaSelf()
+		_ = self.relayed()
+		self.relayed()
+	end 'viaSelf'
+end 'Told'
+
+type Box uses T where T implements Told
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function inner() returns Small
+		return self.item.tell()
+	end 'inner'
+
+	function outer()
+		_ = self.inner()
+		self.inner()
+	end 'outer'
+end 'Box'
+
+typealias QuietBox = Box with Quiet
+
+typealias Quiets = Array with Quiet
+
+function told(t T) uses T returns Small where T implements Told
+	return t.tell()
+end 'told'
+
+function relay(t T, ts Array with T) uses T where T implements Told
+	_ = told(t)
+	told(t)
+	_ = ts.contains(t)
+end 'relay'
+
+function main() returns ExitCode
+	var ts = Quiets.create(0)
+	ts.push(Quiet.of())
+	relay(Quiet.of(), ts: ts)
+	var box = QuietBox.make(Quiet.of())
+	box.outer()
+	let q = Quiet.of()
+	q.viaSelf()
+	print("ran\n")
+	return 0
+end 'main'
+```
+```stdout
+ran
+```
+
+<!-- test: error.a-discard-in-a-generic-body-that-is-the-same-at-every-type-argument-is-e3064 -->
+A call that does the same at every type argument keeps its verdict in a generic body: a generic function that does nothing
+with its type parameter, an array's `count` and `isEmpty`, which read no element, and a call at written types, which its
+own instance judges. `told(Loud.of())` prints, so it is not refused.
+```maxon
+typealias Small = int(0 to 1000)
+
+interface Told
+	function tell() returns Small
+end 'Told'
+
+type Quiet implements Told
+	static function of() returns Self
+		return Self{}
+	end 'of'
+
+	export function tell() returns Small
+		return 1
+	end 'tell'
+end 'Quiet'
+
+type Loud implements Told
+	static function of() returns Self
+		return Self{}
+	end 'of'
+
+	export function tell() returns Small
+		print("tell\n")
+		return 2
+	end 'tell'
+end 'Loud'
+
+typealias Smalls = Array with Small
+
+function told(t T) uses T returns Small where T implements Told
+	return t.tell()
+end 'told'
+
+function first(t T) uses T returns Small
+	return 1
+end 'first'
+
+function relay(t T, ts Array with E) uses T, E
+	_ = first(t)
+	_ = ts.count()
+	_ = ts.isEmpty()
+	_ = told(Quiet.of())
+	_ = told(Loud.of())
+end 'relay'
+
+function main() returns ExitCode
+	var ts = Smalls.create(0)
+	ts.push(1)
+	relay(Quiet.of(), ts: ts)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3064: <fragment>:40:2: result of pure function 'first' must be used
+error E3064: <fragment>:41:2: result of pure function 'Array.count' must be used
+error E3064: <fragment>:42:2: result of pure function 'Array.isEmpty' must be used
+error E3064: <fragment>:43:2: result of pure function 'told' must be used
+```

@@ -2614,8 +2614,10 @@ program's effects, which are computed in two parts:
   need, and a flags word), found by a fixpoint that widens the rows of the function's
   registers, slots and records in place. The facts name every
   function and type by its link name, never by a handle, so one form serves a module that was lowered, loaded from the build cache or kept by
-  the language server. A function of which the lower left an arm of an `if` out (`ir.takenArm`) is marked so (`FunctionEffects.leftArm`):
-  the facts hold the arm it lowered alone. They are stored in the module's cache entry (`CachedEntry.effects`) and restored with it.
+  the language server. They also name the module's generic functions that may be inert (`ast.Typing.inertGenerics`,
+  `check.inertGenerics`): those that own no parameter that names a type parameter and whose bodies make no value of one, compare none
+  and call nothing through a bound, each with the generic functions it calls at its type parameters. They are stored in
+  the module's cache entry (`CachedEntry.effects`) and restored with it.
 - **The program task joins them** (`opt/discards.maxon`, `opt.judgeDiscards`): the facts of the program's modules are joined as a least
   fixpoint over the call graph, keyed by link name, over the summaries of the earlier compiles' modules (`opt.SettledEffects`). A summary
   is a flags word and the rows of what the function writes and returns, in flat tables by node, which each step of the fixpoint widens
@@ -2626,9 +2628,13 @@ program's effects, which are computed in two parts:
   (`ast.DiscardSite`: a bare call statement, `_ = e`, or a tuple of nothing but `_`) gets its verdict. The callee is judged by its own
   summary, whatever the site binds its parameters to; a call through an interface value's table is an effect; a callee that no facts give
   (a body the check did not finish) gets no verdict. A call of a built-in is judged by its recorded lowering and never earns E3065.
-  A call that reaches a marked function is judged by the arm that was lowered where the site writes its types, since it runs that arm
-  alone, and is not found free where it is made at types that name a type parameter of the site's code (`DiscardFact.atTypeParams`):
-  it also runs at types whose instances this compile may not make.
+  The callees of a site are the instances its own module made, and another module may make one of the same generic body that does
+  otherwise. So each site also holds what its call, and its whole statement, need to do the same at every type argument
+  (`opt.ParamNeeds`, from the generic body's typing, never from an instance). A call through a bound, a built-in that may run an
+  element's code (all but a count, a lent element and a view), and a call at the body's own type parameters of a function that is
+  not inert get no verdict; a statement that holds one, or that makes, compares or boxes a value of a type parameter, is not
+  deleted. The inert functions are the greatest set of the candidates in which each calls only inert ones at its type parameters;
+  the library's are settled with its summaries.
 
 The audits of unused declarations, E3092 (an `export` nothing outside its module's directory names) and E3219 (an unexported
 declaration nothing live names, or a local `let` or `var` nothing reads), read each module's references (`check/references.maxon`,
@@ -2666,10 +2672,22 @@ E3092 and E3219 from its check of the project, which reads every file, and the u
 (`stageDiscovered`); it checks no file alone. The repair of an unread local is chosen
 by the verdict on its value as a discard of it is judged: the check records the value a `let` or a `var` binds as a site of the effect facts
 (`ast.DiscardDoor.bound`), keeps those of the locals nothing reads, and `opt.judgeDiscards` gives each its verdict before the audits run.
-A value that runs no call (E3067 refuses `_ = ` of it) or a call free of effects (E3064) has its statement's lines deleted, where the
-statement stands alone on them and its lowering may go; a pure call whose lowering may fail gets no repair; any other value gets `_ = `
-in place of its binding, as maxon's repair (`unusedLocalFixOf`) does. An assignment names its local, as a `mutates` argument and a
-capture do, so a `var` that anything writes is read; an unread `var` is never named after its statement, and its repair is a `let`'s.
+What a value does is answered in one place, `check.deedsOf` (`check/deeds.maxon`), which judges every kind of node: whether it
+holds a call, a send, an await, an async call, a spawn or a panic, runs a method no call writes (an interpolation's, a
+comparison's, a `from`'s, a default's, a constant's), may leave the statement (a `return`, `break`, `continue` or `throw`, a
+`try` that passes a failure on, a failure that a `try` block takes), reads a `lazy` parameter, or moves a value out of a name or
+a field. A value that does none of the first four is one E3067 refuses `_ = ` of; its statement's lines are deleted, where the
+statement stands alone on them, unless the binding moves into the local a value whose drop may release more than memory, which
+the local's scope would end. A call of a named function free of effects (E3064), and a value that does something and is no call
+of a named function, have the lines deleted where the statement's lowering may go and it neither leaves, reads a lazy parameter
+nor moves such a value. Where it may not, such a call gets no repair; any other value, a call with an effect among them, gets
+`_ = ` in place of its binding, as maxon's repair (`unusedLocalFixOf`) does. E3067 is told only where the value does nothing. It is told before the range analysis runs, so inside what catches or
+passes on a failure, a `try` block or a test, a value that holds arithmetic or a conversion is not refused. An assignment names
+its local, as a `mutates` argument and a capture do, so a `var` that anything writes is read; an unread `var` is never named after
+its statement, and its repair is a `let`'s.
+
+A deletion keeps what a program does, but for one thing: it does not keep a program from ending. A call of a function free of
+effects is deleted though a loop in it, or a recursion, may never return.
 
 After a check fails, only a compile that judges discarded results can lower functions for their effects.
 Verification records errors in function bodies in `ast.Typing.unsoundBodies`. The check before lowering
@@ -2689,7 +2707,8 @@ hooks. A pure call whose argument calls a function of unknown effect still needs
 The runtime's entries state their own effects: the `effects` column of `ir/runtime_entries.tsv` says whether a call is `pure`, writes only its
 first operand or the arrays it is given, aborts, or does anything else, and the `result` column says whether the value a call gives is fresh or
 may be an operand's own. The repair of E3064 deletes the statement's lines only where every operation it lowered is free of effects and
-cannot fail; the repair of E3065 writes `_ = ` before the statement.
+cannot fail and the statement neither leaves, reads a lazy parameter nor moves a value whose drop may release more than memory
+(`check.deedsOf`); the repair of E3065 writes `_ = ` before the statement.
 
 ### Later targets
 

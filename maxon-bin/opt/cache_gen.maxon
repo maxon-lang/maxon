@@ -126,6 +126,24 @@ function loadArrayOfFunctionEffects(mutates r table.CacheReader) returns Array w
 	return a
 end 'loadArrayOfFunctionEffects'
 
+function storeArrayOfInertFact(mutates w table.CacheWriter, v Array with InertFact)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeInertFact(w, v: item)
+	end 'items'
+end 'storeArrayOfInertFact'
+
+function loadArrayOfInertFact(mutates r table.CacheReader) returns Array with InertFact
+	let n = r.items()
+	var a as Array with InertFact
+	a = Array.create(0)
+	a.reserve(n)
+	for _ in 0 upto n 'items'
+		a.push(InertFact.cacheLoad(r))
+	end 'items'
+	return a
+end 'loadArrayOfInertFact'
+
 function storeArrayOfLoweredEffects(mutates w table.CacheWriter, mutates held ast.HeldPlaces, v Array with LoweredEffects)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -197,7 +215,9 @@ function storeDiscardFact(mutates w table.CacheWriter, mutates held ast.HeldPlac
 	w.flag(v.alone)
 	storeArrayOfLoweredEffects(w, held: held, v: v.ops)
 	w.flag(v.acts)
-	w.flag(v.atTypeParams)
+	w.flag(v.stays)
+	storeParamNeeds(w, v: v.callParams)
+	storeParamNeeds(w, v: v.statementParams)
 end 'storeDiscardFact'
 
 extension DiscardFact
@@ -215,8 +235,10 @@ extension DiscardFact
 		let theAlone = r.flag()
 		let theOps = loadArrayOfLoweredEffects(r)
 		let theActs = r.flag()
-		let theAtTypeParams = r.flag()
-		return DiscardFact{statement: theStatement, call: theCall, callees: theCallees, witnessed: theWitnessed, door: theDoor, offset: theOffset, subject: theSubject, start: theStart, linesBegin: theLinesBegin, linesUntil: theLinesUntil, alone: theAlone, ops: theOps, acts: theActs, atTypeParams: theAtTypeParams}
+		let theStays = r.flag()
+		let theCallParams = ParamNeeds.cacheLoad(r)
+		let theStatementParams = ParamNeeds.cacheLoad(r)
+		return DiscardFact{statement: theStatement, call: theCall, callees: theCallees, witnessed: theWitnessed, door: theDoor, offset: theOffset, subject: theSubject, start: theStart, linesBegin: theLinesBegin, linesUntil: theLinesUntil, alone: theAlone, ops: theOps, acts: theActs, stays: theStays, callParams: theCallParams, statementParams: theStatementParams}
 	end 'cacheLoad'
 end 'DiscardFact'
 
@@ -243,7 +265,6 @@ function storeFunctionEffects(mutates w table.CacheWriter, v FunctionEffects)
 	storeArrayOfEffectCall(w, v: v.calls)
 	storeArrayOfCount(w, v: v.drops)
 	storeArrayOfFunctionEffects(w, v: v.bodies)
-	w.flag(v.leftArm)
 end 'storeFunctionEffects'
 
 extension FunctionEffects
@@ -257,10 +278,22 @@ extension FunctionEffects
 		let theCalls = loadArrayOfEffectCall(r)
 		let theDrops = loadArrayOfCount(r)
 		let theBodies = loadArrayOfFunctionEffects(r)
-		let theLeftArm = r.flag()
-		return FunctionEffects{decl: theDecl, effect: theEffect, fails: theFails, writes: theWrites, returned: theReturned, called: theCalled, calls: theCalls, drops: theDrops, bodies: theBodies, leftArm: theLeftArm}
+		return FunctionEffects{decl: theDecl, effect: theEffect, fails: theFails, writes: theWrites, returned: theReturned, called: theCalled, calls: theCalls, drops: theDrops, bodies: theBodies}
 	end 'cacheLoad'
 end 'FunctionEffects'
+
+function storeInertFact(mutates w table.CacheWriter, v InertFact)
+	w.word64(v.func as Word64)
+	storeArrayOfCount(w, v: v.needs)
+end 'storeInertFact'
+
+extension InertFact
+	static function cacheLoad(mutates r table.CacheReader) returns InertFact
+		let theFunc = r.word64() as Count
+		let theNeeds = loadArrayOfCount(r)
+		return InertFact{func: theFunc, needs: theNeeds}
+	end 'cacheLoad'
+end 'InertFact'
 
 export function storeLeaves(mutates w table.CacheWriter, v Leaves)
 	w.word64(v.slot as Word64)
@@ -309,6 +342,7 @@ export function storeModuleEffects(mutates w table.CacheWriter, mutates held ast
 	storeArrayOfFunctionEffects(w, v: v.functions)
 	storeArrayOfLoweredEffects(w, held: held, v: v.builtins)
 	storeArrayOfDiscardFact(w, held: held, v: v.discards)
+	storeArrayOfInertFact(w, v: v.inert)
 end 'storeModuleEffects'
 
 extension ModuleEffects
@@ -319,9 +353,23 @@ extension ModuleEffects
 		let theFunctions = loadArrayOfFunctionEffects(r)
 		let theBuiltins = loadArrayOfLoweredEffects(r)
 		let theDiscards = loadArrayOfDiscardFact(r)
-		return ModuleEffects{module: theModule, funcNames: theFuncNames, typeNames: theTypeNames, functions: theFunctions, builtins: theBuiltins, discards: theDiscards}
+		let theInert = loadArrayOfInertFact(r)
+		return ModuleEffects{module: theModule, funcNames: theFuncNames, typeNames: theTypeNames, functions: theFunctions, builtins: theBuiltins, discards: theDiscards, inert: theInert}
 	end 'cacheLoad'
 end 'ModuleEffects'
+
+function storeParamNeeds(mutates w table.CacheWriter, v ParamNeeds)
+	w.flag(v.varies)
+	storeArrayOfCount(w, v: v.inert)
+end 'storeParamNeeds'
+
+extension ParamNeeds
+	static function cacheLoad(mutates r table.CacheReader) returns ParamNeeds
+		let theVaries = r.flag()
+		let theInert = loadArrayOfCount(r)
+		return ParamNeeds{varies: theVaries, inert: theInert}
+	end 'cacheLoad'
+end 'ParamNeeds'
 
 function storeReachRows(mutates w table.CacheWriter, v ReachRows)
 	storeArrayOfWord64(w, v: v.words)

@@ -1,0 +1,17 @@
+let TakenOverCaseDirName = "cli-lint-fix-keeps-an-unread-binding-that-takes-over-a-value-its-drop-releases"
+
+let TakenOverProgram = "typealias Small = int(0 to 1000)\n\ninterface Sized\n\tfunction size() returns Small\nend 'Sized'\n\ntype Held implements Sized\n\tvar n as Small\n\n\tstatic function of() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'of'\n\n\texport function size() returns Small\n\t\treturn self.n\n\tend 'size'\nend 'Held'\n\nfunction boxed(consumes kept Sized) returns Small\n\tlet n = kept.size()\n\tif n > 0 'inner'\n\t\tlet takenBoxed = kept\n\t\tprint(\"in \")\n\tend 'inner'\n\treturn n\nend 'boxed'\n\nfunction generic(consumes t T) uses T returns Small where T implements Droppable\n\tif true 'inner'\n\t\tlet takenGeneric = t\n\t\tprint(\"in \")\n\tend 'inner'\n\treturn 1\nend 'generic'\n\nfunction plain() returns Small\n\tvar x = Held.of()\n\tlet n = x.size()\n\tif n > 0 'inner'\n\t\tlet takenPlain = x\n\t\tprint(\"in \")\n\tend 'inner'\n\treturn n\nend 'plain'\n\nfunction main() returns ExitCode\n\tprint(\"\{boxed(Held.of())\} \{generic(Held.of())\} \{plain()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let TakenOverRepaired = "typealias Small = int(0 to 1000)\n\ninterface Sized\n\tfunction size() returns Small\nend 'Sized'\n\ntype Held implements Sized\n\tvar n as Small\n\n\tstatic function of() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'of'\n\n\texport function size() returns Small\n\t\treturn self.n\n\tend 'size'\nend 'Held'\n\nfunction boxed(consumes kept Sized) returns Small\n\tlet n = kept.size()\n\tif n > 0 'inner'\n\t\tlet takenBoxed = kept\n\t\tprint(\"in \")\n\tend 'inner'\n\treturn n\nend 'boxed'\n\nfunction generic(consumes t T) uses T returns Small where T implements Droppable\n\tif true 'inner'\n\t\tlet takenGeneric = t\n\t\tprint(\"in \")\n\tend 'inner'\n\treturn 1\nend 'generic'\n\nfunction plain() returns Small\n\tvar x = Held.of()\n\tlet n = x.size()\n\tif n > 0 'inner'\n\t\tprint(\"in \")\n\tend 'inner'\n\treturn n\nend 'plain'\n\nfunction main() returns ExitCode\n\tprint(\"\{boxed(Held.of())\} \{generic(Held.of())\} \{plain()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let TakenOverLeft = "error E3219: app/main.maxon:22:7: unused local: 'takenBoxed' is bound and nothing reads it; delete it, or discard its value with '_ = '\nerror E3219: app/main.maxon:30:7: unused local: 'takenGeneric' is bound and nothing reads it; delete it, or discard its value with '_ = '\n"
+
+// `let y = x` moves `x`, so `y`'s scope is where the value is dropped: an interface value's drop runs its conformer's, and
+// a type parameter's may release anything.
+test 'lint --fix keeps an unread binding that takes over a value its drop releases'
+	let files = [harness.TreeFile.make("app/main.maxon", content: TakenOverProgram)]
+	let treeCase = harness.TreeCase.staged(TakenOverCaseDirName, files: files)
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: TakenOverRepaired)]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "Fixed 1 finding(s) in app/main.maxon\n", stderr: TakenOverLeft, left: repaired, what: "`maxon lint --fix app` of unread bindings that move an interface value, a type parameter's value and a plain record")
+	treeCase.discard()
+end 'lint --fix keeps an unread binding that takes over a value its drop releases'

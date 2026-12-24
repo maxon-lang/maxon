@@ -1619,6 +1619,14 @@ end 'wrap'
   these diagnostics names the bound it needs, and `maxon fix` writes it in the `where` of the function whose body
   needs it, a method's own for a parameter of its type (`E3900`, `E3918`, `E3919`, `E3017`). So a generic container gives its element out with `.clone()` where `T` is `Copyable`, or takes it out of a primitive with `remove` or `pop`
   (see "Primitives"), or moves the field out of an owned value.
+- **Discarded results.** A module judges a discard (`E3064`, `E3065`) by the instances it makes, and another may make one
+  whose type argument's method prints. So a discarded call of a generic body is judged only where its text shows that it
+  does the same at every type argument: a call of no type parameter, a call at written types, a built-in that reads a count,
+  lends an element or gives a view, and a generic function or method that does the same at each: one that takes by `let` what
+  names a type parameter and whose body makes no value of one, compares none, calls nothing through a bound and calls only such
+  functions at one (`Set.count`, `Option.isSome`). A call through a bound, any other call at the body's type parameters and a
+  built-in that compares, copies or drops elements get neither code. `lint --fix` deletes a statement of a generic body only
+  where nothing in it does anything with a value of a type parameter.
 - **Copyable and Droppable.** Two built-in interfaces in the stdlib, with no methods, name capabilities of a type; a
   bound is written like any other (`where T implements Copyable and Droppable`). See "Ownership": Destructors, and "Ownership over `T`" above.
 - **Awaitable.** A third built-in interface with no methods, this compiler's own, that a type has by being a promise
@@ -1659,9 +1667,7 @@ end 'wrap'
   parameters, so an error in either is reported whatever the type arguments are. Whatever else judges a function once for all its
   instances reads both arms too: which type parameter positions the function reads, the walks of what it may wait for and of what a
   target lacks, and the search for a constant that depends on itself, which counts what the code names whether or not a run reaches
-  it. A verdict on a discarded result (`E3064`) rests on the arms that a run takes, so a call made at the type parameters of the
-  code around it, which also runs at types that take another arm, is not found free of effects where an arm was left out on its
-  way. The code after such an `if`, an `if` on the constant bound to a name or joined by `and` or `or` to another condition, and
+  it. The code after such an `if`, an `if` on the constant bound to a name or joined by `and` or `or` to another condition, and
   the conditional expression are lowered as any other.
   Instances stay per module, so the duplicates are measured, not removed: `--timings` on a `build` prints `instance copies in the link`, the
   definitions of repeatable code symbols (instances, and the routines made once per unit that need them) that the link met after the first of

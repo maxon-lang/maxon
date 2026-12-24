@@ -9,10 +9,6 @@ let FailsBit = 2 as Word64
 
 let UnknownBit = 4 as Word64
 
-// Whether it, or a function it calls, is code of which the lowering left an arm out (FunctionEffects.leftArm), which runs at
-// other types (restedOn).
-let ArmBit = 8 as Word64
-
 // SummaryTable is what the join knows of each function or body of a closure, by node (a place in these arrays): its flags;
 // the parameters it calls as closures (called, a mask of as many words as a row's parameters take, for each node); what of
 // its parameters it writes through (written, a row), and
@@ -99,14 +95,6 @@ type SummaryTable
 	end 'raise'
 end 'SummaryTable'
 
-// restedOn are the bits that the verdict on the discard at site may rest on, of those of the calls its lowerings made. A call
-// made at the type parameters of the code around it also runs at types that this compile may make no instance of, where an arm
-// that was left out is taken, and no facts give what that does.
-function restedOn(site DiscardFact, bits Word64) returns Word64
-	if site.atTypeParams and (bits and ArmBit) != 0 as Word64 then return bits or UnknownBit
-	return bits
-end 'restedOn'
-
 // summaryFree is whether a call with bits (SummaryTable.bitsAt) has no effect whatever its caller binds its parameters to.
 function summaryFree(bits Word64) returns bool
 	return (bits and (EffectBit or UnknownBit)) == 0 as Word64
@@ -131,6 +119,46 @@ let NothingReached = 0 as Count
 
 typealias NodeIndexes = Array with Count
 
+// InertRefs are whether each function name of a join's modules names an inert generic function (InertNames).
+typealias InertRefs = Array with bool
+
+// InertNames hold true for the name of each generic function that does the same at every type argument.
+typealias InertNames = table.StringMap with bool
+
+function isInert(inert InertNames, name String) returns bool
+	var slot as Count
+	return inert.find(name, slot: slot) and inert.valueAt(slot)
+end 'isInert'
+
+// settledInert are the inert functions of modules over those of base: the greatest set of their candidates
+// (ModuleEffects.inert) in which every function that one calls at a type parameter is itself inert.
+function settledInert(modules ModuleEffectsList, base InertNames) returns InertNames
+	var inert = InertNames.new()
+	for facts in modules 'candidates'
+		for candidate in facts.inert 'generics'
+			inert.insert(table.itemAt(facts.funcNames, at: candidate.func).clone(), value: true)
+		end 'generics'
+	end 'candidates'
+	var changed = true
+	while changed 'rounds'
+		changed = false
+		for facts in modules 'modules'
+			for candidate in facts.inert 'generics'
+				let name = table.itemAt(facts.funcNames, at: candidate.func)
+				if not isInert(inert, name: name) then continue 'generics'
+				for need in candidate.needs 'needs'
+					let needed = table.itemAt(facts.funcNames, at: need)
+					if isInert(inert, name: needed) or isInert(base, name: needed) then continue 'needs'
+					inert.insert(name.clone(), value: false)
+					changed = true
+					continue 'generics'
+				end 'needs'
+			end 'generics'
+		end 'modules'
+	end 'rounds'
+	return inert
+end 'settledInert'
+
 // SettledEffects are the summaries of a join of modules settled alone, by node, and the node of each function name they give: those of
 // the standard library's modules, settled once for every program compiled on the library (EffectJoin.base). They are what a join
 // of a program with the library would settle them to only because no function of the library calls one of a program: a link name
@@ -139,14 +167,15 @@ typealias NodeIndexes = Array with Count
 export type SettledEffects
 	var named as NodesByName
 	var summaries as SummaryTable
+	var inert as InertNames
 
 	export static function none() returns SettledEffects
-		return SettledEffects{named: NodesByName.new(), summaries: SummaryTable.none(1)}
+		return SettledEffects{named: NodesByName.new(), summaries: SummaryTable.none(1), inert: InertNames.new()}
 	end 'none'
 
 	export static function of(modules ModuleEffectsList) returns SettledEffects
 		var join = EffectJoin.of(modules, base: freeze(SettledEffects.none()))
-		return SettledEffects{named: exchange(join.named, value: NodesByName.new()), summaries: exchange(join.summaries, value: SummaryTable.none(1))}
+		return SettledEffects{named: exchange(join.named, value: NodesByName.new()), summaries: exchange(join.summaries, value: SummaryTable.none(1)), inert: exchange(join.inert, value: InertNames.new())}
 	end 'of'
 end 'SettledEffects'
 
@@ -189,14 +218,17 @@ end 'JoinWork'
 // The facts are held in flat arrays: the calls of node n are the places nodeCalls[n] up to nodeCalls[n + 1] of callTargets (the
 // node of each callee), those of a call c the places callArgs[c] up to callArgs[c + 1] of argKinds and argAts (a body's or a
 // function's node, or the first row of the levels of a value among argLevels, NothingReached for one that reaches nothing); wrote and gave are what each node's facts
-// write and return; refNodes are the nodes of the function names of each module, from refStart.
+// write and return; refNodes are the nodes of the function names of each module, from refStart, and refInert whether each
+// names an inert generic function, one of the join's own (inert) or of the base's.
 type EffectJoin
 	var summaries as SummaryTable
 	var named as NodesByName
+	var inert as InertNames
 	var base as frozen with SettledEffects
 	var own as Count
 	var refStart as NodeIndexes
 	var refNodes as NodeIndexes
+	var refInert as InertRefs
 	var nodeCalls as NodeIndexes
 	var callTargets as NodeIndexes
 	var callArgs as NodeIndexes
@@ -218,7 +250,7 @@ type EffectJoin
 				paramWords = widestOf(f, atLeast: paramWords)
 			end 'functions'
 		end 'names'
-		var join = EffectJoin{summaries: SummaryTable.none(paramWords), named: named, base: base, own: try next + 1 otherwise panic("opt: nodes past memory"), refStart: NodeIndexes.create(0), refNodes: NodeIndexes.create(0), nodeCalls: NodeIndexes.create(0), callTargets: NodeIndexes.create(0), callArgs: NodeIndexes.create(0), argKinds: ArgKinds.create(0), argAts: NodeIndexes.create(0), argLevels: ReachRows.of(0, paramWords: paramWords), wrote: ReachRows.of(0, paramWords: paramWords), gave: ReachRows.of(0, paramWords: paramWords)}
+		var join = EffectJoin{summaries: SummaryTable.none(paramWords), named: named, inert: settledInert(modules, base: base.inert), base: base, own: try next + 1 otherwise panic("opt: nodes past memory"), refStart: NodeIndexes.create(0), refNodes: NodeIndexes.create(0), refInert: InertRefs.create(0), nodeCalls: NodeIndexes.create(0), callTargets: NodeIndexes.create(0), callArgs: NodeIndexes.create(0), argKinds: ArgKinds.create(0), argAts: NodeIndexes.create(0), argLevels: ReachRows.of(0, paramWords: paramWords), wrote: ReachRows.of(0, paramWords: paramWords), gave: ReachRows.of(0, paramWords: paramWords)}
 		join.argLevels.appendNone(ReachDepths)
 		for facts in modules 'refs'
 			let firstName = join.refNodes.count()
@@ -226,6 +258,7 @@ type EffectJoin
 			for name in facts.funcNames 'names'
 				let node = join.nodeNamed(name)
 				join.refNodes.push(node)
+				join.refInert.push(isInert(join.inert, name: name) or isInert(join.base.inert, name: name))
 			end 'names'
 		end 'refs'
 		for (m, facts) in modules.enumerated() 'modules'
@@ -259,10 +292,25 @@ type EffectJoin
 		return self.unknownNode()
 	end 'nodeNamed'
 
+	// refPlace is where the name ref of the module at place module of the join's facts stands among the names of them all.
+	function refPlace(module Count, ref Count) returns Count
+		return try table.itemAt(refStart, at: module) + ref otherwise panic("opt: a name past the module's")
+	end 'refPlace'
+
 	// nodeOf is the node of the function that the name ref of the module at place module of the join's facts gives.
 	function nodeOf(module Count, ref Count) returns Count
-		return table.itemAt(refNodes, at: try table.itemAt(refStart, at: module) + ref otherwise panic("opt: a name past the module's"))
+		return table.itemAt(refNodes, at: self.refPlace(module, ref: ref))
 	end 'nodeOf'
+
+	// varies is whether code of the module at place module that needs `needs` may do at one type argument what it does not at
+	// another (ParamNeeds), so that no verdict rests on the instances the module made of it.
+	function varies(module Count, needs ParamNeeds) returns bool
+		if needs.varies then return true
+		for callee in needs.inert 'callees'
+			if not table.itemAt(refInert, at: self.refPlace(module, ref: callee)) then return true
+		end 'callees'
+		return false
+	end 'varies'
 
 	// tableOf is the table of the summary of node: the join's own, or else the base's, which localOf places the node in.
 	function tableOf(node Count) returns borrowed SummaryTable
@@ -312,7 +360,7 @@ type EffectJoin
 	// siteBits are the bits of the call at site: those of each function its lowerings called (calledBits), with an effect where
 	// one called through an interface value's table.
 	function siteBits(module Count, site DiscardFact) returns Word64
-		var bits = restedOn(site, bits: self.calledBits(module, callees: site.callees))
+		var bits = self.calledBits(module, callees: site.callees)
 		if site.witnessed then bits = bits or EffectBit
 		return bits
 	end 'siteBits'
@@ -323,21 +371,23 @@ type EffectJoin
 		return site.alone and self.erasable(module, site: site)
 	end 'deletes'
 
-	// freeSite is whether the call at site has no effect: a built-in's by what its lowering emitted at the call (freeBuiltin),
-	// and any other by its callees' own summaries (siteBits).
+	// freeSite is whether the call at site has no effect at any type argument: a built-in's by what its lowering emitted at the
+	// call (freeBuiltin), and any other by its callees' own summaries (siteBits).
 	function freeSite(module Count, facts ModuleEffects, builtins BuiltinPlaces, site DiscardFact) returns bool
+		if self.varies(module, needs: site.callParams) then return false
 		let builtin = builtinAt(facts, builtins: builtins, call: site.call)
 		if builtin.isSome() then return self.freeBuiltin(module, call: builtin.unwrap())
 		return summaryFree(self.siteBits(module, site: site))
 	end 'freeSite'
 
-	// erasable is whether the lowering of the statement of site may go: the module lowered it, and no lowering of it emitted
-	// what has an effect or may fail, nor called a function that does.
+	// erasable is whether the statement of site may go: the module lowered it, no lowering of it emitted what has an effect or
+	// may fail, nor called a function that does, it does the same at every type argument, and it does nothing that no
+	// lowering's record tells (DiscardFact.stays).
 	function erasable(module Count, site DiscardFact) returns bool
-		if site.ops.isEmpty() then return false
+		if site.stays or site.ops.isEmpty() or self.varies(module, needs: site.statementParams) then return false
 		for ops in site.ops 'lowerings'
 			if ops.effect or ops.fails or not ops.drops.isEmpty() then return false
-			let called = restedOn(site, bits: self.calledBits(module, callees: ops.callees))
+			let called = self.calledBits(module, callees: ops.callees)
 			if not summaryFree(called) or summaryFails(called) then return false
 		end 'lowerings'
 		return true
@@ -351,7 +401,6 @@ type EffectJoin
 		var flags = 0 as Word64
 		if f.effect or not f.drops.isEmpty() then flags = flags or EffectBit
 		if f.fails then flags = flags or FailsBit
-		if f.leftArm then flags = flags or ArmBit
 		summaries.push(flags)
 		for param in f.called 'called'
 			summaries.markCalled(at, param: param)
@@ -672,8 +721,9 @@ export function judgeDiscards(program ModuleEffectsList, earlier ModuleEffectsLi
 end 'judgeDiscards'
 
 // judgeDiscard reports site, of a statement or a '_ =', where its call is free (E3064) or, a statement's that calls no built-in,
-// where it has an effect (E3065).
+// where it has an effect (E3065). A call that may do at one type argument what it does not at another is neither.
 function judgeDiscard(join EffectJoin, module Count, facts ModuleEffects, builtins BuiltinPlaces, site DiscardFact, mutates errs diag.ErrorList)
+	if join.varies(module, needs: site.callParams) then return
 	if join.freeSite(module, facts: facts, builtins: builtins, site: site) 'pure'
 		reportDiscard(join, module: module, facts: facts, site: site, pure: true, errs: errs)
 	end 'pure' else if site.door == ast.DiscardDoor.statement and not builtinAt(facts, builtins: builtins, call: site.call).isSome() and summaryImpure(join.siteBits(module, site: site)) 'impure'
@@ -681,14 +731,15 @@ function judgeDiscard(join EffectJoin, module Count, facts ModuleEffects, builti
 	end 'impure'
 end 'judgeDiscard'
 
-// unreadValue is the verdict on the value of the bound site, as `_ = ` of it is judged: a value that runs no call (acts)
-// already exists, whose discard E3067 refuses and deletes, so it is erased; a call free of effects, whose discard E3064
-// refuses, is erased where the statement's lowering may go (EffectJoin.erasable) and kept where it may not; any other call
-// is discarded. A value that calls but is no call of a named function, which neither refuses, is erased where its lowering
-// may go and discarded otherwise.
+// unreadValue is the verdict on the value of the bound site, as `_ = ` of it is judged. A call of a named function free of
+// effects, whose discard E3064 refuses, is erased where the statement may go (EffectJoin.erasable) and kept where it may
+// not; any other call of one is discarded. A value that does nothing (DiscardFact.acts), whose discard E3067 refuses, is
+// erased, but kept where it moves what its drop releases; any other is erased where the statement may go, and else discarded.
 function unreadValue(join EffectJoin, module Count, facts ModuleEffects, builtins BuiltinPlaces, site DiscardFact) returns check.UnreadValue
-	if not site.acts then return check.UnreadValue.erased
-	if site.door == ast.DiscardDoor.boundValue then return check.UnreadValue.erased if join.erasable(module, site: site) else check.UnreadValue.discarded
+	if site.door == ast.DiscardDoor.boundValue 'value'
+		if not site.acts then return check.UnreadValue.kept if site.stays else check.UnreadValue.erased
+		return check.UnreadValue.erased if join.erasable(module, site: site) else check.UnreadValue.discarded
+	end 'value'
 	if not join.freeSite(module, facts: facts, builtins: builtins, site: site) then return check.UnreadValue.discarded
 	return check.UnreadValue.erased if join.erasable(module, site: site) else check.UnreadValue.kept
 end 'unreadValue'

@@ -1,0 +1,453 @@
+// What computing an expression or running a statement does, from its text and the module's typing: what deleting it would
+// take away, and what it needs to do the same at every type argument of the code around it. Every repair that deletes a
+// statement asks here (opt.judgeDiscards asks through the facts of a module), and E3067 tells a discard only where the
+// value does nothing.
+
+// Deeds is what some code does. calls is a call, a send, an await, an async call, a spawn, a panic, a loop or a write of a
+// place that the source writes; runs a method that no call writes, an operator's, an interpolation's, a literal's, a
+// default's or a constant's; leaves that control may leave the statement; readsLazy that it runs the caller's argument of
+// a lazy parameter.
+export type Deeds
+	export var calls as bool
+	export var runs as bool
+	export var leaves as bool
+	export var readsLazy as bool
+	// moved are the types of the values that it moves out of the names and fields that hold them, whose drop then comes where
+	// what takes them ends, and movesParam whether one names a type parameter.
+	export var moved as ast.TypeIDList
+	export var movesParam as bool
+	// varies is whether it may do at one type argument what it does not at another, and else it does the same at each where
+	// each generic function of generics, those it calls at a type parameter, does (ast.InertGeneric).
+	export var varies as bool
+	export var generics as ast.FuncIDList
+
+	static function none() returns Deeds
+		return Deeds{calls: false, runs: false, leaves: false, readsLazy: false, moved: ast.TypeIDList.create(0), movesParam: false, varies: false, generics: ast.FuncIDList.create(0)}
+	end 'none'
+
+	// acts is whether it does something that a discard of its value keeps.
+	export function acts() returns bool
+		return calls or runs or leaves or readsLazy
+	end 'acts'
+end 'Deeds'
+
+// DeedsWalk is a walk over some code: what it has found, whether what an operator or a conversion cannot do is caught or
+// passed on around the code where the range analysis has not said how one can fail, and the stored code it has gone through.
+type DeedsWalk
+	var found as Deeds
+	var catchesAround as bool
+	var followed as table.IntMap with bool
+
+	static function make(catchesAround bool) returns DeedsWalk
+		return DeedsWalk{found: Deeds.none(), catchesAround: catchesAround, followed: table.IntMap.new()}
+	end 'make'
+end 'DeedsWalk'
+
+// deedsOf is what the statement or the expression at root does, in tree, whose module's typing is typing. catchesAround is
+// asked of a check that the range analysis has not run: whether an operation of root that fails has somewhere to go.
+export function deedsOf(p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, root ast.NodeID, catchesAround bool) returns Deeds
+	var walk = DeedsWalk.make(catchesAround)
+	judge(walk, p: p, ms: ms, tree: tree, typing: typing, node: root, caught: false)
+	return exchange(walk.found, value: Deeds.none())
+end 'deedsOf'
+
+// callDeeds is what the call recorded at node does, apart from what computing its arguments does; nothing where node records
+// none.
+export function callDeeds(p ast.Project, ms ast.ModuleState, typing ast.Typing, node ast.NodeID) returns Deeds
+	var walk = DeedsWalk.make(false)
+	judgeCallAt(walk, p: p, ms: ms, calls: typing.calls, node: node, written: true, caught: true)
+	return exchange(walk.found, value: Deeds.none())
+end 'callDeeds'
+
+// inertGenerics are the generic functions of functions, which the module of tree declares, that checked clean, own nothing of
+// their type parameters and whose bodies do the same at every type argument where the generic functions they call at one do.
+function inertGenerics(p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, functions ast.FuncIDList) returns ast.InertGenerics
+	var inert = ast.InertGenerics.create(0)
+	for f in functions 'functions'
+		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+		if entry.generics.count() == 0 or typing.unsoundBodies.has(f as Count) or not borrowsAtParams(p, ms: ms, f: f) then continue 'functions'
+		var walk = DeedsWalk.make(false)
+		judgeList(walk, p: p, ms: ms, tree: tree, typing: typing, ref: entry.declBody(), caught: false)
+		if not walk.found.varies then inert.push(ast.InertGeneric.make(f, needs: walk.found.generics.clone()))
+	end 'functions'
+	return inert
+end 'inertGenerics'
+
+// borrowsAtParams is whether f owns nothing whose type names a type parameter by its signature alone: each such parameter,
+// the receiver among them, it takes by `let`, so no drop of such a value is its own.
+function borrowsAtParams(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	for param in entry.params 'params'
+		if param.conv != ast.Convention.convLet and namesParam(p, ms: ms, t: param.ty) then return false
+	end 'params'
+	if not entry.hasReceiver or entry.isStatic or entry.selfConv == ast.Convention.convLet then return true
+	return not namesParam(p, ms: ms, t: entry.ownerTy)
+end 'borrowsAtParams'
+
+function namesParam(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return t != ast.noType and ast.mentionsTypeParam(ms.types, reads: p.types, t: t)
+end 'namesParam'
+
+// judge adds to walk what the node and what it holds do; caught is whether a try in the code takes a failure there.
+function judge(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID, caught bool)
+	judgeRecorded(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
+	let kind = tree.kindOf(node)
+	match kind 'kind'
+		asyncExpr or
+		awaitExpr or
+		spawnExpr then judgeStarted(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
+		panicExpr or
+		forStmt or
+		whileStmt or
+		assignStmt or
+		tupleAssignStmt then judgeStep(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
+		returnStmt or
+		throwStmt or
+		breakStmt or
+		continueStmt then judgeExit(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
+		callExpr or
+		structLitExpr or
+		tupleExpr or
+		collectionLitExpr or
+		rangeExpr or
+		fromExpr or
+		castExpr or
+		condExpr or
+		matchExpr then judgeValue(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
+		binaryExpr or
+		unaryExpr then judgeOperator(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
+		matchCore then judgeMatched(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
+		typeQueryExpr then judgeTypeQuery(walk, p: p, ms: ms, tree: tree, typing: typing, node: node)
+		nameExpr then judgeName(walk, typing: typing, node: node)
+		tryExpr then judgeTry(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
+		tryStmt then judgeTryBlock(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
+		ifTryStmt then judgeIfTry(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
+		closureExpr then judgeClosure(walk, p: p, ms: ms, tree: tree, typing: typing, node: node)
+		letStmt or
+		destructStmt or
+		discardStmt or
+		exprStmt or
+		ifStmt or
+		matchStmt or
+		handlerBlock or
+		matchArm or
+		pattern or
+		memberExpr or
+		arg or
+		structField or
+		strLit or
+		byteStrLit or
+		charLit or
+		loopSetting or
+		typeRef or
+		funcType or
+		funcTypeParam then judgeBelow(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
+		// A precondition is stated, never evaluated.
+		requiresStmt or
+		blockEnd or
+		endLabel or
+		typeCount or
+		bindName or
+		assignTarget or
+		patternBinding or
+		closureParam or
+		intLit or
+		floatLit or
+		boolLit or
+		selfExpr then break
+		none or
+		funcDecl or
+		param or
+		constDecl or
+		typeDecl or
+		fieldDecl or
+		extensionDecl or
+		enumDecl or
+		enumCaseDecl or
+		unionDecl or
+		unionCaseDecl or
+		aliasDecl or
+		bound or
+		typeParam or
+		constraint or
+		interfaceDecl or
+		funcSig panic("check: the node {node} of kind {kind.name} is no part of a body")
+	end 'kind'
+end 'judge'
+
+function judgeBelow(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID, caught bool)
+	var children = ast.ChildList.create(0)
+	ast.childrenOf(tree, id: node, out: children)
+	for child in children 'children'
+		match child 'child'
+			node(n) then judge(walk, p: p, ms: ms, tree: tree, typing: typing, node: n, caught: caught)
+			statements(ref) then judgeList(walk, p: p, ms: ms, tree: tree, typing: typing, ref: ref, caught: caught)
+			nodes(ref) then judgeList(walk, p: p, ms: ms, tree: tree, typing: typing, ref: ref, caught: caught)
+		end 'child'
+	end 'children'
+end 'judgeBelow'
+
+function judgeList(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, ref diag.U32, caught bool)
+	for i in 0 upto tree.listLen(ref) 'each'
+		judge(walk, p: p, ms: ms, tree: tree, typing: typing, node: tree.listAt(ref, index: i) as ast.NodeID, caught: caught)
+	end 'each'
+end 'judgeList'
+
+function judgeStarted(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID, caught bool)
+	walk.found.calls = true
+	judgeValue(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
+end 'judgeStarted'
+
+// A panic stops the program, a loop may not end, and an assignment writes a place that may outlive the code.
+function judgeStep(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID, caught bool)
+	walk.found.calls = true
+	judgeBelow(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
+end 'judgeStep'
+
+function judgeExit(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID, caught bool)
+	walk.found.leaves = true
+	judgeBelow(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
+end 'judgeExit'
+
+// judgeValue judges a node that makes a value, or passes one on: a value of a type that names a type parameter has another
+// drop, copy and comparison at another type argument. A view owns nothing, and a place that a call lends is not made.
+function judgeValue(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID, caught bool)
+	var slot as Count
+	let lent = typing.calls.find(node as Count, slot: slot) and typing.calls.valueAt(slot).result == ast.ResultConv.resultBorrowed
+	let t = ast.nodeType(typing, node: node)
+	if not lent and namesParam(p, ms: ms, t: t) and ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.builtinView then walk.found.varies = true
+	judgeBelow(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
+end 'judgeValue'
+
+// A comparison of values that name a type parameter may run the type argument's method with no call recorded, as that of
+// two arrays of one does, and give a type that names none.
+function judgeOperator(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID, caught bool)
+	var operands = ast.NodeIDList.create(0)
+	if tree.kindOf(node) == ast.NodeKind.unaryExpr 'unary'
+		operands.push(ast.unaryExprE(tree, id: node))
+	end 'unary' else 'binary'
+		operands.push(ast.binaryExprL(tree, id: node))
+		operands.push(ast.binaryExprR(tree, id: node))
+	end 'binary'
+	let compares = tree.kindOf(node) == ast.NodeKind.binaryExpr and ast.isComparisonOp(ast.binaryExprOp(tree, id: node))
+	for operand in operands 'operands'
+		if not namesParam(p, ms: ms, t: ast.nodeType(typing, node: operand)) then continue 'operands'
+		walk.found.varies = true
+		if compares then walk.found.runs = true
+	end 'operands'
+	judgeValue(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
+end 'judgeOperator'
+
+// A match on a union or an enum reads its case alone; on a value of a type parameter it compares.
+function judgeMatched(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID, caught bool)
+	let t = ast.nodeType(typing, node: ast.matchCoreSubject(tree, id: node))
+	if t != ast.noType and ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam then walk.found.varies = true
+	judgeBelow(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
+end 'judgeMatched'
+
+// The size and the count of a type parameter's values differ by type argument.
+function judgeTypeQuery(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID)
+	if namesParam(p, ms: ms, t: ast.nodeType(typing, node: ast.typeQueryExprType(tree, id: node))) then walk.found.varies = true
+end 'judgeTypeQuery'
+
+function judgeName(mutates walk DeedsWalk, typing ast.Typing, node ast.NodeID)
+	var slot as Count
+	if not typing.names.find(node as Count, slot: slot) then return
+	if typing.names.valueAt(slot).kind != ast.NameKind.nameLocal then return
+	if typing.localAt(typing.names.valueAt(slot).local as Count).isLazy then walk.found.readsLazy = true
+end 'judgeName'
+
+// A try takes the failures of what it covers, and what its 'otherwise' writes answers to the code around it; with no
+// 'otherwise' it passes them on.
+function judgeTry(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID, caught bool)
+	match ast.tryFailure(tree, e: node) 'failure'
+		passes then walk.found.leaves = true
+		ignores or
+		handler or
+		value or
+		panics or
+		returns or
+		breaks or
+		continues or
+		throws then break
+	end 'failure'
+	let covered = ast.tryExprE(tree, id: node)
+	var children = ast.ChildList.create(0)
+	ast.childrenOf(tree, id: node, out: children)
+	for child in children 'children'
+		match child 'child'
+			node(n) then judge(walk, p: p, ms: ms, tree: tree, typing: typing, node: n, caught: caught or n == covered)
+			statements(_) then panic("check: a try expression holds no list of statements")
+			nodes(_) then panic("check: a try expression holds no list of nodes")
+		end 'child'
+	end 'children'
+end 'judgeTry'
+
+function judgeTryBlock(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID, caught bool)
+	let handles = ast.tryStmtHasOtherwise(tree, id: node)
+	if not handles then walk.found.leaves = true
+	judgeList(walk, p: p, ms: ms, tree: tree, typing: typing, ref: ast.tryStmtBodyRef(tree, id: node), caught: handles or caught)
+	if handles then judgeList(walk, p: p, ms: ms, tree: tree, typing: typing, ref: ast.tryStmtHandlerRef(tree, id: node), caught: caught)
+end 'judgeTryBlock'
+
+function judgeIfTry(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID, caught bool)
+	judge(walk, p: p, ms: ms, tree: tree, typing: typing, node: ast.ifTryStmtCall(tree, id: node), caught: true)
+	judgeList(walk, p: p, ms: ms, tree: tree, typing: typing, ref: ast.ifTryStmtThenRef(tree, id: node), caught: caught)
+	judgeList(walk, p: p, ms: ms, tree: tree, typing: typing, ref: ast.ifTryStmtElseRef(tree, id: node), caught: caught)
+end 'judgeIfTry'
+
+// Making a closure reads and moves what it captures, and runs none of its body, whose needs alone are the code's: its
+// instances are made where the closure is.
+function judgeClosure(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID)
+	var slot as Count
+	if typing.closures.find(node as Count, slot: slot) 'captured'
+		for capture in typing.closures.valueAt(slot).captures 'captures'
+			let outer = typing.localAt(capture.outerLocal as Count)
+			if outer.isLazy then walk.found.readsLazy = true
+			if capture.conv == ast.Convention.convConsumes then noteMoved(walk, p: p, ms: ms, t: outer.ty)
+		end 'captures'
+	end 'captured'
+	var body = DeedsWalk.make(false)
+	judgeValue(body, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: false)
+	if body.found.varies then walk.found.varies = true
+	for f in body.found.generics 'generics'
+		walk.found.generics.push(f)
+	end 'generics'
+end 'judgeClosure'
+
+function noteMoved(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, t ast.TypeID)
+	if t == ast.noType then return
+	if namesParam(p, ms: ms, t: t) then walk.found.movesParam = true
+	walk.found.moved.push(t)
+end 'noteMoved'
+
+// judgeRecorded judges what the typing records at node, whatever its kind: the calls it makes, the stored code it runs, the
+// box it puts its value in, how its operator or conversion fails and whether it moves what it names.
+function judgeRecorded(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID, caught bool)
+	let at = node as Count
+	let kind = tree.kindOf(node)
+	judgeCallAt(walk, p: p, ms: ms, calls: typing.calls, node: node, written: kind == ast.NodeKind.callExpr, caught: caught)
+	judgeCallAt(walk, p: p, ms: ms, calls: typing.hooks, node: node, written: false, caught: caught)
+	var loop as Count
+	if typing.iterations.find(at, slot: loop) 'loop'
+		for info in typing.iterations.valueAt(loop).calls() 'calls'
+			judgeCallDeeds(walk, p: p, ms: ms, info: info, written: false, caught: caught)
+		end 'calls'
+	end 'loop'
+	judgeStored(walk, p: p, ms: ms, tree: tree, typing: typing, node: node)
+	if ast.boxedTo(typing, node: node) != ast.noType and namesParam(p, ms: ms, t: ast.nodeType(typing, node: node)) then walk.found.varies = true
+	var arith as Count
+	if typing.arith.find(at, slot: arith) 'operation'
+		if not caught and operationFails(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, fails: typing.arith.valueAt(arith).fails) then walk.found.leaves = true
+	end 'operation'
+	if (kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.selfExpr or kind == ast.NodeKind.memberExpr) and typing.consumed.has(at) then noteMoved(walk, p: p, ms: ms, t: ast.nodeType(typing, node: node))
+end 'judgeRecorded'
+
+// operationFails is whether the operator or the conversion at node, which the range analysis says fails as fails, can fail.
+function operationFails(walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID, fails Byte) returns bool
+	if fails != ast.failNone then return true
+	let kind = tree.kindOf(node)
+	if kind == ast.NodeKind.castExpr 'conversion'
+		// A recovery from an interface value fails by its type, whatever the ranges are.
+		let src = ast.nodeType(typing, node: ast.castExprE(tree, id: node))
+		return walk.catchesAround or ast.castForm(ms.types, reads: p.types, src: src, target: ast.nodeType(typing, node: node)).recovers()
+	end 'conversion'
+	if not walk.catchesAround then return false
+	if kind == ast.NodeKind.unaryExpr then return ast.unaryExprOp(tree, id: node) != "not"
+	if kind != ast.NodeKind.binaryExpr then return false
+	let op = ast.binaryExprOp(tree, id: node)
+	return not ast.isComparisonOp(op) and op != "and" and op != "or" and op != "xor"
+end 'operationFails'
+
+// judgeCallAt is judgeCallDeeds of the call that calls records at node, where it records one.
+function judgeCallAt(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, calls ast.NodeCallMap, node ast.NodeID, written bool, caught bool)
+	var slot as Count
+	if calls.find(node as Count, slot: slot) then judgeCallDeeds(walk, p: p, ms: ms, info: calls.valueAt(slot), written: written, caught: caught)
+end 'judgeCallAt'
+
+// judgeCallDeeds judges the call info, which the source writes as one where written; a case of a union is made, not called.
+function judgeCallDeeds(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, info ast.CallInfo, written bool, caught bool)
+	if info.kind != ast.CallKind.callUnionCtor 'run'
+		if written 'call'
+			walk.found.calls = true
+		end 'call' else 'unwritten'
+			walk.found.runs = true
+		end 'unwritten'
+	end 'run'
+	if not caught and callErrorType(p, ms: ms, info: info) != ast.noType then walk.found.leaves = true
+	var named = namesParam(p, ms: ms, t: info.receiverTy)
+	for t in info.typeArgs 'typeArgs'
+		if namesParam(p, ms: ms, t: t) then named = true
+	end 'typeArgs'
+	// A call through a bound runs the method of the type argument, whatever it names.
+	if not named and info.kind != ast.CallKind.callBound then return
+	match info.kind 'kind'
+		callFunction or
+		callMethod or
+		callStatic then judgeRunAtParam(walk, p: p, ms: ms, info: info)
+		callUnresolved or
+		callUnionCtor or
+		callPrint or
+		callPrintError or
+		callCopy or
+		callBound or
+		callValue or
+		callSend then walk.found.varies = true
+	end 'kind'
+end 'judgeCallDeeds'
+
+// judgeRunAtParam judges a call at a type parameter of the function that info names: a generic function does the same at
+// each only where it is inert, and a built-in may run an element's code unless it reads a count or lends what it gives.
+function judgeRunAtParam(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, info ast.CallInfo)
+	if info.intrinsic == ast.Intrinsic.intrNone 'declared'
+		walk.found.generics.push(ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: info.fn))
+		return
+	end 'declared'
+	if ast.intrinsicMeasure(info.intrinsic) != ast.MeasureKind.measureNone or info.result == ast.ResultConv.resultBorrowed then return
+	let returned = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.signature()).retTy
+	if returned == ast.noType or ast.typeKind(ms.types, reads: p.types, t: returned) != ast.TypeKind.builtinView then walk.found.varies = true
+end 'judgeRunAtParam'
+
+// keptRuns is whether a read of the constant ref runs anything, by what the check of its module kept of it.
+function keptRuns(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns bool
+	return match consumes ast.declConst(p, ms: ms, ref: ref) 'value'
+		some(value) gives value.runsCode or value.runsWhereRead
+		none gives true
+	end 'value'
+end 'keptRuns'
+
+// judgeStored judges the stored code that node runs: a default, a constant or a raw value. Code of the module's own is walked,
+// and a constant of another module is what its check kept of it (ast.ConstValue); any other code of another module runs.
+function judgeStored(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID)
+	var codes = ast.StoredCodeList.create(0)
+	ast.storedCodeAt(p, ms: ms, tree: tree, typing: typing, site: node, out: codes)
+	var slot as Count
+	let constant = typing.names.find(node as Count, slot: slot) and typing.names.valueAt(slot).kind == ast.NameKind.nameConst
+	if constant and typing.names.valueAt(slot).decl.module != typing.module and keptRuns(p, ms: ms, ref: typing.names.valueAt(slot).decl) then walk.found.runs = true
+	for code in codes 'codes'
+		for t in code.args 'args'
+			if namesParam(p, ms: ms, t: t) then walk.found.varies = true
+		end 'args'
+		if code.known.isSome() then continue 'codes'
+		if code.module == typing.module 'own'
+			judgeFollowed(walk, p: p, ms: ms, tree: tree, typing: typing, node: code.node)
+		end 'own' else if not (constant and code.isValue) 'unread'
+			walk.found.runs = true
+		end 'unread'
+	end 'codes'
+end 'judgeStored'
+
+// judgeFollowed adds to walk what the stored code at node of the module's own does where it is read: whatever it runs, no
+// call writes there.
+function judgeFollowed(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID)
+	let key = ast.nodeWideKey(ast.modIndex(typing.module), low: node as Count)
+	if walk.followed.has(key) then return
+	walk.followed.insert(key, value: true)
+	let found = exchange(walk.found, value: Deeds.none())
+	let catches = walk.catchesAround
+	walk.catchesAround = false
+	judge(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: false)
+	walk.catchesAround = catches
+	let stored = exchange(walk.found, value: found)
+	if stored.calls or stored.runs then walk.found.runs = true
+end 'judgeFollowed'

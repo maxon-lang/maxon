@@ -854,7 +854,7 @@ The compiler reports it as:
 
 ### E3067 — `semanticSelfAssignment`
 
-A discard '\_ = e' whose value already exists, a name, a field, an element or a value made of them, with no call, send, await or panic in it, and no interpolation whose 'toString' takes 'mutates self': it does nothing, and it ends no owned value, which lives on until its scope ends. maxon's self-assignment half of the code is not checked.
+A discard '\_ = e' whose value already exists, a name, a field, an element or a value made of them, that does nothing: no call, written or not, send, await or panic in it, no jump or failure that leaves the statement, and no read of a lazy parameter. It ends no owned value, which lives on until its scope ends. maxon's self-assignment half of the code is not checked.
 
 ### E3071 — `semanticUnreachableCode`
 

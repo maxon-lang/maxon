@@ -347,13 +347,18 @@
   policy), and on Linux by this library's own verifier over the roots on disk, kept once for the process (Go's lazy
   `CertPool`).
 - **An AEAD seals and opens a range of a buffer in place, an addition to maxon's API.** `Aead` requires, and `AesGcm` and `ChaCha20Poly1305` have, `sealInPlace(buffer, from:, until:, nonce:, additionalData:)`, which encrypts the bytes from `from` to `until` where they are and writes the tag into the 16 bytes after them, which must lie in the buffer, and `openInPlace` of the same shape, which decrypts the range where it lies in one pass with the tag's hash (as Go's assembly does) and leaves the plaintext where the ciphertext was. A tag that does not match zeroes the decrypted bytes before `authenticationFailed` is thrown, so no unauthenticated plaintext is given back; an error found before any byte is written leaves the buffer exactly as given. One rule holds for every offset form: the range, and a seal's 16 bytes of tag after it, lying in the buffer is the caller's obligation, not an error the cipher reports: `Aead`'s requirements state it in `requires` lines (`from <= until`, and `until <= buffer.count() - aeadTagBytes` for a seal or `until <= buffer.count()` for an open), as `ChaCha20.xorKeyStreamInPlace` states its own, and every call proves them at compile time; the cipher's own refusals are thrown, `plaintextTooLong` past its length limit and `authenticationFailed` for a range shorter than a tag, and `AeadError` stays maxon's. The TLS record path opens a record where it lies in the connection's bytes with it (`TlsEndpoint.receiveIn`, `Tls13RecordProtection.openIn`).
-- **A discard takes a value something made.** `_ = e` is maxon's `E3067` when nothing in `e` does anything: no call, send,
-  await, async call, spawn or panic, outside the body of a closure, which making the closure does not run. So `_ = x`,
-  `_ = p.x`, `_ = 7`, `_ = Color.red`, `_ = x + 1`, `_ = (x)`, `_ = x as T`, `_ = try x as T otherwise 0`,
-  `_ = "{x}"` (but where `x`'s `toString` takes `mutates self`, which changes `x`), `_ = Self{x: 1}`, `_ = Opt.some(x)` (a case of a union is made, not called), a `match` or an `if`
-  expression whose branches call nothing, and `_ = function() gives f()` are refused, whatever the type, copyable or not;
-  `_ = f()`, `_ = p.moved().x`, `_ = try f() otherwise 0`, `_ = try x as T otherwise panic("...")`, `_ = await p`,
-  `_ = try h.send(m) otherwise ...`, `_ = Opt.some(f())` and `_ = x.clone()` are not. A discard of a value that exists does
+- **A discard takes a value something made.** `_ = e` is maxon's `E3067` when nothing in `e` does anything: no call, written
+  or not, send, await, async call, spawn or panic, no jump or failure that leaves the statement, and no read of a `lazy`
+  parameter, outside the body of a closure, which making the closure does not run. So `_ = x`, `_ = p.x`, `_ = 7`,
+  `_ = Color.red`, `_ = x + 1`, `_ = (x)`, `_ = x as T`, `_ = try x as T otherwise 0`, `_ = "{n}"` of a number,
+  `_ = Self{x: 1}`, `_ = Opt.some(x)` (a case of a union is made, not called), a `match` or an `if` expression whose branches do
+  nothing, and `_ = function() gives f()` are refused, whatever the type, copyable or not; `_ = f()`, `_ = p.moved().x`,
+  `_ = try f() otherwise 0`, `_ = try x as T otherwise panic("...")`, `_ = try x as T otherwise return`, `_ = try n / d`
+  (which passes its failure on), `_ = m` of a lazy parameter (which runs the caller's argument), `_ = "{p}"` and `_ = p == q`
+  where a type's own `toString` or `equals` runs, `_ = Self{}` whose default calls a function, `_ = await p`,
+  `_ = try h.send(m) otherwise ...`, `_ = Opt.some(f())` and `_ = x.clone()` are not. Inside what catches or passes on a
+  failure, a `try` block or a test, a value that holds arithmetic or a conversion is not refused, since it may fail there. A
+  discard of a value that exists does
   nothing, and for an owned value it misleads: it reads as a drop, but a discard of a place drops nothing, so `_ = c` of a
   service's handle keeps the service until the handle's scope ends. maxon admits a bare binding name, `_ = p`, so that
   its unused-name rule (`E3012`) can be satisfied; this compiler refuses it too, since it does not check `E3012`. The old compiler also
@@ -2104,7 +2109,8 @@
   `check` and `fix` leave them out, and `lint`, the spec runner and the language server check them (their tier in
   `maxon-bin/diag/codes.tsv`). A local `let` or `var` that nothing reads is `E3219` here, with a message of its own, where maxon
   reports it as the style rule `E3012`. Its repair is maxon's, chosen as a discard of the value is judged: `lint --fix` deletes the
-  statement where the value runs no call or is a call free of effects, and else binds the value to `_` (`_ = e`) where dropping
+  statement where the value runs no function (a method that an operator, an interpolation or a `from` calls counts) and takes over
+  no value whose drop releases more than memory, or is a call free of effects, and else binds the value to `_` (`_ = e`) where dropping
   it at once releases nothing, leaving the choice to the author where it does. maxon's library marked its whole surface `public`, so its exports
   were never audited; here a library `export` is a name another directory of the library writes, and `maxon lint stdlib` reports
   E3092 on one that only its own directory, or a program of `tests/library`, names: such a test is staged in its module (`// tier:

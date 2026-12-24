@@ -131,11 +131,12 @@ function typePastHalt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	dropLeftSince(c, marks: from, until: LeftUntil.bodyEnd)
 end 'typePastHalt'
 
-// checkDiscard types a discard '_ = e', whose value must be made by doing something: a call, a send, an await, an async
-// call, a spawn or a panic in it, outside the body of a closure. A value that is or holds the owner of a service is never
-// dropped (E3919), but for a spawn discarded itself, the one-shot: its owner ends the service it starts. A value that already exists, a name, a field, an element,
-// a literal or a value made of them by operators, casts, constructions, branches and interpolations that change no part, is
-// E3067: the discard does nothing, and ends no owned value, which lives on until its scope ends.
+// checkDiscard types a discard '_ = e', whose value must be made by doing something (check.Deeds.acts): a call, a send, an
+// await, an async call, a spawn or a panic in it, a method that no call writes, a jump or a failure that leaves the
+// statement, or a read of a lazy parameter. A value that is or holds the owner of a service is never dropped (E3919), but
+// for a spawn discarded itself, the one-shot: its owner ends the service it starts. A value that already exists, a name, a
+// field, an element, a literal or a value made of them by operators, casts, constructions, branches and interpolations that
+// run no method, is E3067: the discard does nothing, and ends no owned value, which lives on until its scope ends.
 function checkDiscard(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
 	let inArm = c.armAction == s
 	let sole = c.soleStatement
@@ -143,7 +144,6 @@ function checkDiscard(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let outer = c.discardedSend
 	c.discardedSend = discardedCall(ms.tree(), value: value)
 	let mark = errs.count()
-	let acts = c.acts
 	let t = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
 	c.discardedSend = outer
 	if t != ast.noType and not failedSince(errs, mark: mark) and ms.tree().kindOf(value) != ast.NodeKind.spawnExpr and not ast.isStorage(ms.tree(), typing: c.typing, node: value) and ast.holdsOwner(ms.types, reads: p.types, t: t) 'owner'
@@ -155,7 +155,10 @@ function checkDiscard(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		noteOneShot(c, p: p, ms: ms, spawn: value, owner: t, errs: errs)
 	end 'oneShot'
 	if t != ast.noType and not failedSince(errs, mark: mark) then noteDiscard(c, p: p, ms: ms, statement: s, value: value, door: ast.DiscardDoor.explicit, offset: offsetOf(c, p: p, ms: ms, node: s))
-	if c.acts != acts or t == ast.noType or failedSince(errs, mark: mark) then return
+	if t == ast.noType or failedSince(errs, mark: mark) then return
+	// The range analysis has not run, so inside what catches or passes a failure on, an operator or a cast may leave.
+	let catches = c.tries.count() > 0 or c.passing > 0 or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).isTest
+	if deedsOf(p, ms: ms, tree: ms.tree(), typing: c.typing, root: value, catchesAround: catches).acts() then return
 	var fix = diag.Fix.none()
 	if not ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.copyable, t: t).missing 'plain'
 		fix = discardFix(ms.tree(), s: s, inArm: inArm, sole: sole)
@@ -172,19 +175,19 @@ function noteDiscard(mutates c Checker, p ast.Project, ms ast.ModuleState, state
 	let call = calledNode(ms.tree(), value: value)
 	let callee = recordedCallee(c, t: ms.tree(), call: call)
 	if callee == ast.noFunc or keepsNoResult(p, ms: ms, f: callee) then return
-	c.typing.discards.push(discardSite(ms.tree(), statement: statement, value: value, call: call, callee: callee, door: door, offset: offset, subject: funcTitle(p, ms: ms, f: callee), firstLocal: c.firstStmtLocal, acts: true))
+	c.typing.discards.push(discardSite(ms.tree(), statement: statement, value: value, call: call, callee: callee, door: door, offset: offset, subject: funcTitle(p, ms: ms, f: callee), firstLocal: c.firstStmtLocal))
 end 'noteDiscard'
 
-// noteBinding records, where the check records them (Checker.lints), the value that the `let` or `var` s binds, which acts where its check
-// counted an act (Checker.acts): a site through the door bound (ast.DiscardDoor) where the value is a call of a named function,
-// and boundValue, of the value, otherwise. pruneDiscards keeps those of the locals that nothing reads.
-function noteBinding(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, value ast.NodeID, acts bool)
+// noteBinding records, where the check records them (Checker.lints), the value that the `let` or `var` s binds: a site through
+// the door bound (ast.DiscardDoor) where the value is a call of a named function, and boundValue, of the value, otherwise.
+// pruneDiscards keeps those of the locals that nothing reads.
+function noteBinding(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, value ast.NodeID)
 	if not c.lints then return
 	let node = calledNode(ms.tree(), value: value)
 	let callee = recordedCallee(c, t: ms.tree(), call: node)
 	let named = callee != ast.noFunc
 	let subject = funcTitle(p, ms: ms, f: callee) if named else ""
-	c.typing.discards.push(discardSite(ms.tree(), statement: s, value: value, call: node if named else value, callee: callee, door: ast.DiscardDoor.bound if named else ast.DiscardDoor.boundValue, offset: offsetOf(c, p: p, ms: ms, node: s), subject: subject, firstLocal: c.firstStmtLocal, acts: acts))
+	c.typing.discards.push(discardSite(ms.tree(), statement: s, value: value, call: node if named else value, callee: callee, door: ast.DiscardDoor.bound if named else ast.DiscardDoor.boundValue, offset: offsetOf(c, p: p, ms: ms, node: s), subject: subject, firstLocal: c.firstStmtLocal))
 end 'noteBinding'
 
 // calledNode is the call that value is, a value under a try being its call, or value where it is none.
@@ -1403,7 +1406,6 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		if local != ast.noLocal then c.typing.localAt(local as Count).brand = heldBrand(brandOfTypeRef(p, ms: ms, tr: ast.letStmtType(ms.tree(), id: s), t: declared))
 		return
 	end 'declaredOnly'
-	let acts = c.acts
 	let checked = checkExpr(c, p: p, ms: ms, e: initNode, errs: errs)
 	if checked == ast.noType 'badInit'
 		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
@@ -1438,7 +1440,7 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		return
 	end 'bareNumber'
 	let local = declareLet(c, p: p, ms: ms, s: s, name: name, t: t, isVar: isVar, off: off, errs: errs)
-	if local != ast.noLocal then noteBinding(c, p: p, ms: ms, s: s, value: initNode, acts: c.acts != acts)
+	if local != ast.noLocal then noteBinding(c, p: p, ms: ms, s: s, value: initNode)
 	let literal = ast.through(ms.tree(), e: initNode)
 	if wide and local != ast.noLocal and ms.tree().kindOf(literal) == ast.NodeKind.intLit then c.wideLets.push(WideLet.make(local, literal: literal))
 	if local != ast.noLocal and (bindsLent(c, p: p, ms: ms, e: initNode, t: t) or (not isVar and lendsConstant(c, p: p, ms: ms, e: initNode, t: t))) 'lent'
