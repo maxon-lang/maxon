@@ -236,7 +236,9 @@ Backed by `gt->io_error_code` populated by the runtime sync worker
 ```maxon
 function main() returns ExitCode
 	var result = 0 as ExitCode
-	try __ManagedFile.openRead("nonexistent_phaseB_open_xyz.txt".toByteArray().managed) otherwise (e) 'h'
+	if let opened = try __ManagedFile.openRead("nonexistent_phaseB_open_xyz.txt".toByteArray().managed) 'opened'
+		try opened.close() otherwise ignore
+	end 'opened' else (e) 'h'
 		match e 'k'
 			notFound then result = 42
 			default panic("expected notFound")

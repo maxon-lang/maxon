@@ -1,0 +1,48 @@
+// A file system may hold a time whose nanoseconds are a second or more, and a Timestamp's are below one (NanosOfSecond), so
+// the whole seconds among them are carried into the seconds, as Go's time.Unix does: a signed word, which wraps. The times are
+// read from a struct stat as osFileStat reads them, the time last written and the time last read.
+//> none and the most below a second: written 100 s 0 ns, read 200 s 999999999 ns
+//> one second and what ext4 can hold: written 101 s 0 ns, read 201 s 73741823 ns
+//> the most of 32 bits: written 104 s 294967295 ns, read 204 s 294967295 ns
+//> before 1970: written -4 s 73741823 ns, read -1 s 999999999 ns
+//> across 1970: written 0 s 0 ns, read 3 s 294967295 ns
+//> past the last second: written -9223372036854775808 s 0 ns, read -9223372036854775805 s 294967295 ns
+
+let testLastSecond = 9223372036854775807 as Count
+
+function main() returns ExitCode
+	timesCase("none and the most below a second", written: 100, writtenNanos: 0, read: 200, readNanos: 999999999)
+	timesCase("one second and what ext4 can hold", written: 100, writtenNanos: 1000000000, read: 200, readNanos: 1073741823)
+	timesCase("the most of 32 bits", written: 100, writtenNanos: 4294967295, read: 200, readNanos: 4294967295)
+	timesCase("before 1970", written: secondsBefore1970(5), writtenNanos: 1073741823, read: secondsBefore1970(1), readNanos: 999999999)
+	timesCase("across 1970", written: secondsBefore1970(1), writtenNanos: 1000000000, read: secondsBefore1970(1), readNanos: 4294967295)
+	timesCase("past the last second", written: testLastSecond, writtenNanos: 1000000000, read: testLastSecond, readNanos: 4294967295)
+	return 0
+end 'main'
+
+// secondsBefore1970 is the word of the signed count of seconds that is count before 1970.
+function secondsBefore1970(count Count) returns Count
+	return __Raw.wrappingSub(0, right: count)
+end 'secondsBefore1970'
+
+function signedText(word Count) returns String
+	if word > testLastSecond then return "-{__Raw.wrappingSub(0, right: word)}"
+	return "{word}"
+end 'signedText'
+
+// timesCase writes what storeStatTimes makes of a struct stat that holds these two times.
+function timesCase(label String, written Count, writtenNanos Count, read Count, readNanos Count)
+	let stat = newStat()
+	__Raw.storeWord(stat, offset: statModifiedOffset, value: written)
+	__Raw.storeWord(stat, offset: statModifiedNanosOffset, value: writtenNanos)
+	__Raw.storeWord(stat, offset: statAccessedOffset, value: read)
+	__Raw.storeWord(stat, offset: statAccessedNanosOffset, value: readNanos)
+	var accessed = 0 as Count
+	var accessedNanos = 0 as Count
+	var modifiedNanos = 0 as Count
+	let modified = storeStatTimes(stat, accessed: __Raw.addressOf(accessed), accessedNanos: __Raw.addressOf(accessedNanos), modifiedNanos: __Raw.addressOf(modifiedNanos))
+	freeUncounted(stat)
+	print("{label}: written {signedText(modified)} s {modifiedNanos} ns, read {signedText(accessed)} s {accessedNanos} ns\n")
+end 'timesCase'
+
+// unsupported-targets: x64-windows, wasm32-wasi

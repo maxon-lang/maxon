@@ -1,0 +1,135 @@
+// A String may hold any bytes. A byte that starts no well-formed sequence is one code point, U+FFFD, and one cluster of
+// its own, but for the marks that join it; the bytes themselves are kept. The rows are what Go's decoder gives.
+function row(label String, bytes ByteArray)
+	let s = String.from(bytes)
+	var cps = ""
+	for cp in s.codepoints() 'cps'
+		cps = "{cps}{cp:x},"
+	end 'cps'
+	var units = ""
+	for unit in s.utf16() 'units'
+		units = "{units}{unit:x},"
+	end 'units'
+	var walked = ""
+	var rebuilt = ""
+	var index = s.startIndex()
+	while index.bytePos() < s.byteLength() 'walk'
+		let c = s.charAt(index)
+		walked = "{walked}{c.byteLength()}:{c.codepoint():x},"
+		rebuilt = "{rebuilt}{c}"
+		index = try s.indexAfter(index) otherwise panic("a cluster before the end has one after it")
+	end 'walk'
+	var iterated = ""
+	for c in s 'clusters'
+		iterated = "{iterated}["
+		for cp in c.codepoints() 'own'
+			iterated = "{iterated}{cp:x},"
+		end 'own'
+		iterated = "{iterated}]"
+	end 'clusters'
+	print("{label}: count={s.count()} cps={s.codepoints().count()}[{cps}] u16={s.utf16().count()}[{units}] at=[{walked}] for={iterated} kept={rebuilt == s}\n")
+end 'row'
+
+function first(bytes ByteArray) returns Character
+	let s = String.from(bytes)
+	return s.charAt(s.startIndex())
+end 'first'
+
+function operations()
+	let trimmed = String.from(b"\x80\x0A\xE0\x0A")
+	print("trimEnd {trimmed.trimEnd().byteLength()} trimStart {String.from(b"\x0A\x80").trimStart().byteLength()}\n")
+	let found = try String.from(b"\xE0\x61\x62").findFirst("b") otherwise panic("the text holds a b")
+	print("found {found.charIndex()} {found.bytePos()}\n")
+	let bad = first(b"\xF7\xBF\xBF\xBF")
+	print("step {bad.advanceBy(0).codepoint():x} {bad.advanceBy(1).codepoint():x}\n")
+	print("ascii {try first(b"\x80").asciiValue() otherwise 65} {try first(b"\xF0").asciiValue() otherwise 65}\n")
+	let text = "ab"
+	print("end {text.charAt(text.endIndex()).byteLength()} {text.charAt(text.endIndex()).codepoint()}\n")
+end 'operations'
+
+function main() returns ExitCode
+	row("e0", bytes: b"\xE0")
+	row("e06162", bytes: b"\xE0\x61\x62")
+	row("800a", bytes: b"\x80\x0A")
+	row("80cc81", bytes: b"\x80\xCC\x81")
+	row("e0cc81", bytes: b"\xE0\xCC\x81")
+	row("c080", bytes: b"\xC0\x80")
+	row("c1bf", bytes: b"\xC1\xBF")
+	row("c328", bytes: b"\xC3\x28")
+	row("e08080", bytes: b"\xE0\x80\x80")
+	row("e09fbf", bytes: b"\xE0\x9F\xBF")
+	row("eda080", bytes: b"\xED\xA0\x80")
+	row("edbfbf", bytes: b"\xED\xBF\xBF")
+	row("f0808080", bytes: b"\xF0\x80\x80\x80")
+	row("f08fbfbf", bytes: b"\xF0\x8F\xBF\xBF")
+	row("f4908080", bytes: b"\xF4\x90\x80\x80")
+	row("f5808080", bytes: b"\xF5\x80\x80\x80")
+	row("f7bfbfbf", bytes: b"\xF7\xBF\xBF\xBF")
+	row("f888808080", bytes: b"\xF8\x88\x80\x80\x80")
+	row("fc8480808080", bytes: b"\xFC\x84\x80\x80\x80\x80")
+	row("feff", bytes: b"\xFE\xFF")
+	row("cut2", bytes: b"a\xC3")
+	row("cut3of3a", bytes: b"a\xE4")
+	row("cut3of3b", bytes: b"a\xE4\xB8")
+	row("cut4a", bytes: b"a\xF0")
+	row("cut4b", bytes: b"a\xF0\x9F")
+	row("cut4c", bytes: b"a\xF0\x9F\x98")
+	row("cutThenAscii", bytes: b"\xE4\xB8a")
+	row("cutThenWhole", bytes: b"\xF0\x9F\x98\xE4\xB8\xAD")
+	row("U+0080", bytes: b"\xC2\x80")
+	row("U+07FF", bytes: b"\xDF\xBF")
+	row("U+0800", bytes: b"\xE0\xA0\x80")
+	row("U+D7FF", bytes: b"\xED\x9F\xBF")
+	row("U+E000", bytes: b"\xEE\x80\x80")
+	row("U+FFFD", bytes: b"\xEF\xBF\xBD")
+	row("U+FFFF", bytes: b"\xEF\xBF\xBF")
+	row("U+10000", bytes: b"\xF0\x90\x80\x80")
+	row("U+10FFFF", bytes: b"\xF4\x8F\xBF\xBF")
+	row("neighbours", bytes: b"\xC2\x80\xDF\xBF\xE0\xA0\x80\xED\x9F\xBF\xEE\x80\x80\xEF\xBF\xBD\xEF\xBF\xBF\xF0\x90\x80\x80\xF4\x8F\xBF\xBF")
+	operations()
+	return 0
+end 'main'
+
+//> e0: count=1 cps=1[fffd,] u16=1[fffd,] at=[1:fffd,] for=[fffd,] kept=true
+//> e06162: count=3 cps=3[fffd,61,62,] u16=3[fffd,61,62,] at=[1:fffd,1:61,1:62,] for=[fffd,][61,][62,] kept=true
+//> 800a: count=2 cps=2[fffd,a,] u16=2[fffd,a,] at=[1:fffd,1:a,] for=[fffd,][a,] kept=true
+//> 80cc81: count=1 cps=2[fffd,301,] u16=2[fffd,301,] at=[3:fffd,] for=[fffd,301,] kept=true
+//> e0cc81: count=1 cps=2[fffd,301,] u16=2[fffd,301,] at=[3:fffd,] for=[fffd,301,] kept=true
+//> c080: count=2 cps=2[fffd,fffd,] u16=2[fffd,fffd,] at=[1:fffd,1:fffd,] for=[fffd,][fffd,] kept=true
+//> c1bf: count=2 cps=2[fffd,fffd,] u16=2[fffd,fffd,] at=[1:fffd,1:fffd,] for=[fffd,][fffd,] kept=true
+//> c328: count=2 cps=2[fffd,28,] u16=2[fffd,28,] at=[1:fffd,1:28,] for=[fffd,][28,] kept=true
+//> e08080: count=3 cps=3[fffd,fffd,fffd,] u16=3[fffd,fffd,fffd,] at=[1:fffd,1:fffd,1:fffd,] for=[fffd,][fffd,][fffd,] kept=true
+//> e09fbf: count=3 cps=3[fffd,fffd,fffd,] u16=3[fffd,fffd,fffd,] at=[1:fffd,1:fffd,1:fffd,] for=[fffd,][fffd,][fffd,] kept=true
+//> eda080: count=3 cps=3[fffd,fffd,fffd,] u16=3[fffd,fffd,fffd,] at=[1:fffd,1:fffd,1:fffd,] for=[fffd,][fffd,][fffd,] kept=true
+//> edbfbf: count=3 cps=3[fffd,fffd,fffd,] u16=3[fffd,fffd,fffd,] at=[1:fffd,1:fffd,1:fffd,] for=[fffd,][fffd,][fffd,] kept=true
+//> f0808080: count=4 cps=4[fffd,fffd,fffd,fffd,] u16=4[fffd,fffd,fffd,fffd,] at=[1:fffd,1:fffd,1:fffd,1:fffd,] for=[fffd,][fffd,][fffd,][fffd,] kept=true
+//> f08fbfbf: count=4 cps=4[fffd,fffd,fffd,fffd,] u16=4[fffd,fffd,fffd,fffd,] at=[1:fffd,1:fffd,1:fffd,1:fffd,] for=[fffd,][fffd,][fffd,][fffd,] kept=true
+//> f4908080: count=4 cps=4[fffd,fffd,fffd,fffd,] u16=4[fffd,fffd,fffd,fffd,] at=[1:fffd,1:fffd,1:fffd,1:fffd,] for=[fffd,][fffd,][fffd,][fffd,] kept=true
+//> f5808080: count=4 cps=4[fffd,fffd,fffd,fffd,] u16=4[fffd,fffd,fffd,fffd,] at=[1:fffd,1:fffd,1:fffd,1:fffd,] for=[fffd,][fffd,][fffd,][fffd,] kept=true
+//> f7bfbfbf: count=4 cps=4[fffd,fffd,fffd,fffd,] u16=4[fffd,fffd,fffd,fffd,] at=[1:fffd,1:fffd,1:fffd,1:fffd,] for=[fffd,][fffd,][fffd,][fffd,] kept=true
+//> f888808080: count=5 cps=5[fffd,fffd,fffd,fffd,fffd,] u16=5[fffd,fffd,fffd,fffd,fffd,] at=[1:fffd,1:fffd,1:fffd,1:fffd,1:fffd,] for=[fffd,][fffd,][fffd,][fffd,][fffd,] kept=true
+//> fc8480808080: count=6 cps=6[fffd,fffd,fffd,fffd,fffd,fffd,] u16=6[fffd,fffd,fffd,fffd,fffd,fffd,] at=[1:fffd,1:fffd,1:fffd,1:fffd,1:fffd,1:fffd,] for=[fffd,][fffd,][fffd,][fffd,][fffd,][fffd,] kept=true
+//> feff: count=2 cps=2[fffd,fffd,] u16=2[fffd,fffd,] at=[1:fffd,1:fffd,] for=[fffd,][fffd,] kept=true
+//> cut2: count=2 cps=2[61,fffd,] u16=2[61,fffd,] at=[1:61,1:fffd,] for=[61,][fffd,] kept=true
+//> cut3of3a: count=2 cps=2[61,fffd,] u16=2[61,fffd,] at=[1:61,1:fffd,] for=[61,][fffd,] kept=true
+//> cut3of3b: count=3 cps=3[61,fffd,fffd,] u16=3[61,fffd,fffd,] at=[1:61,1:fffd,1:fffd,] for=[61,][fffd,][fffd,] kept=true
+//> cut4a: count=2 cps=2[61,fffd,] u16=2[61,fffd,] at=[1:61,1:fffd,] for=[61,][fffd,] kept=true
+//> cut4b: count=3 cps=3[61,fffd,fffd,] u16=3[61,fffd,fffd,] at=[1:61,1:fffd,1:fffd,] for=[61,][fffd,][fffd,] kept=true
+//> cut4c: count=4 cps=4[61,fffd,fffd,fffd,] u16=4[61,fffd,fffd,fffd,] at=[1:61,1:fffd,1:fffd,1:fffd,] for=[61,][fffd,][fffd,][fffd,] kept=true
+//> cutThenAscii: count=3 cps=3[fffd,fffd,61,] u16=3[fffd,fffd,61,] at=[1:fffd,1:fffd,1:61,] for=[fffd,][fffd,][61,] kept=true
+//> cutThenWhole: count=4 cps=4[fffd,fffd,fffd,4e2d,] u16=4[fffd,fffd,fffd,4e2d,] at=[1:fffd,1:fffd,1:fffd,3:4e2d,] for=[fffd,][fffd,][fffd,][4e2d,] kept=true
+//> U+0080: count=1 cps=1[80,] u16=1[80,] at=[2:80,] for=[80,] kept=true
+//> U+07FF: count=1 cps=1[7ff,] u16=1[7ff,] at=[2:7ff,] for=[7ff,] kept=true
+//> U+0800: count=1 cps=1[800,] u16=1[800,] at=[3:800,] for=[800,] kept=true
+//> U+D7FF: count=1 cps=1[d7ff,] u16=1[d7ff,] at=[3:d7ff,] for=[d7ff,] kept=true
+//> U+E000: count=1 cps=1[e000,] u16=1[e000,] at=[3:e000,] for=[e000,] kept=true
+//> U+FFFD: count=1 cps=1[fffd,] u16=1[fffd,] at=[3:fffd,] for=[fffd,] kept=true
+//> U+FFFF: count=1 cps=1[ffff,] u16=1[ffff,] at=[3:ffff,] for=[ffff,] kept=true
+//> U+10000: count=1 cps=1[10000,] u16=2[d800,dc00,] at=[4:10000,] for=[10000,] kept=true
+//> U+10FFFF: count=1 cps=1[10ffff,] u16=2[dbff,dfff,] at=[4:10ffff,] for=[10ffff,] kept=true
+//> neighbours: count=9 cps=9[80,7ff,800,d7ff,e000,fffd,ffff,10000,10ffff,] u16=11[80,7ff,800,d7ff,e000,fffd,ffff,d800,dc00,dbff,dfff,] at=[2:80,2:7ff,3:800,3:d7ff,3:e000,3:fffd,3:ffff,4:10000,4:10ffff,] for=[80,][7ff,][800,][d7ff,][e000,][fffd,][ffff,][10000,][10ffff,] kept=true
+//> trimEnd 3 trimStart 1
+//> found 2 2
+//> step fffd fffe
+//> ascii 65 65
+//> end 0 0

@@ -68,21 +68,6 @@ function strSub(left Count, right Count) returns Count
 	return try left - right otherwise panic("a text position underflows")
 end 'strSub'
 
-// strCodePoint is the code point of the sequence of the given length at a position, whose bytes the string has.
-function strCodePoint(text String, at Count, length Count) returns Count
-	let first = text.byteAt(at) as Count
-	if length == 1 then return first
-	var mask = strTwoByteMask
-	if length == 3 then mask = strThreeByteMask
-	if length == 4 then mask = strFourByteMask
-	var code = first and mask
-	for i in 1 upto length 'continuations'
-		let next = text.byteAt(strAdd(at, right: i)) as Count
-		code = strAdd(try code * strContinuationSpan otherwise panic("a code point overflows"), right: next and strContinuationMask)
-	end 'continuations'
-	return code
-end 'strCodePoint'
-
 // The scalar values are the code points but the surrogates, strSurrogateFirst to strSurrogateLast, which UTF-8 does not
 // spell. A scalar value's rank is how many come before it, which a Character steps by (maxon's Character.advanceBy), and
 // strScalarRankLast the last scalar value's.
@@ -104,6 +89,31 @@ let strThreeByteLimit = 0x10000 as Count
 let strContinuationLead = 0x80 as Count
 
 let strContinuationBits = 6 as Count
+
+let strContinuationLast = 0xBF as Count
+
+// A lead byte from strLeadTwoFirst starts a sequence of two bytes, since C0 and C1 could only spell an ASCII byte, and one
+// from strLeadEnd on starts none, since it could only spell a number past U+10FFFF.
+let strLeadTwoFirst = 0xC2 as Count
+
+let strLeadEnd = 0xF5 as Count
+
+// The range of the second byte is narrowed after the leads that would otherwise spell an overlong (E0, F0), a surrogate (ED)
+// or a number past U+10FFFF (F4).
+let strThreeByteSecondFirst = 0xA0 as Count
+
+let strSurrogateRangeLead = 0xED as Count
+
+let strSurrogateSecondLast = 0x9F as Count
+
+let strFourByteSecondFirst = 0x90 as Count
+
+let strLeadFourLast = 0xF4 as Count
+
+let strLastSecondLast = 0x8F as Count
+
+// strReplacementCode is what a byte that starts no well-formed sequence decodes as.
+let strReplacementCode = 0xFFFD as Count
 
 // strIsSurrogate is whether a code point is a surrogate, which no Character holds.
 function strIsSurrogate(code Count) returns bool
@@ -351,22 +361,60 @@ function stringGraphemeBytePos(text String, from Count, count Count) returns Cou
 	return at
 end 'stringGraphemeBytePos'
 
-// strSequenceLengthAt is how many bytes the sequence that starts at a position has, which a string that ends inside it cuts.
+// The decoder, which is Go's utf8.DecodeRune: a byte that starts no well-formed sequence is one byte and U+FFFD, a stray
+// continuation, an overlong, a surrogate, a number past U+10FFFF and a sequence cut short among them. A String holds any
+// bytes, and the checker takes a decoded number for a Codepoint unproven, so every code point of a text is read through it.
+
+// strLeadWidth is the length of the sequence a lead byte starts, 1 to 4, or 0 for a byte that starts none.
+function strLeadWidth(lead Count) returns Count
+	if lead < strAsciiCodeLimit then return 1
+	if lead < strLeadTwoFirst then return 0
+	if lead < (strLeadThree as Count) then return 2
+	if lead < (strLeadFour as Count) then return 3
+	if lead < strLeadEnd then return 4
+	return 0
+end 'strLeadWidth'
+
+// strContinuationFits is whether a byte may be the one ahead of a lead byte in a well-formed sequence.
+function strContinuationFits(lead Count, ahead Count, value Count) returns bool
+	var lowest = strContinuationLead
+	var highest = strContinuationLast
+	if ahead == 1 'second'
+		if lead == (strLeadThree as Count) then lowest = strThreeByteSecondFirst
+		if lead == (strLeadFour as Count) then lowest = strFourByteSecondFirst
+		if lead == strSurrogateRangeLead then highest = strSurrogateSecondLast
+		if lead == strLeadFourLast then highest = strLastSecondLast
+	end 'second'
+	return value >= lowest and value <= highest
+end 'strContinuationFits'
+
+// strSequenceLengthAt is how many bytes the code point at a position takes: the length of the well-formed sequence that
+// starts there, or 1.
 function strSequenceLengthAt(text String, at Count) returns Count
-	// As maxon's utf8ByteLengthAt: a byte below a three-byte lead, a stray continuation among them, starts two bytes, and
-	// a sequence the text cannot complete is its lead byte alone, which decodes as itself.
-	let first = text.byteAt(at)
-	var length = 1 as Count
-	if first >= strLeadFour 'four'
-		length = 4
-	end 'four' else if first >= strLeadThree 'three'
-		length = 3
-	end 'three' else if (first as Count) >= strContinuationLead 'two'
-		length = 2
-	end 'two'
-	if length > strSub(text.byteLength(), right: at) then return 1
+	let lead = text.byteAt(at) as Count
+	if lead < strAsciiCodeLimit then return 1
+	let length = strLeadWidth(lead)
+	if length == 0 or length > strSub(text.byteLength(), right: at) then return 1
+	for ahead in 1 upto length 'continuations'
+		if not strContinuationFits(lead, ahead: ahead, value: text.byteAt(strAdd(at, right: ahead)) as Count) then return 1
+	end 'continuations'
 	return length
 end 'strSequenceLengthAt'
+
+// strCodePoint is the code point at a position, of the length that strSequenceLengthAt gave for it.
+function strCodePoint(text String, at Count, length Count) returns Count
+	let first = text.byteAt(at) as Count
+	if length == 1 then return first if first < strAsciiCodeLimit else strReplacementCode
+	var mask = strTwoByteMask
+	if length == 3 then mask = strThreeByteMask
+	if length == 4 then mask = strFourByteMask
+	var code = first and mask
+	for i in 1 upto length 'continuations'
+		let next = text.byteAt(strAdd(at, right: i)) as Count
+		code = strAdd(try code * strContinuationSpan otherwise panic("a code point overflows"), right: next and strContinuationMask)
+	end 'continuations'
+	return code
+end 'strCodePoint'
 
 // stringCodePointAt is the code point that starts at a byte position.
 function stringCodePointAt(text String, bytePos Count) returns Count
@@ -396,6 +444,14 @@ function stringCodePointCount(text String) returns Count
 	return count
 end 'stringCodePointCount'
 
+// charCodepoint is the code point a Character starts with, and 0 for the Character of no bytes, which charAt gives at the
+// end of a String.
+function charCodepoint(c String) returns Count
+	sanitizeText("rt.charCodepoint", text: c)
+	if c.byteLength() == 0 then return 0
+	return strCodePoint(c, at: 0, length: strSequenceLengthAt(c, at: 0))
+end 'charCodepoint'
+
 // A UTF-16 state is where a code unit is: twice the byte position of its code point, plus 1 at the second unit of a pair.
 let strUnitsPerStateStep = 2 as Count
 
@@ -406,6 +462,9 @@ let strLeadSurrogateFirst = 0xD800 as Count
 let strTrailSurrogateFirst = 0xDC00 as Count
 
 let strSurrogateSpan = 0x400 as Count
+
+// A code point from strSupplementaryFirst on, which takes a pair of units, is one that UTF-8 spells with this many bytes.
+let strSupplementaryBytes = 4 as Count
 
 // stringUtf16Unit is the UTF-16 code unit at a state.
 function stringUtf16Unit(text String, state Count) returns Count
@@ -418,25 +477,26 @@ end 'stringUtf16Unit'
 
 // stringUtf16Next is the state of the code unit after the one at a state, plus 1, or 0 where there is none.
 function stringUtf16Next(text String, state Count) returns Count
+	sanitizeText("rt.stringUtf16Next", text: text)
 	let bytePos = state / strUnitsPerStateStep
-	if stringCodePointAt(text, bytePos: bytePos) >= strSupplementaryFirst and state mod strUnitsPerStateStep == 0 'pair'
-		return strAdd(state, right: 2)
-	end 'pair'
-	let next = stringCodePointNext(text, bytePos: bytePos)
-	if next == 0 then return 0
-	return strAdd(try strSub(next, right: 1) * strUnitsPerStateStep otherwise panic("a text position overflows"), right: 1)
+	let length = strSequenceLengthAt(text, at: bytePos)
+	if length == strSupplementaryBytes and state mod strUnitsPerStateStep == 0 then return strAdd(state, right: 2)
+	let next = strAdd(bytePos, right: length)
+	if next >= text.byteLength() then return 0
+	return strAdd(next * strUnitsPerStateStep, right: 1)
 end 'stringUtf16Next'
 
 // stringUtf16Count is the number of UTF-16 code units of a string.
 function stringUtf16Count(text String) returns Count
 	let size = text.byteLength()
 	if strKnownSimple(text) then return size
+	sanitizeText("rt.stringUtf16Count", text: text)
 	var at = 0 as Count
 	var count = 0 as Count
 	while at < size 'each'
-		count = strAdd(count, right: 1)
-		if stringCodePointAt(text, bytePos: at) >= strSupplementaryFirst then count = strAdd(count, right: 1)
-		at = strAdd(at, right: strSequenceLengthAt(text, at: at))
+		let length = strSequenceLengthAt(text, at: at)
+		count = strAdd(count, right: 2 if length == strSupplementaryBytes else 1)
+		at = strAdd(at, right: length)
 	end 'each'
 	return count
 end 'stringUtf16Count'

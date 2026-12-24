@@ -8,7 +8,9 @@ sidebar:
 
 ## String
 
-`String` is an immutable-by-default UTF-8 string. Its unit of iteration and counting is the **grapheme
+`String` is an immutable-by-default string of UTF-8 text. It holds bytes, which nothing checks when a program
+makes one at run time: a byte that starts no well-formed UTF-8 sequence is read as U+FFFD, one byte long, and kept as
+it is (see [Characters and Strings](/docs/language/types/#characters-and-strings)). Its unit of iteration and counting is the **grapheme
 cluster**, a user-perceived character: `"é👍🏽".count()` is 2, although it is 10 bytes and 3 codepoints.
 Positions are `StringIndex` values, which carry both a grapheme index and a byte position so stepping
 never rescans the string.

@@ -180,6 +180,14 @@ Unicode codepoints and several UTF-8 bytes. `String` is UTF-8 text; iterating a 
 character as a `String`, and `count()` counts characters, not bytes. Grapheme clusters follow UAX #29
 (Unicode 16.0) without its rule GB9c.
 
+A `String` holds bytes, and they need not be well-formed UTF-8. A string literal is; `String.from(bytes)`, `sliceBytes`
+and the text the operating system hands a program are not checked. The members that read code points or clusters
+(`codepoints()`, `utf16()`, `count()`, iteration, `charAt`, the trims, `Character.codepoint()`) read a byte that starts
+no well-formed sequence as U+FFFD, one byte long: a stray continuation byte, a sequence cut short, an overlong form, a
+surrogate and a number past U+10FFFF, each byte of them by itself. So a code point they give is never above U+10FFFF and
+never a surrogate, and such a byte is a character of its own, which a combining mark after it joins. The bytes themselves
+are unchanged: slicing, concatenation, comparison, search and writes to files and pipes carry them as they are.
+
 ```maxon
 function main() returns ExitCode
 	let c = 'é'

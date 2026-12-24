@@ -2917,7 +2917,6 @@ end 'main'
 error E3900: specs/model-linear/model-hand-ab-k-isolated-union-drop.maxon:24:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 error E3919: specs/model-linear/model-hand-ab-k-isolated-union-drop.maxon:28:6: this value is dropped when the statement ends, because nothing takes it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 error E3919: specs/model-linear/model-hand-ab-k-isolated-union-drop.maxon:28:17: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
-error E3919: specs/model-linear/model-hand-ab-k-isolated-union-drop.maxon:28:28: this value is dropped by the discard, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-min-temp-receiver -->

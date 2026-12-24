@@ -156,13 +156,14 @@ and HKDF functions, `Hasher`, `Math`, `URL` parsing) works on every target, and 
 
 ### Text at the operating-system boundary
 
-Text the operating system hands a program, or takes from it, is UTF-8 on every target: command-line
+Text the operating system hands a program, or takes from it, is read as UTF-8 on every target: command-line
 arguments, environment variable names and values, file and directory names and the names a directory
 listing answers, the working directory, the executable path and shared-memory section names. On
 `x64-windows` the runtime converts that text to and from UTF-16 at each call, so a name holding any
 Unicode character reaches the OS intact, and a `Subprocess` child receives its arguments, environment
 and working directory as UTF-16. Invalid UTF-8 handed to the OS, and an unpaired UTF-16 surrogate handed
-back, each become U+FFFD.
+back, each become U+FFFD. On the other targets the bytes pass both ways unchanged, so text from outside
+a program need not be well-formed UTF-8 (see [String](/docs/stdlib/text/#string)).
 
 ### Compiler-managed resources
 
