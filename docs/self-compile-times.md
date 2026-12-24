@@ -1522,6 +1522,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 17:20:07 | 5ac55216 | A value that a try drops, a written send and a branched await are held to the rules of the plain forms | 427221 | 8507 | 8305 | 8278 | 20127012 | 1656.6 | 1750.5 | eric-pc x64-windows | C2 +11.6% since 3148dadd, Cached +34.8% since cf5def37, Lint +14.2% since f6d02133 | 5806 | 96576 | 0.4 | 0.7 | 1.1 | 20847 | — | 202813585966 (index 94.713242, 6f74d02f) |
 | 2026-12-24 17:36:37 | e0637b62 | An end that the system refuses says so on every host, and a pipe's error is one vocabulary | 427225 | 8254 | 8307 | 8286 | 20128548 | 1640.1 | 1731.9 | eric-pc x64-windows | C2 +11.6% since 3148dadd, Cached +34.0% since cf5def37, Lint +13.7% since f6d02133 | 5776 | 96794 | 3.2 | 0.3 | 0.2 | 20761 | — | 202788684956 (index 94.695419, 5ac55216) |
 | 2026-12-24 17:51:40 | 9b719e0f | The shell benchmarks are verbs of tools/benchrun: push, slice, http, rps, idle and timers | 427225 | 8359 | 8346 | 8491 | 20128548 | 1639.8 | 1731.8 | eric-pc x64-windows | C2 +14.4% since 3148dadd, Cached +34.7% since cf5def37, Lint +14.0% since f6d02133 | 5804 | 96794 | 1.4 | 1.1 | 0.3 | 20808 | — | 202725330934 (index 94.688618, e0637b62) |
+| 2026-12-24 17:53:47 | b1348963 | Two pages join the documentation: philosophy and policies, and inspirations and credits | 427225 | 8373 | 8431 | 8344 | 20128548 | 1640.7 | 1732.1 | eric-pc x64-windows | C2 +12.4% since 3148dadd, Cached +35.3% since cf5def37, Lint +13.9% since f6d02133 | 5830 | 96794 | 6.4 | 1.8 | 0.8 | 20791 | — | 202770010570 (index 94.728378, 9b719e0f) |
 
 ## Accepted rises
 
@@ -2203,6 +2204,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 17:20:07 | 5ac55216 | eric-pc x64-windows | 6 | 77528724 | 11089.6 | 13421 | 1092.0 | 1.999 | 2.20 | 1.84 | — | 54042231 | 2.000 |
 | 2026-12-24 17:36:37 | e0637b62 | eric-pc x64-windows | 6 | 77561099 | 11091.9 | 13406 | 1092.5 | 1.999 | 2.17 | 1.83 | — | 54042231 | 2.000 |
 | 2026-12-24 17:51:40 | 9b719e0f | eric-pc x64-windows | 6 | 77561099 | 11091.9 | 13468 | 1091.9 | 1.999 | 2.16 | 1.84 | — | 54042231 | 2.000 |
+| 2026-12-24 17:53:47 | b1348963 | eric-pc x64-windows | 6 | 77561099 | 11091.9 | 13734 | 1090.7 | 1.999 | 2.11 | 1.84 | — | 54042231 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
