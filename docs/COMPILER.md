@@ -6947,7 +6947,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   seed whose forms both run out of steps is kept as `timeout<N>`, and one where only one does fails.
 
   With `--native` each seed also builds the split program **warm** after each of two drawn edits, the second made of the program after
-  the first (`maxon-bin/fuzz/moduleedits.maxon`), and then after two more, at two levels (`maxon-bin/fuzz/levelsedit.maxon`). Every program
+  the first (`maxon-bin/fuzz/moduleedits.maxon`); one seed in three builds it after two more, at two levels (`maxon-bin/fuzz/levelsedit.maxon`). Every program
   of the lane holds, beside its shapes, a module `relay` of thin functions that call functions of one name in `left` and `right`, which
   `main` prints, and a module that names none, which every warm build takes from the cache. Each side also holds small exported
   functions that relay copies (`maxon-bin/fuzz/copiededits.maxon`), and private functions that stand in its file or in its second one.

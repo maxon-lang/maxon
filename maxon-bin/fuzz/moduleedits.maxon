@@ -98,11 +98,28 @@ export function coversModules(seed Count) returns bool
 	return seed mod coveredOf == 0
 end 'coversModules'
 
-// drawnEdits is how many edits are drawn for a seed, and editsOfSeed how many its split program takes in sequence: those, the
-// one at two levels and the one that takes the side's part of it back.
+// drawnEdits is how many edits are drawn for a seed, and levelEdits how many one seed in climbingOf, that whose remainder is
+// climbingRemainder, takes after them: the one at two levels and the one that takes the side's part of it back.
 let drawnEdits = 2 as Count
 
-export let editsOfSeed = drawnEdits + 2
+let levelEdits = 2 as Count
+
+let climbingOf = 3 as Count
+
+let climbingRemainder = 1 as Count
+
+export let mostEditsOfSeed = drawnEdits + levelEdits
+
+// climbsLevels is whether the seed takes the edit at two levels.
+function climbsLevels(seed Count) returns bool
+	return seed mod climbingOf == climbingRemainder
+end 'climbsLevels'
+
+// editsOfSeed is how many edits the seed's split program takes in sequence.
+function editsOfSeed(seed Count) returns Count
+	if climbsLevels(seed) then return mostEditsOfSeed
+	return drawnEdits
+end 'editsOfSeed'
 
 // ModuleEditKind is what the edit changes.
 export enum ModuleEditKind
@@ -605,15 +622,16 @@ type ModuleEdit
 			edit.steps.push(step)
 		end 'steps'
 		edit.tells = rng.intn(2) == 0
-		edit.drawClimb(rng)
+		edit.drawClimb(rng, climbs: climbsLevels(seed))
 		if edit.refused.kind == RefusedEditKind.returningBesideError then edit.refused.side = edit.climbSide
 		return edit
 	end 'draw'
 
-	// drawClimb adds the edit at two levels, of the private constant or of the door's callee, and the one that takes the
-	// side's part of it back.
-	function drawClimb(mutates self, mutates rng Rand)
+	// drawClimb draws the side that has the door and, where the seed climbs, adds the edit at two levels, of the private
+	// constant or of the door's callee, and the one that takes the side's part of it back.
+	function drawClimb(mutates self, mutates rng Rand, climbs bool)
 		climbSide = chosen(rng, from: [Owner.left, Owner.right] as OwnerList)
+		if not climbs then return
 		let byConstant = rng.chance(50)
 		var climb = EditStep.make(ModuleEditKind.climbedConstant if byConstant else ModuleEditKind.climbedStop, side: climbSide, change: rng.atLeast(1, extra: editDraws))
 		if self.bringsSidesTogether(climb) then climb.change = wrapAdd(climb.change, b: 1)
@@ -637,7 +655,7 @@ type ModuleEdit
 	function refusedFiles(base GeneratedFileList) returns RefusedFiles
 		var last = self.clone()
 		last.refuses = true
-		return RefusedFiles.make(last.splitFiles(base, made: editsOfSeed), kind: refused.kind)
+		return RefusedFiles.make(last.splitFiles(base, made: steps.count()), kind: refused.kind)
 	end 'refusedFiles'
 
 	// revisits is whether the split program after made of the edits is one that it was before an earlier of them, which a

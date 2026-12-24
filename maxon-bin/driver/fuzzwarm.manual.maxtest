@@ -7,13 +7,15 @@ let seedsOfEachEdit = 3 as Count
 // editSearchSeeds is how many seeds from the first the test searches for those of a kind of edit.
 let editSearchSeeds = 200 as Count
 
-// seedsOfEdit are the first seedsOfEachEdit seeds whose modules program draws the edit kind first.
+// seedsOfEdit are the first seedsOfEachEdit seeds whose modules program draws the edit kind first, or, of a kind that no seed
+// draws, takes it after those it draws.
 function seedsOfEdit(kind fuzz.ModuleEditKind) returns project.CountList
 	var seeds = project.CountList.create(0)
 	for seed in 1 upto editSearchSeeds + 1 'seeds'
 		let programs = fuzz.generateModuleEdit(seed)
 		let first = try programs.edits.get(0) otherwise panic("fuzz: a seed with no edit")
-		if first.kind == kind then seeds.push(seed)
+		let takes = first.kind == kind if kind.isDrawn() else programs.edits.containsWhere(function(edited fuzz.EditedFiles) gives edited.kind == kind)
+		if takes then seeds.push(seed)
 		if seeds.count() == seedsOfEachEdit then return seeds
 	end 'seeds'
 	panic("fuzz: fewer than {seedsOfEachEdit} seeds up to {editSearchSeeds} draw the edit {kind.name}")
@@ -25,8 +27,7 @@ let editParts = 8 as Count
 // requireEditsBuild judges the programs of the kinds of edit that are dealt to part.
 function requireEditsBuild(part Count)
 	var kinds = fuzz.ModuleEditKind.allCases.clone()
-	// Every seed takes the edits that are not drawn.
-	kinds = kinds.filter(function(kind fuzz.ModuleEditKind) gives kind.isDrawn() and kind.ordinal mod editParts == part)
+	kinds = kinds.filter(function(kind fuzz.ModuleEditKind) gives kind.ordinal mod editParts == part)
 	let built = kinds.count() * seedsOfEachEdit
 	var run = ModulesRun.start(built)
 	var errs = diag.ErrorList.create(0)
