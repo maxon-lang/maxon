@@ -23,7 +23,7 @@ function modulesPrograms(consumes generated fuzz.ModulePrograms) returns SeedPro
 	let split = fuzz.GeneratedProgram.make(exchange(written.split, value: fuzz.GeneratedFileList.create(0)))
 	var edits = EditedPrograms.create(0)
 	for edited in written.edits 'edits'
-		edits.push(EditedProgram.make(fuzz.GeneratedProgram.make(edited.files.clone()), kind: edited.kind, prints: edited.prints))
+		edits.push(EditedProgram.make(fuzz.GeneratedProgram.make(edited.files.clone()), kind: edited.kind, prints: edited.prints, revisits: edited.revisits))
 	end 'edits'
 	return SeedPrograms.ofModules(split, twin: fuzz.GeneratedProgram.oneFile(exchange(written.joined, value: "")), edits: edits, refused: RefusedProgram.make(fuzz.GeneratedProgram.make(written.refused.files.clone()), kind: written.refused.kind))
 end 'modulesPrograms'
@@ -183,10 +183,24 @@ function moveFile(made String, place String)
 	try File.rename(FilePath.init(made), to: FilePath.init(place)) otherwise panic("fuzz: {made} cannot be moved to {place}")
 end 'moveFile'
 
-// cacheUseFault is why what the compiles of a warm build lowered fails the seed, or none, for a program of modules modules. A
-// module taken from the cache is not lowered, so a build whose last compile lowers as many as the program has took none of
-// them, and one that lowers none built no edited module. After an edit that stays in its module the build lowers one.
-function cacheUseFault(metrics String, modules Count, stays bool) returns Option with String
+// moduleCount is how many modules the program of files has: one for each directory that holds a file of it.
+function moduleCount(files fuzz.GeneratedFileList) returns Count
+	var directories = ast.StringList.create(0)
+	for file in files 'files'
+		let parts = file.path.split("/")
+		var directory = ""
+		if parts.count() > 1 then directory = parts.get(0).clone()
+		if not directories.contains(directory) then directories.push(directory)
+	end 'files'
+	return directories.count()
+end 'moduleCount'
+
+// cacheUseFault is why what the compiles of a warm build of edited lowered fails the seed, or none, for a program of modules
+// modules. A module taken from the cache is not lowered, so a build whose last compile lowers as many as the program has took
+// none of them, and one that lowers none built no edited module, but where the edit gives a program that the cache has built.
+// After an edit that stays in its module the build lowers one, and after one that changes what relay copies it lowers relay
+// beside the edited one.
+function cacheUseFault(metrics String, modules Count, edited EditedProgram) returns Option with String
 	let lowered = loweredByCompile(try FilePath.from(metrics) otherwise panic("fuzz: the metrics {metrics} have no path"))
 	var total = 0 as Count
 	var last = 0 as Count
@@ -194,9 +208,10 @@ function cacheUseFault(metrics String, modules Count, stays bool) returns Option
 		total = try total + count otherwise panic("fuzz: more modules lowered than memory")
 		last = count
 	end 'compiles'
-	if total == 0 then return Option.some("the warm build of the edited program built no module again")
+	if total == 0 and not edited.revisits then return Option.some("the warm build of the edited program built no module again")
 	if last >= modules then return Option.some("the warm build took no module of the program from the build cache that the split program's build filled: it lowered {last} modules, and the program has {modules}")
-	if stays and total > 1 then return Option.some("the warm build lowered {total} modules after an edit that no other module is compiled from")
+	if not edited.prints and edited.kind.staysInModule() and total > 1 then return Option.some("the warm build lowered {total} modules after an edit that no other module is compiled from")
+	if edited.kind.remakesCopier() and not edited.revisits and total < 2 then return Option.some("the warm build lowered {total} modules after an edit that changes what relay copies of the edited one")
 	return Option.none
 end 'cacheUseFault'
 
@@ -289,7 +304,7 @@ function judgeWarmBuild(options FuzzOptions, edited EditedProgram, number Count,
 	if warmErrs.count() > 0 'warmRefused'
 		return endingFault("the {named} compiles with no cache and not warm: {joinErrors(warmErrs)}", faults: faults)
 	end 'warmRefused'
-	let unused = cacheUseFault(directory.metrics(), modules: edited.program.files.count(), stays: not edited.prints and edited.kind.staysInModule())
+	let unused = cacheUseFault(directory.metrics(), modules: moduleCount(edited.program.files), edited: edited)
 	if unused.isSome() then faults.push(unused.unwrap())
 	let warmBytes = builtBytes(warm)
 	let cleanBytes = builtBytes(clean)

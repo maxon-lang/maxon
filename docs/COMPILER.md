@@ -6934,16 +6934,23 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   With `--native` each seed also builds the split program **warm** after each of two drawn edits, the second made of the program after
   the first (`maxon-bin/fuzz/moduleedits.maxon`). Every program
   of the lane holds, beside its shapes, a module `relay` of thin functions that call functions of one name in `left` and `right`, which
-  `main` prints, and a module that names none, which every warm build takes from the cache, and an edit is one of: two of relay's calls move to the function of one name in the other module, a side's function
+  `main` prints, and a module that names none, which every warm build takes from the cache. Each side also holds small exported
+  functions that relay copies (`maxon-bin/fuzz/copiededits.maxon`), and private functions that stand in its file or in its second one.
+  An edit is one of: two of relay's calls move to the function of one name in the other module, a side's function
   body changes, a side's leaf body changes, a side's constant changes, a side's default changes, on the first line of its header or on a later one, the message of a side's service that returned its reply defers it or the reverse, a line is added between two cases whose raw values are functions that tell their lines or inside the block that ends a constant closure, or, in a side's body that no other
   module copies and that stands between two copied ones, whose lines every second program prints, a line and a statement are added, a
-  comment is, a string changes its length, or a condition gains nodes. The split program is built into a
+  comment is, a string changes its length, or a condition gains nodes; or, of what relay copies: a private constant that such a
+  function reads changes its value, the private functions that one calls are renamed, moved past it in their file or to the side's
+  other file, one grows past what a module copies or shrinks back, a function of its module begins or stops calling one in a loop,
+  or a private function that one calls begins or stops never coming back. The split program is built into a
   build cache of the seed's own, each edited program is built with debug info on that cache (warm) and with no cache (clean), and the
   two executables, and the two sidecars, must be equal byte for byte, and a third build on the cache holds it to its keys
   (`--verify-cache`); where they differ both are run and the failure names the first offset at which they differ and both outputs. A warm
   build that takes no module of the program from the cache, or builds no module again, fails the seed, as does an edit whose
   executable prints and exits as that of the program before it does. An edit that adds nodes, or that moves lines no program text
-  tells, must print the same, and its warm build must lower the edited module alone; one inside the block that ends a constant closure prints the same too, and moves a line that another module is compiled with. The executables of one seed in four are built with `--coverage`, whose points a warm build names in modules that it takes from the cache. The edited programs are not run under the
+  tells, must print the same, and its warm build must lower the edited module alone; one of what relay copies, but for the
+  constant, prints the same too, and its warm build must lower more than the edited module (a second edit that takes the first back
+  gives a program that the cache has built, of which neither is asked); one inside the block that ends a constant closure prints the same too, and moves a line that another module is compiled with. The executables of one seed in four are built with `--coverage`, whose points a warm build names in modules that it takes from the cache. The edited programs are not run under the
   interpreter. Of every fourth seed, the language server's store checks the split program, and again after each of three edits that move declarations: one
   written above another, two exchanged, or one taken out (`maxon-bin/fuzz/moveddecls.maxon`, `maxon-bin/driver/fuzzstore.maxon`). They
   may leave the program refused, and what the last check finds must be what a store that keeps nothing finds. So that the order has an ordinal
