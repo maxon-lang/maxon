@@ -88,6 +88,23 @@
 		return __Raw.syscall2(linuxSysListen, arg1: fd, arg2: backlog)
 	end 'socketListenCall'
 
+	// somaxconnFile holds the most connections the system queues for a listener.
+	let somaxconnFile = "/proc/sys/net/core/somaxconn"
+
+	// systemListenBacklog is Go's maxListenerBacklog (net/sock_linux.go): the number of somaxconnFile, or SOMAXCONN where the file
+	// cannot be read or holds no number above 0. Go cuts a number past 65535 to what a kernel before 4.1 holds (maxAckBacklog),
+	// which is below the runtime's floor of 5.3.
+	function systemListenBacklog() returns Count
+		var length = 0 as Count
+		var unread = 0 as Count
+		let text = readFileRoom(somaxconnFile, owned: false, lengthAddress: __Raw.addressOf(length), errorAddress: __Raw.addressOf(unread))
+		if unread != 0 then return linuxSoMaxConn
+		var limit as Count
+		let read = decimalNumber(text, from: 0, until: byteIndex(text, from: 0, until: length, byte: lineFeedByte), value: limit)
+		freeUncounted(text)
+		return limit if read and limit != 0 else linuxSoMaxConn
+	end 'systemListenBacklog'
+
 	function socketName(fd Count, name Count, lengthAddress Count) returns Count
 		return __Raw.syscall3(linuxSysGetsockname, arg1: fd, arg2: name, arg3: lengthAddress)
 	end 'socketName'

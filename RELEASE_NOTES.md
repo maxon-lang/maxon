@@ -756,6 +756,16 @@ release's version as its heading when the release is cut.
   the target's authority, and no longer the `Host` field that was sent.
   Fix: a handler that took the host from `target()` in this case reads `Host` alone. A client sends the same host in both.
 
+#### Sockets
+
+- A read, a send or an accept of a socket made once its deadline has passed is `timedOut` before it takes or sends anything,
+  as Go's is, and so are `readAvailable`, `readAvailableInto`, `trySend` and `tryAccept`. 0.7.0 made the call first and looked
+  at the deadline only where the call would have waited, so bytes that had come, a connection with room and a connection that
+  was waiting were still given past it, and the calls that never wait ignored it. A `send` of much data whose deadline passes
+  part of the way throws `timedOut` with what was sent before then gone.
+  Fix: set the deadline again, or clear it with `0`, before a call that is to take what has come. A service that reads with
+  `readAvailable` under a deadline handles `timedOut`.
+
 #### Threads
 
 - A program whose green threads need more than 10,000 threads at once, as one with that many blocking calls under way does,
@@ -823,6 +833,8 @@ release's version as its heading when the release is cut.
   such records that are in no order takes a fifth to two fifths of the time. No sort allocates a merge buffer for input
   that is in order already.
 - `Map` and `Set` lookups and inserts with `String` keys are faster.
+- A `TcpListener` queues as many connections not yet accepted as the system allows (Linux's `somaxconn`, macOS's
+  `kern.ipc.somaxconn`, `SOMAXCONN` on Windows), as Go's does, where 0.7.0 queued 128.
 - A program that hashes draws its hash seed before `main`: where the system gives it no random bytes, it ends there, not at
   its first hash.
 - `maxon debug --symbolize` takes a quoted stack trace, and refuses the `.mxdbg` file of another build, naming both builds.

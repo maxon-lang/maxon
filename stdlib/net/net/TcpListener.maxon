@@ -55,7 +55,8 @@ public type TcpListener
 		return TcpClient.adopt(conn)
 	end 'accept'
 
-	/// Make an `accept()` still waiting `milliseconds` after this call throw `timedOut`. `0` clears it.
+	/// Once `milliseconds` have passed, make an `accept()` that is waiting throw `timedOut`, and every later `accept()` and
+	/// `tryAccept()` too, before it takes a connection, though one is waiting. `0` clears it.
 	/// Throws `acceptFailed` when the listener is closed.
 	public function setAcceptDeadline(mutates self, milliseconds SocketDeadlineMs) throws NetworkError
 		try socket.setReadDeadline(milliseconds) otherwise 'deadlineErr'
@@ -84,10 +85,10 @@ public extension TcpListener
 		__Builtins.socketNotify(socket.word, readMode, message.registered())
 	end 'notifyAcceptable'
 
-	/// The next connection, never waiting: `wouldBlock` where none is waiting.
+	/// The next connection, never waiting: `wouldBlock` where none is waiting. Throws `timedOut` past the accept deadline.
 	public function tryAccept(mutates self) returns AcceptAttempt throws NetworkError
 		let word = try __Builtins.socketTryAccept(socket.word) otherwise 'acceptErr'
-			throw NetworkError.acceptFailed
+			throw NetworkError.timedOut if socket.timedOut() else NetworkError.acceptFailed
 		end 'acceptErr'
 		if word == 0 then return AcceptAttempt.wouldBlock
 		return AcceptAttempt.accepted(TcpClient.adopt(__ManagedSocket.ofAccepted(word)))

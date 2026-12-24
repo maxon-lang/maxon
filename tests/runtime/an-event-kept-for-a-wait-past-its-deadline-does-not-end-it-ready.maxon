@@ -1,0 +1,49 @@
+// A wait whose deadline has passed ends expired though the event of its mode has come and is kept in the entry's word, as Go's
+// poll_runtime_pollWait runs netpollcheckerr before it takes a ready slot. The event, an edge that says a read may succeed, stays
+// for the next wait.
+// model-gap: files
+// unsupported-targets: x64-windows, wasm32-wasi
+//> a wait past its deadline with its event kept: expired
+//> the next wait took the kept event: ready
+
+let shortDeadlineNanos = 1000000 as Count
+
+// takingNanos is how long the event of the written byte is given to be taken and kept.
+let takingNanos = 50000000 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let ends = alloc(pipeEndBytes)
+	if not eventPipe(ends) then panic("cannot make a pipe")
+	let readHandle = __Raw.loadWord(ends, offset: 0)
+	let writeHandle = __Raw.loadWord(ends, offset: wordBytes)
+	let reader = eventRegister(readHandle, kind: entryKindHandle)
+	let writer = eventRegister(writeHandle, kind: entryKindHandle)
+	if reader == noEntry or writer == noEntry then panic("the event queue refused a pipe's end")
+	let buffer = alloc(wordBytes)
+	if eventTransfer(writer, mode: eventWrite, buffer: buffer, length: 1, deadline: eventNoDeadline) != 1 then panic("the write of one byte was short")
+	let by = eventDeadline(shortDeadlineNanos)
+	greenSleep(takingNanos)
+	if __Raw.loadAcquire(reader, offset: eventRead) != eventQueued then panic("the event of the written byte was not kept")
+	testSay("a wait past its deadline with its event kept", status: eventWait(reader, mode: eventRead, deadline: by))
+	testSay("the next wait took the kept event", status: eventWait(reader, mode: eventRead, deadline: eventNoDeadline))
+	eventForget(reader)
+	eventForget(writer)
+	closeSystemHandle(readHandle)
+	closeSystemHandle(writeHandle)
+	free(buffer)
+	free(ends)
+	return 0
+end 'testCoordinator'
+
+function testSay(what String, status Count)
+	if status != eventReady and status != eventExpired then panic("{what}: a wait ended with status {status}")
+	let outcome = "ready" if status == eventReady else "expired"
+	write(standardOutputStream, text: "{what}: {outcome}\n")
+end 'testSay'

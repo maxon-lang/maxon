@@ -44,7 +44,8 @@
 // eventExpired at its deadline (a timer of the scheduler's heap, so a wait allocates nothing), or a wait to read while another
 // party has the entry's read deadline passed (eventReadDeadlinePassed), eventClosed once the
 // entry is evicted (eventEvict, which eventForget does first), or eventCancelled once its coroutine is cancelled (as
-// its sleeps end). A wait that took an event ends eventReady however it was claimed or cancelled, and on Windows, where the
+// its sleeps end). What refuses a wait before it parks is looked at before an event that is kept is taken (eventPrepare). A
+// parked wait that an event readied ends eventReady however it was claimed or cancelled, and on Windows, where the
 // event is the completion of an operation, so that the operation's result is the caller's; on Linux and macOS, where the event
 // is an edge that says a call may succeed, a cancelled wait that took one puts it back for the next wait. On Windows a wait
 // that ends otherwise than by the completion cancels its operation and waits on for the completion, which is still owed it
@@ -201,12 +202,31 @@ function eventReadExpired(entry Count) returns bool
 	return __Raw.loadAcquire(entry, offset: entryReadExpiredOffset) == set
 end 'eventReadExpired'
 
-// eventReadDeadlinePassed has the deadline of the waits to read of the entry a key names passed, or not, and does nothing to an
+// eventDeadlinePassed is whether the deadline of a mode of an entry has passed: the timed one (eventNoDeadline for none), or
+// for a read the one that another party has passed.
+function eventDeadlinePassed(entry Count, mode Count, deadline Count) returns bool
+	if mode == eventRead and eventReadExpired(entry) then return true
+	return deadline != eventNoDeadline and deadline <= nanotime(__Raw.threadContext())
+end 'eventDeadlinePassed'
+
+// eventPrepare is what refuses a call of a mode of an entry before it is made, and a wait of it before it parks, or eventReady
+// where nothing does: Go's netpollcheckerr, in its order. An eviction, a cancel where cancels, a deadline that has passed, and
+// for a read an error's event that is noted (a write's call gives the more specific error). Go's prepareRead and prepareWrite
+// run it before the first syscall of an operation, and its poll_runtime_pollWait before it takes a ready slot.
+function eventPrepare(entry Count, mode Count, deadline Count, cancels bool) returns Count
+	if __Raw.loadAcquire(entry, offset: entryClosingOffset) == set then return eventClosed
+	if cancels and isCancelled(greenCurrent()) then return eventCancelled
+	if eventDeadlinePassed(entry, mode: mode, deadline: deadline) then return eventExpired
+	if mode == eventRead and __Raw.loadAcquire(entry, offset: entryEventErrOffset) == set then return eventNotPollable
+	return eventReady
+end 'eventPrepare'
+
+// eventReadDeadlinePassed has the deadline of the reads of the entry a key names passed, or not, and does nothing to an
 // entry that has moved past the key (eventKeyed): Go's SetReadDeadline of a time in the past and of the zero time (poll's
-// fd_poll_runtime.go SetReadDeadline, netpoll.go poll_runtime_pollSetDeadline). While it has passed, a wait to read ends with
-// eventExpired instead of parking (netpollcheckerr), and the one that is parked ends so (netpollunblock); a wait whose event came
-// is eventReady all the same (eventTaken), and on Windows one whose operation completed before its cancel (cancelPending). The wait
-// for a cancelled operation's completion is not ended.
+// fd_poll_runtime.go SetReadDeadline, netpoll.go poll_runtime_pollSetDeadline). While it has passed, a read is refused before
+// its call and a wait to read ends with eventExpired instead of parking (netpollcheckerr), and the one that is parked ends so
+// (netpollunblock); a parked wait that its event readied first is eventReady all the same (eventTaken), and on Windows one whose
+// operation completed before its cancel (cancelPending). The wait for a cancelled operation's completion is not ended.
 function eventReadDeadlinePassed(key Count, passed bool)
 	if key == noEntry then return
 	let entry = deliveryEntered(key)
@@ -518,28 +538,24 @@ function eventWaited(entry Count, mode Count, deadline Count, cancels bool) retu
 	return status
 end 'eventWaited'
 
-// eventWaitOnce is one wait of eventWaited: an event already kept is taken at once; otherwise the green thread is the state
-// word's, with a timer for its deadline, until an event readies it or a claim of its wake does. Where closes, an eviction
-// ends it too, and where cancels a cancel does, as each does before it parks; the wait for a cancelled operation's
-// completion is ended by neither.
+// eventWaitOnce is one wait of eventWaited: what refuses it (eventPrepare) ends it before anything else, then an event already
+// kept is taken at once; otherwise the green thread is the state word's, with a timer for its deadline, until an event readies
+// it or a claim of its wake does. A wait that closes is refusable: the wait for a cancelled operation's completion is not, has
+// no deadline and no cancel ends it. A completion that is kept, or that comes, past the wait's deadline is not thrown away: the
+// cancel of its operation says that it completed (cancelPending, transmitStarted), as Go's execIO reads an operation's result
+// after its cancel.
 function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadline Count, closes bool, cancels bool) returns Count
 	var context = __Raw.threadContext()
-	if closes and __Raw.loadAcquire(entry, offset: entryClosingOffset) == set then return eventClosed
-	if cancels and isCancelled(g) then return eventCancelled
-	if closes and mode == eventRead and eventReadExpired(entry) then return eventExpired
-	// Go's netpollcheckerr: after a closing and a deadline that has passed, before any event is taken; only a read fails, a write's
-	// call gives the more specific error.
-	if mode == eventRead and __Raw.loadAcquire(entry, offset: entryEventErrOffset) == set 'errored'
-		if deadline != eventNoDeadline and deadline <= nanotime(context) then return eventExpired
-		return eventNotPollable
-	end 'errored'
+	if closes 'refusable'
+		let refused = eventPrepare(entry, mode: mode, deadline: deadline, cancels: cancels)
+		if refused != eventReady then return refused
+	end 'refusable'
 	if __Raw.compareExchange(entry, offset: mode, expected: eventQueued, desired: eventNobody) == eventQueued 'kept'
 		#if os(Windows)
 			completionTaken(entry, mode: mode)
 		#endif
 		return eventReady
 	end 'kept'
-	if deadline != eventNoDeadline and deadline <= nanotime(context) then return eventExpired
 	#if os(Windows)
 		if closes and __Raw.loadWord(entry, offset: entryKindOffset) == entryKindSocket and not pollWant(entry, mode: mode) 'unpolled'
 			return eventClosed
@@ -561,7 +577,7 @@ function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadli
 			claim = eventClaimedByClose
 		end 'closed' else if cancels and isCancelled(g) 'cancelled'
 			claim = eventClaimedByCancel
-		end 'cancelled' else if (deadline != eventNoDeadline and deadline <= nanotime(context)) or (closes and mode == eventRead and eventReadExpired(entry)) 'expired'
+		end 'cancelled' else if closes and eventDeadlinePassed(entry, mode: mode, deadline: deadline) 'expired'
 			claim = eventClaimedByDeadline
 		end 'expired'
 		if claim != eventNobody 'late'
@@ -1278,6 +1294,8 @@ end 'tookBreak'
 		end 'coarse'
 		let packet = waitPacketMade(scheduler)
 		if packet == noPacket 'unpacketed'
+			// Where the system has the calls of a packet, it makes one: Go's minit throws too.
+			if __Raw.loadWord(scheduler, offset: schedWaitCreateOffset) != 0 then panic("runtime: the system refused to make the event queue's wait packet")
 			closeHandle(timer)
 			return
 		end 'unpacketed'
@@ -1308,20 +1326,27 @@ end 'tookBreak'
 	// packet that the timer's last arm left (a packet can be tied to one timer only, and one that is signaled and not taken is
 	// removed), sets the timer and ties it to the port again. It gives the tie's outcome (waitPacketAssociated): packetSignalled where
 	// the timer had expired by then, so that the wait is not made; packetTied where the packet's completion ends the wait; packetUntied
-	// where only the wait's timeout does (no packet, a packet the system could not cancel yet, which a break that came with the timer's
-	// expiry leaves, a call that failed, or a test that holds testHoldShortWaits).
+	// where only the wait's timeout does: no packet, a test that holds testHoldShortWaits, or a packet the system cannot cancel yet
+	// (STATUS_PENDING), which a break that came with the timer's expiry leaves, so this wait has no timer. Any other failure ends
+	// the program, as Go's does. A test of the runtime has the system refuse the timer with testRefuseQueueTimer.
 	function eventTimerQueue(scheduler Count, delay Count) returns Count
 		let packet = __Raw.loadWord(scheduler, offset: schedWaitPacketOffset)
 		if packet == noPacket or shortWaitsHeld(scheduler) then return packetUntied
 		let cancelled = waitPacketCancelled(scheduler, packet: packet)
-		if cancelled != statusSuccess and cancelled != statusCancelled then return packetUntied
-		let timer = __Raw.loadWord(scheduler, offset: schedWaitTimerOffset)
+		if cancelled == statusPending then return packetUntied
+		if cancelled != statusSuccess and cancelled != statusCancelled then panic("runtime: the system refused to cancel the event queue's wait packet")
+		let timer = noTimerHandle if testHeld(scheduler, bits: testRefuseQueueTimer) else __Raw.loadWord(scheduler, offset: schedWaitTimerOffset)
 		var due = __Raw.wrappingSub(0, right: delay / waitTimerUnitNanos)
 		if dword(__Raw.callImport6("SetWaitableTimer", arg1: timer, arg2: __Raw.addressOf(due), arg3: 0, arg4: 0, arg5: 0, arg6: 0)) == 0 'unset'
-			return packetUntied
+			panic("runtime: the system refused to set the event queue's wait timer")
 		end 'unset'
-		return waitPacketAssociated(scheduler, packet: packet, object: timer, key: eventTimerKey)
+		let tie = waitPacketAssociated(scheduler, packet: packet, object: timer, key: eventTimerKey)
+		if tie == packetUntied then panic("runtime: the system refused to tie the event queue's wait timer to its port")
+		return tie
 	end 'eventTimerQueue'
+
+	// noTimerHandle is the handle that names no timer, which the system's calls refuse.
+	let noTimerHandle = 0 as Count
 
 	// The outcomes of a tie of a wait packet to an object (waitPacketAssociated): the system refused it; the packet is tied, and its
 	// completion comes once the object is signalled; the object is signalled already, and the packet is not tied.

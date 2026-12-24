@@ -2820,6 +2820,10 @@
   `close()` statement of a local or a parameter where nothing from it to the end of the segment's scope (or the return that ends
   the function there) names the segment, names `SharedSegment` or calls a function of the file, and no loop lies between the
   segment's declaration and the close; it removes the `closed` arm from a match. A close it cannot drop stays.
+- **A socket's deadline refuses a call, and a listener's backlog is the system's, as Go's are.** A read, a send or an accept
+  made once its deadline has passed is `timedOut` before it takes or sends anything, the calls that never wait among them
+  (`runtime/socket.maxon`'s `socketPrepare`), where maxon looks at a deadline only in a call that would wait. A `TcpListener`
+  queues as many connections not yet accepted as the system allows (`listenerBacklog`), where maxon queues 128.
 - **A socket is a linear value too, and its close throws.** maxon's `TcpClient` and `TcpListener` close their `__ManagedSocket`
   when the value dies, and `close()` throws nothing. Here `__ManagedSocket` (`stdlib/net/net/managedSocket.maxon`) is a record of the
   library over the socket rows of `__Builtins`, whose one destructor is `close`, as `__ManagedFile`'s is: it, `TcpClient` and
@@ -2883,7 +2887,8 @@
   without resetting the connection), and the file's position is read and moved on by the runtime, which the call does not
   do; the call's wait ends at the socket's write deadline (`sendFileUntil`, which the socket's transfer gives the deadline, where
   the other systems' `sendFileCall` waits in the transfer), which cancels the call (`CancelIoEx`, which resets the connection),
-  waits for its cancelled completion, and sets the socket's timed-out flag as any send's deadline does. The interpreter sends
+  waits for it to end, and, where the cancel ended it, sets the socket's timed-out flag as any send's deadline does (a call that
+  had completed keeps its count); a send made past the deadline starts no call. The interpreter sends
   the file's bytes from the handle's position on its loopback as `sendFrom` sends a buffer's, a count drawn from 1 up to what the peer has
   room for, and moves the position past it (`maxon-bin/interp/socket.maxon`). No green thread is tied to an idle socket: the arm is the record in the entry's state
   word (the record plus 1, beside a green thread's address), set by one compare-exchange and no system call, since the

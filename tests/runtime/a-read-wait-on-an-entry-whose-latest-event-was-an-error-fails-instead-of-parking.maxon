@@ -1,12 +1,13 @@
 // An entry whose latest event the system reported as an error and no more (Go's pollEventErr, set by setEventErr in netpoll) fails a
-// wait to read before it parks (pollErrNotPollable), while a wait to write is left to its call, which gives the more specific error;
-// the next event of any other kind clears the note.
+// read before it is made, data waiting or not, and a wait to read before it parks (pollErrNotPollable), while a write is left to its
+// call, which gives the more specific error; the next event of any other kind clears the note.
 // model-gap: files
 // unsupported-targets: x64-windows, wasm32-wasi
 //> a read of an entry noted as an error failed where it would have parked
 //> a write of an entry noted as an error went through
 //> the next event cleared the note, and the read took its data
 //> a note set again failed the read once more
+//> a note on an entry with a byte waiting failed the read before it took the byte
 
 let testSleepNanos = 100000000 as Count
 
@@ -51,6 +52,16 @@ function testCoordinator(g Count) returns Count
 		panic("a note set again did not fail the read")
 	end 'again'
 	testWrite("a note set again failed the read once more\n")
+	__Raw.storeRelease(reader, offset: entryEventErrOffset, value: unset)
+	if eventTransfer(writer, mode: eventWrite, buffer: buffer, length: 1, deadline: eventNoDeadline) != 1 then panic("the second write did not go through")
+	greenSleep(testSleepNanos)
+	__Raw.storeRelease(reader, offset: entryEventErrOffset, value: set)
+	if not transferRefused(eventTransfer(reader, mode: eventRead, buffer: buffer, length: testChunkBytes, deadline: eventNoDeadline)) 'taken'
+		panic("a read of an entry noted as an error with a byte waiting did not fail")
+	end 'taken'
+	__Raw.storeRelease(reader, offset: entryEventErrOffset, value: unset)
+	if eventTransfer(reader, mode: eventRead, buffer: buffer, length: testChunkBytes, deadline: eventNoDeadline) != 1 then panic("the refused read took the byte that waited")
+	testWrite("a note on an entry with a byte waiting failed the read before it took the byte\n")
 	eventForget(reader)
 	eventForget(writer)
 	closeSystemHandle(readHandle)

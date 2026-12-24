@@ -6,9 +6,11 @@
 // its sends, and whether its last read, send or accept was ended by its deadline (maxon's timedOut()). Nothing else holds it: no
 // green thread is tied to a socket, and an idle one is its box and its entry (concurrency plan E5).
 //
-// Every operation makes its call first and waits on the entry only while the call would wait (EAGAIN), then makes it again,
-// as Go's FD.Read and FD.Accept do; a call that a signal broke off (EINTR) is made again at once. So bytes the kernel holds are
-// given even past a deadline that has passed, and a wait's end says only that the socket may be ready. A connect that has not
+// Every read, send and accept is prepared as Go's FD.Read, FD.Write and FD.Accept are, and RawConn's Read and Write for the ones
+// that never wait: a deadline that has passed refuses it before any call (timedOut, nothing taken and nothing sent), as does, for
+// a read, an error's event that is noted (socketPrepare). It then makes its call and waits on the entry only while the call would
+// wait (EAGAIN), then makes it again; a call that a signal broke off (EINTR) is made again at once, and a wait's end says only
+// that the socket may be ready. A connect that has not
 // ended at once (EINPROGRESS) waits for the socket to be writable, then asks how the connect went (connectOutcome): on Linux and
 // macOS it reads the pending error (SO_ERROR) and, where there is none, asks for the peer (getpeername) before it says the socket is
 // connected, as Go's netFD.connect does, since a wake of the event queue may come before the connect has ended; on Windows the connect
@@ -16,7 +18,7 @@
 // its connect. On Windows Go's netFD.connect registers first to receive ConnectEx's completion on the completion port. Here the
 // port receives the AFD poll's completion instead, and a poll started after the socket became writable reports it at once.
 //
-// A listener has a backlog of 128, as maxon's has, binds a port that a connection still holds in TIME_WAIT, as Go's does
+// A listener queues as many connections as the system allows (listenerBacklog), binds a port that a connection still holds in TIME_WAIT, as Go's does
 // (listenerOptions: SO_REUSEADDR on Linux and macOS, nothing on Windows, which binds so by itself), and one of IPv6's wildcard,
 // ::, takes IPv4 too (IPV6_V6ONLY cleared before the bind), as Go's dual-stack wildcard listen does; a connected or accepted socket sends at once (TCP_NODELAY,
 // as Go sets it), probes a peer that has been idle as Go's does (keepalive: after 15 s, every 15 s, ended after 9 unanswered;
@@ -75,6 +77,11 @@ let socketUnclosed = 4294967296 as Count
 function socketArmedOffset(mode Count) returns Count
 	return socketArmedReadOffset if mode == eventRead else socketArmedWriteOffset
 end 'socketArmedOffset'
+
+// socketDeadlineOffset is where a socket holds the deadline of a mode.
+function socketDeadlineOffset(mode Count) returns Count
+	return socketReadDeadlineOffset if mode == eventRead else socketWriteDeadlineOffset
+end 'socketDeadlineOffset'
 
 // postedSocketDisarmed is what the end of a service that took back an arm does to the socket the record was armed on: the
 // socket no longer holds it, unless its close came first and let the record go, whose start then gives its count back.
@@ -149,9 +156,6 @@ end 'armedWordOf'
 	let peerBlockBytes = (peerNameOffset + sockaddrRoomBytes) as Count
 
 	let peerNameOffset = wordBytes
-
-	// listenBacklog is maxon's ListenBacklog: the connections the system queues for a listener before an accept takes them.
-	let listenBacklog = 128 as Count
 
 	let highestPort = 65535 as Count
 
@@ -266,7 +270,7 @@ end 'armedWordOf'
 			failWith(errorAddress, errorCase: listenerBindFailed)
 			return 0
 		end 'unbound'
-		if not datagram and failed(socketListenCall(fd, backlog: listenBacklog)) 'unlistened'
+		if not datagram and failed(socketListenCall(fd, backlog: listenerBacklog())) 'unlistened'
 			closeFd(fd)
 			failWith(errorAddress, errorCase: listenerBindFailed)
 			return 0
@@ -279,6 +283,32 @@ end 'armedWordOf'
 		succeed(errorAddress)
 		return socket
 	end 'socketListen'
+
+	// listenerBacklog is Go's listenerBacklog: the connections that the system queues for a listener before an accept takes them,
+	// its own limit (systemListenBacklog), read at the process's first listen and kept. Two first listens at once may both read it.
+	function listenerBacklog() returns Count
+		let scheduler = schedulerOfThread()
+		var backlog = __Raw.loadAcquire(scheduler, offset: schedListenBacklogOffset)
+		if backlog == 0 'unread'
+			backlog = systemListenBacklog()
+			__Raw.storeRelease(scheduler, offset: schedListenBacklogOffset, value: backlog)
+		end 'unread'
+		return backlog
+	end 'listenerBacklog'
+
+	// socketPrepare is Go's prepare of a mode of a socket before the first call of an operation: eventReady, or what refuses it
+	// (eventPrepare). A cancel refuses no call, only a wait.
+	function socketPrepare(socket Count, mode Count) returns Count
+		let entry = __Raw.loadWord(socket, offset: socketEntryOffset)
+		return eventPrepare(entry, mode: mode, deadline: __Raw.loadWord(socket, offset: socketDeadlineOffset(mode)), cancels: false)
+	end 'socketPrepare'
+
+	// socketRefused is the failure word of an operation that was refused before its call, or whose wait ended with a status other
+	// than eventReady (transferOf), with the socket's timedOut set where a deadline did it.
+	function socketRefused(socket Count, status Count) returns Count
+		if status == eventExpired then __Raw.storeWord(socket, offset: socketTimedOutOffset, value: set)
+		return transferOf(status)
+	end 'socketRefused'
 
 	// socketBoundPort is the port a socket is bound to, or 0 with the error word set to addressFailed.
 	function socketBoundPort(socket Count, errorAddress Count) returns NetworkPort
@@ -299,19 +329,26 @@ end 'armedWordOf'
 	// until the socket's read deadline; or 0 with the error word set.
 	function socketAccept(socket Count, errorAddress Count) returns Count
 		__Raw.storeWord(socket, offset: socketTimedOutOffset, value: unset)
+		let prepared = socketPrepare(socket, mode: eventRead)
+		if prepared != eventReady then return acceptRefused(socket, status: prepared, errorAddress: errorAddress)
 		var armed = socketArmedWord(socket, mode: eventRead)
 		var connection = 0 as Count
 		while true 'attempt'
 			if acceptTaken(socket, connectionAddress: __Raw.addressOf(connection), errorAddress: errorAddress) then return connection
 			let status = socketAwait(socket, mode: eventRead, armed: armed, deadline: __Raw.loadWord(socket, offset: socketReadDeadlineOffset))
 			armed = 0
-			if status == eventReady then continue 'attempt'
-			if status == eventExpired then __Raw.storeWord(socket, offset: socketTimedOutOffset, value: set)
-			failWith(errorAddress, errorCase: listenerAcceptFailed)
-			return 0
+			if status != eventReady then return acceptRefused(socket, status: status, errorAddress: errorAddress)
 		end 'attempt'
 		panic("socketAccept's loop left without a return")
 	end 'socketAccept'
+
+	// acceptRefused ends an accept that was refused or whose wait ended with no connection: 0, with the error word set to
+	// acceptFailed.
+	function acceptRefused(socket Count, status Count, errorAddress Count) returns Count
+		_ = socketRefused(socket, status: status)
+		failWith(errorAddress, errorCase: listenerAcceptFailed)
+		return 0
+	end 'acceptRefused'
 
 	// acceptTaken is whether an accept of a listening socket ended: true with the next connection, registered with the event
 	// queue, or 0, stored at connectionAddress and the error word set either way; false where none is waiting, both words
@@ -427,25 +464,39 @@ end 'armedWordOf'
 	// and gives the count, 0 once the peer has ended its sending, parking only while nothing has come, until the socket's read
 	// deadline. Bytes that would run past the array's capacity fail bufferOutOfBounds and read nothing.
 	function socketReadAppending(socket Count, buffer Count, most Count, errorAddress Count) returns Count
-		__Raw.storeWord(socket, offset: socketTimedOutOffset, value: unset)
-		if not transferWanted(0, count: most, bound: spareBytes(buffer), errorAddress: errorAddress) then return 0
-		let got = socketTransfer(socket, mode: eventRead, call: plainCall, buffer: spareRoom(buffer), length: most, aside: 0, deadlineOffset: socketReadDeadlineOffset)
+		if not transferWanted(socket, mode: eventRead, at: 0, count: most, bound: spareBytes(buffer), errorAddress: errorAddress) then return 0
+		let got = socketTransfer(socket, mode: eventRead, call: plainCall, buffer: spareRoom(buffer), length: most, aside: 0)
 		return grownBy(buffer, count: transferOutcome(got, asked: most, failure: socketRecvFailed, errorAddress: errorAddress))
 	end 'socketReadAppending'
 
 	// transferWanted is whether a socket entry asked for count bytes from at, of a byte array whose length or capacity is bound,
-	// makes a transfer: bytes past the bound fail bufferOutOfBounds, and none succeed at once.
-	function transferWanted(at Count, count Count, bound Count, errorAddress Count) returns bool
+	// makes a transfer of a mode: bytes past the bound fail bufferOutOfBounds, a read of none succeeds at once, as Go's FD.Read
+	// answers it before it looks at anything, and a send of none is ended (sendOfNothing). The socket's timedOut starts again
+	// from false.
+	function transferWanted(socket Count, mode Count, at Count, count Count, bound Count, errorAddress Count) returns bool
+		__Raw.storeWord(socket, offset: socketTimedOutOffset, value: unset)
 		if not spanWithin(at, count: count, bound: bound) 'past'
 			failWith(errorAddress, errorCase: socketBufferOutOfBounds)
 			return false
 		end 'past'
-		if count == 0 'nothing'
+		if count != 0 then return true
+		if mode == eventWrite 'send'
+			sendOfNothing(socket, errorAddress: errorAddress)
+		end 'send' else 'read'
 			succeed(errorAddress)
-			return false
-		end 'nothing'
-		return true
+		end 'read'
+		return false
 	end 'transferWanted'
+
+	// sendOfNothing ends a send of no bytes, which makes no call and is prepared as any send is, as Go's FD.Write prepares it.
+	function sendOfNothing(socket Count, errorAddress Count)
+		let prepared = socketPrepare(socket, mode: eventWrite)
+		if prepared == eventReady 'taken'
+			succeed(errorAddress)
+			return
+		end 'taken'
+		_ = transferOutcome(socketRefused(socket, status: prepared), asked: 0, failure: socketSendFailed, errorAddress: errorAddress)
+	end 'sendOfNothing'
 
 	// transferOutcome ends a socket entry with the result of its transfer of at most asked bytes: the count, or 0 with the error
 	// word set to timedOut where a deadline ended it and to the entry's failure otherwise.
@@ -462,18 +513,17 @@ end 'armedWordOf'
 	// system took, which may be fewer, parking only while it takes none, until the socket's write deadline; the caller sends the
 	// rest. Bytes past the array's length fail bufferOutOfBounds and send nothing.
 	function socketSendFrom(socket Count, buffer Count, at Count, count Count, errorAddress Count) returns Count
-		__Raw.storeWord(socket, offset: socketTimedOutOffset, value: unset)
-		if not transferWanted(at, count: count, bound: collectionLength(buffer), errorAddress: errorAddress) then return 0
+		if not transferWanted(socket, mode: eventWrite, at: at, count: count, bound: collectionLength(buffer), errorAddress: errorAddress) then return 0
 		let from = __Raw.wrappingAdd(collectionData(buffer), right: at)
-		return transferOutcome(socketTransfer(socket, mode: eventWrite, call: plainCall, buffer: from, length: count, aside: 0, deadlineOffset: socketWriteDeadlineOffset), asked: count, failure: socketSendFailed, errorAddress: errorAddress)
+		return transferOutcome(socketTransfer(socket, mode: eventWrite, call: plainCall, buffer: from, length: count, aside: 0), asked: count, failure: socketSendFailed, errorAddress: errorAddress)
 	end 'socketSendFrom'
 
 	// socketTransfer is one read or send of a socket's, made again while the call would wait once the entry says the socket may
-	// be ready, until the deadline the socket holds at an offset: a count, or a transfer's failure (eventio.maxon). A deadline
-	// that ends it sets the socket's timedOut.
-	function socketTransfer(socket Count, mode Count, call Count, buffer Count, length Count, aside Count, deadlineOffset Count) returns Count
+	// be ready, until the deadline of its mode: a count, or a transfer's failure (eventio.maxon). A deadline that ends it, one that
+	// had passed before the first call among them, sets the socket's timedOut.
+	function socketTransfer(socket Count, mode Count, call Count, buffer Count, length Count, aside Count) returns Count
 		let asked = callBytes(length)
-		return socketTransferBy(socket, mode: mode, call: call, buffer: buffer, length: asked, aside: aside, deadlineOffset: deadlineOffset)
+		return socketTransferBy(socket, mode: mode, call: call, buffer: buffer, length: asked, aside: aside)
 	end 'socketTransfer'
 
 	// The calls a transfer makes: a read or a send of one buffer; a send of the count buffers of an io vector, which the caller
@@ -491,8 +541,11 @@ end 'armedWordOf'
 	let sendToCall = 4 as Count
 
 	// socketTransferBy is socketTransfer of one of the calls.
-	function socketTransferBy(socket Count, mode Count, call Count, buffer Count, length Count, aside Count, deadlineOffset Count) returns Count
+	function socketTransferBy(socket Count, mode Count, call Count, buffer Count, length Count, aside Count) returns Count
+		let prepared = socketPrepare(socket, mode: mode)
+		if prepared != eventReady then return socketRefused(socket, status: prepared)
 		let fd = __Raw.loadWord(socket, offset: socketFdOffset)
+		let deadlineOffset = socketDeadlineOffset(mode)
 		var armed = socketArmedWord(socket, mode: mode)
 		while true 'attempt'
 			var result = 0 as Count
@@ -500,10 +553,7 @@ end 'armedWordOf'
 				#if os(Windows)
 					// A file send that is pending is not made again but waits in the call, which the deadline ends.
 					result = sendFileUntil(fd, file: aside, count: length, deadline: __Raw.loadWord(socket, offset: deadlineOffset))
-					if result == transferExpired 'late'
-						__Raw.storeWord(socket, offset: socketTimedOutOffset, value: set)
-						return transferExpired
-					end 'late'
+					if result == transferExpired then return socketRefused(socket, status: eventExpired)
 				#else
 					result = sendFileCall(fd, file: aside, count: length)
 				#endif
@@ -516,10 +566,7 @@ end 'armedWordOf'
 			if errno != eagain then return transferRefusedBy(errno)
 			let status = socketAwait(socket, mode: mode, armed: armed, deadline: __Raw.loadWord(socket, offset: deadlineOffset))
 			armed = 0
-			if status != eventReady 'ended'
-				if status == eventExpired then __Raw.storeWord(socket, offset: socketTimedOutOffset, value: set)
-				return transferOf(status)
-			end 'ended'
+			if status != eventReady then return socketRefused(socket, status: status)
 		end 'attempt'
 		panic("socketTransferBy's loop left without a return")
 	end 'socketTransferBy'
@@ -562,7 +609,7 @@ end 'armedWordOf'
 		let total = callBytes(__Raw.wrappingAdd(firstLeft, right: collectionLength(second)))
 		let secondCount = __Raw.wrappingSub(total, right: firstCount)
 		if total == 0 'nothing'
-			succeed(errorAddress)
+			sendOfNothing(socket, errorAddress: errorAddress)
 			return 0
 		end 'nothing'
 		let room = __Raw.wrappingAdd(vectorCallRoom, right: __Raw.wrappingAdd(iovecBytes, right: iovecBytes))
@@ -572,7 +619,7 @@ end 'armedWordOf'
 		__Raw.storeWord(vector, offset: iovecLengthOffset, value: firstCount)
 		__Raw.storeWord(vector, offset: iovecBytes, value: collectionData(second))
 		__Raw.storeWord(vector, offset: __Raw.wrappingAdd(iovecBytes, right: iovecLengthOffset), value: secondCount)
-		let sent = socketTransferBy(socket, mode: eventWrite, call: vectorCall, buffer: vector, length: pairBuffers, aside: 0, deadlineOffset: socketWriteDeadlineOffset)
+		let sent = socketTransferBy(socket, mode: eventWrite, call: vectorCall, buffer: vector, length: pairBuffers, aside: 0)
 		freeUncounted(area)
 		return transferOutcome(sent, asked: total, failure: socketSendFailed, errorAddress: errorAddress)
 	end 'socketSendPair'
@@ -592,7 +639,7 @@ end 'armedWordOf'
 			return 0
 		end 'nothing'
 		let fileFd = __Raw.loadWord(file, offset: fileHandleOffset)
-		let sent = socketTransferBy(socket, mode: eventWrite, call: fileCall, buffer: 0, length: asked, aside: fileFd, deadlineOffset: socketWriteDeadlineOffset)
+		let sent = socketTransferBy(socket, mode: eventWrite, call: fileCall, buffer: 0, length: asked, aside: fileFd)
 		return transferOutcome(sent, asked: asked, failure: socketSendFailed, errorAddress: errorAddress)
 	end 'socketSendFile'
 
@@ -639,7 +686,7 @@ end 'armedWordOf'
 		end 'past'
 		let block = allocUncounted(peerBlockBytes)
 		__Raw.storeWord(block, offset: 0, value: sockaddrRoomBytes)
-		let got = socketTransfer(socket, mode: eventRead, call: receiveFromCall, buffer: spareRoom(buffer), length: most, aside: block, deadlineOffset: socketReadDeadlineOffset)
+		let got = socketTransfer(socket, mode: eventRead, call: receiveFromCall, buffer: spareRoom(buffer), length: most, aside: block)
 		if got > most 'refused'
 			freeUncounted(block)
 			return transferOutcome(got, asked: most, failure: socketRecvFailed, errorAddress: errorAddress)
@@ -680,7 +727,7 @@ end 'armedWordOf'
 		__Raw.storeWord(block, offset: 0, value: sockaddrBytes(length))
 		sockaddrStore(__Raw.wrappingAdd(block, right: peerNameOffset), address: address, length: length, port: port)
 		let from = __Raw.wrappingAdd(collectionData(buffer), right: at)
-		let sent = socketTransfer(socket, mode: eventWrite, call: sendToCall, buffer: from, length: count, aside: block, deadlineOffset: socketWriteDeadlineOffset)
+		let sent = socketTransfer(socket, mode: eventWrite, call: sendToCall, buffer: from, length: count, aside: block)
 		freeUncounted(block)
 		return transferOutcome(sent, asked: count, failure: socketSendFailed, errorAddress: errorAddress)
 	end 'socketSendTo'
@@ -1014,7 +1061,7 @@ end 'armedWordOf'
 	// socketTryRead reads up to most bytes of a socket into a byte array after its length, never waiting: the count, 0 once the
 	// peer has ended its sending, or socketWouldBlock where nothing has come.
 	function socketTryRead(socket Count, buffer Count, most Count, errorAddress Count) returns Count
-		if not transferWanted(0, count: most, bound: spareBytes(buffer), errorAddress: errorAddress) then return 0
+		if not transferWanted(socket, mode: eventRead, at: 0, count: most, bound: spareBytes(buffer), errorAddress: errorAddress) then return 0
 		let result = socketTryCall(socket, mode: eventRead, buffer: spareRoom(buffer), length: most)
 		if result == socketWouldBlock 'none'
 			succeed(errorAddress)
@@ -1026,7 +1073,7 @@ end 'armedWordOf'
 	// socketTrySend sends up to count bytes of a byte array from an index, never waiting, and gives what the system took, 0
 	// where it took none.
 	function socketTrySend(socket Count, buffer Count, at Count, count Count, errorAddress Count) returns Count
-		if not transferWanted(at, count: count, bound: collectionLength(buffer), errorAddress: errorAddress) then return 0
+		if not transferWanted(socket, mode: eventWrite, at: at, count: count, bound: collectionLength(buffer), errorAddress: errorAddress) then return 0
 		let from = __Raw.wrappingAdd(collectionData(buffer), right: at)
 		let sent = socketTryCall(socket, mode: eventWrite, buffer: from, length: count)
 		if sent == socketWouldBlock 'none'
@@ -1036,9 +1083,11 @@ end 'armedWordOf'
 		return transferOutcome(sent, asked: count, failure: socketSendFailed, errorAddress: errorAddress)
 	end 'socketTrySend'
 
-	// socketTryCall is one read or send of a socket's, made again only where a signal broke it off: a count, socketWouldBlock,
-	// or a refused transfer's word.
+	// socketTryCall is one read or send of a socket's, prepared and made again only where a signal broke it off: a count,
+	// socketWouldBlock, or a transfer's failure.
 	function socketTryCall(socket Count, mode Count, buffer Count, length Count) returns Count
+		let prepared = socketPrepare(socket, mode: mode)
+		if prepared != eventReady then return socketRefused(socket, status: prepared)
 		let fd = __Raw.loadWord(socket, offset: socketFdOffset)
 		let asked = callBytes(length)
 		while true 'attempt'
@@ -1055,6 +1104,9 @@ end 'armedWordOf'
 	// socketTryAccept is the next connection to a listening socket, registered with the event queue, never waiting: 0 where
 	// none is waiting, or 0 with the error word set, as socketAccept's.
 	function socketTryAccept(socket Count, errorAddress Count) returns Count
+		__Raw.storeWord(socket, offset: socketTimedOutOffset, value: unset)
+		let prepared = socketPrepare(socket, mode: eventRead)
+		if prepared != eventReady then return acceptRefused(socket, status: prepared, errorAddress: errorAddress)
 		var connection = 0 as Count
 		if acceptTaken(socket, connectionAddress: __Raw.addressOf(connection), errorAddress: errorAddress) then return connection
 		succeed(errorAddress)

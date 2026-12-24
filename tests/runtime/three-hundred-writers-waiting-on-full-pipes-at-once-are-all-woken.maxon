@@ -1,0 +1,110 @@
+// Three hundred green threads each write more than their pipe holds, so that every one of them waits to write at once, and each is
+// woken as its pipe is read: no table of waiting writers bounds them. An event entry's writer waits in the entry's own word, as Go's
+// pollDesc holds its wg.
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> 300 writers waited at once
+//> each wrote its 262144 bytes
+
+let writerCount = 300 as Count
+
+// writtenBytes is more than a pipe of any system holds.
+let writtenBytes = 262144 as Count
+
+let readRoom = 65536 as Count
+
+// The record of a writer: its pipe's ends, its write end's entry and its read end's, and its green thread; and, shared, the bytes
+// each writes.
+let writerEndsOffset = 0 as Count
+
+let writerEntryOffset = 16 as Count
+
+let writerReaderOffset = 24 as Count
+
+let writerGreenOffset = 32 as Count
+
+let writerDataOffset = 40 as Count
+
+let writerBytes = 48 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let data = alloc(writtenBytes)
+	let writers = alloc(writerCount * writerBytes)
+	for i in 0 upto writerCount 'start'
+		let writer = testWriterOf(writers, number: i)
+		let ends = fieldAt(writer, offset: writerEndsOffset)
+		if not eventPipe(ends) then panic("cannot make pipe {i}")
+		let reader = eventRegister(__Raw.loadWord(ends, offset: 0), kind: entryKindHandle)
+		let entry = eventRegister(__Raw.loadWord(ends, offset: wordBytes), kind: entryKindHandle)
+		if reader == noEntry or entry == noEntry then panic("the event queue refused an end of pipe {i}")
+		__Raw.storeWord(writer, offset: writerReaderOffset, value: reader)
+		__Raw.storeWord(writer, offset: writerEntryOffset, value: entry)
+		__Raw.storeWord(writer, offset: writerDataOffset, value: data)
+		let green = greenSpawn(__Raw.codeAddress("testWriter"))
+		greenSetArgument(green, index: 0, value: writer)
+		__Raw.storeWord(writer, offset: writerGreenOffset, value: green)
+		greenReady(green)
+	end 'start'
+	watchUntil(__Raw.codeAddress("everyWriterWaits"), argument: writers)
+	write(standardOutputStream, text: "{writerCount} writers waited at once\n")
+	let room = alloc(readRoom)
+	for i in 0 upto writerCount 'drain'
+		let writer = testWriterOf(writers, number: i)
+		var total = 0 as Count
+		while total < writtenBytes 'bytes'
+			let got = eventTransfer(__Raw.loadWord(writer, offset: writerReaderOffset), mode: eventRead, buffer: room, length: readRoom, deadline: eventNoDeadline)
+			if got == 0 or got > readRoom then panic("the read of pipe {i} gave {got} after {total} bytes")
+			total = __Raw.wrappingAdd(total, right: got)
+		end 'bytes'
+		let wrote = greenAwait(__Raw.loadWord(writer, offset: writerGreenOffset))
+		if wrote != writtenBytes then panic("writer {i} wrote {wrote} bytes")
+		eventForget(__Raw.loadWord(writer, offset: writerEntryOffset))
+		eventForget(__Raw.loadWord(writer, offset: writerReaderOffset))
+		let ends = fieldAt(writer, offset: writerEndsOffset)
+		closeSystemHandle(__Raw.loadWord(ends, offset: 0))
+		closeSystemHandle(__Raw.loadWord(ends, offset: wordBytes))
+	end 'drain'
+	write(standardOutputStream, text: "each wrote its {writtenBytes} bytes\n")
+	free(room)
+	free(writers)
+	free(data)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'testCoordinator'
+
+function testWriterOf(writers Count, number Count) returns Count
+	return __Raw.wrappingAdd(writers, right: try number * writerBytes otherwise panic("writer {number} is past memory"))
+end 'testWriterOf'
+
+function testWriter(g Count) returns Count
+	let writer = greenArgument(g, index: 0)
+	let entry = __Raw.loadWord(writer, offset: writerEntryOffset)
+	let data = __Raw.loadWord(writer, offset: writerDataOffset)
+	var done = 0 as Count
+	while done < writtenBytes 'write'
+		let wrote = eventTransfer(entry, mode: eventWrite, buffer: __Raw.wrappingAdd(data, right: done), length: __Raw.wrappingSub(writtenBytes, right: done), deadline: eventNoDeadline)
+		if wrote == 0 or wrote > __Raw.wrappingSub(writtenBytes, right: done) then panic("a write of a full pipe gave {wrote}")
+		done = __Raw.wrappingAdd(done, right: wrote)
+	end 'write'
+	return done
+end 'testWriter'
+
+// everyWriterWaits is a watch's condition: each writer's green thread is in the write word of its entry, parked.
+function everyWriterWaits(writers Count) returns Count
+	for i in 0 upto writerCount 'each'
+		let writer = testWriterOf(writers, number: i)
+		let waiter = __Raw.loadAcquire(__Raw.loadWord(writer, offset: writerEntryOffset), offset: eventWrite)
+		if waiter <= eventClaimedByCancel or not waitsInPark(waiter) then return unset
+	end 'each'
+	return set
+end 'everyWriterWaits'

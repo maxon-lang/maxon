@@ -23,7 +23,8 @@ looked during it.
 
 A parked socket read carries a DEADLINE: `setReadDeadline(milliseconds)` and
 `setWriteDeadline(milliseconds)` on `TcpClient` (and on `__ManagedSocket` beneath it) end the wait with
-`timedOut` when the peer stays silent; `0` clears the deadline.
+`timedOut` when the peer stays silent; `0` clears the deadline. A read, a send or an accept made once the
+deadline has passed is `timedOut` before it takes or sends anything, as Go's is.
 
 The listening side parks the same way. `TcpListener.bind(host, port: p)` binds and listens, and `accept()`
 suspends its green thread on the poller until a connection arrives. `p` of `0` asks the kernel for an
@@ -384,24 +385,15 @@ ok=2 blocked=true
 0
 ```
 
-<!-- test: netpoll-socket.a-read-the-kernel-finished-keeps-its-bytes-past-its-deadline -->
+<!-- test: netpoll-socket.a-read-past-its-deadline-takes-nothing-and-loses-nothing -->
 <!-- procs: 1 -->
-**A RECEIVE THE KERNEL FINISHED IS ANSWERED WITH ITS BYTES, WHATEVER ITS DEADLINE SAYS.** On the
-completion-port lane a deadline that ends the wait while a receive is outstanding cancels the receive and
-collects its completion, and the completion decides the answer. Only a cancelled receive is `timedOut`. One that
-finished first has already taken its bytes out of the stream, so `timedOut` loses them: no later read can see
-them again.
-
-⭐ **THE RACE IS BUILT, NOT HOPED FOR.** The peer's bytes and its close are waiting in the socket, and the
-deadline has passed, before the read is issued. So on the completion-port lane the receive finishes the moment
-it is issued, and the wait that follows finds its deadline already expired. A polled lane reads the waiting
-bytes before it waits at all, and gives the same answer.
-
-⚠ **NOTHING ELSE IS PENDING WHEN THE READ IS ISSUED.** Both ends belong to `main` and the `sleep` is over, so no
-machine waits in the poller to decode the completion before the wait asks its deadline.
+**A READ MADE PAST ITS DEADLINE IS `timedOut`, WHATEVER HAS COME.** The deadline is looked at before the call, as
+Go's `prepareRead` does, so the peer's bytes, waiting in the socket, stay there: the read that follows with the
+deadline cleared gets every one of them.
 
 ⚠ **THE READER RETRIES A TIMEOUT WITH THE DEADLINE CLEARED**, as a program that reads `timedOut` as *"try
-again"* does. A lost read therefore shows up as `heard=` with one timeout counted, not as a hang.
+again"* does. A read that took the bytes and said `timedOut` would show as `heard=` with one timeout counted, and
+one that gave them past the deadline as `timeouts=0`.
 ```maxon
 function main() returns ExitCode
 	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
@@ -458,7 +450,196 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-heard=abc timeouts=0
+heard=abc timeouts=1
+```
+```exitcode
+0
+```
+
+<!-- test: netpoll-socket.a-send-past-its-deadline-is-refused-though-the-socket-has-room -->
+<!-- procs: 1 -->
+**A SEND MADE PAST ITS DEADLINE IS `timedOut` AND SENDS NOTHING**, though the socket would take every byte: the
+deadline is looked at before the call, as Go's `prepareWrite` does. The peer reads what was sent once the deadline
+was cleared, and nothing before it.
+```maxon
+function sendLate(mutates connection TcpClient) returns String
+	_ = try connection.send("late") otherwise (e) 'refused'
+		return e.name
+	end 'refused'
+	return "sent"
+end 'sendLate'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let dialing = async TcpClient.connect("127.0.0.1", port: listener.port())
+	var peer = try listener.accept() otherwise panic("no connection was accepted")
+	var client = try await dialing otherwise panic("the dial failed")
+	try client.setWriteDeadline(1) otherwise panic("the write deadline was refused")
+	sleep(100)
+	let outcome = sendLate(client)
+	try client.setWriteDeadline(0) otherwise panic("the write deadline was not cleared")
+	_ = try client.send("ok") otherwise panic("the send with no deadline failed")
+	let heard = try peer.readSome(1024) otherwise panic("the peer read nothing")
+	print("{outcome} then heard={String.from(heard)}\n")
+	try client.close() otherwise ignore
+	try peer.close() otherwise ignore
+	try listener.close() otherwise ignore
+	return 0
+end 'main'
+```
+```stdout
+timedOut then heard=ok
+```
+```exitcode
+0
+```
+
+<!-- test: netpoll-socket.an-accept-past-its-deadline-takes-no-connection-that-waits -->
+<!-- procs: 1 -->
+**AN ACCEPT MADE PAST ITS DEADLINE IS `timedOut` AND TAKES NO CONNECTION**, though one is waiting, as Go's
+`prepareRead` has it: the accept that follows with the deadline cleared gets it.
+```maxon
+function acceptLate(mutates listener TcpListener) returns String
+	var early = try listener.accept() otherwise (e) 'refused'
+		return e.name
+	end 'refused'
+	try early.close() otherwise ignore
+	return "accepted"
+end 'acceptLate'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("the dial failed")
+	try listener.setAcceptDeadline(1) otherwise panic("the accept deadline was refused")
+	sleep(100)
+	let outcome = acceptLate(listener)
+	try listener.setAcceptDeadline(0) otherwise panic("the accept deadline was not cleared")
+	_ = try client.send("hello") otherwise panic("the send failed")
+	var later = try listener.accept() otherwise panic("the accept with no deadline failed")
+	let heard = try later.readSome(1024) otherwise panic("the accepted connection read nothing")
+	print("{outcome} then heard={String.from(heard)}\n")
+	try later.close() otherwise ignore
+	try client.close() otherwise ignore
+	try listener.close() otherwise ignore
+	return 0
+end 'main'
+```
+```stdout
+timedOut then heard=hello
+```
+```exitcode
+0
+```
+
+<!-- test: netpoll-socket.a-call-that-never-waits-is-timed-out-past-its-deadline -->
+<!-- procs: 1 -->
+**`readAvailable`, `trySend` AND `tryAccept` ARE `timedOut` PAST THEIR DEADLINE, AND TAKE NOTHING**, as Go's
+`RawConn.Read` and `Write` prepare the descriptor before they call the function they are given. Bytes have come
+and a connection is waiting all the while.
+```maxon
+function readNow(mutates connection TcpClient) returns String
+	let found = try connection.readAvailable(64) otherwise (e) 'refused'
+		return e.displayReason()
+	end 'refused'
+	return match consumes found 'found'
+		bytes(data) gives "read {String.from(data)}"
+		wouldBlock gives "nothing yet"
+		ended gives "ended"
+	end 'found'
+end 'readNow'
+
+function sendNow(mutates connection TcpClient) returns String
+	let sent = try connection.trySend("late") otherwise (e) 'refused'
+		return e.name
+	end 'refused'
+	return "sent {sent}"
+end 'sendNow'
+
+function acceptNow(mutates listener TcpListener) returns String
+	let found = try listener.tryAccept() otherwise (e) 'refused'
+		return e.name
+	end 'refused'
+	return match consumes found 'found'
+		accepted(client) gives closedAccept(client)
+		wouldBlock gives "none yet"
+	end 'found'
+end 'acceptNow'
+
+function closedAccept(consumes client TcpClient) returns String
+	try client.close() otherwise ignore
+	return "accepted"
+end 'closedAccept'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let dialing = async TcpClient.connect("127.0.0.1", port: listener.port())
+	var peer = try listener.accept() otherwise panic("no connection was accepted")
+	var client = try await dialing otherwise panic("the dial failed")
+	var second = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("the second dial failed")
+	_ = try peer.send("abc") otherwise panic("the send failed")
+	try client.setReadDeadline(1) otherwise panic("the read deadline was refused")
+	try client.setWriteDeadline(1) otherwise panic("the write deadline was refused")
+	try listener.setAcceptDeadline(1) otherwise panic("the accept deadline was refused")
+	sleep(100)
+	print("readAvailable: {readNow(client)}\n")
+	print("trySend: {sendNow(client)}\n")
+	print("tryAccept: {acceptNow(listener)}\n")
+	try client.setReadDeadline(0) otherwise panic("the read deadline was not cleared")
+	try listener.setAcceptDeadline(0) otherwise panic("the accept deadline was not cleared")
+	print("readAvailable: {readNow(client)}\n")
+	print("tryAccept: {acceptNow(listener)}\n")
+	try second.close() otherwise ignore
+	try client.close() otherwise ignore
+	try peer.close() otherwise ignore
+	try listener.close() otherwise ignore
+	return 0
+end 'main'
+```
+```stdout
+readAvailable: the read timed out
+trySend: timedOut
+tryAccept: timedOut
+readAvailable: read abc
+tryAccept: accepted
+```
+```exitcode
+0
+```
+
+<!-- test: netpoll-socket.a-listener-queues-more-connections-than-128-unaccepted -->
+<!-- procs: 1 -->
+<!-- unsupported-targets: arm64-macos -->
+**A LISTENER'S BACKLOG IS THE SYSTEM'S LIMIT**, as Go's `maxListenerBacklog` reads it, so that 200 clients connect
+to a listener that accepts none of them. A connect past a full queue waits, and its deadline ends it. macOS's
+limit is 128 unless the system is set otherwise, so it has no more to give there.
+```maxon
+typealias Clients = Array with TcpClient
+
+let clientCount = 200
+
+let connectWithinMs = 2000
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var clients = Clients.create(0)
+	var refused = false
+	while clients.count() < clientCount and not refused 'dialing'
+		let client = try TcpClient.connect("127.0.0.1", port: listener.port(), deadlineMs: connectWithinMs) otherwise 'full'
+			refused = true
+			continue
+		end 'full'
+		clients.push(client)
+	end 'dialing'
+	print("connected={clients.count()}\n")
+	for client in clients.drain() 'closing'
+		try client.close() otherwise ignore
+	end 'closing'
+	try listener.close() otherwise ignore
+	return 0
+end 'main'
+```
+```stdout
+connected=200
 ```
 ```exitcode
 0

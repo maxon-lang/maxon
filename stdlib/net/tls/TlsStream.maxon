@@ -58,8 +58,6 @@ public type TlsStream implements stream.ByteSource
 	var handshakeDeadlineMs as net.SocketDeadlineMs
 	export var readDeadlineMs as net.SocketDeadlineMs
 	// When the read deadline in force was set on the socket, and what it was: the handshake's, or the reads'.
-	var appliedReadFrom as InstantMs
-	var appliedReadMs as net.SocketDeadlineMs
 	export var writeDeadlineMs as net.SocketDeadlineMs
 
 	static function establish(consumes transport net.TcpClient, consumes endpoint TlsEndpoint, deadlineMs net.SocketDeadlineMs) returns TlsStream throws tlserror.TlsError
@@ -85,7 +83,7 @@ public type TlsStream implements stream.ByteSource
 	end 'unshaken'
 
 	static function around(consumes transport net.TcpClient, consumes connection TlsConnection, deadlineMs net.SocketDeadlineMs) returns TlsStream
-		return Self{transport: TlsTransport.open(transport), connection: connection, unread: stream.ByteBacklog.create(), writeClosed: false, writeHealth: TlsWriteHealth.intact, closed: false, phase: TlsHandshakePhase.pending, handshakeDeadlineMs: deadlineMs, readDeadlineMs: net.NoDeadlineMs, appliedReadFrom: 0, appliedReadMs: net.NoDeadlineMs, writeDeadlineMs: net.NoDeadlineMs}
+		return Self{transport: TlsTransport.open(transport), connection: connection, unread: stream.ByteBacklog.create(), writeClosed: false, writeHealth: TlsWriteHealth.intact, closed: false, phase: TlsHandshakePhase.pending, handshakeDeadlineMs: deadlineMs, readDeadlineMs: net.NoDeadlineMs, writeDeadlineMs: net.NoDeadlineMs}
 	end 'around'
 
 	/// Run the handshake if it has not run; returns at once when it has completed. `send`, `readSome` and
@@ -137,11 +135,6 @@ public type TlsStream implements stream.ByteSource
 				throw streamFaultOfTls(error)
 			end 'unpumped'
 			came = connection.takePlaintext()
-			if came.isEmpty() and not connection.session().hasPeerClosed() 'nothingYet'
-				try requireReadTime() otherwise (error) 'late'
-					throw streamFaultOfTls(error)
-				end 'late'
-			end 'nothingYet'
 		end 'waiting'
 		// The plaintext that came is given as it is where nothing waits before it and it fits: no copy into the backlog and
 		// out of it.
@@ -182,16 +175,16 @@ public type TlsStream implements stream.ByteSource
 		return try connection.negotiated()
 	end 'negotiated'
 
-	/// Make a read still waiting `milliseconds` after this call throw `timedOut`; the stream stays
-	/// usable. `0` clears it. Set before the handshake has completed, it applies from the moment the
-	/// handshake completes.
+	/// Once `milliseconds` have passed, make a read that is waiting for the peer, and every later one that needs more from it,
+	/// throw `timedOut`; bytes already deciphered are still given, and the stream stays usable. `0` clears it. Set before the
+	/// handshake has completed, it applies from the moment the handshake completes.
 	public function setReadDeadline(mutates self, milliseconds net.SocketDeadlineMs) throws tlserror.TlsError
 		if closed then throw tlserror.TlsError.closed
 		readDeadlineMs = milliseconds
 		if phase == TlsHandshakePhase.complete then try applyReadDeadline(milliseconds)
 	end 'setReadDeadline'
 
-	/// Make a write that cannot finish within `milliseconds` of this call throw `timedOut`. `0` clears it.
+	/// Make a write that is not finished `milliseconds` after this call throw `timedOut`. `0` clears it.
 	/// Set before the handshake has completed, it applies from the moment the handshake completes.
 	public function setWriteDeadline(mutates self, milliseconds net.SocketDeadlineMs) throws tlserror.TlsError
 		if closed then throw tlserror.TlsError.closed
@@ -293,15 +286,7 @@ public type TlsStream implements stream.ByteSource
 		end 'health'
 	end 'requireIntactWrites'
 
-	// requireReadTime ends a wait for records that gave nothing once the read deadline has passed: the socket ends only a read
-	// that waits, and a peer may always have another record that carries no data.
-	function requireReadTime() throws tlserror.TlsError
-		if net.deadlinePassed(appliedReadFrom, deadlineMs: appliedReadMs) then throw readFailure(stream.StreamError.timedOut)
-	end 'requireReadTime'
-
 	function applyReadDeadline(mutates self, milliseconds net.SocketDeadlineMs) throws tlserror.TlsError
-		appliedReadFrom = Clock.nowMs()
-		appliedReadMs = milliseconds
 		match consumes exchange(transport, value: TlsTransport.closed) 'held'
 			open(socket) then try deadlineOn(socket, milliseconds: milliseconds, reads: true)
 			closed then throw tlserror.TlsError.closed
@@ -353,7 +338,6 @@ public type TlsStream implements stream.ByteSource
 		try flush()
 		while not connection.session().isConnected() 'handshaking'
 			try pump()
-			if not connection.session().isConnected() then try requireReadTime()
 		end 'handshaking'
 		try applyReadDeadline(readDeadlineMs.clone())
 		try applyWriteDeadline(writeDeadlineMs.clone())

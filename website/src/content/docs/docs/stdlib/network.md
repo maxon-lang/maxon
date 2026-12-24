@@ -75,8 +75,8 @@ same answer; and it always sends the EDNS0 record.
 | `TcpClient.adopt(socket)` | `TcpClient` | — | Wrap an already-connected socket; how `TcpListener.accept()` returns its connections. |
 | `send(data String)` | `int(0 to u64.max)` | `NetworkError` | Send every byte, looping over partial sends; returns the byte count. |
 | `readSome(most ReadCapacity)` | `ByteArray` | `StreamError` | Between one and `most` bytes, and an empty array once the peer has closed: the client is a [`ByteSource`](/docs/stdlib/io/#stream), and `StreamReader.over(client)` reads lines and exact counts from it. A read past the read deadline throws `timedOut`, and an OS error `failed(reason)`. |
-| `setReadDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Make a read that waits longer than this throw `StreamError.timedOut`. Measured from this call; `0` clears it. |
-| `setWriteDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Make a send that waits longer than this throw `timedOut`. A send goes to the OS in 1 MiB slices, so the deadline also ends a large send to a peer that has stopped reading. |
+| `setReadDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Once this has passed, make a read that is waiting throw `StreamError.timedOut`, and every later one too before it takes anything, though bytes have come: they stay for a read made after the deadline is set again or cleared. Measured from this call; `0` clears it. |
+| `setWriteDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Once this has passed, make a send that is waiting throw `timedOut`, and every later one too before it sends anything, though the connection has room; a `send` keeps what it sent before then. A send goes to the OS in 1 MiB slices, so the deadline also ends a large send to a peer that has stopped reading. |
 | `shutdownWrite()` | — | `NetworkError` | Stop sending: the peer reads end-of-stream while this side can still read. |
 | `close(destructs self)` | — | `NetworkError` | Close the connection and end the value. |
 | `setKeepAlivePeriod(milliseconds KeepAlivePeriodMs)` | — | `NetworkError` | Set the idle time before the first keepalive probe (above), rounded up to a whole second; `0` turns keepalive off. `connectionClosed` where the system refuses the option. |
@@ -91,9 +91,9 @@ A service reads and writes a connection by readiness, without a green thread of 
 |--------|---------|--------|-------------|
 | `notifyReadable(consumes message PostedMessage)` | — | — | Post `message` to its service once the connection may have bytes to read, or has ended: once, until it is armed again. |
 | `notifyWritable(consumes message PostedMessage)` | — | — | Post `message` to its service once the connection may take bytes again: once, until it is armed again. |
-| `readAvailable(most ReadCapacity)` | `ReadAttempt` | `StreamError` | Read up to `most` bytes that have come, never waiting: `wouldBlock` where none have, `ended` once the peer has ended its sending. |
-| `readAvailableInto(mutates buffer ByteArray, most ReadCapacity)` | `ReadInto` | `StreamError` | `readAvailable` into `buffer`, after the bytes it holds: it grows to hold them where it must, and otherwise nothing is allocated. `read(count)` gives the bytes added. |
-| `trySend(data String)` | `BytePos` | `NetworkError` | Send what the connection takes of `data` now, never waiting, and give the count: `0` where it takes none, which `notifyWritable` waits out. |
+| `readAvailable(most ReadCapacity)` | `ReadAttempt` | `StreamError` | Read up to `most` bytes that have come, never waiting: `wouldBlock` where none have, `ended` once the peer has ended its sending. Throws `timedOut` past the read deadline, whatever has come. |
+| `readAvailableInto(mutates buffer ByteArray, most ReadCapacity)` | `ReadInto` | `StreamError` | `readAvailable` into `buffer`, after the bytes it holds: it grows to hold them where it must, and otherwise nothing is allocated. `read(count)` gives the bytes added. Throws `timedOut` past the read deadline. |
+| `trySend(data String)` | `BytePos` | `NetworkError` | Send what the connection takes of `data` now, never waiting, and give the count: `0` where it takes none, which `notifyWritable` waits out. Throws `timedOut` past the write deadline. |
 
 | Type | Definition |
 |------|------------|
@@ -125,7 +125,7 @@ end 'NetworkError'
 | `connectFailed` | The connection was refused or could not be made |
 | `sendFailed` | The OS reported an error |
 | `connectionClosed` | The peer closed the connection, or the socket is closed |
-| `timedOut` | A connect, write or accept deadline expired |
+| `timedOut` | A connect, write or accept deadline has passed |
 | `bindFailed` | The address or port could not be bound |
 | `acceptFailed` | The listener can accept nothing more: it is closed, or the OS refused it for good |
 | `acceptInterrupted` | The OS refused one connection, for example with the process out of descriptors; the listener can take the next |
@@ -167,13 +167,13 @@ thread. It is ended by `close()`, as a `TcpClient` is. Same targets as `TcpClien
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `TcpListener.bind(host String, port NetworkPort)` | `TcpListener` | `NetworkError` | Bind and listen. Port `0` takes any free port. A name binds its first IPv4 address, else its first address. A bare IPv6 literal such as `::1` binds an IPv6 socket, as `TcpClient.connect` reads one. |
+| `TcpListener.bind(host String, port NetworkPort)` | `TcpListener` | `NetworkError` | Bind and listen, queuing as many connections not yet accepted as the system allows (Linux's `somaxconn`, macOS's `kern.ipc.somaxconn`, `SOMAXCONN` on Windows). Port `0` takes any free port. A name binds its first IPv4 address, else its first address. A bare IPv6 literal such as `::1` binds an IPv6 socket, as `TcpClient.connect` reads one. |
 | `port()` | `NetworkPort` | — | The bound port, as the OS reports it. |
 | `accept()` | `TcpClient` | `NetworkError` | The next connection. Throws `timedOut` past the accept deadline, `acceptInterrupted` when the OS refused one connection, and `acceptFailed` when the listener is closed or has failed. |
-| `setAcceptDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Make an `accept()` still waiting `milliseconds` after this call throw `timedOut`; `0` clears it. Throws `acceptFailed` when the listener is closed. |
+| `setAcceptDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Once `milliseconds` have passed, make an `accept()` that is waiting throw `timedOut`, and every later `accept()` and `tryAccept()` too, before it takes a connection; `0` clears it. Throws `acceptFailed` when the listener is closed. |
 | `close(destructs self)` | — | `NetworkError` | Stop listening, release the port and end the value. |
 | `notifyAcceptable(consumes message PostedMessage)` | — | — | Post `message` to its service once a connection may be waiting to be accepted: once, until it is armed again, as [`TcpClient`](#tcpclient) arms a read. |
-| `tryAccept()` | `AcceptAttempt` | `NetworkError` | The next connection, never waiting: `wouldBlock` where none is waiting. `acceptFailed` when the listener can accept nothing more. |
+| `tryAccept()` | `AcceptAttempt` | `NetworkError` | The next connection, never waiting: `wouldBlock` where none is waiting. `timedOut` past the accept deadline, `acceptFailed` when the listener can accept nothing more. |
 
 Binding a port that a live listener holds throws `bindFailed`. A port that a closed connection still holds in
 `TIME_WAIT` binds at once (on Linux and macOS the listener sets `SO_REUSEADDR`). A listener on `::` takes IPv4

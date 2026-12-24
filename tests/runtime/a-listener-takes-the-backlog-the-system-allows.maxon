@@ -1,0 +1,139 @@
+// A listener is given the system's own limit of connections not yet accepted, as Go's maxListenerBacklog reads it
+// (/proc/sys/net/core/somaxconn). The program asks the kernel what the listener got, by a dump of its listening sockets over
+// NETLINK_SOCK_DIAG (inet_diag), which gives a listener's limit where it gives a connection its write queue.
+// with: runtime/members
+// model-gap: files
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> the listener's backlog is the system's limit: true
+
+let limitFile = "/proc/sys/net/core/somaxconn"
+
+let netlinkFamily = 16 as Count
+
+let netlinkRaw = 3 as Count
+
+let netlinkSockDiag = 4 as Count
+
+let sockDiagByFamily = 20 as Count
+
+// netlinkDumpRequest is NLM_F_REQUEST | NLM_F_ROOT | NLM_F_MATCH.
+let netlinkDumpRequest = 0x301 as Count
+
+let netlinkDone = 3 as Count
+
+let netlinkError = 2 as Count
+
+let netlinkHeaderBytes = 16 as Count
+
+let netlinkTypeOffset = 4 as Count
+
+let netlinkFlagsOffset = 6 as Count
+
+let netlinkAlignment = 4 as Count
+
+// A struct inet_diag_req_v2: the family, the protocol, two bytes, the states asked for and a struct inet_diag_sockid.
+let requestBytes = 72 as Count
+
+let requestProtocolOffset = 17 as Count
+
+let requestStatesOffset = 20 as Count
+
+let familyInet = 2 as Count
+
+let protocolTcp = 6 as Count
+
+// listeningStates is the bit of TCP_LISTEN in the states of a request.
+let listeningStates = 0x400 as Count
+
+// Where a struct inet_diag_msg holds its socket's local port, two bytes high first, and idiag_wqueue.
+let messagePortOffset = 4 as Count
+
+let messageWriteQueueOffset = 60 as Count
+
+let replyRoomBytes = 32768 as Count
+
+let byteShift = 8 as Count
+
+let noNetlinkAddress = 0 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	var error = 0 as Count
+	let address = loopbackAddress()
+	let listener = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	if error != 0 then panic("the listen failed")
+	let port = socketBoundPort(listener, errorAddress: __Raw.addressOf(error)) as Count
+	let given = testBacklogOf(port)
+	let limit = testSystemLimit()
+	write(standardOutputStream, text: "the listener's backlog is the system's limit: {given == limit}\n")
+	if given != limit then write(standardOutputStream, text: "it has {given}, and the system allows {limit}\n")
+	socketClose(listener, errorAddress: __Raw.addressOf(error))
+	dropBytes(address)
+	return 0
+end 'testCoordinator'
+
+// testSystemLimit is the number that the system's limit file holds.
+function testSystemLimit() returns Count
+	var length = 0 as Count
+	var unread = 0 as Count
+	let text = readFileRoom(limitFile, owned: false, lengthAddress: __Raw.addressOf(length), errorAddress: __Raw.addressOf(unread))
+	if unread != 0 then panic("{limitFile} is unreadable")
+	var limit as Count
+	if not decimalNumber(text, from: 0, until: byteIndex(text, from: 0, until: length, byte: lineFeedByte), value: limit) then panic("{limitFile} holds no number")
+	freeUncounted(text)
+	return limit
+end 'testSystemLimit'
+
+// testBacklogOf is the limit of the listener of an IPv4 port, by the kernel's dump of every listening TCP socket.
+function testBacklogOf(port Count) returns Count
+	let fd = __Raw.syscall3(linuxSysSocket, arg1: netlinkFamily, arg2: netlinkRaw, arg3: netlinkSockDiag)
+	if failed(fd) then panic("the system gives no socket of its diagnostics")
+	let request = allocUncounted(netlinkHeaderBytes + requestBytes)
+	__Raw.storeWord32(request, offset: 0, value: netlinkHeaderBytes + requestBytes)
+	__Raw.storeWord16(request, offset: netlinkTypeOffset, value: sockDiagByFamily)
+	__Raw.storeWord16(request, offset: netlinkFlagsOffset, value: netlinkDumpRequest)
+	__Raw.storeByte(request, offset: netlinkHeaderBytes, value: familyInet as Byte)
+	__Raw.storeByte(request, offset: requestProtocolOffset, value: protocolTcp as Byte)
+	__Raw.storeWord32(request, offset: requestStatesOffset, value: listeningStates)
+	let sent = __Raw.syscall6(linuxSysSendto, arg1: fd, arg2: request, arg3: netlinkHeaderBytes + requestBytes, arg4: 0, arg5: noNetlinkAddress, arg6: 0)
+	if failed(sent) then panic("the request of the dump was refused")
+	let reply = allocUncounted(replyRoomBytes)
+	var backlog = 0 as Count
+	var found = false
+	var reading = true
+	while reading 'replies'
+		let got = __Raw.syscall6(linuxSysRecvfrom, arg1: fd, arg2: reply, arg3: replyRoomBytes, arg4: 0, arg5: noNetlinkAddress, arg6: 0)
+		if failed(got) then panic("the dump was not read")
+		var at = 0 as Count
+		while at < got and reading 'messages'
+			let message = __Raw.wrappingAdd(reply, right: at)
+			let length = __Raw.loadWord32(message, offset: 0)
+			let kind = __Raw.loadWord16(message, offset: netlinkTypeOffset)
+			if kind == netlinkError then panic("the dump failed")
+			if kind == netlinkDone 'done'
+				reading = false
+			end 'done' else 'socket'
+				let body = __Raw.wrappingAdd(message, right: netlinkHeaderBytes)
+				let high = __Raw.loadByte(body, offset: messagePortOffset) as Count
+				let low = __Raw.loadByte(body, offset: __Raw.wrappingAdd(messagePortOffset, right: 1)) as Count
+				if ((high shl byteShift) or low) == port 'mine'
+					backlog = __Raw.loadWord32(body, offset: messageWriteQueueOffset)
+					found = true
+				end 'mine'
+				// A message starts at the next multiple of netlinkAlignment past the one before it.
+				at = __Raw.wrappingAdd(at, right: __Raw.wrappingAdd(length, right: netlinkAlignment - 1) / netlinkAlignment * netlinkAlignment)
+			end 'socket'
+		end 'messages'
+	end 'replies'
+	freeUncounted(reply)
+	freeUncounted(request)
+	closeFd(fd)
+	if not found then panic("the dump lists no listener of port {port}")
+	return backlog
+end 'testBacklogOf'

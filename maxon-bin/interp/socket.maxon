@@ -46,8 +46,9 @@ let highestPort = 65535 as Count
 // firstEphemeralPort is the start of IANA's dynamic ports, where the loopback hands out the port of a bind to 0 and of a connect.
 let firstEphemeralPort = 49152 as Count
 
-// listenBacklog is runtime/socket.maxon's: the connections a listener holds before an accept takes them.
-let listenBacklog = 128 as Count
+// listenBacklog is the connections a listener holds before an accept takes them: the system's limit (runtime/socket.maxon's
+// listenerBacklog), which the loopback takes to be Linux's default.
+let listenBacklog = 4096 as Count
 
 // receiveQueueBytes is what a socket holds unread, macOS's default receive buffer (net.inet.tcp.recvspace): a sender whose
 // peer holds this much parks, so a peer that stops reading ends a send at its write deadline, as natively.
@@ -486,7 +487,7 @@ function socketArg(vm Vm, f ir.IrFunction, x ir.Instr, i Count) returns Count
 	return descriptorOf(vm, word: countArg(vm, f: f, x: x, i: i), kind: DescriptorKind.socket)
 end 'socketArg'
 
-// waitingSocketArg is the socket of an entry that can wait on it, whose timedOut answer starts again from false.
+// waitingSocketArg is the socket of an entry that reads, sends or accepts, whose timedOut answer starts again from false.
 function waitingSocketArg(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Count
 	let s = socketArg(vm, f: f, x: x, i: 0)
 	vm.machine.loopback.socketAt(s).timedOut = false
@@ -695,19 +696,48 @@ function resumed(mutates vm Vm) returns Step
 	end 'ending'
 end 'resumed'
 
+// keptTaken takes the edge that a mode of a socket keeps, and says whether it kept one.
+function keptTaken(mutates vm Vm, s Count, mode Count) returns bool
+	if not vm.machine.loopback.modeAt(s, mode: mode).kept then return false
+	vm.machine.loopback.modeAt(s, mode: mode).kept = false
+	return true
+end 'keptTaken'
+
+// modeExpired is whether the deadline of a mode of a socket has passed.
+function modeExpired(vm Vm, s Count, mode Count) returns bool
+	let deadline = vm.machine.loopback.socketAt(s).deadlineIn(mode)
+	return deadline != noTimer and deadline <= vm.clockNanos
+end 'modeExpired'
+
+// preparedStep is resumed's step of an entry that reads, sends or accepts, whose first call is refused where the mode's deadline
+// has passed, as the runtime prepares a socket before it (runtime/socket.maxon's socketPrepare). The loopback notes no error's
+// event, the other thing that refuses a read there.
+function preparedStep(mutates vm Vm, s Count, mode Count) returns Step
+	let first = vm.socketWaits.endOf(vm.cur) == WaitEnd.none
+	let step = resumed(vm)
+	if first and modeExpired(vm, s: s, mode: mode) then return Step.expired
+	return step
+end 'preparedStep'
+
+// refusedUnwaited is preparedStep of an entry that never parks: where the mode's deadline has passed it ends the entry timed
+// out with expiredCase, and says that it did.
+function refusedUnwaited(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, mode Count, expiredCase Count) returns bool throws Halt
+	if not modeExpired(vm, s: s, mode: mode) then return false
+	vm.machine.loopback.socketAt(s).timedOut = true
+	try giveFailed(vm, f: f, x: x, errorCase: expiredCase)
+	return true
+end 'refusedUnwaited'
+
 // awaitMode is the wait of a call of a socket's that would wait in a mode, until the deadline of that mode (runtime/socket.maxon's
-// socketAwait): the record armed in the mode is taken back, and a coroutine whose promise was cancelled waits for nothing; an edge kept
-// since is taken, and the call is made again; a deadline that has passed ends it; and else the thread parks, on the deadline's
-// timer where there is one.
+// socketAwait): the record armed in the mode is taken back, and a coroutine whose promise was cancelled waits for nothing; a
+// deadline that has passed ends it; an edge kept since is taken, and the call is made again; and else the thread parks, on the
+// deadline's timer where there is one.
 function awaitMode(mutates vm Vm, x ir.Instr, s Count, mode Count) returns Step
 	takeBack(vm, s: s, mode: mode)
 	let deadline = vm.machine.loopback.socketAt(s).deadlineIn(mode)
 	if isCancelled(vm) then return Step.cancelled
-	if vm.machine.loopback.modeAt(s, mode: mode).kept 'kept'
-		vm.machine.loopback.modeAt(s, mode: mode).kept = false
-		return Step.attempt
-	end 'kept'
-	if deadline != noTimer and deadline <= vm.clockNanos then return Step.expired
+	if modeExpired(vm, s: s, mode: mode) then return Step.expired
+	if keptTaken(vm, s: s, mode: mode) then return Step.attempt
 	let t = vm.cur
 	vm.machine.loopback.modeAt(s, mode: mode).waiter = t
 	vm.machine.loopback.modeAt(s, mode: mode).owner = vm.pid
@@ -1051,7 +1081,7 @@ end 'connectStarted'
 // timedOut and fails acceptFailed.
 function entrySocketAccept(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let s = waitingSocketArg(vm, f: f, x: x)
-	var step = resumed(vm)
+	var step = preparedStep(vm, s: s, mode: readingMode)
 	while step == Step.attempt 'attempt'
 		let got = takeAccepted(vm, listener: s)
 		if not got.blocks() 'ends'
@@ -1065,20 +1095,24 @@ function entrySocketAccept(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 end 'entrySocketAccept'
 
 function entrySocketTryAccept(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let got = takeAccepted(vm, listener: socketArg(vm, f: f, x: x, i: 0))
+	let s = waitingSocketArg(vm, f: f, x: x)
+	let refused = try refusedUnwaited(vm, f: f, x: x, s: s, mode: readingMode, expiredCase: ast.errorListenerAcceptFailed)
+	if refused then return
+	let got = takeAccepted(vm, listener: s)
 	try finish(vm, f: f, x: x, got: Attempt.done(0) if got.blocks() else got)
 end 'entrySocketTryAccept'
 
 // readInto is a read of up to most bytes into the byte array of argument 1 after its length, parking while nothing has come
 // until the read deadline where it waits: the count, 0 once the peer has ended its sending, or wouldBlockWord for a read that
 // does not wait and found nothing. most 0 reads nothing, and a most past the buffer's room fails bufferOutOfBounds.
-function readInto(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, most Count, waits bool) throws Halt
+function readInto(mutates vm Vm, f ir.IrFunction, x ir.Instr, most Count, waits bool) throws Halt
+	let s = waitingSocketArg(vm, f: f, x: x)
 	if not (try roomOrFail(vm, f: f, x: x, i: 1, bytes: most, errorCase: ast.errorSocketBufferOutOfBounds)) then return
 	if most == 0 'nothing'
 		try giveDone(vm, f: f, x: x, n: 0)
 		return
 	end 'nothing'
-	var step = resumed(vm)
+	var step = preparedStep(vm, s: s, mode: readingMode)
 	while step == Step.attempt 'attempt'
 		let (got, bytes) = readSocket(vm, s: s, most: most)
 		if not got.blocks() 'ends'
@@ -1100,24 +1134,23 @@ end 'readInto'
 // entrySocketReadAppending reads up to most bytes after the buffer's length, parking while none have come, until the read
 // deadline.
 function entrySocketReadAppending(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let s = waitingSocketArg(vm, f: f, x: x)
-	try readInto(vm, f: f, x: x, s: s, most: countArg(vm, f: f, x: x, i: 2), waits: true)
+	try readInto(vm, f: f, x: x, most: countArg(vm, f: f, x: x, i: 2), waits: true)
 end 'entrySocketReadAppending'
 
 // entrySocketTryRead is entrySocketReadAppending that never waits: wouldBlockWord where nothing has come.
 function entrySocketTryRead(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try readInto(vm, f: f, x: x, s: socketArg(vm, f: f, x: x, i: 0), most: countArg(vm, f: f, x: x, i: 2), waits: false)
+	try readInto(vm, f: f, x: x, most: countArg(vm, f: f, x: x, i: 2), waits: false)
 end 'entrySocketTryRead'
 
 // sendSpan is a send of bytes, parking while the peer takes none until the write deadline where it waits: the count taken,
-// or 0 for a send that does not wait and found no room. Nothing to send is 0 at once. It gives the count taken, which is 0 where
-// the entry parked or failed.
+// or 0 for a send that does not wait and found no room. Nothing to send is 0, once the send is prepared as any is. It gives the
+// count taken, which is 0 where the entry parked or failed.
 function sendSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, bytes ByteArray, waits bool) returns Count throws Halt
-	if bytes.isEmpty() 'nothing'
+	var step = preparedStep(vm, s: s, mode: sendingMode)
+	if step == Step.attempt and bytes.isEmpty() 'nothing'
 		try giveDone(vm, f: f, x: x, n: 0)
 		return 0
 	end 'nothing'
-	var step = resumed(vm)
 	while step == Step.attempt 'attempt'
 		let got = sendBytes(vm, s: s, bytes: bytes)
 		if not got.blocks() or not waits 'ends'
@@ -1159,7 +1192,8 @@ function entrySocketSendFrom(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 end 'entrySocketSendFrom'
 
 function entrySocketTrySend(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try sendFromBuffer(vm, f: f, x: x, s: socketArg(vm, f: f, x: x, i: 0), waits: false)
+	let s = waitingSocketArg(vm, f: f, x: x)
+	try sendFromBuffer(vm, f: f, x: x, s: s, waits: false)
 end 'entrySocketTrySend'
 
 // entrySocketSendPair sends the first buffer from an index and then the whole of the second as one send.
@@ -1178,14 +1212,20 @@ let sendFileFileArg = 1 as Count
 let sendFileCountArg = 2 as Count
 
 // entrySocketSendFile sends up to count bytes of an open file from its handle's position as sendSpan sends a span, taking a
-// count drawn from 1 up to the peer's room, and moves the position past what was taken: 0 at the end of the file, and sendFailed
+// count drawn from 1 up to the peer's room, and moves the position past what was taken: 0 at once for a count of 0, 0 at the
+// end of the file, and sendFailed
 // for a handle not open to read or one of a directory, which the system's sendfile refuses (runtime/socket.maxon's
 // socketSendFile). A wait that parked runs the entry again, which finds the position as it was.
 function entrySocketSendFile(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let s = waitingSocketArg(vm, f: f, x: x)
+	let most = countArg(vm, f: f, x: x, i: sendFileCountArg)
+	if most == 0 'nothing'
+		try giveDone(vm, f: f, x: x, n: 0)
+		return
+	end 'nothing'
 	let row = descriptorOf(vm, word: countArg(vm, f: f, x: x, i: sendFileFileArg), kind: DescriptorKind.file)
 	let position = vm.files.rowAt(row).position
-	let held = readableBytes(vm, row: row, at: position, most: countArg(vm, f: f, x: x, i: sendFileCountArg))
+	let held = readableBytes(vm, row: row, at: position, most: most)
 	if not held.isSome() 'unreadable'
 		try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketSendFailed)
 		return
@@ -1203,6 +1243,8 @@ function entrySocketSendTo(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 	let peer = try peerArg(vm, f: f, x: x, at: 4, refused: notDatagram, row: "rt.socket.sendTo", errorCase: ast.errorSocketSendFailed)
 	if not peer.isSome() then return
 	let to = peer.unwrap()
+	let refused = try refusedUnwaited(vm, f: f, x: x, s: s, mode: sendingMode, expiredCase: ast.errorSocketTimedOut)
+	if refused then return
 	let got = sendDatagram(vm, s: s, bytes: bytes.unwrap(), address: to.address, port: to.port, connected: false)
 	try finish(vm, f: f, x: x, got: got)
 end 'entrySocketSendTo'
@@ -1218,7 +1260,7 @@ function entrySocketReadFrom(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 		try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketRecvFailed)
 		return
 	end 'stream'
-	var step = resumed(vm)
+	var step = preparedStep(vm, s: s, mode: readingMode)
 	while step == Step.attempt 'attempt'
 		let (got, datagram) = takeDatagram(vm, s: s)
 		if datagram.isSome() 'read'
@@ -1325,8 +1367,7 @@ function entrySocketNotify(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	end 'ended'
 	vm.posted.set(record, bit: postedOnSocketBit)
 	vm.posted.setSocket(record, s: s)
-	if vm.machine.loopback.modeAt(s, mode: mode).kept 'kept'
-		vm.machine.loopback.modeAt(s, mode: mode).kept = false
+	if keptTaken(vm, s: s, mode: mode) 'kept'
 		postedQueue(vm, record: record)
 		return
 	end 'kept'
