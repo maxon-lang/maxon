@@ -35,6 +35,49 @@ function utf16DecodeSurrogates(high CodeUnit16, low CodeUnit16) returns Codepoin
 	return try (65536 + (highOffset * 1024) + lowOffset) as Codepoint otherwise panic("out of range")
 end 'utf16DecodeSurrogates'
 
+// A code unit of UTF-16LE is this many bytes, the low one first.
+let utf16UnitBytes = 2 as Count
+
+let utf16HighByteWeight = 256
+
+let utf16Replacement = 0xFFFD
+
+let utf16ByteOrderMark = 0xFEFF
+
+// utf16UnitAt is the code unit whose two bytes start at `at`.
+function utf16UnitAt(bytes ByteArray, at Count) returns CodeUnit16
+	let low = try bytes.get(at) otherwise panic("utf16UnitAt: no low byte")
+	let above = try at + 1 otherwise panic("utf16UnitAt: a byte past a word")
+	let high = try bytes.get(above) otherwise panic("utf16UnitAt: no high byte")
+	return ((low as Codepoint) + (high as Codepoint) * utf16HighByteWeight) as CodeUnit16
+end 'utf16UnitAt'
+
+// utf16LittleEndianText is the text of UTF-16LE bytes, without a leading byte order mark. Half of a surrogate pair and an
+// odd last byte read as U+FFFD.
+export function utf16LittleEndianText(bytes ByteArray) returns String
+	var out = ByteArray.create(0)
+	var at = 0 as Count
+	if bytes.count() >= utf16UnitBytes and utf16UnitAt(bytes, at: at) == utf16ByteOrderMark then at = utf16UnitBytes
+	while at + utf16UnitBytes <= bytes.count() 'units'
+		let unit = utf16UnitAt(bytes, at: at)
+		at = at + utf16UnitBytes
+		var codepoint = unit as Codepoint
+		if character.codepointIsSurrogate(codepoint) 'surrogate'
+			codepoint = utf16Replacement
+			if utf16IsLeadSurrogate(unit) and at + utf16UnitBytes <= bytes.count() 'lead'
+				let low = utf16UnitAt(bytes, at: at)
+				if utf16IsTrailSurrogate(low) 'paired'
+					codepoint = utf16DecodeSurrogates(unit, low: low)
+					at = at + utf16UnitBytes
+				end 'paired'
+			end 'lead'
+		end 'surrogate'
+		utf8AppendCodepoint(codepoint, out: out)
+	end 'units'
+	if at < bytes.count() then utf8AppendCodepoint(utf16Replacement, out: out)
+	return String.from(out)
+end 'utf16LittleEndianText'
+
 /// Check if high and low form a valid surrogate pair
 function utf16IsValidSurrogatePair(high CodeUnit16, low CodeUnit16) returns bool
 	return utf16IsLeadSurrogate(high) and utf16IsTrailSurrogate(low)

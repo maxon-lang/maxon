@@ -226,8 +226,12 @@ test 'every run is verified: against what the first arm prints, which has the wo
 	removeTree(probes.directory)
 end 'every run is verified: against what the first arm prints, which has the workload s form, and by how it ended'
 
+function flagsOf(words StringArray) returns Flags
+	return try parseFlags(words, switches: Verb.concurrency.switches()) otherwise panic("unread")
+end 'flagsOf'
+
 function refusalOfHost(host String, system String) returns String
-	let guest = try guestNamed(host) otherwise (failure) 'unnamed'
+	let guest = try guestOf(flagsOf(["--host={host}"])) otherwise (failure) 'unnamed'
 		return failure.report()
 	end 'unnamed'
 	if not guest.isSome() then return ""
@@ -277,9 +281,9 @@ function guestPathOf(guest Guest, path String) returns String
 end 'guestPathOf'
 
 test 'the guest s benchrun is told what the host built and where the guest sees it'
-	if guestPathOf(Guest.wsl, path: "C:\\work tree\\bench") != "/mnt/c/work tree/bench" then panic("{guestPathOf(Guest.wsl, path: "C:\\work tree\\bench")}")
-	if guestPathOf(Guest.orb, path: "/Users/a/bench") != "/mnt/mac/Users/a/bench" then panic("{guestPathOf(Guest.orb, path: "/Users/a/bench")}")
-	if not guestPathOf(Guest.wsl, path: "\\\\server\\share").contains("on no drive") then panic("a share is taken")
+	if guestPathOf(Guest.wsl(Option.none), path: "C:\\work tree\\bench") != "/mnt/c/work tree/bench" then panic("{guestPathOf(Guest.wsl(Option.none), path: "C:\\work tree\\bench")}")
+	if guestPathOf(Guest.orb("ubuntu"), path: "/Users/a/bench") != "/mnt/mac/Users/a/bench" then panic("{guestPathOf(Guest.orb("ubuntu"), path: "/Users/a/bench")}")
+	if not guestPathOf(Guest.wsl(Option.none), path: "\\\\server\\share").contains("on no drive") then panic("a share is taken")
 	let workloads = try selectedConcurrencyWorkloads(["ping-pong"]) otherwise panic("no ping-pong")
 	let words = guestRunArguments("/mnt/c/repo", hostDir: "/mnt/c/repo/out/wsl", workloads: workloads, contenders: ["go", "slot"], runs: 3, warmup: 0)
 	if words.joined(separator: "|") != "concurrency|--root=/mnt/c/repo|--inside=/mnt/c/repo/out/wsl|--runs=3|--warmup=0|--filter=ping-pong|--contender=go|--contender=slot" then panic("the words are {words.joined(separator: "|")}")
@@ -291,16 +295,116 @@ test 'the guest s benchrun is told what the host built and where the guest sees 
 	if guestDeadlineMs(7, contenders: 2, runs: 100, warmup: 1) <= guestDeadlineMs(7, contenders: 2, runs: 5, warmup: 1) then panic("more runs get no more time")
 end 'the guest s benchrun is told what the host built and where the guest sees it'
 
-test 'the guest of WSL is run in Ubuntu, and the route that ends it asks there too'
-	let launch = try wslLaunch("C:\\repo\\out\\wsl\\benchrun", arguments: ["concurrency", "--root=/mnt/c/repo"], token: "token-1") otherwise panic("no launch")
-	let words = launch.arguments.joined(separator: " ")
-	if launch.program != "wsl.exe" or not words.startsWith("-d Ubuntu --exec /bin/sh -c ") then panic("launched as {launch.program} {words}")
-	for part in ["/mnt/c/repo/out/wsl/benchrun", "'concurrency'", "'--root=/mnt/c/repo'", "token-1"] 'parts'
-		if not words.contains(part) then panic("{part:q} is not in {words:q}")
-	end 'parts'
+function refusalOfFlags(line String) returns String
+	_ = try guestOf(flagsOf(line.split(" "))) otherwise (failure) 'refused'
+		return failure.report()
+	end 'refused'
+	return ""
+end 'refusalOfFlags'
+
+test 'a flag that names a guest s system goes with that host alone'
+	let refusals = ["--wsl-distribution=Debian", "--host=orb --wsl-distribution=Debian", "--orb-machine=vm", "--host=wsl --orb-machine=vm", "--host=wsl --wsl-distribution="]
+	let wanted = ["--wsl-distribution goes with --host=wsl", "--wsl-distribution goes with --host=wsl", "--orb-machine goes with --host=orb", "--orb-machine goes with --host=orb", "--wsl-distribution takes the name of a WSL distribution"]
+	for (at, line) in refusals.enumerated() 'refused'
+		let refusal = refusalOfFlags(line)
+		let expected = try wanted.get(at as Count) otherwise panic("no message for {line}")
+		if refusal != "usage: {expected}" then panic("{line} gave {refusal:q}")
+	end 'refused'
+	if launchedDistribution(["--host=wsl"]) != "--exec /bin/sh" then panic("the default is run as {launchedDistribution(["--host=wsl"])}")
+	if launchedDistribution(["--host=wsl", "--wsl-distribution", "Ubuntu-20.04"]) != "-d Ubuntu-20.04 --exec /bin/sh" then panic("a named one is run as {launchedDistribution(["--host=wsl", "--wsl-distribution", "Ubuntu-20.04"])}")
+end 'a flag that names a guest s system goes with that host alone'
+
+// launchedDistribution is how the command lines of the WSL guest that the words name start, the launch and the route alike.
+function launchedDistribution(words StringArray) returns String
+	let guest = try guestOf(flagsOf(words)) otherwise panic("refused")
+	let distribution = match guest.clone().unwrap() 'guest'
+		wsl(named) gives named.clone()
+		orb panic("no WSL guest")
+	end 'guest'
+	let launch = try wslLaunch("C:\\repo\\out\\wsl\\benchrun", arguments: ["concurrency", "--root=/mnt/c/repo"], token: "token-1", distribution: distribution) otherwise panic("no launch")
+	let run = launch.arguments.joined(separator: " ")
 	let route = launch.route.arguments.joined(separator: " ")
-	if not route.startsWith("-d Ubuntu --exec /bin/sh -c ") or not route.contains("token-1") then panic("the route is {route}")
-end 'the guest of WSL is run in Ubuntu, and the route that ends it asks there too'
+	if launch.program != "wsl.exe" then panic("launched by {launch.program}")
+	for part in ["/mnt/c/repo/out/wsl/benchrun", "'concurrency'", "'--root=/mnt/c/repo'", "token-1"] 'parts'
+		if not run.contains(part) then panic("{part:q} is not in {run:q}")
+	end 'parts'
+	let start = (try run.split(" -c ").get(0) otherwise panic("no shell")).clone()
+	if not route.startsWith("{start} -c ") or not route.contains("token-1") then panic("the route is {route}")
+	return start
+end 'launchedDistribution'
+
+// utf16Of is ASCII text as wsl.exe writes it to a pipe without WSL_UTF8.
+function utf16Of(text String, marked bool) returns ByteArray
+	var bytes = ByteArray.create(0)
+	if marked 'mark'
+		bytes.push(0xFF)
+		bytes.push(0xFE)
+	end 'mark'
+	for b in text.toByteArray() 'units'
+		bytes.push(b)
+		bytes.push(0)
+	end 'units'
+	return bytes
+end 'utf16Of'
+
+function answerOf(code ExitInt, printed ByteArray, errors String = "") returns WslAnswer
+	return WslAnswer.make(TerminationStatus.exited(code), printed: printed, errors: errors.toByteArray())
+end 'answerOf'
+
+function refusalOfList(answer WslAnswer, named Option with String) returns String
+	try requireListed(answer, distribution: named) otherwise (failure) 'refused'
+		if failure.exitCode() != harness.exitBuild then panic("ends with {failure.exitCode()}")
+		return failure.report()
+	end 'refused'
+	return ""
+end 'refusalOfList'
+
+test 'what wsl.exe writes is read as UTF-16 or UTF-8, with or without a mark'
+	let list = "Ubuntu-20.04\r\ndocker-desktop\r\n"
+	for written in [list.toByteArray(), utf16Of(list, marked: false), utf16Of(list, marked: true)] 'encodings'
+		let names = listedDistributions(Wsl.messageText(written))
+		if names.joined(separator: "|") != "Ubuntu-20.04|docker-desktop" then panic("listed {names.joined(separator: "|"):q}")
+	end 'encodings'
+	// U+00E9, U+4E2D, the pair of U+1F600, half a pair and an odd byte.
+	var units = ByteArray.create(0)
+	for b in [0xE9, 0x00, 0x2D, 0x4E, 0x3D, 0xD8, 0x00, 0xDE, 0x3D, 0xD8, 0x21, 0x00, 0x21] 'bytes'
+		units.push(b as Byte)
+	end 'bytes'
+	let read = Wsl.messageText(units)
+	if read != "é中😀�!�" then panic("read {read:q}")
+	if Wsl.messageText(ByteArray.create(0)) != "" then panic("nothing is read as something")
+	let said = answerOf(1, printed: utf16Of("There is no distribution\r\n", marked: false), errors: "wsl: a warning\r\n").said()
+	if said != "wsl.exe exited with 1:\nThere is no distribution\nwsl: a warning" then panic("said {said:q}")
+end 'what wsl.exe writes is read as UTF-16 or UTF-8, with or without a mark'
+
+test 'WSL s default distribution is run where one is installed, and a named one where it is listed'
+	let listed = answerOf(0, printed: utf16Of("Ubuntu-20.04\r\ndocker-desktop\r\n", marked: false))
+	for named in [Option.none, Option.some("Ubuntu-20.04"), Option.some("ubuntu-20.04")] 'installed'
+		let refusal = refusalOfList(listed, named: named)
+		if refusal != "" then panic("refused: {refusal}")
+	end 'installed'
+	let missing = refusalOfList(listed, named: Option.some("Ubuntu"))
+	if missing != "BUILD FAILURE: WSL has no distribution named \"Ubuntu\" (installed: Ubuntu-20.04, docker-desktop); name one of them with --wsl-distribution, or install it with `wsl --install -d Ubuntu`" then panic("{missing}")
+	let empty = refusalOfList(answerOf(0, printed: "\r\n".toByteArray()), named: Option.none)
+	if empty != "BUILD FAILURE: WSL has no distribution installed; install one with `wsl --install`" then panic("{empty}")
+	let none = refusalOfList(answerOf(4294967295, printed: utf16Of("Windows Subsystem for Linux has no installed distributions.\r\n", marked: false)), named: Option.some("Ubuntu"))
+	if not none.startsWith("BUILD FAILURE: WSL lists no distribution") or not none.contains("exited with 4294967295:\nWindows Subsystem for Linux has no installed distributions.)") then panic("{none}")
+	let absent = unrunWsl(MxSubprocessError.executableNotFound("wsl.exe"))
+	if absent.exitCode() != harness.exitBuild or not absent.report().startsWith("BUILD FAILURE: WSL is not installed") then panic("{absent.report()}")
+end 'WSL s default distribution is run where one is installed, and a named one where it is listed'
+
+function nameOf(answer WslAnswer, named Option with String) returns String
+	return try distributionName(answer, distribution: named) otherwise (failure) 'unrun'
+		return failure.report()
+	end 'unrun'
+end 'nameOf'
+
+test 'the distribution that runs the probe names itself, and one that runs no program is refused'
+	if nameOf(answerOf(0, printed: "Ubuntu-20.04\n".toByteArray()), named: Option.none) != "Ubuntu-20.04" then panic("unnamed")
+	if nameOf(answerOf(0, printed: "\n".toByteArray()), named: Option.none) != "WSL's default distribution" then panic("a nameless one")
+	let failed = nameOf(answerOf(1, printed: utf16Of("The system cannot find the file specified.\r\n", marked: false)), named: Option.some("Broken"))
+	if failed != "BUILD FAILURE: WSL's distribution \"Broken\" runs no program; name another with --wsl-distribution (wsl.exe exited with 1:\nThe system cannot find the file specified.)" then panic("{failed}")
+end 'the distribution that runs the probe names itself, and one that runs no program is refused'
 
 test 'the guest of OrbStack writes its output and its process id to files, and the route ends that process'
 	let launch = orbLaunch("vm", files: OrbFiles.below("/mnt/mac/out"), runner: "/mnt/mac/benchrun", arguments: ["concurrency"])
