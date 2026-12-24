@@ -1458,6 +1458,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 07:24:59 | 78f005bc | A generic call joins all its arguments at once, and a conditional of floats spans them | 420066 | 8391 | 8211 | 8047 | 19672932 | 1626.0 | 1719.3 | eric-pc x64-windows | C2 +10.3% since 3148dadd, Cached +32.7% since cf5def37, Lint +7.5% since f6d02133 | 5621 | 94932 | 0.8 | 0.7 | 1.4 | 19298 | — | 198677087334 (index 94.118716, cc56f4c1) |
 | 2026-12-24 07:34:22 | ff12e40f | The parts of CI's gate are balanced, so that none comes near its cap on a slow runner | 420066 | 8447 | 8116 | 8292 | 19672932 | 1626.9 | 1719.8 | eric-pc x64-windows | C2 +13.7% since 3148dadd, Cached +32.1% since cf5def37, Lint +7.2% since f6d02133 | 5594 | 94932 | 1.3 | 1.5 | 1.1 | 19231 | — | 198595572258 (index 94.141462, 78f005bc) |
 | 2026-12-24 07:41:23 | 5a9f61b8 | Process.idForName spells a process id in a name, and Process.idFromName reads it back | 420067 | 8356 | 8136 | 7999 | 19672804 | 1614.7 | 1703.9 | eric-pc x64-windows | C2 +9.6% since 3148dadd, Cached +33.0% since cf5def37, Lint +7.1% since f6d02133 | 5632 | 94939 | 1.3 | 1.5 | 0.9 | 19216 | — | 198668334794 (index 94.170765, ff12e40f) |
+| 2026-12-24 07:48:31 | fb33f8dd | The site's reference pages are written by a Maxon program, tools/sitesync | 420067 | 8374 | 8150 | 8051 | 19672804 | 1617.2 | 1703.9 | eric-pc x64-windows | C2 +10.4% since 3148dadd, Cached +32.0% since cf5def37, Lint +9.3% since f6d02133 | 5591 | 94939 | 0.9 | 1.3 | 1.0 | 19611 | — | 198675953070 (index 94.181925, 5a9f61b8) |
 
 ## Accepted rises
 
@@ -2075,6 +2076,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 07:24:59 | 78f005bc | eric-pc x64-windows | 6 | 77975382 | 11083.5 | 13359 | 1098.5 | 1.999 | 2.03 | 1.82 | — | 54354485 | 2.000 |
 | 2026-12-24 07:34:22 | ff12e40f | eric-pc x64-windows | 6 | 77975382 | 11083.5 | 13515 | 1089.9 | 1.999 | 2.22 | 1.84 | — | 54354485 | 2.000 |
 | 2026-12-24 07:41:23 | 5a9f61b8 | eric-pc x64-windows | 6 | 77977088 | 11083.6 | 13437 | 1093.3 | 1.999 | 2.13 | 1.83 | — | 54356191 | 2.000 |
+| 2026-12-24 07:48:31 | fb33f8dd | eric-pc x64-windows | 6 | 77977088 | 11083.6 | 13281 | 1088.1 | 1.999 | 2.04 | 1.81 | — | 54356191 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
