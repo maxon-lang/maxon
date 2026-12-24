@@ -1427,6 +1427,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 03:46:32 | e7e88662 | The macOS job of the fuzz steps and the cross compiles fits its cap: the runtime is compiled once a run, the fuzz lanes fill the processors, and two hosts' builds are compared | 415846 | 7064 | 8488 | 8346 | 19447204 | 1597.9 | 1686.9 | eric-pc x64-windows | C2 +15.4% since 3148dadd, Cached +36.4% since cf5def37, Lint +14.5% since f6d02133, Instructions +0.56% since 9fd8fb11 | 5727 | 94687 | 5.9 | 1.4 | 0.2 | 20360 | — | 210548376624 (index 100.541274, 7c623aaf) |
 | 2026-12-24 04:02:33 | 2b1132af | A timed run's copy of the seed has its record beside it | 415724 | 8287 | 8349 | 8323 | 19459108 | 1610.1 | 1704.1 | eric-pc x64-windows | C2 +15.1% since 3148dadd, Cached +37.5% since cf5def37, Lint +16.6% since f6d02133 | 5771 | 94777 | 3.5 | 1.2 | 1.0 | 20745 | — | 209968569943 (index 100.270689, per 1000 lines) |
 | 2026-12-24 04:10:39 | 11917a56 | Every program of the fuzzer, the specs, the tests and the scripts says how its services end, and lint's fixes hold where they meet services | 415994 | 8643 | 8924 | 8800 | 19468068 | 1599.5 | 1687.1 | eric-pc x64-windows | C2 +21.6% since 3148dadd, Cached +41.3% since cf5def37, Lint +17.4% since f6d02133 | 5936 | 94777 | 4.6 | 1.4 | 0.2 | 20889 | — | 210222467304 (index 100.269332, 2b1132af) |
+| 2026-12-24 04:13:17 | 6306ea41 | An integer given as a float payload of a generic case is the double of its value | 416327 | 8910 | 8569 | 8610 | 19512804 | 1613.5 | 1706.5 | eric-pc x64-windows | C2 +18.9% since 3148dadd, Cached +37.7% since cf5def37, Lint +24.3% since f6d02133 | 5788 | 94777 | 4.4 | 6.7 | 1.0 | 22131 | — | 210470046455 (index 100.282776, 11917a56) |
 
 ## Accepted rises
 
@@ -2013,6 +2014,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 03:46:32 | e7e88662 | eric-pc x64-windows | 6 | 89866496 | 11530.2 | 13734 | 1088.0 | 2.020 | 2.04 | 1.82 | — | 64937397 | 2.025 |
 | 2026-12-24 04:02:33 | 2b1132af | eric-pc x64-windows | 6 | 89875301 | 11530.8 | 13906 | 1086.2 | 2.020 | 2.33 | 1.86 | — | 64937391 | 2.025 |
 | 2026-12-24 04:10:39 | 11917a56 | eric-pc x64-windows | 6 | 89992421 | 11533.9 | 17515 | 1088.7 | 2.020 | 12.79 | 2.16 | — | 64367516 | 2.025 |
+| 2026-12-24 04:13:17 | 6306ea41 | eric-pc x64-windows | 6 | 89992421 | 11533.9 | 13484 | 1095.8 | 2.020 | 2.14 | 1.82 | — | 64367516 | 2.025 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
