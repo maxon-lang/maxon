@@ -1,0 +1,217 @@
+// vdsoClockIn finds the kernel's clock_gettime in the ELF image of the vDSO as Go's vdso_linux.go does: by the hash table of either kind,
+// the GNU one alone as a kernel may leave out the older one, as a defined function of the name and of the version that the kernel's symbols
+// have, and at the address it is loaded at, whatever address the image was linked at. The images are made here: two symbols, one of them
+// of another name, two version definitions, one of them the file's own, and tables with one bucket.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> both hash tables: found
+//> the GNU hash table alone: found
+//> the older hash table alone: found
+//> no hash table: none
+//> a chain that ends before the symbol, GNU: none
+//> no symbol of the name, GNU: none
+//> no symbol of the name, older: none
+//> a symbol of another version, GNU: none
+//> a symbol of another version, older: none
+//> a version that is not defined: none
+//> an image without versions: found
+//> a symbol that the image does not define: none
+//> a symbol that is no function: none
+//> a symbol of the file alone: none
+//> a weak symbol: found
+//> no symbols: none
+//> no loaded segment: none
+//> no dynamic segment: none
+//> a table of no buckets: none
+
+let testImageBytes = 1024 as Count
+
+// testLinkedAt is the address the image was linked at, and testValue where its clock_gettime was linked past it.
+let testLinkedAt = 0x10000 as Count
+
+let testValue = 0x40 as Count
+
+// Where the parts of an image lie.
+let testHeadersAt = 64 as Count
+
+let testDynamicAt = 192 as Count
+
+let testStringsAt = 384 as Count
+
+let testVersionNameAt = 32 as Count
+
+let testOtherNameAt = 64 as Count
+
+let testSymbolsAt = 512 as Count
+
+let testVersionsAt = 600 as Count
+
+let testDefinitionsAt = 640 as Count
+
+let testAuxPast = 20 as Count
+
+let testDefinitionBytes = 32 as Count
+
+let testHashAt = 720 as Count
+
+let testGnuHashAt = 800 as Count
+
+// The index of the symbol of clock_gettime, past the empty one and one of another name.
+let testClockIndex = 2 as Count
+
+// The index of the version, past the file's own, and one of a hidden symbol, which has a bit more set.
+let testVersionIndex = 2 as Count
+
+let testHiddenBit = 0x8000 as Count
+
+let testDefinedSection = 7 as Count
+
+let testLocalBind = 0 as Count
+
+let testObjectType = 1 as Count
+
+let testOtherHash = 0x1234 as Count
+
+function main() returns ExitCode
+	let image = testImage()
+	testCase("both hash tables", image: image)
+	testNamed("the GNU hash table alone", without: elfDtHash)
+	testNamed("the older hash table alone", without: elfDtGnuHash)
+	let bare = testWithout(elfDtHash)
+	testUnnamed(bare, tag: elfDtGnuHash)
+	testCase("no hash table", image: bare)
+	let ended = testWithout(elfDtHash)
+	__Raw.storeWord32(testGnuChain(ended, nth: 0), offset: 0, value: testOtherHash or elfGnuHashChainEnd)
+	testCase("a chain that ends before the symbol, GNU", image: ended)
+	for (tag, kind) in [(elfDtHash, "GNU"), (elfDtGnuHash, "older")] 'kinds'
+		let other = testWithout(tag)
+		__Raw.storeWord32(testSymbol(other, index: testClockIndex), offset: elfSymNameOffset, value: testOtherNameAt)
+		testCase("no symbol of the name, {kind}", image: other)
+	end 'kinds'
+	for (tag, kind) in [(elfDtHash, "GNU"), (elfDtGnuHash, "older")] 'versions'
+		let other = testWithout(tag)
+		__Raw.storeWord16(other, offset: testVersionsAt + 2 * testClockIndex, value: 1)
+		testCase("a symbol of another version, {kind}", image: other)
+	end 'versions'
+	let undefined = testImage()
+	__Raw.storeWord32(undefined, offset: testDefinitionsAt + testDefinitionBytes + elfVerdefHashOffset, value: testOtherHash)
+	testCase("a version that is not defined", image: undefined)
+	testNamed("an image without versions", without: elfDtVersym)
+	let absent = testImage()
+	__Raw.storeWord16(testSymbol(absent, index: testClockIndex), offset: elfSymSectionOffset, value: elfUndefinedSection)
+	testCase("a symbol that the image does not define", image: absent)
+	testInfo("a symbol that is no function", bind: elfStbGlobal, kind: testObjectType)
+	testInfo("a symbol of the file alone", bind: testLocalBind, kind: elfSttFunc)
+	testInfo("a weak symbol", bind: elfStbWeak, kind: elfSttFunc)
+	testNamed("no symbols", without: elfDtSymtab)
+	let unloaded = testImage()
+	__Raw.storeWord32(unloaded, offset: testHeadersAt + elfPhdrTypeOffset, value: 0)
+	testCase("no loaded segment", image: unloaded)
+	let undynamic = testImage()
+	__Raw.storeWord32(undynamic, offset: testHeadersAt + elfPhdrBytes + elfPhdrTypeOffset, value: 0)
+	testCase("no dynamic segment", image: undynamic)
+	let bucketless = testImage()
+	__Raw.storeWord32(bucketless, offset: testGnuHashAt + elfGnuHashBucketsOffset, value: 0)
+	testCase("a table of no buckets", image: bucketless)
+	return 0
+end 'main'
+
+function testCase(label String, image Count)
+	let found = vdsoClockIn(image)
+	if found != noVdsoCode and found != __Raw.wrappingAdd(image, right: testValue) then panic("{label}: the clock is at {found}, in an image at {image}")
+	print("{label}: {"none" if found == noVdsoCode else "found"}\n")
+end 'testCase'
+
+// testNamed is a case of an image whose dynamic segment names no table of a tag.
+function testNamed(label String, without Count)
+	testCase(label, image: testWithout(without))
+end 'testNamed'
+
+function testInfo(label String, bind Count, kind Count)
+	let image = testImage()
+	testSymbolInfo(image, bind: bind, kind: kind)
+	testCase(label, image: image)
+end 'testInfo'
+
+function testWithout(tag Count) returns Count
+	let image = testImage()
+	testUnnamed(image, tag: tag)
+	return image
+end 'testWithout'
+
+// testUnnamed gives the entry of a tag in the dynamic segment one that no reader looks for.
+function testUnnamed(image Count, tag Count)
+	var entry = __Raw.wrappingAdd(image, right: testDynamicAt)
+	while __Raw.loadWord(entry, offset: elfDynTagOffset) != tag 'entries'
+		entry = __Raw.wrappingAdd(entry, right: elfDynBytes)
+	end 'entries'
+	__Raw.storeWord(entry, offset: elfDynTagOffset, value: testOtherHash)
+end 'testUnnamed'
+
+// testSymbolInfo writes st_info, and 0 in the byte after it.
+function testSymbolInfo(image Count, bind Count, kind Count)
+	__Raw.storeWord16(testSymbol(image, index: testClockIndex), offset: elfSymInfoOffset, value: shiftedUp(bind, bits: elfSymBindShift) or kind)
+end 'testSymbolInfo'
+
+function testSymbol(image Count, index Count) returns Count
+	return symbolAt(__Raw.wrappingAdd(image, right: testSymbolsAt), index: index)
+end 'testSymbol'
+
+// testGnuChain is the address of the word of the nth symbol that the GNU table covers: past its header, one word of its filter and one
+// bucket.
+function testGnuChain(image Count, nth Count) returns Count
+	return __Raw.wrappingAdd(image, right: __Raw.wrappingAdd(testGnuHashAt + elfGnuHashBloomOffset + wordBytes + halfWordBytes, right: halfWordsBytes(nth)))
+end 'testGnuChain'
+
+// testImage is a new image, which the test keeps.
+function testImage() returns Count
+	let image = keep(testImageBytes)
+	for at in 0 upto testImageBytes 'zero'
+		__Raw.storeByte(image, offset: at, value: 0)
+	end 'zero'
+	__Raw.storeWord(image, offset: elfPhoffOffset, value: testHeadersAt)
+	__Raw.storeWord16(image, offset: elfPhnumOffset, value: 2)
+	__Raw.storeWord32(image, offset: testHeadersAt + elfPhdrTypeOffset, value: elfPtLoad)
+	__Raw.storeWord(image, offset: testHeadersAt + elfPhdrVaddrOffset, value: testLinkedAt)
+	__Raw.storeWord32(image, offset: testHeadersAt + elfPhdrBytes + elfPhdrTypeOffset, value: elfPtDynamic)
+	__Raw.storeWord(image, offset: testHeadersAt + elfPhdrBytes + elfPhdrOffsetOffset, value: testDynamicAt)
+	var entry = __Raw.wrappingAdd(image, right: testDynamicAt)
+	for (tag, at) in [(elfDtStrtab, testStringsAt), (elfDtSymtab, testSymbolsAt), (elfDtVersym, testVersionsAt), (elfDtVerdef, testDefinitionsAt), (elfDtHash, testHashAt), (elfDtGnuHash, testGnuHashAt)] 'tables'
+		__Raw.storeWord(entry, offset: elfDynTagOffset, value: tag)
+		__Raw.storeWord(entry, offset: elfDynValueOffset, value: __Raw.wrappingAdd(testLinkedAt, right: at))
+		entry = __Raw.wrappingAdd(entry, right: elfDynBytes)
+	end 'tables'
+	testText(image, at: testStringsAt, text: vdsoClockName)
+	testText(image, at: testStringsAt + testVersionNameAt, text: vdsoVersionName)
+	testText(image, at: testStringsAt + testOtherNameAt, text: "{vdsoClockName}64")
+	__Raw.storeWord32(testSymbol(image, index: 1), offset: elfSymNameOffset, value: testOtherNameAt)
+	__Raw.storeWord(testSymbol(image, index: testClockIndex), offset: elfSymValueOffset, value: testLinkedAt + testValue)
+	__Raw.storeWord16(testSymbol(image, index: testClockIndex), offset: elfSymSectionOffset, value: testDefinedSection)
+	testSymbolInfo(image, bind: elfStbGlobal, kind: elfSttFunc)
+	__Raw.storeWord16(image, offset: testVersionsAt + 2 * testClockIndex, value: testVersionIndex or testHiddenBit)
+	__Raw.storeWord16(image, offset: testDefinitionsAt + elfVerdefFlagsOffset, value: elfVerFlagBase)
+	__Raw.storeWord16(image, offset: testDefinitionsAt + elfVerdefIndexOffset, value: 1)
+	__Raw.storeWord32(image, offset: testDefinitionsAt + elfVerdefHashOffset, value: vdsoVersionHash)
+	__Raw.storeWord32(image, offset: testDefinitionsAt + elfVerdefNextOffset, value: testDefinitionBytes)
+	__Raw.storeWord16(image, offset: testDefinitionsAt + testDefinitionBytes + elfVerdefIndexOffset, value: testVersionIndex)
+	__Raw.storeWord32(image, offset: testDefinitionsAt + testDefinitionBytes + elfVerdefHashOffset, value: vdsoVersionHash)
+	__Raw.storeWord32(image, offset: testDefinitionsAt + testDefinitionBytes + elfVerdefAuxOffset, value: testAuxPast)
+	__Raw.storeWord32(image, offset: testDefinitionsAt + testDefinitionBytes + testAuxPast + elfVerdauxNameOffset, value: testVersionNameAt)
+	// The older table: one bucket, of the first symbol, whose chain goes on to the second, and three words of chains.
+	__Raw.storeWord32(image, offset: testHashAt + elfHashBucketsOffset, value: 1)
+	__Raw.storeWord32(image, offset: testHashAt + elfHashFirstBucketOffset, value: 1)
+	__Raw.storeWord32(image, offset: testHashAt + elfHashFirstBucketOffset + 2 * halfWordBytes, value: testClockIndex)
+	// The GNU table covers the symbols from the first on, in one bucket.
+	__Raw.storeWord32(image, offset: testGnuHashAt + elfGnuHashBucketsOffset, value: 1)
+	__Raw.storeWord32(image, offset: testGnuHashAt + elfGnuHashFirstOffset, value: 1)
+	__Raw.storeWord32(image, offset: testGnuHashAt + elfGnuHashBloomWordsOffset, value: 1)
+	__Raw.storeWord32(image, offset: testGnuHashAt + elfGnuHashBloomOffset + wordBytes, value: 1)
+	__Raw.storeWord32(testGnuChain(image, nth: 0), offset: 0, value: testOtherHash)
+	__Raw.storeWord32(testGnuChain(image, nth: 1), offset: 0, value: vdsoClockGnuHash or elfGnuHashChainEnd)
+	return image
+end 'testImage'
+
+function testText(image Count, at Count, text String)
+	for i in 0 upto text.byteLength() 'bytes'
+		__Raw.storeByte(image, offset: __Raw.wrappingAdd(at, right: i), value: __Raw.loadByte(__Raw.stringBytes(text), offset: i))
+	end 'bytes'
+end 'testText'

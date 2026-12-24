@@ -328,14 +328,18 @@ type FrameWalk
 		end 'original'
 	end 'returnedThrough'
 
-	// A seed outside the program's code is in a call into the system's: its system record names the call, and without one (a call
-	// the stub makes with no record, such as the macOS trampoline's __sigreturn) an arm64 link register that returns into the
+	// A seed outside the program's code is in a call into the system's: its system record names the call, as it does for one in rt.hostCall,
+	// which may have left the green thread's stack for the worker's with the call's record made (the backend's workerstack.maxon), and
+	// without one (a call the stub makes with no record, such as the macOS trampoline's __sigreturn) an arm64 link register that returns into the
 	// program's code names it, or else the first of the system's frame records that does.
 	function programEntry(memory M, code C, seed PhysicalFrame, base Option with Count, changed Option with ChangedReturn) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
 		if seed.top and self.standsInReturnStub(seed.pc) then return self.returnedThrough(seed.pc, sp: seed.sp, fp: seed.fp, changed: changed)
-		if self.inProgramCode(code, frame: seed) then return Option.some(self.onOneStack(memory, code: code, seed: seed, base: base))
-		let recorded = self.systemEntry(memory, base: base)
-		if recorded.isSome() then return recorded
+		let inside = self.inProgramCode(code, frame: seed)
+		if not inside or self.isFunctionNamed(code, frame: seed, name: ir.rtSymbol(ir.Rt.rtHostCall)) 'called'
+			let recorded = self.systemEntry(memory, base: base)
+			if recorded.isSome() then return recorded
+		end 'called'
+		if inside then return Option.some(self.onOneStack(memory, code: code, seed: seed, base: base))
 		return self.linkEntry(memory, code: code, seed: seed, changed: changed)
 	end 'programEntry'
 

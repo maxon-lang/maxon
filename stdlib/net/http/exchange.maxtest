@@ -1,0 +1,41 @@
+// More than the sockets of a connection hold between them, so a send of it to a peer that reads nothing does not finish.
+let UnreadBodyBytes = 16777216
+
+let SendDeadlineMs = 200
+
+let QuietMs = 200
+
+let SecondSendDeadlineMs = 5000
+
+let AfterwardsText = "after"
+
+// drained is what comes until nothing does for QuietMs, or the connection ends.
+function drained(mutates peer net.TcpClient) returns ByteArray
+	var all = ByteArray.create(0)
+	while true 'reading'
+		try peer.setReadDeadline(QuietMs) otherwise panic("the connection is open")
+		let chunk = try peer.readSome(65536) otherwise return all
+		if chunk.isEmpty() then return all
+		all.append(chunk)
+	end 'reading'
+	return all
+end 'drained'
+
+test 'A wire whose send failed writes nothing more'
+	var listener = try net.TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener")
+	var peer = try net.TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("a connection")
+	var wire = Wire.over(try listener.accept() otherwise panic("the accepted connection"), link: WireLink.plain)
+	let body = String.from(ByteArray.filled(UnreadBodyBytes, value: 120 as Byte))
+	wire.send(body, keeps: true, writeDeadlineMs: SendDeadlineMs, dateAt: NoDateField)
+	if wire.outcome != Outcome.broken then panic("a send to a peer that reads nothing did not fail")
+	_ = drained(peer)
+	wire.out = AfterwardsText.toByteArray()
+	wire.send("", keeps: true, writeDeadlineMs: SecondSendDeadlineMs, dateAt: NoDateField)
+	let outcome = wire.outcome
+	closeWire(wire, writeDeadlineMs: SecondSendDeadlineMs)
+	let rest = drained(peer)
+	try peer.close() otherwise ignore
+	try listener.close() otherwise ignore
+	if String.from(rest).endsWith(AfterwardsText) then panic("written after the failed send")
+	if outcome != Outcome.broken then panic("the wire is no longer broken")
+end 'A wire whose send failed writes nothing more'

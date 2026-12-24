@@ -742,6 +742,8 @@ export enum Intrinsic
 	intrManagedSocketSendFile
 	intrManagedSocketSetReadDeadline
 	intrManagedSocketSetWriteDeadline
+	intrManagedSocketWriteDeadline
+	intrManagedSocketRestoreWriteDeadline
 	intrManagedSocketSetKeepAlive
 	intrManagedSocketTimedOut
 	intrManagedSocketShutdownWrite
@@ -894,6 +896,8 @@ export enum Intrinsic
 	intrRawCodeEndAddress
 	intrRawTraceFactsAddress
 	intrRawFatalBegunAddress
+	intrRawCounterFrequencyAddress
+	intrRawVdsoClockAddress
 	intrRawStoreVectorRegisters
 	intrRawCodeAddress
 	intrRawCallHost
@@ -1047,6 +1051,8 @@ export function intrinsicRuntimeOnly(op Intrinsic) returns bool
 	if op == Intrinsic.intrRawCodeEndAddress then return true
 	if op == Intrinsic.intrRawTraceFactsAddress then return true
 	if op == Intrinsic.intrRawFatalBegunAddress then return true
+	if op == Intrinsic.intrRawCounterFrequencyAddress then return true
+	if op == Intrinsic.intrRawVdsoClockAddress then return true
 	if op == Intrinsic.intrRawStoreVectorRegisters then return true
 	if op == Intrinsic.intrRawCodeAddress then return true
 	if op == Intrinsic.intrRawCallHost then return true
@@ -1090,7 +1096,11 @@ end 'intrinsicNeedsAvx2'
 // intrinsicRunsOn is whether a call of the intrinsic is lowered on the system (E3104): an intrinsic that names its systems (on) only on them, any other on every system.
 export function intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool
 	if op == Intrinsic.intrRawHeapAddress then return system == TargetSystem.windows
-	if op == Intrinsic.intrRawCallHost then return system == TargetSystem.windows or system == TargetSystem.macos
+	if op == Intrinsic.intrRawCounterFrequencyAddress then return system == TargetSystem.windows
+	if op == Intrinsic.intrRawVdsoClockAddress then return system == TargetSystem.linux
+	if op == Intrinsic.intrRawCallHost 'intrRawCallHost'
+		return system == TargetSystem.windows or system == TargetSystem.linux or system == TargetSystem.macos
+	end 'intrRawCallHost'
 	if op == Intrinsic.intrRawCallImport 'intrRawCallImport'
 		return system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi
 	end 'intrRawCallImport'
@@ -1379,6 +1389,8 @@ export function intrinsicJudgedAtCall(op Intrinsic) returns bool
 	if op == Intrinsic.intrRawCodeEndAddress then return true
 	if op == Intrinsic.intrRawTraceFactsAddress then return true
 	if op == Intrinsic.intrRawFatalBegunAddress then return true
+	if op == Intrinsic.intrRawCounterFrequencyAddress then return true
+	if op == Intrinsic.intrRawVdsoClockAddress then return true
 	if op == Intrinsic.intrRawStoreVectorRegisters then return true
 	if op == Intrinsic.intrRawCodeAddress then return true
 	if op == Intrinsic.intrRawCallHost then return true
@@ -1396,7 +1408,7 @@ end 'intrinsicJudgedAtCall'
 // systemMissesEntries is whether the runtime of the system has no implementation of some entry (the missing column of
 // maxon-bin/ir/runtime_entries.tsv).
 export function systemMissesEntries(system TargetSystem) returns bool
-	return system == TargetSystem.wasi
+	return system == TargetSystem.wasi or system == TargetSystem.windows or system == TargetSystem.macos
 end 'systemMissesEntries'
 
 // intrinsicEntryName is the name in the table of the runtime entry that a call of the intrinsic is, or that its row says it reaches, for an
@@ -1656,6 +1668,8 @@ export function intrinsicEntryName(op Intrinsic) returns Option with String
 	if op == Intrinsic.intrManagedSocketSendFile then return Option.some("SocketSendFile")
 	if op == Intrinsic.intrManagedSocketSetReadDeadline then return Option.some("SocketSetReadDeadline")
 	if op == Intrinsic.intrManagedSocketSetWriteDeadline then return Option.some("SocketSetWriteDeadline")
+	if op == Intrinsic.intrManagedSocketWriteDeadline then return Option.some("SocketWriteDeadline")
+	if op == Intrinsic.intrManagedSocketRestoreWriteDeadline then return Option.some("SocketRestoreWriteDeadline")
 	if op == Intrinsic.intrManagedSocketSetKeepAlive then return Option.some("SocketSetKeepAlive")
 	if op == Intrinsic.intrManagedSocketTimedOut then return Option.some("SocketTimedOut")
 	if op == Intrinsic.intrManagedSocketShutdownWrite then return Option.some("SocketShutdownWrite")
@@ -1680,6 +1694,7 @@ end 'intrinsicEntryName'
 // entryNamedMissingOn is whether the runtime of the system has no implementation of the entry of the name in the table.
 export function entryNamedMissingOn(name String, system TargetSystem) returns bool
 	if name == "DumpCoverage" then return system == TargetSystem.wasi
+	if name == "HostCall" then return system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi
 	if name == "StackWipe" then return system == TargetSystem.wasi
 	if name == "ServiceAcquire" then return system == TargetSystem.wasi
 	if name == "ServicePostedTake" then return system == TargetSystem.wasi
@@ -1916,6 +1931,10 @@ export function entryNamedMissingOn(name String, system TargetSystem) returns bo
 	if name == "ProcessRecordsNone" then return system == TargetSystem.wasi
 	if name == "StartRequest" then return system == TargetSystem.wasi
 	if name == "HeapProfileWriteFile" then return system == TargetSystem.wasi
+	if name == "VdsoAtStart" then return system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi
+	if name == "ClockNanosFrom" then return system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi
+	if name == "ClockGettime" then return system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi
+	if name == "ClockSystemCall" then return system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi
 	if name == "OsTickMillis" then return system == TargetSystem.wasi
 	if name == "OsThreadCpuTicks" then return system == TargetSystem.wasi
 	if name == "OsMachineCpuCount" then return system == TargetSystem.wasi
@@ -1960,6 +1979,8 @@ export function entryNamedMissingOn(name String, system TargetSystem) returns bo
 	if name == "SocketSendFile" then return system == TargetSystem.wasi
 	if name == "SocketSetReadDeadline" then return system == TargetSystem.wasi
 	if name == "SocketSetWriteDeadline" then return system == TargetSystem.wasi
+	if name == "SocketWriteDeadline" then return system == TargetSystem.wasi
+	if name == "SocketRestoreWriteDeadline" then return system == TargetSystem.wasi
 	if name == "SocketSetKeepAlive" then return system == TargetSystem.wasi
 	if name == "SocketTimedOut" then return system == TargetSystem.wasi
 	if name == "SocketShutdownWrite" then return system == TargetSystem.wasi
@@ -2024,6 +2045,7 @@ end 'entryNamedMissingOn'
 // runtime of some system has no implementation of.
 export function entryNamedSymbol(name String) returns String
 	if name == "DumpCoverage" then return "rt.dumpCoverage"
+	if name == "HostCall" then return "rt.hostCall"
 	if name == "StackWipe" then return "rt.stackWipe"
 	if name == "ServiceAcquire" then return "rt.service.acquire"
 	if name == "ServicePostedTake" then return "rt.service.postedTake"
@@ -2260,6 +2282,10 @@ export function entryNamedSymbol(name String) returns String
 	if name == "ProcessRecordsNone" then return "rt.processRecordsNone"
 	if name == "StartRequest" then return "rt.startRequest"
 	if name == "HeapProfileWriteFile" then return "rt.heapProfileWriteFile"
+	if name == "VdsoAtStart" then return "rt.vdsoAtStart"
+	if name == "ClockNanosFrom" then return "rt.clockNanosFrom"
+	if name == "ClockGettime" then return "rt.clockGettime"
+	if name == "ClockSystemCall" then return "rt.clockSystemCall"
 	if name == "OsTickMillis" then return "rt.os.tickMillis"
 	if name == "OsThreadCpuTicks" then return "rt.os.threadCpuTicks"
 	if name == "OsMachineCpuCount" then return "rt.os.machineCpuCount"
@@ -2304,6 +2330,8 @@ export function entryNamedSymbol(name String) returns String
 	if name == "SocketSendFile" then return "rt.socket.sendFile"
 	if name == "SocketSetReadDeadline" then return "rt.socket.setReadDeadline"
 	if name == "SocketSetWriteDeadline" then return "rt.socket.setWriteDeadline"
+	if name == "SocketWriteDeadline" then return "rt.socket.writeDeadline"
+	if name == "SocketRestoreWriteDeadline" then return "rt.socket.restoreWriteDeadline"
 	if name == "SocketSetKeepAlive" then return "rt.socket.setKeepAlive"
 	if name == "SocketTimedOut" then return "rt.socket.timedOut"
 	if name == "SocketShutdownWrite" then return "rt.socket.shutdownWrite"
@@ -2864,6 +2892,8 @@ export function intrinsicRequires(op Intrinsic) returns Precondition
 		intrManagedSocketSendFile or
 		intrManagedSocketSetReadDeadline or
 		intrManagedSocketSetWriteDeadline or
+		intrManagedSocketWriteDeadline or
+		intrManagedSocketRestoreWriteDeadline or
 		intrManagedSocketSetKeepAlive or
 		intrManagedSocketTimedOut or
 		intrManagedSocketShutdownWrite or
@@ -3016,6 +3046,8 @@ export function intrinsicRequires(op Intrinsic) returns Precondition
 		intrRawCodeEndAddress or
 		intrRawTraceFactsAddress or
 		intrRawFatalBegunAddress or
+		intrRawCounterFrequencyAddress or
+		intrRawVdsoClockAddress or
 		intrRawStoreVectorRegisters or
 		intrRawCodeAddress or
 		intrRawCallHost or
@@ -3593,6 +3625,8 @@ export function intrinsicCountEffect(op Intrinsic) returns CountEffect
 		intrManagedSocketSendFile or
 		intrManagedSocketSetReadDeadline or
 		intrManagedSocketSetWriteDeadline or
+		intrManagedSocketWriteDeadline or
+		intrManagedSocketRestoreWriteDeadline or
 		intrManagedSocketSetKeepAlive or
 		intrManagedSocketTimedOut or
 		intrManagedSocketShutdownWrite or
@@ -3745,6 +3779,8 @@ export function intrinsicCountEffect(op Intrinsic) returns CountEffect
 		intrRawCodeEndAddress or
 		intrRawTraceFactsAddress or
 		intrRawFatalBegunAddress or
+		intrRawCounterFrequencyAddress or
+		intrRawVdsoClockAddress or
 		intrRawStoreVectorRegisters or
 		intrRawCodeAddress or
 		intrRawCallHost or
@@ -4339,6 +4375,8 @@ export function intrinsicMeasure(op Intrinsic) returns MeasureKind
 		intrManagedSocketSendFile or
 		intrManagedSocketSetReadDeadline or
 		intrManagedSocketSetWriteDeadline or
+		intrManagedSocketWriteDeadline or
+		intrManagedSocketRestoreWriteDeadline or
 		intrManagedSocketSetKeepAlive or
 		intrManagedSocketTimedOut or
 		intrManagedSocketShutdownWrite or
@@ -4491,6 +4529,8 @@ export function intrinsicMeasure(op Intrinsic) returns MeasureKind
 		intrRawCodeEndAddress or
 		intrRawTraceFactsAddress or
 		intrRawFatalBegunAddress or
+		intrRawCounterFrequencyAddress or
+		intrRawVdsoClockAddress or
 		intrRawStoreVectorRegisters or
 		intrRawCodeAddress or
 		intrRawCallHost or
@@ -5037,6 +5077,8 @@ export function intrinsicWidth(op Intrinsic) returns Count
 		intrManagedSocketSendFile or
 		intrManagedSocketSetReadDeadline or
 		intrManagedSocketSetWriteDeadline or
+		intrManagedSocketWriteDeadline or
+		intrManagedSocketRestoreWriteDeadline or
 		intrManagedSocketSetKeepAlive or
 		intrManagedSocketTimedOut or
 		intrManagedSocketShutdownWrite or
@@ -5189,6 +5231,8 @@ export function intrinsicWidth(op Intrinsic) returns Count
 		intrRawCodeEndAddress or
 		intrRawTraceFactsAddress or
 		intrRawFatalBegunAddress or
+		intrRawCounterFrequencyAddress or
+		intrRawVdsoClockAddress or
 		intrRawStoreVectorRegisters or
 		intrRawCodeAddress or
 		intrRawCallHost or
@@ -5780,6 +5824,8 @@ export function rawCallInstead(b Builtins, owner TypeID, name String) returns Op
 		if name == "socketSendFile" then return Option.some("a TcpClient's sendFile(file)")
 		if name == "socketSetReadDeadline" then return Option.some("a TcpClient's setReadDeadline(milliseconds)")
 		if name == "socketSetWriteDeadline" then return Option.some("a TcpClient's setWriteDeadline(milliseconds)")
+		if name == "socketWriteDeadline" then return Option.some("a TcpClient's sendFile(file)")
+		if name == "socketRestoreWriteDeadline" then return Option.some("a TcpClient's sendFile(file)")
 		if name == "socketSetKeepAlive" then return Option.some("a TcpClient's setKeepAlivePeriod(milliseconds)")
 		if name == "socketTimedOut" then return Option.some("the NetworkError a TcpClient throws")
 		if name == "socketShutdownWrite" then return Option.some("a TcpClient's shutdownWrite()")
@@ -9251,101 +9297,108 @@ function declareBuiltinsMethodsPart9(mutates tt TypeSlot, reads TypeTable, mutat
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketSetWriteDeadline, name: "socketSetWriteDeadline", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps493, listed: true)
 	var ps494 = ParamSpecList.create(0)
 	ps494.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	ps494.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	let f495 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketSetKeepAlive, name: "socketSetKeepAlive", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps494, listed: true)
-	ft.openEntry(f495).mark(FuncMark.errorType(b.managedSocketErrorTy))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketWriteDeadline, name: "socketWriteDeadline", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps494, listed: true)
+	var ps495 = ParamSpecList.create(0)
+	ps495.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	ps495.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketRestoreWriteDeadline, name: "socketRestoreWriteDeadline", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps495, listed: true)
 	var ps496 = ParamSpecList.create(0)
 	ps496.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketTimedOut, name: "socketTimedOut", isStatic: true, selfConv: Convention.convLet, ret: b.boolTy, params: ps496, listed: true)
-	var ps497 = ParamSpecList.create(0)
-	ps497.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	let f498 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketShutdownWrite, name: "socketShutdownWrite", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps497, listed: true)
-	ft.openEntry(f498).mark(FuncMark.errorType(b.managedSocketErrorTy))
+	ps496.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	let f497 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketSetKeepAlive, name: "socketSetKeepAlive", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps496, listed: true)
+	ft.openEntry(f497).mark(FuncMark.errorType(b.managedSocketErrorTy))
+	var ps498 = ParamSpecList.create(0)
+	ps498.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketTimedOut, name: "socketTimedOut", isStatic: true, selfConv: Convention.convLet, ret: b.boolTy, params: ps498, listed: true)
 	var ps499 = ParamSpecList.create(0)
 	ps499.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	let f500 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketClose, name: "socketClose", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps499, listed: true)
+	let f500 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketShutdownWrite, name: "socketShutdownWrite", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps499, listed: true)
 	ft.openEntry(f500).mark(FuncMark.errorType(b.managedSocketErrorTy))
 	var ps501 = ParamSpecList.create(0)
 	ps501.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrServicePostedCancel, name: "postedCancel", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps501, listed: true)
-	var ps502 = ParamSpecList.create(0)
-	ps502.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	ps502.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	ps502.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrServiceTimerNew, name: "timerNew", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps502, listed: true)
+	let f502 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketClose, name: "socketClose", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps501, listed: true)
+	ft.openEntry(f502).mark(FuncMark.errorType(b.managedSocketErrorTy))
 	var ps503 = ParamSpecList.create(0)
 	ps503.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	ps503.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	ps503.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	ps503.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrServiceTimerRearm, name: "timerRearm", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps503, listed: true)
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrServicePostedCancel, name: "postedCancel", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps503, listed: true)
 	var ps504 = ParamSpecList.create(0)
 	ps504.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
 	ps504.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrServiceTimerNext, name: "timerNext", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps504, listed: true)
+	ps504.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrServiceTimerNew, name: "timerNew", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps504, listed: true)
 	var ps505 = ParamSpecList.create(0)
 	ps505.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
 	ps505.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrServiceTimerReset, name: "timerReset", isStatic: true, selfConv: Convention.convLet, ret: b.boolTy, params: ps505, listed: true)
+	ps505.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	ps505.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrServiceTimerRearm, name: "timerRearm", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps505, listed: true)
 	var ps506 = ParamSpecList.create(0)
 	ps506.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrServiceTimerCancel, name: "timerCancel", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps506, listed: true)
+	ps506.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrServiceTimerNext, name: "timerNext", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps506, listed: true)
 	var ps507 = ParamSpecList.create(0)
 	ps507.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
 	ps507.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	ps507.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketNotify, name: "socketNotify", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps507, listed: true)
-	let ty508 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrServiceTimerReset, name: "timerReset", isStatic: true, selfConv: Convention.convLet, ret: b.boolTy, params: ps507, listed: true)
+	var ps508 = ParamSpecList.create(0)
+	ps508.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrServiceTimerCancel, name: "timerCancel", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps508, listed: true)
 	var ps509 = ParamSpecList.create(0)
 	ps509.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	ps509.push(ParamSpec.make("_", ty: ty508, conv: Convention.convMutates))
 	ps509.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	let f510 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketTryRead, name: "socketTryRead", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps509, listed: true)
-	ft.openEntry(f510).mark(FuncMark.errorType(b.managedSocketErrorTy))
-	let ty511 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
-	var ps512 = ParamSpecList.create(0)
-	ps512.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	ps512.push(ParamSpec.make("_", ty: ty511, conv: Convention.convLet))
-	ps512.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	ps512.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	let f513 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketTrySend, name: "socketTrySend", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps512, listed: true)
-	ft.openEntry(f513).mark(FuncMark.errorType(b.managedSocketErrorTy))
+	ps509.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketNotify, name: "socketNotify", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps509, listed: true)
+	let ty510 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
+	var ps511 = ParamSpecList.create(0)
+	ps511.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	ps511.push(ParamSpec.make("_", ty: ty510, conv: Convention.convMutates))
+	ps511.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	let f512 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketTryRead, name: "socketTryRead", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps511, listed: true)
+	ft.openEntry(f512).mark(FuncMark.errorType(b.managedSocketErrorTy))
+	let ty513 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
 	var ps514 = ParamSpecList.create(0)
 	ps514.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	let f515 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketTryAccept, name: "socketTryAccept", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps514, listed: true)
-	ft.openEntry(f515).mark(FuncMark.errorType(b.managedListenerErrorTy))
-	let ty516 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
-	let ty517 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
-	var ps518 = ParamSpecList.create(0)
-	ps518.push(ParamSpec.make("_", ty: ty517, conv: Convention.convLet))
-	let f519 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketResolve, name: "socketResolve", isStatic: true, selfConv: Convention.convLet, ret: ty516, params: ps518, listed: true)
-	ft.openEntry(f519).mark(FuncMark.errorType(b.managedSocketErrorTy))
-	let ty520 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
-	var ps521 = ParamSpecList.create(0)
-	ps521.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	ps521.push(ParamSpec.make("_", ty: ty520, conv: Convention.convMutates))
-	let f522 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketLocalAddress, name: "socketLocalAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps521, listed: true)
-	ft.openEntry(f522).mark(FuncMark.errorType(b.managedSocketErrorTy))
-	let ty523 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
-	let ty524 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
-	var ps525 = ParamSpecList.create(0)
-	ps525.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	ps525.push(ParamSpec.make("_", ty: ty523, conv: Convention.convMutates))
-	ps525.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	ps525.push(ParamSpec.make("_", ty: ty524, conv: Convention.convMutates))
-	let f526 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketReadFrom, name: "socketReadFrom", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps525, listed: true)
-	ft.openEntry(f526).mark(FuncMark.errorType(b.managedSocketErrorTy))
-	let ty527 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
-	let ty528 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
-	var ps529 = ParamSpecList.create(0)
-	ps529.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	ps529.push(ParamSpec.make("_", ty: ty527, conv: Convention.convLet))
-	ps529.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	ps529.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	ps529.push(ParamSpec.make("_", ty: ty528, conv: Convention.convLet))
-	ps529.push(ParamSpec.make("_", ty: b.networkPortTy, conv: Convention.convLet))
-	let f530 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketSendTo, name: "socketSendTo", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps529, listed: true)
-	ft.openEntry(f530).mark(FuncMark.errorType(b.managedSocketErrorTy))
+	ps514.push(ParamSpec.make("_", ty: ty513, conv: Convention.convLet))
+	ps514.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	ps514.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	let f515 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketTrySend, name: "socketTrySend", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps514, listed: true)
+	ft.openEntry(f515).mark(FuncMark.errorType(b.managedSocketErrorTy))
+	var ps516 = ParamSpecList.create(0)
+	ps516.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	let f517 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketTryAccept, name: "socketTryAccept", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps516, listed: true)
+	ft.openEntry(f517).mark(FuncMark.errorType(b.managedListenerErrorTy))
+	let ty518 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
+	let ty519 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
+	var ps520 = ParamSpecList.create(0)
+	ps520.push(ParamSpec.make("_", ty: ty519, conv: Convention.convLet))
+	let f521 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketResolve, name: "socketResolve", isStatic: true, selfConv: Convention.convLet, ret: ty518, params: ps520, listed: true)
+	ft.openEntry(f521).mark(FuncMark.errorType(b.managedSocketErrorTy))
+	let ty522 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
+	var ps523 = ParamSpecList.create(0)
+	ps523.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	ps523.push(ParamSpec.make("_", ty: ty522, conv: Convention.convMutates))
+	let f524 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketLocalAddress, name: "socketLocalAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps523, listed: true)
+	ft.openEntry(f524).mark(FuncMark.errorType(b.managedSocketErrorTy))
+	let ty525 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
+	let ty526 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
+	var ps527 = ParamSpecList.create(0)
+	ps527.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	ps527.push(ParamSpec.make("_", ty: ty525, conv: Convention.convMutates))
+	ps527.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	ps527.push(ParamSpec.make("_", ty: ty526, conv: Convention.convMutates))
+	let f528 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketReadFrom, name: "socketReadFrom", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps527, listed: true)
+	ft.openEntry(f528).mark(FuncMark.errorType(b.managedSocketErrorTy))
+	let ty529 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
+	let ty530 = instantiateType(tt, reads: reads, origin: b.managedMemoryOrigin, args: TypeIDList from [b.byteTy])
+	var ps531 = ParamSpecList.create(0)
+	ps531.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	ps531.push(ParamSpec.make("_", ty: ty529, conv: Convention.convLet))
+	ps531.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	ps531.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	ps531.push(ParamSpec.make("_", ty: ty530, conv: Convention.convLet))
+	ps531.push(ParamSpec.make("_", ty: b.networkPortTy, conv: Convention.convLet))
+	let f532 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrManagedSocketSendTo, name: "socketSendTo", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps531, listed: true)
+	ft.openEntry(f532).mark(FuncMark.errorType(b.managedSocketErrorTy))
 end 'declareBuiltinsMethodsPart9'
 
 function declareDebugStreamMethods(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
@@ -9916,13 +9969,15 @@ function declareRawMethodsPart2(mutates tt TypeSlot, reads TypeTable, mutates ft
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawCodeEndAddress, name: "codeEndAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ParamSpecList.create(0), listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawTraceFactsAddress, name: "traceFactsAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ParamSpecList.create(0), listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawFatalBegunAddress, name: "fatalBegunAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ParamSpecList.create(0), listed: true)
-	var ps108 = ParamSpecList.create(0)
-	ps108.push(ParamSpec.make("at", ty: b.countTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawStoreVectorRegisters, name: "storeVectorRegisters", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps108, listed: true)
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawCounterFrequencyAddress, name: "counterFrequencyAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ParamSpecList.create(0), listed: true)
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawVdsoClockAddress, name: "vdsoClockAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ParamSpecList.create(0), listed: true)
 end 'declareRawMethodsPart2'
 
 // declareRawMethodsPart3 is part 3 of the rows of declareRawMethods (partLines).
 function declareRawMethodsPart3(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
+	var ps108 = ParamSpecList.create(0)
+	ps108.push(ParamSpec.make("at", ty: b.countTy, conv: Convention.convLet))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawStoreVectorRegisters, name: "storeVectorRegisters", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps108, listed: true)
 	var ps109 = ParamSpecList.create(0)
 	ps109.push(ParamSpec.make("name", ty: b.stringTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawCodeAddress, name: "codeAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps109, listed: true)

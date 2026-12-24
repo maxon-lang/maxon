@@ -765,6 +765,12 @@ release's version as its heading when the release is cut.
   part of the way throws `timedOut` with what was sent before then gone.
   Fix: set the deadline again, or clear it with `0`, before a call that is to take what has come. A service that reads with
   `readAvailable` under a deadline handles `timedOut`.
+- `TcpClient.sendFile` leaves the connection the write deadline it had before the call: the one `setWriteDeadline` set, passed
+  or not, or none. 0.7.0 left the deadline of the file's last slice, which bounded what was sent after it.
+  Fix: call `setWriteDeadline` after a `sendFile` to bound the sends that follow it.
+- A `TlsStream` whose write deadline has passed when its peer asks for new keys (a TLS 1.3 KeyUpdate) does not send the reply,
+  and the read goes on: every later `send` throws `timedOut`, as in Go. 0.7.0 sent the reply where the connection had room.
+  Fix: `setWriteDeadline(0)` once the sends that a deadline bounds are done.
 
 #### Threads
 
@@ -887,6 +893,10 @@ release's version as its heading when the release is cut.
   the same file twice and panic. The server now applies edits and closes to the same document under either spelling.
 - `HttpClientLimits.timeoutMs` ends an exchange also where the server never stops sending, and so does the read deadline of a
   `TlsStream` a read whose records carry no data.
+- A read of a `TlsStream` whose reply to a peer's KeyUpdate could not be sent threw that failure. The read goes on, and the
+  next write throws it.
+- `HttpServer` wrote to a connection over TLS after a send on it had failed part of the way, which reached the client as
+  records it could not open.
 - `HttpExchange.respondFile` sends exactly the length that its head states where the file changes while it is sent, and ends the
   connection where the file no longer has that many bytes. A file whose size the system gives as 0, as those of Linux's `/proc`,
   is answered with an empty body: read such a file and answer with `respondWith`.

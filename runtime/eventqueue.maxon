@@ -1283,13 +1283,13 @@ end 'tookBreak'
 	// of the system's timer, 15.6 ms unless a program has asked for finer, as Go's minit and initHighResTimer do (netpoll_windows.go):
 	// a high-resolution waitable timer and a wait completion packet, which eventTimerQueue ties to the port so that the timer's
 	// expiry is a completion that the wait takes. Go has them for each thread, and one is enough here, since one thread at most waits
-	// in the event queue, whichever it is. Where the system makes no such timer it does what Go does: asks for a timer tick of 1 ms
-	// (timeBeginPeriod) for as long as the process runs. Where it has the timer but not the packet (Wine), the wait ends by its
-	// timeout alone, in whole milliseconds.
+	// in the event queue, whichever it is. Where the system makes no such timer it does what Go does: asks for a timer tick of 1 ms,
+	// which the monitor gives back while it sleeps long (askFineTimerTick). Where it has the timer but not the packet (Wine), the
+	// wait ends by its timeout alone, in whole milliseconds.
 	function initWaitTimer(scheduler Count)
-		let timer = highResolutionTimer()
+		let timer = highResolutionTimer(scheduler)
 		if timer == 0 'coarse'
-			askFineTimerTick()
+			askFineTimerTick(scheduler)
 			return
 		end 'coarse'
 		let packet = waitPacketMade(scheduler)
@@ -1312,14 +1312,19 @@ end 'tookBreak'
 		return packet
 	end 'waitPacketMade'
 
-	// askFineTimerTick is Go's osRelax(false) where the system makes no high-resolution timer: winmm's timeBeginPeriod(1), found by
-	// name since the executable imports from kernel32 alone, which makes the system's timer tick 1 ms for the whole process (Go
-	// takes it back, timeEndPeriod, while every processor is idle; this runtime does not).
-	function askFineTimerTick()
+	// askFineTimerTick is Go's initHighResTimer and osinit's osRelax(false) (os_windows.go) where the system makes no
+	// high-resolution timer: it finds winmm's timeBeginPeriod and timeEndPeriod by name, since the executable imports from
+	// kernel32 alone, keeps them for the monitor to give the tick back and take it again (osRelax), and asks for the tick, which
+	// is the whole process's. As in Go, a system that lacks either function is fatal.
+	function askFineTimerTick(scheduler Count)
 		let multimedia = libraryLoad("winmm.dll")
-		if multimedia == 0 then return
-		let begin = libraryFunction(multimedia, name: "timeBeginPeriod")
-		if begin != 0 then _ = __Raw.callHost1(begin, arg1: 1)
+		if multimedia == 0 then panic("the system has no winmm.dll")
+		let beginPeriod = libraryFunction(multimedia, name: "timeBeginPeriod")
+		let endPeriod = libraryFunction(multimedia, name: "timeEndPeriod")
+		if beginPeriod == 0 or endPeriod == 0 then panic("winmm.dll lacks timeBeginPeriod or timeEndPeriod")
+		__Raw.storeWord(scheduler, offset: schedTickBeginOffset, value: beginPeriod)
+		__Raw.storeWord(scheduler, offset: schedTickEndOffset, value: endPeriod)
+		osRelax(scheduler, relax: false)
 	end 'askFineTimerTick'
 
 	// eventTimerQueue has the wait timer expire a delay of nanoseconds from now, as Go's netpollQueueTimer does: it cancels the

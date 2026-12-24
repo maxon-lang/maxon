@@ -362,10 +362,11 @@ function dumpTraces(header Count, scheduler Count, registers Count, own Count, n
 end 'dumpTraces'
 
 // dumpThreads is one round of dumpTraces. Where the listing's own thread stands on its own stack and yet names a green thread, it is in
-// the switch or beside it (execute), and that green thread's switch record holds the whole of it: rt.stackSwitch saves it before it leaves
-// the stack and only reads it as it comes back. So it is listed from the record, as Go's tracebacksomeothers lists the M's curg, unless
-// another thread names it too, which then runs it (dumpGreenStack). A thread
-// on neither stack is in the handler of a signal, which may have stopped the green thread on its stack: the record is then an old one.
+// a call that left the green thread's stack, which lists the green thread from the call (listingStart), or in the switch or beside it
+// (execute), and that green thread's switch record holds the whole of it: rt.stackSwitch saves it before it leaves the stack and only reads
+// it as it comes back. So it is listed from the record, as Go's tracebacksomeothers lists the M's curg, unless another thread names it too,
+// which then runs it (dumpGreenStack). A thread on neither stack is in the handler of a signal, which may have stopped the green thread on
+// its stack: the record is then an old one.
 function dumpThreads(line Count, scheduler Count, registers Count, own Count, now Count)
 	var here = noGreen
 	var switched = noGreen
@@ -374,7 +375,8 @@ function dumpThreads(line Count, scheduler Count, registers Count, own Count, no
 		var fp as Count
 		var low as Count
 		var high as Count
-		let live = failingStart(registers, own: own, first: first, fp: fp)
+		var stopped as Count
+		let live = listingStart(registers, own: own, first: first, fp: fp, stopped: stopped)
 		let context = __Raw.threadContext()
 		let g = __Raw.loadWord(context, offset: contextGreenOffset)
 		let stands = runningStack(live, low: low, high: high)
@@ -382,7 +384,7 @@ function dumpThreads(line Count, scheduler Count, registers Count, own Count, no
 		if stands == RunningStack.thread then switched = g
 		if here != noGreen or not writesDump(scheduler, context: context) 'listed'
 			let at = dumpText(line, at: 0, text: runtimeStackLabel) if here == noGreen else dumpGreenHead(line, g: here, now: now)
-			traceFrames(line, at: at, g: here, first: first, registers: registers, fp: fp, low: low, high: high)
+			traceFrames(line, at: at, g: here, first: first, registers: stopped, fp: fp, low: low, high: high)
 		end 'listed'
 	end 'failing'
 	var g = __Raw.loadAcquire(scheduler, offset: schedAllGreensOffset)

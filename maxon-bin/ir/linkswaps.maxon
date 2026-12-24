@@ -217,22 +217,36 @@ export typealias LinkSwapOptionList = Array with LinkSwapOption
 //   (rt.profile.heldAdd): on Linux it hands an exited main thread on to the event queue, and so reaches the scheduler, which the
 //   drop of a value of a sampler's type gives no program that holds nothing;
 // - the write of the process's hash state before main, which does nothing until the live code reads the state (g.hashState): a
-//   program that never hashes draws no entropy and reads neither hash variable.
+//   program that never hashes draws no entropy and reads neither hash variable;
+// - on Linux the find of the vDSO's clock before main and the read of a clock through it, which are nothing and the system call until the
+//   live code reads a clock (rt.clockNanosFrom): the names of the calls that a program ends with take a time limit from the clock, which
+//   every program links, and a program that reads no other pays for neither.
 // The start that dispatches to these lives (rt.reaperAtStart) is no option: it refuses the marker of a life the image does not
 // hold, so that main never runs in its place.
 export function linkOptions() returns LinkSwapOptionList
 	var options = LinkSwapOptionList.create(0)
 	options.push(LinkSwapOption.make(Rt.rtDescendantsEnded, swaps: [LinkSwap.make(Rt.rtDescendantsTrackedAlways, alone: rtSymbol(Rt.rtDescendantsTrackedOnToken))] as LinkSwapList))
 	options.push(LinkSwapOption.make(Rt.rtDescendantTracking, swaps: [LinkSwap.make(Rt.rtDescendantsAtStart, alone: unbracketedSymbol), LinkSwap.make(Rt.rtDescendantsGateAtExit, alone: unbracketedSymbol)] as LinkSwapList))
-	options.push(LinkSwapOption.make(Rt.rtStartRequest, swaps: [LinkSwap.make(Rt.rtServeRun, alone: unbracketedSymbol)] as LinkSwapList))
-	options.push(LinkSwapOption.make(Rt.rtLaunchServed, swaps: [LinkSwap.make(Rt.rtServeLaunch, alone: unbracketedSymbol)] as LinkSwapList))
+	options.push(emptiedUntil(Rt.rtStartRequest, emptied: Rt.rtServeRun))
+	options.push(emptiedUntil(Rt.rtLaunchServed, emptied: Rt.rtServeLaunch))
 	options.push(LinkSwapOption.make(Rt.rtGreenWalk, swaps: [LinkSwap.make(Rt.rtDescendantGreenPause, alone: rtSymbol(Rt.rtDescendantThreadPause)), LinkSwap.make(Rt.rtRootParked, alone: rtSymbol(Rt.rtRootLooked))] as LinkSwapList))
-	options.push(LinkSwapOption.make(Rt.rtWaiterAdd, swaps: [LinkSwap.make(Rt.rtKickWaiters, alone: unbracketedSymbol)] as LinkSwapList))
-	options.push(LinkSwapOption.make(Rt.rtHandleTable, swaps: [LinkSwap.make(Rt.rtSetLastError, alone: unbracketedSymbol), LinkSwap.make(Rt.rtProcessRecordsOfSame, alone: rtSymbol(Rt.rtProcessRecordsNone))] as LinkSwapList))
-	options.push(LinkSwapOption.make(Rt.rtProfileHeldAdd, swaps: [LinkSwap.make(Rt.rtProfileHeldLetAllGo, alone: unbracketedSymbol)] as LinkSwapList))
-	options.push(LinkSwapOption.make(Rt.rtHashState, swaps: [LinkSwap.make(Rt.rtHashAtStart, alone: unbracketedSymbol)] as LinkSwapList))
+	options.push(emptiedUntil(Rt.rtWaiterAdd, emptied: Rt.rtKickWaiters))
+	options.push(emptiedAndReduced(Rt.rtHandleTable, emptied: Rt.rtSetLastError, reduced: Rt.rtProcessRecordsOfSame, form: Rt.rtProcessRecordsNone))
+	options.push(emptiedUntil(Rt.rtProfileHeldAdd, emptied: Rt.rtProfileHeldLetAllGo))
+	options.push(emptiedUntil(Rt.rtHashState, emptied: Rt.rtHashAtStart))
+	options.push(emptiedAndReduced(Rt.rtClockNanosFrom, emptied: Rt.rtVdsoAtStart, reduced: Rt.rtClockGettime, form: Rt.rtClockSystemCall))
 	return options
 end 'linkOptions'
+
+// emptiedUntil is the option of a part of one function, which does nothing without the part.
+function emptiedUntil(witness Rt, emptied Rt) returns LinkSwapOption
+	return LinkSwapOption.make(witness, swaps: [LinkSwap.make(emptied, alone: unbracketedSymbol)] as LinkSwapList)
+end 'emptiedUntil'
+
+// emptiedAndReduced is the option of a part of two functions, of which one does nothing without the part and the other has a form of its own.
+function emptiedAndReduced(witness Rt, emptied Rt, reduced Rt, form Rt) returns LinkSwapOption
+	return LinkSwapOption.make(witness, swaps: [LinkSwap.make(emptied, alone: unbracketedSymbol), LinkSwap.make(reduced, alone: rtSymbol(form))] as LinkSwapList)
+end 'emptiedAndReduced'
 
 // isLinkReplaced is whether the runtime function of a link symbol is one whose code the link of a build given
 // countsBoundsTests and covers must find as it is: one it may replace, or the witness of an option, whose reach decides the

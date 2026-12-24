@@ -1,0 +1,33 @@
+// The monitor gives the fine timer tick back only over a sleep of tickRelaxLeastNanos or more, Go's osRelaxMinNS, and only where
+// no timer is due sooner than that: Go's sleep ends at the earliest timer, and ours leaves out the one that the thread in the
+// event queue waits for, whose wait the system would then end in ticks of 15.6 ms.
+//> relaxed over a long rest alone, and only with no timer due soon
+
+let testNow = 1000000000 as Count
+
+let testLongRest = 1000000000 as Count
+
+function main() returns ExitCode
+	let least = tickRelaxLeastNanos
+	let short = __Raw.wrappingSub(least, right: 1)
+	expectRelaxes(short, next: noTimer, relaxes: false)
+	expectRelaxes(least, next: noTimer, relaxes: true)
+	expectRelaxes(testLongRest, next: noTimer, relaxes: true)
+	expectRelaxes(short, next: __Raw.wrappingAdd(testNow, right: testLongRest), relaxes: false)
+	expectRelaxes(testLongRest, next: __Raw.wrappingAdd(testNow, right: nanosPerMilli), relaxes: false)
+	expectRelaxes(testLongRest, next: __Raw.wrappingAdd(testNow, right: short), relaxes: false)
+	expectRelaxes(testLongRest, next: __Raw.wrappingAdd(testNow, right: least), relaxes: true)
+	// A timer due now or past is due sooner than any rest.
+	expectRelaxes(testLongRest, next: testNow, relaxes: false)
+	expectRelaxes(testLongRest, next: __Raw.wrappingSub(testNow, right: nanosPerMilli), relaxes: false)
+	testWrite("relaxed over a long rest alone, and only with no timer due soon\n")
+	return 0
+end 'main'
+
+function expectRelaxes(rest Count, next Count, relaxes bool)
+	if fineTickRelaxes(rest, next: next, now: testNow) != relaxes then panic("a rest of {rest} ns with the next timer at {next}, now {testNow}, was judged wrong")
+end 'expectRelaxes'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'

@@ -1,0 +1,52 @@
+// Linux's clocks are read by the vDSO's clock_gettime, with no system call (clockGettime, Go's nanotime1 and walltime): once the system
+// refuses clock_gettime to the test's OS thread, a read by it leaves its timespec as it was, and a million reads of each clock a program
+// has go on, never back. They are read on a green thread, whose stack the call leaves. A kernel that offers no such function, or none that
+// reads the clock without a system call on this machine, shows nothing, and the test says so on standard error.
+// with: runtime/denials
+// with: runtime/lots
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes
+//> every clock went on over a million reads and none went back
+
+let testReads = 1000000 as Count
+
+function main() returns ExitCode
+	_ = lotAwaited(lotStarted(__Raw.codeAddress("testReader"), argument: 0, count: 1), count: 1)
+	print("every clock went on over a million reads and none went back\n")
+	return 0
+end 'main'
+
+function testReader(g Count) returns Count
+	let pin = schedPinToken()
+	callRefused(linuxSysClockGettime, errno: linuxEperm)
+	if testClockWithoutCalls() 'usable'
+		testClock("the monotonic clock", read: function() gives osClockNanos())
+		testClock("the calendar", read: function() gives osUnixNanos())
+		testClock("the milliseconds since the boot", read: function() gives osTickMillis())
+		testClock("the monotonic clock of the runtime's own code", read: function() gives nanotime(__Raw.threadContext()))
+	end 'usable' else 'unusable'
+		writeText(standardError(), text: "this machine's vDSO reads no clock without a system call, so nothing is shown here\n")
+	end 'unusable'
+	schedUnpinToken(pin)
+	return 0
+end 'testReader'
+
+typealias TestClock = function() returns Count
+
+// testClockWithoutCalls is whether the kernel offers the function and it answers while the system call is refused.
+function testClockWithoutCalls() returns bool
+	let code = __Raw.loadWord(__Raw.vdsoClockAddress(), offset: 0)
+	let time = __Raw.frameBuffer(linuxTimespecBytes)
+	return code != noVdsoCode and (__Raw.callHost2(code, arg1: linuxClockMonotonic, arg2: time) and lowHalfMask) == 0
+end 'testClockWithoutCalls'
+
+function testClock(name String, read TestClock)
+	let first = read()
+	var last = first
+	for _ in 0 upto testReads 'reads'
+		let now = read()
+		if now < last then panic("{name} went back from {last} to {now}")
+		last = now
+	end 'reads'
+	if last == first then panic("{name} stood still at {first} over {testReads} reads")
+end 'testClock'

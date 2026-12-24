@@ -438,7 +438,7 @@ let contextInterruptHandlerOffset = 168 as Count
 // contextDumpHandlerOffset is where the main thread's context holds the address of rt.dumpHandler, the action of SIGQUIT on Linux and macOS (runtime/dump.maxon), which the entry writes and makeScheduler takes and clears before the scheduler runs: the word of contextIdleNextOffset, which links the main thread on the list of idle threads only once the scheduler runs, so the context needs no word of its own for it.
 let contextDumpHandlerOffset = 160 as Count
 
-// contextSystemRecordOffset is where a thread's context holds the record of where the thread's code called into the system's code it is in (Go's m.libcallsp and m.libcallpc), a system record, which a call of a library function or of code at an address writes before it where the record's sp is 0 and clears after it (Go's libcCall). sp is the record's owner flag (set first, cleared last), and pc is its validity flag (set last, cleared first): a pc of 0 while the thread is in no such call, whatever its stack and frame pointers hold. A call that finds the sp not 0, one made in a callback from the system, a signal's handler among them, writes room of its own frame instead, so it leaves the outer call's record.
+// contextSystemRecordOffset is where a thread's context holds the record of where the thread's code called into the system's code it is in (Go's m.libcallsp and m.libcallpc), a system record, which a call of a library function or of code at an address, on Linux rt.hostCall for it, writes before it where the record's sp is 0 and clears after it (Go's libcCall). sp is the record's owner flag (set first, cleared last), and pc is its validity flag (set last, cleared first): a pc of 0 while the thread is in no such call, whatever its stack and frame pointers hold. A call that finds the sp not 0, one made in a callback from the system, a signal's handler among them, writes room of its own frame instead, so it leaves the outer call's record.
 let contextSystemRecordOffset = 192 as Count
 
 // contextLocksOffset is where a thread's context holds the count of the runtime's locks (lock) it holds, Go's m.locks, which a blocking call's entry (enterBlocking) requires to be 0.
@@ -1232,6 +1232,18 @@ let schedMonitorIdleLapsOffset = 976 as Count
 
 // schedMonitorNoteWakesOffset is where the scheduler's record holds how many of the monitor's sleeps while every processor was idle a thread that took a processor ended, which only the monitor writes and the tests of its sleep read.
 let schedMonitorNoteWakesOffset = 984 as Count
+
+// schedTickBeginOffset is where the scheduler's record holds, on Windows, the address of winmm's timeBeginPeriod where the system makes no high-resolution waitable timer (askFineTimerTick), 0 where it makes one.
+let schedTickBeginOffset = 464 as Count
+
+// schedTickEndOffset is where the scheduler's record holds, on Windows, the address of winmm's timeEndPeriod where the system makes no high-resolution waitable timer (askFineTimerTick), 0 where it makes one.
+let schedTickEndOffset = 472 as Count
+
+// schedTickReleasesOffset is where the scheduler's record holds how many times timeEndPeriod has given the fine timer tick back (osRelax), which the tests of the monitor's sleep read.
+let schedTickReleasesOffset = 480 as Count
+
+// schedTickRetakesOffset is where the scheduler's record holds how many times timeBeginPeriod has asked for the fine timer tick (osRelax), first as the scheduler is made and then after each release, which the tests of the monitor's sleep read.
+let schedTickRetakesOffset = 488 as Count
 
 // schedDumpCodeOffset is where the scheduler's record holds the address of the runtime's code that rt.dumpHandler, SIGQUIT's action on Linux and macOS, calls with the signal's context (dumpSignalled), written by initDump before it makes the handler the action, and read by the handler through rt.mainContext.
 let schedDumpCodeOffset = 992 as Count
@@ -2835,11 +2847,149 @@ let linuxPtraceEventExec = 4 as Count
 // linuxPtraceEventExit is PTRACE_EVENT_EXIT: the event of the stop of a thread that is on its way out, its registers and memory still there, whose next report is its end.
 let linuxPtraceEventExit = 6 as Count
 
+// linuxAtSysinfoEhdr is AT_SYSINFO_EHDR: the address that the kernel mapped the vDSO's ELF image at.
+let linuxAtSysinfoEhdr = 33 as Count
+
 // linuxAtPagesz is AT_PAGESZ: the system's page size in bytes, the unit of the resident memory of /proc/<pid>/stat.
 let linuxAtPagesz = 6 as Count
 
 // linuxAtClktck is AT_CLKTCK: the frequency of times() and of the clock ticks of /proc/<pid>/stat (USER_HZ).
 let linuxAtClktck = 17 as Count
+
+// elfPhoffOffset is e_phoff: where an ELF header holds the offset of the program headers.
+let elfPhoffOffset = 32 as Count
+
+// elfPhnumOffset is e_phnum: where an ELF header holds how many program headers there are, 16 bits.
+let elfPhnumOffset = 56 as Count
+
+// elfPhdrBytes is the size of a program header, Elf64_Phdr.
+let elfPhdrBytes = 56 as Count
+
+// elfPhdrTypeOffset is p_type: where a program header holds the kind of its segment, 32 bits.
+let elfPhdrTypeOffset = 0 as Count
+
+// elfPhdrOffsetOffset is p_offset: where a program header holds where its segment starts in the image.
+let elfPhdrOffsetOffset = 8 as Count
+
+// elfPhdrVaddrOffset is p_vaddr: where a program header holds the address its segment was linked at.
+let elfPhdrVaddrOffset = 16 as Count
+
+// elfPtLoad is PT_LOAD: a segment that is mapped.
+let elfPtLoad = 1 as Count
+
+// elfPtDynamic is PT_DYNAMIC: the segment of the dynamic linking entries.
+let elfPtDynamic = 2 as Count
+
+// elfDynBytes is the size of an entry of the dynamic segment, Elf64_Dyn.
+let elfDynBytes = 16 as Count
+
+// elfDynTagOffset is d_tag: where a dynamic entry holds what it is.
+let elfDynTagOffset = 0 as Count
+
+// elfDynValueOffset is d_val: where a dynamic entry holds its value, an address as the image was linked.
+let elfDynValueOffset = 8 as Count
+
+// elfDtNull is DT_NULL: the end of the dynamic segment.
+let elfDtNull = 0 as Count
+
+// elfDtHash is DT_HASH: the hash table of the symbols.
+let elfDtHash = 4 as Count
+
+// elfDtStrtab is DT_STRTAB: the names of the symbols and versions, each zero-terminated.
+let elfDtStrtab = 5 as Count
+
+// elfDtSymtab is DT_SYMTAB: the symbols.
+let elfDtSymtab = 6 as Count
+
+// elfDtGnuHash is DT_GNU_HASH: the hash table of the symbols in GNU's form.
+let elfDtGnuHash = 1879047925 as Count
+
+// elfDtVersym is DT_VERSYM: the version index of each symbol, 16 bits.
+let elfDtVersym = 1879048176 as Count
+
+// elfDtVerdef is DT_VERDEF: the versions that the image defines.
+let elfDtVerdef = 1879048188 as Count
+
+// elfHashBucketsOffset is where a DT_HASH table holds how many buckets it has, 32 bits.
+let elfHashBucketsOffset = 0 as Count
+
+// elfHashFirstBucketOffset is where a DT_HASH table's buckets start, 32 bits each, which its chains follow.
+let elfHashFirstBucketOffset = 8 as Count
+
+// elfGnuHashBucketsOffset is where a DT_GNU_HASH table holds how many buckets it has, 32 bits.
+let elfGnuHashBucketsOffset = 0 as Count
+
+// elfGnuHashFirstOffset is where a DT_GNU_HASH table holds the index of the first symbol it covers, 32 bits.
+let elfGnuHashFirstOffset = 4 as Count
+
+// elfGnuHashBloomWordsOffset is where a DT_GNU_HASH table holds how many 64-bit words its Bloom filter has, 32 bits.
+let elfGnuHashBloomWordsOffset = 8 as Count
+
+// elfGnuHashBloomOffset is where a DT_GNU_HASH table's Bloom filter starts, which its buckets and then its chains follow, 32 bits each.
+let elfGnuHashBloomOffset = 16 as Count
+
+// elfGnuHashChainEnd is the bit of a word of a DT_GNU_HASH chain, a symbol's hash but for this bit, that the last one has set.
+let elfGnuHashChainEnd = 1 as Count
+
+// elfSymBytes is the size of a symbol, Elf64_Sym.
+let elfSymBytes = 24 as Count
+
+// elfSymNameOffset is st_name: where a symbol holds the offset of its name, 32 bits.
+let elfSymNameOffset = 0 as Count
+
+// elfSymInfoOffset is st_info: where a symbol holds its binding and its type, a byte.
+let elfSymInfoOffset = 4 as Count
+
+// elfSymSectionOffset is st_shndx: where a symbol holds the section that defines it, 16 bits.
+let elfSymSectionOffset = 6 as Count
+
+// elfSymValueOffset is st_value: where a symbol holds its address as the image was linked.
+let elfSymValueOffset = 8 as Count
+
+// elfSymBindShift is ELF64_ST_BIND: how far up st_info holds a symbol's binding.
+let elfSymBindShift = 4 as Count
+
+// elfSymTypeMask is ELF64_ST_TYPE: the bits of st_info that hold a symbol's type.
+let elfSymTypeMask = 15 as Count
+
+// elfSttFunc is STT_FUNC: a symbol of code.
+let elfSttFunc = 2 as Count
+
+// elfStbGlobal is STB_GLOBAL: a symbol that every object sees.
+let elfStbGlobal = 1 as Count
+
+// elfStbWeak is STB_WEAK: a symbol that every object sees, in place of which another may be defined.
+let elfStbWeak = 2 as Count
+
+// elfUndefinedSection is SHN_UNDEF: the section of a symbol that the image does not define.
+let elfUndefinedSection = 0 as Count
+
+// elfUndefinedSymbol is STN_UNDEF: the index of no symbol, which ends a chain of a DT_HASH table.
+let elfUndefinedSymbol = 0 as Count
+
+// elfVerdefFlagsOffset is vd_flags: where a version definition holds its flags, 16 bits.
+let elfVerdefFlagsOffset = 2 as Count
+
+// elfVerdefIndexOffset is vd_ndx: where a version definition holds its index, 16 bits.
+let elfVerdefIndexOffset = 4 as Count
+
+// elfVerdefHashOffset is vd_hash: where a version definition holds the hash of its name, 32 bits.
+let elfVerdefHashOffset = 8 as Count
+
+// elfVerdefAuxOffset is vd_aux: where a version definition holds how far on its name's record is, 32 bits.
+let elfVerdefAuxOffset = 12 as Count
+
+// elfVerdefNextOffset is vd_next: where a version definition holds how far on the next one is, 0 for the last, 32 bits.
+let elfVerdefNextOffset = 16 as Count
+
+// elfVerdauxNameOffset is vda_name: where the record of a version's name holds the offset of the name, 32 bits.
+let elfVerdauxNameOffset = 0 as Count
+
+// elfVerFlagBase is VER_FLG_BASE: the version definition is the image's own name.
+let elfVerFlagBase = 1 as Count
+
+// elfVersionIndexMask is VERSYM_VERSION: the bits of a version index besides the one that hides the symbol.
+let elfVersionIndexMask = 32767 as Count
 
 // linuxEperm is EPERM: an operation not permitted, such as a change of the alternate signal stack a thread runs on.
 let linuxEperm = 1 as Count
@@ -5396,6 +5546,9 @@ let testDrainTakeHeld = 72620543991349248 as Count
 
 // testHoldStopLooked is a bit of schedTestHoldsOffset: holds an end on Linux and macOS before each look of its confirmation of a member's stop (confirmStopped), as endHold holds it: a test that continues the member there has every look read it running: a stop that the end's looks never see.
 let testHoldStopLooked = 73183493944770560 as Count
+
+// testHoldNoFineTimer is a bit of schedTestHoldsOffset: has the system make no high-resolution waitable timer (highResolutionTimer) on Windows, as before Windows 10 1803.
+let testHoldNoFineTimer = 74309393851613184 as Count
 
 // testHoldPollStart is a bit of schedTestHoldsOffset: holds a thread on Windows that has claimed the start of a socket's poll and not yet made it (pollStarted), until the test ends the hold, its mark testPollStartHeld.
 let testHoldPollStart = 144115188075855873 as Count

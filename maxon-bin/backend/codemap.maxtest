@@ -90,7 +90,7 @@ function walkOfSymbol(u CodeUnit, symbol String) returns String
 	panic("the unit does not define {symbol}")
 end 'walkOfSymbol'
 
-test 'the code of the entry stub is opaque, its routines without a frame are leaves and its others keep a frame record'
+test 'the code of the entry stub is opaque but its door to the worker stack, its routines without a frame are leaves and its others keep a frame record'
 	for machine in nativeTargets 'targets'
 		let u = startUnitOf(machine, coverage: Option.none, heapProfile: Option.none)
 		for entry in [ir.Rt.rtStackSwitch, ir.Rt.rtGreenStart, ir.Rt.rtAsyncPreempt, ir.Rt.rtReturnPreempt, ir.Rt.rtStackWipe, ir.Rt.rtEntry] as ir.RtList 'opaque'
@@ -102,11 +102,18 @@ test 'the code of the entry stub is opaque, its routines without a frame are lea
 		for framed in [ir.rtSymbol(ir.Rt.rtMainGreen), runMainSymbol] 'framed'
 			table.assertEqStr(walkOfSymbol(u, symbol: framed), expected: "framed", label: "{machine.name()}: {framed}")
 		end 'framed'
+		var doors = 0 as Count
+		if hostCallsThroughDoor(machine.system) 'door'
+			table.assertEqStr(walkOfSymbol(u, symbol: ir.rtSymbol(ir.Rt.rtHostCall)), expected: "framed", label: "{machine.name()}: rt.hostCall")
+			doors = 1
+		end 'door'
+		var unopaque = 0 as Count
 		for section in u.sections 'sections'
-			if section.kind == SectionKind.intrinsic and walkText(section.walk) != "opaque" then panic("{machine.name()}: intrinsic code at {section.code} is {walkText(section.walk)}")
+			if section.kind == SectionKind.intrinsic and walkText(section.walk) != "opaque" then unopaque = table.successor(unopaque)
 		end 'sections'
+		table.assertEqStr("{unopaque}", expected: "{doors}", label: "{machine.name()}: the sections of intrinsic code that are not opaque")
 	end 'targets'
-end 'the code of the entry stub is opaque, its routines without a frame are leaves and its others keep a frame record'
+end 'the code of the entry stub is opaque but its door to the worker stack, its routines without a frame are leaves and its others keep a frame record'
 
 // mapOf is the map of a link that keeps every section of the unit.
 function mapOf(u CodeUnit, arch ast.TargetArch) returns CodeMap
