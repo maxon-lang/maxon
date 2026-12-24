@@ -58,12 +58,15 @@ function framed(certificates CountSets) returns project.CountList
 	return bytes
 end 'framed'
 
-function rootsStatus(mutates b Fn)
-	let status = b.runtime(ir.Rt.rtSystemRootsStatus, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+// rootsClaim writes the status a claim gives, which claims the load where none is kept.
+function rootsClaim(mutates b Fn)
+	let status = b.runtime(ir.Rt.rtSystemRootsClaim, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
 	b.writeAnswer(status)
-end 'rootsStatus'
+end 'rootsClaim'
 
+// rootsLoad claims the load and makes it, writing what the claim gives and what the load does.
 function rootsLoad(mutates b Fn, certificates CountSets, failure ir.Word)
+	rootsClaim(b)
 	let der = byteArrayOf(b, bytes: framed(certificates))
 	let word = b.konst(failure)
 	let status = b.runtime(ir.Rt.rtSystemRootsLoad, kind: ir.IrKind.kindScalar, args: ir.regs2(der, b: word))
@@ -117,31 +120,30 @@ test 'a load keeps each certificate that has a subject once, and a lookup gives 
 	given.push(junk)
 	given.push(another.clone())
 	given.push(other.clone())
-	rootsStatus(b)
 	rootsLoad(b, certificates: given, failure: failedRoots)
-	rootsStatus(b)
+	rootsClaim(b)
 	rootsFind(b, subject: nameOf(65), found: setOfTwo(one.clone(), second: another.clone()))
 	rootsFind(b, subject: nameOf(66), found: setOf(other.clone()))
 	rootsFind(b, subject: nameOf(67), found: CountSets.create(0))
-	rootsLoad(b, certificates: CountSets.create(0), failure: failedRoots)
+	rootsClaim(b)
 	let out = runCleanAt(p, main: b.idle(), seed: 0)
 	let want = "1 0 0 2 {spelled(framed(setOfTwo(one.clone(), second: another.clone())))}1 {spelled(framed(setOf(other.clone())))}0 0 "
 	if out.stdout != want then panic("roots: {out.stdout}\nwanted {want}")
 end 'a load keeps each certificate that has a subject once, and a lookup gives those of a subject in the order they came'
 
-test 'a load that keeps no certificate is the status of its failure, or of none, and the first load is the one kept'
+test 'a load that keeps no certificate is the status of its failure, or of none, and is the one kept'
 	var p = ir.irProject()
 	var b = Fn.main(p)
 	var junk = project.CountList.create(0)
 	junk.push(1)
 	rootsLoad(b, certificates: setOf(junk.clone()), failure: failedRoots)
-	rootsLoad(b, certificates: setOf(certificateOf(65, versioned: true)), failure: noRootsFailure)
+	rootsClaim(b)
 	rootsFind(b, subject: nameOf(65), found: CountSets.create(0))
 	let out = runCleanAt(p, main: b.idle(), seed: 0)
-	if out.stdout != "3 3 0 " then panic("roots: {out.stdout}")
+	if out.stdout != "1 3 3 0 " then panic("roots: {out.stdout}")
 	var q = ir.irProject()
 	var c = Fn.main(q)
 	rootsLoad(c, certificates: setOf(junk.clone()), failure: noRootsFailure)
 	let none = runCleanAt(q, main: c.idle(), seed: 0)
-	if none.stdout != "2 " then panic("roots: {none.stdout}")
-end 'a load that keeps no certificate is the status of its failure, or of none, and the first load is the one kept'
+	if none.stdout != "1 2 " then panic("roots: {none.stdout}")
+end 'a load that keeps no certificate is the status of its failure, or of none, and is the one kept'

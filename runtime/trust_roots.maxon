@@ -6,7 +6,12 @@
 //
 // The block is kept memory (keep), as the scheduler's tables are: it is not one of the program's boxes, so the leak check
 // of --count-allocations does not count it, and nothing frees it while the process runs. The scheduler's record holds its
-// address (schedSystemRootsOffset), set once by a compare-and-swap; a load that loses the race gives its own block back.
+// address (schedSystemRootsOffset).
+//
+// The load is made once a process, Go's once.Do(initSystemRoots) (crypto/x509, root.go). The library reads the files, so the
+// once is two entries: a claim takes a mutex of green threads (schedSystemRootsLockOffset) where nothing is kept, and the
+// load publishes and gives it back. Those that claim meanwhile park on the mutex and then find the block. The owner word
+// (schedSystemRootsOwnerOffset) names the holder between the two.
 //
 // The block: its status, the count of its certificates and its bytes, a word each; then an entry of five words a
 // certificate, sorted by the process-seeded hash of the raw subject (the hash, where the certificate's DER starts and its
@@ -53,23 +58,57 @@ let rootsExplicitVersion = 0xA0 as Count
 
 typealias RootsHash = bits(64)
 
-// systemRootsStatus is __Builtins.systemRootsStatus: the kept load's status, rootsUnloaded until a load.
-function systemRootsStatus() returns Count
-	let block = __Raw.loadAcquire(onceRecord(), offset: schedSystemRootsOffset)
-	if block == 0 then return rootsUnloaded
-	return __Raw.loadWord(block, offset: rootsStatusOffset)
-end 'systemRootsStatus'
+// systemRootsClaim is __Builtins.systemRootsClaim: the kept load's status, or rootsUnloaded, by which the caller holds the
+// claim and owes a systemRootsLoad. Go's once.Do(initSystemRoots): one caller loads, and those that come meanwhile wait for
+// what it keeps. A claim by the holder itself is fatal, where Go's Once deadlocks.
+function systemRootsClaim() returns Count
+	let record = onceRecord()
+	var block = __Raw.loadAcquire(record, offset: schedSystemRootsOffset)
+	if block != 0 then return __Raw.loadWord(block, offset: rootsStatusOffset)
+	let holder = mutexHolder()
+	// Read before the mutex, which would park the holder for good.
+	if __Raw.loadAcquire(record, offset: schedSystemRootsOwnerOffset) == holder then runtimeFatal("the system's roots were claimed again by the green thread that loads them")
+	mutexLock(record, offset: schedSystemRootsLockOffset)
+	block = __Raw.loadAcquire(record, offset: schedSystemRootsOffset)
+	if block != 0 'kept'
+		mutexUnlock(record, offset: schedSystemRootsLockOffset)
+		return __Raw.loadWord(block, offset: rootsStatusOffset)
+	end 'kept'
+	__Raw.storeRelease(record, offset: schedSystemRootsOwnerOffset, value: holder)
+	return rootsUnloaded
+end 'systemRootsClaim'
 
-// systemRootsLoad is __Builtins.systemRootsLoad: the certificates of der indexed and kept for the process, or the failure
-// where none is (rootsNone for none, where the failure is 0), unless a load was kept already; the status of the load kept.
+// systemRootsLoad is __Builtins.systemRootsLoad, the claim's holder's and the end of Go's once.Do(initSystemRoots): the
+// certificates of der indexed and kept for the process, or the failure where none is (rootsNone for none, where the failure
+// is 0), and the claim given back; the status kept. Unlike Go's loader, which nothing cancels, a cancelled holder keeps
+// nothing, since the cancel may have cut its read short: it gives rootsUnloaded, and the next claim loads.
 function systemRootsLoad(der Count, failure Count) returns Count
-	var block = __Raw.loadAcquire(onceRecord(), offset: schedSystemRootsOffset)
-	if block == 0 'build'
-		let made = rootsBuild(der, failure: failure)
-		block = keptOnce(schedSystemRootsOffset, made: made, bytes: __Raw.loadWord(made, offset: rootsBytesOffset))
-	end 'build'
-	return __Raw.loadWord(block, offset: rootsStatusOffset)
+	let record = onceRecord()
+	let holder = mutexHolder()
+	if __Raw.loadAcquire(record, offset: schedSystemRootsOwnerOffset) != holder then runtimeFatal("a load of the system's roots by a green thread that does not hold their claim")
+	// wasm32-wasi has no coroutine to cancel.
+	#if os(Windows) or os(Linux) or os(macOS)
+		let cancelledHolder = isCancelled(holder)
+	#endif
+	#if os(Wasi)
+		let cancelledHolder = false
+	#endif
+	var status = rootsUnloaded
+	if not cancelledHolder 'keep'
+		let block = rootsBuild(der, failure: failure)
+		__Raw.storeRelease(record, offset: schedSystemRootsOffset, value: block)
+		status = __Raw.loadWord(block, offset: rootsStatusOffset)
+	end 'keep'
+	__Raw.storeRelease(record, offset: schedSystemRootsOwnerOffset, value: 0)
+	mutexUnlock(record, offset: schedSystemRootsLockOffset)
+	return status
 end 'systemRootsLoad'
+
+// systemRootsWaiters is __Builtins.systemRootsWaiters: the green threads that wait for the claim, by which a spec case that
+// holds the load knows that they all wait.
+function systemRootsWaiters() returns Count
+	return mutexWaiters(onceRecord(), offset: schedSystemRootsLockOffset)
+end 'systemRootsWaiters'
 
 // trustOutputWord appends a word to the output of a verification or a find of roots, the byte array the library reads back.
 function trustOutputWord(output Count, value Count)

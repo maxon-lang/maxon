@@ -40,6 +40,22 @@ let activeSpins = 4 as Count
 
 let mutexSpinPauses = 30 as Count
 
+// mutexHolder is the word by which a record that keeps a mutex's owner names the running one: the green thread, or on
+// wasm32-wasi, which has none, its one thread. Never 0.
+function mutexHolder() returns Count
+	#if os(Windows) or os(Linux) or os(macOS)
+		return greenCurrent()
+	#endif
+	#if os(Wasi)
+		return mainMachine
+	#endif
+end 'mutexHolder'
+
+// mutexWaiters is how many green threads wait for the mutex at offset of record.
+function mutexWaiters(record Count, offset Count) returns Count
+	return __Raw.loadAcquire(record, offset: __Raw.wrappingAdd(offset, right: mutexStateOffset)) shr mutexWaiterShift
+end 'mutexWaiters'
+
 // mutexInit makes the mutex at offset of record free, with no waiter.
 function mutexInit(record Count, offset Count)
 	for word in 0 upto mutexWords 'words'

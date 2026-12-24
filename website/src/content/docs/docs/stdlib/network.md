@@ -257,10 +257,12 @@ On Linux the library verifies the chain against system roots on disk. macOS and 
 (`SecTrustEvaluateWithError` or crypt32's chain engine and SSL policy) unless `SSL_CERT_FILE` or `SSL_CERT_DIR` selects
 roots on disk.
 
-When several connections need roots from disk before the process has cached them, each reads them independently.
-The process keeps the first result, including a failure, and later connections reuse it. When the system's trust
-cannot be read, `connect` throws `trustStoreUnavailable` after the connection was made. A message body may make a
-TLS connection or an `HttpClient` request.
+Roots from disk are read once a process. The first connection that needs them reads them, the others wait for that
+read, and every later connection uses its result, a failure included. When the system's trust cannot be read,
+`connect` throws `trustStoreUnavailable` after the connection was made. A connection whose coroutine is cancelled while
+it reads them fails the same way and keeps nothing, so the next connection reads them. In a directory of certificates,
+a link to another file of that directory is left out, as Go leaves it out. A message body may make a TLS connection or
+an `HttpClient` request.
 
 ```maxon
 function main() returns ExitCode

@@ -560,8 +560,8 @@
 - **There is no program-wide registry (`default`).** maxon's top-level `default Key = <expression>`, with `Key.current()`
   and `Key.register(x)`, declares a global service or value that any thread looks up. This compiler has no globals of that kind:
   a program creates its services and passes their handles, explicitly, to whatever needs them. The library's one exception is the system's roots on disk: one block for the process, kept by the
-  runtime in a word of the scheduler's record (`schedSystemRootsOffset`), set once by a compare-and-swap by whichever
-  thread's load wins (the loser gives its own block back) and never changed or freed while the process runs; no program
+  runtime in a word of the scheduler's record (`schedSystemRootsOffset`), set once by the one green thread that loads
+  them, while the others that need them wait (Go's `once.Do(initSystemRoots)`), and never changed or freed while the process runs; no program
   names it, and it holds bytes, the roots' DER, their index and the load's status, not a value of the program, so the
   leak check of `--count-allocations` does not count it (it is the runtime's kept memory, as the scheduler's tables are).
 - **`Scheduler.counters().timerScanSteps` is always 0.** maxon's cancel of a deadline walks its one timer heap for the
@@ -2950,10 +2950,11 @@
     names it, and a program gives a client or a listener its own roots as maxon's
     `RootCertificates` (`stdlib/net/tls/RootCertificates.maxon`). Options that trust the system, `TlsClientOptions.create()`'s,
     verify as Go 1.27 does (`stdlib/net/tls/TlsSystemRoots.maxon`):
-    - **On Linux, by the roots on disk**, which the first such connection loads: the first readable bundle of Go's list
+    - **On Linux, by the roots on disk**, which the first such connection loads while the others wait for it (Go's
+      `once.Do(initSystemRoots)`): the first readable bundle of Go's list
       (`/etc/ssl/certs/ca-certificates.crt` and the others of root_linux.go) and every file of `/etc/ssl/certs` and
-      `/etc/pki/tls/certs`, `SSL_CERT_FILE` in place of the bundles and `SSL_CERT_DIR` (directories apart by `:`) in place
-      of the directories, both read then only. A file that exists and cannot be read is the load's failure where no
+      `/etc/pki/tls/certs` but a link to another file of its directory, `SSL_CERT_FILE` in place of the bundles and
+      `SSL_CERT_DIR` (directories apart by `:`) in place of the directories, both read then only. A file that exists and cannot be read is the load's failure where no
       certificate is found, and a missing one is not. The PEM certificates go to the runtime as DER, which indexes them by
       a hash of their raw subjects (a walk of the DER, no X.509 parse) and keeps them for the process
       (`runtime/trust_roots.maxon`, `__Builtins.systemRootsLoad`), as Go's lazy `CertPool` does. A handshake looks up the

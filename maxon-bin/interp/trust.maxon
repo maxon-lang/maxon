@@ -31,14 +31,18 @@ function systemRootsDirectories(system ast.TargetSystem) returns ast.StringList
 end 'systemRootsDirectories'
 
 // The roots of the system on disk are the library's to read (stdlib/net/tls, TlsSystemRoots.maxon) from the machine's files, and a
-// process keeps what the first load gave it, as the runtime keeps its block (runtime/trust_roots.maxon): its status and the
+// process keeps what one load gave it, as the runtime keeps its block (runtime/trust_roots.maxon): its status and the
 // certificates that have a subject, each once, in the order they were given, which a lookup answers by the raw subject. The
-// statuses are the runtime's.
+// statuses are the runtime's, and so is the claim of the load: one thread holds it, and those that claim meanwhile park until it
+// is given back.
 let interpRootsLoaded = 0 as Count
 
 let interpRootsUnloaded = 1 as Count
 
 let interpRootsNone = 2 as Count
+
+// rootsClaimKey is the key of the one lock of the roots' claim among the runtime's mutexes.
+let rootsClaimKey = 0 as Count
 
 // rootsWordBytes is the bytes of the length that comes before each certificate, little-endian, of which the low rootsLengthBytes
 // hold a length that an array of the run can have.
@@ -70,14 +74,16 @@ let derByteValues = 256 as Count
 // subject: the signature's algorithm, the issuer, the validity and the subject.
 let derSequencesToSubject = 4 as Count
 
-// KeptRoots is the roots a process has loaded, as its kept block is: unloaded until a load.
+// KeptRoots is the roots a process has loaded, as its kept block is, unloaded until a load, and the thread that holds the claim
+// of the load, 0 for none.
 type KeptRoots
 	var status as Count
+	var claimant as Count
 	var certificates as ByteArrays
 	var subjects as ByteArrays
 
 	static function unloaded() returns KeptRoots
-		return KeptRoots{status: interpRootsUnloaded, certificates: ByteArrays.create(0), subjects: ByteArrays.create(0)}
+		return KeptRoots{status: interpRootsUnloaded, claimant: 0, certificates: ByteArrays.create(0), subjects: ByteArrays.create(0)}
 	end 'unloaded'
 
 	// holds is whether a certificate of this DER is kept.
@@ -89,10 +95,9 @@ type KeptRoots
 	end 'holds'
 
 	// load keeps the certificates of der, each an 8-byte length and its DER, that have a subject and are not kept already, and the
-	// status of the load: loaded where one is kept, else the failure, or none where there is no failure. A load that was kept
-	// already stays the one kept.
+	// status of the load: loaded where one is kept, else the failure, or none where there is no failure.
 	function load(mutates self, der ByteArray, failure Count)
-		if status != interpRootsUnloaded then return
+		if status != interpRootsUnloaded then panic("interp: a second load of the system's roots")
 		var offset = 0 as Count
 		while leftAfter(der.count(), at: offset) >= rootsWordBytes 'certificates'
 			let size = littleWordAt(der, at: offset)
@@ -238,16 +243,38 @@ function subjectOf(der ByteArray) returns Option with ByteArray
 	return Option.some(copiedBytes(der, start: start, stop: position))
 end 'subjectOf'
 
-function entrySystemRootsStatus(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+function entrySystemRootsClaim(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	if vm.roots.status == interpRootsUnloaded 'unkept'
+		let claimant = vm.roots.claimant
+		if claimant == vm.cur then throw runtimeFatalExit(vm, message: "the system's roots were claimed again by the green thread that loads them")
+		if claimant != 0 'held'
+			parkOnHeld(vm, kind: ParkKind.mutex, key: rootsClaimKey)
+			return
+		end 'held'
+		vm.roots.claimant = vm.cur
+	end 'unkept'
+	raceAcquire(vm, kind: PointKind.rootsClaim, id: rootsClaimKey, t: vm.cur)
 	giveNum(vm, x: x, n: rootsWord(vm.roots.status))
-end 'entrySystemRootsStatus'
+end 'entrySystemRootsClaim'
 
 function entrySystemRootsLoad(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	if vm.roots.claimant != vm.cur then throw runtimeFatalExit(vm, message: "a load of the system's roots by a green thread that does not hold their claim")
 	let der = try bytesOf(vm, f: f, x: x, index: 0, what: "the roots' DER")
 	let failure = try argNum(vm, f: f, x: x, i: 1) as Count otherwise panic("interp: a failure of the roots past a count")
-	vm.roots.load(der, failure: failure)
-	giveNum(vm, x: x, n: rootsWord(vm.roots.status))
+	var status = interpRootsUnloaded
+	if not isCancelled(vm) 'keep'
+		vm.roots.load(der, failure: failure)
+		status = vm.roots.status
+	end 'keep'
+	raceRelease(vm, kind: PointKind.rootsClaim, id: rootsClaimKey)
+	vm.roots.claimant = 0
+	readyHeldWaiters(vm, kind: ParkKind.mutex, key: rootsClaimKey)
+	giveNum(vm, x: x, n: rootsWord(status))
 end 'entrySystemRootsLoad'
+
+function entrySystemRootsWaiters(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	giveNum(vm, x: x, n: rootsWord(heldWaiterCount(vm, kind: ParkKind.mutex, key: rootsClaimKey)))
+end 'entrySystemRootsWaiters'
 
 function entrySystemRootsFind(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let subject = try bytesOf(vm, f: f, x: x, index: 1, what: "a root's subject")

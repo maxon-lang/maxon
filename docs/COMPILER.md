@@ -8798,7 +8798,8 @@ system refuses it. The sinks of standard output and error are there from the sta
 then `print` pays the load of its thread's scheduler, a test of it (a program without the scheduler has none and has joined no
 stream, and the link puts a routine that does nothing in place of the locked write, `rt.log.standardWrite`), one load of the
 scheduler's word of the logged streams and a branch. `wasm32-wasi` has one thread and makes no scheduler: the words the runtime
-makes once for the process (`keptOnce`: the table of the sinks, the system's roots), which the scheduler's record holds
+makes once for the process (the table of the sinks, by `keptOnce`; the system's roots, by the one holder of their claim,
+with the claim's mutex), which the scheduler's record holds
 elsewhere, are in a record of their own (`makeOnceRecord`, `runtime/wasi.maxon`), the holder of a sink's lock is that one thread, and
 `logStream` joins no stream. `logOpenFile` is `Logger.file`'s sink: the file opened to append, made where it is not there, shared by
 the file's identity (device and inode by `fstat` on Linux and macOS, volume serial and file index by `GetFileInformationByHandle` on
