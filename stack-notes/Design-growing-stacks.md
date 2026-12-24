@@ -1,6 +1,6 @@
 # A green thread's stack starts small and grows, and what may be borrowed from it never moves
 
-STATUS: AWAITING APPROVAL
+STATUS: APPROVED 2026-12-24
 REV: 1
 BASE: 3af0ccff, tree clean, 2026-12-24
 
@@ -281,7 +281,7 @@ Also required: the specs of 2b stay green; `tests/runtime` cases that pin guards
 | **P4** | the growing stack, one landing made of five commits: the record and x28; stays and its proof; the area stack, predicate and check; the entry check, `rt.moreStack`, size classes, fatal and headroom; shrinking, wipes, removal of guards and trims, docs, specs | P1, P2, P3 | no |
 | **P5** | the move-at-every-check mode and its gate step | with P4 | no; P4 is not accepted without it |
 
-P4 is one commit on main: the area stack alone costs time for nothing, and the entry check without it corrupts. P1 goes first, then P2 and P3 side by side. No piece starts before M5 is accepted.
+P4 is one commit on main: the area stack alone costs time for nothing, and the entry check without it corrupts. P1 goes first, then P2 and P3 side by side. P1 to P3 are built now, one commit each. Before P4 lands, an adversarial review of the stays predicate alone looks for a value borrowed from a frame that does not lie in an area, and each hole it finds becomes a shape of the fuzzer. The move-at-every-check mode runs over the concurrency corpus and the fuzz lane on x64 and arm64.
 
 ## 8. Open questions
 
@@ -291,7 +291,7 @@ P4 is one commit on main: the area stack alone costs time for nothing, and the e
 - **M2. Settled:** 256 MiB for the stack and 256 MiB for areas. #878's sentence and the specs' prose are made to agree in the same commit.
 - **M3. Not needed.** Threads park shallow enough for a first stack of 2 KiB; #148 stands as it is.
 - **M4. Settled: yes.** On a Windows host with AMX, a fault on a stack still at 8 KiB ends with #148's named fatal.
-- **M5. Open.** Accept the price: no run time above the noise, text about 5.4% larger (7.9% before the rule of 3.3), paid also by programs with no green thread, since the code is the same?
+- **M5. Settled: yes.** The price is accepted: no run time above the noise, text about 5.4% larger (7.9% before the rule of 3.3), paid also by programs with no green thread, since the code is the same. If the text of the compiler grows by more than 6% with the rule of 3.3, that is reported before P4 lands.
 
 ### Not yet settled
 - The written form of the stays mark, and whether the compiler that builds `runtime/` first accepts it.
