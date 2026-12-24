@@ -377,6 +377,7 @@ function noteServiceRuns(p ast.Project, mutates ms ast.ModuleState, module diag.
 	let bound = TypeBindings.make(bindParams.clone(), args: bindArgs.clone(), witnesses: bindWitnesses.clone())
 	if info.kind == ast.CallKind.callSend 'send'
 		noteSendRuns(p, ms: ms, module: module, site: site, handler: info.fn, stateTy: stateTy, written: asWritten, bound: bound, source: source, found: found, errs: errs)
+		if found.dropsCaller() then return
 		if ast.whereTurnsOnModule(p, ms: ms, kind: info.fn) and ast.mentionsTypeParam(ms.types, reads: p.types, t: written) then requireSentLinears(p, ms: ms, module: module, site: site, kind: info.fn, stateTy: stateTy, errs: errs)
 	end 'send'
 	if info.intrinsic == ast.Intrinsic.intrServicePost then notePostedHandlers(p, ms: ms, module: module, site: site, info: info, stateTy: stateTy, written: asWritten, bound: bound, source: source, found: found, errs: errs)
@@ -425,8 +426,9 @@ end 'noteStateCall'
 // its generic policies (notePolicies), and at a generic service the instance of its unrun body, which the behaviour the send
 // queues calls where the service's end drops the message (dropUnhandled).
 function noteSendRuns(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, handler ast.FuncID, stateTy ast.TypeID, written ast.TypeID, bound TypeBindings, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
+	if found.dropsCaller() then return
 	notePolicies(p, ms: ms, module: module, site: site, handler: handler, stateTy: stateTy, found: found, errs: errs)
-	if ast.typeEntry(ms.types, reads: p.types, t: stateTy).typeArgs.count() == 0 then return
+	if found.dropsCaller() or ast.typeEntry(ms.types, reads: p.types, t: stateTy).typeArgs.count() == 0 then return
 	noteUnrunCall(p, ms: ms, module: module, site: site, handler: handler, written: written, bound: bound, source: source, found: found, errs: errs)
 end 'noteSendRuns'
 
@@ -507,12 +509,14 @@ function postedMethod(p ast.Project, ms ast.ModuleState, decl ast.TypeID, kind S
 end 'postedMethod'
 
 // notePolicies notes the instances of the hooks of generic policies that a send of the message handler, to the service of
-// stateTy, runs (ast.sendPolicyHooks). A hook of any other policy needs none.
+// stateTy, runs (ast.sendPolicyHooks). A lint past an error checks even a hook that needs no instance.
 function notePolicies(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, handler ast.FuncID, stateTy ast.TypeID, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let hooks = ast.sendPolicyHooks(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, handler: handler)
 	for hook in hooks 'hooks'
+		// The shed hook can belong to another message whose policy was refused.
+		if not admitsTarget(p, ms: ms, target: hook.kind, found: found, errs: errs) then return
 		let policy = ast.listedFuncEntry(ms.funcs, funcReads: p.funcs, f: hook.kind).policy
-		if ast.typeEntry(ms.types, reads: p.types, t: policy).typeArgs.count() == 0 then continue 'hooks'
+		if not found.soundOnly and ast.typeEntry(ms.types, reads: p.types, t: policy).typeArgs.count() == 0 then continue 'hooks'
 		let home = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: hook.kind).module
 		let applied = ast.atInstance(ms.types, reads: p.types, instance: stateTy, t: policy)
 		notePolicyMethod(p, ms: ms, module: module, site: site, home: home, policy: applied, name: hook.name, found: found, errs: errs)

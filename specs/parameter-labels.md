@@ -846,6 +846,7 @@ end 'pair'
 
 	function dead() returns Integer
 		return pair(1,
+	end 'dead'
 #endif
 
 function main() returns ExitCode

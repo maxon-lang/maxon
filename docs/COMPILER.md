@@ -2311,8 +2311,8 @@ every module; a task one of whose inputs failed in an earlier stage, directly or
 skipped, is not started (`Outcome.opens`), since its errors would not be reported. The one exception is the check: a
 stage of the check (aliases to verify) runs past a failure of an earlier stage of the check, of its own module or of a module
 it names, and its errors are reported beside the earliest. An error that a parse or a resolve went on past fails no stage:
-it is reported beside the others, the check runs in every module, lowering skips a broken module and each that reaches one
-(`Task.refused`), and the stages from the end of the check to the link that cover the program do not run, but for a lint's
+it is reported beside the others, the check runs in every module, the lower of a broken module and of each that reaches one
+(`Task.refused`) runs nothing, and the stages from the end of the check to the link that cover the program do not run, but for a lint's
 verdicts on discarded results. A task whose errors are all consequences (below), which are never shown, does not count as
 the earliest failure while another task found an error that is shown. The verify's passes that follow values, the range analysis and the
 ownership pass, run on every function of a module with no error that reaches no broken one, and on any other (an error in an
@@ -2671,11 +2671,20 @@ statement stands alone on them and its lowering may go; a pure call whose loweri
 in place of its binding, as maxon's repair (`unusedLocalFixOf`) does. An assignment names its local, as a `mutates` argument and a
 capture do, so a `var` that anything writes is read; an unread `var` is never named after its statement, and its repair is a `let`'s.
 
-Lowering requires a successful check of the module and every module it depends on. This rule applies to `lint`,
-`fix` and the language server as well as to builds. A failed declaration can invalidate a call in a body with no
-diagnostic of its own. The task graph therefore withholds the entire module from lowering and inlining
-(`Outcome.opens`). Checking continues through verification so the original errors are reported. Independent
-modules that passed their checks still contribute effect facts and discarded-result diagnostics.
+After a check fails, only a compile that judges discarded results can lower functions for their effects.
+Verification records errors in function bodies in `ast.Typing.unsoundBodies`. The check before lowering
+(`ir.hasSoundBody`) follows the types, calls and stored defaults a body needs. A plain call needs the callee's
+signature. An expansion or generic instance also needs the body. A refusal in any of these inputs excludes
+the caller from lowering. The effect of a function whose body did not pass the check remains unknown.
+The instance search (`ir.findSoundInstances`) runs separately for each eligible caller. If it discovers a
+refused implementation, the caller and the new instances the search found are left out. The original error
+of the check stands on its own.
+
+The judgement of a discarded result is local to its call. A function that cannot be lowered can still contain an
+independent call whose effect is known from its callee. The same walk checks that call and its arguments before
+the lint uses the callee's facts. It follows callees, the fields of records, interface conversions and service policy
+hooks. A pure call whose argument calls a function of unknown effect still needs its result used, but
+`lint --fix` cannot delete the statement because evaluating the argument might have an effect.
 
 The runtime's entries state their own effects: the `effects` column of `ir/runtime_entries.tsv` says whether a call is `pure`, writes only its
 first operand or the arrays it is given, aborts, or does anything else, and the `result` column says whether the value a call gives is fresh or

@@ -351,8 +351,9 @@ export function moduleVerify(mutates state ModuleState, p ast.Project, failedBef
 	if state.checker.lints then pruneDiscards(state.checker.typing, module: p.moduleAt(ast.modIndex(state.checker.modID)), t: state.unit.tree())
 end 'moduleVerify'
 
-// The language server needs the functions that the verify's errors since mark stand in and every other one whose body
-// the passes that follow values did not read (owned), since either can hide a use (lsp.incompleteModules).
+// noteUncleanBodies completes, in a lint (Checker.lints), ast.Typing.unsoundBodies, none of which a lint past a failure of the
+// check lowers (ir.hasSoundBody): the functions that the verify's errors since mark stand in, and every other one whose body
+// the passes that follow values did not read (owned).
 function noteUncleanBodies(mutates state ModuleState, p ast.Project, owned ast.FuncIDList, errs diag.ErrorList, mark Count)
 	if not state.checker.lints then return
 	if failedSince(errs, mark: mark) 'verified'
@@ -401,7 +402,7 @@ function noteUnsoundSites(mutates c Checker, p ast.Project, ms ast.ModuleState)
 				enumDecl(ed) then noteUnsoundType(c, p: p, ms: ms, ord: ord, decl: ed.id, closer: ed.closer, methods: ed.methods, at: at)
 				constDecl(_) then break
 				aliasDecl(_) then break
-				interfaceDecl(_) then break
+				interfaceDecl(_) then noteRefusedType(c, p: p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord))
 				extensionDecl(xd) then noteUnsoundExtension(c, p: p, ms: ms, xd: xd, at: at)
 			end 'k'
 		end 'errors'
@@ -418,7 +419,7 @@ function sitesIn(tree ast.Tree, sites ast.U32List, decl ast.Decl) returns ast.U3
 		extensionDecl(xd) gives sitesBetween(tree, sites: sites, from: xd.id, until: xd.closer)
 		constDecl(_) gives ast.U32List.create(0)
 		aliasDecl(_) gives ast.U32List.create(0)
-		interfaceDecl(_) gives ast.U32List.create(0)
+		interfaceDecl(iface) gives sitesBetween(tree, sites: sites, from: iface.id, until: iface.closer)
 	end 'k'
 end 'sitesIn'
 
@@ -455,7 +456,7 @@ end 'noteUnsoundType'
 // noteUnsoundExtension is noteUnsoundIn for an extension, which also notes the type it extends as refused where the error at
 // stands in its declarations, outside the bodies of its methods: such an error refuses what the extension adds to that type, a
 // conformance or a member, which code that sees the extension reads of the type. An error in a body refuses that method's
-// body alone (ast.Typing.unsoundBodies).
+// body alone, which no lowering reads (ast.Typing.unsoundBodies).
 function noteUnsoundExtension(mutates c Checker, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, at diag.U32)
 	_ = noteUnsoundIn(c, p: p, ms: ms, decl: xd.id, closer: xd.closer, methods: xd.methods, at: at)
 	if not holdsOffset(ms.tree(), from: xd.id, until: xd.closer, at: at) then return
@@ -481,7 +482,7 @@ function bodyHoldsOffset(tree ast.Tree, f ast.FuncDecl, at diag.U32) returns boo
 	return holdsOffset(tree, from: tree.listAt(f.body, index: 0) as ast.NodeID, until: f.closer, at: at)
 end 'bodyHoldsOffset'
 
-// noteRefusedType records an incomplete type for the language server (lsp.incompleteModules).
+// noteRefusedType adds the type declared at ref to ast.Typing.refusedTypes, so that no body that reaches it is lowered.
 function noteRefusedType(mutates c Checker, p ast.Project, ms ast.ModuleState, ref ast.DeclRef)
 	match consumes ast.declType(p, ms: ms, ref: ref) 'declared'
 		some(t) then c.typing.refusedTypes.insert(ast.originOf(ms.types, reads: p.types, t: t) as Count, value: true)
@@ -494,6 +495,14 @@ end 'noteRefusedType'
 function noteUnsoundAt(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, at diag.U32) returns bool
 	if not holdsOffset(ms.tree(), from: f.id, until: f.closer, at: at) then return false
 	noteUnsound(c, p: p, ms: ms, f: f)
+	// A caller reads the policy and the defaults it uses even when it needs no part of the body.
+	if bodyHoldsOffset(ms.tree(), f: f, at: at) then return true
+	var last = f.id
+	for param in f.params 'params'
+		if ms.tree().startOf(param.id) > at then break 'params'
+		last = param.defaultRef
+	end 'params'
+	if last != 0 and (last != f.id or f.policy != 0) then c.typing.unsoundValues.insert(last as Count, value: true)
 	return true
 end 'noteUnsoundAt'
 

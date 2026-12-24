@@ -231,7 +231,7 @@ function expectCodes(path String, errs diag.ErrorList, codes String)
 	table.assertEqStr(found.joined(separator: " "), expected: codes, label: "{path}: the codes of the errors")
 end 'expectCodes'
 
-// expectLintCodes holds the lint of a refused program to the errors of its check.
+// A lint includes findings from sound functions beside the errors of the check.
 function expectLintCodes(path String, codes String)
 	var process = TestProcess.start()
 	var options = process.options(checkoutHome())
@@ -268,6 +268,57 @@ test 'lint reports a refusal of a policy bound where its service names it'
 	expectLintCodes(made.path, codes: "E3017")
 	made.ended()
 end 'lint reports a refusal of a policy bound where its service names it'
+
+function lintFunction(name String, header String, body String) returns String
+	return fn(name, header: header, body: body, exported: false)
+end 'lintFunction'
+
+function writeLintProgram(root FilePath, declarations String, body String)
+	let entry = lintFunction("main", header: "() returns ExitCode", body: "{body}\treturn 0\n")
+	writeTestFile(root.join("main.maxon").path, text: "{declarations}\n{entry}")
+end 'writeLintProgram'
+
+let answerForLint = "function answer(n Count) returns Count\n\treturn n\nend 'answer'\n"
+
+test 'lint judges a sound function beside a refused conformance reached by a generic call, a record and an interface value'
+	var made = TestDirectory.make("lint", of: "conformance")
+	let types = "interface Shape\n\tfunction area() returns Count\nend 'Shape'\n\ntype Circle implements Shape\n\tvar radius as Count\n\n\tstatic function unit() returns Self\n\t\treturn Self\{radius: 1\}\n\tend 'unit'\nend 'Circle'\n\ntype Parcel\n\tvar item as Circle\nend 'Parcel'\n"
+	let measure = lintFunction("measure", header: "(s T) uses T returns Count where T implements Shape", body: "\treturn s.area()\n")
+	let announced = lintFunction("announced", header: "() returns Count", body: "\tprint(\"called\")\n\treturn 1\n")
+	let genericCall = lintFunction("byCall", header: "(s Circle) returns Count", body: "\tannounced()\n\tanswer(measure(s))\n\treturn measure(s)\n")
+	let record = lintFunction("byRecord", header: "(consumes p Parcel) returns Parcel", body: "\tannounced()\n\tanswer(p.item.radius)\n\treturn p\n")
+	let boxed = lintFunction("byInterface", header: "(consumes s Circle) returns Count", body: "\tannounced()\n\tanswer((s as Shape).area())\n\treturn 1\n")
+	let direct = lintFunction("direct", header: "() returns Count", body: "\treturn byCall(Circle.unit())\n")
+	let indirect = lintFunction("indirect", header: "() returns Count", body: "\treturn direct()\n")
+	writeLintProgram(made.root, declarations: "{types}\n{measure}\n{announced}\n{answerForLint}\n{genericCall}\n{record}\n{boxed}\n{direct}\n{indirect}", body: "\tdirect()\n\tanswer(1)\n\tindirect()\n")
+	expectOnlyCheckError(made.path, code: "E3016", line: 5, col: 6)
+	expectLintCodes(made.path, codes: "E3016 E3065 E3065 E3065 E3064")
+	made.ended()
+end 'lint judges a sound function beside a refused conformance reached by a generic call, a record and an interface value'
+
+test 'lint knows the signature of a call across modules whose effect it cannot know'
+	var made = TestDirectory.make("lint", of: "external")
+	let lib = made.root.join("lib")
+	makeTestDirectory(lib.path)
+	let outer = fn("outer", header: "(n Count = 1) returns Count", body: "\treturn missing(n)\n", exported: true)
+	writeTestFile(lib.join("lib.maxon").path, text: outer)
+	writeLintProgram(made.root, declarations: answerForLint, body: "\tlib.outer()\n\tanswer(lib.outer())\n")
+	expectLintCodes(made.path, codes: "E3004 E3064")
+	made.ended()
+end 'lint knows the signature of a call across modules whose effect it cannot know'
+
+test 'lint finds the generic in a shared default after refusing the first caller'
+	var made = TestDirectory.make("lint", of: "rollback")
+	let identity = lintFunction("identity", header: "(consumes x T) uses T returns T", body: "\treturn x\n")
+	let given = lintFunction("given", header: "(n Count = identity(1 as Count)) returns Count", body: "\treturn n\n")
+	let recursive = lintFunction("countDown", header: "(n Count, lazy message String)", body: "\tif n > 0 'more'\n\t\tprint(message)\n\t\tcountDown(n - 1, message: \"again\")\n\tend 'more'\n")
+	let first = lintFunction("first", header: "() returns Count", body: "\tlet value = given()\n\tcountDown(value, message: \"start\")\n\treturn value\n")
+	let second = lintFunction("second", header: "() returns Count", body: "\treturn given()\n")
+	let broken = lintFunction("broken", header: "()", body: "\tmissing()\n")
+	writeLintProgram(made.root, declarations: "{identity}\n{given}\n{recursive}\n{first}\n{second}\n{broken}", body: "\tfirst()\n\tsecond()\n")
+	expectLintCodes(made.path, codes: "E3004 E3064")
+	made.ended()
+end 'lint finds the generic in a shared default after refusing the first caller'
 
 function expectFirstErrorAt(path String, errs diag.ErrorList, code String, line Count, col Count)
 	let first = try errs.get(0) otherwise panic("{path}: expected {code}, got none")

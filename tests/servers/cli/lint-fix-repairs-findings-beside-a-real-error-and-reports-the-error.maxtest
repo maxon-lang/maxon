@@ -15,3 +15,15 @@ test 'lint --fix repairs a dropped result beside a call of an undefined function
 	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "Fixed 1 finding(s) in app/main.maxon\n", stderr: LintFixBesideErrorReport, left: repaired, what: "`maxon lint --fix app` of a program that drops an impure result and calls an undefined function in another file")
 	treeCase.discard()
 end 'lint --fix repairs a dropped result beside a call of an undefined function, leaves that file alone and reports the error'
+
+test 'lint --fix keeps a call through a wrapper of a refused body and removes an independent pure call'
+	let head = "function wrapper() returns ExitCode\n\treturn broken()\nend 'wrapper'\n\nfunction answer() returns ExitCode\n\treturn 0\nend 'answer'\n\nfunction main() returns ExitCode\n\twrapper()\n"
+	let tail = "\treturn answer()\nend 'main'\n"
+	let files = [harness.TreeFile.make("app/broken.maxon", content: LintFixBesideErrorBroken), harness.TreeFile.make("app/main.maxon", content: "{head}\tanswer()\n{tail}")]
+	let treeCase = harness.TreeCase.staged("cli-lint-fix-unknown-effect", files: files)
+	let finding = "error E3064: app/main.maxon:11:2: result of pure function 'answer' must be used\n"
+	treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: "{LintFixBesideErrorReport}{finding}", left: files, what: "only the independent call is known to be pure")
+	let repaired = [harness.TreeFile.make("app/broken.maxon", content: LintFixBesideErrorBroken), harness.TreeFile.make("app/main.maxon", content: "{head}{tail}")]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "Fixed 1 finding(s) in app/main.maxon\n", stderr: LintFixBesideErrorReport, left: repaired, what: "the call whose effect is unknown stays in the file")
+	treeCase.discard()
+end 'lint --fix keeps a call through a wrapper of a refused body and removes an independent pure call'
