@@ -1,0 +1,145 @@
+// A process that has ended has let go of the files and the locks it held: at the first `hasEnded()` that is true, and once `waitExit`
+// says so, a lock that the process held to its end is free and its output is at its end. The process is this program run again, which
+// opens many files and takes the lock after them, since a system closes the files of an exit one after another. It says no line feed
+// after its output, so that a look at the output hands the text out only where it finds the end. No step sleeps, and what the test
+// asks holds however long after the end it asks.
+// with: rendezvous
+// native-only: streams
+// unsupported-targets: wasm32-wasi
+//> hasEnded: every round found the lock free and the output at its end
+//> waitExit: every round found the lock free and the output at its end
+
+let HolderRole = "holds"
+
+let StepWithinMs = 10000
+
+let HeldFiles = 200
+
+let Rounds = 6
+
+let LineCapOfHeard = 64
+
+enum Told
+	hasEnded
+	waitExit
+end 'Told'
+
+typealias OpenFiles = Array with __ManagedFile
+
+type HeardOutput implements ChildLineSink
+	var said as String
+
+	static function none() returns Self
+		return Self{said: ""}
+	end 'none'
+
+	function heard(mutates self, stream StdioStream, text String)
+		self.said = "{self.said}[{stream.name}:{text}]"
+	end 'heard'
+
+	function broken(mutates self, stream StdioStream, reason String)
+		panic("a read of the holder's {stream.name} broke: {reason}")
+	end 'broken'
+
+	function held(mutates self, stream StdioStream)
+		panic("a process other than the holder held its {stream.name}")
+	end 'held'
+end 'HeardOutput'
+
+function ownPath() returns FilePath
+	return try Process.executablePath() otherwise panic("this program's path is unknown")
+end 'ownPath'
+
+// hold is the holder, which ends the process with all it holds once the test lets it go.
+function hold(path FilePath, port String) returns ExitCode
+	let own = ownPath()
+	var files = OpenFiles.create(0)
+	for _ in 0 upto HeldFiles 'files'
+		files.push(try __ManagedFile.openRead(own.path.addressableBytes()) otherwise panic("a file of the holder does not open"))
+	end 'files'
+	let lock = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise panic("the holder cannot take the lock")
+	print("last")
+	heldByTest(port, line: "holds")
+	Process.exit(0)
+end 'hold'
+
+function lockIsFree(path FilePath) returns bool
+	let attempt = try FileLock.tryAcquire(path, kind: FileLockKind.exclusive) otherwise panic("the lock cannot be tried")
+	match consumes attempt 'attempt'
+		acquired(lock) then try lock.release() otherwise panic("the lock cannot be released")
+		heldByAnother then return false
+	end 'attempt'
+	return true
+end 'lockIsFree'
+
+// heardOf is what two looks give: the first takes what the holder wrote, and the second finds the end where it is there.
+function heardOf(mutates pump __ReadyPump) returns String
+	var output = HeardOutput.none()
+	pump.look()
+	pump.look()
+	while pump.handOut(output) 'lines'
+		continue 'lines'
+	end 'lines'
+	return output.said.clone()
+end 'heardOf'
+
+// lookForEnd looks until hasEnded is true, each look at once after the last, so that the first that is true is as near to the end as a
+// program can ask.
+function lookForEnd(holder ProcessHandle)
+	while not (try holder.hasEnded() otherwise panic("the holder cannot be asked")) 'runs'
+		continue 'runs'
+	end 'runs'
+end 'lookForEnd'
+
+function awaitEnd(holder ProcessHandle, told Told)
+	match told 'told'
+		hasEnded then lookForEnd(holder)
+		waitExit then _ = try holder.waitExit() otherwise panic("the holder cannot be waited for")
+	end 'told'
+end 'awaitEnd'
+
+// roundOf is what was wrong at the end of one holder, empty where nothing was.
+function roundOf(path FilePath, told Told) returns String
+	var rendezvous = Rendezvous.open(StepWithinMs)
+	var child = try StreamingSubprocess.spawn(Executable.path(ownPath()), arguments: [HolderRole.clone(), path.path.clone(), rendezvous.port()]) otherwise (e) 'unstarted'
+		panic("the holder did not start: {e.displayReason()}")
+	end 'unstarted'
+	var pump = try __ReadyPump.of(child, lineCap: LineCapOfHeard) otherwise panic("the holder's output cannot be taken")
+	let member = rendezvous.met("the holder with all it holds")
+	let holder = member.process()
+	member.letGo()
+	awaitEnd(holder, told: told)
+	let free = lockIsFree(path)
+	let heard = heardOf(pump)
+	holder.close()
+	_ = try child.wait() otherwise panic("the holder cannot be reaped")
+	child.release()
+	rendezvous.close()
+	var wrong = ""
+	if not free then wrong = "{wrong} its lock was held;"
+	if heard != "[stdout:last]" then wrong = "{wrong} its output gave \"{heard}\";"
+	return wrong
+end 'roundOf'
+
+function allRounds(path FilePath, told Told)
+	var wrong = ""
+	for round in 0 upto Rounds 'rounds'
+		let found = roundOf(path, told: told)
+		if not found.isEmpty() then wrong = "{wrong} round {round}:{found}"
+	end 'rounds'
+	if wrong.isEmpty() then wrong = " every round found the lock free and the output at its end"
+	print("{told.name}:{wrong}\n")
+end 'allRounds'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 3 'holder'
+		return hold(try FilePath.from(args.get(2)) otherwise panic("the lock's path is none"), port: args.get(3))
+	end 'holder'
+	let area = try Directory.createTemporary("maxon-ended-holds-nothing-*") otherwise panic("the directory of the lock cannot be made")
+	let path = area.join("held.lock")
+	allRounds(path, told: Told.hasEnded)
+	allRounds(path, told: Told.waitExit)
+	if Directory.removeTree(area, waitForBusy: Directory.afterRunWait).count() > 0 then panic("the directory of the lock cannot be deleted")
+	return 0
+end 'main'

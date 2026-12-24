@@ -196,7 +196,8 @@ end 'segmentName'
 let besideMark = ".tmp-"
 
 /// What a process's file beside its target holds: the new bytes of a whole write, which a rename puts at the target (`written`),
-/// or the file that was at the target, moved aside for that rename (`aside`).
+/// or the file that was at the target, moved aside for that rename (`aside`). An `aside` file is empty where its writer ended
+/// after claiming the name and before the move.
 public enum BesideRole
 	written
 	aside
@@ -212,10 +213,18 @@ end 'roleWord'
 /// Who removes the files beside a target that processes which have ended left: the owner of the target's directory
 /// (`byDirectoryOwner`), as a cache's trim does with `endedBesideFiles`, so that a write there lists nothing; or the writer
 /// (`byWriter`), where no owner sweeps, as in a user's directory or an install: `besideOf` lists the target's directory first.
+/// Neither removes an `aside` while no file is at its target, as it may hold the only copy of what was there; once a write has
+/// put a file at the target, the next sweep removes it.
 public enum BesideSweep
 	byDirectoryOwner
 	byWriter
 end 'BesideSweep'
+
+// modeProbeSuffix ends the name of the permission probe of a written file (Beside.modeProbe).
+let modeProbeSuffix = ".mode"
+
+// besideAttempts is how many names a write beside a target tries before it reports them all taken.
+let besideAttempts = 10000 as Count
 
 /// The names of this process's files beside one target, which `besideOf` alone makes.
 public type Beside
@@ -228,15 +237,25 @@ public type Beside
 
 	/// This process's file of `role` beside the target.
 	public function path(role BesideRole) returns filepath.FilePath
-		let name = "{head}{ownerSeparator}{roleWord(role)}{ownerSeparator}{stamp}"
-		return try filepath.FilePath.from(name) otherwise panic("pidspace: {name}, a file beside a target, is not a path")
+		return besideFile("{head}{ownerSeparator}{roleWord(role)}{ownerSeparator}{stamp}")
 	end 'path'
+
+	// The empty file a replacement makes beside its written file to read the mode of a new file. Its name starts with the
+	// written file's, so the judge of names reads the same owner from it.
+	function modeProbe() returns filepath.FilePath
+		return besideFile("{self.path(BesideRole.written).path}{modeProbeSuffix}")
+	end 'modeProbe'
 end 'Beside'
+
+function besideFile(name String) returns filepath.FilePath
+	return try filepath.FilePath.from(name) otherwise panic("pidspace: {name}, a file beside a target, is not a path")
+end 'besideFile'
 
 /// The one door to the files of this process beside `target`: `<target>.tmp-<space>-<pid>-<role>-<nanoseconds>`. The clock's
 /// nanoseconds tell apart the writes of one process that start in other ticks of the clock. Where `sweep` is `byWriter`, it first
-/// removes the files of the target that processes of this pid space which have ended left beside it: one listing of the target's
-/// directory, filtered by the target's name. A file the sweep cannot remove stays for the next write's sweep.
+/// removes the files of the target that processes of this pid space which have ended left beside it, all but an `aside` while no
+/// file is at the target (`BesideSweep`): one listing of the target's directory, filtered by the target's name. A file the sweep
+/// cannot remove stays for the next write's sweep.
 public function besideOf(target filepath.FilePath, sweep BesideSweep) returns Beside
 	match sweep 'sweep'
 		byWriter then sweepBeside(target)
@@ -245,7 +264,14 @@ public function besideOf(target filepath.FilePath, sweep BesideSweep) returns Be
 	return besideNamed(target, space: PidSpace.own(), pid: Process.id(), stamp: "{Clock.nowNanos():020}")
 end 'besideOf'
 
-// besideNamed is the names beside target of the process of space whose id is pid, of one write by stamp.
+// besideAttempt is the names of the try numbered attempt at one write beside target. Only the first asks for the caller's
+// sweep: a taken name is another write's, and a new stamp is all the next try needs.
+function besideAttempt(target filepath.FilePath, sweep BesideSweep, attempt Count) returns Beside
+	return besideOf(target, sweep: sweep if attempt == 0 else BesideSweep.byDirectoryOwner)
+end 'besideAttempt'
+
+// besideNamed is the names beside target of the process of space whose id is pid, of one write by stamp. Each name adds a
+// suffix to the target's text, which keeps even a drive-relative name beside its target.
 function besideNamed(target filepath.FilePath, space PidSpace, pid Pid, consumes stamp String) returns Beside
 	return Beside.make("{target.path}{space.entryNameOf(besideMark, pid: pid)}", stamp: stamp)
 end 'besideNamed'
@@ -253,16 +279,41 @@ end 'besideNamed'
 function sweepBeside(target filepath.FilePath)
 	let directory = try target.parent() otherwise Directory.currentPath()
 	var unremoved = StringArray.create(0)
-	sweptEnded(directory, prefix: "{target.filename()}{besideMark}", removal: removedAtOnce, problems: unremoved)
+	sweptEnded(directory, prefix: "{target.filename()}{besideMark}", removal: removedUnlessOnlyCopy, problems: unremoved)
 end 'sweepBeside'
 
-/// The paths among `paths`, in their order, of files beside a target (`besideOf`) whose process, of this pid space, has ended:
-/// what the owner of a directory whose writes say `byDirectoryOwner` removes.
+function removedUnlessOnlyCopy(left filepath.FilePath) returns filepath.FilePathArray
+	if mayBeOnlyCopy(left) then return filepath.FilePathArray.create(0)
+	return Directory.removeTree(left)
+end 'removedUnlessOnlyCopy'
+
+// Whether `left`, a file beside a target, may hold the only copy of what was there: an `aside` while no file is at the target,
+// as a writer that ended between its move aside and its rename in leaves. No sweep removes it. Nor is it put back, since it may
+// be the empty claim of a move that never came.
+function mayBeOnlyCopy(left filepath.FilePath) returns bool
+	var head as String
+	match consumes besidePrefixOf(left.path) 'head'
+		some(found) then head = found
+		none then panic("pidspace: {left.path} is no file beside a target")
+	end 'head'
+	let tagged = try left.path.cutPrefix(head) otherwise panic("pidspace: {left.path} does not start with its own head {head}")
+	let parts = tagged.split(ownerSeparator)
+	if parts.count() < 3 then return false
+	if parts.get(2) != roleWord(BesideRole.aside) then return false
+	let target = try head.cutSuffix(besideMark) otherwise panic("pidspace: {head} does not end with {besideMark}")
+	return not holdsFile(besideFile(target.clone()))
+end 'mayBeOnlyCopy'
+
+/// The paths among `paths`, in their order, of files beside a target (`besideOf`) whose process, of this pid space, has ended,
+/// all but an `aside` while no file is at its target (`BesideSweep`): what the owner of a directory whose writes say
+/// `byDirectoryOwner` removes.
 public function endedBesideFiles(paths StringArray) returns StringArray
 	let space = PidSpace.own()
 	var ended = StringArray.create(0)
 	for path in paths 'paths'
-		if besideOwnerEnded(space, name: filepath.FilePath.init(path).filename()) then ended.push(path.clone())
+		let left = filepath.FilePath.init(path)
+		if not besideOwnerEnded(space, name: left.filename()) then continue 'paths'
+		if not mayBeOnlyCopy(left) then ended.push(path.clone())
 	end 'paths'
 	return ended
 end 'endedBesideFiles'

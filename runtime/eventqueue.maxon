@@ -62,10 +62,6 @@ let eventBreakKey = 1 as Count
 // noEntry is eventRegister's result for a handle that the event queue refuses.
 let noEntry = 0 as Count
 
-// exitGone is eventExitNew's result where the host says, as the entry is made, that the process has ended or has begun to end, which
-// no event is reported for: there is no entry. No entry's address is 1.
-let exitGone = 1 as Count
-
 // The modes of a wait, each the offset of its state word.
 let eventRead = entryReadStateOffset
 
@@ -245,33 +241,23 @@ function eventProcessFree(entry Count)
 end 'eventProcessFree'
 
 // eventExitNew gives the entry for one wait for the exit of an open process, whose eventWait in the mode eventRead ends with
-// eventReady when the process may have ended (the caller asks the host, as a wake of any entry says nothing of its process, and asks
-// eventExitSeen for what a host may know before it says so), noEntry where the host cannot tell the event queue of a process's exit,
-// or exitGone where the host refuses to watch a process that has begun to end (macOS). The process is named as the host holds it for
-// this: its handle on Windows, its pidfd on Linux (which the entry duplicates), its pid on macOS, which the caller has asked the host
-// about after the entry was made, so that a pid that was taken by another process meanwhile is seen. eventExitFree gives the entry
-// back, once no wait on it is in progress.
-function eventExitNew(process Count) returns Count
-	#if os(Windows) or os(Linux) or os(macOS)
+// eventReady when the process may have ended (the caller asks the host, as a wake of any entry says nothing of its process), or
+// noEntry where the host cannot tell the event queue of a process's exit. The process is named as the host holds it for
+// this: its handle on Windows, its pidfd on Linux (which the entry duplicates), its pid on macOS, which the caller asks the host
+// about after the entry was made, so that a pid that was taken by another process meanwhile is seen. identity is what else makes the
+// process the same one, as an open record keeps it (openIdentityOffset): the unique id on macOS, and nothing (0) where a handle names
+// it. eventExitFree gives the entry back, once no wait on it is in progress.
+function eventExitNew(process Count, identity Count) returns Count
+	#if os(Windows) or os(Linux)
 		return exitWatchNew(schedulerOf(__Raw.threadContext()), process: process)
+	#endif
+	#if os(macOS)
+		return exitWatchNew(schedulerOf(__Raw.threadContext()), process: process, unique: identity)
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
 	#endif
 end 'eventExitNew'
-
-// eventExitSeen is whether the entry of an exit has taken the event of the exit itself, which a host may report before the process
-// can be asked about: macOS's kqueue says the process has begun its exit (it can run no more code) before the process is a zombie
-// that the system answers for. A host that reports the end only when the process is asked about (Linux's pidfd, Windows' handle)
-// has nothing to say here. Seeing it ends the entry's exit for good, so it is asked until it says so.
-function eventExitSeen(entry Count) returns bool
-	#if os(Windows) or os(Linux) or os(macOS)
-		return exitWatchSeen(entry)
-	#endif
-	#if os(Wasi)
-		runtimeFatal(noSchedulerReason)
-	#endif
-end 'eventExitSeen'
 
 // eventKick gives the wait that is parked on an entry's mode eventRead an event from a thread that is not the host's, so that it
 // wakes and asks again, or keeps the event for its next wait, as the take of a host's event does (eventQueuedInto).
@@ -1656,9 +1642,4 @@ end 'tookBreak'
 	function exitWatchFree(entry Count)
 		eventRelease(entry)
 	end 'exitWatchFree'
-
-	// exitWatchSeen has nothing to say: the packet completes only once the process's handle is signalled, which the caller asks.
-	function exitWatchSeen(entry Count) returns bool
-		return false
-	end 'exitWatchSeen'
 #endif

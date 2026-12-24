@@ -21,11 +21,11 @@ and `CONIN$` (or `CON`) are the console, written and read as UTF-8 as standard o
 | `File.writeText(path FilePath, content String, mode FilePermission = .normal)` | — | `FileWriteError` | Create or truncate, then write. |
 | `File.createText(path FilePath, content String)` | — | `FileWriteError` | Create a file that must not exist yet, then write. An existing file is `alreadyExists` and is left as it was. A failed write deletes the new file and throws the write's error; when that delete fails too, it throws `partialFileLeft`. |
 | `File.writeBinary(path FilePath, content ArrayView with Byte, mode FilePermission = .normal)` | — | `FileWriteError` | Create or truncate, then write. A `ByteArray` is given as a whole view, and a slice of one writes just that slice. |
-| `File.replace(path FilePath, content ArrayView with Byte, guarantee FileGuarantee)` | — | `FileReplaceError` | Create a missing file or replace an existing file in one rename. Choose [atomic or durable replacement](#fileguarantee). |
+| `File.replace(path FilePath, content ArrayView with Byte, guarantee FileGuarantee, sweep BesideSweep)` | — | `FileReplaceError` | Create a missing file or replace an existing file in one rename. Choose [atomic or durable replacement](#fileguarantee), and say [who removes](#besidesweep) the files that ended writers left beside it. |
 | `File.exists(path FilePath)` | `bool` | — | True when a file exists at `path`. |
 | `File.delete(path FilePath)` | — | `FileAccessError` | Delete a file. On Windows an executable that a process runs, or ran a moment ago, is `busy`: Windows releases an ended process's image a moment after the process's end, with no signal of it, so `Directory.removeTree(path, waitForBusy:)` removes one that has just run. |
 | `File.rename(from FilePath, to FilePath)` | — | `FileRenameError` | Move a file, replacing any existing destination in one step, so a reader of `to` never sees a partly written file. |
-| `File.renameNew(from FilePath, to FilePath)` | — | `FileRenameError` | Move a file to a destination that must not exist. An existing `to` is `alreadyExists` and is left as it was; the check and the move are one step, so of several processes renaming onto one path exactly one succeeds. |
+| `File.renameNew(from FilePath, to FilePath)` | — | `FileRenameError` | Move a file to a destination that must not exist. An existing `to` is `alreadyExists` and is left as it was. The check for a taken name is the system's own, so of several processes renaming onto one path exactly one succeeds. Where the file system has no exclusive rename, the move is a link and an unlink, so a file that another program puts at `from` in between is removed. |
 | `File.info(path FilePath)` | `FileInfo` | `FileAccessError` | Size, timestamps and attributes, from one OS call. |
 | `File.mode(path FilePath)` | `FileMode` | `FileAccessError` | The kind (a `FileKind`) and the permission bits (`FilePermissions`) of the file, of what a symbolic link names, as Go's `os.Stat` reads them. |
 | `File.linkMode(path FilePath)` | `FileMode` | `FileAccessError` | The same, of a symbolic link itself, as Go's `os.Lstat` reads them. |
@@ -125,8 +125,9 @@ no such file
 ### FileGuarantee
 
 `File.replace` creates a missing file or replaces an existing one. Pass a byte array or a slice, or use
-`text.toByteArray()` for UTF-8 text. The call requires a guarantee. `File.writeText` and `File.writeBinary`
-truncate the destination in place and can expose a partial write.
+`text.toByteArray()` for UTF-8 text. The call requires a guarantee and a [`BesideSweep`](#besidesweep), neither
+with a default. `File.writeText` and `File.writeBinary` truncate the destination in place and can expose a partial
+write.
 
 ```maxon
 enum FileGuarantee
@@ -151,12 +152,20 @@ list. Windows uses the directory's inherited permissions and can refuse replacem
 a file held open without delete sharing. On Unix, directory permissions can allow replacement of a read-only file.
 The compiler reports `E3104` for `File.replace` on `wasm32-wasi`.
 
-The temporary name appends `.tmp-<pid>-<clock>-<attempt>` to the path. Creation is exclusive and retries
-collisions up to 10,000 attempts. The name must fit the file system's limits. On Unix the temporary file is
-private while written (mode 0600 subject to the umask). Before the rename it takes the old file's read, write
-and execute bits, with set-user-ID, set-group-ID and sticky bits cleared. For a missing target or a symbolic link,
-an empty, exclusively created sibling with the extra suffix `.mode` supplies the ordinary creation mode
-(0666 subject to the umask) and is removed. This leaves the process's umask unchanged.
+The temporary file is the `written` file beside the target that [`besideOf`](#pid-space) names,
+`<path>.tmp-<space>-<pid>-new-<nanoseconds>`. Creation is exclusive, and a name that is taken is followed by one
+of a later reading of the clock, up to 10,000 names. The name must fit the file system's limits. On Unix the
+temporary file is private while written (mode 0600 subject to the umask). Before the rename it takes the old
+file's read, write and execute bits, with set-user-ID, set-group-ID and sticky bits cleared. For a missing target
+or a symbolic link, an empty, exclusively created sibling, the temporary name with `.mode` appended, supplies the
+ordinary creation mode (0666 subject to the umask) and is removed. This leaves the process's umask unchanged.
+
+A writer that is killed or panics inside the call leaves its temporary file, and can leave the `.mode` sibling.
+With `BesideSweep.byWriter` a call first lists the target's directory once and removes the files beside `path`
+whose process, of this pid space, has ended. With `BesideSweep.byDirectoryOwner` it lists nothing, and the owner
+of the directory removes what `endedBesideFiles` returns. Files of a running process, of another pid space or
+beside another target stay, and so does an `aside` while no file is at `path` ([`BesideSweep`](#besidesweep)). A directory that cannot be listed, or a file that cannot be removed, does not fail
+the call.
 
 ### FileReplaceError
 
@@ -171,8 +180,9 @@ and `FileFailure.failed` for `publishedUnsynced`.
 
 The call closes and removes its own temporary files on failure. If removal fails,
 `unwritten(FileWriteError.partialFileLeft)` reports the leftover. Cancellation before a green thread starts
-prevents the write. A write already underway can finish, including the rename and cleanup. A panic or crash
-can leave a temporary file for manual removal once the writer has stopped.
+prevents the write. A write already underway can finish, including the rename and cleanup. A panic, a crash or a
+killed process can leave temporary files beside the target, which the [`sweep`](#besidesweep) of a later call
+removes or the directory's owner does.
 
 ### FileFailure
 
@@ -2431,13 +2441,13 @@ either.
 | `ownerState(name String, prefix String)` | `OwnerState` | — | What this process knows of the process that made `name`, an entry of `prefix` with or without a tail: `unjudged` for an entry of another space, or one named otherwise, which `ownerHasEnded` does not tell apart from one whose process runs. |
 | `sweepEndedEntries(parent FilePath, mutates problems StringArray, removal EndedRemoval = ...)` | — | — | Removes, with `removal`, every entry of `parent`, under whatever prefix, that names a process of this pid space which has ended, and adds a sentence to `problems` for each it could not remove and where `parent` cannot be listed. It is for a parent that ended processes of its own, in a directory none of whose entries is to outlive the process it names. |
 | `segmentName(serial SegmentSerial)` | `String` | — | The name of this process's shared-memory segment of `serial`, `md<space>-<pid>-<serial>`, at most 31 bytes, for `SharedSegment.publish`. |
-| `besideOf(target FilePath, sweep BesideSweep)` | `Beside` | — | This process's files beside `target`, `<target>.tmp-<space>-<pid>-<role>-<nanoseconds>`. With `BesideSweep.byWriter` it first lists the target's directory once and removes the files beside `target` that ended processes of this space left. |
-| `endedBesideFiles(paths StringArray)` | `StringArray` | — | The paths among `paths`, in their order, of files beside a target whose process, of this pid space, has ended: what the owner of a directory whose writers say `BesideSweep.byDirectoryOwner` removes. |
+| `besideOf(target FilePath, sweep BesideSweep)` | `Beside` | — | This process's files beside `target`, `<target>.tmp-<space>-<pid>-<role>-<nanoseconds>`. With `BesideSweep.byWriter` it first lists the target's directory once and removes the files beside `target` that ended processes of this space left, all but an `aside` while no file is at `target` ([`BesideSweep`](#besidesweep)). |
+| `endedBesideFiles(paths StringArray)` | `StringArray` | — | The paths among `paths`, in their order, of files beside a target whose process, of this pid space, has ended, all but an `aside` while no file is at its target ([`BesideSweep`](#besidesweep)): what the owner of a directory whose writers say `BesideSweep.byDirectoryOwner` removes. |
 | `namesBesideFile(path String)` | `bool` | — | Whether `path` names a file beside a target, made by `besideOf` in a process of any pid space. |
-| `replaceWhole(path FilePath, bytes ByteArray, mode FilePermission, sweep BesideSweep)` | — | `ReplaceError` | Write `bytes` to a new file beside `path` and rename it over `path`. If the system refuses the rename, as Windows can for a running executable, the old file may move aside first. Readers can find `path` absent during that move. If restoring the old file fails, `stranded` names it. Use `File.replace` for atomic visibility. |
+| `replaceWhole(path FilePath, bytes ByteArray, mode FilePermission, sweep BesideSweep)` | — | `ReplaceError` | Write `bytes` to a new file beside `path` and rename it over `path`. If the system refuses the rename, as Windows can for a running executable, the old file may move aside first. Readers can find `path` absent during that move. If restoring the old file fails, `stranded` names it. A name beside `path` that is taken, for the new file or for the old one, is followed by another, up to 10,000 names. Use `File.replace` for atomic visibility. |
 | `copyWhole(from FilePath, to FilePath, mode FilePermission, sweep BesideSweep)` | — | `CopyError` | Read `from` and replace `to` with its bytes as `replaceWhole` does. |
 | `writeNewFile(path FilePath, bytes ByteArray, mode FilePermission)` | — | `ReplaceError` | Create `path` exclusively and write `bytes`. An existing path stays intact. A failed write removes the new file or reports `unwritten(FileWriteError.partialFileLeft)` if cleanup fails. |
-| `renameInto(from FilePath, to FilePath, aside FilePath, keepsEarlier bool, pausing BusyPauser = sleepsFor)` | `Displaced` | `ReplaceError` | Rename the new file at `from` to `to`. With `keepsEarlier` a file at `to` is first renamed to `aside`, so the caller can put it back; otherwise the new file is renamed over it, and only where the system refuses that is the file at `to` moved to `aside` first. A refused rename after a move aside attempts to restore the file and reports `stranded` if that fails. A directory at `to` is never moved. A rename that the system refuses as `busy`, a file that another program holds for a moment, is asked again as `renameWhileBusy` asks, each pause passed by `pausing`: only that one call, so a file moved aside is never moved twice and the step that was refused is the one reported. Any other refusal, a running executable at `to` included, is reported at once. |
+| `renameInto(from FilePath, to FilePath, aside FilePath, keepsEarlier bool, pausing BusyPauser = sleepsFor)` | `Displaced` | `ReplaceError` | Rename the new file at `from` to `to`. With `keepsEarlier` a file at `to` is first renamed to `aside`, so the caller can put it back; otherwise the new file is renamed over it, and only where the system refuses that is the file at `to` moved to `aside` first. A move aside overwrites nothing: it first claims `aside` by an exclusive create, and a file already there is `unmovedAside(alreadyExists)`. A refused rename after a move aside restores the file, and never over a file that another writer has put at `to` since; where the restore fails or meets such a file, it reports `stranded`. A file system with neither an exclusive rename nor hard links has only a plain rename for the restore, which may replace such a file. Where the file at `to` has gone by the time it would be moved aside, as another writer's move aside takes it, the rename in is tried once more, and its refusal is the answer. A directory at `to` is never moved. A rename that the system refuses as `busy`, a file that another program holds for a moment, is asked again as `renameWhileBusy` asks, each pause passed by `pausing`: only that one call, so a file moved aside is never moved twice and the step that was refused is the one reported. Any other refusal, a running executable at `to` included, is reported at once. |
 
 | Type | Definition |
 |------|------------|
@@ -2493,7 +2503,7 @@ end 'BesideRole'
 ```
 
 `written`: the new bytes of a whole write, which a rename puts at the target. `aside`: the file that was at the target, moved
-aside for that rename.
+aside for that rename. An `aside` file is empty where its writer ended after claiming the name and before the move.
 
 ### BesideSweep
 
@@ -2504,9 +2514,13 @@ enum BesideSweep
 end 'BesideSweep'
 ```
 
-Who removes the files beside a target that ended processes left. `byDirectoryOwner`: the owner of the target's directory, with
-`endedBesideFiles`, so a write there lists nothing. `byWriter`: the write itself, where no owner sweeps, as in a user's
-directory.
+Who removes the files beside a target that ended processes left, which `besideOf`, `File.replace`, `replaceWhole` and
+`copyWhole` are told. `byDirectoryOwner`: the owner of the target's directory, with `endedBesideFiles`, so a write there lists
+nothing. `byWriter`: the write itself, where no owner sweeps, as in a user's directory.
+
+Neither removes an `aside` while no file is at its target. Such a file may hold the only copy of what was there, left by a writer
+that ended between its move aside and its rename in; it is not put back either, since it may be the empty claim of a move that
+never came. Once a write has put a file at the target, the next sweep removes it.
 
 ### ReplaceError
 
@@ -2522,7 +2536,7 @@ end 'ReplaceError'
 
 `unwritten`: the write of the new file was refused. `unrenamed`: its rename into place was refused. `directoryThere`: a
 directory is at the path, which the system reports as a denied access. `unmovedAside`: the move aside of the file there was
-refused. `stranded`: the rename into place was refused after the file there was moved to `aside`, and it could not be moved back.
+refused. `stranded`: the rename into place was refused after the file there was moved to `aside`, and it could not be moved back; no sweep removes it while no file is at the path ([`BesideSweep`](#besidesweep)).
 
 ### CopyError
 

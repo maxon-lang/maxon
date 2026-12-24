@@ -1400,7 +1400,8 @@
   `// native-only: hostProcesses`.
 - **`__Builtins.processWait` and `processExitStatus` are this compiler's, additions beyond the old compiler, which cannot wait for a process that is
   not its own child (the floor of the library's `ProcessHandle.waitExit`).** `processWait(handle, ms)` parks the calling green thread on
-  the event queue until the open process has ended, with no thread blocked and no poll or timer (`eventExitNew`; "The event queue"),
+  the event queue until the open process has ended, with no thread blocked and, but where the host has no more to tell of the end
+  (below), no poll or timer (`eventExitNew`; "The event queue"),
   and answers `0` (it has ended, which a process that had already ended answers at once, without parking, and which stays true), `1`
   (`ms` milliseconds, 0 for none, passed first: a deadline gives up the wait and ends nothing), `2` (the word was closed meanwhile),
   `3` (the coroutine was cancelled), `4` (the process still runs and the host has no way to be told of its end: a Linux whose kernel
@@ -1422,27 +1423,23 @@
   before each park, as it does first of all:
   Windows by the process handle's signal (`WaitForSingleObject` of 0), Linux by a `ppoll` of 0 on the pidfd (`POLLIN` once the
   process has ended, a zombie included), macOS by the unique id of the open and the zombie state of `PROC_PIDTBSDINFO`; macOS also
-  needs the pid's filter to bind to the process that was opened, which the question after the filter is added decides. On macOS
-  "ended" is the process's having begun its exit, not its being a zombie: xnu posts `NOTE_EXIT` (`proc_knote`) from `proc_exit`
-  (`bsd/kern/kern_exit.c`), which the last thread of the process to terminate runs (`thread_terminate_self` in `osfmk/kern/thread.c`,
-  once `task->active_thread_count` is 0), after every thread has been terminated and before `p_stat` is set to `SZOMB`, the state that
-  `proc_pidinfo` answers for, so no code of the process runs once the event is there, and an `atexit` handler has run in user space
-  before the exit began. That order is read in the source of xnu's main branch (apple-oss-distributions/xnu), not in the source of a
-  given macOS release, and it is seen on a Mac: a `proc_bsdinfo` read right after the event gave a running state in a few of
-  thousands of runs. The kqueue reports the event once, which is the
-  edge the event queue's kqueue reports once; a wake that finds the zombie not there yet would park for ever, so a wait also asks
-  its own kqueue for the exit event (`eventExitSeen`), and a process whose exit filter the kqueue refuses (`ESRCH`: gone or exiting)
-  is ended at once (`exitGone`). The first wait to see an end marks the record (and the other open records of the same process,
+  needs the pid's filter to bind to the process that was opened, which the question after the filter is added decides. On macOS a
+  process has ended once it is a zombie or its unique id is gone, and not when its exit begins: `proc_exit` sets
+  `PROC_FLAG_INEXIT`, from when on a kqueue refuses a new exit filter (`ESRCH`), then closes the files and with them gives up the
+  locks, then posts `NOTE_EXIT`, and leaves the zombie last, so that only the zombie, and the event right before it, say that the
+  process holds nothing any more. That order was measured on a Mac. The event and the refusal are a wake to look again: an entry
+  whose filter is refused is given with its event kept, and a wait that has looked and found the exit begun and not done, whose one
+  event may be used up, parks for a slice (`parkBound`), 1 ms doubling to 100 ms, as Go's `wait4` waits on after the kqueue has told
+  it of an exit. So an exit that is stuck, such as one whose terminal holds output that nothing reads, is waited for. On Linux a wait
+  for a process that a tracer holds parks for slices too, from 10 ms, since the pidfd tells of no end before the tracer has collected
+  it. The first wait to see an end marks the record (and the other open records of the same process,
   those opened after too) and wakes the waits that are parked on it, and every reader of a marked record, the details and so
-  `hasEnded` as the waits, answers ended while the system still shows the process mid-exit: none says it runs after another has
-  said it ended. A `StreamingSubprocess`'s `pollExit` and `pollTermination` read the reaping wait of the subprocess rows, not the
-  mark: on macOS, where `NOTE_EXIT` comes before `waitpid` can take the child, they can answer `running` for a moment after a wait
-  of the open process said it ended, so a program that needs the two to agree calls `wait()` first. A mark lives with
-  its records: an open of the process after every marked record was closed asks the system alone, whose short
-  info (`PROC_PIDT_SHORTBSDINFO`) says the process has ended once it is a zombie or its exit has begun (`PROC_FLAG_INEXIT`), so the
-  details and `hasEnded` of that open agree with a wait, as the sampler's refusal of a process it cannot attach to
-  (`task_for_pid` fails for a process whose exit has begun) says that the process ended and not that its host refuses it;
-  what the end of a tree waits for is the zombie (`hostEnded`), since only then are the process's children another's. The wait is an
+  `hasEnded` as the waits, answers ended. A `StreamingSubprocess`'s `pollExit` and `pollTermination` read the reaping wait of the
+  subprocess rows, which can take a child from the moment it is a zombie; only a child that a tracer holds can have ended for a wait
+  and still be `running` for them, until its tracer has collected it. The details of a process whose exit is under way on macOS say so
+  by a bit of their own (`processDetailExiting`, from `PROC_PIDT_SHORTBSDINFO`), since it has no figures left to read: `details`
+  answers `ended` for each of them while `hasEnded` is false, and the sampler, which `task_for_pid` refuses such a process, says that
+  the process ended and not that its host refuses it. The wait is an
   event wait, so a program that waits only for a process is not quiet and meets no deadlock. `processExitStatus(handle)` is the exit
   code of an ended process where the host gives it for any process, which is Windows' `GetExitCodeProcess` alone; on Linux and macOS it is
   `-1` for every open process, this program's own children included, since the system gives a child's status to the wait that reaps
@@ -1462,7 +1459,7 @@
   event queue or the scheduler. **A notify has a green thread of the runtime**, parked on that entry through the same
   `waitOnEntry` that a wait uses (`notifyMain`, the helper that `startHelper` makes for a run's reads), where a timer or a socket has
   none, and that is why: a posted record armed in an entry's state word has no way to be asked again, and a wake says only that the process
-  may have ended (macOS reports the exit before the process is a zombie that the host answers for), which the event queue lets a wait
+  may have ended (macOS reports an exit that is not done), which the event queue lets a wait
   settle by asking the host and a record could not. The helper asks the host before every park and after every wake, so a wake never
   posts the end of a process that runs, on any host. The helper
   counts among the live green threads and its parked wait among the event waiters, which an armed timer's count does as well: a
@@ -1679,7 +1676,7 @@
   `entryBlockMake` keeps in the scheduler's record, with the gate and tail of the service an armed record posts to and, for an
   entry that waits for a process to end, what a look that waits for nothing finds of the process (`dumpWatched`: on Windows the
   handle its wait packet is tied to and the exit time `GetProcessTimes` gives; on Linux a zero-timeout `ppoll` of its pidfd or its
-  reaper's relay; on macOS `proc_pidinfo` of a child's pid or a `poll` of an open process's kqueue; the entry of a wait for a
+  reaper's relay; on macOS `proc_pidinfo` of the process's pid, its state and its unique id; the entry of a wait for a
   Linux run's tree is of a kind of its own, and says whether the relay holds a word of the reaper), and the calls of
   every green thread that has not finished, each that waits with how long since it parked (`greenParkedAtOffset`, Go's
   `g.waitsince`, which Go's traceback prints as minutes; here nanoseconds, from the scheduler's clock that the monitor writes each
@@ -2483,8 +2480,9 @@
   interpreter, which keeps one raw level for the machine's process (nice 0 on Linux and macOS, the normal class on Windows)
   and rules as an unprivileged process is ruled: a level is clamped to the host's range (Linux -20 to 19, macOS -20 to 20) and
   one below the process's own is refused as `notPermitted`, and on Windows each class `SetPriorityClass` takes is taken, realtime as
-  the high class, and any other value is `refused`. A program that asks `Process.namespace` or `Process.endDescendants` is
-  `// native-only: hostProcesses` and halts there, which the seed cannot ask of its own process, or which would end the interpreter's descendants.
+  the high class, and any other value is `refused`. `Process.namespace` names the machine's one pid space
+  `maxon-interpreted`. A program that asks `Process.endDescendants` is `// native-only: hostProcesses` and halts there, since it
+  would end the interpreter's descendants.
 - `Process.hostname()` is this compiler's, an addition beyond the old compiler, which has no function for the machine's name: it gives the
   name as Go's `os.Hostname` finds it, and throws `HostnameError.unavailable` where the host gives none (see "The OS" in SUBSET.md). The
   interpreter gives `maxon-interpreted` on every host.

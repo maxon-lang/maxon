@@ -1,0 +1,31 @@
+// A replacement that ends between its write and its rename leaves its staged file, which is a file beside its target like
+// every other: the owner of the directory finds it, and the next writer of the target removes it. The debugger holds the
+// writer at the rename and ends it there.
+
+let KilledReplacementCaseName = "cli-a-replacement-killed-before-its-rename"
+
+let ReplacementCheckerCaseName = "cli-a-replacement-killed-before-its-rename-checker"
+
+let ReplacementTargetName = "target"
+
+let KilledWriterProgram = "function main() returns ExitCode\n\ttry File.replace(FilePath.init(\"target\"), content: \"new\".toByteArray(), guarantee: FileGuarantee.atomic, sweep: BesideSweep.byWriter) otherwise panic(\"cannot replace\")\n\treturn 0\nend 'main'\n"
+
+let ReplacementCheckerProgram = "function entries() returns StringArray\n\tvar paths = StringArray.create(0)\n\tfor entry in try Directory.list(FilePath.init(\".\")) otherwise panic(\"cannot list\") 'listed'\n\t\tpaths.push(entry.path.clone())\n\tend 'listed'\n\treturn paths\nend 'entries'\n\nfunction main() returns ExitCode\n\tlet target = FilePath.init(\"target\")\n\tlet left = entries()\n\tlet old = try File.readText(target) otherwise panic(\"no target\")\n\tprint(\"\{left.count()\} files, \{endedBesideFiles(left).count()\} of an ended writer, target \{old\}\\n\")\n\ttry File.replace(target, content: \"after\".toByteArray(), guarantee: FileGuarantee.atomic, sweep: BesideSweep.byWriter) otherwise panic(\"cannot replace\")\n\tlet after = try File.readText(target) otherwise panic(\"no target\")\n\tprint(\"\{entries().count()\} files, target \{after\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let ReplacementChecked = "2 files, 1 of an ended writer, target old\n1 files, target after\n"
+
+test 'a replacement killed before its rename leaves one file beside the target, which the next writer removes'
+	if not (try harness.sessionsRun()) then return
+	let writer = harness.debuggeeIn(KilledReplacementCaseName, source: KilledWriterProgram)
+	let caseDir = harness.testScratchDir().join(KilledReplacementCaseName)
+	let work = harness.stagingDir("{caseDir.join("work").path}")
+	harness.writeStagedFile(work.join(ReplacementTargetName), content: "old")
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=break NativeReplacement.publish;run", "--cwd={work.path}", writer.path.clone()], staged: caseDir)
+	try Expect.equal(session.exitCode(), expected: 0, message: "the session over the writer ended with {session.exitCode()}: {session.stdout}{session.stderr}")
+	try Expect.isTrue(session.stdout.contains("\"reason\":\"breakpoint\""), message: "the writer did not stop before its rename: {session.stdout}")
+	let checker = harness.debuggeeIn(ReplacementCheckerCaseName, source: ReplacementCheckerProgram)
+	let checked = harness.spawnIn(Executable.path(checker.clone()), arguments: StringArray.create(0), staged: work, what: "the checker of the killed replacement")
+	try Expect.equal(checked.stdout, expected: ReplacementChecked, message: "after the killed replacement, the next writer saw: {checked.stdout}{checked.stderr}")
+	harness.discardStagedDir(caseDir)
+	harness.discardStagedDir(harness.testScratchDir().join(ReplacementCheckerCaseName))
+end 'a replacement killed before its rename leaves one file beside the target, which the next writer removes'

@@ -276,12 +276,64 @@ test 'a whole write outside a cache removes the files that ended processes of it
 	_ = Directory.removeTree(dir)
 end 'a whole write outside a cache removes the files that ended processes of its space left beside its target, and a write in a cache leaves them to the trim'
 
+// refusalThrough is the refusal of a whole write of target through writing, which must be refused.
+function refusalThrough(mutates writing T, target filepath.FilePath, sweep BesideSweep) uses T returns ReplaceError where T implements NewFileWrite
+	try replaceWholeWith(writing, path: target.clone(), bytes: "new".toByteArray(), mode: FilePermission.normal, sweep: sweep) otherwise (e) 'refused'
+		return e
+	end 'refused'
+	panic("a write that must be refused replaced {target.path}")
+end 'refusalThrough'
+
+// RefusedWrite refuses every write of a new file, as a full disk does.
+type RefusedWrite implements NewFileWrite
+	static function make() returns RefusedWrite
+		return RefusedWrite{}
+	end 'make'
+
+	function writeNew(mutates self, path filepath.FilePath, bytes ByteArray, mode FilePermission) throws ReplaceError
+		throw ReplaceError.unwritten(FileWriteError.failed)
+	end 'writeNew'
+end 'RefusedWrite'
+
+test 'an aside that an ended process left is kept by the writer\'s sweep while nothing is at its target'
+	let dir = scratchOf("onlycopy")
+	let target = dir.join("output")
+	let aside = plantedBeside(target, space: PidSpace.own(), pid: endedPid, role: BesideRole.aside)
+	var writing = RefusedWrite.make()
+	let refusal = refusalThrough(writing, target: target, sweep: BesideSweep.byWriter)
+	expectStays(aside, what: "the only copy of the file that was at the target, whose write was refused ({refusal})")
+	expectGone(target, what: "a target that no write made")
+	// The write that puts a file at the target sweeps before it does, and the next one after.
+	replaced(target.clone(), text: "new", mode: FilePermission.normal)
+	expectStays(aside, what: "swept while nothing was at its target")
+	replaced(target.clone(), text: "newer", mode: FilePermission.normal)
+	expectGone(aside, what: "left by an ended process beside a target that is there")
+	_ = Directory.removeTree(dir)
+end 'an aside that an ended process left is kept by the writer\'s sweep while nothing is at its target'
+
+test 'an aside that an ended process left is not the directory owner\'s to remove while no file is at its target'
+	let dir = scratchOf("onlycopyowned")
+	let target = dir.join("output")
+	let aside = plantedBeside(target, space: PidSpace.own(), pid: endedPid, role: BesideRole.aside).path.clone()
+	var paths = StringArray.create(0)
+	paths.push(aside.clone())
+	if endedBesideFiles(paths).count() != 0 then panic("{aside}, the only copy of the file that was at its target, is the trim's")
+	try Directory.createAll(target.clone()) otherwise panic("{target.path} cannot be made")
+	if endedBesideFiles(paths).count() != 0 then panic("{aside} is the trim's while a directory is at its target")
+	_ = Directory.removeTree(target.clone())
+	written(target.clone(), text: "new", mode: FilePermission.normal)
+	if endedBesideFiles(paths).count() != 1 then panic("{aside}, whose target is there, is not the trim's")
+	_ = Directory.removeTree(dir)
+end 'an aside that an ended process left is not the directory owner\'s to remove while no file is at its target'
+
 test 'the files beside a target that the trim of a cache removes are those whose process of this space has ended'
 	var child = sleeperChild()
 	let childPid = try child.processId() otherwise panic("the sleeper has no process id")
 	let space = PidSpace.own()
 	let other = PidSpace.of(hostSystemWord(), namespace: foreignNamespace)
-	let entry = try filepath.FilePath.from("modules{besideMark}a.entry") otherwise panic("the entry is not a path")
+	let dir = scratchOf("trimnames")
+	let entry = dir.join("modules{besideMark}a.entry")
+	written(entry.clone(), text: "entry", mode: FilePermission.normal)
 	let ended = besideNamed(entry, space: space, pid: endedPid, stamp: "{1:020}").path(BesideRole.written).path.clone()
 	let endedAside = besideNamed(entry, space: space, pid: endedPid, stamp: "{2:020}").path(BesideRole.aside).path.clone()
 	let own = besideOf(entry, sweep: BesideSweep.byDirectoryOwner).path(BesideRole.written).path.clone()
@@ -302,6 +354,7 @@ test 'the files beside a target that the trim of a cache removes are those whose
 	for path in [entry.path.clone(), unmade.clone()] 'notBeside'
 		if namesBesideFile(path) then panic("{path}, which no process made beside a target, is known as one")
 	end 'notBeside'
+	_ = Directory.removeTree(dir)
 end 'the files beside a target that the trim of a cache removes are those whose process of this space has ended'
 
 function expectOwnerExecutes(mode file.FileMode, bits file.PermissionBits)
@@ -347,6 +400,39 @@ test 'a file replaced whole holds the new bytes, made with the mode given, and n
 	expectOnlyEntry(dir, name: "output")
 	_ = Directory.removeTree(dir)
 end 'a file replaced whole holds the new bytes, made with the mode given, and nothing is left beside it'
+
+// TakenOnce finds the first name it is asked to make taken, and makes the next.
+type TakenOnce implements NewFileWrite
+	var refused as filepath.FilePath
+	var made as filepath.FilePath
+
+	static function make() returns TakenOnce
+		return Self{refused: filepath.FilePath.empty(), made: filepath.FilePath.empty()}
+	end 'make'
+
+	function writeNew(mutates self, path filepath.FilePath, bytes ByteArray, mode FilePermission) throws ReplaceError
+		if refused.path.isEmpty() 'taken'
+			refused = path.clone()
+			throw ReplaceError.unwritten(FileWriteError.alreadyExists)
+		end 'taken'
+		made = path.clone()
+		try writeNewFile(path, bytes: bytes, mode: mode)
+	end 'writeNew'
+end 'TakenOnce'
+
+test 'a whole write whose new name is taken takes another name'
+	let dir = scratchOf("taken")
+	let target = dir.join("output")
+	written(target.clone(), text: "old", mode: FilePermission.normal)
+	var writing = TakenOnce.make()
+	try replaceWholeWith(writing, path: target.clone(), bytes: "new".toByteArray(), mode: FilePermission.normal, sweep: BesideSweep.byWriter) otherwise (e) 'refused'
+		panic("a taken name failed the write of {target.path}: {e}")
+	end 'refused'
+	if writing.made.path == writing.refused.path then panic("the taken name {writing.refused.path} is tried again")
+	expectFileText(target, expected: "new")
+	expectOnlyEntry(dir, name: "output")
+	_ = Directory.removeTree(dir)
+end 'a whole write whose new name is taken takes another name'
 
 test 'a file copied whole holds the bytes of its source at its target, and a source that cannot be read leaves the target as it was'
 	let dir = scratchOf("copy")
@@ -445,6 +531,167 @@ test 'a refused rename after the earlier file was kept aside puts the earlier fi
 	if File.exists(aside) then panic("the earlier file was left aside")
 	_ = Directory.removeTree(dir)
 end 'a refused rename after the earlier file was kept aside puts the earlier file back'
+
+// A file at the aside name is another writer's, which neither move aside of renameInto touches.
+test 'a move aside never overwrites the file at its aside name, whether the earlier file is kept or renamed over'
+	let dir = scratchOf("takenaside")
+	let target = dir.join("output")
+	let aside = dir.join("aside")
+	written(target.clone(), text: "old", mode: FilePermission.normal)
+	written(aside.clone(), text: "another's", mode: FilePermission.normal)
+	for keepsEarlier in [true, false] 'ways'
+		if let displaced = try renameInto(dir.join("missing"), to: target.clone(), aside: aside.clone(), keepsEarlier: keepsEarlier) 'renamed'
+			panic("a missing file was renamed in: {displaced}")
+		end 'renamed' else (e) 'refused'
+			expectStays(aside, what: "another writer's file at the aside name")
+			expectFileText(aside, expected: "another's")
+			let taken = match e 'why'
+				unmovedAside(refusal) gives refusal == FileRenameError.alreadyExists
+				unwritten or
+				unrenamed or
+				directoryThere or
+				stranded gives false
+			end 'why'
+			if not taken then panic("the taken aside name was refused as {e}")
+		end 'refused'
+		expectFileText(target, expected: "old")
+	end 'ways'
+	_ = Directory.removeTree(dir)
+end 'a move aside never overwrites the file at its aside name, whether the earlier file is kept or renamed over'
+
+// TakenAside finds the aside name of its first write taken, and writes no new file, so that every rename in is refused.
+type TakenAside implements NewFileWrite
+	var planted as filepath.FilePath
+	var next as filepath.FilePath
+
+	static function make() returns TakenAside
+		return Self{planted: filepath.FilePath.empty(), next: filepath.FilePath.empty()}
+	end 'make'
+
+	function writeNew(mutates self, path filepath.FilePath, bytes ByteArray, mode FilePermission) throws ReplaceError
+		if planted.path.isEmpty() 'first'
+			planted = filepath.FilePath.init(path.path.replace("-new-", with: "-aside-"))
+			written(planted.clone(), text: "another's", mode: FilePermission.normal)
+			return
+		end 'first'
+		next = path.clone()
+	end 'writeNew'
+end 'TakenAside'
+
+test 'a whole write whose aside name is taken takes other names, and a refused rename in under them puts the old file back'
+	let dir = scratchOf("takenagain")
+	let target = dir.join("output")
+	written(target.clone(), text: "old", mode: FilePermission.normal)
+	var writing = TakenAside.make()
+	let refusal = refusalThrough(writing, target: target, sweep: BesideSweep.byDirectoryOwner)
+	expectStays(writing.planted, what: "another writer's file at the first aside name")
+	expectFileText(writing.planted, expected: "another's")
+	match refusal 'why'
+		unrenamed then break
+		unwritten or
+		directoryThere or
+		unmovedAside or
+		stranded then panic("the rename in under the other names was refused as {refusal}")
+	end 'why'
+	if writing.next.path.isEmpty() then panic("no other name was taken")
+	expectFileText(target, expected: "old")
+	let entries = try Directory.list(dir.clone()) otherwise panic("{dir.path} cannot be listed")
+	if entries.count() != 2 then panic("{dir.path} holds {entries.count()} entries, not the target and the planted file")
+	_ = Directory.removeTree(dir)
+end 'a whole write whose aside name is taken takes other names, and a refused rename in under them puts the old file back'
+
+// SecondWriter moves the target of renameInto to `taken`, as another writer's move aside does, before this writer's rename over
+// it or, with `beforeAside`, before its move aside. Both renames are refused, as the system refuses them then.
+type SecondWriter implements TargetRename
+	var target as filepath.FilePath
+	var taken as filepath.FilePath
+	var beforeAside as bool
+
+	static function make(target filepath.FilePath, taken filepath.FilePath, beforeAside bool) returns SecondWriter
+		return Self{target: target.clone(), taken: taken.clone(), beforeAside: beforeAside}
+	end 'make'
+
+	function rename(mutates self, from filepath.FilePath, to filepath.FilePath, pausing directory.BusyPauser) throws FileRenameError
+		let movesAside = from.path == target.path
+		if movesAside == beforeAside 'comes'
+			try File.rename(target.clone(), to: taken.clone()) otherwise panic("{target.path} cannot be moved to {taken.path}")
+		end 'comes'
+		throw FileRenameError.notFound if movesAside else FileRenameError.accessDenied
+	end 'rename'
+end 'SecondWriter'
+
+typealias Flags = Array with bool
+
+test 'a target that another writer moves away after the rename over it is refused is renamed in once more'
+	let dir = scratchOf("secondwriter")
+	let target = dir.join("output")
+	let fresh = dir.join("new")
+	let aside = dir.join("aside")
+	// Each way of the other writer's step: before the refused rename over the target, between it and this writer's move aside, and
+	// before the move aside of a call that keeps the earlier file.
+	for way in 0 upto 3 'ways'
+		let keepsEarlier = way == 2
+		let beforeAside = way != 0
+		written(target.clone(), text: "old", mode: FilePermission.normal)
+		written(fresh.clone(), text: "new", mode: FilePermission.normal)
+		var renaming = SecondWriter.make(target, taken: dir.join("taken"), beforeAside: beforeAside)
+		let displaced = try renameIntoWith(renaming, from: fresh.clone(), to: target.clone(), aside: aside.clone(), keepsEarlier: keepsEarlier, pausing: directory.sleepsFor) otherwise (e) 'refused'
+			panic("the rename into a target that another writer moved away, way {way}, was refused: {e}")
+		end 'refused'
+		match displaced 'displaced'
+			nothingThere then break
+			renamedOver or
+			movedAside then panic("a target that another writer moved away was displaced as {displaced}")
+		end 'displaced'
+		expectFileText(target, expected: "new")
+		expectFileText(dir.join("taken"), expected: "old")
+		expectGone(aside, what: "the claim of a move that found nothing")
+	end 'ways'
+	_ = Directory.removeTree(dir)
+end 'a target that another writer moves away after the rename over it is refused is renamed in once more'
+
+test 'the answer to a rename tried once more is that rename\'s own refusal'
+	let dir = scratchOf("secondrefusal")
+	let target = dir.join("output")
+	written(target.clone(), text: "old", mode: FilePermission.normal)
+	var renaming = SecondWriter.make(target, taken: dir.join("taken"), beforeAside: false)
+	if let displaced = try renameIntoWith(renaming, from: dir.join("missing"), to: target.clone(), aside: dir.join("aside"), keepsEarlier: false, pausing: directory.sleepsFor) 'renamed'
+		panic("a missing file was renamed in: {displaced}")
+	end 'renamed' else (e) 'refused'
+		let ownRefusal = match e 'why'
+			unrenamed(refusal) gives refusal == FileRenameError.notFound
+			unwritten or
+			directoryThere or
+			unmovedAside or
+			stranded gives false
+		end 'why'
+		if not ownRefusal then panic("the rename tried once more was answered as {e}")
+	end 'refused'
+	_ = Directory.removeTree(dir)
+end 'the answer to a rename tried once more is that rename\'s own refusal'
+
+// Between a move aside and the rename in, another writer may put its file at the target.
+test 'a move back leaves the file another writer has put at the target, and strands the old one'
+	let dir = scratchOf("moveback")
+	let target = dir.join("output")
+	let aside = dir.join("aside")
+	written(aside.clone(), text: "old", mode: FilePermission.normal)
+	written(target.clone(), text: "another's", mode: FilePermission.normal)
+	if let displaced = try renamedAfter(dir.join("missing"), to: target.clone(), displaced: Displaced.movedAside(aside.clone()), pausing: directory.sleepsFor) 'renamed'
+		panic("a missing file was renamed in: {displaced}")
+	end 'renamed' else (e) 'refused'
+		expectFileText(target, expected: "another's")
+		match e 'why'
+			stranded then break
+			unwritten or
+			unrenamed or
+			directoryThere or
+			unmovedAside then panic("the refused move back was reported as {e}")
+		end 'why'
+	end 'refused'
+	expectFileText(aside, expected: "old")
+	_ = Directory.removeTree(dir)
+end 'a move back leaves the file another writer has put at the target, and strands the old one'
 
 #if os(Windows)
 	// heldFileName is the file of the debuggee that no other process may delete or rename while it is open.

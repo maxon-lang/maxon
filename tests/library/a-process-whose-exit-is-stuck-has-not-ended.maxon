@@ -1,0 +1,197 @@
+// A process whose exit has begun and cannot finish has not ended: `hasEnded()` is false, a `waitExit` with a deadline gives up at it,
+// a kill is taken as a running process's is, and no `notifyExit` posts, whether it was armed before the exit began or after; once the
+// exit can finish, each is told of the end. SIGQUIT's dump says of the entry of a watch on it that it is exiting. The dumper is this
+// program run once more, which pins its main to the main thread, which SIGQUIT comes to, arms the watch and sends itself `quit`; it
+// then sleeps past its run's deadline, so that only its dump ends it.
+// The exit is held open by a terminal: a process whose terminal holds output stays in its exit until the terminal's other end has
+// read it. The process is this program run again, the holder, on the terminal that `script` makes for it, and `script` stands stopped
+// while the holder writes to the terminal and exits. The system closes the files of an exit in the order of their numbers and the
+// terminal is the holder's last, so the lock that the holder holds is this program's once the exit has begun, and tells it so.
+// A test that ends early ends `script` with its run's tree, and the hangup of the terminal then ends the holder.
+// with: rendezvous
+// with: looks
+// with: signals
+// native-only: streams
+// deadline-ms: 60000
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> its exit has begun: hasEnded false, a wait gives up at its deadline true, a kill is taken true
+//> posted before its exit can finish: 0, a watch cancelled by then dropped its message: true
+//> a dump ends its program with 2: true, and says that the process is exiting: true
+//> its exit has finished: the wait without a deadline ended true, hasEnded true, a wait after it ended true
+//> each of the two watches that were left has posted: true
+
+let HolderRole = "holds"
+
+let DumperRole = "dumps"
+
+let DumperRunDeadlineMs = 30000 as WaitDeadlineMs
+
+let IdleMs = 60000 as Milliseconds
+
+let DumpExitCode = 2
+
+let ExitingWatched = ", process exiting"
+
+let StepWithinMs = 10000
+
+let StuckWaitMs = 50 as WaitDeadlineMs
+
+// The number that keeps the terminal, past every file that the holder opens.
+let OnTerminal = "exec 200>&1 </dev/null 2>/dev/null; exec \"$0\" \"$@\""
+
+let OutputLeft = "output that the terminal holds until script reads it"
+
+let WatchesLeft = 2
+
+// Watcher ends once each watch that was left has told it.
+service Watcher drains
+	var told as Count
+
+	static function create() returns Self
+		return Self{told: 0}
+	end 'create'
+
+	export function ended(mutates self)
+		self.told = try self.told + 1 otherwise panic("more ends are told than a word counts")
+		if self.told == WatchesLeft then self.handle.requestStop()
+	end 'ended'
+
+	export function count() returns Count
+		return self.told
+	end 'count'
+end 'Watcher'
+
+function told(watcher Watcher.handle) returns Count
+	return await (try watcher.count() otherwise panic("a send to a service that runs"))
+end 'told'
+
+function pathOf(text String) returns FilePath
+	return try FilePath.from(text) otherwise panic("{text} is no path")
+end 'pathOf'
+
+// hold is the holder, which exits with output left in its terminal once the test lets it go.
+function hold(path FilePath, port String) returns ExitCode
+	let lock = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise panic("the holder cannot take the lock")
+	heldByTest(port, line: "holds")
+	print(OutputLeft)
+	Process.exit(0)
+end 'hold'
+
+function hasEnded(holder ProcessHandle) returns bool
+	return try holder.hasEnded() otherwise panic("the holder cannot be asked")
+end 'hasEnded'
+
+function endedBy(holder ProcessHandle, deadline WaitDeadline) returns bool
+	let found = try holder.waitExit(deadline) otherwise (e) 'unwaited'
+		panic("the holder cannot be waited for: {e}")
+	end 'unwaited'
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'endedBy'
+
+// endsAtLast waits with no deadline on a handle of its own.
+function endsAtLast(identity ProcessIdentity) returns bool
+	let holder = try identity.open() otherwise panic("the holder does not open")
+	let ended = endedBy(holder, deadline: WaitDeadline.none)
+	holder.close()
+	return ended
+end 'endsAtLast'
+
+function kills(holder ProcessHandle) returns bool
+	try holder.kill() otherwise (e) 'refused'
+		if e == ProcessError.notFound then return false
+		panic("the kill of the holder failed: {e}")
+	end 'refused'
+	return true
+end 'kills'
+
+function watching(holder ProcessHandle, consumes message PostedMessage) returns ExitWatch
+	return try holder.notifyExit(message) otherwise panic("the holder cannot be watched")
+end 'watching'
+
+// dumps is the dumper, whose dump ends it.
+function dumps(identity String) returns ExitCode
+	if not Scheduler.pinToMachine() then panic("no machine to pin to")
+	let named = try ProcessIdentity.fromString(identity) otherwise panic("{identity} is no identity")
+	let holder = try named.open() otherwise panic("the holder does not open")
+	let watcher = spawn Watcher.create()
+	let watch = watching(holder, message: watcher.post(Watcher.Message.ended))
+	if not signalSelf(Signal.quit) then panic("the dumper could not send itself quit")
+	sleep(IdleMs)
+	_ = watch.cancel()
+	panic("the dumper outlived its dump")
+end 'dumps'
+
+function dumped(holder ProcessHandle)
+	let me = try Process.executablePath() otherwise panic("this program's path is unknown")
+	let result = try MxSubprocess.run(Executable.path(me), arguments: [DumperRole.clone(), holder.identity().toString()], deadline: DumperRunDeadlineMs) otherwise (e) 'unrun'
+		panic("the run of the dumper failed within {DumperRunDeadlineMs} ms: {e}")
+	end 'unrun'
+	print("a dump ends its program with 2: {result.exitCode() == DumpExitCode}, and says that the process is exiting: {result.stderr.contains(ExitingWatched)}\n")
+end 'dumped'
+
+function signalled(terminal StreamingSubprocess, signal Signal)
+	try terminal.signal(signal) otherwise (e) 'refused'
+		panic("script was not signalled: {e}")
+	end 'refused'
+end 'signalled'
+
+function scriptOf(path FilePath, port String) returns StreamingSubprocess
+	let me = try Process.executablePath() otherwise panic("this program's path is unknown")
+	let arguments = ["-q".clone(), "/dev/null".clone(), "/bin/bash".clone(), "-c".clone(), OnTerminal.clone(), me.path.clone(), HolderRole.clone(), path.path.clone(), port.clone()]
+	return try StreamingSubprocess.spawn(Executable.path(pathOf("/usr/bin/script")), arguments: arguments) otherwise (e) 'unstarted'
+		panic("script did not start: {e.displayReason()}")
+	end 'unstarted'
+end 'scriptOf'
+
+function stopped(terminal StreamingSubprocess)
+	signalled(terminal, signal: Signal.stop)
+	let pid = try terminal.processId() otherwise panic("script has no id")
+	if not lookUntil(UnsignalledState.stoppedNotOurs(pid), withinMs: StepWithinMs) then panic("script did not stop within {StepWithinMs} ms")
+end 'stopped'
+
+function holderStuck(path FilePath)
+	var rendezvous = Rendezvous.open(StepWithinMs)
+	var terminal = scriptOf(path, port: rendezvous.port())
+	let member = rendezvous.met("the holder with the lock")
+	let holder = member.process()
+	stopped(terminal)
+	let watcher = spawn Watcher.create()
+	let bothTold = watcher.stopped()
+	let early = watching(holder, message: watcher.post(Watcher.Message.ended))
+	member.letGo()
+	let lock = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise panic("the lock of the holder cannot be taken")
+	try lock.release() otherwise panic("the lock cannot be released")
+	let late = watching(holder, message: watcher.post(Watcher.Message.ended))
+	let cancelled = watching(holder, message: watcher.post(Watcher.Message.ended))
+	let atLast = async endsAtLast(holder.identity())
+	Scheduler.yield()
+	print("its exit has begun: hasEnded {hasEnded(holder)}, a wait gives up at its deadline {not endedBy(holder, deadline: WaitDeadline.within(StuckWaitMs))}, a kill is taken {kills(holder)}\n")
+	let dropped = cancelled.cancel()
+	print("posted before its exit can finish: {told(watcher.handle)}, a watch cancelled by then dropped its message: {dropped}\n")
+	dumped(holder)
+	signalled(terminal, signal: Signal.resume)
+	let waited = await atLast
+	print("its exit has finished: the wait without a deadline ended {waited}, hasEnded {hasEnded(holder)}, a wait after it ended {endedBy(holder, deadline: WaitDeadline.none)}\n")
+	await bothTold
+	watcher.stop()
+	let earlyDropped = early.cancel()
+	let lateDropped = late.cancel()
+	print("each of the two watches that were left has posted: {not earlyDropped and not lateDropped}\n")
+	holder.close()
+	_ = try terminal.wait() otherwise panic("script cannot be waited for")
+	terminal.release()
+	rendezvous.close()
+end 'holderStuck'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 and args.get(1) == DumperRole then return dumps(args.get(2))
+	if args.count() > 3 then return hold(pathOf(args.get(2)), port: args.get(3))
+	let area = try Directory.createTemporary("maxon-stuck-exit-*") otherwise panic("the directory of the lock cannot be made")
+	holderStuck(area.join("held.lock"))
+	if Directory.removeTree(area, waitForBusy: Directory.afterRunWait).count() > 0 then panic("the directory of the lock cannot be deleted")
+	return 0
+end 'main'

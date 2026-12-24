@@ -1727,7 +1727,8 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   The last three files of `system/` have graduated as well, and each has every name of the old compiler's file that this compiler can have,
   or has it built in. `file/File.maxon` has maxon's `FileSource` (whose `close` is a destructor that throws), `openForWriting`,
   `FileFailure`, the failure mappers and `File`'s `openRead` and `createText`. `File.replace` publishes a complete file with
-  one rename, with `FileGuarantee` and `FileReplaceError` in `file/Replace.maxon`. The five errors, `FileInfo`, `FileSize`,
+  one rename: it, `FileGuarantee` and `FileReplaceError` are in `pidspace/Replace.maxon`, which extends `File`, since its
+  temporary file is one that `pidspace` names. The five errors, `FileInfo`, `FileSize`,
   `Timestamp`, `ByteArray`, `FilePermission` and `File`'s `readText`, `readBinary`, `writeText`, `writeBinary`, `exists`,
   `delete`, `rename`, `renameNew` and `info` are the compiler's, so the file is an extension of each (the errors' `failure()`,
   `FileInfo.create`, which takes a `FileCreatedTime`). `filepath/FilePath.maxon` declares `FilePath`, the record of a path's
@@ -3160,13 +3161,16 @@ process; with the cache off, or with an option that observes what a cached modul
 `File.replace` and `FileGuarantee.atomic`. The compiler's build records and cache files use `replaceWhole` in
 `stdlib/system/pidspace`. Benchrun's scripts and the gate's compiler copies use its `copyWhole`. These helpers
 can move the old file aside when a direct rename fails, leaving the target briefly absent. If the rename and the
-attempt to restore the old file both fail, `stranded` reports the old file's location.
-The helpers name their new and displaced files with `besideOf`:
+attempt to restore the old file both fail, `stranded` reports the old file's location; a restore also fails where another writer
+has put a file at the target meanwhile, which stays, except that a file system with neither an exclusive rename nor hard links
+has only a plain rename for the restore. A move aside claims its name by an exclusive create, so it overwrites nothing.
+`File.replace` and these helpers name their new and displaced files with `besideOf`:
 `<target>.tmp-<space>-<pid>-<role>-<nanoseconds>`, the pid space's grammar below with the target's name and `.tmp-` as its prefix.
+A new name that is taken, for the new file or for the one moved aside, is followed by one of a later stamp, with no second sweep.
 The writer says who removes those that processes which have ended left (`BesideSweep`): in the cache root the trim does, so a
 write of the cache lists nothing; elsewhere the write itself lists the target's directory once, before it writes, and removes the
 files of the target's prefix whose process, of its pid space, has ended. A file of a process that runs, this one or another, is
-never removed. A build's outputs (the executable, the debug-info sidecar and the symbol map) are one set,
+never removed, nor, by either, an `aside` while no file is at its target, which may hold the only copy of what was there. A build's outputs (the executable, the debug-info sidecar and the symbol map) are one set,
 `ast.Delivery`, which `linkUnits` makes once from the options and the output, which the build record digests, and which one door
 places (`ast.deliver`): it writes the set into the process's entry of `.staging-<hex>/` beside the output and renames each file in, the
 executable last, putting back what it placed where a later file is refused (`E6002`; CLI_REFERENCE.md, "How a build places its
@@ -6537,7 +6541,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
 |--------|---------------------------------------------------------------|
 | `streams` | the streaming subprocess rows of the raw surface (`spawnStreaming`, the reads of a live child's output, the writes to its input, `waitExit`): the order in which a live child's bytes meet the parent's comes from host timing that no seed reproduces, and the interpreter runs a child whole while its parent waits |
 | `manages` | the rows that manage a child that has not been collected (`releaseHandle`, `endTree` and `launcherRoute` of a live child), the flags of a spawn that ask the system to manage the child, a child left uncollected, and the dump grace of a child that is cut: the interpreter runs a child to its end where it starts, so there is no live process to hold, release or end |
-| `hostProcesses` | the rows that act on a process of the host and not of the machine: an open of another id (`rt.os.processOpen`), a process's details, wait, exit status, exit notification, the end of its tree, its console break, its namespace, the listing of the host's processes, the end of a process's descendants, and a signal sent to another process (`rt.os.processSignalOpen`): the machine holds the program and the children it started, and no other process exists to ask |
+| `hostProcesses` | the rows that act on a process of the host and not of the machine: an open of another id (`rt.os.processOpen`), a process's details, wait, exit status, exit notification, the end of its tree, its console break, the listing of the host's processes, the end of a process's descendants, and a signal sent to another process (`rt.os.processSignalOpen`): the machine holds the program and the children it started, and no other process exists to ask |
 | `crossProcessWait` | a child's wait that only another process could end (an accept, a read or a send whose other socket another process holds, a datagram socket's read from any sender, a lock that only a handle of another process keeps out): the child runs whole while its parent waits, so nothing answers it, and what would answer it is an interleaving of two processes, which comes from host timing |
 | `foreignProgram` | the start of a program the machine does not hold: the machine holds one program, its own executable at `bin`, and no program of the host runs in it |
 | `depth` | a child nested deeper than the nesting limit (16 levels): a tree's steps are one budget, and the limit keeps a program that starts itself from running without end |
@@ -6591,7 +6595,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   Linux the library's own resolver runs as it does natively, its reads of `/etc/hosts` and `/etc/resolv.conf` reading the
   machine's own (above), its probe of an address (a datagram socket connected to it) answered on the loopback, and a query to
   a name server outside the loopback stopping the run. An address outside the loopback stops the run as an operation it has
-  no model of does. The machine's name (`Process.hostname()`) is `maxon-interpreted` on every host, and the calendar is the
+  no model of does. The machine's name (`Process.hostname()`) and that of its one pid space (`Process.namespace()`) are
+  `maxon-interpreted` on every host, and the calendar is the
   simulated clock's, from 2027-01-01T00:00:00Z, so a run reads neither the host's name nor its date.
   `fuzz` generates none of these: its programs are drawn from `maxon-bin/fuzz/library.txt`, which names none.
 - **How the tests use it.** `maxon corpus` runs every program under it: under the schedule of seed 0 alone where the seed
@@ -8467,8 +8472,9 @@ so the code at `run` must have released and freed what the behaviour holds by th
   the reaper's end), a kqueue of its own that holds `EVFILT_PROC` with `NOTE_EXIT` (one filter
   for a pid is all a kqueue holds, so one in the event queue's own kqueue would serve one wait only) and that the event queue's kqueue
   reports readable, on macOS (the entry registers the read filter alone, and its unregister deletes that one filter and no other,
-  where a handle's deletes both: `kevent` stops a changelist at its first error; the kqueue reports the exit once, so the entry's
-  wait also reads its kqueue for the event, and a pid whose filter the kqueue refuses has no entry), and on Windows a wait completion packet (`NtCreateWaitCompletionPacket` and its two siblings, found
+  where a handle's deletes both: `kevent` stops a changelist at its first error; the entry of a pid whose filter
+  the kqueue refuses, its exit having begun, holds its event from the start, and a wait whose process is in its exit parks for slices,
+  since the exit is reported once and before the process has ended), and on Windows a wait completion packet (`NtCreateWaitCompletionPacket` and its two siblings, found
   once as the event queue is made, the calls the wait timer uses) that ties the process's handle to the completion port, keyed by the entry. A wait
   (`eventWait`) ends at an event, at its deadline (a timer of the same heap, which a wait whose event came first takes
   off it, so a wait allocates nothing), at an eviction (`eventEvict`, which `eventForget` does before it waits out the

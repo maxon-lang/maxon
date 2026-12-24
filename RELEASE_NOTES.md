@@ -498,12 +498,24 @@ release's version as its heading when the release is cut.
 - `Process.list()` leaves out the entry the host lists for the system itself under id 0, the kernel's on macOS and the
   System Idle Process on Windows, which no program can open, wait for or stop.
   Fix: drop the code that looks for that entry, or that skips it.
+- On macOS, `hasEnded()`, `waitExit` and `notifyExit` say that a process has ended once its exit is done and it has let go of
+  its files and locks, where they could say so as the exit began. A process whose exit is stuck, such as one whose terminal
+  holds output that nothing reads, has not ended, so a `waitExit()` with no deadline waits for it.
+  Fix: give `waitExit` a deadline where the exit may be stuck, and read or close the terminal that the process writes to.
 
 #### Files
 
 - `writeNewFile` creates its path exclusively. If the path already exists, the call leaves it intact and reports
   `ReplaceError.unwritten(FileWriteError.alreadyExists)`.
   Fix: use `File.writeBinary` to truncate an existing file or `File.replace` to publish the new bytes atomically.
+- `renameInto` moves a file aside only to a name that nothing has. A file already at `aside` is left as it is and the call
+  throws `ReplaceError.unmovedAside(FileRenameError.alreadyExists)`, where 0.7.0 moved the file of the target over it. Its
+  move back after a refused rename likewise leaves a file that another writer has put at the target meanwhile, and throws
+  `stranded`.
+  Fix: delete the earlier file at `aside` before the call, or give a new name.
+- Neither the sweep of `BesideSweep.byWriter` nor `endedBesideFiles` takes the `aside` file of an ended process while no file
+  is at its target: it may be the only copy of what was there.
+  Fix: where that copy is not wanted, delete it, or write the target, after which the next sweep removes it.
 
 #### Maps, sets and HTTP
 
@@ -576,8 +588,10 @@ release's version as its heading when the release is cut.
   or a String literal at a parameter of an interface type and outlived the function that started it, and one given
   `freeze(value)` at a parameter that reads the contents leaked it. One refusal is new: a promise whose call is given an interface value that another call lends
   (`async show(petOf(dog))`) stays in its scope also where `dog` is a constant (`E3212`); to hand it on, pass a clone.
-- `File.replace(path, content: bytes, guarantee: FileGuarantee.atomic)` creates or replaces a file in one rename.
-  Choose `FileGuarantee.durable` to request persistence as well. `FileWriter.openNew` accepts an optional `mode:`.
+- `File.replace(path, content: bytes, guarantee: FileGuarantee.atomic, sweep: BesideSweep.byWriter)` creates or replaces
+  a file in one rename. Choose `FileGuarantee.durable` to request persistence as well. With `BesideSweep.byWriter` the call
+  first removes the temporary files that ended writers left beside the path, and with `byDirectoryOwner` it leaves them to
+  the directory's owner. `FileWriter.openNew` accepts an optional `mode:`.
 - A `match` arm can change a payload in place: `port(mutates p) then p.wait()` binds the payload where it lies in the subject,
   and `p = value` writes it. The subject is a place the function may change, and is not used in that arm.
 - A program that ends by a panic, a fault or a fatal error names its own calls, with their files and lines, where its `.mxdbg`

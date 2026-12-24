@@ -137,10 +137,14 @@ opened it, since a `try` that leaves the scope while the handle is live is itsel
 | `close()` | — | — | Lets go of the host's hold on the process. The process itself is untouched. |
 
 `details()` says `ended` for a figure of a process that has ended, `denied` for one the host keeps from this user, and `unsupported` for one the
-host never gives; it never says 0. `signal` and `kill` throw `notFound` for a process that has ended (whether or not it has been waited for) or whose exit is under way, and
-`notPermitted` for a process of another user or a protected one.
+host never gives; it never says 0. `signal` and `kill` throw `notFound` for a process that has ended (whether or not it has been waited for), and on Windows for one whose
+exit is under way (Linux and macOS take the signal, which changes nothing), and `notPermitted` for a process of another user or a protected
+one. On macOS `details()` says `ended` for the figures of a process whose exit is under way too, though `hasEnded` is false until the exit
+is done.
 
-`waitExit` blocks no thread, so a program that waits only for a process meets no deadlock. On Linux the wait for a process that a tracer
+`waitExit` blocks no thread, so a program that waits only for a process meets no deadlock. A process whose exit is stuck, as on macOS one
+whose terminal holds output that nothing reads, has not ended, and the wait goes on; on macOS a wait looks at a process whose exit has
+begun again after pauses of at most 100 ms. On Linux the wait for a process that a tracer
 holds looks at it again after pauses of at most 100 ms, since the system tells of no end before the tracer has collected it; a tracer that
 attaches after the wait has begun, or one outside this process's pid namespace, is not seen, and such a wait answers at its deadline, or with
 none when the tracer collects the process. Any number of green threads may wait for one process,

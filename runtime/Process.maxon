@@ -208,9 +208,14 @@ end 'endHold'
 	// descendantPauseMicros is how long an end pauses between two looks at a process it waits for.
 	let descendantPauseMicros = 1000 as Count
 
-	// endSliceNanos is how long a wait for the end of a Linux process that a tracer may hold parks on the process's event before it
-	// looks again, and endSliceMostNanos what a wait that goes on doubles it up to.
-	let endSliceNanos = 10000000 as Count
+	// endSliceNanos is how long a wait for the end of a process that no event may tell of (parkBound) parks before it looks again, and
+	// endSliceMostNanos what a wait that goes on doubles it up to. An exit that is under way on macOS is mostly done within
+	// milliseconds, where a tracer on Linux holds its process for as long as it likes.
+	#if os(macOS)
+		let endSliceNanos = 1000000 as Count
+	#else
+		let endSliceNanos = 10000000 as Count
+	#endif
 
 	let endSliceMostNanos = 100000000 as Count
 
@@ -810,6 +815,11 @@ end 'endHold'
 
 	let openIdentityOffset = 24 as Count
 
+	#if os(Windows) or os(Linux)
+		// noIdentity is the identity of a process that its handle alone names.
+		let noIdentity = 0 as Count
+	#endif
+
 	let openHostOffset = 32 as Count
 
 	let openUsersOffset = 40 as Count
@@ -972,11 +982,18 @@ end 'endHold'
 		return slice + slice if slice < endSliceMostNanos / 2 else endSliceMostNanos
 	end 'nextSlice'
 
-	// parkBound is the deadline of one park of a wait for an end: the wait's own, but on Linux a slice from now where a tracer holds
-	// the process, whose event then waits for the tracer while the process may have ended (processOver).
+	// parkBound is the deadline of one park of a wait for an end: the wait's own, or a slice from now where no event may be left to end
+	// the park. On Linux that is where a tracer holds the process, whose event then waits for the tracer while the process may have ended
+	// (processOver). On macOS it is where the exit has begun: the event comes before the process is a zombie, and the kqueue refuses to
+	// watch for one from the start of the exit on. The unique id is read after the look, so that a look at another process that has taken
+	// the id is not taken for this one's: where both hold, the process ran at the look, and its event is still to come or is kept in
+	// the entry.
 	function parkBound(record Count, deadline Count, slice Count) returns Count
 		#if os(Linux)
 			if tracedProcess(wordAt(record, offset: openPidOffset)) then return slicedUntil(deadline, slice: slice)
+		#endif
+		#if os(macOS)
+			if not runsYet(record) then return slicedUntil(deadline, slice: slice)
 		#endif
 		return deadline
 	end 'parkBound'
@@ -989,8 +1006,11 @@ end 'endHold'
 		return ended
 	end 'recordEnded'
 
-	// watchUntilEnd is the entry of one wait for the end of a record's process (hostWatch), or exitGone where the process has ended: its
-	// mark, the host, or a host that refuses to watch a process whose exit is under way.
+	// exitGone is watchUntilEnd's result for a process that has ended, which needs no entry. No entry's address is 1.
+	let exitGone = 1 as Count
+
+	// watchUntilEnd is the entry of one wait for the end of a record's process (hostWatch), or exitGone where the process has ended, by
+	// its mark or the host.
 	function watchUntilEnd(record Count) returns Count
 		if __Raw.loadAcquire(record, offset: openEndedOffset) != unset or not hostTake(record) then return exitGone
 		var entry = exitGone
@@ -1060,9 +1080,9 @@ end 'endHold'
 		return processWaitEnded
 	end 'processSeenEnded'
 
-	// processMarkEnded is the one truth that a process has ended, which every reader of the record answers from (a wait, the details,
-	// and so the library's hasEnded) once any wait has been told: the system may say that the process still runs for a while after its
-	// end was seen (macOS posts the exit before the process is a zombie), and no reader may say so after another has said that it ended.
+	// processMarkEnded notes in a record that its process has ended. A reader of the record (a wait, the details, and so the library's
+	// hasEnded) answers from this mark or from the host's look, and one that finds the end by the look need not mark it (the details):
+	// both are final, so no later reader finds the process running after one has said that it ended.
 	// The first to mark it says it to the others: the other records that name the same process (the same id and start time), and the
 	// waits that are parked on this record, which wake and find the mark, each with an event of its own being no condition of theirs.
 	// own is the entry of the wait that marks it, which is not woken (0 for none).
@@ -1119,46 +1139,38 @@ end 'endHold'
 	// waitOnEntry parks the running green thread on the event entry of a wait for the end of a record's process until the process has
 	// ended, the deadline has passed, the entry is evicted (the close of the record) or, where cancels, the coroutine is cancelled. A wake says only that
 	// the process may have ended, and a process that has ended is asked about, here and before every park, so that an end that came
-	// before the entry was made is not waited for. The record's mark is asked first, which another wait may have made and woken this one
-	// for, and the exit event of a host that reports it before it can be asked about (eventExitSeen) comes before the host: an event that
-	// a wake used up is not reported again, so a wait that parked again for it would not be woken. A close of a process that has ended
+	// before the entry was made is not waited for. An event that a wake used up is not reported again, so a wait that finds the process
+	// not yet ended after one parks for no longer than a slice (parkBound), as Go's wait4 waits on after the kqueue has told it of an
+	// exit. A close of a process that has ended
 	// answers its end, from the mark that the close made before it evicted the entry: a streaming child's wait closes the word of its
 	// child once it has taken its status, and a watch armed before then posts, as a wait answers. An expiry is the answer only after a
 	// look that the deadline came before (looked): in a program that did not run for a while its timer and the exit are due together, and
 	// the timer may be taken first.
 	function waitOnEntry(record Count, entry Count, deadline Count, cancels bool) returns Count
-		let pair = lookedPair(__Raw.frameBuffer(lookedPairBytes), first: record, second: entry)
 		var slice = endSliceNanos
 		while true 'wait'
-			let look = looked(__Raw.codeAddress("endLooked"), subject: pair, deadline: deadline, greenThread: true)
+			let look = looked(__Raw.codeAddress("endLooked"), subject: record, deadline: deadline, greenThread: true)
 			if look == WaitLook.seen then return processSeenEnded(record, own: entry)
 			let park = parkBound(record, deadline: deadline, slice: slice)
 			let status = eventWaited(entry, mode: eventRead, deadline: park, cancels: cancels)
 			if park != deadline then slice = nextSlice(slice)
 			if status == eventReady or (status == eventExpired and (look == WaitLook.again or park != deadline)) then continue 'wait'
-			if status == eventClosed and endSeen(record, entry: entry) then return processSeenEnded(record, own: entry)
+			if status == eventClosed and recordEnded(record) then return processSeenEnded(record, own: entry)
 			return waitAnswerOf(status)
 		end 'wait'
 		panic("runtime: a wait for the end of a process left the loop that only its answers leave")
 	end 'waitOnEntry'
 
-	// endSeen is whether the process of a record has ended: the record's mark first, then the exit event of the wait's entry, then the host.
-	function endSeen(record Count, entry Count) returns bool
-		return __Raw.loadAcquire(record, offset: openEndedOffset) != unset or eventExitSeen(entry) or recordEnded(record)
-	end 'endSeen'
-
-	// endLooked is the look of waitOnEntry, at the pair of the record and the entry.
-	function endLooked(pair Count) returns Count
-		return set if endSeen(__Raw.loadWord(pair, offset: lookedFirstOffset), entry: __Raw.loadWord(pair, offset: lookedSecondOffset)) else unset
+	function endLooked(record Count) returns Count
+		return set if recordEnded(record) else unset
 	end 'endLooked'
 
 	// waitForEnd waits for the end of the record's process, which it has been told already when it has been seen to end (and the host is
 	// not asked), and gives the answer of the wait. The order of the answers is fixed: a process that has ended answers that it has, on
 	// every host, whether or not the host can park a wait (hostEnded is the check that the details make too); only a process that still
 	// runs, on a host that cannot park on it, answers that it is unsupported. The entry of the wait is the host's own for this one
-	// (hostWatch), so that any number of waits may be parked on one process; a host that refuses to watch a process that has begun to
-	// end (exitGone) says it has ended. A wait that finds the record closed before it lists its entry answers the end where the close
-	// marked it, as a parked one does.
+	// (hostWatch), so that any number of waits may be parked on one process. A wait that finds the record closed before it lists its
+	// entry answers the end where the close marked it, as a parked one does.
 	function waitForEnd(record Count, deadline Count, cancels bool) returns Count
 		let entry = watchUntilEnd(record)
 		if entry == exitGone then return processSeenEnded(record, own: 0)
@@ -2361,9 +2373,8 @@ end 'endHold'
 		// is not, at most until the deadline (the event queue's clock, in nanoseconds), and says whether it has. Ended is what processOver
 		// says. A process that the first look finds running is waited for by the event of its end (rootParked, or on a thread of its own
 		// hostExitPolled), unless a tracer holds it (tracerHolds), and then looked at again with pauses (lookedUntil): a park that the
-		// event, the deadline or a host that watches no process ended says nothing, and on macOS the event is the start of the exit,
-		// before the process is a zombie, so an end that answered from it would report a process that an open still finds running, and
-		// only the zombie holds the group an end's root leads for the next round (adoptRound). No cancel ends the wait: a cancelled
+		// deadline or a host that watches no process ended says nothing. On macOS only the zombie holds the group an end's root leads for
+		// the next round (adoptRound). No cancel ends the wait: a cancelled
 		// coroutine still ends the trees it asks to end. There is no Go counterpart: Go waits only for its own children, and no process
 		// group of Go's is held by a zombie.
 		function memberEnded(record Count, deadline Count, greenThread bool) returns bool
@@ -4090,7 +4101,7 @@ end 'endHold'
 		function hostWatch(record Count) returns Count
 			let host = wordAt(record, offset: openHostOffset)
 			if host == noPidfd then return noEntry
-			return eventExitNew(host)
+			return eventExitNew(host, identity: noIdentity)
 		end 'hostWatch'
 
 		// hostExitPolled waits on the calling thread itself, for a wait with no event queue, until the process of a record has ended or
@@ -4594,10 +4605,18 @@ end 'endHold'
 		// pidLook is what the short info of the process of an id says of it (lookOf), read into a buffer of stopLookBytes, or lookUnread
 		// where no process has the id.
 		function pidLook(pid Count, look Count) returns Count
-			let state = stateIn(pid, info: look)
+			enterBlocking()
+			let read = pidLookUnbracketed(pid, look: look)
+			exitBlocking()
+			return read
+		end 'pidLook'
+
+		// pidLookUnbracketed is pidLook outside the blocking call's bracket (stateUnbracketed).
+		function pidLookUnbracketed(pid Count, look Count) returns Count
+			let state = stateUnbracketed(pid, info: look)
 			if state == 0 then return lookUnread
 			return lookOf(state == stateZombie, exiting: processExiting(look), stopped: state == stateStopped)
-		end 'pidLook'
+		end 'pidLookUnbracketed'
 
 		// hostLookFigures stores in an end's account (survivorNoted) the process's pbsi_status and pbsi_flags, as its short info gives
 		// them now, both 0 where none was read.
@@ -4772,7 +4791,7 @@ end 'endHold'
 		function uniqueIdOf(pid Count, uniqueAddress Count, parentAddress Count) returns bool
 			let info = allocUncounted(uniqueInfoBytes)
 			enterBlocking()
-			let read = intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: uniqueInfoFlavor, arg3: includeZombies, arg4: info, arg5: uniqueInfoBytes)) == uniqueInfoBytes
+			let read = uniqueUnbracketed(pid, info: info)
 			exitBlocking()
 			if read 'read'
 				__Raw.storeWord(uniqueAddress, offset: 0, value: __Raw.loadWord(info, offset: uniqueIdOffset))
@@ -4781,6 +4800,21 @@ end 'endHold'
 			freeUncounted(info)
 			return read
 		end 'uniqueIdOf'
+
+		// uniqueUnbracketed reads the struct proc_uniqidentifierinfo of a process into a buffer of uniqueInfoBytes, and is whether it could,
+		// outside the blocking call's bracket (stateUnbracketed).
+		function uniqueUnbracketed(pid Count, info Count) returns bool
+			return intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: uniqueInfoFlavor, arg3: includeZombies, arg4: info, arg5: uniqueInfoBytes)) == uniqueInfoBytes
+		end 'uniqueUnbracketed'
+
+		// uniqueNow is the unique id of the process that has a pid now, a child that this process has not reaped, or 0, which is no
+		// process's, where it has gone: a program started with SIGCHLD ignored has its children reaped by the system.
+		function uniqueNow(pid Count) returns Count
+			var unique = 0 as Count
+			var parent = 0 as Count
+			_ = uniqueIdOf(pid, uniqueAddress: __Raw.addressOf(unique), parentAddress: __Raw.addressOf(parent))
+			return unique
+		end 'uniqueNow'
 
 		// sameUnique is whether the process of a record's id is the record's, by the unique id that the open kept, and stores the unique
 		// id of its parent at an address where it could read them.
@@ -4927,8 +4961,8 @@ end 'endHold'
 		// hostEnded is whether the process has ended and its exit is done: the unique id that the open kept names no process of this id
 		// now, or the process of that id is a zombie, which has ended and is not yet waited for (by proc_bsdinfo, and by the short info
 		// where the system refuses that to this user, as it does for a setuid process). A process whose exit is under way is not yet one:
-		// the end of a tree waits for its exit to be done, since its children are another's only then, and signals it until then. What
-		// the details and a wait answer is that its exit has begun (hostDetails, hostWatch).
+		// the end of a tree waits for its exit to be done, since its children are another's only then, and signals it until then, and its
+		// files and locks are its own until the exit has closed them, which it does before it leaves a zombie.
 		function hostEnded(record Count) returns bool
 			let pid = wordAt(record, offset: openPidOffset)
 			var parent = 0 as Count
@@ -4945,13 +4979,18 @@ end 'endHold'
 		end 'hostEnded'
 
 		// hostWatch gives the event entry of one wait for the end of the process, which is a kqueue of its own with the exit filter of the
-		// pid (eventExitNew), or exitGone where the kqueue refuses the filter because the process has begun to exit. The filter binds to
-		// the process that has the pid when it is added, so the wait asks hostEnded after this, which finds the pid taken by another
-		// process by the unique id. A process that has ended, on macOS, is one that has begun its exit: the kqueue's exit event is the
-		// end (eventExitSeen), which comes before the process is a zombie that hostEnded finds.
+		// pid (eventExitNew). The filter binds to the process that has the pid when it is added, so the wait asks hostEnded after this,
+		// which finds the pid taken by another process by the unique id. Its event, or its refusal, says only that the exit has begun.
 		function hostWatch(record Count) returns Count
-			return eventExitNew(wordAt(record, offset: openPidOffset))
+			return eventExitNew(wordAt(record, offset: openPidOffset), identity: wordAt(record, offset: openIdentityOffset))
 		end 'hostWatch'
+
+		// runsYet is whether the process of a record runs or is stopped, its exit not begun (parkBound).
+		function runsYet(record Count) returns bool
+			if not lookLive(pidLook(wordAt(record, offset: openPidOffset), look: __Raw.frameBuffer(stopLookBytes))) then return false
+			var parent = 0 as Count
+			return sameUnique(record, parentAddress: __Raw.addressOf(parent))
+		end 'runsYet'
 
 		// hostExitPolled waits for nothing: a wait with no event queue pauses between its looks on macOS.
 		function hostExitPolled(record Count, deadline Count)
@@ -4987,11 +5026,12 @@ end 'endHold'
 		end 'hostChildOf'
 
 		// detailsFromTask notes the memory and CPU figures that PROC_PIDTASKINFO gives, or that the system refused them: the call is
-		// refused for a process of another user, which is then no more than denied, where the process still runs. The peak of the
-		// resident memory is not in it, nor is there a peak commit: they stay absent, as unsupported.
+		// refused for a process of another user, which is then no more than denied, where the process still runs, and for one whose exit
+		// has begun since the caller looked, which a second look notes. The peak of the resident memory is not in it, nor is there a peak
+		// commit: they stay absent, as unsupported.
 		function detailsFromTask(work Count, pid Count, taskInfo Count)
 			if intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: macosProcPidTaskInfo, arg3: 0, arg4: taskInfo, arg5: macosProcTaskInfoBytes)) != macosProcTaskInfoBytes 'refused'
-				if lookLive(pidLook(pid, look: taskInfo)) then detailsDeny(work, figure: detailsTaskFigures)
+				if detailsLive(work, pid: pid, look: taskInfo) then detailsDeny(work, figure: detailsTaskFigures)
 				return
 			end 'refused'
 			let resident = __Raw.loadWord(taskInfo, offset: macosTaskInfoResidentOffset)
@@ -5007,6 +5047,16 @@ end 'endHold'
 			let frequency = tickFrequency(__Raw.wrappingAdd(taskInfo, right: macosProcTaskInfoBytes))
 			if taskTimes(taskInfo, frequency: frequency, userAddress: fieldAt(work, offset: processDetailsUserNanosOffset), systemAddress: fieldAt(work, offset: processDetailsSystemNanosOffset)) then detailsKnow(work, figure: processDetailTimes)
 		end 'detailsFromTask'
+
+		// detailsLive looks at the process, into a buffer of stopLookBytes, notes in the details an exit that is under way
+		// (processDetailExiting) or an end, and is whether the process still runs. A figure that the system did not give is absent for one of
+		// these, so each read that got nothing asks: the exit may begin between any two reads.
+		function detailsLive(work Count, pid Count, look Count) returns bool
+			let read = pidLook(pid, look: look)
+			if read == lookExiting then detailsKnow(work, figure: processDetailExiting)
+			if read == lookEnded or read == lookUnread then detailsEnd(work)
+			return lookLive(read)
+		end 'detailsLive'
 
 		// PROC_PIDPATHINFO's proc_pidinfo gives 0 whether it wrote the path or not, never the path's length, and tells a buffer too small
 		// for it only by errno (ENOMEM), so what it wrote is what the buffer then holds, NUL-terminated.
@@ -5024,16 +5074,16 @@ end 'endHold'
 			if result == pathInfoResult and failure != macosEnomem and __Raw.loadByte(path, offset: 0) != terminatorByte 'read'
 				__Raw.storeWord(work, offset: processDetailsPathLengthOffset, value: cLengthWithin(path, most: macosProcPidPathInfoMaxBytes))
 				detailsKnow(work, figure: processDetailPath)
-			end 'read' else if failure == macosEperm or failure == macosEacces 'refused'
+			end 'read' else if detailsLive(work, pid: pid, look: __Raw.frameBuffer(stopLookBytes)) and (failure == macosEperm or failure == macosEacces) 'refused'
 				detailsDeny(work, figure: processDetailPath)
 			end 'refused'
 		end 'detailsPathOf'
 
 		// hostDetails writes what macOS says of the open process into a work block, once the process's unique id is the one the open
-		// kept: another process of the id is the ended one. A process has ended here once its exit has begun, as a wait for it says (its
-		// kqueue's exit event, hostWatch), though it is no zombie yet (hostEnded): the short info, which is not held to the user, says
-		// so, where a proc_bsdinfo that gave nothing is no more than the system keeping the owner from this user, as it does for a setuid
-		// process and another user's.
+		// kept: another process of the id is the ended one. The short info, which is not held to the user, says whether the process has
+		// ended or its exit is under way (processDetailExiting), where a proc_bsdinfo that gave nothing is no more than the system keeping
+		// the owner from this user, as it does for a setuid process and another user's. A process whose exit is under way has no figures
+		// to read.
 		function hostDetails(record Count, work Count)
 			let pid = wordAt(record, offset: openPidOffset)
 			__Raw.storeWord(work, offset: processDetailsStartTickNanosOffset, value: nanosPerMicro)
@@ -5050,12 +5100,8 @@ end 'endHold'
 				__Raw.storeWord(work, offset: processDetailsOwnerIdOffset, value: __Raw.loadWord32(scratch, offset: macosBsdInfoUidOffset))
 				detailsKnow(work, figure: processDetailOwnerId)
 			end 'owner'
-			if not lookLive(pidLook(pid, look: scratch)) 'begun'
-				detailsEnd(work)
-			end 'begun' else if not owned 'refused'
-				detailsDeny(work, figure: processDetailOwnerId)
-			end 'refused'
-			if wordAt(work, offset: processDetailsEndedOffset) == 0 'running'
+			if detailsLive(work, pid: pid, look: scratch) 'running'
+				if not owned then detailsDeny(work, figure: processDetailOwnerId)
 				detailsFromTask(work, pid: pid, taskInfo: fieldAt(scratch, offset: macosProcBsdInfoBytes))
 				detailsPathOf(work, pid: pid)
 			end 'running'
@@ -6481,7 +6527,7 @@ end 'endHold'
 		// hostWatch gives the event entry of one wait for the end of the process, which is a wait completion packet tied to its handle
 		// (eventExitNew), or noEntry where the system has no such packets.
 		function hostWatch(record Count) returns Count
-			return eventExitNew(wordAt(record, offset: openHostOffset))
+			return eventExitNew(wordAt(record, offset: openHostOffset), identity: noIdentity)
 		end 'hostWatch'
 
 		// hostExitStatus is the exit code of a process that has ended, which Windows gives for any process whose handle asks to query it:

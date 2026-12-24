@@ -1,0 +1,69 @@
+// What macOS says of an open process as it ends is one answer whoever asks. The dump of the runtime's state says of the entry of a wait
+// for its end what a look at the process finds, whether the entry was made while the process ran or once the kqueue refused to watch it,
+// and never takes another process that has the id for it. And where the process ends between the details' look at it and their read of
+// its figures or its path, which the system then refuses, the details say that it has ended: each read is made here of a process that
+// has. The process is a sleeper that this program starts, kills and reaps.
+// with: runtime/members
+// with: runtime/ends
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// expect-stderr: running, watched before, process running
+// expect-stderr: killed, watched before, process ended, its age unknown on this system
+// expect-stderr: killed, watched after, process ended, its age unknown on this system
+// expect-stderr: reaped, watched before, process ended, its end taken
+// expect-stderr: reaped, watched after, process ended, its end taken
+// expect-stderr: its id is another's, process ended, its end taken
+//> figures refused once it has ended: denied 0, ended 1
+//> path refused once it has ended: denied 0, ended 1
+
+let killedWithinMs = 10000 as Count
+
+// watchedLine writes to standard error what the dump says of the process of an entry, after a text.
+function watchedLine(text String, entry Count)
+	let line = __Raw.frameBuffer(dumpLineBytes)
+	dumpLine(line, length: dumpWatched(line, at: dumpText(line, at: 0, text: text), entry: entry, kind: entryKindExit))
+end 'watchedLine'
+
+function entryOf(record Count) returns Count
+	let entry = hostWatch(record)
+	if entry == noEntry then panic("the end of the process cannot be watched")
+	return entry
+end 'entryOf'
+
+// refusalOf is what the details of a work block say of what they lack.
+function refusalOf(work Count) returns String
+	return "denied {wordAt(work, offset: processDetailsDeniedOffset)}, ended {wordAt(work, offset: processDetailsEndedOffset)}"
+end 'refusalOf'
+
+function main() returns ExitCode
+	let pid = rootSpawned()
+	let open = opened(pid)
+	let record = processHold(open)
+	let before = entryOf(record)
+	watchedLine("running, watched before", entry: before)
+	if not killedWhole(pid, ms: killedWithinMs) then panic("the process {pid} did not end within {killedWithinMs} ms")
+	let after = entryOf(record)
+	watchedLine("killed, watched before", entry: before)
+	watchedLine("killed, watched after", entry: after)
+	let figures = allocUncounted(processDetailsFixedBytes)
+	let taskInfo = allocUncounted(__Raw.wrappingAdd(macosProcTaskInfoBytes, right: wordBytes))
+	detailsFromTask(figures, pid: pid, taskInfo: taskInfo)
+	print("figures refused once it has ended: {refusalOf(figures)}\n")
+	freeUncounted(taskInfo)
+	freeUncounted(figures)
+	let path = allocUncounted(__Raw.wrappingAdd(processDetailsFixedBytes, right: detailsPathRoomBytes))
+	detailsPathOf(path, pid: pid)
+	print("path refused once it has ended: {refusalOf(path)}\n")
+	freeUncounted(path)
+	endedChildReaped(pid)
+	watchedLine("reaped, watched before", entry: before)
+	watchedLine("reaped, watched after", entry: after)
+	if osDebugProcessRetarget(open, pid: osProcessId()) != 0 then panic("the record was not aimed at another process")
+	let another = entryOf(record)
+	watchedLine("its id is another's", entry: another)
+	eventExitFree(another)
+	eventExitFree(after)
+	eventExitFree(before)
+	processDrop(record)
+	osProcessClose(open)
+	return 0
+end 'main'

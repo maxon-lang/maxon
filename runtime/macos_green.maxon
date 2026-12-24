@@ -313,17 +313,31 @@
 	// event kept, as though the exit had come, and its first wait ends at once. The caller waits for the process after a wake
 	// only once the system says it has ended, and watches it again otherwise (processArm).
 	function processWatch(scheduler Count, process Count) returns Count
+		let unique = uniqueNow(process)
 		let entry = entryTake(scheduler, kind: entryKindProcess, handle: process)
+		watchedNoted(entry, pid: process, unique: unique)
 		let result = changeProcess(scheduler, entry: entry, flags: macosEvAddClear)
 		if not failed(result) then return entry
 		if noSuchProcess(result) 'ended'
-			__Raw.storeRelease(entry, offset: eventRead, value: eventQueued)
-			eventDeliveredHeld()
+			exitKept(entry)
 			return entry
 		end 'ended'
 		entryGive(scheduler, entry: entry)
 		return noEntry
 	end 'processWatch'
+
+	// watchedNoted keeps in the entry of a wait for a process's end which process it is, for the dump's look (watchedStateOf).
+	function watchedNoted(entry Count, pid Count, unique Count)
+		__Raw.storeWord(entry, offset: entryWatchedPidOffset, value: pid)
+		__Raw.storeWord(entry, offset: entryWatchedUniqueOffset, value: unique)
+	end 'watchedNoted'
+
+	// exitKept keeps the event of an exit in an entry, which its next wait takes at once, where the kernel refused the filter that would
+	// report it.
+	function exitKept(entry Count)
+		__Raw.storeRelease(entry, offset: eventRead, value: eventQueued)
+		eventDeliveredHeld()
+	end 'exitKept'
 
 	// processArm adds the exit filter of the process of an entry again, and gives whether the kqueue watches the process now:
 	// false when it refuses it with ESRCH, since the process has started to exit, which no filter added from then on reports.
@@ -355,44 +369,28 @@
 	// pid, which the event queue's kqueue reports readable (its EVFILT_READ, which a kqueue's descriptor answers for, with the events it
 	// holds) once the filter has its event. The process's exit is the filter's, and the filter stays in the kqueue unread. The filter binds to
 	// the process that has the pid when it is added, so that the caller asks the system whether that is the process it opened once the
-	// entry is made. The system refuses the filter with ESRCH once the process has started to exit (or has gone), which is the process's
-	// exit that no filter reports: there is no entry then, and the answer is exitGone, which the caller takes for the end. The entry's
-	// handle is the kqueue, which exitWatchFree closes.
-	function exitWatchNew(scheduler Count, process Count) returns Count
+	// entry is made. The system refuses the filter with ESRCH once the process has started to exit (or has gone), which no filter
+	// reports from then on: the entry is given with its event kept (exitKept), as processWatch's is. The entry's handle is the kqueue,
+	// which exitWatchFree closes.
+	function exitWatchNew(scheduler Count, process Count, unique Count) returns Count
 		let queue = checkedInt(__Raw.callImport0("kqueue"))
 		if failed(queue) then return noEntry
 		let added = changeExit(queue, pid: process, flags: macosEvAddClear, key: process)
-		let gone = noSuchProcess(added)
-		if failed(added) 'refused'
+		let begun = noSuchProcess(added)
+		if failed(added) and not begun 'refused'
 			closeFd(queue)
-			return exitGone if gone else noEntry
+			return noEntry
 		end 'refused'
 		let entry = entryTake(scheduler, kind: entryKindExit, handle: queue)
+		watchedNoted(entry, pid: process, unique: unique)
 		if not changeHandle(scheduler, entry: entry, flags: macosEvAddClear, changes: oneChange) 'unwatched'
 			entryGive(scheduler, entry: entry)
 			closeFd(queue)
 			return noEntry
 		end 'unwatched'
+		if begun then exitKept(entry)
 		return entry
 	end 'exitWatchNew'
-
-	// exitWatchSeen is whether the entry's kqueue holds the exit filter's event, which it takes out: NOTE_EXIT is posted once the
-	// last thread of the process has ended, so no code of the process runs from then on, but before the process is a zombie that
-	// proc_pidinfo answers for, and the filter reports it once. The edge that the event queue's kqueue reports for it comes once
-	// too, so a wait that was woken and finds the host not ready to say the process has ended would otherwise park for ever. The
-	// kqueue is the entry's own and bound to the process that was opened (the caller asked the host after the filter was added), so
-	// its event is that process's.
-	function exitWatchSeen(entry Count) returns bool
-		let context = __Raw.threadContext()
-		let events = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
-		while true 'poll'
-			let got = keventTake(__Raw.loadWord(entry, offset: entryHandleOffset), events: events, slots: oneEvent, timeout: eventWaitArgument(context, delay: takeEventsNoWait))
-			if waitEndedEarly(got) then continue 'poll'
-			if failed(got) then panic("the kqueue of an open process's exit cannot be read")
-			return got > 0
-		end 'poll'
-		panic("exitWatchSeen's loop left without a return")
-	end 'exitWatchSeen'
 
 	// exitWatchFree takes the entry's kqueue off the event queue, closes it, which ends its filter, and gives the entry back.
 	function exitWatchFree(entry Count)

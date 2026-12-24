@@ -967,10 +967,11 @@ length, its run next, its live count and its earliest timer), a line for each th
 address, the processor it holds, the green thread it runs and that one's status, whether it is idle, spinning or in a blocking
 call, and the green thread pinned to it), and a line for each event entry in use (its address, its kind, the state of its read
 and of its write by name, whether it is closing and how many wait on it, and of an entry that waits for a process to end, a
-child's or an open process's, what a look that waits for nothing finds of the process: `running`, `ended <N> ns ago` (Windows,
+child's or an open process's, what a look that waits for nothing finds of the process: `running`, `exiting` (macOS: its
+exit has begun and is not done, so it has not ended), `ended <N> ns ago` (Windows,
 from the process's exit time), `ended, its age unknown on this system` (Linux and macOS, where the dump runs in a signal's handler
 and nothing it may call holds the time of the end), `ended, its end taken` (its owner's wait or poll has taken its status), `no
-end unread` (on Linux, and for an open process on macOS, where the look is a poll of the entry's descriptor: on Linux a run's
+end unread` (on Linux, where the look is a poll of the entry's descriptor: a run's
 child's entry is the relay of its reaper, readable until a look reads the child's status) or that the system refused the look: a
 process that has ended while a green thread still waits on its entry is an end the program has not been told of; on Linux the
 entry of a wait for a run's tree is a `relay of a run's reaper`, with `a word of the reaper or its end unread` or `no word of

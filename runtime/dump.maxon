@@ -43,9 +43,10 @@
 // name, a green thread, an armed record or an illegal word (entryStateOf); a green thread is none or its address and status
 // (greenStateOf); a flag is no, yes or an illegal word; a gate is its counts and the names of its flags, or an illegal word
 // (dumpGate). An entry that waits for a process to end, a child's or an open process's exit's, says what a look at the process finds
-// (WatchedState): running | ended N ns ago (Windows) | ended, its age unknown on this system | ended, its end taken | no end unread |
-// unknown, the system refused the look. A green thread that waits says how long since it parked, read against the scheduler's clock
-// as the park copied it (greenParkedAtOffset, Go's waitsince), which is at most the monitor's longest sleep behind the park.
+// (WatchedState): running | exiting (macOS) | ended N ns ago (Windows) | ended, its age unknown on this system | ended, its end taken |
+// no end unread (Linux) | unknown, the system refused the look. A green thread that waits says how long since it parked, read against
+// the scheduler's clock as the park copied it (greenParkedAtOffset, Go's waitsince), which is at most the monitor's longest sleep behind
+// the park.
 
 // dumpExitCode is what the process ends with once the dump is written, Go's exit(2) at the end of sighandler.
 let dumpExitCode = 2 as Count
@@ -695,11 +696,13 @@ function dumpKind(line Count, at Count, kind Count) returns Count
 end 'dumpKind'
 
 // What a look that waits for nothing and takes nothing finds of the process whose end an entry waits for (dumpWatched): running;
-// ended; ended, with its end taken by a look of its owner's already (on Windows the run's status taken, which unties the entry's
-// packet; on macOS a child reaped, whose pid no process has); no end unread, where the look is a poll of the entry's fd, which
-// says only whether an end is there to read (Linux, and an open process's exit on macOS); or a look the system refused.
+// exiting, its exit begun and not done, which is no end yet (macOS, as its hostEnded has it); ended; ended, with its end taken by a
+// look of its owner's already (on Windows the run's status taken, which unties the entry's packet; on macOS a process reaped, whose pid
+// no process has or another one); no end unread, where the look is a poll of the entry's fd, which says only whether an end is there to
+// read (Linux); or a look the system refused.
 enum WatchedState
 	running
+	exiting
 	ended
 	endTaken
 	noEndUnread
@@ -717,8 +720,9 @@ function dumpWatched(line Count, at Count, entry Count, kind Count) returns Coun
 		if kind != entryKindProcess and kind != entryKindExit then return at
 		var named = dumpText(line, at: at, text: ", process ")
 		if kind == entryKindProcess then named = dumpText(line, at: at, text: ", child ")
-		return match watchedStateOf(entry, kind: kind) 'state'
+		return match watchedStateOf(entry) 'state'
 			running gives dumpText(line, at: named, text: "running")
+			exiting gives dumpText(line, at: named, text: "exiting")
 			ended gives dumpEndedAge(line, at: dumpText(line, at: named, text: "ended"), entry: entry)
 			endTaken gives dumpText(line, at: named, text: "ended, its end taken")
 			noEndUnread gives dumpText(line, at: named, text: "no end unread")
@@ -733,7 +737,7 @@ end 'dumpWatched'
 #if os(Windows)
 	// watchedStateOf asks the handle that the entry's wait packet is tied to (entryWaitObjectOffset), which stays open while the packet
 	// does: a packet untied is a status taken (statusTaken), whose look closed the handle after it untied the packet.
-	function watchedStateOf(entry Count, kind Count) returns WatchedState
+	function watchedStateOf(entry Count) returns WatchedState
 		if __Raw.loadAcquire(entry, offset: entryPacketOffset) == noPacket then return WatchedState.endTaken
 		let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: __Raw.loadWord(entry, offset: entryWaitObjectOffset), arg2: 0))
 		if waited == waitObjectSignalled then return WatchedState.ended
@@ -758,7 +762,7 @@ end 'dumpWatched'
 #if os(Linux)
 	// watchedStateOf polls the entry's fd, a pidfd or the relay of a run's reaper, which is readable once the process has ended, the
 	// relay until a look reads the child's status from it: ppoll with a timeout of 0, which is safe in a signal's handler.
-	function watchedStateOf(entry Count, kind Count) returns WatchedState
+	function watchedStateOf(entry Count) returns WatchedState
 		let block = __Raw.frameBuffer(pollProbeBytes)
 		for word in 0 upto pollProbeBytes / wordBytes 'zero'
 			__Raw.storeWord(block, offset: word * wordBytes, value: 0)
@@ -771,10 +775,11 @@ end 'dumpWatched'
 
 	// dumpRelay writes, of an entry that waits for the word of a run's reaper, whether the relay holds one now, or the reaper's end.
 	function dumpRelay(line Count, at Count, entry Count) returns Count
-		return match watchedStateOf(entry, kind: entryKindRelay) 'state'
+		return match watchedStateOf(entry) 'state'
 			ended gives dumpText(line, at: at, text: ", a word of the reaper or its end unread")
 			noEndUnread gives dumpText(line, at: at, text: ", no word of the reaper unread")
 			running or
+			exiting or
 			endTaken or
 			refused gives dumpText(line, at: at, text: ", what it holds unknown, the system refused the look")
 		end 'state'
@@ -782,29 +787,27 @@ end 'dumpWatched'
 #endif
 
 #if os(macOS)
-	// watchedStateOf asks proc_pidinfo, a system call that takes no lock, for the state of a child's pid, which is a zombie once the
-	// child has ended and no process once it is reaped; and polls an open process's exit's kqueue, which is readable while it holds
-	// the exit's event unread (exitWatchSeen takes it). Both are safe in a signal's handler.
-	function watchedStateOf(entry Count, kind Count) returns WatchedState
-		let handle = __Raw.loadWord(entry, offset: entryHandleOffset)
-		if kind == entryKindProcess 'child'
-			let state = stateUnbracketed(handle, info: __Raw.frameBuffer(shortInfoBytes))
-			if state == 0 then return WatchedState.endTaken
-			if state == stateZombie then return WatchedState.ended
-			return WatchedState.running
-		end 'child'
-		// A struct pollfd: the fd in its first 32 bits, the events wanted in the next 16, those that came in the last 16.
-		var pollfd = __Raw.wrappingAdd(handle and lowHalfMask, right: macosPollIn shl 32)
-		let ready = checkedInt(__Raw.callImport3("poll", arg1: __Raw.addressOf(pollfd), arg2: 1, arg3: 0))
-		if failed(ready) then return WatchedState.refused
-		if ready > 0 and (pollfd shr pollReventsShift) != 0 then return WatchedState.ended
-		return WatchedState.noEndUnread
+	// watchedStateOf asks proc_pidinfo, a system call that takes no lock and is safe in a signal's handler, for the state of the pid of
+	// the entry's process, and then for its unique id: the state read before is the process's only where the pid is still its own then,
+	// and a pid of no process, or of another, is of one that was reaped. The entry's own event says nothing of an end: it comes, or its
+	// filter is refused, once the exit has begun (exitWatchNew).
+	function watchedStateOf(entry Count) returns WatchedState
+		let pid = __Raw.loadWord(entry, offset: entryWatchedPidOffset)
+		let look = pidLookUnbracketed(pid, look: __Raw.frameBuffer(stopLookBytes))
+		let info = __Raw.frameBuffer(uniqueInfoBytes)
+		clearErrno()
+		if not uniqueUnbracketed(pid, info: info) then return WatchedState.endTaken if errno() == macosEsrch else WatchedState.refused
+		if __Raw.loadWord(info, offset: uniqueIdOffset) != __Raw.loadWord(entry, offset: entryWatchedUniqueOffset) then return WatchedState.endTaken
+		if look == lookUnread then return WatchedState.refused
+		if look == lookEnded then return WatchedState.ended
+		if look == lookExiting then return WatchedState.exiting
+		return WatchedState.running
 	end 'watchedStateOf'
 #endif
 
 #if os(Linux) or os(macOS)
-	// dumpEndedAge writes that the dump cannot say how long ago the process ended: neither a pidfd, a relay, a zombie's state nor a
-	// kqueue's event holds the time of the end, and a signal's handler may call nothing that would find it.
+	// dumpEndedAge writes that the dump cannot say how long ago the process ended: neither a pidfd, a relay nor a zombie's
+	// state holds the time of the end, and a signal's handler may call nothing that would find it.
 	function dumpEndedAge(line Count, at Count, entry Count) returns Count
 		return dumpText(line, at: at, text: ", its age unknown on this system")
 	end 'dumpEndedAge'

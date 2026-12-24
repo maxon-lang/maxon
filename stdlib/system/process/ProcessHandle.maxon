@@ -60,6 +60,9 @@ let DetailOwnerId = 128 as Count
 
 let DetailOwnerText = 256 as Count
 
+// No figure: the process's exit is under way, which only macOS says here.
+let DetailExiting = 512 as Count
+
 // The room that the first ask for a record has: the fixed words and a path of ordinary length. A record that needs more says how much,
 // and is asked for once more with that (the row's sizing protocol).
 let DetailsFirstRoom = 1024 as Count
@@ -117,10 +120,15 @@ type DetailsRecord
 		return (known and bit) != 0
 	end 'has'
 
-	// lacking is the reason for a figure that the record does not give, whose bits are `bits`: the process has ended, else the system
-	// refused it to this user, else the system has none.
+	// exitHasBegun is whether the process has ended or its exit is under way.
+	function exitHasBegun() returns bool
+		return ended or has(DetailExiting)
+	end 'exitHasBegun'
+
+	// lacking is the reason for a figure that the record does not give, whose bits are `bits`: the process has ended or is ending, else
+	// the system refused it to this user, else the system has none.
 	function lacking(bits Count) uses T returns core.Reading with T
-		if ended then return core.Reading.ended
+		if exitHasBegun() then return core.Reading.ended
 		if (denied and bits) != 0 then return core.Reading.denied
 		return core.Reading.unsupported
 	end 'lacking'
@@ -399,6 +407,11 @@ export type OpenProcess
 		return record.ended
 	end 'hasEnded'
 
+	export function exitHasBegun() returns bool throws ProcessError
+		let record = try self.record()
+		return record.exitHasBegun()
+	end 'exitHasBegun'
+
 	export function waitExit(deadline WaitDeadline) returns ProcessWait throws ProcessError
 		let answer = __Builtins.processWait(word, waitMsOf(deadline))
 		if answer == WaitEnded then return ProcessWait.ended(self.exitCode())
@@ -527,16 +540,22 @@ public type ProcessHandle is noncopyable
 		return try inner.hasEnded()
 	end 'hasEnded'
 
+	// exitHasBegun is whether the process runs nothing of its program any more: it has ended or, where the host says so (macOS), its exit
+	// is under way, in which it still holds what it had open.
+	export function exitHasBegun() returns bool throws ProcessError
+		return try inner.exitHasBegun()
+	end 'exitHasBegun'
+
 	/// Parks the calling green thread until the process has ended or `deadline` has passed, whichever comes first, and says which:
 	/// `ended` with the exit code on Windows, which gives it for any process (on Linux and macOS the code is `unsupported` for every
 	/// process, this program's own children included: a spawned child's code is `StreamingSubprocess.waitExit`'s), or `stillRunning`
 	/// where the deadline came first. Its end is the one `hasEnded` answers. A process that has ended already answers `ended` at once (on Linux and macOS a handle opens it
-	/// only while it is unreaped). An `ended` answer from this handle's wait does not mean that another handle's non-blocking poll
-	/// (`StreamingSubprocess.pollTermination`) has seen the child ended yet (macOS tells a watcher of the end before the child can be
-	/// reaped): a child's status is read through the child's own `wait`. No thread is blocked and nothing polls: the host tells the
+	/// only while it is unreaped). A process whose exit is stuck, as on macOS one whose terminal holds output that nothing reads, has not
+	/// ended, and the wait goes on. No thread is blocked and nothing polls: the host tells the
 	/// event queue, so other green threads, and an `async` coroutine of the same strand, run meanwhile, and a program that waits only
-	/// for a process is not quiet and meets no deadlock. The one exception is a process that a tracer holds on Linux, of whose end
-	/// the host says nothing before the tracer has collected it: the wait looks again after pauses of at most 100 ms (a tracer that
+	/// for a process is not quiet and meets no deadlock. Two waits look again after pauses of at most 100 ms, since the host has no
+	/// more to tell of the end: on macOS one for a process whose exit has begun and is not done, and on Linux one for a process that a
+	/// tracer holds, of whose end the host says nothing before the tracer has collected it (a tracer that
 	/// attaches after the wait began, or one of another pid namespace, is not seen). A deadline ends nothing, unlike `StreamingSubprocess.wait`'s, which kills
 	/// the child. Any number of green threads may wait
 	/// for one process, each on a handle of its own, and each wait holds one entry of the host's event queue while it waits. Throws
@@ -572,8 +591,9 @@ public type ProcessHandle is noncopyable
 	/// creation time with the open's, and on macOS, which has no pidfd, after asking whether the process has ended by its unique id,
 	/// so that a window of microseconds remains between that ask and the `kill` in which another process would have to take the id
 	/// (the counter of ids wrapping). The signal is a request: the process may handle it, or ignore it, and `waitExit` confirms an
-	/// end. Windows sends only `kill`. Throws `notFound` for a process that has ended, whether or not it has been waited for, for one
-	/// whose exit is under way (Windows refuses a kill to it until its handle is signalled), and for
+	/// end. Windows sends only `kill`. Throws `notFound` for a process that has ended, whether or not it has been waited for, on
+	/// Windows for one whose exit is under way (it refuses a kill to it until its handle is signalled, where Linux and macOS take the
+	/// signal, which changes nothing), and for
 	/// one whose id another process took (an open process can still name one that has ended, so this is no broken invariant, as
 	/// `waitExit`'s closed word is), `notPermitted` where the host refuses this user the signal (a process of another user, or a
 	/// protected one, `launchd` and init among them, which open on Linux and macOS), `unsupported` where the host has

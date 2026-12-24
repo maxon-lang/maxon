@@ -1,7 +1,7 @@
 /// Why a file was not replaced: the write of the new file (`unwritten`), its rename into place (`unrenamed`), or the move aside of
 /// the file there (`unmovedAside`) was refused; `directoryThere` is a rename into place refused because a directory is at the path,
 /// which the system reports as a denied access; `stranded` is a rename into place refused after the file there was moved aside to
-/// `aside`, which could not be moved back.
+/// `aside`, which could not be moved back and which no sweep removes while no file is at the path.
 public union ReplaceError implements Error
 	unwritten(refusal FileWriteError)
 	unrenamed(refusal FileRenameError)
@@ -10,26 +10,66 @@ public union ReplaceError implements Error
 	stranded(refusal FileRenameError, aside filepath.FilePath)
 end 'ReplaceError'
 
+// The exclusive write of the new file beside a target. The tests script one that finds a name taken.
+interface NewFileWrite
+	function writeNew(mutates self, path filepath.FilePath, bytes ByteArray, mode FilePermission) throws ReplaceError
+end 'NewFileWrite'
+
+type NativeNewFileWrite implements NewFileWrite
+	static function make() returns NativeNewFileWrite
+		return NativeNewFileWrite{}
+	end 'make'
+
+	function writeNew(mutates self, path filepath.FilePath, bytes ByteArray, mode FilePermission) throws ReplaceError
+		try writeNewFile(path, bytes: bytes, mode: mode)
+	end 'writeNew'
+end 'NativeNewFileWrite'
+
 /// Replaces the file at `path` with `bytes`, made with `mode`, by writing them to a file of its own beside `path` (`besideOf`)
 /// and renaming that over it, never by writing `path` in place: a signed Mach-O rewritten in place is killed at its next exec, and
 /// on Linux a running executable cannot be rewritten in place. Where the system refuses the rename over the file, as Windows does
-/// over an executable that runs, the file is moved aside first. A reader may then find the path absent until the rename.
-/// If restoring it also fails, `stranded` names the old file. `sweep` says who removes the files beside `path`
-/// that processes which have ended left there.
+/// over an executable that runs, the file is moved aside first (`renameInto`). A reader may then find the path absent until the
+/// rename. If restoring it also fails, `stranded` names the old file. A name beside `path` that another writer has is never
+/// written over: the write takes other names. `sweep` says who removes the files beside `path` that processes which have ended
+/// left there.
 public function replaceWhole(path filepath.FilePath, bytes ByteArray, mode FilePermission, sweep BesideSweep) throws ReplaceError
-	let beside = besideOf(path, sweep: sweep)
-	let fresh = beside.path(BesideRole.written)
-	try writeNewFile(fresh, bytes: bytes, mode: mode)
-	let displaced = try renameInto(fresh.clone(), to: path, aside: beside.path(BesideRole.aside), keepsEarlier: false) otherwise (e) 'unrenamed'
-		try File.delete(fresh) otherwise ignore
-		throw e
-	end 'unrenamed'
-	match displaced 'displaced'
-		nothingThere or
-		renamedOver then return
-		movedAside(aside) then try File.delete(aside) otherwise ignore
-	end 'displaced'
+	var writing = NativeNewFileWrite.make()
+	try replaceWholeWith(writing, path: path, bytes: bytes, mode: mode, sweep: sweep)
 end 'replaceWhole'
+
+function replaceWholeWith(mutates writing T, path filepath.FilePath, bytes ByteArray, mode FilePermission, sweep BesideSweep) uses T throws ReplaceError where T implements NewFileWrite
+	for attempt in 0 upto besideAttempts 'names'
+		let beside = besideAttempt(path, sweep: sweep, attempt: attempt)
+		let fresh = beside.path(BesideRole.written)
+		try writing.writeNew(fresh, bytes: bytes, mode: mode) otherwise (e) 'unwritten'
+			if nameTaken(e) then continue 'names'
+			throw e
+		end 'unwritten'
+		let displaced = try renameInto(fresh.clone(), to: path, aside: beside.path(BesideRole.aside), keepsEarlier: false) otherwise (e) 'unrenamed'
+			try File.delete(fresh) otherwise ignore
+			if nameTaken(e) then continue 'names'
+			throw e
+		end 'unrenamed'
+		match displaced 'displaced'
+			nothingThere or
+			renamedOver then return
+			movedAside(aside) then try File.delete(aside) otherwise ignore
+		end 'displaced'
+		return
+	end 'names'
+	throw ReplaceError.unwritten(FileWriteError.alreadyExists)
+end 'replaceWholeWith'
+
+// Whether `e` says that another writer has a name the write asked for, so that other names may serve.
+function nameTaken(e ReplaceError) returns bool
+	return match e 'why'
+		unwritten(refusal) gives refusal == FileWriteError.alreadyExists
+		unmovedAside(refusal) gives refusal == FileRenameError.alreadyExists
+		unrenamed or
+		directoryThere or
+		stranded gives false
+	end 'why'
+end 'nameTaken'
 
 /// Why a file was not copied: the file to copy could not be read (`unread`), or the copy did not replace its target
 /// (`unreplaced`).
@@ -70,35 +110,72 @@ public union Displaced
 	movedAside(path filepath.FilePath)
 end 'Displaced'
 
+// The rename of `renameInto`: of the new file over the target, and of the target aside. The tests script one that another
+// writer's step comes before.
+interface TargetRename
+	function rename(mutates self, from filepath.FilePath, to filepath.FilePath, pausing directory.BusyPauser) throws FileRenameError
+end 'TargetRename'
+
+type NativeTargetRename implements TargetRename
+	static function make() returns NativeTargetRename
+		return NativeTargetRename{}
+	end 'make'
+
+	function rename(mutates self, from filepath.FilePath, to filepath.FilePath, pausing directory.BusyPauser) throws FileRenameError
+		try directory.renameWhileBusy(from.clone(), to: to.clone(), pausing: pausing)
+	end 'rename'
+end 'NativeTargetRename'
+
 /// Renames the new file at `from` to the path `to`. Where `keepsEarlier`, a file at `to` is first renamed to `aside`, so that the
 /// caller can put it back; otherwise the new file is renamed over it, and only where the system refuses that, as Windows does over
-/// an executable that runs, is the file at `to` renamed to `aside` and the new file renamed in, on every host. A refused rename in
-/// after a move aside moves the file at `aside` back (`stranded` where that is refused too). A directory at `to` is never moved:
-/// its refusal is the rename's. Each of those renames that the system refuses as `busy`, a file another program holds for a
-/// moment, is asked again for as long as a `BusyWait` has time (`renameWhileBusy`), each pause passed by `pausing`, the one refused call and no other, so that no file
-/// is moved aside twice; any other refusal is the rename's at once.
+/// an executable that runs, is the file at `to` renamed to `aside` and the new file renamed in, on every host. A move aside
+/// overwrites nothing: it first claims `aside` by an exclusive create, and a file already there is `unmovedAside(alreadyExists)`,
+/// whatever `keepsEarlier` says. A refused rename in after a move aside moves the file at `aside` back, and never over a file
+/// that another writer has put at `to` since (`stranded`, as where the move back is refused); but a file system with neither an
+/// exclusive rename nor hard links has only the plain rename for the move back, which may replace such a file. Where the file at
+/// `to` has gone by the time it would be moved aside, as another writer's move aside takes it, the rename in is tried once more,
+/// and its refusal is the answer. A directory at `to` is never moved: its refusal is the rename's. Each of those renames that the
+/// system refuses as `busy`, a file another program holds for a moment, is asked again for as long as a `BusyWait` has time
+/// (`renameWhileBusy`), each pause passed by `pausing`, the one refused call and no other, so that no file is moved aside twice.
 public function renameInto(from filepath.FilePath, to filepath.FilePath, aside filepath.FilePath, keepsEarlier bool, pausing directory.BusyPauser = directory.sleepsFor) returns Displaced throws ReplaceError
+	var renaming = NativeTargetRename.make()
+	return try renameIntoWith(renaming, from: from, to: to, aside: aside, keepsEarlier: keepsEarlier, pausing: pausing)
+end 'renameInto'
+
+function renameIntoWith(mutates renaming T, from filepath.FilePath, to filepath.FilePath, aside filepath.FilePath, keepsEarlier bool, pausing directory.BusyPauser) uses T returns Displaced throws ReplaceError where T implements TargetRename
+	var overRefused = core.Option.none as core.Option with FileRenameError
 	if keepsEarlier 'keeps'
 		if not holdsFile(to) then return try renamedAfter(from, to: to, displaced: Displaced.nothingThere, pausing: pausing)
-		try directory.renameWhileBusy(to.clone(), to: aside.clone(), pausing: pausing) otherwise (e) 'unmoved'
-			throw ReplaceError.unmovedAside(e)
-		end 'unmoved'
-		return try renamedAfter(from, to: to, displaced: Displaced.movedAside(aside.clone()), pausing: pausing)
-	end 'keeps'
-	try directory.renameWhileBusy(from.clone(), to: to.clone(), pausing: pausing) otherwise (e) 'refused'
-		if not holdsFile(to) then throw renameRefused(e, to: to)
-		try directory.renameWhileBusy(to.clone(), to: aside.clone(), pausing: pausing) otherwise throw ReplaceError.unrenamed(e)
-		return try renamedAfter(from, to: to, displaced: Displaced.movedAside(aside.clone()), pausing: pausing)
-	end 'refused'
-	return Displaced.renamedOver
-end 'renameInto'
+	end 'keeps' else 'replaces'
+		try renaming.rename(from, to: to, pausing: pausing) otherwise (e) 'refused'
+			if not holdsFile(to) then return try renamedAfter(from, to: to, displaced: Displaced.nothingThere, pausing: pausing)
+			overRefused = core.Option.some(e)
+		end 'refused'
+		if not overRefused.isSome() then return Displaced.renamedOver
+	end 'replaces'
+	try moveAside(renaming, path: to, aside: aside, pausing: pausing) otherwise (e) 'unmoved'
+		if not holdsFile(to) then return try renamedAfter(from, to: to, displaced: Displaced.nothingThere, pausing: pausing)
+		throw unmovedError(e, overRefused: overRefused)
+	end 'unmoved'
+	return try renamedAfter(from, to: to, displaced: Displaced.movedAside(aside.clone()), pausing: pausing)
+end 'renameIntoWith'
+
+// The error of the move aside that the system refused with `e`. After a refused rename over the file, that first refusal is the
+// one to report, but for a taken name, which other names may serve.
+function unmovedError(e FileRenameError, overRefused core.Option with FileRenameError) returns ReplaceError
+	if e == FileRenameError.alreadyExists then return ReplaceError.unmovedAside(e)
+	return match overRefused 'over'
+		some(refusal) gives ReplaceError.unrenamed(refusal)
+		none gives ReplaceError.unmovedAside(e)
+	end 'over'
+end 'unmovedError'
 
 // renamedAfter renames the new file at from to the path to, once what was there is displaced, and is displaced; a refusal moves
 // a file displaced aside back, or strands it there.
 function renamedAfter(from filepath.FilePath, to filepath.FilePath, consumes displaced Displaced, pausing directory.BusyPauser) returns Displaced throws ReplaceError
 	try directory.renameWhileBusy(from.clone(), to: to.clone(), pausing: pausing) otherwise (e) 'unplaced'
 		match displaced 'displaced'
-			movedAside(aside) then try directory.renameWhileBusy(aside.clone(), to: to.clone(), pausing: pausing) otherwise throw ReplaceError.stranded(e, aside: aside.clone())
+			movedAside(aside) then try moveBack(aside, to: to, pausing: pausing) otherwise throw ReplaceError.stranded(e, aside: aside.clone())
 			nothingThere or
 			renamedOver then break
 		end 'displaced'
@@ -106,6 +183,38 @@ function renamedAfter(from filepath.FilePath, to filepath.FilePath, consumes dis
 	end 'unplaced'
 	return displaced
 end 'renamedAfter'
+
+// Moves the file at `path` to `aside`. A rename replaces what it finds, so an exclusive create claims the name first
+// (`alreadyExists` where another writer has it), and a refused move removes the claim.
+function moveAside(mutates renaming T, path filepath.FilePath, aside filepath.FilePath, pausing directory.BusyPauser) uses T throws FileRenameError where T implements TargetRename
+	try File.createText(aside.clone(), content: "") otherwise (e) 'unclaimed'
+		throw claimRefusal(e)
+	end 'unclaimed'
+	try renaming.rename(path, to: aside, pausing: pausing) otherwise (e) 'unmoved'
+		try File.delete(aside.clone()) otherwise ignore
+		throw e
+	end 'unmoved'
+end 'moveAside'
+
+// The refusal of a claim as the refusal of the move it is part of.
+function claimRefusal(e FileWriteError) returns FileRenameError
+	return match e.failure() 'why'
+		notFound gives FileRenameError.notFound
+		accessDenied gives FileRenameError.accessDenied
+		alreadyExists gives FileRenameError.alreadyExists
+		busy gives FileRenameError.busy
+		failed gives FileRenameError.failed
+	end 'why'
+end 'claimRefusal'
+
+// Moves the file at `aside` back to `to`, by an exclusive rename, which leaves a file that another writer has put there. A file
+// system that has neither it nor hard links refuses it, and the plain rename that then serves may replace such a file.
+function moveBack(aside filepath.FilePath, to filepath.FilePath, pausing directory.BusyPauser) throws FileRenameError
+	try directory.renameNewWhileBusy(aside.clone(), to: to.clone(), pausing: pausing) otherwise (e) 'refused'
+		if e == FileRenameError.alreadyExists or e == FileRenameError.busy then throw e
+		try directory.renameWhileBusy(aside.clone(), to: to.clone(), pausing: pausing)
+	end 'refused'
+end 'moveBack'
 
 // renameRefused is the error of a rename into to that the system refused with e: directoryThere where a directory is at to.
 function renameRefused(e FileRenameError, to filepath.FilePath) returns ReplaceError
