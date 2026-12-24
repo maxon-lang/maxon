@@ -1,0 +1,211 @@
+// A service's own stop policy is any type that implements `StopPolicy` with its messages: named as a type or held in a
+// field, generic and named bare or at its union, under a typealias of the module's or of the service's body, or through an
+// interface that extends `StopPolicy`. Each may drop, as one whose typealias names the library's `Discard` does,
+// so an unrun body is taken on a message of each. One field may be a kind's backlog policy and the service's stop policy.
+typealias Tally = int(0 to 1000000)
+
+type Stateless implements StopPolicy with Named.Message
+	function atStop(mutates self, message Named.Message) returns StopDecision
+		return StopDecision.run
+	end 'atStop'
+end 'Stateless'
+
+service Named has stopPolicy Stateless
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping' unrun 'dropped'
+		print("dropped\n")
+	end 'dropped'
+end 'Named'
+
+type Counting implements StopPolicy with Fielded.Message
+	var asked as Tally
+
+	static function create() returns Self
+		return Self{asked: 0}
+	end 'create'
+
+	function atStop(mutates self, message Fielded.Message) returns StopDecision
+		self.asked = try self.asked + 1 otherwise 0
+		return StopDecision.drop
+	end 'atStop'
+end 'Counting'
+
+service Fielded has stopPolicy self.closing
+	var closing as Counting
+
+	static function create() returns Self
+		return Self{closing: Counting.create()}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping' unrun 'dropped'
+		print("dropped\n")
+	end 'dropped'
+end 'Fielded'
+
+type Any uses Message implements StopPolicy with Message
+	function atStop(mutates self, message Message) returns StopDecision
+		return StopDecision.run
+	end 'atStop'
+end 'Any'
+
+service Bare has stopPolicy Any
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping' unrun 'dropped'
+		print("dropped\n")
+	end 'dropped'
+end 'Bare'
+
+service Written has stopPolicy Any with Written.Message
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping' unrun 'dropped'
+		print("dropped\n")
+	end 'dropped'
+end 'Written'
+
+typealias AnyEnding = Any with Aliased.Message
+
+service Aliased has stopPolicy AnyEnding
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping' unrun 'dropped'
+		print("dropped\n")
+	end 'dropped'
+end 'Aliased'
+
+service Member has stopPolicy Ending
+	typealias Ending = Any with Member.Message
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping' unrun 'dropped'
+		print("dropped\n")
+	end 'dropped'
+end 'Member'
+
+typealias DropsAll = Discard with Renamed.Message
+
+service Renamed has stopPolicy DropsAll
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping' unrun 'dropped'
+		print("dropped\n")
+	end 'dropped'
+end 'Renamed'
+
+interface Tallied uses Seen extends StopPolicy with Seen
+	function seen() returns Tally
+end 'Tallied'
+
+type Deep implements Tallied with Extended.Message
+	function seen() returns Tally
+		return 0
+	end 'seen'
+
+	function atStop(mutates self, message Extended.Message) returns StopDecision
+		return StopDecision.drop
+	end 'atStop'
+end 'Deep'
+
+service Extended has stopPolicy Deep
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping' unrun 'dropped'
+		print("dropped\n")
+	end 'dropped'
+end 'Extended'
+
+type Both implements SheddingPolicy with Shared.Message, StopPolicy with Shared.Message
+	var seen as Tally
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	static function admit(arrival Arrival, message Shared.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Shared.Message)
+		self.seen = try self.seen + 1 otherwise 0
+	end 'shed'
+
+	function atStop(mutates self, message Shared.Message) returns StopDecision
+		self.seen = try self.seen + 1 otherwise 0
+		return StopDecision.run
+	end 'atStop'
+end 'Both'
+
+service Shared has stopPolicy self.both
+	var both as Both
+
+	static function create() returns Self
+		return Self{both: Both.create()}
+	end 'create'
+
+	export function ping() has backlogPolicy self.both
+		print("ping\n")
+	end 'ping' unrun 'dropped'
+		print("dropped\n")
+	end 'dropped'
+end 'Shared'
+
+service Silent has stopPolicy Any
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Silent'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Generic uses T has stopPolicy Any
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function put(consumes item T) returns T
+		return item
+	end 'put'
+end 'Generic'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

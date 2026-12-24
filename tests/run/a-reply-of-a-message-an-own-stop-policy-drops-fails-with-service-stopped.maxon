@@ -1,0 +1,94 @@
+// A save and a progress update wait behind a held message as their service is stopped, and its stop policy runs the save and
+// drops the update: the save's await gives what its handler returned, and the update's fails with serviceStopped. The first
+// message is held until a coroutine of main lets it go, which runs only once main waits in stop(). Each is sent by a coroutine
+// of its own, since a service that is behind slows its sender once the message is queued.
+// with: rendezvous
+// schedules: 8
+//> the first message was let go
+//> finished after 1 saves
+//> main: the service has ended
+//> the save gave 1
+//> the update failed: true
+export typealias Saves = int(0 to 1000)
+
+// StepMs bounds each wait for a message, inside the runner's deadline.
+let StepMs = 8000
+
+type SavesOnly implements StopPolicy with Worker.Message
+	function atStop(mutates self, message Worker.Message) returns StopDecision
+		return match message 'm'
+			hold(_) gives StopDecision.drop
+			save gives StopDecision.run
+			update gives StopDecision.drop
+		end 'm'
+	end 'atStop'
+end 'SavesOnly'
+
+service Worker implements Ends has stopPolicy SavesOnly
+	var saves as Saves
+
+	static function create() returns Self
+		return Self{saves: 0}
+	end 'create'
+
+	export function hold(port String)
+		tellTest(port, line: "started")
+		heldByTest(port, line: "held")
+		print("the first message was let go\n")
+	end 'hold'
+
+	export function save(mutates self) returns Saves
+		self.saves = try self.saves + 1 otherwise 0
+		return self.saves
+	end 'save'
+
+	export function update() returns Saves
+		return 0
+	end 'update'
+
+	function finish(consumes self)
+		print("finished after {self.saves} saves\n")
+	end 'finish'
+end 'Worker'
+
+function sendHold(worker Worker.handle, port String)
+	try worker.hold(port.clone()) otherwise panic("a running service takes the send")
+end 'sendHold'
+
+function sendSave(worker Worker.handle) returns Saves
+	let reply = try worker.save() otherwise panic("a running service takes the send")
+	return try await reply otherwise panic("the policy runs the save")
+end 'sendSave'
+
+// updateDropped sends an update and is whether its reply failed, with the one error it can fail with, serviceStopped.
+function updateDropped(worker Worker.handle) returns bool
+	let reply = try worker.update() otherwise panic("a running service takes the send")
+	_ = try await reply otherwise return true
+	return false
+end 'updateDropped'
+
+function release(mutates gate Rendezvous)
+	gate.met("the first message is held").letGo()
+end 'release'
+
+function main() returns ExitCode
+	var gate = Rendezvous.open(StepMs)
+	let worker = spawn Worker.create()
+	var holding = async sendHold(worker.handle, port: gate.port())
+	var save = async sendSave(worker.handle)
+	var update = async updateDropped(worker.handle)
+	_ = gate.told("the first message starts")
+	var released = async release(gate)
+	worker.stop()
+	print("main: the service has ended\n")
+	await released
+	await holding
+	let saved = await save
+	let dropped = await update
+	print("the save gave {saved}\n")
+	print("the update failed: {dropped}\n")
+	gate.close()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

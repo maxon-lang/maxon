@@ -753,11 +753,15 @@ export type TypeEntry
 	export var isNoncopyable as bool
 	// isService is whether the type was declared with `service`, whose export and public instance methods are messages by declaration.
 	export var isService as bool
-	// discards is whether the stop policy of the service is Discard, rather than Drain or none that was accepted. The declaring
-	// module's declare fills it (check.declareStopPolicies); an instance's entry never holds it (ast.declaredDiscards).
-	export var discards as bool
-	// stopUnsettled is whether the header of the service has declared no stop policy, having been refused: its declare sets
-	// it and clears it where it accepts the policy (check.declareStopPolicy). An instance's entry never holds it (ast.stopUnsettled).
+	// stopEnd is the end that the stop policy of the service gives what is queued, drains where none was accepted, and stopPolicy
+	// and stopField are the policy of one that asks: its type at the service's own parameters, and the field of the service that
+	// holds it plus 1, noPolicyField where the header names the type. The declaring module's declare fills them
+	// (check.declareStopPolicies, check.resolveStopPolicies); an instance's entry never holds them (ast.declaredStop).
+	export var stopEnd as StopEnd
+	export var stopPolicy as TypeID
+	export var stopField as Count
+	// stopUnsettled is whether what a stop of the service does is not known: its header's stop policy is not held to the rules
+	// yet, or was refused them. An instance's entry never holds it (ast.stopUnsettled).
 	export var stopUnsettled as bool
 	// requestTy is, on a service, its request union, which the parse stage makes with it so that every module names the one type,
 	// and the declare stage of the service's module gives its cases (check.declareMessageCases). It is none on an instance, on a
@@ -852,7 +856,7 @@ export type TypeEntry
 
 	export static function make(kind TypeKind, consumes name String) returns TypeEntry
 		let z = I128.zero()
-		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, systemBounds: BoundsBySystem.create(0), bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, discards: false, stopUnsettled: false, requestTy: noType, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), rawSpan: IntBounds.make(I128.zero(), hi: I128.zero()), rawValued: false, hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, instanceMemberOf: noType, sharedArg: noType, takesOpen: false, mayBorrow: false, family: noType, refusedParts: RefusedParts.none(), refused: false, nestsByPromise: false, nestingGives: TypeIDList.create(0), threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
+		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, systemBounds: BoundsBySystem.create(0), bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, stopEnd: StopEnd.drains, stopPolicy: noType, stopField: noPolicyField, stopUnsettled: false, requestTy: noType, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), rawSpan: IntBounds.make(I128.zero(), hi: I128.zero()), rawValued: false, hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, instanceMemberOf: noType, sharedArg: noType, takesOpen: false, mayBorrow: false, family: noType, refusedParts: RefusedParts.none(), refused: false, nestsByPromise: false, nestingGives: TypeIDList.create(0), threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
 	end 'make'
 
 	export function setRange(mutates self, range TargetRange)
@@ -4841,14 +4845,6 @@ export function isOrdering(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	let entry = typeEntry(tt, reads: reads, t: t)
 	return entry.findCase(orderingLessThan).isSome() and entry.findCase(orderingEqualTo).isSome() and entry.findCase(orderingGreaterThan).isSome()
 end 'isOrdering'
-
-// orderingCase is the ordinal of the case of the Ordering t named name.
-export function orderingCase(tt TypeSlot, reads TypeTable, t TypeID, name String) returns Count
-	return match typeEntry(tt, reads: reads, t: t).findCase(name) 'case'
-		some(i) gives i
-		none panic("ast: the Ordering '{typeName(tt, reads: reads, t: t)}' has no case '{name}'")
-	end 'case'
-end 'orderingCase'
 
 // callReceiver is the object a call of a method names before its dot, the left operand of an operator that calls a method
 // (an '==' of a record calls 'equals'), or 0 for a call that has none.

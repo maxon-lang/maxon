@@ -3769,11 +3769,11 @@ text the check read of it, never in its bytes on disk now. The server's tests ho
   implementing every interface of the call's receiver. The declarations and members of a module are listed by one walk
   (`declarationsOf`, `declarations.maxon`), which the index of the calls and `workspace/symbol` both read. The calls that
   lowering resolves for itself are asked of the same functions of `ast` as lowering asks: the `finish` of a service that
-  ends with it (`ast.endingOf`), an edge from the service's declaration with no site; the hooks of backlog policies that a
-  send runs (`ast.sendPolicyHooks`); the writer's `write` that a log sink's write calls (`ast.methodLookup`, or the
-  requirement of the writer's bound); and the handlers that a posted message runs, from the declaration that writes the
-  `post`: that of the case its value is written as (`ast.writtenCase`), or else of every message a post may name
-  (`ast.postableMessages`). The library modules a program reaches are walked as callers too. A generic body is checked once,
+  ends with it (`ast.endingOf`), an edge from the service's declaration with no site; the hooks of policies that a send
+  runs (`ast.sendPolicyHooks`); the writer's `write` that a log sink's write calls (`ast.methodLookup`, or the requirement
+  of the writer's bound); and the handlers that a posted message runs, from the declaration that writes the `post`: that
+  of the case its value is written as (`ast.writtenCase`), or else of every message a post may name
+  (`ast.postableMessages`), with the `atStop` that their delivery asks (`ast.stopPolicyHook`). The library modules a program reaches are walked as callers too. A generic body is checked once,
   so a call through a bound is one record that names the requirement: which type arguments reach it is the instantiation
   closure's to say, which lowering makes and no snapshot keeps, so the callers of `Map.insert` are those of every key type.
   Both indexes are built apart, are kept with their project until a new check's snapshot replaces it, and hold nothing that
@@ -7038,10 +7038,22 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   as `seed<N>-variant<K>.maxon`, of which the last failed. 100 seeds take about 10 s. The gate runs 200.
 - **`fuzz --services`** is the brute force of backpressure (`maxon-bin/driver/services.maxon`): every send graph of one to four
   services that service 0 reaches, a service's edge to itself and cycles included, one of each class that renaming the others
-  gives (6,898), runs `maxon-bin/fuzz/services.txt` under the interpreter. The program runs in two copies, a run of each in
-  turn: as it is written, where every service under test has the stop policy `Discard`, and one that the driver derives, where each
-  has `Drain`, no message has an unrun body and the lines that only a draining service can have are in (a reply behind
-  an interface handle). The program reads the graph from its standard input: main
+  gives (6,898), runs `maxon-bin/fuzz/services.txt` under the interpreter. The program runs in three copies, a run of each in
+  turn: as it is written, where every service under test has the stop policy `Discard`, and two that the driver derives. In
+  one of them each has `Drain`, no message has an unrun body and the lines that only a draining service can have are in (a
+  reply behind an interface handle). In the other each has a stop policy of the program's own, which the comment `//asks` on
+  its declaration's line names: a type named as it stands, or a field that holds one with state, one of which is its
+  service's backlog policy too.
+
+  A policy of the program's own runs a message whose key is a multiple of four and drops any other. The key is the token,
+  tag or id that a message of the door carries, a walk's hops, place and kind, and else the message's kind; a policy with
+  state adds to it how many messages it was asked about and a phase that the input draws. The program holds each message to
+  the answer, and panics where it does not: once a policy with state was asked about one message, every later one that
+  starts is asked about too, is handled only where the answer was to run it and runs its unrun body only where it was not,
+  and one answered run is handled before the next is asked about. A service whose policy has no state holds its handlers to
+  the rule once it has asked itself to stop, and its unrun bodies always.
+
+  The program reads the graph from its standard input: main
   starts six walks at service 0, and a service passes a walk with hops left (four) on along each of its edges, from the
   message, a coroutine, a coroutine of one or a dropped coroutine; a boss, a service outside the graph, stops children of its
   own, one of them in its finish, and asks itself to stop, from a place that the input picks, and main holds that the boss
@@ -7050,11 +7062,12 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   seeds 0 to 3, one for each turn of 1 to 4, and once more with main asking one service to stop after its first start, by its
   own handle, an interface handle or a message of it, so later sends to it fail "stopped"; the interpreter's oracles of backpressure check each run (see "Services" in SUBSET.md). The lane
   counts the runs of each policy's `admit` and `shed` (`Outcome.hookRuns`, over every graph it runs) and fails naming the first that never ran, the
-  `admit` of any policy but `Keep` and the `shed` of the policies that shed.
+  `admit` of any policy but `Keep`, the `shed` of the policies that shed, and the `atStop` of the program's own stop policies,
+  but that of the two services that have nothing waiting when they are asked to stop.
 
   Every run then opens the program's door, which sends values with a destructor to services of six kinds: a plain and a
   generic one whose messages take linear tokens and have unrun bodies, a plain and a generic one of droppable values that
-  have none, so a stop of a discarding one drops them, and two instances of one generic service, the
+  have none, so a stop that drops them does, and two instances of one generic service, the
   Keeper, at a linear token and at a droppable record, whose values hold theirs behind the type parameter: in a record of
   `T`, a record of a record of `T`, an `Option`, an `Array` and a tuple of `T` (a message that takes `T` itself is refused
   for a linear one, `E3217`). Each value goes through the service's own handle and, where legal, an interface handle (a
@@ -7064,11 +7077,13 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   Each run draws how a stop is asked (`requestStop()` through the service's own handle, through an interface handle or in
   one of its messages, or its owner's `stop()`), when it is sent
   (before every send, where main and the other service alone then
-  send, every send being refused; among them from another service; or after all of them), how long that service holds it
+  send, every send being refused; among them from another service; or after all of them, more of them then waiting behind a
+  slow handler as the stop comes), how long that service holds it
   back, by every other such delay with the stopped service slowed first, and which two of the six services it sends to and
   stops (a plain one with unrun bodies and a generic one without, a generic one with them and a plain one without, or the two
   instances of the Keeper), taking each combination in turn. Each run's counts must add up: a message is handled, runs its
-  unrun body, is refused or is dropped, and only a discarding service whose message has no unrun body drops one. A token that
+  unrun body, is refused or is dropped, and only a service whose stop may drop, and whose message has no unrun body, drops
+  one. A token that
   is not made once and ended once, by its handler, an unrun body or the sender a failed
   send gives it back to, is an exit code of its own, since no oracle counts the
   calls of a destructor; a droppable value that leaks or is freed twice is the interpreter's to report. For each way a
@@ -7078,9 +7093,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   never happened.
 
   Each run also ends a service whose receiver is behind, which sends it numbered values before it is asked to stop and then
-  from the messages a `Drain` stop still runs, from the unrun bodies of a `Discard` one and from `finish`. A run fails
-  where the service does not end while its receiver is behind, or where the values do not arrive once each and in the order
-  sent. The lane counts what was sent from each of those places in each copy, and fails naming one that never sent.
+  from the waiting messages that a `Drain` stop or an own policy still runs, from the unrun bodies that a `Discard` stop or
+  an own policy runs, and from `finish`. A coalescing message and shedding ones, which send nothing, wait among them. A run
+  fails where the service does not end while its receiver is behind, or where the values do not arrive once each and in the
+  order sent. The lane counts what was sent from each of those places in each copy, and fails naming one that never sent.
 
   All of the graphs take over twenty minutes (34,490 runs); the gate runs 200 spread evenly over them (`--count=200`), and
   the nightly runs them all (see "Continuous integration").

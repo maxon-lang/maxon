@@ -144,10 +144,7 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		return ast.noType
 	end 'unsettled'
 	c.typing.calls.insert(call as Count, value: info)
-	// The send runs the instances of its type's generic policies, and of a generic service's finish, which are found where the
-	// send is (ir.noteServiceRuns).
-	let declared = ast.typeEntry(ms.types, reads: p.types, t: state).effectiveOrigin()
-	if isGenericService(p, ms: ms, state: state) or ast.hasGenericPolicy(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: declared) then recordUse(c, call: call)
+	noteServiceUse(c, p: p, ms: ms, node: call, state: state)
 	if ast.whereTurnsOnModule(p, ms: ms, kind: method) then requireSentLinears(c, p: p, ms: ms, call: call, state: state, kind: method, args: args, errs: errs)
 	if not replies then return p.builtins.voidTy
 	return replyGiven(c, p: p, ms: ms, call: call, reply: reply, thrown: awaited, kept: kept, errs: errs)
@@ -180,17 +177,13 @@ function noteStateEnd(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	noteServiceUse(c, p: p, ms: ms, node: call, state: state)
 end 'noteStateEnd'
 
-// noteServiceUse records node as a use where the service of the state type state is generic: what acting on it runs besides
-// the call, its finish and the handlers of a posted message, is found at the service's instance where the call is
-// (ir.noteServiceRuns).
+// noteServiceUse records node as a use where acting on the service of the state type state runs code besides the call whose
+// instance is found where the call is (ir.noteServiceRuns): at a generic service its finish, its unrun bodies and the
+// handlers of a posted message, and at any service the hooks of its generic policies.
 function noteServiceUse(mutates c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, state ast.TypeID)
-	if isGenericService(p, ms: ms, state: state) then recordUse(c, call: node)
+	let declared = ast.typeEntry(ms.types, reads: p.types, t: state).effectiveOrigin()
+	if ast.typeEntry(ms.types, reads: p.types, t: declared).typeParams.count() > 0 or ast.hasGenericPolicy(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: declared) then recordUse(c, call: node)
 end 'noteServiceUse'
-
-// isGenericService is whether the state type state of a handle is an instance of a generic type.
-function isGenericService(p ast.Project, ms ast.ModuleState, state ast.TypeID) returns bool
-	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: state)).typeParams.count() > 0
-end 'isGenericService'
 
 // noteOneShot gives the one-shot `_ = spawn W.f()` the behaviour that its stop queues, as noteStateEnd gives a stop's, in a
 // record of the spawn itself (ir.lowerOneShot), with the handle type of the service it stops. The record names no function
@@ -730,10 +723,10 @@ function requireLinearsConsumedOf(mutates c Checker, p ast.Project, mutates ms a
 	end 'params'
 end 'requireLinearsConsumedOf'
 
-// requireNoDropOfLinears is E3958 for each message of a service whose stop policy is Discard, the one td declares, that takes a value
-// that cannot be dropped and has no unrun body: a message that never runs never ends it.
+// requireNoDropOfLinears is E3958 for each message of a service whose stop policy may drop it, the one td declares, that takes a
+// value that cannot be dropped and has no unrun body: a message that never runs never ends it.
 function requireNoDropOfLinears(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
-	if not ast.declaredDiscards(ms.types, reads: p.types, nt: state) then return
+	if not ast.stopMayDrop(ms.types, reads: p.types, nt: state) then return
 	let roots = ast.heldMethodsOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, state: state)
 	for held in roots 'roots'
 		match held.root 'root'
@@ -762,8 +755,7 @@ function missingUnrun(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'params'
 	var fix = diag.Fix.none()
 	if endsEach then fix = unrunBodyFix(ms.tree(), method: declOfMethod(td, node: entry.declNode()), service: td.name, calls: endings.calls, sole: endings.sole)
-	let drain = ast.headerPolicySpelling(p, tt: ms.types, reads: p.types, t: state, policy: ast.drainStopPolicy)
-	let msg = ast.missingUnrunText(stateName, kind: entry.name, linear: ast.linearText(p, ms: ms, param: linear), drain: drain, other: ast.unnamedRemedy(lostOf))
+	let msg = ast.missingUnrunText(p, tt: ms.types, reads: p.types, state: state, serviceName: stateName, kind: entry.name, linear: ast.linearText(p, ms: ms, param: linear), other: ast.unnamedRemedy(lostOf))
 	checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: entry.declNode()), code: diag.errMissingUnrun, msg: msg, fix: fix, errs: errs)
 end 'missingUnrun'
 

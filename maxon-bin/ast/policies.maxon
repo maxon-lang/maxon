@@ -8,6 +8,11 @@ export let sheddingPolicyName = "SheddingPolicy"
 
 export let shedName = "shed"
 
+export let stopPolicyName = "StopPolicy"
+
+// atStopName is the hook of a stop policy.
+export let atStopName = "atStop"
+
 export let keepPolicyName = "Keep"
 
 export let dropNewestPolicyName = "DropNewest"
@@ -87,28 +92,33 @@ export function isMessageUnionDecl(p Project, decl DeclRef) returns bool
 	return declKindOf(p, ref: decl) == DeclKind.unionDecl and isMessageUnion(declName(p, ref: decl))
 end 'isMessageUnionDecl'
 
-// policyMessage is the message union that the policy t reads: what it binds the Message of the library's BacklogPolicy to,
-// at its own type arguments, or noType where it implements no BacklogPolicy.
-export function policyMessage(p Project, mutates tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
+// policyMessage is the message union that the policy t reads: what it binds the Message of the library's interface named family
+// to, at its own type arguments, or noType where it implements no such interface.
+export function policyMessage(p Project, mutates tt TypeSlot, reads TypeTable, t TypeID, family String) returns TypeID
 	let origin = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
 	let params = cloneTypeArgs(typeEntry(tt, reads: reads, t: origin).typeParams)
 	let args = typeArgsOf(tt, reads: reads, t: t)
 	var walked = BindingsWalked.new()
 	for i in 0 upto typeEntry(tt, reads: reads, t: origin).conforms.count() 'conforms'
 		let c = typeEntry(tt, reads: reads, t: origin).conformAt(i)
-		let bound = interfaceMessage(p, tt: tt, reads: reads, iface: c, bindings: typeArgsOf(tt, reads: reads, t: c), walked: walked)
+		let bound = interfaceMessage(p, tt: tt, reads: reads, family: family, iface: c, bindings: typeArgsOf(tt, reads: reads, t: c), walked: walked)
 		if bound != noType then return substituteType(tt, reads: reads, t: bound, params: params, args: args)
 	end 'conforms'
 	return noType
 end 'policyMessage'
 
-// isPolicyHook is whether f is the admit or the shed of a type that implements the library's BacklogPolicy, the functions the
-// runtime calls where a service is behind.
+// isPolicyHook is whether f is a function that compiled code calls to decide about a message of a service: the admit or the shed
+// of a type that implements the library's BacklogPolicy, or the atStop of one that implements its StopPolicy.
 export function isPolicyHook(p Project, f FuncEntry) returns bool
-	if f.name != admitName and f.name != shedName then return false
 	if f.ownerTy == noType then return false
+	var family = backlogPolicyName.clone()
+	if f.name == atStopName 'stop'
+		family = stopPolicyName.clone()
+	end 'stop' else if f.name != admitName and f.name != shedName 'other'
+		return false
+	end 'other'
 	var types = TypeSlot.none()
-	return policyMessage(p, tt: types, reads: p.types, t: f.ownerTy) != noType
+	return policyMessage(p, tt: types, reads: p.types, t: f.ownerTy, family: family) != noType
 end 'isPolicyHook'
 
 // policyHookKey is how a run counts the hook f (isPolicyHook): the type that declares it and its name, whatever type arguments
@@ -119,10 +129,10 @@ export function policyHookKey(p Project, f FuncEntry) returns String
 	return "{typeEntry(types, reads: p.types, t: origin).name}.{f.name}"
 end 'policyHookKey'
 
-// interfaceMessage is what the interface iface, at the bindings of its associated types, binds BacklogPolicy's Message to:
-// its own where it is BacklogPolicy, or that of an interface it extends.
-function interfaceMessage(p Project, mutates tt TypeSlot, reads TypeTable, iface TypeID, bindings TypeIDList, mutates walked BindingsWalked) returns TypeID
-	if isLibraryServiceType(p, tt: tt, reads: reads, t: iface, name: backlogPolicyName) 'policy'
+// interfaceMessage is what the interface iface, at the bindings of its associated types, binds family's Message to: its own
+// where it is family, or that of an interface it extends.
+function interfaceMessage(p Project, mutates tt TypeSlot, reads TypeTable, family String, iface TypeID, bindings TypeIDList, mutates walked BindingsWalked) returns TypeID
+	if isLibraryServiceType(p, tt: tt, reads: reads, t: iface, name: family) 'policy'
 		if bindings.count() == 0 then return noType
 		return bindings.get(0)
 	end 'policy'
@@ -131,7 +141,7 @@ function interfaceMessage(p Project, mutates tt TypeSlot, reads TypeTable, iface
 	for i in 0 upto typeEntry(tt, reads: reads, t: orig).conforms.count() 'parents'
 		let parent = typeEntry(tt, reads: reads, t: orig).conformAt(i)
 		let parentBindings = inheritedBindings(tt, reads: reads, child: orig, bindings: bindings, parent: parent)
-		let bound = interfaceMessage(p, tt: tt, reads: reads, iface: parent, bindings: parentBindings, walked: walked)
+		let bound = interfaceMessage(p, tt: tt, reads: reads, family: family, iface: parent, bindings: parentBindings, walked: walked)
 		if bound != noType then return bound
 	end 'parents'
 	return noType
@@ -415,20 +425,25 @@ export function hasMessageCase(tt TypeSlot, reads TypeTable, u TypeID, kind Stri
 	return false
 end 'hasMessageCase'
 
-// PolicyHook is the admit or the shed, as name says, of the policy that the message kind names.
+// PolicyHook is a hook of a policy that a message of a service runs: the method name of the policy type policy, written at
+// the type parameters of the declaration that names it, which the module home declares. kind is the message whose admit or
+// shed it is, and noFunc for the atStop of the stop policy, which the service's header names.
 export type PolicyHook
 	export var kind as FuncID
+	export var policy as TypeID
+	export var home as diag.ModuleID
 	export var name as String
 
-	static function make(kind FuncID, consumes name String) returns PolicyHook
-		return PolicyHook{kind: kind, name: name}
+	static function make(kind FuncID, policy TypeID, home diag.ModuleID, consumes name String) returns PolicyHook
+		return PolicyHook{kind: kind, policy: policy, home: home, name: name}
 	end 'make'
 end 'PolicyHook'
 
 export typealias PolicyHooks = Array with PolicyHook
 
-// sendPolicyHooks are the hooks that a send of the message handler runs: the admit of handler's own policy, and the shed of
-// each kind of a shedding policy of its service type, which the start of any of its messages may call.
+// sendPolicyHooks are the hooks that a send of the message handler runs: the admit of handler's own policy, the shed of each
+// kind of a shedding policy of its service type, which the start of any of its messages may call, and the atStop of a stop
+// policy that its start asks.
 export function sendPolicyHooks(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, handler FuncID) returns PolicyHooks
 	let owner = funcEntry(ft, funcReads: funcReads, f: handler).ownerTy
 	let decl = typeEntry(tt, reads: reads, t: owner).effectiveOrigin()
@@ -436,20 +451,35 @@ export function sendPolicyHooks(tt TypeSlot, reads TypeTable, ft FuncSlot, funcR
 	for m in typeEntry(tt, reads: reads, t: decl).methods 'methods'
 		let kind = listedFuncEntry(ft, funcReads: funcReads, f: m.func)
 		if kind.policy == noType then continue 'methods'
-		if m.func == handler then hooks.push(PolicyHook.make(m.func, name: admitName))
-		if kind.shedPolicy != noShedPolicy then hooks.push(PolicyHook.make(m.func, name: shedName))
+		if m.func == handler then hooks.push(PolicyHook.make(m.func, policy: kind.policy, home: kind.module, name: admitName))
+		if kind.shedPolicy != noShedPolicy then hooks.push(PolicyHook.make(m.func, policy: kind.policy, home: kind.module, name: shedName))
 	end 'methods'
+	match consumes stopPolicyHook(tt, reads: reads, nt: decl) 'stop'
+		some(hook) then hooks.push(hook)
+		none then return hooks
+	end 'stop'
 	return hooks
 end 'sendPolicyHooks'
 
-// hasGenericPolicy is whether a message kind of the type nt names an instance of a generic policy, as the library's are,
-// whose methods a send to the service runs.
+// stopPolicyHook is the atStop that the start of a message of the service type nt asks, or none where its stop policy is the
+// library's, which the compiler never calls.
+export function stopPolicyHook(tt TypeSlot, reads TypeTable, nt TypeID) returns Option with PolicyHook
+	if declaredStop(tt, reads: reads, nt: nt) != StopEnd.asks or stopUnsettled(tt, reads: reads, nt: nt) then return Option.none
+	let decl = typeEntry(tt, reads: reads, t: nt).effectiveOrigin()
+	return Option.some(PolicyHook.make(noFunc, policy: typeEntry(tt, reads: reads, t: decl).stopPolicy, home: declaringModuleIn(tt, reads: reads, t: decl), name: atStopName))
+end 'stopPolicyHook'
+
+// hasGenericPolicy is whether a message of the type nt runs a hook of an instance of a generic policy, as the library's are:
+// that of a message kind's backlog policy, or that of the stop policy.
 export function hasGenericPolicy(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, nt TypeID) returns bool
 	for m in typeEntry(tt, reads: reads, t: nt).methods 'methods'
 		let policy = listedFuncEntry(ft, funcReads: funcReads, f: m.func).policy
 		if policy != noType and typeEntry(tt, reads: reads, t: policy).typeArgs.count() > 0 then return true
 	end 'methods'
-	return false
+	return match consumes stopPolicyHook(tt, reads: reads, nt: nt) 'stop'
+		some(hook) gives typeEntry(tt, reads: reads, t: hook.policy).typeArgs.count() > 0
+		none gives false
+	end 'stop'
 end 'hasGenericPolicy'
 
 // Stops (docs/SUBSET.md, "Stops"): a stop of a service type whose stop policy is Discard drops its queued messages, which
@@ -470,11 +500,28 @@ export function sendFailureCaseNames() returns StringList
 	return names
 end 'sendFailureCaseNames'
 
-// declaredDiscards is whether the stop policy of the service type nt is Discard. The declaration alone holds it, from the
-// start of its module's declare (check.declareStopPolicies), so every reader asks here and none reads an instance's entry.
-export function declaredDiscards(tt TypeSlot, reads TypeTable, nt TypeID) returns bool
-	return typeEntry(tt, reads: reads, t: typeEntry(tt, reads: reads, t: nt).effectiveOrigin()).discards
-end 'declaredDiscards'
+// StopEnd is what the stop policy of a service does with the messages still queued, as its declaration says: a program's own
+// policy is asked about each, and may answer either way.
+export enum StopEnd
+	drains
+	discards
+	asks
+end 'StopEnd'
+
+// declaredStop is the end that the declaration of the service type nt says. The declaration alone holds it, from the start of
+// its module's declare (check.declareStopPolicies), so every reader asks here and none reads an instance's entry.
+export function declaredStop(tt TypeSlot, reads TypeTable, nt TypeID) returns StopEnd
+	return typeEntry(tt, reads: reads, t: typeEntry(tt, reads: reads, t: nt).effectiveOrigin()).stopEnd
+end 'declaredStop'
+
+// stopMayDrop is whether a stop of the service type nt may drop a queued message, which an unsettled stop policy says of none.
+export function stopMayDrop(tt TypeSlot, reads TypeTable, nt TypeID) returns bool
+	return match declaredStop(tt, reads: reads, nt: nt) 'end'
+		discards or
+		asks gives not stopUnsettled(tt, reads: reads, nt: nt)
+		drains gives false
+	end 'end'
+end 'stopMayDrop'
 
 // stopPolicyNames are the library's stop policies.
 export function stopPolicyNames() returns StringList
@@ -494,15 +541,33 @@ export function headerPolicySpelling(p Project, tt TypeSlot, reads TypeTable, t 
 	end 'declared'
 end 'headerPolicySpelling'
 
+// declaredStopOperand is the stop policy of the service type t as its header writes it.
+function declaredStopOperand(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
+	return match declaredStop(tt, reads: reads, nt: t) 'end'
+		drains gives headerPolicySpelling(p, tt: tt, reads: reads, t: t, policy: drainStopPolicy)
+		discards gives headerPolicySpelling(p, tt: tt, reads: reads, t: t, policy: discardStopPolicy)
+		asks gives writtenStopOperand(p, tt: tt, reads: reads, t: t)
+	end 'end'
+end 'declaredStopOperand'
+
+// writtenStopOperand is the operand of the stop policy clause of the declaration of the service type t.
+function writtenStopOperand(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
+	let decl = typeEntry(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).effectiveOrigin()).decl.clone()
+	return match consumes moduleDecl(p, ref: decl).record() 'declared'
+		some(td) gives "self.{td.policyField}" if td.policyOfSelf else typeRefSpelled(p.moduleAt(modIndex(decl.module)).tree, tr: td.policy)
+		none panic("ast: a service with no declaration of a type")
+	end 'declared'
+end 'writtenStopOperand'
+
 // declaredServiceHeader is serviceHeaderText of the type t, named name, with the stop policy that it declares.
 export function declaredServiceHeader(p Project, tt TypeSlot, reads TypeTable, t TypeID, name String, conformances String) returns String
-	let policy = discardStopPolicy if declaredDiscards(tt, reads: reads, nt: t) else drainStopPolicy
-	return serviceHeaderText(name, policy: headerPolicySpelling(p, tt: tt, reads: reads, t: t, policy: policy), conformances: conformances)
+	return serviceHeaderText(name, policy: declaredStopOperand(p, tt: tt, reads: reads, t: t), conformances: conformances)
 end 'declaredServiceHeader'
 
 // headerPolicyNames are the names of the library's that a diagnostic writes for a header or a body to say.
 export function headerPolicyNames() returns StringList
 	var names = stopPolicyNames()
+	names.push(stopPolicyName.clone())
 	names.push(backlogPolicyName.clone())
 	return names
 end 'headerPolicyNames'
@@ -513,8 +578,8 @@ export function ownNameAdvice(name String, write String) returns String
 	return "the '{name}' named here is your program's own, so write '{write}', or give your declaration another name"
 end 'ownNameAdvice'
 
-// stopUnsettled is whether the header of the service type nt was refused its stop policy, so that what a stop of it does is
-// not known. The declaration alone holds it, as it holds declaredDiscards.
+// stopUnsettled is whether what a stop of the service type nt does is not known: its header's stop policy is not held to the
+// rules yet, or was refused them. The declaration alone holds it, as it holds declaredStop.
 export function stopUnsettled(tt TypeSlot, reads TypeTable, nt TypeID) returns bool
 	return typeEntry(tt, reads: reads, t: typeEntry(tt, reads: reads, t: nt).effectiveOrigin()).stopUnsettled
 end 'stopUnsettled'

@@ -1,0 +1,111 @@
+// A policy named as a type is a `type` with no fields, of which the compiler makes a value for its hook to run on: a stop
+// policy, and a shedding policy the same. A type with fields, an enum, a union and a type with a destructor are held in a
+// field of the service, which a service whose stop policy is an enum does here and is taken.
+type Counts implements StopPolicy with Fielded.Message
+	var asked as Count
+
+	function atStop(mutates self, message Fielded.Message) returns StopDecision
+		self.asked = try self.asked + 1 otherwise 0
+		return StopDecision.run
+	end 'atStop'
+end 'Counts'
+
+enum Always implements StopPolicy with Enumerated.Message
+	run
+
+	function atStop(mutates self, message Enumerated.Message) returns StopDecision
+		return StopDecision.run
+	end 'atStop'
+end 'Always'
+
+union Either implements StopPolicy with United.Message
+	first
+	second(n Count)
+
+	function atStop(mutates self, message United.Message) returns StopDecision
+		return StopDecision.run
+	end 'atStop'
+end 'Either'
+
+type Closed implements StopPolicy with Ended.Message
+	function atStop(mutates self, message Ended.Message) returns StopDecision
+		return StopDecision.run
+	end 'atStop'
+
+	function end(destructs self)
+		print("ended\n")
+	end 'end'
+end 'Closed'
+
+enum Sheds implements SheddingPolicy with Shed.Message
+	one
+
+	static function admit(arrival Arrival, message Shed.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Shed.Message)
+		print("{pending.count}\n")
+	end 'shed'
+end 'Sheds'
+
+enum Held implements StopPolicy with Holding.Message
+	one
+
+	function atStop(mutates self, message Holding.Message) returns StopDecision
+		return StopDecision.run
+	end 'atStop'
+end 'Held'
+
+service Holding has stopPolicy self.closing
+	var closing as Held
+
+	static function create() returns Self
+		return Self{closing: Held.one}
+	end 'create'
+end 'Holding'
+
+service Fielded has stopPolicy Counts
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Fielded'
+
+service Enumerated has stopPolicy Always
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Enumerated'
+
+service United has stopPolicy Either
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'United'
+
+service Ended has stopPolicy Closed
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Ended'
+
+service Shed has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function take(n Count) has backlogPolicy Sheds
+		print("{n}\n")
+	end 'take'
+end 'Shed'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3949 at 68:32 containing 'Counts' has state, which its atStop changes, so a field of the service holds it: declare 'var name as Counts', set it in the factory, and write 'has stopPolicy self.name' on the service's header
+// expect-error: E3949 at 74:35 containing 'Always' is an enum, and a policy named as a type is a 'type' with no fields, of which the compiler makes a value for its atStop, so a field of the service holds it: declare 'var name as Always', set it in the factory, and write 'has stopPolicy self.name' on the service's header
+// expect-error: E3949 at 80:31 containing 'Either' is a union, and a policy named as a type is a 'type' with no fields, of which the compiler makes a value for its atStop, so a field of the service holds it: declare 'var name as Either', set it in the factory, and write 'has stopPolicy self.name' on the service's header
+// expect-error: E3949 at 86:30 containing 'Closed' has a destructor, and the value the compiler would make for its atStop could not be dropped, so a field of the service holds it: declare 'var name as Closed', set it in the factory, and write 'has stopPolicy self.name' on the service's header
+// expect-error: E3949 at 97:50 containing 'Sheds' is an enum, and a policy named as a type is a 'type' with no fields, of which the compiler makes a value for its shed, so a field of the service holds it: declare 'var name as Sheds', set it in the factory, and write 'has backlogPolicy self.name' on the message's header

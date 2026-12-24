@@ -387,7 +387,7 @@ release's version as its heading when the release is cut.
   service, set by its factory and named `self.field` in the clause.
 - A service says on its declaration how it ends, in its stop policy, and whoever stops it no longer chooses:
   `service Log has stopPolicy Drain` runs the messages still queued, `service Cache has stopPolicy Discard` drops them, and
-  a declaration with neither is `E3908`. `StopsNow`, `stopNow()`, `self.stop()`, `self.stopNow()`, an owner's `shutdown()`
+  a declaration with no stop policy is `E3908`. `StopsNow`, `stopNow()`, `self.stop()`, `self.stopNow()`, an owner's `shutdown()`
   and `wait()` and a handle's `shutdown()` are gone.
   Fix: end the header of a service that was stopped with `stopNow()` with `has stopPolicy Discard`, and that of every
   other one with `has stopPolicy Drain`, which `maxon fix --choices` does, and remove `implements StopsNow` and
@@ -706,13 +706,15 @@ release's version as its heading when the release is cut.
   programs of tasks and project files are built with one unless `--no-debug-info`. Without it the program writes offsets
   alone.
 - A service's stop policy, `has stopPolicy Drain` or `has stopPolicy Discard`, says what a stop does with the messages
-  still queued. An owner's `stop()` ends the service: in `main` or a test it returns once the service has ended, so what a
+  still queued. A program writes its own as a type that implements `StopPolicy with Store.Message`, named as
+  `has stopPolicy SavesOnly` or held in a field, `has stopPolicy self.field`: its `atStop` says of each queued message
+  whether it runs or is dropped. An owner's `stop()` ends the service: in `main` or a test it returns once the service has ended, so what a
   service with `Drain` was sent has run before `main` returns; in a message, factory or `finish` it returns at once, and the stopping service ends
   only after the child.
 - `requestStop()`, on every handle and owner, asks a service to stop and waits for nothing; a message asks for its own
   service's end with `self.handle.requestStop()`.
-- A message that takes a value that cannot be dropped, such as a `TcpClient`, of a service whose stop policy is `Discard`
-  has a second body,
+- A message that takes a value that cannot be dropped, such as a `TcpClient`, of a service whose stop policy may drop it
+  (`Discard`, or the program's own) has a second body,
   `end 'greet' unrun 'dropped'` through `end 'dropped'`, which runs where a stop drops the message and ends the value.
 
 ### Changed

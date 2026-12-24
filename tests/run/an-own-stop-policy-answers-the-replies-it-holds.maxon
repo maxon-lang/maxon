@@ -1,0 +1,97 @@
+// A stop policy may hold Replies: atStop answers one of an earlier message as a later one is asked about, an unrun body gives it
+// the Reply of a dropped message, and what it still holds at the end fails its sender's await. Every await ends.
+// schedules: 6
+//> true true true true
+// policy holding replies, answers them in atStop; message args with Reply; deferred replies
+typealias N = int(0 to 1000)
+
+typealias NReply = Reply with N
+
+typealias Waits = Array with NReply
+
+type P implements StopPolicy with S.Message
+	var waits as Waits
+	var asked as N
+
+	static function create() returns Self
+		return Self{waits: Waits.create(0), asked: 0}
+	end 'create'
+
+	function atStop(mutates self, message S.Message) returns StopDecision
+		self.asked = try self.asked + 1 otherwise 0
+		if self.waits.count() > 0 'some'
+			let w = self.waits.pop()
+			w.answer(self.asked)
+		end 'some'
+		return match message 'm'
+			ask(n) gives StopDecision.run if n mod 2 == 0 else StopDecision.drop
+			carry(_, n) gives StopDecision.run if n mod 2 == 0 else StopDecision.drop
+			go gives StopDecision.run
+		end 'm'
+	end 'atStop'
+end 'P'
+
+service S implements Ends has stopPolicy self.p
+	var p as P
+
+	static function create() returns Self
+		return Self{p: P.create()}
+	end 'create'
+
+	export function go()
+		self.handle.requestStop()
+	end 'go'
+
+	export function ask(mutates self, n N) returns N throws ReplyStopped
+		let pending = reply.later()
+		self.p.waits.push(pending)
+		if n == 900 then print("never\n")
+		return
+	end 'ask'
+
+	export function carry(mutates self, consumes r NReply, n N)
+		r.answer(n)
+	end 'carry' unrun 'd'
+		self.p.waits.push(r)
+	end 'd'
+
+	function finish(consumes self)
+		if self.p.asked > 3 then print("asked too often\n")
+	end 'finish'
+end 'S'
+
+service F has stopPolicy Drain
+	let s as S.handle
+
+	static function create(consumes s S.handle) returns Self
+		return Self{s: s}
+	end 'create'
+
+	export function get(n N) returns N throws ReplyStopped
+		let pending = reply.later()
+		try self.s.carry(pending, n: n) otherwise ignore
+		return
+	end 'get'
+end 'F'
+
+function main() returns ExitCode
+	let s = spawn S.create()
+	let f = spawn F.create(s.handle)
+	let a1 = try s.ask(1) otherwise panic("x")
+	let a2 = try s.ask(2) otherwise panic("x")
+	let g1 = try f.get(1) otherwise panic("x")
+	let g2 = try f.get(2) otherwise panic("x")
+	let e = s.stopped()
+	try s.go() otherwise ignore
+	await e
+	f.stop()
+	s.stop()
+	let v1 = try await a1 otherwise 999
+	let v2 = try await a2 otherwise 999
+	let v3 = try await g1 otherwise 999
+	let v4 = try await g2 otherwise 999
+	print("{v1 > 0} {v2 > 0} {v3 > 0} {v4 > 0}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -32,7 +32,7 @@ test 'each copy of the services lane program passes the checker'
 		var errs = diag.ErrorList.create(0)
 		var p = ast.Project.new("", home: home.clone(), target: ast.Target.host())
 		var process = TestProcess.start()
-		_ = loadServices(p, program: programOf(text, ending: ending), options: process.options(home.clone()), errs: errs)
+		_ = loadServices(p, program: derivedCopy(text, ending: ending), options: process.options(home.clone()), errs: errs)
 		process.ended()
 		if errs.count() > 0 'refused'
 			diag.sortErrors(errs)
@@ -44,9 +44,16 @@ end 'each copy of the services lane program passes the checker'
 test 'the draining copy of the services lane program declares each service Drain and has no unrun body'
 	let written = "//drains typealias Kept = int(0 to 1)\nservice Sink uses T has stopPolicy Discard\n\texport function take()\n\tend 'take' unrun 'lost'\n\t\tprint(\"lost\\n\")\n\tend 'lost'\n\n\texport function give()\n\tend 'give'\nend 'Sink'\nservice Book has stopPolicy Drain\nend 'Book'\n"
 	let drained = "typealias Kept = int(0 to 1)\nservice Sink uses T has stopPolicy Drain\n\texport function take()\n\tend 'take'\n\n\texport function give()\n\tend 'give'\nend 'Sink'\nservice Book has stopPolicy Drain\nend 'Book'\n"
-	let copy = drainingCopy(written)
+	let copy = derivedCopy(written, ending: DoorEndCase.drains)
 	if copy != drained then panic("fuzz: the draining copy is\n{copy}")
 end 'the draining copy of the services lane program declares each service Drain and has no unrun body'
+
+test 'the asking copy of the services lane program declares each service the policy its line names and keeps the unrun bodies'
+	let written = "//drains typealias Kept = int(0 to 1)\n//asks typealias Heard = int(0 to 1)\nservice Sink uses T has stopPolicy Discard //asks self.stops\n\texport function take()\n\tend 'take' unrun 'lost'\n\t\tprint(\"lost\\n\")\n\tend 'lost'\nend 'Sink'\nservice Book has stopPolicy Drain\nend 'Book'\n"
+	let asking = "//drains typealias Kept = int(0 to 1)\ntypealias Heard = int(0 to 1)\nservice Sink uses T has stopPolicy self.stops\n\texport function take()\n\tend 'take' unrun 'lost'\n\t\tprint(\"lost\\n\")\n\tend 'lost'\nend 'Sink'\nservice Book has stopPolicy Drain\nend 'Book'\n"
+	let copy = derivedCopy(written, ending: DoorEndCase.asks)
+	if copy != asking then panic("fuzz: the asking copy is\n{copy}")
+end 'the asking copy of the services lane program declares each service the policy its line names and keeps the unrun bodies'
 
 // hooksRan is an outcome in which each of the hooks named ran once.
 function hooksRan(policies project.CountList, hook String) returns interp.Outcome
@@ -58,6 +65,16 @@ function hooksRan(policies project.CountList, hook String) returns interp.Outcom
 	return out
 end 'hooksRan'
 
+// talliesHooks adds to tally, for each policy by number from first up, a run in which the hook of each policy asked ran, and
+// holds that the first hook the tally then finds never run is named starved.
+function talliesHooks(mutates tally HookTally, first Count, asked project.CountList, hook String, starved String)
+	for policy in first upto lanePolicies 'runs'
+		tally.add(policy, out: hooksRan(asked, hook: hook))
+	end 'runs'
+	let named = tally.starved()
+	if not named.isSome() or named.unwrap() != starved then panic("fuzz: with every {hook} run, the first hook never run is not {starved}")
+end 'talliesHooks'
+
 test 'the services lane names the first hook of a policy that never ran'
 	var tally = HookTally.new()
 	if not tally.starved().isSome() then panic("fuzz: a tally of no runs names no hook")
@@ -66,24 +83,25 @@ test 'the services lane names the first hook of a policy that never ran'
 	for policy in firstAskedPolicy upto lanePolicies 'asked'
 		asked.push(policy)
 	end 'asked'
-	for policy in firstAskedPolicy upto lanePolicies 'admits'
-		tally.add(policy, out: hooksRan(asked, hook: ast.admitName))
-	end 'admits'
-	if not tally.starved().isSome() or tally.starved().unwrap() != "the shed of DropOldest" then panic("fuzz: with every admit run, the first hook never run is not DropOldest's shed")
-	for policy in firstSheddingPolicy upto lanePolicies 'sheds'
-		tally.add(policy, out: hooksRan(asked, hook: ast.shedName))
-	end 'sheds'
+	talliesHooks(tally, first: firstAskedPolicy, asked: asked, hook: ast.admitName, starved: "the shed of DropOldest")
+	talliesHooks(tally, first: firstSheddingPolicy, asked: asked, hook: ast.shedName, starved: "the atStop of Alternates")
+	var stops = interp.Outcome.new()
+	for asking in AskingPolicyCase.allCases 'stops'
+		stops.hookNames.push("{asking.rawValue}.{ast.atStopName}")
+		stops.hookRuns.push(1)
+	end 'stops'
+	tally.add(firstAskedPolicy, out: stops)
 	if tally.starved().isSome() then panic("fuzz: a tally of every hook run names {tally.starved().unwrap()}")
 end 'the services lane names the first hook of a policy that never ran'
 
 // The counts a case of the door comes to in one run whose messages add up: each kind has a message handled, one refused as
-// stopped and one as cancelled, and in a discarding copy one that the stop came to, which ran its unrun body or, where it has
-// none, was dropped.
+// stopped and one as cancelled, and in a copy whose stop may drop one that the stop came to, which ran its unrun body or,
+// where it has none, was dropped.
 function countOf(ending DoorEndCase, held DoorHeldCase, seen DoorSeenCase) returns Count
-	let discarding = ending == DoorEndCase.discards
+	let dropping = endMayDrop(ending)
 	return match seen 'seen'
-		sent gives 4 if discarding else 3
-		unrun gives 1 if discarding and held != DoorHeldCase.unbodied and held != DoorHeldCase.postedUnbodied else 0
+		sent gives 4 if dropping else 3
+		unrun gives 1 if dropping and held != DoorHeldCase.unbodied and held != DoorHeldCase.postedUnbodied else 0
 		handled or
 		stopped or
 		cancelled gives 1
@@ -166,6 +184,7 @@ test 'the services lane fails a run whose messages of the door do not add up'
 	if unaddedRun(DoorEndCase.drains, odd: "posted.byHandle.own.sent", oddCount: 4).isSome() then panic("fuzz: a posted message that came behind the end of a draining service fails the run")
 	if not unaddedRun(DoorEndCase.drains, odd: "bare.byHandle.own.unrun", oddCount: 1).isSome() then panic("fuzz: an unrun body that a draining service ran passes")
 	if not unaddedRun(DoorEndCase.discards, odd: "unbodied.byHandle.own.unrun", oddCount: 1).isSome() then panic("fuzz: an unrun body of a message that has none passes")
+	if not unaddedRun(DoorEndCase.asks, odd: "unbodied.byHandle.own.unrun", oddCount: 1).isSome() then panic("fuzz: an unrun body of a message that has none passes under a stop policy of the program's own")
 end 'the services lane fails a run whose messages of the door do not add up'
 
 test 'the services lane runs the admit of every policy it asks and the shed of every policy that sheds'

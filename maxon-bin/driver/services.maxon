@@ -1,9 +1,11 @@
 // The services lane of fuzz (`fuzz --services`): the brute force of backpressure. It enumerates every send graph of one to
 // four services that service 0 reaches, cycles and a service's edge to itself included, one of each class that renaming the
 // services other than service 0 gives, and runs maxon-bin/fuzz/services.txt under the interpreter on each, whose oracles of
-// backpressure (maxon-bin/interp/oracles.maxon) check every schedule. The program runs in two copies, one with its services
-// under test declared `has stopPolicy Discard` and one with them declared `has stopPolicy Drain` (drainingCopy), a run of each
-// in turn. Each graph runs under a schedule of each turn limit, and once more with main asking one of its services to stop
+// backpressure (maxon-bin/interp/oracles.maxon) check every schedule. The program runs in three copies, with its services under
+// test declared `has stopPolicy Discard`, `has stopPolicy Drain`, and each with a stop policy of the program's own, the last
+// two derived from the first (derivedCopy), a run of each in turn. An own policy runs or drops by a rule over the message, and
+// the program holds each message to what was answered; the lane fails when a policy's atStop never ran (HookTally). Each graph
+// runs under a schedule of each turn limit, and once more with main asking one of its services to stop
 // after its first start, by its own handle, an interface handle or a message of it, so some sends and some awaits of replies
 // fail "stopped"; the runs of a graph send its walks as kinds of each backlog policy of the library's menu in turn. A service
 // is behind where the runtime's rule finds it so at the turn limit the run draws, which the schedules' seeds run each of; the
@@ -19,7 +21,8 @@
 // counts do not add up, and fails when a case never was seen (DoorTally).
 //
 // Last, every run ends a service whose receiver is behind, which sends it parcels before its stop and from all that an ending
-// service still runs: the messages a service that drains has waiting, the unrun bodies of one that discards, and its finish. The
+// service still runs: the messages a service that drains has waiting, the unrun bodies of one that discards, both of one whose
+// policy runs some and drops others, and its finish. The
 // program fails a run in which the service does not end or the parcels do not arrive once each and in order, and the lane
 // fails when one of those never sent one (EndTally).
 //
@@ -49,8 +52,11 @@ let firstSheddingPolicy = 4 as Count
 
 let laneProgramPath = "services.maxon"
 
-// drainsLine starts a line of the program that only its draining copy has.
+// drainsLine starts a line of the program that only its draining copy has, and asksMark one that only the copy with its own
+// stop policies has. After the declaration line of a service that discards, asksMark names the policy the service has there.
 let drainsLine = "//drains "
+
+let asksMark = "//asks "
 
 // The ways main asks a service of the walks to stop, which the program's standard input numbers from 1.
 let walkWays = 3 as Count
@@ -77,11 +83,31 @@ let leaverWaiting = 4 as Count
 
 let leaverDraws = (leaverSends * leaverStops * leaverWaiting) as Count
 
-// DoorEndCase is the end that the services under test are declared with, one for each copy of the program.
+// DoorEndCase is the end that the services under test are declared with, one for each copy of the program. The raw value of
+// discards is the clause as the program writes it, and of drains as that copy does.
 enum DoorEndCase
 	discards = "has stopPolicy Discard"
 	drains = "has stopPolicy Drain"
+	asks = "has a stop policy of its own"
 end 'DoorEndCase'
+
+// endMayDrop is whether a stop of the services of the copy for ending may drop a message.
+function endMayDrop(ending DoorEndCase) returns bool
+	return match ending 'ending'
+		discards or
+		asks gives true
+		drains gives false
+	end 'ending'
+end 'endMayDrop'
+
+// AskingPolicyCase is a stop policy of the program's own that a run must ask, named by the type that declares it. The
+// program's KeepsNothing is none: its services have nothing waiting when they are asked to stop.
+enum AskingPolicyCase
+	alternates = "Alternates"
+	everyOther = "EveryOther"
+	vaultStops = "VaultStops"
+	lockerStops = "LockerStops"
+end 'AskingPolicyCase'
 
 // What the program counts of its door's messages is named by these, as the program's own enums name it; a raw value is how
 // the lane's reports say it.
@@ -145,15 +171,15 @@ enum SentByCase
 	finish = "a finish"
 end 'SentByCase'
 
-// endSendsBy is whether the copy of the program for ending has such a sender: a draining service runs what waits for it, and a
-// discarding one runs the unrun bodies of it.
+// endSendsBy is whether the copy of the program for ending has such a sender: a draining service runs what waits for it, a
+// discarding one runs the unrun bodies of it, and one with its own policy does both.
 function endSendsBy(ending DoorEndCase, by SentByCase) returns bool
 	return match by 'by'
 		muted or
 		stopped or
 		finish gives true
-		drained gives ending == DoorEndCase.drains
-		unrun gives ending == DoorEndCase.discards
+		drained gives ending != DoorEndCase.discards
+		unrun gives endMayDrop(ending)
 	end 'by'
 end 'endSendsBy'
 
@@ -254,12 +280,12 @@ function policyTypeName(policy Count) returns String
 end 'policyTypeName'
 
 function runsAt(runs project.CountList, policy Count) returns Count
-	return try runs.get(policy) otherwise panic("fuzz: a policy past the lane's {lanePolicies}")
+	return try runs.get(policy) otherwise panic("fuzz: a policy past those the lane counts")
 end 'runsAt'
 
 function bump(mutates runs project.CountList, policy Count, by Count)
 	let total = try runsAt(runs, policy: policy) + by otherwise panic("fuzz: more hook runs than a word")
-	try runs.set(policy, value: total) otherwise panic("fuzz: a policy past the lane's {lanePolicies}")
+	try runs.set(policy, value: total) otherwise panic("fuzz: a policy past those the lane counts")
 end 'bump'
 
 // hookKey is the key of the hook (admit or shed) of the policy numbered policy as a run reports it (ast.policyHookKey): the type
@@ -268,21 +294,27 @@ function hookKey(policy Count, hook String) returns String
 	return "{policyTypeName(policy)}.{hook}"
 end 'hookKey'
 
-// HookTally is how often the admit and the shed of each policy by number ran over the runs that sent walks as its kind.
+// HookTally is how often the admit and the shed of each policy by number ran over the runs that sent walks as its kind, and
+// how often the atStop of each stop policy of the program's own did.
 type HookTally
 	var admits as project.CountList
 	var sheds as project.CountList
+	var stops as project.CountList
 
 	static function new() returns HookTally
-		return HookTally{admits: project.CountList.filled(lanePolicies, value: 0), sheds: project.CountList.filled(lanePolicies, value: 0)}
+		return HookTally{admits: project.CountList.filled(lanePolicies, value: 0), sheds: project.CountList.filled(lanePolicies, value: 0), stops: project.CountList.filled(AskingPolicyCase.allCases.count() as Count, value: 0)}
 	end 'new'
 
 	function add(mutates self, policy Count, out interp.Outcome)
 		bump(admits, policy: policy, by: out.runsOfHook(hookKey(policy, hook: ast.admitName)))
 		bump(sheds, policy: policy, by: out.runsOfHook(hookKey(policy, hook: ast.shedName)))
+		for asking in AskingPolicyCase.allCases 'asking'
+			bump(stops, policy: asking.ordinal, by: out.runsOfHook("{asking.rawValue}.{ast.atStopName}"))
+		end 'asking'
 	end 'add'
 
-	// starved names the first hook of a policy that never ran: the admit of any the runtime asks, and the shed of those that shed.
+	// starved names the first hook of a policy that never ran: the admit of any the runtime asks, the shed of those that shed,
+	// and the atStop of a stop policy of the program's own.
 	function starved() returns Option with String
 		for policy in firstAskedPolicy upto lanePolicies 'policies'
 			if runsAt(admits, policy: policy) == 0 then return Option.some("the admit of {policyTypeName(policy)}")
@@ -290,6 +322,9 @@ type HookTally
 				return Option.some("the shed of {policyTypeName(policy)}")
 			end 'noShed'
 		end 'policies'
+		for asking in AskingPolicyCase.allCases 'asking'
+			if runsAt(stops, policy: asking.ordinal) == 0 then return Option.some("the atStop of {asking.rawValue}")
+		end 'asking'
 		return Option.none
 	end 'starved'
 
@@ -298,6 +333,9 @@ type HookTally
 		for policy in 0 upto lanePolicies 'policies'
 			text = "{text}\n  {policyTypeName(policy)}: {runsAt(admits, policy: policy)} admits, {runsAt(sheds, policy: policy)} sheds"
 		end 'policies'
+		for asking in AskingPolicyCase.allCases 'asking'
+			text = "{text}\n  {asking.rawValue}: {runsAt(stops, policy: asking.ordinal)} atStops"
+		end 'asking'
 		return text
 	end 'report'
 end 'HookTally'
@@ -332,7 +370,7 @@ type DoorKind
 		return self.held == DoorHeldCase.posted or self.held == DoorHeldCase.postedUnbodied
 	end 'isPosted'
 
-	// hasUnrun is whether the message of the kind has an unrun body in the discarding copy.
+	// hasUnrun is whether the message of the kind has an unrun body in a copy whose stop may drop it.
 	function hasUnrun() returns bool
 		return self.held != DoorHeldCase.unbodied and self.held != DoorHeldCase.postedUnbodied
 	end 'hasUnrun'
@@ -400,8 +438,8 @@ type DoorTally
 	end 'add'
 
 	// unaccounted says why the counts of one run do not add up, or gives none. A message is handled, or runs its unrun body, or
-	// its send is refused, or a stop drops it: a draining service drops none, and a discarding one drops those alone whose
-	// message has no unrun body. A posted message is dropped too where it was cancelled or came behind its service's end.
+	// its send is refused, or a stop drops it: a draining service drops none, and one whose stop may drop drops those alone
+	// whose message has no unrun body. A posted message is dropped too where it was cancelled or came behind its service's end.
 	function unaccounted(ending DoorEndCase, run project.CountList) returns Option with String
 		for kind in doorKinds() 'kinds'
 			let sent = self.countIn(run, kind: kind, seen: DoorSeenCase.sent)
@@ -410,8 +448,8 @@ type DoorTally
 			let found = "of the {sent} messages sent under {kind.text()} to a service declared `{ending.rawValue}`"
 			if answered > sent then return Option.some("{found}, {answered} were handled, ran an unrun body or were refused")
 			let dropped = sent - answered
-			let mayDrop = kind.isPosted() or (ending == DoorEndCase.discards and not kind.hasUnrun())
-			let mayRunUnrun = ending == DoorEndCase.discards and kind.hasUnrun()
+			let mayDrop = kind.isPosted() or (endMayDrop(ending) and not kind.hasUnrun())
+			let mayRunUnrun = endMayDrop(ending) and kind.hasUnrun()
 			if dropped > 0 and not mayDrop then return Option.some("{found}, {dropped} were neither handled, nor ran an unrun body, nor were refused")
 			if unrun > 0 and not mayRunUnrun then return Option.some("{found}, {unrun} ran an unrun body, which their message has none of")
 		end 'kinds'
@@ -452,19 +490,19 @@ type DoorTally
 				let under = "under {kind.text()}, the service declared `{ending.rawValue}`"
 				if self.seen(ending, kind: kind, what: DoorSeenCase.handled) == 0 then return Option.some("a message handled {under}")
 				if kind.isPosted() 'posted'
-					let bodied = ending == DoorEndCase.discards and kind.hasUnrun()
+					let bodied = endMayDrop(ending) and kind.hasUnrun()
 					if bodied and self.seen(ending, kind: kind, what: DoorSeenCase.unrun) == 0 then return Option.some("an unrun body run {under}")
 					continue 'kinds'
 				end 'posted'
 				if self.seen(ending, kind: kind, what: DoorSeenCase.stopped) == 0 then return Option.some("a send refused as stopped {under}")
 				if self.seen(ending, kind: kind, what: DoorSeenCase.cancelled) == 0 then return Option.some("a send refused as cancelled {under}")
-				if ending == DoorEndCase.discards 'discarding'
+				if endMayDrop(ending) 'dropping'
 					if not kind.hasUnrun() 'unbodied'
 						if self.dropped(ending, kind: kind) == 0 then return Option.some("a queued message dropped {under}")
 					end 'unbodied' else 'bodied'
 						if self.seen(ending, kind: kind, what: DoorSeenCase.unrun) == 0 then return Option.some("an unrun body run {under}")
 					end 'bodied'
-				end 'discarding'
+				end 'dropping'
 				if self.inGroup(ending, group: DoorGroup.racing, kind: kind, seen: DoorSeenCase.handled) == 0 then return Option.some("a racing message handled {under}")
 				if self.inGroup(ending, group: DoorGroup.racing, kind: kind, seen: DoorSeenCase.stopped) == 0 then return Option.some("a racing send refused as stopped {under}")
 			end 'kinds'
@@ -628,10 +666,17 @@ function stoppingSeed(g Count, schedules Count) returns Count
 	return g mod schedules
 end 'stoppingSeed'
 
-// drainingCopy is the lane's program with its services under test declared `has stopPolicy Drain`, which is derived from the
-// program as it is written, where they are declared `has stopPolicy Discard`: a line's drainsLine is taken off, the clause of
-// each service declared so is changed, and each unrun body is left out, which only a discarding service may have.
-function drainingCopy(program String) returns String
+// derivedCopy is the lane's program as the copy for ending runs it, derived from the program as it is written, where the
+// services under test are declared `has stopPolicy Discard`. In another copy a line's mark of that copy is taken off, and the
+// clause of each service declared so is changed: to Drain, or to the policy that its line names after asksMark. Where no stop
+// may drop, each unrun body is left out, which such a service may not have.
+function derivedCopy(program String, ending DoorEndCase) returns String
+	var mark = ""
+	match ending 'mark'
+		discards then return program.clone()
+		drains then mark = drainsLine
+		asks then mark = asksMark
+	end 'mark'
 	var lines = StringArray.create(0)
 	var closing = ""
 	var services = 0 as Count
@@ -642,13 +687,20 @@ function drainingCopy(program String) returns String
 			if line == closing then closing = ""
 			continue 'lines'
 		end 'inBody'
-		var text = (try line.cutPrefix(drainsLine) otherwise line).clone()
-		if text.startsWith("service ") and text.endsWith(discardingClause) 'service'
-			text = text.replace(discardingClause, with: " {DoorEndCase.drains.rawValue}")
+		var text = (try line.cutPrefix(mark) otherwise line).clone()
+		let declared = text.split(" {asksMark}")
+		let header = try declared.get(0) otherwise panic("fuzz: a line that splits into nothing")
+		if header.startsWith("service ") and header.endsWith(discardingClause) 'service'
+			var clause = DoorEndCase.drains.rawValue.clone()
+			if ending == DoorEndCase.asks 'own'
+				if declared.count() != 2 then panic("fuzz: a service of the lane's program that discards names no stop policy of its own: {text}")
+				clause = ast.stopPolicyClause(declared.get(1))
+			end 'own'
+			text = header.replace(discardingClause, with: " {clause}")
 			services = table.successor(services)
 		end 'service'
 		let bodied = text.split(" {ast.unrunWord} ")
-		if bodied.count() == 2 and bodied.get(0).startsWith("\tend '") 'unrun'
+		if not endMayDrop(ending) and bodied.count() == 2 and bodied.get(0).startsWith("\tend '") 'unrun'
 			closing = "\tend {bodied.get(1)}"
 			text = bodied.get(0).clone()
 			bodies = table.successor(bodies)
@@ -656,16 +708,9 @@ function drainingCopy(program String) returns String
 		lines.push(text)
 	end 'lines'
 	if closing != "" then panic("fuzz: an unrun body of the services lane's program has no{closing}")
-	if services == 0 or bodies == 0 then panic("fuzz: the services lane's program declares {services} services to drain and {bodies} unrun bodies to leave out, so both its copies are one")
+	if services == 0 or (bodies == 0 and not endMayDrop(ending)) then panic("fuzz: the services lane's program declares {services} services anew and {bodies} unrun bodies to leave out, so two of its copies are one")
 	return lines.joined(separator: newlineText)
-end 'drainingCopy'
-
-function programOf(program String, ending DoorEndCase) returns String
-	return match ending 'ending'
-		discards gives program.clone()
-		drains gives drainingCopy(program)
-	end 'ending'
-end 'programOf'
+end 'derivedCopy'
 
 function loadServices(mutates p ast.Project, program String, options Options, mutates errs diag.ErrorList) returns Generated
 	project.loadSourceInto(p, path: laneProgramPath, text: program, errs: errs)
@@ -702,7 +747,7 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 	for ending in DoorEndCase.allCases 'copies'
 		var errs = diag.ErrorList.create(0)
 		var p = ast.Project.new("", home: options.base.home.clone(), target: options.base.target.clone())
-		let generated = loadServices(p, program: programOf(program, ending: ending), options: options.base, errs: errs)
+		let generated = loadServices(p, program: derivedCopy(program, ending: ending), options: options.base, errs: errs)
 		if errs.count() > 0 'refused'
 			diag.sortErrors(errs)
 			printError("fuzz --services: the checker refuses the lane's program whose services are declared `{ending.rawValue}`: {joinErrors(errs)}\n")
@@ -732,8 +777,9 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 			var asked = 0 as Count
 			var seed = schedule
 			if schedule == options.schedules 'stopping'
-				// Under the default count of schedules this run's copy follows k's parity, so what is asked is drawn from the rest of k.
-				let drawn = k / 2
+				// Under the default count of schedules this run's copy follows k's rest by the count of copies, so what is asked
+				// is drawn from the rest of k.
+				let drawn = try k / copies.count() otherwise panic("fuzz: a lane of no copy")
 				asked = try drawn mod graph.services otherwise panic("fuzz: a graph of no services")
 				way = 1 + (try drawn / graph.services otherwise panic("fuzz: a graph of no services")) mod walkWays
 				seed = stoppingSeed(g, schedules: options.schedules)
@@ -758,7 +804,7 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 	end 'graphs'
 	let starved = hooks.starved()
 	if starved.isSome() 'starved'
-		printError("fuzz --services: {starved.unwrap()} never ran in {runs} runs of {last} send graphs, so the lane never had a service behind for it; the runs held{hooks.report()}\nRun more graphs with a larger --count\n")
+		printError("fuzz --services: {starved.unwrap()} never ran in {runs} runs of {last} send graphs, so the lane never had a service behind, or asked to stop with a message waiting, for it; the runs held{hooks.report()}\nRun more graphs with a larger --count\n")
 		return diagnosticsExitCode
 	end 'starved'
 	let unseen = door.starved()

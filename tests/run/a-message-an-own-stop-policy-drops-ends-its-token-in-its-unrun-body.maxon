@@ -1,0 +1,75 @@
+// A stop policy is lent the message it is asked about, whose Token cannot be dropped: a dropped message's unrun body ends the
+// Token and a run one's handler does, each once, in the order the messages were sent.
+// schedules: 6
+//> token 1 unrun
+//> token 1 ended
+//> archived token 2
+//> token 2 ended
+//> token 3 unrun
+//> token 3 ended
+//> archived token 4
+//> token 4 ended
+//> finished
+typealias Id = int(0 to 1000)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type KeepsEven implements StopPolicy with Store.Message
+	function atStop(mutates self, message Store.Message) returns StopDecision
+		return match message 'm'
+			archive(token) gives StopDecision.run if token.id mod 2 == 0 else StopDecision.drop
+			go gives StopDecision.drop
+		end 'm'
+	end 'atStop'
+end 'KeepsEven'
+
+service Store implements Ends has stopPolicy KeepsEven
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function go()
+		for i in 1 to 4 'send'
+			try self.handle.archive(Token.make(i)) otherwise (e) 'unsent'
+				match consumes e 'why'
+					serviceStopped(token) then token.end()
+					cancelled(token) then token.end()
+				end 'why'
+			end 'unsent'
+		end 'send'
+		self.handle.requestStop()
+	end 'go'
+
+	export function archive(consumes token Token)
+		print("archived token {token.id}\n")
+		token.end()
+	end 'archive' unrun 'dropped'
+		print("token {token.id} unrun\n")
+		token.end()
+	end 'dropped'
+
+	function finish(consumes self)
+		print("finished\n")
+	end 'finish'
+end 'Store'
+
+function main() returns ExitCode
+	let store = spawn Store.create()
+	let ended = store.stopped()
+	try store.go() otherwise panic("a running service takes the send")
+	await ended
+	store.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

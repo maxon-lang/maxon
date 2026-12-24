@@ -1,0 +1,72 @@
+// asksAndStops is a message that writes whether its service was asked to stop, stops it by the entry given, and writes again.
+function asksAndStops(mutates p ast.Project, stop ir.Rt) returns ir.IrFunction
+	var m = message(p, name: "asks", convs: convs1(ast.Convention.convMutates))
+	let state = m.param(0, kind: ir.IrKind.kindScalar)
+	let open = m.runtime(ir.Rt.rtServiceStopAsked, kind: ir.IrKind.kindScalar, args: ir.regs1(state))
+	m.writeAnswer(open)
+	_ = m.runtime(stop, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	let asked = m.runtime(ir.Rt.rtServiceStopAsked, kind: ir.IrKind.kindScalar, args: ir.regs1(state))
+	m.writeAnswer(asked)
+	return m.idle()
+end 'asksAndStops'
+
+// dropping is a message that its stop policy drops, having stopped its own service first where stops says so.
+function dropping(mutates p ast.Project, stops bool) returns Fn
+	var m = message(p, name: "drops", convs: convs1(ast.Convention.convMutates))
+	let state = m.param(0, kind: ir.IrKind.kindScalar)
+	if stops then _ = m.runtime(ir.Rt.rtServiceStopSelf, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	_ = m.runtime(ir.Rt.rtServiceStopDropped, kind: ir.IrKind.kindScalar, args: ir.regs1(state))
+	return m
+end 'dropping'
+
+// selfStoppedRun is the run, under the oracles, of main sending body, a message that stops its own service, and ending the
+// service once it has run.
+function selfStoppedRun(mutates p ast.Project, consumes body ir.IrFunction) returns Outcome
+	var b = Fn.main(p)
+	let handle = b.service(1)
+	b.send(body, handle: handle, captures: ir.RegList.create(0))
+	b.sleep(1)
+	queueEnder(p, b: b, handle: handle, word: "")
+	waitForEnd(b, handle: handle)
+	return runOracles(p, main: b.idle(), others: ir.IrFunctionList.create(0), seed: 0)
+end 'selfStoppedRun'
+
+function expectAllHeld(label String, out Outcome)
+	expectClean(label, out: out, exit: 0)
+	if out.oracleFailures.count() != 0 then panic("{label}: {oracleFailuresText(out.oracleFailures)}")
+end 'expectAllHeld'
+
+test 'a message is told of a stop of its service from a shutdown or a stop at once on'
+	for stop in [ir.Rt.rtServiceStopSelf, ir.Rt.rtServiceStopNowSelf] 'stops'
+		var p = ir.irProject()
+		let body = asksAndStops(p, stop: stop)
+		let out = selfStoppedRun(p, body: body)
+		expectAllHeld(ir.rtText(stop), out: out)
+		table.assertEqStr(out.stdout, expected: "0 1 ", label: ir.rtText(stop))
+	end 'stops'
+end 'a message is told of a stop of its service from a shutdown or a stop at once on'
+
+test 'a message that a stop policy drops is counted once, by its start'
+	var p = ir.irProject()
+	var m = dropping(p, stops: true)
+	let body = m.idle()
+	expectAllHeld("dropped", out: selfStoppedRun(p, body: body))
+end 'a message that a stop policy drops is counted once, by its start'
+
+test 'a message that a stop policy drops without running its unrun body fails exactly once'
+	var p = ir.irProject()
+	var m = dropping(p, stops: true)
+	var body = m.idle()
+	body.runsUnrun = true
+	let out = selfStoppedRun(p, body: body)
+	expectOracle("no unrun body", out: out, oracle: Oracle.exactlyOnce, fragment: "is dropped at a stop and its unrun body never ran")
+end 'a message that a stop policy drops without running its unrun body fails exactly once'
+
+test 'a drop by a stop policy of a message whose service was not asked to stop is a fatal error'
+	var p = ir.irProject()
+	var m = dropping(p, stops: false)
+	let out = sendingRun(p, body: m.idle(), places: 1)
+	if out.exitCode != 2 or not out.stderr.contains("fatal error: a stop policy dropped a message of a service that was not asked to stop") 'other'
+		panic("exit {out.exitCode}: {out.stderr}")
+	end 'other'
+end 'a drop by a stop policy of a message whose service was not asked to stop is a fatal error'

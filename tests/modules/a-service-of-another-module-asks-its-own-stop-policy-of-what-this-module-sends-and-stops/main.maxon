@@ -1,0 +1,50 @@
+// This module sends each message and asks for the end of a service of another module, from a feeder that the service's running
+// message calls: the other module's own stop policies are asked, one a type of no fields that it does not export and one a
+// generic type in a field, and each runs or drops what waits.
+// schedules: 8
+//> saved 1
+//> progress 50 dropped
+//> saved 2
+//> ping 1 dropped
+//> ping 2 dropped
+//> asked 2 times
+type Stores implements lib.StoreFeeder
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function feed(service lib.Store.handle)
+		try service.save(1) otherwise panic("a running service takes the send")
+		try service.progress(50) otherwise panic("a running service takes the send")
+		try service.save(2) otherwise panic("a running service takes the send")
+		service.requestStop()
+	end 'feed'
+end 'Stores'
+
+type Counts implements lib.CountedFeeder
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function feed(service lib.Counted.handle)
+		try service.ping(1) otherwise panic("a running service takes the send")
+		try service.ping(2) otherwise panic("a running service takes the send")
+		service.requestStop()
+	end 'feed'
+end 'Counts'
+
+function main() returns ExitCode
+	let store = spawn lib.Store.create(Stores.make())
+	let storeStopped = store.stopped()
+	try store.first() otherwise panic("a running service takes the send")
+	await storeStopped
+	store.stop()
+	let counted = spawn lib.Counted.create(Counts.make())
+	let countedStopped = counted.stopped()
+	try counted.first() otherwise panic("a running service takes the send")
+	await countedStopped
+	counted.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

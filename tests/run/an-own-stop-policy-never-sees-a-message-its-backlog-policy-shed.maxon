@@ -1,0 +1,67 @@
+// A message that a backlog policy shed is not asked about by the stop policy and runs no body. go sends more updates to its own
+// service than a turn holds and asks for the end, so DropOldest sheds the oldest as the first starts: the stop policy is asked
+// about the newest alone, and each it is asked about runs or runs its unrun body. How many are shed is the runtime's turn.
+// schedules: 6
+//> some were shed: true, only the newest were asked about: true, each of those ran or was dropped: true
+typealias Tally = int(0 to 1000000)
+
+type Newest implements StopPolicy with Feed.Message
+	var asked as Tally
+	var first as Tally
+
+	static function create() returns Self
+		return Self{asked: 0, first: 0}
+	end 'create'
+
+	function atStop(mutates self, message Feed.Message) returns StopDecision
+		self.asked = try self.asked + 1 otherwise 0
+		var sent = 0 as Tally
+		match message 'm'
+			update(n) then sent = n
+			go then panic("go runs before the stop it asks for")
+		end 'm'
+		if self.first == 0 then self.first = sent
+		return StopDecision.run if sent mod 2 == 0 else StopDecision.drop
+	end 'atStop'
+end 'Newest'
+
+service Feed implements Ends has stopPolicy self.stops
+	var stops as Newest
+	var ran as Tally
+	var dropped as Tally
+
+	static function create() returns Self
+		return Self{stops: Newest.create(), ran: 0, dropped: 0}
+	end 'create'
+
+	export function go()
+		for i in 1 to 200 'send'
+			try self.handle.update(i) otherwise ignore
+		end 'send'
+		self.handle.requestStop()
+	end 'go'
+
+	export function update(mutates self, n Tally) has backlogPolicy DropOldest
+		if n >= self.stops.first then self.ran = try self.ran + 1 otherwise 0
+	end 'update' unrun 'left'
+		if n >= self.stops.first then self.dropped = try self.dropped + 1 otherwise 0
+	end 'left'
+
+	function finish(consumes self)
+		let shed = self.stops.asked < 200
+		let newest = self.stops.first + self.stops.asked
+		let ended = self.ran + self.dropped
+		print("some were shed: {shed}, only the newest were asked about: {newest == 201}, each of those ran or was dropped: {ended == self.stops.asked}\n")
+	end 'finish'
+end 'Feed'
+
+function main() returns ExitCode
+	let feed = spawn Feed.create()
+	let ended = feed.stopped()
+	try feed.go() otherwise panic("a running service takes the send")
+	await ended
+	feed.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

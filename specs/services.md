@@ -2943,6 +2943,78 @@ error E3016: specs/services/error.an-extension-admit-of-a-backlog-policy-is-refu
 error E3994: specs/services/error.an-extension-admit-of-a-backlog-policy-is-refused.maxon:24:18: An extension of 'Gate' adds the method 'admit', which meets a requirement of `BacklogPolicy`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of 'Gate'
 ```
 
+<!-- test: error.an-extension-at-stop-of-a-stop-policy-is-refused -->
+The same holds for the `atStop` of a type that implements `StopPolicy`, which a service's messages run at a stop.
+```maxon
+service Feed has stopPolicy Closing
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function sample(n Count)
+		print("{n}\n")
+	end 'sample'
+end 'Feed'
+
+type Closing implements StopPolicy with Feed.Message
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Closing'
+
+extension Closing
+	function atStop(mutates self, message Feed.Message) returns StopDecision
+		return StopDecision.drop
+	end 'atStop'
+end 'Closing'
+
+function main() returns ExitCode
+	let f = spawn Feed.create()
+	try f.sample(2) otherwise ignore
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/services/error.an-extension-at-stop-of-a-stop-policy-is-refused.maxon:12:6: Partial interface implementation: type 'Closing' is missing 1 method(s):
+  - atStop(mutates self, message Feed.Message) returns StopDecision: an extension's 'atStop' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Closing'
+error E3994: specs/services/error.an-extension-at-stop-of-a-stop-policy-is-refused.maxon:19:11: An extension of 'Closing' adds the method 'atStop', which meets a requirement of `StopPolicy`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of 'Closing'
+```
+
+<!-- test: error.an-extension-of-an-interface-that-extends-a-stop-policy-adds-no-at-stop -->
+Nor does an extension of an interface that extends `StopPolicy` give its implementers an `atStop`.
+```maxon
+interface Named uses Seen extends StopPolicy with Seen
+	function name() returns String
+end 'Named'
+
+extension Named
+	function atStop(mutates self, message Seen) returns StopDecision
+		return StopDecision.run
+	end 'atStop'
+end 'Named'
+
+service Feed has stopPolicy Closing
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Feed'
+
+type Closing implements Named with Feed.Message
+	function name() returns String
+		return "closing"
+	end 'name'
+end 'Closing'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3994: specs/services/error.an-extension-of-an-interface-that-extends-a-stop-policy-adds-no-at-stop.maxon:7:11: An extension of 'Named' adds the method 'atStop', which meets a requirement of `StopPolicy`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of each type that implements 'Named'
+error E3016: specs/services/error.an-extension-of-an-interface-that-extends-a-stop-policy-adds-no-at-stop.maxon:18:6: Partial interface implementation: type 'Closing' is missing 1 method(s):
+  - atStop(mutates self, message Feed.Message) returns StopDecision (from StopPolicy): an extension's 'atStop' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Closing'
+```
+
 <!-- test: error.an-extension-that-makes-a-policy-shed-is-refused -->
 How a policy treats a message is read from its declaration: an extension may not make an `BacklogPolicy` a
 `SheddingPolicy`, which its sends would never shed for.

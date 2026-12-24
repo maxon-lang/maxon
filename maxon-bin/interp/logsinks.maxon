@@ -112,15 +112,9 @@ function logSinkRow(vm Vm, f ir.IrFunction, x ir.Instr, index Count) returns Cou
 	return row
 end 'logSinkRow'
 
-// logFatal ends the program with the native runtime's fatal error of a log sink used as the library tier never uses one.
-function logFatal(mutates vm Vm, message String) returns Halt
-	vm.writeError("fatal error: {message}\n")
-	return exitWith(vm, code: fatalExitCode)
-end 'logFatal'
-
 function entryLogStream(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let stream = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
-	if stream >= logStreamCount then throw logFatal(vm, message: "a log sink of a standard stream other than output (0) or error (1)")
+	if stream >= logStreamCount then throw runtimeFatalExit(vm, message: "a log sink of a standard stream other than output (0) or error (1)")
 	giveCount(vm, x: x, n: stream + logFirstStreamRow)
 end 'entryLogStream'
 
@@ -184,7 +178,7 @@ function entryLogEnd(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		return
 	end 'held'
 	if not vm.logSinks.hasEnded(row) 'live'
-		if vm.logSinks.kindAt(row) != logKindRootFile then throw logFatal(vm, message: "the end of a log sink that no root opened")
+		if vm.logSinks.kindAt(row) != logKindRootFile then throw runtimeFatalExit(vm, message: "the end of a log sink that no root opened")
 		vm.logSinks.markEnded(row)
 	end 'live'
 	try errorWord(vm, f: f, x: x, word: 0)
@@ -206,7 +200,7 @@ function entryLogTake(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		parkOnHeld(vm, kind: ParkKind.logSink, key: row)
 		return
 	end 'held'
-	if vm.logSinks.hasEnded(row) or vm.logSinks.kindAt(row) != logKindCustom then throw logFatal(vm, message: "a take of a log sink that is no live custom writer's")
+	if vm.logSinks.hasEnded(row) or vm.logSinks.kindAt(row) != logKindCustom then throw runtimeFatalExit(vm, message: "a take of a log sink that is no live custom writer's")
 	vm.logSinks.markEnded(row)
 	let o = vm.logSinks.writerAt(row)
 	raceTake(vm, kind: PointKind.logLock, id: row, t: vm.cur)
@@ -220,7 +214,7 @@ end 'entryLogTake'
 // leaves.
 function entryLogEnter(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let row = logSinkRow(vm, f: f, x: x, index: 0)
-	if vm.logSinks.kindAt(row) != logKindCustom then throw logFatal(vm, message: "a custom writer's write to a log sink of a stream or a file")
+	if vm.logSinks.kindAt(row) != logKindCustom then throw runtimeFatalExit(vm, message: "a custom writer's write to a log sink of a stream or a file")
 	let holder = vm.logSinks.holderAt(row)
 	if holder == vm.cur 'reentered'
 		vm.logSinks.drop(row)

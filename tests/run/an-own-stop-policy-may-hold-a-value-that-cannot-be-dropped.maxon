@@ -1,0 +1,98 @@
+// A stop policy in a field may hold a value that cannot be dropped: its atStop exchanges it and ends the old one before each
+// message runs or is dropped, and the service's finish ends the last.
+// schedules: 6
+//> tok 100 ended
+//> ran
+//> tok 1 ended
+//> tok 101 ended
+//> unrun
+//> tok 2 ended
+//> tok 102 ended
+//> ran
+//> tok 3 ended
+//> tok 103 ended
+//> unrun
+//> tok 4 ended
+//> tok 104 ended
+//> end
+typealias N = int(0 to 1000)
+
+type Tok is noncopyable
+	let id as N
+
+	static function make(id N) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("tok {self.id} ended\n")
+	end 'end'
+end 'Tok'
+
+type P implements StopPolicy with S.Message
+	var tok as Tok
+	var n as N
+
+	static function create() returns Self
+		return Self{tok: Tok.make(100), n: 100}
+	end 'create'
+
+	function atStop(mutates self, message S.Message) returns StopDecision
+		self.n = try self.n + 1 otherwise 0
+		let fresh = Tok.make(self.n)
+		let old = exchange(self.tok, value: fresh)
+		old.end()
+		return match message 'm'
+			put(t) gives StopDecision.run if t.id mod 2 == 1 else StopDecision.drop
+			go gives StopDecision.run
+		end 'm'
+	end 'atStop'
+
+	function finish(destructs self)
+		self.tok.end()
+	end 'finish'
+end 'P'
+
+service S implements Ends has stopPolicy self.p
+	var p as P
+
+	static function create() returns Self
+		return Self{p: P.create()}
+	end 'create'
+
+	export function go()
+		for i in 1 to 4 'l'
+			try self.handle.put(Tok.make(i)) otherwise (e) 'f'
+				match consumes e 'w'
+					serviceStopped(t) then t.end()
+					cancelled(t) then t.end()
+				end 'w'
+			end 'f'
+		end 'l'
+		self.handle.requestStop()
+	end 'go'
+
+	export function put(consumes t Tok)
+		print("ran\n")
+		t.end()
+	end 'put' unrun 'd'
+		print("unrun\n")
+		t.end()
+	end 'd'
+
+	function finish(consumes self)
+		self.p.finish()
+		print("end\n")
+	end 'finish'
+end 'S'
+
+function main() returns ExitCode
+	let s = spawn S.create()
+	let e = s.stopped()
+	try s.go() otherwise panic("x")
+	await e
+	s.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

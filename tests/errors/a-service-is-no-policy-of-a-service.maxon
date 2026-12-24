@@ -1,8 +1,8 @@
-// A policy named as a type is a `type` with no fields, of which the compiler makes a value for its shed. A `service` is
-// none (E3949), as its state is made by a spawn alone: `self.handle` in a shed that is a message of `Judge` would be the
+// A policy named as a type is a `type` with no fields, of which the compiler makes a value for its hook. A `service` is
+// none (E3949), as its state is made by a spawn alone: `self.handle` in a hook that is a message of `Judge` would be the
 // handle of the service that asks, `Store`, given as a `Judge.handle`, so its sends would run `Judge`'s messages on
 // `Store`'s state and write pending words that `Store` has not.
-service Judge implements SheddingPolicy with Store.Message has stopPolicy Drain
+service Judge implements StopPolicy with Store.Message, SheddingPolicy with Store.Message has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -15,12 +15,17 @@ service Judge implements SheddingPolicy with Store.Message has stopPolicy Drain
 		try self.handle.note("shed {pending.count}") otherwise ignore
 	end 'shed'
 
+	export function atStop(mutates self, message Store.Message) returns StopDecision
+		try self.handle.note("asked {message.name}") otherwise ignore
+		return StopDecision.drop
+	end 'atStop'
+
 	export function note(consumes text String) has backlogPolicy Latest
 		print("{text}\n")
 	end 'note'
 end 'Judge'
 
-service Store has stopPolicy Drain
+service Store has stopPolicy Judge
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -30,9 +35,25 @@ service Store has stopPolicy Drain
 	end 'put'
 end 'Store'
 
+service Itself implements StopPolicy with Itself.Message has stopPolicy Itself
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function atStop(mutates self, message Itself.Message) returns StopDecision
+		return StopDecision.drop
+	end 'atStop'
+
+	export function put(n Count)
+		print("{n}\n")
+	end 'put'
+end 'Itself'
+
 function main() returns ExitCode
 	return 0
 end 'main'
 
 // unsupported-targets: wasm32-wasi
-// expect-error: E3949 at 28:49 containing 'Judge' is a service, whose state only its own factory makes, so the compiler makes no value of it for its shed: a policy named as a type is a 'type' with no fields, so declare 'Judge' as a 'type'
+// expect-error: E3949 at 28:30 containing 'Judge' is a service, whose state only its own factory makes, so the compiler makes no value of it for its atStop: a policy named as a type is a 'type' with no fields, so declare 'Judge' as a 'type'
+// expect-error: E3949 at 33:49 containing 'Judge' is a service, whose state only its own factory makes, so the compiler makes no value of it for its shed: a policy named as a type is a 'type' with no fields, so declare 'Judge' as a 'type'
+// expect-error: E3949 at 38:73 containing 'Itself' is a service, whose state only its own factory makes, so the compiler makes no value of it for its atStop

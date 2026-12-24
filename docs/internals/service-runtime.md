@@ -150,7 +150,7 @@ muting never stops the program; in short:
 
 ## Stops
 
-A service ends as its stop policy says, `Drain` or `Discard`, whoever asks (`docs/SUBSET.md`, "How a service ends"), so
+A service ends as its stop policy says, whoever asks (`docs/SUBSET.md`, "How a service ends"), so
 the compiled code picks the entry from the service's type. A `Drain` stop sets `serviceClosed` once and, in
 the same exchange, takes the place of the behaviour that ends the state (`stopReserved`): the messages queued before it
 still run, and the service has not ended until that behaviour has started. A `Discard` stop closes it the same
@@ -158,7 +158,12 @@ way and sets `serviceStoppedNow`: each queued behaviour still runs its thunk, in
 what it holds, or runs the message's unrun body, and fails its reply's await with `serviceStopped`. A state type that
 implements `Ends` has its finish called in place of the state's drop.
 
-Either stop lets go at once every sender the service slows (`letSendersGo`), and the service itself where a receiver slows
+A service with a stop policy of the program's own closes as a `Drain` one does, and each behaviour decides as it starts:
+`rt.service.stopAsked` reads `serviceClosed`, and where it is set the message is lent to the policy's `atStop`. A dropped
+one calls `rt.service.stopDropped`, which ends the program unless the service is closed, and then does what a `Discard`
+behaviour does. A message that a shedding policy marked is not asked.
+
+Every stop lets go at once every sender the service slows (`letSendersGo`), and the service itself where a receiver slows
 it (`letGoOfReceiver`, "Slowed senders"). Nothing slows it from then on, so what it still sends is queued, once each and
 in order, and its end waits only for its own work and for the services it stopped as their owner.
 

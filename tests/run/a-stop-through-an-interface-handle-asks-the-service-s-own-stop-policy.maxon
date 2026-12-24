@@ -1,0 +1,86 @@
+// requestStop() through an interface handle stops the service behind it as its own handle does, and the service's own stop
+// policy, a generic type, is asked about each job that waits. The first message queues the jobs, one through the interface
+// handle's own send, and is held until the stop is asked for.
+// with: rendezvous
+// schedules: 8
+//> job 1 dropped
+//> job 2 ran
+//> job 3 dropped
+//> the worker has finished
+//> main: end
+export typealias Jobs = int(0 to 1000)
+
+// StepMs bounds each wait for a message, inside the runner's deadline.
+let StepMs = 8000
+
+interface Worker
+	function hold(port String)
+	function job(n Jobs)
+end 'Worker'
+
+type EveryOther uses Message implements StopPolicy with Message
+	var asked as Jobs
+
+	static function create() returns Self
+		return Self{asked: 0}
+	end 'create'
+
+	function atStop(mutates self, message Message) returns StopDecision
+		self.asked = try self.asked + 1 otherwise 0
+		return StopDecision.drop if self.asked mod 2 == 1 else StopDecision.run
+	end 'atStop'
+end 'EveryOther'
+
+service Grinder implements Worker, Ends has stopPolicy self.stops
+	var stops as EveryOther with Grinder.Message
+
+	static function create() returns Self
+		return Self{stops: EveryOther.create()}
+	end 'create'
+
+	export function hold(port String)
+		for i in 1 to 3 'send'
+			try self.handle.job(i) otherwise ignore
+		end 'send'
+		tellTest(port, line: "started")
+		heldByTest(port, line: "held")
+	end 'hold'
+
+	export function job(n Jobs)
+		print("job {n} ran\n")
+	end 'job' unrun 'left'
+		print("job {n} dropped\n")
+	end 'left'
+
+	function finish(consumes self)
+		print("the worker has finished\n")
+	end 'finish'
+end 'Grinder'
+
+function sendHold(worker Worker.handle, port String)
+	try worker.hold(port.clone()) otherwise panic("a running service takes the send")
+end 'sendHold'
+
+function release(mutates gate Rendezvous)
+	gate.met("the first message is held").letGo()
+end 'release'
+
+function main() returns ExitCode
+	var gate = Rendezvous.open(StepMs)
+	let grinder = spawn Grinder.create()
+	let ended = grinder.stopped()
+	let worker = grinder.handle as Worker.handle
+	var holding = async sendHold(worker, port: gate.port())
+	_ = gate.told("the first message starts")
+	worker.requestStop()
+	var released = async release(gate)
+	await ended
+	await released
+	await holding
+	grinder.stop()
+	print("main: end\n")
+	gate.close()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -205,7 +205,7 @@ requires_clause = 'requires' expr
 ```
 
 `backlog_clause` belongs to a message of a [service](#services), and `unrun_body` follows a message of a service whose
-stop policy is `Discard`.
+stop policy may drop a message: `Discard`, or one the program writes.
 
 A function states its preconditions with `requires` clauses, which end its header:
 
@@ -273,13 +273,15 @@ service_decl = [ visibility ] 'service' Name [ 'is' 'noncopyable' ] [ uses_claus
                [ conforms_clause ] [ where_clause ] [ stop_clause ] NEWLINE
                [ INDENT { type_member NEWLINE }+ DEDENT ]
                'end' [ end_label ]
-stop_clause  = 'has' 'stopPolicy' type
+stop_clause  = 'has' 'stopPolicy' ( type | 'self' '.' Name )
 ```
 
 The `export` and `public` instance methods of a service are its messages. `spawn` starts one
 (see [spawn, async, await](#spawn-async-await)). `stop_clause` says what a stop does with the messages still queued: a
 service with `has stopPolicy Drain` runs them, and one with `has stopPolicy Discard` runs none of them, but the
-`unrun_body` of each that has one. A declaration with no `stop_clause` is refused (E3908).
+`unrun_body` of each that has one. `stop_clause` may also name
+[a stop policy of the program's own](/docs/language/async/#a-stop-policy-of-your-own), a type or a field of the service
+that holds one, which decides for each message. A declaration with no `stop_clause` is refused (E3908).
 
 ```maxon
 typealias Count = int(0 to 1000)

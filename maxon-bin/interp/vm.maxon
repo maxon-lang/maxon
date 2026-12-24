@@ -211,7 +211,7 @@ type Program
 	var fnPlacesResult as BoolList
 	// fnHolder is how a function holds its service: a factory or a finish does wherever it runs.
 	var fnHolder as Array with ast.HeldRoot
-	// fnHook is whether a function is a policy's admit or shed (ast.isPolicyHook), whose runs a run counts (Vm.hookRuns) under
+	// fnHook is whether a function is a policy's admit, shed or atStop (ast.isPolicyHook), whose runs a run counts (Vm.hookRuns) under
 	// its fnHookKey, which is read of such a function alone.
 	var fnHook as BoolList
 	var fnHookKey as ast.StringList
@@ -913,11 +913,13 @@ type Behaviours
 	var pair as project.CountList
 	var pairSeq as project.CountList
 	var handled as project.CountList
-	// owesUnrun is whether the message was dropped at a stop and its unrun body has not yet run.
+	// stopDropped is whether a stop dropped the message, and owesUnrun whether it did and the message's unrun body has not yet
+	// run.
+	var stopDropped as BoolList
 	var owesUnrun as BoolList
 
 	static function new() returns Behaviours
-		var b = Behaviours{pool: RowPool.new(), body: project.CountList.create(0), capturesN: WordLists.create(0), capturesR: WordLists.create(0), services: project.CountList.create(0), seq: project.CountList.create(0), queuing: project.CountList.create(0), started: BoolList.create(0), mute: project.CountList.create(0), pair: project.CountList.create(0), pairSeq: project.CountList.create(0), handled: project.CountList.create(0), owesUnrun: BoolList.create(0)}
+		var b = Behaviours{pool: RowPool.new(), body: project.CountList.create(0), capturesN: WordLists.create(0), capturesR: WordLists.create(0), services: project.CountList.create(0), seq: project.CountList.create(0), queuing: project.CountList.create(0), started: BoolList.create(0), mute: project.CountList.create(0), pair: project.CountList.create(0), pairSeq: project.CountList.create(0), handled: project.CountList.create(0), stopDropped: BoolList.create(0), owesUnrun: BoolList.create(0)}
 		b.writeRow(PutRow.row, at: 0, fn: 0, svc: 0, order: 0)
 		return b
 	end 'new'
@@ -941,6 +943,7 @@ type Behaviours
 		row.count(pair, at: at, value: 0)
 		row.count(pairSeq, at: at, value: 0)
 		row.count(handled, at: at, value: 0)
+		row.flag(stopDropped, at: at, value: false)
 		row.flag(owesUnrun, at: at, value: false)
 	end 'writeRow'
 
@@ -992,6 +995,14 @@ type Behaviours
 	function seqAt(at Count) returns borrowed Count
 		return try seq.get(at) otherwise panic("Behaviours.seq: an index past the end")
 	end 'seqAt'
+
+	function stopDroppedAt(at Count) returns bool
+		return pool.flagAt(stopDropped, at: at)
+	end 'stopDroppedAt'
+
+	function setStopDropped(mutates self, at Count)
+		table.setItemAt(stopDropped, at: pool.held(at), value: true)
+	end 'setStopDropped'
 
 	function owesUnrunAt(at Count) returns bool
 		return pool.flagAt(owesUnrun, at: at)

@@ -107,7 +107,7 @@ what the declaration has.
 
 | Clause | On |
 |--------|----|
-| `has stopPolicy Drain` or `has stopPolicy Discard` | a `service`, which must have one ([Stopping a Service](#stopping-a-service)) |
+| `has stopPolicy T` or `has stopPolicy self.field` | a `service`, which must have one ([Stopping a Service](#stopping-a-service)) |
 | `has backlogPolicy T` | a message, optionally ([Messages and Replies](#messages-and-replies)) |
 | `has workers n` | a `parallel` loop, optionally ([The Parallel Loop](#the-parallel-loop--parallel)) |
 | `requires a < b` | a function and an interface's requirement ([Preconditions](#preconditions)), and a `while`, as its invariant |
@@ -7120,8 +7120,8 @@ runs on the caller and allocates nothing.
 A **service** is declared with `service`, which takes the body of a `type`: fields, static functions and methods.
 Its `export` and `public` instance methods are its **messages**. `spawn T.factory(args)` starts it: the static
 factory builds the state, and the messages run one at a time, in the order the sends were made. A service holds a
-green thread only while one of its messages runs. Its stop policy, `has stopPolicy Drain` or `has stopPolicy Discard` on
-its header, says whether a stop runs the messages still queued or drops them ([Stopping a Service](#stopping-a-service)).
+green thread only while one of its messages runs. Its stop policy, a `has stopPolicy` clause on its header, says which
+of the messages still queued a stop runs and which it drops ([Stopping a Service](#stopping-a-service)).
 
 ```maxon
 typealias Count = int(0 to 1000000)
@@ -7162,10 +7162,10 @@ total=7
   at once; one that throws runs where the spawn is, and the spawn fails with its error (`try spawn ...`). `spawn` is
   a contextual keyword, still usable as a name; `service` and `parallel` are reserved words.
 - **Every service has a message union**, `Calc.Message`, with a case for each of its messages: code writes its cases
-  (`Calc.Message.bump(3)`) and reads a case's `name`, and a backlog policy takes the messages
-  as values of it. A generic service's is `Box.Message with Small`, or `SmallBox.Message` through a typealias of an instance,
-  from any module. The one service without it declares a member `Message` of its own and has no message that names a
-  policy.
+  (`Calc.Message.bump(3)`) and reads a case's `name`, and a backlog policy or a
+  [stop policy](#a-stop-policy-of-your-own) takes the messages as values of it. A generic service's is
+  `Box.Message with Small`, or `SmallBox.Message` through a typealias of an instance, from any module. The one service
+  without it declares a member `Message` of its own and has no message that names a policy.
 - **The rules of a service are checked at its declaration**, in its own module, whether or not anything spawns it.
 - **The compiler declares the types `T.handle` and `T.owner` for every service `T`.** A `static let`, `static function`
   or nested `typealias` named `handle` or `owner` in the service or an extension of it is a duplicate declaration
@@ -7316,8 +7316,8 @@ in a coroutine or a parallel loop of one, so where one of them never ends, neith
   branch of a conditional, an arm of a match or a `try` inside the statement's as much as alone: await it, keep it, or
   drop it on purpose with `_ = try h.total() ...`.
 - **The error of an await.** An await fails with what the message's handler throws, unless the reply may fail with more:
-  a message whose policy sheds it fails `busy`, and one of a service whose stop policy is `Discard` fails
-  `serviceStopped`.
+  a message whose policy sheds it fails `busy`, and one of a service whose stop policy
+  [may drop](#stopping-a-service) a message fails `serviceStopped`.
   Its await then fails with an enum the compiler makes, `Worker.work.awaitError` (`lib.Worker.work.awaitError` from
   another module): the handler's cases, then `busy`, then `serviceStopped`. It is named wherever a type is written,
   `Array with Promise with (Count, Worker.work.awaitError)`, and its cases are values, `Worker.work.awaitError.busy`.
@@ -7332,9 +7332,9 @@ in a coroutine or a parallel loop of one, so where one of them never ends, neith
 - **An extension adds no message, factory or `finish` of a service, and no service or policy interface.** An `extension` of a `service` may not declare an
   `export` or `public` instance method with no type parameters of its own (a message), a static function that returns the
   service (a factory) or a method named `finish`; and no extension of any type says it implements an interface of the
-  library's `services` module (`Ends`, `BacklogPolicy`, `CoalescingPolicy`, `SheddingPolicy`) or one that
-  extends one, or adds a method that meets a requirement of one its declaration implements, as a policy's `admit` or
-  `shed`; nor does an extension of such an interface add a method that meets one of its requirements, as
+  library's `services` module (`Ends`, `BacklogPolicy`, `CoalescingPolicy`, `SheddingPolicy`, `StopPolicy`) or one that
+  extends one, or adds a method that meets a requirement of one its declaration implements, as a policy's `admit`,
+  `shed` or `atStop`; nor does an extension of such an interface add a method that meets one of its requirements, as
   `extension Ends` with a `finish` (**E3994**): declare them in the type itself, in each type that implements the
   interface. A requirement of such an interface is met by the type's declaration alone: one whose declaration lacks it is
   **E3016**, whatever an extension adds.
@@ -7380,15 +7380,17 @@ A service says on its declaration what a stop does with the messages still queue
   saves, anything a caller sent expecting it to happen.
 - **`service Search has stopPolicy Discard`** drops them, then ends. It is for work whose only point is its answer, or
   that is worthless once the service is stopping: lookups, prefetches, progress updates.
+- **`service Store has stopPolicy SavesOnly`**, a [policy of your own](#a-stop-policy-of-your-own), runs some of them
+  and drops the others, then ends. It is for a service that takes work of both kinds.
 
-The message that is running as the stop comes runs to its end under either. The clause is required: a service without
-one is **E3908**, which names both, and `maxon fix --choices` writes `has stopPolicy Drain`. Whoever stops a service
-does not choose: the end is the declared one. A caller that wants the queued work of a service whose stop policy is
-`Discard` done first awaits a reply: a service starts messages in the order they were sent, so the reply comes after
-what the caller sent before it.
+The message that is running as the stop comes runs to its end under each. The clause is required: a service without
+one is **E3908**, which names `Drain` and `Discard`, and `maxon fix --choices` writes `has stopPolicy Drain`. Whoever
+stops a service does not choose: the end is the declared one.
 
-`Drain` and `Discard` are types of the library's `services` module, which implement its interface `StopPolicy`. They
-are the two stop policies: a type of a program that implements `StopPolicy` is not accepted in the clause.
+`Drain` and `Discard` are types of the library's `services` module, which implement its interface `StopPolicy`.
+`Discard` and every policy of your own **may drop** a message; `Drain` drops none. A caller that wants the queued work of
+a service whose stop policy may drop it done first awaits a reply: a service starts messages in the order they were
+sent, so the reply comes after what the caller sent before it.
 
 ```maxon
 typealias Count = int(0 to 1000000)
@@ -7482,12 +7484,12 @@ nothing: the owner still has to call `stop()`. To wait for an end that someone e
 
 Once a service has been asked to stop, its mailbox is closed: later sends fail with `serviceStopped`, and a sender that
 backpressure slowed is let go (a task waiting at its send goes on, and a sending service held after its handler runs its
-next message). A message that a `Discard` stop drops releases what it holds, or runs its
+next message). A message that a stop drops releases what it holds, or runs its
 [unrun body](#the-unrun-body), and the await of its reply fails with `serviceStopped`.
 
-No receiver slows a service that has been asked to stop: what unrun bodies, `finish` and the messages that a `Drain`
-stop still runs send is queued, once each and in order. So its end waits only for its own work and for the services it
-stopped as their owner.
+No receiver slows a service that has been asked to stop: what its stop policy, unrun bodies, `finish` and the messages
+that a stop still runs send is queued, once each and in order. So its end waits only for its own work and for the
+services it stopped as their owner.
 
 **`stop()` waits for as long as the service takes.** A service whose message never returns, in a loop that does not end,
 a wait on a socket that sends nothing or a read of standard input, never ends, and `stop()` on it hangs; cancelling the
@@ -7549,11 +7551,88 @@ sends the service more messages may be slowed at a send by backpressure, and the
 the stop from a party that sends the service nothing more. A coroutine that loops so without a yield keeps its parent and
 its siblings from running: where one of them asks for the stop, the loop calls `Scheduler.yield()`.
 
+#### A Stop Policy of Your Own
+
+A type that implements `StopPolicy with Store.Message` is a stop policy of the service `Store`. Its `atStop` is lent a
+message, as a value of the service's message union, and returns a `StopDecision`: `run` handles the message, as under
+`Drain`, and `drop` does not, as under `Discard`.
+
+```maxon
+typealias Percent = int(0 to 100)
+
+typealias Tally = int(0 to 1000000)
+
+type SavesOnly implements StopPolicy with Store.Message
+	function atStop(mutates self, message Store.Message) returns StopDecision
+		return match message 'm'
+			save(_) gives StopDecision.run
+			progress(_) gives StopDecision.drop
+			close gives StopDecision.drop
+		end 'm'
+	end 'atStop'
+end 'SavesOnly'
+
+service Store has stopPolicy SavesOnly
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function close()
+		try self.handle.save(1) otherwise ignore
+		try self.handle.progress(50) otherwise ignore
+		try self.handle.save(2) otherwise ignore
+		self.handle.requestStop()
+	end 'close'
+
+	export function save(id Tally)
+		print("saved {id}\n")
+	end 'save'
+
+	export function progress(done Percent)
+		print("progress {done}\n")
+	end 'progress'
+end 'Store'
+
+function main() returns ExitCode
+	let store = spawn Store.create()
+	try store.close() otherwise panic("a running service takes the send")
+	await store.stopped()
+	store.stop()
+	return 0
+end 'main'
+```
+
+```stdout
+saved 1
+saved 2
+```
+
+- **The clause names a type or a field.** `has stopPolicy SavesOnly` names a `type` with no fields (**E3949**), of which
+  a fresh value answers for each message. A policy with state is a field of the service that its factory sets, named
+  `has stopPolicy self.field`, so two services of one type may end differently. The field is a `var` (**E2013**), and it
+  may be the field that holds a backlog policy. An interface, or a type that implements no `StopPolicy`, is **E3947**,
+  named in the clause or as the field's type; a field the service lacks is **E3018**, and a policy that reads another
+  service's messages **E3950**. `Drain` and `Discard` are named as the type, so a field that holds one is **E3947**. A
+  service with a member of its own named `Message` hides its messages, so a policy of its own needs that member renamed
+  (**E3950**).
+- **It is asked once about a message, where the message would start**, on the service's thread, if
+  `self.handle.isStopRequested()` is `true` there: a message that started before the stop is never asked. A `Latest`
+  message is asked about with the arguments it holds then. One that a backlog policy shed is not asked and fails `busy`,
+  and a posted message that is cancelled, or comes after its service has ended, is dropped unasked.
+- **The message is lent.** `atStop` may read it, but never keeps (**E3900**) or changes it: assigning it or changing a
+  part of it is **E2013**, and passing it to a `mutates` parameter is **E3210**. `StopPolicy`
+  [requires `service`](#holders-never-wait), so `atStop` waits on no other party (**E3210**, **E3221**) and sends only
+  messages that name a backlog policy (**E3957**). It throws nothing (**E3016**).
+- **The compiler does not read the answers.** A service whose policy always returns `run` has every consequence of one
+  that [may drop](#stopping-a-service) a message.
+- **A later message may rely on a dropped one.** A policy may drop a message and run one sent after it that assumed it
+  had run, as a `write` after a dropped `open`. Nothing checks this: it is the policy's author who answers for it.
+
 #### The Unrun Body
 
-In a service whose stop policy is `Discard`, a message that takes a value that cannot be dropped, such as a `TcpClient`
-or a `Timer`, has a second body, `end 'name' unrun 'label'`, which runs in place of the first where a stop drops the message, so the value is
-still ended:
+In a service whose stop policy [may drop](#stopping-a-service) a message, one that takes a value that cannot be dropped,
+such as a `TcpClient` or a `Timer`, has a second body, `end 'name' unrun 'label'`, which runs in place of the first where
+a stop drops the message, so the value is still ended:
 
 ```maxon
 service Greeter has stopPolicy Discard
@@ -7584,8 +7663,8 @@ function main() returns ExitCode
 end 'main'
 ```
 
-- Every message with a parameter that cannot be dropped, of a service whose stop policy is `Discard`, must have one
-  (**E3958**). Its other messages may. A message of a service whose stop policy is `Drain` may not, and neither may a
+- Every message with a parameter that cannot be dropped, of a service whose stop policy may drop a message, must have
+  one (**E3958**). Its other messages may. A message of a service whose stop policy is `Drain` may not, and neither may a
   function that is no message (**E3959**).
 - It has the message's parameters and owns every one of them, so it ends or moves on each that cannot be dropped
   (**E3919**), into a field that `finish` ends for one. It has `self` as the message has it: it changes the service's state
@@ -7599,8 +7678,8 @@ end 'main'
   `serviceStopped` once it has run.
 - Backpressure does not hold what it sends: no receiver slows a service that has been asked to stop.
 - Only a stop runs it. A send to a service that has stopped gives the values back in its error, and a message that a
-  [policy](#messages-and-replies) sheds runs no body. A **posted message** that is cancelled, or comes after its service
-  has ended, runs none either: it may take only values that can be dropped (**E3968**).
+  [backlog policy](#messages-and-replies) sheds runs no body. A **posted message** that is cancelled, or comes after its
+  service has ended, runs none either: it may take only values that can be dropped (**E3968**).
 - `maxon fix` writes a missing one where every such parameter has exactly one way to end it.
 
 #### What Crosses a Message

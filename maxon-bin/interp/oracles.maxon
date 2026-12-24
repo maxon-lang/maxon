@@ -4,7 +4,9 @@
 //
 // - exactly once: every message whose send succeeded is handled once, or dropped once by a shedding policy's mark or by the
 //   stop at once of its service; a send that fails, fails only "stopped", or "busy" where its policy refuses it; and every
-//   reply a sender keeps is answered once, with what its handler gave, or busy, or serviceStopped;
+//   reply a sender keeps is answered once, with what its handler gave, or busy, or serviceStopped. A message that a stop
+//   policy of the program's own drops counts as handled at its start; a sent one that a stop drops, by its policy or at once,
+//   runs its unrun body where its kind has one; and an unrun body runs only for a message that a stop drops;
 // - sender order: the messages of one sender to one service are handled in the order they were sent;
 // - progress: the run never stops with only backpressure holding it, every live service muted and every task parked at a send,
 //   and no closed service is left listed on a receiver or muted once a step is over, since nothing may slow it;
@@ -446,17 +448,34 @@ function noteStopped(mutates vm Vm, b Count)
 	noteDelivered(vm, b: b, verb: "dropped at a stop")
 end 'noteStopped'
 
-// noteUnrunRuns notes that the behaviour of the thread that runs has entered its message's unrun body.
+// noteStopDrop notes that a stop drops message b, whose unrun body it owes where the behaviour that runs has one.
+function noteStopDrop(mutates vm Vm, b Count)
+	vm.behaviours.setStopDropped(b)
+	if vm.prog.fnRunsUnrunAt(vm.curFn) then vm.behaviours.setOwesUnrun(b, owes: true)
+end 'noteStopDrop'
+
+// noteUnrunRuns checks, as the behaviour of the thread that runs enters its message's unrun body, that a stop dropped the
+// message.
 function noteUnrunRuns(mutates vm Vm)
 	let b = behaviourOf(vm, t: vm.cur)
-	if b != 0 then vm.behaviours.setOwesUnrun(b, owes: false)
+	if b == 0 then return
+	if not vm.behaviours.stopDroppedAt(b) then oracleFails(vm, oracle: Oracle.exactlyOnce, found: "{behaviourText(vm, b: b)} runs its unrun body and no stop dropped it")
+	vm.behaviours.setOwesUnrun(b, owes: false)
 end 'noteUnrunRuns'
 
 // noteBehaviourRan checks, as behaviour b has run, that the unrun body of a message a stop dropped ran.
 function noteBehaviourRan(mutates vm Vm, b Count)
 	if not vm.behaviours.owesUnrunAt(b) then return
-	oracleFails(vm, oracle: Oracle.exactlyOnce, found: "{messageText(vm, b: b, pair: vm.behaviours.pairAt(b))} is dropped at a stop and its unrun body never ran")
+	oracleFails(vm, oracle: Oracle.exactlyOnce, found: "{behaviourText(vm, b: b)} is dropped at a stop and its unrun body never ran")
 end 'noteBehaviourRan'
+
+// behaviourText names behaviour b for a report: the message it is, or, of a posted message, which no send made, the
+// behaviour alone.
+function behaviourText(vm Vm, b Count) returns String
+	let pair = vm.behaviours.pairAt(b)
+	if pair == 0 then return "a posted message (behaviour #{vm.behaviours.seqAt(b)})"
+	return messageText(vm, b: b, pair: pair)
+end 'behaviourText'
 
 function noteDelivered(mutates vm Vm, b Count, verb String)
 	let pair = vm.behaviours.pairAt(b)
