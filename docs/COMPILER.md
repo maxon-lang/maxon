@@ -4832,8 +4832,8 @@ what a later pass such as reference counting or an optimization changes.
   function of the runtime, whose functions alone reach it), an element's address (`elemaddrat`: like a constant never merged or moved, since every target
   folds it into the memory operand of the access that reads it and a register kept for a second access costs more than
   making it again; `opt.foldsIntoAccess`, which follows instruction selection's `Selector.fuses` and rules, also holds for
-  a sum of a register and a constant that only the access right after it reads: any access on x64, and on arm64 and wasm
-  a plain one alone, since the address of an ordered or atomic access there is a value like any other), a pure operation, a division (pure but faulting on 0), a check, a read of memory that only
+  a sum of a register and a constant that only the access right after it reads, constants and counters between them
+  aside: any access on x64, a plain one alone on arm64, whose ordered and atomic accesses take a bare register, and none on wasm), a pure operation, a division (pure but faulting on 0), a check, a read of memory that only
   the function's own writes and calls change, a read of memory another thread may write (a runtime global, a raw word, the
   thread's context: never merged or moved), an operation that changes nothing a read sees (an allocation, a copy, a box, a
   closure, a drop of a register, whose boxes unique ownership gives to the dropped value alone), a counter (`tally`, the class

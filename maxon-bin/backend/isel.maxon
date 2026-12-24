@@ -205,7 +205,7 @@ export type Selector
 
 	// fuses is whether the instruction or terminator being selected may make the value of the register r itself, in place
 	// of reading it: it is the only reader, and the instruction that defines r comes right before it in its block, or with
-	// only what a pairing passes over between (passedOver), so nothing between writes the flags or memory the program reads
+	// only what a pairing passes over between (ir.passedOver), so nothing between writes the flags or memory the program reads
 	// and no operand of the definition lives longer. The definition is still selected at its place; the dead code removal
 	// leaves it out.
 	function fuses(f ir.IrFunction, r ir.Reg) returns bool
@@ -225,7 +225,7 @@ export type Selector
 		while k > f.blockAt(irBlock).first 'back'
 			k = k - 1
 			if k == (d as Count) then return true
-			if not passedOver(f.instrAt(k)) then return false
+			if not ir.passedOver(f.instrAt(k)) then return false
 		end 'back'
 		return false
 	end 'fusesBefore'
@@ -277,7 +277,7 @@ export type Selector
 	end 'carryPaired'
 
 	// carryChained is whether the instruction being selected, a sum or a difference, takes for its carry or borrow in the
-	// one out of the pair right before it: with only what a pairing passes over between (passedOver), which leaves the
+	// one out of the pair right before it: with only what a pairing passes over between (ir.passedOver), which leaves the
 	// carry alone, the instruction before it defines that word and pairs with the one before that, so the flags still hold it.
 	// The two pairs both add or both subtract: arm64's flag after a subtract is set where no borrow was, so there the flag an
 	// add left is no borrow in, and the one a subtract left no carry in.
@@ -294,12 +294,12 @@ export type Selector
 	end 'carryChained'
 
 	// beforePassed is the instruction of the block being selected before at with only what a pairing passes over between
-	// (passedOver), or noInstrBefore where none is.
+	// (ir.passedOver), or noInstrBefore where none is.
 	function beforePassed(f ir.IrFunction, at Count) returns Count
 		var k = at
 		while k > f.blockAt(irBlock).first 'back'
 			k = k - 1
-			if not passedOver(f.instrAt(k)) then return k
+			if not ir.passedOver(f.instrAt(k)) then return k
 		end 'back'
 		return noInstrBefore
 	end 'beforePassed'
@@ -1528,13 +1528,6 @@ let harvestKeptInstrs = 4096 as Count
 
 // noInstrBefore is an instruction that no instruction of the block comes before with only constants between.
 let noInstrBefore = 4294967295 as Count
-
-// passedOver is whether a pairing of the instructions on either side of x passes over it: a constant, which reads nothing
-// and whose flags are dead, or a counter, which writes only its own word and keeps the carry flag (x64's inc leaves CF as it
-// is, and arm64's counter writes no flag), so that a build that counts pairs what one that does not pairs.
-function passedOver(x ir.Instr) returns bool
-	return x.op == ir.Opcode.opConst or ir.isCounter(x)
-end 'passedOver'
 
 function argAt(f ir.IrFunction, start Count, index Count) returns MReg
 	return vregOf(f.argAt(try start + index otherwise panic("backend: an argument past the pool")))

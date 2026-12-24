@@ -699,13 +699,14 @@ test 'a raw access of every width holds a constant of its address up to the edge
 end 'a raw access of every width holds a constant of its address up to the edges of its displacement'
 
 // Shared is the accesses that the runtime's source shares a word between threads by, each kind made twice at one address:
-// a release store and an acquire load, two atomic adds, exchanges or compare-exchanges, and the plain store and load that the
-// first of them is on x64.
+// a release store and an acquire load, two atomic adds, exchanges or compare-exchanges, two release stores of a constant that
+// is made between the address and the store, and the plain store and load that the first of them is on x64.
 enum Shared
 	handover
 	add
 	exchange
 	compare
+	made
 	plain
 end 'Shared'
 
@@ -717,6 +718,7 @@ function emitShared(mutates b ir.FnBuilder, kind Shared, address ir.Reg, given i
 		add then b.emit(ir.newAtomicAdd(word, addr: address, src: given))
 		exchange then b.emit(ir.newAtomicExchange(word, addr: address, src: given))
 		compare then emitSharedCompare(b, address: address, given: given, word: word)
+		made then emitSharedMade(b, address: address, word: word)
 	end 'kind'
 end 'emitShared'
 
@@ -724,6 +726,11 @@ function emitSharedCompare(mutates b ir.FnBuilder, address ir.Reg, given ir.Reg,
 	let start = b.pushArgs([address, given, given] as ir.RegList)
 	b.emit(ir.newCompareExchange(word, argsStart: start, argsCount: 3))
 end 'emitSharedCompare'
+
+function emitSharedMade(mutates b ir.FnBuilder, address ir.Reg, word ir.Reg)
+	b.emit(ir.newConst(word, value: 7))
+	b.emit(ir.newStoreRelease(address, src: word))
+end 'emitSharedMade'
 
 // sharedAddress is base plus offset as the lowering makes the address of a raw operation, a sum of its own.
 function sharedAddress(mutates b ir.FnBuilder, base ir.Reg, offset ir.Word) returns ir.Reg
@@ -768,7 +775,7 @@ end 'sharedUnit'
 // expectSharedGrowth requires the two accesses of each kind at an offset to be grown bytes of code longer than at none on
 // target, where `more` is what that growth is said to be.
 function expectSharedGrowth(target ast.Target, grown Count, more String)
-	for kind in [Shared.handover, Shared.add, Shared.exchange, Shared.compare] 'kinds'
+	for kind in [Shared.handover, Shared.add, Shared.exchange, Shared.compare, Shared.made] 'kinds'
 		let bare = sharedUnit(target, kind: kind, offset: 0).asm.code.count()
 		let offsetBytes = sharedUnit(target, kind: kind, offset: 40).asm.code.count()
 		let expectedBytes = try bare + grown otherwise panic("an access longer than memory")

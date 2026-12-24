@@ -291,7 +291,7 @@ end 'keyed'
 
 // foldsIntoAccess is whether instruction k of f is an address that instruction selection for arch folds into the memory
 // operand of the access that reads it: an element's address, or a sum of a register and a constant that only the access right
-// after it, counters aside, reads, which the access takes as its displacement (holdsOffsetOf). Made again at each access it
+// after it, what selection passes over aside (ir.passedOver), reads, which the access takes as its displacement (holdsOffsetOf). Made again at each access it
 // costs nothing, and merged or moved it holds a register across what runs between. It follows isel.maxon's Selector.fuses
 // and the rules of arch, which decide the fold: a change to any changes this. flow describes f, and reads is how many times f
 // reads each register.
@@ -306,9 +306,9 @@ function foldsIntoAccess(f ir.IrFunction, flow ir.Flow, reads Array with Count, 
 	if table.itemAt(reads, at: dst) != 1 or not flow.defs.definedAt(dst) then return false
 	let segEnd = flow.segEndAt(flow.defs.segAt(dst))
 	var next = table.successor(k)
-	while next < segEnd and ir.isCounter(f.instrAt(next)) 'counters'
+	while next < segEnd and ir.passedOver(f.instrAt(next)) 'between'
 		next = table.successor(next)
-	end 'counters'
+	end 'between'
 	if next >= segEnd then return false
 	return holdsOffsetOf(f, access: f.instrAt(next), address: x.dst, arch: arch)
 end 'foldsIntoAccess'
@@ -316,8 +316,10 @@ end 'foldsIntoAccess'
 // holdsOffsetOf is whether access reads or writes memory at the register address by an instruction that holds a constant of
 // the address as its displacement on arch. Every x64 instruction with a memory operand does, the ordered moves and the locked
 // ones among them. arm64's ldar, stlr and atomics take a bare register, so there the address of an ordered or atomic access
-// is a value like any other, worth keeping for the next one. Wasm's selection folds no address and is answered as arm64 is.
+// is a value like any other, worth keeping for the next one.
+// Wasm's selection makes every access at offset 0, so there no access holds one.
 function holdsOffsetOf(f ir.IrFunction, access ir.Instr, address ir.Reg, arch ast.TargetArch) returns bool
+	if arch == ast.TargetArch.wasm32 then return false
 	let op = access.op
 	if op == ir.Opcode.opVecLoad then return ir.vecLoadAddr(access) == address
 	if op == ir.Opcode.opVecStore then return ir.vecStoreAddr(access) == address
