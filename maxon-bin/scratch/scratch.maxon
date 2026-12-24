@@ -50,7 +50,7 @@ end 'ProcessEnd'
 // writes: the compile's own end, which claims it while the registry is open (takeTrace), or else the order's exit, so that an
 // order always leaves a whole trace. The log is turned on and stopped by a holder of the trace alone, here or by the claim, so a
 // turn on never meets a stop in progress.
-export service Registry drains
+export service Registry has stopPolicy Drain
 	var paths as StringArray
 	var state as RegistryState
 	var unanswered as Registrations
@@ -313,8 +313,7 @@ export service Registry drains
 
 	// close is an order's first step: no register or finish is answered after it. A process that finished its command first
 	// exits by that, and the order does nothing.
-	@policy Keep
-	export function close(mutates self)
+	export function close(mutates self) has backlogPolicy Keep
 		if self.state != RegistryState.open then return
 		self.state = RegistryState.ordered
 		for asked in self.closeWaits.drain() 'waits'
@@ -352,8 +351,7 @@ export service Registry drains
 	// A trace held is written by a message sent after the log stops (writeThenExit), never by this one: a task the order added
 	// starts only once its extendTrace is queued, so every task record the stop kept was made by a task whose extendTrace is
 	// queued ahead of that message, which lays the trace with it. This message may be queued before them.
-	@policy Keep
-	export function removeAllThenExit(mutates self, ending ProcessEnd, lead String)
+	export function removeAllThenExit(mutates self, ending ProcessEnd, lead String) has backlogPolicy Keep
 		match state 'state'
 			ordered then break
 			finished then return
@@ -589,17 +587,12 @@ end 'writingBegun'
 // whatever prefix: what a parent does for the processes of its own that it ended, or that died, which removed nothing. No entry
 // there is to outlive its process. An entry that stays is named on standard error.
 export function removeEndedScratches()
-	// The seed's library has no sweep of every prefix.
-	#if bootstrap(true)
-		return
-	#else
-		let area = try ast.temporaryFolderPath() otherwise return
-		var stuck = StringArray.create(0)
-		sweepEndedEntries(area, problems: stuck, removal: project.removeAtOrder)
-		for problem in stuck 'stuck'
-			printError("{commandline.programName}: {problem}\n")
-		end 'stuck'
-	#endif
+	let area = try ast.temporaryFolderPath() otherwise return
+	var stuck = StringArray.create(0)
+	sweepEndedEntries(area, problems: stuck, removal: project.removeAtOrder)
+	for problem in stuck 'stuck'
+		printError("{commandline.programName}: {problem}\n")
+	end 'stuck'
 end 'removeEndedScratches'
 
 // placingBegun has the process's exit wait for the files that its caller places from here on (Registry.placing), and placingEnded no more.

@@ -40,7 +40,7 @@ function holdProgramEnd(point ProgramEndPoint)
 	var watch = try InterruptWatch.watch(signalsToEnd) otherwise panic("toolchild.holdProgramEnd: a signal that asks to end is not watched")
 	printError("{commandline.programName}: signals: held at {point}\n")
 	_ = watch.next()
-	_ = ended(watch)
+	_ = watch.cancel()
 end 'holdProgramEnd'
 
 // SignalPhase is what a signal does now: it is the order, it waits for the start of a program, it is the program's, or it does nothing:
@@ -81,7 +81,7 @@ end 'SignalWatch'
 // program it runs is to ignore the signal too, which a watched one would not (the runtime gives a child a watched signal's default).
 //
 // A watch keeps the scheduler from finding a deadlock, so only a command that needs one has it.
-export service CommandSignals drains implements Ends
+export service CommandSignals implements Ends has stopPolicy Drain
 	var scratches as scratch.Registry.handle
 	var phase as SignalPhase
 	var ends as SignalWatch
@@ -264,22 +264,10 @@ end 'letGo'
 // cancelled ends a watch, where there is one, and gives the signals that came to it and were never taken.
 function cancelled(consumes watch SignalWatch) returns Signals
 	return match consumes watch 'watch'
-		on(armed) gives ended(armed)
+		on(armed) gives armed.cancel()
 		none gives Signals.create(0)
 	end 'watch'
 end 'cancelled'
-
-function ended(consumes watch InterruptWatch) returns Signals
-	#if bootstrap(true)
-		// The seed's cancel() gives nothing.
-		var held = watch
-		let came = held.take()
-		held.cancel()
-		return came
-	#else
-		return watch.cancel()
-	#endif
-end 'ended'
 
 // signalsToEnd are the signals that ask a process to end and that this host gives one.
 #if os(Windows)
