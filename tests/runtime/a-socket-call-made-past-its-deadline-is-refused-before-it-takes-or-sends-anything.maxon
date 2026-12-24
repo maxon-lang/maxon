@@ -1,0 +1,203 @@
+// A deadline that has passed is looked at before a call of a socket is made, as Go's prepareRead and prepareWrite look before the
+// first syscall of FD.Read, FD.Write, FD.ReadFrom, FD.Accept and RawConn's Read and Write: the call says timedOut, what waits in the
+// kernel stays there and nothing is sent. So do the calls that never wait. A read of nothing is answered at once, as Go's FD.Read
+// answers it, and a send of nothing is refused as any send is, as Go's FD.Write refuses it.
+// with: runtime/members
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> accept with a connection waiting: timed out
+//> an accept that never waits: timed out
+//> the connection that waited was accepted
+//> a read with bytes waiting: timed out
+//> a read that never waits: timed out
+//> a read of nothing: went through
+//> the bytes that waited were read: abc
+//> a send with room: timed out
+//> a send that never waits: timed out
+//> a vectored send: timed out
+//> a send of nothing: timed out
+//> the peer read only what was sent after: ok
+//> a datagram read with one waiting: timed out
+//> the datagram that waited was read: dg
+//> a datagram send: timed out
+
+// A deadline is past once it has passed by the sleep, and passDeadline sets one a millisecond away and sleeps well past it.
+let shortDeadlineMs = 1 as Count
+
+let pastItNanos = 20000000 as Count
+
+// waitingNanos is how long what was sent is given to come to its receiver before the deadline is set.
+let arrivingNanos = 50000000 as Count
+
+let connectWithinMs = 5000 as Count
+
+let room = 64 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	testStream()
+	testDatagram()
+	return 0
+end 'testCoordinator'
+
+function testStream()
+	var error = 0 as Count
+	let address = loopbackAddress()
+	let listener = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the listen")
+	let port = socketBoundPort(listener, errorAddress: __Raw.addressOf(error)) as Count
+	let client = testConnect(address, port: port)
+	socketSetReadDeadline(listener, ms: shortDeadlineMs)
+	testPassDeadline()
+	var accepted = socketAccept(listener, errorAddress: __Raw.addressOf(error))
+	testSay("accept with a connection waiting", socket: listener, error: error)
+	if accepted == 0 'refused'
+		accepted = socketTryAccept(listener, errorAddress: __Raw.addressOf(error))
+		testSay("an accept that never waits", socket: listener, error: error)
+	end 'refused'
+	socketSetReadDeadline(listener, ms: 0)
+	if accepted == 0 'waited'
+		accepted = socketAccept(listener, errorAddress: __Raw.addressOf(error))
+		testCheck(error, what: "the accept with no deadline")
+		testWrite("the connection that waited was accepted\n")
+	end 'waited'
+	testRead(client, accepted: accepted)
+	testSend(client, accepted: accepted)
+	socketClose(accepted, errorAddress: __Raw.addressOf(error))
+	socketClose(client, errorAddress: __Raw.addressOf(error))
+	socketClose(listener, errorAddress: __Raw.addressOf(error))
+	dropBytes(address)
+end 'testStream'
+
+function testRead(client Count, accepted Count)
+	var error = 0 as Count
+	testSendText(client, text: "abc")
+	greenSleep(arrivingNanos)
+	socketSetReadDeadline(accepted, ms: shortDeadlineMs)
+	testPassDeadline()
+	let received = testBuffer()
+	_ = socketReadAppending(accepted, buffer: received, most: room, errorAddress: __Raw.addressOf(error))
+	testSay("a read with bytes waiting", socket: accepted, error: error)
+	_ = socketTryRead(accepted, buffer: received, most: room, errorAddress: __Raw.addressOf(error))
+	testSay("a read that never waits", socket: accepted, error: error)
+	_ = socketReadAppending(accepted, buffer: received, most: 0, errorAddress: __Raw.addressOf(error))
+	testSay("a read of nothing", socket: accepted, error: error)
+	socketSetReadDeadline(accepted, ms: 0)
+	if bytesLength(received) == 0 'kept'
+		_ = socketReadAppending(accepted, buffer: received, most: room, errorAddress: __Raw.addressOf(error))
+		testCheck(error, what: "the read with no deadline")
+		testWrite("the bytes that waited were read: {bytesToStringSpan(received, at: 0, count: bytesLength(received))}\n")
+	end 'kept'
+	dropBytes(received)
+end 'testRead'
+
+function testSend(client Count, accepted Count)
+	var error = 0 as Count
+	let text = bytesNew()
+	bytesAppendStr(text, text: "no")
+	socketSetWriteDeadline(client, ms: shortDeadlineMs)
+	testPassDeadline()
+	_ = socketSendFrom(client, buffer: text, at: 0, count: 2, errorAddress: __Raw.addressOf(error))
+	testSay("a send with room", socket: client, error: error)
+	_ = socketTrySend(client, buffer: text, at: 0, count: 2, errorAddress: __Raw.addressOf(error))
+	testSay("a send that never waits", socket: client, error: error)
+	_ = socketSendPair(client, first: text, at: 0, second: text, errorAddress: __Raw.addressOf(error))
+	testSay("a vectored send", socket: client, error: error)
+	_ = socketSendFrom(client, buffer: text, at: 0, count: 0, errorAddress: __Raw.addressOf(error))
+	testSay("a send of nothing", socket: client, error: error)
+	socketSetWriteDeadline(client, ms: 0)
+	testSendText(client, text: "ok")
+	greenSleep(arrivingNanos)
+	let received = testBuffer()
+	_ = socketReadAppending(accepted, buffer: received, most: room, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the read of what was sent")
+	testWrite("the peer read only what was sent after: {bytesToStringSpan(received, at: 0, count: bytesLength(received))}\n")
+	dropBytes(received)
+	dropBytes(text)
+end 'testSend'
+
+function testDatagram()
+	var error = 0 as Count
+	let address = loopbackAddress()
+	let receiver = socketListen(address, port: 0, datagram: true, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the datagram receiver")
+	let sender = socketListen(address, port: 0, datagram: true, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the datagram sender")
+	let port = socketBoundPort(receiver, errorAddress: __Raw.addressOf(error)) as Count
+	let text = bytesNew()
+	bytesAppendStr(text, text: "dg")
+	_ = socketSendTo(sender, buffer: text, at: 0, count: 2, address: address, port: port, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the datagram")
+	greenSleep(arrivingNanos)
+	socketSetReadDeadline(receiver, ms: shortDeadlineMs)
+	testPassDeadline()
+	let received = testBuffer()
+	let peer = testBuffer()
+	_ = socketReadFrom(receiver, buffer: received, most: room, peer: peer, errorAddress: __Raw.addressOf(error))
+	testSay("a datagram read with one waiting", socket: receiver, error: error)
+	socketSetReadDeadline(receiver, ms: 0)
+	if bytesLength(received) == 0 'kept'
+		_ = socketReadFrom(receiver, buffer: received, most: room, peer: peer, errorAddress: __Raw.addressOf(error))
+		testCheck(error, what: "the datagram read with no deadline")
+		testWrite("the datagram that waited was read: {bytesToStringSpan(received, at: 0, count: bytesLength(received))}\n")
+	end 'kept'
+	socketSetWriteDeadline(sender, ms: shortDeadlineMs)
+	testPassDeadline()
+	_ = socketSendTo(sender, buffer: text, at: 0, count: 2, address: address, port: port, errorAddress: __Raw.addressOf(error))
+	testSay("a datagram send", socket: sender, error: error)
+	socketClose(sender, errorAddress: __Raw.addressOf(error))
+	socketClose(receiver, errorAddress: __Raw.addressOf(error))
+	dropBytes(peer)
+	dropBytes(received)
+	dropBytes(text)
+	dropBytes(address)
+end 'testDatagram'
+
+function testConnect(address Count, port Count) returns Count
+	var error = 0 as Count
+	let client = socketConnect(address, port: port, ms: connectWithinMs, datagram: false, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the connect")
+	return client
+end 'testConnect'
+
+function testSendText(socket Count, text String)
+	var error = 0 as Count
+	let bytes = bytesNew()
+	bytesAppendStr(bytes, text: text)
+	_ = socketSendFrom(socket, buffer: bytes, at: 0, count: bytesLength(bytes), errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "a send of {text}")
+	dropBytes(bytes)
+end 'testSendText'
+
+function testBuffer() returns Count
+	let buffer = bytesNew()
+	bytesReserve(buffer, count: room)
+	return buffer
+end 'testBuffer'
+
+function testPassDeadline()
+	greenSleep(pastItNanos)
+end 'testPassDeadline'
+
+// testSay writes what a call came to: it went through, its deadline refused it, or it failed otherwise.
+function testSay(what String, socket Count, error Count)
+	var outcome = "went through"
+	if error != 0 'failed'
+		outcome = "timed out" if socketTimedOut(socket) else "failed"
+	end 'failed'
+	testWrite("{what}: {outcome}\n")
+end 'testSay'
+
+function testCheck(error Count, what String)
+	if error != 0 then panic("{what} failed")
+end 'testCheck'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'

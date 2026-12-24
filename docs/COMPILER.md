@@ -6770,7 +6770,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
 - **Sockets run on a loopback inside the run** (`maxon-bin/interp/socket.maxon`), never on the host's: the rows of the sockets
   that the library's `__ManagedSocket` and its datagram socket are written over behave as `runtime/socket.maxon`'s do on the
   loopback, 127.0.0.0/8 and ::1. A wildcard listener takes a connection to any of them, `::`'s to IPv4's as well; a listener
-  queues at most 128 connections not yet accepted, and a connect beyond them waits for room until its deadline; a connect to
+  queues at most 4096 connections not yet accepted, Linux's default limit, and a connect beyond them waits for room until its
+  deadline; a read, a send or an accept made past its deadline is `timedOut` before it takes or sends anything; a connect to
   a port nothing listens on fails `connectFailed`; a read after the peer has closed or ended its sending gives what came and
   then the end, 0; a send to a closed peer fails `sendFailed`; a datagram moves whole and keeps its boundary. A send's bytes
   are on the peer's side when it returns, and a send with room never waits. A read, a send, a connect or an accept that cannot

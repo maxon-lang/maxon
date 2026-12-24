@@ -1,0 +1,77 @@
+// A send of a file made past its write deadline is timedOut with nothing sent and the connection as it was, as Go's sendfile looks at
+// the deadline (prepareWrite) before its first call: the deadline cleared, the connection carries what is sent next and nothing
+// before it. On Windows the send is a TransmitFile, whose cancel in the middle would reset the connection, so none is started.
+// with: runtime/members
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> a file send past the deadline: timed out, sent 0
+//> the peer read only what was sent after: ping
+
+let shortDeadlineMs = 1 as Count
+
+let pastItNanos = 20000000 as Count
+
+let arrivingNanos = 50000000 as Count
+
+let connectWithinMs = 5000 as Count
+
+// askedBytes is how much of the file, the running executable, the send asks for.
+let askedBytes = 4096 as Count
+
+let room = 8192 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	var error = 0 as Count
+	let address = loopbackAddress()
+	let listener = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the listen")
+	let port = socketBoundPort(listener, errorAddress: __Raw.addressOf(error)) as Count
+	let client = socketConnect(address, port: port, ms: connectWithinMs, datagram: false, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the connect")
+	let accepted = socketAccept(listener, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the accept")
+	let path = osExecutablePathBytes()
+	let file = fileOpen(path, how: openToRead, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the open of the program's own file")
+	socketSetWriteDeadline(client, ms: shortDeadlineMs)
+	greenSleep(pastItNanos)
+	let sent = socketSendFile(client, file: file, count: askedBytes, errorAddress: __Raw.addressOf(error))
+	let outcome = "timed out" if error != 0 and socketTimedOut(client) else "went through"
+	testWrite("a file send past the deadline: {outcome}, sent {sent}\n")
+	socketSetWriteDeadline(client, ms: 0)
+	let text = bytesNew()
+	bytesAppendStr(text, text: "ping")
+	_ = socketSendFrom(client, buffer: text, at: 0, count: bytesLength(text), errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the send with no deadline")
+	greenSleep(arrivingNanos)
+	let received = bytesNew()
+	bytesReserve(received, count: room)
+	_ = socketReadAppending(accepted, buffer: received, most: room, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the read")
+	let heard = bytesToStringSpan(received, at: 0, count: bytesLength(received)) if bytesLength(received) == bytesLength(text) else "{bytesLength(received)} bytes"
+	testWrite("the peer read only what was sent after: {heard}\n")
+	fileClose(file, errorAddress: __Raw.addressOf(error))
+	socketClose(accepted, errorAddress: __Raw.addressOf(error))
+	socketClose(client, errorAddress: __Raw.addressOf(error))
+	socketClose(listener, errorAddress: __Raw.addressOf(error))
+	dropBytes(received)
+	dropBytes(text)
+	dropBytes(path)
+	dropBytes(address)
+	return 0
+end 'testCoordinator'
+
+function testCheck(error Count, what String)
+	if error != 0 then panic("{what} failed")
+end 'testCheck'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'

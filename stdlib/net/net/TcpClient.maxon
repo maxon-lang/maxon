@@ -10,8 +10,8 @@ public typealias SocketDeadlineMs = int(0 to 4294967295)
 
 export let NoDeadlineMs = 0 as SocketDeadlineMs
 
-// deadlinePassed is whether a deadline set at `from` has passed, for a reader that takes what need not be waited for: a socket
-// looks at its deadline only when it waits.
+// deadlinePassed is whether a deadline set at `from` has passed, for a reader that takes bytes it already holds: a socket
+// looks at its deadline only when it is read.
 export function deadlinePassed(from InstantMs, deadlineMs SocketDeadlineMs) returns bool
 	return deadlineMs != NoDeadlineMs and Clock.remainingMs(from, deadlineMs: deadlineMs as clock.DurationMs) == 0
 end 'deadlinePassed'
@@ -125,7 +125,8 @@ public type TcpClient implements stream.ByteSource
 		return received
 	end 'readSomeInto'
 
-	/// End a read that the peer leaves unanswered after `milliseconds`, with `StreamError.timedOut`.
+	/// Once `milliseconds` have passed, end a read that is waiting with `StreamError.timedOut`, and refuse every later one with it
+	/// before it takes anything, though bytes have come: they stay for a read made after the deadline is set again or cleared.
 	/// `0` clears the deadline. It is measured from this call, not from the read that observes it.
 	public function setReadDeadline(mutates self, milliseconds SocketDeadlineMs) throws NetworkError
 		// The only failure the setter has is a socket that is already closed.
@@ -134,7 +135,8 @@ public type TcpClient implements stream.ByteSource
 		end 'deadlineErr'
 	end 'setReadDeadline'
 
-	/// End a send that cannot make progress after `milliseconds`, with `NetworkError.timedOut`.
+	/// Once `milliseconds` have passed, end a send that is waiting with `NetworkError.timedOut`, and refuse every later one with it
+	/// before it sends anything, though the connection has room. A `send` keeps what it sent before then.
 	/// `0` clears the deadline. It is measured from this call, not from the send that observes it.
 	public function setWriteDeadline(mutates self, milliseconds SocketDeadlineMs) throws NetworkError
 		// See `setReadDeadline`.
@@ -246,15 +248,13 @@ public extension TcpClient
 	end 'notifyWritable'
 
 	/// Read up to `most` bytes that have come, never waiting: `wouldBlock` where none have, `ended` once the peer has ended its
-	/// sending.
+	/// sending. Throws `timedOut` past the read deadline, whatever has come.
 	public function readAvailable(mutates self, most stream.ReadCapacity) returns ReadAttempt throws stream.StreamError
 		let managedBlock = try ByteMemory.create(most as ElementIndex, 1) otherwise 'createErr'
 			panic("TcpClient.readAvailable: create — most >= 1 guaranteed")
 		end 'createErr'
 		var managed = managedBlock
-		let received = try __Builtins.socketTryRead(socket.word, managed, most as Count) otherwise 'recvErr'
-			throw stream.StreamError.failed("receiving from the socket failed")
-		end 'recvErr'
+		let received = try __Builtins.socketTryRead(socket.word, managed, most as Count) otherwise throw self.tryReadFailure()
 		if received == wouldBlockWord then return ReadAttempt.wouldBlock
 		if received == 0 then return ReadAttempt.ended
 		managed.setLength(received)
@@ -262,14 +262,12 @@ public extension TcpClient
 	end 'readAvailable'
 
 	/// Send what the connection takes of `data` now, never waiting, and give the count: 0 where it takes none, which
-	/// `notifyWritable` waits out.
+	/// `notifyWritable` waits out. Throws `timedOut` past the write deadline, though the connection has room.
 	public function trySend(mutates self, data String) returns BytePos throws NetworkError
 		let bytes = data.addressableBytes()
 		let length = bytes.length()
 		if length == 0 then return 0
-		let sent = try __Builtins.socketTrySend(socket.word, bytes, 0, length) otherwise 'sendErr'
-			throw NetworkError.sendFailed
-		end 'sendErr'
+		let sent = try __Builtins.socketTrySend(socket.word, bytes, 0, length) otherwise throw self.sendFailure()
 		return sent as BytePos
 	end 'trySend'
 end 'TcpClient'
@@ -299,13 +297,11 @@ end 'ReadInto'
 public extension TcpClient
 	/// Read up to `most` bytes that have come into `buffer`, after the bytes it holds, never waiting: `wouldBlock` where none
 	/// have, `ended` once the peer has ended its sending. The buffer grows to hold them where it must, and otherwise nothing is
-	/// allocated.
+	/// allocated. Throws `timedOut` past the read deadline, whatever has come.
 	public function readAvailableInto(mutates self, mutates buffer ByteArray, most stream.ReadCapacity) returns ReadInto throws stream.StreamError
 		let wanted = buffer.count() + (most as Count)
 		buffer.reserve(wanted as ElementIndex)
-		let received = try __Builtins.socketTryRead(socket.word, buffer.managed, most as Count) otherwise 'recvErr'
-			throw stream.StreamError.failed("receiving from the socket failed")
-		end 'recvErr'
+		let received = try __Builtins.socketTryRead(socket.word, buffer.managed, most as Count) otherwise throw self.tryReadFailure()
 		if received == wouldBlockWord then return ReadInto.wouldBlock
 		if received == 0 then return ReadInto.ended
 		return ReadInto.read(received)
@@ -396,6 +392,11 @@ public extension TcpClient
 	function sendFailure(mutates self) returns NetworkError
 		return NetworkError.timedOut if socket.timedOut() else NetworkError.sendFailed
 	end 'sendFailure'
+
+	// tryReadFailure is the error of a read that never waits and failed.
+	function tryReadFailure(mutates self) returns stream.StreamError
+		return stream.StreamError.timedOut if socket.timedOut() else stream.StreamError.failed(ReceiveFailedReason)
+	end 'tryReadFailure'
 
 	function sendFileRest(mutates self, mutates source file.FileSource, most BytePos, deadlineMs SocketDeadlineMs) returns BytePos throws NetworkError
 		var total = 0 as BytePos

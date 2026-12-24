@@ -1,0 +1,67 @@
+// A read or a write of a pipe made past its deadline, the timed one or the one that another party has passed on a read
+// (eventReadDeadlinePassed), is transferExpired before any call of the system, as Go's prepareRead and prepareWrite refuse it: the
+// bytes that wait stay in the pipe and nothing is written. A read of nothing is answered at once, as Go's FD.Read answers it.
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> a read past its deadline with bytes waiting: expired
+//> a write past its deadline with room: expired
+//> a read with its deadline passed by another: expired
+//> a read of nothing: 0
+//> the pipe held what was written before them: 1 byte x
+
+let shortDeadlineNanos = 1000000 as Count
+
+let pastItNanos = 20000000 as Count
+
+let testRoom = 64 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let ends = alloc(pipeEndBytes)
+	if not eventPipe(ends) then panic("cannot make a pipe")
+	let readHandle = __Raw.loadWord(ends, offset: 0)
+	let writeHandle = __Raw.loadWord(ends, offset: wordBytes)
+	let reader = eventRegister(readHandle, kind: entryKindHandle)
+	let writer = eventRegister(writeHandle, kind: entryKindHandle)
+	if reader == noEntry or writer == noEntry then panic("the event queue refused a pipe's end")
+	let buffer = alloc(testRoom)
+	__Raw.storeByte(buffer, offset: 0, value: 120)
+	if eventTransfer(writer, mode: eventWrite, buffer: buffer, length: 1, deadline: eventNoDeadline) != 1 then panic("the write of one byte was short")
+	let readBy = eventDeadline(shortDeadlineNanos)
+	greenSleep(pastItNanos)
+	testSay("a read past its deadline with bytes waiting", result: eventTransfer(reader, mode: eventRead, buffer: buffer, length: testRoom, deadline: readBy))
+	testSay("a write past its deadline with room", result: eventTransfer(writer, mode: eventWrite, buffer: buffer, length: 1, deadline: readBy))
+	eventReadDeadlinePassed(entryKey(reader), passed: true)
+	testSay("a read with its deadline passed by another", result: eventTransfer(reader, mode: eventRead, buffer: buffer, length: testRoom, deadline: eventNoDeadline))
+	testSay("a read of nothing", result: eventTransfer(reader, mode: eventRead, buffer: buffer, length: 0, deadline: readBy))
+	eventReadDeadlinePassed(entryKey(reader), passed: false)
+	__Raw.storeByte(buffer, offset: 0, value: 0)
+	let held = eventTransfer(reader, mode: eventRead, buffer: buffer, length: testRoom, deadline: eventNoDeadline)
+	let text = "x" if __Raw.loadByte(buffer, offset: 0) == 120 else "?"
+	testWrite("the pipe held what was written before them: {held} byte {text}\n")
+	eventForget(reader)
+	eventForget(writer)
+	closeSystemHandle(readHandle)
+	closeSystemHandle(writeHandle)
+	free(buffer)
+	free(ends)
+	return 0
+end 'testCoordinator'
+
+function testSay(what String, result Count)
+	if result == transferExpired 'expired'
+		testWrite("{what}: expired\n")
+		return
+	end 'expired'
+	testWrite("{what}: {result}\n")
+end 'testSay'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'

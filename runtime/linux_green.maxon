@@ -223,10 +223,15 @@
 		return drainEventfd(context, fd: __Raw.loadWord(entry, offset: entryHandleOffset))
 	end 'userEventDrained'
 
-	// signalEventfd adds 1 to an eventfd's count, which makes it readable.
+	// signalEventfd adds 1 to an eventfd's count, which makes it readable, as Go's netpollBreak writes its eventfd: a write that
+	// a signal broke off is made again, and one that would wait finds the count at its most, readable already.
 	function signalEventfd(fd Count)
 		var one = 1 as Count
-		_ = __Raw.syscall3(linuxSysWrite, arg1: fd, arg2: __Raw.addressOf(one), arg3: eventfdWordBytes)
+		var written = __Raw.syscall3(linuxSysWrite, arg1: fd, arg2: __Raw.addressOf(one), arg3: eventfdWordBytes)
+		while interrupted(written) 'again'
+			written = __Raw.syscall3(linuxSysWrite, arg1: fd, arg2: __Raw.addressOf(one), arg3: eventfdWordBytes)
+		end 'again'
+		if failed(written) and not unready(written) then panic("runtime: the system refused a write of an eventfd")
 	end 'signalEventfd'
 
 	// sendBreak breaks the wait of the thread in the event queue.

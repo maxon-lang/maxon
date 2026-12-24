@@ -114,10 +114,15 @@
 		changeUserEvent(eventQueue, ident: eventBreakKey, flags: macosEvAddClear, fflags: noFilterFlags, key: eventBreakKey)
 	end 'initEventQueue'
 
-	// changeUserEvent makes one change of the user event of an ident of the kqueue, which reports it with a key.
+	// changeUserEvent makes one change of the user event of an ident of the kqueue, which reports it with a key. A change that a
+	// signal broke off is made again, as Go's addWakeupEvent and wakeNetpoll make theirs: the change may have been applied
+	// already, so a delete that then finds nothing has done its work.
 	function changeUserEvent(eventQueue Count, ident Count, flags Count, fflags Count, key Count)
-		let result = submitChanges(eventQueue, ident: ident, flags: flags, fflags: fflags, key: key, filter: macosEvfiltUser, changes: oneChange, data: noFilterData)
-		if failed(result) then panic("cannot change a user event of the event queue")
+		var result = submitChanges(eventQueue, ident: ident, flags: flags, fflags: fflags, key: key, filter: macosEvfiltUser, changes: oneChange, data: noFilterData)
+		while interrupted(result) 'again'
+			result = submitChanges(eventQueue, ident: ident, flags: flags, fflags: fflags, key: key, filter: macosEvfiltUser, changes: oneChange, data: noFilterData)
+		end 'again'
+		if failed(result) and not (flags == macosEvDelete and errnoOf(result) == macosEnoent) then panic("cannot change a user event of the event queue")
 	end 'changeUserEvent'
 
 	// submitChanges makes a change of flags and fflags to the filter of an ident in a kqueue, which reports it with a key, and

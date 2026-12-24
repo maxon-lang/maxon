@@ -2,8 +2,10 @@
 // thread while the handle is not ready, and eventPipe makes a pipe whose two ends the event queue takes. A transfer gives the
 // count it moved, 0 for a read at the end of the data, or what ended its wait (transferExpired, transferClosed,
 // transferCancelled), or, when the system refused the call, a word that carries the system's error (transferRefused,
-// transferError); a transfer of an evicted entry starts nothing and gives transferClosed, where transferThrough still makes its
-// call, so that a read takes what the handle holds and only its wait ends with transferClosed. A write may move less than it was
+// transferError). As Go's FD.Read and FD.Write, a transfer is prepared before its first call (eventPrepare): a deadline that has
+// passed, and for a read an error's event that is noted, refuse it with nothing moved. A transfer of an evicted entry starts
+// nothing and gives transferClosed, where transferThrough still makes its call, unprepared, so that a read takes what the handle
+// holds and only its wait ends with transferClosed. A write may move less than it was
 // given, as the system's does, and its caller writes the rest. A write to a pipe whose reader has closed it is refused
 // (readerGone), since the runtime ignores SIGPIPE. Only a program write through a standard output slot (writeProgramSlot) raises
 // that signal.
@@ -64,6 +66,21 @@
 		return __Raw.loadAcquire(entry, offset: entryClosingOffset) == set
 	end 'evicted'
 
+	// transferThrough reads up to length bytes of a handle into buffer, or writes them from it, for a mode, until a deadline
+	// (eventNoDeadline for none), prepared before its first call as Go's FD.Read and FD.Write are (eventPrepare). A read of
+	// nothing is answered at once with nothing looked at, as Go's unix FD.Read answers it and a socket's read of nothing is
+	// (transferWanted), where Go's Windows FD.Read prepares it first. A read of an evicted entry is not prepared: it takes what
+	// the handle holds (drainChunk), which neither the eviction nor the read deadline of a look that waits for the stream
+	// meanwhile (readHeld) is to keep from it.
+	function transferThrough(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
+		if mode == eventRead and length == 0 then return 0
+		if not evicted(entry) 'prepared'
+			let refused = eventPrepare(entry, mode: mode, deadline: deadline, cancels: false)
+			if refused != eventReady then return transferOf(refused)
+		end 'prepared'
+		return transferMade(entry, mode: mode, buffer: buffer, length: length, deadline: deadline)
+	end 'transferThrough'
+
 	// As in Go's internal/poll/fd_unix.go FD.Write, a successful call that moved nothing cannot complete a nonempty write.
 	function advanceWrite(mutates done Count, written Count) returns bool
 		if written == 0 then return false
@@ -109,9 +126,9 @@
 			return error == epipe
 		end 'readerGone'
 
-		// transferThrough reads up to length bytes of a handle into buffer, or writes them from it, for a mode, waiting for the
-		// handle, until a deadline (eventNoDeadline for none), as long as the call would wait (EAGAIN).
-		function transferThrough(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
+		// transferMade is transferThrough's calls: a call of the handle's, made again after a wait for as long as it would wait
+		// (EAGAIN), until the deadline.
+		function transferMade(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
 			let fd = __Raw.loadWord(entry, offset: entryHandleOffset)
 			let asked = callBytes(length)
 			while true 'attempt'
@@ -123,8 +140,8 @@
 				let status = eventWait(entry, mode: mode, deadline: deadline)
 				if status != eventReady then return transferOf(status)
 			end 'attempt'
-			panic("transferThrough's loop left without a return")
-		end 'transferThrough'
+			panic("transferMade's loop left without a return")
+		end 'transferMade'
 
 		// transferCall is one read or write of an fd, which never waits: its count or -errno. It is in the blocking bracket, as a socket's
 		// are (socketSystemCall), since a program may read or write a ready pipe again and again without parking.
@@ -330,11 +347,10 @@
 
 		let fileFlagOverlapped = 0x40000000 as Count
 
-		// transferThrough reads up to length bytes of a handle into buffer, or writes them from it, for a mode, through the
-		// entry's OVERLAPPED of the mode: an operation that completes at once gives its count, and one that is pending is
-		// waited for until a deadline (eventNoDeadline for none). A read at the end of the data or of a pipe whose writer has closed
-		// it gives 0.
-		function transferThrough(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
+		// transferMade is transferThrough's operation, through the entry's OVERLAPPED of the mode: one that completes at once gives
+		// its count, and one that is pending is waited for until the deadline. A read at the end of the data or of a pipe whose
+		// writer has closed it gives 0.
+		function transferMade(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
 			let handle = __Raw.loadWord(entry, offset: entryHandleOffset)
 			let overlapped = eventOverlapped(entry, mode: mode)
 			let error = transferStartError(handle, mode: mode, buffer: buffer, length: length, overlapped: overlapped)
@@ -344,6 +360,7 @@
 					return transferRefusedBy(error)
 				end 'refused'
 				operationStarted(entry, mode: mode)
+				endHold(true, hold: testHoldPendingTransfer)
 				let status = eventWait(entry, mode: mode, deadline: deadline)
 				if status != eventReady then return transferOf(status)
 			end 'notDone'
@@ -351,7 +368,7 @@
 			if result == statusSuccess then return __Raw.loadWord(overlapped, offset: wordBytes)
 			if mode == eventRead and (result == statusEndOfFile or result == statusPipeBroken) then return 0
 			return transferRefusedBy(completionError(handle, overlapped: overlapped))
-		end 'transferThrough'
+		end 'transferMade'
 
 		let errorSuccess = 0 as Count
 

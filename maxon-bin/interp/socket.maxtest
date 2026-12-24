@@ -16,6 +16,8 @@ let payloadBytes = 10 as Count
 
 let waitMs = 5 as ir.Word
 
+let longerThanWaitMs = 6 as ir.Word
+
 let closedPort = 1 as ir.Word
 
 let dnsPort = 53 as ir.Word
@@ -449,6 +451,48 @@ test 'a read waits until its deadline, reads the end after its peer ends its sen
 		expectOutput("seed {seed}", out: runCleanAt(p, main: net.b.idle(), seed: seed), wanted: wanted)
 	end 'seeds'
 end 'a read waits until its deadline, reads the end after its peer ends its sending or closes, and a send to a closed peer fails'
+
+// A read, a send or an accept made past its deadline is timedOut before it takes or sends anything, the ones that never wait
+// among them, as the runtime's socketPrepare refuses them. A read of nothing is answered at once. What had come is still there
+// once the deadline is cleared.
+test 'a call made past its deadline is refused before it takes or sends anything'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let link = net.connected()
+	let one = zeroedBytes(net.b, count: 1)
+	let received = receivingBytes(net.b)
+	net.sendReported(link.client, buffer: one, count: 1)
+	let waiting = net.connect(link.site.address, port: link.site.port, ms: 0, datagram: false)
+	net.setReadDeadline(link.server, ms: waitMs)
+	net.setReadDeadline(link.site.listener, ms: waitMs)
+	net.setWriteDeadline(link.client, ms: waitMs)
+	let delay = net.b.konst(longerThanWaitMs)
+	_ = net.b.runtime(ir.Rt.rtSleep, kind: ir.IrKind.kindScalar, args: ir.regs1(delay))
+	net.readReported(link.server, buffer: received, most: payloadBytes)
+	let most = net.b.konst(wordOf(payloadBytes))
+	let tried = net.entry(ir.Rt.rtSocketTryRead, args: regs3(link.server, b: received, c: most), kind: ir.IrKind.kindScalar)
+	net.report(tried)
+	net.readReported(link.server, buffer: received, most: 0)
+	net.sendReported(link.client, buffer: one, count: 1)
+	net.sendReported(link.client, buffer: one, count: 0)
+	let accepted = net.accept(link.site.listener)
+	net.report(accepted)
+	let polled = net.entry(ir.Rt.rtSocketTryAccept, args: ir.regs1(link.site.listener), kind: ir.IrKind.kindScalar)
+	net.report(polled)
+	net.setReadDeadline(link.server, ms: 0)
+	net.setReadDeadline(link.site.listener, ms: 0)
+	net.readReported(link.server, buffer: received, most: payloadBytes)
+	let later = net.accept(link.site.listener)
+	net.reportError()
+	net.close(later)
+	net.close(waiting)
+	net.hangUp(link)
+	net.b.drop(received)
+	net.b.drop(one)
+	let acceptFailed = ast.errorListenerAcceptFailed + 1
+	let wanted = "1/0 0/{errorTimedOut} 0/{errorTimedOut} 0/0 0/{errorTimedOut} 0/{errorTimedOut} 0/{acceptFailed} 0/{acceptFailed} 1/0 0 "
+	expectOutput("past the deadline", out: runCleanAt(p, main: net.b.idle(), seed: 0), wanted: wanted)
+end 'a call made past its deadline is refused before it takes or sends anything'
 
 // A thread parked on a socket that nothing will write to is live and waits for good: the run ends in the runtime's deadlock.
 test 'a read that nothing will answer is a deadlock'
