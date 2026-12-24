@@ -200,13 +200,17 @@ type ModuleWork
 	var firstName as CacheName
 	var looked as LookedFunctions
 	var pins as Pins
-	// speculated is whether keys of the compile took what the order predicted of the module (CacheSetup.speculates). unconfirmed is
-	// whether something that a key took of the module is not what the module made, or is not held to it yet: true of a
-	// predicted module until its inline made what was taken (keyModule), so that a compile that ends before it does, as one that
-	// is refused, is no answer; and of a module whose checked state was made on another basis (restoreChecked). entryFailed is
-	// whether the contents of the entry the order found failed their digest at their first use (ContentsCheck.onUse).
+	// speculated is whether keys of the compile took what the order predicted of the module (CacheSetup.speculates), and predicted
+	// are the facts of that. unconfirmed is whether something that a key took of the module is not what the module made, or is
+	// not held to it yet: true of a predicted module until its check found those facts (digestFacts), which is all that the errors
+	// of a compile that is refused rest on, and then as its inline finds of all that was taken (keyModule); and of a module whose
+	// checked state was made on another basis (restoreChecked). entryFailed is whether the contents of the entry the order found
+	// failed their digest at their first use (ContentsCheck.onUse).
 	var speculated as bool
+	var predicted as ast.ExportedFacts
 	var unconfirmed as bool
+	// declaresSound is whether no stage of its check up to its constants, nor of the modules it names, found an error.
+	var declaresSound as bool
 	var entryFailed as bool
 	// checkedParts are what the module's stages after its constants made, as its lower left them, which its keep keeps under
 	// checkedName; checkedFound is the state the order found there for a module it restores, and restored what that state gives
@@ -259,7 +263,7 @@ type ModuleWork
 
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
-		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), pins: Pins.none(), speculated: false, unconfirmed: false, entryFailed: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.none, inactive: freeze(check.TopRefList.create(0)), settling: Option.none, remade: false, cutsShort: false}
+		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), pins: Pins.none(), speculated: false, predicted: ast.ExportedFacts.none(), unconfirmed: false, declaresSound: false, entryFailed: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.none, inactive: freeze(check.TopRefList.create(0)), settling: Option.none, remade: false, cutsShort: false}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -280,6 +284,7 @@ type ModuleWork
 		pins = exchange(held.pins, value: Pins.none())
 		speculated = held.speculated
 		unconfirmed = held.speculated
+		predicted = held.facts.clone()
 		if speculated then digests.summary = held.summary.clone()
 		checkedName = held.checkedName
 		checkedFound = exchange(held.checked, value: FoundChecked.none)
@@ -384,6 +389,7 @@ type CheckStart
 	var found as Option with CachedEntry
 	var speculated as bool
 	var summary as table.Digest
+	var facts as ast.ExportedFacts
 	var functions as FunctionTable
 	var pins as Pins
 	var checkedName as CacheName
@@ -392,7 +398,7 @@ type CheckStart
 	var settling as HeldSettling
 
 	static function make(consumes reads ast.SlotList, consumes inputs CheckInputs) returns CheckStart
-		return CheckStart{reads: reads, inputs: inputs, entryName: CacheName.none(), found: FoundEntry.none, speculated: false, summary: table.Digest.none(), functions: FunctionTable.none(), pins: Pins.none(), checkedName: CacheName.none(), checked: FoundChecked.none, settling: Option.none}
+		return CheckStart{reads: reads, inputs: inputs, entryName: CacheName.none(), found: FoundEntry.none, speculated: false, summary: table.Digest.none(), facts: ast.ExportedFacts.none(), functions: FunctionTable.none(), pins: Pins.none(), checkedName: CacheName.none(), checked: FoundChecked.none, settling: Option.none}
 	end 'make'
 
 	// none is the start of no check, which a start taken out of a list leaves in its place.
@@ -408,6 +414,7 @@ function plannedStart(consumes reads ast.SlotList, consumes inputs CheckInputs, 
 	start.found = exchange(plan.found, value: FoundEntry.none)
 	start.speculated = plan.speculated
 	start.summary = plan.summary.clone()
+	start.facts = plan.facts.clone()
 	start.functions = exchange(plan.functions, value: FunctionTable.none())
 	start.pins = exchange(plan.pins, value: Pins.none())
 	start.checkedName = plan.checkedName.clone()
@@ -1445,13 +1452,12 @@ function checkTask(c Compile, mutates work ModuleWork, stage Stage, known Known,
 	end 's'
 	// The verify keeps the sites of its own errors itself, before the passes that follow values read them.
 	if stage != Stage.verify and errs.count() > 0 then check.noteErrorSites(work.checkState, errs: errs, mark: 0)
+	if stage == Stage.constants then work.declaresSound = not failedBefore and errs.count() == 0
 	if stage == Stage.verify 'typed'
 		// The ids of the debug stream's names are the code's alone, so they are given once nothing is left to judge.
 		if readsLoweredIr(c.goal) then check.giveNameIds(work.checkState, p: view, ids: work.order.nameIds)
-		let typing = work.endCheck(view, keepsTests: c.options.runsTests)
-		// A refused module may hold two functions of one link name, so none are made of its facts: no compile that refused anything
-		// makes a summary, and a check of the store takes a refused module for one whose facts changed (movedFacts).
-		if digestsFacts(c, work: work, tree: view.moduleAt(ast.modIndex(module)).tree) and not failedBefore and errs.count() == 0 then work.digests.facts = ast.exportedFacts(view, ms: work.checkState.unit, typing: typing, surface: view.moduleAt(ast.modIndex(work.home.module)).surface)
+		var typing = work.endCheck(view, keepsTests: c.options.runsTests)
+		if digestsFacts(c, work: work, tree: view.moduleAt(ast.modIndex(module)).tree) then digestFacts(work, p: view, typing: typing, sound: not failedBefore and errs.count() == 0)
 		work.home.setTyping(freeze(typing))
 	end 'typed'
 	let ended = exchange(work.checkState.unit, value: ast.ModuleState.idle(module))
@@ -1461,6 +1467,20 @@ function checkTask(c Compile, mutates work ModuleWork, stage Stage, known Known,
 	if stage == Stage.constants then work.home.endDeclarations()
 	return product
 end 'checkTask'
+
+// digestFacts digests the facts of the module of work, whose check, which read p, ended with typing: where the check is sound,
+// for the module's summary, and those of a predicted module to hold the prediction to them. A module that is refused makes no
+// summary, and a check of the store takes it for one whose facts changed (movedFacts); of one refused in its declarations, or that
+// holds two functions of one link name, no facts are made, and what the order predicted of it stays unconfirmed.
+function digestFacts(mutates work ModuleWork, p ast.Project, mutates typing ast.Typing, sound bool)
+	let m = ast.modIndex(work.home.module)
+	if not sound and (not work.speculated or not work.declaresSound or ast.namesTwice(p, ms: work.checkState.unit, surface: p.moduleAt(m).surface)) then return
+	let facts = ast.exportedFacts(p, ms: work.checkState.unit, typing: typing, surface: p.moduleAt(m).surface)
+	if work.speculated then work.unconfirmed = not (facts.whole.equals(work.predicted.whole) if sound else facts.unjudged.equals(work.predicted.unjudged))
+	if not sound then return
+	work.digests.facts = facts.whole.clone()
+	work.digests.unjudged = facts.unjudged.clone()
+end 'digestFacts'
 
 // digestsFacts is whether the verify of the module of work digests the facts its check inferred: for the build cache, for a check of
 // the store, which holds the modules it keeps to them, and for a
@@ -1595,7 +1615,8 @@ function keyModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.Mod
 		some(first) then work.firstName = first
 		none then work.firstName = CacheName.none()
 	end 'first'
-	if not looked.isWhole then work.unconfirmed = true
+	let confirmed = looked.isWhole and (not work.speculated or (summary.equals(work.digests.summary) and work.pins.holds(functions.made)))
+	if work.speculated or not confirmed then work.unconfirmed = not confirmed
 	if looked.isWhole and not work.firstName.isNone() then name = finalNameOf(work.firstName, looked: looked.foreign)
 	if work.found.isSome() 'found'
 		if not summary.equals(work.digests.summary) or functions.made.rows != work.functions.rows or not name.key.equals(work.entryName.key) 'differs'
@@ -1603,11 +1624,10 @@ function keyModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.Mod
 			work.unconfirmed = true
 		end 'differs'
 	end 'found' else 'made'
-		if work.speculated and looked.isWhole and summary.equals(work.digests.summary) and work.pins.holds(functions.made) then work.unconfirmed = false
 		if standsOnUnconfirmed(c, p: p, m: m, known: known) then name = CacheName.none()
 		work.entryName = name.clone()
 		if not name.isNone() 'kept'
-			writePrediction(c.cache, unit: name, surface: summary, functions: functions, looks: looked, raw: looks, p: p, ms: ms, fns: fns, leaves: work.leaves)
+			writePrediction(c.cache, unit: name, own: work.digests, surface: summary, functions: functions, looks: looked, raw: looks, p: p, ms: ms, fns: fns, leaves: work.leaves)
 			writeLatest(c.cache, key: speculationKeyOf(c, p: p, m: m, own: work.digests, digests: known, order: work.order), unit: name)
 		end 'kept'
 	end 'made'

@@ -462,7 +462,7 @@ executables run under WSL, to which `MAXON_MAX_PROCS` is passed by `WSLENV`; a m
 steps with what it lacks, and never skips them), and, on an arm64 Linux host alone, the corpus of `arm64-linux` (`corpus --verify-ir --debug-info`, every program compiled with arm64's selection and allocation
 held to their invariants and with its source positions, the same as CI's native job runs; an x64 host only compiles it), every program of `tests/bench/` compiled, and none run, with `--verify-ir` for each of the four native targets (`corpus tests/bench --target=<target> --verify-ir --compile-only`), every program of `examples/`, `bench/` and `website/src/snippets/` carried through code generation, and none run, for each of the four native targets (`examples and benchmarks`, `check <program> --codegen --verify-ir --target=<target>`: a directory that holds a `main.maxon` is one program, a benchmark compared with Go is compiled with `bench/common/BenchProgram.maxon` beside it in a directory of their own, as `tools/scripts/bench_common.py` stages them, and a directory with a `.maxonignore` is left out), every program of `tools/stress/` built, and none run, by the compiler of the run (`stress programs`: `bin/probes compile build --compiler=<the compiler of the run>`, where `tools/probes/`, built by that compiler, holds which files are programs and which preludes each is compiled with; the step `lint tools/stress` runs the same with `lint`, each program staged as it is built), the compiler's own source
 built, and not run, for `arm64-linux` and `arm64-macos` (`build maxon-bin --target=<target> --verify-ir` with `MAXON_RUN_CACHE_ROOT=off`), the corpus and every unit of the table of every target (below) but the library compiled, and none run, for each target whose executables the host does not run (`compiles for <target>`: `arm64-linux` and `arm64-macos` on Windows and x64 Linux, `x64-windows` on x64 Linux and the Mac, `x64-linux` on the Mac and in a `--host-only` run; `corpus --compile-only --target=<target> --verify-ir`: a compiler panic fails it), every function of the standard library and of its files of tests, and every instance of a generic that they make, carried through code generation for every target, whether or not a program calls it, as maxon's `check-stdlib` does (`stdlib compiles for <target>`, `check stdlib --tests --codegen --verify-ir --target=<target>`, under a second a target: a program compiles only what it reaches, and the library's tests run only on their host, so a library function that none reaches, or a branch of the library or of its tests that only another target compiles, would otherwise never meet the back end), and every spec test compiled, and none run, for the one foreign target that `specsCompiledFor` in `tools/gate/suites` names for the host (`x64-windows` on x64 Linux, whose register set and calling convention no lane but Windows's sees, and none on the other hosts; `spec-test specs --compile-only --target=<target>`: a spec test must compile as its blocks say wherever the host's compile of it does), the build cache (a project whose main inlines a leaf of the module it names, built cold, warm and after
-an edit of that leaf, on every worker and on one, each executable held to the uncached build of the same
+an edit of that leaf and after one of a constant that another of its leaves reads, which has the compile done again, on every worker and on one, each executable held to the uncached build of the same
 source, and `--verify-cache`), the debug info (programs built for each target and `maxon-bin` for x64 Windows with and without `--no-debug-info`, each executable the same and every span verified, and a stack overflow's `rip=` and `diag_base=` symbolized to its line on x64 Windows, x64 and arm64 Linux, and arm64 macOS; see "Debug info"), every spec test (`spec-test specs --sanitize --require-passed`, which fails when a test that `specs/passed.txt` lists does not pass,
 and counts the new passes), the tests that expect a compile error again on a library of their own each (`specs unshared`: `spec-test specs --require-passed --no-shared-library --only-errors`, see below), and the fuzz steps, one for each lane of the table of fuzz lanes (`docs/FUZZ_LANES_gen.md` lists each step's command and hosts). A lane whose seeds one process would run one after another runs through `tools/fuzzshards`, which cuts the same seeds into a range for each of the machine's processors and runs a `fuzz` process for each. A failure names its seed and the command that replays it as an unsharded run does, and every shard that failed is shown whole. A rule over the shares of a whole run's counts is judged by `fuzz` over the whole range in one process wherever a shard breaks it, or the accepted share of the range is too low. A shard's `fuzz` runs a seed that overran its deadline again, and one that then passes is slow and fails nothing. It stops at the
 first step that fails. A run whose parts include `main` ends with the step `compiler reproduces itself`: the host's seed builds
@@ -3255,8 +3255,8 @@ the same words where a file is at the root or a directory above it.
 **Each compiler's entries are a directory of their own, and a superseded compiler's are deleted** (`maxon-bin/driver/lineage.maxon`).
 Every key holds the compiler's identity (its build ID, or the digest of its executable), so a compiler hits only what a compiler of
 its identity wrote, and each edit of `maxon-bin/` and each landing gives new identities (the gate's C1 and C2), each writing a full
-set of modules for each configuration. A compile therefore keeps its entries, checked states, looked records, predictions and
-names indexes, as records of the store (below), in `compilers/<identity>/` (32 hexadecimal digits), and reads only its own compiler's directory (`takeIdentity`). A **lineage** is a
+set of modules for each configuration. A compile therefore keeps its entries, checked states, looked records, predictions,
+`latest` records and names indexes, as records of the store (below), in `compilers/<identity>/` (32 hexadecimal digits), and reads only its own compiler's directory (`takeIdentity`). A **lineage** is a
 compiler's executable path: `compilers/lineages/<digest of the path>.lineage` records the identity the compiler there last ran
 (`maxon compiler lineage 1`, the identity, the writer's clock in nanoseconds and the path, one a line), written again at most once
 an hour while it is used, so the lineages in use are the newest. A compile that starts with an identity its lineage's record does
@@ -3438,9 +3438,10 @@ or changes a record without naming the store's layout. None of the four makes a 
 - **What a module looks at** (`opt.Looks`) is each function of another module that its inline asked about (`findInlinee`,
   `framedAt`): every answer it took of another module is about one of them. A question that finds nothing to take is a look too,
   so a function that becomes a leaf changes the key of each module that asked about it. A module named by typealiases alone has
-  no look, as the inline does not wait on it and sees none of its functions. A module that looks at a function which the table
-  gives nothing for, though its module's leaves say otherwise, stops the compile with an internal error (`holdToTable`), unless
-  it sees every declaration of that module.
+  no look, as the inline does not wait on it and sees none of its functions. Where a module looks at a function which the table
+  gives nothing for, though its module's leaves say otherwise, and does not see every declaration of that module (`holdsTaken`),
+  a compile that speculates, which takes the tables of the entries it finds unchecked, is done again, and any other stops with an
+  internal error.
 - **The keys** of a module. The **first key** (`unitNameOf`) holds what is known before any module is lowered. It is the digest
   of the compile's base (`CompileKeyInputs`: the compiler's identity, the
   target, the options that change what a module compiles to, whether the compile keeps spans, which a build that writes debug
@@ -3470,7 +3471,7 @@ or changes a record without naming the store's layout. None of the four makes a 
   module paths and offsets, so the copy's unit is the original's. A place is *unkept* where the cache root lies outside the
   system's directory of temporary files (`Directory.temporary()`, both compared by their physical paths) and the directory lies
   in it, or lies in a build directory of `test` (`.maxon/test/`) and is no staged copy: a module there gets no name
-  (`unitNameOf` gives none), so nothing is read or written for it, no entry, checked state, looked record or prediction, while the library and the
+  (`unitNameOf` gives none), so nothing is read or written for it, no entry, checked state, looked record, prediction or `latest` record, while the library and the
   runtime it builds on are kept and hit. The library's names index is kept only where the library's place is, and `build` keeps
   no record of an output whose place is unkept (`outputUnkept`). A project's record of the compiler release follows the same
   rule (`placeByIdentity` decides it for both kinds of record): the record of a project whose place is unkept is neither
@@ -3527,7 +3528,7 @@ or changes a record without naming the store's layout. None of the four makes a 
   needs a fresh compile passes `cache: TestCache.cold`. A test that controls the cache contents passes
   `cache: TestCache.dedicated(dir)` with its own directory.
 - **The store** (`maxon-bin/driver/segstore.maxon`) holds every record whose contents a compile loads: entries, checked states,
-  looked records, predictions (of kind `summary`) and the library's names index (`SealedKind`). A process appends its records to a segment of its own in its
+  looked records, predictions (of kind `summary`), `latest` records and the library's names index (`SealedKind`). A process appends its records to a segment of its own in its
   identity's directory, `<space>-<pid>-<seq>.seg`, named through the pid space door (`ownEntryName`), and after each record
   an index record of fixed size to the index beside it, `<space>-<pid>-<seq>.idx`: the record's kind, key, offset and length,
   with a check over them, so that an index record a write tore fails its check. The record goes first and its index record
@@ -3561,16 +3562,15 @@ or changes a record without naming the store's layout. None of the four makes a 
   reads: an entry that fails then is a miss and has the compile done again (`doneAgain`), as a refuted prediction does, and the
   compile done again holds every entry to its digest as it reads it. The runtime's entry (`loadedRuntime`) is held to its digest
   as it is read, and a miss compiles the runtime. A put appends, except of the bytes that the newest record under the key holds
-  in a segment written within the hour (a warm build makes again the predictions of modules whose entries it does not link,
-  and adds nothing, so that a rerun neither grows the store nor makes the next compile read more). An older record that holds
-  the bytes does not count, since a lookup takes the newest and a prediction or a looked record may change and change back under
-  its key. A compile after an edit puts
+  in a segment written within the hour (a warm build puts again the `latest` record of each module it settles, and adds nothing,
+  so that a rerun neither grows the store nor makes the next compile read more). An older record that holds the bytes does not
+  count, since a lookup takes the newest and a `latest` or looked record may change and change back under its key. A compile after
+  an edit puts
   the module's entry and state under new keys, a revert of the edit finds the earlier ones while their segments last, and
   builds with other targets or options put under keys of their own.
 - **Eviction** is Go's, of whole segments: a segment's time on the file system says when a compile last wrote it. A get that
   hits a record whose every copy lies in segments written more than an hour ago copies it into the process's own segment
-  (`staleCopies`), so a use costs no write most of the time and at most one an hour; the get of a prediction copies nothing, since
-  the inline of its module puts one again (Speculation, below); a build record and a lineage, which lie
+  (`staleCopies`), so a use costs no write most of the time and at most one an hour; a build record and a lineage, which lie
   outside the store, are written again whole instead (`markUsed`). The end of a compile that used the cache, when `trim.txt` is
   a day old, writes `trim.txt` first and then deletes every file of the cache root unused for five days, segments, indexes,
   build records and whatever else lies there, and each directory it empties (`trimWhenDue`, which only a compile whose build
@@ -3685,21 +3685,33 @@ or changes a record without naming the store's layout. None of the four makes a 
   found an error never gets one, and every stage that can report an error, before the bodies, always runs.
 - **Speculation.** A module with no entry has no surface digest and no function table before its inline, and the keys of the
   modules that reach it hold both. The order takes them from a *prediction* (`readPrediction`), so that those modules find their
-  entries at once: what an inline of the module last made while its shown text and the surface digests of the modules it names
-  were what they are (`unitNameOf` of `UnitKeyKind.speculation`), a record that the inline of a module whose entry the order did
-  not find puts. It holds the surface digest, the function table and, for each function another module may copy and each that one
-  of those holds a copy of, the text of its declaration and what was copied into it. The predicted surface digest is the one it
-  holds. A function that another module may copy is predicted *unknown* where the text of its declaration differs, or it holds a
-  copy of a function of another module whose digest is not the one it saw, or of one of its own module for which that holds; every
-  other function is predicted to give what it gave, one that gave nothing among them. A looked list with an unknown function in it
-  finds no entry. The inline of a
-  predicted module compares its surface digest, and the digest of each function that the key of a settled module holds (`Pins`),
-  with what it makes. Where one differs (a constant that a copied body reads or a fact changed), the compile links nothing and is
-  done again without speculating (`doneAgain`, which `finishCompile` reads, and `compileFrom` for the compiles of the test and
-  spec runners), as it is when an entry fails its digest at its first use (above), and its output is that second compile's. So it
-  is where a module whose entry the order found is lowered all the same and its inline makes another surface digest, function
-  table or final key. A prediction is compared only where a settled module reaches the module it is of (`takeEntry`,
-  `dropUntaken`): no key that the order settled holds one of a module that none reaches, as the program's own.
+  entries at once. A prediction is a record (of kind `summary`) that the inline of a module whose entry the order did not find
+  puts under the name of the module's unit (`writePrediction`): the surface digest, the facts in it (`ast.exportedFacts`), the function table and, for each function
+  another module may copy and each that one of those holds a copy of, the text of its declaration and what was copied into it. A
+  record of kind `latest`, under the key of the module's shown text and the surface digests of the modules it names (`unitNameOf`
+  of `UnitKeyKind.speculation`), holds the name of the unit the module was compiled to last, made or found: that inline puts it
+  too (`writeLatest`), and so does the order for each module it settles, so that after an edit is taken back the next one is
+  predicted from what the module went back to. The predicted surface digest is the one the prediction holds. A function that
+  another module may copy is predicted *unknown* where the text of its declaration differs, or it holds a copy of a function of
+  another module whose digest is not the one it saw, or of one of its own module for which that holds; every other function is
+  predicted to give what it gave, one that gave nothing among them. A looked list with an unknown function in it finds no entry.
+  The inline of a predicted module compares its surface digest, and the digest of each function that the key of a settled module
+  holds (`Pins`), with what it makes. Where one differs (a constant that a copied body reads or a fact changed), the compile links
+  nothing and is done again without speculating (`doneAgain`, which `finishCompile` reads, and `compileFrom` for the compiles of
+  the test and spec runners), as it is when an entry fails its digest at its first use (above), and its output is that second
+  compile's. So it is where a module whose entry the order found is lowered all the same and its inline makes another surface
+  digest, function table or final key. A prediction is compared only where a settled module reaches the module it is of
+  (`takeEntry`, `dropUntaken`): no key that the order settled holds one of a module that none reaches, as the program's own. A
+  module that a settled one reaches on a prediction is unconfirmed (`ModuleWork.unconfirmed`) until its verify has found the facts
+  that the prediction holds (`digestFacts`), and then as its inline finds of all that the settled keys took of it. A compile that
+  an error refuses ends before any inline, and its errors rest on the facts alone, so it reports what it found where every
+  predicted module has the facts it was taken to have, as an error in a body that nothing else reads leaves them, and is done
+  again where one has not. A module that is itself refused is held to its facts without what its defaults lend
+  (`ast.ExportedFacts.unjudged`), as its check judges none and a caller then takes each to last, which refuses nothing; one
+  refused before its bodies, or that holds two functions of one link name, has none, and has the compile done again. Nothing is kept of
+  a module that reaches an unconfirmed one, or one whose entry failed (`standsOnUnconfirmed`): no entry, checked state, looked
+  record, prediction or `latest` record. A settled module between the two may have given it a digest that the refuted prediction
+  led to, beside the other module's code and facts as they are, so that no key would say what it is made from.
 - **Correctness.** A unit is a function of its key, and the link lays the units out in module order whatever made them, so a
   cached build's executable and diagnostics are byte for byte an uncached build's, at any number of workers and with
   `--reverse-modules`, and the entries a build writes are the same under every hash seed of the compiler and every worker

@@ -6,7 +6,9 @@
 //
 // It leaves out what surface, the module's, hides, and what it infers alike of a function and its generic: the instances a
 // module holds are its own, which only its own bodies ask for, so an instance is in it only where the two differ.
-export function exportedFacts(p Project, ms ModuleState, typing Typing, surface Surface) returns table.Digest
+//
+// It gives the digest without the judgements of the module's defaults too (ExportedFacts.unjudged).
+export function exportedFacts(p Project, ms ModuleState, mutates typing Typing, surface Surface) returns ExportedFacts
 	var names = LinkNames.new(surface)
 	var own = FuncIDList.create(0)
 	for l in 0 upto ms.funcs.listCount() 'lists'
@@ -22,10 +24,56 @@ export function exportedFacts(p Project, ms ModuleState, typing Typing, surface 
 		addFuncLinkName(h, p: p, ms: ms, names: names, fid: fid)
 		addInferred(h, p: p, ms: ms, names: names, fid: fid)
 	end 'functions'
-	digestCallFacts(h, names: names, p: p, ms: ms, v: typing.facts)
 	h.addBool(resolutionOf(p, ms: ms).namesTables)
-	return h.digest()
+	let lends = exchange(typing.facts.defaultLends, value: DefaultLendsMap.new())
+	let keeps = exchange(typing.facts.defaultKeeps, value: DefaultKeepsMap.new())
+	let judged = exchange(typing.facts.judgedDefaults, value: false)
+	digestCallFacts(h, names: names, p: p, ms: ms, v: typing.facts)
+	let unjudged = h.digest()
+	typing.facts.defaultLends = lends
+	typing.facts.defaultKeeps = keeps
+	typing.facts.judgedDefaults = judged
+	var whole = table.Hasher.new()
+	whole.addDigest(unjudged)
+	digestIntMapByNodeIDOfDefaultLends(whole, names: names, p: p, ms: ms, v: typing.facts.defaultLends)
+	digestIntMapByNodeIDOfDefaultKeeps(whole, names: names, p: p, ms: ms, v: typing.facts.defaultKeeps)
+	whole.addBool(judged)
+	return ExportedFacts.make(whole.digest(), unjudged: unjudged)
 end 'exportedFacts'
+
+// namesTwice is whether two functions of the module of ms that surface, the module's, shows share a link name, which exportedFacts
+// takes for a fault: an error that the module's verify finds, as of an extension's method of a name that the type has, leaves two.
+export function namesTwice(p Project, ms ModuleState, surface Surface) returns bool
+	var names = LinkNames.new(surface)
+	var met as table.StringMap with bool
+	met = table.StringMap.new()
+	for l in 0 upto ms.funcs.listCount() 'lists'
+		for i in 0 upto ms.funcs.listLength(l) 'functions'
+			let fid = try handleWord(ms.funcs.slot, list: l, index: i) as FuncID otherwise panic("a function handle past its bits")
+			if not names.shows(p, ms: ms, fid: fid) then continue 'functions'
+			let name = names.of(p, ms: ms, fid: fid)
+			if met.has(name) then return true
+			met.insert(name, value: true)
+		end 'functions'
+	end 'lists'
+	return false
+end 'namesTwice'
+
+// ExportedFacts are the digests that exportedFacts makes: whole, of all of it, and unjudged, of all but what the module's defaults
+// lend. A check that an error stopped judges no default, and the check of a module that leaves one out then takes it to last
+// (DefaultLends.lasting), which refuses nothing: where unjudged is as it was, that check finds no error that it did not.
+export type ExportedFacts
+	export var whole as table.Digest
+	export var unjudged as table.Digest
+
+	export static function make(consumes whole table.Digest, consumes unjudged table.Digest) returns ExportedFacts
+		return ExportedFacts{whole: whole, unjudged: unjudged}
+	end 'make'
+
+	export static function none() returns ExportedFacts
+		return ExportedFacts.make(table.Digest.none(), unjudged: table.Digest.none())
+	end 'none'
+end 'ExportedFacts'
 
 // addInferred adds to h what the check infers of the function fid and its parameters, which its entry holds.
 function addInferred(mutates h table.Hasher, p Project, ms ModuleState, mutates names LinkNames, fid FuncID)

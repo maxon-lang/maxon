@@ -1110,21 +1110,67 @@ test 'a build done again for a prediction it took wrongly keeps the records that
 	table.assertEqStr(kept.joined(separator: "\n"), expected: expected.joined(separator: "\n"), label: "the records of the builds that speculate, against those of the builds that do not")
 end 'a build done again for a prediction it took wrongly keeps the records that a build which takes none keeps'
 
-// base.stop never comes back until the edit, which base's other private function has refused in the same build, and top gives
-// nothing after its call. The refused base makes nothing that the prediction which kept top is held to, so the build is done again
-// with none, and finds top refused too.
-test 'a build of an edited module that is refused refuses what a build that keeps nothing refuses'
-	let halts = "\tpanic(\"\{n\}\")\nend 'halt'\n\nfunction apart() returns Count\n\treturn 1\nend 'apart'\n"
-	var made = TestDirectory.make("cache-refused", of: "layered")
+// expectRefused builds the program of modules, gives each of edits, and holds the build on the cache to the errors of one that keeps
+// nothing, which are errors in number, and to running compiles compiles.
+function expectRefused(use String, modules BesideModules, edits ModuleEdits, errors Count, compiles Count)
+	var made = TestDirectory.make(use, of: "layered")
 	let options = cachedOptions(made, name: "cache")
-	let program = LayeredProgram.builtCold(made, options: options, base: "function halt(n Count)\n\tprint(\"\{apart()\}\\n\")\n{halts}\nexport function stop(n Count)\n\thalt(n)\nend 'stop'\n", top: "export function two() returns Count\n\tif CommandLine.args().count() > 9 then return 1\n\tbase.stop(2)\nend 'two'\n")
-	program.edit("base", before: halts, after: "end 'halt'\n\nfunction apart() returns Count\n\treturn \"one\"\nend 'apart'\n")
-	let warm = settledBuild(program.root.path, output: program.exe, options: options)
-	let clean = settledBuild(program.root.path, output: program.exe, options: uncachedOptions(made))
+	let program = LayeredProgram.of(made, modules: modules)
+	_ = program.lowered(options, what: "cold build")
+	for edit in edits 'edits'
+		program.edit(edit.module, before: edit.before, after: edit.after)
+	end 'edits'
+	let warm = joinErrors(settledBuild(program.root.path, output: program.exe, options: program.measured(options)).errors)
+	let ran = compilesIn(program.metrics)
+	let clean = settledBuild(program.root.path, output: program.exe, options: uncachedOptions(made)).errors.clone()
 	made.ended()
-	if clean.errors.count() != 2 then panic("the build that keeps nothing reports {joinErrors(clean.errors)}, not an error of base and one of top")
-	table.assertEqStr(joinErrors(warm.errors), expected: joinErrors(clean.errors), label: "the errors of the build on the cache")
+	if clean.count() != errors then panic("the build that keeps nothing reports {joinErrors(clean)}, not {errors} errors")
+	table.assertEqStr(warm, expected: joinErrors(clean), label: "the errors of the build on the cache")
+	if ran != compiles then panic("the build on the cache ran {ran} compiles, not {compiles}")
+end 'expectRefused'
+
+// haltingBase is a module whose stop never comes back, as its private halt never does, beside a private function (apart) and a function
+// with a default, which mid leaves to it.
+function haltingBase() returns BesideModule
+	return BesideModule.make("base", text: "function halt(n Count)\n\tprint(\"\{apart()\}\\n\")\n{neverBack}\nexport function stop(n Count)\n\thalt(n)\nend 'stop'\n\nfunction apart() returns Count\n\treturn 1\nend 'apart'\n\nexport function given(names String = \"none\") returns borrowed String\n\treturn names\nend 'given'\n")
+end 'haltingBase'
+
+let neverBack = "\tpanic(\"\{n\}\")\nend 'halt'\n"
+
+// apartRefused is an error of haltingBase that no other module reads anything of, and comesBack a change of what its stop does.
+function apartRefused() returns ModuleEdit
+	return ModuleEdit.make("base", before: "\treturn 1\nend 'apart'", after: "\treturn \"one\"\nend 'apart'")
+end 'apartRefused'
+
+function comesBack() returns ModuleEdit
+	return ModuleEdit.make("base", before: neverBack, after: "end 'halt'\n")
+end 'comesBack'
+
+// fallsOffText is a function called name that gives nothing after the call called, which only one that never comes back may be.
+function fallsOffText(name String, called String) returns String
+	return "export function {name}(n Count) returns Count\n\tif n > 2 then return 1\n\t{called}(n)\nend '{name}'\n"
+end 'fallsOffText'
+
+// callsMain is the root of a program that prints what called gives.
+function callsMain(called String) returns BesideModule
+	return BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{{called}(5)\} \{base.given()\}\\n\")\n\treturn 0\nend 'main'\n")
+end 'callsMain'
+
+test 'a build of an edited module that is refused refuses what a build that keeps nothing refuses'
+	expectRefused("cache-refused", modules: [haltingBase(), BesideModule.make("top", text: fallsOffText("two", called: "base.stop")), callsMain("top.two")], edits: [comesBack(), apartRefused()], errors: 2, compiles: 2)
 end 'a build of an edited module that is refused refuses what a build that keeps nothing refuses'
+
+// mid says of onward what base says of stop, and top, which mid stands between, is refused where that changes.
+test 'a build of an edited module that is refused refuses a module that reads what changed through another'
+	expectRefused("cache-refused-across", modules: [haltingBase(), BesideModule.make("mid", text: "export function onward(n Count)\n\tbase.stop(n)\nend 'onward'\n"), BesideModule.make("top", text: fallsOffText("two", called: "mid.onward")), callsMain("top.two")], edits: [comesBack(), apartRefused()], errors: 2, compiles: 2)
+end 'a build of an edited module that is refused refuses a module that reads what changed through another'
+
+test 'a build of an edited module that is refused runs one compile where no other module reads what the edit changed'
+	let modules = [haltingBase(), BesideModule.make("top", text: fallsOffText("two", called: "base.stop")), callsMain("top.two")] as BesideModules
+	expectRefused("cache-refused-apart", modules: modules, edits: [apartRefused()], errors: 1, compiles: 1)
+	// The edited module is sound, and another is refused.
+	expectRefused("cache-refused-other", modules: modules, edits: [ModuleEdit.make("base", before: "\treturn 1\nend 'apart'", after: "\treturn 2\nend 'apart'"), ModuleEdit.make("top", before: "\tif n > 2 then return 1\n", after: "\tif n > 2 then return \"one\"\n")], errors: 1, compiles: 1)
+end 'a build of an edited module that is refused runs one compile where no other module reads what the edit changed'
 
 // StoredRecord is a kind and key that the store of a build cache indexes, the length of its newest record, and the digest of
 // the contents a get of it reads.

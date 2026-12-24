@@ -870,6 +870,11 @@ release's version as its heading when the release is cut.
 - On Linux and macOS a time of `File.info` could hold a second or more of nanoseconds, past what `NanosOfSecond` says, where
   the file system holds such a time, as a damaged or crafted one can: an index computed from them could be out of range with
   no check. The whole seconds of them are now in the `seconds` of the time. A program needs no change.
+- A build from the build cache could accept a program that `maxon check` refuses, after two modules were edited together and
+  the edit of one of them was taken back.
+- A build from the build cache that refused an edited module could leave out the errors of another module that names it, and
+  give them only once the first was put right.
+- A build whose cache held a damaged record of a module could be refused with a false `E3104`. It now makes the module again.
 
 ## 0.7.0 — 2026-12-23
 
