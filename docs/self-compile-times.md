@@ -1443,6 +1443,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 05:34:13 | 0e518f78 | One table names each lane of fuzz, and every list is generated from it | 417665 | 8333 | 8276 | 8152 | 19601636 | 1606.1 | 1695.6 | eric-pc x64-windows | C2 +12.3% since 3148dadd, Cached +35.4% since cf5def37, Lint +10.9% since f6d02133 | 5708 | 94843 | 1.1 | 1.1 | 0.8 | 19809 | — | 202841708349 (index 96.227094, 82557379) |
 | 2026-12-24 05:36:20 | 3298e08a | The checker makes no copy or container that nothing reads | 417704 | 8482 | 8828 | 8236 | 19600804 | 1605.8 | 1693.0 | eric-pc x64-windows | C2 +13.4% since 3148dadd, Cached +34.0% since cf5def37, Lint +11.3% since f6d02133 | 5650 | 94843 | 5.9 | 2.1 | 0.1 | 19876 | — | 198920586158 (index 94.423037, 0e518f78) |
 | 2026-12-24 05:42:24 | 677581c5 | The test of the runtime's unlowered calls judges the runtime's own source | 417704 | 8455 | 8196 | 8063 | 19600804 | 1603.9 | 1693.6 | eric-pc x64-windows | C2 +11.1% since 3148dadd, Cached +32.7% since cf5def37, Lint +8.8% since f6d02133 | 5594 | 94843 | 1.9 | 0.5 | 1.0 | 19425 | — | 198913215069 (index 94.463663, 3298e08a) |
+| 2026-12-24 05:47:32 | dc842e51 | CI's wasm part runs the corpus on wasm32-wasi | 417706 | 8429 | 8240 | 8072 | 19600996 | 1604.7 | 1693.0 | eric-pc x64-windows | C2 +11.2% since 3148dadd, Cached +32.9% since cf5def37, Lint +10.2% since f6d02133 | 5601 | 94843 | 1.8 | 0.8 | 0.1 | 19679 | — | 198985857613 (index 94.502853, 677581c5) |
 
 ## Accepted rises
 
@@ -2045,6 +2046,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 05:34:13 | 0e518f78 | eric-pc x64-windows | 6 | 88954476 | 11503.4 | 13718 | 1089.2 | 1.999 | 1.96 | 1.80 | — | 63324184 | 2.000 |
 | 2026-12-24 05:36:20 | 3298e08a | eric-pc x64-windows | 6 | 82657557 | 11232.5 | 13828 | 1095.2 | 1.999 | 2.59 | 1.85 | — | 57984541 | 2.000 |
 | 2026-12-24 05:42:24 | 677581c5 | eric-pc x64-windows | 6 | 82657557 | 11232.5 | 13500 | 1094.4 | 1.999 | 1.95 | 1.80 | — | 57984541 | 2.000 |
+| 2026-12-24 05:47:32 | dc842e51 | eric-pc x64-windows | 6 | 82657557 | 11232.5 | 13484 | 1096.2 | 1.999 | 1.93 | 1.79 | — | 57984541 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
