@@ -22,8 +22,10 @@ let endBytes = 16 as Count
 function main() returns ExitCode
 	if servedAsMember() then return 0
 	let rendezvous = rendezvousOpen()
-	_ = spawnDetached(rootScript, rendezvous: rendezvous)
+	let shell = spawnDetached(rootScript, rendezvous: rendezvous)
 	let member = heldMember(rendezvous, line: leftLine, step: "the root")
+	let shellOpen = osProcessOpen(shell, start: 0, check: 0)
+	if failed(shellOpen) then panic("the shell {shell} did not open")
 	let pid = memberPid(member)
 	let open = osProcessOpen(pid, start: 0, check: 0)
 	if failed(open) then panic("the root did not open")
@@ -42,6 +44,9 @@ function main() returns ExitCode
 	free(ending)
 	osProcessClose(open)
 	memberLetGo(member)
+	// The shell ends by itself after its root, and one that is still ending when this program does is a process left running.
+	if osProcessWait(shellOpen, ms: memberWithinMs) != processWaitEnded then panic("the shell {shell} ran on for {memberWithinMs} ms after its root ended")
+	osProcessClose(shellOpen)
 	rendezvousClose(rendezvous)
 	return 0
 end 'main'
