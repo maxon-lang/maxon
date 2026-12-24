@@ -1567,6 +1567,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 23:01:38 | 66509feb | The build cache store orders a process's segments by number, asks a refused stat again, and says a write it is refused | 432752 | 8384 | 8566 | 8489 | 20538084 | 1676.8 | 1775.4 | eric-pc x64-windows | C2 +12.6% since 3148dadd, Cached +34.6% since cf5def37, Lint +13.1% since f6d02133 | 5890 | 99448 | 1.5 | 1.1 | 0.9 | 20971 | — | 206507840739 (index 93.965139, d1c60ed0) |
 | 2026-12-24 23:16:54 | 5a693bf1 | A socket's passed deadline is looked at before its call, and a listener queues what the system allows | 432791 | 8370 | 8443 | 8410 | 20541220 | 1667.6 | 1759.0 | eric-pc x64-windows | C2 +11.5% since 3148dadd, Cached +34.3% since cf5def37, Lint +13.1% since f6d02133 | 5882 | 99576 | 4.5 | 1.8 | 0.2 | 20979 | — | 206461184134 (index 93.941688, 66509feb) |
 | 2026-12-24 23:19:46 | 5dfe8ad9 | The profile's case on a thread that sleeps between bursts measures the CPU time it compares with | 432791 | 8390 | 8465 | 8551 | 20541220 | 1664.9 | 1759.8 | eric-pc x64-windows | C2 +13.4% since 3148dadd, Cached +35.4% since cf5def37, Lint +14.4% since f6d02133 | 5930 | 99576 | 0.5 | 2.6 | 0.3 | 21214 | — | 206502850839 (index 93.945860, 5a693bf1) |
+| 2026-12-24 23:22:45 | 4270d77a | A variable that holds an array is shown after a push to it | 433691 | 8372 | 8439 | 8500 | 20592676 | 1682.0 | 1780.4 | eric-pc x64-windows | C2 +12.5% since 3148dadd, Cached +35.1% since cf5def37, Lint +13.0% since f6d02133 | 5927 | 99576 | 1.1 | 0.7 | 0.9 | 20998 | — | 207076713989 (index 93.963045, 5dfe8ad9) |
 
 ## Accepted rises
 
@@ -2293,6 +2294,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 23:01:38 | 66509feb | eric-pc x64-windows | 6 | 71370952 | 10937.4 | 13390 | 1099.9 | 1.999 | 1.96 | 1.79 | — | 50827415 | 2.000 |
 | 2026-12-24 23:16:54 | 5a693bf1 | eric-pc x64-windows | 6 | 71392696 | 10939.4 | 13343 | 1103.8 | 1.999 | 2.17 | 1.82 | — | 50827413 | 2.000 |
 | 2026-12-24 23:19:46 | 5dfe8ad9 | eric-pc x64-windows | 6 | 71392696 | 10939.4 | 13437 | 1104.8 | 1.999 | 1.98 | 1.80 | — | 50827413 | 2.000 |
+| 2026-12-24 23:22:45 | 4270d77a | eric-pc x64-windows | 6 | 73038336 | 11245.7 | 14234 | 1164.7 | 1.999 | 2.02 | 1.82 | — | 50828069 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
