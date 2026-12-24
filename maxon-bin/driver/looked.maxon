@@ -1,0 +1,618 @@
+// What a module's key holds of the code of the modules it names: not all they let another module copy, but the functions that
+// its own inline looked at (opt.Looks), each with the digest of what it saw.
+//
+// The first key of a module (unitNameOf) holds everything known before any lower: its source, its inputs and the surface digest
+// of each module it names. Under it a record lists the functions that the inline of the module looked at the last times
+// (LookedLists), and the name of the module's entry is the first key with the digest that each of them has now
+// (finalNameOf). A compile under one first key looks at the same first function; where that has the digest it had, it goes on
+// to the same second one, and so on: so an entry under equal digests of a whole list is what the compile would make.
+
+typealias FunctionDigests = Array with table.Digest
+
+// plainDigest is the digest of a function that gives a module that looks at it nothing: it is no leaf and no body that
+// another module may copy, and leaves no array where it is. A FunctionTable has no row for one, nor has it one for a name the
+// module does not have.
+function plainDigest() returns table.Digest
+	return table.Digest.make(0, lo: 1)
+end 'plainDigest'
+
+// unknownDigest is the digest that the order takes for a function whose code it cannot tell before the module's lower.
+function unknownDigest() returns table.Digest
+	return table.Digest.none()
+end 'unknownDigest'
+
+function digestOrder(a table.Digest, b table.Digest) returns Ordering
+	return table.countOrderAfter(table.countOrder(a.hi as Count, b: b.hi as Count), a: a.lo as Count, b: b.lo as Count)
+end 'digestOrder'
+
+// functionNameDigest is what names the function fid in the records of the cache: the digest of its link name, which holds in
+// every compile, beside the path of its module.
+function functionNameDigest(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns table.Digest
+	var h = table.Hasher.new()
+	h.addText(ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fid))
+	return h.digest()
+end 'functionNameDigest'
+
+let functionRowBytes = 32 as Count
+
+// FunctionTable is, for each function of a module that a module that looks at it takes something of, the digest of that, by the
+// digest of its name: rows of two digests in the order of the names, as an entry holds them, so that a lookup reads the
+// entry's own bytes.
+type FunctionTable
+	var rows as String
+
+	static function none() returns FunctionTable
+		return FunctionTable{rows: ""}
+	end 'none'
+
+	static function of(consumes rows String) returns FunctionTable
+		return FunctionTable{rows: rows}
+	end 'of'
+
+	function count() returns Count
+		return rows.byteLength() / functionRowBytes
+	end 'count'
+
+	function wordAt(row Count, word Count) returns Word64
+		let place = try row * functionRowBytes + word * 8 otherwise panic("driver: a row past memory")
+		return try rows.readWord64(place) otherwise panic("driver: a row past the function table")
+	end 'wordAt'
+
+	function nameAt(row Count) returns table.Digest
+		return table.Digest.make(self.wordAt(row, word: 0), lo: self.wordAt(row, word: 1))
+	end 'nameAt'
+
+	function digestAt(row Count) returns table.Digest
+		return table.Digest.make(self.wordAt(row, word: 2), lo: self.wordAt(row, word: 3))
+	end 'digestAt'
+
+	// find is the digest of the function of name, plainDigest where the table has none.
+	function find(name table.Digest) returns table.Digest
+		var low = 0 as Count
+		var high = self.count()
+		while low < high 'search'
+			let mid = (try low + high otherwise panic("driver: a table past memory")) / 2
+			match digestOrder(self.nameAt(mid), b: name) 'order'
+				equalTo then return self.digestAt(mid)
+				lessThan then low = table.successor(mid)
+				greaterThan then high = mid
+			end 'order'
+		end 'search'
+		return plainDigest()
+	end 'find'
+
+	// without is the table with unknownDigest in each row that unknown marks.
+	function without(unknown Placed) returns FunctionTable
+		var bytes = ByteArray.create(0)
+		for row in 0 upto self.count() 'rows'
+			let hidden = try unknown.get(row) otherwise panic("driver: a row past the marks")
+			appendDigest(bytes, d: self.nameAt(row))
+			appendDigest(bytes, d: unknownDigest() if hidden else self.digestAt(row))
+		end 'rows'
+		return FunctionTable.of(String.from(bytes))
+	end 'without'
+end 'FunctionTable'
+
+function appendDigest(mutates bytes ByteArray, d table.Digest)
+	bytes.appendWord64(d.hi)
+	bytes.appendWord64(d.lo)
+end 'appendDigest'
+
+type FunctionRow
+	var fid as ast.FuncID
+	var name as table.Digest
+	var digest as table.Digest
+
+	static function make(fid ast.FuncID, consumes name table.Digest, consumes digest table.Digest) returns FunctionRow
+		return FunctionRow{fid: fid, name: name, digest: digest}
+	end 'make'
+end 'FunctionRow'
+
+typealias FunctionRows = Array with FunctionRow
+
+// ModuleFunctions are the functions of a module as its inline left them, as the cache reads them: the table, the row of each
+// function that has one, the place of each in the module's list, and those that another module may copy (shared).
+type ModuleFunctions
+	var made as FunctionTable
+	var rowOf as table.IntMap with Count
+	var placeOf as table.IntMap with Count
+	var shared as ast.FuncIDList
+
+	// of are those of fns, the functions of the module of ms, whose surface is surface.
+	//
+	// A function that no other module can name, and an instance, which every other module that asks for one makes itself, has a
+	// row only where a body that another module copies names it: the copy calls it, and copies it in its turn.
+	static function of(p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, leaves opt.Leaves, surface ast.Surface) returns ModuleFunctions
+		var named = NamedFunctions.new()
+		for f in fns 'shown'
+			if not waitsOnName(p, ms: ms, surface: surface, fid: f.decl) then named.add(f.decl)
+		end 'shown'
+		var placeOf as table.IntMap with Count
+		placeOf = table.IntMap.new()
+		for (i, f) in fns.enumerated() 'places'
+			placeOf.insert(f.decl as Count, value: i as Count)
+		end 'places'
+		var shared = ast.FuncIDList.create(0)
+		var rows = FunctionRows.create(0)
+		var at = 0 as Count
+		while at < named.list.count() 'named'
+			let fid = named.list.get(at)
+			at = table.successor(at)
+			let copied = leaves.sharesLeaf(fid) or leaves.sharesBody(fid)
+			if not copied and leaves.framedArgs(fid) == table.noArgs then continue 'named'
+			var h = table.Hasher.new()
+			h.addBool(leaves.sharesLeaf(fid))
+			h.addBool(leaves.sharesBody(fid))
+			h.addText(table.argsText(leaves.framedArgs(fid), wide: leaves.framedWide))
+			if copied 'copied'
+				let place = placeOf.expect(fid as Count, what: "a leaf of the module's functions")
+				if place >= fns.count() then panic("driver: a leaf past the module's functions")
+				addCopied(h, p: p, ms: ms, f: fns.get(place))
+				shared.push(fid)
+				for callee in fns.get(place).callees 'callees'
+					meetNamed(h, named: named, p: p, ms: ms, surface: surface, fid: callee)
+				end 'callees'
+				for t in fns.get(place).tables 'tables'
+					for method in t.methods 'methods'
+						meetNamed(h, named: named, p: p, ms: ms, surface: surface, fid: method)
+					end 'methods'
+				end 'tables'
+			end 'copied'
+			rows.push(FunctionRow.make(fid, name: functionNameDigest(p, ms: ms, fid: fid), digest: h.digest()))
+		end 'named'
+		rows.sortBy(function(a FunctionRow, b FunctionRow) gives digestOrder(a.name, b: b.name))
+		var bytes = ByteArray.create(0)
+		var rowOf as table.IntMap with Count
+		rowOf = table.IntMap.new()
+		for (i, row) in rows.enumerated() 'rows'
+			appendDigest(bytes, d: row.name)
+			appendDigest(bytes, d: row.digest)
+			rowOf.insert(row.fid as Count, value: i as Count)
+		end 'rows'
+		return ModuleFunctions{made: FunctionTable.of(String.from(bytes)), rowOf: rowOf, placeOf: placeOf, shared: shared}
+	end 'of'
+
+	// whole is one digest of the whole table.
+	function whole() returns table.Digest
+		var h = table.Hasher.new()
+		h.addText(made.rows)
+		return h.digest()
+	end 'whole'
+end 'ModuleFunctions'
+
+// meetNamed takes the function fid, which the code of a copied function of the module of ms names: how it is called is in the
+// digest of that function, h, wherever no public text shows it, the function of a third module that a copy of that module's
+// code brought too, since a module that copies the code makes the call and may look at neither; and named meets it where it
+// waits on that name.
+function meetNamed(mutates h table.Hasher, mutates named NamedFunctions, p ast.Project, ms ast.ModuleState, surface ast.Surface, fid ast.FuncID)
+	if fid == ast.noFunc then return
+	let own = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).module == ms.module
+	let hidden = ast.hidesFunction(p, ms: ms, module: ms.module, surface: surface, f: fid) if own else ast.hidesAcross(p, ms: ms, f: fid)
+	if hidden then addSignature(h, p: p, ms: ms, fid: fid)
+	if waitsOnName(p, ms: ms, surface: surface, fid: fid) then named.add(fid)
+end 'meetNamed'
+
+// LookedFunctions are the functions of other modules that the inline of one module looked at, each once, in the order it looked:
+// for each its module, a place in paths, the digest of its name, and, where they are filled in, the digest it has.
+type LookedFunctions
+	var paths as ast.StringList
+	var modules as project.CountList
+	var names as FunctionDigests
+	var digests as FunctionDigests
+
+	static function none() returns LookedFunctions
+		return LookedFunctions{paths: ast.StringList.create(0), modules: project.CountList.create(0), names: FunctionDigests.create(0), digests: FunctionDigests.create(0)}
+	end 'none'
+
+	function count() returns Count
+		return modules.count()
+	end 'count'
+
+	function pathAt(i Count) returns borrowed String
+		return try paths.get(try modules.get(i) otherwise panic("driver: a look past the list")) otherwise panic("driver: the module of a look past the list")
+	end 'pathAt'
+
+	function nameAt(i Count) returns borrowed table.Digest
+		return try names.get(i) otherwise panic("driver: a look past the list")
+	end 'nameAt'
+
+	function digestAt(i Count) returns borrowed table.Digest
+		return try digests.get(i) otherwise panic("driver: a look whose digest is not filled in")
+	end 'digestAt'
+
+	// write lays the functions out without their digests, and read reads them back.
+	function write(mutates w table.ByteWriter)
+		w.count(paths.count())
+		for path in paths 'paths'
+			w.text(path)
+		end 'paths'
+		w.count(modules.count())
+		for i in 0 upto modules.count() 'looks'
+			w.count(modules.get(i))
+			w.digest(self.nameAt(i))
+		end 'looks'
+	end 'write'
+
+	static function read(mutates r table.ByteReader) returns LookedFunctions
+		var out = LookedFunctions.none()
+		let n = r.items()
+		for _ in 0 upto n 'paths'
+			out.paths.push(r.text())
+		end 'paths'
+		let looks = r.items()
+		for _ in 0 upto looks 'looks'
+			out.modules.push(r.count())
+			out.names.push(r.digest())
+		end 'looks'
+		return out
+	end 'read'
+
+	function sameAs(other LookedFunctions) returns bool
+		var a = table.ByteWriter.new()
+		self.write(a)
+		var b = table.ByteWriter.new()
+		other.write(b)
+		return String.from(a.bytes) == String.from(b.bytes)
+	end 'sameAs'
+end 'LookedFunctions'
+
+// ModuleLooks are the looks of a module's inline that its keys are made of: the functions of the other modules (foreign), the
+// place of each among them (placeOf), and for each function of the module the chain of what was copied into it (headOf, by its
+// place, and nextOf, each a copy of looks plus 1).
+type ModuleLooks
+	var foreign as LookedFunctions
+	var placeOf as table.IntMap with Count
+	var headOf as project.CountList
+	var nextOf as project.CountList
+
+	// of are those of the module m, whose inline of functions functions had looks and whose modules known holds as they ended.
+	static function of(c Compile, p ast.Project, ms ast.ModuleState, m Count, known Known, looks opt.Looks, functions Count) returns ModuleLooks
+		var foreign = LookedFunctions.none()
+		var placeOf as table.IntMap with Count
+		placeOf = table.IntMap.new()
+		var pathOf as table.IntMap with Count
+		pathOf = table.IntMap.new()
+		var headOf = project.CountList.filled(functions, value: 0)
+		var nextOf = project.CountList.create(0)
+		for (i, by) in looks.copier.enumerated() 'copies'
+			nextOf.push(try headOf.get(by) otherwise panic("driver: a copy into no function of the module"))
+			try headOf.set(by, value: table.successor(i as Count)) otherwise panic("driver: a copy into no function of the module")
+		end 'copies'
+		for i in 0 upto looks.at.count() 'looks'
+			let fid = looks.at.get(i)
+			let d = ast.slotModuleIndex(ast.funcSlotOf(fid))
+			if d == m or placeOf.has(fid as Count) then continue 'looks'
+			// The inline waits on no lower of a module that is named by typealiases alone (ast.stageReads) and saw none of its
+			// functions. Which modules those are, the surface digests decide.
+			if known.at(c.compiled.slotOf(d)).segments() < segmentsUpTo(Stage.inline) then continue 'looks'
+			placeOf.insert(fid as Count, value: foreign.count())
+			if not pathOf.has(d) 'path'
+				pathOf.insert(d, value: foreign.paths.count())
+				foreign.paths.push(p.moduleAt(d).path.clone())
+			end 'path'
+			foreign.modules.push(pathOf.expect(d, what: "the path of a module looked at"))
+			let name = functionNameDigest(p, ms: ms, fid: fid)
+			let digest = known.functionsAt(c.compiled.slotOf(d)).find(name)
+			holdToTable(p, m: m, d: d, leaves: known.at(c.compiled.slotOf(d)).leaves, fid: fid, digest: digest)
+			foreign.names.push(name)
+			foreign.digests.push(digest)
+		end 'looks'
+		return ModuleLooks{foreign: foreign, placeOf: placeOf, headOf: headOf, nextOf: nextOf}
+	end 'of'
+end 'ModuleLooks'
+
+// holdToTable stops the compile where module m of p looked at the function fid of module d, which digest says gives it nothing,
+// and leaves, d's, say otherwise: the key of m would not hold what it took. A module that sees every declaration of d may, as
+// its first key holds the whole of what d is made from (addNamedSummaries).
+function holdToTable(p ast.Project, m Count, d Count, leaves opt.Leaves, fid ast.FuncID, digest table.Digest)
+	if not digest.equals(plainDigest()) then return
+	if not (leaves.sharesLeaf(fid) or leaves.sharesBody(fid)) and leaves.framedArgs(fid) == table.noArgs then return
+	if ast.seesUnexported(p.moduleAt(d), from: p.moduleAt(m)) then return
+	panic("driver: module {p.moduleAt(m).display()} looked at the function {fid as Count} of {p.moduleAt(d).display()}, whose function table leaves out what it gives")
+end 'holdToTable'
+
+let lookedMark = "looked"
+
+// finalNameOf is the name of the entry of the module whose first key is first and whose inline looks at looked: first itself where
+// it looks at none, as the runtime's does, whose entry is found before any stage of its compile (loadedRuntime).
+function finalNameOf(first CacheName, looked LookedFunctions) returns CacheName
+	if looked.count() == 0 then return first.clone()
+	var names = NameHasher.new()
+	names.key.addDigest(first.key)
+	names.key.addText(lookedMark)
+	names.key.addCount(looked.count())
+	for i in 0 upto looked.count() 'looks'
+		names.key.addText(looked.pathAt(i))
+		names.key.addDigest(looked.nameAt(i))
+		names.key.addDigest(looked.digestAt(i))
+	end 'looks'
+	return names.name()
+end 'finalNameOf'
+
+let lookedMagic = "maxon module cache looked functions"
+
+let lookedFormat = 1 as Count
+
+// lookedKept is how many lists a record keeps under one first key, the last first: an edit of a copied body and the edit back
+// each have the module look at other functions, and either finds its entry again.
+let lookedKept = 4 as Count
+
+typealias LookedLists = Array with LookedFunctions
+
+function readLooked(setup CacheSetup, first CacheName) returns LookedLists
+	var file as SealedFile
+	match consumes setup.get(SealedKind.looked, key: first.key, check: ContentsCheck.onRead) 'read'
+		some(found) then file = found
+		none then return LookedLists.create(0)
+	end 'read'
+	var r = file.contents()
+	var lists = LookedLists.create(0)
+	let n = r.items()
+	for _ in 0 upto n 'lists'
+		lists.push(LookedFunctions.read(r))
+	end 'lists'
+	if r.broken or not r.atEnd() then panic("driver: the build cache's looked functions under {first.key.hex()} hold the bytes they were written with and do not load")
+	return lists
+end 'readLooked'
+
+// writeLooked puts looked first among the lists kept under first. A module that looks at no function needs none.
+function writeLooked(setup CacheSetup, first CacheName, looked LookedFunctions)
+	if looked.count() == 0 then return
+	var lists = LookedLists.create(0)
+	lists.push(looked.clone())
+	for list in readLooked(setup, first: first) 'kept'
+		if lists.count() < lookedKept and not list.sameAs(looked) then lists.push(list.clone())
+	end 'kept'
+	var w = table.ByteWriter.new()
+	w.count(lists.count())
+	for list in lists 'lists'
+		list.write(w)
+	end 'lists'
+	setup.put(SealedKind.looked, key: first.key, contents: w.bytes)
+end 'writeLooked'
+
+// Pins are what the keys of the modules that the order settled hold of a module it did not, by the digests that it predicted: the
+// functions looked at, each by the digest of its name beside its digest. The module's inline holds what it made to them, and to
+// its predicted surface digest, which every key of a module that reaches it holds.
+type Pins
+	var names as FunctionDigests
+	var digests as FunctionDigests
+
+	static function none() returns Pins
+		return Pins{names: FunctionDigests.create(0), digests: FunctionDigests.create(0)}
+	end 'none'
+
+	function add(mutates self, name table.Digest, digest table.Digest)
+		names.push(name.clone())
+		digests.push(digest.clone())
+	end 'add'
+
+	// holds is whether made gives each function the digest that was taken for it.
+	function holds(made FunctionTable) returns bool
+		for (i, name) in names.enumerated() 'pins'
+			if not made.find(name).equals(try digests.get(i) otherwise panic("driver: a pin without its digest")) then return false
+		end 'pins'
+		return true
+	end 'holds'
+end 'Pins'
+
+// PlannedFunctions are the function tables the order knows as it plans, by slot: those of the entries it found and those it
+// predicted, and which slots have one; and the slot of each compiled module by its path, which the records name it by.
+type PlannedFunctions
+	var tables as Array with FunctionTable
+	var known as Placed
+	var slots as table.StringMap with Count
+
+	static function of(c Compile, p ast.Project) returns PlannedFunctions
+		var slots as table.StringMap with Count
+		slots = table.StringMap.new()
+		var tables as Array with FunctionTable
+		tables = Array.create(0)
+		for slot in 0 upto c.compiled.count() 'slots'
+			slots.insert(p.moduleAt(c.compiled.moduleAt(slot)).path.clone(), value: slot)
+			tables.push(FunctionTable.none())
+		end 'slots'
+		return PlannedFunctions{tables: tables, known: Placed.filled(c.compiled.count(), value: false), slots: slots}
+	end 'of'
+
+	function publishes(mutates self, slot Count, consumes functions FunctionTable)
+		try tables.set(slot, value: functions) otherwise panic("tables: index out of range")
+		try known.set(slot, value: true) otherwise panic("known: index out of range")
+	end 'publishes'
+
+	// digestOf is the digest that the function of name of the module at path has, or unknownDigest.
+	function digestOf(path String, name table.Digest) returns table.Digest
+		let slot = slots.getOr(path, fallback: tables.count())
+		if slot >= tables.count() or not (try known.get(slot) otherwise panic("known: index out of range")) then return unknownDigest()
+		return tables.get(slot).find(name)
+	end 'digestOf'
+
+	// fills fills in the digests that looked's functions have now, and is whether it knows them all.
+	function fills(mutates looked LookedFunctions) returns bool
+		looked.digests = FunctionDigests.create(0)
+		for i in 0 upto looked.count() 'looks'
+			let digest = self.digestOf(looked.pathAt(i), name: looked.nameAt(i))
+			if digest.equals(unknownDigest()) then return false
+			looked.digests.push(digest)
+		end 'looks'
+		return true
+	end 'fills'
+end 'PlannedFunctions'
+
+let speculationMagic = "maxon module cache prediction"
+
+let speculationFormat = 3 as Count
+
+// Prediction is what the order takes an unsettled module to make: the surface digest it made the last time its shown text and the
+// surface digests of the modules it names were what they are, and its functions as they were then, but for each that another
+// module may copy and whose code may differ (readPrediction), which is unknown. The module's lower may refute either.
+type Prediction
+	var surface as table.Digest
+	var functions as FunctionTable
+
+	static function make(consumes surface table.Digest, consumes functions FunctionTable) returns Prediction
+		return Prediction{surface: surface, functions: functions}
+	end 'make'
+end 'Prediction'
+
+// OwnLook is a look of the item of a prediction at from at the item at to.
+type OwnLook
+	var from as Count
+	var to as Count
+
+	static function make(from Count, to Count) returns OwnLook
+		return OwnLook{from: from, to: to}
+	end 'make'
+end 'OwnLook'
+
+// readPrediction is what the module m made, kept under key, or nothing where none is kept. An item of the record is a leaf or a
+// body of the module: one whose declaration's text differs, or that holds a copy of a function of another module whose digest
+// is not known or is not what it saw, or of an item that changed, has changed, and is unknown where another module may copy
+// it. A function that was neither is taken to be neither again, whatever its text. It copies nothing forward: the lower of a module whose prediction was
+// looked for puts its own (writePrediction).
+function readPrediction(setup CacheSetup, key table.Digest, m ast.Module, keepsSpans bool, planned PlannedFunctions) returns Option with Prediction
+	var file as SealedFile
+	match consumes storeGet(setup.index, store: Option.none, kind: SealedKind.summary, key: key, now: setup.now, check: ContentsCheck.onRead) 'read'
+		some(found) then file = found
+		none then return Option.none
+	end 'read'
+	var r = file.contents()
+	let surface = r.digest()
+	let functions = FunctionTable.of(r.text())
+	let foreign = LookedFunctions.read(r)
+	var stale = Placed.create(0)
+	for i in 0 upto foreign.count() 'foreign'
+		let saw = r.digest()
+		stale.push(not planned.digestOf(foreign.pathAt(i), name: foreign.nameAt(i)).equals(saw))
+	end 'foreign'
+	let items = r.items()
+	var changed = Placed.create(0)
+	var rowOf = project.CountList.create(0)
+	var own as Array with OwnLook
+	own = Array.create(0)
+	for item in 0 upto items 'items'
+		rowOf.push(r.count())
+		var differs = r.flag() and not CopiedText.isAsWritten(r, m: m, keepsSpans: keepsSpans)
+		let foreignLooks = r.items()
+		for _ in 0 upto foreignLooks 'foreignLooks'
+			let sawOther = try stale.get(r.count()) otherwise panic("driver: a look past the prediction's")
+			differs = differs or sawOther
+		end 'foreignLooks'
+		let ownLooks = r.items()
+		for _ in 0 upto ownLooks 'ownLooks'
+			own.push(OwnLook.make(item, to: r.count()))
+		end 'ownLooks'
+		changed.push(differs)
+	end 'items'
+	if r.broken or not r.atEnd() then panic("driver: the build cache's prediction under {key.hex()} holds the bytes it was written with and does not load as a prediction")
+	var grew = true
+	while grew 'spread'
+		grew = false
+		for look in own 'looks'
+			if not (try changed.get(look.to) otherwise panic("driver: an item past the prediction's")) or (try changed.get(look.from) otherwise panic("driver: an item past the prediction's")) then continue 'looks'
+			try changed.set(look.from, value: true) otherwise panic("driver: an item past the prediction's")
+			grew = true
+		end 'looks'
+	end 'spread'
+	var unknown = Placed.filled(functions.count(), value: false)
+	var any = false
+	for (item, row) in rowOf.enumerated() 'unknown'
+		if row == 0 or not (try changed.get(item as Count) otherwise panic("driver: an item past the prediction's")) then continue 'unknown'
+		try unknown.set(table.predecessor(row), value: true) otherwise panic("driver: a row past the prediction's table")
+		any = true
+	end 'unknown'
+	return Option.some(Prediction.make(surface, functions: functions.without(unknown) if any else functions))
+end 'readPrediction'
+
+// CopiedText is the text of the declaration that a function is in, as a prediction holds it: the key of its anchor, whether the
+// code shows a place of its file, and the digest of its text (ast.copiedText).
+type CopiedText
+	var noted as table.IntMap with table.Digest
+
+	static function new() returns CopiedText
+		return CopiedText{noted: table.IntMap.new()}
+	end 'new'
+
+	// write lays out in w that the function f of the module of ms has a declaration in it, and its text; or that it has none: an
+	// instance of another module's function, whose text the surface digest of that module holds, and a function that no
+	// declaration writes.
+	function write(mutates self, mutates w table.ByteWriter, p ast.Project, ms ast.ModuleState, f ir.IrFunction)
+		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f.decl))
+		let declared = entry.module == ms.module and entry.declNode() != 0
+		w.flag(declared)
+		if not declared then return
+		let m = ast.modIndex(ms.module)
+		let anchor = p.moduleAt(m).anchors.anchorOf(p.moduleAt(m).tree.startOf(entry.declNode()))
+		p.moduleAt(m).anchors.writeKey(w, at: anchor)
+		w.flag(f.showsPlace)
+		let key = table.pairKey(anchor, value: 1 if f.showsPlace else 0)
+		if not noted.has(key) then noted.insert(key, value: ast.copiedText(p.moduleAt(m), at: anchor, keepsSpans: p.keepsSpans, showsPlace: f.showsPlace))
+		w.digest(noted.expect(key, what: "the text of a declaration"))
+	end 'write'
+
+	// isAsWritten is whether m has the declaration that r is at with the text it had.
+	static function isAsWritten(mutates r table.ByteReader, m ast.Module, keepsSpans bool) returns bool
+		let found = m.anchors.findKey(r)
+		let shows = r.flag()
+		let text = r.digest()
+		return found.isSome() and ast.copiedText(m, at: found.unwrap(), keepsSpans: keepsSpans, showsPlace: shows).equals(text)
+	end 'isAsWritten'
+end 'CopiedText'
+
+// writePrediction keeps under key what the module of ms made (readPrediction): its surface digest, its table, what it looked at,
+// and each leaf or body that another module may copy or that one of those holds a copy of.
+function writePrediction(setup CacheSetup, key table.Digest, surface table.Digest, functions ModuleFunctions, looks ModuleLooks, raw opt.Looks, p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, leaves opt.Leaves)
+	var items = NamedFunctions.new()
+	for fid in functions.shared 'shared'
+		items.add(fid)
+	end 'shared'
+	var numberOf as table.IntMap with Count
+	numberOf = table.IntMap.new()
+	var texts = CopiedText.new()
+	var laid = table.ByteWriter.new()
+	var at = 0 as Count
+	for (i, fid) in items.list.enumerated() 'numbers'
+		numberOf.insert(fid as Count, value: i as Count)
+	end 'numbers'
+	while at < items.list.count() 'items'
+		let fid = items.list.get(at)
+		at = table.successor(at)
+		let shared = leaves.sharesLeaf(fid) or leaves.sharesBody(fid)
+		let row = functions.rowOf.getOr(fid as Count, fallback: functions.made.count())
+		laid.count(table.successor(row) if shared and row < functions.made.count() else 0)
+		let place = functions.placeOf.expect(fid as Count, what: "a leaf of the module's functions")
+		texts.write(laid, p: p, ms: ms, f: try fns.get(place) otherwise panic("driver: a leaf past the module's functions"))
+		var foreign = project.CountList.create(0)
+		var own = project.CountList.create(0)
+		var look = try looks.headOf.get(place) otherwise panic("driver: a leaf past the module's functions")
+		while look != 0 'looks'
+			let to = try raw.copied.get(table.predecessor(look)) otherwise panic("driver: a look past the list")
+			look = try looks.nextOf.get(table.predecessor(look)) otherwise panic("driver: a look past the list")
+			if ast.funcSlotOf(to) != ast.moduleSlot(ms.module) 'foreign'
+				foreign.push(looks.placeOf.expect(to as Count, what: "a function copied"))
+			end 'foreign' else if functions.placeOf.has(to as Count) 'own'
+				if not numberOf.has(to as Count) then numberOf.insert(to as Count, value: items.list.count())
+				items.add(to)
+				own.push(numberOf.expect(to as Count, what: "an item of the prediction"))
+			end 'own'
+		end 'looks'
+		laid.count(foreign.count())
+		for k in foreign 'foreignLooks'
+			laid.count(k)
+		end 'foreignLooks'
+		laid.count(own.count())
+		for k in own 'ownLooks'
+			laid.count(k)
+		end 'ownLooks'
+	end 'items'
+	var contents = table.ByteWriter.new()
+	contents.digest(surface)
+	contents.text(functions.made.rows)
+	looks.foreign.write(contents)
+	for digest in looks.foreign.digests 'saw'
+		contents.digest(digest)
+	end 'saw'
+	contents.count(items.list.count())
+	contents.bytes.append(laid.bytes)
+	setup.put(SealedKind.summary, key: key, contents: contents.bytes)
+end 'writePrediction'

@@ -193,6 +193,13 @@ type ModuleWork
 	var digests as ModuleDigests
 	var entryName as CacheName
 	var found as Option with CachedEntry
+	// functions is the module's function table, which its inline makes or the entry holds; firstName and looked are the first key
+	// of its unit and the functions its inline looked at, which its emit keeps under that key (writeLooked); and pins are what the
+	// keys of settled modules took of the table the order predicted.
+	var functions as frozen with FunctionTable
+	var firstName as CacheName
+	var looked as LookedFunctions
+	var pins as Pins
 	// speculated is whether the order took the module's summary to be the one it made the last time (CacheSetup.speculates),
 	// and mispredicted whether its lower then made another, or whether a module below it was so taken and its checked state was
 	// made on another basis (restoreChecked). entryFailed is whether the contents of the entry the order found failed their
@@ -251,7 +258,7 @@ type ModuleWork
 
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
-		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, speculated: false, mispredicted: false, entryFailed: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.none, inactive: freeze(check.TopRefList.create(0)), settling: Option.none, remade: false, cutsShort: false}
+		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), pins: Pins.none(), speculated: false, mispredicted: false, entryFailed: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.none, inactive: freeze(check.TopRefList.create(0)), settling: Option.none, remade: false, cutsShort: false}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -264,7 +271,12 @@ type ModuleWork
 		reach = held.inputs.reach
 		entryName = held.entryName
 		found = exchange(held.found, value: FoundEntry.none)
-		if found.isSome() then digests.summary = foundSummary(found)
+		if found.isSome() 'found'
+			digests.summary = foundSummary(found)
+			digests.unit = entryName.key.clone()
+			functions = freeze(exchange(held.functions, value: FunctionTable.none()))
+		end 'found'
+		pins = exchange(held.pins, value: Pins.none())
 		speculated = held.speculated
 		if speculated then digests.summary = held.summary.clone()
 		checkedName = held.checkedName
@@ -300,7 +312,7 @@ type ModuleWork
 	// A module checked again for a later target counts as moved until settledLower proves otherwise. Where the check
 	// failed, the check may have only partial facts and modules that name it must check again too.
 	function product(segments Count) returns frozen with Product
-		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), inlineSource: share(inlineSource), code: share(code), restored: reach == Reach.restored, leaves: share(leaves), verdicts: share(verdicts), effects: share(effects), references: share(references), entry: checked.entry, tests: checked.tests.clone(), digests: digests.clone(), doneAgain: doneAgain(), named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: share(inactive), moved: remade, remade: remade))
+		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), inlineSource: share(inlineSource), code: share(code), restored: reach == Reach.restored, leaves: share(leaves), verdicts: share(verdicts), effects: share(effects), references: share(references), entry: checked.entry, tests: checked.tests.clone(), digests: digests.clone(), functions: share(functions), doneAgain: doneAgain(), named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: share(inactive), moved: remade, remade: remade))
 	end 'product'
 end 'ModuleWork'
 
@@ -370,13 +382,15 @@ type CheckStart
 	var found as Option with CachedEntry
 	var speculated as bool
 	var summary as table.Digest
+	var functions as FunctionTable
+	var pins as Pins
 	var checkedName as CacheName
 	var checked as FoundChecked
 	// settling is what the order of a later target's check decided of the module besides (settleLater), and none in any other compile.
 	var settling as HeldSettling
 
 	static function make(consumes reads ast.SlotList, consumes inputs CheckInputs) returns CheckStart
-		return CheckStart{reads: reads, inputs: inputs, entryName: CacheName.none(), found: FoundEntry.none, speculated: false, summary: table.Digest.none(), checkedName: CacheName.none(), checked: FoundChecked.none, settling: Option.none}
+		return CheckStart{reads: reads, inputs: inputs, entryName: CacheName.none(), found: FoundEntry.none, speculated: false, summary: table.Digest.none(), functions: FunctionTable.none(), pins: Pins.none(), checkedName: CacheName.none(), checked: FoundChecked.none, settling: Option.none}
 	end 'make'
 
 	// none is the start of no check, which a start taken out of a list leaves in its place.
@@ -392,6 +406,8 @@ function plannedStart(consumes reads ast.SlotList, consumes inputs CheckInputs, 
 	start.found = exchange(plan.found, value: FoundEntry.none)
 	start.speculated = plan.speculated
 	start.summary = plan.summary.clone()
+	start.functions = exchange(plan.functions, value: FunctionTable.none())
+	start.pins = exchange(plan.pins, value: Pins.none())
 	start.checkedName = plan.checkedName.clone()
 	start.checked = exchange(plan.checked, value: FoundChecked.none)
 	return start
@@ -404,6 +420,14 @@ function foundSummary(found Option with CachedEntry) returns table.Digest
 		none panic("driver: the summary of an entry that was not found")
 	end 'f'
 end 'foundSummary'
+
+// foundFunctions is the function table that it holds.
+function foundFunctions(found Option with CachedEntry) returns FunctionTable
+	return match found 'f'
+		some(entry) gives FunctionTable.of(entry.textOf(entry.functions))
+		none panic("driver: the function table of an entry that was not found")
+	end 'f'
+end 'foundFunctions'
 
 // Product is what the stages of one module that ended made, which a task that waited on the last of them shares: the model's
 // (ast.ModuleProducts), the functions its lower made and their leaves, once it ended, and the program's entry function, if
@@ -427,6 +451,7 @@ type Product
 	// tests are the module's tests in a compile of tests, once its check ended.
 	var tests as ast.FuncIDList
 	var digests as ModuleDigests
+	var functions as frozen with FunctionTable
 	// doneAgain is ModuleWork's, as the stage that gave the product left it.
 	var doneAgain as bool
 	var named as project.CountList
@@ -443,14 +468,14 @@ type Product
 	// remade is ModuleWork's.
 	var remade as bool
 
-	static function make(consumes model frozen with ast.ModuleProducts, consumes inlineSource frozen with ir.IrFunctionList, consumes code frozen with ir.IrFunctionList, restored bool, consumes leaves frozen with opt.Leaves, consumes verdicts frozen with opt.InlineVerdicts, consumes effects frozen with opt.ModuleEffects, consumes references frozen with check.ModuleReferences, entry ast.FuncID, consumes tests ast.FuncIDList, consumes digests ModuleDigests, doneAgain bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims, consumes parse HeldParse, consumes inactive frozen with check.TopRefList, moved bool, remade bool) returns Product
-		return Product{model: model, inlineSource: inlineSource, code: code, restored: restored, leaves: leaves, verdicts: verdicts, effects: effects, references: references, entry: entry, tests: tests, digests: digests, doneAgain: doneAgain, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims, parse: parse, inactive: inactive, moved: moved, remade: remade}
+	static function make(consumes model frozen with ast.ModuleProducts, consumes inlineSource frozen with ir.IrFunctionList, consumes code frozen with ir.IrFunctionList, restored bool, consumes leaves frozen with opt.Leaves, consumes verdicts frozen with opt.InlineVerdicts, consumes effects frozen with opt.ModuleEffects, consumes references frozen with check.ModuleReferences, entry ast.FuncID, consumes tests ast.FuncIDList, consumes digests ModuleDigests, consumes functions frozen with FunctionTable, doneAgain bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims, consumes parse HeldParse, consumes inactive frozen with check.TopRefList, moved bool, remade bool) returns Product
+		return Product{model: model, inlineSource: inlineSource, code: code, restored: restored, leaves: leaves, verdicts: verdicts, effects: effects, references: references, entry: entry, tests: tests, digests: digests, functions: functions, doneAgain: doneAgain, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims, parse: parse, inactive: inactive, moved: moved, remade: remade}
 	end 'make'
 
 	// settledAs is this, which a module that a later target's check settles gives the others, with the facts that the audits read of
 	// the module for that target.
 	function settledAs(consumes facts frozen with opt.ModuleEffects, consumes refs frozen with check.ModuleReferences, consumes leftOut frozen with check.TopRefList, isMoved bool, isRemade bool) returns Product
-		return Product.make(share(model), inlineSource: share(inlineSource), code: share(code), restored: restored, leaves: share(leaves), verdicts: share(verdicts), effects: facts, references: refs, entry: entry, tests: tests.clone(), digests: digests.clone(), doneAgain: doneAgain, named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: leftOut, moved: isMoved, remade: isRemade)
+		return Product.make(share(model), inlineSource: share(inlineSource), code: share(code), restored: restored, leaves: share(leaves), verdicts: share(verdicts), effects: facts, references: refs, entry: entry, tests: tests.clone(), digests: digests.clone(), functions: share(functions), doneAgain: doneAgain, named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: leftOut, moved: isMoved, remade: isRemade)
 	end 'settledAs'
 
 	function segments() returns Count
@@ -1537,22 +1562,7 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, re
 	inlineModule(c, work: work, p: view, ms: ms, m: m, known: known, fns: fns, optimizer: optimizer, timing: timing)
 	if c.cache.enabled() 'summary'
 		opt.nameSites(view, ms: ms, fns: fns, leaves: work.leaves)
-		var copied = project.CountList.create(0)
-		let leaves = leafDigest(view, ms: ms, fns: fns, leaves: work.leaves, surface: view.moduleAt(m).surface, copied: copied)
-		let summary = summaryOf(c, p: view, m: m, own: work.digests, leaves: leaves, digests: known)
-		if (work.found.isSome() or work.speculated) and not summary.equals(work.digests.summary) 'differs'
-			if not c.cache.speculates 'fault'
-				panic("driver: module {m} ({work.home.display()}) makes another summary than the build cache's entry under its key holds, so its key leaves out something its summary reads")
-			end 'fault'
-			work.mispredicted = true
-		end 'differs'
-		if not work.found.isSome() 'kept'
-			match consumes unitNameOf(c, p: view, m: m, kind: UnitKeyKind.speculation, own: work.digests, digests: known, order: work.order) 'name'
-				some(name) then writeSpeculation(c.cache, key: name.key, summary: summary, copied: CopiedDeclarations.of(view, ms: ms, fns: fns, places: copied))
-				none then break
-			end 'name'
-		end 'kept'
-		work.digests.summary = summary
+		keyModule(c, work: work, p: view, ms: ms, m: m, known: known, fns: fns, looks: optimizer.looks())
 	end 'summary'
 	optimizer.lap(opt.OptPhase.summary)
 	work.inlineSource = freeze(fns)
@@ -1566,6 +1576,39 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, re
 	if keepsChecked(c, work: work) then work.checkedParts = TakenParts.some(CheckedParts.of(work, reads: view.types))
 	return product
 end 'inlineTask'
+
+// keyModule makes what the build cache takes of the module of work, m of p, whose inline left fns and looked at looks: its surface
+// digest, its function table, the name of its unit's entry, and the prediction it leaves the next compile. Where the order found
+// its entry, each is held to the entry's, and where it predicted what the module makes, to what the keys of the settled modules
+// took of that: a difference has the compile be done again where it speculates, and is a fault of the keys where it does not.
+function keyModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.ModuleState, m Count, known Known, fns ir.IrFunctionList, looks opt.Looks)
+	let functions = ModuleFunctions.of(p, ms: ms, fns: fns, leaves: work.leaves, surface: p.moduleAt(m).surface)
+	let looked = ModuleLooks.of(c, p: p, ms: ms, m: m, known: known, looks: looks, functions: fns.count())
+	let summary = summaryOf(c, p: p, m: m, own: work.digests, digests: known)
+	var name = CacheName.none()
+	match consumes unitNameOf(c, p: p, m: m, kind: UnitKeyKind.unit, own: work.digests, digests: known, order: work.order) 'first'
+		some(first) then work.firstName = first
+		none then work.firstName = CacheName.none()
+	end 'first'
+	if not work.firstName.isNone() then name = finalNameOf(work.firstName, looked: looked.foreign)
+	if work.found.isSome() 'found'
+		if not summary.equals(work.digests.summary) or functions.made.rows != work.functions.rows or not name.key.equals(work.entryName.key) 'differs'
+			if not c.cache.speculates then panic("driver: module {m} ({work.home.display()}) makes another summary, function table or key than the build cache's entry under its key was made with, so its key leaves out something they read")
+			work.mispredicted = true
+		end 'differs'
+	end 'found' else 'made'
+		if work.speculated and (not summary.equals(work.digests.summary) or not work.pins.holds(functions.made)) then work.mispredicted = true
+		work.entryName = name.clone()
+		match consumes unitNameOf(c, p: p, m: m, kind: UnitKeyKind.speculation, own: work.digests, digests: known, order: work.order) 'name'
+			some(key) then writePrediction(c.cache, key: key.key, surface: summary, functions: functions, looks: looked, raw: looks, p: p, ms: ms, fns: fns, leaves: work.leaves)
+			none then break
+		end 'name'
+	end 'made'
+	work.looked = looked.foreign.clone()
+	work.functions = freeze(functions.made.clone())
+	work.digests.summary = summary
+	work.digests.unit = name.key.clone()
+end 'keyModule'
 
 // keepsChecked is whether the inline of the module of work takes the parts of its checked state, which its keep writes beside
 // its entry: in a compile that makes code, wherever the module's stages after its constants run. A module compiled anew, as
@@ -1637,10 +1680,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 	var view as ast.Project
 	var ms = lendTask(c, work: work, stage: Stage.emit, lent: ast.Lent.tables, known: known, reader: reader, view: view)
 	if c.cache.enabled() and not work.found.isSome() 'probe'
-		match consumes unitNameOf(c, p: view, m: m, kind: UnitKeyKind.unit, own: work.digests, digests: known, order: work.order) 'name'
-			some(name) then probeEntry(c, work: work, p: view, m: m, known: known, name: name)
-			none then break
-		end 'name'
+		if not work.entryName.isNone() then probeEntry(c, work: work, p: view, m: m, known: known)
 		if work.found.isSome() and not c.cache.verifies 'hit'
 			takeFoundUnit(c, work: work, p: view)
 			return Option.some(giveTask(work, ms: ms, stage: Stage.emit))
@@ -1651,12 +1691,13 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 	backend.carryRoutines(view, ms: ms, u: work.unit)
 	backend.closeUnitTypes(view, ms: ms, u: work.unit)
 	if isRuntimeSource(view, m: m) then work.unit.shellAnchors = view.moduleAt(m).anchors.starts.clone()
-	if c.cache.enabled() and errs.count() == 0 and work.digests.place.isKept() 'keep'
+	if c.cache.enabled() and errs.count() == 0 and not work.entryName.isNone() 'keep'
 		if work.found.isSome() 'verify'
 			holdToEntry(work.found, unit: work.unit, setup: c.cache, p: view, own: work.home.module)
 		end 'verify' else 'write'
 			if compilesRuntimeAlone(c, p: view, m: m) then holdToRuntimeProbe(UnitKeyInputs.of(view.moduleAt(m), order: work.order))
-			writeEntry(c.cache, p: view, own: work.home.module, name: work.entryName, summary: work.digests.summary, unit: work.unit, effects: work.effects, references: work.references, reads: work.home.targetReads())
+			writeEntry(c.cache, p: view, own: work.home.module, name: work.entryName, summary: work.digests.summary, functions: work.functions, unit: work.unit, effects: work.effects, references: work.references, reads: work.home.targetReads())
+			writeLooked(c.cache, first: work.firstName, looked: work.looked)
 		end 'write'
 	end 'keep'
 	return Option.some(giveTask(work, ms: ms, stage: Stage.emit))
@@ -1672,12 +1713,14 @@ function takeFoundUnit(c Compile, mutates work ModuleWork, p ast.Project)
 	end 'unit'
 end 'takeFoundUnit'
 
-// probeEntry gives the module of work, m of p, its unit's name, the name of its checked state, and the entry the cache holds
-// under the first, held to its digest as it is read: the emit links it at once.
-function probeEntry(c Compile, mutates work ModuleWork, p ast.Project, m Count, known Known, consumes name CacheName)
+// probeEntry gives the module of work, m of p, whose inline made its unit's name, the name of its checked state, and the entry the
+// cache holds under the first, held to its digest as it is read: the emit links it at once. The functions its inline looked at are
+// kept for the next compile's order to find that entry by.
+function probeEntry(c Compile, mutates work ModuleWork, p ast.Project, m Count, known Known)
+	let name = work.entryName.clone()
 	work.checkedName = checkedNameOf(c, base: checkedKeyBase(c, p: p, digests: known), p: p, m: m, unit: name)
 	work.found = readEntry(c.cache, name: name, check: ContentsCheck.onRead)
-	work.entryName = name
+	if work.found.isSome() then writeLooked(c.cache, first: work.firstName, looked: work.looked)
 end 'probeEntry'
 
 // keepTask keeps the checked state whose parts the module's inline took (keepChecked), once its emit linked its unit or made one

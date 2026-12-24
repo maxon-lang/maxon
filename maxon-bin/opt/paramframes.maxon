@@ -10,7 +10,7 @@
 // that names it refuses it: a store of it or to the place (an assignment, a push, a resize), a move or a drop, a return, a
 // block's argument, a closure's or a behaviour's capture, a spawn, a send, a call through an interface value or a function
 // value, and a runtime entry that may grow or move what it is given. The fact is kept in the module's Leaves, which a module
-// that names it reads as it reads its leaves, and the build cache keeps with them (leafDigest puts the facts in the module's
+// that names it reads as it reads its leaves, and the build cache keeps with them (driver.ModuleFunctions puts the facts in the module's
 // summary). Calls of a function of a module that is not named, or not lowered by the compile, have no fact; a function of
 // the module is proven from the facts of the others as a round proves them, starting from none, so that a function that calls
 // itself with the array is never proven (as check.inferDiverging marks).
@@ -53,7 +53,7 @@ type ParamFrames
 
 	// findFramed finds the parameters of the module's functions fns, of the slot of own, that leave an array where it is, and
 	// keeps them in own, by the facts of its own functions and of the named modules it may read. The types are read through tt and types, the entries through ft and funcReads.
-	function findFramed(mutates self, mutates own Leaves, fns ir.IrFunctionList, order Array with Count, named NamedModules, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+	function findFramed(mutates self, mutates own Leaves, fns ir.IrFunctionList, order Array with Count, named NamedModules, mutates looks Looks, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
 		var candidates as Array with table.ArgSet
 		candidates = Array.create(0)
 		var places as Array with table.ArgSet
@@ -87,7 +87,7 @@ type ParamFrames
 					if table.hasArg(wanted, place: param, wide: wide) and not own.framesArg(decl, place: param) then pending = true
 				end 'unproven'
 				if not pending then continue 'functions'
-				self.refuseMoved(functionAt(fns, i: i), candidates: wanted, places: table.itemAt(places, at: i), views: table.itemAt(views, at: i), wide: wide, own: own, named: named, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
+				self.refuseMoved(functionAt(fns, i: i), candidates: wanted, places: table.itemAt(places, at: i), views: table.itemAt(views, at: i), wide: wide, own: own, named: named, looks: looks, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
 				for param in 0 upto count 'proven'
 					if not table.hasArg(wanted, place: param, wide: wide) or own.framesArg(decl, place: param) or table.itemAt(refused, at: param) then continue 'proven'
 					own.addFramed(decl, place: param, paramCount: count)
@@ -100,7 +100,7 @@ type ParamFrames
 	// refuseMoved refuses each of the candidates, a set of f's IR parameters (places those of them that are the address of
 	// the caller's place, views those that are a view's words, all three of wide), that does not leave the array where it
 	// is, by the facts own and leaves hold now.
-	function refuseMoved(mutates self, f ir.IrFunction, candidates table.ArgSet, places table.ArgSet, views table.ArgSet, wide table.WideArgs, own Leaves, named NamedModules, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+	function refuseMoved(mutates self, f ir.IrFunction, candidates table.ArgSet, places table.ArgSet, views table.ArgSet, wide table.WideArgs, own Leaves, named NamedModules, mutates looks Looks, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
 		ir.resetFlags(refused, n: f.paramCount)
 		calls.prepare(f, tt: tt, reads: types, b: b, ft: ft, funcReads: funcReads)
 		table.resetCounts(origin, n: f.regs.count())
@@ -129,7 +129,7 @@ type ParamFrames
 				continue 'uses'
 			end 'field'
 			if x.op == ir.Opcode.opCall 'call'
-				self.refuseArgs(f, x: x, own: own, named: named)
+				self.refuseArgs(f, x: x, own: own, named: named, looks: looks)
 				continue 'uses'
 			end 'call'
 			scratch.clear()
@@ -236,13 +236,13 @@ type ParamFrames
 
 	// refuseArgs refuses the candidates whose register the call x passes where its callee's parameter does not leave the
 	// array where it is.
-	function refuseArgs(mutates self, f ir.IrFunction, x ir.Instr, own Leaves, named NamedModules)
+	function refuseArgs(mutates self, f ir.IrFunction, x ir.Instr, own Leaves, named NamedModules, mutates looks Looks)
 		let callee = ir.callCallee(f, x: x)
 		let start = ir.callArgsStart(x)
 		for j in 0 upto ir.callArgsCount(x) 'args'
 			let o = table.itemAt(origin, at: ir.regIndex(table.itemAt(f.args, at: try start + j otherwise panic("opt: an argument past memory"))))
 			if o == noOrigin then continue 'args'
-			if not framedAt(callee, param: j, own: own, named: named) then self.refuse(o)
+			if not framedAt(callee, param: j, own: own, named: named, looks: looks) then self.refuse(o)
 		end 'args'
 	end 'refuseArgs'
 end 'ParamFrames'
@@ -260,10 +260,11 @@ end 'viewSourceOffset'
 
 // framedAt is whether the parameter at place of the function callee leaves an array where it is: by own, the facts of the
 // module's own functions, or by those of the named module that holds it.
-function framedAt(callee ast.FuncID, param Count, own Leaves, named NamedModules) returns bool
+function framedAt(callee ast.FuncID, param Count, own Leaves, named NamedModules, mutates looks Looks) returns bool
 	if ast.funcSlotOf(callee) == own.slot then return own.framesArg(callee, place: param)
 	var at as Count
 	if not named.readsAt(callee, at: at) then return false
+	looks.note(callee)
 	return named.leavesAt(at).framesArg(callee, place: param)
 end 'framedAt'
 

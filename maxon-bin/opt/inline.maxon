@@ -665,7 +665,7 @@ export type Inliner
 	// rebuild lays f out again with every call that plan copies replaced by a copy of its callee: the block of the call
 	// ends there with a jump to the copy, whose returns and throws jump to a block added after it that holds the rest. The
 	// function's own blocks keep their numbers; the added ones come after them.
-	function rebuild(mutates self, mutates f ir.IrFunction, plan InlinePlan, own Leaves, ownFns ir.IrFunctionList, named NamedModules)
+	function rebuild(mutates self, mutates f ir.IrFunction, copies Marks, mutates looks Looks, own Leaves, ownFns ir.IrFunctionList, named NamedModules)
 		splicer.begin(f)
 		for b in 0 upto splicer.ownBlocks 'blocks'
 			let start = f.blockAt(b).first
@@ -674,13 +674,14 @@ export type Inliner
 			let term = f.blockAt(b).term.clone()
 			splicer.startOwn(f, b: b)
 			for k in start upto stop 'instrs'
-				if plan.copyAt(k) 'copy'
+				if (try copies.get(k) otherwise panic("InlinePlan.copies: an index past the end")) 'copy'
 					let call = f.instrAt(k).clone()
 					let span = ir.spanAt(f, k: k)
 					var fromOwn as bool
 					var list as Count
 					var place as Count
-					_ = findInlinee(f.instrAt(k), f: f, own: own, named: named, fromOwn: fromOwn, list: list, place: place)
+					_ = findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: looks, fromOwn: fromOwn, list: list, place: place)
+					looks.noteCopy(ir.callCallee(f, x: call))
 					self.splice(f, call: call, callee: inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place), span: span)
 					sites = table.successor(sites)
 				end 'copy' else 'kept'
@@ -722,7 +723,7 @@ end 'inlineeOf'
 // findInlinee is whether x is a call of a leaf or a body that f may copy, its module's own or one of a module it named that
 // this compile lowers (named), and sets fromOwn, list and place to where its IR is: at place in the module's own functions,
 // or in the named module at list. A function is never a body to itself.
-function findInlinee(x ir.Instr, f ir.IrFunction, own Leaves, named NamedModules, sets fromOwn bool, sets list Count, sets place Count) returns InlineKind
+function findInlinee(x ir.Instr, f ir.IrFunction, own Leaves, named NamedModules, mutates looks Looks, sets fromOwn bool, sets list Count, sets place Count) returns InlineKind
 	fromOwn = false
 	list = 0
 	place = 0
@@ -741,6 +742,7 @@ function findInlinee(x ir.Instr, f ir.IrFunction, own Leaves, named NamedModules
 	end 'ownBody'
 	var at as Count
 	if not named.readsAt(callee, at: at) then return InlineKind.neither
+	looks.note(callee)
 	list = at
 	if named.leavesAt(list).sharesLeaf(callee) 'leaf'
 		place = named.leavesAt(list).placeOf(callee)
@@ -759,6 +761,8 @@ end 'findInlinee'
 // each loop whether its calls are all copied (flattens) and what the copies add to it, and for each register the
 // instruction plus 1 of the constant that defines it, or noPlace, and whether a frame area's address is it.
 type InlinePlan
+	// looks are those of the module being inlined, over all its functions.
+	var looks as Looks
 	var copies as Marks
 	var loopOf as Array with ir.Index
 	var flattens as Marks
@@ -842,7 +846,7 @@ type InlinePlan
 	var noPassed as PassedSums
 
 	static function new() returns InlinePlan
-		return InlinePlan{copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), classState: Array.create(0), straight: false, indexOf: Leaves.empty(), callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0), loopAnalyzed: Marks.create(0), loopCalled: Marks.create(0), reachDecided: Marks.create(0), reaches: Marks.create(0), loopWalkSteps: 0, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new(), noPassed: PassedSums.new()}
+		return InlinePlan{looks: Looks.new(), copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), classState: Array.create(0), straight: false, indexOf: Leaves.empty(), callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0), loopAnalyzed: Marks.create(0), loopCalled: Marks.create(0), reachDecided: Marks.create(0), reaches: Marks.create(0), loopWalkSteps: 0, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new(), noPassed: PassedSums.new()}
 	end 'new'
 
 	function addrObjAt(at Count) returns borrowed Count
@@ -940,7 +944,7 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 			var fromOwn as bool
 			var list as Count
 			var place as Count
-			let kind = findInlinee(f.instrAt(k), f: f, own: own, named: named, fromOwn: fromOwn, list: list, place: place)
+			let kind = findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: o.plan.looks, fromOwn: fromOwn, list: list, place: place)
 			if cold and (kind != InlineKind.leaf or not isEmptyBody(inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place))) then continue 'instrs'
 			if kind == InlineKind.leaf 'leaf'
 				try o.plan.copies.set(k, value: true) otherwise panic("InlinePlan.copies: an index past the end")
@@ -962,7 +966,7 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 			var fromOwn as bool
 			var list as Count
 			var place as Count
-			if findInlinee(f.instrAt(k), f: f, own: own, named: named, fromOwn: fromOwn, list: list, place: place) == InlineKind.body 'body'
+			if findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: o.plan.looks, fromOwn: fromOwn, list: list, place: place) == InlineKind.body 'body'
 				let callee = inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place)
 				if not looped and chooseStraight(o, f: f, k: k, callee: callee, copied: copied, own: own, ownFns: ownFns, named: named, depth: depth) 'straight'
 					any = true
@@ -1210,7 +1214,7 @@ function findResultReads(mutates plan InlinePlan, mutates joins BoxJoins, f ir.I
 	for j in 0 upto f.instrs.count() 'addresses'
 		if f.instrs.get(j).op == ir.Opcode.opFieldAddr 'field'
 			try plan.addrObj.set(ir.regIndex(f.instrs.get(j).dst), value: table.successor(ir.regIndex(ir.fieldAddrObj(f.instrs.get(j))))) otherwise panic("InlinePlan.addrObj: an index past the end")
-		end 'field' else if f.instrs.get(j).op == ir.Opcode.opAlloc or makesFresh(f, x: f.instrAt(j), own: own, ownFns: ownFns, named: named) 'fresh'
+		end 'field' else if f.instrs.get(j).op == ir.Opcode.opAlloc or makesFresh(plan, f: f, x: f.instrAt(j), own: own, ownFns: ownFns, named: named) 'fresh'
 			table.setItemAt(joins.fresh, at: ir.regIndex(f.instrs.get(j).dst), value: true)
 		end 'fresh'
 	end 'addresses'
@@ -1254,12 +1258,12 @@ function findResultReads(mutates plan InlinePlan, mutates joins BoxJoins, f ir.I
 end 'findResultReads'
 
 // makesFresh is whether x, an instruction of f, is a call of a function that returnsFresh, which a copy makes an allocation.
-function makesFresh(f ir.IrFunction, x ir.Instr, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
+function makesFresh(mutates plan InlinePlan, f ir.IrFunction, x ir.Instr, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
 	if x.dst == ir.noReg then return false
 	var fromOwn as bool
 	var list as Count
 	var place as Count
-	if findInlinee(x, f: f, own: own, named: named, fromOwn: fromOwn, list: list, place: place) == InlineKind.neither then return false
+	if findInlinee(x, f: f, own: own, named: named, looks: plan.looks, fromOwn: fromOwn, list: list, place: place) == InlineKind.neither then return false
 	return returnsFresh(inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place))
 end 'makesFresh'
 
@@ -1476,7 +1480,7 @@ function copiedCost(mutates plan InlinePlan, x ir.Instr, f ir.IrFunction, caller
 	var fromOwn as bool
 	var list as Count
 	var place as Count
-	let kind = findInlinee(x, f: f, own: own, named: named, fromOwn: fromOwn, list: list, place: place)
+	let kind = findInlinee(x, f: f, own: own, named: named, looks: plan.looks, fromOwn: fromOwn, list: list, place: place)
 	if kind == InlineKind.neither or depth == 0 or ir.callCallee(f, x: x) == current 'kept'
 		cost = 0
 		loopDepth = 0
@@ -1686,7 +1690,7 @@ function forwardsToDispatch(mutates plan InlinePlan, f ir.IrFunction, call ir.In
 			var list as Count
 			var place as Count
 			if not passesAnyOf(callee, call: inner, regs: plan.scratch) then continue 'instrs'
-			if findInlinee(inner, f: callee, own: own, named: named, fromOwn: fromOwn, list: list, place: place) == InlineKind.neither then continue 'instrs'
+			if findInlinee(inner, f: callee, own: own, named: named, looks: plan.looks, fromOwn: fromOwn, list: list, place: place) == InlineKind.neither then continue 'instrs'
 			if not judged 'judge'
 				around = inCycle(plan, f: callee, b: b)
 				judged = true
@@ -1814,7 +1818,7 @@ end 'inlineLeavesIntoBodies'
 // inlineRound copies into f the calls that a plan of the round chooses (planInlining), and gives whether it chose any.
 function inlineRound(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules, bodies bool, round Count, mutates copied Count) returns bool
 	if not planInlining(o, f: f, own: own, ownFns: ownFns, named: named, bodies: bodies, round: round, copied: copied) then return false
-	o.inliner.rebuild(f, plan: o.plan, own: own, ownFns: ownFns, named: named)
+	o.inliner.rebuild(f, copies: o.plan.copies, looks: o.plan.looks, own: own, ownFns: ownFns, named: named)
 	return true
 end 'inlineRound'
 
@@ -1842,13 +1846,14 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 		classifyAt(o, f: fns.get(i), place: i, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
 	end 'expand'
 	let order = calleesFirst(fns, slot: own.slot)
-	o.params.findFramed(own, fns: fns, order: order, named: named, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
+	o.params.findFramed(own, fns: fns, order: order, named: named, looks: o.plan.looks, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
 	findCallers(o, ownFns: fns, slot: own.slot)
 	o.lap(OptPhase.inlining)
 	for n in 0 upto order.count() 'functions'
 		let i = order.get(n)
 		var f = exchange(try fns.get(i) otherwise panic("fns: index out of range"), value: ir.IrFunction.new(ast.noFunc, name: "", paramCount: 0))
 		var changed as bool
+		o.plan.looks.begin(i)
 		if preemptible.all() or not preemptible.holds(i) 'every'
 			changed = inlineInto(o, f: f, own: own, ownFns: fns, named: named)
 		end 'every' else 'preemptibleOnly'
@@ -1863,7 +1868,7 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 			changed = true
 		end 'boxes'
 		o.lap(OptPhase.boxes)
-		if f.refusals.count() == 0 and o.frames.promote(f, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads, own: own, named: named) 'arrays'
+		if f.refusals.count() == 0 and o.frames.promote(f, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads, own: own, named: named, looks: o.plan.looks) 'arrays'
 			o.checked(f, phase: OptPhase.arrays)
 			changed = true
 		end 'arrays'
