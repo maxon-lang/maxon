@@ -2609,8 +2609,9 @@ end 'Restored'
 // that is no whole state under its key or not the bytes it was written with (wholeRecord), is a miss, which the module's own stages make again
 // (moduleTask); its digest is checked before any of its values is read, so a miss changes nothing, and every value is checked
 // against its type as it is read, a value that is not being a fault of the compiler that wrote or reads it, since the digest
-// held.
-function restoreChecked(mutates work ModuleWork) returns bool
+// held. A state made on another basis is a miss too in a compile that speculates, which it has done again: the module's key was made
+// from a summary that a module it reaches may not make, and that one's facts are in the basis. In one that does not, it is a fault of the key.
+function restoreChecked(c Compile, mutates work ModuleWork) returns bool
 	var found = exchange(work.checkedFound, value: FoundChecked.none)
 	let at = match consumes found 'f'
 		some(file) gives file.at
@@ -2625,7 +2626,9 @@ function restoreChecked(mutates work ModuleWork) returns bool
 	let path = file.path.clone()
 	var r = table.CacheReader.from(exchange(file.text, value: ""), start: file.start)
 	try work.home.loadChecked(r, basis: work.basis, key: work.checkedName.key) otherwise (fault) 'otherBasis'
-		panic("driver: {fault.text()}")
+		if not c.cache.speculates then panic("driver: {fault.text()}")
+		work.mispredicted = true
+		return false
 	end 'otherBasis'
 	let checked = check.ModuleChecked.cacheLoad(r)
 	let leaves = opt.Leaves.cacheLoad(r)

@@ -3484,7 +3484,10 @@ or changes a record without naming the store's layout. None of the four makes a 
   restore never replaces what this compile's stages up to the constants published, which other modules' tasks may already
   have read: it appends the later segments and parts to them, and replaces the tree. A state whose basis is not the one this
   compile's stages made stops the compile with an internal error naming the module and the checked key, never a miss: the
-  state belongs to its key, so its key leaves out something the module's declarations are made from. The order only finds the
+  state belongs to its key, so its key leaves out something the module's declarations are made from. In a compile that speculates
+  (below) it is a misprediction instead: the key was made from the summary that a module below was taken to make, while the basis
+  holds what the declarations read of that module as it is (whether a function of it comes back, say). The module is compiled
+  anew and the compile is done again, where a fault of the key still stops it. The order only finds the
   record's places (`findChecked`, which makes the copy forward a get would, so that no trim takes the state first), and a
   restored module's bodies read and load it on the module's own core (`restoreChecked`: through the store's get at those
   places (`CheckedFile`), a record of another key or one that fails it being a miss, and each value against its type), its verify gives what its check

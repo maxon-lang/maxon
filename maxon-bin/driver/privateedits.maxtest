@@ -2,17 +2,18 @@
 // build after an edit of another module, which restores them, makes of them what a build that keeps nothing makes. Each case edits one
 // module after another, on one cache, since what a kept module holds of another is read a build later than the one that kept it.
 
-// KeptStep is an edit of the module called module, made after those before it, what it does, and how many modules the build after it
-// lowers.
+// KeptStep is an edit of the module called module, made after those before it, what it does, how many modules the build after it
+// lowers, and the other modules that the same build finds touched.
 type KeptStep
 	let what as String
 	let module as String
 	let before as String
 	let after as String
 	let lowers as Count
+	let touched as ast.StringList
 
-	static function make(what String, module String, before String, after String, lowers Count) returns KeptStep
-		return KeptStep{what: what.clone(), module: module.clone(), before: before.clone(), after: after.clone(), lowers: lowers}
+	static function make(what String, module String, before String, after String, lowers Count, touched ast.StringList = ast.StringList.create(0)) returns KeptStep
+		return KeptStep{what: what.clone(), module: module.clone(), before: before.clone(), after: after.clone(), lowers: lowers, touched: touched.clone()}
 	end 'make'
 end 'KeptStep'
 
@@ -38,8 +39,11 @@ function expectSteps(use String, modules BesideModules, steps KeptSteps)
 	let cold = buildCacheEdit(program, runtime: runtime, options: options)
 	if not cold.errors.isEmpty() then panic("the cold build reports {joinErrors(cold.errors)}")
 	var faults = ast.StringList.create(0)
-	for step in steps 'steps'
+	for (at, step) in steps.enumerated() 'steps'
 		program.edit(step.module, before: step.before, after: step.after)
+		for name in step.touched 'touched'
+			program.touch(name, mark: at as Count)
+		end 'touched'
 		let (warm, warmBytes) = storedAnswer(program, runtime: runtime, options: program.measured(options))
 		let warmSidecar = readText(mxdbg.sidecarPathOf(program.exe))
 		let lowered = loweredIn(program.metrics)
@@ -92,3 +96,9 @@ end 'a build after a private edit keeps the module whose constant reads that of 
 test 'a build after a declaration is renamed, moved, written twice or taken out is one that keeps nothing'
 	expectSteps("private-declarations", modules: [BesideModule.make("low", text: "export typealias Num = int(0 to 1000)\n\nfunction quiet(n Num) returns Num\n{uncopied()}\tlet m = n\n\treturn m\nend 'quiet'\n\nfunction apart(n Num) returns Num\n{uncopied()}\treturn n\nend 'apart'\n\nexport function pair(x T, n Num) uses T returns Num\n\treturn apart(quiet(n))\nend 'pair'\n\nexport function last(n Num) returns Num\n\treturn pair(\"a\", n: n)\nend 'last'\n"), BesideModule.make("mid", text: "export function both(n low.Num) returns low.Num\n\treturn try low.pair(\"mid\", n: n) + low.last(n) otherwise n\nend 'both'\n"), BesideModule.make("top", text: "export function run(n low.Num) returns low.Num\n\treturn mid.both(n)\nend 'run'\n"), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{top.run(5)\}\\n\")\n\treturn 0\nend 'main'\n")], steps: [KeptStep.make("a private function is moved below its caller", module: "low", before: "function quiet(n Num) returns Num\n{uncopied()}\tlet m = n\n\treturn m\nend 'quiet'\n\nfunction apart(n Num) returns Num\n{uncopied()}\treturn n\nend 'apart'\n\nexport function pair(x T, n Num) uses T returns Num\n\treturn apart(quiet(n))\nend 'pair'\n\nexport function last(n Num) returns Num\n\treturn pair(\"a\", n: n)\nend 'last'\n", after: "function apart(n Num) returns Num\n{uncopied()}\treturn n\nend 'apart'\n\nexport function pair(x T, n Num) uses T returns Num\n\treturn apart(quiet(n))\nend 'pair'\n\nexport function last(n Num) returns Num\n\treturn pair(\"a\", n: n)\nend 'last'\n\nfunction quiet(n Num) returns Num\n{uncopied()}\tlet m = n\n\treturn m\nend 'quiet'\n", lowers: 4), KeptStep.make("an edit of the root", module: layeredMain, before: "run(5)", after: "run(6)", lowers: 1), KeptStep.make("a private function is written twice under two names", module: "low", before: "function quiet", after: "function quieter(n Num) returns Num\n\treturn quieter(n)\nend 'quieter'\n\nfunction quiet", lowers: 1), KeptStep.make("the second is taken out", module: "low", before: "function quieter(n Num) returns Num\n\treturn quieter(n)\nend 'quieter'\n\n", after: "", lowers: 0), KeptStep.make("a private function is renamed", module: "low", before: "quiet", after: "hushed", lowers: 4), KeptStep.make("an edit of the module on top", module: "top", before: "\treturn mid.both(n)\n", after: "\tlet m = mid.both(n)\n\treturn m\n", lowers: 2)])
 end 'a build after a declaration is renamed, moved, written twice or taken out is one that keeps nothing'
+
+// base.stop comes back until the private base.halt panics, which the declare of middle reads of it. The build after the edit
+// restores middle where base is taken to make the summary it made the last time, and the touched top names middle.
+test 'a build after a private edit that stops a function of the edited module coming back is done again where it restored a caller'
+	expectSteps("private-diverging", modules: [BesideModule.make("base", text: "export typealias Num = int(0 to 1000000)\n\nfunction halt(n Num)\n{uncopied()}\tprint(\"\{n\}\\n\")\nend 'halt'\n\nexport function stop(n Num)\n{uncopied()}\thalt(n)\nend 'stop'\n"), BesideModule.make("middle", text: "export function onward(n base.Num)\n{uncopied()}\tbase.stop(n)\nend 'onward'\n"), BesideModule.make("top", text: "export function run(n base.Num) returns base.Num\n\tif n > 100 'over'\n\t\tmiddle.onward(n)\n\tend 'over'\n\treturn n\nend 'run'\n"), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{top.run(5)\}\\n\")\n\treturn 0\nend 'main'\n")], steps: [KeptStep.make("a private body never comes back", module: "base", before: "\tprint(\"\{n\}\\n\")\nend 'halt'", after: "\tpanic(\"\{n\}\")\nend 'halt'", lowers: 7, touched: ast.StringList from ["top"]), KeptStep.make("the private body as it was", module: "base", before: "\tpanic(\"\{n\}\")\nend 'halt'", after: "\tprint(\"\{n\}\\n\")\nend 'halt'", lowers: 1, touched: ast.StringList from ["top"])])
+end 'a build after a private edit that stops a function of the edited module coming back is done again where it restored a caller'
