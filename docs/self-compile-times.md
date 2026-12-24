@@ -1489,6 +1489,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 10:33:50 | 7252ed31 | File.replace leaves no file that no sweep removes, and a macOS process has ended only when it is a zombie or gone | 423260 | 8105 | 8189 | 8181 | 19867108 | 1624.3 | 1714.3 | eric-pc x64-windows | C2 +11.3% since 3148dadd, Cached +33.3% since cf5def37, Lint +14.8% since f6d02133 | 5690 | 95634 | 2.4 | 0.7 | 0.3 | 20749 | — | 199785778541 (index 94.265161, 80df9627) |
 | 2026-12-24 10:42:42 | 98aa0314 | A thread ends with the green thread that finishes pinned to it, and the next one takes its context | 423292 | 8174 | 8194 | 8086 | 19869476 | 1626.0 | 1714.3 | eric-pc x64-windows | C2 +10.0% since 3148dadd, Cached +33.1% since cf5def37, Lint +12.6% since f6d02133 | 5683 | 95819 | 0.9 | 0.3 | 0.2 | 20362 | — | 199875917570 (index 94.286380, 7252ed31) |
 | 2026-12-24 10:44:27 | c01f477e | The test of a test that waits for its child holds the child's id to be another than its own | 423292 | 8249 | 8290 | 8183 | 19869476 | 1627.0 | 1717.1 | eric-pc x64-windows | C2 +11.3% since 3148dadd, Cached +32.7% since cf5def37, Lint +13.1% since f6d02133 | 5664 | 95819 | 0.9 | 1.4 | 0.8 | 20451 | — | 199851976983 (index 94.280709, 98aa0314) |
+| 2026-12-24 10:48:43 | ead7dea8 | Publishing a seed deploys nothing and starts no workflow | 423292 | 8299 | 8589 | 8253 | 19869476 | 1642.5 | 1735.6 | eric-pc x64-windows | C2 +12.2% since 3148dadd, Cached +32.9% since cf5def37, Lint +13.4% since f6d02133 | 5674 | 95819 | 2.1 | 1.0 | 1.4 | 20508 | — | 199873429241 (index 94.314960, c01f477e) |
 
 ## Accepted rises
 
@@ -2137,6 +2138,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 10:33:50 | 7252ed31 | eric-pc x64-windows | 6 | 76910238 | 11046.5 | 13390 | 1090.0 | 1.999 | 2.30 | 1.83 | — | 53549021 | 2.000 |
 | 2026-12-24 10:42:42 | 98aa0314 | eric-pc x64-windows | 6 | 76934513 | 11060.1 | 13859 | 1094.4 | 1.999 | 2.89 | 1.93 | — | 53549021 | 2.000 |
 | 2026-12-24 10:44:27 | c01f477e | eric-pc x64-windows | 6 | 76934513 | 11060.1 | 14015 | 1094.0 | 1.999 | 2.44 | 1.92 | — | 53549021 | 2.000 |
+| 2026-12-24 10:48:43 | ead7dea8 | eric-pc x64-windows | 6 | 76934513 | 11060.1 | 13171 | 1096.8 | 1.999 | 2.13 | 1.82 | — | 53549021 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
