@@ -1097,9 +1097,10 @@ end 'main'
 
 <!-- test: a-small-capacity-is-exact-and-still-one-allocation -->
 <!-- tier: stdlib -->
-A buffer asked for one element reports a capacity of one, and a capacity of 0 reports 0 and is a record with no buffer
-behind it: each is one allocation. The capacity is a run-time argument of `measure`, so the buffer is no frame area, which
-would allocate nothing. The lines read: the capacity asked for, the capacity reported, the allocations.
+A buffer asked for one element reports a capacity of one and is one allocation. A capacity of 0 reports 0 and is the shared
+empty array, which has no box or buffer of its own and allocates nothing. The capacity is a run-time argument of `measure`, so
+the buffer is no frame area, which would allocate nothing. The lines read: the capacity asked for, the capacity reported, the
+allocations.
 ```maxon
 typealias Mem = __ManagedMemory with Byte
 
@@ -1121,7 +1122,7 @@ end 'main'
 ```
 ```stdout
 1 1 1
-0 0 1
+0 0 0
 ```
 
 <!-- test: growing-a-co-allocated-memory-keeps-its-bytes-and-frees-cleanly -->

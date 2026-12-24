@@ -214,9 +214,10 @@ end 'main'
 <!-- test: builtins-mm-counters.a-known-box-pattern-moves-each-column-by-its-exact-figure -->
 <!-- tier: stdlib -->
 **THE EXACT FIGURES FOR A KNOWN ALLOCATION PATTERN, AND THE ONLY CASE HERE THAT PINS A COLUMN TO A NUMBER.**
-One hundred empty arrays are created and dropped inside a window. An empty array is one box, so the window moves the
-tracked total by 100, its live count by 0 and its byte column by 2400, and the three per-thread columns by 100, 100 and 2400.
-A box credited to the wrong column, or twice to one, fails exactly one of the seven.
+Inside a window, one hundred rounds each make an empty array, which is the shared empty array and costs nothing, and a second
+that one byte is pushed into, and drop both. The push costs two requests, the array's box of 24 bytes and its first buffer
+of 4, so the window moves the tracked total by 200, its live count by 0 and its byte column by 2800, and the three per-thread
+columns by 200, 200 and 2800. A box credited to the wrong column, or twice to one, fails exactly one of the seven.
 ```maxon
 typealias Byte = int(0 to u8.max)
 
@@ -226,7 +227,9 @@ function churn(rounds Count) returns Count
 	var seen = 0 as Count
 	for _ in 0 upto rounds 'each'
 		let empty = ByteArray.create(0)
-		seen = try seen + empty.count() + 1 otherwise panic("out of range")
+		var one = ByteArray.create(0)
+		one.push(1)
+		seen = try seen + empty.count() + one.count() otherwise panic("out of range")
 	end 'each'
 	return seen
 end 'churn'
@@ -240,22 +243,22 @@ function main() returns ExitCode
 	let threadBytesBefore = __Builtins.threadAllocBytes()
 	let seen = churn(100)
 	var score = 0 as Count
-	if (try __Builtins.mmAllocTotal() - totalBefore otherwise panic("a cumulative counter falls")) == 100 'trackedTotal'
+	if (try __Builtins.mmAllocTotal() - totalBefore otherwise panic("a cumulative counter falls")) == 200 'trackedTotal'
 		score = score + 1
 	end 'trackedTotal'
 	if (try __Builtins.mmAllocLive() - liveBefore otherwise panic("a cumulative counter falls")) == 0 'trackedLive'
 		score = score + 2
 	end 'trackedLive'
-	if (try __Builtins.mmAllocBytes() - bytesBefore otherwise panic("a cumulative counter falls")) == 2400 'trackedBytes'
+	if (try __Builtins.mmAllocBytes() - bytesBefore otherwise panic("a cumulative counter falls")) == 2800 'trackedBytes'
 		score = score + 4
 	end 'trackedBytes'
-	if (try __Builtins.threadAllocTotal() - threadAllocsBefore otherwise panic("a cumulative counter falls")) == 100 'threadAllocs'
+	if (try __Builtins.threadAllocTotal() - threadAllocsBefore otherwise panic("a cumulative counter falls")) == 200 'threadAllocs'
 		score = score + 16
 	end 'threadAllocs'
-	if (try __Builtins.threadFreeTotal() - threadFreesBefore otherwise panic("a cumulative counter falls")) == 100 'threadFrees'
+	if (try __Builtins.threadFreeTotal() - threadFreesBefore otherwise panic("a cumulative counter falls")) == 200 'threadFrees'
 		score = score + 32
 	end 'threadFrees'
-	if (try __Builtins.threadAllocBytes() - threadBytesBefore otherwise panic("a cumulative counter falls")) == 2400 'threadBytes'
+	if (try __Builtins.threadAllocBytes() - threadBytesBefore otherwise panic("a cumulative counter falls")) == 2800 'threadBytes'
 		score = score + 64
 	end 'threadBytes'
 	if seen == 100 'theLoopRan'
@@ -322,10 +325,11 @@ end 'main'
 ```
 
 <!-- test: builtins-mm-counters.each-box-moves-each-column-by-its-own-request -->
-**EVERY ARRAY MOVES EACH COLUMN BY ITS OWN REQUEST.** One empty array, created and dropped in a window, moves the tracked
-total by 1, its live count by 0 and the per-thread allocation and free columns by 1 each; its byte columns move by what the
-heap was asked for, whatever that is. Eight of them move every column by exactly eight times that: the counts are a function
-of the program's requests, so a column wired to another's slot, or one that kept a figure from an earlier window, fails.
+**EVERY ARRAY MOVES EACH COLUMN BY ITS OWN REQUESTS.** An empty array that one byte is pushed into, created and dropped in a
+window, moves the tracked total by 2, its box and its buffer, its live count by 0 and the per-thread allocation and free columns
+by 2 each; its byte columns move by what the heap was asked for, whatever that is. Eight of them move every column by exactly
+eight times that: the counts are a function of the program's requests, so a column wired to another's slot, or one that kept a
+figure from an earlier window, fails.
 ```maxon
 typealias Byte = int(0 to u8.max)
 
@@ -334,8 +338,9 @@ typealias ByteArray = Array with Byte
 function churn(rounds Count) returns Count
 	var seen = 0 as Count
 	for _ in 0 upto rounds 'each'
-		let empty = ByteArray.create(0)
-		seen = try seen + empty.count() + 1 otherwise panic("out of range")
+		var one = ByteArray.create(0)
+		one.push(1)
+		seen = try seen + one.count() otherwise panic("out of range")
 	end 'each'
 	return seen
 end 'churn'
@@ -372,7 +377,7 @@ function main() returns ExitCode
 	let oneBytes = byteGap(bytesB, before: bytesA)
 	let oneThreadBytes = byteGap(threadBytesB, before: threadBytesA)
 	var score = 0 as Count
-	if gap(totalB, before: totalA) == 1 and gap(totalC, before: totalB) == 8 'trackedTotal'
+	if gap(totalB, before: totalA) == 2 and gap(totalC, before: totalB) == 16 'trackedTotal'
 		score = score + 1
 	end 'trackedTotal'
 	if liveB == liveA and liveC == liveB 'trackedLive'
@@ -381,10 +386,10 @@ function main() returns ExitCode
 	if oneBytes > 0 and byteGap(bytesC, before: bytesB) == (try oneBytes * 8 otherwise panic("a small figure")) 'trackedBytes'
 		score = score + 4
 	end 'trackedBytes'
-	if gap(threadAllocsB, before: threadAllocsA) == 1 and gap(threadAllocsC, before: threadAllocsB) == 8 'threadAllocs'
+	if gap(threadAllocsB, before: threadAllocsA) == 2 and gap(threadAllocsC, before: threadAllocsB) == 16 'threadAllocs'
 		score = score + 16
 	end 'threadAllocs'
-	if gap(threadFreesB, before: threadFreesA) == 1 and gap(threadFreesC, before: threadFreesB) == 8 'threadFrees'
+	if gap(threadFreesB, before: threadFreesA) == 2 and gap(threadFreesC, before: threadFreesB) == 16 'threadFrees'
 		score = score + 32
 	end 'threadFrees'
 	if oneThreadBytes > 0 and byteGap(threadBytesC, before: threadBytesB) == (try oneThreadBytes * 8 otherwise panic("a small figure")) 'threadBytes'

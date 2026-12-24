@@ -317,10 +317,11 @@ end 'main'
 ```
 
 <!-- test: a-record-of-empty-containers-made-in-a-body-allocates-its-arrays -->
-The guard against over-laying-out: a record whose fields default to empty containers is built where a body makes it.
-`Facts.create()` called in `tally` allocates each field's array, two allocations, and the record's drop frees both; the
-record itself does not outlive `tally`, so it lives in the frame. Only a module-level `let` is laid out in the data; a
-value a body makes is never read from there, since the body may write it.
+The guard against over-laying-out: a record whose fields default to empty containers is built where a body makes it, and the
+body writes them. Each field starts as the shared empty array, so `Facts.create()` allocates nothing and `tally`'s record,
+which does not outlive it, lives in the frame. A push gives its field an array of its own, a box and a buffer, which the
+record's drop frees, four and four; a second record made after is empty again. Only a module-level `let` is laid out in the
+data; a value a body makes is never read from there, since the body may write it.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -342,18 +343,37 @@ function tally() returns Count
 	return try facts.counts.count() + facts.names.count() otherwise panic("out of range")
 end 'tally'
 
+function written() returns Count
+	var facts = Facts.create()
+	facts.counts.push(1)
+	facts.names.push("one")
+	return try facts.counts.count() + facts.names.count() otherwise panic("out of range")
+end 'written'
+
 function main() returns ExitCode
 	let allocsBefore = HeapStats.threadAllocations()
 	let freesBefore = HeapStats.threadFrees()
 	let total = tally()
 	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
 	let frees = try HeapStats.threadFrees() - freesBefore otherwise panic("a counter falls")
-	if allocs != 2 'allocs'
+	if allocs != 0 'allocs'
 		return 1
 	end 'allocs'
-	if frees != 2 'frees'
+	if frees != 0 'frees'
 		return 2
 	end 'frees'
+	let pushed = written()
+	let grownAllocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	let grownFrees = try HeapStats.threadFrees() - freesBefore otherwise panic("a counter falls")
+	if pushed != 2 or grownAllocs != 4 'grownAllocs'
+		return 3
+	end 'grownAllocs'
+	if grownFrees != 4 'grownFrees'
+		return 4
+	end 'grownFrees'
+	if tally() != 0 'sharedStillEmpty'
+		return 5
+	end 'sharedStillEmpty'
 	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```

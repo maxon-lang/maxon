@@ -1,0 +1,109 @@
+// An array that nothing was put in is the shared empty array, so making one, copying it, emptying it and growing it by nothing in a
+// loop or a filter allocate nothing, and a value that holds empty arrays costs its own boxes alone: a record of ten its record,
+// an empty Map its record, and an empty Set its record and its Map's.
+// native-only: heapCounts
+typealias Words = Array with Count
+
+typealias Lists = Array with Words
+
+typealias Ages = Map with (Count, Count)
+
+typealias AgeMaps = Array with Ages
+
+typealias Tags = Set with Count
+
+typealias TagSets = Array with Tags
+
+type Ten
+	export var first = Words.create(0)
+	export var second = Words.create(0)
+	export var third = Words.create(0)
+	export var fourth = Words.create(0)
+	export var fifth = Words.create(0)
+	export var sixth = Words.create(0)
+	export var seventh = Words.create(0)
+	export var eighth = Words.create(0)
+	export var ninth = Words.create(0)
+	export var tenth = Words.create(0)
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Ten'
+
+typealias Tens = Array with Ten
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter falls")
+end 'since'
+
+// Each array and value a window makes is kept in a list made before it with room for it, so that the list takes no box inside
+// the window and nothing made there can be an area of the frame or left out.
+function made()
+	var held = Lists.create(2, zeroed: false)
+	var bytes = Array.create(1, zeroed: false) as Array with ByteArray
+	var before = HeapStats.threadAllocations()
+	held.push(Words.create(0))
+	bytes.push(ByteArray.create(0))
+	let creations = since(before)
+	before = HeapStats.threadAllocations()
+	held.push(held.get(0).clone())
+	let copies = since(before)
+	print("made {creations}, copied {copies}, counts {held.count()} {held.get(1).count()} {bytes.get(0).count()}\n")
+end 'made'
+
+function holders()
+	var tens = Tens.create(1, zeroed: false)
+	var maps = AgeMaps.create(1, zeroed: false)
+	var tagSets = TagSets.create(1, zeroed: false)
+	var before = HeapStats.threadAllocations()
+	tens.push(Ten.create())
+	let record = since(before)
+	before = HeapStats.threadAllocations()
+	maps.push(Ages.create())
+	let map = since(before)
+	before = HeapStats.threadAllocations()
+	tagSets.push(Tags.create())
+	let members = since(before)
+	print("record of ten {record}, map {map}, set {members}, counts {tens.get(0).tenth.count()} {maps.get(0).count()} {tagSets.get(0).count()}\n")
+end 'holders'
+
+function loops(rounds Count)
+	var held = Lists.create(2, zeroed: false)
+	var source = Words.create(3)
+	let keepNone = function(word Count) gives word > 3
+	let before = HeapStats.threadAllocations()
+	var out = Words.create(0)
+	for i in 0 upto rounds 'none'
+		out.push(i)
+	end 'none'
+	held.push(out)
+	held.push(source.filter(keepNone))
+	print("loop of {rounds} and a filter that keeps nothing {since(before)}, counts {held.get(0).count()} {held.get(1).count()}\n")
+end 'loops'
+
+function emptied()
+	var never = Words.create(0)
+	var seen = 0 as Count
+	let before = HeapStats.threadAllocations()
+	never.clear()
+	never.truncate(0)
+	for word in never.drain() 'taken'
+		seen = try seen + word otherwise panic("a sum")
+	end 'taken'
+	let taken = exchange(never, value: Words.create(0))
+	print("cleared and taken {since(before)}, counts {never.count()} {taken.count()} {seen}\n")
+end 'emptied'
+
+function main() returns ExitCode
+	made()
+	holders()
+	loops(0)
+	emptied()
+	return 0
+end 'main'
+
+//> made 0, copied 0, counts 2 0 0
+//> record of ten 1, map 1, set 2, counts 0 0 0
+//> loop of 0 and a filter that keeps nothing 0, counts 0 0
+//> cleared and taken 0, counts 0 0 0

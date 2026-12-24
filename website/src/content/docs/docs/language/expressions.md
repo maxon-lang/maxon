@@ -346,10 +346,11 @@ end 'main'
 ```
 
 **Sizing an array.** An `Array` or `ByteArray` states its capacity when it is created: `create()` with no
-argument is **E3195**. `create(0)` makes an empty array. `create(n)` makes `n` zero elements and
+argument is **E3195**. `create(0)` makes an empty array; an empty array, a copy of one included, allocates nothing until
+something is put in it. `create(n)` makes `n` zero elements and
 `create(n, zeroed: false)` an empty array with room for `n`, each in one allocation when the elements take at
-most 232 bytes; `n` is an `ElementIndex` and `zeroed:` a literal `true` or `false`. `push(value)` appends; `reserve(n)` grows the capacity of an existing
-array without changing `count()`. `resize(n)` changes the length and fills new slots with zero, so `resize` and
+most 232 bytes; `n` is an `ElementIndex` and `zeroed:` a literal `true` or `false`. `push(value)` appends; `reserve(n)` grows the
+capacity of an existing array without changing `count()`. `resize(n)` changes the length and fills new slots with zero, so `resize` and
 `create(n)` are available only for elements stored inline — integers, floats, `bool`, payload-free enums and
 unions — whose type admits zero. For an array of records, strings, promises or other managed values, of an alias whose
 range excludes 0 (`int(1 to 100)`), or of an enum or union whose raw values (tags) include no 0, `resize` and

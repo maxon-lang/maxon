@@ -5853,21 +5853,21 @@ of one byte to an element; its copy and drop routines copy and free the buffer w
 
 **Co-allocated buffers.** An array or a byte array made for a count it is told, `create(n)`, `create(n, zeroed: false)`,
 `filled`, a literal, a slice, a buffer of groups, a String's bytes (`toByteArray`, `addressableBytes`, a byte string
-literal) or `Directory.list`'s, is `rt.array.newWith` (or `rt.bytes.newWith`) in place of a new array and its reserve, and a
-copy routine's copy of an array is `rt.array.room`, its length and its capacity the source's length. Both are the runtime's
-one constructor of array room (`arrayRoom`): where the elements take at most `arrayInlineBytes` (232) bytes the box and the
-buffer are one allocation, the buffer the address right after the box's three words (`heldInBox`), so the pair is at most 256
-bytes, the last of the heap's word-sized classes, and is never rounded up to the next one; past that a box and a buffer of the
-heap's, and a box alone for none. The room is not zeroed (see "Native freeing", the heap). The address stays in
-the box's third word, so nothing that reads an element changes. A buffer held in its box is never freed, grown in place or
-handed to the heap as a block: when the array outgrows it, its elements move to a buffer of the heap's (`collectionMove`) and
-the bytes stay in the box unused (poisoned in a build given `--sanitize`, "The sanitizer"), and a drop frees the buffer only when it is not
-the box's own (`freeBuffer`). An array made
-empty is a box alone until its first push, as is a copy of an empty one: in a build of `maxon-bin/` three
-quarters of the arrays made empty are dropped empty. A function's own array of a constant count stays a frame area
-(`maxon-bin/opt/arrayframes.maxon` reads the count of `rt.array.newWith`), and the interpreter, whose objects stand for boxes
-whatever their buffers, counts one allocation for an array either way
-(`tests/run/an-array-made-for-a-small-count-is-one-allocation.maxon`).
+literal) or `Directory.list`'s, is `rt.array.newWith` (or `rt.bytes.newWith`) in place of a new array and its reserve,
+and a copy routine's copy of an array is `rt.array.room`, its length and its capacity the source's length. Both are the
+runtime's one constructor of array room (`arrayRoom`): where the elements take at most `arrayInlineBytes` (232) bytes
+the box and the buffer are one allocation, the buffer the address right after the box's three words (`heldInBox`), so
+the pair is at most 256 bytes, the last of the heap's word-sized classes, and is never rounded up to the next one; past
+that a box and a buffer of the heap's, and the shared empty array for none, which allocates nothing. The room is not
+zeroed (see "Native freeing", the heap). The address stays in the box's third word, so nothing that reads an element
+changes. A buffer held in its box is never freed, grown in place or handed to the heap as a block: when the array
+outgrows it, its elements move to a buffer of the heap's (`collectionMove`) and the bytes stay in the box unused
+(poisoned in a build given `--sanitize`, "The sanitizer"), and a drop frees the buffer only when it is not the box's own
+(`freeBuffer`). An array made empty is the shared empty array until something is put in it, as is a copy of an empty one
+("The shared empty array"): in a build of `maxon-bin/` three quarters of the arrays made empty are dropped empty. A
+function's own array of a constant count stays a frame area (`maxon-bin/opt/arrayframes.maxon` reads the count of
+`rt.array.newWith`), and the interpreter, whose objects stand for boxes whatever their buffers, counts one allocation
+for an array either way (`tests/run/an-array-made-for-a-small-count-is-one-allocation.maxon`).
 
 **The shared empty array.** `rt.array.empty` is one box of zeros, a box's three words in the executable's read-only data,
 which the back end defines for every target (`newRuntimeUnit`) and the link keeps where live code names it
@@ -5875,10 +5875,10 @@ which the back end defines for every target (`newRuntimeUnit`) and the link keep
 length it has and a read that appended nothing store nothing. Nothing frees it: the drop routine of an array and of a byte
 array returns at its address (`beginArrayDrop`), at the price of one address and one compare in every such drop, and so does
 `freeCollection`. Nothing grows it: every growth of the runtime comes through `collectionMove`, which panics on it. A box of
-the heap's may hold the same three zero words, so the address alone tells it. The empty array that a program is given is
-`arrayNew`'s, `bytesNew`'s and, through them, that of room for no elements (a copy of an empty array): a box of its own, as
-`sharesEmptyArrays` in `runtime/arrays.maxon` is false. Runtime code that fills an array it has just made takes
-`arrayWithOwnBox` or `bytesWithOwnBox`, which give a box whatever that says.
+the heap's may hold the same three zero words, so the address alone tells it. The empty array that a program is given is the
+shared one: `arrayNew`'s, `bytesNew`'s and, through them, that of room for no elements, so an array that nothing was put in,
+a copy of an empty one included, costs no allocation. Runtime code that fills an array it has just made takes
+`arrayWithOwnBox` or `bytesWithOwnBox`, which give a box of its own.
 
 **Arrays of their own.** What grows an array may write no shared empty one, so before it the array is given a box of its own, in the
 place that holds it. The IR has one operation for it in three forms, which only differ in the place:
@@ -9297,11 +9297,11 @@ box whose way for the box ends the program. It refuses with `E5902`:
 
 - an entry's function that can bring an argument to the stop, where the entry's `grows` column does not name the argument;
 - a function of the runtime that brings the shared box itself there, as `arrayNew` or `bytesNew` gave it, or another function that
-  gives what they do: an array that the runtime fills is made by `arrayWithOwnBox` or `bytesWithOwnBox`. The box is seen where those
-  two give it, which `sharesEmptyArrays` (`runtime/arrays.maxon`) decides.
+  gives what they do: an array that the runtime fills is made by `arrayWithOwnBox` or `bytesWithOwnBox`. A room that lowering made
+  (`ir.makesRoom`) is never grown, whatever its count.
 
 Of a call from a test of the runtime into the runtime the check knows what the table says, the argument that the `grows`
-column names and that `arrayNew` and `bytesNew` may give the shared box, and never what the runtime's code does, which a compile
+column names and that `arrayNew` and `bytesNew` give the shared box, and never what the runtime's code does, which a compile
 that takes the runtime from the build cache does not have.
 
 An array that is read out of memory is not followed. A row may name an argument that the function grows on another system alone, and

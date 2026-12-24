@@ -847,6 +847,8 @@ release's version as its heading when the release is cut.
 - `Map` and `Set` lookups and inserts with `String` keys are faster.
 - A `TcpListener` queues as many connections not yet accepted as the system allows (Linux's `somaxconn`, macOS's
   `kern.ipc.somaxconn`, `SOMAXCONN` on Windows), as Go's does, where 0.7.0 queued 128.
+- An empty `Array` or `ByteArray` allocates nothing until something is put in it, a copy of an empty one included, so
+  `HeapStats` counts fewer allocations.
 - A program that hashes draws its hash seed before `main`: where the system gives it no random bytes, it ends there, not at
   its first hash.
 - `maxon debug --symbolize` takes a quoted stack trace, and refuses the `.mxdbg` file of another build, naming both builds.
