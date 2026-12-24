@@ -1276,34 +1276,52 @@ export type FuncEntry
 		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, errBrand: noBrand, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, requiresRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedTable: "", widenedMethods: FuncIDList.create(0), holds: HeldValue.none(), heldParams: TypeIDList.create(0), holdsDefault: false, refused: false, boundsRefused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
 	end 'make'
 
+	// isStub is whether the compiler writes the function's code, which lowers no body of a declaration (ir.lowerFunction).
+	export function isStub() returns bool
+		return sendsTo != noFunc or adapts != noFunc or holds.isSome()
+	end 'isStub'
+
 	// declaredOn is the type or the interface that the function is a member of as a program writes it: for a method that
 	// an extension of an interface adds, the interface, and ownerTy otherwise.
 	export function declaredOn() returns TypeID
 		return extendedIface if extendedIface != noType else ownerTy
 	end 'declaredOn'
 
-	// declNode is the node of the declaration, declEnd the one its `end` stands at, declBody the list of its statements and
-	// declRequires that of its `requires` clauses, each 0 where the function has none, as one that the compiler makes has none. An instance is no declaration: a reader asks the generic
-	// function that it is made from.
+	// declNode is the node of the declaration, 0 where the function has none, as one that the compiler makes has none. An
+	// instance is no declaration: a reader asks the generic function that it is made from.
 	export function declNode() returns NodeID
 		self.requireDeclared()
 		return nodeID
 	end 'declNode'
 
-	export function declEnd() returns NodeID
+	// declBody is the function's body, which a reader outside this module takes from a door that admits it (exports.maxon).
+	function declBody() returns FuncBody
 		self.requireDeclared()
-		return endNode
-	end 'declEnd'
-
-	export function declBody() returns diag.U32
-		self.requireDeclared()
-		return bodyRef
+		return FuncBody.make(module, node: nodeID, closer: endNode, statements: bodyRef, clauses: requiresRef)
 	end 'declBody'
 
-	export function declRequires() returns diag.U32
+	// hasBody is whether the declaration has statements.
+	export function hasBody() returns bool
 		self.requireDeclared()
-		return requiresRef
-	end 'declRequires'
+		return bodyRef != 0
+	end 'hasBody'
+
+	// hasEnd is whether the declaration has an 'end'.
+	export function hasEnd() returns bool
+		self.requireDeclared()
+		return endNode != 0
+	end 'hasEnd'
+
+	export function hasRequires() returns bool
+		self.requireDeclared()
+		return requiresRef != 0
+	end 'hasRequires'
+
+	// endOffset is where the 'end' of a declaration that has one stands in tree, its module's.
+	export function endOffset(tree Tree) returns diag.U32
+		self.requireDeclared()
+		return tree.startOf(endNode)
+	end 'endOffset'
 
 	export function setBody(mutates self, body diag.U32, end_ NodeID)
 		bodyRef = body

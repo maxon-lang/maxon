@@ -3442,7 +3442,9 @@ or changes a record without naming the store's layout. None of the four makes a 
   instances that its own code asks for and those that their bodies ask for in turn, so the list holds bodies of modules that it does
   not name. It also holds those that the search for endless constants reads at a conformance of the module
   (`ir.refuseEndlessConstants`), which no instance may be made of. A module whose leaf holds an instance entered its body itself.
-  A read that no key needs a record of, of a literal factory or by a lint past a failure, goes through `ast.enterUnrecorded`. A
+  A read that no key needs a record of goes through `ast.enterShown`, of a literal factory, or `ast.enterUnrecorded`, by a lint
+  past a failure; the body of a closure, which lies inside what its reader lowers, through `ast.enterNested`, which holds its
+  reader to have entered the generic body around it. A
   stage after the lower that enters a body which no stage up to the lower did stops the compile with an internal error (`giveTask`).
 - **The facts** of a module, made at the end of its verify (`ast.exportedFacts`), are the digest of what the check of a module
   that names it reads of it that its shown text leaves out, because its check infers them from bodies: each function's
@@ -3683,9 +3685,13 @@ or changes a record without naming the store's layout. None of the four makes a 
   Every other body is a hole (`ast.KeptParts`): its records, list words, strings, node types, locals and the typing's entries
   keyed by its nodes are stored as runs of the places kept, and load as empty values at every other place, so every node keeps
   its place, which is its handle. What lies outside every body (a constant's value, a parameter's or a field's default, a
-  case's raw value) is always kept. A stage reads another module's body or expression only through one door
-  (`ast.enterBody`, `ast.enterExpr`), which stops the compile with an internal error where the body is one the predicate
-  leaves out, whether that module was compiled anew or restored, so a reader the predicate misses fails every build at once.
+  case's raw value) is always kept. A stage reads a function's body only through a door of `ast/exports.maxon`, which gives it
+  the body it admitted (`ast.FuncBody`): `enterBody`, `enterShown`, `enterUnrecorded` and `enterNested`, and `ownBody` for a
+  function of the reader's own module, which stops the compile on another's. No other module can take or make a body, and a test
+  holds the other files of `ast` to the doors (`ast/doors.maxtest`); whether a function has one is asked without a door. A stage
+  reads another module's expression through `ast.enterExpr`. A door stops the compile with an internal error where the body is one
+  the predicate leaves out, whether that module was compiled anew or restored, so a reader the predicate misses fails every build
+  at once.
   A node left out loads with the kind of no node and words past every node, list and text (`ast.Record.hole`), and a list word
   left out loads as such a word, so that a read through one stops the compile at the bounds check there, and a tree that a parse
   made pays nothing for it; the place of such a node stops the compile where it is located, for a

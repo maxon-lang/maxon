@@ -111,7 +111,7 @@ end 'inferFlags'
 // noteSubjects adds the subjects of fid that the flow follows: its receiver and its parameters, as takesSubject says of each.
 function noteSubjects(c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, flow FlagFlow, mutates known FlagKnown, mutates subjects FlagSubjects)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
-	if entry.declBody() == 0 or entry.declEnd() == 0 then return
+	if not entry.hasBody() or not entry.hasEnd() then return
 	if entry.hasReceiver and takesSubject(p, ms: ms, flow: flow, conv: entry.selfConv, t: entry.ownerTy, known: known) then noteSubject(c, p: p, ms: ms, subject: FlagSubject.make(fid, flow: flow, index: ast.selfIndex, ty: entry.ownerTy, name: ""), subjects: subjects)
 	for (i, param) in entry.params.enumerated() 'params'
 		if takesSubject(p, ms: ms, flow: flow, conv: param.conv, t: param.ty, known: known) then noteSubject(c, p: p, ms: ms, subject: FlagSubject.make(fid, flow: flow, index: i as Count, ty: param.ty, name: param.name.clone()), subjects: subjects)
@@ -127,11 +127,11 @@ end 'noteSubject'
 // noteLends finds the places of the subject that a loop or a match arm of the body lends to be changed, those within a place
 // so lent among them.
 function noteLends(c Checker, p ast.Project, ms ast.ModuleState, mutates subject FlagSubject)
-	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: subject.fn)
+	let body = ast.ownBody(p, ms: ms, f: subject.fn)
 	var more = true
 	while more 'rounds'
 		more = false
-		for id in (entry.declNode() as Count) upto (entry.declEnd() as Count) 'nodes'
+		for id in (body.node as Count) upto (body.closer as Count) 'nodes'
 			let n = id as ast.NodeID
 			let k = ms.tree().kindOf(n)
 			if k == ast.NodeKind.forStmt 'loop'
@@ -431,7 +431,8 @@ end 'judgedPlace'
 function subjectBroken(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSubject, mutates known FlagKnown) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: subject.fn)
 	let owner = entry.ownerTy
-	for id in (entry.declNode() as Count) upto (entry.declEnd() as Count) 'nodes'
+	let body = ast.ownBody(p, ms: ms, f: subject.fn)
+	for id in (body.node as Count) upto (body.closer as Count) 'nodes'
 		let n = id as ast.NodeID
 		let k = ms.tree().kindOf(n)
 		if k == ast.NodeKind.assignStmt 'assign'

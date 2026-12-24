@@ -1,8 +1,8 @@
 // A module's checked state is its export data, as Go's is (noder/linker.go, exportBody): of the bodies of its functions it holds
 // only those another module's stages read, and every stage enters another module's body through one door that holds the body to
-// that. A body left out is a hole that keeps every place of the module's tree and typing, since a node's place is its handle
-// (#454). The door also records each generic body that a stage enters, whose text no public text holds (Surface.addBody), for the
-// key of the stage's module.
+// that. A door gives the body it admitted (FuncBody), which no other module can take otherwise. A body left out is a hole
+// that keeps every place of the module's tree and typing, since a node's place is its handle (#454). The door also records each
+// generic body that a stage enters, whose text no public text holds (Surface.addBody), for the key of the stage's module.
 
 // readsBodyAcross is whether the stages of other modules read the body of f, a function its module declares: a generic one,
 // whose instances are lowered where they are called (a method of a generic type and one that an extension of an interface adds
@@ -11,7 +11,7 @@
 function readsBodyAcross(f FuncEntry, tree Tree, tt TypeSlot, reads TypeTable) returns bool
 	if f.generics.count() > 0 then return true
 	if expandedBy(f, tt: tt, reads: reads) != Expansion.notExpanded then return true
-	return returnedLiteral(tree, body: f.declBody(), clauses: f.declRequires()).isSome()
+	return returnedLiteral(tree, body: f.declBody()).isSome()
 end 'readsBodyAcross'
 
 // bodyReadable is whether a stage of the module of ms may read the body of f, or of the generic f is an instance of: one of its
@@ -22,31 +22,81 @@ function bodyReadable(p Project, ms ModuleState, f FuncID) returns bool
 	return readsBodyAcross(entry, tree: p.moduleAt(modIndex(entry.module)).tree, tt: ms.types, reads: p.types)
 end 'bodyReadable'
 
-// enterBody is the door through which a stage of the module of ms reads the body of f: it stops the compile where the body is
-// one that a checked state of f's module leaves out, whether that module was compiled whole or restored, so that a reader the
-// predicate misses fails every build at once. A generic body of another module is recorded in ms.
-export function enterBody(p Project, mutates ms ModuleState, f FuncID)
-	enterUnrecorded(p, ms: ms, f: f)
+// FuncBody is the body of a declared function of module, as a door admits it: the node of its declaration and that of its
+// `end`, between which its nodes and those of its closures lie, the list of its statements and that of its `requires` clauses,
+// each 0 where the function has none.
+export type FuncBody
+	export let module as diag.ModuleID
+	export let node as NodeID
+	export let closer as NodeID
+	export let statements as diag.U32
+	export let clauses as diag.U32
+
+	static function make(module diag.ModuleID, node NodeID, closer NodeID, statements diag.U32, clauses diag.U32) returns FuncBody
+		return FuncBody{module: module, node: node, closer: closer, statements: statements, clauses: clauses}
+	end 'make'
+end 'FuncBody'
+
+// enterBody is the door through which a stage of the module of ms reads the body of f, or of the generic f is an instance of: it
+// stops the compile where the body is one that a checked state of f's module leaves out, whether that module was compiled whole
+// or restored, so that a reader the predicate misses fails every build at once. A generic body of another module is recorded in ms.
+export function enterBody(p Project, mutates ms ModuleState, f FuncID) returns FuncBody
+	let body = enterUnrecorded(p, ms: ms, f: f)
 	match enteredBody(p, ms: ms, f: f) 'body'
-		some(body) then ms.entered.add(body)
-		none then return
+		some(entered) then ms.entered.add(entered)
+		none then break
 	end 'body'
+	return body
 end 'enterBody'
 
 // enterShown is enterBody for a read of a literal factory by a stage that records nothing: it stops the compile too where the public
 // text of f's module leaves the body out (showsBody), since then no key of the reader would change with it.
-export function enterShown(p Project, ms ModuleState, f FuncID)
-	enterUnrecorded(p, ms: ms, f: f)
+export function enterShown(p Project, ms ModuleState, f FuncID) returns FuncBody
+	let body = enterUnrecorded(p, ms: ms, f: f)
 	if enteredBody(p, ms: ms, f: f).isSome() then panic("ast: module {ms.module} reads the body of '{funcEntry(ms.funcs, funcReads: p.funcs, f: f).name}' as a literal factory's, which the public text of its module leaves out (showsBody), so an edit of it would leave what the reader made in the cache as it was")
+	return body
 end 'enterShown'
 
 // enterUnrecorded is enterBody for a read by a compile past a failure, which keeps nothing, so that no key needs a record of it.
-export function enterUnrecorded(p Project, ms ModuleState, f FuncID)
+export function enterUnrecorded(p Project, ms ModuleState, f FuncID) returns FuncBody
 	match bodyRefusal(p, ms: ms, f: f) 'refusal'
 		some(text) panic("{text}")
-		none then return
+		none then return funcEntry(ms.funcs, funcReads: p.funcs, f: funcOrigin(ms.funcs, funcReads: p.funcs, f: f)).declBody()
 	end 'refusal'
 end 'enterUnrecorded'
+
+// ownBody is the door to the body of a function of the module of ms: it stops the compile where f is another module's.
+export function ownBody(p Project, ms ModuleState, f FuncID) returns FuncBody
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	if entry.module != ms.module then panic("ast: module {ms.module} reads the body of '{entry.name}' of module {entry.module} as one of its own")
+	return entry.declBody()
+end 'ownBody'
+
+// enterNested is the door to the body of the closure f, which lies inside what its reader lowers: it records nothing, so it stops
+// the compile where a generic body holds the closure and none of the module of ms entered that body, or where no generic body
+// does and the public text of f's module leaves the closure out.
+export function enterNested(p Project, ms ModuleState, f FuncID) returns FuncBody
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	if not entry.isClosure then panic("ast: '{entry.name}' is read as a closure's body, which it is not")
+	if entry.module == ms.module or entry.module == diag.stdlibID then return entry.declBody()
+	let generic = enteredBody(p, ms: ms, f: f)
+	if generic.isSome() 'generic'
+		if not ms.entered.placeOf(generic.clone().unwrap()).isSome() then panic("ast: module {ms.module} reads '{entry.name}', a closure of a generic body of module {entry.module} that it has not entered (enterBody)")
+	end 'generic' else 'shown'
+		let owner = p.moduleAt(modIndex(entry.module))
+		if owner.surface.leavesOut(owner.tree.startOf(entry.declNode())) then panic("ast: module {ms.module} reads '{entry.name}', a closure that the public text of module {entry.module} leaves out")
+	end 'shown'
+	return entry.declBody()
+end 'enterNested'
+
+// shownFactory is enterShown where the body of f has the shape of a literal factory's (returnedLiteral), and none where it has not
+// or no other module reads it.
+function shownFactory(p Project, ms ModuleState, f FuncID) returns Option with FuncBody
+	if not bodyReadable(p, ms: ms, f: f) then return Option.none
+	let body = funcEntry(ms.funcs, funcReads: p.funcs, f: f).declBody()
+	if not returnedLiteral(treeOf(p, ms: ms, module: body.module), body: body).isSome() then return Option.none
+	return Option.some(enterShown(p, ms: ms, f: f))
+end 'shownFactory'
 
 // enteredBody is the body that f, read by a stage of the module of ms, is or is an instance of, or none where it is of the module
 // itself or in the public text of its own.
@@ -178,18 +228,18 @@ type KeptParts
 		for l in 0 upto home.funcs.listCount() 'lists'
 			for i in 0 upto home.funcs.listLength(l) 'entries'
 				let f = home.funcs.entryIn(l, index: i)
-				if f.module != home.module or f.genericOrigin != noFunc or f.declBody() == 0 or f.declEnd() == 0 then continue 'entries'
+				if f.module != home.module or f.genericOrigin != noFunc or not f.hasBody() or not f.hasEnd() then continue 'entries'
 				if readsBodyAcross(f, tree: tree, tt: home.types, reads: reads) 'read'
 					read.push(f.declNode())
 				end 'read' else if not f.isClosure 'left'
-					left.push(LeftBody.make(f.declNode(), endNode: f.declEnd(), body: f.declBody(), clauses: f.declRequires()))
+					left.push(f.declBody())
 				end 'left'
 			end 'entries'
 		end 'lists'
 		for f in left 'left'
-			if holdsAny(read, after: f.node, upTo: f.endNode) then continue 'left'
+			if holdsAny(read, after: f.node, upTo: f.closer) then continue 'left'
 			kept.bodies.insert(f.node as Count, value: true)
-			kept.leaveBody(tree, body: f.body)
+			kept.leaveBody(tree, body: f.statements)
 			kept.leaveBody(tree, body: f.clauses)
 		end 'left'
 		let locals = home.typing.locals.count()
@@ -301,20 +351,8 @@ type KeptParts
 	end 'leaveCaptures'
 end 'KeptParts'
 
-// LeftBody is a function whose body no other module reads: its declaration's node, the node of its `end`, its body and its
-// `requires` clauses, which are lowered into its preconditions.
-type LeftBody
-	var node as NodeID
-	var endNode as NodeID
-	var body as diag.U32
-	var clauses as diag.U32
-
-	static function make(node NodeID, endNode NodeID, body diag.U32, clauses diag.U32) returns LeftBody
-		return LeftBody{node: node, endNode: endNode, body: body, clauses: clauses}
-	end 'make'
-end 'LeftBody'
-
-typealias LeftBodies = Array with LeftBody
+// LeftBodies are the bodies that no other module reads, whose `requires` clauses are lowered into preconditions.
+typealias LeftBodies = Array with FuncBody
 
 // holdsAny is whether read holds a node after after up to upTo: a function inside the body between them.
 function holdsAny(read NodeIDList, after NodeID, upTo NodeID) returns bool

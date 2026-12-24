@@ -156,10 +156,10 @@ function declareBindings(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 end 'declareBindings'
 
 // lowerBody lowers the statements of the function that begin started, up to the return that ends it.
-function lowerBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState)
+function lowerBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, body ast.FuncBody)
 	pushScope(l, block: true)
 	adoptParams(l, p: p, ms: ms)
-	let bodyRef = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).declBody()
+	let bodyRef = body.statements
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).isTest 'test'
 		lowerTestBody(l, p: p, ms: ms, ref: bodyRef)
 	end 'test' else 'function'
@@ -1543,11 +1543,10 @@ export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).adapts != ast.noFunc 'adapter'
 		return lowerAdapterStub(p, ms: ms, fn: fn, instances: instances)
 	end 'adapter'
-	let holds = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).holds.clone()
-	if not holds.isSome() then ast.enterBody(p, ms: ms, f: fn)
 	var bindParams = ast.TypeIDList.create(0)
 	var bindArgs = ast.TypeIDList.create(0)
 	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).genericOrigin
+	let holds = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).holds.clone()
 	if origin != ast.noFunc 'instance'
 		bindParams = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics)
 		bindArgs = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).typeArgs)
@@ -1560,7 +1559,8 @@ export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.
 	if holds.isSome() 'held'
 		lowerHeldValue(l, p: p, ms: ms, node: ast.heldMember(p, ft: ms.funcs, held: holds).node)
 	end 'held' else 'body'
-		lowerBody(l, p: p, ms: ms)
+		let body = ast.enterBody(p, ms: ms, f: fn)
+		lowerBody(l, p: p, ms: ms, body: body)
 	end 'body'
 	var f = l.b.finish()
 	let sig = funcSignature(p, ms: ms, fid: fn, wide: f.wideArgs)

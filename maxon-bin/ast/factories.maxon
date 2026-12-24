@@ -26,14 +26,19 @@ end 'writesCode'
 // returnedLiteral is the record literal that body, a function's, is one `return` of, or none: the shape of a literal
 // factory's, by which every reader of one finds it. A body left out reads as none, which has no statement. A function
 // with `requires` clauses is none: its calls prove them, which a value built in place of a call would not.
-export function returnedLiteral(tree Tree, body diag.U32, clauses diag.U32) returns Option with NodeID
-	if clauses != 0 or body == 0 or tree.listLen(body) != 1 then return Option.none
-	let s = tree.listAt(body, index: 0) as NodeID
+export function returnedLiteral(tree Tree, body FuncBody) returns Option with NodeID
+	return literalReturned(tree, statements: body.statements, clauses: body.clauses)
+end 'returnedLiteral'
+
+// literalReturned is returnedLiteral of the lists of a declaration as its parse gives them.
+function literalReturned(tree Tree, statements diag.U32, clauses diag.U32) returns Option with NodeID
+	if clauses != 0 or statements == 0 or tree.listLen(statements) != 1 then return Option.none
+	let s = tree.listAt(statements, index: 0) as NodeID
 	if tree.kindOf(s) != NodeKind.returnStmt then return Option.none
 	let value = returnStmtValue(tree, id: s)
 	if value == 0 or tree.kindOf(value) != NodeKind.structLitExpr then return Option.none
 	return Option.some(value)
-end 'returnedLiteral'
+end 'literalReturned'
 
 // hasFactorySignature is whether a function has the signature of a literal factory: a static function that the program declares, of
 // a type that is not generic, that is not generic and throws nothing.
@@ -45,8 +50,8 @@ end 'hasFactorySignature'
 
 // isFactoryBody is whether body, a function's, in tree, is a literal factory's: one `return` of a record literal whose fields run
 // no code, so they are its parameters and constants.
-export function isFactoryBody(tree Tree, body diag.U32, clauses diag.U32) returns bool
-	return match returnedLiteral(tree, body: body, clauses: clauses) 'literal'
+export function isFactoryBody(tree Tree, body FuncBody) returns bool
+	return match returnedLiteral(tree, body: body) 'literal'
 		some(literal) gives not writesCode(tree, e: literal)
 		none gives false
 	end 'literal'
@@ -55,7 +60,9 @@ end 'isFactoryBody'
 // isLiteralFactory is whether a function is a literal factory, by its signature (hasFactorySignature) and its body
 // (isFactoryBody), as a stage that is lent its module's tree asks.
 export function isLiteralFactory(p Project, ms ModuleState, fn FuncID) returns bool
-	if not hasFactorySignature(p, ms: ms, fn: fn) or not bodyReadable(p, ms: ms, f: fn) then return false
-	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: fn)
-	return isFactoryBody(treeOf(p, ms: ms, module: entry.module), body: entry.declBody(), clauses: entry.declRequires())
+	if not hasFactorySignature(p, ms: ms, fn: fn) then return false
+	return match shownFactory(p, ms: ms, f: fn) 'shape'
+		some(body) gives isFactoryBody(treeOf(p, ms: ms, module: body.module), body: body)
+		none gives false
+	end 'shape'
 end 'isLiteralFactory'
