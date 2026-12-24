@@ -75,8 +75,14 @@
 
 		let noReturnSize = 0
 
-		// The array of the handles the child inherits has room for a word each of its standard input, output and error.
-		let inheritedHandlesBytes = 24
+		// The array of the handles a child inherits has room for a word each of its standard input, output and error, and of the three
+		// others that a start may hand it.
+		let inheritedHandlesBytes = 48
+
+		// What createChild is given where the child gets no handle but its standard ones, and no job it is born in.
+		let noOtherHandles = 0
+
+		let noJob = 0
 
 		// PROCESS_INFORMATION: the handles of the child and of its first thread.
 		let processBytes = 24
@@ -90,14 +96,11 @@
 
 		let resumeFailed = 0xFFFFFFFF
 
-		// What a run keeps from runLaunchOffset on Windows: the startup record, the array of the handles the child inherits (which the
-		// attribute list points into until the child is created), the process record, and the jobs that the child joins (the guard's
-		// outer and inner job, 0 for none) until it has joined them.
+		// What a run keeps from runLaunchOffset on Windows: the startup record, the process record, and the jobs that the child joins
+		// (the guard's outer and inner job, 0 for none) until it has joined them.
 		let runStartupOffset = runLaunchOffset
 
-		let runInheritedOffset = (runStartupOffset + startupBytes) as Count
-
-		let runProcessOffset = (runInheritedOffset + inheritedHandlesBytes) as Count
+		let runProcessOffset = (runStartupOffset + startupBytes) as Count
 
 		let runGuardOffset = (runProcessOffset + processBytes) as Count
 
@@ -2013,27 +2016,30 @@
 		// (widePathOfBytes), which CreateProcessW is handed as its application, as Go's syscall.StartProcess hands argv0 as
 		// lpApplicationName: CreateProcessW reads the program of a command line into a buffer of MAX_PATH units, so a program whose
 		// path is longer starts only from the extended form of its application. Without one it creates what the first word of command
-		// names for noApplication, that command and the three standard handles that the caller put in the run's startup record
-		// describe, inheriting those handles and no others, with the creation flags given, in the directory that the zero-terminated
-		// UTF-16 path names, or in the caller's working directory for noCurrentDirectory, with the environment that the zero-terminated
-		// block of UTF-16 names, or the caller's own for noEnvironment, and gives the Win32 error of the step that failed, or 0 when the
-		// child was created, its handles in the run's process record. Where inGuard, the child is created inside the run's guard, a detach's
-		// job (guardMade), as it leaves the jobs of this program. The child shares this program's console, unless the flags ask for
+		// names for noApplication, that command and the three standard handles that the caller put in the startup record describe,
+		// inheriting those handles and the handleCount others in the array at handles, and no more, with the creation flags given, in the
+		// directory that the zero-terminated UTF-16 path names, or in the caller's working directory for noCurrentDirectory, with the
+		// environment that the zero-terminated block of UTF-16 names, or the caller's own for noEnvironment, and gives the Win32 error of the
+		// step that failed, or 0 when the child was created, its handles in the process record. The child is in job from its creation, or in
+		// none of the caller's choosing for noJob. The child shares this program's console, unless the flags ask for
 		// a hidden one of its own or this program has none, which every child the runtime creates is held to here: a child given no
 		// console has the system open a window for it, and for each console program it starts.
-		function createChild(application Count, command Count, run Count, flags Count, directory Count, environment Count, inGuard bool) returns Count
+		function createChild(application Count, command Count, startup Count, process Count, flags Count, directory Count, environment Count, job Count, handles Count, handleCount Count) returns Count
 			// GetConsoleCP is read at each start, as a program may free or attach a console at any time; the console's window says
 			// nothing, since a process that CREATE_NO_WINDOW made has a console and no window.
 			var creation = flags
 			if dword(__Raw.callImport0("GetConsoleCP")) == 0 then creation = creation or createNoWindow
-			let startup = fieldAt(run, offset: runStartupOffset)
-			let inherited = fieldAt(run, offset: runInheritedOffset)
+			let inherited = __Raw.frameBuffer(inheritedHandlesBytes)
+			var bornIn = job
 			__Raw.storeWord32(startup, offset: startupSizeOffset, value: startupBytes)
 			__Raw.storeWord32(startup, offset: startupFlagsOffset, value: startfUseStdHandles)
 			var inheritedCount = 0 as Count
 			for stream in 0 upto standardStreams 'inherited'
 				inheritedCount = listInherited(inherited, count: inheritedCount, handle: wordAt(startup, offset: __Raw.wrappingAdd(startupInputOffset, right: stream * wordBytes)))
 			end 'inherited'
+			for i in 0 upto handleCount 'others'
+				inheritedCount = listInherited(inherited, count: inheritedCount, handle: wordAt(handles, offset: inheritedBytes(i)))
+			end 'others'
 			var listBytes = 0 as Count
 			// The call that asks for the size fails by design.
 			_ = __Raw.callImport4("InitializeProcThreadAttributeList", arg1: noAttributeList, arg2: attributeCount, arg3: noAttributeFlags, arg4: __Raw.addressOf(listBytes))
@@ -2044,7 +2050,7 @@
 				return failure
 			end 'unlisted'
 			var failure = attributeSet(list, attribute: attributeHandleList, value: inherited, bytes: inheritedBytes(inheritedCount))
-			if failure == 0 and inGuard then failure = attributeSet(list, attribute: attributeJobList, value: fieldAt(run, offset: runGuardOffset), bytes: wordBytes)
+			if failure == 0 and job != noJob then failure = attributeSet(list, attribute: attributeJobList, value: __Raw.addressOf(bornIn), bytes: wordBytes)
 			if failure == 0 'created'
 				__Raw.storeWord(startup, offset: startupAttributeListOffset, value: list)
 				// A traced child (DEBUG_ONLY_THIS_PROCESS) is the debuggee of its creating thread, and StreamingSubprocess.spawnTraceable
@@ -2052,7 +2058,7 @@
 				// before the pin is taken. For every other child, win32Error reads the creating thread's last error before exitBlocking.
 				let traced = (flags and debugOnlyThisProcess) != 0
 				if not traced then enterBlocking()
-				let created = __Raw.callImport10("CreateProcessW", arg1: application, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: inheritHandles, arg6: creation, arg7: environment, arg8: directory, arg9: startup, arg10: fieldAt(run, offset: runProcessOffset))
+				let created = __Raw.callImport10("CreateProcessW", arg1: application, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: inheritHandles, arg6: creation, arg7: environment, arg8: directory, arg9: startup, arg10: process)
 				if dword(created) == 0 then failure = win32Error()
 				if not traced then exitBlocking()
 			end 'created'
@@ -2591,12 +2597,15 @@
 			// that job one that no process of a package can join.
 			var inGuard = detached and guarded
 			var unguarded = false
-			var win32 = createChild(application, command: command, run: run, flags: creation, directory: wideDirectory, environment: wideEnvironment, inGuard: inGuard)
+			let startup = fieldAt(run, offset: runStartupOffset)
+			let process = fieldAt(run, offset: runProcessOffset)
+			let bornIn = wordAt(run, offset: runGuardOffset) if inGuard else noJob
+			var win32 = createChild(application, command: command, startup: startup, process: process, flags: creation, directory: wideDirectory, environment: wideEnvironment, job: bornIn, handles: noOtherHandles, handleCount: 0)
 			if inGuard and win32 == codeAccessDenied 'outside'
 				inGuard = false
 				guardClosed(wordAt(run, offset: runGuardOffset), detached: detached)
 				unguarded = not guardMade(run, detached: detached)
-				if not unguarded then win32 = createChild(application, command: command, run: run, flags: creation, directory: wideDirectory, environment: wideEnvironment, inGuard: inGuard)
+				if not unguarded then win32 = createChild(application, command: command, startup: startup, process: process, flags: creation, directory: wideDirectory, environment: wideEnvironment, job: noJob, handles: noOtherHandles, handleCount: 0)
 			end 'outside'
 			let refusedDirectory = directoryLimitRefused(win32, request: request)
 			freeStartTexts(application, command: command)
@@ -2604,7 +2613,6 @@
 			if wideDirectory != noCurrentDirectory then freeUncounted(wideDirectory)
 			closeChildStreams(run, request: request)
 			let wait = waitOf(run)
-			let process = fieldAt(run, offset: runProcessOffset)
 			let guard = wordAt(run, offset: runGuardOffset)
 			if win32 != 0 'spawn'
 				guardClosed(guard, detached: detached)
