@@ -1,14 +1,18 @@
 // A service listed on a receiver that is behind drains on while a task waits on it, and is behind itself from then on, though it holds
 // fewer messages than slow a sender: were it not, another task could refill the drain for as long as it sends, and the receiver, which
 // was to slow the service, would be passed on every message. The relay runs a few messages, passes one to a receiver held far behind,
-// and is held in the next, with a task parked at its send and the rest of a turn's worth queued.
+// drains past the half turn at which a service that is not listed stops being behind and lets a task go, and is held there: the task waits on.
+// The relay's mute, once it has drained, lets the task go while the receiver is held still.
 // with: runtime/calls
 // with: runtime/cancelledloops
 // with: runtime/heldreceivers
-//> a relay that drains on for a waiting task slows its other senders
+//> a relay that drains on for a waiting task slows its other senders and lets the task go as it is muted
 
 // before is how many messages the relay runs before the one it passes on.
 let before = 10 as Count
+
+// drained is how many messages it runs between that one and the one it is held in.
+let drained = 35 as Count
 
 service Relay has stopPolicy Drain
 	let to as Receiver.handle
@@ -45,26 +49,28 @@ function main() returns ExitCode
 	watchUntil(__Raw.codeAddress("wordIsSet"), argument: first)
 	fills(relay.handle, n: before)
 	try relay.pass() otherwise panic("a live service takes the send")
+	fills(relay.handle, n: drained)
 	try relay.hold(record, called: second, goes: secondGoes) otherwise panic("a live service takes the send")
-	fills(relay.handle, n: turnBehaviours - before - 2)
+	fills(relay.handle, n: turnBehaviours - before - drained - 2)
 	let sending = async sendsOne(relay.handle, task: task)
 	Scheduler.yield()
 	watchUntil(__Raw.codeAddress("parkedAtSend"), argument: __Raw.loadWord(task, offset: 0))
 	letGo(firstGoes)
 	watchUntil(__Raw.codeAddress("wordIsSet"), argument: second)
 	let svc = __Raw.loadWord(record, offset: 0)
-	if (__Raw.loadAcquire(svc, offset: serviceGateOffset) and serviceQueued) >= turnBehaviours then panic("the relay slows its senders by what it holds")
+	if countedAhead(svc) >= slackLine then panic("the relay holds more than half a turn")
 	if not slowsSenders(svc) then panic("a send to a relay that drains on is not slowed")
+	if __Raw.loadAcquire(__Raw.loadWord(task, offset: 0), offset: greenSendOnOffset) != svc then panic("a start of a relay that drains on let the task go")
 	letGo(secondGoes)
-	letGo(receiverGoes)
 	await sending
+	letGo(receiverGoes)
 	relay.stop()
 	held.ends()
 	for word in [receiverGoes, record, task, first, firstGoes, second, secondGoes] 'words'
 		free(word)
 	end 'words'
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
-	print("a relay that drains on for a waiting task slows its other senders\n")
+	print("a relay that drains on for a waiting task slows its other senders and lets the task go as it is muted\n")
 	return 0
 end 'main'
 

@@ -47,7 +47,7 @@ sender reads the record and compares the generation in runtime code with no park
 | `serviceGateOffset` | The gate word (below) |
 | `serviceHandleOffset` | The service's own handle |
 | `serviceHandledOffset` | How many of its messages have started |
-| `serviceReleaseAtOffset`, `serviceMutedOffset`, `serviceWaitOffset`, `serviceLinkOffset`, `serviceMarkOffset`, `serviceOnOffset`, `serviceMostOffset` | Slowed senders and muting (below) |
+| `serviceReleaseAtOffset`, `serviceMutedOffset`, `serviceRingServicesOffset`, `serviceWaitOffset`, `serviceLinkOffset`, `serviceMarkOffset`, `serviceOnOffset`, `serviceMostOffset` | Slowed senders and muting (below) |
 | `serviceArmedOffset`, `servicePostedOffset`, `serviceSpareOffset` | Posted messages (below) |
 | `serviceWatchesOffset`, `serviceWatchLockOffset` | The watches of the service's stop that nothing has taken, and their lock (below) |
 | `serviceChildrenOffset`, `serviceParentOffset` | Completion: the services this one ended as their owner that have not completed |
@@ -108,7 +108,7 @@ service's tail.
 | --- | --- | --- |
 | 63 | `serviceEndStarted` | With `serviceClosed`: the behaviour that ends the state has started, so what starts from then on was queued behind the end |
 | 62 | `serviceClosed` | The service has been asked to stop; later sends fail `serviceStopped` |
-| 61 | `serviceBehind` | A turn ended at `turnBehaviours` with messages still queued, or the service drains on while it is listed on another; until its queue empties |
+| 61 | `serviceBehind` | A turn ended at `turnBehaviours` with more than `slackLine` (32) messages left, sent and posted, until a start leaves that many or fewer; or the service drains on while it is listed on another, until its queue empties |
 | 60 | `serviceMuted` | A message of the service waits, its release kept, on a service it sent to |
 | 59 | `serviceStoppedNow` | With `serviceClosed`: the queued messages are not handled, as a `Discard` stop has it |
 | 32 to 58 | `serviceParked` | The places of slowed tasks that have not run on from their sends, let go or not |
@@ -125,7 +125,7 @@ behaviours that the releases hand to it (`handOn`), so the messages queued on a 
 run queue, no switch and no other green thread between them. A turn is at most `turnBehaviours` (64) behaviours; it ends
 sooner when the system monitor has asked the green thread to stop, or when a behaviour made a coroutine whose strand the green
 thread now roots. The behaviour handed on then goes to the tail of the processor's run queue, behind what waited meanwhile,
-and a turn that ended at 64 with the next message handed on marks the service behind. A behaviour may be preempted or park,
+and a turn that ended at 64 with more than `slackLine` messages left marks the service behind. A behaviour may be preempted or park,
 holding only its own service.
 
 Runtime code is never stopped by the monitor or a signal: a preemption that finds a green thread there asks, and has it stop
@@ -142,16 +142,24 @@ muting never stops the program; in short:
   besides the parked ones (`slowsAt`). A word under `slowingLine` holds neither, so one comparison lets a send to a service
   that is not behind through.
 - A slowed **task** (a green thread that works for no service: `main`, its coroutines and the helpers of its loops) parks at
-  the send with its place taken, until the receiver has started the messages counted ahead of it (its mark) or catches up.
-  Its place is parked until the task runs on from the send and takes it off the parked ones itself (`keptPlace`). An empty
-  queue lets go every task slowed on it at once, and the places of those that have not run yet, whose messages are not queued,
-  slow nobody and are in no mark.
+  the send with its place taken, until the receiver lets it go. Its place is parked until the task runs on from the send and takes
+  it off the parked ones itself (`keptPlace`). A mute lets go every task slowed on a service at once, and the places of those that have
+  not run yet, whose messages are not queued, slow nobody and are in no mark.
+- A list of tasks alone goes **one at a time**, the oldest first, so that each finds room for many messages. A start that leaves
+  `slackLine` messages, that passes the oldest's mark (the count of started messages once those ahead of it have) or that reaches the
+  release point (`serviceReleaseAtOffset`) decides under the list's lock (`startPasses`, `takeProgress`), and so does the release that
+  empties the queue (`caughtUpIfSlowing`), which has the task run next on its processor. Each release sets the pace of the next
+  (`taskLeaves`). A list that holds a service goes by the marks: every entry whose mark a start has passed, and all at an empty queue.
+- The tasks of an idle service are a chain: the message of the one let go lets the next go. A task that finds its strand held by another
+  member sends nothing until it has it, so it does the chain's step itself before it waits (`parkAtSend`), as it hands on the rest of a
+  mute's list that it carries.
   A coroutine or a loop's helper of a message works for the message's service, however deeply nested: `messageOf` goes up
   from it to the thread that runs the message.
 - A slowed **service** is listed on the receiver and **muted** at the end of its handler: its behaviour's release is kept, so
   it holds its record and runs no next message, and no handler ever waits. Its unmute resumes the release
   (`behaviourResumed`). A listed service that slows its own senders or has some on its list drains on until it is empty before
-  it is muted (`drainsOn`), and is behind from then on, so it passes on no refill. Unmutes go a turn's worth at a time onto the global run queue.
+  it is muted (`drainsOn`), and is behind from then on, so it passes on no refill, and no start lets its own senders go. Where several
+  entries go at once, a turn's worth at a time goes onto the global run queue in one batch (`unmuteFrom`).
 - A **closed** service is slowed by no receiver. The stop takes it off the list of the receiver that slows it and unmutes
   it (`letGoOfReceiver`), and a send of it lists it nowhere. A stop may also come between that send's look at the gate and
   its listing, where the stop finds it on no list: a release therefore reads the gate once it has offered its record

@@ -1,0 +1,97 @@
+// A mute and a close let go every sender that waits on a service, tasks and muted services alike, and put them on the global run queue in
+// one batch: one hold of the scheduler's lock, however many go. The count is of what the batches put beyond one entry each, which no single
+// entry that another thread puts there meanwhile moves.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+//> a mute let 10 senders go in one batch
+//> a close let 10 senders go in one batch
+
+let taskSenders = 5 as Count
+
+let serviceSenders = 5 as Count
+
+typealias SenderOwners = Array with Sender.owner
+
+typealias GreenThreads = Array with Count
+
+service Sender has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function sends(svc Count, name Count)
+		__Raw.storeRelease(name, offset: 0, value: runningService())
+		if not handSend(svc, code: __Raw.codeAddress("doesNothing")) then panic("a send of a service is never refused")
+	end 'sends'
+end 'Sender'
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	lets("mute", closes: false)
+	lets("close", closes: true)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function lets(name String, closes bool)
+	let scheduler = schedulerOfThread()
+	let svc = newHandService()
+	let hold = heldBy(svc)
+	fills(svc, n: slowingLine)
+	let tally = Tally.make(taskSenders)
+	var tasks = GreenThreads.create(0)
+	for _ in 0 upto taskSenders 'tasks'
+		tasks.push(startSender(svc, tally: tally))
+	end 'tasks'
+	var services = SenderOwners.create(0)
+	let word = newWord()
+	for _ in 0 upto serviceSenders 'services'
+		let sender = spawn Sender.create()
+		__Raw.storeWord(word, offset: 0, value: unset)
+		try sender.sends(svc, name: word) otherwise panic("a live service takes the send")
+		watchUntil(__Raw.codeAddress("isKeptMuted"), argument: word)
+		services.push(sender)
+	end 'services'
+	let before = putInBatches(scheduler)
+	if closes 'closes'
+		let ended = serviceStopped(handleOf(svc))
+		if not shutdownRecord(svc) then panic("the service was closed before")
+		expectOneBatch(scheduler, before: before)
+		handEndQueued(svc)
+		hold.ends()
+		_ = asyncAwait(ended)
+	end 'closes' else 'mutes'
+		muteService(svc)
+		expectOneBatch(scheduler, before: before)
+		clearGateFlag(svc, flag: serviceMuted)
+		hold.ends()
+	end 'mutes'
+	for task in tasks 'await'
+		_ = greenAwait(task)
+	end 'await'
+	for sender in services.drain() 'stop'
+		sender.stop()
+	end 'stop'
+	if not closes then endsByLast(svc)
+	hold.forget()
+	tally.forget()
+	free(word)
+	print("a {name} let {taskSenders + serviceSenders} senders go in one batch\n")
+end 'lets'
+
+// putInBatches is how many entries went on the global run queue beside another in their batch.
+function putInBatches(scheduler Count) returns Count
+	lock(scheduler, offset: schedLockOffset)
+	let beside = __Raw.wrappingSub(__Raw.loadWord(scheduler, offset: schedGlobalPushesOffset), right: __Raw.loadWord(scheduler, offset: schedGlobalBatchesOffset))
+	unlock(scheduler, offset: schedLockOffset)
+	return beside
+end 'putInBatches'
+
+function expectOneBatch(scheduler Count, before Count)
+	let beside = __Raw.wrappingSub(putInBatches(scheduler), right: before)
+	if beside != taskSenders + serviceSenders - 1 then panic("{beside} of the senders went beside another, not all but one")
+end 'expectOneBatch'
+
+// unsupported-targets: wasm32-wasi

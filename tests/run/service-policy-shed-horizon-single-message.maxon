@@ -1,10 +1,14 @@
 // A shedding view that opens on a single queued message (last == first) clears the horizon when the view finishes instead
-// of leaving it wedged on that message, so subsequent bursts while behind still trigger shedding.
+// of leaving it wedged on that message, so subsequent bursts while behind still trigger shedding. A service is behind as it starts its last
+// message only where it drains on while it is listed on another: the target's first message sends to a receiver that is far behind until the
+// second burst is queued.
 // schedules: 6
 // with: waiters
+// with: behind
+//> the receiver took 0 parcels behind 201 fills
 //> burst1 handled: 0, burst2 handled: 0, shed: 400, non-empty views: 2, saw empty view: true
 
-// Exceeds three native turns (3 * 64) so preemption during the burst cannot prevent markBehind from setting serviceBehind.
+// More than a turn, so that the target slows its senders as its first message ends, and drains on.
 let burstSize = 200 as Amount
 
 let holdMs = 150 as Milliseconds
@@ -70,6 +74,13 @@ service Target has stopPolicy Drain
 		sleep(ms)
 	end 'hold'
 
+	// listedHold is hold of a message that has the target listed on a receiver that is behind.
+	export function listedHold(ms Milliseconds, ready Stage.handle, receiver Behind.handle)
+		try receiver.fill() otherwise panic("the receiver outlives the target")
+		try ready.advance() otherwise ignore
+		sleep(ms)
+	end 'listedHold'
+
 	export function work(mutates self, burst Amount) has backlogPolicy self.policy
 		if burst == 1 'first'
 			self.burst1Handled = try self.burst1Handled + 1 otherwise 0
@@ -118,7 +129,8 @@ function main() returns ExitCode
 	let sender1 = spawn Sender.create()
 	let sender2 = spawn Sender.create()
 	let sender3 = spawn Sender.create()
-	try target.hold(holdMs, ready: ready.handle) otherwise ignore
+	let far = FarBehind.filled("the target")
+	try target.listedHold(holdMs, ready: ready.handle, receiver: far.receiver.handle) otherwise ignore
 	waitStage(ready.handle, target: 1)
 	try sender1.sendBurstAndHold(target.handle, burst: 1, ms: holdMs, ready: ready.handle) otherwise ignore
 	waitStage(ready.handle, target: 2)
@@ -126,6 +138,7 @@ function main() returns ExitCode
 	waitStage(ready.handle, target: 3)
 	try sender3.sendBurst(target.handle, burst: 2, ready: ready.handle) otherwise ignore
 	waitStage(ready.handle, target: 4)
+	far.catchesUp()
 	let summary = try await target.report() otherwise ""
 	print("{summary}\n")
 	sender3.stop()

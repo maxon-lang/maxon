@@ -1,0 +1,87 @@
+// A service whose own posted messages, each posting the next, keep its queue from emptying and keep it behind lets every task that it slows
+// go, the oldest first. Few sent messages are queued on it, so the pace is a few starts for each task and not the half turn that a queue of
+// sent messages is given.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+//> every sender went, the oldest first, within the pace
+
+let circling = 40 as Count
+
+let senders = 100 as Count
+
+// The argument of a sender's green thread that says which it is.
+let placeArgument = 2 as Count
+
+// The words that the messages share: the oldest sender seen waiting, and how many messages the service had started as the first of them
+// found none, 0 until then, after which none posts the next.
+let seenOffset = 0 as Count
+
+let goneOffset = wordBytes
+
+// The most starts for each sender, where the pace of a full queue takes over 32.
+let startsEach = 16 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let svc = newHandService()
+	let hold = heldBy(svc)
+	let shared = alloc(2 * wordBytes)
+	__Raw.storeWord(shared, offset: seenOffset, value: 0)
+	__Raw.storeWord(shared, offset: goneOffset, value: 0)
+	for _ in 0 upto circling 'circle'
+		handPost(svc, code: __Raw.codeAddress("postsNext"), word: shared)
+	end 'circle'
+	setGateFlag(svc, flag: serviceBehind)
+	let tally = Tally.make(senders)
+	let greens = alloc(greenOffset(senders))
+	for i in 0 upto senders 'start'
+		let sender = startSender(svc, tally: tally)
+		greenSetArgument(sender, index: placeArgument, value: i)
+		__Raw.storeWord(greens, offset: greenOffset(i), value: sender)
+	end 'start'
+	hold.ends()
+	for i in 0 upto senders 'await'
+		_ = greenAwait(__Raw.loadWord(greens, offset: greenOffset(i)))
+	end 'await'
+	endsByLast(svc)
+	if tally.count() != senders then panic("{tally.count()} messages of {senders} senders came")
+	let gone = __Raw.loadWord(shared, offset: goneOffset)
+	if gone > circling + senders * startsEach then panic("the last of {senders} senders went after {gone} starts")
+	hold.forget()
+	tally.forget()
+	free(greens)
+	free(shared)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	print("every sender went, the oldest first, within the pace\n")
+	return 0
+end 'main'
+
+// postsNext is a message that posts the next while a sender waits, and sees that the oldest that waits is never one ahead of the oldest it
+// saw before.
+function postsNext(record Count) returns Count
+	_ = handTimerStarts(record)
+	let svc = __Raw.loadWord(record, offset: recordWordOffset(0))
+	let shared = handWord(record)
+	lock(svc, offset: serviceMutedLockOffset)
+	let newest = __Raw.loadWord(svc, offset: serviceMutedOffset)
+	let oldest = greenArgument(senderLink(newest), index: placeArgument) if newest != noSender else senders
+	unlock(svc, offset: serviceMutedLockOffset)
+	let seen = __Raw.loadWord(shared, offset: seenOffset)
+	if oldest < seen then panic("sender {oldest} waits as the oldest after sender {seen} did")
+	__Raw.storeWord(shared, offset: seenOffset, value: oldest)
+	if newest != noSender 'waits'
+		handPost(svc, code: __Raw.codeAddress("postsNext"), word: shared)
+	end 'waits' else 'gone'
+		if __Raw.loadWord(shared, offset: goneOffset) == 0 then __Raw.storeWord(shared, offset: goneOffset, value: __Raw.loadWord(svc, offset: serviceHandledOffset))
+	end 'gone'
+	handEnds(record)
+	return 0
+end 'postsNext'
+
+function greenOffset(index Count) returns Count
+	return try index * wordBytes otherwise panic("a sender past memory")
+end 'greenOffset'
+
+// unsupported-targets: wasm32-wasi

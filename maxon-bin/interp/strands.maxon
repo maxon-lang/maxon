@@ -1164,22 +1164,23 @@ end 'entryServiceEndStart'
 // steps down and the senders whose marks the start passes are let go (startTaken), the service is the one the thread runs a
 // message of, and the message's behaviour is given.
 function startMessage(mutates vm Vm, svc Count, posted bool) returns Count throws Halt
-	let passed = startTaken(vm.h.sharedAt(vm.h.oDataAt(svc)), posted: posted)
+	let passed = startTaken(vm.h.sharedAt(vm.h.oDataAt(svc)), posted: posted, turn: vm.turnLimit)
 	try unmuteEntries(vm, senders: passed)
 	vm.threadAt(vm.cur).svc = svc
 	return vm.threadAt(vm.cur).behaviour
 end 'startMessage'
 
 // Backpressure, as the runtime's (runtime/service.maxon), with vm.turnLimit for its turn: a service is behind when a send
-// finds a turn's worth of its messages queued or on their way; once a turn of its messages has run with more queued, or it
-// has drained on, until its queue empties; and while it is muted. Another service whose message sends to it, itself or by a coroutine or a loop's
+// finds a turn's worth of its messages queued or on their way; once a turn of its messages has run with more than half a turn left, or it
+// has drained on, until a start leaves half a turn or its queue empties (slackOf); and while it is muted. Another service whose message sends to it, itself or by a coroutine or a loop's
 // worker, is listed on it, with a mark, and muted at the end of a handler unless it drains on (drainsOn): its behaviour keeps
 // its services until it is let go, and a service that is muted lets go the senders listed on it. A task, a thread that works
 // for no service, parks at the send, with a mark. A sender's mark is how many of the receiver's messages will have started
 // once those counted ahead of it have: the places of the gate, less the parked ones, of tasks that have not run on from their slowed
 // sends (listSender); a listed service's send to the same receiver moves its mark to that send's (markAgain).
-// A start that passes the oldest marks lets those senders go, in order, unless the receiver is listed on another itself
-// (startTaken), and a service whose queue empties lets them all go. A mark counts the posted messages queued too, as the
+// A list that holds a service goes by the marks: a start that passes the oldest ones lets those senders go, in order, and an empty queue
+// lets them all go. A list of tasks alone goes one at a time: at its mark, as a start leaves half a turn, or as the queue empties, and
+// the next at a pace (taskTaken). No start of a service that is itself listed on another lets any go (startTaken). A mark counts the posted messages queued too, as the
 // runtime's does (countedAhead). A closed service slows nobody and is slowed by nobody: it is neither listed nor muted.
 let muteNone = 0 as Count
 
@@ -1254,6 +1255,7 @@ function removeSender(mutates d SharedData, entry Count)
 	if at == d.senders.count() then panic("interp: a sender that waits on a service is not on its list")
 	_ = try d.senders.remove(at) otherwise panic("interp: a sender past its list")
 	_ = try d.marks.remove(at) otherwise panic("interp: a sender without its mark")
+	if at == 0 and not d.marks.isEmpty() then d.releaseAt = d.marks.first()
 end 'removeSender'
 
 // countedAhead is what a mark counts ahead of a sender slowed on a service: its places, less the parked ones, whose messages are
@@ -1272,6 +1274,7 @@ function listSender(mutates d SharedData, entry Count)
 	end 'before'
 	d.senders.push(entry)
 	d.marks.push(mark)
+	if d.senders.count() == 1 or not isTaskSender(entry) then d.releaseAt = d.marks.first()
 end 'listSender'
 
 // markAgain moves the mark of a listed service to what its receiver holds now, in its place on the list.
@@ -1283,13 +1286,41 @@ function markAgain(mutates d SharedData, entry Count)
 		marks.push(mark if e == entry else try d.marks.get(i) otherwise 0)
 	end 'senders'
 	d.marks = marks
+	if (try d.senders.first() otherwise 0) == entry then d.releaseAt = mark
 end 'markAgain'
 
+// slackOf is how many messages are left as a service stops being behind, the runtime's slackLine: half a turn, none for a turn of one.
+function slackOf(turn Count) returns Count
+	return turn / 2
+end 'slackOf'
+
+// listsService is whether a service is among the senders that wait on one.
+function listsService(d SharedData) returns bool
+	for e in d.senders 'senders'
+		if not isTaskSender(e) then return true
+	end 'senders'
+	return false
+end 'listsService'
+
+// taskTaken takes the oldest of a list of tasks off it, and sets when the next goes, as the runtime's taskLeaves: at its mark, and not
+// before the messages sent and queued now, half a turn of them at most, and one more have started.
+function taskTaken(mutates d SharedData, turn Count) returns Count
+	_ = try d.marks.remove(0) otherwise panic("interp: a sender without its mark")
+	let task = try d.senders.remove(0) otherwise panic("interp: a mark without its sender")
+	if d.marks.isEmpty() then return task
+	let queued = unparkedPlaces(d)
+	let ahead = queued if queued < slackOf(turn) else slackOf(turn)
+	let paced = try d.handled + ahead + 1 otherwise panic("interp: a mark past a word")
+	let mark = d.marks.first()
+	d.releaseAt = paced if paced > mark else mark
+	return task
+end 'taskTaken'
+
 // startTaken is a message's start on a service: its place is given back, or for a posted message its count among the posted
-// ones queued, and the count of those started steps, and the senders whose marks that count has passed are taken off the list,
-// oldest first, to be let go, unless the service is listed on another, whose catching up or the service's own mute lets them
-// go.
-function startTaken(mutates d SharedData, posted bool) returns project.CountList
+// ones queued, and the count of those started steps. A start that leaves half a turn or less ends the service's being behind, and the
+// senders that it lets go are taken off the list, as the runtime's startPasses and takeProgress decide; none of either while the service is
+// listed on another, whose catching up or the service's own mute lets them go.
+function startTaken(mutates d SharedData, posted bool, turn Count) returns project.CountList
 	if posted 'posted'
 		d.posted = table.predecessor(d.posted)
 	end 'posted' else 'sent'
@@ -1298,12 +1329,23 @@ function startTaken(mutates d SharedData, posted bool) returns project.CountList
 	d.handled = table.successor(d.handled)
 	var passed = project.CountList.create(0)
 	if d.listedOn != 0 then return passed
+	let left = countedAhead(d)
+	let slack = left <= slackOf(turn)
+	let crossed = slack and (d.behind or left == slackOf(turn))
+	if slack then d.behind = false
+	if d.marks.isEmpty() then return passed
+	if not crossed and d.handled < d.releaseAt then return passed
+	if not listsService(d) 'tasks'
+		if slack or d.marks.first() <= d.handled then passed.push(taskTaken(d, turn: turn))
+		return passed
+	end 'tasks'
 	while not d.marks.isEmpty() 'marks'
 		let mark = d.marks.first()
 		if mark > d.handled then break 'marks'
 		_ = d.marks.remove(0)
 		passed.push(try d.senders.remove(0) otherwise panic("interp: a mark without its sender"))
 	end 'marks'
+	if not d.marks.isEmpty() then d.releaseAt = d.marks.first()
 	return passed
 end 'startTaken'
 
@@ -1361,7 +1403,7 @@ function keepMuted(mutates vm Vm, b Count, svc Count) returns bool throws Halt
 end 'keepMuted'
 
 // countTurn counts a message of a service that has run: with none left the service catches up, and after vm.turnLimit with
-// more queued it is behind.
+// more than half a turn left it is behind.
 function countTurn(mutates vm Vm, svc Count) throws Halt
 	let at = vm.h.oDataAt(svc)
 	if vm.h.sharedAt(at).queueCount() == 0 'drained'
@@ -1372,14 +1414,25 @@ function countTurn(mutates vm Vm, svc Count) throws Halt
 	vm.h.sharedAt(at).turn = table.successor(vm.h.sharedAt(at).turn)
 	if vm.h.sharedAt(at).turn >= vm.turnLimit 'full'
 		vm.h.sharedAt(at).turn = 0
-		vm.h.sharedAt(at).behind = true
+		if countedAhead(vm.h.sharedAt(at)) > slackOf(vm.turnLimit) then vm.h.sharedAt(at).behind = true
 	end 'full'
 end 'countTurn'
 
-// caughtUp is a service that is no longer behind: its senders are unmuted in order.
+// caughtUp is a service whose queue has emptied: it is no longer behind, and its senders go, all of a list that holds a service and the
+// oldest of a list of tasks, whose message lets the next go. A task that finds its strand held sends nothing until it has it, so the next
+// goes too, as the runtime's parkAtSend has it.
 function caughtUp(mutates vm Vm, svc Count) throws Halt
-	vm.h.sharedAt(vm.h.oDataAt(svc)).behind = false
-	try unmuteSenders(vm, svc: svc)
+	let at = vm.h.oDataAt(svc)
+	vm.h.sharedAt(at).behind = false
+	if listsService(vm.h.sharedAt(at)) 'whole'
+		try unmuteSenders(vm, svc: svc)
+		return
+	end 'whole'
+	while not vm.h.sharedAt(at).senders.isEmpty() 'tasks'
+		let t = taskTaken(vm.h.sharedAt(at), turn: vm.turnLimit) / senderTag
+		readyThread(vm, t: t)
+		if holdsTurn(vm, t: t) then return
+	end 'tasks'
 end 'caughtUp'
 
 // unmuteSenders unmutes the senders listed on a service, in order: a muted one's kept behaviour releases its services, a running

@@ -1,0 +1,57 @@
+// A mute lets a turn's worth of senders go and has the last of them carry the rest. Where that one is a coroutine whose strand another member
+// holds, in a blocking call here, it hands the rest on before it waits for the strand: every sender but it then goes on.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+//> every sender but the carrier went on
+
+let behindCarrier = 2 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let svc = newHandService()
+	let hold = heldBy(svc)
+	fills(svc, n: slowingLine)
+	let senders = turnBehaviours + behindCarrier
+	let tally = Tally.make(senders)
+	let greens = alloc(greenOffset(senders))
+	for i in 0 upto turnBehaviours - 1 'ahead'
+		__Raw.storeWord(greens, offset: greenOffset(i), value: startSender(svc, tally: tally))
+	end 'ahead'
+	let task = newWord()
+	let carrier = async sendsOne(svc, tally: tally.word(), task: task)
+	Scheduler.yield()
+	awaitSlowed(__Raw.loadAcquire(task, offset: 0))
+	for i in turnBehaviours upto senders 'rest'
+		__Raw.storeWord(greens, offset: greenOffset(i), value: startSender(svc, tally: tally))
+	end 'rest'
+	muteService(svc)
+	watchUntil(__Raw.codeAddress("onlyCarrierWaits"), argument: svc)
+	clearGateFlag(svc, flag: serviceMuted)
+	hold.ends()
+	if not (await carrier) then panic("the carrier's send was not taken")
+	for i in 0 upto senders 'await'
+		if i != turnBehaviours - 1 then _ = greenAwait(__Raw.loadWord(greens, offset: greenOffset(i)))
+	end 'await'
+	endsByLast(svc)
+	if tally.count() != senders then panic("{tally.count()} messages of {senders} senders came")
+	hold.forget()
+	tally.forget()
+	free(greens)
+	free(task)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	print("every sender but the carrier went on\n")
+	return 0
+end 'main'
+
+// onlyCarrierWaits is whether one place alone is parked.
+function onlyCarrierWaits(svc Count) returns Count
+	return set if (__Raw.loadAcquire(svc, offset: serviceGateOffset) and serviceParked) == serviceParkedUnit else unset
+end 'onlyCarrierWaits'
+
+function greenOffset(index Count) returns Count
+	return try index * wordBytes otherwise panic("a sender past memory")
+end 'greenOffset'
+
+// unsupported-targets: wasm32-wasi

@@ -14,9 +14,9 @@ function manyTasksSource() returns String
 	return ["typealias Pours = Array with Promise with Count", "service Counter has stopPolicy Drain", "\tvar count as Count", "\tstatic function create() returns Self", "\t\treturn Self\{count: 0\}", "\tend 'create'", "\texport function increment(mutates self)", "\t\tself.count = try self.count + 1 otherwise panic(\"more messages than a count holds\")", "\tend 'increment'", "\texport function read() returns Count", "\t\treturn self.count", "\tend 'read'", "end 'Counter'", "function pour(consumes counter Counter.handle, sends Count) returns Count", "\tfor _ in 0 upto sends 'sends'", "\t\ttry counter.increment() otherwise panic(\"a running service takes the send\")", "\tend 'sends'", "\treturn sends", "end 'pour'", "function main() returns ExitCode", "\tlet tasks = try CommandLine.readOptionalIntArgument(1, otherwise: 0) otherwise panic(\"no count of tasks\")", "\tlet sends = try CommandLine.readOptionalIntArgument(2, otherwise: 0) otherwise panic(\"no count of sends\")", "\tlet counter = spawn Counter.create()", "\tvar pours = Pours.create(0)", "\tfor _ in 0 upto tasks 'tasks'", "\t\tpours.push(async pour(counter.handle, sends: sends))", "\tend 'tasks'", "\tfor done in pours.drain() 'wait'", "\t\t_ = await done", "\tend 'wait'", "\tprint(\"\{try await counter.read() otherwise 0\}\")", "\tcounter.stop()", "\treturn 0", "end 'main'", ""].joined(separator: "\n")
 end 'manyTasksSource'
 
-// A service whose queue empties lets go all it slowed at once, and each of those tasks holds a place whose message is not queued
-// until the task runs again. Were those places counted against the next sends, the first task to go on would be slowed at its next
-// send by those behind it, and so would each of them. On one processor the order of the run queue is the order of the sends.
+// The tasks that a service slows go one at a time, each with room for many messages, and a task let go holds a place whose message is
+// not queued until the task runs again. Were they let go all at once, or those places counted against the next sends, the first to go on
+// would be slowed again within a few sends, and so would each after it. On one processor the order of the run queue is the order of the sends.
 test 'few sends of 64 or of 128 tasks to one service are slowed'
 	let executable = harness.debuggeeIn(SlowedSendsCaseDirName, source: manyTasksSource(), extraArguments: ["--target={harness.hostTarget()}"])
 	let caseDir = harness.testScratchDir().join(SlowedSendsCaseDirName)
