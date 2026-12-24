@@ -145,6 +145,12 @@
 
 	let seizeRefusedMessage = ": ptrace refused PTRACE_SEIZE, by which the thread that makes a traced start becomes its child's tracer"
 
+	// The step of a macOS run's anchor that could not be this program's own image (macos_anchor.maxon), whose failure is said in
+	// words of its own in place of the code's.
+	let failureStepImage = 6 as Count
+
+	let imageReplacedMessage = "the program's file was replaced or deleted since it started; start the program again"
+
 	// selfImagePath is the program's own image, which the kernel keeps for the life of the process however its file is renamed or
 	// replaced: a Linux run's reaper is executed from it.
 	let selfImagePath = "/proc/self/exe"
@@ -1246,12 +1252,17 @@
 
 	// subprocessLastErrorMessage is a new byte array of `os error N` for the code of the last failure, after `/proc/self/exe: ` for a
 	// failure of a Linux run's reaper and followed by the limit it names for a directory that Windows refused, or by what a Linux traced
-	// start's tracer was refused, empty when nothing has failed.
+	// start's tracer was refused, the words of imageReplacedMessage alone for a macOS anchor that could not be this program's image,
+	// and empty when nothing has failed.
 	function subprocessLastErrorMessage() returns Count
 		let bytes = bytesNew()
 		let word = subprocessLastErrorCode()
 		let code = failureCodeOf(word)
 		if code == 0 then return bytes
+		if failureStepOf(word) == failureStepImage 'image'
+			appendBytesOf(bytes, address: __Raw.stringBytes(imageReplacedMessage), length: __Raw.stringLength(imageReplacedMessage))
+			return bytes
+		end 'image'
 		if failureStepOf(word) == failureStepReaper 'reaper'
 			appendBytesOf(bytes, address: __Raw.stringBytes(selfImagePath), length: __Raw.stringLength(selfImagePath))
 			appendBytesOf(bytes, address: __Raw.stringBytes(reaperFailureSeparator), length: __Raw.stringLength(reaperFailureSeparator))

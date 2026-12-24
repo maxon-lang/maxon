@@ -4205,7 +4205,9 @@ holds, and is outside the tree).
   ([The terminal](#the-terminal)). An end
   that kills a member waits for the anchors of the member's own runs to exit, so that their trees have ended when the end
   returns. An anchor is the program's own
-  executable started again, a process a run costs: its standard input is a pipe from the program and its output the
+  executable started again, the file the program was started from however it has been renamed since, and never another
+  file: where that file was replaced or deleted since the program started, an attached run fails as `spawnFailed`, with a
+  reason that says to start the program again. An anchor is a process a run costs: its standard input is a pipe from the program and its output the
   null device, and it holds none of a run's pipes. It is ended with its group, and no end answers an anchor, this
   program's or another's (`Process.endDescendants`, the frames of a test's exit gate). Its first argument is reserved as
   the reaper's is on Linux (the control byte 0x01, then `maxon-anchor`), and a program started with it that starts no child,

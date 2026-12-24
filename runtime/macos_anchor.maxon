@@ -1,19 +1,21 @@
 // A macOS anchor: the program's own image, started again with the reserved marker `maxon-anchor` as the leader of a process group of
-// its own, before an attached run's child, which the run then starts into that group (anchorStarted). The group is the run's tree, and
+// its own, before an attached run's child, which the run then starts into that group (anchorStarted). It is started from the
+// image's identity and held until its own is compared with the program's (anchorImageStarted), so that no program that has taken
+// the program's path or name is ever run in its place. The group is the run's tree, and
 // its id, the anchor's own, is held while the anchor lives or is a zombie that this program has not reaped: xnu hands out no id that a
 // live group or session has (forkproc), and a group lives while it has a member, a zombie among them until its parent waits for it; so
 // a signal to the group, or a listing of it, reaches only the tree. An anchor is not a parent: macOS has no subreaper. No end of a run
 // answers an anchor, this program's or another's: it is known by its arguments (anchorOf), as Linux knows a run's reaper.
 //
 // It serves before the scheduler, the hash state or anything main would start exists, on the main thread alone: raw system calls and
-// allocUncounted only. Its standard input is the pipe of the anchors, which only the program writes, its start input the run's start
-// pipe, and its output the null device, so it holds none of a run's pipes. The start pipe ends once the child's spawn has returned, or
-// with the program; from then on the anchor exits once a look at its group finds no member that has not ended but itself. The pipe of
-// the anchors ends when the program does, however it ends: the anchor then ends its group and exits.
+// allocUncounted only. Its standard input is the pipe of the anchors, which only the program writes, its start input an end of the
+// run's start channel, on which it answers once it has set its signal actions, and its output the null device, so it holds none of a
+// run's pipes. The channel ends once the child's spawn has returned, or with the program; from then on the anchor exits once a look at
+// its group finds no member that has not ended but itself. The pipe of the anchors ends when the program does, however it ends: the
+// anchor then ends its group and exits.
 //
 // The anchor of a run whose child has the program's terminal is the terminal's broker as well (macos_terminal.maxon): a third argument
-// says so, in the start pipe's place it has a channel that the program keeps until the child has ended, and its output is the pipe of
-// the program's key notes (keyNoted).
+// says so, the program keeps the channel until the child has ended, and its output is the pipe of the program's key notes (keyNoted).
 
 #if os(macOS)
 	// The anchor's argument vector: the program's path, then the marker, and for a broker of the terminal the word that says so.
@@ -28,7 +30,7 @@
 
 	let noWaitNanos = 0 as Count
 
-	// The anchor's fds: the pipe of the anchors at its standard input, the null device at its outputs, the run's start pipe after them.
+	// The anchor's fds: the pipe of the anchors at its standard input, the null device at its outputs, the run's start channel after them.
 	let anchorInput = 0 as Count
 
 	let anchorStandardOutput = 1 as Count
@@ -75,8 +77,9 @@
 		if brokers 'terminal'
 			watchTerminalSignals(queue)
 			broker = brokerOpened(own, queue: queue)
-			_ = sysWrite(anchorStartInput, data: buffer, length: anchorAnswerBytes)
 		end 'terminal'
+		// The answer that a start which waits for it reads (anchorHeard): the signal actions are set, and a broker has lent the terminal.
+		_ = sysWrite(anchorStartInput, data: buffer, length: anchorAnswerBytes)
 		_ = unblockSignals(everySignal)
 		let events = allocUncounted(entriesBytes(anchorEventSlots, each: macosKeventBytes))
 		var started = false
@@ -103,7 +106,8 @@
 
 	// ignoreSignals has the anchor ignore every signal but those that a fault of its own raises: it is a member of the group, and a signal
 	// that a member sends to the whole of it (`kill 0`), a key of the terminal's or xnu's SIGHUP to a stopped group that the program's end
-	// orphans must not end or stop it before its end of the group. It is spawned with them blocked (groupSpawn), so none comes before.
+	// orphans must not end or stop it before its end of the group. It is spawned with them blocked (groupSpawn), but for the SIGHUP of
+	// one that is started by the program's path, whose start waits for its answer, after this (serveAnchor), so that none comes before.
 	function ignoreSignals()
 		for signal in 1 to macosLastSignal 'signals'
 			if (anchorFaults() and signalSetBit(signal)) == 0 then _ = setAction(signal, handler: signalIgnore, flags: noFlags)
@@ -205,45 +209,163 @@
 	// The group of posix_spawnattr_setpgroup that is the child's own, which it leads.
 	let leadsOwnGroup = 0 as Count
 
-	// anchorStarted starts the anchor of an attached run (groupSpawn), the leader of a group of its own, with the pipe of the anchors for its standard input and the read
-	// end of a start pipe of the run's, and keeps its id, which is the id of the run's group, and its unique id in the run. It stores
-	// the start pipe's write end at an address, which anchorLetGo closes once the child's spawn has returned, and says whether the anchor
-	// started. An anchor that is a broker of the terminal has a channel in the start pipe's place, and has lent the terminal once this
-	// returns. Go has no counterpart: no process of Go's outlives its starter to end what the starter left.
-	function anchorStarted(run Count, brokers bool, startAddress Count) returns bool
+	// How a spawn into a group starts its program: unheld, running; held, suspended at its entry until it is sent SIGCONT, which this
+	// program's end does too, by xnu, to a stopped group that it orphans; endsIfOrphaned, held with SIGHUP unblocked, so that the
+	// hangup which xnu sends such a group first ends it before it has run.
+	enum GroupHold
+		unheld
+		held
+		endsIfOrphaned
+	end 'GroupHold'
+
+	// An image's identity, two words: the device and the inode of its file, which the file keeps however its names change.
+	let identityDeviceOffset = 0 as Count
+
+	let identityInodeOffset = 8 as Count
+
+	let identityBytes = 16 as Count
+
+	// The directory in which macOS names every file by its identity, `/.vol/<device>/<inode>`, on a volume that has file ids.
+	let volumeRoot = "/.vol/"
+
+	let volumeSeparator = 0x2F as Byte
+
+	// imageIdentity stores at an address the identity of the image that the process of an id runs, by the kernel's record of the
+	// first region mapped into it, which is its program's, and says whether it could be read. A file that has been renamed,
+	// replaced or deleted since the process executed it keeps its identity, and a suspended process has its image mapped.
+	function imageIdentity(pid Count, identity Count) returns bool
+		let info = allocUncounted(macosProcRegionPathInfoBytes)
+		let read = intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: macosProcPidRegionPathInfo, arg3: 0, arg4: info, arg5: macosProcRegionPathInfoBytes)) == macosProcRegionPathInfoBytes
+		if read 'read'
+			__Raw.storeWord(identity, offset: identityDeviceOffset, value: __Raw.loadWord32(info, offset: macosRegionDeviceOffset))
+			__Raw.storeWord(identity, offset: identityInodeOffset, value: __Raw.loadWord(info, offset: macosRegionInodeOffset))
+		end 'read'
+		freeUncounted(info)
+		return read
+	end 'imageIdentity'
+
+	// runsImage is whether the process of an id runs the image of an identity; one whose image cannot be read does not.
+	function runsImage(pid Count, identity Count) returns bool
+		let seen = __Raw.frameBuffer(identityBytes)
+		return imageIdentity(pid, identity: seen) and bytesEqual(seen, other: identity, count: identityBytes)
+	end 'runsImage'
+
+	// leadsToImage is whether a zero-terminated path leads to the file of an identity.
+	function leadsToImage(path Count, identity Count) returns bool
+		let stat = newStat()
+		let found = not failed(statCString(path, stat: stat, followLinks: true))
+		let same = found and statDevice(stat) == __Raw.loadWord(identity, offset: identityDeviceOffset) and __Raw.loadWord(stat, offset: statInodeOffset) == __Raw.loadWord(identity, offset: identityInodeOffset)
+		freeUncounted(stat)
+		return same
+	end 'leadsToImage'
+
+	// volumePath is a new zero-terminated path of the file of an identity in volumeRoot.
+	function volumePath(identity Count) returns Count
+		let path = allocUncounted(macosPathBytes)
+		let rootLength = __Raw.stringLength(volumeRoot)
+		copyBytes(__Raw.stringBytes(volumeRoot), target: path, count: rootLength)
+		let deviceEnd = storeNextDecimal(path, offset: rootLength, n: __Raw.loadWord(identity, offset: identityDeviceOffset))
+		let inodeAt = storeNextByte(path, offset: deviceEnd, value: volumeSeparator)
+		_ = storedDecimal(fieldAt(path, offset: inodeAt), value: __Raw.loadWord(identity, offset: identityInodeOffset))
+		return path
+	end 'volumePath'
+
+	// imageName is a new zero-terminated copy of the best name there is of this program's image, its anchor's first argument and the
+	// path the anchor is started from where the system finds no file of the image's identity: the program's path (executableText),
+	// or where that cannot be read, as for a file that was renamed, the path it was loaded from, or where that cannot be either,
+	// the path of its identity.
+	function imageName(byIdentity Count) returns Count
+		var length = 0 as Count
+		let path = executableText(__Raw.addressOf(length))
+		if path != noBox then return path
+		let loaded = loadedPath()
+		if loaded != noBox then return loaded
+		return cStringOfBytes(byIdentity, length: cLength(byIdentity))
+	end 'imageName'
+
+	// anchorImageStarted starts an anchor of this program's image and of no other: it is held at its entry until the kernel's record
+	// of its image is this process's, so that a program that has taken this one's path runs no instruction. It is started by the
+	// image's identity (volumeRoot), and only where the system finds no file of that identity, the file replaced or deleted or on a
+	// volume that has no file ids, by the program's path, the vector's first word. Only what the path leads to may be another program,
+	// so only that one must not be resumed by this program's end (GroupHold); a start by the path stores 1 at byPathAddress. It stores
+	// the anchor's id at an address and gives 0, or the failure of the start. Go has no counterpart: it never executes its own image
+	// again.
+	function anchorImageStarted(identity Count, byIdentity Count, vector Count, input Count, start Count, output Count, pidAddress Count, byPathAddress Count) returns Count
+		var pid = groupSpawn(byIdentity, vector: vector, input: input, start: start, group: leadsOwnGroup, output: output, hold: GroupHold.held)
+		if failed(pid) and errnoOf(pid) == macosEnoent 'unfiled'
+			let path = __Raw.loadWord(vector, offset: 0)
+			pid = groupSpawn(path, vector: vector, input: input, start: start, group: leadsOwnGroup, output: output, hold: GroupHold.endsIfOrphaned)
+			if failed(pid) and not leadsToImage(path, identity: identity) then return imageFailure()
+			__Raw.storeWord(byPathAddress, offset: 0, value: 1)
+		end 'unfiled'
+		if failed(pid) then return setupFailure()
+		if not runsImage(pid, identity: identity) 'other'
+			anchorDiscarded(pid)
+			return imageFailure()
+		end 'other'
+		_ = signalProcess(pid, signal: macosSigcont)
+		__Raw.storeWord(pidAddress, offset: 0, value: pid)
+		return 0
+	end 'anchorImageStarted'
+
+	// anchorDiscarded ends a held anchor, which has run no instruction, and reaps it.
+	function anchorDiscarded(pid Count)
+		_ = signalProcess(pid, signal: macosSigkill)
+		enterBlocking()
+		var waited = waitChild(pid, status: 0, options: noWaitOptions)
+		while interrupted(waited) 'interrupted'
+			waited = waitChild(pid, status: 0, options: noWaitOptions)
+		end 'interrupted'
+		exitBlocking()
+	end 'anchorDiscarded'
+
+	// imageFailure is the failure of a start whose anchor cannot be this program's image.
+	function imageFailure() returns Count
+		return failureWord(failureClassRefused, step: failureStepImage, code: codeGeneralFailure)
+	end 'imageFailure'
+
+	// anchorStarted starts the anchor of an attached run (anchorImageStarted), the leader of a group of its own, with the pipe of the
+	// anchors for its standard input and one end of a start channel of the run's, and keeps its id, which is the id of the run's
+	// group, and its unique id in the run. It stores the channel's other end at an address, which anchorLetGo closes once the child's
+	// spawn has returned, and gives 0, or the failure of the start. An anchor that is a broker of the terminal has lent the terminal
+	// once this returns, and keeps the channel until it is back. One started by the program's path has set its signal actions once
+	// this returns: until then a member of its group that signals the whole of it with SIGHUP would end it (GroupHold), so the run's
+	// child is not started before. Go has no counterpart: no process of Go's outlives its starter to end what the starter left.
+	function anchorStarted(run Count, brokers bool, startAddress Count) returns Count
 		var programEnd = 0 as Count
-		if not anchorPipeReader(__Raw.addressOf(programEnd)) then return false
-		var startReader = 0 as Count
-		var startWriter = 0 as Count
-		var pathLength = 0 as Count
-		let path = executableText(__Raw.addressOf(pathLength))
-		if path == noBox then return false
-		if not pipeMade(__Raw.addressOf(startReader), writerAddress: __Raw.addressOf(startWriter), answered: brokers) 'unpiped'
-			freeUncounted(path)
-			return false
-		end 'unpiped'
-		let vector = anchorVector(viewOf(path, length: pathLength, ascii: false), brokers: brokers)
-		freeUncounted(path)
+		if not anchorPipeReader(__Raw.addressOf(programEnd)) then return setupFailure()
+		var anchorsEnd = 0 as Count
+		var channel = 0 as Count
+		if not pipeMade(__Raw.addressOf(anchorsEnd), writerAddress: __Raw.addressOf(channel), answered: true) then return setupFailure()
+		let identity = __Raw.frameBuffer(identityBytes)
+		if not imageIdentity(osProcessId(), identity: identity) then panic("this program's own image could not be read")
+		let byIdentity = volumePath(identity)
+		let name = imageName(byIdentity)
+		let vector = anchorVector(viewOf(name, length: cLength(name), ascii: false), brokers: brokers)
+		freeUncounted(name)
 		let notes = keyNotesWriter() if brokers else noFd
-		let pid = groupSpawn(vector, input: programEnd, start: startReader, group: leadsOwnGroup, output: notes)
+		var pid = 0 as Count
+		var byPath = 0 as Count
+		let failure = anchorImageStarted(identity, byIdentity: byIdentity, vector: vector, input: programEnd, start: anchorsEnd, output: notes, pidAddress: __Raw.addressOf(pid), byPathAddress: __Raw.addressOf(byPath))
 		freeUncounted(vector)
-		closeFd(startReader)
-		if failed(pid) 'unspawned'
-			closeFd(startWriter)
-			return false
-		end 'unspawned'
+		freeUncounted(byIdentity)
+		closeFd(anchorsEnd)
+		if failure != 0 'unstarted'
+			closeFd(channel)
+			return failure
+		end 'unstarted'
 		var unique = 0 as Count
 		var parent = 0 as Count
 		if not uniqueIdOf(pid, uniqueAddress: __Raw.addressOf(unique), parentAddress: __Raw.addressOf(parent)) then panic("a run's anchor, a child this process has not reaped, could not be read")
 		__Raw.storeWord(run, offset: runAnchorOffset, value: pid)
 		__Raw.storeWord(run, offset: runAnchorUniqueOffset, value: unique)
 		anchorKept(pid, unique: unique)
-		if brokers then anchorHeard(startWriter, anchor: pid)
-		__Raw.storeWord(startAddress, offset: 0, value: startWriter)
-		return true
+		if brokers or byPath != 0 then anchorHeard(channel, anchor: pid)
+		__Raw.storeWord(startAddress, offset: 0, value: channel)
+		return 0
 	end 'anchorStarted'
 
-	// anchorLetGo ends the start pipe of a run's anchor once the child's spawn has returned, after which the anchor exits once its group
+	// anchorLetGo ends the start channel of a run's anchor once the child's spawn has returned, after which the anchor exits once its group
 	// has no live member but itself, and has the event queue reap the anchor once it has ended (noteDetached). Until then the anchor is
 	// an unreaped child of this process, so the group that the child's spawn joined was the anchor's. The channel of a broker is the run's
 	// instead, until the terminal is back (terminalReturned).
@@ -256,11 +378,12 @@
 		noteDetached(wordAt(run, offset: runAnchorOffset))
 	end 'anchorLetGo'
 
-	// groupSpawn starts the program of an argument vector (its first word the path) into a process group, leadsOwnGroup for one of its
-	// own, with an fd for its standard input and one at anchorStartInput, an anchor's start pipe, one for its standard output, or the null
-	// device where that is noFd, the null device for its standard error, every other fd closed, each signal's default action and every
-	// signal blocked, and gives its id, or -errno. Nothing waits for it: the caller does, or has the event queue reap it (anchorLetGo).
-	function groupSpawn(vector Count, input Count, start Count, group Count, output Count = noFd) returns Count
+	// groupSpawn starts the program at a zero-terminated path with an argument vector into a process group, leadsOwnGroup for one of
+	// its own, with an fd for its standard input and one at anchorStartInput, an anchor's start pipe, one for its standard output, or
+	// the null device where that is noFd, the null device for its standard error, every other fd closed, each signal's default action
+	// and every signal blocked but where hold says otherwise, and gives its id, or -errno. Nothing waits for it: the caller does, or
+	// has the event queue reap it (anchorLetGo).
+	function groupSpawn(path Count, vector Count, input Count, start Count, group Count, output Count = noFd, hold GroupHold = GroupHold.unheld) returns Count
 		let null = openNullDevice()
 		if failed(null) then return null
 		let actions = allocUncounted(macosSpawnObjectBytes)
@@ -272,13 +395,19 @@
 			error = firstFailure(error, result: addPlaced(actions, fd: null if output == noFd else output, at: anchorStandardOutput))
 			error = firstFailure(error, result: addPlaced(actions, fd: null, at: anchorStandardError))
 			error = firstFailure(error, result: addPlaced(actions, fd: start, at: anchorStartInput))
-			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setflags", arg1: attributes, arg2: groupSpawnFlags))
-			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setpgroup", arg1: attributes, arg2: group))
+			var flags = groupSpawnFlags
 			var defaults = defaultSignals()
-			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setsigdefault", arg1: attributes, arg2: __Raw.addressOf(defaults)))
 			var blocked = everySignal
+			if hold != GroupHold.unheld then flags = flags or macosSpawnStartSuspended
+			if hold == GroupHold.endsIfOrphaned 'ending'
+				defaults = defaults or signalSetBit(macosSighup)
+				blocked = blocked xor signalSetBit(macosSighup)
+			end 'ending'
+			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setflags", arg1: attributes, arg2: flags))
+			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setpgroup", arg1: attributes, arg2: group))
+			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setsigdefault", arg1: attributes, arg2: __Raw.addressOf(defaults)))
 			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setsigmask", arg1: attributes, arg2: __Raw.addressOf(blocked)))
-			if error == 0 then error = spawnProgram(__Raw.loadWord(vector, offset: 0), actions: actions, attributes: attributes, vector: vector, envp: environment(), pidAddress: __Raw.addressOf(pid))
+			if error == 0 then error = spawnProgram(path, actions: actions, attributes: attributes, vector: vector, envp: environment(), pidAddress: __Raw.addressOf(pid))
 			spawnObjectsDestroy(actions, attributes: attributes)
 		end 'made'
 		freeUncounted(actions)
@@ -324,15 +453,15 @@
 		return made
 	end 'pipeMade'
 
-	// anchorVector is a new block of an anchor's argument vector, the texts after its words.
-	function anchorVector(path String, brokers bool) returns Count
-		let pathLength = __Raw.stringLength(path)
+	// anchorVector is a new block of an anchor's argument vector, the texts after its words, the first a name of the program.
+	function anchorVector(name String, brokers bool) returns Count
+		let nameLength = __Raw.stringLength(name)
 		let markerBytes = __Raw.wrappingAdd(__Raw.stringLength(anchorName), right: 2)
 		let wordLength = __Raw.stringLength(brokerWord)
-		let textBytes = __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.wrappingAdd(pathLength, right: 1), right: markerBytes), right: __Raw.wrappingAdd(wordLength, right: 1))
+		let textBytes = __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.wrappingAdd(nameLength, right: 1), right: markerBytes), right: __Raw.wrappingAdd(wordLength, right: 1))
 		let count = brokerArguments if brokers else anchorArguments
 		var at = 0 as Count
-		let vector = imageBlock(__Raw.wrappingAdd(count, right: 1), textBytes: textBytes, image: path, atAddress: __Raw.addressOf(at))
+		let vector = imageBlock(__Raw.wrappingAdd(count, right: 1), textBytes: textBytes, image: name, atAddress: __Raw.addressOf(at))
 		__Raw.storeWord(vector, offset: wordsBytes(startMarkerIndex), value: at)
 		let wordAddress = storedMarker(at, name: anchorName)
 		_ = storedText(wordAddress, bytes: __Raw.stringBytes(brokerWord), length: wordLength)

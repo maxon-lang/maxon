@@ -1,0 +1,179 @@
+// A macOS run's anchor is this program's own image, started again, or the run fails: never a program that has since taken its file's
+// place or name. This program copies its own executable into a temporary directory and starts the copy, which does runs of the system's
+// `true` when it is told to, one line in for each run and one line out for what the run answered. Each change of the copy's file is made at
+// two moments, before the copy's first run and between two of its runs: the file is renamed, keeps another hard link as its first name is
+// removed, is replaced by another program, or is deleted, and the link the copy was started by is turned to another program. The other
+// program is a script that leaves a file behind it. The copy answers once every process of its run has ended, the anchor among them, so
+// that a script that ran has left its file by then.
+// with: ends
+// with: children
+// deadline-ms: 60000
+// native-only: foreignProgram
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> renamed, before the first run: ran, exit 0; the other program ran: false
+//> renamed, between two runs: ran, exit 0, then ran, exit 0; the other program ran: false
+//> another name left, before the first run: ran, exit 0; the other program ran: false
+//> another name left, between two runs: ran, exit 0, then ran, exit 0; the other program ran: false
+//> replaced, before the first run: spawn failed: the program's file was replaced or deleted since it started; start the program again; the other program ran: false
+//> replaced, between two runs: ran, exit 0, then spawn failed: the program's file was replaced or deleted since it started; start the program again; the other program ran: false
+//> deleted, before the first run: spawn failed: the program's file was replaced or deleted since it started; start the program again; the other program ran: false
+//> deleted, between two runs: ran, exit 0, then spawn failed: the program's file was replaced or deleted since it started; start the program again; the other program ran: false
+//> start link turned, before the first run: ran, exit 0; the other program ran: false
+//> start link turned, between two runs: ran, exit 0, then ran, exit 0; the other program ran: false
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+// The argument of the copy that does the runs.
+let RunnerRole = "runner"
+
+// The line that the runner says before it has done anything, and the line that tells it to do a run.
+let ReadyLine = "ready"
+
+let RunCommand = "run"
+
+enum Change
+	renamed
+	anotherName
+	replaced
+	deleted
+	linkTurned
+end 'Change'
+
+enum Moment
+	beforeFirstRun
+	betweenRuns
+end 'Moment'
+
+// answerOfRun does a run and says how it went.
+function answerOfRun() returns String
+	let none = StringArray.create(0)
+	let path = try FilePath.from("/usr/bin/true") otherwise panic("no path of true")
+	let ran = try MxSubprocess.run(Executable.path(path), arguments: none, deadline: childRunDeadlineMs) otherwise (e) 'failed'
+		return e.displayReason()
+	end 'failed'
+	return "ran, exit {ran.exitCode()}"
+end 'answerOfRun'
+
+// runOnce is answerOfRun, once every process of the run has ended.
+function runOnce() returns String
+	let said = answerOfRun()
+	for pid in childrenListed() 'children'
+		let process = try Process.open(pid) otherwise continue 'children'
+		_ = awaitedEnd(process, name: "a process of the run")
+		process.close()
+	end 'children'
+	return said
+end 'runOnce'
+
+// runner says that it is ready and does a run for each line of its input, until that ends.
+function runner() returns ExitCode
+	var input = Console.stdin()
+	print("{ReadyLine}\n")
+	while true 'commands'
+		let read = try input.readLine() otherwise return 2
+		match read 'read'
+			line(_) then print("{runOnce()}\n")
+			ended then return 0
+		end 'read'
+	end 'commands'
+	return 0
+end 'runner'
+
+function runTool(name String, arguments StringArray)
+	let result = try Subprocess.run(Executable.name(name.clone()), arguments: arguments, deadline: childRunDeadlineMs) otherwise panic("cannot run {name}")
+	if result.exitCode() != 0 then panic("{name} failed: {result.stderr}")
+end 'runTool'
+
+function lineOf(mutates output ChildOutputReader, step String) returns String
+	let said = try output.readLine() otherwise panic("{step}: the runner's output could not be read")
+	return match said 'said'
+		line(text) gives text.trim().clone()
+		ended gives panic("{step}: the runner ended with nothing said")
+	end 'said'
+end 'lineOf'
+
+function ranOnce(mutates child StreamingSubprocess, mutates output ChildOutputReader, step String) returns String
+	try child.writeStdinLine(RunCommand) otherwise panic("{step}: the runner takes no command")
+	return lineOf(output, step: step)
+end 'ranOnce'
+
+// leftAnotherName gives the program a second name and removes its first.
+function leftAnotherName(program FilePath, second FilePath)
+	runTool("ln", arguments: [program.path.clone(), second.path.clone()])
+	try File.delete(program) otherwise panic("cannot remove the copy's first name")
+end 'leftAnotherName'
+
+function changed(change Change, program FilePath, other FilePath, link FilePath, root FilePath)
+	match change 'change'
+		renamed then try File.rename(program, to: root.join("moved")) otherwise panic("cannot rename the copy")
+		anotherName then leftAnotherName(program, second: root.join("second"))
+		replaced then try File.rename(other, to: program) otherwise panic("cannot replace the copy")
+		deleted then try File.delete(program) otherwise panic("cannot delete the copy")
+		linkTurned then runTool("ln", arguments: ["-sfn", other.path.clone(), link.path.clone()])
+	end 'change'
+end 'changed'
+
+// trial starts a copy of this program, makes a change of its file at a moment and says how its runs went.
+function trial(change Change, moment Moment, own FilePath) returns String
+	let root = try Directory.createTemporary("anchor-image-*") otherwise panic("cannot create a directory")
+	let program = root.join("program")
+	let other = root.join("other")
+	let link = root.join("link")
+	let marker = root.join("other-ran")
+	runTool("cp", arguments: [own.path.clone(), program.path.clone()])
+	try File.writeText(other, content: "#!/bin/sh\necho ran > '{marker.path}'\n") otherwise panic("cannot write the other program")
+	runTool("chmod", arguments: ["755", other.path.clone()])
+	runTool("ln", arguments: ["-s", program.path.clone(), link.path.clone()])
+	let start = link.clone() if change == Change.linkTurned else program.clone()
+	var child = try StreamingSubprocess.spawn(Executable.path(start), arguments: [RunnerRole].clone()) otherwise panic("the copy did not start")
+	var output = try child.takeStdout() otherwise panic("the copy has no output")
+	if lineOf(output, step: "the start") != ReadyLine then panic("the copy did not say that it is ready")
+	var first = ""
+	if moment == Moment.betweenRuns then first = "{ranOnce(child, output: output, step: "the first run")}, then "
+	changed(change, program: program, other: other, link: link, root: root)
+	let second = ranOnce(child, output: output, step: "the run after the change")
+	child.closeStdin()
+	_ = try child.wait() otherwise panic("the copy did not end")
+	child.release()
+	let otherRan = File.exists(marker)
+	_ = Directory.removeTree(root)
+	return "{first}{second}; the other program ran: {otherRan}"
+end 'trial'
+
+function changeText(change Change) returns String
+	return match change 'change'
+		renamed gives "renamed"
+		anotherName gives "another name left"
+		replaced gives "replaced"
+		deleted gives "deleted"
+		linkTurned gives "start link turned"
+	end 'change'
+end 'changeText'
+
+function momentText(moment Moment) returns String
+	return match moment 'moment'
+		beforeFirstRun gives "before the first run"
+		betweenRuns gives "between two runs"
+	end 'moment'
+end 'momentText'
+
+typealias Trials = Array with Promise with String
+
+function main() returns ExitCode
+	if (try CommandLine.args().get(1) otherwise "") == RunnerRole then return runner()
+	let own = try Process.executablePath() otherwise return 1
+	var labels = StringArray.create(0)
+	var trials = Trials.create(0)
+	// Each trial has a copy and a directory of its own, so they go on at once.
+	for change in [Change.renamed, Change.anotherName, Change.replaced, Change.deleted, Change.linkTurned] 'changes'
+		for moment in [Moment.beforeFirstRun, Moment.betweenRuns] 'moments'
+			labels.push("{changeText(change)}, {momentText(moment)}")
+			trials.push(async trial(change, moment: moment, own: own.clone()))
+		end 'moments'
+	end 'changes'
+	for label in labels 'said'
+		let running = try trials.remove(0) otherwise panic("a trial of each label is left")
+		print("{label}: {await running}\n")
+	end 'said'
+	return 0
+end 'main'

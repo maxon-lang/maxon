@@ -487,6 +487,10 @@ release's version as its heading when the release is cut.
 - On Linux and macOS a child of a program that was started with SIGTERM, SIGTSTP, SIGTTIN or SIGTTOU ignored, as after a
   shell's `trap '' TERM`, starts with it ignored too, as with SIGINT and SIGHUP, where 0.7.0 gave the child the default action.
   Fix: watch the signal (`InterruptWatch`) while the child starts, which gives the child the default action.
+- On macOS, a program whose file was replaced or deleted since it started can no longer start an attached run: it fails
+  as `spawnFailed`, with a reason that says to start the program again. 0.7.0 ran whatever file the program's path then
+  led to in the program's place, or failed with `os error 31`. A renamed program starts its runs.
+  Fix: start the program again after its file is replaced, as by an upgrade.
 - A program's `extension Process` cannot add a member named `idForName` or `idFromName`, which the library now has (`E3942`
   where the name is used).
   Fix: delete your member and call the library's, or give yours another name.
