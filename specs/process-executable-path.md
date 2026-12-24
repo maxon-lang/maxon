@@ -158,19 +158,12 @@ end 'main'
 ```
 
 <!-- test: process-executable-path.follows-a-rename-and-is-unavailable-once-replaced -->
-<!-- unsupported-targets: wasm32-wasi -->
-The path is asked again after the program changes its own file: a rename of the file, and on Linux and macOS
-also of its directory, a replacement and a delete, a launch link turned to another file, and a file whose name
+<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+The path is asked again after the program changes its own file: a rename of the file and of its directory, a replacement and a delete, a launch link turned to another file, and a file whose name
 ends with ` (deleted)`. Each change is made by a copy of the program, started with the name of the change, which
 prints the last name of the path it then has.
 ```maxon
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
-
-#if os(Windows)
-	let suffix = ".exe"
-#else
-	let suffix = ""
-#endif
 
 // nameNow is the last name of this program's path, checked to name a file.
 function nameNow() returns String
@@ -183,54 +176,48 @@ function changed(change String, argument String) returns ExitCode
 	let own = try Process.executablePath() otherwise return 2
 	let directory = try own.parent() otherwise return 3
 	if change == "rename" 'rename'
-		try File.rename(own, to: directory.join("renamed{suffix}")) otherwise return 4
+		try File.rename(own, to: directory.join("renamed")) otherwise return 4
 		print("rename: {nameNow()}\n")
 		return 0
 	end 'rename'
-	#if os(Windows)
-		return 5
-	#else
-		if change == "replace" 'replace'
-			let other = directory.join("other")
-			try File.writeText(other, content: "#!/bin/sh\n", mode: FilePermission.executable) otherwise return 6
-			try File.rename(other, to: own) otherwise return 7
-			print("replace: {nameNow()}\n")
-		end 'replace' else if change == "delete" 'delete'
-			try File.delete(own) otherwise return 8
-			print("delete: {nameNow()}\n")
-		end 'delete' else if change == "directory" 'directory'
-			let root = try directory.parent() otherwise return 9
-			shell("mv \"$1\" \"$2\"", first: directory.path, second: root.join("moved").path)
-			print("directory: {nameNow()}, under moved: {whereabouts().contains("/moved/")}\n")
-		end 'directory' else if change == "turn" 'turn'
-			shell("rm \"$1\" && ln -s /bin/sh \"$1\"", first: argument, second: "")
-			print("turn: {nameNow()}\n")
-		end 'turn' else 'named'
-			print("{change}: {nameNow()}\n")
-		end 'named'
-		return 0
-	#endif
+	if change == "replace" 'replace'
+		let other = directory.join("other")
+		try File.writeText(other, content: "#!/bin/sh\n", mode: FilePermission.executable) otherwise return 6
+		try File.rename(other, to: own) otherwise return 7
+		print("replace: {nameNow()}\n")
+	end 'replace' else if change == "delete" 'delete'
+		try File.delete(own) otherwise return 8
+		print("delete: {nameNow()}\n")
+	end 'delete' else if change == "directory" 'directory'
+		let root = try directory.parent() otherwise return 9
+		shell("mv \"$1\" \"$2\"", first: directory.path, second: root.join("moved").path)
+		print("directory: {nameNow()}, under moved: {whereabouts().contains("/moved/")}\n")
+	end 'directory' else if change == "turn" 'turn'
+		shell("rm \"$1\" && ln -s /bin/sh \"$1\"", first: argument, second: "")
+		print("turn: {nameNow()}\n")
+	end 'turn' else 'named'
+		print("{change}: {nameNow()}\n")
+	end 'named'
+	return 0
 end 'changed'
 
-#if not os(Windows)
-	function whereabouts() returns String
-		let path = try Process.executablePath() otherwise return ""
-		return path.path.clone()
-	end 'whereabouts'
+function whereabouts() returns String
+	let path = try Process.executablePath() otherwise return ""
+	return path.path.clone()
+end 'whereabouts'
 
-	function shell(script String, first String, second String)
-		let arguments = ["-c", script.clone(), "sh", first.clone(), second.clone()]
-		let result = try MxSubprocess.run(Executable.name("/bin/sh"), arguments: arguments, deadline: childRunDeadlineMs) otherwise panic("the shell did not run")
-		if result.exitCode() != 0 then panic("{script}: {result.stderr}")
-	end 'shell'
-#endif
+function shell(script String, first String, second String)
+	let arguments = ["-c", script.clone(), "sh", first.clone(), second.clone()]
+	let result = try MxSubprocess.run(Executable.name("/bin/sh"), arguments: arguments, deadline: childRunDeadlineMs) otherwise panic("the shell did not run")
+	if result.exitCode() != 0 then panic("{script}: {result.stderr}")
+end 'shell'
 
 function copied(root FilePath, change String, name String) returns FilePath
 	let own = try Process.executablePath() otherwise panic("the running program has a path")
 	let image = try File.readBinary(own) otherwise panic("the running program's image is readable")
 	let directory = root.join(change)
 	try Directory.createAll(directory) otherwise panic("cannot make the directory")
-	let copy = directory.join("{name}{suffix}")
+	let copy = directory.join(name)
 	try File.writeBinary(copy, content: image, mode: FilePermission.executable) otherwise panic("cannot copy the program")
 	return copy
 end 'copied'
@@ -238,12 +225,10 @@ end 'copied'
 function scenario(root FilePath, change String, name String)
 	let copy = copied(root, change: change, name: name)
 	var start = copy.clone()
-	#if not os(Windows)
-		if change == "turn" 'linked'
-			start = root.join("link")
-			shell("ln -s \"$1\" \"$2\"", first: copy.path, second: start.path)
-		end 'linked'
-	#endif
+	if change == "turn" 'linked'
+		start = root.join("link")
+		shell("ln -s \"$1\" \"$2\"", first: copy.path, second: start.path)
+	end 'linked'
 	var configuration = Configuration.create(Executable.path(start.clone()), deadline: childRunDeadlineMs)
 	configuration.arguments = [change.clone(), start.path.clone()]
 	let result = try configuration.run() otherwise (e) 'failed'
@@ -259,13 +244,11 @@ function main() returns ExitCode
 	if arguments.count() > 2 then return changed(arguments.get(1), argument: arguments.get(2))
 	let root = try Directory.createTemporary("own-path-*") otherwise return 2
 	scenario(root, change: "rename", name: "program")
-	#if not os(Windows)
-		scenario(root, change: "replace", name: "program")
-		scenario(root, change: "delete", name: "program")
-		scenario(root, change: "directory", name: "program")
-		scenario(root, change: "turn", name: "program")
-		scenario(root, change: "as it is", name: "program (deleted)")
-	#endif
+	scenario(root, change: "replace", name: "program")
+	scenario(root, change: "delete", name: "program")
+	scenario(root, change: "directory", name: "program")
+	scenario(root, change: "turn", name: "program")
+	scenario(root, change: "as it is", name: "program (deleted)")
 	_ = Directory.removeTree(root)
 	return 0
 end 'main'
@@ -280,6 +263,46 @@ delete: unavailable
 directory: program, under moved: true
 turn: program
 as it is: program (deleted)
+```
+
+<!-- test: process-executable-path.follows-a-rename-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+A copy of the program renames its own file and prints the last name of the path it then has. Windows lets a
+running file be renamed, and neither deleted nor written over.
+```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+// renamed renames this program's own file and gives the last name of the path it then has, checked to name a file.
+function renamed() returns String
+	let own = try Process.executablePath() otherwise return "no path before the rename"
+	let directory = try own.parent() otherwise return "no directory"
+	try File.rename(own, to: directory.join("renamed.exe")) otherwise return "the file was not renamed"
+	let path = try Process.executablePath() otherwise return "unavailable"
+	if not File.exists(path) then return "no file at {path.path}"
+	return path.filename()
+end 'renamed'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'copy'
+		print("{renamed()}\n")
+		return 0
+	end 'copy'
+	let own = try Process.executablePath() otherwise return 1
+	let root = try Directory.createTemporary("own-path-*") otherwise return 2
+	let copy = root.join("program.exe")
+	let image = try File.readBinary(own) otherwise return 3
+	try File.writeBinary(copy, content: image, mode: FilePermission.executable) otherwise return 4
+	let result = try MxSubprocess.run(Executable.path(copy), arguments: ["rename"], deadline: childRunDeadlineMs) otherwise return 5
+	print(result.stdout)
+	_ = Directory.removeTree(root)
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+renamed.exe
 ```
 
 <!-- test: process-executable-path.builtin-answers-a-non-empty-buffer -->

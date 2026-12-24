@@ -2450,8 +2450,9 @@ an extensionless file by name: `CreateProcessW` appends `.exe` to a name that ha
 search tries only the `PATHEXT` extensions. Tools such as `npm`, `npx` and `yarn` install an extensionless
 POSIX shell script beside their `.cmd`, and that script is no Windows executable — a spawn of it fails with
 `ERROR_BAD_EXE_FORMAT` (193). So the bare name here reaches the `.cmd` beside the script, which exits 7. A
-name that already carries an extension is tried exactly as given, so naming the `.cmd` reaches it too, and
-naming a `.bat` that is not there finds nothing, though the same name with `.cmd` added sits beside it.
+name that carries an extension is tried as given, so naming the `.cmd` reaches it too, and then with each
+extension of `PATHEXT` as Go's `findExecutable` tries it, so naming a `.bat` that is not there reaches the
+file that has `.cmd` after that name, which exits 9.
 
 The pair sits in a directory of its own at the head of a child's `PATH`, and the child resolves both names.
 A `PATH` directory is searched on every Windows host, where the working directory is not: a host that
@@ -2505,7 +2506,7 @@ end 'main'
 ```
 ```stdout
 bare name: exit 7, name with its extension: exit 7
-name with another extension: executable not found: maxon-spec-pathext-shim.bat
+name with another extension: exit 9
 ```
 ```exitcode
 0
