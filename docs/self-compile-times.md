@@ -1491,6 +1491,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 10:44:27 | c01f477e | The test of a test that waits for its child holds the child's id to be another than its own | 423292 | 8249 | 8290 | 8183 | 19869476 | 1627.0 | 1717.1 | eric-pc x64-windows | C2 +11.3% since 3148dadd, Cached +32.7% since cf5def37, Lint +13.1% since f6d02133 | 5664 | 95819 | 0.9 | 1.4 | 0.8 | 20451 | — | 199851976983 (index 94.280709, 98aa0314) |
 | 2026-12-24 10:48:43 | ead7dea8 | Publishing a seed deploys nothing and starts no workflow | 423292 | 8299 | 8589 | 8253 | 19869476 | 1642.5 | 1735.6 | eric-pc x64-windows | C2 +12.2% since 3148dadd, Cached +32.9% since cf5def37, Lint +13.4% since f6d02133 | 5674 | 95819 | 2.1 | 1.0 | 1.4 | 20508 | — | 199873429241 (index 94.314960, c01f477e) |
 | 2026-12-24 10:55:15 | 1e26ed9b | The compiler spells its process id in a name through Process.idForName | 423285 | 8167 | 8162 | 8097 | 19869476 | 1628.4 | 1716.4 | eric-pc x64-windows | C2 +10.1% since 3148dadd, Cached +32.8% since cf5def37, Lint +13.5% since f6d02133 | 5671 | 95819 | 0.1 | 1.2 | 0.2 | 20523 | — | 199817909624 (index 94.312959, ead7dea8) |
+| 2026-12-24 11:01:08 | 2fb6bc5b | A wait's deadline is answered at the deadline, whoever holds the child's status | 423285 | 8246 | 8118 | 8205 | 19869476 | 1627.6 | 1715.1 | eric-pc x64-windows | C2 +11.6% since 3148dadd, Cached +32.9% since cf5def37, Lint +13.5% since f6d02133 | 5675 | 95868 | 1.4 | 0.9 | 0.9 | 20533 | — | 199840299740 (index 94.343286, 1e26ed9b) |
 
 ## Accepted rises
 
@@ -2141,6 +2142,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 10:44:27 | c01f477e | eric-pc x64-windows | 6 | 76934513 | 11060.1 | 14015 | 1094.0 | 1.999 | 2.44 | 1.92 | — | 53549021 | 2.000 |
 | 2026-12-24 10:48:43 | ead7dea8 | eric-pc x64-windows | 6 | 76934513 | 11060.1 | 13171 | 1096.8 | 1.999 | 2.13 | 1.82 | — | 53549021 | 2.000 |
 | 2026-12-24 10:55:15 | 1e26ed9b | eric-pc x64-windows | 6 | 76934513 | 11060.1 | 13625 | 1096.3 | 1.999 | 2.11 | 1.83 | — | 53549021 | 2.000 |
+| 2026-12-24 11:01:08 | 2fb6bc5b | eric-pc x64-windows | 6 | 76935378 | 11060.2 | 13468 | 1099.3 | 1.999 | 2.17 | 1.82 | — | 53549024 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
