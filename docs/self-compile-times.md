@@ -1545,6 +1545,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 20:28:07 | a053b97b | A green thread waits for a Mach task's exception on the event queue, and takes nothing | 429211 | 8352 | 8309 | 8363 | 20260708 | 1662.3 | 1760.6 | eric-pc x64-windows | C2 +12.1% since 3148dadd, Cached +35.3% since cf5def37, Lint +13.2% since f6d02133 | 5861 | 97542 | 2.0 | 1.1 | 0.9 | 20773 | — | 203670122406 (index 93.930777, per 1000 lines) |
 | 2026-12-24 20:28:57 | 7ab3b9b3 | What the review of the file, environment and directory semantics found is fixed | 429391 | 8331 | 8451 | 8506 | 20267748 | 1651.4 | 1743.9 | eric-pc x64-windows | C2 +13.9% since 3148dadd, Cached +34.8% since cf5def37, Lint +13.6% since f6d02133 | 5841 | 97588 | 2.2 | 1.1 | 1.1 | 20866 | — | 204035177625 (index 93.931417, a053b97b) |
 | 2026-12-24 20:39:45 | 4a1175b1 | A built-in's declared result is held to what its runtime function declares, and a long number is read in linear time | 429423 | 8285 | 8327 | 8466 | 20267556 | 1663.1 | 1761.9 | eric-pc x64-windows | C2 +13.4% since 3148dadd, Cached +34.5% since cf5def37, Lint +13.1% since f6d02133 | 5829 | 97657 | 2.1 | 3.0 | 0.5 | 20766 | — | 203618642150 (index 93.721695, per 1000 lines) |
+| 2026-12-24 20:40:03 | 34404098 | A push's slow arm is laid out last, and a register follows the copy that runs most | 429517 | 8315 | 8505 | 8449 | 20159076 | 1652.2 | 1742.4 | eric-pc x64-windows | C2 +13.1% since 3148dadd, Cached +35.4% since cf5def37, Lint +13.5% since f6d02133 | 5870 | 97657 | 0.9 | 1.0 | 1.1 | 20855 | — | 204133028352 (index 93.947942, 4a1175b1) |
 
 ## Accepted rises
 
@@ -2249,6 +2250,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 20:28:07 | a053b97b | eric-pc x64-windows | 6 | 77641308 | 11113.9 | 13843 | 1087.4 | 1.999 | 1.86 | 1.78 | — | 54053833 | 2.000 |
 | 2026-12-24 20:28:57 | 7ab3b9b3 | eric-pc x64-windows | 6 | 77641356 | 11113.9 | 13578 | 1098.3 | 1.999 | 1.97 | 1.79 | — | 54053841 | 2.000 |
 | 2026-12-24 20:39:45 | 4a1175b1 | eric-pc x64-windows | 6 | 77645571 | 11115.0 | 13671 | 1102.3 | 1.999 | 1.77 | 1.75 | — | 54054005 | 2.000 |
+| 2026-12-24 20:40:03 | 34404098 | eric-pc x64-windows | 6 | 77652722 | 11122.2 | 13390 | 1094.6 | 1.999 | 2.24 | 1.84 | — | 54054005 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
