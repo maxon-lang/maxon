@@ -5,8 +5,8 @@
 #
 # ⭐⭐ **IT WRITES FILES AND STOPS. IT DOES NOT COMMIT, AND IT DOES NOT PUSH.** This runs while a
 # `release/X.Y.Z` branch is being prepared, so its output is committed with everything else that
-# branch carries and reaches the site when the tag is published — `website.yml` deploys on
-# `release: published`, building from the tag. There is nothing here to get out of step with the
+# branch carries and reaches the site when the tag is published — `release.yml` starts `website.yml`
+# at the tag, which builds from it and deploys. There is nothing here to get out of step with the
 # release, because it is part of it.
 #
 # ⭐ **THE CHANGES COME FROM `RELEASE_NOTES.md`.** The post and the site's release notes page are two renderings

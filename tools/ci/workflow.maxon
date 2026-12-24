@@ -23,6 +23,10 @@ let eventsSection = "on"
 
 let jobIndent = "  "
 
+let filterIndent = "    "
+
+let pushTrigger = "push"
+
 let listKey = "    workflows:"
 
 let nameKey = "    name:"
@@ -107,6 +111,8 @@ type Workflow
 	var lines as StringArray
 	var name as Option with String
 	var triggers as StringArray
+	// pushFilters are the lines of `on: push:`, a key two indents in, less their indent.
+	var pushFilters as StringArray
 	var jobs as WorkflowJobs
 	// rerunList is the names that `on: workflow_run: workflows:` lists.
 	var rerunList as StringArray
@@ -118,7 +124,7 @@ type Workflow
 
 	static function read(root String, path String) returns Workflow throws WorkflowError
 		let lines = try fileLines(root, path: path)
-		var workflow = Workflow{lines: lines, name: Option.none, triggers: StringArray.create(0), jobs: WorkflowJobs.create(0), rerunList: StringArray.create(0), actionUses: ActionUses.create(0), uploads: UploadSteps.create(0), problems: StringArray.create(0), caps: StringArray.create(0)}
+		var workflow = Workflow{lines: lines, name: Option.none, triggers: StringArray.create(0), pushFilters: StringArray.create(0), jobs: WorkflowJobs.create(0), rerunList: StringArray.create(0), actionUses: ActionUses.create(0), uploads: UploadSteps.create(0), problems: StringArray.create(0), caps: StringArray.create(0)}
 		workflow.scan()
 		return workflow
 	end 'read'
@@ -137,10 +143,7 @@ type Workflow
 				continue 'lines'
 			end 'top'
 			if section == eventsSection 'events'
-				match eventOf(line) 'event'
-					some(event) then triggers.push(event.clone())
-					none then break
-				end 'event'
+				self.readEventLine(line)
 				if line.startsWith(listKey) 'list'
 					match flowList(line) 'flow'
 						some(listed) then rerunList.append(wordsOf(listed))
@@ -186,6 +189,24 @@ type Workflow
 		end 'named'
 		if section == eventsSection and not isBareKey(line, key: "{eventsSection}:") then problems.push("on: is not a block of events")
 	end 'readTopKey'
+
+	// readEventLine reads a line of `on:`. One at the events' indent that is no event it can read is a problem, since GitHub reads
+	// spellings that this does not (a quoted key).
+	function readEventLine(mutates self, line String)
+		let written = withoutTrailingBlanks(withoutComment(afterBlanks(line, start: 0)))
+		if written.isEmpty() or written.startsWith("#") then return
+		let indent = leadingBlanks(line)
+		if indent == jobIndent.byteLength() 'event'
+			match eventOf(line) 'read'
+				some(event) then triggers.push(event.clone())
+				none then problems.push("the line `{written}` under on: is no event as every workflow writes one (`push:`)")
+			end 'read'
+			return
+		end 'event'
+		if indent != filterIndent.byteLength() then return
+		let open = try triggers.last() otherwise return
+		if open == pushTrigger then pushFilters.push(written)
+	end 'readEventLine'
 
 	// readJobLine reads a line of the job that is open, the last one.
 	function readJobLine(mutates self, line String)

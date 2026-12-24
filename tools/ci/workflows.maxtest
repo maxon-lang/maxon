@@ -27,10 +27,12 @@ function removeRoot(root FilePath)
 	_ = Directory.removeTree(root)
 end 'removeRoot'
 
-// writeRepository writes the workflow `refused`, whose jobs before `verdict` are the lines and are named by needs, with the job
-// `verdict` that they make it need and the workflow that re-runs it.
-function writeRepository(root FilePath, jobs StringArray, needs StringArray)
-	var lines = ["name: refused", "", "on:", "  push:", "", "jobs:"]
+// writeRepository writes the workflow `refused`, whose jobs before `verdict` are the lines and are named by needs, with the events
+// that start it, the job `verdict` that they make it need and the workflow that re-runs it.
+function writeRepository(root FilePath, jobs StringArray, needs StringArray, events StringArray = ["  push:", "    branches: [main]"])
+	var lines = ["name: refused", "", "on:"]
+	lines.append(events.clone())
+	lines.append(["", "jobs:"])
 	lines.append(jobs.clone())
 	let pinned = verdictJobLines(needs, runner: "ubuntu-latest", pin: VerdictPin.of(Option.some("refused")))
 	for line in pinned 'pinned'
@@ -84,6 +86,34 @@ end 'a cap with no line that gives it is refused'
 test 'a script that git has as no executable is refused'
 	try expectWorkflowRefused(["  build:", "    runs-on: ubuntu-latest", "    steps:", "      - run: ./{testScript}"], needs: ["build"], refusal: "runs ./{testScript}, which is not an executable file in git (mode 100644)")
 end 'a script that git has as no executable is refused'
+
+function expectEventsRefused(events StringArray, refusal String) throws TestFailure
+	let root = temporaryRoot()
+	writeRepository(root, jobs: ["  build:", "    runs-on: ubuntu-latest"], needs: ["build"], events: events)
+	try expectRun(root, status: 1, naming: refusal)
+	removeRoot(root)
+end 'expectEventsRefused'
+
+test 'a workflow that the publication of a seed starts is refused'
+	try expectEventsRefused(["  release:", "    types: [released]", "  workflow_dispatch:"], refusal: "refused.yml starts on: release, which the publication of a seed starts too")
+	try expectEventsRefused(["  create:"], refusal: "refused.yml starts on: create, which the publication of a seed starts too")
+	try expectEventsRefused(["  push:"], refusal: "refused.yml starts at every push, a seed's tag among them")
+	try expectEventsRefused(["  push:", "    paths: ['docs/**']", "  pull_request:", "    branches: [main]"], refusal: "refused.yml starts at every push, a seed's tag among them")
+	try expectEventsRefused(["  push:", "    branches: [main]", "    tags: ['*']"], refusal: "starts at a push by the filter `tags: ['*']`, which a seed's tag may pass")
+end 'a workflow that the publication of a seed starts is refused'
+
+test 'a workflow that a version\'s tag starts is accepted'
+	let root = temporaryRoot()
+	writeRepository(root, jobs: ["  build:", "    runs-on: ubuntu-latest"], needs: ["build"], events: ["  # A version.", "  push:", "    tags: ['v*'] # and no seed"])
+	let findings = workflowsFindings(root.path, args: [workflowDirectory.clone()])
+	Expect.equal(findings.complaints.joined(separator: "\n"), expected: "")
+	removeRoot(root)
+end 'a workflow that a version\'s tag starts is accepted'
+
+test 'an event that the check cannot read is refused'
+	try expectEventsRefused(["  workflow_dispatch:", "  \"release\":"], refusal: "the line `\"release\":` under on: is no event as every workflow writes one")
+	try expectEventsRefused(["  workflow_dispatch:", "  release :"], refusal: "the line `release :` under on: is no event as every workflow writes one")
+end 'an event that the check cannot read is refused'
 
 test 'a failure of git is a failure of the check'
 	let root = temporaryRoot()

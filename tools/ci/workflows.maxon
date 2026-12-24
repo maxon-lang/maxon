@@ -1,7 +1,8 @@
 // `workflows [<dir>|--fresh-clone]`: the rule of docs/COMPILER.md, "Continuous integration", over every workflow of a directory.
 // Each workflow with runs of its own is in the list of the one workflow_run workflow and ends in the job `verdict`, the same
 // lines everywhere; each lane of a run maps to one job, whose limit the verdict weighs it against; every action is pinned at one
-// version; and a script run by its path (`./<path>.sh`) is executable in git, since a runner refuses it otherwise. A workflow
+// version; no workflow starts at the publication of a seed, which pushes a tag and is a release; and a script run by its path
+// (`./<path>.sh`) is executable in git, since a runner refuses it otherwise. A workflow
 // that only another calls (workflow_call) is in no list and has no job `verdict`. With no operand, the repository's own actions,
 // ci.yml's lanes and, as with --fresh-clone alone, its job `fresh-clone` are held too.
 
@@ -26,6 +27,18 @@ let nearLimitWorkflow = "nightly-fuzz"
 let rerunTrigger = "workflow_run"
 
 let calledTrigger = "workflow_call"
+
+// The events that the publication of a seed is, besides the push of its tag.
+function seedTriggers() returns StringArray
+	return ["release", "create"]
+end 'seedTriggers'
+
+let branchesFilter = "branches:"
+
+let tagsFilter = "tags"
+
+// The one filter of tags that a push may have: a version's, which no seed's tag matches.
+let versionTagsFilter = "tags: ['v*']"
 
 let verdictJobMinutes = 5
 
@@ -292,6 +305,24 @@ function checkLanes(root String, path String, mutates findings Findings)
 	end 'lanes'
 end 'checkLanes'
 
+// checkSeedStarts refuses the events that the publication of a seed starts: the release itself, and the push of its tag, from
+// which only a filter of branches or of other tags keeps a workflow (a filter of paths is not read for a tag).
+function checkSeedStarts(workflow Workflow, path String, mutates findings Findings)
+	for event in seedTriggers() 'events'
+		if workflow.triggers.contains(event) then findings.fail("{path} starts on: {event}, which the publication of a seed starts too: take the event out, and name a workflow that follows a version in ReleaseDownstreamWorkflows of tools/scripts/lib/release-checks.sh, which release.yml starts at the version's tag")
+	end 'events'
+	if not workflow.triggers.contains(pushTrigger) then return
+	var filtered = false
+	for filter in workflow.pushFilters 'filters'
+		if filter == versionTagsFilter or filter.startsWith(branchesFilter) 'narrow'
+			filtered = true
+			continue 'filters'
+		end 'narrow'
+		if filter.startsWith(tagsFilter) then findings.fail("{path} starts at a push by the filter `{filter}`, which a seed's tag may pass: the one filter of tags is `{versionTagsFilter}`")
+	end 'filters'
+	if not filtered then findings.fail("{path} starts at every push, a seed's tag among them: give its push: a filter `{branchesFilter}` or `{versionTagsFilter}`")
+end 'checkSeedStarts'
+
 function checkWorkflow(root String, path String, runner String, mutates gathered Gathered, mutates findings Findings) throws CheckHalt
 	let workflow = try readWorkflow(root, path: path)
 	for problem in workflow.problems 'problems'
@@ -299,6 +330,7 @@ function checkWorkflow(root String, path String, runner String, mutates gathered
 	end 'problems'
 	if not workflow.name.isSome() then findings.fail("{path} has no name: at its top level")
 	if workflow.triggers.count() == 0 then findings.fail("{path} has no event under on:")
+	checkSeedStarts(workflow, path: path, findings: findings)
 	let jobs = workflow.jobIds()
 	if jobs.count() == 0 then findings.fail("{path} has no job under jobs:")
 	for use in workflow.actionUses 'uses'

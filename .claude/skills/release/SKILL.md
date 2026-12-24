@@ -132,8 +132,8 @@ git push origin release/X.Y.Z vX.Y.Z
 
 `release.yml` checks CI is green for the tag's commit, builds four targets natively and publishes, then starts the Homebrew,
 Docker, VS Code extension, maxon.dev and install-script workflows at the tag — so the download links
-go live only once the downloads exist. Check all five actually ran: a release created with `GITHUB_TOKEN`
-fires no `release: published`. `install-script` green is what says both one-line installers can
+go live only once the downloads exist. Check all five actually ran: nothing but that job starts them for a release.
+`install-script` green is what says both one-line installers can
 install the new release.
 
 **Report what actually happened**, per job, and read the deploy step's log rather than its exit code:

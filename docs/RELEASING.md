@@ -60,6 +60,9 @@ publish in one command, the same four steps with the same arguments, each needin
 4. `tools/scripts/publish-seed.sh` pushes the tag `seed-<date>-<first 12 of HEAD>`, creates the pre-release, uploads the archives
    and writes `tools/scripts/seed-tag`, which the caller commits.
 
+Publishing a seed deploys nothing and starts no workflow: none starts at the event `release`, which a pre-release is too, or at
+the push of a seed's tag, and `bin/ci workflows` refuses one that does (`docs/COMPILER.md`, "Continuous integration").
+
 CI proves each platform's new seed: every gate whose parts include `main` holds the host's seed to reproducing itself.
 Old seeds stay published, because every `seed-*` release is pinned by some commit, and bisecting and a benchmark's control
 arm build from them.
@@ -168,8 +171,9 @@ is a floor, not a template to fight.
 ⭐ **The generated notes link to maxon.dev rather than copying it**: the release's announcement post,
 the release notes page, and the installation page, then the asset list and a line about `SHA256SUMS`. The
 release notes and the install instructions each live in one place, and notes published once cannot follow
-the installation page as it changes. `website.yml` deploys right after the release, so the links go
-live within minutes.
+the installation page as it changes. `release.yml` starts `website.yml` right after the release, so the links go
+live within minutes. **A release published from a machine starts none of the workflows that follow a release**: run
+`gh workflow run <name>.yml --ref vX.Y.Z` for each name of `ReleaseDownstreamWorkflows` in `tools/scripts/lib/release-checks.sh`.
 
 ---
 
@@ -434,7 +438,7 @@ runs in the GitHub environment `extension-publish`, passes `VSCE_PAT` to `vsce p
 `GITHUB_TOKEN` covers the release itself and nothing else; it cannot write to another repository,
 which is why the tap needs its own.
 
-`GITHUB_TOKEN` creates the seed's tags and release, so a seed release starts none of the `release: published` workflows. `gate land` pushes with the pusher's own credentials.
+`gate land`, `tools/seed.ps1` and `tools/seed.sh` push and publish with the credentials of whoever runs them.
 
 ---
 
@@ -524,8 +528,8 @@ builds the site from there. A fix committed after the tag is a fix nothing ships
 proof), and publishes. The `publish` job
 then starts the workflows that update Homebrew, the Docker image, the VS Code extension, maxon.dev
 and the install-script check, at the tag — so the download links go live only once the downloads exist.
-⚠ It has to start them itself: a release created with `GITHUB_TOKEN` fires no `release: published`,
-and on v0.1.1 none of them ran.
+⚠ It has to start them itself: no workflow starts at the publication of a release, since the publication
+of a seed is one too.
 
 ⚠ **It does not delete `release/X.Y.Z`.** Nothing has succeeded yet: the five workflows are only just
 starting and nothing has verified what shipped, and a release that fails is retried on that branch
@@ -621,8 +625,7 @@ both installers resolve), the announcement post and release notes page answer 20
 those at run time, so a stale one breaks upgrading from every shipped compiler — the website run's
 `deploy` job did not skip and its step logged `Deployment complete`, and every downstream workflow
 ran — the list `tools/scripts/lib/release-checks.sh` holds, which `release.yml`'s `publish` job also reads
-to start them. A MISSING downstream run is a failure, not an absence: a release created with
-`GITHUB_TOKEN` fires no `release: published`, so `publish` has to start them itself.
+to start them. A MISSING downstream run is a failure, not an absence: nothing but `publish` starts them for a release.
 
 When the extension gate at the tag (`extension-release-gate.sh --at=vX.Y.Z`) answers `publish`, it also asks the
 Marketplace's gallery API and Open VSX's REST API which version of `maxon-lang.maxon-lsp-client` each serves, and

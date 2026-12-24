@@ -375,9 +375,8 @@ else
 	fi
 fi
 
-# ⛔ **A MISSING RUN IS A FAILURE HERE, NOT AN ABSENCE.** A release created with `GITHUB_TOKEN` fires no
-# `release: published` event, so nothing downstream starts by itself — `publish` dispatches every one
-# of them at the tag. Nothing having run means that step did not do its job, and Homebrew, the image,
+# ⛔ **A MISSING RUN IS A FAILURE HERE, NOT AN ABSENCE.** The publication of a release starts no
+# workflow, so nothing downstream starts by itself — `publish` dispatches every one of them at the tag. Nothing having run means that step did not do its job, and Homebrew, the image,
 # the extension, the site and the install-script lint are all still describing the previous release.
 for workflow in $ReleaseDownstreamWorkflows; do
 	label="workflow-$workflow"

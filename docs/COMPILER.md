@@ -318,7 +318,9 @@ restores the margin does.
 `bin/ci workflows`, in the job `scripts` and as the gate's step `CI workflows`, holds every workflow to this. It reads them with
 the reader the job `verdict` weighs the lanes by (`tools/ci/workflow.maxon`), and fails when a workflow lacks the job
 `verdict` or has another shape of it, when one is missing from `ci-rerun.yml`'s list, when a second `workflow_run` workflow
-appears, when an action is pinned at two versions (every workflow pins `actions/checkout@v5`, `actions/upload-artifact@v6` and
+appears, when the publication of a seed would start a workflow (the event `release` or `create`, or a `push:` with neither `branches:` nor
+`tags: ['v*']`, which the push of the seed's tag starts; `release.yml` starts what follows a version, at its tag), when a line under
+`on:` is no event the reader knows, when an action is pinned at two versions (every workflow pins `actions/checkout@v5`, `actions/upload-artifact@v6` and
 `actions/download-artifact@v7`, the Node 24 releases), when an `upload-artifact` step does not overwrite, as a re-run of its job
 meets the artifact its first attempt kept, when a script that a workflow or an action runs by its path (`./<path>.sh`) is not
 executable in git, and when a lane of a run could not be mapped to its one job: a job whose `name:` is an expression, or whose

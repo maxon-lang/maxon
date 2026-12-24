@@ -13,8 +13,9 @@ project layout; this doc covers running and evolving the site.
   built, tested and uploaded. ⭐ **The site describes the released compiler**, so it ships when the
   compiler does: its download links carry the version and its docs teach one build's syntax, and
   deploying `main` continuously would publish instructions for something nobody can download yet.
-- **Between releases, nothing deploys automatically.** Run the workflow by hand
-  (`workflow_dispatch`) for an essay or a typo you don't want to sit on.
+- **Between releases, nothing deploys automatically**, the publication of a compiler seed (`seed-*`)
+  included. Run the workflow by hand (`workflow_dispatch`) for an essay or a typo you don't want to
+  sit on.
 - **Every change here is still built on push and on pull requests**, without deploying —
   `starlight-links-validator` fails the build on a dead internal link, so a broken site is a red
   pull request rather than a broken deploy.
