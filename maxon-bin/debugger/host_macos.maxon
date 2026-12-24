@@ -335,13 +335,14 @@
 
 		// wait gives the program's next stop or its end: an exception taken behind an earlier stop, the pause a break-in asked for,
 		// or, once every exception reported is answered and the task resumed, what the program does next.
-		function wait(mutates self, budgetMs Count) returns HostEvent
+		function wait(mutates self, mutates line ClientLine, ask HostWait) returns HostEvent
 			if not sawLoader 'loader'
 				sawLoader = true
 				return HostEvent.loader(entryThread, address: entry)
 			end 'loader'
 			if pausing 'paused'
 				pausing = false
+				child.waits.counts.add(true)
 				self.learnThreads()
 				return HostEvent.paused
 			end 'paused'
@@ -351,16 +352,57 @@
 				_ = task.resume()
 				suspended = false
 			end 'resume'
-			let started = Clock.nowMs()
-			while true 'slices'
-				let raised = task.receive(eventSliceMs as DebuggeeWaitMs)
-				if raised.isSome() then return self.stopped(raised.unwrap())
-				let quiet = child.quietSlice(true, started: started, budgetMs: budgetMs)
-				if quiet.isSome() then return quiet.unwrap()
-				if closed then sleep(eventSliceMs as Milliseconds)
-			end 'slices'
-			panic("debugger: the sliced wait ended")
+			let event = self.looked() if ask.isLook() else self.awaited(line, ask: ask)
+			child.waits.giveUp(WakeSource.deadline)
+			return event
 		end 'wait'
+
+		// looked is what the program has done by now.
+		function looked(mutates self) returns HostEvent
+			if not closed 'open'
+				child.waits.giveUp(WakeSource.event)
+				let raised = task.receive(0)
+				if raised.isSome() 'raised'
+					child.waits.counts.add(true)
+					return self.stopped(raised.unwrap())
+				end 'raised'
+			end 'open'
+			return child.exitedBy()
+		end 'looked'
+
+		// awaited parks the wait for the task's next exception, which the kernel's event queue tells of and nothing but this host's own
+		// thread receives, so that none is taken from the drain of a stop.
+		function awaited(mutates self, mutates line ClientLine, ask HostWait) returns HostEvent
+			let started = Clock.nowMs()
+			while not child.isWoken(line, ask: ask) 'sources'
+				if not closed then self.parkExceptions()
+				child.parkExit()
+				let came = child.next(line, ask: ask, started: started, capped: true)
+				if came.contains(WakeSource.event) 'raised'
+					let raised = task.receive(0)
+					child.waits.counts.add(raised.isSome())
+					if raised.isSome() then return self.stopped(raised.unwrap())
+				end 'raised'
+				let settled = child.settled(came, line: line, ask: ask)
+				if settled.isSome() then return settled.unwrap()
+			end 'sources'
+			return HostEvent.woken
+		end 'awaited'
+
+		function parkExceptions(mutates self)
+			if child.waits.isParked(WakeSource.event) then return
+			#if bootstrap(true)
+				child.waits.park(WakeSource.event, arrival: async lookedAgain(WakeSource.event))
+			#else
+				let arrival = task.exceptionArrival()
+				child.waits.park(WakeSource.event, arrival: async exceptionRaised(arrival))
+			#endif
+		end 'parkExceptions'
+
+		// waitCounts counts the exceptions waited for and the pauses, whose stop is the host's own suspension of the task.
+		function waitCounts() returns WaitCounts
+			return child.waits.counts.clone()
+		end 'waitCounts'
 
 		// stopped stops the whole program at an exception: the task is suspended, and the exceptions other threads raised before it
 		// stopped are taken behind it, so that each is answered only once the engine has seen it.
@@ -371,6 +413,7 @@
 
 		// suspendedWithRaised suspends the task and takes the exceptions its threads raised before it stopped into queued.
 		function suspendedWithRaised(mutates self)
+			child.waits.giveUp(WakeSource.event)
 			_ = task.suspend()
 			suspended = true
 			while true 'drain'
@@ -513,6 +556,7 @@
 		function detach(mutates self) returns bool
 			if queued.count() > 0 then panic("debugger: a detach with an exception the engine has not seen")
 			self.answerReported(false)
+			child.waits.giveUp(WakeSource.event)
 			task.releaseExceptions()
 			self.letHeldGo()
 			if suspended 'resume'
@@ -571,9 +615,20 @@
 			if closed then return
 			closed = true
 			threads.clear()
+			child.waits.giveUp(WakeSource.event)
 			task.close()
 		end 'closeTask'
 	end 'MacosHost'
+
+	#if not bootstrap(true)
+		function exceptionRaised(consumes arrival Promise with MachExceptionArrival) returns Arrival
+			return match await arrival 'ended'
+				queued gives Arrival.woke(WakeSource.event)
+				released gives Arrival.failed("the claim of the program's exceptions ended under the wait for one")
+				cancelled gives Arrival.failed("the wait for the program's exceptions was cancelled")
+			end 'ended'
+		end 'exceptionRaised'
+	#endif
 
 	// stopSitesOf are the sites a session's hold holds: each once, or none where no hold is asked.
 	function stopSitesOf(hold StopHoldAsk) returns StopSites

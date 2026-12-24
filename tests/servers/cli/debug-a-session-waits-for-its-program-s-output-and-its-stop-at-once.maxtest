@@ -1,0 +1,75 @@
+let WaitedOutputCaseDirName = "cli-debug-waited-output"
+
+let WaitedTraceCaseDirName = "cli-debug-waited-trace"
+
+let WaitedBatchFlag = "--batch"
+
+// The program's lines before its breakpoint are 1 MiB, more than any pipe holds, so it comes to the breakpoint only while the
+// session reads them.
+let WaitedLines = 16384
+
+let WaitedSource = "typealias LineNumber = int(0 to 16384)\n\nfunction reached(lines LineNumber)\n\tprint(\"reached after \{lines\}\\n\")\nend 'reached'\n\nfunction main() returns ExitCode\n\tfor i in 0 upto 16384 'lines'\n\t\tprint(\"\{i + 100000\} 0123456789012345678901234567890123456789012345678901234\\n\")\n\tend 'lines'\n\treached(16384)\n\treturn 0\nend 'main'\n"
+
+let WaitedLineOpening = "\{\"event\":\"output\",\"text\":\""
+
+let WaitedLineTail = " 0123456789012345678901234567890123456789012345678901234\"\}"
+
+let WaitedFirstLine = 100000
+
+let WaitedStop = "\"reason\":\"breakpoint\""
+
+let WaitedTracedSource = "function main() returns ExitCode\n\tlet text = \"hello ring\"\n\t__DebugStream.text(1, 2, 7, text)\n\treturn 0\nend 'main'\n"
+
+let WaitedTracedText = "log_text cat=1 lvl=2"
+
+function waitedSession(caseDirName String, executable FilePath, options StringArray) returns MxCollectedOutput
+	let caseDir = harness.testScratchDir().join(caseDirName)
+	var words = [harness.DebugCommandName, WaitedBatchFlag]
+	words.append(options.clone())
+	words.push("{executable.path}")
+	let ran = harness.spawnCompiler(words, staged: caseDir, environment: Environment.inheritUpdating([harness.DebugWaitCountVariable: harness.DebugWaitCountOn]))
+	harness.discardStagedDir(caseDir)
+	return ran
+end 'waitedSession'
+
+test 'every line a program wrote before its stop is shown before the stop, and no wait for either finds nothing'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(WaitedOutputCaseDirName, source: WaitedSource)
+	let ran = waitedSession(WaitedOutputCaseDirName, executable: executable, options: ["--commands=break reached;run;continue"])
+	try Expect.isTrue(ran.succeeded(), message: "the session {ran.status.description()}: {ran.stderr}")
+	var shown = 0 as Count
+	var stopped = false
+	for line in ran.stdout.split("\n") 'lines'
+		if line.contains(WaitedStop) 'stop'
+			try Expect.equal(shown, expected: WaitedLines, message: "the lines shown before the stop")
+			stopped = true
+		end 'stop'
+		if not line.endsWith(WaitedLineTail) then continue 'lines'
+		try Expect.equal(line, expected: "{WaitedLineOpening}{shown + WaitedFirstLine}{WaitedLineTail}", message: "the program's lines are shown in its order, each once")
+		shown = shown + 1
+	end 'lines'
+	try Expect.isTrue(stopped, message: "the program stopped at its breakpoint")
+	try Expect.equal(shown, expected: WaitedLines, message: "every line was shown before the stop")
+	try harness.requireNoLooks(ran.stderr)
+end 'every line a program wrote before its stop is shown before the stop, and no wait for either finds nothing'
+
+test 'a session that reads a debug stream finds something at every wait'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(WaitedTraceCaseDirName, source: WaitedTracedSource, extraArguments: ["--debugstream"])
+	let ran = waitedSession(WaitedTraceCaseDirName, executable: executable, options: ["--trace", "--commands=run;trace"])
+	try Expect.isTrue(ran.succeeded(), message: "the session {ran.status.description()}: {ran.stdout}{ran.stderr}")
+	try Expect.contains(ran.stdout, needle: WaitedTracedText, message: "the session answers `trace` with the program's text")
+	try harness.requireNoLooks(ran.stderr)
+end 'a session that reads a debug stream finds something at every wait'
+
+test 'a value of the count of waits that is not its one value is refused by each command that reads it'
+	if not (try harness.sessionsRun()) then return
+	let environment = Environment.inheritUpdating([harness.DebugWaitCountVariable: "yes"])
+	for command in ["debug", "dap"] 'commands'
+		var words = [command.clone()]
+		if command == harness.DebugCommandName then words.append([WaitedBatchFlag, "--commands=quit", "no-program"])
+		let ran = harness.spawnCompiler(words, staged: harness.noCheckoutDirectory(), environment: environment)
+		try Expect.isTrue(ran.status.exitCode().holds(1), message: "`{command}` {ran.status.description()}")
+		try Expect.equal(ran.stderr, expected: "{command}: {harness.DebugWaitCountVariable} is 'yes', and its one value is 'on': unset it, or set it to on\n", message: "the refusal names the variable, its value and the one it takes")
+	end 'commands'
+end 'a value of the count of waits that is not its one value is refused by each command that reads it'

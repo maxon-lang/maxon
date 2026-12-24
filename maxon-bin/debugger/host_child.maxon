@@ -1,7 +1,5 @@
 // What every host holds of the program it started, whatever the system it drives it through: the child process, the pump
-// that queues the program's output, and the session's debug stream, which a host turns between the slices of its waits.
-
-let eventSliceMs = 5 as Count
+// that queues the program's output, the session's debug stream, and the sources that a host's wait parks (SessionWaits).
 
 let outputLineCap = 65536 as LineCap
 
@@ -24,6 +22,9 @@ type ProgramChild
 	var output as OutputSink
 	// The debug stream of a session started with --trace, drained where the output is pumped; empty for one started without.
 	var trace as TraceCell
+	// program names the child to the wait for its end, which takes no status, so the status stays this child's to take.
+	var program as ProcessIdentity
+	var waits as SessionWaits
 	var ended as bool
 	// billed is the CPU nanoseconds the system billed the program, as the reap that took its exit measured them; none before the
 	// reap and where the system gave no figure.
@@ -56,7 +57,14 @@ type ProgramChild
 			child.release()
 			return ChildStart.refused("the program's output cannot be read: {e.name}")
 		end 'pumped'
-		return ChildStart.started(ProgramChild{child: child, pump: pump, output: OutputSink.new(), trace: trace, ended: false, billed: Option.none})
+		let watched = try child.openProcess() otherwise (e) 'unwatched'
+			_ = child.endTree()
+			child.release()
+			return ChildStart.refused("the program's end cannot be waited for: {e.name}")
+		end 'unwatched'
+		let identity = watched.identity()
+		watched.close()
+		return ChildStart.started(ProgramChild{child: child, pump: pump, output: OutputSink.new(), trace: trace, program: identity, waits: SessionWaits.new(), ended: false, billed: Option.none})
 	end 'start'
 
 	// startProgram starts the launch's own executable as `start` does, refused where its spelling names no file.
@@ -142,22 +150,78 @@ type ProgramChild
 	// program that left a process holding its output, whose last line may have no line feed.
 	function finish(mutates self)
 		ended = true
+		waits.giveUpProgram()
 		_ = child.endTree()
 		self.pumpOutput(false, deadlineNanos: Option.none)
 		child.release()
 	end 'finish'
 
-	// quietSlice is what a host's sliced wait makes of a slice that brought no event: a turn of the pump and, where polled, a look at
-	// the program's exit: the program's end where it exited, timedOut once the wait's budget has passed, and none to wait on.
-	function quietSlice(mutates self, polled bool, started InstantMs, budgetMs Count) returns Option with HostEvent
-		self.pumpOutput(true, deadlineNanos: Option.none)
-		if polled 'poll'
-			let code = self.exitPolled()
-			if code.isSome() then return Option.some(HostEvent.exited(code.unwrap()))
-		end 'poll'
-		if Clock.remainingMs(started, deadlineMs: budgetMs as DurationMs) == 0 then return Option.some(HostEvent.timedOut)
+	// next waits for the first of the sources, the client's line among them, and gives every one that came. The program's output is one
+	// while it may be queued, its debug stream while it is read, and what is left of the wait's bound since started; a host parks its
+	// events and the program's exit, and gives the deadline up once its wait is over. Where capped, a queue at its cap leaves the program
+	// blocked on its pipe.
+	function next(mutates self, mutates line ClientLine, ask HostWait, started InstantMs, capped bool) returns WakeSources
+		self.parkOutput(capped)
+		self.parkRing()
+		let left = ask.left(started)
+		if left.boundMs.isSome() and not waits.isParked(WakeSource.deadline) then waits.park(WakeSource.deadline, arrival: async boundPassed(left.boundMs.clone().unwrap()))
+		return waits.next(line)
+	end 'next'
+
+	function parkOutput(mutates self, capped bool)
+		if child.released or waits.isParked(WakeSource.output) or (capped and output.isFull()) then return
+		#if bootstrap(true)
+			waits.park(WakeSource.output, arrival: async lookedAgain(WakeSource.output))
+		#else
+			match consumes pump.readable() 'open'
+				some(watch) then waits.park(WakeSource.output, arrival: async outputCame(watch))
+				none then return
+			end 'open'
+		#endif
+	end 'parkOutput'
+
+	function parkRing(mutates self)
+		if ended or trace.isEmpty() or waits.isParked(WakeSource.ring) or not trace.held().isRead() then return
+		waits.park(WakeSource.ring, arrival: trace.held().halfFull())
+	end 'parkRing'
+
+	function parkExit(mutates self)
+		if child.released or waits.isParked(WakeSource.exit) then return
+		waits.park(WakeSource.exit, arrival: async programEnded(program.clone()))
+	end 'parkExit'
+
+	// isWoken is whether what a front end waits for beside the program's events is there to take.
+	function isWoken(line ClientLine, ask HostWait) returns bool
+		return (ask.onLine and line.hasCome()) or (ask.onOutput and output.lines.count() > 0)
+	end 'isWoken'
+
+	// settled is what the sources that came make of a wait that has no event of the program's to report, none where it goes on.
+	function settled(mutates self, came WakeSources, line ClientLine, ask HostWait) returns Option with HostEvent
+		if came.contains(WakeSource.output) or came.contains(WakeSource.ring) then self.pumpOutput(true, deadlineNanos: Option.none)
+		if came.contains(WakeSource.exit) then return Option.some(HostEvent.exited(self.exitTaken()))
+		if self.isWoken(line, ask: ask) then return Option.some(HostEvent.woken)
+		if came.contains(WakeSource.deadline) then return Option.some(HostEvent.timedOut)
 		return Option.none
-	end 'quietSlice'
+	end 'settled'
+
+	// exitTaken is the exit code of a program that has ended, finished. The status is on its way to this process by then.
+	function exitTaken(mutates self) returns Count
+		_ = try child.wait() otherwise (e) 'lost'
+			panic("debugger: the program's exit cannot be read: {e.displayReason()}")
+		end 'lost'
+		return match self.exitPolled() 'code'
+			some(code) gives code
+			none gives panic("debugger: the program's exit was read and is not known")
+		end 'code'
+	end 'exitTaken'
+
+	// exitedBy is what a look makes of the program: its exit where it has ended.
+	function exitedBy(mutates self) returns HostEvent
+		return match self.exitPolled() 'code'
+			some(code) gives HostEvent.exited(code)
+			none gives HostEvent.timedOut
+		end 'code'
+	end 'exitedBy'
 
 	// exitPolled is the program's exit code once it has exited, finished, and none while it runs.
 	function exitPolled(mutates self) returns Option with Count
@@ -189,15 +253,18 @@ type ProgramChild
 	// wait, so the cap does not hold it, as the bound does.
 	function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
 		let started = Clock.nowMs()
+		let ask = HostWait.within(boundMs)
+		var unasked = ClientLine.unasked()
 		while true 'waiting'
 			self.pumpOutput(false, deadlineNanos: Option.none)
-			let code = self.exitPolled()
-			if code.isSome() then return code
-			if Clock.remainingMs(started, deadlineMs: boundMs as DurationMs) == 0 'past'
+			self.parkExit()
+			let came = self.next(unasked, ask: ask, started: started, capped: false)
+			if came.contains(WakeSource.exit) then return Option.some(self.exitTaken())
+			if came.contains(WakeSource.deadline) 'past'
+				waits.giveUpProgram()
 				self.endTree()
 				return Option.none
 			end 'past'
-			sleep(eventSliceMs as Milliseconds)
 		end 'waiting'
 		panic("debugger: the wait for a detached program's end ended")
 	end 'awaitOwnEnd'
@@ -209,6 +276,7 @@ type ProgramChild
 	// abandon ends what is left of a program whose exit never arrived, and releases the child, once however often it is asked.
 	function abandon(mutates self)
 		if child.released then return
+		waits.giveUpProgram()
 		_ = child.endTree()
 		child.release()
 	end 'abandon'

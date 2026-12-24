@@ -1099,6 +1099,24 @@ public union TraceWaitTarget
 	thread(id DebuggeeThreadId)
 end 'TraceWaitTarget'
 
+// waitedIdOf is a target as the wait's row takes it: negated, the id names the process, any of whose threads may report; a thread id
+// is passed as it is, to wait on that thread alone.
+function waitedIdOf(target TraceWaitTarget) returns RegisterWord
+	return match target 'which'
+		process(id) gives try 0 - (id as RegisterWord) otherwise panic("out of range")
+		thread(id) gives try id as RegisterWord otherwise panic("out of range")
+	end 'which'
+end 'waitedIdOf'
+
+// The row's milliseconds of a wait that has no deadline.
+let TraceForeverMs = -1 as RegisterWord
+
+// traceArrival is the coroutine of `ProcessTrace.reportArrival`, given the address of the trace's status slot, by which the runtime
+// tells the traces apart too. A `wait` of the same strand reads the slot before it parks again, so the coroutine changes none it reads.
+function traceArrival(status RegisterWord, waited RegisterWord) returns bool
+	return traceHostCall(TraceHostVerb.awaitTracee, a0: status, a1: TraceForeverMs, a2: waited, a3: 1, a4: 0) != 0
+end 'traceArrival'
+
 /// Drives a debuggee through `ptrace`, on Linux only. It owns a scratch region that `close()`
 /// releases, and a call that needs the region after `close()` panics.
 public type ProcessTrace
@@ -1142,15 +1160,20 @@ public type ProcessTrace
 		return self.awaited(budgetMs, target: target, leaving: true) != 0
 	end 'awaitReport'
 
+	/// A coroutine that parks until a report of `target` waits to be read, and takes none: `wait(0, ...)` takes it, and a wait made
+	/// before that answers again. True once one does, false where nothing of `target` is traced or the coroutine is cancelled. The
+	/// trace may be used while the coroutine is parked. One that another member of an `awaitAny` beat stays parked for the next:
+	/// keep its promise and await it again, and cancel it only to give it up, which loses nothing. End it before `close()`, which
+	/// releases the region it has the report's status written in.
+	public function reportArrival(target TraceWaitTarget) returns Promise with bool
+		let status = self.scratch.addressOf(TraceStatusSlot)
+		let waited = waitedIdOf(target)
+		return async traceArrival(status, waited: waited)
+	end 'reportArrival'
+
 	function awaited(budgetMs DebuggeeWaitMs, target TraceWaitTarget, leaving bool) returns RegisterWord
 		self.scratch.setWord(TraceStatusSlot, value: 0)
-		// Negated, the id names the process, any of whose threads may report; a thread id is passed as it is, to wait on that
-		// thread alone.
-		let waitedId = match target 'which'
-			process(id) gives try 0 - (id as RegisterWord) otherwise panic("out of range")
-			thread(id) gives try id as RegisterWord otherwise panic("out of range")
-		end 'which'
-		return traceHostCall(TraceHostVerb.awaitTracee, a0: self.scratch.addressOf(TraceStatusSlot), a1: budgetMs as RegisterWord, a2: waitedId, a3: 1 if leaving else 0, a4: 0)
+		return traceHostCall(TraceHostVerb.awaitTracee, a0: self.scratch.addressOf(TraceStatusSlot), a1: budgetMs as RegisterWord, a2: waitedIdOf(target), a3: 1 if leaving else 0, a4: 0)
 	end 'awaited'
 
 	/// How many times this process has asked the kernel for a report of its tracees, and how many of those found none.

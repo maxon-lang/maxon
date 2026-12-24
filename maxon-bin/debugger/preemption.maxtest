@@ -14,7 +14,8 @@
 	function deliveryStop(mutates engine DebugEngine with H, offset Count) uses H returns Option with String where H implements DebugHost
 		if engine.resume().isSome() then return Option.some("could not resume to {offset}")
 		var settled as DebugReply
-		match consumes engine.advance(deliveryBudgetMs) 'stop'
+		var unasked = ClientLine.unasked()
+		match consumes engine.advance(unasked, ask: HostWait.within(deliveryBudgetMs)) 'stop'
 			running then return Option.some("timed out running to {offset}")
 			settled(reply) then settled = reply
 		end 'stop'
@@ -112,7 +113,7 @@
 		engine.host.letHeldGo()
 		if not both then return Option.some("detach did not hold both threads")
 		engine.beginStep(worker)
-		let event = engine.host.wait(deliveryBudgetMs)
+		let event = engine.ownEvent(deliveryBudgetMs)
 		let outcome = engine.classify(event)
 		engine.landStep()
 		if not outcomeStoppedFor(outcome, why: StopReason.step) then return Option.some("the step did not land after the monitor redirected spin")

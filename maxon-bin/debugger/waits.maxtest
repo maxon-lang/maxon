@@ -1,0 +1,295 @@
+#if not os(Wasi)
+	let waitsBoundMs = 10000 as Count
+
+	// A wait that a program held by its test outlasts.
+	let waitsShortMs = 1 as Count
+
+	// `stand` comes to its hold by a connection to the port of the first argument, which the listener's backlog takes, prints what
+	// it says there, and stands there until the test ends the connection.
+	let standSource = "function stand(says String)\n\tlet words = CommandLine.args()\n\tlet word = try words.get(1) otherwise panic(\"name a port\")\n\tlet number = try int.fromString(word) otherwise panic(\"no number\")\n\tvar hold = try TcpClient.connect(\"127.0.0.1\", port: try number as NetworkPort otherwise panic(\"no port\"), deadlineMs: 10000) otherwise panic(\"no test\")\n\tprint(says)\n\t_ = try hold.readSome(1) otherwise ByteArray.create(0)\n\ttry hold.close() otherwise ignore\nend 'stand'\n"
+
+	// The program stands in its hold and then calls `reached`, whose recursion and output keep it a function of its own.
+	let heldSource = "function reached(depth Count) returns Count\n\tif depth > 0 then return reached(depth - 1)\n\tprint(\"reached\\n\")\n\treturn depth\nend 'reached'\n\nfunction main() returns ExitCode\n\tstand(\"held\\n\")\n\treturn 0 if reached(CommandLine.args().count()) == 0 else 1\nend 'main'\n\n"
+
+	// The program prints without end, calling `turn` for each line.
+	let printingSource = "function turn(depth Count) returns Count\n\tif depth > 0 then return turn(depth - 1)\n\tprint(\"one more line\\n\")\n\treturn depth\nend 'turn'\n\nfunction main() returns ExitCode\n\tlet words = CommandLine.args().count()\n\twhile turn(words) == 0 'lines'\n\t\tcontinue 'lines'\n\tend 'lines'\n\treturn 0\nend 'main'\n"
+
+	// The program writes more than half of the debug stream's ring and less than all of it, and then stands in its hold.
+	let streamingSource = "function main() returns ExitCode\n\tlet text = \"0123456789012345678901234567890123456789012345678901234567890123456789\"\n\tfor _ in 0 upto 16000 'fill'\n\t\t__DebugStream.text(1, 2, 7, text)\n\tend 'fill'\n\tstand(\"\")\n\treturn 0\nend 'main'\n\n"
+
+	// ProgramHold is where a program of these tests stands until it is let go.
+	type ProgramHold
+		var listener as TcpListener
+
+		static function open() returns ProgramHold
+			return ProgramHold{listener: try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("no listener on the loopback")}
+		end 'open'
+
+		function argument() returns StringArray
+			return ["{listener.port()}"]
+		end 'argument'
+
+		// letGo lets the program go. Where the program is traced, the test has seen it come: a program that stands at a report which no
+		// wait takes would never come.
+		function letGo(mutates self)
+			let program = try listener.accept() otherwise panic("the program did not come to its hold")
+			try program.close() otherwise panic("the program's hold cannot be ended")
+		end 'letGo'
+
+		function close(destructs self)
+			try listener.close() otherwise panic("the listener cannot be closed")
+		end 'close'
+	end 'ProgramHold'
+
+	function unbounded() returns HostWait
+		return HostWait.serving(Option.none, onLine: false, onOutput: false)
+	end 'unbounded'
+
+	function relaying() returns HostWait
+		return HostWait.serving(Option.none, onLine: false, onOutput: true)
+	end 'relaying'
+
+	function spoken() returns jsonrpc.ClientRead
+		return jsonrpc.ClientRead.message("threads")
+	end 'spoken'
+
+	enum WaitCheck
+		stopAfterBound
+		ended
+		detach
+		printing
+	end 'WaitCheck'
+
+	// HostChecks are the checks of a session's waits on a host, whose program they start toward its hold.
+	type HostChecks uses H where H implements DebugHost
+		// ParkedCount is how many sources a host's waits have parked, which DebugHost does not show.
+		typealias ParkedCount = function(H) returns Count
+		var engine as DebugEngine with H
+		var built as BuiltProgram
+		var countParked as ParkedCount
+		var line as ClientLine
+
+		static function of(consumes engine DebugEngine with H, built BuiltProgram, consumes countParked ParkedCount) returns HostChecks with H
+			return HostChecks{engine: engine, built: built.clone(), countParked: countParked, line: ClientLine.unasked()}
+		end 'of'
+
+		function run(mutates self, check WaitCheck, mutates hold ProgramHold) throws TestFailure
+			match check 'check'
+				stopAfterBound then try self.stopsAfterTheBound(hold)
+				ended then try self.endsUnasked(hold)
+				detach then try self.detachesFromAWait(hold)
+				printing then try self.pausesWhilePrinting()
+			end 'check'
+		end 'run'
+
+		function parkedNow() returns Count
+			let count = countParked
+			return count(engine.host)
+		end 'parkedNow'
+
+		// started runs the program from its entry, with a breakpoint at stopAt where one is given.
+		function started(mutates self, consumes stopAt Option with String)
+			let entry = codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(engine.reader)).unwrap()
+			match consumes engine.waitLoader(entry) 'loader'
+				parked then break
+				refused(reason) then panic("{reason}")
+			end 'loader'
+			if stopAt.isSome() then self.breakAt(stopAt.unwrap())
+			self.resumed()
+		end 'started'
+
+		function breakAt(mutates self, name String)
+			let offset = deliveryTarget(engine.reader, name: name)
+			if not engine.armBreakpoint(offset, owner: BreakOwner.console, condition: Option.none, shown: StopView.hiding(0)) then panic("no breakpoint at {offset}")
+		end 'breakAt'
+
+		function resumed(mutates self)
+			if engine.resume().isSome() then panic("the program cannot be resumed")
+		end 'resumed'
+
+		// comes waits with no bound until the program says that it stands in its hold.
+		function comes(mutates self) throws TestFailure
+			try Expect.isFalse(self.advanced(relaying()).isSome(), message: "the program's output settles nothing")
+			try Expect.isTrue(engine.host.takeOutput().count() > 0 and engine.isMoving(), message: "the program's output ends a wait with no bound and leaves the motion pending")
+		end 'comes'
+
+		// advanced is what one wait makes of the pending motion: its settlement, or none where the wait ended first.
+		function advanced(mutates self, ask HostWait) returns Option with String
+			return match consumes engine.advance(line, ask: ask) 'progress'
+				settled(reply) gives Option.some(replyLine(reply))
+				running gives Option.none
+			end 'progress'
+		end 'advanced'
+
+		function stopsAfterTheBound(mutates self, mutates hold ProgramHold) throws TestFailure
+			self.started(Option.some("export::reached"))
+			try self.comes()
+			try Expect.isFalse(self.advanced(HostWait.within(waitsShortMs)).isSome(), message: "the program is held, so nothing settles the run within the bound")
+			try Expect.isTrue(engine.isMoving(), message: "the bound ends the wait and leaves the motion pending")
+			hold.letGo()
+			try Expect.isTrue(self.advanced(unbounded()).isSome() and engine.reason.holds(StopReason.breakpoint), message: "the next wait gives the stop that came after the bound")
+			engine.terminate()
+			try Expect.equal(self.parkedNow(), expected: 0, message: "the end of the session leaves no source waiting")
+		end 'stopsAfterTheBound'
+
+		function endsUnasked(mutates self, mutates hold ProgramHold) throws TestFailure
+			self.started(Option.none)
+			line.ask(async spoken())
+			try Expect.isFalse(self.advanced(HostWait.serving(Option.none, onLine: true, onOutput: false)).isSome(), message: "the client's message settles nothing")
+			try Expect.isTrue(line.hasCome() and engine.isMoving(), message: "the client's message ends a wait with no bound and leaves the motion pending")
+			_ = line.take()
+			try self.comes()
+			hold.letGo()
+			try Expect.isTrue(self.advanced(unbounded()).isSome() and engine.state == ProgramState.ended, message: "the program's end comes with no message of the client")
+			try Expect.equal(self.parkedNow(), expected: 0, message: "the program's end leaves no source waiting")
+		end 'endsUnasked'
+
+		function detachesFromAWait(mutates self, mutates hold ProgramHold) throws TestFailure
+			self.started(Option.none)
+			try self.comes()
+			try Expect.equal(replyLine(engine.detach()), expected: replyLine(DebugReply.detached), message: "the program is let go")
+			hold.letGo()
+			try Expect.equal(replyLine(engine.awaitDetachedEnd(waitsBoundMs)), expected: replyLine(DebugReply.exited(0)), message: "the program that was let go ends by itself, and its end is seen")
+			try Expect.equal(self.parkedNow(), expected: 0, message: "the detached program's end leaves no source waiting")
+		end 'detachesFromAWait'
+
+		function pausesWhilePrinting(mutates self) throws TestFailure
+			self.started(Option.none)
+			try Expect.isFalse(self.advanced(relaying()).isSome(), message: "the program's output ends the wait of a front end that relays it")
+			try Expect.isTrue(engine.host.takeOutput().count() > 0, message: "the wait that the output ended has the program's lines")
+			line.ask(async spoken())
+			while not line.hasCome() 'relayed'
+				try Expect.isFalse(self.advanced(HostWait.serving(Option.none, onLine: true, onOutput: true)).isSome(), message: "neither the output nor the client's message settles the run")
+				_ = engine.host.takeOutput()
+			end 'relayed'
+			_ = line.take()
+			if engine.pause().isSome() then panic("the program cannot be paused")
+			self.settledWhilePrinting()
+			try Expect.isTrue(engine.reason.holds(StopReason.pause), message: "the pause is heard over the program's output")
+			self.breakAt("export::turn")
+			self.resumed()
+			self.settledWhilePrinting()
+			try Expect.isTrue(engine.reason.holds(StopReason.breakpoint), message: "the breakpoint is heard over the program's output")
+			engine.terminate()
+			try Expect.equal(self.parkedNow(), expected: 0, message: "the end of the session leaves no source waiting")
+		end 'pausesWhilePrinting'
+
+		// settledWhilePrinting relays the output of a program that prints without end until the pending motion settles.
+		function settledWhilePrinting(mutates self)
+			while not self.advanced(relaying()).isSome() 'relayed'
+				_ = engine.host.takeOutput()
+			end 'relayed'
+		end 'settledWhilePrinting'
+	end 'HostChecks'
+
+	// macEngine is launchedEngine on macOS.
+	function macEngine(program ProgramLaunch, consumes reader mxdbg.MxdbgReader, consumes ring Option with TraceRing, registry LaunchRegistry) returns DebugEngine with MacosHost
+		let guards = StackGuards.read(reader).unwrap()
+		let textRva = FrameWalk.textRvaOf(reader)
+		return match consumes MacosHost.launch(program, output: ProgramOutput.events, ring: ring, guards: guards, hold: StopHoldAsk.off, scratches: registry.handle()) 'launch'
+			refused(reason) gives panic("{reason}")
+			launched(host) gives DebugEngine.make(host, reader: reader, textRva: textRva, budgetMs: waitsBoundMs)
+		end 'launch'
+	end 'macEngine'
+
+	// checkWaits runs a check on this host, where its waits are parked.
+	function checkWaits(check WaitCheck, source String) throws TestFailure
+		let system = ast.Target.host().system
+		if system != ast.TargetSystem.linux and system != ast.TargetSystem.macos then return
+		let built = BuiltProgram.build("waits-{check.name}", source: source, options: StringArray.create(0))
+		var hold = ProgramHold.open()
+		let program = ProgramLaunch.make(built.exe.path.clone(), arguments: hold.argument())
+		let registry = LaunchRegistry.start()
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		if system == ast.TargetSystem.linux 'linux'
+			var checks = HostChecks.of(launchedEngine(program, reader: built.reader()), built: built, countParked: function(host PtraceHost) gives host.child.waits.arrivals.count())
+			try checks.run(check, hold: hold) otherwise (failure) 'failed'
+				hold.close()
+				registry.ended()
+				throw failure
+			end 'failed'
+		end 'linux' else 'macos'
+			var checks = HostChecks.of(macEngine(program, reader: built.reader(), ring: Option.none, registry: registry), built: built, countParked: function(host MacosHost) gives host.child.waits.arrivals.count())
+			try checks.run(check, hold: hold) otherwise (failure) 'failed'
+				hold.close()
+				registry.ended()
+				throw failure
+			end 'failed'
+		end 'macos'
+		Scheduler.unpinFromMachine()
+		hold.close()
+		registry.ended()
+		built.discard()
+	end 'checkWaits'
+
+	// streamHeard starts a program that fills the ring of its debug stream past its half and stands in its hold without a word, so that
+	// the fill alone can end the wait before its bound.
+	function streamHeard(mutates hold ProgramHold) throws TestFailure
+		let built = BuiltProgram.build("waits-stream", source: "{streamingSource}{standSource}", options: ["--debugstream"])
+		let ring = match consumes openTrace(built.exe.path) 'opened'
+			opened(r) gives r
+			refused(reason) gives panic("{reason}")
+		end 'opened'
+		let program = ProgramLaunch.make(built.exe.path.clone(), arguments: hold.argument())
+		var child = match consumes ProgramChild.startProgram(program, output: ProgramOutput.events, ring: Option.some(ring), traced: false) 'start'
+			started(c) gives c
+			refused(reason) gives panic("{reason}")
+		end 'start'
+		var unasked = ClientLine.unasked()
+		let came = child.next(unasked, ask: HostWait.within(waitsBoundMs), started: Clock.nowMs(), capped: true)
+		try Expect.isTrue(came.contains(WakeSource.ring), message: "the ring's fill ends the wait of a session that reads the stream")
+		hold.letGo()
+		try Expect.isTrue(child.awaitOwnEnd(waitsBoundMs).holds(0), message: "the program ends by itself")
+		built.discard()
+	end 'streamHeard'
+
+	function come(source WakeSource) returns Arrival
+		return Arrival.woke(source)
+	end 'come'
+
+	// alreadyCome is an arrival of a source that has come before any wait hears it.
+	function alreadyCome(source WakeSource) returns Promise with Arrival
+		var one = Arrivals.create(0)
+		one.push(async come(source))
+		_ = one.awaitAny()
+		return one.remove(0)
+	end 'alreadyCome'
+
+	test 'a wait gives every source that has come, whichever came first'
+		for (first, second) in [(WakeSource.output, WakeSource.event), (WakeSource.event, WakeSource.output)] 'orders'
+			var waits = SessionWaits.new()
+			waits.park(first, arrival: alreadyCome(first))
+			waits.park(second, arrival: alreadyCome(second))
+			var unasked = ClientLine.unasked()
+			let came = waits.next(unasked)
+			try Expect.isTrue(came.contains(first) and came.contains(second), message: "one wait gives {first.name} and {second.name}")
+			try Expect.equal(waits.arrivals.count(), expected: 0, message: "a source that came waits no more")
+		end 'orders'
+	end 'a wait gives every source that has come, whichever came first'
+
+	test 'the debug stream s fill ends the wait of the session that reads it'
+		if ast.Target.host().system == ast.TargetSystem.windows then return
+		var hold = ProgramHold.open()
+		try streamHeard(hold) otherwise (failure) 'failed'
+			hold.close()
+			throw failure
+		end 'failed'
+		hold.close()
+	end 'the debug stream s fill ends the wait of the session that reads it'
+
+	test 'a stop that comes after the bound of a wait is given to the next one'
+		try checkWaits(WaitCheck.stopAfterBound, source: "{heldSource}{standSource}")
+	end 'a stop that comes after the bound of a wait is given to the next one'
+
+	test 'a wait for the program ends at the client s message, and at the program s end with no message'
+		try checkWaits(WaitCheck.ended, source: "{heldSource}{standSource}")
+	end 'a wait for the program ends at the client s message, and at the program s end with no message'
+
+	test 'a detach after a wait lets the program go and leaves no source waiting'
+		try checkWaits(WaitCheck.detach, source: "{heldSource}{standSource}")
+	end 'a detach after a wait lets the program go and leaves no source waiting'
+
+	test 'the pause and the breakpoint of a program that prints without end are heard'
+		try checkWaits(WaitCheck.printing, source: printingSource)
+	end 'the pause and the breakpoint of a program that prints without end are heard'
+#endif

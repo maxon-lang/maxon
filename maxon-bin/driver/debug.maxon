@@ -29,6 +29,26 @@ let stopHoldOn = "on"
 
 let stopHoldSignal = "signal"
 
+// waitCountVariable has a session write the waits its host made at its end, a testing aid (CLI_REFERENCE.md, "Environment").
+let waitCountVariable = "MAXON_DEBUG_WAIT_COUNT"
+
+let waitCountOn = "on"
+
+function waitCountValue() returns String
+	return try Process.environmentVariable(waitCountVariable) otherwise ""
+end 'waitCountValue'
+
+function countsWaits() returns bool
+	return waitCountValue() == waitCountOn
+end 'countsWaits'
+
+// waitCountRefusal is why a command refuses the value of waitCountVariable, none where it takes it.
+function waitCountRefusal(command String) returns Option with String
+	let value = waitCountValue()
+	if value == "" or value == waitCountOn then return Option.none
+	return Option.some("{command}: {waitCountVariable} is '{value}', and its one value is '{waitCountOn}': unset it, or set it to {waitCountOn}")
+end 'waitCountRefusal'
+
 // debugCommand runs `debug --symbolize <exe> <offset>...`, `debug --dump-info <exe> [section]...`, `debug --complete=<partial
 // line> <exe>` or a session: a batch,
 // `debug --batch --commands=<cmd;...|@file> [--stop-timeout=<seconds>] [--trace] [--env=NAME=VALUE]... [--cwd=<dir>] <exe> [-- <program args>...]`, or a conversation,
@@ -173,8 +193,10 @@ function debugSession(args StringArray, from Count, batch bool, ordered bool, sc
 	if stopHold != debugger.StopHoldAsk.off and not debugger.holdsStops(host) 'holdless'
 		return refuseHost("debug: {stopHoldVariable} runs the program at a stop with the stopped thread held, which this host, {ast.Target.host().name()}, cannot: its stop holds the whole program; unset it")
 	end 'holdless'
+	let countRefused = waitCountRefusal(commandline.debugCommandName)
+	if countRefused.isSome() then return refuseHost(countRefused.unwrap())
 	return match consumes loadSidecar(exe) 'loaded'
-		loaded(reader, _) gives debugger.runSession(program, host: host, reader: reader, budgetMs: budgetMs, traced: traced, stopHold: stopHold, scratches: scratches, front: debugger.SessionFront.local(front))
+		loaded(reader, _) gives debugger.runSession(program, host: host, reader: reader, budgetMs: budgetMs, traced: traced, aids: debugger.SessionAids.make(stopHold, countsWaits: countsWaits()), scratches: scratches, front: debugger.SessionFront.local(front))
 		refused(reason) gives refuseDebug(exe, reason: reason)
 	end 'loaded'
 end 'debugSession'

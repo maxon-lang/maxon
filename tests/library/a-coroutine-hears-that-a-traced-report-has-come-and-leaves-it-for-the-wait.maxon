@@ -1,0 +1,43 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 60000
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+// The coroutine of reportArrival parks until a report of a traced thread is there to read, beside a trace that is used meanwhile, and takes
+// none: the wait of no time that comes next reads the report and asks the kernel nothing for it. A cancel ends the coroutine where no
+// report comes, and one of a thread that nothing traces any more ends by itself.
+//> parked true, a wait beside it finds nothing true, and it is parked still true
+//> the stop is heard true
+//> the wait reads the stop that was heard true, and asked the kernel nothing true
+//> cancelled while it waited true, it heard a report false
+//> the program ended: killed by 9, and nothing more of it is heard true
+
+let atOnce = 0 as DebuggeeWaitMs
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return traceeMain()
+	var (child, tracee) = startedTracee()
+	let leader = TraceWaitTarget.thread(tracee.leader())
+	let stop = tracee.trace.reportArrival(leader)
+	let parked = lookUntil(UnsignalledState.traceesAwaited, withinMs: boundMs)
+	let beside = tracee.trace.wait(atOnce, target: leader).arrived()
+	print("parked {parked}, a wait beside it finds nothing {not beside}, and it is parked still {not stop.isComplete()}\n")
+	tracee.askedToStop(tracee.leader())
+	print("the stop is heard {await stop}\n")
+	let asked = ProcessTrace.waitCounts().made
+	let read = stopIn(tracee.trace.wait(atOnce, target: leader))
+	print("the wait reads the stop that was heard {read.isSome() and read.unwrap().held == sigstop}, and asked the kernel nothing {ProcessTrace.waitCounts().made == asked}\n")
+	tracee.ran(tracee.leader(), signal: 0)
+	let given = tracee.trace.reportArrival(leader)
+	let waits = lookUntil(UnsignalledState.traceesAwaited, withinMs: boundMs)
+	given.requestCancel()
+	print("cancelled while it waited {waits}, it heard a report {await given}\n")
+	killedNow(tracee.pid)
+	let last = lastSaid(tracee.ranToEnd())
+	print("the program ended: {last}, and nothing more of it is heard {not await tracee.trace.reportArrival(leader)}\n")
+	letEnd(child)
+	tracee.trace.close()
+	return 0
+end 'main'

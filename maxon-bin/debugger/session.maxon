@@ -75,8 +75,6 @@ function splitCommands(spelling String) returns StringArray
 	return commands
 end 'splitCommands'
 
-typealias AskedReads = Array with Promise with jsonrpc.ClientRead
-
 typealias EarlyReads = Array with jsonrpc.ClientRead
 
 // CommandFeed is where a session's command lines come from: a list, or the lines of standard input.
@@ -84,16 +82,16 @@ type CommandFeed
 	var listed as StringArray
 	var at as Count
 	var fromInput as bool
-	// carried holds at most one read of standard input, which a motion's wait under the order asked and the next read takes, so
-	// that no line is read out of turn.
-	var carried as AskedReads
+	// clientLine is the one read of standard input, which a motion's wait under the order asks for and the next read takes, so that no
+	// line is read out of turn.
+	var clientLine as ClientLine
 	// early holds what those reads gave before the next command was read, in order: lines, kept only where the commands come
 	// from standard input, and then its end.
 	var early as EarlyReads
 	var inputOver as bool
 
 	static function make(consumes listed StringArray, fromInput bool) returns CommandFeed
-		return CommandFeed{listed: listed, at: 0, fromInput: fromInput, carried: AskedReads.create(0), early: EarlyReads.create(0), inputOver: false}
+		return CommandFeed{listed: listed, at: 0, fromInput: fromInput, clientLine: ClientLine.unasked(), early: EarlyReads.create(0), inputOver: false}
 	end 'make'
 
 	// next is the next command line. A settlement the pending motion came to while the line was awaited goes into held, for
@@ -101,11 +99,11 @@ type CommandFeed
 	function next(mutates self, input jsonrpc.ClientInput.handle, mutates session DebugSession with H, mutates held DebugReplies) uses H returns jsonrpc.ClientRead where H implements DebugHost
 		if early.count() > 0 then return early.remove(0)
 		if fromInput 'input'
-			let read = (carried.pop() if carried.count() > 0 else jsonrpc.askNext(input))
-			return match consumes session.awaitClient(read, relaysOutput: false) 'awaited'
+			self.ask(input)
+			return match consumes session.awaitClient(clientLine, relaysOutput: false) 'awaited'
 				message(read) gives read
-				settled(replies, asked) gives heldThenAwaited(replies, asked: asked, held: held)
-				output(lines, asked) gives unrelayed(asked)
+				settled(replies) gives self.heldThenAwaited(replies, held: held)
+				output gives panic("debugger: a wait that relays no output relayed some")
 			end 'awaited'
 		end 'input'
 		if at >= listed.count() then return jsonrpc.ClientRead.ended
@@ -113,23 +111,35 @@ type CommandFeed
 		return jsonrpc.ClientRead.message(listed.get(at - 1).clone())
 	end 'next'
 
-	// inputEnded is whether standard input has ended or failed, looked at without waiting. A line read meanwhile is held for the
-	// next command where the commands come from standard input, and passed over where they are listed, as the input then
-	// carries the order alone.
-	function inputEnded(mutates self, input jsonrpc.ClientInput.handle) returns bool
-		if inputOver then return true
-		var read = (carried.pop() if carried.count() > 0 else jsonrpc.askNext(input))
-		if not read.isComplete() 'waiting'
-			carried.push(read)
-			return false
-		end 'waiting'
-		match consumes (await read) 'read'
+	function ask(mutates self, input jsonrpc.ClientInput.handle)
+		if not clientLine.isAsked() then clientLine.ask(jsonrpc.askNext(input))
+	end 'ask'
+
+	// heldThenAwaited holds a settlement and awaits the line still asked: no motion is pending once one settled, so nothing is
+	// left to advance while it comes.
+	function heldThenAwaited(mutates self, consumes replies DebugReplies, mutates held DebugReplies) returns jsonrpc.ClientRead
+		held.append(replies)
+		return clientLine.awaited()
+	end 'heldThenAwaited'
+
+	// inputEnded is whether standard input has ended or failed by the read that has come, if one has. A line is held for the next
+	// command where the commands come from standard input, and passed over where they are listed, as the input then carries the
+	// order alone.
+	function inputEnded(mutates self) returns bool
+		match consumes clientLine.take() 'came'
+			some(read) then self.keep(read)
+			none then break
+		end 'came'
+		return inputOver
+	end 'inputEnded'
+
+	function keep(mutates self, consumes read jsonrpc.ClientRead)
+		match consumes read 'read'
 			message(text) then self.heldIfACommand(text)
 			ended then self.endedBy(jsonrpc.ClientRead.ended)
 			broken(detail) then self.endedBy(jsonrpc.ClientRead.broken(detail))
 		end 'read'
-		return inputOver
-	end 'inputEnded'
+	end 'keep'
 
 	function heldIfACommand(mutates self, consumes line String)
 		if fromInput then early.push(jsonrpc.ClientRead.message(line))
@@ -139,32 +149,7 @@ type CommandFeed
 		early.push(read)
 		inputOver = true
 	end 'endedBy'
-
-	// abandon drops the read a motion's wait left asked, which no command will take, and is whether the service that reads
-	// standard input is still in it. That one stays held: a cancel waits for the read, which only the client ends.
-	function abandon(mutates self) returns bool
-		if carried.count() == 0 then return false
-		var read = carried.pop()
-		if read.isComplete() 'done'
-			read.cancel()
-			return false
-		end 'done'
-		carried.push(read)
-		return true
-	end 'abandon'
 end 'CommandFeed'
-
-// heldThenAwaited holds a settlement and awaits the line still asked: no motion is pending once one settled, so nothing is
-// left to advance while it comes.
-function heldThenAwaited(consumes replies DebugReplies, consumes asked Promise with jsonrpc.ClientRead, mutates held DebugReplies) returns jsonrpc.ClientRead
-	held.append(replies)
-	return await asked
-end 'heldThenAwaited'
-
-function unrelayed(consumes asked Promise with jsonrpc.ClientRead) returns jsonrpc.ClientRead
-	asked.cancel()
-	panic("debugger: a wait that relays no output relayed some")
-end 'unrelayed'
 
 // Rendering is how a session writes its answers: JSON events framed by ready lines, or text after a prompt.
 enum Rendering
@@ -227,19 +212,21 @@ export type FrontEnd
 	end 'write'
 
 	// settledWithin advances the motion a command began, or the pause it asked, until it settles or the stop timeout passes,
-	// writing the program's output after each slice; a timeout leaves the motion pending, as the end of standard input does under
+	// writing the program's output as it comes; a timeout leaves the motion pending, as the end of standard input does under
 	// the order.
 	function settledWithin(mutates self, mutates session DebugSession with H, input jsonrpc.ClientInput.handle) uses H returns DebugReplies where H implements DebugHost
 		let started = Clock.nowMs()
-		while true 'slices'
-			match consumes session.advance(motionSliceMs) 'progress'
+		let ordered = atEnd == AtEndOfInput.ordered
+		let ask = HostWait.serving(Option.some(session.engine.budgetMs), onLine: ordered, onOutput: true)
+		while not (ordered and self.feed.inputEnded()) 'moving'
+			if ordered then self.feed.ask(input)
+			match consumes session.advance(self.feed.clientLine, ask: ask.left(started)) 'progress'
 				settled(reply) then return [reply]
 				running then self.write(session.takeOutput(), replies: DebugReplies.create(0), sources: session.engine.sources)
 			end 'progress'
-			if atEnd == AtEndOfInput.ordered and self.feed.inputEnded(input) then return DebugReplies.create(0)
-			if Clock.remainingMs(started, deadlineMs: session.engine.budgetMs as DurationMs) == 0 then return [DebugReply.timedOut(session.engine.waitingFor())]
-		end 'slices'
-		panic("debugger: the slices of a command's motion ended")
+			if ask.left(started).isLook() then return [DebugReply.timedOut(session.engine.waitingFor())]
+		end 'moving'
+		return DebugReplies.create(0)
 	end 'settledWithin'
 end 'FrontEnd'
 
@@ -254,7 +241,7 @@ end 'printLines'
 // that was refused, ended with the program running, saw it crash, timed out in a step, failed to detach, or outlived a detached
 // program's bound. A traced session runs the program with the debug stream on, and is refused before the launch where the program
 // cannot write it.
-export function runSession(program ProgramLaunch, host HostKind, consumes reader mxdbg.MxdbgReader, budgetMs Count, traced bool, stopHold StopHoldAsk, scratches scratch.Registry.handle, consumes front SessionFront) returns ExitCode
+export function runSession(program ProgramLaunch, host HostKind, consumes reader mxdbg.MxdbgReader, budgetMs Count, traced bool, aids SessionAids, scratches scratch.Registry.handle, consumes front SessionFront) returns ExitCode
 	let textRva = FrameWalk.textRvaOf(reader)
 	var ring as Option with TraceRing
 	ring = Option.none
@@ -266,7 +253,7 @@ export function runSession(program ProgramLaunch, host HostKind, consumes reader
 	end 'traced'
 	if not Scheduler.pinToMachine() then return refusedSession(front, reason: "no machine to drive the program from")
 	let output = front.output()
-	let code = launchOn(host, program: program, output: output, ring: ring, reader: reader, textRva: textRva, budgetMs: budgetMs, stopHold: stopHold, scratches: scratches, front: front)
+	let code = launchOn(host, program: program, output: output, ring: ring, reader: reader, textRva: textRva, budgetMs: budgetMs, aids: aids, scratches: scratches, front: front)
 	Scheduler.unpinFromMachine()
 	return code
 end 'runSession'
@@ -336,7 +323,7 @@ function servedUnlaunched(consumes client SessionClient, reason String) returns 
 end 'servedUnlaunched'
 
 // drive answers the front end's commands on the program the host launched, or says why it was not launched.
-function drive(consumes launch HostLaunch with H, executable String, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, scratches scratch.Registry.handle, consumes front SessionFront) uses H returns ExitCode where H implements DebugHost
+function drive(consumes launch HostLaunch with H, executable String, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, countsWaits bool, scratches scratch.Registry.handle, consumes front SessionFront) uses H returns ExitCode where H implements DebugHost
 	var engine as DebugEngine with H
 	match consumes launch 'launched'
 		launched(host) then engine = DebugEngine.make(host, reader: reader, textRva: textRva, budgetMs: budgetMs)
@@ -349,8 +336,8 @@ function drive(consumes launch HostLaunch with H, executable String, consumes re
 		refused(reason) then return unparked(engine, front: front, reason: reason)
 	end 'park'
 	return match consumes front 'front'
-		local(face) gives answerLocally(DebugSession.make(engine), front: face, scratches: scratches)
-		client(c) gives serveClient(DebugSession.make(engine), client: c)
+		local(face) gives answerLocally(DebugSession.make(engine), front: face, countsWaits: countsWaits, scratches: scratches)
+		client(c) gives serveClient(DebugSession.make(engine), client: c, countsWaits: countsWaits)
 	end 'front'
 end 'drive'
 
@@ -364,13 +351,14 @@ end 'unparked'
 // serveClient answers a client until it ends the session: each message it sends, with the work it asks, and between messages
 // the program's output and the pending motion's settlement as they come. The program is ended with the session unless the
 // client detached it.
-function serveClient(consumes session DebugSession with H, consumes client SessionClient) uses H returns ExitCode where H implements DebugHost
+function serveClient(consumes session DebugSession with H, consumes client SessionClient, countsWaits bool) uses H returns ExitCode where H implements DebugHost
 	var s = session
 	var c = client
 	c.started(s.engine.state)
+	var line = ClientLine.unasked()
 	while not c.over() and not s.outputFailure().isSome() 'messages'
-		let asked = c.asked()
-		let read = awaitedRead(s, client: c, asked: asked)
+		line.ask(c.asked())
+		let read = awaitedRead(s, client: c, line: line)
 		c.heard(read, state: s.engine.state)
 		while true 'asks'
 			var ask as SessionAsk
@@ -388,42 +376,41 @@ function serveClient(consumes session DebugSession with H, consumes client Sessi
 		end 'asks'
 	end 'messages'
 	let outputFailure = s.outputFailure()
-	s.engine.terminate()
+	closeSession(s, countsWaits: countsWaits)
 	if outputFailure.isSome() then return printedRefusal("reading the program's output failed: {outputFailure.unwrap()}")
 	return c.exitCode()
 end 'serveClient'
 
 // awaitedRead is the client's next message, the output and the settlement that came while it was awaited relayed first.
-function awaitedRead(mutates session DebugSession with H, mutates client SessionClient, consumes asked Promise with jsonrpc.ClientRead) uses H returns jsonrpc.ClientRead where H implements DebugHost
-	var waiting = asked
-	while true 'slices'
-		match consumes session.awaitClient(waiting, relaysOutput: true) 'awaited'
+function awaitedRead(mutates session DebugSession with H, mutates client SessionClient, mutates line ClientLine) uses H returns jsonrpc.ClientRead where H implements DebugHost
+	while true 'arrivals'
+		match consumes session.awaitClient(line, relaysOutput: true) 'awaited'
 			message(read) then return read
-			output(lines, still) then waiting = relayedOutput(client, lines: lines, asked: still)
-			settled(replies, still) then waiting = relayedSettlement(session, client: client, replies: replies, asked: still)
+			output(lines) then client.relayed(lines)
+			settled(replies) then relaySettlement(session, client: client, replies: replies)
 		end 'awaited'
-	end 'slices'
+	end 'arrivals'
 	panic("debugger: the wait for a client's message ended without one")
 end 'awaitedRead'
 
-function relayedOutput(mutates client SessionClient, consumes lines StringArray, consumes asked Promise with jsonrpc.ClientRead) returns Promise with jsonrpc.ClientRead
-	client.relayed(lines)
-	return asked
-end 'relayedOutput'
-
-function relayedSettlement(mutates session DebugSession with H, mutates client SessionClient, consumes replies DebugReplies, consumes asked Promise with jsonrpc.ClientRead) uses H returns Promise with jsonrpc.ClientRead where H implements DebugHost
+function relaySettlement(mutates session DebugSession with H, mutates client SessionClient, consumes replies DebugReplies) uses H where H implements DebugHost
 	client.relayed(session.takeOutput())
 	client.settled(replies, state: session.engine.state, sources: session.engine.sources)
-	return asked
-end 'relayedSettlement'
+end 'relaySettlement'
 
 function terminated(mutates session DebugSession with H) uses H returns DebugReplies where H implements DebugHost
 	session.engine.terminate()
 	return DebugReplies.create(0)
 end 'terminated'
 
+// closeSession ends the program of a session that is over, and writes the waits its host made where they are counted.
+function closeSession(mutates session DebugSession with H, countsWaits bool) uses H where H implements DebugHost
+	session.engine.terminate()
+	if countsWaits then printError(session.engine.host.waitCounts().line())
+end 'closeSession'
+
 // answerLocally answers the commands of a batch or a conversation, which the session reads and writes itself.
-function answerLocally(consumes engineSession DebugSession with H, consumes front FrontEnd, scratches scratch.Registry.handle) uses H returns ExitCode where H implements DebugHost
+function answerLocally(consumes engineSession DebugSession with H, consumes front FrontEnd, countsWaits bool, scratches scratch.Registry.handle) uses H returns ExitCode where H implements DebugHost
 	var session = engineSession
 	var face = front
 	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.line)
@@ -450,7 +437,7 @@ function answerLocally(consumes engineSession DebugSession with H, consumes fron
 		face.prompt(session.engine.state)
 	end 'commands'
 	face.write(session.takeOutput(), replies: held, sources: session.engine.sources)
-	let reading = face.feed.abandon()
+	let reading = face.feed.clientLine.isStillReading()
 	let left = jsonrpc.leftInput(input, reading: reading)
 	if face.rendering == Rendering.text then print("\n")
 	if not session.outputFailure().isSome() 'ending'
@@ -461,7 +448,7 @@ function answerLocally(consumes engineSession DebugSession with H, consumes fron
 	let outputBroke = outputFailure.isSome()
 	if outputBroke then printError("debug: reading the program's output failed: {outputFailure.unwrap()}\n")
 	let failed = session.engine.failedSession or session.engine.state == ProgramState.running or outputBroke
-	session.engine.terminate()
+	closeSession(session, countsWaits: countsWaits)
 	var code = sessionFailed if failed else sessionSucceeded
 	if unreadInput.isSome() then code = jsonrpc.brokenSession(commandline.debugCommandName, detail: unreadInput.unwrap())
 	match consumes left 'input'

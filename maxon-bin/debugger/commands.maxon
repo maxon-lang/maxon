@@ -595,10 +595,10 @@ type DebugSession uses H where H implements DebugHost
 		end 'state'
 	end 'refusal'
 
-	// advance is the front ends' one wait on the program: the pending motion's, for at most boundMs. A settlement ends both
+	// advance is the front ends' one wait on the program: the pending motion's (DebugEngine.advance). A settlement ends both
 	// selections, as the selected green thread may have run, or be gone, and every frame may have moved.
-	function advance(mutates self, boundMs Count) returns Progress
-		let progress = engine.advance(boundMs)
+	function advance(mutates self, mutates line ClientLine, ask HostWait) returns Progress
+		let progress = engine.advance(line, ask: ask)
 		match progress 'progress'
 			settled then self.unselect()
 			running then break
@@ -622,21 +622,21 @@ type DebugSession uses H where H implements DebugHost
 		end 'refused'
 	end 'begun'
 
-	// awaitClient is the one wait of a front end for its client's next message: the pending motion advances meanwhile, in slices,
-	// and its settlement is given where it comes first, with the message still asked. A front end that relays the program's
-	// output as it comes is given each slice's output the same way; one that does not finds it in the queue at its next answer.
-	function awaitClient(mutates self, consumes asked Promise with jsonrpc.ClientRead, relaysOutput bool) returns Awaited
-		while engine.isMoving() and not asked.isComplete() 'advancing'
-			match consumes self.advance(motionSliceMs) 'progress'
-				settled(reply) then return Awaited.settled([reply], asked: asked)
+	// awaitClient is the one wait of a front end for its client's next message: the pending motion advances meanwhile, and its settlement
+	// is given where it comes first, with the message still asked. A front end that relays the program's output is given it as it comes
+	// the same way; one that does not finds it in the queue at its next answer.
+	function awaitClient(mutates self, mutates line ClientLine, relaysOutput bool) returns Awaited
+		while engine.isMoving() and not line.hasCome() 'advancing'
+			match consumes self.advance(line, ask: HostWait.serving(Option.none, onLine: true, onOutput: relaysOutput)) 'progress'
+				settled(reply) then return Awaited.settled([reply])
 				running then break
 			end 'progress'
 			if relaysOutput 'relaying'
 				let output = self.takeOutput()
-				if output.count() > 0 then return Awaited.output(output, asked: asked)
+				if output.count() > 0 then return Awaited.output(output)
 			end 'relaying'
 		end 'advancing'
-		return Awaited.message(await asked)
+		return Awaited.message(line.awaited())
 	end 'awaitClient'
 
 	// moved answers a command that moves the stopped program on. Neither a fault, which ends the program when it goes on, nor a
@@ -807,7 +807,8 @@ type DebugSession uses H where H implements DebugHost
 				if refused.isSome() then panic("debugger: a run to the program's end was refused")
 			end 'halted'
 			var late = false
-			match consumes self.advance(engine.budgetMs) 'progress'
+			var unasked = ClientLine.unasked()
+			match consumes self.advance(unasked, ask: HostWait.within(engine.budgetMs)) 'progress'
 				settled(reply) then replies.push(reply)
 				running then late = true
 			end 'progress'
@@ -919,11 +920,11 @@ type DebugSession uses H where H implements DebugHost
 end 'DebugSession'
 
 // Awaited is what a front end's wait for its client came to: the client's message, or the settlement of the pending motion or
-// the output of a slice of it, with the message still asked.
+// the output of the program, with the message still asked.
 union Awaited
 	message(read jsonrpc.ClientRead)
-	settled(replies DebugReplies, asked Promise with jsonrpc.ClientRead)
-	output(lines StringArray, asked Promise with jsonrpc.ClientRead)
+	settled(replies DebugReplies)
+	output(lines StringArray)
 end 'Awaited'
 
 let starByte = 42 as Byte

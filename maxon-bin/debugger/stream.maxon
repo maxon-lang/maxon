@@ -582,10 +582,34 @@ type TraceRing
 	var lines as TraceLines
 	var fault as Option with TraceFault
 	var name as String
+	#if not bootstrap(true)
+		var door as __RingDoor
+	#endif
 
-	static function make(consumes segment SharedSegment, consumes names StringArray, consumes name String) returns TraceRing
-		return TraceRing{segment: segment, names: names, lines: TraceLines.holding(traceLinesKept), fault: Option.none, name: name}
-	end 'make'
+	#if bootstrap(true)
+		static function make(consumes segment SharedSegment, consumes names StringArray, consumes name String) returns TraceRing
+			return TraceRing{segment: segment, names: names, lines: TraceLines.holding(traceLinesKept), fault: Option.none, name: name}
+		end 'make'
+	#else
+		static function make(consumes segment SharedSegment, consumes names StringArray, consumes name String, consumes door __RingDoor) returns TraceRing
+			return TraceRing{segment: segment, names: names, lines: TraceLines.holding(traceLinesKept), fault: Option.none, name: name, door: door}
+		end 'make'
+	#endif
+
+	// isRead is whether the ring is still drained: one whose drains a fault stopped would answer every wait for its fill at once.
+	function isRead() returns bool
+		return not fault.isSome()
+	end 'isRead'
+
+	// halfFull waits for the ring to fill to its half, which leaves the producer the other half to write while the session wakes.
+	function halfFull() returns Promise with Arrival
+		#if bootstrap(true)
+			return async lookedAgain(WakeSource.ring)
+		#else
+			let watch = door.watch()
+			return async ringFilled(watch, fill: traceRingBytes / 2)
+		#endif
+	end 'halfFull'
 
 	// drain keeps the lines the ring holds; ended is whether the program has ended, so that no producer is left to commit an
 	// entry. A fault stops every later drain, and `trace` answers it.
@@ -636,5 +660,12 @@ function openTrace(exe String) returns TraceOpening
 	let segment = try publishTraceSegment(name) otherwise (e) 'noRing'
 		return TraceOpening.refused("the debug stream's segment {name} could not be published ({e})")
 	end 'noRing'
-	return TraceOpening.opened(TraceRing.make(segment, names: names, name: name))
+	#if bootstrap(true)
+		return TraceOpening.opened(TraceRing.make(segment, names: names, name: name))
+	#else
+		let door = try __RingDoor.open(segment) otherwise (e) 'noDoor'
+			return TraceOpening.refused("the doorbell of the debug stream's segment {name} could not be made ({e})")
+		end 'noDoor'
+		return TraceOpening.opened(TraceRing.make(segment, names: names, name: name, door: door))
+	#endif
 end 'openTrace'

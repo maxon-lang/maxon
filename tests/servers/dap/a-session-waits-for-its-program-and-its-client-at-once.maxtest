@@ -1,0 +1,103 @@
+let WaitingPauseCaseLabel = "a-session-waits-pause"
+
+let WaitingExitCaseDirName = "dap-a-session-waits-exit"
+
+let WaitingExitCode = 9 as DapNumber
+
+let WaitingFirstThread = 1
+
+// The bound of the program's word that it is held, past which the case fails.
+let WaitingHeldMs = 10000 as SocketDeadlineMs
+
+// CountedRun is what a session of an adapter that counts its waits came to: why it broke, empty where it completed and the adapter
+// exited 0, and the adapter's standard error.
+type CountedRun
+	export let problem as String
+	export let errors as String
+
+	static function of(mutates session S) uses S returns CountedRun where S implements DapSession
+		var client = DapClient.start(environment: Environment.inheritUpdating([harness.DebugWaitCountVariable: harness.DebugWaitCountOn]))
+		var problem = ""
+		try session.drive(client) otherwise (failure) 'broke'
+			problem = failure.message()
+		end 'broke'
+		match client.release() 'adapter'
+			clean then break
+			failed(reason) then problem = "{problem}{reason}"
+		end 'adapter'
+		return CountedRun{problem: problem, errors: client.adapterErrors.clone()}
+	end 'of'
+end 'CountedRun'
+
+type WaitingPauseSession implements DapSession
+	let executable as FilePath
+	export var stopReason as String
+
+	static function create(consumes executable FilePath) returns WaitingPauseSession
+		return Self{executable: executable, stopReason: ""}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(ConfigurationDoneCommand)
+		_ = try client.request(PauseCommand, argumentsJson: dapThreadArguments(WaitingFirstThread))
+		self.stopReason = dapBodyString(try client.awaitEvent(StoppedEvent), key: StopReasonKey)
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'WaitingPauseSession'
+
+test 'a pause of a running program is heard by the wait for the program, no part of which finds nothing'
+	if not (try harness.sessionsRun()) then return
+	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: WaitingPauseCaseLabel, fixture: SpinFixtureName)
+	var session = WaitingPauseSession.create(harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged))
+	let ran = CountedRun.of(session)
+	harness.discardStagedDir(staged)
+	try Expect.equal(ran.problem, expected: "", message: "the session completes: {ran.errors}")
+	try Expect.equal(session.stopReason, expected: PauseReason, message: "the program stops for the pause")
+	try harness.requireNoLooks(ran.errors)
+end 'a pause of a running program is heard by the wait for the program, no part of which finds nothing'
+
+// The client sends nothing from before the program is let go to the event of its end, so the end alone ends the adapter's wait.
+type WaitingExitSession implements DapSession
+	let executable as FilePath
+	var meeting as harness.Rendezvous
+	export var exitCode as DapNumber
+
+	static function create(consumes executable FilePath, consumes meeting harness.Rendezvous) returns WaitingExitSession
+		return Self{executable: executable, meeting: meeting, exitCode: 0}
+	end 'create'
+
+	function close(destructs self)
+		self.meeting.close()
+	end 'close'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(ConfigurationDoneCommand)
+		_ = try self.meeting.heard(WaitingHeldMs) otherwise (failure) 'unheld'
+			throw DapClientError.failed(failure.explained())
+		end 'unheld'
+		self.meeting.letGo()
+		self.exitCode = dapBodyNumber(try client.awaitEvent(ExitedEvent), key: "exitCode")
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'WaitingExitSession'
+
+test 'the end of a running program is told with no message of the client'
+	if not (try harness.sessionsRun()) then return
+	let meeting = harness.Rendezvous.open()
+	let source = "function main() returns ExitCode\n\treturn {WaitingExitCode} if cameTo(\"{meeting.port()}\", said: \"held\", held: true) else 1\nend 'main'\n\n{harness.cameToSource()}"
+	let executable = harness.debuggeeIn(WaitingExitCaseDirName, source: source)
+	var session = WaitingExitSession.create(executable, meeting: meeting)
+	let ran = CountedRun.of(session)
+	let exitCode = session.exitCode
+	session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(WaitingExitCaseDirName))
+	try Expect.equal(ran.problem, expected: "", message: "the session completes: {ran.errors}")
+	try Expect.equal(exitCode, expected: WaitingExitCode, message: "the program's own exit code")
+	try harness.requireNoLooks(ran.errors)
+end 'the end of a running program is told with no message of the client'

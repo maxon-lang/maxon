@@ -2,9 +2,11 @@
 // debugger, the one choice of that system's host from the target the debugger runs on, and the one launch of a session on it.
 
 // HostEvent is what the host reports to the engine: the program's own stops, its end, and the stop of every thread a break-in
-// made (paused), whose means is the host's own.
+// made (paused), whose means is the host's own; or that a wait ended without one, at its bound (timedOut) or for what its front end
+// waits for beside the program (woken). Either leaves the program running, and what it does then to the next wait.
 union HostEvent
 	timedOut
+	woken
 	exited(code Count)
 	loader(thread Count, address Count)
 	breakpoint(thread Count, address Count)
@@ -57,7 +59,9 @@ end 'HostLaunch'
 // resumes it, a detach, or the end of the program before its kill): the engine reads and writes the stopped thread's registers
 // in between, and a thread let out of its exception may take a signal or run before they are read or written.
 interface DebugHost extends ProgramMemory, Droppable
-	function wait(mutates self, budgetMs Count) returns HostEvent
+	// wait stops the whole program before it reports a stop, so that what the program wrote before it is in its pipe by then.
+	function wait(mutates self, mutates line ClientLine, ask HostWait) returns HostEvent
+	function waitCounts() returns WaitCounts
 	function handOn(mutates self)
 	// writeMemory and setTrapFlag change a host that must stop a thread of the program to write its memory, or that steps a thread by
 	// its next run (ptrace's).
@@ -214,6 +218,17 @@ export enum StopHoldAsk
 	signal
 end 'StopHoldAsk'
 
+// SessionAids are the testing aids asked of a session by its environment (CLI_REFERENCE.md, "Environment").
+export type SessionAids
+	var stopHold as StopHoldAsk
+	// countsWaits is whether the session writes its host's waits (WaitCounts) at its end.
+	var countsWaits as bool
+
+	export static function make(stopHold StopHoldAsk, countsWaits bool) returns SessionAids
+		return SessionAids{stopHold: stopHold, countsWaits: countsWaits}
+	end 'make'
+end 'SessionAids'
+
 // holdsStops is whether a host has the stop hold that MAXON_DEBUG_STOP_HOLD asks for: only one whose kernel could run a thread
 // it has answered while the task is held. Windows's debug event freezes the whole process until it is continued, and the ptrace
 // host stops every thread itself at each stop it reports.
@@ -236,21 +251,21 @@ end 'targetRefusal'
 // launchOn starts the launch's program under the host of that kind, with the debug stream on where a ring is given and the
 // stop hold where it is asked for, and drives the session; a program built for another target than the one the debugger
 // runs on is refused before it starts.
-function launchOn(kind HostKind, program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, stopHold StopHoldAsk, scratches scratch.Registry.handle, consumes front SessionFront) returns ExitCode
-	if stopHold != StopHoldAsk.off and not holdsStops(kind) then panic("debugger: a stop hold asked of a host that has none")
+function launchOn(kind HostKind, program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, aids SessionAids, scratches scratch.Registry.handle, consumes front SessionFront) returns ExitCode
+	if aids.stopHold != StopHoldAsk.off and not holdsStops(kind) then panic("debugger: a stop hold asked of a host that has none")
 	match consumes targetRefusal(program.executable, builtFor: reader.target()) 'target'
 		some(reason) then return refusedSession(front, reason: reason)
 		none then break
 	end 'target'
 	return match kind 'kind'
-		debugPort gives drive(WindowsHost.launch(program, output: output, ring: ring, reader: reader), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, scratches: scratches, front: front)
+		debugPort gives drive(WindowsHost.launch(program, output: output, ring: ring, reader: reader), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, countsWaits: aids.countsWaits, scratches: scratches, front: front)
 		#if not os(Wasi)
 			machTask gives match consumes StackGuards.read(reader) 'guards'
-				some(guards) gives drive(MacosHost.launch(program, output: output, ring: ring, guards: guards, hold: stopHold, scratches: scratches), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, scratches: scratches, front: front)
+				some(guards) gives drive(MacosHost.launch(program, output: output, ring: ring, guards: guards, hold: aids.stopHold, scratches: scratches), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, countsWaits: aids.countsWaits, scratches: scratches, front: front)
 				none gives refusedSession(front, reason: guardsLacking(program.executable))
 			end 'guards'
 			processTrace gives match consumes StackGuards.read(reader) 'guards'
-				some(guards) gives drive(PtraceHost.launch(program, output: output, ring: ring, guards: guards), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, scratches: scratches, front: front)
+				some(guards) gives drive(PtraceHost.launch(program, output: output, ring: ring, guards: guards), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, countsWaits: aids.countsWaits, scratches: scratches, front: front)
 				none gives refusedSession(front, reason: guardsLacking(program.executable))
 			end 'guards'
 		#else

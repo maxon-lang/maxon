@@ -368,8 +368,10 @@ type PtraceHost implements DebugHost
 		return trace.signalThread(processId as DebuggeeProcessId, thread: id as DebuggeeThreadId, signal: signalOf(stopSignalName))
 	end 'askedToStop'
 
-	// reportWithin is the trace's next report of the program, within what groupStopBudgetMs leaves since an instant.
-	function reportWithin(started InstantMs) returns TraceReport
+	// reportWithin is the trace's next report of the program, within what groupStopBudgetMs leaves since an instant. The wait parked for a
+	// report is given up first: it would say that a report came which this one takes.
+	function reportWithin(mutates self, started InstantMs) returns TraceReport
+		child.waits.giveUp(WakeSource.event)
 		let left = Clock.remainingMs(started, deadlineMs: groupStopBudgetMs as DurationMs)
 		return trace.wait(try left as DebuggeeWaitMs otherwise panic("debugger: more left of a bound than the bound"), target: TraceWaitTarget.process(processId as DebuggeeProcessId))
 	end 'reportWithin'
@@ -455,7 +457,7 @@ type PtraceHost implements DebugHost
 
 	// wait gives the program's next stop or its end: the stop at its execve first, then a stop kept behind the last one reported,
 	// and otherwise, with every stopped thread that is not held run on, what the program does next.
-	function wait(mutates self, budgetMs Count) returns HostEvent
+	function wait(mutates self, mutates line ClientLine, ask HostWait) returns HostEvent
 		if not sawLoader 'loader'
 			sawLoader = true
 			reported = Option.some(processId)
@@ -464,24 +466,63 @@ type PtraceHost implements DebugHost
 		if queued.count() > 0 then return self.nextQueued()
 		if closed then return HostEvent.timedOut
 		self.runOn()
-		let started = Clock.nowMs()
-		while true 'slices'
-			let report = trace.wait(eventSliceMs as DebuggeeWaitMs, target: TraceWaitTarget.process(processId as DebuggeeProcessId))
-			let heard = self.heard(report, collecting: false)
-			if heard.isSome() then return heard.unwrap()
-			// A slice whose stop the host answered itself counts against the budget as a quiet one does: a program preempted every
-			// few milliseconds stops for its tracer in nearly every slice, and a budget read only in quiet slices never ends. The
-			// reaper has the program's end only once the trace has taken its first thread's.
-			let settled = child.quietSlice(leaderGone, started: started, budgetMs: budgetMs)
-			if settled.isSome() 'settled'
-				let event = settled.unwrap()
-				if isExit(event) then self.close()
-				return event
-			end 'settled'
-			if leaderGone and not report.arrived() then sleep(eventSliceMs as Milliseconds)
-		end 'slices'
-		panic("debugger: the sliced wait ended")
+		let event = self.looked() if ask.isLook() else self.awaited(line, ask: ask)
+		child.waits.giveUp(WakeSource.deadline)
+		if child.ended then self.close()
+		return event
 	end 'wait'
+
+	// looked is what the program has done by now.
+	function looked(mutates self) returns HostEvent
+		child.waits.giveUp(WakeSource.event)
+		let heard = self.heard(self.reportNow(), collecting: false)
+		if heard.isSome() then return heard.unwrap()
+		if not leaderGone then return HostEvent.timedOut
+		return child.exitedBy()
+	end 'looked'
+
+	// reportNow is a report of the program that has come, if one has.
+	function reportNow() returns TraceReport
+		return trace.wait(0, target: TraceWaitTarget.process(processId as DebuggeeProcessId))
+	end 'reportNow'
+
+	// awaited parks the wait for the trace's next report, or, once the trace has taken the first thread's end, for the program's own, which
+	// its reaper has only then.
+	function awaited(mutates self, mutates line ClientLine, ask HostWait) returns HostEvent
+		let started = Clock.nowMs()
+		while not child.isWoken(line, ask: ask) 'sources'
+			if leaderGone 'ending'
+				child.parkExit()
+			end 'ending' else 'traced'
+				self.parkReports()
+			end 'traced'
+			let came = child.next(line, ask: ask, started: started, capped: true)
+			if came.contains(WakeSource.event) 'reported'
+				let report = self.reportNow()
+				child.waits.counts.add(report.arrived())
+				let heard = self.heard(report, collecting: false)
+				if heard.isSome() then return heard.unwrap()
+			end 'reported'
+			let settled = child.settled(came, line: line, ask: ask)
+			if settled.isSome() then return settled.unwrap()
+		end 'sources'
+		return HostEvent.woken
+	end 'awaited'
+
+	function parkReports(mutates self)
+		if child.waits.isParked(WakeSource.event) then return
+		#if bootstrap(true)
+			child.waits.park(WakeSource.event, arrival: async lookedAgain(WakeSource.event))
+		#else
+			let arrival = trace.reportArrival(TraceWaitTarget.process(processId as DebuggeeProcessId))
+			child.waits.park(WakeSource.event, arrival: async reportCame(arrival))
+		#endif
+	end 'parkReports'
+
+	// waitCounts counts the wakes of the wait for the trace's next report.
+	function waitCounts() returns WaitCounts
+		return child.waits.counts.clone()
+	end 'waitCounts'
 
 	// nextQueued reports the first stop kept behind the last one, with the whole program stopped: a stop kept while the program ran,
 	// at a write that stopped a thread, finds the others running.
@@ -926,9 +967,17 @@ type PtraceHost implements DebugHost
 	function close(mutates self)
 		if closed then return
 		closed = true
+		child.waits.giveUp(WakeSource.event)
 		trace.close()
 	end 'close'
 end 'PtraceHost'
+
+#if not bootstrap(true)
+	function reportCame(consumes arrival Promise with bool) returns Arrival
+		if await arrival then return Arrival.woke(WakeSource.event)
+		return Arrival.failed("nothing of the program is traced under the wait for its reports")
+	end 'reportCame'
+#endif
 
 let threadPastList = "debugger: a traced thread past the list"
 
@@ -952,21 +1001,10 @@ function eventThread(event HostEvent) returns Option with Count
 		fault(t, _, _) gives Option.some(t)
 		paused or
 		timedOut or
+		woken or
 		exited gives Option.none
 	end 'event'
 end 'eventThread'
-
-function isExit(event HostEvent) returns bool
-	return match event 'event'
-		exited gives true
-		timedOut or
-		loader or
-		breakpoint or
-		singleStep or
-		fault or
-		paused gives false
-	end 'event'
-end 'isExit'
 
 // trapAddressOf is the address of the trap a thread stopped at, by its pc then: x64's int3 leaves it past the trap, and arm64's brk
 // at it.

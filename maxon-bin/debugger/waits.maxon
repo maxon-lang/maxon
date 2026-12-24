@@ -1,0 +1,260 @@
+// What a session waits for while its program runs: one wait on every source it has, as Go's select waits on its cases. A source is a
+// coroutine that waits for the kernel to say that something came, or for the client's message, and takes nothing of what came. So one
+// that another source beat stays parked for the next wait, which finds what came meanwhile, and one that is given up has lost nothing.
+
+enum WakeSource
+	// The system has an event of the program for the debugger.
+	event
+	output
+	exit
+	// The debug stream's ring has filled to the reader's mark.
+	ring
+	client
+	deadline
+end 'WakeSource'
+
+typealias WakeSources = Array with WakeSource
+
+// Arrival is what the coroutine of a source ended with.
+union Arrival
+	woke(source WakeSource)
+	line(read jsonrpc.ClientRead)
+	// The source can bring nothing, for a reason that no session meets while it holds its program.
+	failed(reason String)
+end 'Arrival'
+
+typealias Arrivals = Array with Promise with Arrival
+
+typealias AskedReads = Array with Promise with jsonrpc.ClientRead
+
+// HostWait is what one wait on the program is for: its next event, and, for a front end that serves its client meanwhile, the
+// client's message (onLine) or the program's output (onOutput).
+type HostWait
+	// boundMs is none for a wait with no bound, and 0 for a look at what has come.
+	var boundMs as Option with Count
+	var onLine as bool
+	var onOutput as bool
+
+	static function within(boundMs Count) returns HostWait
+		return HostWait{boundMs: Option.some(boundMs), onLine: false, onOutput: false}
+	end 'within'
+
+	static function serving(consumes boundMs Option with Count, onLine bool, onOutput bool) returns HostWait
+		return HostWait{boundMs: boundMs, onLine: onLine, onOutput: onOutput}
+	end 'serving'
+
+	// left is the wait with what an instant's time since has left of its bound.
+	function left(started InstantMs) returns HostWait
+		return match boundMs 'bound'
+			some(ms) gives HostWait.serving(Option.some(Clock.remainingMs(started, deadlineMs: ms as DurationMs) as Count), onLine: onLine, onOutput: onOutput)
+			none gives self.clone()
+		end 'bound'
+	end 'left'
+
+	// isLook is whether the wait has no time, or none left.
+	function isLook() returns bool
+		return boundMs.holds(0)
+	end 'isLook'
+end 'HostWait'
+
+// WaitCounts are how many times the wait for the program's next event ended for one, and how many of those times brought none.
+type WaitCounts
+	var kernel as Count
+	var empty as Count
+
+	static function make(kernel Count, empty Count) returns WaitCounts
+		return WaitCounts{kernel: kernel, empty: empty}
+	end 'make'
+
+	function add(mutates self, brought bool)
+		kernel = table.successor(kernel)
+		if not brought then empty = table.successor(empty)
+	end 'add'
+
+	// line is what MAXON_DEBUG_WAIT_COUNT has a session write at its end, which the cases of tests/servers match exactly.
+	function line() returns String
+		return "debug: waits: {kernel} kernel, {empty} empty\n"
+	end 'line'
+end 'WaitCounts'
+
+// ClientLine is the client's next message, asked of the service that reads it: awaited beside the program, and kept across the waits
+// that end without it.
+type ClientLine
+	// asked holds at most the one read that is asked, until a wait of several sources borrows it, and parked holds it from then on.
+	var asked as AskedReads
+	var parked as Arrivals
+	var read as Option with jsonrpc.ClientRead
+
+	// unasked is a line nobody has asked for, as a wait for the program alone has.
+	static function unasked() returns ClientLine
+		return ClientLine{asked: AskedReads.create(0), parked: Arrivals.create(0), read: Option.none}
+	end 'unasked'
+
+	function isAsked() returns bool
+		return asked.count() > 0 or parked.count() > 0 or read.isSome()
+	end 'isAsked'
+
+	function ask(mutates self, consumes promised Promise with jsonrpc.ClientRead)
+		if self.isAsked() then panic("debugger: the client's message was asked for twice")
+		asked.push(promised)
+	end 'ask'
+
+	// listen hears a message that has come with no wait, for a host whose wait takes no sources.
+	function listen(mutates self)
+		if asked.count() == 0 or not asked.get(0).isComplete() then return
+		read = Option.some(await asked.remove(0))
+	end 'listen'
+
+	function hasCome() returns bool
+		return read.isSome()
+	end 'hasCome'
+
+	function take(mutates self) returns Option with jsonrpc.ClientRead
+		return exchange(self.read, value: Option.none as Option with jsonrpc.ClientRead)
+	end 'take'
+
+	// awaited waits for the message alone.
+	function awaited(mutates self) returns jsonrpc.ClientRead
+		if asked.count() > 0 then return await asked.remove(0)
+		if parked.count() > 0 then self.came(await parked.remove(0))
+		return match consumes self.take() 'read'
+			some(text) gives text
+			none gives panic("debugger: a wait for a client's message that nobody asked for")
+		end 'read'
+	end 'awaited'
+
+	function came(mutates self, consumes arrival Arrival)
+		match consumes arrival 'arrival'
+			line(text) then read = Option.some(text)
+			woke or
+			failed then panic("debugger: the read of the client ended with no message")
+		end 'arrival'
+	end 'came'
+
+	// isStillReading is whether the service that reads the client is still in the read asked for, which no command will take. The read
+	// stays held: a cancel waits for it, and only the client ends it.
+	function isStillReading(mutates self) returns bool
+		if asked.count() > 0 then parked.push(async clientSpoke(asked.remove(0)))
+		if parked.count() == 0 then return false
+		return not parked.get(0).isComplete()
+	end 'isStillReading'
+end 'ClientLine'
+
+// SessionWaits are the sources that are parked, each once.
+type SessionWaits
+	// sources names the source of each of arrivals.
+	var sources as WakeSources
+	var arrivals as Arrivals
+	var counts as WaitCounts
+
+	static function new() returns SessionWaits
+		return SessionWaits{sources: WakeSources.create(0), arrivals: Arrivals.create(0), counts: WaitCounts.make(0, empty: 0)}
+	end 'new'
+
+	function isParked(source WakeSource) returns bool
+		return sources.contains(source)
+	end 'isParked'
+
+	function park(mutates self, source WakeSource, consumes arrival Promise with Arrival)
+		if self.isParked(source) then panic("debugger: the source '{source.name}' was parked twice")
+		sources.push(source)
+		arrivals.push(arrival)
+	end 'park'
+
+	// giveUp ends the wait of a source, where one is parked.
+	function giveUp(mutates self, source WakeSource)
+		let at = try sources.findFirst(source) otherwise return
+		let given = self.unparked(at as Count)
+		given.cancel()
+	end 'giveUp'
+
+	// giveUpProgram ends every wait for the program, which the session lets go.
+	function giveUpProgram(mutates self)
+		while arrivals.count() > 0 'sources'
+			let given = self.unparked(0)
+			given.cancel()
+		end 'sources'
+	end 'giveUpProgram'
+
+	function unparked(mutates self, i Count) returns Promise with Arrival
+		_ = try sources.remove(i) otherwise panic("{sourcePastList}")
+		return try arrivals.remove(i) otherwise panic("{sourcePastList}")
+	end 'unparked'
+
+	// next waits until a source has come and gives every one that has: a source that is always ready keeps none of the others from
+	// being heard.
+	function next(mutates self, mutates line ClientLine) returns WakeSources
+		self.borrow(line)
+		_ = arrivals.awaitAny()
+		return self.come(line)
+	end 'next'
+
+	// come takes each source that has come, and gives the client's line back.
+	function come(mutates self, mutates line ClientLine) returns WakeSources
+		var came = WakeSources.create(0)
+		var i = 0 as Count
+		while i < sources.count() 'sources'
+			let source = sources.get(i)
+			if (try arrivals.get(i) otherwise panic("{sourcePastList}")).isComplete() 'came'
+				self.heard(await self.unparked(i), line: line)
+				came.push(source)
+			end 'came' else if source == WakeSource.client 'client'
+				line.parked.push(self.unparked(i))
+			end 'client' else 'parked'
+				i = table.successor(i)
+			end 'parked'
+		end 'sources'
+		return came
+	end 'come'
+
+	function borrow(mutates self, mutates line ClientLine)
+		if line.asked.count() > 0 then line.parked.push(async clientSpoke(line.asked.remove(0)))
+		if line.parked.count() > 0 then self.park(WakeSource.client, arrival: line.parked.remove(0))
+	end 'borrow'
+
+	function heard(consumes arrival Arrival, mutates line ClientLine)
+		match consumes arrival 'arrival'
+			woke then return
+			line(text) then line.read = Option.some(text)
+			failed(reason) then panic("debugger: {reason}")
+		end 'arrival'
+	end 'heard'
+end 'SessionWaits'
+
+let sourcePastList = "debugger: a parked source past the list"
+
+function clientSpoke(consumes asked Promise with jsonrpc.ClientRead) returns Arrival
+	return Arrival.line(await asked)
+end 'clientSpoke'
+
+function boundPassed(boundMs Count) returns Arrival
+	sleep(boundMs as Milliseconds)
+	return Arrival.woke(WakeSource.deadline)
+end 'boundPassed'
+
+function programEnded(consumes program ProcessIdentity) returns Arrival
+	_ = try program.waitExit() otherwise (e) 'unwatched'
+		return Arrival.failed("the program's end cannot be waited for ({e.name})")
+	end 'unwatched'
+	return Arrival.woke(WakeSource.exit)
+end 'programEnded'
+
+#if bootstrap(true)
+	// The seed's library cannot say that an event, output or the ring's fill came: a debugger built by it looks again after this.
+	let seedLookMs = 5 as Milliseconds
+
+	function lookedAgain(source WakeSource) returns Arrival
+		sleep(seedLookMs)
+		return Arrival.woke(source)
+	end 'lookedAgain'
+#else
+	function outputCame(consumes watch __ReadyWatch) returns Arrival
+		watch.untilReadable()
+		return Arrival.woke(WakeSource.output)
+	end 'outputCame'
+
+	function ringFilled(consumes watch __RingWatch, fill Count) returns Arrival
+		watch.untilFilled(try fill as SegmentByteCount otherwise panic("debugger: a fill past the ring"))
+		return Arrival.woke(WakeSource.ring)
+	end 'ringFilled'
+#endif

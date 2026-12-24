@@ -418,13 +418,19 @@
 
 	// traceAwaited parks the running green thread until a thread of a target has reported, and gives its id, the status at an address, or
 	// gives 0 where the deadline passed first, where nothing of the target is traced, and, where cancels, where the coroutine was
-	// cancelled. The report stays for the next wait where leaves. A wait of no time looks at the kernel itself, since it can wait for no taker.
+	// cancelled. The report stays for the next wait where leaves. A wait of no time that finds no report here looks at the kernel itself,
+	// since it can wait for no taker.
 	function traceAwaited(target Count, statusAddress Count, deadline Count, looks bool, leaves bool, cancels bool) returns Count
 		let hub = traceHub()
 		if hub == noTraceHub then return 0
-		if looks then traceLooked(hub)
 		lock(hub, offset: traceLockOffset)
-		let there = traceAnswered(hub, target: target, statusAddress: statusAddress, leaves: leaves)
+		var there = traceAnswered(hub, target: target, statusAddress: statusAddress, leaves: leaves)
+		if there == 0 and looks 'look'
+			unlock(hub, offset: traceLockOffset)
+			traceLooked(hub)
+			lock(hub, offset: traceLockOffset)
+			there = traceAnswered(hub, target: target, statusAddress: statusAddress, leaves: leaves)
+		end 'look'
 		let waits = there == 0 and not looks and traceMayReport(hub, target: target, statusAddress: statusAddress)
 		unlock(hub, offset: traceLockOffset)
 		if not waits then return there

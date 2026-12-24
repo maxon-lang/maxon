@@ -13,6 +13,9 @@ let exceptionWow64Breakpoint = 0x4000001F as Count
 
 let dwordBytes = 4 as Count
 
+// eventSliceMs is one wait of the debug port, which blocks the machine that the session's other sources need.
+let eventSliceMs = 5 as Count
+
 // peSizeOfImageAt is where a PE's optional header holds how many bytes its image takes once loaded.
 let peSizeOfImageAt = 56 as Count
 
@@ -75,8 +78,9 @@ type WindowsHost implements DebugHost
 		let id = child.processId() as Count
 		var host = WindowsHost{processId: id, port: port, process: Option.none, loadedAt: 0, threads: ThreadEntries.create(0), route: ContextRoute.of(reader), suspenderOffset: reader.figureCountNamed(mxdbg.ContextSuspenderOffsetFigureName), savedFlagsOffset: reader.figureCountNamed(mxdbg.ContextSavedFlagsOffsetFigureName), pendingUnhandled: false, pending: false, sawLoader: false, child: child, imageBytes: 0, breakInFrom: Option.none, breaker: Option.none}
 		let started = Clock.nowMs()
+		var unasked = ClientLine.unasked()
 		while not host.process.isSome() 'created'
-			let event = host.waitEvent(started, budgetMs: sessionEventWaitMs)
+			let event = host.waitEvent(unasked, ask: HostWait.within(sessionEventWaitMs), started: started)
 			if not arrived(event) 'none'
 				host.abandon()
 				return WindowsLaunch.refused("the program was started and never reported its creation")
@@ -195,12 +199,14 @@ type WindowsHost implements DebugHost
 
 	// wait gives the program's next stop or its end, the next after the event that waits is released, answering the events that
 	// are the host's own bookkeeping.
-	function wait(mutates self, budgetMs Count) returns HostEvent
+	function wait(mutates self, mutates line ClientLine, ask HostWait) returns HostEvent
 		let started = Clock.nowMs()
 		while true 'pump'
+			line.listen()
+			if child.isWoken(line, ask: ask) then return HostEvent.woken
 			self.release()
-			let event = self.waitEvent(started, budgetMs: budgetMs)
-			if not arrived(event) then return HostEvent.timedOut
+			let event = self.waitEvent(line, ask: ask, started: started)
+			if not arrived(event) then return HostEvent.woken if child.isWoken(line, ask: ask) else HostEvent.timedOut
 			self.note()
 			if not self.bookkept(event) then return self.reported(event)
 		end 'pump'
@@ -401,15 +407,22 @@ type WindowsHost implements DebugHost
 	// waitEvent is the next debug event, timedOut once the budget counted from started has passed. A debug wait blocks the strand
 	// the pump's reads need to run on, so the wait is cut into slices with a turn of the pump after each one that brings no event.
 	// The caller's started holds across the events it answers itself and waits past, so a stream of them cannot renew the budget.
-	function waitEvent(mutates self, started InstantMs, budgetMs Count) returns DebugPortEvent
+	function waitEvent(mutates self, mutates line ClientLine, ask HostWait, started InstantMs) returns DebugPortEvent
 		while true 'slices'
 			let event = port.waitEvent(eventSliceMs as DebuggeeWaitMs)
+			child.waits.counts.add(arrived(event))
 			if arrived(event) then return event
 			child.pumpOutput(true, deadlineNanos: Option.none)
-			if Clock.remainingMs(started, deadlineMs: budgetMs as DurationMs) == 0 then return event
+			line.listen()
+			if child.isWoken(line, ask: ask) or ask.left(started).isLook() then return event
 		end 'slices'
 		panic("debugger: the sliced wait ended")
 	end 'waitEvent'
+
+	// waitCounts counts the waits of the debug port, a slice that brought no event among the empty ones.
+	function waitCounts() returns WaitCounts
+		return child.waits.counts.clone()
+	end 'waitCounts'
 
 	function traceAnswer(mutates self, count Count) returns Option with DebugReply
 		return child.traceAnswer(count)
