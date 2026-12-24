@@ -838,15 +838,20 @@ function orderedCounts(counts project.CountList) returns project.CountList
 	return sorted
 end 'orderedCounts'
 
-// writeServices writes `service` for the `type` at each of the offsets of file, and says how many types it did.
+// writeServices writes `service` for the `type` at each of the offsets of file, and `drains` after the name that follows it,
+// and says how many types it did.
 function writeServices(file String, offsets project.CountList) returns Count throws ast.OutputRefusal
 	let sorted = orderedCounts(offsets)
+	let text = readText(file)
 	var edits = syntax.Edits.create(0)
 	for offset in sorted 'edits'
-		edits.push(syntax.Edit.make(offset, until: try offset + typeKeyword.byteLength() otherwise panic("rewrite: a header past memory"), replacement: serviceKeyword.clone()))
+		let keywordEnd = try offset + typeKeyword.byteLength() otherwise panic("rewrite: a header past memory")
+		let nameEnd = ast.wordEnd(text, at: ast.pastLineBlanks(text, at: keywordEnd))
+		edits.push(syntax.Edit.make(offset, until: keywordEnd, replacement: serviceKeyword.clone()))
+		edits.push(syntax.Edit.make(nameEnd, until: nameEnd, replacement: " {ast.drainsWord}"))
 	end 'edits'
-	try ast.writeOutputText(file, content: syntax.applyEdits(readText(file), edits: edits))
-	return edits.count()
+	try ast.writeOutputText(file, content: syntax.applyEdits(text, edits: edits))
+	return sorted.count()
 end 'writeServices'
 
 // rewriteServices is `rewrite --services`: it checks every program under the roots, takes the type of each `spawn` in them, and

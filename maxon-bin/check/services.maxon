@@ -74,7 +74,7 @@ function serviceBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	return fid
 end 'serviceBody'
 
-// callSend types a call through a handle: `shutdown`, a method of every handle, or a message, an export or public instance
+// callSend types a call through a handle: `requestStop`, a method of every handle, or a message, an export or public instance
 // method of the service's type. A message's arguments move into the service, its send fails with what a send of the message
 // does at the instance of the service (ast.sendErrorOf), and a handler that returns or throws replies: the send gives the
 // reply's promise, unless a discard drops it.
@@ -94,7 +94,7 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		end 'post'
 		let typed = callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: own, instance: handle, errs: errs)
 		let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic
-		if typed != ast.noType and (op == ast.Intrinsic.intrServiceShutdown or op == ast.Intrinsic.intrServiceRequestStop) 'stop'
+		if typed != ast.noType and op == ast.Intrinsic.intrServiceRequestStop 'stop'
 			noteStateEnd(c, p: p, ms: ms, call: call, state: ast.serviceState(ms.types, reads: p.types, t: handle))
 		end 'stop'
 		return typed
@@ -142,10 +142,9 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	return replyGiven(c, p: p, ms: ms, call: call, reply: reply, thrown: awaited, kept: kept, errs: errs)
 end 'callSend'
 
-// callOwner types a call through the owner of a service: one of its ends, stop, wait and shutdown, each of which consumes
-// it, or else a call through it as through a handle, a message or a handle's own call (a service may not declare a
-// method of the name of an end, E3973). wait waits on the service, another party, until it has ended, so a message, a factory
-// or a finish may not (E3221). stop is no such wait: there it adopts the service and goes on (runtime/servicetable.maxon).
+// callOwner types a call through the owner of a service: `stop`, its end, which consumes it, or else a call through it as
+// through a handle, a message or a handle's own call (a service may not declare a method named `stop`, E3973). `stop` waits
+// on no party: a message, a factory or a finish that calls it adopts the service and goes on (runtime/servicetable.maxon).
 function callOwner(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, owner ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
 	var own as ast.FuncID
 	if not methodOf(c, p: p, ms: ms, t: owner, name: name, node: call, method: own, errs: errs) then return ast.noType
@@ -154,14 +153,8 @@ function callOwner(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		let handle = instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), orig: p.builtins.serviceOrigin, arg: state, errs: errs)
 		return callSend(c, p: p, ms: ms, call: call, handle: handle, name: name, errs: errs)
 	end 'throughHandle'
-	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic
 	let typed = callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: own, instance: owner, errs: errs)
-	if typed == ast.noType then return ast.noType
-	if op == ast.Intrinsic.intrServiceOwnerWait 'wait'
-		c.waitNotes.push(WaitNote.onParty)
-	end 'wait' else 'stop'
-		noteStateEnd(c, p: p, ms: ms, call: call, state: state)
-	end 'stop'
+	if typed != ast.noType then noteStateEnd(c, p: p, ms: ms, call: call, state: state)
 	return typed
 end 'callOwner'
 
@@ -641,9 +634,15 @@ function refuseSpawnOfType(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		failAt(c, p: p, ms: ms, node: e, code: diag.errSpawnTarget, msg: "`spawn` starts a `service`, and '{name}' is no service: spawn a type declared `service` through its static factory", errs: errs)
 		return
 	end 'notDeclared'
-	let msg = "`spawn` starts a `service`, and '{name}' is declared with `{typeKeyword}`: declare it `{serviceKeyword} {entry.name}`"
+	let msg = "`spawn` starts a `service`, and '{name}' is declared with `{typeKeyword}`: declare it `{ast.serviceHeaderText(entry.name, discards: false)}`, or `{ast.serviceHeaderText(entry.name, discards: true)}` to drop what waits at a stop"
 	diag.pushFixedError(errs, code: diag.errSpawnTarget, message: msg, module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e), fix: serviceHeaderFix(p, ref: entry.decl.clone()))
 end 'refuseSpawnOfType'
+
+// requireServiceEnd refuses a `service` that says neither `drains` nor `discards` (E3908), at its declaration, with the fix
+// that writes `drains`.
+function requireServiceEnd(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, mutates errs diag.ErrorList)
+	diag.pushFixedError(errs, code: diag.errServiceEndUnsaid, message: diag.serviceEndUnsaid(td.name), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: td.id), fix: serviceEndFix(ms.tree(), td: td))
+end 'requireServiceEnd'
 
 // checkServiceDecl checks a `service` once, at its declaration, in its own module, whether or not any module spawns it: its
 // state holds no state of a service (E3972) and no promise (E3216) and can be dropped or implements Ends (E3956),
@@ -660,7 +659,7 @@ function checkServiceDecl(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	requireUnreservedNames(c, p: p, ms: ms, td: td, state: tid, errs: errs)
 end 'checkServiceDecl'
 
-// requireUnreservedNames is E3973 for each method of the service td that a built-in one hides, at the method: one named as an
+// requireUnreservedNames is E3973 for each method of the service td that a built-in one hides, at the method: one named as the
 // end of its owner, and a message named as a method of every handle. The names are the methods of the built-in types themselves,
 // which callOwner and callSend look a call up in first, so a method added to either is reserved.
 function requireUnreservedNames(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
@@ -669,7 +668,7 @@ function requireUnreservedNames(mutates c Checker, p ast.Project, mutates ms ast
 		let name = ast.typeEntry(ms.types, reads: p.types, t: state).methodAt(i).name.clone()
 		var hider = ""
 		if ownMethod(p, ms: ms, t: p.builtins.serviceOwnerOrigin, name: name) != ast.noFunc 'ownerEnd'
-			hider = "an end of its owner ('o.{name}()'), which a call through the owner finds first"
+			hider = "the end of its owner ('o.{name}()'), which a call through the owner finds first"
 		end 'ownerEnd' else if isMessage(p, ms: ms, method: method) and ownMethod(p, ms: ms, t: p.builtins.serviceOrigin, name: name) != ast.noFunc 'ofHandle'
 			hider = "a built-in method of every handle ('h.{name}()'), which a call through a handle finds first, so no send reaches the message"
 		end 'ofHandle' else 'free'
@@ -810,7 +809,7 @@ function requireEnds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'owners'
 	let stateName = nameOfType(p, ms: ms, t: state)
 	let why = ast.lackWhyText(p, ms: ms, info: lacking, capName: "Droppable")
-	let msg = "the state of the service '{stateName}' cannot be dropped ({why}), so the service cannot end it when it stops: declare '{serviceKeyword} {writableName(p, ms: ms, name: stateName.clone(), t: state)} implements Ends' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there"
+	let msg = "the state of the service '{stateName}' cannot be dropped ({why}), so the service cannot end it when it stops: declare '{stateHeaderText(p, ms: ms, stateName: stateName.clone(), state: state)} implements Ends' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there"
 	endsAtDecl(c, p: p, ms: ms, state: state, td: td, msg: msg, errs: errs)
 end 'requireEnds'
 
@@ -820,8 +819,14 @@ end 'requireEnds'
 function stateOwnersUnended(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
 	if not ast.holdsOwner(ms.types, reads: p.types, t: state) then return
 	let stateName = nameOfType(p, ms: ms, t: state)
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: td.id), code: diag.errServiceStateNotEnded, msg: "the state of the service '{stateName}' holds the owner of a service, which ends it and is never dropped, so the service cannot drop it when it stops: declare '{serviceKeyword} {writableName(p, ms: ms, name: stateName.clone(), t: state)} implements Ends' and its 'function finish(consumes self)', and end each owner there with 'stop()'", errs: errs)
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: td.id), code: diag.errServiceStateNotEnded, msg: "the state of the service '{stateName}' holds the owner of a service, which ends it and is never dropped, so the service cannot drop it when it stops: declare '{stateHeaderText(p, ms: ms, stateName: stateName.clone(), state: state)} implements Ends' and its 'function finish(consumes self)', and end each owner there with 'stop()'", errs: errs)
 end 'stateOwnersUnended'
+
+// stateHeaderText is the header of the service whose state is state, named stateName, as a message writes it.
+function stateHeaderText(p ast.Project, mutates ms ast.ModuleState, consumes stateName String, state ast.TypeID) returns String
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: state))
+	return ast.serviceHeaderText(writableName(p, ms: ms, name: stateName, t: state), discards: entry.discards)
+end 'stateHeaderText'
 
 // endsAtDecl is E3956 at the declaration of the state type, with its fix.
 function endsAtDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, state ast.TypeID, td ast.TypeDecl, msg String, mutates errs diag.ErrorList)

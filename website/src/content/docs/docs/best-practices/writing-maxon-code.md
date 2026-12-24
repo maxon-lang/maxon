@@ -1540,7 +1540,7 @@ end 'main'
   handle that owns nothing, and `_ = spawn W.create()` is the one-shot, which in `main` returns once the service has ended.
 - **Choose `drains` for work that must happen** (writes, saves, anything a caller sends expecting it done) **and
   `discards` for work whose only point is its answer**, or that is worthless once the service is stopping (lookups,
-  prefetches, progress). A service that says neither drains. The stopper does not choose. To have the queued work of a
+  prefetches, progress). A service says one of the two (E3908). The stopper does not choose. To have the queued work of a
   `discards` service done, `await` a reply first: it comes after everything the caller sent before it.
 - `stop()` in `main` or a test waits for the service's end. In a message, factory or `finish` it returns at once (a
   message never waits), so **the next line cannot rely on the child having ended**: write
@@ -1577,8 +1577,8 @@ end 'Greeter'
   state. Put what two services share, or what code uses without a service, in a `type`, and send the fields or the handle.
 - A message takes and gives only what crosses: scalars, `String`, enums, handles, owned values moved in with `consumes`, and
   frozen values; a promise, a function value or a closure that captured an owner cannot (E3217, E3140). A service's state
-  holds no promise (E3216), and a message does not wait on another party (E3221). A service may not declare `stop`, `wait`
-  or `shutdown`, nor a message named `requestStop`, `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`
+  holds no promise (E3216), and a message does not wait on another party (E3221). A service may not declare `stop`, nor
+  a message named `requestStop`, `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`
   (E3973). An `extension` of a service adds no message, factory or `finish`, and an extension of
   any type no conformance to `Ends` or an overload policy, nor a policy's `admit` or `shed` (E3994): declare
   them in the type itself.

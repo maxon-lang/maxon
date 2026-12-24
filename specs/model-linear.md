@@ -27592,7 +27592,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3956: specs/model-linear/error.the-state-of-a-generic-service-that-holds-an-option-of-an-owner-must-be-ended.maxon:36:10: the state of the service 'Cell with Quiet.owner' cannot be dropped ('Cell with Quiet.owner' holds 'Option with Quiet.owner' in its field 'held'; 'Option with Quiet.owner' holds 'Quiet.owner' in the payload 'value' of its case 'some'; 'Quiet.owner' is the owner of a service, the one value that ends it), so the service cannot end it when it stops: declare 'service Cell implements Ends' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there
+error E3956: specs/model-linear/error.the-state-of-a-generic-service-that-holds-an-option-of-an-owner-must-be-ended.maxon:36:10: the state of the service 'Cell with Quiet.owner' cannot be dropped ('Cell with Quiet.owner' holds 'Option with Quiet.owner' in its field 'held'; 'Option with Quiet.owner' holds 'Quiet.owner' in the payload 'value' of its case 'some'; 'Quiet.owner' is the owner of a service, the one value that ends it), so the service cannot end it when it stops: declare 'service Cell drains implements Ends' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there
 ```
 
 <!-- test: a-generic-service-is-spawned-through-an-alias-of-an-instance-that-holds-no-owner -->

@@ -2065,8 +2065,8 @@ end 'main'
 error E3102: specs/services/error.a-send-after-a-shutdown-on-one-path-names-the-rewrite.maxon:25:6: use of moved value 's': its ownership moved to parameter 'self'; send before 's.stop()', or ask for the end with 's.requestStop()' and end with 's.stop()' afterwards
 ```
 
-<!-- test: error.a-send-after-wait-names-the-move-alone -->
-`wait()` has returned once the service ended, so no rewrite keeps the send.
+<!-- test: error.a-send-after-a-move-of-the-owner-names-the-move-alone -->
+The owner was moved away, so no rewrite keeps the send.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -2082,19 +2082,23 @@ service Calc drains
 	end 'add'
 end 'Calc'
 
+function keep(consumes kept Calc.owner)
+	kept.stop()
+end 'keep'
+
 function main() returns ExitCode
 	let s = spawn Calc.create()
-	s.wait()
+	keep(s)
 	try s.add(1) otherwise ignore
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/services/error.a-send-after-wait-names-the-move-alone.maxon:19:6: use of moved value 's': its ownership moved to parameter 'self'
+error E3102: specs/services/error.a-send-after-a-move-of-the-owner-names-the-move-alone.maxon:23:6: use of moved value 's': its ownership moved to parameter 'kept'
 ```
 
-<!-- test: error.a-send-after-a-shutdown-or-a-wait-names-the-move-alone -->
-One path's `wait()` moved the owner, which a shutdown through the handle would not keep.
+<!-- test: error.a-send-after-a-stop-or-a-move-names-the-move-alone -->
+One path moved the owner away, which a request to stop through the handle would not keep.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -2114,19 +2118,23 @@ function pick() returns bool
 	return false
 end 'pick'
 
+function keep(consumes kept Calc.owner)
+	kept.stop()
+end 'keep'
+
 function main() returns ExitCode
 	let s = spawn Calc.create()
 	if pick() 'many'
-		s.shutdown()
+		s.stop()
 	end 'many' else 'few'
-		s.wait()
+		keep(s)
 	end 'few'
 	try s.add(1) otherwise ignore
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/services/error.a-send-after-a-shutdown-or-a-wait-names-the-move-alone.maxon:27:6: use of moved value 's': its ownership moved to parameter 'self'
+error E3102: specs/services/error.a-send-after-a-stop-or-a-move-names-the-move-alone.maxon:31:6: use of moved value 's': its ownership moved to parameter 'self'
 ```
 
 <!-- test: error.a-wait-after-shutdown-names-the-move-alone -->
@@ -13411,8 +13419,8 @@ typealias Real = float(f64.min to f64.max)
 1.5
 ```
 
-<!-- test: error.awaiting-shutdown-is-refused -->
-`shutdown` carries no reply, so there is nothing for a `try await` to resolve — the same answer a void
+<!-- test: error.awaiting-a-request-to-stop-is-refused -->
+`requestStop` carries no reply, so there is nothing for a `try await` to resolve — the same answer a void
 MESSAGE gets one rule over (`error.void-message-sent-for-its-value`). It is the handle's own method rather than
 a message of the service, so it is refused where its value is wanted instead of being looked up on the message
 roster, where it is not.
@@ -13433,14 +13441,14 @@ end 'Calc'
 function main() returns ExitCode
 	let h = spawn Calc.create()
 	let n = try await h.bump() otherwise 0
-	try await h.shutdown() otherwise return 1 as ExitCode
+	try await h.requestStop() otherwise return 1 as ExitCode
 	return n as ExitCode
 end 'main'
 
 typealias Whole = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E2015: <fragment>:18:14: Unsupported: the value of `Calc.shutdown()` — `shutdown` is the HANDLE's own method and not a message of `Calc`, so no declaration says what it hands back and an expression has nothing to bind. Write `<handle>.shutdown()` as a statement: it closes the mailbox once everything already queued has run
+error E2015: <fragment>:18:14: Unsupported: the value of `Calc.requestStop()` — `requestStop` is the HANDLE's own method and not a message of `Calc`, so no declaration says what it hands back and an expression has nothing to bind. Write `<handle>.requestStop()` as a statement: it asks for the end that `Calc` declares and returns without waiting
 ```
 
 <!-- test: a-spawn-inside-a-generic-body-over-an-inferred-instance -->

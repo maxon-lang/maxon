@@ -274,7 +274,7 @@ service_end  = 'drains' | 'discards'
 The `export` and `public` instance methods of a service are its messages. `spawn` starts one
 (see [spawn, async, await](#spawn-async-await)). `service_end` says what a stop does with the messages still queued: a
 service that `drains` runs them, and one that `discards` runs none of them, but the `unrun_body` of each that has one. A
-service that says neither drains.
+declaration that says neither word is refused (E3908).
 
 ```maxon
 typealias Count = int(0 to 1000)

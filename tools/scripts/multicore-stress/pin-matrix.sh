@@ -246,21 +246,10 @@
 # SEGFAULTS (139) on 9 of 9 runs at MAXON_MAX_PROCS 2, 7 and 12, and exits 42 with
 # `aggregate=30952` on 3 of 3 at 1.
 #
-# ⚠⚠ AND THE SPEC SUITE IS *NOT* BLIND TO IT — MEASURED.
-# On the same sabotaged compiler the
-# full suite goes RED, at **3 cases in one run and 4 in another** out of 7,097:
-# `sched-syscall-handoff/more-blocking-file-reads-than-processors-still-finish`,
-# `sched-syscall-handoff/a-blocking-subprocess-wait-does-not-stall-a-sibling` and
-# `services/a-service-shut-down-with-async-work-in-flight`, each with
-# **0xC0000005** (an access violation, not an output mismatch). All three are cases
-# that make REAL blocking kernel calls from concurrent green threads, which is
-# exactly the shape this program generalises.
-#
-# ⇒ WHAT THIS ROW BUYS IS DETERMINISM, NOT COVERAGE THAT DID NOT EXIST. Three
-# cases that crash on some runs and a count that varies between runs is evidence;
-# 9 of 9 at three processor counts with a byte-identical aggregate at the fourth
-# is a gate. The suite's three are also silent about WHICH mechanism broke — an
-# access violation in a subprocess case reads as a subprocess bug.
+# The spec suite goes red on that compiler too, in cases that make REAL blocking kernel calls from concurrent green threads
+# (`sched-syscall-handoff`'s), on some runs and with a message that does not name the mechanism. WHAT THIS ROW BUYS IS
+# DETERMINISM, NOT COVERAGE THAT DID NOT EXIST: 9 of 9 at three processor counts, with a byte-identical aggregate at the
+# fourth.
 #
 # ⚠ THE SABOTAGE IS "SHARE THE REGION", NOT "PUT IT BACK ON THE P", AND THE
 # DIFFERENCE IS THE HONEST BOUND ON WHAT THIS ROW CAN SEE. Until handoff lands an

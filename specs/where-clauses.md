@@ -5799,50 +5799,6 @@ end 'main'
 error E3185: specs/where-clauses/error.a-slot-keys-word-is-the-librarys-and-meets-no-requirement-of-an-interface.maxon:6:11: '.word()' read from outside the library tiers: a slot key's word is read only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — compare slot keys with '=='
 ```
 
-<!-- test: error.a-service-owners-wait-meets-no-requirement-of-an-interface -->
-The owner's `wait` is checked where it is called, so a conformance of the owner that it would meet is refused.
-```maxon
-typealias Digit = int(0 to 99)
-
-service Quiet drains implements Ends
-	var id as Digit
-
-	static function create() returns Self
-		print("made owner\n")
-		return Self{id: 1}
-	end 'create'
-
-	export function ping()
-		print("ping\n")
-	end 'ping'
-
-	function finish(consumes self)
-		print("fin owner\n")
-	end 'finish'
-end 'Quiet'
-
-interface Waits
-	function wait(consumes self)
-end 'Waits'
-
-extension __ServiceOwner implements Waits
-end '__ServiceOwner'
-
-function w(consumes v X) uses X where X implements Waits
-	v.wait()
-end 'w'
-
-function main() returns ExitCode
-	let q = spawn Quiet.create()
-	w(q)
-	print("done\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3016: specs/where-clauses/error.a-service-owners-wait-meets-no-requirement-of-an-interface.maxon:25:11: '__ServiceOwner' says it implements Waits, but its built-in method 'wait' is checked where it is called, which a call through Waits skips: wrap '__ServiceOwner' in a type of your own whose method calls it
-```
-
 <!-- test: error.a-service-owners-stop-meets-no-requirement-of-an-interface -->
 The owner's `stop` is checked where it is called, so a conformance of the owner that it would meet is refused.
 ```maxon

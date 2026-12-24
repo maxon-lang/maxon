@@ -313,14 +313,17 @@ release's version as its heading when the release is cut.
 #### Services
 
 - A service says on its declaration how it ends, in the word after its name, and whoever stops it no longer chooses:
-  `service Log drains` runs the messages still queued, `service Cache discards` drops them. `StopsNow`, `stopNow()`,
-  `self.stop()` and `self.stopNow()` are gone.
-  Fix: write `discards` after the name of a service that was stopped with `stopNow()`, and `drains` after one whose queued
-  messages must run (a service that says neither drains), and remove `implements StopsNow` and `extends StopsNow`. Write
-  `o.stop()` for an owner's `o.stopNow()`, `h.requestStop()` for a handle's, and `self.handle.requestStop()` for
-  `self.stop()` and `self.stopNow()`. A service that was stopped both ways takes one end: of a `discards` one, `await` a
-  reply before the stop whose queued messages must run. Of a service that now drains, an await's error no longer has the
-  `serviceStopped` that `StopsNow` added: remove that arm.
+  `service Log drains` runs the messages still queued, `service Cache discards` drops them, and a declaration that says
+  neither is `E3908`. `StopsNow`, `stopNow()`, `self.stop()`, `self.stopNow()`, an owner's `shutdown()` and `wait()` and a
+  handle's `shutdown()` are gone.
+  Fix: write `discards` after the name of a service that was stopped with `stopNow()`, and `drains` after every other one,
+  which `maxon fix --choices` does, and remove `implements StopsNow` and `extends StopsNow`. Write `o.stop()`, which also
+  waits for the end, for an owner's `o.shutdown()`, `o.stopNow()` and `o.wait()`, one for a stop and the `wait()` after it, and `h.requestStop()`, which waits for
+  nothing, for a handle's `shutdown()` and `stopNow()`; write `self.handle.requestStop()` for `self.stop()` and
+  `self.stopNow()`. Where another party stops the service and the owner only waited, write `await o.stopped()` and then
+  `o.stop()`. A service that was stopped both ways takes one end: of a `discards` one, `await` a reply before the stop
+  whose queued messages must run. Of a service that now drains, an await's error no longer has the `serviceStopped` that
+  `StopsNow` added: remove that arm.
 - A service's method named `stop`, and a message named `requestStop`, are `E3973`, since the owner and every handle have a
   method of the name.
   Fix: rename the method, and the interface requirement it meets.

@@ -7016,7 +7016,7 @@ total=7
 ```
 
 - **`spawn` starts a `service` alone.** A spawn of a type declared with `type` is **E3134**, whose fix declares it
-  `service`; so is a spawn whose target is not a static factory returning the type. A factory that cannot throw runs as the service's first message, and the spawn returns
+  a `service` that `drains`; so is a spawn whose target is not a static factory returning the type. A factory that cannot throw runs as the service's first message, and the spawn returns
   at once; one that throws runs where the spawn is, and the spawn fails with its error (`try spawn ...`). `spawn` is
   a contextual keyword, still usable as a name; `service` and `parallel` are reserved words.
 - **Every service has a message union**, `Calc.Message`, with a case for each of its messages: code writes its cases
@@ -7181,8 +7181,8 @@ in a coroutine or a parallel loop of one, so where one of them never ends, neith
   handlers throw, is **E3091**.
 - **Only messages are sent.** A call through a handle of a method that is not `export` or `public`, or of a static,
   is **E3136**. A message is as visible as its service and no more (**E3167**).
-- **A service may not declare a method that a built-in one hides** (**E3973**): `stop`, `wait` or `shutdown`, the
-  ends of its owner, or a message named `requestStop`, `stopped`, `notifyStopped`, `post`, `mostQueued` or
+- **A service may not declare a method that a built-in one hides** (**E3973**): `stop`, the
+  end of its owner, or a message named `requestStop`, `stopped`, `notifyStopped`, `post`, `mostQueued` or
   `isStopRequested`, a method of every handle. A method that is no message may have those last six names.
 - **An extension adds no message, factory or `finish` of a service, and no service or policy interface.** An `extension` of a `service` may not declare an
   `export` or `public` instance method with no type parameters of its own (a message), a static function that returns the
@@ -7233,8 +7233,8 @@ A service says on its declaration what a stop does with the messages still queue
 - **`service Search discards`** drops them, then ends. It is for work whose only point is its answer, or that is worthless
   once the service is stopping: lookups, prefetches, progress updates.
 
-The message that is running as the stop comes runs to its end in either. A service that says neither drains. Whoever
-stops a service does not choose: the end is the declared one. A caller that wants the queued work of a `discards` service
+The message that is running as the stop comes runs to its end in either. A declaration says one of the two words: one
+that says neither is **E3908**, and `maxon fix --choices` writes `drains` there. Whoever stops a service does not choose: the end is the declared one. A caller that wants the queued work of a `discards` service
 done first awaits a reply: a service starts messages in the order they were sent, so the reply comes after what the
 caller sent before it.
 

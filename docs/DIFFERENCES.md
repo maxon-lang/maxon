@@ -249,14 +249,13 @@
   owner's `stop()` where it is the last statement to name the owner in the block that binds it. `fix` writes the `stop()`
   an owner still lacks and `.handle` for a clone of one, and binds a spawn written where a handle is expected.
 - **A service says what a stop does with the messages still queued**, which maxon has no form for: `service Log drains` runs
-  them and `service Cache discards` drops them, whoever asks for the end; a service that says neither drains, as every maxon
-  service does. The owner's `stop()` waits for the end, except in a service's code, where it returns at once and that
+  them and `service Cache discards` drops them, whoever asks for the end. Every service says which (`E3908`); a maxon service
+  drains, so the converter writes `drains`. The owner's `stop()` waits for the end, except in a service's code, where it returns at once and that
   service's own end waits for the child's. A message of a `discards` service whose parameter cannot be dropped has a second
   body, `end 'write' unrun 'dropped'`, which runs in its place where a stop drops it (see "How a service ends" and "The
   unrun body" in SUBSET.md).
-- **A service may not declare a method that a built-in one hides.** In maxon a type's own `shutdown` message wins over the
-  handle's; here `stop`, `wait` and `shutdown` are the ends of the owner, so a method of one of
-  those names is `E3973` at its declaration and is renamed. So is a message named as another built-in method of every handle,
+- **A service may not declare a method that a built-in one hides.** `stop` is the end of the owner, so a method of that
+  name is `E3973` at its declaration and is renamed. So is a message named as another built-in method of every handle,
   `requestStop`, `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`; a method that is no message may have those names.
 - **A service's state is the service's alone.** maxon spawns any `type`, and its state is an ordinary value, which code
   makes, copies and passes with no service. Here a static function of a `service` that returns it is its factory, a spawn

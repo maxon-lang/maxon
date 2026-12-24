@@ -718,7 +718,7 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	if pending then dropOuter(inner, l: l, p: p, ms: ms, v: box, t: boxTy)
 	dropStateIfLast(inner, l: l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), state: state, stateTy: ends)
 	if shot != ast.noFunc 'shot'
-		let symbol = stopEntry(p, ms: ms, stateTy: ast.serviceState(ms.types, reads: p.types, t: handleTy), stop: HandleStop.stopDeclared, running: true)
+		let symbol = stopEntry(p, ms: ms, stateTy: ast.serviceState(ms.types, reads: p.types, t: handleTy), running: true)
 		stopOwn(inner, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), body: shot, handleTy: handleTy, symbol: symbol)
 	end 'shot'
 	return closeBehaviour(l, inner: inner, serviceType: handleTy, strings: strings, owned: given, start: GreenStart.running(target), endsState: false)
@@ -875,75 +875,52 @@ function lowerReplyAnswer(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	return konst(l, value: 0 as Word)
 end 'lowerReplyAnswer'
 
-function lowerServiceShutdown(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return lowerStop(l, p: p, ms: ms, c: c, recv: recv, stop: HandleStop.stopShutdown)
-end 'lowerServiceShutdown'
-
 function lowerServiceRequestStop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return lowerStop(l, p: p, ms: ms, c: c, recv: recv, stop: HandleStop.stopDeclared)
+	return lowerStop(l, p: p, ms: ms, c: c, recv: recv)
 end 'lowerServiceRequestStop'
 
 // stopHandle makes the stop of the service of handle, of the service's own type, and queues the behaviour of the function body
 // of c that ends the state where the stop closed the mailbox (endStateIf).
-function stopHandle(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, handle Reg, stop HandleStop) returns Reg
+function stopHandle(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, handle Reg) returns Reg
 	// A stop's stub has no receiver written, and stops a handle of the type the call records.
 	let written = c.info.receiverTy if c.receiver == 0 else exprType(p, module: l.module, node: c.receiver)
 	let handleTy = applyType(l, p: p, ms: ms, t: written)
-	stopByEntry(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), body: c.info.body, handle: handle, handleTy: handleTy, stop: stop)
+	stopByEntry(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), body: c.info.body, handle: handle, handleTy: handleTy)
 	return konst(l, value: 0 as Word)
 end 'stopHandle'
 
 // stopByEntry makes the stop of the service of handle, of the type handleTy, and queues the behaviour of the function body that
 // ends its state where the stop closed the mailbox.
-function stopByEntry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, body ast.FuncID, handle Reg, handleTy ast.TypeID, stop HandleStop)
-	let symbol = stopEntry(p, ms: ms, stateTy: ast.serviceState(ms.types, reads: p.types, t: handleTy), stop: stop, running: false)
+function stopByEntry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, body ast.FuncID, handle Reg, handleTy ast.TypeID)
+	let symbol = stopEntry(p, ms: ms, stateTy: ast.serviceState(ms.types, reads: p.types, t: handleTy), running: false)
 	let closed = entry(l, p: p, site: site, symbol: symbol, kind: IrKind.kindScalar, args: argsOf1(handle))
 	endStateIf(l, p: p, ms: ms, site: site, body: body, closed: closed, handle: handle, handleTy: handleTy)
 end 'stopByEntry'
 
-// The ends of an owner of a service, each of which consumes it. The owner is a word that holds nothing, so an end lets go of
-// nothing. stop and shutdown stop the service, a child of the service whose code runs them, if any (adoptService); stop
-// waits for its end where no service took it, and wait watches it end.
-
-// awaitEnd waits until the service of the handle has ended: it watches the service's stop and awaits the watch, which no cancel
-// ends.
-function awaitEnd(mutates l Lowerer, p ast.Project, site diag.Site, handle Reg)
-	let watch = entry(l, p: p, site: site, symbol: Rt.rtServiceStopped, kind: IrKind.kindManaged, args: argsOf1(handle))
-	emitEntry(l, p: p, site: site, dst: noReg, symbol: Rt.rtAsyncAwait, args: argsOf1(watch), routine: ast.noFunc)
-end 'awaitEnd'
-
-// awaitEndUnless is awaitEnd where adopted, the answer of adoptService, is false: in a task.
+// awaitEndUnless waits until the service of the handle has ended where adopted, the answer of adoptService, is false: in a
+// task. It watches the service's stop and awaits the watch, which no cancel ends.
 function awaitEndUnless(mutates l Lowerer, p ast.Project, site diag.Site, handle Reg, adopted Reg)
 	let waits = l.b.newBlock()
 	let done = l.b.newBlock()
 	branch(l, cond: adopted, ifTrue: done, ifFalse: waits, next: waits)
-	awaitEnd(l, p: p, site: site, handle: handle)
+	let watch = entry(l, p: p, site: site, symbol: Rt.rtServiceStopped, kind: IrKind.kindManaged, args: argsOf1(handle))
+	emitEntry(l, p: p, site: site, dst: noReg, symbol: Rt.rtAsyncAwait, args: argsOf1(watch), routine: ast.noFunc)
 	l.b.terminate(l.cur, t: newJump(done))
 	l.cur = done
 end 'awaitEndUnless'
 
-function lowerServiceOwnerWait(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	awaitEnd(l, p: p, site: siteOf(l, p: p, node: c.node), handle: recv)
-	return konst(l, value: 0 as Word)
-end 'lowerServiceOwnerWait'
-
-// lowerServiceOwnerStop is `o.stop()`: the stop the service declares, returning once the service has ended, except in a
-// service's own code, which adopts it and goes on.
+// lowerServiceOwnerStop is `o.stop()`, which consumes the owner, a word that holds nothing: the stop the service declares,
+// returning once the service has ended, except in a service's own code, which adopts it and goes on.
 function lowerServiceOwnerStop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let site = siteOf(l, p: p, node: c.node)
 	let adopted = adoptService(l, p: p, site: site, handle: recv)
-	_ = lowerStop(l, p: p, ms: ms, c: c, recv: recv, stop: HandleStop.stopDeclared)
+	_ = lowerStop(l, p: p, ms: ms, c: c, recv: recv)
 	awaitEndUnless(l, p: p, site: site, handle: recv, adopted: adopted)
 	return konst(l, value: 0 as Word)
 end 'lowerServiceOwnerStop'
 
-function lowerServiceOwnerShutdown(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	_ = adoptService(l, p: p, site: siteOf(l, p: p, node: c.node), handle: recv)
-	return lowerServiceShutdown(l, p: p, ms: ms, c: c, recv: recv, args: args)
-end 'lowerServiceOwnerShutdown'
-
 // adoptService makes the service whose message, factory or finish runs, if any, the parent of the service of the handle, which
-// an owner's end stops: its completion then waits for that one's (runtime/servicetable.maxon). It gives whether a service took
+// its owner stops: its completion then waits for that one's (runtime/servicetable.maxon). It gives whether a service took
 // it: none does in code that runs no message of a service, a task.
 function adoptService(mutates l Lowerer, p ast.Project, site diag.Site, handle Reg) returns Reg
 	return entry(l, p: p, site: site, symbol: Rt.rtServiceAdopt, kind: IrKind.kindScalar, args: argsOf1(handle))
@@ -961,7 +938,7 @@ function lowerOneShot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let call = callSite(l, p: p, node: ast.spawnExprCall(p.moduleAt(l.mi).tree, id: e))
 	if call.info.body == ast.noFunc 'here'
 		let handleTy = applyType(l, p: p, ms: ms, t: shot.info.receiverTy)
-		stopByEntry(l, p: p, ms: ms, site: site, body: shot.info.body, handle: handle, handleTy: handleTy, stop: HandleStop.stopDeclared)
+		stopByEntry(l, p: p, ms: ms, site: site, body: shot.info.body, handle: handle, handleTy: handleTy)
 	end 'here'
 	awaitEndUnless(l, p: p, site: site, handle: handle, adopted: adopted)
 end 'lowerOneShot'

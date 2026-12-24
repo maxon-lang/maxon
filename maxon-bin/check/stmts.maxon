@@ -429,7 +429,7 @@ function failVoidTry(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID,
 end 'failVoidTry'
 
 // failVoidSend refuses, as maxon does (E2015), the value of a send of a message that returns and throws nothing, which has no
-// reply slot, and of a handle's own shutdown, which is no message, and tells whether call was one.
+// reply slot, and of `requestStop`, a method of every handle, which is no message, and tells whether call was one.
 function failVoidSend(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns bool
 	let found = ast.memberCallee(ms.tree(), call: call)
 	if not found.isSome() then return false
@@ -446,20 +446,15 @@ function failVoidSend(c Checker, p ast.Project, ms ast.ModuleState, call ast.Nod
 	let fn = c.typing.calls.valueAt(slot).fn
 	let op = c.typing.calls.valueAt(slot).intrinsic
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).intrinsic if fn != ast.noFunc else ast.Intrinsic.intrNone
-	if not isShutdown(op) and not isShutdown(declared) then return false
+	if op != ast.Intrinsic.intrServiceRequestStop and declared != ast.Intrinsic.intrServiceRequestStop then return false
 	let handle = ast.contentType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: ast.memberExprObj(ms.tree(), id: callee)))
 	if handle == ast.noType then return false
 	let kind = ast.typeKind(ms.types, reads: p.types, t: handle)
 	if kind != ast.TypeKind.builtinService and kind != ast.TypeKind.builtinOwner then return false
 	let state = declaredNameOfType(p, ms: ms, t: ast.serviceState(ms.types, reads: p.types, t: handle))
-	failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.shutdownHasNoValue(state), errs: errs)
+	failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.requestStopHasNoValue(state), errs: errs)
 	return true
 end 'failVoidSend'
-
-// isShutdown is whether op is a handle's or an owner's shutdown.
-function isShutdown(op ast.Intrinsic) returns bool
-	return op == ast.Intrinsic.intrServiceShutdown or op == ast.Intrinsic.intrServiceOwnerShutdown
-end 'isShutdown'
 
 // voidCalleeText is the callee of a call that returns nothing, as maxon names it: a method of a declared type with its type's name,\n// a method of a built-in type by its own name alone.
 function voidCalleeText(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns String

@@ -266,7 +266,7 @@ The compiler reports it as:
 - `Unsupported: '{typeName}' has no method named '{method}': the methods of '{typeName}' are the members that the standard library's and the program's 'extension {typeName}' declare`
 - `Unsupported: a field access through '{fieldName}', which is a struct-typed FIELD of the enclosing type (its box has to be loaded out of the receiver before it can be addressed)`
 - `Unsupported: the value of '{message}' sent as a MESSAGE — it returns nothing and throws nothing, so it carries no reply slot and a send of it delivers no value. Send it as a statement, 'try <handle>.{member}(…) otherwise …', or give it a 'returns' clause or a 'throws' clause and 'try await <handle>.{member}(…)' resolves through a reply cell`
-- `Unsupported: the value of '{typeName}.shutdown()' — 'shutdown' is the HANDLE's own method and not a message of '{typeName}', so no declaration says what it hands back and an expression has nothing to bind. Write '<handle>.shutdown()' as a statement: it closes the mailbox once everything already queued has run`
+- `Unsupported: the value of '{typeName}.requestStop()' — 'requestStop' is the HANDLE's own method and not a message of '{typeName}', so no declaration says what it hands back and an expression has nothing to bind. Write '<handle>.requestStop()' as a statement: it asks for the end that '{typeName}' declares and returns without waiting`
 
 ### E2016 — `parserInvalidCharacterLiteral`
 
@@ -1383,6 +1383,14 @@ A call needs an instance of a generic whose type arguments nest more than 16 lev
 
 A type parameter, bound or 'implements' clause is declared where it is not allowed.
 
+### E3908 — `serviceEndUnsaid`
+
+A `service` says neither `drains` nor `discards` after its name, so its declaration does not say what a stop does with the messages still waiting: `service Log drains` runs them first, and `service Log discards` drops them.
+
+The compiler reports it as:
+
+- `the service '{name}' does not say what a stop does with the messages still waiting: write 'service {name} drains' to run them first, or 'service {name} discards' to drop them`
+
 ### E3910 — `freezeScalar`
 
 'freeze' is applied to a plain value that is copied freely.
@@ -1573,7 +1581,7 @@ A state of a service, a value of a `service` type, is made by the service's fact
 
 ### E3973 — `serviceReservedName`
 
-A service declares a method named stop, wait or shutdown, the ends of its owner, or a message named as another built-in method of every handle: requestStop, stopped, notifyStopped, isStopRequested, post or mostQueued. A call through the owner or a handle finds the built-in method, never the service's own. Rename the method.
+A service declares a method named stop, the end of its owner, or a message named as a built-in method of every handle: requestStop, stopped, notifyStopped, isStopRequested, post or mostQueued. A call through the owner or a handle finds the built-in method, never the service's own. Rename the method.
 
 ### E3974 — `requiresMisplaced`
 

@@ -3881,12 +3881,12 @@ maxon's surface, on the records of the service table, behaviours and green threa
 
 - `service Name ... end 'Name'` declares a service: it has the body of a `type` (its fields, `static function`s and methods;
   `service Ledger is noncopyable`, `service Conn implements Ends` and `export service` are written as for a type), after the
-  word `drains` or `discards` where it says how it ends (`service Ledger drains`, "How a service ends" below), and its export
+  word `drains` or `discards`, which says how it ends (`service Ledger drains`, "How a service ends" below), and its export
   instance methods are **messages by declaration**, so `self.handle` and `reply.later()` are written in them
   whether or not any module spawns it, and the rules of a service are checked once, at its declaration, in the module that
   declares it (`maxon-bin/check/services.maxon`, `checkServiceDecl`): its state holds no promise (`E3216`), may hold any handle,
   its own among them, and implements `Ends` where it holds a value that cannot be dropped (`E3956`, with the fix at the
-  declaration); it declares no method named `stop`, `wait` or `shutdown`, an end of its owner, and no message named
+  declaration); it declares no method named `stop`, the end of its owner, and no message named
   `requestStop`, `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`, a built-in method of every handle (`E3973`, at the
   method, which the built-in one would hide; a method that is no message may have the last six names); each message takes and gives only what crosses (`E3217`, `E3140`) at the message; a message or a factory takes a value
   that cannot be dropped only as `consumes` (`E3966`), a message that does names no policy but `Keep` (`E3967`), and on a
@@ -3993,7 +3993,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   (`lowerOneShot` in `maxon-bin/ir/services.maxon`).
 - **How a service ends** is said on its declaration, the word right after the name, before `is noncopyable`, `uses`,
   `implements` and `where`: `service Log drains`, `service Cache discards`. `drains` and `discards` are words only there,
-  and names everywhere else; a service that says neither drains. Every stop gives the declared end, the owner's `stop()`,
+  and names everywhere else; a declaration with neither is `E3908` at the service's name, which `fix --choices` answers with
+  `drains`. Every stop gives the declared end, the owner's `stop()`,
   a `requestStop()` through any handle and a one-shot alike. Both close the mailbox, so a later send fails with
   `serviceStopped`, and let the message that runs end as it would. A `drains` service then runs every message queued, so
   each reply a sender keeps is answered. A `discards` service runs none of them: each drops what it holds, or runs its unrun
@@ -4010,8 +4011,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `end 'dropped'`. The label is any quoted name, which its `end` repeats (`E2008`); `unrun` with no label is `E2010`, and
   `unrun` is a word only there. A message with a parameter that cannot be dropped must have one (`E3958`, at the message;
   where the declaration leaves it open, at the spawn of the instance, and a message that the instance's `where` leaves out
-  is no message there); any other message of a `discards` service may; a message of a service that drains, one that says
-  neither word among them, and a function that is no message may not (`E3959`). It has the message's parameters and owns
+  is no message there); any other message of a `discards` service may; a message of a service that drains and a function that is no
+  message may not (`E3959`). It has the message's parameters and owns
   every one of them, so it ends or moves on each that cannot be dropped (`E3919`), into a field that `finish` ends for one. In a
   generic service, a value of the service's type parameter that the body drops is bounded on the message, `where T implements
   Droppable`: a bound on the service's own parameter refuses its spawn.
@@ -4030,19 +4031,12 @@ maxon's surface, on the records of the service table, behaviours and green threa
   and **a posted message that is queued when the stop drops it runs its body** as a sent one does. One that was cancelled,
   reset or replaced, that never came, or that comes behind the service's end runs none: a `discards` service runs the body
   where a `drains` one would run the handler.
-- **What still compiles.** An owner's `shutdown()` and `wait()` and a handle's `shutdown()`, an interface handle's among them,
-  compile as `maxon-bin/` and `tools/gate/` write them, which the pinned seed compiles too. `shutdown()` asks for the end and
-  runs every queued message, whatever the service declares, and returns at once (an owner's, in a service's code, makes that
-  service the child's parent); `o.wait()` waits until the service has ended however it ends, and is `E3221` in a message, a
-  factory or a `finish` and in every function one of them runs. A service whose declaration says neither `drains` nor
-  `discards` drains.
 - **The process exits when `main` returns, as Go's does.** Nothing else keeps it alive: a service, a queued or posted
   message, a timer or ticker, a socket armed for an event or a green thread still live is cut off where it is. `main` stops
   its owners (`o.stop()`, which waits; `serving.stop(deadlineMs)` for a server) and awaits its
   promises before it returns. Every spawn gives an owner or is a one-shot, and both waits are in a task, so once `main` has
   stopped every owner it holds, the services they own have ended too. `Process.exit`, a panic and a failed test, which leaves
-  the owners it held, cut services off; so does a `shutdown()` that nothing waits for, and `maxon interp` reports a service
-  that has not ended as `main` returns. The `finish` of a service still live does not run, and
+  the owners it held, cut services off, and `maxon interp` reports a service that has not ended as `main` returns. The `finish` of a service still live does not run, and
   nothing that it, a queued message or a green thread holds is dropped or ended, a value with a destructor included; the system
   closes the files and sockets. Every write has reached standard output and error
   already, since they are unbuffered (a program's own buffer that a service holds is lost with it). The exit code is `main`'s,
