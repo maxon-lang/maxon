@@ -1493,6 +1493,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 10:55:15 | 1e26ed9b | The compiler spells its process id in a name through Process.idForName | 423285 | 8167 | 8162 | 8097 | 19869476 | 1628.4 | 1716.4 | eric-pc x64-windows | C2 +10.1% since 3148dadd, Cached +32.8% since cf5def37, Lint +13.5% since f6d02133 | 5671 | 95819 | 0.1 | 1.2 | 0.2 | 20523 | — | 199817909624 (index 94.312959, ead7dea8) |
 | 2026-12-24 11:01:08 | 2fb6bc5b | A wait's deadline is answered at the deadline, whoever holds the child's status | 423285 | 8246 | 8118 | 8205 | 19869476 | 1627.6 | 1715.1 | eric-pc x64-windows | C2 +11.6% since 3148dadd, Cached +32.9% since cf5def37, Lint +13.5% since f6d02133 | 5675 | 95868 | 1.4 | 0.9 | 0.9 | 20533 | — | 199840299740 (index 94.343286, 1e26ed9b) |
 | 2026-12-24 11:29:24 | e4dbd80e | An end of a run that leaves its child running ends every wait for the run | 423285 | 8174 | 8197 | 8097 | 19869796 | 1625.7 | 1713.8 | eric-pc x64-windows | C2 +10.1% since 3148dadd, Cached +32.5% since cf5def37, Lint +12.6% since f6d02133 | 5659 | 95923 | 1.3 | 0.9 | 0.2 | 20370 | — | 199824407449 (index 94.340026, 2fb6bc5b) |
+| 2026-12-24 11:41:30 | 09543ad9 | The test of the global atomic counters names where the count of the pinned steps down | 423285 | 8226 | 8220 | 8119 | 19869796 | 1626.0 | 1717.0 | eric-pc x64-windows | C2 +10.4% since 3148dadd, Cached +31.9% since cf5def37, Lint +13.4% since f6d02133 | 5634 | 95923 | 0.2 | 1.2 | 0.4 | 20520 | — | 199861554438 (index 94.374479, e4dbd80e) |
 
 ## Accepted rises
 
@@ -2145,6 +2146,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 10:55:15 | 1e26ed9b | eric-pc x64-windows | 6 | 76934513 | 11060.1 | 13625 | 1096.3 | 1.999 | 2.11 | 1.83 | — | 53549021 | 2.000 |
 | 2026-12-24 11:01:08 | 2fb6bc5b | eric-pc x64-windows | 6 | 76935378 | 11060.2 | 13468 | 1099.3 | 1.999 | 2.17 | 1.82 | — | 53549024 | 2.000 |
 | 2026-12-24 11:29:24 | e4dbd80e | eric-pc x64-windows | 6 | 76940268 | 11060.5 | 13875 | 1094.4 | 1.999 | 1.95 | 1.80 | — | 53549024 | 2.000 |
+| 2026-12-24 11:41:30 | 09543ad9 | eric-pc x64-windows | 6 | 76940268 | 11060.5 | 13359 | 1094.7 | 1.999 | 2.24 | 1.83 | — | 53549024 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
