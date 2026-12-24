@@ -1,0 +1,29 @@
+// A test is run by the call that `test` generates, which no one writes, so a `requires` clause of a test is proven where it is
+// written and refused there, by `check --tests` as by `test`.
+
+let ClauseCaseDirName = "cli-test-refuses-a-clause-of-a-test-at-the-clause"
+
+let ClauseFalseSource = "let limit = 4\n\ntest 'on the header' requires 1 > 2\n\tif false then return\nend 'on the header'\n\ntest 'below the header'\n\trequires 1 < 2\n\trequires limit >= 4 and limit < 4\n\n\tif false then return\nend 'below the header'\n"
+
+let ClauseTrueSource = "let limit = 4\n\ntest 'holds' requires 1 < 2\n\trequires limit == 4\n\n\tif false then return\nend 'holds'\n"
+
+function clauseRefusals(file String) returns String
+	let first = "error E3976: {file}:3:33: the test 'on the header' does not prove '1 > 2' of its precondition 'requires 1 > 2': no code calls a test, so its constants alone have to prove the line; change the line, or remove it\n"
+	return "{first}error E3976: {file}:9:32: the test 'below the header' does not prove 'limit < 4' of its precondition 'requires limit >= 4 and limit < 4': no code calls a test, so its constants alone have to prove the line; change the line, or remove it\n"
+end 'clauseRefusals'
+
+test 'a clause of a test that does not hold is refused at the clause'
+	let files = [harness.TreeFile.make("app/limits.maxtest", content: ClauseFalseSource)]
+	let treeCase = harness.TreeCase.staged("{ClauseCaseDirName}-refused", files: files)
+	treeCase.expectRun(["check", "--tests", "app"], exitCode: 1, stdout: "", stderr: clauseRefusals("app/limits.maxtest"), left: files, what: "`maxon check --tests` of tests whose clauses do not hold")
+	let report = "{clauseRefusals("<TREE>/app/limits.maxtest")}test: the tests did not compile — the diagnostics above say why\n"
+	treeCase.expectRun(testRunArguments(["app"]), exitCode: 2, stdout: "", stderr: report, left: treeAfterTestRun(files, root: "app"), what: "`maxon test` of tests whose clauses do not hold")
+	treeCase.discard()
+end 'a clause of a test that does not hold is refused at the clause'
+
+test 'a test whose clauses hold runs'
+	let files = [harness.TreeFile.make("app/limits.maxtest", content: ClauseTrueSource)]
+	let treeCase = harness.TreeCase.staged("{ClauseCaseDirName}-held", files: files)
+	treeCase.expectRun(testRunArguments(["app"]), exitCode: 0, stdout: passingRunOutput("app/limits.maxtest", names: ["holds"]), stderr: "", left: treeAfterTestRun(files, root: "app"), what: "`maxon test` of a test whose clauses hold")
+	treeCase.discard()
+end 'a test whose clauses hold runs'

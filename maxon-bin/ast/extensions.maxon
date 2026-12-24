@@ -269,6 +269,13 @@ function conformsAmong(p Project, ms ModuleState, from diag.ModuleID, owner Type
 	return out
 end 'conformsAmong'
 
+// seesExtensionOf is whether the code being checked sees the members that the extensions of module add. Code the compiler
+// wrote into a program's files means the library's members, as it means the library's bare names, so that no extension of the
+// program's makes one of its calls ambiguous.
+function seesExtensionOf(p Project, ms ModuleState, module diag.ModuleID) returns bool
+	return not ms.compilerWritten or isLibraryModule(p, modID: module)
+end 'seesExtensionOf'
+
 // interfaceExtensionMethod is what the name finds among the methods that extensions of interfaces add, where code in the
 // module from sees them, for a value whose type implements the interfaces have: one of an interface that one of them is or
 // extends. A method of an interface outranks one of an interface it extends, as a type's own method outranks one an
@@ -287,15 +294,16 @@ function interfaceMethodAmong(p Project, ms ModuleState, from diag.ModuleID, hav
 	let own = tablesOf(p, ms: ms, module: from)
 	for k in 0 upto own.partCount() 'parts'
 		for m in own.extMethodsAt(k) 'each'
-			if addsInterfaceMethod(p, ms: ms, m: m, have: have, name: name) and not collected.contains(m.func) then collected.push(m.func)
+			if seesExtensionOf(p, ms: ms, module: from) and addsInterfaceMethod(p, ms: ms, m: m, have: have, name: name) and not collected.contains(m.func) then collected.push(m.func)
 		end 'each'
 	end 'parts'
 	let bucket = deps.methodBucket(name)
 	if bucket.isSome() 'named'
 		let b = bucket.unwrap()
 		for j in deps.methods.startOf(b) upto deps.methods.endOf(b) 'deps'
-			let m = methodAt(p, ms: ms, site: deps.methods.siteAt(j))
-			if addsInterfaceMethod(p, ms: ms, m: m, have: have, name: name) and not collected.contains(m.func) then collected.push(m.func)
+			let site = deps.methods.siteAt(j)
+			let m = methodAt(p, ms: ms, site: site)
+			if seesExtensionOf(p, ms: ms, module: site.module) and addsInterfaceMethod(p, ms: ms, m: m, have: have, name: name) and not collected.contains(m.func) then collected.push(m.func)
 		end 'deps'
 	end 'named'
 	var found = FuncIDList.create(0)
@@ -503,7 +511,7 @@ function methodAmong(p Project, ms ModuleState, from diag.ModuleID, owner TypeID
 	let byCode = asker == MethodAsker.code
 	var seen as Option with FuncID
 	seen = Option.none
-	if byCode or isLibraryModule(p, modID: from) then seen = methodIn(tablesOf(p, ms: ms, module: from), owner: owner, name: name)
+	if (byCode or isLibraryModule(p, modID: from)) and seesExtensionOf(p, ms: ms, module: from) then seen = methodIn(tablesOf(p, ms: ms, module: from), owner: owner, name: name)
 	if staticsOnly and seen.isSome() 'own'
 		let mine = seen.unwrap()
 		seen = Option.some(mine) if funcEntry(ms.funcs, funcReads: p.funcs, f: mine).isStatic else Option.none
@@ -518,7 +526,7 @@ function methodAmong(p Project, ms ModuleState, from diag.ModuleID, owner TypeID
 			let site = deps.methods.siteAt(j)
 			if site.module == last then continue 'deps'
 			let m = methodAt(p, ms: ms, site: site)
-			if not addsMethod(m, owner: owner, name: name) or not (byCode or isLibraryModule(p, modID: site.module)) then continue 'deps'
+			if not addsMethod(m, owner: owner, name: name) or not (byCode or isLibraryModule(p, modID: site.module)) or not seesExtensionOf(p, ms: ms, module: site.module) then continue 'deps'
 			if staticsOnly and not (funcVisibleFrom(p, ms: ms, f: m.func, from: from) and funcEntry(ms.funcs, funcReads: p.funcs, f: m.func).isStatic) then continue 'deps'
 			last = site.module
 			if byCode and not funcVisibleFrom(p, ms: ms, f: m.func, from: from) 'hidden'
@@ -765,7 +773,8 @@ end 'extensionNested'
 // extensionNestedAmong is extensionNested where deps is what the modules from names add. Each module gives the first member it
 // adds to owner under the name.
 function extensionNestedAmong(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, name String, isStatic bool, deps ExtensionsSeen) returns AliasLookup
-	var seen = aliasIn(from, tables: tablesOf(p, ms: ms, module: from), owner: owner, name: name, isStatic: isStatic)
+	var seen = Option.none as Option with DeclRef
+	if seesExtensionOf(p, ms: ms, module: from) then seen = aliasIn(from, tables: tablesOf(p, ms: ms, module: from), owner: owner, name: name, isStatic: isStatic)
 	var hidden as Option with DeclRef
 	hidden = Option.none
 	let bucket = deps.aliasBucket(name)
@@ -776,7 +785,7 @@ function extensionNestedAmong(p Project, ms ModuleState, from diag.ModuleID, own
 			let site = deps.aliases.siteAt(j)
 			if site.module == last then continue 'deps'
 			let a = aliasAt(p, ms: ms, site: site)
-			if not addsNested(a, owner: owner, name: name, isStatic: isStatic) then continue 'deps'
+			if not addsNested(a, owner: owner, name: name, isStatic: isStatic) or not seesExtensionOf(p, ms: ms, module: site.module) then continue 'deps'
 			last = site.module
 			let ref = DeclRef.make(site.module, ordinal: a.ordinal)
 			if not declVisibleFrom(p, ref: ref, from: from) 'hidden'

@@ -90,6 +90,8 @@ type Resolver
 	export var inTypeBody as bool
 	// declOrdinal is the module's declaration being resolved.
 	export var declOrdinal as ast.DeclOrdinal
+	// compilerWritten is whether that declaration is one the compiler wrote into the program's files (ast.Project.compilerWrote).
+	var compilerWritten as bool
 	// inTests is whether that declaration stands in a file of tests, which no build reads.
 	export var inTests as bool
 	// testNames are the names that the module's files of tests declare, and met is what a declaration that a build reads met of
@@ -125,7 +127,7 @@ type Resolver
 	export var declMembers as ast.DeclMembersByDecl
 
 	static function make(p ast.Project, modID diag.ModuleID, consumes tree ast.Tree, consumes res ast.Resolution) returns Resolver
-		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), binders: BinderStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, declOrdinal: 0, inTests: false, testNames: BoolStrMap.new(), siblings: BoolStrMap.new(), isCallee: false, standsAlone: false, met: ast.TestsMet.nothing, closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), surfaces: ast.SurfaceWalk.of(p, modID: modID), declMembers: ast.DeclMembersByDecl.new(), streamNames: BoolStrMap.new()}
+		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), binders: BinderStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, declOrdinal: 0, compilerWritten: false, inTests: false, testNames: BoolStrMap.new(), siblings: BoolStrMap.new(), isCallee: false, standsAlone: false, met: ast.TestsMet.nothing, closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), surfaces: ast.SurfaceWalk.of(p, modID: modID), declMembers: ast.DeclMembersByDecl.new(), streamNames: BoolStrMap.new()}
 	end 'make'
 
 	function scopeAt(at Count) returns borrowed BoolStrMap
@@ -249,6 +251,7 @@ end 'noteDependency'
 // (libraryLookup). Another module's declarations are always qualified, so resolving a module reads of the others only the
 // names they declare, which every resolve waits for, and the declarations of the modules it names.
 function bareLookup(mutates r Resolver, p ast.Project, name String) returns LookupResult
+	if r.compilerWritten and not ast.isReservedName(name) then return compilerLookup(r, p: p, name: name)
 	meetTestName(r, name: name)
 	var memberSlot as Count
 	if r.members.find(name, slot: memberSlot) then return LookupResult.hit(r.members.valueAt(memberSlot).clone())
@@ -293,6 +296,19 @@ function bareLookup(mutates r Resolver, p ast.Project, name String) returns Look
 	if packaged.found then return packaged
 	return libraryLookup(r, p: p, name: name)
 end 'bareLookup'
+
+// compilerLookup is bareLookup of code the compiler wrote into a program's files, as `test` writes its runners and its entry:
+// such code names the library by bare names, which mean the library's whatever the program declares, and the program's own by
+// reserved names alone, which no declaration of the program's takes.
+function compilerLookup(r Resolver, p ast.Project, name String) returns LookupResult
+	var slot as Count
+	if p.stdlib.names.find(name, slot: slot) then return LookupResult.hit(ast.DeclRef.make(diag.stdlibID, ordinal: p.stdlib.names.valueAt(slot)))
+	for module in p.names().libraryDeclarers(name) 'declarers'
+		let declared = ast.declarationNamed(p, module: module, name: name)
+		if declared.isSome() and isDeclVisible(r, p: p, ref: declared.clone().unwrap()) then return LookupResult.hit(declared.unwrap())
+	end 'declarers'
+	return LookupResult.miss()
+end 'compilerLookup'
 
 // meetTestName notes that a declaration that a build reads looks name up among the module's own where a file of tests declares
 // it, whatever the lookup then finds: without the files of tests the name may mean another declaration, or none. A call of a
@@ -1207,12 +1223,15 @@ function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState
 		return
 	end 'notName'
 	let headName = ast.nameExprName(r.tree, id: cur).clone()
-	let shadowed = isNameBound(r, name: headName) and namesModuleTypeMember(r, p: p, head: headName, segs: segs)
+	// The entry of `test` calls a runner by its module: no binding of its own has a member of a reserved name, so the head is
+	// the module whatever else has its name.
+	let callsRunner = r.compilerWritten and ast.isReservedName((try revSegs.get(0) otherwise panic("revSegs: a member expression with no segment")).name) and isModuleRoot(p, module: r.modID, name: headName)
+	let shadowed = isNameBound(r, name: headName) and (callsRunner or namesModuleTypeMember(r, p: p, head: headName, segs: segs))
 	if not shadowed and (isNameBound(r, name: headName) or headName == "Self" or r.typeParams.has(headName)) 'bound'
 		resolveExpr(r, p: p, ms: ms, id: ast.memberExprObj(r.tree, id: id), errs: errs)
 		return
 	end 'bound'
-	if shadowed then r.res.shadowingLocals.insert((try segs.get(0) otherwise panic("segs: index out of range")).node as Count, value: headName.clone())
+	if shadowed and not callsRunner then r.res.shadowingLocals.insert((try segs.get(0) otherwise panic("segs: index out of range")).node as Count, value: headName.clone())
 	let bare = bareLookup(r, p: p, name: headName)
 	if bare.hider.isSome() and not shadowed and r.extended == "" and not isModuleRoot(p, module: r.modID, name: headName) 'refused'
 		// The head names a hidden declaration that the module is told of, a type among them: the refusal is the one a value of
@@ -1564,6 +1583,7 @@ end 'resolveInterfaceList'
 // resolveFuncDecl resolves a function, or a method where isMethod is set, which has a receiver unless it is static: a closure
 // in its body captures 'self' by that name.
 function resolveFuncDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, s ast.DeclSurface, fieldNames BoolStrMap, isMethod bool, mutates errs diag.ErrorList)
+	r.compilerWritten = p.compilerWroteAt(r.modID, offset: r.tree.startOf(f.id), name: f.name)
 	let outer = enterTypeParams(r, p: p, owner: f.name, s: s, params: f.typeParams, constraints: f.whereList, errs: errs)
 	checkEnd(r, label: ast.sourceName(f), closer: f.closer, endNode: f.endRef, errs: errs)
 	openLabel(r, p: p, name: ast.sourceName(f), at: r.tree.declNameStart(f.id), errs: errs)
@@ -1576,6 +1596,7 @@ function resolveFuncDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 	resolveBodyOf(r, p: p, ms: ms, params: f.params, fieldNames: fieldNames, hasReceiver: isMethod and not f.isStatic, clauses: f.requiresList, body: f.body, errs: errs)
 	closeLabel(r)
 	r.typeParams = outer
+	r.compilerWritten = false
 end 'resolveFuncDecl'
 
 // resolveBodyOf resolves the 'requires' clauses of a function or a requirement and the block body, 0 where there is none, in

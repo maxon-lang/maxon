@@ -660,7 +660,10 @@ one recompiles the callers. The body knows them from its first statement on, as 
 comparison from what the analysis knows of its arguments where it is made, the receiver included, with the parameters
 replaced by the arguments: a guard, a loop's invariant, the caller's own `requires`, a constant or an argument's span; one it
 cannot prove is `E3976`, which names the comparison, its line, the function and what each parameter is at the call. A clause is
-never evaluated: there is no check and no trap, and a function that states none costs a call nothing. A recursive call proves
+never evaluated: there is no check and no trap, and a function that states none costs a call nothing. No code calls a test
+(the call `test` generates is nobody's to change), so each comparison of a test's clauses is proven where it is written,
+from constants alone (`check.rangeProveTestRequires`): `E3976` at the comparison, by `check --tests` as by `test`
+(`tests/servers/cli/test-refuses-a-clause-of-a-test-that-does-not-hold-at-the-clause.maxtest`). A recursive call proves
 the clauses its body knows. An `async` call proves them where it is made, as its arguments are taken there. A call the code
 makes with no call syntax proves them as a written one does: the `equals` or `compare` of a comparison on its left operand,
 the `toString` of an interpolated value on the value, the `init` of `Type from` a literal, and a `for`'s calls of the
@@ -5326,7 +5329,11 @@ empty each other's (`RunScratch`); it is removed with that directory as the run 
 the next run's sweep of the scratch of runs that have ended. It sits under a `.maxonignore` marker that keeps it out of any build;
 appends to the copy of each file of tests a dispatcher, `__maxon_test_file_<n>(selection)`, which runs each selected test
 between a begin and an end marker on standard error until one fails; and writes the entry, `__maxon_test_main`, which reads
-`--select=`, calls each file's dispatcher and exits 3 at the first that had a test fail. A failed test is the last that its
+`--select=`, calls each file's dispatcher and exits 3 at the first that had a test fail. In what the compiler writes, a
+bare name means the library's whatever the program declares, and a module's name the module when a runner of it is
+called (`resolve.compilerLookup`), and no member that an extension of the program's adds is seen
+(`ast.seesExtensionOf`), so no declaration of the program's takes a name of the generated code
+(`tests/servers/cli/test-runs-tests-beside-declarations-of-the-names-its-runners-call.maxtest`). A failed test is the last that its
 process runs: the process owns what a test can leave (a pinned thread, a lock, a socket, an environment variable, a service),
 so its end is the one point that gives all of it back, and it is `main`'s ordinary return, which keeps the leak check. It
 compiles the staged tree with that entry (`Options.entry`; the names the compiler wrote are the
