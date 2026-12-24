@@ -1,0 +1,34 @@
+test 'a note is one cell of a table'
+	if noteCell("a | b\n  c") != "a / b c" then panic("the cell is {noteCell("a | b\n  c"):q}")
+end 'a note is one cell of a table'
+
+test 'a row of a log starts with the day, the head, the tree, the lane where there is one, the host and the runs'
+	let context = SessionContext.make("2026-01-02", tree: TreeIdentity.make("abc", dirty: true), host: "Linux x86_64, cpu")
+	let cells = rowPrefix(context, runs: 5).joined(separator: "|")
+	if cells != "2026-01-02|abc|dirty|Linux x86_64, cpu|5" then panic("the cells are {cells}")
+	let laned = rowPrefix(context, runs: 5, lane: Option.some("x64"))
+	let lane = try laned.get(3).clone() otherwise panic("no lane")
+	if lane != "x64" then panic("the lane is {lane}")
+end 'a row of a log starts with the day, the head, the tree, the lane where there is one, the host and the runs'
+
+test 'every log s header carries the shared bullets and its own table'
+	let header = LogDescription.make("Title", intro: "Intro.", bullets: ["An extra bullet."], notes: "Columns: notes.", columns: ["date", "note"]).header()
+	if not header.startsWith("# Title\n\nIntro.\n\n- **Rows are appended by the tool") then panic("the header is {header:q}")
+	try Expect.contains(header, needle: "- **Rows rot.**")
+	try Expect.contains(header, needle: "- An extra bullet.\n\nColumns: notes.\n\n| date | note |\n|---|---|\n")
+	for line in header.lines() 'lines'
+		if line.byteLength() > logTextWidth then panic("a line is {line.byteLength()} long: {line:q}")
+	end 'lines'
+end 'every log s header carries the shared bullets and its own table'
+
+test 'rows are appended below a header that is written once'
+	let dir = try scratchDirectory("log")
+	let log = dir.join("log.md")
+	var rows = LogRows.create(0)
+	rows.push(["a", "b"])
+	try appendLogRows(log, header: "head\n", rows: rows)
+	try appendLogRows(log, header: "head\n", rows: rows)
+	let text = try readText(log)
+	if text != "head\n| a | b |\n| a | b |\n" then panic("the log is {text:q}")
+	try removeWhole(dir)
+end 'rows are appended below a header that is written once'

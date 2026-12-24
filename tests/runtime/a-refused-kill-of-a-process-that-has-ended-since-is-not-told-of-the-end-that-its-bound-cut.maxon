@@ -1,0 +1,54 @@
+// An end tells that a kill was refused only of a process that it leaves running. Here the kill of the tree's root is refused, the root runs
+// past the end's bound, and then takes a kill from another while the end is held after its wait (testHoldEndKilled): the end is
+// incomplete for its bound, and answers that the tree survived it.
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+// with: runtime/members
+//> the root ended while the end was held: true
+//> the end answered that the tree survived: true
+
+let leftLine = "held"
+
+// The root is the child of a shell that waits for it, so that it leads no group, whose signal no hold refuses.
+let rootScript = "\"$0\" await \"$1\" held; :"
+
+// The argument of the green thread of the end: the word of the open process, and the word of what the end answered.
+let endOpenOffset = 0 as Count
+
+let endAnswerOffset = 8 as Count
+
+let endBytes = 16 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	_ = spawnDetached(rootScript, rendezvous: rendezvous)
+	let member = heldMember(rendezvous, line: leftLine, step: "the root")
+	let pid = memberPid(member)
+	let open = osProcessOpen(pid, start: 0, check: 0)
+	if failed(open) then panic("the root did not open")
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testShortTreeEnd or testHoldEndKilled)
+	testHoldsChange(scheduler, clear: 0, add: testRefuseKill)
+	let ending = alloc(endBytes)
+	__Raw.storeWord(ending, offset: endOpenOffset, value: open)
+	let green = startHelper(__Raw.codeAddress("endRunner"), argument: ending)
+	if not awaitHeld(testHoldEndKilled) then panic("the end was never held after its kills")
+	_ = signalProcess(pid, signal: killSignal)
+	print("the root ended while the end was held: {osProcessWait(open, ms: memberWithinMs) == processWaitEnded}\n")
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	_ = greenAwait(green)
+	print("the end answered that the tree survived: {__Raw.loadWord(ending, offset: endAnswerOffset) == endTreeSurvived}\n")
+	free(ending)
+	osProcessClose(open)
+	memberLetGo(member)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'
+
+function endRunner(g Count) returns Count
+	let ending = greenArgument(g, index: 0)
+	__Raw.storeWord(ending, offset: endAnswerOffset, value: osProcessEndTree(__Raw.loadWord(ending, offset: endOpenOffset)))
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'endRunner'

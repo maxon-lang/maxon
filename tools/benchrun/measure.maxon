@@ -65,64 +65,6 @@ function safeProgramName(name String) returns bool
 	return true
 end 'safeProgramName'
 
-// colonField is the value of the first `key: value` line of text whose key is one of keys and whose value says something.
-function colonField(text String, keys StringArray) returns Option with String
-	for line in text.lines() 'lines'
-		let at = indexOfByte(line, byte: colonByte)
-		if at >= line.byteLength() then continue 'lines'
-		let key = line.sliceBytes(0, endPos: at).trim().clone()
-		if not keys.contains(key) then continue 'lines'
-		let value = line.sliceBytes(at + 1, endPos: line.byteLength()).trim().clone()
-		if value == "" or value == missing then continue 'lines'
-		return Option.some(value)
-	end 'lines'
-	return Option.none
-end 'colonField'
-
-let colonByte = 58 as Byte
-
-// cpuinfoKeys name the processor in /proc/cpuinfo, which on most arm64 machines names none; lscpuKey names it in what
-// lscpu lists.
-let cpuinfoKeys = ["model name", "Model", "Hardware"]
-
-let lscpuKey = ["Model name"]
-
-// lscpuName is the processor as lscpu names it, in the words of the C locale, where there is an lscpu that knows it.
-function lscpuName() returns String
-	var cLocale = EnvMap.create()
-	cLocale.upsert("LC_ALL", value: "C")
-	let listed = try outputOf("lscpu", args: StringArray.create(0), env: cLocale) otherwise ""
-	return match colonField(listed, keys: lscpuKey) 'name'
-		some(name) gives name.clone()
-		none gives missing.clone()
-	end 'name'
-end 'lscpuName'
-
-function cpuName() returns String
-	#if os(Windows)
-		let key = "HKLM\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"
-		let output = try outputOf("reg.exe", args: ["query", key.clone(), "/v", "ProcessorNameString"]) otherwise ""
-		for line in output.lines() 'values'
-			let parts = line.split("REG_SZ")
-			if parts.count() == 2 then return parts.get(1).trim().clone()
-		end 'values'
-		return try Process.environmentVariable("PROCESSOR_IDENTIFIER") otherwise missing.clone()
-	#endif
-	#if os(Linux)
-		let info = try openText("/proc/cpuinfo") otherwise ""
-		return match colonField(info, keys: cpuinfoKeys) 'name'
-			some(name) gives name.clone()
-			none gives lscpuName()
-		end 'name'
-	#endif
-	#if os(macOS)
-		return try outputOf("/usr/sbin/sysctl", args: ["-n", "machdep.cpu.brand_string"]) otherwise missing.clone()
-	#endif
-	#if os(Wasi)
-		return missing.clone()
-	#endif
-end 'cpuName'
-
 function measurementHeader(rounds Count) returns StringArray
 	var lines = StringArray.create(0)
 	#if os(Windows)
@@ -132,7 +74,11 @@ function measurementHeader(rounds Count) returns StringArray
 		let system = try outputOf("uname", args: ["-a"]) otherwise hostName()
 	#endif
 	lines.push("meta\tuname\t{oneField(system)}")
-	lines.push("meta\tcpu\t{oneField(cpuName())}")
+	let processor = match harness.cpuName() 'named'
+		some(name) gives name.clone()
+		none gives missing.clone()
+	end 'named'
+	lines.push("meta\tcpu\t{oneField(processor)}")
 	lines.push("meta\tcores\t{Scheduler.machineCpuCount()}")
 	lines.push("meta\trounds\t{rounds}")
 	lines.push("meta\tdate\t{WallClock.rfc3339Millis(WallClock.nowUnixNanos())}")

@@ -140,7 +140,8 @@ nothing either ([Cancellation and Dropped Promises](#cancellation-and-dropped-pr
 
 **A conditional or a `match`.** An `await` of one is the conditional or the `match` of the awaits: `await (X if c else Y)`
 awaits `X` where `c` holds and `Y` where it does not, and so for the value of each `gives` arm, through any nesting and
-parentheses. Each branch is therefore awaited where it starts, and a `try` around the `await` covers the conditional.
+parentheses. Each branch is therefore awaited where it starts, and a `try` around the `await` covers the conditional. What
+fails each send and its await there is one error, as around the await of one send.
 `(X if c else Y).cancel()`, where every value is written `async ...`, is the conditional of the cancels.
 
 ```maxon
@@ -790,8 +791,9 @@ in a coroutine or a parallel loop of one, so where one of them never ends, neith
 - **Replies.** A message that returns or throws replies. `try await h.total() otherwise 0` sends and awaits; `let p =
   try h.total()` sends and keeps the reply as a promise (`Promise with T`, or `Promise with (T, E)` for a message that
   throws), awaited later. A reply's promise is never tied. A replying message sent as a statement is **E3190**, as a
-  branch of a conditional, an arm of a match or a `try` inside the statement's as much as alone: await it, keep it, or
-  drop it on purpose with `_ = try h.total() ...`.
+  branch of a conditional, an arm of a match or a `try` inside the statement's, or written into a tuple, an array or a map
+  that the statement drops, as much as alone: await it, keep it, or drop it on purpose with `_ = try h.total() ...`, or
+  with the `_` of `if let _ = try h.total()`.
 - **The error of an await.** An await fails with what the message's handler throws, unless the reply may fail with more:
   a message whose policy sheds it fails `busy`, and one of a service whose stop policy
   [may drop](#stopping-a-service) a message fails `serviceStopped`.

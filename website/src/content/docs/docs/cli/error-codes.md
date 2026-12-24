@@ -1244,7 +1244,7 @@ The compiler reports it as:
 
 ### E3190 — `semanticServiceReplyDropped`
 
-A message that replies is sent as a statement, or as a branch, an arm or a try inside of what a statement tries, so its reply is neither awaited, kept nor dropped on purpose.
+A message that replies is sent as a statement, as a branch, an arm or a try inside of what a statement tries, or into a tuple or a literal that it drops, so its reply is neither awaited, kept nor dropped on purpose.
 
 ### E3193 — `semanticInstanceMethodCalledWithoutReceiver`
 
@@ -1291,6 +1291,7 @@ A promise is dropped without being awaited. A failure that no handler catches in
 
 The compiler reports it as:
 
+- `'_' drops the reply of the message '{message}' in one branch, and this branch gives a promise, which is never discarded: 'await' it, call '.cancel()' on it or store it, in a statement of its own`
 - `this drops '{name}', which was never awaited, cancelled, stored or returned: {ends}, store it or return it`
 - `this drops a promise that was never awaited, cancelled, stored or returned: {ends}, store it or return it`
 - `a walk of '{name}.drain()' that ends early drops the promises it has not reached: walk it to its end, or take them out one at a time with '{name}.pop()', which may stop early and leaves the rest in '{name}'`

@@ -1,0 +1,131 @@
+// Every end of a run's tree tells a refused kill as the end of an open tree does: `endTree` and `endAtDeadline` answer that the signal was
+// refused, and a wait that its deadline or its `RunEnd` ended, and a collected run that its deadline ended, throw `treeNotEnded` with the
+// system's error. A test of the runtime has every kill refused (testRefuseKill), armed before each child starts, since on Windows it is
+// the access to end a member that is refused, as the member is opened. On Linux and macOS each child leaves its group before the end, so
+// that no kill of the group of the run's anchor reaches it. Each runs until this test lets it go.
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// with: runtime/members
+// deadline-ms: 60000
+//> endTree: the system refused the signal that would end the process tree: os error 5
+//> endAtDeadline: the system refused the signal that would end the process tree: os error 5
+//> a wait that its deadline ended: the tree did not end: os error 5
+//> a wait that a RunEnd ended: the tree did not end: os error 5
+//> a collected run that its deadline ended: the tree did not end: os error 5
+
+let perlPath = "/usr/bin/perl"
+
+// perl's setpgrp(0, 0) is setpgid(0, 0), and its exec keeps the id.
+let leaveGroup = "setpgrp(0, 0); exec @ARGV"
+
+let leftLine = "left"
+
+let waitMs = 100 as WaitDeadlineMs
+
+// A collected run's deadline is not moved by the test, so it is long enough for its child to have left the group.
+let runMs = 5000 as WaitDeadlineMs
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	refuseKill()
+	var first = leavingChild(rendezvous)
+	let firstMember = heldMember(rendezvous, line: leftLine, step: "endTree")
+	print("endTree: {first.endTree().displayReason()}\n")
+	lettingKills(firstMember)
+	first.release()
+	refuseKill()
+	var second = leavingChild(rendezvous)
+	let secondMember = heldMember(rendezvous, line: leftLine, step: "endAtDeadline")
+	print("endAtDeadline: {second.endAtDeadline().displayReason()}\n")
+	lettingKills(secondMember)
+	second.release()
+	refuseKill()
+	var third = leavingChild(rendezvous)
+	let thirdMember = heldMember(rendezvous, line: leftLine, step: "a wait's deadline")
+	print("a wait that its deadline ended: {waitSaid(third, deadline: WaitDeadline.within(waitMs))}\n")
+	lettingKills(thirdMember)
+	third.release()
+	refuseKill()
+	var fourth = leavingChild(rendezvous)
+	let fourthMember = heldMember(rendezvous, line: leftLine, step: "a RunEnd")
+	let runEnd = spawn RunEnd.create()
+	try fourth.setRunEnd(Option.some(runEnd.handle)) otherwise panic("the run was not bound to its RunEnd")
+	let ending = try runEnd.handle.end() otherwise panic("the RunEnd stopped")
+	_ = await ending
+	print("a wait that a RunEnd ended: {waitSaid(fourth, deadline: WaitDeadline.none)}\n")
+	lettingKills(fourthMember)
+	fourth.release()
+	runEnd.stop()
+	refuseKill()
+	let collected = collectedSaid(rendezvous)
+	print("a collected run that its deadline ended: {collected}\n")
+	lettingKills(heldMember(rendezvous, line: leftLine, step: "a collected run"))
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'
+
+// leavingArguments has this program, once it has left its group where the host has groups, say that it has and be held until the test
+// lets it go.
+function leavingArguments(rendezvous Count) returns StringArray
+	#if os(Windows)
+		return [awaitVerb.clone(), portOfRendezvous(rendezvous), leftLine.clone()]
+	#else
+		return ["-e".clone(), leaveGroup.clone(), ownPath(), awaitVerb.clone(), portOfRendezvous(rendezvous), leftLine.clone()]
+	#endif
+end 'leavingArguments'
+
+function leavingProgram() returns FilePath
+	#if os(Windows)
+		return try FilePath.from(ownPath()) otherwise panic("this program's path is none")
+	#else
+		return try FilePath.from(perlPath) otherwise panic("perl's path is none")
+	#endif
+end 'leavingProgram'
+
+function leavingChild(rendezvous Count) returns StreamingSubprocess
+	let child = try StreamingSubprocess.spawn(Executable.path(leavingProgram()), arguments: leavingArguments(rendezvous)) otherwise panic("the child did not start")
+	return child
+end 'leavingChild'
+
+// refuseKill arms the refusal of kills, with the bound of an end shortened: the two holds lie in two words.
+function refuseKill()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testShortTreeEnd)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testRefuseKill)
+end 'refuseKill'
+
+// lettingKills takes the refusal away and lets the child that an end left running go.
+function lettingKills(member Count)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	memberLetGo(member)
+end 'lettingKills'
+
+function waitSaid(child StreamingSubprocess, deadline WaitDeadline) returns String
+	let status = try child.wait(deadline) otherwise (e) 'thrown'
+		return errorSaid(e)
+	end 'thrown'
+	return status.description()
+end 'waitSaid'
+
+function collectedSaid(rendezvous Count) returns String
+	let output = try MxSubprocess.run(Executable.path(leavingProgram()), arguments: leavingArguments(rendezvous), deadline: runMs) otherwise (e) 'thrown'
+		return errorSaid(e)
+	end 'thrown'
+	return output.status.description()
+end 'collectedSaid'
+
+function errorSaid(error MxSubprocessError) returns String
+	return match error 'error'
+		treeNotEnded(_, _, _, osError) gives "the tree did not end: os error {osError}"
+		executableNotFound or
+		foundRelativeToWorkingDirectory or
+		spawnFailed or
+		busy or
+		ioFailed or
+		timeout or
+		detachRefused or
+		inputTooLarge or
+		statusLost or
+		outputHeld gives error.displayReason()
+	end 'error'
+end 'errorSaid'

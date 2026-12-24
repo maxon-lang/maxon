@@ -3,9 +3,9 @@
 An instrument for one question: how fast are the stdlib's seeded hash (`Hasher`, `KeyedHasher`, `String.hash()`,
 `Array.hash()`, and the `Map` and `Set` built on them) and `sha256` against Go's, on the same work, on the same
 machine, on each of Maxon's hash tiers? One Maxon program (`hash.maxon`) and one Go program (`go/`) run the same
-fourteen workloads and print the same lines. `tools/scripts/bench-hash.py` builds both, verifies that every arm prints
-the same iteration counts and digests, runs the arms interleaved and reports each workload's time with the
-Maxon/Go ratio for every tier. The ratios are the numbers the hash work drives to 1.0 or below; rows are logged in
+fourteen workloads and print the same lines. `benchrun hash` (the Maxon program `tools/benchrun/`) builds both,
+verifies that every arm prints the same iteration counts and digests, runs the arms interleaved and reports each
+workload's time with the Maxon/Go ratio for every tier. The ratios are the numbers the hash work drives to 1.0 or below; rows are logged in
 `docs/hash-benchmark-log.md`.
 
 It is an INSTRUMENT: it exits 0 whatever the ratio is. Non-zero means the measurement itself is invalid.
@@ -113,8 +113,8 @@ names the Go arm it divides by. `go-software` is the knob that makes Go's own ha
   `hash/maphash`) is the AES one when `runtime.alginit` finds `cpu.X86.HasAES`, `HasSSSE3` and `HasSSE41` on x86, or
   `cpu.ARM64.HasAES` on arm64, and the portable one otherwise.
 - `internal/cpu` lists `aes` among its options on both architectures, and `GODEBUG=cpu.aes=off` clears that feature
-  at startup, so the runtime takes the portable hash. The harness sets `GODEBUG` for both Go arms (empty for `go`),
-  and refuses `--tiers software` on a host that is neither x64 nor arm64, where the knob is not known.
+  at startup, so the runtime takes the portable hash. The harness sets `GODEBUG` for both Go arms (empty for `go`);
+  the knob is known on x64 and arm64, the hosts that the harness runs on.
 - `-tags purego` would not do: it replaces only `hash/maphash`'s calls into the runtime and leaves the maps on AES.
 - The knob changes the rows that hash short inputs (`string-8` to `string-64`, `array-hash-16`, the map and set rows)
   and not much the 1 KiB rows and above, where Go's portable hash streams about as fast as its AES one.
@@ -168,40 +168,32 @@ names the Go arm it divides by. `go-software` is the knob that makes Go's own ha
 
 ## The harness
 
+From the repository root, with the compiler built (`./tools/gate.sh build`, `.\tools\gate.ps1 build`) and benchrun
+built as [docs/benchmarks.md](../../docs/benchmarks.md) says:
+
 ```bash
-python tools/scripts/bench-hash.py                                 # the slot compiler on every tier, 5 runs
-python tools/scripts/bench-hash.py --tiers aes                     # only these tiers
-python tools/scripts/bench-hash.py --ref <pre-change-sha> --note "..."   # A/B: the control commit's compiler vs slot
-python tools/scripts/bench-hash.py --check-go                      # locate Go and print its version
+bin/benchrun hash                                        # the slot compiler on every tier, 5 runs
+bin/benchrun hash --tiers=aes                            # only these tiers
+bin/benchrun hash --ref=<pre-change-sha> --note="..."    # A/B: the control commit's compiler vs slot
+bin/benchrun hash --check-go                             # locate Go and print its version
 ```
 
-The script needs Python 3 and only the standard library. It shares its Go location, arm planning, ref compilers,
-output-directory lock, output parsing, verification, tables, session header and log-row prefix with
-`tools/scripts/bench-aes.py` through `tools/scripts/bench_common.py`, which holds their description; this section covers what
-differs.
+The arms, the ref compilers, the output directory, the verification, the tables and the logs are what every harness of
+benchrun shares (docs/benchmarks.md, "The harnesses"); this section covers what differs.
 
-- **Go is located** by `tools/scripts/bench_common.py`: `MAXON_GO`, then `go` on `PATH`, then
-  `C:\Program Files\Go\bin\go.exe` on Windows or `~/.local/go/bin/go` elsewhere. It builds with `GOTOOLCHAIN=local`
-  into `out/go/`, cached by a hash of the sources of `go/` and `bench/common/go`, the `go version` line, the target
-  settings and the build flags.
-- **Maxon is built once per arm** into `out/<arm>/`: `slot`, `--ref <sha>` (a compiler built from that commit), or
-  `--compiler <path> --label <name>`. Each arm compiles its own checkout's `bench/hash/hash.maxon` together with
-  `bench/common/BenchProgram.maxon`. A `--ref` arm compiles what its commit holds: its copy of `hash.maxon`, and the shared
-  source only if the commit has it, so a commit from before the extraction builds its program alone. A commit with no
-  `bench/hash/hash.maxon` is refused.
-- **Verification.** Every run of every arm must exit 0; a Maxon arm's exit 101 is reported as a LEAK. For each
-  workload, every arm, tiers included, must print the same bytes per op, iterations, repeats and digest, and every
-  arm must print every workload. A control compiler built before a workload existed may omit it on all of its
-  tiers; one tier of a compiler that prints the row on another is refused. Every arm must print exactly one `clock`
-  line, unless it is a Maxon control built before the line existed. A workload whose best repetition is under 1000
-  times its arm's clock resolution is refused, naming the row and the arm: raise that workload's base iterations in
-  `hash.maxon` and `go/main.go` together. Any failure is a verification failure (exit 1).
-- **Timing.** `--warmup` untimed runs per arm (default 0: each process already takes the best of its repeats), then
-  `--runs` timed runs interleaved, every tier of every compiler and both Go arms in turn, in the opposite order on
-  alternate rounds. A cell is the best `bestNanos` over the runs.
-- **`--note "..."`** appends one row per workload for each Maxon arm and tier to `docs/hash-benchmark-log.md`, with
-  the Go arm that tier is paired with and its time; the file is only ever appended to, by the tool. The `host`
-  cell carries the CPU model and the Go version.
-- **Exit codes:** 0 a completed measurement; 1 a verification failure; 2 a build failure or no Go toolchain; 3 usage.
+- **Go** is `MAXON_GO`, then `go` on `PATH`, then `C:\Program Files\Go\bin\go.exe` on Windows or `~/.local/go/bin/go`
+  elsewhere. It builds with `GOTOOLCHAIN=local` into `out/go/`, cached by a hash of the sources of `go/` and
+  `bench/common/go`, the `go version` line, the target settings and the build flags. Where there is no Go, the Maxon
+  arms are measured alone, the last line says that the Go arms were skipped and the run exits 0; with `--note`, whose
+  rows name a Go arm, and with `--check-go` that is a build failure.
+- **Maxon is built once per arm** into `out/<arm>/`: `slot`, `--ref=<sha>` (a compiler built from that commit), or
+  `--compiler=<path> --label=<name>`. Each arm compiles its own checkout's `bench/hash/hash.maxon` together with
+  `bench/common/BenchProgram.maxon`, with `--hash-env`. A `--ref` arm compiles what its commit holds: its copy of
+  `hash.maxon`, and the shared source only if the commit has it. A commit with no `bench/hash/hash.maxon` is refused.
+- **Timing.** `--warmup` is 0 by default: each process already takes the best of its repeats. A cell is the best
+  `bestNanos` over the runs. A workload whose best time is too short for its arm's clock is refused: raise its base
+  iterations in `hash.maxon` and `go/main.go` together.
+- **`--note="..."`** appends one row per workload for each Maxon arm and tier to `docs/hash-benchmark-log.md`, with
+  the Go arm that tier is paired with and its time.
 
 Measure on an otherwise idle machine: the interleaving cancels drift, and contention stays in the numbers.

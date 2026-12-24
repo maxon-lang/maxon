@@ -95,7 +95,8 @@ rename` rewrites built-in names by what the checker resolved. New code follows t
   `.\maxon-bin\.maxon\maxon.exe test maxon-bin/<module>` (all of them by `selftest`); add one only when a bug would come back or nothing
   in the corpus covers the feature. A behaviour is a `tests/run/` program, a diagnostic a
   `tests/errors/` program.
-- Before a commit, `.\tools\gate.ps1 check` passes. Do not commit unless asked; then directly on `main`.
+- Before a commit, run the focused tests: the cases your change wrote or touched. A change lands through `gate land` (the `land`
+  skill), which runs the focused gate; the full gate (`.\tools\gate.ps1 check`) is CI's. Do not commit unless asked.
 
 ## Speed: what the first profile found
 

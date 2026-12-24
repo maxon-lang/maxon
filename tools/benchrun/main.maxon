@@ -2,6 +2,7 @@
 // counterparts (tests/bench/go) into a batch that a native program runs (anywhere, arm64 hardware included), and reports the results
 // (docs/benchmarks.md). The Go counterparts are the subjects of the comparison, built with the go command where Go is installed.
 // The benchmarks of bench/, which need a peer process or the system's limits, have a verb each (bench/README.md).
+// The harnesses of bench/ time one program or one area on this host, compiler arm against compiler arm (the module harness).
 // The first word of its command line names a verb.
 
 // Verb is the closed set of the verbs.
@@ -17,6 +18,8 @@ enum Verb
 	rps = "rps"
 	idle = "idle"
 	timers = "timers"
+	hashBench = "hash"
+	tidy = "tidy"
 
 	// usage are the verb's lines of the usage text.
 	function usage() returns StringArray
@@ -32,8 +35,48 @@ enum Verb
 			rps gives rpsUsage()
 			idle gives idleUsage()
 			timers gives timersUsage()
+			hashBench gives hashUsage()
+			tidy gives tidyUsage()
 		end 'verb'
 	end 'usage'
+
+	// switches are the verb's flags that take no value.
+	function switches() returns StringArray
+		return match self 'verb'
+			build or
+			run or
+			maxon or
+			measure or
+			report or
+			push or
+			slice or
+			http or
+			rps or
+			idle or
+			timers or
+			tidy gives StringArray.create(0)
+			hashBench gives hashSwitches.clone()
+		end 'verb'
+	end 'switches'
+
+	// usageExit is the exit code of a command line that the verb does not take: the harnesses' verbs have their own.
+	function usageExit() returns ExitCode
+		return match self 'verb'
+			build or
+			run or
+			maxon or
+			measure or
+			report or
+			push or
+			slice or
+			http or
+			rps or
+			idle or
+			timers gives exitUsage
+			hashBench or
+			tidy gives harness.exitUsage
+		end 'verb'
+	end 'usageExit'
 
 	// watched runs a verb that builds or runs programs, under the watch of the signals that ask benchrun to end.
 	function watched(flags Flags, stop Stop) returns ExitCode throws Failure
@@ -49,6 +92,8 @@ enum Verb
 			rps gives try rpsCommand(flags, stop: stop)
 			idle gives try idleCommand(flags, stop: stop)
 			timers gives try timersCommand(flags, stop: stop)
+			hashBench gives try hashCommand(flags, stop: stop)
+			tidy gives try tidyCommand(flags, stop: stop)
 		end 'verb'
 	end 'watched'
 end 'Verb'
@@ -63,8 +108,11 @@ function usageText() returns String
 	lines.push("Run from the repository's root. In the reports of run, maxon, measure and report, times are the best of the rounds,")
 	lines.push("and a ratio below 1 means maxon is faster; run, maxon and measure exit {exitInvalid} when a program was invalid, and the")
 	lines.push("report says why. push, slice, http, rps, idle and timers run the benchmarks of bench/ (bench/README.md) and build into bin/.")
-	lines.push("Go is found by {goPathVariable}, else on the PATH, else where it installs. Without it push, slice, http and timers run")
-	lines.push("maxon alone and say what was left out; the other benchmarks of bench/ cannot measure.")
+	lines.push("Go is found by {goPathVariable}, else on the PATH, else where it installs. Without it push, slice, http, timers")
+	lines.push("and hash run maxon alone and say what was left out; the other benchmarks of bench/ cannot measure.")
+	lines.push("Run from the repository's root. Times are the best of the rounds, and a ratio below 1 means maxon is faster.")
+	lines.push("run, maxon and measure exit {exitInvalid} when a program was invalid: the report says why.")
+	lines.push("hash and tidy exit {harness.exitVerification} for a failed verification, {harness.exitBuild} for a failed build and {harness.exitUsage} for a command line they do not take.")
 	return lines.joined(separator: "\n")
 end 'usageText'
 
@@ -97,15 +145,17 @@ function main() returns ExitCode
 		return exitDone
 	end 'help'
 	let words = (try args.slice(2, endIndex: args.count()) otherwise panic("main: a command line of a verb has two words")).toArray()
-	let flags = try parseFlags(words) otherwise return usage()
 	let verb = try Verb.fromRawValue(command) otherwise return usage()
+	let flags = try parseFlags(words, switches: verb.switches()) otherwise (e) 'unread'
+		return stoppedBy(e, verb: verb)
+	end 'unread'
 	return exitOf(verb, flags: flags)
 end 'main'
 
 // exitOf runs a verb on its flags, and is the one place that tells why one could not go on.
 function exitOf(verb Verb, flags Flags) returns ExitCode
 	return try commandOf(verb, flags: flags) otherwise (e) 'stopped'
-		return stoppedBy(e)
+		return stoppedBy(e, verb: verb)
 	end 'stopped'
 end 'exitOf'
 
@@ -114,6 +164,11 @@ function commandOf(verb Verb, flags Flags) returns ExitCode throws Failure
 	if verb == Verb.report then return try reportCommand(flags)
 	let stop = Stop.watching()
 	let code = try verb.watched(flags, stop: stop) otherwise (e) 'stopped'
+		// A signal ends what the verb was running, and says more than the failure that this made.
+		try stop.requireNone() otherwise (signal) 'signalled'
+			stop.end()
+			throw signal
+		end 'signalled'
 		stop.end()
 		throw e
 	end 'stopped'
@@ -127,18 +182,24 @@ function usage() returns ExitCode
 end 'usage'
 
 // stoppedBy tells why a verb could not go on, and gives its exit code.
-function stoppedBy(failure Failure) returns ExitCode
+function stoppedBy(failure Failure, verb Verb) returns ExitCode
 	return match failure 'failure'
-		usage(message) gives refusedLine(message)
+		usage(message) gives refusedLine(message, verb: verb)
 		failed(message) gives failedWith(message)
 		interrupted(signal) gives endedBySignal(signal)
+		benched(reason) gives benchStopped(reason)
 	end 'failure'
 end 'stoppedBy'
 
-function refusedLine(message String) returns ExitCode
+function refusedLine(message String, verb Verb) returns ExitCode
 	printError("benchrun: {message}\n{usageText()}\n")
-	return exitUsage
+	return verb.usageExit()
 end 'refusedLine'
+
+function benchStopped(reason harness.Failure) returns ExitCode
+	printError("{reason.report()}\n")
+	return reason.exitCode()
+end 'benchStopped'
 
 function failedWith(message String) returns ExitCode
 	printError("benchrun: {message}\n")

@@ -1,0 +1,148 @@
+// A repository whose ref build is the script given, with a seed library that always holds a current seed.
+function refRepository(dir FilePath, buildScript String) returns TestRepo throws Failure
+	let seed = "SeedExitNotCurrent=10\nseed_copy_if_current() \{ return 0; \}\n"
+	return try TestRepo.make(dir.join("repo"), paths: [seedLibrary, seedBuildScript, "stdlib/Core.maxon"], texts: [seed, buildScript.clone(), "x\n"])
+end 'refRepository'
+
+function refBuildFailure(repo TestRepo, outDir FilePath) returns String throws Failure
+	try makeDirectories(outDir)
+	_ = try buildCompilerFromRef(repo.checkout, sha: repo.head, outDir: outDir) otherwise (failure) 'unbuilt'
+		requireRefusal(failure, kind: exitBuild, part: "the build of the ref failed")
+		return failure.report()
+	end 'unbuilt'
+	panic("the ref was built")
+end 'refBuildFailure'
+
+test 'a ref is built by its own script in a worktree, installed, and the worktree removed'
+	let dir = try scratchDirectory("built")
+	let repo = try refRepository(dir, buildScript: "mkdir -p maxon-bin/.maxon && echo built > {defaultCompiler()}\n")
+	let outDir = dir.join("out")
+	try makeDirectories(outDir)
+	let compiler = try buildCompilerFromRef(repo.checkout, sha: repo.head, outDir: outDir)
+	let entry = refEntry(outDir, sha: repo.head)
+	if compiler != installedCompiler(entry).path then panic("the compiler is {compiler}")
+	let installed = try readText(installedCompiler(entry))
+	if installed != "built\n" then panic("the compiler was not installed: {installed:q}")
+	try requireNames(entry, names: "{refUsedMarker} maxon-bin stdlib")
+	try requireNoWorktree(repo.checkout, name: refEntryPrefix)
+	try removeWhole(dir)
+end 'a ref is built by its own script in a worktree, installed, and the worktree removed'
+
+test 'a ref build that fails is reported as it is, and leaves no worktree'
+	let dir = try scratchDirectory("unbuilt")
+	let repo = try refRepository(dir, buildScript: "echo the build of the ref failed >&2\nexit 1\n")
+	let report = try refBuildFailure(repo, outDir: dir.join("out"))
+	if report.contains("removing the worktree") then panic("a removal that did not fail was reported: {report}")
+	if Directory.exists(refEntry(dir.join("out"), sha: repo.head).join(refBuildTree)) then panic("the worktree is left")
+	try requireNoWorktree(repo.checkout, name: refEntryPrefix)
+	try removeWhole(dir)
+end 'a ref build that fails is reported as it is, and leaves no worktree'
+
+test 'a ref build that fails and a worktree removal that fails are both reported'
+	let dir = try scratchDirectory("unremoved")
+	// The script takes the repository away from its worktree, so that git cannot remove it.
+	let repo = try refRepository(dir, buildScript: "mv \"$(git rev-parse --git-common-dir)\" ../../../gone\necho the build of the ref failed >&2\nexit 1\n")
+	let report = try refBuildFailure(repo, outDir: dir.join("out"))
+	try Expect.contains(report, needle: "and removing the worktree")
+	try Expect.contains(report, needle: "then failed too")
+	try Expect.contains(report, needle: "worktree prune")
+	try removeWhole(dir)
+end 'a ref build that fails and a worktree removal that fails are both reported'
+
+test 'an install keeps the compiler and its library directories only'
+	let dir = try scratchDirectory("installed")
+	let entry = try installedRef(dir, sha: newestRef, age: secondsApart)
+	let held = try namesIn(entry)
+	if held != "{refUsedMarker} maxon-bin runtime scriptlib stdlib" then panic("the entry holds {held}")
+	let binaries = entry.joinPath(FilePath.init("maxon-bin/.maxon"))
+	try requireNames(binaries, names: installedCompiler(entry).filename())
+	if not File.exists(entry.joinPath(FilePath.init("stdlib/Core.maxon"))) then panic("the library was not copied")
+	try removeWhole(dir)
+end 'an install keeps the compiler and its library directories only'
+
+test 'a tree without scriptlib installs, and one without stdlib is refused and leaves no compiler'
+	let dir = try scratchDirectory("libraries")
+	let tree = dir.join("built")
+	try builtTree(tree, libraries: ["stdlib", "runtime"])
+	let entry = refEntry(dir, sha: newestRef)
+	try makeDirectories(entry)
+	try installRefCompiler(tree, entry: entry)
+	if Directory.exists(entry.join("scriptlib")) then panic("a library that the tree lacks was made")
+	let bare = dir.join("bare")
+	try builtTree(bare, libraries: ["runtime"])
+	let bareEntry = refEntry(dir, sha: oldestRef)
+	try makeDirectories(bareEntry)
+	try installRefCompiler(bare, entry: bareEntry) otherwise (failure) 'refused'
+		requireRefusal(failure, kind: exitBuild, part: "has no stdlib/")
+		if File.exists(installedCompiler(bareEntry)) then panic("a compiler was left in an entry with no library")
+		try removeWhole(dir)
+		return
+	end 'refused'
+	panic("a tree with no stdlib was installed")
+end 'a tree without scriptlib installs, and one without stdlib is refused and leaves no compiler'
+
+test 'the least recently used refs past the bound go, with the directories their arms built into'
+	let dir = try scratchDirectory("bound")
+	_ = try installedRef(dir, sha: oldestRef, age: secondsApart)
+	_ = try installedRef(dir, sha: middleRef, age: secondsApart * 2)
+	_ = try installedRef(dir, sha: newestRef, age: secondsApart * 3)
+	for label in [refLabel(oldestRef), refLabel(middleRef), refLabel(newestRef), slotLabel.clone()] 'arms'
+		try writeFile(dir.joinPath(FilePath.init("x64/{label}/aes.maxon")), text: "x")
+	end 'arms'
+	try pruneRefCache(Checkout.at(dir.join("repo")), outDir: dir, keepRefs: 2, protected: StringArray.create(0))
+	try requireKept(dir, shas: "{middleRef} {newestRef}" if middleRef.compare(newestRef) == Ordering.lessThan else "{newestRef} {middleRef}")
+	try requireNames(dir.join("x64"), names: "{refLabel(newestRef)} {refLabel(middleRef)} {slotLabel}")
+	try removeWhole(dir)
+end 'the least recently used refs past the bound go, with the directories their arms built into'
+
+test 'a ref that the run uses is kept and counts toward the bound'
+	let dir = try scratchDirectory("protected")
+	let checkout = Checkout.at(dir.join("repo"))
+	_ = try installedRef(dir, sha: protectedRef, age: secondsApart)
+	_ = try installedRef(dir, sha: middleRef, age: secondsApart * 2)
+	_ = try installedRef(dir, sha: newestRef, age: secondsApart * 3)
+	try pruneRefCache(checkout, outDir: dir, keepRefs: 2, protected: [protectedRef])
+	try requireKept(dir, shas: "{newestRef} {protectedRef}")
+	try pruneRefCache(checkout, outDir: dir, keepRefs: 0, protected: [protectedRef])
+	try requireKept(dir, shas: protectedRef)
+	try removeWhole(dir)
+end 'a ref that the run uses is kept and counts toward the bound'
+
+test 'using a ref makes it the most recent'
+	let dir = try scratchDirectory("used")
+	let checkout = Checkout.at(dir.join("repo"))
+	_ = try installedRef(dir, sha: oldestRef, age: secondsApart)
+	_ = try installedRef(dir, sha: newestRef, age: secondsApart * 2)
+	let compiler = try buildCompilerFromRef(checkout, sha: oldestRef, outDir: dir)
+	if compiler != installedCompiler(refEntry(dir, sha: oldestRef)).path then panic("the compiler is {compiler}")
+	try pruneRefCache(checkout, outDir: dir, keepRefs: 1, protected: StringArray.create(0))
+	try requireKept(dir, shas: oldestRef)
+	try removeWhole(dir)
+end 'using a ref makes it the most recent'
+
+test 'an entry with no compiler is deleted, and directories that are no entry are not'
+	let dir = try scratchDirectory("stale")
+	_ = try installedRef(dir, sha: newestRef, age: secondsApart)
+	try writeFile(refEntry(dir, sha: unusableRef).joinPath(FilePath.init("tree/file.txt")), text: "x")
+	try writeFile(dir.joinPath(FilePath.init("ref-notes/keep.txt")), text: "x")
+	try writeFile(dir.joinPath(FilePath.init("go/main")), text: "x")
+	// The stale entry holds a worktree's directory, whose removal asks git.
+	let repo = try TestRepo.make(dir.join("repo"), paths: ["file.txt"], texts: ["x\n"])
+	try pruneRefCache(repo.checkout, outDir: dir, keepRefs: defaultKeepRefs, protected: StringArray.create(0))
+	try requireKept(dir, shas: newestRef)
+	if not File.exists(dir.joinPath(FilePath.init("ref-notes/keep.txt"))) or not File.exists(dir.joinPath(FilePath.init("go/main"))) then panic("a directory that is no entry was deleted")
+	try removeWhole(dir)
+end 'an entry with no compiler is deleted, and directories that are no entry are not'
+
+test 'discarding an entry removes its worktree s registration too'
+	let dir = try scratchDirectory("discarded")
+	let repo = try TestRepo.make(dir.join("repo"), paths: ["file.txt"], texts: ["x\n"])
+	let entry = refEntry(dir.join("out"), sha: repo.head)
+	try makeDirectories(entry)
+	_ = try repo.checkout.git(["worktree", "add", "--detach", entry.join(refBuildTree).path.clone(), repo.head.clone()])
+	try Expect.contains(try repo.checkout.git(["worktree", "list"]), needle: entry.filename())
+	try discardRefEntry(repo.checkout, entry: entry)
+	if Directory.exists(entry) then panic("the entry is left")
+	try requireNoWorktree(repo.checkout, name: entry.filename())
+	try removeWhole(dir)
+end 'discarding an entry removes its worktree s registration too'

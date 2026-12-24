@@ -1,0 +1,118 @@
+// holderProbe takes the lock of an output directory as a run does, records itself and holds it until it reads a line.
+function holderProbe(outDir FilePath) returns String
+	let directory = outDir.path.replace("\\", with: "/")
+	var lines = StringArray.create(0)
+	lines.push("function holding(consumes lock FileLock)")
+	lines.push("\tlet record = try FilePath.from(\"{directory}/{lockName}{holderSuffix}\") otherwise panic(\"no path\")")
+	lines.push("\ttry File.writeText(record, content: \"pid \{Process.id()\}: probe\") otherwise panic(\"cannot record\")")
+	lines.push("\tprint(\"held\\n\")")
+	lines.push("\tvar input = Console.stdin()")
+	lines.push("\t_ = try input.readLine() otherwise panic(\"no line\")")
+	lines.push("\ttry lock.release() otherwise panic(\"cannot release\")")
+	lines.push("end 'holding'")
+	lines.push("")
+	lines.push("function main() returns ExitCode")
+	lines.push("\tlet at = try FilePath.from(\"{directory}/{lockName}\") otherwise panic(\"no path\")")
+	lines.push("\tlet attempt = try FileLock.tryAcquire(at, kind: FileLockKind.exclusive) otherwise panic(\"cannot lock\")")
+	lines.push("\tmatch consumes attempt 'attempt'")
+	lines.push("\t\tacquired(lock) then holding(lock)")
+	lines.push("\t\theldByAnother then return 2")
+	lines.push("\tend 'attempt'")
+	lines.push("\treturn 0")
+	lines.push("end 'main'")
+	return "{lines.joined(separator: "\n")}\n"
+end 'holderProbe'
+
+function refusedOpening(checkout Checkout, outDir FilePath, plan Plan, part String) throws Failure
+	var root = try openOutputRoot(checkout, outDir: outDir, keepRefs: defaultKeepRefs, plan: plan) otherwise (failure) 'refused'
+		requireRefusal(failure, kind: exitUsage, part: part)
+		return
+	end 'refused'
+	root.close()
+	panic("{outDir.path} was opened, not refused for {part}")
+end 'refusedOpening'
+
+function openAndClose(checkout Checkout, outDir FilePath, keepRefs Count = defaultKeepRefs, plan Plan = Plan.create(0)) throws Failure
+	var root = try openOutputRoot(checkout, outDir: outDir, keepRefs: keepRefs, plan: plan)
+	root.close()
+end 'openAndClose'
+
+test 'a second process on a held output directory is refused, naming the holder, and builds nothing'
+	let dir = try scratchDirectory("held")
+	let outDir = dir.join("out")
+	try makeDirectories(outDir)
+	let source = dir.join("holder.maxon")
+	let probe = dir.join("holder{executableSuffix()}")
+	try writeText(source, text: holderProbe(outDir))
+	let compiler = try TestCompiler.path() otherwise panic("no compiler under test")
+	_ = try printedBy(Command.make(compiler.path, arguments: ["build", source.path.clone(), "--no-debug-info", "--output={probe.path}"]))
+	var holder = try StreamingSubprocess.spawn(Executable.path(probe.clone()), arguments: StringArray.create(0)) otherwise panic("the holder did not start")
+	let pid = try holder.processId() otherwise panic("the holder has no id")
+	var output = try holder.takeStdout() otherwise panic("no output of the holder")
+	_ = try output.readLine() otherwise panic("the holder said nothing")
+	let checkout = Checkout.at(dir.join("repo"))
+	try refusedOpening(checkout, outDir: outDir, plan: refPlan([newestRef]), part: "is in use by pid {pid}: probe")
+	if Directory.exists(refEntry(outDir, sha: newestRef)) then panic("a refused run made an entry")
+	try holder.writeStdinLine("done") otherwise panic("the holder takes no line")
+	_ = try holder.wait() otherwise panic("the holder did not end")
+	holder.release()
+	try openAndClose(checkout, outDir: outDir)
+	try removeWhole(dir)
+end 'a second process on a held output directory is refused, naming the holder, and builds nothing'
+
+test 'an output directory that this process holds is refused until it is closed'
+	let dir = try scratchDirectory("twice")
+	let checkout = Checkout.at(dir.join("repo"))
+	let outDir = dir.join("out")
+	var held = try openOutputRoot(checkout, outDir: outDir, keepRefs: defaultKeepRefs, plan: Plan.create(0))
+	try refusedOpening(checkout, outDir: outDir, plan: Plan.create(0), part: "is in use by pid {Process.id()}: ")
+	held.close()
+	try openAndClose(checkout, outDir: outDir)
+	try removeWhole(dir)
+end 'an output directory that this process holds is refused until it is closed'
+
+test 'a run marks its own refs used before it prunes'
+	let dir = try scratchDirectory("marks")
+	let checkout = Checkout.at(dir.join("repo"))
+	let outDir = dir.join("out")
+	_ = try installedRef(outDir, sha: oldestRef, age: secondsApart)
+	_ = try installedRef(outDir, sha: newestRef, age: secondsApart * 2)
+	try openAndClose(checkout, outDir: outDir, keepRefs: 1, plan: refPlan([oldestRef]))
+	try requireKept(outDir, shas: oldestRef)
+	let used = try File.info(refEntry(outDir, sha: oldestRef).join(refUsedMarker)) otherwise panic("no marker")
+	if used.modifiedTime.unixSeconds() <= secondsApart * 3 then panic("the used ref was not marked")
+	try removeWhole(dir)
+end 'a run marks its own refs used before it prunes'
+
+test 'a checkout, the repository and its parents are refused as output directories, and a directory inside it is taken'
+	let dir = try scratchDirectory("refused")
+	let repo = dir.join("repo")
+	try makeDirectories(repo)
+	let checkout = Checkout.at(repo)
+	let holding = dir.join("checkout")
+	try makeDirectories(holding.join(gitEntryName))
+	try refusedOpening(checkout, outDir: holding, plan: Plan.create(0), part: "holds a .git")
+	try refusedOpening(checkout, outDir: repo, plan: Plan.create(0), part: "this repository or one of its parents")
+	try refusedOpening(checkout, outDir: dir, plan: Plan.create(0), part: "this repository or one of its parents")
+	for refused in [holding.clone(), repo.clone(), dir.clone()] 'untouched'
+		if File.exists(refused.join(ignoreMarkerName)) or File.exists(refused.join(lockName)) then panic("{refused.path} was written")
+	end 'untouched'
+	try openAndClose(checkout, outDir: repo.join("temp").join("out"))
+	try removeWhole(dir)
+end 'a checkout, the repository and its parents are refused as output directories, and a directory inside it is taken'
+
+test 'a new output directory is marked, and a marker that is there is left as it is'
+	let dir = try scratchDirectory("marker")
+	let checkout = Checkout.at(dir.join("repo"))
+	let outDir = dir.join("out")
+	try openAndClose(checkout, outDir: outDir)
+	let marker = outDir.join(ignoreMarkerName)
+	let text = try readText(marker)
+	if text != ignoreMarkerText then panic("the marker reads {text:q}")
+	let at = Timestamp.fromUnixSeconds(secondsApart)
+	try File.setTimes(marker, accessedTime: at, modifiedTime: at) otherwise panic("cannot age the marker")
+	try openAndClose(checkout, outDir: outDir)
+	let info = try File.info(marker) otherwise panic("no marker")
+	if info.modifiedTime.unixSeconds() != secondsApart then panic("the marker was written again")
+	try removeWhole(dir)
+end 'a new output directory is marked, and a marker that is there is left as it is'

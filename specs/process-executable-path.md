@@ -74,7 +74,7 @@ end 'main'
 <!-- test: process-executable-path.names-a-file-that-exists -->
 The strongest property available without a literal: hand the answer straight back to the OS. A
 truncated path, a path with the NUL still in it, or a length taken from the buffer's CAPACITY
-rather than from `GetModuleFileNameW`'s return would all name nothing.
+rather than from the count of units that `QueryFullProcessImageNameW` wrote would all name nothing.
 ```maxon
 function main() returns ExitCode
 	let exe = try Process.executablePath() otherwise return 2

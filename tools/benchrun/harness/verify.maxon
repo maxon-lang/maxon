@@ -1,0 +1,31 @@
+// Whether a run of an arm ended and printed as it must: what a harness checks before it takes the run's figures.
+
+// stderrShown is how much of a failed run's standard error its failure quotes.
+let stderrShown = 2000 as Count
+
+// quotedStderr is the start of what a run said, as far as a failure quotes it.
+function quotedStderr(run Completed) returns String
+	if run.stderr.byteLength() <= stderrShown then return run.stderr.clone()
+	var cut = stderrShown
+	// A byte of the form 10xxxxxx continues a character.
+	while cut > 0 and run.stderr.byteAt(cut) >= 128 and run.stderr.byteAt(cut) < 192 'continued'
+		cut = cut - 1
+	end 'continued'
+	return "{run.stderr.sliceBytes(0, endPos: cut)}"
+end 'quotedStderr'
+
+// verifyExit requires the exit code, and takes `leak`, the leak check's, for a leak; an arm that is not Maxon's has none.
+export function verifyExit(arm String, at String, run Completed, leak Option with ExitInt, expected ExitInt = 0) throws Failure
+	let ended = run.status.exitCode()
+	if ended.isSome() 'exited'
+		let code = ended.unwrap()
+		if leak.holds(code) then throw Failure.verification("{arm}: LEAK - exit {code} at {at}")
+		if code == expected then return
+	end 'exited'
+	throw Failure.verification("{arm}: {run.status.description()} at {at}, expected exit {expected}\nstderr: {quotedStderr(run)}")
+end 'verifyExit'
+
+export function verifyOutput(arm String, at String, run Completed, expected String) throws Failure
+	let printed = run.stdout.replace("\r\n", with: "\n")
+	if printed != expected then throw Failure.verification("{arm}: wrong output at {at}:\n{printed:q}\nexpected {expected:q}\nstderr: {quotedStderr(run)}")
+end 'verifyOutput'

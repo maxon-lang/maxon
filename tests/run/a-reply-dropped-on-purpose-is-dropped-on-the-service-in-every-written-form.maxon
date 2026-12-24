@@ -1,0 +1,88 @@
+// '_ =', and the '_' of 'if let', drop a reply on purpose: the message still runs, and nothing waits for what it answers,
+// whether the send stands alone, in the branches of a conditional or an arm of a match, or in a literal that is dropped.
+typealias Num = int(0 to 1000)
+
+enum Fault implements Error
+	refused
+end 'Fault'
+
+service Tally has stopPolicy Drain
+	var runs as Num
+
+	static function create() returns Self
+		return Self{runs: 0}
+	end 'create'
+
+	export function mark(mutates self, what String) returns String
+		self.runs = try self.runs + 1 otherwise panic("a count in range")
+		print("ran {what}\n")
+		return "the answer of {what}, long enough to be on the heap"
+	end 'mark'
+
+	export function risky(mutates self, what String) returns String throws Fault
+		self.runs = try self.runs + 1 otherwise panic("a count in range")
+		print("ran {what}\n")
+		throw Fault.refused
+	end 'risky'
+
+	export function count() returns Num
+		return runs
+	end 'count'
+end 'Tally'
+
+function alone(h Tally.handle, first bool)
+	_ = try h.mark("alone") otherwise return
+	_ = try (h.mark("then") if first else h.mark("else")) otherwise return
+	_ = try (match first 'which'
+		true gives h.risky("arm")
+		false gives h.mark("other arm")
+	end 'which') otherwise return
+end 'alone'
+
+function held(h Tally.handle, first bool)
+	_ = try (h.mark("tuple"), 1) otherwise return
+	_ = try [h.mark("array")] otherwise return
+	_ = try ([h.mark("left")] if first else [h.mark("right")]) otherwise return
+end 'held'
+
+// settle waits for what was sent to have run, and says how many messages have.
+function settle(h Tally.handle, what String)
+	let runs = try await h.count() otherwise 0
+	print("{what} after {runs}\n")
+end 'settle'
+
+function tested(h Tally.handle, first bool)
+	if let _ = try h.mark("tested") 'sent'
+		settle(h, what: "sent")
+	end 'sent'
+	if let _ = try (h.mark("tested then") if first else h.mark("tested else")) 'either'
+		settle(h, what: "either")
+	end 'either' else (e) 'stopped'
+		print("{e.name}\n")
+	end 'stopped'
+end 'tested'
+
+function main() returns ExitCode
+	let tally = spawn Tally.create()
+	let h = tally.handle
+	alone(h, first: true)
+	held(h, first: false)
+	tested(h, first: true)
+	tally.stop()
+	tested(h, first: false)
+	return 0
+end 'main'
+
+//> ran alone
+//> ran then
+//> ran arm
+//> ran tuple
+//> ran array
+//> ran right
+//> ran tested
+//> sent after 7
+//> ran tested then
+//> either after 8
+//> serviceStopped
+
+// unsupported-targets: wasm32-wasi

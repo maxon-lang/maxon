@@ -1,0 +1,108 @@
+// What a figure was measured on.
+
+// cpuinfoKeys name the processor in /proc/cpuinfo, which on most arm64 machines names none; lscpuKey names it in what
+// lscpu lists.
+let cpuinfoKeys = ["model name", "Model", "Hardware"]
+
+let lscpuKey = ["Model name"]
+
+// lscpu writes a dash for a name that it does not know.
+let lscpuUnknown = "-"
+
+let describingDeadlineMs = 60000 as WaitDeadlineMs
+
+// colonField is the value of the first `key: value` line of text whose key is one of keys and whose value says something.
+function colonField(text String, keys StringArray) returns Option with String
+	for line in text.lines() 'lines'
+		let parts = line.split(":")
+		if parts.count() < 2 then continue 'lines'
+		let key = parts.get(0).clone()
+		if not keys.contains(key.trim().clone()) then continue 'lines'
+		let after = try line.cutPrefix("{key}:") otherwise panic("colonField: a line starts with its first part")
+		let value = after.trim().clone()
+		if value == "" or value == lscpuUnknown then continue 'lines'
+		return Option.some(value)
+	end 'lines'
+	return Option.none
+end 'colonField'
+
+// answerOf is what a program that describes the machine printed, where it could be run.
+function answerOf(name String, arguments StringArray, environment EnvMap = EnvMap.create()) returns Option with String
+	var asking = Command.make(name, arguments: arguments)
+	asking.environment = environment.clone()
+	asking.deadlineMs = describingDeadlineMs
+	let done = try asking.run() otherwise return Option.none
+	if not done.succeeded() then return Option.none
+	return Option.some(done.stdout.trim().clone())
+end 'answerOf'
+
+#if os(Linux)
+	// lscpuName is the processor as lscpu names it, in the words of the C locale, where there is an lscpu that knows it.
+	function lscpuName() returns Option with String
+		var cLocale = EnvMap.create()
+		cLocale.upsert("LC_ALL", value: "C")
+		return match answerOf("lscpu", arguments: StringArray.create(0), environment: cLocale) 'listed'
+			some(text) gives colonField(text, keys: lscpuKey)
+			none gives Option.none
+		end 'listed'
+	end 'lscpuName'
+#endif
+
+// cpuName is the processor's marketing name, where the system gives one.
+export function cpuName() returns Option with String
+	#if os(Windows)
+		let key = "HKLM\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"
+		let listed = match answerOf("reg.exe", arguments: ["query", key.clone(), "/v", "ProcessorNameString"]) 'registry'
+			some(text) gives text.clone()
+			none gives ""
+		end 'registry'
+		for line in listed.lines() 'values'
+			let parts = line.split("REG_SZ")
+			if parts.count() == 2 then return Option.some(parts.get(1).trim().clone())
+		end 'values'
+		let identifier = try Process.environmentVariable("PROCESSOR_IDENTIFIER") otherwise return Option.none
+		return Option.some(identifier)
+	#endif
+	#if os(Linux)
+		let info = try File.readText(FilePath.init("/proc/cpuinfo")) otherwise ""
+		return match colonField(info, keys: cpuinfoKeys) 'name'
+			some(name) gives Option.some(name.clone())
+			none gives lscpuName()
+		end 'name'
+	#endif
+	#if os(macOS)
+		return answerOf("/usr/sbin/sysctl", arguments: ["-n", "machdep.cpu.brand_string"])
+	#endif
+	#if os(Wasi)
+		return Option.none
+	#endif
+end 'cpuName'
+
+// systemName is the operating system and the machine as the logs' rows name them.
+function systemName() returns String
+	#if os(Windows)
+		return "Windows AMD64"
+	#endif
+	#if os(Linux)
+		#if arch(x64)
+			return "Linux x86_64"
+		#endif
+		#if arch(arm64)
+			return "Linux aarch64"
+		#endif
+	#endif
+	#if os(macOS)
+		return "Darwin arm64"
+	#endif
+	#if os(Wasi)
+		return "Wasi wasm32"
+	#endif
+end 'systemName'
+
+// hostDescription is `<system> <machine>, <processor>`.
+export function hostDescription() returns String
+	return match cpuName() 'processor'
+		some(name) gives "{systemName()}, {name}"
+		none gives systemName()
+	end 'processor'
+end 'hostDescription'

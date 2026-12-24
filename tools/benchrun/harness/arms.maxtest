@@ -1,0 +1,109 @@
+let program = "bench/aes/aes.maxon"
+
+test 'a ref arm s identity is its commit s, clean, whatever checkout is above it'
+	let dir = try scratchDirectory("identity")
+	let checkout = Checkout.at(dir.join("repo"))
+	// The entry is inside another checkout, whose commit its compiler must not be given.
+	try makeDirectories(dir.join(gitEntryName))
+	let entry = try installedRef(dir.join("out"), sha: newestRef, age: secondsApart)
+	let identity = try armIdentity(checkout, planned: PlannedArm.ofRef(newestRef), compiler: installedCompiler(entry).path)
+	let tree = identity.tree.clone().unwrap()
+	if tree.head != newestRef or tree.dirty then panic("the identity is {identity.description()}")
+	try removeWhole(dir)
+end 'a ref arm s identity is its commit s, clean, whatever checkout is above it'
+
+test 'a ref arm compiles what its commit holds, and leaves out a companion that the commit lacks'
+	let dir = try scratchDirectory("refsources")
+	let repo = try TestRepo.make(dir.join("repo"), paths: [program], texts: ["committed\n"])
+	let source = repo.checkout.root.joinPath(FilePath.init(program))
+	try writeText(source, text: "edited since\n")
+	let outDir = dir.join("out")
+	let planned = PlannedArm.ofRef(repo.head)
+	let expected = refEntry(outDir, sha: repo.head).join(refSources).joinPath(FilePath.init(program)).normalize()
+	let compiled = try armSource(repo.checkout, planned: planned, outDir: outDir, source: source)
+	if compiled.path != expected.path then panic("the arm compiles {compiled.path}")
+	let held = try readText(compiled)
+	if held != "committed\n" then panic("the arm compiles {held:q}")
+	var companions = Paths.create(0)
+	companions.push(source.clone())
+	companions.push(repo.checkout.root.joinPath(FilePath.init("bench/aes/absent.maxon")))
+	let staged = try armCompanions(repo.checkout, planned: planned, outDir: outDir, companions: companions)
+	if staged.count() != 1 then panic("{staged.count()} companions were staged")
+	let only = staged.get(0).clone()
+	if only.path != expected.path then panic("the companion staged is {only.path}")
+	_ = try armSource(repo.checkout, planned: planned, outDir: outDir, source: repo.checkout.root.joinPath(FilePath.init("bench/aes/absent.maxon"))) otherwise (failure) 'refused'
+		requireRefusal(failure, kind: exitBuild, part: "has no bench/aes/absent.maxon in commit {repo.head}")
+		try removeWhole(dir)
+		return
+	end 'refused'
+	panic("a source that the commit lacks was staged")
+end 'a ref arm compiles what its commit holds, and leaves out a companion that the commit lacks'
+
+test 'an arm of the checkout refuses a companion that its checkout lacks, and a source outside it is every arm s'
+	let dir = try scratchDirectory("sources")
+	let checkout = Checkout.at(dir.join("repo"))
+	try makeDirectories(checkout.root)
+	let slot = PlannedArm.make(slotLabel, origin: ArmOrigin.compiler(slotCompiler(checkout)))
+	let outside = dir.join("outside.maxon")
+	try writeText(outside, text: "x")
+	let compiled = try armSource(checkout, planned: slot, outDir: dir.join("out"), source: outside)
+	if compiled.path != outside.path then panic("a source outside the checkout was moved to {compiled.path}")
+	var companions = Paths.create(0)
+	companions.push(checkout.root.joinPath(FilePath.init("bench/aes/absent.maxon")))
+	_ = try armCompanions(checkout, planned: slot, outDir: dir.join("out"), companions: companions) otherwise (failure) 'refused'
+		requireRefusal(failure, kind: exitBuild, part: "arm slot has no bench/aes/absent.maxon in its checkout")
+		try removeWhole(dir)
+		return
+	end 'refused'
+	panic("a companion that the checkout lacks was staged")
+end 'an arm of the checkout refuses a companion that its checkout lacks, and a source outside it is every arm s'
+
+function refusedPlan(options ArmOptions, reserved StringArray, part String) throws Failure
+	_ = try planArms(Checkout.at(Directory.currentPath()), options: options, reserved: reserved) otherwise (failure) 'refused'
+		requireRefusal(failure, kind: exitUsage, part: part)
+		return
+	end 'refused'
+	panic("a plan was made despite {part}")
+end 'refusedPlan'
+
+test 'the plan has the ref arms first, then the compilers, then the slot, each under a label of its own'
+	var options = ArmOptions.create(0)
+	options.compilers = ["one", "two"]
+	let checkout = Checkout.at(repositoryRoot())
+	let plan = try planArms(checkout, options: options, reserved: ["go"])
+	var labels = StringArray.create(0)
+	for arm in plan 'arms'
+		labels.push(arm.label.clone())
+	end 'arms'
+	if labels.joined(separator: " ") != "compiler1 compiler2 slot" then panic("planned {labels.joined(separator: " ")}")
+	options.labels = ["Go", "two"]
+	try refusedPlan(options, reserved: ["go"], part: "may not be labelled \"Go\"")
+	options.labels = ["a", "A"]
+	try refusedPlan(options, reserved: ["go"], part: "two arms are labelled \"a\" and \"A\"")
+	options.compilers = StringArray.create(0)
+	options.labels = StringArray.create(0)
+	options.noSlot = true
+	try refusedPlan(options, reserved: ["go"], part: "nothing to run")
+	let none = try planArms(checkout, options: options, reserved: ["go"], allowNoArms: true)
+	if none.count() != 0 then panic("arms from nothing")
+end 'the plan has the ref arms first, then the compilers, then the slot, each under a label of its own'
+
+test 'the flags that count are whole numbers no smaller than their least, and labels come one for each compiler'
+	for (text, part) in [("x", "is a whole number"), ("-1", "must not be negative"), ("0", "must be at least 1")] 'refused'
+		_ = try countFrom(text, flag: "runs", least: 1) otherwise (failure) 'no'
+			requireRefusal(failure, kind: exitUsage, part: "--runs {part}")
+			continue 'refused'
+		end 'no'
+		panic("{text} was taken")
+	end 'refused'
+	let runs = try countFrom("3", flag: "runs", least: 1)
+	let kept = try keepRefsFrom(Option.none)
+	if runs != 3 or kept != defaultKeepRefs then panic("counts misread as {runs} and {kept}")
+	var options = ArmOptions.create(0)
+	options.labels = ["a"]
+	try options.check() otherwise (failure) 'refused'
+		requireRefusal(failure, kind: exitUsage, part: "--label must be given once per --compiler")
+		return
+	end 'refused'
+	panic("a label with no compiler was taken")
+end 'the flags that count are whole numbers no smaller than their least, and labels come one for each compiler'

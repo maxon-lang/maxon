@@ -16,18 +16,68 @@ test 'the number of rounds is the flag, else the variable, and a refusal names t
 end 'the number of rounds is the flag, else the variable, and a refusal names the one given'
 
 function exitOfLine(verb Verb, words StringArray) returns ExitCode
-	let flags = try parseFlags(words) otherwise (error) 'refused'
+	let flags = try parseFlags(words, switches: verb.switches()) otherwise (error) 'refused'
 		panic("{error.text()}")
 	end 'refused'
 	return exitOf(verb, flags: flags)
 end 'exitOfLine'
 
-test 'a flag that is not the verb s, or an argument where none is taken, ends it as a failure and not as a command line'
+// refusedExitOf is how a verb ends a command line it does not take: the harnesses' verbs have their usage exit for it.
+function refusedExitOf(verb Verb) returns ExitCode
+	return match verb 'verb'
+		build or
+		run or
+		maxon or
+		measure or
+		report or
+		push or
+		slice or
+		http or
+		rps or
+		idle or
+		timers gives exitError
+		hashBench or
+		tidy gives harness.exitUsage
+	end 'verb'
+end 'refusedExitOf'
+
+test 'a flag that is not the verb s, or an argument it does not take, ends a batch verb as a failure and a harness s as misuse'
 	for verb in Verb.allCases 'verbs'
 		let unknown = exitOfLine(verb, words: ["--bogus=1"])
-		if unknown != exitError then panic("{verb.rawValue} exits {unknown} for an unknown flag")
+		if unknown != refusedExitOf(verb) then panic("{verb.rawValue} exits {unknown} for an unknown flag")
 		if verb == Verb.report then continue 'verbs'
+		// tidy takes directories, and refuses one that is not there.
 		let extra = exitOfLine(verb, words: ["more"])
-		if extra != exitError then panic("{verb.rawValue} exits {extra} for an argument")
+		if extra != refusedExitOf(verb) then panic("{verb.rawValue} exits {extra} for an argument")
 	end 'verbs'
-end 'a flag that is not the verb s, or an argument where none is taken, ends it as a failure and not as a command line'
+end 'a flag that is not the verb s, or an argument it does not take, ends a batch verb as a failure and a harness s as misuse'
+
+test 'a harness s line that cannot support its run is refused as misuse before anything is built'
+	for words in [["--runs=0"], ["--runs=x"], ["--warmup=-1"], ["--keep-refs=-1"], ["--tiers=aes,aes"], ["--tiers=quick"], ["--tiers="], ["--label=a"]] 'lines'
+		let code = exitOfLine(Verb.hashBench, words: words)
+		if code != harness.exitUsage then panic("hash {words.joined(separator: " ")} exits {code}")
+	end 'lines'
+	let tiers = try parseTiers("software,aes") otherwise panic("two tiers refused")
+	var named = StringArray.create(0)
+	for tier in tiers 'tiers'
+		named.push(tier.goArm())
+	end 'tiers'
+	if named.joined(separator: " ") != "go-software go" then panic("the tiers are paired with {named.joined(separator: " ")}")
+end 'a harness s line that cannot support its run is refused as misuse before anything is built'
+
+test 'tidy marks each directory it is given, with flags between them, and marks none where one is missing'
+	let dir = try Directory.createTemporary("maxon-bench-tidy-*") otherwise panic("no directory to tidy")
+	let first = dir.join("one")
+	let second = dir.join("two")
+	try makeDirectories(first)
+	try makeDirectories(second)
+	let missing = exitOfLine(Verb.tidy, words: [first.path.clone(), dir.join("none").path.clone()])
+	let early = File.exists(first.join(".maxonignore"))
+	let negative = exitOfLine(Verb.tidy, words: [first.path.clone(), "--keep-refs=-1"])
+	let tidied = exitOfLine(Verb.tidy, words: ["--keep-refs=2", first.path.clone(), "--keep-refs", "3", second.path.clone()])
+	let marked = File.exists(first.join(".maxonignore")) and File.exists(second.join(".maxonignore"))
+	removeTree(dir)
+	if missing != harness.exitUsage or early then panic("a missing directory exits {missing}, and another was marked: {early}")
+	if negative != harness.exitUsage then panic("a negative bound exits {negative}")
+	if tidied != exitDone or not marked then panic("tidy exits {tidied}, marked: {marked}")
+end 'tidy marks each directory it is given, with flags between them, and marks none where one is missing'
