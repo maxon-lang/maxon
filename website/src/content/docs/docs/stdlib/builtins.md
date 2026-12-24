@@ -189,9 +189,9 @@ A colon marks an argument label. Pass arguments without a colon by position.
 
 - `String.bytes() returns ByteView` Returns a view for iterating over the string's UTF-8 bytes.
 
-- `String.codepoints() returns CodepointView` Returns a view for iterating over the string's Unicode code points.
+- `String.codepoints() returns CodepointView` Returns a view for iterating over the string's Unicode code points. A byte that starts no well-formed UTF-8 sequence is U+FFFD.
 
-- `String.utf16() returns UTF16View` Returns a view for iterating over the string's UTF-16 code units.
+- `String.utf16() returns UTF16View` Returns a view for iterating over the string's UTF-16 code units. A byte that starts no well-formed UTF-8 sequence is U+FFFD.
 
 - `String.isEmpty() returns bool` Returns true if the string has no bytes.
 
@@ -287,15 +287,15 @@ A colon marks an argument label. Pass arguments without a colon by position.
 
 - `Character.bytes() returns ByteView` Returns a view for iterating over the character's UTF-8 bytes.
 
-- `Character.codepoints() returns CodepointView` Returns a view for iterating over the character's Unicode code points.
+- `Character.codepoints() returns CodepointView` Returns a view for iterating over the character's Unicode code points. A byte that starts no well-formed UTF-8 sequence is U+FFFD.
 
-- `Character.codepoint() returns Codepoint` Returns the first Unicode code point of the grapheme cluster.
+- `Character.codepoint() returns Codepoint` Returns the first Unicode code point of the grapheme cluster: U+FFFD for a byte that starts no well-formed UTF-8 sequence, and 0 for the zero-byte character.
 
 - `Character.asciiValue() returns AsciiValue throws CharacterError` Returns the ASCII value of a single-byte ASCII character. Throws CharacterError.notAscii for any other character.
 
 - `Character.equals(other Character) returns bool` Returns true if both characters have identical UTF-8 bytes.
 
-- `Character.advanceBy(n CodepointDelta) returns Character` Returns the character obtained by moving n Unicode scalar values from the first code point, skipping surrogates. Panics if the first code point is a surrogate or the step leaves the scalar range.
+- `Character.advanceBy(n CodepointDelta) returns Character` Returns the character obtained by moving n Unicode scalar values from the first code point, skipping surrogates. Panics if the step leaves the scalar range.
 
 - `static Character.fromCodepoint(cp Codepoint) returns Character` Returns the character encoded by the given Unicode code point. Panics if the code point is a surrogate.
 

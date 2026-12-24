@@ -13,12 +13,6 @@ let textUnitLimit = 0x100000000
 // surrogate pair, which is two units, is 4.
 let maxUtf8BytesPerUnit = 3
 
-let asciiLimit = 0x80
-
-let continuationFloor = 0x80
-
-let continuationCeiling = 0xBF
-
 let continuationPayloadMask = 0x3F
 
 let continuationPayloadBits = 6
@@ -31,39 +25,15 @@ let payloadSpanSquared = 4096
 
 let payloadSpanCubed = 262144
 
-let twoByteLeadFloor = 0xC2
-
-let twoByteLead = 0xC0
-
-let threeByteLead = 0xE0
-
-let fourByteLead = 0xF0
-
-let leadCeiling = 0xF5
-
 let twoByteLeadMask = 0x1F
 
 let threeByteLeadMask = 0x0F
 
 let fourByteLeadMask = 0x07
 
-let threeByteOverlongSecondFloor = 0xA0
-
-let surrogateRangeLead = 0xED
-
-let surrogateRangeSecondCeiling = 0x9F
-
-let fourByteOverlongSecondFloor = 0x90
-
-let fourByteLastLead = 0xF4
-
-let fourByteLastSecondCeiling = 0x8F
-
 let twoByteCeiling = 0x800
 
 let basicPlaneCeiling = 0x10000
-
-let replacementCodepoint = 0xFFFD
 
 let highSurrogateFloor = 0xD800
 
@@ -93,30 +63,6 @@ function unitOffset(index Count) returns Count
 	return (index mod textUnitLimit) * wideUnitBytes
 end 'unitOffset'
 
-// leadWidth is the length of the sequence a lead byte starts, 1 to 4, or 0 for a byte that starts none.
-function leadWidth(lead Count) returns Count
-	if lead < asciiLimit then return 1
-	if lead < twoByteLeadFloor then return 0
-	if lead < threeByteLead then return 2
-	if lead < fourByteLead then return 3
-	if lead < leadCeiling then return 4
-	return 0
-end 'leadWidth'
-
-// continuationFits is whether a byte may be the one ahead of a lead byte in a well-formed sequence: the second byte's range
-// is narrowed where the lead would otherwise allow an overlong, a surrogate or a code point past U+10FFFF.
-function continuationFits(lead Count, ahead Count, value Count) returns bool
-	var lowest = continuationFloor as Count
-	var highest = continuationCeiling as Count
-	if ahead == 1 'second'
-		if lead == threeByteLead then lowest = threeByteOverlongSecondFloor
-		if lead == fourByteLead then lowest = fourByteOverlongSecondFloor
-		if lead == surrogateRangeLead then highest = surrogateRangeSecondCeiling
-		if lead == fourByteLastLead then highest = fourByteLastSecondCeiling
-	end 'second'
-	return value >= lowest and value <= highest
-end 'continuationFits'
-
 // fittingBytes is how many bytes from an index, the lead among them, fit the sequence of a width that the lead starts before
 // a byte does not or the text ends: the width itself for a whole sequence.
 function fittingBytes(source Count, index Count, byteLength Count, width Count) returns Count
@@ -125,7 +71,7 @@ function fittingBytes(source Count, index Count, byteLength Count, width Count) 
 	while ahead < width 'each'
 		let position = __Raw.wrappingAdd(index, right: ahead)
 		if position >= byteLength then return ahead
-		if not continuationFits(lead, ahead: ahead, value: byteAt(source, offset: position)) then return ahead
+		if not strContinuationFits(lead, ahead: ahead, value: byteAt(source, offset: position)) then return ahead
 		ahead = __Raw.wrappingAdd(ahead, right: 1)
 	end 'each'
 	return width
@@ -134,7 +80,7 @@ end 'fittingBytes'
 // utf8SequenceWidth is the length of the well-formed sequence that starts at an index, 1 to 4, or 0 for a byte that
 // starts none: a stray continuation, an overlong or surrogate or out-of-range encoding, or a sequence cut short.
 function utf8SequenceWidth(source Count, index Count, byteLength Count) returns Count
-	let width = leadWidth(byteAt(source, offset: index))
+	let width = strLeadWidth(byteAt(source, offset: index))
 	if width == 0 then return 0
 	if fittingBytes(source, index: index, byteLength: byteLength, width: width) == width then return width
 	return 0
@@ -143,7 +89,7 @@ end 'utf8SequenceWidth'
 // utf8PrefixHeld is whether the bytes from an index to the end of a text are a proper prefix of a well-formed sequence, which
 // more bytes could still complete: the decoder's state between two writes of one stream (Go's FD.lastbits).
 function utf8PrefixHeld(source Count, index Count, byteLength Count) returns bool
-	let width = leadWidth(byteAt(source, offset: index))
+	let width = strLeadWidth(byteAt(source, offset: index))
 	if width < 2 then return false
 	let fitting = fittingBytes(source, index: index, byteLength: byteLength, width: width)
 	return fitting < width and __Raw.wrappingAdd(index, right: fitting) == byteLength
@@ -197,10 +143,10 @@ end 'storeNextByte'
 // storeUtf8 writes the bytes of a code point at an offset and gives the offset after them. Each byte is taken mod its
 // range, so that the stored value is known to fit a byte.
 function storeUtf8(dst Count, offset Count, codepoint Count) returns Count
-	if codepoint < asciiLimit then return storeNextByte(dst, offset: offset, value: codepoint mod asciiLimit)
-	if codepoint < twoByteCeiling then return storeSequence(dst, offset: offset, codepoint: codepoint, lead: twoByteLead, count: 1)
-	if codepoint < basicPlaneCeiling then return storeSequence(dst, offset: offset, codepoint: codepoint, lead: threeByteLead, count: 2)
-	return storeSequence(dst, offset: offset, codepoint: codepoint, lead: fourByteLead, count: 3)
+	if codepoint < strAsciiCodeLimit then return storeNextByte(dst, offset: offset, value: codepoint mod strAsciiCodeLimit)
+	if codepoint < twoByteCeiling then return storeSequence(dst, offset: offset, codepoint: codepoint, lead: strLeadTwo, count: 1)
+	if codepoint < basicPlaneCeiling then return storeSequence(dst, offset: offset, codepoint: codepoint, lead: strLeadThree, count: 2)
+	return storeSequence(dst, offset: offset, codepoint: codepoint, lead: strLeadFour, count: 3)
 end 'storeUtf8'
 
 // storeSequence writes a code point as a lead byte, lead with the payload above its count continuation bytes in its low bits,
@@ -216,7 +162,7 @@ end 'storeSequence'
 // storeContinuation writes the continuation byte of the payload of a code point shifted down by shift bits at an offset and
 // gives the offset after it.
 function storeContinuation(dst Count, offset Count, codepoint Count, shift ContinuationShift) returns Count
-	return storeNextByte(dst, offset: offset, value: continuationFloor + (codepoint shr shift) mod (continuationPayloadMask + 1))
+	return storeNextByte(dst, offset: offset, value: strContinuationLead + (codepoint shr shift) mod (continuationPayloadMask + 1))
 end 'storeContinuation'
 
 // utf16FromUtf8 writes the UTF-16 units of a UTF-8 text at dst, then a zero unit, and gives the number of units before it.
@@ -237,7 +183,7 @@ end 'utf16FromUtf8'
 // storeSequenceUtf16 stores at unit filled of dst the UTF-16 of the UTF-8 sequence at an index that utf8SequenceWidth gave a
 // width, U+FFFD where it gave 0, and gives the units filled after it.
 function storeSequenceUtf16(source Count, index Count, width Count, dst Count, filled Count) returns Count
-	if width == 0 then return storeUtf16(dst, index: filled, codepoint: replacementCodepoint)
+	if width == 0 then return storeUtf16(dst, index: filled, codepoint: strReplacementCode)
 	return storeUtf16(dst, index: filled, codepoint: utf8Codepoint(source, index: index, width: width))
 end 'storeSequenceUtf16'
 
@@ -257,7 +203,7 @@ function utf8FromUtf16(source Count, units Count, dst Count) returns Count
 		var codepoint = unit
 		var consumed = 1 as Count
 		if unit >= highSurrogateFloor and unit <= lowSurrogateCeiling 'surrogate'
-			codepoint = replacementCodepoint
+			codepoint = strReplacementCode
 			if unit <= highSurrogateCeiling and next < units 'canPair'
 				let following = unitAt(source, index: next)
 				if following >= lowSurrogateFloor and following <= lowSurrogateCeiling 'paired'

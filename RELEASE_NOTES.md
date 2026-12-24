@@ -23,6 +23,17 @@ release's version as its heading when the release is cut.
   Fix: compare hashes only within one process. Where the number itself was wanted, use the value. For a digest that is
   the same everywhere use `sha256`.
 
+#### Text
+
+- A byte of a `String` that starts no well-formed UTF-8 sequence is read as U+FFFD, one byte long, by `codepoints()`,
+  `utf16()`, `count()`, `for c in s`, `indexAfter`, `charAt`, the trims and `Character.codepoint()`. 0.7.0 did not check
+  the bytes, so text from outside a program (`String.from`, a file, an argument, a socket) could give a code point above
+  U+10FFFF typed as `Codepoint`, for which the compiler had dropped the bounds test: **an index made from it could access
+  an array out of bounds**. It also gave surrogates, let a bad byte swallow the bytes after it (a newline among them), and
+  gave `asciiValue()` of 0 for a lone byte such as `F0`, which now throws `CharacterError.notAscii`.
+  Fix: take U+FFFD as the mark of a bad byte. Where the bytes themselves are wanted, read them with `bytes()` or `byteAt`:
+  a `String` keeps them as they are.
+
 #### Syntax
 
 - Each branch of an `#if` must end every block it opens. A branch that opens a function, type or loop and leaves
@@ -849,6 +860,9 @@ release's version as its heading when the release is cut.
   that statement.
 - `maxon interp` stopped a program with a memory-model violation where a function lent a part of a tuple that another call
   lent out of a temporary: `print("{pairItems(lentPair(made(4), d: 7)).count()}")`.
+- On Linux and macOS a time of `File.info` could hold a second or more of nanoseconds, past what `NanosOfSecond` says, where
+  the file system holds such a time, as a damaged or crafted one can: an index computed from them could be out of range with
+  no check. The whole seconds of them are now in the `seconds` of the time. A program needs no change.
 
 ## 0.7.0 — 2026-12-23
 

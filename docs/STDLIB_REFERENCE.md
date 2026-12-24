@@ -150,13 +150,14 @@ and HKDF functions, `Hasher`, `Math`, `URL` parsing) works on every target, and 
 
 ### Text at the operating-system boundary
 
-Text the operating system hands a program, or takes from it, is UTF-8 on every target: command-line
+Text the operating system hands a program, or takes from it, is read as UTF-8 on every target: command-line
 arguments, environment variable names and values, file and directory names and the names a directory
 listing answers, the working directory, the executable path and shared-memory section names. On
 `x64-windows` the runtime converts that text to and from UTF-16 at each call, so a name holding any
 Unicode character reaches the OS intact, and a `Subprocess` child receives its arguments, environment
 and working directory as UTF-16. Invalid UTF-8 handed to the OS, and an unpaired UTF-16 surrogate handed
-back, each become U+FFFD.
+back, each become U+FFFD. On the other targets the bytes pass both ways unchanged, so text from outside
+a program need not be well-formed UTF-8 (see [String](#string)).
 
 ### Compiler-managed resources
 
@@ -339,7 +340,9 @@ interpolation in [LANGUAGE_REFERENCE.md](LANGUAGE_REFERENCE.md).
 
 ## String
 
-`String` is an immutable-by-default UTF-8 string. Its unit of iteration and counting is the **grapheme
+`String` is an immutable-by-default string of UTF-8 text. It holds bytes, which nothing checks when a program
+makes one at run time: a byte that starts no well-formed UTF-8 sequence is read as U+FFFD, one byte long, and kept as
+it is (see [Characters and Strings](LANGUAGE_REFERENCE.md#characters-and-strings)). Its unit of iteration and counting is the **grapheme
 cluster**, a user-perceived character: `"é👍🏽".count()` is 2, although it is 10 bytes and 3 codepoints.
 Positions are `StringIndex` values, which carry both a grapheme index and a byte position so stepping
 never rescans the string.

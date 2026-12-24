@@ -373,11 +373,13 @@ operator with no integer beside it, and a cast, take the `Character` itself, whi
 are **E2004**, `'b' - 'a'` is **E3005** (**E3975** in a `requires` clause) and `'a' as Codepoint` is **E3009**. Write
 the number there, or `c.codepoint()`.
 
-A `Character` is made of Unicode scalar values, U+0000 to U+D7FF and U+E000 to U+10FFFF. The surrogate block
+A character literal is made of Unicode scalar values, U+0000 to U+D7FF and U+E000 to U+10FFFF. The surrogate block
 U+D800 to U+DFFF has no UTF-8 spelling, so a character or string literal that spells one (`'\uD800'`) or holds
 malformed UTF-8 is **E1004**. `Character.advanceBy` counts scalar values and steps over the block, and a
 character range such as `'\uD7FF' to '\uE000'` skips it. `Codepoint` is an integer range, so it can hold a
-surrogate as a number; a `Character` or `String` is built from scalar values only.
+surrogate as a number; `Character.fromCodepoint` panics on one, and no code point read from a `Character` or a `String`
+is one. A `String` made at run time may hold bytes that are not UTF-8 (see
+[Characters and Strings](#characters-and-strings)).
 
 ### String Literals
 
@@ -680,6 +682,14 @@ end 'main'
 Unicode codepoints and several UTF-8 bytes. `String` is UTF-8 text; iterating a `String` yields each
 character as a `String`, and `count()` counts characters, not bytes. Grapheme clusters follow UAX #29
 (Unicode 16.0) without its rule GB9c.
+
+A `String` holds bytes, and they need not be well-formed UTF-8. A string literal is; `String.from(bytes)`, `sliceBytes`
+and the text the operating system hands a program are not checked. The members that read code points or clusters
+(`codepoints()`, `utf16()`, `count()`, iteration, `charAt`, the trims, `Character.codepoint()`) read a byte that starts
+no well-formed sequence as U+FFFD, one byte long: a stray continuation byte, a sequence cut short, an overlong form, a
+surrogate and a number past U+10FFFF, each byte of them by itself. So a code point they give is never above U+10FFFF and
+never a surrogate, and such a byte is a character of its own, which a combining mark after it joins. The bytes themselves
+are unchanged: slicing, concatenation, comparison, search and writes to files and pipes carry them as they are.
 
 ```maxon
 function main() returns ExitCode

@@ -314,15 +314,13 @@ error E3057: <fragment>:4:38: the result of '+' may be above the maximum of Code
 
 <!-- test: truncated-sequences-stop-at-the-buffer-end -->
 ### A lead byte may not promise more bytes than the buffer holds
-`String.from(bytes)` is the FIRST door arbitrary bytes reach the UTF-8 decoders through: every earlier
-producer of a `String` is well-formed by construction (a literal is validated, a slice is
-grapheme-aligned, `replace`/`split` rebuild from valid pieces). A truncated lead could therefore make a
-decoder read the byte PAST the allocation, and answer rather than fault, which is the worst version: at
-the end of a slab the same read crosses a page.
+A `String` holds any bytes: `String.from(bytes)`, `sliceBytes` and the text that the operating system hands a program
+are not checked. A decoder that trusted a truncated lead would read the byte PAST the allocation, and answer rather than
+fault, which is the worst version: at the end of a slab the same read crosses a page.
 
-**A sequence the buffer cannot complete decodes as its own lead byte and advances ONE**, so no read
-leaves the buffer. The last row is the well-formed control: it must be untouched. `codepoints()` and `utf16()`
-follow the same rule, and one pinned output holds for both.
+**A byte that starts no well-formed sequence, one of a sequence the buffer cuts short among them, decodes as U+FFFD and
+advances ONE**, so no read leaves the buffer. The last row is the well-formed control: it must be untouched.
+`codepoints()` and `utf16()` follow the same rule, and one pinned output holds for both.
 ```maxon
 typealias Byte = int(0 to u8.max)
 
@@ -353,9 +351,9 @@ end 'main'
 0
 ```
 ```stdout
-lead2-alone len=1 count=1 cps=[195,] utf16=[195,]
-lead3-one-continuation len=2 count=2 cps=[228,184,] utf16=[228,184,]
-lead4-two-continuations len=3 count=2 cps=[240,2008,] utf16=[240,2008,]
+lead2-alone len=1 count=1 cps=[65533,] utf16=[65533,]
+lead3-one-continuation len=2 count=2 cps=[65533,65533,] utf16=[65533,65533,]
+lead4-two-continuations len=3 count=3 cps=[65533,65533,65533,] utf16=[65533,65533,65533,]
 well-formed-3byte len=3 count=1 cps=[20013,] utf16=[20013,]
 ```
 

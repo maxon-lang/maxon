@@ -433,15 +433,29 @@
 		if statIsDirectory(stat) then flags = flags or infoDirectoryFlag
 		if (statMode(stat) and modeOwnerWrite) == 0 then flags = flags or infoReadOnlyFlag
 		__Raw.storeWord(size, offset: 0, value: statSize(stat))
-		__Raw.storeWord(accessed, offset: 0, value: __Raw.loadWord(stat, offset: statAccessedOffset))
-		__Raw.storeWord(accessedNanos, offset: 0, value: __Raw.loadWord32(stat, offset: statAccessedNanosOffset))
 		__Raw.storeWord(attributes, offset: 0, value: flags)
-		__Raw.storeWord(modifiedNanos, offset: 0, value: __Raw.loadWord32(stat, offset: statModifiedNanosOffset))
-		let modified = __Raw.loadWord(stat, offset: statModifiedOffset)
+		let modified = storeStatTimes(stat, accessed: accessed, accessedNanos: accessedNanos, modifiedNanos: modifiedNanos)
 		freeUncounted(stat)
 		succeed(errorAddress)
 		return modified
 	end 'osFileStat'
+
+	// storeStatTimes stores the time a struct stat's file was last read and the nanoseconds of the time it was last written,
+	// and gives the seconds of the time it was last written.
+	function storeStatTimes(stat Count, accessed Count, accessedNanos Count, modifiedNanos Count) returns Count
+		storeSystemTime(__Raw.loadWord(stat, offset: statAccessedOffset), nanos: __Raw.loadWord32(stat, offset: statAccessedNanosOffset), secondsAt: accessed, nanosAt: accessedNanos)
+		var modified = 0 as Count
+		storeSystemTime(__Raw.loadWord(stat, offset: statModifiedOffset), nanos: __Raw.loadWord32(stat, offset: statModifiedNanosOffset), secondsAt: __Raw.addressOf(modified), nanosAt: modifiedNanos)
+		return modified
+	end 'storeStatTimes'
+
+	// storeSystemTime stores a time the system gives as its seconds, a signed word, and nanoseconds. A file system may hold a
+	// second or more of nanoseconds, which a Timestamp cannot (NanosOfSecond): the whole seconds of them are carried into the
+	// seconds, which wrap, as Go's time.Unix does.
+	function storeSystemTime(seconds Count, nanos Count, secondsAt Count, nanosAt Count)
+		__Raw.storeWord(secondsAt, offset: 0, value: __Raw.wrappingAdd(seconds, right: nanos / nanosPerSecond))
+		__Raw.storeWord(nanosAt, offset: 0, value: nanos mod nanosPerSecond)
+	end 'storeSystemTime'
 
 	// readFileRoom is the whole content of a file in a room that readRoomToEnd makes as owned says: it stores the length at lengthAddress
 	// and gives the room, or sets the error word and gives nothing to use.

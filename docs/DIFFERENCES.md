@@ -903,6 +903,9 @@
 - Grapheme clusters follow UAX #29 from the Unicode 16.0.0 tables (without GB9c), where maxon's own rules join only the
   marks in a few ranges; a string of other Extend, SpacingMark or Prepend code points counts fewer clusters here. The views
   of a string (`bytes()`, `codepoints()`, `utf16()`) and their iterators hold a copy of the string rather than viewing it.
+- A code point of a `String` or a `Character` is decoded as Go's `utf8.DecodeRune` decodes it: a byte that starts no
+  well-formed sequence is U+FFFD and one byte long, where maxon decodes an overlong form, a surrogate or a lead before a
+  byte that is no continuation as a sequence.
 - `resize` of an array whose element may have no zero value (a type parameter, a String, a record maxon does not pack) is `E3106` in
   every tier, the library's too, where maxon's library grows its slot tables and its arrays of empty slots so: a plain
   `Array` has no empty slot below its count, and a library slot table is a `__SlotArray`.
