@@ -1441,6 +1441,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 05:16:42 | 4e3fb609 | wasm32-wasi releases by heap pages, and the programs it cannot run say why | 417648 | 8485 | 8349 | 8294 | 19601572 | 1611.4 | 1696.4 | eric-pc x64-windows | C2 +14.3% since 3148dadd, Cached +35.5% since cf5def37, Lint +12.0% since f6d02133 | 5713 | 94843 | 1.5 | 0.2 | 0.7 | 19995 | — | 202838244913 (index 96.300633, 41d72a8c) |
 | 2026-12-24 05:20:59 | 82557379 | Nine services that did not say how they end say `drains` | 417648 | 8402 | 8291 | 8270 | 19601572 | 1621.5 | 1714.6 | eric-pc x64-windows | C2 +13.9% since 3148dadd, Cached +35.4% since cf5def37, Lint +11.7% since f6d02133 | 5708 | 94843 | 1.4 | 1.4 | 1.0 | 19954 | — | 202994658285 (index 96.296909, 4e3fb609) |
 | 2026-12-24 05:34:13 | 0e518f78 | One table names each lane of fuzz, and every list is generated from it | 417665 | 8333 | 8276 | 8152 | 19601636 | 1606.1 | 1695.6 | eric-pc x64-windows | C2 +12.3% since 3148dadd, Cached +35.4% since cf5def37, Lint +10.9% since f6d02133 | 5708 | 94843 | 1.1 | 1.1 | 0.8 | 19809 | — | 202841708349 (index 96.227094, 82557379) |
+| 2026-12-24 05:36:20 | 3298e08a | The checker makes no copy or container that nothing reads | 417704 | 8482 | 8828 | 8236 | 19600804 | 1605.8 | 1693.0 | eric-pc x64-windows | C2 +13.4% since 3148dadd, Cached +34.0% since cf5def37, Lint +11.3% since f6d02133 | 5650 | 94843 | 5.9 | 2.1 | 0.1 | 19876 | — | 198920586158 (index 94.423037, 0e518f78) |
 
 ## Accepted rises
 
@@ -2041,6 +2042,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 05:16:42 | 4e3fb609 | eric-pc x64-windows | 6 | 88954476 | 11503.4 | 13593 | 1093.4 | 1.999 | 2.15 | 1.83 | — | 63324184 | 2.000 |
 | 2026-12-24 05:20:59 | 82557379 | eric-pc x64-windows | 6 | 88954476 | 11503.4 | 14109 | 1092.4 | 1.999 | 1.78 | 1.76 | — | 63324184 | 2.000 |
 | 2026-12-24 05:34:13 | 0e518f78 | eric-pc x64-windows | 6 | 88954476 | 11503.4 | 13718 | 1089.2 | 1.999 | 1.96 | 1.80 | — | 63324184 | 2.000 |
+| 2026-12-24 05:36:20 | 3298e08a | eric-pc x64-windows | 6 | 82657557 | 11232.5 | 13828 | 1095.2 | 1.999 | 2.59 | 1.85 | — | 57984541 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
