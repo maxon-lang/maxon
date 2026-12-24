@@ -304,8 +304,6 @@ type Spiller
 	var pendCursor as project.CountList
 	var pendOut as BoolList
 	var pendHeap as KeyHeap
-	// The members of S that the relief of the sweep (sweeping) may take at some point of its block, how many of each
-	// class, and by value where each stands among them: a relief that takes only some values reads no other.
 	var sweeping as Relief
 	// takeable is the set of the values, by their numbers in the liveness, that the relief takeableFor may take, in the round
 	// takeableRound.
@@ -319,6 +317,7 @@ type Spiller
 	var stackedUses as ValueUses
 	var otherUses as ValueUses
 	var reachedPast as Count
+	// The members of S the sweep may take (mayTake), apart from those crossingCall sets aside until their next read.
 	var movable as MRegList
 	var movableAt as IndexList
 	var movableCount as project.CountList
@@ -1954,6 +1953,9 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 				cursor = cursor + 1
 			end 'past'
 			try s.sCursor.set(at, value: cursor) otherwise panic("Spiller.sCursor: an index past the end")
+			if relief == Relief.calls and table.itemAt(s.movableAt, at: v) == noDef 'again'
+				enterMovable(s, v: v, c: classIndex(fn.classAt(v)), r: r)
+			end 'again'
 			if not readsOn(s, j: at, endAt: endAt) 'dies'
 				let c = classIndex(fn.classAt(v))
 				let dyingCountValue = table.successor(s.dyingCountAt(c))
@@ -2295,12 +2297,21 @@ end 'isCallInstr'
 // crossingCall is how many values of class c in registers at the point the sweep is at, in the block that ends at endAt,
 // are live past the point and next read past the instruction at callAt. A value that dies here crosses no call, though
 // its next use in the layout may be past one, in another arm of a branch.
-function crossingCall(fn MirFunction, s Spiller, c Count, callAt Count, endAt Count) returns Count
+// The next clobbering call of a class can only move forward in the block. A value read by then cannot cross it
+// or be picked ahead of it until the read advances its cursor. Walk backwards since leaveMovable swaps in the tail.
+function crossingCall(fn MirFunction, mutates s Spiller, c Count, callAt Count, endAt Count) returns Count
 	var n = 0 as Count
-	for j in 0 upto s.sReg.count() 'members'
-		let v = vregIndex(s.sReg.get(j))
-		if classIndex(fn.classAt(v)) != c or s.fwdOutAt(v) then continue 'members'
-		if nextUseOf(s, j: j) > callAt and readsOn(s, j: j, endAt: endAt) then n = table.successor(n)
+	var m = s.movable.count()
+	while m > 0 'members'
+		m = m - 1
+		let v = vregIndex(table.itemAt(s.movable, at: m))
+		if classIndex(fn.classAt(v)) != c then continue 'members'
+		let j = countOfIndex(s.inSAt(v))
+		if nextUseOf(s, j: j) <= callAt 'later'
+			leaveMovable(s, v: v, c: c)
+		end 'later' else if not s.fwdOutAt(v) and readsOn(s, j: j, endAt: endAt) 'crosses'
+			n = table.successor(n)
+		end 'crosses'
 	end 'members'
 	return n
 end 'crossingCall'
@@ -2405,12 +2416,15 @@ end 'leavesPlain'
 // the split that made the second stored it (a constant ranks as one either way).
 function gatherVictims(fn MirFunction, mutates s Spiller, b Count, k Count, c Count, relief Relief, bracket bool, close Count, before bool, callAfter Count)
 	s.victimHeap.clear()
-	if table.itemAt(s.movableCount, at: c) == 0 then return
+	// A call itself may need room even for a class it preserves. Its victims include values set aside for a later call.
+	let atCall = relief == Relief.calls and callAfter == noDistance
+	if not atCall and table.itemAt(s.movableCount, at: c) == 0 then return
 	let l = s.graph.loops.loopOfAt(b)
 	let plain = s.plainFromAt(try k - fn.blockAt(b).first otherwise panic("backend: a point before its block"))
-	for m in 0 upto s.movable.count() 'members'
+	let members = s.sReg.count() if atCall else s.movable.count()
+	for m in 0 upto members 'members'
 		s.result.victimSteps = table.successor(s.result.victimSteps)
-		let r = try s.movable.get(m) otherwise panic("Spiller.movable: an index past the end")
+		let r = s.sRegAt(m) if atCall else table.itemAt(s.movable, at: m)
 		let v = vregIndex(r)
 		if classIndex(fn.classAt(v)) != c or s.readStampAt(v) == s.readMark or s.fwdOutAt(v) then continue 'members'
 		let j = countOfIndex(s.inSAt(v))
@@ -2432,7 +2446,6 @@ function gatherVictims(fn MirFunction, mutates s Spiller, b Count, k Count, c Co
 		if (relief == Relief.constants or relief == Relief.lengthened) and not before and distance == table.successor(k) 'adjacent'
 			continue 'members'
 		end 'adjacent'
-		if callAfter != noDistance and distance <= callAfter then continue 'members'
 		if relief == Relief.stacked and not s.onlyStackedAhead(r, b: b, k: k, endAt: fn.blockAt(b).endAt) then continue 'members'
 		if relief == Relief.round and not goesRound(fn, s: s, r: r, b: b, k: k) then continue 'members'
 		if s.waitsForStore(fn, r: r, k: k, next: distance) then continue 'members'
