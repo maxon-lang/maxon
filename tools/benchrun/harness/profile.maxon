@@ -1,0 +1,55 @@
+// A profile of an arm's program, taken by the arm's own compiler.
+
+export type Profile
+	// path is where the whole report was saved, beside the program.
+	export var path as FilePath
+	export var report as String
+
+	static function make(path FilePath, report String) returns Self
+		return Self{path: path.clone(), report: report.clone()}
+	end 'make'
+end 'Profile'
+
+export function profileArm(checkout Checkout, arm MaxonArm, arguments StringArray, ratePerSecond Count, reportName String) returns Profile throws Failure
+	var words = ["profile", "run", "--rate={ratePerSecond}", arm.exe.clone()]
+	words.append(arguments.clone())
+	var profiling = checkout.command(arm.compiler, arguments: words)
+	profiling.directory = arm.directory.path.clone()
+	profiling.deadlineMs = runDeadlineMs
+	let what = "profile of {arm.label} with arguments {arguments.joined(separator: " ")}"
+	let run = try ranForVerification(profiling, name: what)
+	if not run.succeeded() then throw Failure.verification("{what} failed {run.transcript()}")
+	let path = arm.directory.join(reportName)
+	try writeText(path, text: "{run.stdout}{run.stderr}")
+	return Profile.make(path, report: run.stdout)
+end 'profileArm'
+
+// profileArms profiles each arm's program and shows its hottest functions, `ran` saying what the programs ran; it gives where
+// each report was saved.
+export function profileArms(checkout Checkout, arms MaxonArms, arguments StringArray, ratePerSecond Count, reportName String, ran String) returns StringArray throws Failure
+	var saved = StringArray.create(0)
+	for arm in arms 'arms'
+		let profile = try profileArm(checkout, arm: arm, arguments: arguments, ratePerSecond: ratePerSecond, reportName: reportName)
+		saved.push(profile.path.path.clone())
+		print("\n  profile of {arm.label} {ran} -> {profile.path.path}\n")
+		for line in hotFunctionsSection(profile.report) 'lines'
+			print("  {line}\n")
+		end 'lines'
+	end 'arms'
+	return saved
+end 'profileArms'
+
+// hotFunctionsSection is the lines of a report's table of the functions that hold the most samples.
+export function hotFunctionsSection(report String) returns StringArray
+	var section = StringArray.create(0)
+	var inside = false
+	for line in report.lines() 'lines'
+		if line.startsWith("=== hot functions") 'opening'
+			inside = true
+		end 'opening' else if inside and line.startsWith("=== ") 'next'
+			break 'lines'
+		end 'next'
+		if inside then section.push(line.clone())
+	end 'lines'
+	return section
+end 'hotFunctionsSection'

@@ -5,8 +5,9 @@ The comparison covers the fifteen programs of `tests/bench/` ([COMPILER.md](COMP
 scrambling) and prints the same checksum. Both print the time of each phase of the work as a `<phase> ns <nanoseconds>`
 line, and the time of the whole program last as `work ns <nanoseconds>`; the Go programs share `tests/bench/go/phase` for
 that. `tools/benchrun/`, a Maxon program, builds both for a target, runs them, and writes the comparison as Markdown
-tables. The same tool measures the size and speed of the code maxon generates on its own, and runs the benchmarks of
-`bench/`, which need a peer process or the system's limits ([bench/README.md](../bench/README.md)).
+tables. The same tool measures the size and speed of the code maxon generates on its own, runs the benchmarks of
+`bench/` that need a peer process or the system's limits ([bench/README.md](../bench/README.md)), and holds the
+harnesses of `bench/`, which time one area on this host ([The harnesses](#the-harnesses)).
 
 ## Running it
 
@@ -118,6 +119,68 @@ printed other than its `//>` lines, printed a tab, or printed no `work` time or 
 still run. An implementation of a program with a fault in any round, or with rounds missing from the file, has no time:
 it is left out of the best times and the means, and the report lists why under the table. `run`, `maxon` and `measure`
 then exit with 3, after writing the whole results file and the report. `report` exits with 0 for any results it can read.
+
+## The harnesses
+
+A harness is a verb of benchrun that times the programs of one area on this host, one Maxon compiler against another
+and against a peer in Go or C. Run it from the repository's root (`--root=<dir>` names another).
+
+| Verb | What it times | Described in |
+|---|---|---|
+| `hash` | the stdlib's seeded hash and SHA-256, each Maxon arm once for each hash tier | [bench/hash/README.md](../bench/hash/README.md) |
+| `aes` | the stdlib's AES and AES-GCM on one lane: x64, arm64 (on the shared Mac from an x64 host) or wasm | [bench/aes/README.md](../bench/aes/README.md) |
+| `maparms` | the library's generic `Map` against hand-specialised copies of it and Go's map | [bench/maparms/README.md](../bench/maparms/README.md) |
+| `concurrency` | coroutines and services against goroutines: wall time, CPU time and peak memory, here or in a WSL or OrbStack Linux guest | [bench/concurrency/README.md](../bench/concurrency/README.md) |
+| `fannkuch` | `examples/fannkuch-redux.maxon` against the C reference, built with clang | [bench/fannkuch/README.md](../bench/fannkuch/README.md) |
+| `binary-trees` | `examples/binary-trees.maxon`, one compiler against another | below |
+| `tidy` | nothing: `benchrun tidy <out-dir>... [--keep-refs=8]` marks output directories and prunes their ref compilers | below |
+
+### Arms
+
+| Flag | Meaning |
+|---|---|
+| `--runs=<n>` | timed runs of each arm (default 5; fewer than 3 is warned of) |
+| `--warmup=<n>` | untimed runs of each arm first |
+| `--compiler=<file>`, `--label=<name>` | a compiler as an arm, repeatable; a label for each, or none |
+| `--ref=<commit>` | a compiler built from that commit as an arm, repeatable |
+| `--no-slot` | leave out `slot`, the compiler in `maxon-bin/.maxon` |
+| `--keep-refs=<n>` | ref compilers kept in the output directory, this run's included (default 8) |
+
+`maparms` takes none of these flags: its arms are variants of one program, built by the compiler in `maxon-bin/.maxon`.
+
+The ref arms run first, so that an A/B's control is the first arm. Two arms may not share a label, in any case of its
+letters. A ref's compiler is built in a worktree of its commit by the commit's own `tools/scripts/build-from-seed.sh`,
+from the seed its `tools/scripts/seed-tag` pins: this checkout's `.bootstrap` seed where its record matches, and else
+the one that the commit's `fetch-seed.sh` downloads with `curl`. The output directory keeps the compiler and the
+libraries it finds, and a later run of the same commit uses them. A ref arm compiles the programs that its commit holds.
+
+### The output directory
+
+`--out-dir=<dir>` (each harness has its own default) is marked with a `.maxonignore` and held by one run
+at a time: a second is refused, naming the first. A checkout, the repository and its parents are refused. A run keeps
+the ref compilers it uses, deletes entries with no compiler and then the least recently used past `--keep-refs`, with
+what their arms built.
+
+### binary-trees
+
+`benchrun binary-trees [--n=<depth>] [--json]` times the allocation-bound example. There is no program of another
+language beside it, so every ratio is against the first arm. The expected output is computed from the depth, and the
+depths are read from the `let smallestDepth`, `largestN` and `defaultN` lines of the source that each arm compiles
+(`--source=<file>`, by default the example); the arms' bounds must agree. `--out-dir` is `temp/bench-binary-trees` by
+default, and `--json` writes `last-run.json` there.
+
+### Verification and figures
+
+Every run of every arm, warmups too, must end as it should; a Maxon arm is built with `--count-allocations`, so a run
+that leaves something live is a `LEAK`. Where a bench program prints rows, every arm must print every workload with the
+same iteration counts and digest, and a time under 1000 ticks of its arm's clock is refused. The runs are interleaved,
+every other round in reverse. No figure is reported of a run that did not verify. `maparms`, whose arms run two programs,
+says in its README which rows each arm must print.
+
+A harness exits 0 whatever it measured, 1 for a failed verification, 2 for a failed build and 3 for a command line or
+an output directory that cannot support the run. Where the peer (Go, clang) is not installed, the harness measures what
+it can, says as its last lines what was left out and exits 0; with `--note`, whose rows compare with the peer, that is a
+failed build. `--note=<text>` appends rows to the harness's log in `docs/`; a run without it records nothing.
 
 ## What the numbers are
 

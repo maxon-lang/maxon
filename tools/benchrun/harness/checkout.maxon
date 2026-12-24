@@ -1,0 +1,120 @@
+// The repository that a harness measures from: its git, its tables and what ends the programs it runs there.
+
+export type Checkout
+	// root is absolute, with every symbolic link followed.
+	export var root as FilePath
+	// runEnd ends what is running when the harness is asked to stop. What removes what a harness made takes none, so that it
+	// runs all the same.
+	export var runEnd as Option with RunEnd.handle
+
+	export static function at(root FilePath, runEnd Option with RunEnd.handle = Option.none) returns Self
+		let physical = try root.resolvedPhysically() otherwise root.clone()
+		return Self{root: physical.clone(), runEnd: runEnd.clone()}
+	end 'at'
+
+	// command is a program that the harness's end also ends.
+	export function command(program String, arguments StringArray) returns Command
+		var command = Command.make(program, arguments: arguments)
+		command.runEnd = runEnd.clone()
+		return command
+	end 'command'
+
+	// gitCommand is git in the repository. It takes no optional lock: a harness that is stopped ends its programs with no
+	// warning, and a `git status` ended while it rewrote the index would leave the repository's index locked.
+	function gitCommand(arguments StringArray) returns Command
+		var words = ["--no-optional-locks", "-C", root.path.clone()]
+		words.append(arguments.clone())
+		return command("git", arguments: words)
+	end 'gitCommand'
+
+	// git is what a git command in the repository printed.
+	export function git(arguments StringArray) returns String throws Failure
+		return try printedBy(gitCommand(arguments))
+	end 'git'
+
+	// holds is whether the commit has the file at the path, relative to the root and with `/` separators.
+	function holds(commit String, path String) returns bool throws Failure
+		return (try ranForBuild(gitCommand(["cat-file", "-e", "{commit}:{path}"]))).succeeded()
+	end 'holds'
+
+	// bash is the shell that the repository's scripts run in: Git for Windows' own on Windows, where `bash` on the PATH may be
+	// System32's launcher of WSL.
+	export function bash() returns String throws Failure
+		#if os(Windows)
+			var installed = FilePath.init(try git(["--exec-path"])).normalize()
+			for _ in 0 upto gitExecPathDepth 'up'
+				installed = try installed.parent() otherwise throw Failure.build("git's --exec-path has no directory {gitExecPathDepth} above it: {installed.path}")
+			end 'up'
+			let shell = installed.join("bin").join("bash.exe")
+			if not File.exists(shell) then throw Failure.build("no Git for Windows bash at {shell.path}; a ref build runs the ref's {seedBuildScript}")
+			return shell.path.clone()
+		#else
+			return "bash"
+		#endif
+	end 'bash'
+
+	// leakExitCode is the exit code of a program built with the leak check that ends with something still live, which the
+	// compiler's own table states.
+	export function leakExitCode() returns ExitInt throws Failure
+		let table = root.joinPath(FilePath.init(abiTable))
+		for line in (try readText(table)).split("\n") 'rows'
+			let fields = line.split("\t")
+			if fields.count() <= abiValueField then continue 'rows'
+			let kind = fields.get(0).clone()
+			let name = fields.get(1).clone()
+			if kind != "const" or name != "leakExitCode" then continue 'rows'
+			let value = fields.get(abiValueField)
+			return try ExitInt.fromString(value.trim()) otherwise throw Failure.build("{table.path} states no number for leakExitCode: {value}")
+		end 'rows'
+		throw Failure.build("no leakExitCode row in {table.path}")
+	end 'leakExitCode'
+end 'Checkout'
+
+#if os(Windows)
+	// git's --exec-path is <installation>/mingw64/libexec/git-core.
+	let gitExecPathDepth = 3 as Count
+#endif
+
+let abiTable = "maxon-bin/backend/abi.tsv"
+
+let abiValueField = 2 as Count
+
+let shortHashArguments = ["rev-parse", "--short", "HEAD"]
+
+// TreeIdentity is the commit that a checkout is at and whether it holds changes of its own.
+export type TreeIdentity
+	export var head as String
+	export var dirty as bool
+
+	export static function of(checkout Checkout, directory FilePath) returns Self throws Failure
+		let there = Checkout.at(directory, runEnd: checkout.runEnd)
+		let head = try there.git(shortHashArguments)
+		let changes = try there.git(["status", "--porcelain"])
+		return Self.make(head, dirty: changes != "")
+	end 'of'
+
+	static function make(head String, dirty bool) returns Self
+		return Self{head: head.clone(), dirty: dirty}
+	end 'make'
+
+	// marked is the commit, with a `*` for a tree that holds changes.
+	export function marked() returns String
+		return "{head}*" if dirty else head.clone()
+	end 'marked'
+
+	export function word() returns String
+		return "dirty" if dirty else "clean"
+	end 'word'
+end 'TreeIdentity'
+
+// checkoutAbove is the nearest directory above the file that is a git checkout: a worktree's `.git` is a file.
+function checkoutAbove(file FilePath) returns Option with FilePath
+	var directory = file.clone()
+	while true 'up'
+		directory = try directory.parent() otherwise return Option.none
+		if File.exists(directory.join(gitEntryName)) then return Option.some(directory.clone())
+	end 'up'
+	return Option.none
+end 'checkoutAbove'
+
+let gitEntryName = ".git"

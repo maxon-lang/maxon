@@ -1,0 +1,265 @@
+// `maparms`: the derivation of each arm's copy of Map and of its program, on small sources shaped as the real ones, and what
+// the runs of the arms must agree on.
+
+function mapLines(lines StringArray) returns String
+	return "{lines.joined(separator: "\n")}\n"
+end 'mapLines'
+
+function genericMap() returns String
+	return mapLines(["/// A map.", "", "// MapError - errors", "public enum MapError implements Error", "\tkeyNotFound", "end 'MapError'", "", "// Occupied entries.", "public typealias EntryCount = int(0 to 9) implements Count", "", "export type MapTable uses Key, Value where Key implements Hashable", "\ttypealias Moving = MovingTable with Key, Value", "\tvar used as EntryCount", "end 'MapTable'", "", "public type Map uses Key, Value implements Iterable with (Entry, MapIterator) where Key implements Hashable", "\texport typealias IterTable = MapTable with Key, Value", "\ttypealias Table = MapTable with Key, Value", "\ttypealias Tables = Array with Table", "", "\t/// Create an empty map", "\tfunction find(key Key, table Table with Key, Value) returns Value throws MapError", "\t\treturn Moving with Key, Value.put(table, key) otherwise Map.create() // a Key", "end 'Map'"])
+end 'genericMap'
+
+function specialised(text String, program MapProgram, members Option with String) returns String
+	let copy = try specialisedMap(text, program: program, members: members) otherwise (reason) 'refused'
+		panic("{reason.report()}")
+	end 'refused'
+	return copy
+end 'specialised'
+
+function requireNoCopy(text String, members Option with String, part String)
+	let copy = try specialisedMap(text, program: MapProgram.counts, members: members) otherwise (reason) 'refused'
+		requireRefusal(reason, exit: harness.exitBuild, part: part)
+		return
+	end 'refused'
+	panic("a copy was made despite {part}: {copy:q}")
+end 'requireNoCopy'
+
+test 'a copy of Map has its key and value written out, its names renamed and the extended members before create'
+	let expected = mapLines(["/// A map.", "", "export type StringCountsTable", "\tvar used as map.EntryCount", "end 'StringCountsTable'", "", "public type StringCounts implements Iterable with (Entry, StringCountsIterator)", "\ttypealias Tables = Array with StringCountsTable", "", "\t/// Create an empty map", "\tfunction find(key String, table StringCountsTable) returns Count throws map.MapError", "\t\treturn MovingTable.put(table, key) otherwise StringCounts.create() // a String", "end 'StringCounts'"])
+	let copy = specialised(genericMap(), program: MapProgram.strings, members: Option.none)
+	if copy != expected then panic("the copy is {copy:q}")
+	let extended = specialised(genericMap(), program: MapProgram.counts, members: Option.some("\tfunction sumOf(keys Array with __KEY__) returns __TABLE__\n"))
+	if not extended.contains("\tfunction sumOf(keys Array with Count) returns CountCountsTable\n\n\t/// Create an empty map\n") then panic("the extended copy is {extended:q}")
+end 'a copy of Map has its key and value written out, its names renamed and the extended members before create'
+
+function requireLeftover(code String, name String)
+	let found = leftoverName(code)
+	if not found.isSome() then panic("no name is left of {code:q}")
+	let left = found.unwrap()
+	if left != name then panic("{left:q} is left of {code:q}, not {name:q}")
+end 'requireLeftover'
+
+test 'the generic names left in a copy s code are found, the first first, and those of its comments are not'
+	requireLeftover("a MapTable uses Key", name: "MapTable")
+	requireLeftover("x uses Key, Value", name: "uses Key")
+	requireLeftover("x where Key\n", name: "where Key")
+	requireLeftover("\t// Key\nlet Value = MapIterator", name: "Value")
+	if leftoverName("// Key\n\t/// MapTable\nlet Keys = xValue + Key_ + MapIterator2").isSome() then panic("a name was found where there is none")
+end 'the generic names left in a copy s code are found, the first first, and those of its comments are not'
+
+test 'a copy that lacks the one anchor of the extended members, is refused'
+	requireNoCopy(genericMap().replace("\t/// Create an empty map\n", with: ""), members: Option.some("x\n"), part: "no longer has one '/// Create an empty map'")
+	let plain = specialised(genericMap().replace("\t/// Create an empty map\n", with: ""), program: MapProgram.counts, members: Option.none)
+	if plain.contains("Create an empty map") then panic("the copy that takes no members is {plain:q}")
+end 'a copy that lacks the one anchor of the extended members, is refused'
+
+function dropOf(value String) returns String
+	return "\t\t_ = exchange(try tables.get(t) otherwise panic(\"tables: index out of range\"), value: {value})"
+end 'dropOf'
+
+function droppingMap() returns String
+	return mapLines(["type Map", "\tvar tables = Tables.create(0)", "\tfunction place()", "\tend 'place'", dropOf("table"), dropOf("halves.left"), "end 'Map'"])
+end 'droppingMap'
+
+function varied(text String, copy MapCopy) returns String
+	let changed = try variedMap(text, copy: copy, walkCleared: "\twalk\n") otherwise (reason) 'refused'
+		panic("{reason.report()}")
+	end 'refused'
+	return changed
+end 'varied'
+
+function requireNoVariant(text String, copy MapCopy, part String)
+	let changed = try variedMap(text, copy: copy, walkCleared: "\twalk\n") otherwise (reason) 'refused'
+		requireRefusal(reason, exit: harness.exitBuild, part: part)
+		return
+	end 'refused'
+	panic("a variant was made despite {part}: {changed:q}")
+end 'requireNoVariant'
+
+test 'the growth variants change both drops of a table, and a Map with any other number of them is refused'
+	let kept = "\t\tretired.push(exchange(try tables.get(t) otherwise panic(\"tables: index out of range\"), value: "
+	let retired = mapLines(["type Map", "\tvar tables = Tables.create(0)", "\tvar retired = Tables.create(0)", "\tfunction place()", "\tend 'place'", "{kept}table))", "{kept}halves.left))", "end 'Map'"])
+	if varied(droppingMap(), copy: MapCopy.retired) != retired then panic("retired: {varied(droppingMap(), copy: MapCopy.retired):q}")
+	let walk = "\t\t(try tables.get(t) otherwise panic(\"tables: index out of range\")).walkCleared()"
+	let walked = mapLines(["type Map", "\tvar tables = Tables.create(0)", "\tfunction place()", "\tend 'place'", "", "\twalk", walk.clone(), dropOf("table"), walk.clone(), dropOf("halves.left"), "end 'Map'"])
+	if varied(droppingMap(), copy: MapCopy.walkTwice) != walked then panic("walked: {varied(droppingMap(), copy: MapCopy.walkTwice):q}")
+	if varied(droppingMap(), copy: MapCopy.extended) != droppingMap() then panic("an extended copy changes the drops")
+	let one = droppingMap().replace(dropOf("halves.left"), with: "{dropOf("halves.left")} // kept")
+	requireNoVariant(one, copy: MapCopy.retired, part: "retired: expected 2 drops of a grown table in Map.maxon, found 1")
+	requireNoVariant(one, copy: MapCopy.walkTwice, part: "walkTwice: expected 2 drops of a grown table in Map.maxon, found 1")
+	requireNoVariant(droppingMap().replace("end 'Map'", with: "{dropOf("third")}\nend 'Map'"), copy: MapCopy.retired, part: "found 3")
+	requireNoVariant(droppingMap().replace("\tvar tables = Tables.create(0)\n", with: ""), copy: MapCopy.retired, part: "retired: expected one 'var tables = Tables.create(0)', found 0")
+	requireNoVariant(droppingMap().replace("\tend 'place'\n", with: ""), copy: MapCopy.walkTwice, part: "walkTwice: expected one 'end 'place'', found 0")
+end 'the growth variants change both drops of a table, and a Map with any other number of them is refused'
+
+function countsProgram() returns String
+	let head = mapLines(["// The arm begins.", "public typealias CountCounts = Map with Count, Count", "function newCountCounts(expected Count) returns CountCounts", "\treturn CountCounts.create()", "end 'newCountCounts'", "// The arm ends.", "\tkeyed(value Count, table CountCounts)", "\t\t\tkeyed(value, _) gives value", "\tvar held = newCountCounts(0)", "\t\theld = insertedCounts(keys)", "\treturn Outcome.keyed(value, table: held)"])
+	return "{head}{secondGet}{lookupLoop}"
+end 'countsProgram'
+
+function programOf(text String, arm MapArm) returns String
+	let source = try mapArmSource(text, planned: PlannedMapArm.make(MapProgram.counts, arm: arm)) otherwise (reason) 'refused'
+		panic("{reason.report()}")
+	end 'refused'
+	return source
+end 'programOf'
+
+function requireNoProgram(text String, arm MapArm, part String)
+	let source = try mapArmSource(text, planned: PlannedMapArm.make(MapProgram.counts, arm: arm)) otherwise (reason) 'refused'
+		requireRefusal(reason, exit: harness.exitBuild, part: part)
+		return
+	end 'refused'
+	panic("a program was derived despite {part}: {source:q}")
+end 'requireNoProgram'
+
+test 'each arm s program is its program with the arm s substitutions, and a missing marker or line is a named failure'
+	let text = countsProgram()
+	let shared = "public typealias CountCounts = Map with Count, Count\n"
+	let specialisedText = text.replace(shared, with: "")
+	if programOf(text, arm: MapArm.g2) != text then panic("G2 is the program as it is")
+	if programOf(text, arm: MapArm.g1) != text.replace(secondGet, with: oneGet) then panic("G1: {programOf(text, arm: MapArm.g1):q}")
+	for arm in [MapArm.s2, MapArm.r, MapArm.w] 'shared'
+		if programOf(text, arm: arm) != specialisedText then panic("{arm.rawValue}: {programOf(text, arm: arm):q}")
+	end 'shared'
+	if programOf(text, arm: MapArm.s1) != specialisedText.replace(secondGet, with: oneGet) then panic("S1: {programOf(text, arm: MapArm.s1):q}")
+	if programOf(text, arm: MapArm.p) != specialisedText.replace("\treturn CountCounts.create()\n", with: "\treturn CountCounts.sized(expected)\n") then panic("P: {programOf(text, arm: MapArm.p):q}")
+	if programOf(text, arm: MapArm.k) != specialisedText.replace(lookupLoop, with: inlineLookup) then panic("K: {programOf(text, arm: MapArm.k):q}")
+	let held = specialisedText.replace("// The arm ends.\n", with: "// The arm ends.\n\npublic typealias Kept = Array with CountCounts\n").replace("table CountCounts)\n", with: "table CountCounts)\n\tkept(value Count, table CountCounts, tables Kept)\n").replace("\t\t\tkeyed(value, _) gives value\n", with: "\t\t\tkeyed(value, _) gives value\n\t\t\tkept(value, _, _) gives value\n").replace("\tvar held = newCountCounts(0)\n", with: "\tvar held = newCountCounts(0)\n\tvar kept = Kept.create(0)\n").replace("\t\theld = insertedCounts(keys)\n", with: "\t\tkept.push(exchange(held, value: insertedCounts(keys)))\n").replace("\treturn Outcome.keyed(value, table: held)\n", with: "\treturn Outcome.kept(value, table: held, tables: kept)\n")
+	for arm in [MapArm.h, MapArm.c] 'holding'
+		if programOf(text, arm: arm) != held then panic("{arm.rawValue}: {programOf(text, arm: arm):q}")
+	end 'holding'
+	requireNoProgram(text.replace("// The arm begins.\n", with: ""), arm: MapArm.s2, part: "counts.maxon has no '// The arm begins.' line")
+	requireNoProgram(text.replace("// The arm ends.\n", with: ""), arm: MapArm.p, part: "counts.maxon has no '// The arm ends.' line")
+	requireNoProgram(text.replace(shared, with: ""), arm: MapArm.s2, part: "counts: expected one 'public typealias CountCounts = Map with Count, Count', found 0")
+	requireNoProgram("{text}{secondGet}", arm: MapArm.g1, part: "found 2")
+	requireNoProgram(text.replace(lookupLoop, with: ""), arm: MapArm.k, part: "found 0")
+	requireNoProgram(text.replace("\t\theld = insertedCounts(keys)\n", with: ""), arm: MapArm.h, part: "counts: expected one 'held = inserted...(keys)', found 0")
+	requireNoProgram(text.replace("\t\theld = insertedCounts(keys)\n", with: "\t\theld = insertedCounts(keys)\n\t\theld = insertedMore(keys)\n"), arm: MapArm.c, part: "found 2")
+end 'each arm s program is its program with the arm s substitutions, and a missing marker or line is a named failure'
+
+test 'the arms of the kinds asked for run in the order of their programs, those of growth after all the rest'
+	var names = StringArray.create(0)
+	for planned in plannedMapArms([MapArm.w, MapArm.p, MapArm.s2]) 'planned'
+		names.push(planned.name())
+	end 'planned'
+	if names.joined(separator: " ") != "strings-S2 strings-P counts-S2 strings-W counts-W" then panic("the arms are {names.joined(separator: " ")}")
+end 'the arms of the kinds asked for run in the order of their programs, those of growth after all the rest'
+
+function mapOutput(arm String, printed StringArray) returns harness.ArmOutput
+	let output = try harness.parseOutput(arm, printed: mapLines(printed)) otherwise (reason) 'unread'
+		panic("{reason.report()}")
+	end 'unread'
+	return output.clone()
+end 'mapOutput'
+
+// armRuns is an arm with a run for each output.
+function armRuns(arm String, consumes side MapSide, outputs StringArray) returns MapArmRuns
+	var runs = MapArmRuns.make(arm, side: side)
+	for output in outputs 'outputs'
+		runs.outputs.push(mapOutput(arm, printed: output.split(";")))
+	end 'outputs'
+	return runs
+end 'armRuns'
+
+let lookupRow = "string-lookup-1k 0 1000000 5 3000000 7"
+
+let insertRow = "string-insert-1k 0 1000000 5 4000000 8"
+
+let cloneRow = "string-clone-1k 0 1000000 5 2000000 9"
+
+let countRow = "count-lookup-1k 0 1000000 5 1500000 3"
+
+let presizedRow = "string-insert-presized-1k 0 1000000 5 2500000 8"
+
+let copiesRow = "string-lookup-copies-1k 0 1000000 5 5000000 7"
+
+// sessionArms are a strings arm, a counts arm and Go, each with the rows of one run.
+function sessionArms(strings StringArray, counts String, peer String) returns MapArmRunsArray
+	var arms = MapArmRunsArray.create(0)
+	arms.push(armRuns("strings-G2", side: MapSide.maxon(MapProgram.strings), outputs: strings))
+	arms.push(armRuns("counts-G2", side: MapSide.maxon(MapProgram.counts), outputs: [counts.clone()]))
+	arms.push(armRuns("go", side: MapSide.peer, outputs: [peer.clone()]))
+	return arms
+end 'sessionArms'
+
+function goodStrings() returns String
+	return "clock 1;{lookupRow};{insertRow};{cloneRow}"
+end 'goodStrings'
+
+function goodCounts() returns String
+	return "clock 1;{countRow}"
+end 'goodCounts'
+
+function goodPeer() returns String
+	return "clock 100;{lookupRow};{insertRow};{presizedRow};{copiesRow};{countRow}"
+end 'goodPeer'
+
+function judged(arms MapArmRunsArray) returns MapFigures
+	let figures = try judgeMaparms(arms) otherwise (reason) 'refused'
+		panic("{reason.report()}")
+	end 'refused'
+	return figures
+end 'judged'
+
+test 'a maparms session keeps each row s best time, and an arm need not print a row its program has none of'
+	let faster = goodStrings().replace("3000000", with: "1000000")
+	let figures = judged(sessionArms([goodStrings(), faster], counts: goodCounts(), peer: goodPeer()))
+	let table = mapTable(figures)
+	let expected = mapLines(["  row                             strings-G2   counts-G2          go", "  string-lookup-1k                      1.00           -        3.00", "  string-insert-1k                      4.00           -        4.00", "  string-clone-1k                       2.00           -           -", "  count-lookup-1k                          -        1.50        1.50", "  string-insert-presized-1k                -           -        2.50", "  string-lookup-copies-1k                  -           -        5.00"])
+	if table != expected then panic("the table is {table:q}")
+	let session = sessionOf(["--rounds=2"])
+	let written = mapJson(session, figures: figures, cpu: "a cpu", go: Option.none)
+	for part in ["\"cpu\": \"a cpu\"", "\"go\": null", "\"tier\": \"aes\"", "\"rounds\": 2", "\"repeats\": 5", "\"nanos_per_op\": \{", "\"string-lookup-copies-1k\": 5\n"] 'parts'
+		if not written.contains(part) then panic("{part:q} is not in {written:q}")
+	end 'parts'
+end 'a maparms session keeps each row s best time, and an arm need not print a row its program has none of'
+
+function sessionOf(words StringArray) returns MapSession
+	let flags = try parseFlags(words) otherwise (error) 'unread'
+		panic("{error.text()}")
+	end 'unread'
+	let session = try MapSession.of(flags, outDir: FilePath.init("out"), json: Option.none) otherwise (reason) 'refused'
+		panic("{reason.report()}")
+	end 'refused'
+	return session
+end 'sessionOf'
+
+function parsedArms(text String) returns MapArms
+	let arms = try parseMapArms(text) otherwise (reason) 'refused'
+		panic("{reason.report()}")
+	end 'refused'
+	return arms
+end 'parsedArms'
+
+function requireUnjudged(strings String, peer String, part String)
+	_ = try judgeMaparms(sessionArms([goodStrings(), strings.clone()], counts: goodCounts(), peer: peer)) otherwise (reason) 'refused'
+		requireRefusal(reason, exit: harness.exitVerification, part: part)
+		return
+	end 'refused'
+	panic("the runs were taken despite {part}")
+end 'requireUnjudged'
+
+test 'a maparms run that lacks a row, a clock line, its operations or the others digest is refused'
+	let strings = goodStrings()
+	let peer = goodPeer()
+	requireUnjudged(strings.replace(";{insertRow}", with: ""), peer: peer, part: "strings-G2 printed no string-insert-1k line")
+	requireUnjudged(strings.replace(";{cloneRow}", with: ""), peer: peer, part: "strings-G2 printed no string-clone-1k line")
+	requireUnjudged(strings, peer: peer.replace(";{countRow}", with: ""), part: "go printed no count-lookup-1k line")
+	requireUnjudged(strings, peer: peer.replace(";{lookupRow}", with: ""), part: "go printed no string-lookup-1k line")
+	requireUnjudged(strings.replace("clock 1;", with: ""), peer: peer, part: "strings-G2 printed 0 'clock resolutionNanos' lines, not one")
+	requireUnjudged(strings.replace("clock 1;", with: "clock 1;clock 1000000;"), peer: peer, part: "printed 2 'clock resolutionNanos' lines")
+	requireUnjudged(strings.replace("clock 1;", with: "clock 2001;"), peer: peer, part: "strings-G2 timed string-clone-1k under its clock's resolution")
+	requireUnjudged(strings.replace("1000000 5 3000000", with: "62500 5 3000000"), peer: peer, part: "strings-G2 ran string-lookup-1k for 62500 operations")
+	requireUnjudged(strings.replace("4000000 8", with: "4000000 6"), peer: peer, part: "the arms disagree on string-insert-1k: strings-G2, go printed 8; strings-G2 printed 6")
+	requireUnjudged(strings, peer: peer.replace("5000000 7", with: "5000000 6"), part: "the arms disagree on string-lookup-1k")
+end 'a maparms run that lacks a row, a clock line, its operations or the others digest is refused'
+
+test 'a maparms line it does not take is refused as misuse, and a checkout with no compiler as a failed build'
+	requireMisuse(Verb.maparms, lines: [["--rounds=0"], ["--repeats=0"], ["--rounds=x"], ["--tier=quick"], ["--arms=S2,Z"], ["--arms=S2,"], ["--compiler=x"], ["more"]])
+	if parsedArms("").count() != MapArm.allCases.count() or parsedArms("W,G1").count() != 2 then panic("--arms is misread")
+	let dir = try harnessRoot("maparms")
+	let code = exitOfLine(Verb.maparms, words: ["--root={dir.path}"])
+	let made = Directory.exists(dir.joinPath(FilePath.init("bench")))
+	removeTree(dir)
+	if code != harness.exitBuild or made then panic("with no compiler it exits {code}")
+end 'a maparms line it does not take is refused as misuse, and a checkout with no compiler as a failed build'

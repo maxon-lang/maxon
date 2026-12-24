@@ -2,9 +2,9 @@
 
 An instrument for one question: how fast are the stdlib's `Aes` and `AesGcm` against Go's, on the same
 work, on the same machine, on each lane? One Maxon program (`aes.maxon`) and one Go program (`go/`) run
-the same fifteen workloads and print the same lines. `tools/scripts/bench-aes.py` builds both, verifies that every
-arm prints the same iteration counts and digests, runs the arms interleaved and reports each workload's
-throughput with the Maxon/Go ratio against every Go arm. The ratios are the numbers the AES parity work
+the same fifteen workloads and print the same lines. `benchrun aes` (the Maxon program `tools/benchrun/`) builds both,
+verifies that every arm prints the same iteration counts and digests, runs the arms interleaved and reports each
+workload's throughput with the Maxon/Go ratio against every Go arm. The ratios are the numbers the AES parity work
 drives to 1.0 or below; rows are logged in `docs/aes-benchmark-log.md`.
 
 It is an INSTRUMENT: it exits 0 whatever the ratio is. Non-zero means the measurement itself is invalid.
@@ -73,9 +73,9 @@ readings. The Go program times with `QueryPerformanceCounter` on Windows, becaus
 `time.Since` and measures the smallest step between two distinct readings.
 
 On wasm the Maxon program reads no arguments and runs 5 repeats at divisor 10. ⚠ **These are coupled to
-the harness:** `defaultRepeats` and `wasmDivisor` in `bench/common/BenchProgram.maxon` equal `REPEATS` and `WASM_DIVISOR` in
-`tools/scripts/bench-aes.py`, which hands them to the Go arms. A mismatch fails the run's agreement check on
-iterations and repeats.
+the harness:** `defaultRepeats` and `wasmDivisor` in `bench/common/BenchProgram.maxon` equal `aesRepeats` and
+`aesWasmDivisor` in `tools/benchrun/aes.maxon`, which hands them to the Go arms. A mismatch fails the run's agreement
+check on iterations and repeats.
 
 ## The arms
 
@@ -92,61 +92,49 @@ iterations and repeats.
 
 ## The harness
 
+From the repository's root, once the compiler is built:
+
 ```bash
-python tools/scripts/bench-aes.py                                  # this host's native lane, the slot compiler, 5 runs
-python tools/scripts/bench-aes.py --lane wasm                      # the wasm lane, under vendor/wasmtime
-python tools/scripts/bench-aes.py --lane arm64                     # on an x64 host: runs on the shared Mac
-python tools/scripts/bench-aes.py --ref <pre-change-sha> --note "..."   # A/B: the control commit's compiler vs slot
-python tools/scripts/bench-aes.py --profile                        # also profile each Maxon arm (native lanes)
-python tools/scripts/bench-aes.py --check-go                       # locate Go and print its version
+./maxon-bin/.maxon/maxon build tools/benchrun --output=bin/benchrun
+bin/benchrun aes                                        # this host's native lane, the slot compiler, 5 runs
+bin/benchrun aes --lane=wasm                            # the wasm lane, under vendor/wasmtime
+bin/benchrun aes --lane=arm64                           # on an x64 host: runs on the shared Mac
+bin/benchrun aes --ref=<pre-change-sha> --note="..."    # A/B: the control commit's compiler vs slot
+bin/benchrun aes --profile                              # also profile each Maxon arm (native lanes)
+bin/benchrun aes --check-go                             # locate Go and print its version
 ```
 
-The script needs Python 3 and only the standard library.
+The arms' flags, the output directory, the verification of the rows and the exit codes are those of every harness
+([docs/benchmarks.md](../../docs/benchmarks.md#the-harnesses)).
 
-- **Go is located** by `tools/scripts/bench_common.py`: `MAXON_GO`, then `go` on `PATH`, then
-  `C:\Program Files\Go\bin\go.exe` on Windows or `~/.local/go/bin/go` elsewhere. It builds with
-  `GOTOOLCHAIN=local`. Each Go variant lands in `out/<lane>/go/`, cached by a hash of `go/`'s and `bench/common/go`'s sources,
+- **Each Go variant** lands in `out/<lane>/go/`, cached by a hash of `go/`'s and `bench/common/go`'s sources,
   the `go version` line, the target settings `go env` reports and the build flags.
-- **Maxon is built once per arm** into `out/<lane>/<arm>/`: `slot`, `--ref <sha>` (a compiler built from
-  that commit, the way every bench harness builds one), or `--compiler <path> --label <name>`. Each arm
-  compiles its own checkout's `bench/aes/aes.maxon` together with `bench/common/BenchProgram.maxon`; a `--ref` arm compiles what its commit holds: its own `aes.maxon`, and the shared source only if the commit has it.
-- **A ref's compiler is kept as the binary plus the `stdlib/`, `runtime/` and `scriptlib/` directories
-  it finds by walking up from itself**, in `out/ref-<sha>/`; the worktree it was built in is deleted as
-  soon as it is built. A later run with the same sha reuses it. `--keep-refs N` (default 8) bounds the
-  cache: each run keeps N refs, its own among them, and deletes the least recently used beyond that
-  with their arm directories, and any entry that holds no compiler. `out/` carries a `.maxonignore`,
-  which the VS Code Test Explorer, the language server and `maxon build` skip.
-  `python tools/scripts/bench_common.py bench/aes/out` marks a directory and prunes it without a run. A run
-  holds an OS lock on `out/` for its whole life; a second run on the same `out/` is refused, naming the
-  holder, and takes its own `--out-dir`. `--out-dir` may not be a checkout (a directory holding `.git`)
-  or this repository's root or one of its parents.
-- **Verification.** Every run of every arm must exit 0; a Maxon arm's exit 101 is reported as a LEAK.
-  For each workload, every arm must print the same bytes per op, iterations, repeats and digest, and
-  every Go arm must print every workload, and so must a Maxon arm unless it is a control compiler built
-  before the workload existed, whose cells then read `-` and which gets no log row for it. Every Go arm must
-  print exactly one `clock` line, and so must a Maxon arm unless it is a control built from a commit before
-  the line existed, which prints none and is reported as not gated. A workload whose best repetition is under
-  1000 times its arm's clock resolution is refused, naming the row and the arm: raise that workload's base
-  iterations in `aes.maxon` and `go/main.go` together. Each lane prints its arms' resolutions before the
-  tables. Any failure is a verification failure (exit 1).
-- **Timing.** `--warmup` untimed runs per arm (default 0: each process already takes the best of its
-  repeats), then `--runs` timed runs interleaved. A cell is the best `bestNanos` over the runs, shown as
-  MB/s, or as microseconds per op for `keysetup-128`.
+- **Maxon is built once per arm** into `out/<lane>/<arm>/`: `slot`, `--ref=<sha>`, or `--compiler=<path>
+  --label=<name>`. Each arm compiles its own checkout's `bench/aes/aes.maxon` together with
+  `bench/common/BenchProgram.maxon`; a `--ref` arm compiles what its commit holds: its own `aes.maxon`, and the shared
+  source only if the commit has it.
+- **A control compiler** built before a workload existed may omit it: its cells read `-` and it gets no log row for it.
+  One built before the `clock` line existed prints none and is reported as not gated. A workload too short for its arm's
+  clock is raised in `aes.maxon` and `go/main.go` together.
+- **A cell** is the best `bestNanos` over the runs, shown as MB/s, or as microseconds per op for a workload that
+  encrypts no bytes (the key setups). `--warmup` is 0 by default: each process already takes the best of its repeats.
 - **`--profile`** runs `maxon profile run` on each Maxon arm at repeats 1, divisor 10, saves the report as
   `out/<lane>/<arm>/profile.txt` and prints its hot-function table. It needs a host that runs the lane
   natively.
-- **`--lane wasm`** needs `vendor/wasmtime` (`tools/scripts/fetch-vendor.sh`); the log's `host` carries the
+- **`--lane=wasm`** needs `vendor/wasmtime` (`tools/scripts/fetch-vendor.sh`); the log's `host` carries the
   wasmtime version.
-- **`--lane arm64` on an x64 host** ships the run to the shared Mac through `tools/scripts/mac-host.sh`. HEAD
+- **`--lane=arm64` on an x64 host** ships the run to the shared Mac through `tools/scripts/mac-host.sh`. HEAD
   must be on a remote branch and the tree clean apart from the log, because the Mac clones the pushed
   commit. The harness clones a session with the seed, takes the host lock, runs a job that builds the slot
-  from the seed and then this script, polls the job, fetches the rows the job wrote with
-  `mac-host.sh fetch`, drops the session, and appends the rows to the local log. `--compiler` is refused
-  there, because it names a binary on this host; use `--ref`.
-- **`--note "..."`** appends one row per workload for each Maxon arm to `docs/aes-benchmark-log.md`; the
+  from the seed, then benchrun, then runs this verb there, polls the job, fetches the rows the job wrote with
+  `mac-host.sh fetch`, drops the session, and appends the rows to the local log. `--compiler`, `--out-dir` and
+  `--rows-file` are refused there, because each names a file of this host; use `--ref` for another compiler. The session
+  is dropped however the run ends. While a job of it is still running on the Mac the drop is refused, and the run says
+  which command drops it later.
+- **`--note="..."`** appends one row per workload for each Maxon arm to `docs/aes-benchmark-log.md`; the
   file is only ever appended to, by the tool.
-- **Exit codes:** 0 a completed measurement; 1 a verification failure; 2 a build failure, no Go toolchain
-  or no wasmtime; 3 usage. A run on the Mac exits with the Mac job's code.
+- **Without Go** the Maxon arms run alone and the run says last what was left out; `--note` and `--check-go` are
+  then refused. A run on the Mac exits with the Mac job's code.
 
 Rows measured before `bench/common` took over the timing loop and rows measured after are not strictly comparable: the
 Go program now calls `runtime.GC()` before each repeat, outside the timer, and the Maxon program now releases the

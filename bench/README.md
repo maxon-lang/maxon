@@ -1,7 +1,10 @@
 # Benchmarks of whole programs
 
 The micro-benchmarks of the code generator are `tests/bench/` ([`benchrun maxon`](../docs/benchmarks.md#measuring-the-code-generator)). This directory holds the benchmarks that
-need a peer process or the system's limits.
+need a peer process or the system's limits, and the programs of the harnesses that compare one compiler with another on one
+area ([docs/benchmarks.md](../docs/benchmarks.md#the-harnesses); `hash` in [hash/README.md](hash/README.md), `aes` in
+[aes/README.md](aes/README.md), `maparms` in [maparms/README.md](maparms/README.md), `concurrency` in
+[concurrency/README.md](concurrency/README.md), `fannkuch` in [fannkuch/README.md](fannkuch/README.md)).
 
 `idle`, `timers`, `http`, `rps`, `slice` and `push` are verbs of `benchrun` (`tools/benchrun/`), run from the repository's
 root once the compiler is built (`./tools/gate.sh build`, `.\tools\gate.ps1 build`; on Windows the output is

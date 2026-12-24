@@ -13,7 +13,7 @@ each. A credit here is Maxon's thanks, and not an endorsement of Maxon by the pr
 
 - **[Hylo](https://hylo-lang.org).** Ownership in Maxon owes most to Hylo: mutable value semantics, and the ways a
   parameter is passed ([Ownership and Borrowing](/docs/language/ownership-and-borrowing/)). The ideas are described in
-  [Implementation Strategies for Mutable Value Semantics](https://daveabrahams.com/wp-content/uploads/2022/02/implementation_strategies_for_mutable_value_semantics-preprint.pdf)
+  [Implementation Strategies for Mutable Value Semantics](https://www.jot.fm/contents/issue_2022_02/article2.html)
   by Racordon, Shabalin, Zheng, Abrahams and Saeta (2022).
 - **[Vale](https://vale.dev/vision/vision).** A value that must be ended by calling one of several methods, such as a commit or
   a rollback, comes from Vale, which calls it

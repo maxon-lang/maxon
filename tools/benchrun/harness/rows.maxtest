@@ -1,0 +1,172 @@
+let clockNanos = 20 as Count
+
+function requireClocks(output ArmOutput, clocks Counts)
+	if output.clocks.count() != clocks.count() then panic("{output.clocks.count()} clock lines")
+	for (i, clock) in clocks.enumerated() 'lines'
+		let read = try output.clocks.get(i) otherwise panic("a clock line counted and not there")
+		if read != clock then panic("clock line {i} is {read}, not {clock}")
+	end 'lines'
+end 'requireClocks'
+
+test 'the rows and the clock line are read, however the lines end, in the order they came'
+	let output = try parseOutput("arm", printed: "clock 25\nrow 8 100 5 400000 7\r\nother 0 1 5 90 123\n")
+	requireClocks(output, clocks: [25])
+	if output.rows.count() != 2 then panic("{output.rows.count()} rows")
+	let row = output.rows.get(0)
+	if row.workload != "row" or row.bytesPerOp != 8 or row.iterations != 100 or row.repeats != 5 or row.nanos != 400000 or row.digest != "7" then panic("read {row.workload} {row.shape()} {row.nanos}")
+	let second = output.rows.get(1).clone()
+	if second.workload != "other" then panic("the rows changed places: {second.workload}")
+end 'the rows and the clock line are read, however the lines end, in the order they came'
+
+test 'every malformed output is a failed verification'
+	let malformed = ["", "clock 25\n", "row 8 100 5 400000\n", "row 8 100 5 400000 7 9\n", "row 8 x 5 400000 7\n", "row 8 100 5 400000 7\nrow 8 100 5 400000 7\n", "clock x\nrow 8 100 5 400000 7\n", "clock 0\nrow 8 100 5 400000 7\n"]
+	for printed in malformed 'outputs'
+		_ = try parseOutput("arm", printed: printed) otherwise (failure) 'refused'
+			requireRefusal(failure, kind: exitVerification, part: "arm printed")
+			continue 'outputs'
+		end 'refused'
+		panic("{printed:q} was read")
+	end 'outputs'
+end 'every malformed output is a failed verification'
+
+test 'two clock lines are both read, for the caller to refuse'
+	let output = try parseOutput("arm", printed: "clock 25\nclock 30\nrow 8 100 5 400000 7\n")
+	requireClocks(output, clocks: [25, 30])
+end 'two clock lines are both read, for the caller to refuse'
+
+function armOf(name String, kind ArmKind = ArmKind.maxon, compiler String = "") returns Runnable
+	var runnable = Runnable.make(name, kind: kind, command: Command.make(name, arguments: StringArray.create(0)))
+	if compiler != "" then runnable.compiler = compiler.clone()
+	return runnable
+end 'armOf'
+
+function rowOf(digest String, nanos Count = 900000) returns Row
+	return Row.make("row", bytesPerOp: 8, iterations: 100, repeats: 5, nanos: nanos, digest: digest)
+end 'rowOf'
+
+// shapesOf is one shape of one workload for each digest, printed by the arms named for it.
+function shapesOf(digests StringArray, arms StringArray) returns Shapes
+	var shapes = Shapes.create(0)
+	for (i, digest) in digests.enumerated() 'shapes'
+		for arm in (try arms.get(i) otherwise panic("a shape with no arms")).split(" ") 'arms'
+			addShape(shapes, workload: "row", shape: rowOf(digest).shape(), arm: arm)
+		end 'arms'
+	end 'shapes'
+	return shapes
+end 'shapesOf'
+
+function requireAgreed(runnables Runnables, digests StringArray, arms StringArray) throws Failure
+	try requireAgreement(shapesOf(digests, arms: arms), runnables: runnables, order: ["row"])
+end 'requireAgreed'
+
+function requireDisagreement(runnables Runnables, digests StringArray, arms StringArray, part String) throws Failure
+	try requireAgreed(runnables, digests: digests, arms: arms) otherwise (failure) 'refused'
+		requireRefusal(failure, kind: exitVerification, part: part)
+		return
+	end 'refused'
+	panic("the arms were taken to agree despite {part}")
+end 'requireDisagreement'
+
+function runnablesOf(arms StringArray) returns Runnables
+	var runnables = Runnables.create(0)
+	for arm in arms 'arms'
+		let parts = arm.split("/")
+		let name = try parts.get(0).clone() otherwise panic("an arm with no name")
+		let compiler = try parts.last().clone() otherwise panic("an arm with no compiler")
+		runnables.push(armOf(name, kind: ArmKind.peer if name.startsWith("go") else ArmKind.maxon, compiler: compiler))
+	end 'arms'
+	return runnables
+end 'runnablesOf'
+
+test 'arms that print one shape agree'
+	try requireAgreed(runnablesOf(["a", "go"]), digests: ["7"], arms: ["a go"])
+end 'arms that print one shape agree'
+
+test 'a digest that differs is refused, naming the arms'
+	try requireDisagreement(runnablesOf(["a", "go"]), digests: ["7", "8"], arms: ["a", "go"], part: "the arms disagree on row: a printed bytes/iterations/repeats/digest 8/100/5/7; go printed")
+end 'a digest that differs is refused, naming the arms'
+
+test 'a Go arm that prints no row is refused'
+	try requireDisagreement(runnablesOf(["a", "go"]), digests: ["7"], arms: ["a"], part: "go printed no row line")
+end 'a Go arm that prints no row is refused'
+
+test 'a control compiler built before a workload may omit it'
+	try requireAgreed(runnablesOf(["slot", "ref", "go"]), digests: ["7"], arms: ["slot go"])
+end 'a control compiler built before a workload may omit it'
+
+test 'every tier arm of a control compiler may omit a workload'
+	try requireAgreed(runnablesOf(["slot-aes/slot", "slot-software/slot", "ref-aes/ref", "ref-software/ref", "go"]), digests: ["7"], arms: ["slot-aes slot-software go"])
+end 'every tier arm of a control compiler may omit a workload'
+
+test 'a tier arm that drops a row that its compiler prints on another tier is refused'
+	try requireDisagreement(runnablesOf(["slot-aes/slot", "slot-software/slot", "go"]), digests: ["7"], arms: ["slot-aes go"], part: "slot-software printed no row line")
+end 'a tier arm that drops a row that its compiler prints on another tier is refused'
+
+test 'a workload that no Maxon arm printed is refused'
+	try requireDisagreement(runnablesOf(["slot", "go"]), digests: ["7"], arms: ["go"], part: "slot printed no row line")
+end 'a workload that no Maxon arm printed is refused'
+
+function timed(nanos Count, resolution Option with Count) returns Collected
+	var collected = Collected.create()
+	collected.take(rowOf("7", nanos: nanos), arm: "arm")
+	collected.arms.push("arm")
+	collected.resolutions.push(resolution.clone())
+	return collected
+end 'timed'
+
+test 'a row at its clock s floor passes, and an arm with no clock line is not gated'
+	try requireResolved(timed(resolvableTicks * clockNanos, resolution: Option.some(clockNanos)), raiseIn: "in the programs")
+	try requireResolved(timed(1, resolution: Option.none), raiseIn: "in the programs")
+end 'a row at its clock s floor passes, and an arm with no clock line is not gated'
+
+test 'a row under its clock s floor is refused, naming where to raise it'
+	let under = resolvableTicks * clockNanos - 1
+	try requireResolved(timed(under, resolution: Option.some(clockNanos)), raiseIn: "in the programs") otherwise (failure) 'refused'
+		requireRefusal(failure, kind: exitVerification, part: "arm timed row at {under} ns")
+		try Expect.contains(failure.report(), needle: "Raise row's base iterations in the programs")
+		return
+	end 'refused'
+	panic("a row under its floor passed")
+end 'a row under its clock s floor is refused, naming where to raise it'
+
+// outputOf is a run that printed one row at the time and digest given, with the clock lines given.
+function outputOf(nanos Count, digest String, clocks Counts) returns ArmOutput
+	var rows = Rows.create(0)
+	rows.push(rowOf(digest, nanos: nanos))
+	return ArmOutput.make(rows, clocks: clocks.clone())
+end 'outputOf'
+
+test 'each cell is its arm s best time and each resolution its largest'
+	var outputs = ArmOutputs.create(0)
+	outputs.push(outputOf(900000, digest: "7", clocks: [30]))
+	outputs.push(outputOf(700000, digest: "7", clocks: [25]))
+	outputs.push(outputOf(750000, digest: "7", clocks: [25]))
+	outputs.push(outputOf(800000, digest: "7", clocks: [40]))
+	let collected = try judged(runnablesOf(["a", "go"]), ran: [0, 1, 1, 0], runs: outputs, raiseIn: "in the programs")
+	let a = collected.cell("row", arm: "a").unwrap()
+	let go = collected.cell("row", arm: "go").unwrap()
+	if a.nanos != 800000 or go.nanos != 700000 then panic("the best times are {a.nanos} and {go.nanos}")
+	if describeResolutions(collected) != "a 40 ns, go 25 ns" then panic("the resolutions are {describeResolutions(collected)}")
+	if collected.order.joined(separator: " ") != "row" then panic("the order is {collected.order.joined(separator: " ")}")
+end 'each cell is its arm s best time and each resolution its largest'
+
+function refusedRuns(runnables Runnables, ran Counts, runs ArmOutputs, part String) throws Failure
+	_ = try judged(runnables, ran: ran, runs: runs, raiseIn: "in the programs") otherwise (failure) 'refused'
+		requireRefusal(failure, kind: exitVerification, part: part)
+		return
+	end 'refused'
+	panic("the runs passed despite {part}")
+end 'refusedRuns'
+
+test 'the runs together are refused for a digest that differs, a second clock line or a row too short'
+	var differing = ArmOutputs.create(0)
+	differing.push(outputOf(900000, digest: "7", clocks: [30]))
+	differing.push(outputOf(700000, digest: "8", clocks: [25]))
+	try refusedRuns(runnablesOf(["a", "go"]), ran: [0, 1], runs: differing, part: "the arms disagree on row")
+	try refusedRuns(runnablesOf(["go"]), ran: [0], runs: [outputOf(900000, digest: "7", clocks: [30, 31])], part: "2 'clock resolutionNanos' lines")
+	try refusedRuns(runnablesOf(["go"]), ran: [0], runs: [outputOf(resolvableTicks * 25 - 1, digest: "7", clocks: [25])], part: "cannot resolve it")
+	var sometimes = ArmOutputs.create(0)
+	sometimes.push(outputOf(900000, digest: "7", clocks: [30]))
+	sometimes.push(outputOf(900000, digest: "7", clocks: Counts.create(0)))
+	try refusedRuns(runnablesOf(["a"]), ran: [0, 0], runs: sometimes, part: "in some runs and not in others")
+end 'the runs together are refused for a digest that differs, a second clock line or a row too short'

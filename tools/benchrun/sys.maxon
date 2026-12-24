@@ -6,12 +6,15 @@ union Failure implements Error
 	usage(message String)
 	failed(message String)
 	interrupted(signal Signal)
+	// benched is why a harness could not go on.
+	benched(reason harness.Failure)
 
 	function text() returns String
 		return match self 'failure'
 			usage(message) gives message.clone()
 			failed(message) gives message.clone()
 			interrupted(signal) gives "stopped by the signal {signal}"
+			benched(reason) gives reason.report()
 		end 'failure'
 	end 'text'
 end 'Failure'
@@ -80,6 +83,21 @@ function outputOf(name String, args StringArray, env EnvMap = EnvMap.create()) r
 	if not out.status.isSuccess() then throw fail("{commandText(name, args: args)}: {out.status.description()}")
 	return out.stdout.trim().clone()
 end 'outputOf'
+
+// unixLines is the text with every line ending as a line feed.
+function unixLines(text String) returns String
+	return text.replace("\r\n", with: "\n").replace("\r", with: "\n")
+end 'unixLines'
+
+function makeParentOf(path FilePath) throws harness.Failure
+	let parent = try path.parent() otherwise panic("makeParentOf: {path.path} has no directory")
+	try Directory.createAll(parent) otherwise throw harness.Failure.build("cannot create {parent.path}")
+end 'makeParentOf'
+
+function writeWithParents(path FilePath, text String) throws harness.Failure
+	try makeParentOf(path)
+	try File.writeText(path, content: text) otherwise throw harness.Failure.build("cannot write {path.path}")
+end 'writeWithParents'
 
 function pathOf(path String) returns FilePath throws Failure
 	return try FilePath.from(path) otherwise throw fail("{path} is not a path")

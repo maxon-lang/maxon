@@ -1,0 +1,202 @@
+// The tables of a run: each arm's time of each workload, and the ratios between them.
+
+let bytesPerMegabytePerNano = 1000.0
+
+export let noCell = "-"
+
+let minColumnWidth = 16 as Count
+
+let minRatioColumnWidth = 18 as Count
+
+let workloadColumnWidth = 18 as Count
+
+// columnGap is the least space between a column's header and its neighbour's.
+let columnGap = 2 as Count
+
+// PerOpUnit is the unit of an operation of a workload that hashes no bytes.
+export type PerOpUnit
+	export var label as String
+	export var nanos as FullRangeFloat
+
+	export static function micros() returns Self
+		return Self{label: "us", nanos: 1000.0}
+	end 'micros'
+
+	export static function nanoseconds() returns Self
+		return Self{label: "ns", nanos: 1.0}
+	end 'nanoseconds'
+end 'PerOpUnit'
+
+// throughputCell is an arm's time of a workload as MB/s, or as the time of one operation where it hashes no bytes.
+export function throughputCell(collected Collected, workload String, arm String, unit PerOpUnit) returns String
+	let held = collected.cell(workload, arm: arm)
+	if not held.isSome() then return noCell
+	let cell = held.unwrap()
+	if cell.nanos == 0 or cell.iterations == 0 then return noCell
+	let perOp = (cell.nanos as FullRangeFloat) / (cell.iterations as FullRangeFloat)
+	if cell.bytesPerOp == 0 then return "{perOp / unit.nanos:.2} {unit.label}"
+	return "{(cell.bytesPerOp as FullRangeFloat) * bytesPerMegabytePerNano / perOp:.1} MB/s"
+end 'throughputCell'
+
+export function ratioCell(collected Collected, workload String, numerator String, denominator String) returns String
+	let held = collected.cell(workload, arm: numerator)
+	let against = collected.cell(workload, arm: denominator)
+	if not held.isSome() or not against.isSome() then return noCell
+	let over = held.unwrap().nanos
+	let under = against.unwrap().nanos
+	if under == 0 then return noCell
+	return "{(over as FullRangeFloat) / (under as FullRangeFloat):.2}"
+end 'ratioCell'
+
+export type RatioColumn
+	export var header as String
+	export var numerator as String
+	export var denominator as String
+
+	static function make(header String, numerator String, denominator String) returns Self
+		return Self{header: header.clone(), numerator: numerator.clone(), denominator: denominator.clone()}
+	end 'make'
+end 'RatioColumn'
+
+export typealias RatioColumns = Array with RatioColumn
+
+export type RatioTable
+	export var title as String
+	export var columns as RatioColumns
+
+	static function make(title String, consumes columns RatioColumns) returns Self
+		return Self{title: title.clone(), columns: columns}
+	end 'make'
+end 'RatioTable'
+
+export typealias RatioTables = Array with RatioTable
+
+// ArmPair is a Maxon arm and an arm of the peer that it is compared with.
+export type ArmPair
+	export var maxon as String
+	export var peer as String
+
+	export static function make(maxon String, peer String) returns Self
+		return Self{maxon: maxon.clone(), peer: peer.clone()}
+	end 'make'
+end 'ArmPair'
+
+export typealias ArmPairs = Array with ArmPair
+
+// ratioTable is a table with a column for each pair, headed by the pair or, where the title names the Maxon arm, by the peer.
+function ratioTable(title String, pairs ArmPairs, namingMaxon bool) returns RatioTable
+	var columns = RatioColumns.create(0)
+	for pair in pairs 'pairs'
+		columns.push(RatioColumn.make("{pair.maxon} vs {pair.peer}" if namingMaxon else "vs {pair.peer}", numerator: pair.maxon, denominator: pair.peer))
+	end 'pairs'
+	return RatioTable.make(title, columns: columns)
+end 'ratioTable'
+
+// ratioTablesPerMaxonArm is one ratio table for each Maxon arm, with a column for each arm of the peer.
+export function ratioTablesPerMaxonArm(maxonArms StringArray, peerArms StringArray) returns RatioTables
+	var tables = RatioTables.create(0)
+	for maxonArm in maxonArms 'arms'
+		var pairs = ArmPairs.create(0)
+		for peer in peerArms 'peers'
+			pairs.push(ArmPair.make(maxonArm, peer: peer))
+		end 'peers'
+		tables.push(ratioTable("ratios, {maxonArm} time / Go time", pairs: pairs, namingMaxon: false))
+	end 'arms'
+	return tables
+end 'ratioTablesPerMaxonArm'
+
+// ratioTableOfPairs is one ratio table with a column for each pair, for arms that are comparable only in pairs.
+export function ratioTableOfPairs(pairs ArmPairs) returns RatioTables
+	return [ratioTable("ratios, Maxon time / the Go time it is paired with", pairs: pairs, namingMaxon: true)]
+end 'ratioTableOfPairs'
+
+function widest(headers StringArray, least Count) returns Count
+	var width = least
+	for header in headers 'headers'
+		let needed = header.byteLength() + columnGap
+		if needed > width then width = needed
+	end 'headers'
+	return width
+end 'widest'
+
+// throughputTables is the table of every arm in `arms`, followed by each ratio table.
+function throughputTables(collected Collected, arms StringArray, unit PerOpUnit, tables RatioTables) returns String
+	let width = widest(arms, least: minColumnWidth)
+	var lines = [""]
+	var header = "  {padRight("workload", width: workloadColumnWidth)}"
+	for arm in arms 'headers'
+		header = "{header}{padLeft(arm, width: width)}"
+	end 'headers'
+	lines.push(header)
+	for workload in collected.order 'workloads'
+		var line = "  {padRight(workload, width: workloadColumnWidth)}"
+		for arm in arms 'cells'
+			line = "{line}{padLeft(throughputCell(collected, workload: workload, arm: arm, unit: unit), width: width)}"
+		end 'cells'
+		lines.push(line)
+	end 'workloads'
+	for table in tables 'tables'
+		var headers = StringArray.create(0)
+		for column in table.columns 'named'
+			headers.push(column.header.clone())
+		end 'named'
+		let ratioWidth = widest(headers, least: minRatioColumnWidth)
+		lines.push("")
+		lines.push("  {table.title} (below 1.00 Maxon is faster)")
+		var named = "  {padRight("workload", width: workloadColumnWidth)}"
+		for column in table.columns 'ratioHeaders'
+			named = "{named}{padLeft(column.header, width: ratioWidth)}"
+		end 'ratioHeaders'
+		lines.push(named)
+		for workload in collected.order 'rows'
+			var line = "  {padRight(workload, width: workloadColumnWidth)}"
+			for column in table.columns 'ratios'
+				line = "{line}{padLeft(ratioCell(collected, workload: workload, numerator: column.numerator, denominator: column.denominator), width: ratioWidth)}"
+			end 'ratios'
+			lines.push(line)
+		end 'rows'
+	end 'tables'
+	return "{lines.joined(separator: "\n")}\n"
+end 'throughputTables'
+
+// TimingRow is one arm of a timing table.
+export type TimingRow
+	export var name as String
+	// times are the arm's timed runs, in milliseconds.
+	export var times as Summary
+	// control is what the arm's ratios are against, where it has one.
+	export var control as Option with Summary
+
+	export static function make(name String, times Summary, consumes control Option with Summary) returns Self
+		return Self{name: name.clone(), times: times.clone(), control: control}
+	end 'make'
+end 'TimingRow'
+
+export typealias TimingRows = Array with TimingRow
+
+let armColumnWidth = 16 as Count
+
+let timeColumnWidth = 10 as Count
+
+let ratioColumnWidth = 11 as Count
+
+export function ratioText(over FullRangeFloat, under FullRangeFloat) returns String
+	if under <= 0.0 then return noCell
+	return "{over / under:.2}"
+end 'ratioText'
+
+export function timingTable(rows TimingRows) returns String
+	var lines = [""]
+	lines.push("  {padRight("arm", width: armColumnWidth)} {padLeft("min ms", width: timeColumnWidth)} {padLeft("median ms", width: timeColumnWidth)} {padLeft("max ms", width: timeColumnWidth)} {padLeft("ratio(med)", width: ratioColumnWidth)} {padLeft("ratio(min)", width: ratioColumnWidth)}  verified")
+	for row in rows 'rows'
+		var median = noCell
+		var lowest = noCell
+		if row.control.isSome() 'compared'
+			let control = row.control.clone().unwrap()
+			median = ratioText(row.times.median, under: control.median)
+			lowest = ratioText(row.times.lowest, under: control.lowest)
+		end 'compared'
+		lines.push("  {padRight(row.name, width: armColumnWidth)} {padLeft(millisText(row.times.lowest), width: timeColumnWidth)} {padLeft(millisText(row.times.median), width: timeColumnWidth)} {padLeft(millisText(row.times.highest), width: timeColumnWidth)} {padLeft(median, width: ratioColumnWidth)} {padLeft(lowest, width: ratioColumnWidth)}  yes")
+	end 'rows'
+	return "{lines.joined(separator: "\n")}\n"
+end 'timingTable'

@@ -1,0 +1,182 @@
+// The Go side of a bench: built by the toolchain it is given and no other, and built again only when what it is made from
+// changed.
+
+// goOutDirName is where a bench's Go programs go, below its output directory.
+let goOutDirName = "go"
+
+let goModuleName = "go.mod"
+
+let goSuffix = ".go"
+
+let goPackage = "."
+
+let stampSuffix = ".stamp.json"
+
+// GOTOOLCHAIN=local keeps the go command from downloading another toolchain than the one that is measured, and GOFLAGS from
+// the environment would change what is built.
+let toolchainVariable = "GOTOOLCHAIN"
+
+let toolchainValue = "local"
+
+let flagsVariable = "GOFLAGS"
+
+let flagsValue = ""
+
+let goSettings = ["GOOS", "GOARCH", "GOAMD64", "GOARM64", "GOEXPERIMENT", "CGO_ENABLED"]
+
+export function goEnvironment(targetEnv EnvMap) returns EnvMap
+	var env = EnvMap.create()
+	env.upsert(toolchainVariable, value: toolchainValue)
+	env.upsert(flagsVariable, value: flagsValue)
+	for (name, value) in targetEnv 'target'
+		env.upsert(name.clone(), value: value.clone())
+	end 'target'
+	return env
+end 'goEnvironment'
+
+// goQuery is what the go command printed for a question about itself.
+export function goQuery(checkout Checkout, go String, env EnvMap, arguments StringArray) returns String throws Failure
+	var asking = checkout.command(go, arguments: arguments)
+	asking.environment = env.clone()
+	return try printedBy(asking)
+end 'goQuery'
+
+export function goTargetSettings(checkout Checkout, go String, env EnvMap) returns String throws Failure
+	var words = ["env", "-json"]
+	words.append(goSettings.clone())
+	return try goQuery(checkout, go: go, env: env, arguments: words)
+end 'goTargetSettings'
+
+// goRelease is `go1.24.7` of the line that `go version` prints.
+function goRelease(version String) returns String
+	for word in version.split(" ") 'words'
+		let rest = try word.cutPrefix("go") otherwise continue 'words'
+		if rest.byteLength() > 0 and rest.byteAt(0) >= 48 and rest.byteAt(0) <= 57 then return word.clone()
+	end 'words'
+	return version.clone()
+end 'goRelease'
+
+export function checkGo(checkout Checkout, go String) throws Failure
+	let version = try goQuery(checkout, go: go, env: goEnvironment(EnvMap.create()), arguments: ["version"])
+	print("{go}: {version}\n")
+end 'checkGo'
+
+// goSourceFiles are the module file and the Go files of one directory.
+function goSourceFiles(directory FilePath) returns Paths throws Failure
+	var files = Paths.create(0)
+	for entry in try listed(directory) 'entries'
+		let name = entry.filename()
+		if name == goModuleName or name.endsWith(goSuffix) then files.push(entry.clone())
+	end 'entries'
+	return files
+end 'goSourceFiles'
+
+// sourceDigests is the files with their digests, as a stamp's JSON object: each by its path below root, in the order of the
+// paths.
+export function sourceDigests(files Paths, root FilePath) returns String throws Failure
+	var rows = StringArray.create(0)
+	for file in files 'files'
+		let below = try file.relativeTo(root) otherwise file.clone()
+		rows.push("{Json.quote(FilePath.toSlash(below.path))}:{Json.quote(try digestOf(file))}")
+	end 'files'
+	rows.sort()
+	return "\{{rows.joined(separator: ",")}\}"
+end 'sourceDigests'
+
+// goStamp is all that decides a Go program's bytes.
+function goStamp(sources String, version String, settings String, flags StringArray, package String) returns String
+	return "\{\"sources\":{sources},\"version\":{Json.quote(version)},\"settings\":{settings},\"env\":\{{Json.quote(toolchainVariable)}:{Json.quote(toolchainValue)},{Json.quote(flagsVariable)}:{Json.quote(flagsValue)}\},\"flags\":{jsonArray(flags)},\"package\":{Json.quote(package)}\}\n"
+end 'goStamp'
+
+function stampPath(exe FilePath) returns FilePath
+	return exe.changeExtension(stampSuffix)
+end 'stampPath'
+
+// buildCached runs the command to write `exe` unless it was built from a stamp equal to this one, and answers whether the
+// built one was kept.
+export function buildCached(command Command, exe FilePath, stamp String, what String) returns bool throws Failure
+	let recorded = stampPath(exe)
+	if File.exists(exe) and File.exists(recorded) 'built'
+		let earlier = try readText(recorded)
+		if earlier == stamp then return true
+	end 'built'
+	let parent = try exe.parent() otherwise throw Failure.build("{exe.path} has no directory")
+	try makeDirectories(parent)
+	let built = try ranForBuild(command)
+	if not built.succeeded() or not File.exists(exe) then throw Failure.build("{what} failed {built.transcript()}")
+	try writeText(recorded, text: stamp)
+	return false
+end 'buildCached'
+
+// GoVariant is one way the bench's Go program is built: the name of its executable and its build tags.
+export type GoVariant
+	export var name as String
+	export var tags as StringArray
+
+	export static function make(name String, tags StringArray) returns Self
+		return Self{name: name.clone(), tags: tags.clone()}
+	end 'make'
+end 'GoVariant'
+
+export typealias GoVariants = Array with GoVariant
+
+export typealias ExecutableMap = Map with String, String
+
+// GoSpec says what Go program a bench builds, how, and where its executables go.
+export type GoSpec
+	// directory is the package's, and dependencies are the modules that its go.mod replaces, whose sources the stamp covers
+	// too, so that an edit of a shared package builds the program again.
+	export var directory as FilePath
+	export var dependencies as Paths
+	export var outDir as FilePath
+	export var targetEnv as EnvMap
+	export var exeSuffix as String
+	export var variants as GoVariants
+	// targetLabel names the target in a failure.
+	export var targetLabel as String
+
+	export static function create(directory FilePath, outDir FilePath) returns Self
+		return Self{directory: directory.clone(), dependencies: Paths.create(0), outDir: outDir.clone(), targetEnv: EnvMap.create(), exeSuffix: executableSuffix(), variants: GoVariants.create(0), targetLabel: ""}
+	end 'create'
+end 'GoSpec'
+
+export type GoBuild
+	export var executables as ExecutableMap
+	export var directory as FilePath
+	export var version as String
+
+	static function make(consumes executables ExecutableMap, directory FilePath, version String) returns Self
+		return Self{executables: executables, directory: directory.clone(), version: version.clone()}
+	end 'make'
+
+	export function executable(variant String) returns String
+		return try executables.get(variant).clone() otherwise panic("GoBuild: no variant {variant} was built")
+	end 'executable'
+end 'GoBuild'
+
+export function buildGoVariants(checkout Checkout, go String, spec GoSpec) returns GoBuild throws Failure
+	let env = goEnvironment(spec.targetEnv)
+	let version = try goQuery(checkout, go: go, env: env, arguments: ["version"])
+	var sources = try goSourceFiles(spec.directory)
+	for dependency in spec.dependencies 'dependencies'
+		sources.append(try goSourceFiles(dependency))
+	end 'dependencies'
+	let digests = try sourceDigests(sources, root: checkout.root)
+	let settings = try goTargetSettings(checkout, go: go, env: env)
+	var executables = ExecutableMap.create()
+	for variant in spec.variants 'variants'
+		var flags = StringArray.create(0)
+		if variant.tags.count() > 0 then flags = ["-tags", variant.tags.joined(separator: ",")]
+		let exe = spec.outDir.join("{variant.name}{spec.exeSuffix}")
+		var words = ["build"]
+		words.append(flags.clone())
+		words.append(["-o", exe.path.clone(), goPackage])
+		var building = checkout.command(go, arguments: words)
+		building.environment = env.clone()
+		building.directory = spec.directory.path.clone()
+		let stamp = goStamp(digests, version: version, settings: settings, flags: flags, package: goPackage)
+		_ = try buildCached(building, exe: exe, stamp: stamp, what: "go build for the {variant.name} variant{spec.targetLabel}")
+		executables.upsert(variant.name.clone(), value: exe.path.clone())
+	end 'variants'
+	return GoBuild.make(executables, directory: spec.outDir, version: version)
+end 'buildGoVariants'

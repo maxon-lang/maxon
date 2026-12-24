@@ -1,0 +1,423 @@
+// `fannkuch`: examples/fannkuch-redux.maxon against the vendored C reference on this host, one compiler arm against another
+// (bench/fannkuch/README.md). Every run is verified, and the ratio against C is a figure and never a verdict of the exit code.
+
+// What the verb takes beside the arms' flags, and the flags of either that take no value.
+let fannkuchFlags = ["n", "no-c", "profile", "profile-n", "profile-hz", "self-compile", "note", "json", "source", "c-source", "clang", "out-dir", "root"]
+
+let fannkuchSwitches = ["no-slot", "no-c", "profile", "self-compile", "json"]
+
+let fannkuchOutDir = "bench/fannkuch/out"
+
+let fannkuchSource = "examples/fannkuch-redux.maxon"
+
+let fannkuchCSource = "bench/fannkuch/fannkuchredux.gcc-5.c"
+
+let fannkuchLog = "docs/fannkuch-benchmark-log.md"
+
+let fannkuchStem = "fannkuch-redux"
+
+// The C arm's label, which no Maxon arm may take, and the directory of its build.
+let referenceLabel = "C"
+
+let referenceDirectory = "c"
+
+let referenceStem = "fannkuchredux"
+
+// Single-threaded on purpose: without -fopenmp the pragma is a comment and the blocks run in sequence.
+let clangFlags = ["-O3", "-march=native", "-Wall", "-Wno-unknown-pragmas"]
+
+let defaultPancakes = "11"
+
+// The size whose ratio is the benchmark's headline.
+let headlinePancakes = 12 as Count
+
+let defaultProfileRate = "1000"
+
+// The self-compile band sits above build-to-build layout noise. A change that slows the compiler's own build past it is for
+// the maintainer to rule on, whatever it gained the benchmark.
+let selfCompileHaltFraction = 0.05
+
+let selfCompileSource = "maxon-bin"
+
+let selfCompileDirectory = "selfcompile"
+
+let selfCompileStem = "maxon"
+
+let debugSidecarSuffix = ".mxdbg"
+
+let selfLabelWidth = 16 as Count
+
+let selfTimeWidth = 10 as Count
+
+let percentOfWhole = 100.0
+
+function fannkuchUsage() returns StringArray
+	return ["  benchrun fannkuch [--n=11] [--no-c] [--clang=<file>] [--profile [--profile-n=<n>] [--profile-hz=1000]] [--self-compile]", "      [--note=<text>] [--json] [--source={fannkuchSource}] [--c-source={fannkuchCSource}]", "      [--out-dir={fannkuchOutDir}] [--root=.]", armUsageLine.clone(), "      Time fannkuch-redux against the C reference on this host."]
+end 'fannkuchUsage'
+
+// PancakeAnswer is what the program of one n prints: the checksum, and the most flips, which is a Maxon run's exit code.
+type PancakeAnswer
+	var checksum as FullRangeInt
+	var flips as Count
+
+	static function make(checksum FullRangeInt, flips Count) returns Self
+		return Self{checksum: checksum, flips: flips}
+	end 'make'
+
+	function output(size Count) returns String
+		return "{checksum}\nPfannkuchen({size}) = {flips}\n"
+	end 'output'
+end 'PancakeAnswer'
+
+function knownAnswer(size Count) returns Option with PancakeAnswer
+	return match size 'size'
+		7 gives Option.some(PancakeAnswer.make(228, flips: 16))
+		10 gives Option.some(PancakeAnswer.make(73196, flips: 38))
+		11 gives Option.some(PancakeAnswer.make(556355, flips: 51))
+		12 gives Option.some(PancakeAnswer.make(3968050, flips: 65))
+		default gives Option.none
+	end 'size'
+end 'knownAnswer'
+
+// parsedReference reads the answer out of what the C program printed, for an n that the table does not hold.
+function parsedReference(printed String) returns PancakeAnswer throws harness.Failure
+	let refused = "{referenceLabel} printed {printed:q}, not a checksum line and a Pfannkuchen line"
+	let lines = unixLines(printed).split("\n")
+	if lines.count() < 2 then throw harness.Failure.verification(refused)
+	let parts = lines.get(1).split("=")
+	if parts.count() < 2 then throw harness.Failure.verification(refused)
+	let last = parts.last()
+	let checksum = try FullRangeInt.fromString(lines.get(0).trim()) otherwise throw harness.Failure.verification(refused)
+	let flips = try Count.fromString(last.trim()) otherwise throw harness.Failure.verification(refused)
+	return PancakeAnswer.make(checksum, flips: flips)
+end 'parsedReference'
+
+function exitOfFlips(flips Count) returns ExitInt throws harness.Failure
+	return try flips as ExitInt otherwise throw harness.Failure.verification("{flips} flips are past what an exit code holds")
+end 'exitOfFlips'
+
+// FannkuchPaths are the files the command line names, made absolute.
+type FannkuchPaths
+	var outDir as FilePath
+	var source as FilePath
+	var cSource as FilePath
+
+	static function make(outDir FilePath, source FilePath, cSource FilePath) returns Self
+		return Self{outDir: outDir.clone(), source: source.clone(), cSource: cSource.clone()}
+	end 'make'
+end 'FannkuchPaths'
+
+// FannkuchRun is what the command line asks of the run.
+type FannkuchRun
+	var options as harness.ArmOptions
+	var size as Count
+	var profileSize as Count
+	var profileRate as Count
+	var note as String
+	var noC as bool
+	var profile as bool
+	var selfCompile as bool
+	var json as bool
+	var clang as Option with String
+
+	static function of(flags Flags) returns Self throws harness.Failure
+		let options = try armOptionsOf(flags, warmup: 1)
+		try options.check()
+		let size = try harness.countFrom(flags.value("n", fallback: defaultPancakes), flag: "n", least: 0)
+		var profileSize = size
+		match flags.given("profile-n") 'given'
+			some(text) then profileSize = try harness.countFrom(text, flag: "profile-n", least: 0)
+			none then break
+		end 'given'
+		let rate = try harness.countFrom(flags.value("profile-hz", fallback: defaultProfileRate), flag: "profile-hz", least: 1)
+		let noC = flags.has("no-c")
+		if noC and not knownAnswer(size).isSome() then throw harness.Failure.usage("n={size} has no expected output and --no-c removes the oracle")
+		return Self{options: options, size: size, profileSize: profileSize, profileRate: rate, note: flags.value("note", fallback: ""), noC: noC, profile: flags.has("profile"), selfCompile: flags.has("self-compile"), json: flags.has("json"), clang: flags.given("clang")}
+	end 'of'
+end 'FannkuchRun'
+
+// referenceCompiler is the clang that builds the C arm, absent where the run leaves that arm out. Without a clang the run
+// measures the Maxon arms against the known answer and says last what it left out, except where the C run is the oracle and
+// where --note would record rows that are half a comparison.
+function referenceCompiler(run FannkuchRun, found Option with String, mutates skipped Skipped) returns Option with String throws harness.Failure
+	if found.isSome() then return found.clone()
+	if not knownAnswer(run.size).isSome() then throw harness.Failure.build("{noClang()}: n={run.size} has no known answer and the C run is its oracle, so install clang or pass --clang=<file>")
+	try leaveOutPeer(noClang(), leftOut: "the C reference was not built or run", note: run.note, remedy: "install clang or pass --clang=<file>", skipped: skipped)
+	return Option.none
+end 'referenceCompiler'
+
+function fannkuchCommand(flags Flags, stop Stop) returns ExitCode throws Failure
+	try requireHarnessLine(flags, own: fannkuchFlags)
+	let (checkout, outDir) = try harnessPlace(flags, ownOutDir: fannkuchOutDir, stop: stop)
+	let paths = FannkuchPaths.make(outDir, source: try pathFlag(flags, name: "source", fallback: checkout.root.join(fannkuchSource)), cSource: try pathFlag(flags, name: "c-source", fallback: checkout.root.join(fannkuchCSource)))
+	return try benchFannkuch(flags, checkout: checkout, paths: paths) otherwise (reason) 'refused'
+		throw Failure.benched(reason)
+	end 'refused'
+end 'fannkuchCommand'
+
+function benchFannkuch(flags Flags, checkout harness.Checkout, paths FannkuchPaths) returns ExitCode throws harness.Failure
+	let run = try FannkuchRun.of(flags)
+	var skipped = Skipped.create()
+	var clang = Option.none as Option with String
+	if not run.noC 'reference'
+		let found = try findClang(run.clang.clone()) otherwise (failure) 'unfound'
+			throw harness.Failure.build(failure.text())
+		end 'unfound'
+		clang = try referenceCompiler(run, found: found, skipped: skipped)
+	end 'reference'
+	let plan = try harness.planArms(checkout, options: run.options, reserved: [referenceLabel], allowNoArms: clang.isSome())
+	var held = try harness.openOutputRoot(checkout, outDir: paths.outDir, keepRefs: run.options.keepRefs, plan: plan)
+	try measureFannkuch(checkout, run: run, paths: paths, plan: plan, clang: clang) otherwise (reason) 'unmeasured'
+		held.close()
+		throw reason
+	end 'unmeasured'
+	held.close()
+	skipped.printLast()
+	return exitDone
+end 'benchFannkuch'
+
+// Reference is the C program that the run built, and the clang that built it, by its version.
+type Reference
+	var exe as FilePath
+	var version as String
+
+	static function make(exe FilePath, version String) returns Self
+		return Self{exe: exe.clone(), version: version.clone()}
+	end 'make'
+end 'Reference'
+
+// buildReference builds the C program, and again only when its source, the clang or the flags change.
+function buildReference(checkout harness.Checkout, clang String, source FilePath, outDir FilePath) returns Reference throws harness.Failure
+	let asked = try harness.printedBy(checkout.command(clang, arguments: ["--version"]))
+	let first = try asked.split("\n").get(0).clone() otherwise panic("buildReference: a text has a first line")
+	let version = first.trim().clone()
+	let exe = outDir.join(referenceDirectory).join("{referenceStem}{executableSuffix()}")
+	var words = clangFlags.clone()
+	words.append(["-o", exe.path.clone(), source.path.clone()])
+	let stamp = "\{\"source_sha256\":{Json.quote(try harness.digestOf(source))},\"clang\":{Json.quote(version)},\"flags\":{harness.jsonArray(clangFlags)}\}\n"
+	_ = try harness.buildCached(checkout.command(clang, arguments: words), exe: exe, stamp: stamp, what: "{clang} {words.joined(separator: " ")}")
+	return Reference.make(exe, version: version)
+end 'buildReference'
+
+// referenceAnswer is what every run of this n must print: the table's, else what a run of the C program of its own prints.
+function referenceAnswer(size Count, reference Option with harness.Command) returns PancakeAnswer throws harness.Failure
+	match knownAnswer(size) 'known'
+		some(answer) then return answer.clone()
+		none then break
+	end 'known'
+	let command = match reference 'oracle'
+		some(built) gives built.clone()
+		none panic("referenceAnswer: an n with no known answer runs only with the C program")
+	end 'oracle'
+	let asked = try harness.ranForVerification(command, name: referenceLabel)
+	try harness.verifyExit(referenceLabel, at: "n={size}", run: asked, leak: Option.none)
+	return try parsedReference(asked.stdout)
+end 'referenceAnswer'
+
+function measureFannkuch(checkout harness.Checkout, run FannkuchRun, paths FannkuchPaths, plan harness.Plan, clang Option with String) throws harness.Failure
+	var built = Option.none as Option with Reference
+	match clang 'toolchain'
+		some(found) then built = Option.some(try buildReference(checkout, clang: found, source: paths.cSource, outDir: paths.outDir))
+		none then break
+	end 'toolchain'
+	let sized = try buildSizedArms(checkout, plan: plan, outDir: paths.outDir, stem: fannkuchStem, source: paths.source)
+	var reference = Option.none as Option with harness.Command
+	var referenceLine = ""
+	if built.isSome() 'c'
+		let c = built.clone().unwrap()
+		referenceLine = "  {referenceLabel}: {c.version}  {clangFlags.joined(separator: " ")}  (no -fopenmp)\n"
+		let directory = try c.exe.parent() otherwise panic("measureFannkuch: a C program with no directory")
+		reference = Option.some(sizedCommand(checkout, exe: c.exe.path, directory: directory, size: run.size))
+	end 'c'
+	printSized("bench-fannkuch", sized: sized, details: ["n={run.size}"], options: run.options, stem: fannkuchStem, reference: referenceLine)
+	let answer = try referenceAnswer(run.size, reference: reference.clone())
+	let expected = answer.output(run.size)
+	var programs = SizedPrograms.create(0)
+	var against = TableControl.nothing
+	if reference.isSome() 'compared'
+		programs.push(SizedProgram.make(referenceLabel, command: reference.clone().unwrap(), leak: Option.none, exit: 0, output: expected))
+		against = TableControl.peer
+	end 'compared'
+	try addArmPrograms(programs, checkout: checkout, arms: sized.arms, size: run.size, exit: try exitOfFlips(answer.flips), output: expected)
+	let times = try timedPrograms(programs, options: run.options, size: run.size)
+	let rows = timingRows(programs, times: times, against: against)
+	print(harness.timingTable(rows))
+	var compiles = SelfCompiles.create(0)
+	if run.selfCompile then compiles = try selfCompileArms(checkout, arms: sized.arms)
+	var profiles = StringArray.create(0)
+	if run.profile then profiles = try harness.profileArms(checkout, arms: sized.arms, arguments: ["{run.profileSize}"], ratePerSecond: run.profileRate, reportName: "profile-n{run.profileSize}.txt", ran: "at n={run.profileSize}")
+	// The Maxon arms' times follow the C program's, in the arms' order.
+	var referenceTimes = Option.none as Option with harness.Summary
+	var summaries = Summaries.create(0)
+	for row in rows 'rows'
+		if row.name == referenceLabel 'c'
+			referenceTimes = Option.some(row.times.clone())
+			continue 'rows'
+		end 'c'
+		summaries.push(row.times.clone())
+	end 'rows'
+	if run.size == headlinePancakes then printVerdicts(sized.arms, summaries: summaries, reference: referenceTimes.clone())
+	if run.note != "" then try recordRows(checkout, context: sized.context, run: run, arms: sized.arms, summaries: summaries, reference: referenceTimes.clone(), compiles: compiles)
+	if run.json then try writeFannkuchRecord(paths.outDir, context: sized.context, run: run, programs: programs, times: times, arms: sized.arms, clang: built.clone(), compiles: compiles, profiles: profiles)
+	if anyHalts(compiles) then print("\nHALT: the change slows the compiler's own self-compile beyond the band; stop and ask before landing it.\n")
+end 'measureFannkuch'
+
+typealias Summaries = Array with harness.Summary
+
+// SelfCompile is one arm's compiler building the tree's compiler sources, and whether that is past the control's band.
+type SelfCompile
+	var label as String
+	var millis as FullRangeFloat
+	var bytes as Count
+	var halts as bool
+
+	static function make(label String, millis FullRangeFloat, bytes Count, halts bool) returns Self
+		return Self{label: label.clone(), millis: millis, bytes: bytes, halts: halts}
+	end 'make'
+end 'SelfCompile'
+
+typealias SelfCompiles = Array with SelfCompile
+
+function anyHalts(compiles SelfCompiles) returns bool
+	for compile in compiles 'compiles'
+		if compile.halts then return true
+	end 'compiles'
+	return false
+end 'anyHalts'
+
+// pastBand is whether a self-compile is slower than the control's by more than the halt band.
+function pastBand(millis FullRangeFloat, control FullRangeFloat) returns bool
+	return millis / control - 1.0 > selfCompileHaltFraction
+end 'pastBand'
+
+// selfCompileLine is an arm's line under the control's time, which is absent on the control's own line.
+function selfCompileLine(compile SelfCompile, control Option with FullRangeFloat) returns String
+	let line = "  {harness.padRight(compile.label, width: selfLabelWidth)} {harness.padLeft(harness.millisText(compile.millis), width: selfTimeWidth)} ms   {harness.grouped(compile.bytes)} B"
+	if not control.isSome() then return "{line}   (control)"
+	let slowdown = (compile.millis / control.clone().unwrap() - 1.0) * percentOfWhole
+	let signed = "{slowdown:.1}" if slowdown < 0.0 else "+{slowdown:.1}"
+	var verdict = ""
+	if compile.halts then verdict = "   HALT: {signed}% over the control's self-compile (band {selfCompileHaltFraction * percentOfWhole:.0}%)"
+	return "{line}   {signed}%{verdict}"
+end 'selfCompileLine'
+
+// timeSelfCompile times the arm's compiler compiling the tree's compiler into a stem of the arm's own.
+function timeSelfCompile(checkout harness.Checkout, arm harness.MaxonArm) returns SelfCompile throws harness.Failure
+	let directory = arm.directory.join(selfCompileDirectory)
+	try Directory.createAll(directory) otherwise throw harness.Failure.build("cannot create {directory.path}")
+	let output = directory.join(selfCompileStem)
+	let exe = directory.join("{selfCompileStem}{executableSuffix()}")
+	// A build that finds its output up to date compiles nothing, and the timing would measure that.
+	for leftover in [exe.clone(), FilePath.init("{exe.path}{debugSidecarSuffix}")] 'leftovers'
+		if File.exists(leftover) then try File.delete(leftover) otherwise throw harness.Failure.build("cannot delete {leftover.path}")
+	end 'leftovers'
+	var building = checkout.command(arm.compiler, arguments: ["build", selfCompileSource, "--output={output.path}"])
+	building.directory = checkout.root.path.clone()
+	let done = try harness.ranForBuild(building)
+	if not done.succeeded() or not File.exists(exe) then throw harness.Failure.build("self-compile with {arm.label} failed {done.transcript()}")
+	let info = try File.info(exe) otherwise throw harness.Failure.build("cannot read {exe.path}")
+	return SelfCompile.make(arm.label, millis: harness.millisOf(done.wallNanos), bytes: info.size as Count, halts: false)
+end 'timeSelfCompile'
+
+// selfCompileArms times each arm's self-compile and prints it, the first arm being the control.
+function selfCompileArms(checkout harness.Checkout, arms harness.MaxonArms) returns SelfCompiles throws harness.Failure
+	print("\n  self-compile ({selfCompileSource}) per arm, control first:\n")
+	var compiles = SelfCompiles.create(0)
+	var control = Option.none as Option with FullRangeFloat
+	for arm in arms 'arms'
+		var compile = try timeSelfCompile(checkout, arm: arm)
+		if control.isSome() then compile.halts = pastBand(compile.millis, control: control.clone().unwrap())
+		print("{selfCompileLine(compile, control: control)}\n")
+		if not control.isSome() then control = Option.some(compile.millis)
+		compiles.push(compile)
+	end 'arms'
+	return compiles
+end 'selfCompileArms'
+
+function verdictLine(label String, times harness.Summary, reference harness.Summary) returns String
+	return "VERDICT n={headlinePancakes} [{label}]: Maxon median {harness.millisText(times.median)} ms vs C median {harness.millisText(reference.median)} ms - ratio {harness.ratioText(times.median, under: reference.median)}"
+end 'verdictLine'
+
+function printVerdicts(arms harness.MaxonArms, summaries Summaries, reference Option with harness.Summary)
+	if not reference.isSome() then return
+	let c = reference.clone().unwrap()
+	for (i, arm) in arms.enumerated() 'arms'
+		let times = try summaries.get(i).clone() otherwise panic("printVerdicts: an arm with no times")
+		print("\n{verdictLine(arm.label, times: times, reference: c)}\n")
+	end 'arms'
+end 'printVerdicts'
+
+function fannkuchLogDescription() returns harness.LogDescription
+	let intro = "Wall time of `examples/fannkuch-redux.maxon` against the C gcc #5 reference\n(`bench/fannkuch/fannkuchredux.gcc-5.c`, built single-threaded with clang), both run on this\nmachine by `tools/benchrun fannkuch`. **Read the tables downwards**: each row is one measurement,\ndated, and the ratio column is the number the loop drives at 1.0."
+	let bullets = ["**Only rows from one host compare.** `-march=native` makes the C figure machine-specific. Each row names its host: the OS, the machine and the CPU model.", "`docs/optimization-log.md` is the compile-time axis and is never touched by this tool."]
+	var notes = StringArray.create(0)
+	notes.push("C reference: clang, single-threaded.")
+	notes.push("")
+	notes.push("`C min/med ms` and `Maxon min/med ms` give the minimum and median of `runs` interleaved runs after warm-up.")
+	notes.push("`ratio` divides the Maxon median by the C median. The `ops` column preserves historical instruction counts.")
+	notes.push("The harness writes `-` in that column. `arm` names the compiler (`slot`, `ref@<sha>`, or a `--label`).")
+	notes.push("`tree` records whether the harness's checkout was clean.")
+	let columns = ["date", "head", "tree", "host", "n", "runs", "C min/med ms", "Maxon min/med ms", "ratio (med)", "exe bytes", "ops", "arm", "note"]
+	return harness.LogDescription.make("fannkuch-redux benchmark log", intro: intro, bullets: bullets, notes: notes.joined(separator: "\n"), columns: columns)
+end 'fannkuchLogDescription'
+
+function lowestAndMedian(times harness.Summary) returns String
+	return "{harness.millisText(times.lowest)} / {harness.millisText(times.median)}"
+end 'lowestAndMedian'
+
+// fannkuchRow is one arm's row of the log. The C cells are dashes in a run that left the C program out.
+function fannkuchRow(context harness.SessionContext, run FannkuchRun, label String, exeBytes Count, times harness.Summary, reference Option with harness.Summary, compiles SelfCompiles) returns StringArray
+	var cCell = harness.noCell.clone()
+	var ratio = harness.noCell.clone()
+	if reference.isSome() 'compared'
+		let c = reference.clone().unwrap()
+		cCell = lowestAndMedian(c)
+		ratio = harness.ratioText(times.median, under: c.median)
+	end 'compared'
+	var note = harness.noteCell(run.note)
+	for compile in compiles 'compiles'
+		if compile.label == label then note = "{note}; self-compile {harness.millisText(compile.millis)} ms"
+	end 'compiles'
+	var row = harness.rowPrefix(context, runs: run.options.runs)
+	// The size stands before the runs, which end the cells that every log starts with.
+	row.insert(try row.count() - 1 otherwise panic("fannkuchRow: a row has a last cell"), value: "{run.size}")
+	row.append([cCell, lowestAndMedian(times), ratio, harness.grouped(exeBytes), harness.noCell.clone(), label.clone(), note])
+	return row
+end 'fannkuchRow'
+
+function recordRows(checkout harness.Checkout, context harness.SessionContext, run FannkuchRun, arms harness.MaxonArms, summaries Summaries, reference Option with harness.Summary, compiles SelfCompiles) throws harness.Failure
+	var rows = harness.LogRows.create(0)
+	for (i, arm) in arms.enumerated() 'arms'
+		let times = try summaries.get(i).clone() otherwise panic("recordRows: an arm with no times")
+		rows.push(fannkuchRow(context, run: run, label: arm.label, exeBytes: arm.exeBytes, times: times, reference: reference.clone(), compiles: compiles))
+	end 'arms'
+	try harness.recordInLog(checkout, log: fannkuchLog, header: fannkuchLogDescription().header(), rows: rows)
+end 'recordRows'
+
+function writeFannkuchRecord(outDir FilePath, context harness.SessionContext, run FannkuchRun, programs SizedPrograms, times ProgramTimes, arms harness.MaxonArms, clang Option with Reference, compiles SelfCompiles, profiles StringArray) throws harness.Failure
+	var doc = JsonDoc.create()
+	var record = runRecord(doc, context: context, size: run.size, runs: run.options.runs, programs: programs, times: times, arms: arms)
+	let version = match clang 'c'
+		some(c) gives jsonString(doc, text: c.version)
+		none gives doc.add(JsonNode.nullNode())
+	end 'c'
+	record.add("clang", value: version)
+	record.add("clang_flags", value: jsonStrings(doc, texts: clangFlags))
+	var profiled = JsonMembers.create()
+	for (i, path) in profiles.enumerated() 'profiles'
+		let arm = try arms.get(i).clone() otherwise panic("writeFannkuchRecord: a profile with no arm")
+		profiled.add(arm.label, value: jsonString(doc, text: path))
+	end 'profiles'
+	record.add("profiles", value: profiled.into(doc))
+	var compiled = JsonMembers.create()
+	for compile in compiles 'compiles'
+		var figures = JsonMembers.create()
+		figures.add("ms", value: jsonNumber(doc, number: compile.millis))
+		figures.add("bytes", value: jsonCount(doc, count: compile.bytes))
+		compiled.add(compile.label, value: figures.into(doc))
+	end 'compiles'
+	record.add("self_compile", value: compiled.into(doc))
+	record.add("halted", value: doc.add(JsonNode.boolNode(anyHalts(compiles))))
+	record.add("note", value: jsonString(doc, text: run.note))
+	try writeLastRun(outDir, text: recordText(doc, members: record))
+end 'writeFannkuchRecord'

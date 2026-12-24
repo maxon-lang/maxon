@@ -1,8 +1,8 @@
 # Concurrency benchmark log
 
-Wall time, CPU time and peak working set of the Maxon programs under `bench/concurrency/` against their
+Wall time, CPU time and peak memory of the Maxon programs under `bench/concurrency/` against their
 Go twins (`bench/concurrency/<workload>/main.go`), both built and run on this machine by
-`tools/scripts/bench-concurrency.py`. **Read the tables downwards**: each row is one measurement of one
+`tools/benchrun concurrency`. **Read the tables downwards**: each row is one measurement of one
 workload at one processor count, dated, and the ratio columns are the numbers the optimization loop drives
 at 1.0.
 
@@ -19,19 +19,26 @@ at 1.0.
   only.
 - **Only rows from one host compare.** `host` is one of:
   - `windows`: Maxon x64-windows against Go for Windows;
-  - `wsl`: Maxon built `--target=x64-linux`, Go built in WSL, both run inside WSL;
+  - `wsl`: Maxon and Go built for x64 Linux, both run inside WSL;
   - `macos`: arm64-macos natively on the Mac;
-  - `orb`: Maxon built `--target=arm64-linux` on the Mac, run with Go inside an OrbStack arm64 Linux machine;
+  - `orb`: Maxon and Go built for arm64 Linux on the Mac, both run inside an OrbStack arm64 Linux machine;
   - `linux`: a native Linux host.
 
   Rows from two hosts on the same machine still differ in scheduler and allocator.
+- **The three figures.** Wall time is from the start of a program to the end of the harness's run of it, its
+  process start included. CPU time is the user and system time of its process, and peak is the most memory
+  it held resident at once (on Windows its peak working set; on Linux at least what the run's reaper held),
+  both as the library's `ProcessUse` reports them.
+- **Rows of the `macos`, `wsl` and `orb` hosts dated up to 2026-10-22 are not strictly comparable with later
+  ones.** They were measured through `/usr/bin/time`, whose own start and CPU their wall and CPU figures
+  include and which their peak was read from.
 - `docs/optimization-log.md` is the compile-time axis and is never touched by this tool.
 
 Columns: `P` is the processor count, `MAXON_MAX_PROCS=P` against `GOMAXPROCS=P`, and a trailing `*`
 marks a workload whose Go arm was held at `GOMAXPROCS=1` (coroutine-churn: Maxon coroutines share one
 strand); `args` are the sizes passed to both programs; `go wall ms` and `maxon wall ms` are medians of
 `runs` interleaved timed runs after one warm-up each; each `ratio` is Maxon median / Go median for that
-metric (wall, CPU = user + kernel, peak working set); `arm` names the compiler (`slot`, `ref@<sha>`, or a
+metric (wall, CPU = user + system, peak memory); `arm` names the compiler (`slot`, `ref@<sha>`, or a
 `--label`); `tree` is whether the harness's checkout was clean.
 
 | date | head | tree | host | workload | args | P | runs | go wall ms | maxon wall ms | wall ratio | cpu ratio | mem ratio | arm | note |

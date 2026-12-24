@@ -24,7 +24,7 @@ the game's 4-core box.
 clang -O3 -march=native -Wall -Wno-unknown-pragmas -o out/c/fannkuchredux.exe fannkuchredux.gcc-5.c
 ```
 
-with the clang at `C:\Program Files\LLVM\bin` (clang 22 on the host that minted the log). Without
+with the clang that "The harness" names (clang 22 on the Windows host of the log's first rows). Without
 `-fopenmp` the `#pragma omp parallel for` is a comment and the 12 blocks run in sequence on one thread,
 which is the fair opponent for a Maxon program that has no data-parallel primitive short of `spawn`
 services. `-march=native` (Coffee Lake here) makes the C figure host-specific, so log rows compare only
@@ -53,33 +53,52 @@ Two things the Maxon program does NOT do, on purpose:
 
 ## The harness
 
+`benchrun fannkuch` is a verb of `tools/benchrun`, run from the repository's root once the compiler is built
+(`./tools/gate.sh build`, `.\tools\gate.ps1 build`; on Windows the output is `bin\benchrun.exe`):
+
 ```bash
-python tools/scripts/bench-fannkuch.py --n 11 --runs 5 --profile           # measure the slot compiler
-python tools/scripts/bench-fannkuch.py --n 11 --runs 5 --ref <pre-sha> --note "..."   # A/B against a control
-python tools/scripts/bench-fannkuch.py --n 12 --runs 5 --note "..."         # the headline size
+./maxon-bin/.maxon/maxon build tools/benchrun --output=bin/benchrun
+bin/benchrun fannkuch --profile                                     # measure the slot compiler
+bin/benchrun fannkuch --ref=<pre-sha> --note="..."                  # A/B against a control
+bin/benchrun fannkuch --n=12 --note="..."                           # the headline size
 ```
 
 It builds the C reference (cached on source hash + clang version + flags), builds the example with
 each arm's compiler into `out/<arm>/`, runs every binary interleaved after one warm-up, verifies
 stdout and the exit code on every run
-(exit 101 is reported as a LEAK, and no row is written on any failure), and prints min / median / max
-per arm with the ratio against C. With `--profile` it prints the `maxon profile run` hot-function
-table. `--note` appends a row per Maxon arm to
-`docs/fannkuch-benchmark-log.md`. `--ref <sha>` builds a compiler from that commit in a worktree under
-`out/ref-<sha>/tree/` with that worktree's own `tools/scripts/fetch-seed.sh` and
-`tools/scripts/build-from-seed.sh` (seed → `C1` → `C2`, as CI builds it), which is how a control arm is made.
+(the leak exit, `leakExitCode` of `maxon-bin/backend/abi.tsv`, is reported as a LEAK, and no row is written on any failure), and prints min / median / max
+per arm with the ratio against C. The arms and their flags, the output directory and the exit codes are every
+harness's ([docs/benchmarks.md](../../docs/benchmarks.md#the-harnesses)).
+
+| Flag | Meaning |
+|---|---|
+| `--n=<n>` | the size (default 11). 7, 10, 11 and 12 have known answers; for another size the C run is the oracle |
+| `--no-c` | leave out the C reference; refused for a size with no known answer |
+| `--clang=<file>` | the clang that builds it; else `C:\Program Files\LLVM\bin\clang.exe` on Windows, else the `PATH`'s |
+| `--profile` | print the hot functions of `maxon profile run` for each Maxon arm; `--profile-n` (default `--n`) and `--profile-hz` (default 1000) set the run. A run too short for the sampler to attach to is a failed verification |
+| `--self-compile` | time each arm's compiler building `maxon-bin`; an arm more than 5% slower than the first prints `HALT`, and the exit code stays 0 |
+| `--note=<text>` | append a row for each Maxon arm to [docs/fannkuch-benchmark-log.md](../../docs/fannkuch-benchmark-log.md) |
+| `--json` | write `<out-dir>/last-run.json` |
+| `--source=<file>`, `--c-source=<file>` | the two programs |
+| `--out-dir=<dir>` | the output directory (default `bench/fannkuch/out`) |
+
+At `--n=12` it ends with a `VERDICT` line for each Maxon arm. Without a clang it times the Maxon arms against the
+known answer and says last that the C reference was left out; where the C run is the oracle, and with `--note`,
+that is a failed build.
+
+`--ref=<sha>` builds a compiler from that commit in a worktree under
+`out/ref-<sha>/tree/` with that worktree's own `tools/scripts/build-from-seed.sh`
+(seed → `C1` → `C2`, as CI builds it), which is how a control arm is made.
 The worktree is deleted as soon as it is built; `out/ref-<sha>/` keeps the binary and the `stdlib/`,
 `runtime/` and `scriptlib/` directories it finds by walking up from itself, and a later run with the
-same sha reuses it. `--keep-refs N` (default 8) keeps N refs, the run's own among them, and deletes the
+same sha reuses it. `--keep-refs=<n>` (default 8) keeps that many refs, the run's own among them, and deletes the
 least recently used beyond that.
 
 `out/` is gitignored and carries a `.maxonignore`, which the VS Code Test Explorer, the language
-server and `maxon build` skip; `python tools/scripts/bench_common.py bench/fannkuch/out` marks and prunes a
+server and `maxon build` skip; `bin/benchrun tidy bench/fannkuch/out` marks and prunes a
 directory without a run. A run holds an OS lock on `out/` for its whole life; a second run on the same
 `out/` is refused, naming the holder, and takes its own `--out-dir`. `--out-dir` may not be a checkout
 (a directory holding `.git`) or this repository's root or one of its parents.
-
-The `/fannkuch-iterate` skill is the procedure that drives one round.
 
 ## Census before and after the rewrite (same slot compiler, 2026-09-08)
 

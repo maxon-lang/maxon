@@ -7,8 +7,10 @@ itself and against Go's `map`, by `Map` lookup and insert at 1,000,000, 62,500 a
 bench/maparms/
   strings.maxon   rows over `Map with String, Count`, keys "key{i}": lookup, insert, the keys' hash, a clone of each key
   counts.maxon    rows over `Map with Count, Count`, keys i * 2654435761: lookup and insert
-  go/             the Go side: every row of both programs, each insert row also into a map made at its final size, and
-                  each string lookup row also over a map whose keys are copies
+  go/             the Go side: every row of both programs but the clones, each insert row also into a map made at its
+                  final size, and each string lookup row also over a map whose keys are copies
+  extended-members.txt   what the P and K arms add to their copy of `Map`
+  walk-cleared.txt       the member that the W arm adds to its copy
 ```
 
 Both programs are compiled with `bench/common/BenchProgram.maxon` (`bench/common/README.md`), as the gate's step `examples
@@ -16,8 +18,8 @@ and benchmarks` does. Every row is 1,000,000 operations: a table of 62,500 or 1,
 times. An insert row clones each key, since a borrowed element cannot be moved into the map (E3900); Go's map stores the
 caller's string.
 
-`tools/scripts/bench-maparms.py` runs one session: it builds the arms, runs them interleaved with Go and prints ns per
-operation by row and arm. The arms (the script's docstring has the detail):
+`benchrun maparms` (`tools/benchrun/`) runs one session: it builds the arms, runs them interleaved with Go and prints ns
+per operation by row and arm. Each arm is a process of its own. The arms:
 
 | Arm | What it is |
 |---|---|
@@ -38,14 +40,29 @@ match as often as the variant expects. They split the cost of a move between a t
 | `W` | each drained table is walked once more before its drop, clearing every slot: `W` - `S2` bounds the drop's walk from above |
 
 The copies cannot be ordinary programs: `Map` stores its groups in `__GroupMemory`, which only a source file of the library
-may name (E3185). So the script stages a copy of the compiler with copies of `stdlib/` and `runtime/` beside it, derives
-each copy from that `stdlib/`'s `Map.maxon` by text substitution (failing if a generic name is left), writes it there as a
-module of its own and builds the copies' arms with that compiler. The copies therefore always follow `Map`.
+may name (E3185). So the harness stages a copy of the compiler with copies of `stdlib/` and `runtime/` beside it, derives
+each copy from that `stdlib/`'s `Map.maxon` by text substitution (failing if a generic name is left, or where a text it
+replaces does not occur as often as it expects), writes it there as a module of its own and builds the copies' arms with
+that compiler. The copies therefore always follow `Map`. The programs of the arms are derived from `strings.maxon` and
+`counts.maxon` in the same way.
 
-```bash
-python3 tools/scripts/bench-maparms.py [--rounds 5] [--repeats 5] [--tier aes] [--arms G2,S2,...] [--base <rev>] [--out-dir <dir>]
-                                       [--json <file>]
+```sh
+./maxon-bin/.maxon/maxon build tools/benchrun --output=bin/benchrun
+bin/benchrun maparms [--rounds=5] [--repeats=5] [--tier=aes] [--arms=G2,S2,...] [--base=origin/main] [--out-dir=bench/maparms/out]
+                     [--json=<file>] [--root=.]
 ```
 
-`--arms` names the kinds to build and run (every one by default); Go always runs. Every Maxon arm is built with `--hash-env`,
-so that `--tier` reaches it through `MAXON_HASH_TIER`.
+Run it from the repository's root once the compiler is built (`./tools/gate.sh build`, `.\tools\gate.ps1 build`; on
+Windows the output is `bin\benchrun.exe`). `--arms` names the kinds to build and run (every one by default), and Go runs
+with any of them; without Go the Maxon arms run and the run says last that Go's was left out. Each process takes the best
+of `--repeats` repeats of each row, and the session the best of `--rounds` processes of each arm, interleaved. Every Maxon
+arm is built with `--hash-env`, so that `--tier` (`aes` or `software`) reaches it through `MAXON_HASH_TIER`. `--json` writes
+the ns per operation by arm and row.
+
+No figure is reported of a session that does not verify. Every run of every arm prints one clock line and every row that any
+arm printed, but those it has none of: a Maxon arm has its own program's rows and none of Go's `-presized` and `-copies`
+rows, and Go has no `-clone` row. A row is 1,000,000 operations, its time at least 1000 ticks of its run's clock, and its
+digest the same in every arm, a `-presized` or `-copies` row answering as the row it varies.
+
+The output directory is marked with a `.maxonignore` and held by one run at a time
+([The output directory](../../docs/benchmarks.md#the-output-directory)).

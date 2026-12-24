@@ -1,0 +1,116 @@
+// A bench that compares a self-timed program built by each Maxon arm with its Go counterpart.
+
+export let commonMaxonSource = "bench/common/BenchProgram.maxon"
+
+export let commonGoDirectory = "bench/common/go"
+
+// BenchSpec is what such a bench is made of.
+export type BenchSpec
+	export var name as String
+	// goDirectory and maxonSource are relative to the repository's root.
+	export var goDirectory as String
+	export var maxonSource as String
+	export var maxonStem as String
+	export var unit as PerOpUnit
+	// raiseIterationsIn ends the sentence that refuses a row too short for its clock.
+	export var raiseIterationsIn as String
+
+	export static function make(name String, goDirectory String, maxonSource String, maxonStem String, consumes unit PerOpUnit, raiseIterationsIn String) returns Self
+		return Self{name: name.clone(), goDirectory: goDirectory.clone(), maxonSource: maxonSource.clone(), maxonStem: maxonStem.clone(), unit: unit, raiseIterationsIn: raiseIterationsIn.clone()}
+	end 'make'
+end 'BenchSpec'
+
+// BenchBuild is what one run of a bench builds: its arms, and the Go program where there is a Go to build it.
+export type BenchBuild
+	export var plan as Plan
+	// outDir is the output directory, and base the one below it that this build's programs go to.
+	export var outDir as FilePath
+	export var base as FilePath
+	export var go as Option with String
+	export var variants as GoVariants
+	export var goTargetEnv as EnvMap
+	export var goExeSuffix as String
+	export var maxonArgs as StringArray
+	export var maxonExeSuffix as String
+	export var targetLabel as String
+
+	export static function create(consumes plan Plan, outDir FilePath, consumes go Option with String) returns Self
+		return Self{plan: plan, outDir: outDir.clone(), base: outDir.clone(), go: go, variants: GoVariants.create(0), goTargetEnv: EnvMap.create(), goExeSuffix: executableSuffix(), maxonArgs: StringArray.create(0), maxonExeSuffix: executableSuffix(), targetLabel: ""}
+	end 'create'
+end 'BenchBuild'
+
+export type BuiltBench
+	// go is the Go program in each variant, absent where there is no Go.
+	export var go as Option with GoBuild
+	export var arms as MaxonArms
+
+	static function make(consumes go Option with GoBuild, consumes arms MaxonArms) returns Self
+		return Self{go: go, arms: arms}
+	end 'make'
+end 'BuiltBench'
+
+// buildBench builds the Go program once for each variant and every Maxon arm with the source that the benches share.
+export function buildBench(checkout Checkout, spec BenchSpec, build BenchBuild) returns BuiltBench throws Failure
+	var goBuilt = Option.none as Option with GoBuild
+	if build.go.isSome() 'toolchain'
+		var program = GoSpec.create(checkout.root.joinPath(FilePath.init(spec.goDirectory)), outDir: build.base.join(goOutDirName))
+		program.dependencies.push(checkout.root.joinPath(FilePath.init(commonGoDirectory)))
+		program.targetEnv = build.goTargetEnv.clone()
+		program.exeSuffix = build.goExeSuffix.clone()
+		program.variants = build.variants.clone()
+		program.targetLabel = build.targetLabel.clone()
+		goBuilt = Option.some(try buildGoVariants(checkout, go: build.go.clone().unwrap(), spec: program))
+	end 'toolchain'
+	var programs = ProgramSources.create(0)
+	programs.push(ProgramSource.make(spec.maxonStem, path: checkout.root.joinPath(FilePath.init(spec.maxonSource))))
+	var arm = ArmBuild.create(programs, armsDir: build.base)
+	arm.companions.push(checkout.root.joinPath(FilePath.init(commonMaxonSource)))
+	arm.buildArgs = build.maxonArgs.clone()
+	arm.exeSuffix = build.maxonExeSuffix.clone()
+	var arms = MaxonArms.create(0)
+	for planned in build.plan 'arms'
+		arms.push(try buildArm(checkout, planned: planned, outDir: build.outDir, build: arm))
+	end 'arms'
+	return BuiltBench.make(goBuilt, arms: arms)
+end 'buildBench'
+
+// runContext is the context of a run's rows: the host names the Go release that the run built with.
+export function runContext(checkout Checkout, host String, built BuiltBench) returns SessionContext throws Failure
+	var described = host.clone()
+	match built.go 'toolchain'
+		some(go) then described = "{described}, {goRelease(go.version)}"
+		none then break
+	end 'toolchain'
+	return try SessionContext.of(checkout, host: described)
+end 'runContext'
+
+// armLines are a line for each arm, saying which compiler it ran, and one saying whether they compiled the same program.
+export function armLines(arms MaxonArms, stem String) returns String
+	var lines = StringArray.create(0)
+	var digests = SourceDigestsArray.create(0)
+	for arm in arms 'arms'
+		lines.push("  {arm.label}: {arm.identity.description()}  exe {grouped(arm.exeBytes)} B")
+		var held = SourceDigests.create()
+		held.add(stem, digest: arm.sourceDigest)
+		digests.push(held)
+	end 'arms'
+	lines.push("  program: {describeSources(digests)}")
+	return "{lines.joined(separator: "\n")}\n"
+end 'armLines'
+
+export function runHeader(spec BenchSpec, context SessionContext, options ArmOptions, built BuiltBench, details StringArray) returns String
+	var header = sessionHeader(spec.name, context: context, details: details, options: options)
+	match built.go 'toolchain'
+		some(go) then header = "{header}  {go.version}\n"
+		none then break
+	end 'toolchain'
+	return "{header}{armLines(built.arms, stem: spec.maxonStem)}"
+end 'runHeader'
+
+// runAndReport interleaves the runnables, verifies them, and prints their clocks' resolutions and the tables.
+export function runAndReport(checkout Checkout, spec BenchSpec, options ArmOptions, runnables Runnables, tableArms StringArray, ratios RatioTables) returns Collected throws Failure
+	let collected = try collect(checkout, runnables: runnables, runs: options.runs, warmup: options.warmup, raiseIn: spec.raiseIterationsIn)
+	print("  clock resolution: {describeResolutions(collected)}\n")
+	print(throughputTables(collected, arms: tableArms, unit: spec.unit, tables: ratios))
+	return collected
+end 'runAndReport'

@@ -1,0 +1,136 @@
+// A Maxon arm's programs, built in a directory of the arm's own.
+
+// Every Maxon arm is built with the leak check, so that a run that ends with something still live exits with the compiler's
+// leak exit code.
+let leakCheckFlag = "--count-allocations"
+
+// A program reads MAXON_HASH_SEED and MAXON_HASH_TIER only when it is built with this flag.
+export let hashEnvFlag = "--hash-env"
+
+let stagedSuffix = ".src"
+
+// compileInArm builds `source` as `<stem>.maxon` with each companion under its own name, in a directory of their own since a
+// program is built from one path, into `<armDir>/<stem>`.
+export function compileInArm(checkout Checkout, compiler String, label String, armDir FilePath, source FilePath, stem String, buildArgs StringArray, exeSuffix String, companions Paths) returns FilePath throws Failure
+	let staged = armDir.join("{stem}{stagedSuffix}")
+	removeTree(staged)
+	try makeDirectories(staged)
+	try copyFile(source, to: staged.join("{stem}{sourceSuffix}"))
+	for companion in companions 'companions'
+		try copyFile(companion, to: staged.join(companion.filename()))
+	end 'companions'
+	let output = armDir.join(stem)
+	var words = ["build", leakCheckFlag, staged.path.clone(), "--output={output.path}"]
+	words.append(buildArgs.clone())
+	var building = checkout.command(compiler, arguments: words)
+	building.directory = armDir.path.clone()
+	let built = try ranForBuild(building)
+	let exe = armDir.join("{stem}{exeSuffix}")
+	if not built.succeeded() or not File.exists(exe) then throw Failure.build("{compiler} build failed for {stem} in arm {label} {built.transcript()}")
+	return exe
+end 'compileInArm'
+
+let sourceSuffix = ".maxon"
+
+// ProgramSource is a program of a bench: the name it is built under and its file.
+export type ProgramSource
+	export var stem as String
+	export var path as FilePath
+
+	export static function make(stem String, path FilePath) returns Self
+		return Self{stem: stem.clone(), path: path.clone()}
+	end 'make'
+end 'ProgramSource'
+
+export typealias ProgramSources = Array with ProgramSource
+
+// ArmPrograms is one arm with every program it built.
+export type ArmPrograms
+	export var label as String
+	export var directory as FilePath
+	export var compiler as String
+	export var identity as ArmIdentity
+	// sources and executables are in the order of the programs that were asked for; companions are beside every one.
+	export var sources as Paths
+	export var companions as Paths
+	export var executables as Paths
+
+	static function make(label String, directory FilePath, compiler String, consumes identity ArmIdentity, consumes sources Paths, consumes companions Paths, consumes executables Paths) returns Self
+		return Self{label: label.clone(), directory: directory.clone(), compiler: compiler.clone(), identity: identity, sources: sources, companions: companions, executables: executables}
+	end 'make'
+end 'ArmPrograms'
+
+// ArmBuild says what every arm of a bench compiles and where.
+export type ArmBuild
+	export var programs as ProgramSources
+	export var companions as Paths
+	export var buildArgs as StringArray
+	export var exeSuffix as String
+	// armsDir holds a directory for each arm.
+	export var armsDir as FilePath
+
+	export static function create(consumes programs ProgramSources, armsDir FilePath) returns Self
+		return Self{programs: programs, companions: Paths.create(0), buildArgs: StringArray.create(0), exeSuffix: executableSuffix(), armsDir: armsDir.clone()}
+	end 'create'
+end 'ArmBuild'
+
+export function buildArmPrograms(checkout Checkout, planned PlannedArm, outDir FilePath, build ArmBuild) returns ArmPrograms throws Failure
+	let compiler = try armCompiler(checkout, planned: planned, outDir: outDir)
+	var sources = Paths.create(0)
+	for program in build.programs 'programs'
+		sources.push(try armSource(checkout, planned: planned, outDir: outDir, source: program.path))
+	end 'programs'
+	let companions = try armCompanions(checkout, planned: planned, outDir: outDir, companions: build.companions)
+	let armDir = build.armsDir.join(planned.label)
+	var executables = Paths.create(0)
+	for (i, program) in build.programs.enumerated() 'built'
+		let source = try sources.get(i).clone() otherwise panic("buildArmPrograms: a program with no source")
+		executables.push(try compileInArm(checkout, compiler: compiler, label: planned.label, armDir: armDir, source: source, stem: program.stem, buildArgs: build.buildArgs, exeSuffix: build.exeSuffix, companions: companions))
+	end 'built'
+	let identity = try armIdentity(checkout, planned: planned, compiler: compiler)
+	return ArmPrograms.make(planned.label, directory: armDir, compiler: compiler, identity: identity, sources: sources, companions: companions, executables: executables)
+end 'buildArmPrograms'
+
+// MaxonArm is one arm of a bench of one program.
+export type MaxonArm
+	export var label as String
+	export var directory as FilePath
+	export var exe as String
+	export var exeBytes as Count
+	export var compiler as String
+	export var identity as ArmIdentity
+	// source is the program the arm compiled, and sourceDigest covers it and every companion.
+	export var source as String
+	export var sourceDigest as String
+
+	static function make(built ArmPrograms, exe String, exeBytes Count, source String, sourceDigest String) returns Self
+		return Self{label: built.label.clone(), directory: built.directory.clone(), exe: exe.clone(), exeBytes: exeBytes, compiler: built.compiler.clone(), identity: built.identity.clone(), source: source.clone(), sourceDigest: sourceDigest.clone()}
+	end 'make'
+end 'MaxonArm'
+
+export typealias MaxonArms = Array with MaxonArm
+
+export function buildArm(checkout Checkout, planned PlannedArm, outDir FilePath, build ArmBuild) returns MaxonArm throws Failure
+	let built = try buildArmPrograms(checkout, planned: planned, outDir: outDir, build: build)
+	let exe = try built.executables.get(0) otherwise panic("buildArm: a build of no program")
+	let program = try built.sources.get(0) otherwise panic("buildArm: a build of no program")
+	let info = try File.info(exe) otherwise throw Failure.build("cannot read {exe.path}")
+	var digests = StringArray.create(0)
+	digests.push(try digestOf(program))
+	for companion in built.companions 'companions'
+		digests.push(try digestOf(companion))
+	end 'companions'
+	var digest = digests.get(0).clone()
+	if digests.count() > 1 then digest = textDigest(digests.joined())
+	return MaxonArm.make(built, exe: exe.path, exeBytes: info.size as Count, source: program.path, sourceDigest: digest)
+end 'buildArm'
+
+function textDigest(text String) returns String
+	return Hex.encode(sha256(text.toByteArray()))
+end 'textDigest'
+
+// digestOf is the SHA-256 of a file, in hex.
+export function digestOf(path FilePath) returns String throws Failure
+	let bytes = try File.readBinary(path) otherwise throw Failure.build("cannot read {path.path}")
+	return Hex.encode(sha256(bytes))
+end 'digestOf'

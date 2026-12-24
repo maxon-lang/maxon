@@ -1,0 +1,297 @@
+// What the harnesses' verbs build on, used as they use it.
+
+// harnessRoot is a directory of a test's own, which the test removes.
+function harnessRoot(label String) returns FilePath throws Failure
+	let made = try Directory.createTemporary("{label}-*") otherwise throw fail("no scratch directory")
+	return try made.resolvedPhysically() otherwise made.clone()
+end 'harnessRoot'
+
+function harnessWrite(path FilePath, text String) throws Failure
+	try makeDirectories(try path.parent() otherwise throw fail("{path.path} has no directory"))
+	try writeText(path, text: text)
+end 'harnessWrite'
+
+function testCompiler() returns String
+	let compiler = try TestCompiler.path() otherwise panic("no compiler under test")
+	return compiler.path.clone()
+end 'testCompiler'
+
+// requireRefusal requires the refusal to end a harness with `exit` and to say `part`.
+function requireRefusal(reason harness.Failure, exit ExitCode, part String)
+	if reason.exitCode() != exit or not reason.report().contains(part) then panic("refused as {reason.report()}, not {part:q} with exit {exit}")
+end 'requireRefusal'
+
+// checkedOut is this repository, as the tests find it: two directories above benchrun's own.
+function checkedOut() returns harness.Checkout
+	return harness.Checkout.at(Directory.currentPath().joinPath(FilePath.init("../..")).normalize())
+end 'checkedOut'
+
+test 'a harness s figures are grouped, padded and in whole milliseconds, with a median, an extent and ratios'
+	if harness.grouped(1234567) != "1,234,567" or harness.grouped(100) != "100" or harness.grouped(0) != "0" then panic("grouped {harness.grouped(1234567)}")
+	if harness.padLeft("a", width: 3) != "  a" or harness.padRight("a", width: 3) != "a  " or harness.padLeft("abcd", width: 3) != "abcd" then panic("padded wrongly")
+	if harness.millisOf(2500000) != 2.5 or harness.millisText(1234.6) != "1,235" then panic("milliseconds misread")
+	let times = [30.0, 10.0, 20.0, 40.0] as harness.Samples
+	if harness.median(times) != 25.0 or harness.lowerMedian(times) != 20.0 then panic("the middles are wrong")
+	let summary = harness.summarize(times)
+	if summary.lowest != 10.0 or summary.highest != 40.0 or summary.spreadPercent != 120.0 then panic("the extent is {summary.lowest}..{summary.highest}, {summary.spreadPercent}")
+	var rows = harness.TimingRows.create(0)
+	rows.push(harness.TimingRow.make("c", times: summary, control: Option.none))
+	rows.push(harness.TimingRow.make("slot", times: harness.summarize([50.0]), control: Option.some(summary.clone())))
+	let table = harness.timingTable(rows)
+	for part in ["ratio(med)", "c                        10         25         40           -           -  yes", "slot                     50         50         50        2.00        5.00  yes"] 'lines'
+		if not table.contains(part) then panic("{part:q} is not in {table:q}")
+	end 'lines'
+end 'a harness s figures are grouped, padded and in whole milliseconds, with a median, an extent and ratios'
+
+test 'a harness s turns run every warmup first and then each arm once a round, every other one reversed'
+	var order = StringArray.create(0)
+	let turns = harness.interleaved(2, warmup: 1, runs: 2)
+	for turn in turns 'turns'
+		order.push("{turn.at}{"" if turn.timed else "w"}")
+	end 'turns'
+	if order.joined(separator: " ") != "0w 1w 0 1 1 0" then panic("the order is {order.joined(separator: " ")}")
+	var first = harness.Turns.create(0)
+	let turn = try turns.get(0).clone() otherwise panic("no turn")
+	first.push(turn.clone())
+	if turn.timed or first.count() != 1 then panic("a warmup is timed")
+end 'a harness s turns run every warmup first and then each arm once a round, every other one reversed'
+
+// armRepository is a directory that holds a program of two sources which prints a row, and the compiler's table that the
+// harness reads.
+function armRepository(dir FilePath) returns harness.Checkout throws Failure
+	let abi = try readText(checkedOut().root.joinPath(FilePath.init("maxon-bin/backend/abi.tsv")))
+	try harnessWrite(dir.joinPath(FilePath.init("maxon-bin/backend/abi.tsv")), text: abi)
+	// Given arguments, it also stands for a profiler of itself.
+	try harnessWrite(dir.joinPath(FilePath.init("bench/program.maxon")), text: "function main() returns ExitCode\n\tprint(\"clock 1\\n\")\n\tprint(\"row 8 100 5 400000 \{digest()\}\\n\")\n\tif CommandLine.args().count() > 1 then print(\"=== hot functions (self time) ===\\nmain\\n=== call tree ===\\n\")\n\treturn 0\nend 'main'\n")
+	try harnessWrite(dir.joinPath(FilePath.init("bench/shared.maxon")), text: "function digest() returns String\n\treturn \"7\"\nend 'digest'\n")
+	return harness.Checkout.at(dir)
+end 'armRepository'
+
+function checkArm(dir FilePath) throws Failure
+	let checkout = try armRepository(dir)
+	var options = harness.ArmOptions.create(0)
+	options.noSlot = true
+	options.compilers = [testCompiler()]
+	let plan = try harness.planArms(checkout, options: options, reserved: ["go"]) otherwise panic("no plan")
+	let planned = try plan.get(0).clone() otherwise panic("no arm")
+	var programs = harness.ProgramSources.create(0)
+	programs.push(harness.ProgramSource.make("program", path: checkout.root.joinPath(FilePath.init("bench/program.maxon"))))
+	var build = harness.ArmBuild.create(programs, armsDir: dir.join("out"))
+	build.companions.push(checkout.root.joinPath(FilePath.init("bench/shared.maxon")))
+	let arm = try harness.buildArm(checkout, planned: planned, outDir: dir.join("out"), build: build) otherwise (reason) 'unbuilt'
+		panic("{reason.report()}")
+	end 'unbuilt'
+	let source = try harness.digestOf(checkout.root.joinPath(FilePath.init("bench/program.maxon"))) otherwise panic("no digest")
+	if arm.label != "compiler1" or arm.sourceDigest == source or arm.exeBytes == 0 then panic("the arm is {arm.label}, {arm.exeBytes} B")
+	var arms = harness.MaxonArms.create(0)
+	arms.push(arm.clone())
+	let lines = harness.armLines(arms, stem: "program")
+	if not lines.contains("  compiler1: ") or not lines.contains("no checkout") or not lines.contains("every arm compiles the same program") then panic("the lines are {lines:q}")
+	var command = checkout.command(arm.exe, arguments: StringArray.create(0))
+	command.deadlineMs = harness.runDeadlineMs
+	let run = try harness.ranForVerification(command, name: arm.label) otherwise (reason) 'unrun'
+		panic("{reason.report()}")
+	end 'unrun'
+	let leak = try checkout.leakExitCode() otherwise panic("no leak exit code")
+	try harness.verifyExit(arm.label, at: "a run", run: run, leak: Option.some(leak)) otherwise (reason) 'unverified'
+		panic("{reason.report()}")
+	end 'unverified'
+	try harness.verifyOutput(arm.label, at: "a run", run: run, expected: "clock 1\nrow 8 100 5 400000 7\n") otherwise (reason) 'other'
+		panic("{reason.report()}")
+	end 'other'
+	try harness.verifyOutput(arm.label, at: "a run", run: run, expected: "nothing\n") otherwise (reason) 'refused'
+		if reason.exitCode() != harness.exitVerification then panic("{reason.report()}")
+		try checkRunAndProfile(checkout, arm: arm)
+		return
+	end 'refused'
+	panic("output that differs was taken")
+end 'checkArm'
+
+function checkRunAndProfile(checkout harness.Checkout, arm harness.MaxonArm) throws Failure
+	let leak = try checkout.leakExitCode() otherwise panic("no leak exit code")
+	let runnable = harness.Runnable.make(arm.label, kind: harness.ArmKind.maxon, command: checkout.command(arm.exe, arguments: StringArray.create(0)))
+	let output = try harness.runOnce(runnable, leak: leak) otherwise (reason) 'unrun'
+		panic("{reason.report()}")
+	end 'unrun'
+	var rows = harness.Rows.create(0)
+	rows.append(output.rows.clone())
+	var outputs = harness.ArmOutputs.create(0)
+	outputs.push(output.clone())
+	var clocks = harness.Counts.create(0)
+	clocks.append(output.clocks.clone())
+	let row = try rows.get(0).clone() otherwise panic("no row")
+	if outputs.count() != 1 or clocks.count() != 1 or row.digest != "7" or harness.resolvableTicks < 1 then panic("the run read {row.digest}")
+	// The program stands for its own compiler, so that the profile is taken without a sampler.
+	var profiled = arm.clone()
+	profiled.compiler = arm.exe.clone()
+	let profile = try harness.profileArm(checkout, arm: profiled, arguments: StringArray.create(0), ratePerSecond: 1000, reportName: "profile.txt") otherwise (reason) 'unprofiled'
+		panic("{reason.report()}")
+	end 'unprofiled'
+	let hottest = harness.hotFunctionsSection(profile.report).joined(separator: "|")
+	if profile.path.filename() != "profile.txt" or not File.exists(profile.path) or hottest != "=== hot functions (self time) ===|main" then panic("the profile is {profile.path.path}: {hottest}")
+end 'checkRunAndProfile'
+
+test 'an arm is built with its companions, run, verified and profiled'
+	let dir = try harnessRoot("arm")
+	try checkArm(dir)
+	removeTree(dir)
+end 'an arm is built with its companions, run, verified and profiled'
+
+// otherProgram writes a second program into the directory and gives its file.
+function otherProgram(dir FilePath) returns FilePath throws Failure
+	let path = dir.join("bench").join("other.maxon")
+	try harnessWrite(path, text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n")
+	return path
+end 'otherProgram'
+
+test 'the arms of several programs are built into a directory of their own, and their programs are compared'
+	let dir = try harnessRoot("programs")
+	let checkout = harness.Checkout.at(dir)
+	let planned = harness.PlannedArm.make("own", origin: harness.ArmOrigin.compiler(testCompiler()))
+	var programs = harness.ProgramSources.create(0)
+	programs.push(harness.ProgramSource.make("other", path: try otherProgram(dir)))
+	let build = harness.ArmBuild.create(programs, armsDir: dir.join("out"))
+	let built = try harness.buildArmPrograms(checkout, planned: planned, outDir: dir.join("out"), build: build) otherwise (reason) 'unbuilt'
+		panic("{reason.report()}")
+	end 'unbuilt'
+	let exe = try built.executables.get(0).clone() otherwise panic("no executable")
+	if built.identity.compiler != testCompiler() or not File.exists(exe) or built.directory.path != dir.join("out").join("own").path then panic("built {exe.path}")
+	var one = harness.SourceDigests.create()
+	one.add("other", digest: "a")
+	var two = harness.SourceDigests.create()
+	two.add("other", digest: "b")
+	var both = harness.SourceDigestsArray.create(0)
+	both.push(one.clone())
+	both.push(two.clone())
+	if harness.describeSources(both) != "the arms compile DIFFERENT programs, each from its own checkout, for: other" then panic("{harness.describeSources(both)}")
+	removeTree(dir)
+end 'the arms of several programs are built into a directory of their own, and their programs are compared'
+
+test 'a program is staged under the name it is built as, in the arm s own directory'
+	let dir = try harnessRoot("staged")
+	let checkout = harness.Checkout.at(dir)
+	let source = try otherProgram(dir)
+	let staged = try harness.compileInArm(checkout, compiler: testCompiler(), label: "own", armDir: dir.join("own"), source: source, stem: "again", buildArgs: [harness.hashEnvFlag], exeSuffix: executableSuffix(), companions: harness.Paths.create(0)) otherwise (reason) 'unstaged'
+		panic("{reason.report()}")
+	end 'unstaged'
+	if staged.filename() != "again{executableSuffix()}" or not File.exists(dir.joinPath(FilePath.init("own/again.src/again.maxon"))) then panic("built {staged.path}")
+	removeTree(dir)
+end 'a program is staged under the name it is built as, in the arm s own directory'
+
+test 'the slot compiler is the gate s, and a session is headed by its bench, checkout, runs and host'
+	let checkout = checkedOut()
+	if not harness.slotCompiler(checkout).endsWith(defaultCompiler().replace("/", with: FilePath.separator())) then panic("the slot is {harness.slotCompiler(checkout)}")
+	let context = try harness.SessionContext.of(checkout, host: "a host") otherwise panic("no context")
+	let header = harness.sessionHeader("bench-x", context: context, details: ["n=3"], options: harness.ArmOptions.create(1))
+	if not header.startsWith("bench-x  {context.today}  head {context.tree.marked()}  n=3  runs=5  warmup=1\n  host: a host\n") then panic("the header is {header:q}")
+	let pairs = harness.ratioTablesPerMaxonArm(["slot"], peerArms: ["go"])
+	let table = try pairs.get(0).clone() otherwise panic("no table")
+	if pairs.count() != 1 or table.title != "ratios, slot time / Go time" then panic("the table is {table.title}")
+	let section = harness.hotFunctionsSection("=== summary\nx\n=== hot functions (self time) ===\na\nb\n=== call tree ===\nc\n")
+	if section.joined(separator: "|") != "=== hot functions (self time) ===|a|b" then panic("the section is {section.joined(separator: "|")}")
+end 'the slot compiler is the gate s, and a session is headed by its bench, checkout, runs and host'
+
+test 'a tree and a program are copied whole, and a temporary directory is made under the scripts name'
+	let dir = try harnessRoot("copied")
+	try harnessWrite(dir.joinPath(FilePath.init("from/sub/file.txt")), text: "kept")
+	try harness.copyTree(dir.join("from"), to: dir.join("to")) otherwise panic("not copied")
+	try harness.copyProgram(dir.joinPath(FilePath.init("from/sub/file.txt")), to: dir.join("program")) otherwise panic("no program copied")
+	let tree = try readText(dir.joinPath(FilePath.init("to/sub/file.txt")))
+	let program = try readText(dir.join("program"))
+	let made = try harness.temporaryDirectory(checkedOut(), label: "harness-test") otherwise panic("no temporary directory")
+	let named = made.filename().startsWith("maxon-script-harness-test-") and Directory.exists(made)
+	removeTree(made)
+	removeTree(dir)
+	if tree != "kept" or program != "kept" then panic("the copies are {tree:q} and {program:q}")
+	if not named then panic("the temporary directory was {made.path}")
+end 'a tree and a program are copied whole, and a temporary directory is made under the scripts name'
+
+test 'the repository s scripts have a shell that runs them, and a longer deadline than a run s is a build s'
+	let shell = try checkedOut().bash() otherwise panic("no shell")
+	var command = harness.Command.make(shell, arguments: ["-c", "printf ran"])
+	if command.deadlineMs != harness.buildDeadlineMs then panic("a command starts with a build's deadline")
+	command.deadlineMs = harness.runDeadlineMs
+	let done = try command.run() otherwise panic("the shell did not run")
+	if done.stdout != "ran" or command.text() != "{shell} -c printf ran" then panic("{command.text()} printed {done.stdout:q}")
+end 'the repository s scripts have a shell that runs them, and a longer deadline than a run s is a build s'
+
+// fakeGo stands for the go command: it answers what a build asks, writes the executable that `build` names, and fails where
+// the package holds a file named `broken`.
+function fakeGoSource() returns String
+	var lines = StringArray.create(0)
+	lines.push("function main() returns ExitCode")
+	lines.push("\tlet args = CommandLine.args()")
+	lines.push("\tlet verb = try args.get(1) otherwise return 1")
+	lines.push("\tif verb == \"version\" then print(\"go version go1.99.0 fake/fake\\n\")")
+	lines.push("\tif verb == \"env\" then print(\"\\\{\\\}\\n\")")
+	lines.push("\tif verb != \"build\" then return 0")
+	lines.push("\tlet broken = try FilePath.from(\"broken\") otherwise return 1")
+	lines.push("\tif File.exists(broken) then return 1")
+	lines.push("\tfor i in 2 upto args.count() 'words'")
+	lines.push("\t\tif args.get(i) != \"-o\" then continue 'words'")
+	lines.push("\t\tlet out = try FilePath.from(try args.get(i + 1) otherwise return 1) otherwise return 1")
+	lines.push("\t\ttry File.writeText(out, content: \"built\") otherwise return 1")
+	lines.push("\tend 'words'")
+	lines.push("\treturn 0")
+	lines.push("end 'main'")
+	return "{lines.joined(separator: "\n")}\n"
+end 'fakeGoSource'
+
+function stampOf(build harness.GoBuild) returns String throws Failure
+	return try readText(FilePath.init("{build.executable("default")}").changeExtension(".stamp.json"))
+end 'stampOf'
+
+function goBuilt(checkout harness.Checkout, go String, spec harness.GoSpec) returns String throws Failure
+	let built = try harness.buildGoVariants(checkout, go: go, spec: spec) otherwise (reason) 'unbuilt'
+		panic("{reason.report()}")
+	end 'unbuilt'
+	return try stampOf(built)
+end 'goBuilt'
+
+test 'the stamp of a Go build covers the shared package, so an edit of it builds again, and a failure names the target'
+	let dir = try harnessRoot("gostamp")
+	let source = dir.join("fakego.maxon")
+	let go = dir.join("fakego{executableSuffix()}")
+	try writeText(source, text: fakeGoSource())
+	_ = try outputOf(testCompiler(), args: ["build", source.path.clone(), "--no-debug-info", "--output={go.path}"])
+	let checkout = harness.Checkout.at(dir)
+	try harnessWrite(dir.joinPath(FilePath.init("program/main.go")), text: "package main")
+	try harnessWrite(dir.joinPath(FilePath.init("shared/shared.go")), text: "package shared")
+	var spec = harness.GoSpec.create(dir.join("program"), outDir: dir.join("out"))
+	spec.dependencies.push(dir.join("shared"))
+	spec.variants.push(harness.GoVariant.make("default", tags: StringArray.create(0)))
+	spec.targetLabel = " on x64"
+	let first = try goBuilt(checkout, go: go.path, spec: spec)
+	for part in ["\"program/main.go\":\"", "\"shared/shared.go\":\"", "\"GOTOOLCHAIN\":\"local\"", "go version go1.99.0 fake/fake"] 'stamped'
+		if not first.contains(part) then panic("{part:q} is not in {first:q}")
+	end 'stamped'
+	let again = try goBuilt(checkout, go: go.path, spec: spec)
+	if again != first then panic("an unchanged program has another stamp")
+	try harnessWrite(dir.joinPath(FilePath.init("shared/shared.go")), text: "package shared // edited")
+	let edited = try goBuilt(checkout, go: go.path, spec: spec)
+	if edited == first then panic("an edit of the shared package left the stamp")
+	try checkGoQueries(checkout, go: go.path)
+	try harnessWrite(dir.joinPath(FilePath.init("program/broken")), text: "")
+	try harnessWrite(dir.joinPath(FilePath.init("program/main.go")), text: "package main // edited")
+	_ = try harness.buildGoVariants(checkout, go: go.path, spec: spec) otherwise (reason) 'refused'
+		let named = reason.exitCode() == harness.exitBuild and reason.report().contains("go build for the default variant on x64 failed")
+		if not named then panic("refused as {reason.report()}")
+		removeTree(dir)
+		return
+	end 'refused'
+	panic("a build that fails passed")
+end 'the stamp of a Go build covers the shared package, so an edit of it builds again, and a failure names the target'
+
+// checkGoQueries asks the go command about itself, and builds through the cache with a command of its own.
+function checkGoQueries(checkout harness.Checkout, go String) throws Failure
+	let env = harness.goEnvironment(EnvMap.create())
+	let version = try harness.goQuery(checkout, go: go, env: env, arguments: ["version"]) otherwise panic("no version")
+	let settings = try harness.goTargetSettings(checkout, go: go, env: env) otherwise panic("no settings")
+	if version != "go version go1.99.0 fake/fake" or settings != "\{\}" then panic("asked, it answers {version:q} and {settings:q}")
+	let exe = checkout.root.join("cached{executableSuffix()}")
+	let stamp = try harness.sourceDigests(harness.Paths.create(0), root: checkout.root) otherwise panic("no digests")
+	let command = checkout.command(go, arguments: ["build", "-o", exe.path.clone()])
+	let built = try harness.buildCached(command, exe: exe, stamp: stamp, what: "a fake") otherwise panic("not built")
+	let kept = try harness.buildCached(command, exe: exe, stamp: stamp, what: "a fake") otherwise panic("not kept")
+	if built or not kept or stamp != "\{\}" then panic("built {built}, kept {kept}, stamp {stamp:q}")
+end 'checkGoQueries'

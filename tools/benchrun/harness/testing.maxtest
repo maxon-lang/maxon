@@ -1,0 +1,128 @@
+// What the harness's tests share: a directory of their own, a git repository made for a test, and the refusals they expect.
+
+// ScratchDir is a test's own directory, outside every checkout, which `remove` takes away.
+function scratchDirectory(label String) returns FilePath throws Failure
+	let parent = try TestScratch.outsideCheckout() otherwise throw fail("no scratch directory")
+	let made = try Directory.createTemporary("{label}-*", parent: parent) otherwise throw fail("cannot make a scratch directory")
+	return try made.resolvedPhysically() otherwise made.clone()
+end 'scratchDirectory'
+
+// repositoryRoot is the checkout that the tests are part of.
+function repositoryRoot() returns FilePath
+	var directory = Directory.currentPath()
+	while not File.exists(directory.joinPath(FilePath.init("tools/scripts/lib/seed.sh"))) 'up'
+		directory = try directory.parent() otherwise panic("the tests run outside the repository")
+	end 'up'
+	return directory
+end 'repositoryRoot'
+
+function writeFile(path FilePath, text String) throws Failure
+	try makeDirectories(try path.parent() otherwise throw fail("{path.path} has no directory"))
+	try writeText(path, text: text)
+end 'writeFile'
+
+// TestRepo is a git repository with one commit of the files it was made with.
+type TestRepo
+	var checkout as Checkout
+	var head as String
+
+	static function make(root FilePath, paths StringArray, texts StringArray) returns Self throws Failure
+		try makeDirectories(root)
+		for (i, path) in paths.enumerated() 'files'
+			try writeFile(root.joinPath(FilePath.init(path)), text: try texts.get(i).clone() otherwise panic("TestRepo: a file with no text"))
+		end 'files'
+		let checkout = Checkout.at(root)
+		_ = try checkout.git(["init", "--quiet"])
+		_ = try checkout.git(["config", "core.autocrlf", "false"])
+		_ = try checkout.git(["add", "--all"])
+		_ = try checkout.git(["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "--message=files"])
+		let head = try checkout.git(["rev-parse", "--short", "HEAD"])
+		return Self{checkout: checkout, head: head}
+	end 'make'
+end 'TestRepo'
+
+function requireRefusal(failure Failure, kind ExitCode, part String)
+	if failure.exitCode() != kind then panic("refused with exit {failure.exitCode()}, not {kind}: {failure.report()}")
+	if not failure.report().contains(part) then panic("{part:q} is not in {failure.report():q}")
+end 'requireRefusal'
+
+function namesIn(directory FilePath) returns String throws Failure
+	var names = StringArray.create(0)
+	for entry in try listed(directory) 'entries'
+		names.push(entry.filename())
+	end 'entries'
+	names.sort()
+	return names.joined(separator: " ")
+end 'namesIn'
+
+// keptRefs are the commits that the output directory has an entry for.
+function keptRefs(outDir FilePath) returns String throws Failure
+	return (try refEntries(outDir)).joined(separator: " ")
+end 'keptRefs'
+
+function requireKept(outDir FilePath, shas String) throws Failure
+	let kept = try keptRefs(outDir)
+	if kept != shas then panic("kept {kept:q}, not {shas:q}")
+end 'requireKept'
+
+function requireNoWorktree(repo Checkout, name String) throws Failure
+	let worktrees = try repo.git(["worktree", "list"])
+	if worktrees.contains(name) then panic("the worktree is still registered: {worktrees}")
+end 'requireNoWorktree'
+
+function requireNames(directory FilePath, names String) throws Failure
+	let held = try namesIn(directory)
+	if held != names then panic("{directory.path} holds {held:q}, not {names:q}")
+end 'requireNames'
+
+// builtTree is a tree as a ref's build leaves one, with what an install must take and what it must not.
+function builtTree(root FilePath, libraries StringArray) throws Failure
+	for name in libraries 'libraries'
+		try writeFile(root.joinPath(FilePath.init("{name}/Core.maxon")), text: "x")
+		try writeFile(root.joinPath(FilePath.init("{name}/tests/Case.maxtest")), text: "x")
+	end 'libraries'
+	for name in ["docs", "tests", "specs", "bench", "temp", ".bootstrap"] 'others'
+		try writeFile(root.joinPath(FilePath.init("{name}/file.txt")), text: "x")
+	end 'others'
+	let compiler = installedCompiler(root)
+	try writeFile(compiler, text: "compiler")
+	try writeFile(FilePath.init("{compiler.path}.mxdbg"), text: "sidecar")
+	try writeFile(root.joinPath(FilePath.init("maxon-bin/Main.maxon")), text: "x")
+end 'builtTree'
+
+function setUsedAt(entry FilePath, seconds UnixSeconds) throws Failure
+	let at = Timestamp.fromUnixSeconds(seconds)
+	try File.setTimes(entry.join(refUsedMarker), accessedTime: at, modifiedTime: at) otherwise throw fail("cannot age {entry.path}")
+end 'setUsedAt'
+
+// installedRef is an entry of the output directory as a ref's build installs one, last used at `age` seconds past the epoch.
+function installedRef(outDir FilePath, sha String, age UnixSeconds) returns FilePath throws Failure
+	let tree = outDir.join("built-{sha}")
+	try builtTree(tree, libraries: libraryNames)
+	let entry = refEntry(outDir, sha: sha)
+	try makeDirectories(entry)
+	try installRefCompiler(tree, entry: entry)
+	try removeWhole(tree)
+	try setUsedAt(entry, seconds: age)
+	return entry
+end 'installedRef'
+
+function refPlan(shas StringArray) returns Plan
+	var plan = Plan.create(0)
+	for sha in shas 'refs'
+		plan.push(PlannedArm.ofRef(sha))
+	end 'refs'
+	return plan
+end 'refPlan'
+
+let newestRef = "aaaaaaa1"
+
+let middleRef = "bbbbbbb2"
+
+let oldestRef = "ccccccc3"
+
+let protectedRef = "ddddddd4"
+
+let unusableRef = "eeeeeee5"
+
+let secondsApart = 100 as UnixSeconds

@@ -1,0 +1,300 @@
+// The arm64 lane of `aes` from a host that is not arm64: the run is made on the shared Mac (tools/scripts/mac-host.sh), in a
+// clone of the pushed HEAD, under the host's lock, as a job that builds the compiler and benchrun there and runs this verb.
+// The rows that the run records come back in a file, and are appended to this checkout's log.
+
+let macHostScript = "tools/scripts/mac-host.sh"
+
+let macBuildScript = "tools/scripts/build-from-seed.sh"
+
+let macSessionPrefix = "bench-aes-"
+
+let macSessionHeadLength = 12 as Count
+
+let macLockPurpose = "bench-aes timing run"
+
+let macLockWaitSeconds = 1800 as Count
+
+let macPollMs = 30000 as Milliseconds
+
+// A wait between two looks at the job is made in steps, so that a signal ends it within one.
+let macPauseStepMs = 500 as Milliseconds
+
+// mac-host.sh prints this and succeeds where no Mac is configured.
+let macSkippedMarker = "mac-host.sh: skipped"
+
+// The path of the rows file in the Mac's clone.
+let macRowsFile = "bench/aes/out/arm64-rows.json"
+
+let macJobPrefix = "JOB "
+
+let macStatePrefix = "state="
+
+let macExitPrefix = "exit="
+
+let macJobAlive = "alive"
+
+let macJobFinished = "finished"
+
+let macSessionKeyName = "session-key"
+
+let macTokenName = "token"
+
+let millisPerWaitSecond = 1000 as WaitDeadlineMs
+
+// singleMarked is the value of the one `name=` line of the output, where there is exactly one and it says something.
+function singleMarked(output String, name String) returns Option with String
+	let prefix = "{name}="
+	var found = StringArray.create(0)
+	for line in output.lines() 'lines'
+		let rest = try line.cutPrefix(prefix) otherwise continue 'lines'
+		found.push(rest.trim().clone())
+	end 'lines'
+	if found.count() != 1 then return Option.none
+	let value = found.get(0).clone()
+	if value == "" then return Option.none
+	return Option.some(value)
+end 'singleMarked'
+
+function requireMarked(output String, name String) returns String throws harness.Failure
+	match singleMarked(output, name: name) 'marked'
+		some(value) then return value.clone()
+		none then throw harness.Failure.build("mac-host.sh printed no single {name}= line:\n{output}")
+	end 'marked'
+end 'requireMarked'
+
+// firstMarked is what follows the prefix on the first line that has it, not the only one: `mac-host.sh job` prints its log's
+// last lines after its own, and the job's output may repeat a marker.
+function firstMarked(output String, prefix String) returns Option with String
+	for line in output.lines() 'lines'
+		let rest = try line.cutPrefix(prefix) otherwise continue 'lines'
+		return Option.some(rest.trim().clone())
+	end 'lines'
+	return Option.none
+end 'firstMarked'
+
+union MacJob
+	running
+	ended(code ExitCode)
+end 'MacJob'
+
+// macJob is the state of the job that `mac-host.sh job` reports.
+function macJob(report String) returns MacJob throws harness.Failure
+	let state = match firstMarked(report, prefix: macStatePrefix) 'state'
+		some(word) gives word.clone()
+		none gives ""
+	end 'state'
+	if state == macJobAlive then return MacJob.running
+	if state != macJobFinished then throw harness.Failure.build("the Mac job is neither alive nor finished: {state:q}\n{report}")
+	let code = match firstMarked(report, prefix: macExitPrefix) 'code'
+		some(digits) gives digits.clone()
+		none gives ""
+	end 'code'
+	let unread = "the Mac job finished with no readable exit code: {code:q}\n{report}"
+	let number = try ExitInt.fromString(code) otherwise throw harness.Failure.build(unread)
+	let exit = try number as ExitCode otherwise throw harness.Failure.build(unread)
+	return MacJob.ended(exit)
+end 'macJob'
+
+// shellQuoted is the text as one word of a POSIX shell's line.
+function shellQuoted(text String) returns String
+	return "'{text.replace("'", with: "'\\''")}'"
+end 'shellQuoted'
+
+// macJobLine is the shell line of the job: the seed builds the slot compiler, the gate builds benchrun with it, and benchrun
+// runs the arm64 lane with this run's arms.
+function macJobLine(options harness.ArmOptions, shas StringArray, note String) returns String
+	var words = ["--lane={AesLane.arm64.rawValue}", "--runs={options.runs}", "--warmup={options.warmup}", "--keep-refs={options.keepRefs}"]
+	for sha in shas 'refs'
+		words.push("--ref={sha}")
+	end 'refs'
+	if options.noSlot then words.push("--no-slot")
+	if note != "" 'noted'
+		words.push("--note={note}")
+		words.push("--rows-file={macRowsFile}")
+	end 'noted'
+	var quoted = StringArray.create(0)
+	for word in words 'quoted'
+		quoted.push(shellQuoted(word))
+	end 'quoted'
+	let verb = "bin/benchrun aes"
+	var steps = ["bash {macBuildScript}", "./tools/gate.sh program tools/benchrun"]
+	// A run that records rows is refused without Go, which is asked before anything is measured.
+	if note != "" then steps.push("{verb} --check-go")
+	steps.push("{verb} {quoted.joined(separator: " ")}")
+	return steps.joined(separator: " && ")
+end 'macJobLine'
+
+function macRan(checkout harness.Checkout, arguments StringArray, deadline WaitDeadlineMs = harness.buildDeadlineMs) returns harness.Completed throws harness.Failure
+	var words = [macHostScript.clone()]
+	words.append(arguments.clone())
+	var command = checkout.command(try checkout.bash(), arguments: words)
+	command.directory = checkout.root.path.clone()
+	command.deadlineMs = deadline
+	return try command.run() otherwise (error) 'unfinished'
+		throw harness.Failure.build("mac-host.sh {arguments.joined(separator: " ")}: {error.displayReason()}")
+	end 'unfinished'
+end 'macRan'
+
+// macAnswer is what a run of mac-host.sh printed, where it did what it was asked.
+function macAnswer(done harness.Completed, arguments StringArray) returns String throws harness.Failure
+	if not done.succeeded() then throw harness.Failure.build("mac-host.sh {arguments.joined(separator: " ")} failed {done.transcript()}")
+	if done.stdout.contains(macSkippedMarker) or done.stderr.contains(macSkippedMarker) then throw harness.Failure.usage("mac-host.sh skipped: no Mac is configured (set MAXON_MAC_HOST, see .env.example), so the arm64 lane cannot run")
+	return done.stdout.clone()
+end 'macAnswer'
+
+function macHost(checkout harness.Checkout, arguments StringArray, deadline WaitDeadlineMs = harness.buildDeadlineMs) returns String throws harness.Failure
+	return try macAnswer(try macRan(checkout, arguments: arguments, deadline: deadline), arguments: arguments)
+end 'macHost'
+
+// requireShippableTree is HEAD, where the Mac can clone it and it holds what this checkout would measure.
+function requireShippableTree(checkout harness.Checkout) returns String throws harness.Failure
+	let head = try checkout.git(["rev-parse", "HEAD"])
+	let branches = try checkout.git(["branch", "-r", "--contains", head.clone()])
+	if branches == "" then throw harness.Failure.usage("the Mac clones a pushed commit and HEAD is on no remote branch; push it first")
+	let changed = try checkout.git(["status", "--porcelain", "--", ".", ":!{aesLog}"])
+	if changed != "" then throw harness.Failure.usage("the working tree has uncommitted changes, which the Mac would not measure; commit and push them:\n{changed}")
+	return head
+end 'requireShippableTree'
+
+// requireMacLine refuses what names something of this host, which the Mac does not have.
+function requireMacLine(options harness.ArmOptions, line AesLine) throws harness.Failure
+	if options.compilers.count() > 0 then throw harness.Failure.usage("--compiler names a binary on this host; the Mac cannot run it. Use --ref")
+	if line.namesOutDir then throw harness.Failure.usage("--out-dir names a directory of this host; the run on the Mac writes into {aesOutDir} of its own clone")
+	if line.rowsFile.isSome() then throw harness.Failure.usage("--rows-file names a file of this host, and is what the run on the Mac is given")
+end 'requireMacLine'
+
+// dropMacSession deletes the session on the Mac, and releases the lock that it holds.
+function dropMacSession(checkout harness.Checkout, session String, key String) throws harness.Failure
+	_ = try macHost(checkout, arguments: ["drop", session.clone(), key.clone()])
+end 'dropMacSession'
+
+// dropAfterFailure drops the session of a run that already has a failure to end with, and says at once where that fails too:
+// a signal's end would not show a failure that was only thrown.
+function dropAfterFailure(checkout harness.Checkout, session String, key String)
+	try dropMacSession(checkout, session: session, key: key) otherwise (failure) 'kept'
+		printError("{failure.report()}\nthe session {session} is still on the Mac; once no job of it runs: {macHostScript} drop {session} {key}\n")
+	end 'kept'
+end 'dropAfterFailure'
+
+// cloneOnMac makes the session and gives its key. A clone that fails after the Mac made the session has printed the key,
+// and the session is dropped.
+function cloneOnMac(checkout harness.Checkout, session String, head String) returns String throws harness.Failure
+	let arguments = ["clone", session.clone(), head.clone(), "--seed"]
+	let done = try macRan(checkout, arguments: arguments)
+	let printed = try macAnswer(done, arguments: arguments) otherwise (reason) 'unfinished'
+		match singleMarked(done.stdout, name: macSessionKeyName) 'made'
+			some(key) then dropAfterFailure(checkout, session: session, key: key)
+			none then break
+		end 'made'
+		throw reason
+	end 'unfinished'
+	return try requireMarked(printed, name: macSessionKeyName)
+end 'cloneOnMac'
+
+// pauseFor waits that long between two looks at the job, or until the run is asked to end.
+function pauseFor(runEnd Option with RunEnd.handle, ms Milliseconds) throws harness.Failure
+	var left = ms
+	while left > 0 'waiting'
+		if runEnd.isSome() 'endable'
+			// A signal ends the run end's service, which then answers no more: that is an end too.
+			let asked = try await runEnd.clone().unwrap().endAsked() otherwise true
+			if asked then throw harness.Failure.build("the run was asked to end while the Mac's job ran")
+		end 'endable'
+		let step = left if left < macPauseStepMs else macPauseStepMs
+		sleep(step)
+		left = try left - step otherwise panic("aes: a step longer than what is left")
+	end 'waiting'
+end 'pauseFor'
+
+// MacFinished is a job that ran to its end: what `mac-host.sh job` last printed of it, and its exit code.
+type MacFinished
+	var report as String
+	var code as ExitCode
+
+	static function make(report String, code ExitCode) returns Self
+		return Self{report: report.clone(), code: code}
+	end 'make'
+end 'MacFinished'
+
+function awaitMacJob(checkout harness.Checkout, session String, pollMs Milliseconds) returns MacFinished throws harness.Failure
+	while true 'looking'
+		let report = try macHost(checkout, arguments: ["job", session.clone()])
+		match firstMarked(report, prefix: macJobPrefix) 'headed'
+			some(job) then print("  {job}\n")
+			none then break
+		end 'headed'
+		match try macJob(report) 'job'
+			running then try pauseFor(checkout.runEnd, ms: pollMs)
+			ended(code) then return MacFinished.make(report, code: code)
+		end 'job'
+	end 'looking'
+	panic("awaitMacJob: the loop ends only by returning or throwing")
+end 'awaitMacJob'
+
+function fetchedMacRows(checkout harness.Checkout, session String, directory FilePath, arms Count) returns harness.LogRows throws harness.Failure
+	let destination = directory.join(FilePath.init(macRowsFile).filename())
+	_ = try macHost(checkout, arguments: ["fetch", session.clone(), macRowsFile.clone(), FilePath.toSlash(destination.path)])
+	let text = try File.readText(destination) otherwise throw harness.Failure.verification("the Mac's rows file {macRowsFile} is unreadable")
+	return try aesRowsFrom(text, arms: arms)
+end 'fetchedMacRows'
+
+function fetchMacRows(checkout harness.Checkout, session String, arms Count) returns harness.LogRows throws harness.Failure
+	let directory = try harness.temporaryDirectory(checkout, label: "bench-aes-mac-rows")
+	let rows = try fetchedMacRows(checkout, session: session, directory: directory, arms: arms) otherwise (reason) 'unfetched'
+		removeTree(directory)
+		throw reason
+	end 'unfetched'
+	removeTree(directory)
+	return rows
+end 'fetchMacRows'
+
+// MacMeasured is what a session gave: the job, and the rows that it recorded where it was asked to and succeeded.
+type MacMeasured
+	var job as MacFinished
+	var rows as harness.LogRows
+
+	static function make(consumes job MacFinished, consumes rows harness.LogRows) returns Self
+		return Self{job: job, rows: rows}
+	end 'make'
+end 'MacMeasured'
+
+// measureInSession takes the Mac's lock for the session and runs the job under it; the job's end releases the lock.
+function measureInSession(checkout harness.Checkout, session String, jobLine String, noted bool, arms Count, pollMs Milliseconds) returns MacMeasured throws harness.Failure
+	let waiting = macLockWaitSeconds as WaitDeadlineMs * millisPerWaitSecond
+	let locked = try macHost(checkout, arguments: ["lock", session.clone(), "--wait={macLockWaitSeconds}", macLockPurpose.clone()], deadline: waiting + harness.buildDeadlineMs)
+	let token = try requireMarked(locked, name: macTokenName)
+	_ = try macHost(checkout, arguments: ["run", session.clone(), token, "bash", "-c", jobLine.clone()])
+	let job = try awaitMacJob(checkout, session: session, pollMs: pollMs)
+	var rows = harness.LogRows.create(0)
+	if job.code == exitDone and noted then rows = try fetchMacRows(checkout, session: session, arms: arms)
+	return MacMeasured.make(job, rows: rows)
+end 'measureInSession'
+
+function measureAesOnMac(checkout harness.Checkout, options harness.ArmOptions, line AesLine, pollMs Milliseconds) returns ExitCode throws harness.Failure
+	try requireMacLine(options, line: line)
+	// What makes the session and what drops it run to their end whatever asks the run to stop: a session whose key was never
+	// read cannot be dropped.
+	let kept = harness.Checkout.at(checkout.root)
+	let head = try requireShippableTree(kept)
+	let plan = try harness.planArms(kept, options: options, reserved: StringArray.create(0))
+	var shas = StringArray.create(0)
+	for arm in plan 'arms'
+		match arm.refSha() 'ref'
+			some(sha) then shas.push(sha.clone())
+			none then continue 'arms'
+		end 'ref'
+	end 'arms'
+	let session = "{macSessionPrefix}{head.sliceBytes(0, endPos: macSessionHeadLength)}"
+	let key = try cloneOnMac(kept, session: session, head: head)
+	let measured = try measureInSession(checkout, session: session, jobLine: macJobLine(options, shas: shas, note: line.note), noted: line.note != "", arms: plan.count(), pollMs: pollMs) otherwise (reason) 'unmeasured'
+		dropAfterFailure(kept, session: session, key: key)
+		throw reason
+	end 'unmeasured'
+	print("{measured.job.report}\n")
+	try dropMacSession(kept, session: session, key: key)
+	if measured.job.code != exitDone then return measured.job.code
+	if line.note != "" 'noted'
+		try harness.recordInLog(checkout, log: aesLog, header: aesLogDescription().header(), rows: measured.rows)
+	end 'noted'
+	return exitDone
+end 'measureAesOnMac'

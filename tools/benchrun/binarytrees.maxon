@@ -1,0 +1,164 @@
+// `binary-trees`: examples/binary-trees.maxon, the allocation-bound benchmark, one compiler arm against another on this
+// host. There is no program of another language to compare with, so every ratio is against the first arm.
+
+// What the verb takes beside the arms' flags, and the flags of either that take no value.
+let binaryTreesFlags = ["n", "source", "json", "out-dir", "root"]
+
+let binaryTreesSwitches = ["no-slot", "json"]
+
+let binaryTreesOutDir = "temp/bench-binary-trees"
+
+let binaryTreesSource = "examples/binary-trees.maxon"
+
+let binaryTreesStem = "binary-trees"
+
+// The names the example declares its depth bounds under. They are read out of the source that a run times, so that a bound
+// that moves there cannot leave this bench computing an output that the program does not print.
+let smallestDepthName = "smallestDepth"
+
+let largestSizeName = "largestN"
+
+let defaultSizeName = "defaultN"
+
+// Past this depth a line's node count is past a 64-bit number.
+let deepestCounted = 31 as Count
+
+let depthStep = 2 as Count
+
+typealias TreeDepth = int(0 to 31)
+
+function binaryTreesUsage() returns StringArray
+	return ["  benchrun binary-trees [--n=<depth>] [--json] [--source={binaryTreesSource}]", "      [--out-dir={binaryTreesOutDir}] [--root=.]", armUsageLine.clone(), "      Time binary-trees, compiler arm against compiler arm, on this host."]
+end 'binaryTreesUsage'
+
+// DepthBounds are the depths that the example declares.
+type DepthBounds
+	var smallest as TreeDepth
+	var largest as TreeDepth
+	var byDefault as TreeDepth
+
+	static function make(smallest TreeDepth, largest TreeDepth, byDefault TreeDepth) returns Self
+		return Self{smallest: smallest, largest: largest, byDefault: byDefault}
+	end 'make'
+
+	function text() returns String
+		return "{smallestDepthName}={smallest} {largestSizeName}={largest} {defaultSizeName}={byDefault}"
+	end 'text'
+end 'DepthBounds'
+
+typealias BoundsList = Array with DepthBounds
+
+// declaredNumber is the number of the source's `let <name> = <digits>` line, where it has one.
+function declaredNumber(source String, name String) returns Option with String
+	let opening = "let {name} = "
+	for line in unixLines(source).split("\n") 'lines'
+		let digits = try line.cutPrefix(opening).clone() otherwise continue 'lines'
+		if harness.isDigits(digits) then return Option.some(digits)
+	end 'lines'
+	return Option.none
+end 'declaredNumber'
+
+function declaredDepth(source String, path String, name String) returns TreeDepth throws harness.Failure
+	match declaredNumber(source, name: name) 'declared'
+		some(digits) then return try TreeDepth.fromString(digits) otherwise throw harness.Failure.usage("{path} declares {name} = {digits}; this bench computes the expected output to a depth of {deepestCounted}")
+		none then throw harness.Failure.usage("{path} declares no `let {name} = <n>`; this bench reads the example's own bounds")
+	end 'declared'
+end 'declaredDepth'
+
+function boundsOf(path String) returns DepthBounds throws harness.Failure
+	let source = try File.readText(FilePath.init(path)) otherwise throw harness.Failure.build("cannot read {path}")
+	return DepthBounds.make(try declaredDepth(source, path: path, name: smallestDepthName), largest: try declaredDepth(source, path: path, name: largestSizeName), byDefault: try declaredDepth(source, path: path, name: defaultSizeName))
+end 'boundsOf'
+
+// agreedBounds are the bounds that every arm's program declares, which one expected output needs.
+function agreedBounds(labels StringArray, bounds BoundsList) returns DepthBounds throws harness.Failure
+	let first = try bounds.get(0).clone() otherwise panic("agreedBounds: a plan has an arm")
+	var declared = StringArray.create(0)
+	var differ = false
+	for (i, held) in bounds.enumerated() 'arms'
+		let label = try labels.get(i).clone() otherwise panic("agreedBounds: bounds with no arm")
+		declared.push("{label}: {held.text()}")
+		if held.text() != first.text() then differ = true
+	end 'arms'
+	if differ then throw harness.Failure.usage("the arms' examples declare different depth bounds ({declared.joined(separator: "; ")}); they print different outputs for one n, so no single expected output verifies them all")
+	return first
+end 'agreedBounds'
+
+// sizeOf is the depth to run: the one asked for, else the example's own, within the example's bounds.
+function sizeOf(asked Option with Count, bounds DepthBounds) returns TreeDepth throws harness.Failure
+	let size = match asked 'asked'
+		some(given) gives given
+		none gives bounds.byDefault as Count
+	end 'asked'
+	let refused = "n={size} is outside the example's {bounds.smallest}..{bounds.largest}"
+	if size < (bounds.smallest as Count) or size > (bounds.largest as Count) then throw harness.Failure.usage(refused)
+	return try size as TreeDepth otherwise throw harness.Failure.usage(refused)
+end 'sizeOf'
+
+// treeCheck is the node count of a complete binary tree of the depth, which is what a line's check sums.
+function treeCheck(depth Count) returns Count
+	return try (1 shl (depth + 1)) - 1 otherwise panic("treeCheck: a tree has a node")
+end 'treeCheck'
+
+// expectedTrees is what the program prints for the depth.
+function expectedTrees(size TreeDepth, smallest TreeDepth) returns String
+	let n = size as Count
+	var lines = ["stretch tree of depth {n + 1}\t check: {treeCheck(n + 1)}"]
+	var depth = smallest as Count
+	while depth <= n 'depths'
+		let iterations = 1 shl (n - depth + (smallest as Count))
+		let check = try iterations * treeCheck(depth) otherwise panic("expectedTrees: the trees of a depth within the bounds are counted")
+		lines.push("{iterations}\t trees of depth {depth}\t check: {check}")
+		depth = depth + depthStep
+	end 'depths'
+	lines.push("long lived tree of depth {n}\t check: {treeCheck(n)}")
+	return "{lines.joined(separator: "\n")}\n"
+end 'expectedTrees'
+
+function binaryTreesCommand(flags Flags, stop Stop) returns ExitCode throws Failure
+	try requireHarnessLine(flags, own: binaryTreesFlags)
+	let (checkout, outDir) = try harnessPlace(flags, ownOutDir: binaryTreesOutDir, stop: stop)
+	let source = try pathFlag(flags, name: "source", fallback: checkout.root.join(binaryTreesSource))
+	return try benchBinaryTrees(flags, checkout: checkout, outDir: outDir, source: source) otherwise (reason) 'refused'
+		throw Failure.benched(reason)
+	end 'refused'
+end 'binaryTreesCommand'
+
+function benchBinaryTrees(flags Flags, checkout harness.Checkout, outDir FilePath, source FilePath) returns ExitCode throws harness.Failure
+	let options = try armOptionsOf(flags, warmup: 1)
+	try options.check()
+	var asked = Option.none as Option with Count
+	match flags.given("n") 'n'
+		some(text) then asked = Option.some(try harness.countFrom(text, flag: "n", least: 0))
+		none then break
+	end 'n'
+	let plan = try harness.planArms(checkout, options: options, reserved: StringArray.create(0))
+	var held = try harness.openOutputRoot(checkout, outDir: outDir, keepRefs: options.keepRefs, plan: plan)
+	try measureBinaryTrees(checkout, options: options, asked: asked, plan: plan, outDir: outDir, source: source, json: flags.has("json")) otherwise (reason) 'unmeasured'
+		held.close()
+		throw reason
+	end 'unmeasured'
+	held.close()
+	return exitDone
+end 'benchBinaryTrees'
+
+function measureBinaryTrees(checkout harness.Checkout, options harness.ArmOptions, asked Option with Count, plan harness.Plan, outDir FilePath, source FilePath, json bool) throws harness.Failure
+	let built = try buildSizedArms(checkout, plan: plan, outDir: outDir, stem: binaryTreesStem, source: source)
+	var labels = StringArray.create(0)
+	var declared = BoundsList.create(0)
+	for arm in built.arms 'read'
+		labels.push(arm.label.clone())
+		declared.push(try boundsOf(arm.source))
+	end 'read'
+	let bounds = try agreedBounds(labels, bounds: declared)
+	let size = try sizeOf(asked, bounds: bounds)
+	printSized("bench-binary-trees", sized: built, details: ["n={size}", "(no C arm)"], options: options, stem: binaryTreesStem, reference: "")
+	var programs = SizedPrograms.create(0)
+	try addArmPrograms(programs, checkout: checkout, arms: built.arms, size: size as Count, exit: 0, output: expectedTrees(size, smallest: bounds.smallest))
+	let times = try timedPrograms(programs, options: options, size: size as Count)
+	print(harness.timingTable(timingRows(programs, times: times, against: TableControl.firstArm)))
+	if not json then return
+	var doc = JsonDoc.create()
+	let record = runRecord(doc, context: built.context, size: size as Count, runs: options.runs, programs: programs, times: times, arms: built.arms)
+	try writeLastRun(outDir, text: recordText(doc, members: record))
+end 'measureBinaryTrees'

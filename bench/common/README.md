@@ -13,7 +13,7 @@ bench/common/
 ## The Maxon half
 
 `BenchProgram.maxon` is compiled in one program with the benchmark's own file, the two staged side by side in a
-directory of their own: the harness hands it to one `maxon build` (`bench_common.compile_in_arm`), and the gate's
+directory of their own: the harness hands it to one `maxon build`, and the gate's
 step `examples and benchmarks` to `maxon check --codegen` for every target. It declares `Settings`, `filled`,
 `digest`, `iterationsOf`, `clockResolution`, `measure` and `main`, and expects the benchmark's file to declare:
 
@@ -39,5 +39,4 @@ left (the tables, mostly) is collected outside the timed interval, and keeps the
 second clock read. The clock is `QueryPerformanceCounter` on Windows and `time.Since` elsewhere.
 
 A program's `go.mod` requires `maxon.dev/bench/common` and replaces it with `../../common/go`. The harnesses
-hash the sources of both directories into the build stamp (`bench_common.build_go_variants`), so an edit here
-rebuilds every Go program that uses it.
+hash the sources of both directories into the build stamp, so an edit here rebuilds every Go program that uses it.

@@ -1,0 +1,92 @@
+// What `--json` writes of a run: the builder of its objects, and the members that the benches' records share.
+
+let lastRunName = "last-run.json"
+
+// JsonMembers are the members of a JSON object as they are gathered.
+type JsonMembers
+	var keys as StringArray
+	var values as JsonNodeIdArray
+
+	static function create() returns Self
+		return Self{keys: StringArray.create(0), values: JsonNodeIdArray.create(0)}
+	end 'create'
+
+	function add(mutates self, key String, value JsonNodeId)
+		keys.push(key.clone())
+		values.push(value)
+	end 'add'
+
+	function into(consumes self, mutates doc JsonDoc) returns JsonNodeId
+		return doc.add(JsonNode.objectNode(keys.clone(), children: values.clone()))
+	end 'into'
+end 'JsonMembers'
+
+function jsonString(mutates doc JsonDoc, text String) returns JsonNodeId
+	return doc.add(JsonNode.stringNode(text.clone()))
+end 'jsonString'
+
+function jsonNumber(mutates doc JsonDoc, number FullRangeFloat) returns JsonNodeId
+	return doc.add(JsonNode.numberNode(number as JsonFloat))
+end 'jsonNumber'
+
+function jsonCount(mutates doc JsonDoc, count Count) returns JsonNodeId
+	return doc.add(JsonNode.numberNode(count as JsonFloat))
+end 'jsonCount'
+
+function jsonStrings(mutates doc JsonDoc, texts StringArray) returns JsonNodeId
+	var children = JsonNodeIdArray.create(0)
+	for text in texts 'texts'
+		children.push(jsonString(doc, text: text))
+	end 'texts'
+	return doc.add(JsonNode.arrayNode(children))
+end 'jsonStrings'
+
+// jsonSummary is a program's timed figures: their middle, extent and spread, and each run's.
+function jsonSummary(mutates doc JsonDoc, samples harness.Samples) returns JsonNodeId
+	let summary = harness.summarize(samples)
+	var runs = JsonNodeIdArray.create(0)
+	for sample in samples 'samples'
+		runs.push(jsonNumber(doc, number: sample))
+	end 'samples'
+	var members = JsonMembers.create()
+	members.add("median", value: jsonNumber(doc, number: summary.median))
+	members.add("min", value: jsonNumber(doc, number: summary.lowest))
+	members.add("max", value: jsonNumber(doc, number: summary.highest))
+	members.add("spread_pct", value: jsonNumber(doc, number: summary.spreadPercent))
+	members.add("runs", value: doc.add(JsonNode.arrayNode(runs)))
+	return members.into(doc)
+end 'jsonSummary'
+
+// jsonIdentity is what says which compiler an arm ran.
+function jsonIdentity(mutates doc JsonDoc, identity harness.ArmIdentity) returns JsonNodeId
+	var members = JsonMembers.create()
+	members.add("compiler", value: jsonString(doc, text: identity.compiler))
+	members.add("bytes", value: jsonCount(doc, count: identity.bytes))
+	members.add("mtime", value: jsonString(doc, text: identity.modified))
+	if identity.tree.isSome() 'checkout'
+		let tree = identity.tree.clone().unwrap()
+		members.add("head", value: jsonString(doc, text: tree.head))
+		members.add("dirty", value: doc.add(JsonNode.boolNode(tree.dirty)))
+	end 'checkout'
+	return members.into(doc)
+end 'jsonIdentity'
+
+// sessionMembers are what every record starts with: the day, the commit and whether the checkout held changes.
+function sessionMembers(mutates doc JsonDoc, context harness.SessionContext) returns JsonMembers
+	var members = JsonMembers.create()
+	members.add("date", value: jsonString(doc, text: context.today))
+	members.add("head", value: jsonString(doc, text: context.tree.head))
+	members.add("dirty", value: doc.add(JsonNode.boolNode(context.tree.dirty)))
+	return members
+end 'sessionMembers'
+
+// recordText is the text of the record that has these members.
+function recordText(mutates doc JsonDoc, consumes members JsonMembers) returns String
+	let top = members.into(doc)
+	doc.root = top
+	return "{Json.stringifyPrettyNode(doc, root: doc.root)}\n"
+end 'recordText'
+
+function writeLastRun(outDir FilePath, text String) throws harness.Failure
+	try writeWithParents(outDir.join(lastRunName), text: text)
+end 'writeLastRun'

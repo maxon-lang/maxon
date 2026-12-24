@@ -1,0 +1,118 @@
+// The logs that a harness appends to with a note: a Markdown table whose rows say what they were measured on.
+
+let logTextWidth = 104 as Count
+
+let logSharedBullets = ["**Rows are appended by the tool, never by hand.** A run without `--note` records nothing; a run with one records unconditionally. The note says WHY the number moved - the instrument cannot.", "**This is an instrument, not a gate.** There is nothing to pass; a row that did not move is a datapoint, and a row that moved the wrong way is a reading to explain.", "**Rows rot.** Re-measure before planning from one; an A/B is two arms in ONE session, interleaved, never a before/after across a source change."]
+
+let bulletIndent = "  "
+
+// noteCell is a note as one table cell: a `|` would end the cell, and a line break the row.
+export function noteCell(note String) returns String
+	var words = StringArray.create(0)
+	for word in note.replace("|", with: "/").replace("\t", with: " ").replace("\r", with: " ").replace("\n", with: " ").split(" ") 'words'
+		if word != "" then words.push(word.clone())
+	end 'words'
+	return words.joined(separator: " ")
+end 'noteCell'
+
+// SessionContext is what a run is: its day, the checkout and the host.
+export type SessionContext
+	export var today as String
+	export var tree as TreeIdentity
+	export var host as String
+
+	export static function of(checkout Checkout, host String) returns Self throws Failure
+		return Self.make(utcDate(), tree: try TreeIdentity.of(checkout, directory: checkout.root), host: host)
+	end 'of'
+
+	static function make(today String, consumes tree TreeIdentity, host String) returns Self
+		return Self{today: today.clone(), tree: tree, host: host.clone()}
+	end 'make'
+end 'SessionContext'
+
+// sessionHeader is the run's first lines: the bench, the day, the checkout, the run counts and the host.
+export function sessionHeader(bench String, context SessionContext, details StringArray, options ArmOptions) returns String
+	var shown = ""
+	for detail in details 'details'
+		shown = "{shown}  {detail}"
+	end 'details'
+	return "{bench}  {context.today}  head {context.tree.marked()}{shown}  runs={options.runs}  warmup={options.warmup}\n  host: {context.host}\n"
+end 'sessionHeader'
+
+// rowPrefix is the cells that every row of a log starts with: date, head, tree, the lane where the bench has lanes, host, runs.
+export function rowPrefix(context SessionContext, runs Count, lane Option with String = Option.none) returns StringArray
+	var cells = [context.today.clone(), context.tree.head.clone(), context.tree.word()]
+	match lane 'lane'
+		some(name) then cells.push(name.clone())
+		none then break
+	end 'lane'
+	cells.push(context.host.clone())
+	cells.push("{runs}")
+	return cells
+end 'rowPrefix'
+
+export typealias LogRows = Array with StringArray
+
+// appendLogRows appends the rows to the log, and writes the log's header where there is no log yet.
+function appendLogRows(log FilePath, header String, rows LogRows) throws Failure
+	if not File.exists(log) then try writeText(log, text: header)
+	var text = ""
+	for row in rows 'rows'
+		text = "{text}| {row.joined(separator: " | ")} |\n"
+	end 'rows'
+	let out = try FileWriter.openAppend(log) otherwise throw Failure.build("cannot open {log.path} to append to it")
+	try out.writeAllText(text) otherwise throw Failure.build("cannot write {log.path}")
+end 'appendLogRows'
+
+// recordInLog appends the rows to the log at `log`, a path below the checkout, and says that it did.
+export function recordInLog(checkout Checkout, log String, header String, rows LogRows) throws Failure
+	try appendLogRows(checkout.root.joinPath(FilePath.init(log)), header: header, rows: rows)
+	print("\n  {rows.count()} row(s) appended to {log}\n")
+end 'recordInLog'
+
+// wrapped is the text in lines of at most the log's width, the ones after the first indented.
+function wrapped(text String) returns String
+	var lines = StringArray.create(0)
+	var line = ""
+	for word in text.split(" ") 'words'
+		if word == "" then continue 'words'
+		if line == "" 'first'
+			line = word.clone()
+			continue 'words'
+		end 'first'
+		let longer = "{line} {word}"
+		if longer.byteLength() <= logTextWidth 'fits'
+			line = longer
+			continue 'words'
+		end 'fits'
+		lines.push(line)
+		line = "{bulletIndent}{word}"
+	end 'words'
+	lines.push(line)
+	return lines.joined(separator: "\n")
+end 'wrapped'
+
+// LogDescription is what a log says of itself above its table.
+export type LogDescription
+	export var title as String
+	export var intro as String
+	export var bullets as StringArray
+	export var notes as String
+	export var columns as StringArray
+
+	export static function make(title String, intro String, bullets StringArray, notes String, columns StringArray) returns Self
+		return Self{title: title.clone(), intro: intro.clone(), bullets: bullets.clone(), notes: notes.clone(), columns: columns.clone()}
+	end 'make'
+
+	// header is the log's first lines: the intro, the bullets that every log shares and then its own, the notes and the head of
+	// the table.
+	export function header() returns String
+		var items = logSharedBullets.clone()
+		items.append(bullets.clone())
+		var listed = StringArray.create(0)
+		for item in items 'bullets'
+			listed.push(wrapped("- {item}"))
+		end 'bullets'
+		return "# {title}\n\n{intro}\n\n{listed.joined(separator: "\n")}\n\n{notes}\n\n| {columns.joined(separator: " | ")} |\n|{"---|".repeated(columns.count())}\n"
+	end 'header'
+end 'LogDescription'

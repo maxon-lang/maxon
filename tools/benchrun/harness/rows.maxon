@@ -1,0 +1,351 @@
+// The rows that a self-timed bench program prints, and what every arm's rows must agree on before a figure of them is read:
+//
+//   clock <resolutionNanos>
+//   <workload> <bytesPerOp> <iterations> <repeats> <bestNanos> <digest>
+
+let outputFields = 6 as Count
+
+let outputLayout = "workload bytesPerOp iterations repeats bestNanos digest"
+
+let clockWord = "clock"
+
+let clockFields = 2 as Count
+
+let clockLayout = "clock resolutionNanos"
+
+// A timed interval is wrong by under one tick of its clock, so this many ticks bound the error at 0.1%.
+export let resolvableTicks = 1000 as Count
+
+export type Row
+	export var workload as String
+	export var bytesPerOp as Count
+	export var iterations as Count
+	export var repeats as Count
+	export var nanos as Count
+	export var digest as String
+
+	static function make(workload String, bytesPerOp Count, iterations Count, repeats Count, nanos Count, digest String) returns Self
+		return Self{workload: workload.clone(), bytesPerOp: bytesPerOp, iterations: iterations, repeats: repeats, nanos: nanos, digest: digest.clone()}
+	end 'make'
+
+	// shape is what every arm's row of one workload must share.
+	export function shape() returns String
+		return "{bytesPerOp}/{iterations}/{repeats}/{digest}"
+	end 'shape'
+end 'Row'
+
+export typealias Rows = Array with Row
+
+export typealias Counts = Array with Count
+
+// ArmOutput is what one run of an arm printed.
+export type ArmOutput
+	export var rows as Rows
+	export var clocks as Counts
+
+	static function make(consumes rows Rows, consumes clocks Counts) returns Self
+		return Self{rows: rows, clocks: clocks}
+	end 'make'
+end 'ArmOutput'
+
+export typealias ArmOutputs = Array with ArmOutput
+
+// parsedCount is a numeric field of a row.
+function parsedCount(arm String, line String, field String) returns Count throws Failure
+	return try Count.fromString(field) otherwise throw Failure.verification("{arm} printed {line:q}, whose numeric fields are not integers")
+end 'parsedCount'
+
+export function isDigits(text String) returns bool
+	if text == "" then return false
+	for b in text.toByteArray() 'digits'
+		if b < 48 or b > 57 then return false
+	end 'digits'
+	return true
+end 'isDigits'
+
+// fieldsOf are the words of a line, however far apart they are.
+function fieldsOf(line String) returns StringArray
+	var fields = StringArray.create(0)
+	for word in line.replace("\t", with: " ").replace("\r", with: " ").split(" ") 'words'
+		if word != "" then fields.push(word.clone())
+	end 'words'
+	return fields
+end 'fieldsOf'
+
+function parseClockLine(arm String, line String, digits String) returns Count throws Failure
+	if not isDigits(digits) then throw Failure.verification("{arm} printed {line:q}, not '{clockLayout}' with a positive integer")
+	let resolution = try Count.fromString(digits) otherwise throw Failure.verification("{arm} printed {line:q}, whose resolution is past a number")
+	if resolution < 1 then throw Failure.verification("{arm} printed {line:q}, whose resolution is not positive")
+	return resolution
+end 'parseClockLine'
+
+export function parseOutput(arm String, printed String) returns ArmOutput throws Failure
+	var rows = Rows.create(0)
+	var clocks = Counts.create(0)
+	var workloads = StringArray.create(0)
+	for line in printed.lines() 'lines'
+		let fields = fieldsOf(line)
+		if fields.count() == clockFields and fields.get(0) == clockWord 'clock'
+			clocks.push(try parseClockLine(arm, line: line, digits: fields.get(1)))
+			continue 'lines'
+		end 'clock'
+		if fields.count() != outputFields then throw Failure.verification("{arm} printed {line:q}, not '{outputLayout}'")
+		let workload = fields.get(0).clone()
+		if workloads.contains(workload) then throw Failure.verification("{arm} printed {workload} twice")
+		workloads.push(workload.clone())
+		rows.push(Row.make(workload, bytesPerOp: try parsedCount(arm, line: line, field: fields.get(1)), iterations: try parsedCount(arm, line: line, field: fields.get(2)), repeats: try parsedCount(arm, line: line, field: fields.get(3)), nanos: try parsedCount(arm, line: line, field: fields.get(4)), digest: fields.get(5)))
+	end 'lines'
+	if rows.count() == 0 then throw Failure.verification("{arm} printed nothing")
+	return ArmOutput.make(rows, clocks: clocks)
+end 'parseOutput'
+
+export enum ArmKind
+	maxon
+	peer
+end 'ArmKind'
+
+// Runnable is one process that a harness runs and times.
+export type Runnable
+	export var name as String
+	export var kind as ArmKind
+	// compiler is the arm whose compiler built the program, which groups the arms of its tiers.
+	export var compiler as String
+	export var command as Command
+
+	export static function make(name String, kind ArmKind, consumes command Command) returns Self
+		var running = command
+		running.deadlineMs = runDeadlineMs
+		return Self{name: name.clone(), kind: kind, compiler: name.clone(), command: running}
+	end 'make'
+end 'Runnable'
+
+export typealias Runnables = Array with Runnable
+
+// runOnce is one full run of a runnable: its rows and clock lines.
+export function runOnce(runnable Runnable, leak ExitInt) returns ArmOutput throws Failure
+	let run = try ranForVerification(runnable.command, name: runnable.name)
+	let checked = match runnable.kind 'arm'
+		maxon gives Option.some(leak)
+		peer gives Option.none as Option with ExitInt
+	end 'arm'
+	try verifyExit(runnable.name, at: "a full run", run: run, leak: checked)
+	return try parseOutput(runnable.name, printed: run.stdout)
+end 'runOnce'
+
+// Cell is one workload of one arm: its best time and what its rows say it did.
+export type Cell
+	export var workload as String
+	export var arm as String
+	export var nanos as Count
+	export var bytesPerOp as Count
+	export var iterations as Count
+
+	static function make(row Row, arm String) returns Self
+		return Self{workload: row.workload.clone(), arm: arm.clone(), nanos: row.nanos, bytesPerOp: row.bytesPerOp, iterations: row.iterations}
+	end 'make'
+end 'Cell'
+
+export typealias Cells = Array with Cell
+
+typealias CellPlaces = Map with String, Count
+
+// Collected is what the interleaved runs of a bench gave, once they were verified against one another.
+export type Collected
+	export var cells as Cells
+	var places as CellPlaces
+	// order is the workloads in the order they were first printed.
+	export var order as StringArray
+	// resolutions is each arm's, in the runnables' order, where the arm prints a clock line.
+	export var arms as StringArray
+	export var resolutions as Resolutions
+
+	export static function create() returns Self
+		return Self{cells: Cells.create(0), places: CellPlaces.create(), order: StringArray.create(0), arms: StringArray.create(0), resolutions: Resolutions.create(0)}
+	end 'create'
+
+	export function cell(workload String, arm String) returns Option with Cell
+		let at = try places.get(cellKey(workload, arm: arm)) otherwise return Option.none
+		return Option.some((try cells.get(at) otherwise panic("Collected: a place past the cells")).clone())
+	end 'cell'
+
+	// take keeps the best time of the workload of the arm.
+	function take(mutates self, row Row, arm String)
+		let key = cellKey(row.workload, arm: arm)
+		if not order.contains(row.workload) then order.push(row.workload.clone())
+		let at = try places.get(key) otherwise 'first'
+			places.upsert(key.clone(), value: cells.count())
+			cells.push(Cell.make(row, arm: arm))
+			return
+		end 'first'
+		var held = try cells.get(at).clone() otherwise panic("Collected: a place past the cells")
+		if row.nanos >= held.nanos then return
+		held.nanos = row.nanos
+		try cells.set(at, value: held) otherwise panic("Collected: a place past the cells")
+	end 'take'
+end 'Collected'
+
+function cellKey(workload String, arm String) returns String
+	return "{workload}\t{arm}"
+end 'cellKey'
+
+export typealias Resolutions = Array with Option with Count
+
+// armResolution is the clock resolution of one run. A Maxon program that prints no clock line has none; every other arm
+// prints exactly one.
+function armResolution(arm String, kind ArmKind, clocks Counts) returns Option with Count throws Failure
+	if kind == ArmKind.maxon and clocks.count() == 0 then return Option.none
+	if clocks.count() != 1 then throw Failure.verification("{arm} printed {clocks.count()} '{clockLayout}' lines, not one")
+	return Option.some(clocks.get(0))
+end 'armResolution'
+
+// Shape is one thing that the rows of a workload say, and the arms that printed it.
+export type Shape
+	export var workload as String
+	export var shape as String
+	export var arms as StringArray
+
+	static function firstSeen(workload String, shape String, arm String) returns Self
+		return Self{workload: workload.clone(), shape: shape.clone(), arms: [arm.clone()]}
+	end 'firstSeen'
+end 'Shape'
+
+export typealias Shapes = Array with Shape
+
+export function addShape(mutates shapes Shapes, workload String, shape String, arm String)
+	for i in 0 upto shapes.count() 'held'
+		var held = shapes.get(i).clone()
+		if held.workload != workload or held.shape != shape then continue 'held'
+		if not held.arms.contains(arm) 'new'
+			held.arms.push(arm.clone())
+			shapes.set(i, value: held)
+		end 'new'
+		return
+	end 'held'
+	shapes.push(Shape.firstSeen(workload, shape: shape, arm: arm))
+end 'addShape'
+
+// requireAgreement requires every arm to print every workload, in one shape. The one exception is a control compiler built
+// before a workload existed: all of a Maxon compiler's arms may omit it where another compiler's print it.
+function requireAgreement(shapes Shapes, runnables Runnables, order StringArray) throws Failure
+	for workload in order 'workloads'
+		var found = Shapes.create(0)
+		for shape in shapes 'shapes'
+			if shape.workload == workload then found.push(shape.clone())
+		end 'shapes'
+		if found.count() != 1 'differ'
+			var details = StringArray.create(0)
+			for shape in found 'printed'
+				details.push("{shape.arms.joined(separator: ", ")} printed bytes/iterations/repeats/digest {shape.shape}")
+			end 'printed'
+			details.sort()
+			throw Failure.verification("the arms disagree on {workload}: {details.joined(separator: "; ")}")
+		end 'differ'
+		try requirePrinted(found.get(0), runnables: runnables)
+	end 'workloads'
+end 'requireAgreement'
+
+function requirePrinted(shape Shape, runnables Runnables) throws Failure
+	var missing = StringArray.create(0)
+	var excused = true
+	var maxonPrinted = false
+	for runnable in runnables 'runnables'
+		if shape.arms.contains(runnable.name) 'printed'
+			if runnable.kind == ArmKind.maxon then maxonPrinted = true
+			continue 'runnables'
+		end 'printed'
+		missing.push(runnable.name.clone())
+		if runnable.kind != ArmKind.maxon then excused = false
+		// Another arm of the same compiler printing the row shows that the compiler has it.
+		for sibling in runnables 'siblings'
+			if sibling.compiler == runnable.compiler and shape.arms.contains(sibling.name) then excused = false
+		end 'siblings'
+	end 'runnables'
+	if missing.count() == 0 then return
+	if excused and maxonPrinted then return
+	missing.sort()
+	throw Failure.verification("{missing.joined(separator: ", ")} printed no {shape.workload} line")
+end 'requirePrinted'
+
+// requireResolved refuses a time that its arm's clock cannot resolve. `raiseIn` ends the sentence that says which iterations to
+// raise.
+function requireResolved(collected Collected, raiseIn String) throws Failure
+	for workload in collected.order 'workloads'
+		for (i, arm) in collected.arms.enumerated() 'arms'
+			let clock = try collected.resolutions.get(i).clone() otherwise panic("requireResolved: an arm with no resolution")
+			let held = collected.cell(workload, arm: arm)
+			if not clock.isSome() or not held.isSome() then continue 'arms'
+			let resolution = clock.unwrap()
+			let cell = held.unwrap()
+			let floor = try resolvableTicks * resolution otherwise throw Failure.verification("{arm} states a clock resolution past any time: {resolution} ns")
+			if cell.nanos < floor then throw Failure.verification("{arm} timed {workload} at {cell.nanos} ns, under {resolvableTicks} times its clock's {resolution} ns resolution ({floor} ns): the reading cannot resolve it. Raise {workload}'s base iterations {raiseIn}")
+		end 'arms'
+	end 'workloads'
+end 'requireResolved'
+
+// resolutionOf is the largest clock resolution of an arm's runs, which every run or none of them prints.
+function resolutionOf(runnable Runnable, at Count, ran Counts, runs ArmOutputs) returns Option with Count throws Failure
+	var largest = 0 as Count
+	var seen = false
+	var resolved = false
+	for (i, output) in runs.enumerated() 'runs'
+		let maker = try ran.get(i) otherwise panic("resolutionOf: a run that no arm made")
+		if maker != at then continue 'runs'
+		let clock = try armResolution(runnable.name, kind: runnable.kind, clocks: output.clocks)
+		if seen and resolved != clock.isSome() then throw Failure.verification("{runnable.name} printed a '{clockLayout}' line in some runs and not in others")
+		seen = true
+		resolved = clock.isSome()
+		if not resolved then continue 'runs'
+		let nanos = clock.unwrap()
+		if nanos > largest then largest = nanos
+	end 'runs'
+	if not resolved then return Option.none
+	return Option.some(largest)
+end 'resolutionOf'
+
+// judged verifies the runs of every runnable against one another and takes the best time of each cell. `runs` are the timed
+// runs, each with the runnable that made it in `ran`.
+function judged(runnables Runnables, ran Counts, runs ArmOutputs, raiseIn String) returns Collected throws Failure
+	var collected = Collected.create()
+	var shapes = Shapes.create(0)
+	for (at, runnable) in runnables.enumerated() 'arms'
+		for (i, output) in runs.enumerated() 'runs'
+			let maker = try ran.get(i) otherwise panic("judged: a run that no arm made")
+			if maker != at then continue 'runs'
+			for row in output.rows 'rows'
+				collected.take(row, arm: runnable.name)
+				addShape(shapes, workload: row.workload, shape: row.shape(), arm: runnable.name)
+			end 'rows'
+		end 'runs'
+		collected.arms.push(runnable.name.clone())
+		collected.resolutions.push(try resolutionOf(runnable, at: at as Count, ran: ran, runs: runs))
+	end 'arms'
+	try requireAgreement(shapes, runnables: runnables, order: collected.order)
+	try requireResolved(collected, raiseIn: raiseIn)
+	return collected
+end 'judged'
+
+// collect interleaves the runnables, verifying each run as it ends, and judges them together.
+function collect(checkout Checkout, runnables Runnables, runs Count, warmup Count, raiseIn String) returns Collected throws Failure
+	let leak = try checkout.leakExitCode()
+	var ran = Counts.create(0)
+	var outputs = ArmOutputs.create(0)
+	for turn in interleaved(runnables.count(), warmup: warmup, runs: runs) 'turns'
+		let runnable = try runnables.get(turn.at) otherwise panic("collect: a turn past the runnables")
+		let output = try runOnce(runnable, leak: leak)
+		if not turn.timed then continue 'turns'
+		ran.push(turn.at)
+		outputs.push(output)
+	end 'turns'
+	return try judged(runnables, ran: ran, runs: outputs, raiseIn: raiseIn)
+end 'collect'
+
+function describeResolutions(collected Collected) returns String
+	var parts = StringArray.create(0)
+	for (i, arm) in collected.arms.enumerated() 'arms'
+		parts.push(match try collected.resolutions.get(i).clone() otherwise panic("describeResolutions: an arm with no resolution") 'clock'
+			some(nanos) gives "{arm} {nanos} ns"
+			none gives "{arm} prints no clock line, not gated"
+		end 'clock')
+	end 'arms'
+	return parts.joined(separator: ", ")
+end 'describeResolutions'

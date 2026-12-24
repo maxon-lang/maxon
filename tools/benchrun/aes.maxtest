@@ -1,0 +1,182 @@
+function routeText(lane AesLane, host AesLane, profile bool) returns String
+	let route = try aesRoute(lane, host: host, profile: profile) otherwise (reason) 'refused'
+		return "{reason.exitCode()} {reason.report()}"
+	end 'refused'
+	return match route 'route'
+		here gives "here"
+		onMac gives "onMac"
+	end 'route'
+end 'routeText'
+
+test 'a lane runs on its own host, wasm anywhere, and arm64 from another host on the Mac'
+	if routeText(AesLane.x64, host: AesLane.x64, profile: true) != "here" or routeText(AesLane.arm64, host: AesLane.arm64, profile: true) != "here" then panic("a native lane is not run here")
+	if routeText(AesLane.wasm, host: AesLane.x64, profile: false) != "here" or routeText(AesLane.wasm, host: AesLane.arm64, profile: false) != "here" then panic("wasm is not run here")
+	if routeText(AesLane.arm64, host: AesLane.x64, profile: false) != "onMac" then panic("arm64 from x64 is not the Mac's")
+	let x64 = routeText(AesLane.x64, host: AesLane.arm64, profile: false)
+	if not x64.startsWith("{harness.exitUsage} ") or not x64.contains("this host is arm64; the x64 lane runs on an x64 host") then panic("x64 from arm64 is {x64}")
+	let wasm = routeText(AesLane.wasm, host: AesLane.x64, profile: true)
+	if not wasm.contains("--profile profiles a native binary") then panic("a wasm profile is {wasm}")
+	for lane in [AesLane.arm64, AesLane.x64] 'foreign'
+		let host = AesLane.x64 if lane == AesLane.arm64 else AesLane.arm64
+		let refused = routeText(lane, host: host, profile: true)
+		if not refused.contains("--profile needs a host that runs the {lane.rawValue} lane natively") then panic("a foreign profile is {refused}")
+	end 'foreign'
+end 'a lane runs on its own host, wasm anywhere, and arm64 from another host on the Mac'
+
+test 'a line that names no lane there is, or a rows file without a note, is refused'
+	for words in [["--lane=ppc"], ["--lane="], ["--rows-file=rows.json"]] 'lines'
+		let code = exitOfLine(Verb.aes, words: words)
+		if code != harness.exitUsage then panic("aes {words.joined(separator: " ")} exits {code}")
+	end 'lines'
+end 'a line that names no lane there is, or a rows file without a note, is refused'
+
+function armNames(lane AesLane) returns String
+	var names = StringArray.create(0)
+	for arm in aesGoArms(lane) 'arms'
+		let role = match arm.role 'role'
+			portable gives "portable"
+			hardware gives "hardware"
+		end 'role'
+		names.push("{arm.name}:{role}:{arm.variant.name}:{arm.variant.tags.joined(separator: ",")}")
+	end 'arms'
+	return names.joined(separator: " ")
+end 'armNames'
+
+test 'each lane compares with Go s portable code, and a native lane with its hardware build too'
+	if armNames(AesLane.x64) != "go-purego:portable:purego:purego go-aesni:hardware:default:" then panic("x64 is {armNames(AesLane.x64)}")
+	if armNames(AesLane.arm64) != "go-purego:portable:purego:purego go-armv8:hardware:default:" then panic("arm64 is {armNames(AesLane.arm64)}")
+	if armNames(AesLane.wasm) != "go-std:portable:default:" then panic("wasm is {armNames(AesLane.wasm)}")
+end 'each lane compares with Go s portable code, and a native lane with its hardware build too'
+
+test 'a program is run with its repeats and divisor, and under wasmtime the Maxon one with none and its own exit code'
+	let native = Option.none as Option with Wasmtime
+	let under = Option.some(Wasmtime.make("wt", version: "wasmtime 1"))
+	for kind in [harness.ArmKind.maxon, harness.ArmKind.peer] 'kinds'
+		let words = aesWords(native, kind: kind, exe: "p").joined(separator: " ")
+		if words != "p 5 1" then panic("a native program is run as {words:q}")
+	end 'kinds'
+	let maxon = aesWords(under, kind: harness.ArmKind.maxon, exe: "p.wasm").joined(separator: " ")
+	if maxon != "wt run -S cli-exit-with-code=y p.wasm" then panic("the Maxon program is run as {maxon:q}")
+	let peer = aesWords(under, kind: harness.ArmKind.peer, exe: "p.wasm").joined(separator: " ")
+	if peer != "wt run p.wasm 5 10" then panic("the Go program is run as {peer:q}")
+end 'a program is run with its repeats and divisor, and under wasmtime the Maxon one with none and its own exit code'
+
+// printingArm is an arm whose program prints a clock line and the rows.
+function printingArm(checkout harness.Checkout, name String, kind harness.ArmKind, rows StringArray) returns harness.Runnable
+	var printed = ["clock 1"]
+	printed.append(rows.clone())
+	var quoted = StringArray.create(0)
+	for line in printed 'lines'
+		quoted.push(shellQuoted(line))
+	end 'lines'
+	let shell = try checkout.bash() otherwise panic("no shell")
+	return harness.Runnable.make(name, kind: kind, command: checkout.command(shell, arguments: ["-c", "printf '%s\\n' {quoted.joined(separator: " ")}"]))
+end 'printingArm'
+
+function collectedRuns() returns harness.Collected
+	let checkout = checkedOut()
+	var runnables = harness.Runnables.create(0)
+	// The control was built before the second workload, and has no cell of it.
+	runnables.push(printingArm(checkout, name: "control", kind: harness.ArmKind.maxon, rows: ["block-128 16 200000 5 4000000 9"]))
+	runnables.push(printingArm(checkout, name: "slot", kind: harness.ArmKind.maxon, rows: ["block-128 16 200000 5 2000000 9", "keysetup-128 0 20000 5 3000000 4"]))
+	runnables.push(printingArm(checkout, name: "go-std", kind: harness.ArmKind.peer, rows: ["block-128 16 200000 5 1000000 9", "keysetup-128 0 20000 5 1000000 4"]))
+	var options = harness.ArmOptions.create(0)
+	options.runs = 1
+	return try harness.runAndReport(checkout, spec: aesSpec(), options: options, runnables: runnables, tableArms: ["control", "slot", "go-std"], ratios: harness.RatioTables.create(0)) otherwise (reason) 'unrun'
+		panic("{reason.report()}")
+	end 'unrun'
+end 'collectedRuns'
+
+test 'a log row holds the lane, each role s Go arm or a dash, and is left out where an arm has no such workload'
+	let context = try harness.SessionContext.of(checkedOut(), host: "a host") otherwise panic("no context")
+	let rows = aesRows(context, runs: 1, lane: AesLane.wasm, collected: collectedRuns(), maxonArms: ["control", "slot"], goArms: aesGoArms(AesLane.wasm), note: "why |\nit moved")
+	var written = StringArray.create(0)
+	for row in rows 'rows'
+		var cells = StringArray.create(0)
+		for i in 6 upto row.count() 'after'
+			cells.push(row.get(i).clone())
+		end 'after'
+		if row.count() != aesLogColumns().count() or row.get(3) != "wasm" or row.get(4) != "a host" or row.get(5) != "1" then panic("the row starts {row.joined(separator: "|")}")
+		written.push(cells.joined(separator: "|"))
+	end 'rows'
+	let expected = ["control|block-128|800.0 MB/s|3200.0 MB/s|-|4.00|-|why / it moved", "slot|block-128|1600.0 MB/s|3200.0 MB/s|-|2.00|-|why / it moved", "slot|keysetup-128|0.15 us|0.05 us|-|3.00|-|why / it moved"]
+	if written.joined(separator: "\n") != expected.joined(separator: "\n") then panic("the rows are {written.joined(separator: "\n")}")
+end 'a log row holds the lane, each role s Go arm or a dash, and is left out where an arm has no such workload'
+
+test 'the log s header names its columns, the arm and the workload among them'
+	let header = aesLogDescription().header()
+	for part in ["# AES benchmark log\n", "by `tools/benchrun aes`.", "- **Only rows from one lane and host compare.**", "| date | head | tree | lane | host | runs | arm | workload | Maxon | Go portable | Go hardware | vs portable | vs hardware | note |\n|---|"] 'parts'
+		if not header.contains(part) then panic("{part:q} is not in {header:q}")
+	end 'parts'
+	if aesColumn(aesArmColumn) != 6 or aesColumn(aesWorkloadColumn) != 7 or aesLogColumns().count() != 14 then panic("the columns moved")
+end 'the log s header names its columns, the arm and the workload among them'
+
+// rowOf is a row of the log's width for the arm and the workload.
+function rowOf(arm String, workload String) returns StringArray
+	var cells = StringArray.create(0)
+	for column in aesLogColumns() 'columns'
+		var cell = "a \"{column}\" \\ cell"
+		if column == aesArmColumn then cell = arm.clone()
+		if column == aesWorkloadColumn then cell = workload.clone()
+		cells.push(cell)
+	end 'columns'
+	return cells
+end 'rowOf'
+
+function refusedRows(text String, arms Count, part String)
+	let taken = try aesRowsFrom(text, arms: arms) otherwise (reason) 'refused'
+		requireRefusal(reason, exit: harness.exitVerification, part: part)
+		return
+	end 'refused'
+	panic("{text:q} was taken as {taken.count()} rows of {arms} arm(s)")
+end 'refusedRows'
+
+function twoArmRows() returns harness.LogRows
+	var rows = harness.LogRows.create(0)
+	rows.push(rowOf("ref@1", workload: "block-128"))
+	rows.push(rowOf("slot", workload: "block-128"))
+	rows.push(rowOf("slot", workload: "keysetup-128"))
+	return rows
+end 'twoArmRows'
+
+test 'the rows file gives back every cell, and only rows of the log s width, one workload once an arm, of every arm'
+	let rows = twoArmRows()
+	let text = aesRowsJson(rows)
+	let read = try aesRowsFrom(text, arms: 2) otherwise (reason) 'unread'
+		panic("{reason.report()}")
+	end 'unread'
+	if read.count() != 3 or aesRowsJson(read) != text then panic("read back as {aesRowsJson(read)}")
+	refusedRows(text, arms: 1, part: "holds 3 rows over 2 arm(s) and 2 workload(s); expected 1 arm(s)")
+	refusedRows(text, arms: 3, part: "expected 3 arm(s)")
+	var twice = twoArmRows()
+	twice.push(rowOf("slot", workload: "block-128"))
+	refusedRows(aesRowsJson(twice), arms: 2, part: "each workload at most once per arm")
+	refusedRows("[]", arms: 0, part: "holds no rows")
+	refusedRows("\{\}", arms: 1, part: "holds no rows")
+	refusedRows("[[", arms: 1, part: "is unreadable")
+	refusedRows("[\"a row\"]", arms: 1, part: "holds a row that is not 14 text cells: row 1")
+	refusedRows("[[\"a\"]]", arms: 1, part: "not 14 text cells: row 1")
+	let numbered = text.replace("\"slot\"", with: "7")
+	refusedRows(numbered, arms: 2, part: "not 14 text cells: row 2")
+end 'the rows file gives back every cell, and only rows of the log s width, one workload once an arm, of every arm'
+
+test 'the rows file is written whole, into a directory made for it'
+	let dir = try harnessRoot("maxon-bench-aes-rows")
+	let path = dir.join("bench").join("out").join("rows.json")
+	try writeRowsFile(path, rows: twoArmRows()) otherwise panic("not written")
+	try writeRowsFile(path, rows: twoArmRows()) otherwise panic("not written over")
+	let text = try readText(path)
+	let beside = listedNames(try path.parent() otherwise panic("no directory"))
+	removeTree(dir)
+	if text != aesRowsJson(twoArmRows()) or beside != "rows.json" then panic("written {text:q} beside {beside:q}")
+end 'the rows file is written whole, into a directory made for it'
+
+function listedNames(directory FilePath) returns String
+	let entries = try Directory.list(directory) otherwise panic("cannot list {directory.path}")
+	var names = StringArray.create(0)
+	for entry in entries 'entries'
+		names.push(entry.filename())
+	end 'entries'
+	names.sort()
+	return names.joined(separator: " ")
+end 'listedNames'

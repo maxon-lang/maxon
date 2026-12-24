@@ -1,0 +1,200 @@
+// `hash`: the stdlib's seeded hash and SHA-256 against Go on this host, each Maxon arm once for each hash tier
+// (bench/hash/README.md). A Maxon arm in the tables is a compiler and a tier, `slot-aes`, and each tier is compared with the Go
+// arm that runs the same kind of hash.
+
+// What the verb takes beside the arms' flags, and the flags of either that take no value.
+let hashFlags = ["tiers", "note", "out-dir", "check-go", "root"]
+
+let hashSwitches = ["no-slot", "check-go"]
+
+let hashOutDir = "bench/hash/out"
+
+let hashLog = "docs/hash-benchmark-log.md"
+
+let hashTierVariable = "MAXON_HASH_TIER"
+
+let goDebugVariable = "GODEBUG"
+
+let goHashVariant = "default"
+
+// What every arm is run with: the repeats of each workload in one process, and the divisor of its iterations.
+let hashArguments = ["5", "1"]
+
+let armTierSeparator = "-"
+
+enum HashTier
+	aes = "aes"
+	software = "software"
+
+	// goArm is the Go arm that runs the same kind of hash as the tier.
+	function goArm() returns String
+		return match self 'tier'
+			aes gives "go"
+			software gives "go-software"
+		end 'tier'
+	end 'goArm'
+
+	// goDebug is the Go arm's GODEBUG: the software tier's clears `aes`, which makes Go's runtime hash (maps, hash/maphash) its
+	// portable code.
+	function goDebug() returns String
+		return match self 'tier'
+			aes gives ""
+			software gives "cpu.aes=off"
+		end 'tier'
+	end 'goDebug'
+end 'HashTier'
+
+typealias HashTiers = Array with HashTier
+
+function hashSpec() returns harness.BenchSpec
+	return harness.BenchSpec.make("bench-hash", goDirectory: "bench/hash/go", maxonSource: "bench/hash/hash.maxon", maxonStem: "hash", unit: harness.PerOpUnit.nanoseconds(), raiseIterationsIn: "in bench/hash/hash.maxon (baseIterationsOf) and bench/hash/go/main.go together")
+end 'hashSpec'
+
+function hashLogDescription() returns harness.LogDescription
+	let intro = "Best-of time of the stdlib's seeded hash and SHA-256 (`bench/hash/hash.maxon`) against Go\n(`hash/maphash`, `map`, `crypto/sha256`), per workload and hash tier, by `tools/benchrun hash`.\n**Read the tables downwards**: each row is one measurement of one workload on one tier, dated, and\n`vs Go` is the number the hash work drives to 1.0 or below."
+	let bullets = ["**Only rows from one host compare.** Each row names it: the OS, the machine, the CPU model and the Go version it ran. The hash tiers a host has depend on its CPU."]
+	var notes = StringArray.create(0)
+	notes.push("Columns: `Maxon` and `Go` are the best time of `runs` interleaved process runs, each of which already")
+	notes.push("took the best of 5 repetitions: MB/s for a workload that hashes bytes, or nanoseconds per operation for")
+	notes.push("one that does not. `vs Go` is the Maxon time over the time of the Go arm named in `Go arm`, so below 1.0")
+	notes.push("Maxon is faster. `tier` is the value `MAXON_HASH_TIER` forced for the row's Maxon run, and each tier is")
+	notes.push("compared with the Go arm that runs the same kind of hash: `aes` with `go`, Go as it runs, and `software`")
+	notes.push("with `go-software`, the same Go binary run with `GODEBUG=cpu.aes=off`, so Go's runtime hash (maps,")
+	notes.push("`hash/maphash`) is its portable code. `MAXON_HASH_TIER` changes Maxon's seeded hash only, and `cpu.aes=off`")
+	notes.push("does not touch SHA-256, so the two Maxon cells of `sha256-1m` and its two Go cells each differ by noise")
+	notes.push("alone. Maxon's `int` hash is the seeded fold of a word, which is the same on every tier, so the two Maxon")
+	notes.push("cells of `set-int-*` differ by noise too, but Go's `map[int]` hashes with the runtime's `memhash64`, which")
+	notes.push("follows `cpu.aes`: its two Go cells, and so the two ratios, differ. `arm` names the Maxon compiler (`slot`,")
+	notes.push("`ref@<sha>`, or a `--label`); `tree` is whether the harness's checkout was clean.")
+	let columns = ["date", "head", "tree", "host", "runs", "arm", "tier", "workload", "Maxon", "Go arm", "Go", "vs Go", "note"]
+	return harness.LogDescription.make("Hash benchmark log", intro: intro, bullets: bullets, notes: notes.joined(separator: "\n"), columns: columns)
+end 'hashLogDescription'
+
+function parseTiers(text String) returns HashTiers throws harness.Failure
+	var tiers = HashTiers.create(0)
+	var named = StringArray.create(0)
+	var listed = true
+	for name in text.split(",") 'names'
+		if name == "" then continue 'names'
+		let tier = try HashTier.fromRawValue(name) otherwise 'unknown'
+			listed = false
+			continue 'names'
+		end 'unknown'
+		if named.contains(name) then listed = false
+		named.push(name.clone())
+		tiers.push(tier)
+	end 'names'
+	if not listed or tiers.count() == 0 then throw harness.Failure.usage("--tiers is a list of distinct tiers from aes,software, not {text:q}")
+	return tiers
+end 'parseTiers'
+
+// HashArm is a Maxon arm's program run with one tier forced.
+type HashArm
+	var name as String
+	var compiler as String
+	var tier as HashTier
+
+	static function make(name String, compiler String, tier HashTier) returns Self
+		return Self{name: name.clone(), compiler: compiler.clone(), tier: tier}
+	end 'make'
+end 'HashArm'
+
+typealias HashArms = Array with HashArm
+
+function hashUsage() returns StringArray
+	return ["  benchrun hash [--tiers=aes,software] [--note=<text>] [--out-dir={hashOutDir}] [--check-go] [--root=.]", armUsageLine.clone(), "      Time the stdlib's hashes against Go's on this host."]
+end 'hashUsage'
+
+function hashCommand(flags Flags, stop Stop) returns ExitCode throws Failure
+	try requireHarnessLine(flags, own: hashFlags)
+	let (checkout, outDir) = try harnessPlace(flags, ownOutDir: hashOutDir, stop: stop)
+	return try benchHash(flags, checkout: checkout, outDir: outDir) otherwise (reason) 'refused'
+		throw Failure.benched(reason)
+	end 'refused'
+end 'hashCommand'
+
+function benchHash(flags Flags, checkout harness.Checkout, outDir FilePath) returns ExitCode throws harness.Failure
+	if flags.has("check-go") 'locating'
+		try harness.checkGo(checkout, go: try neededGo("--check-go is there to locate it"))
+		return exitDone
+	end 'locating'
+	let options = try armOptionsOf(flags, warmup: 0)
+	try options.check()
+	let tiers = try parseTiers(flags.value("tiers", fallback: "aes,software"))
+	let note = flags.value("note", fallback: "")
+	var skipped = Skipped.create()
+	let go = try peerGo(note, leftOut: "the Go arms of the tables were not run", skipped: skipped)
+	let plan = try harness.planArms(checkout, options: options, reserved: [HashTier.aes.goArm(), HashTier.software.goArm()])
+	var held = try harness.openOutputRoot(checkout, outDir: outDir, keepRefs: options.keepRefs, plan: plan)
+	try measureHash(checkout, options: options, tiers: tiers, plan: plan, outDir: outDir, go: go, note: note) otherwise (reason) 'unmeasured'
+		held.close()
+		throw reason
+	end 'unmeasured'
+	held.close()
+	skipped.printLast()
+	return exitDone
+end 'benchHash'
+
+function measureHash(checkout harness.Checkout, options harness.ArmOptions, tiers HashTiers, plan harness.Plan, outDir FilePath, go Option with String, note String) throws harness.Failure
+	let spec = hashSpec()
+	var build = harness.BenchBuild.create(plan.clone(), outDir: outDir, go: go.clone())
+	build.variants.push(harness.GoVariant.make(goHashVariant, tags: StringArray.create(0)))
+	build.maxonArgs.push(harness.hashEnvFlag.clone())
+	let built = try harness.buildBench(checkout, spec: spec, build: build)
+	let context = try harness.runContext(checkout, host: harness.hostDescription(), built: built)
+	var named = StringArray.create(0)
+	for tier in tiers 'named'
+		named.push(tier.rawValue.clone())
+	end 'named'
+	print(harness.runHeader(spec, context: context, options: options, built: built, details: ["tiers {named.joined(separator: ",")}"]))
+	var runnables = harness.Runnables.create(0)
+	var maxonArms = HashArms.create(0)
+	var tableArms = StringArray.create(0)
+	for arm in built.arms 'compilers'
+		for tier in tiers 'tiers'
+			let name = "{arm.label}{armTierSeparator}{tier.rawValue}"
+			var command = checkout.command(arm.exe, arguments: hashArguments)
+			command.directory = arm.directory.path.clone()
+			command.environment.upsert(hashTierVariable, value: tier.rawValue.clone())
+			var runnable = harness.Runnable.make(name, kind: harness.ArmKind.maxon, command: command)
+			runnable.compiler = arm.label.clone()
+			runnables.push(runnable)
+			maxonArms.push(HashArm.make(name, compiler: arm.label, tier: tier))
+			tableArms.push(name.clone())
+		end 'tiers'
+	end 'compilers'
+	var pairs = harness.ArmPairs.create(0)
+	if built.go.isSome() 'peer'
+		let program = built.go.clone().unwrap()
+		for tier in tiers 'arms'
+			var command = checkout.command(program.executable(goHashVariant), arguments: hashArguments)
+			command.directory = program.directory.path.clone()
+			command.environment.upsert(goDebugVariable, value: tier.goDebug())
+			runnables.push(harness.Runnable.make(tier.goArm(), kind: harness.ArmKind.peer, command: command))
+			tableArms.push(tier.goArm())
+		end 'arms'
+		for arm in maxonArms 'paired'
+			pairs.push(harness.ArmPair.make(arm.name, peer: arm.tier.goArm()))
+		end 'paired'
+	end 'peer'
+	var ratios = harness.RatioTables.create(0)
+	if pairs.count() > 0 then ratios = harness.ratioTableOfPairs(pairs)
+	let collected = try harness.runAndReport(checkout, spec: spec, options: options, runnables: runnables, tableArms: tableArms, ratios: ratios)
+	if note == "" then return
+	let rows = hashRows(context, runs: options.runs, unit: spec.unit, collected: collected, arms: maxonArms, note: note)
+	try harness.recordInLog(checkout, log: hashLog, header: hashLogDescription().header(), rows: rows)
+end 'measureHash'
+
+function hashRows(context harness.SessionContext, runs Count, unit harness.PerOpUnit, collected harness.Collected, arms HashArms, note String) returns harness.LogRows
+	var rows = harness.LogRows.create(0)
+	for arm in arms 'arms'
+		let peer = arm.tier.goArm()
+		for workload in collected.order 'workloads'
+			if not collected.cell(workload, arm: arm.name).isSome() then continue 'workloads'
+			var row = harness.rowPrefix(context, runs: runs)
+			row.append([arm.compiler.clone(), arm.tier.rawValue.clone(), workload.clone(), harness.throughputCell(collected, workload: workload, arm: arm.name, unit: unit), peer.clone(), harness.throughputCell(collected, workload: workload, arm: peer, unit: unit), harness.ratioCell(collected, workload: workload, numerator: arm.name, denominator: peer), harness.noteCell(note)])
+			rows.push(row)
+		end 'workloads'
+	end 'arms'
+	return rows
+end 'hashRows'

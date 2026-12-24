@@ -1,0 +1,601 @@
+// What each arm of `maparms` compiles: its program, derived from a program of bench/maparms, and its copy of the library's
+// Map, derived from Map.maxon. Each is a text substitution that fails where the text is not as it expects it
+// (bench/maparms/README.md).
+
+// The rows of a program in which the arm's map type and how an insert row makes its map are written.
+let armBegin = "// The arm begins."
+
+let armEnd = "// The arm ends."
+
+// The value type of both programs' maps.
+let mapValue = "Count"
+
+// MapProgram is a program of bench/maparms, by its file's name.
+enum MapProgram
+	strings = "strings"
+	counts = "counts"
+
+	// alias is the name of the program's map type, and of the copy of Map that replaces it in a specialised arm.
+	function alias() returns String
+		return match self 'program'
+			strings gives "StringCounts"
+			counts gives "CountCounts"
+		end 'program'
+	end 'alias'
+
+	function key() returns String
+		return match self 'program'
+			strings gives "String"
+			counts gives mapValue
+		end 'program'
+	end 'key'
+
+	// moduleName is the directory of the copy's module in a staged library.
+	function moduleName() returns String
+		return match self 'program'
+			strings gives "stringcounts"
+			counts gives "countcounts"
+		end 'program'
+	end 'moduleName'
+
+	function rowPrefix() returns String
+		return match self 'program'
+			strings gives "string-"
+			counts gives "count-"
+		end 'program'
+	end 'rowPrefix'
+
+	// ownArms are the arms that split the cost of a lookup and an insert, which the program has of its own.
+	function ownArms() returns MapArms
+		return match self 'program'
+			strings gives [MapArm.g2, MapArm.g1, MapArm.s2, MapArm.s1, MapArm.p, MapArm.k]
+			counts gives [MapArm.g2, MapArm.g1, MapArm.s2, MapArm.s1]
+		end 'program'
+	end 'ownArms'
+end 'MapProgram'
+
+// The arms that every program has after all of them: the base revision's Map and those that split the cost of growth.
+let growthArms = [MapArm.r, MapArm.h, MapArm.c, MapArm.w]
+
+// MapArm is a kind of arm (bench/maparms/README.md), in the order --arms lists them.
+enum MapArm
+	g2 = "G2"
+	g1 = "G1"
+	s2 = "S2"
+	s1 = "S1"
+	p = "P"
+	k = "K"
+	r = "R"
+	h = "H"
+	c = "C"
+	w = "W"
+
+	// copy is the copy of Map that the arm's program uses, none where it uses the library's own.
+	function copy() returns Option with MapCopy
+		return match self 'arm'
+			g2 or
+			g1 gives Option.none
+			s2 or
+			s1 or
+			h gives Option.some(MapCopy.copies)
+			p or
+			k gives Option.some(MapCopy.extended)
+			r gives Option.some(MapCopy.base)
+			c gives Option.some(MapCopy.retired)
+			w gives Option.some(MapCopy.walkTwice)
+		end 'arm'
+	end 'copy'
+end 'MapArm'
+
+typealias MapArms = Array with MapArm
+
+// MapCopy is a variant of the specialised copy, by the name of the staged library that holds it.
+enum MapCopy
+	copies = "copies"
+	// extended has the members that the P and K arms call.
+	extended = "extended"
+	// base is the copy of Map.maxon at the base revision.
+	base = "copies-base"
+	retired = "copies-retired"
+	walkTwice = "copies-walkTwice"
+end 'MapCopy'
+
+type PlannedMapArm
+	var program as MapProgram
+	var arm as MapArm
+
+	static function make(program MapProgram, arm MapArm) returns Self
+		return Self{program: program, arm: arm}
+	end 'make'
+
+	function name() returns String
+		return "{program.rawValue}-{arm.rawValue}"
+	end 'name'
+end 'PlannedMapArm'
+
+typealias PlannedMapArms = Array with PlannedMapArm
+
+// plannedMapArms are the arms of the kinds asked for, in the order a session runs and shows them.
+function plannedMapArms(kinds MapArms) returns PlannedMapArms
+	var all = PlannedMapArms.create(0)
+	for program in MapProgram.allCases 'own'
+		for arm in program.ownArms() 'arms'
+			all.push(PlannedMapArm.make(program, arm: arm))
+		end 'arms'
+	end 'own'
+	for program in MapProgram.allCases 'growth'
+		for arm in growthArms 'grown'
+			all.push(PlannedMapArm.make(program, arm: arm))
+		end 'grown'
+	end 'growth'
+	var planned = PlannedMapArms.create(0)
+	for held in all 'asked'
+		if kinds.contains(held.arm) then planned.push(held.clone())
+	end 'asked'
+	return planned
+end 'plannedMapArms'
+
+// past is a position or a count further on by some more.
+function past(at Count, by Count) returns Count
+	return try at + by otherwise panic("maparms: a position past any text")
+end 'past'
+
+// WordEdges says which ends of a match may not continue a word.
+enum WordEdges
+	opening
+	closing
+	both
+end 'WordEdges'
+
+// isWordByte is whether the byte is of a word, as Map.maxon's names are written: an ASCII letter or digit, or `_`.
+function isWordByte(b Byte) returns bool
+	return (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or b == 95 or (b >= 97 and b <= 122)
+end 'isWordByte'
+
+function isWord(text String) returns bool
+	if text == "" then return false
+	for b in text.toByteArray() 'bytes'
+		if not isWordByte(b) then return false
+	end 'bytes'
+	return true
+end 'isWord'
+
+function edgesHold(text String, start Count, stop Count, edges WordEdges) returns bool
+	let opens = start == 0 or not isWordByte(text.byteAt(start - 1))
+	let closes = stop >= text.byteLength() or not isWordByte(text.byteAt(stop))
+	return match edges 'edges'
+		opening gives opens
+		closing gives closes
+		both gives opens and closes
+	end 'edges'
+end 'edgesHold'
+
+// findBounded is where the needle next is, at or after `from`, with the word edges asked for.
+function findBounded(text String, needle String, from Count, edges WordEdges) returns Option with Count
+	let length = text.byteLength()
+	var at = from
+	while at < length 'search'
+		let found = try text.sliceBytes(at, endPos: length).findFirst(needle) otherwise return Option.none
+		let start = try at + found.bytePos() otherwise panic("findBounded: a match lies inside the text")
+		if edgesHold(text, start: start, stop: past(start, by: needle.byteLength()), edges: edges) then return Option.some(start)
+		at = past(start, by: 1)
+	end 'search'
+	return Option.none
+end 'findBounded'
+
+// replacedBounded replaces every occurrence of the needle that has the word edges asked for.
+function replacedBounded(text String, needle String, replacement String, edges WordEdges) returns String
+	var pieces = StringArray.create(0)
+	var copied = 0 as Count
+	while true 'matches'
+		let start = match findBounded(text, needle: needle, from: copied, edges: edges) 'next'
+			some(at) gives at
+			none gives text.byteLength()
+		end 'next'
+		pieces.push(text.sliceBytes(copied, endPos: start).clone())
+		if start >= text.byteLength() then break
+		copied = start + needle.byteLength()
+		// A needle that ends the text leaves an empty piece after it.
+		if copied >= text.byteLength() 'ended'
+			pieces.push("")
+			break
+		end 'ended'
+	end 'matches'
+	return pieces.joined(separator: replacement)
+end 'replacedBounded'
+
+// replacedOnce replaces the one occurrence of `old`, and refuses a text with any other number of them.
+function replacedOnce(text String, old String, replacement String, what String) returns String throws harness.Failure
+	let found = text.countOccurrences(old)
+	if found != 1 then throw harness.Failure.build("{what}: expected one '{old.trim()}', found {found}")
+	return text.replace(old, with: replacement)
+end 'replacedOnce'
+
+// trimmedIndent is the line without the spaces and tabs that start it.
+function trimmedIndent(line String) returns String
+	var at = 0 as Count
+	while at < line.byteLength() and (line.byteAt(at) == 32 or line.byteAt(at) == 9) 'indent'
+		at = at + 1
+	end 'indent'
+	return "{line.sliceBytes(at, endPos: line.byteLength())}"
+end 'trimmedIndent'
+
+function lineAt(lines StringArray, at Count) returns String
+	return try lines.get(at).clone() otherwise panic("lineAt: no line {at}")
+end 'lineAt'
+
+// declarationEnd is the last line of a declaration that starts at `first`: that line, or the next one that is `closing`. A
+// line feed must follow it.
+function declarationEnd(lines StringArray, first Count, closing Option with String) returns Option with Count
+	var at = first
+	if closing.isSome() 'through'
+		let closer = closing.clone().unwrap()
+		at = past(at, by: 1)
+		while at < lines.count() and lineAt(lines, at: at) != closer 'body'
+			at = at + 1
+		end 'body'
+	end 'through'
+	if past(at, by: 1) >= lines.count() then return Option.none
+	return Option.some(at)
+end 'declarationEnd'
+
+// withoutDeclaration removes each declaration that a line starting with `opening` begins, with the `//` lines above it. The
+// text's first line stays.
+function withoutDeclaration(text String, opening String, closing Option with String) returns String
+	let lines = text.split("\n")
+	var kept = StringArray.create(0)
+	var copied = 0 as Count
+	var floor = 1 as Count
+	var at = 0 as Count
+	while at < lines.count() 'lines'
+		var found = Option.none as Option with Count
+		if at >= floor and lineAt(lines, at: at).startsWith(opening) then found = declarationEnd(lines, first: at, closing: closing)
+		if not found.isSome() 'other'
+			at = at + 1
+			continue 'lines'
+		end 'other'
+		let last = found.unwrap()
+		var first = at
+		while first > floor and lineAt(lines, at: first - 1).startsWith("//") 'commented'
+			first = first - 1
+		end 'commented'
+		for i in copied upto first 'before'
+			kept.push(lineAt(lines, at: i))
+		end 'before'
+		copied = past(last, by: 1)
+		floor = past(last, by: 2)
+		at = past(last, by: 1)
+	end 'lines'
+	for i in copied upto lines.count() 'after'
+		kept.push(lineAt(lines, at: i))
+	end 'after'
+	return kept.joined(separator: "\n")
+end 'withoutDeclaration'
+
+// The aliases of the generic Map and its tables, whose names the copy writes out.
+let tableAliases = ["typealias Table = ", "typealias IterTable = ", "typealias Moving = "]
+
+function declaresTableAlias(line String) returns bool
+	var declaration = trimmedIndent(line)
+	declaration = (try declaration.cutPrefix("export ") otherwise declaration).clone()
+	for alias in tableAliases 'aliases'
+		if declaration.startsWith(alias) then return true
+	end 'aliases'
+	return false
+end 'declaresTableAlias'
+
+function withoutTableAliases(text String) returns String
+	var kept = StringArray.create(0)
+	for (i, line) in text.split("\n").enumerated() 'lines'
+		if i > 0 and declaresTableAlias(line) then continue 'lines'
+		kept.push(line.clone())
+	end 'lines'
+	return kept.joined(separator: "\n")
+end 'withoutTableAliases'
+
+let keyConstraint = " where Key implements "
+
+// withoutConstraints cuts each line at the constraint on Key, which runs to the line's end.
+function withoutConstraints(text String) returns String
+	var kept = StringArray.create(0)
+	for line in text.split("\n") 'lines'
+		let constraint = try line.findFirst(keyConstraint) otherwise 'unconstrained'
+			kept.push(line.clone())
+			continue 'lines'
+		end 'unconstrained'
+		kept.push(line.sliceBytes(0, endPos: constraint.bytePos()).clone())
+	end 'lines'
+	return kept.joined(separator: "\n")
+end 'withoutConstraints'
+
+function collapsedBlankLines(text String) returns String
+	var collapsed = text.clone()
+	while collapsed.contains("\n\n\n") 'runs'
+		collapsed = collapsed.replace("\n\n\n", with: "\n\n")
+	end 'runs'
+	return collapsed
+end 'collapsedBlankLines'
+
+// The names that only the generic Map has, none of which a copy's code may keep.
+let genericNames = ["Key", "Value", "uses Key", "where Key", "MapTable", "MapIterator"]
+
+// leftoverName is the first generic name that the code of a copy, its comment lines aside, still holds.
+function leftoverName(text String) returns Option with String
+	var code = StringArray.create(0)
+	for line in text.split("\n") 'lines'
+		if not trimmedIndent(line).startsWith("//") then code.push(line.clone())
+	end 'lines'
+	let joined = code.joined(separator: "\n")
+	var first = joined.byteLength()
+	var found = Option.none as Option with String
+	for name in genericNames 'names'
+		let held = findBounded(joined, needle: name, from: 0, edges: WordEdges.both)
+		if not held.isSome() then continue 'names'
+		let at = held.unwrap()
+		if at >= first then continue 'names'
+		first = at
+		found = Option.some(name.clone())
+	end 'names'
+	return found
+end 'leftoverName'
+
+// The line of Map.maxon that the extended members go before.
+let createAnchor = "\t/// Create an empty map\n"
+
+// What the extended members name the copy's table and key.
+let tablePlaceholder = "__TABLE__"
+
+let keyPlaceholder = "__KEY__"
+
+// specialisedMap is Map.maxon with Key and Value written out and its types renamed after the program's alias, as a module of
+// its own. `members`, for the extended copy, are added to the map.
+function specialisedMap(mapText String, program MapProgram, members Option with String) returns String throws harness.Failure
+	let alias = program.alias()
+	let key = program.key()
+	let table = "{alias}Table"
+	// The copy reaches the Map module's public names through it, and a typealias may not name a plain type (E2015), so the
+	// table's own aliases are written out.
+	var text = withoutDeclaration(mapText, opening: "public enum MapError ", closing: Option.some("end 'MapError'"))
+	text = withoutDeclaration(text, opening: "public typealias EntryCount ", closing: Option.none)
+	for name in ["MapError", "EntryCount"] 'reached'
+		text = replacedBounded(text, needle: name, replacement: "map.{name}", edges: WordEdges.both)
+	end 'reached'
+	text = withoutTableAliases(text)
+	for name in ["Table", "IterTable", "MapTable"] 'tables'
+		text = replacedBounded(text, needle: name, replacement: table, edges: WordEdges.both)
+	end 'tables'
+	text = replacedBounded(text, needle: "Moving", replacement: "MovingTable", edges: WordEdges.both)
+	text = replacedBounded(text, needle: " uses Key, Value", replacement: "", edges: WordEdges.closing)
+	text = withoutConstraints(text)
+	text = replacedBounded(text, needle: "MapIterator", replacement: "{alias}Iterator", edges: WordEdges.both)
+	text = replacedBounded(text, needle: "Map", replacement: alias, edges: WordEdges.both)
+	text = replacedBounded(text, needle: "Key", replacement: key, edges: WordEdges.both)
+	text = replacedBounded(text, needle: "Value", replacement: mapValue, edges: WordEdges.both)
+	for name in [table.clone(), "MovingTable"] 'instances'
+		text = replacedBounded(text, needle: "{name} with {key}, {mapValue}", replacement: name, edges: WordEdges.opening)
+	end 'instances'
+	text = collapsedBlankLines(text)
+	match leftoverName(text) 'generic'
+		some(name) then throw harness.Failure.build("the copy {alias} keeps '{name}' of the generic Map")
+		none then break
+	end 'generic'
+	if members.isSome() 'extended'
+		if text.countOccurrences(createAnchor) != 1 then throw harness.Failure.build("Map.maxon no longer has one '{createAnchor.trim()}' to put the P and K arms' members before")
+		let written = members.clone().unwrap().replace(tablePlaceholder, with: table).replace(keyPlaceholder, with: key)
+		text = text.replace(createAnchor, with: "{written}\n{createAnchor}")
+	end 'extended'
+	return text
+end 'specialisedMap'
+
+// A grow and a split each drop a table, which the growth arms' variants each change once.
+let droppedTables = 2 as Count
+
+let dropHead = "_ = exchange("
+
+let tableLookup = "try tables.get("
+
+let tableLookupEnd = ") otherwise panic(\"tables: index out of range\")"
+
+let dropValue = ", value: "
+
+// DroppedTable is a line that ends by dropping a table: what is before the drop, the table and what takes its place.
+type DroppedTable
+	var before as String
+	var table as String
+	var value as String
+
+	static function make(before String, table String, value String) returns Self
+		return Self{before: before.clone(), table: table.clone(), value: value.clone()}
+	end 'make'
+end 'DroppedTable'
+
+function isValueText(text String) returns bool
+	if text == "" then return false
+	for b in text.toByteArray() 'bytes'
+		if not isWordByte(b) and b != 46 and b != 40 and b != 41 then return false
+	end 'bytes'
+	return true
+end 'isValueText'
+
+// droppedTableAt reads the drop whose text after `_ = exchange(` is `rest`.
+function droppedTableAt(before String, rest String) returns Option with DroppedTable
+	let index = try rest.cutPrefix(tableLookup) otherwise return Option.none
+	if index == "" or not isWordByte(index.byteAt(0)) then return Option.none
+	let name = "{index.sliceBytes(0, endPos: 1)}"
+	let looked = try index.sliceBytes(1, endPos: index.byteLength()).cutPrefix("{tableLookupEnd}{dropValue}") otherwise return Option.none
+	let value = try looked.cutSuffix(")") otherwise return Option.none
+	if not isValueText(value) then return Option.none
+	return Option.some(DroppedTable.make(before, table: "{tableLookup}{name}{tableLookupEnd}", value: value))
+end 'droppedTableAt'
+
+function droppedTable(line String) returns Option with DroppedTable
+	var from = 0 as Count
+	while from < line.byteLength() 'drops'
+		let found = try line.sliceBytes(from, endPos: line.byteLength()).findFirst(dropHead) otherwise return Option.none
+		let start = try from + found.bytePos() otherwise panic("droppedTable: a match lies inside the line")
+		let after = past(start, by: dropHead.byteLength())
+		let dropped = droppedTableAt("{line.sliceBytes(0, endPos: start)}", rest: "{line.sliceBytes(after, endPos: line.byteLength())}")
+		if dropped.isSome() then return dropped
+		from = past(start, by: 1)
+	end 'drops'
+	return Option.none
+end 'droppedTable'
+
+function requireDrops(found Count, what String) throws harness.Failure
+	if found != droppedTables then throw harness.Failure.build("{what}: expected {droppedTables} drops of a grown table in Map.maxon, found {found}")
+end 'requireDrops'
+
+let tablesField = "\n\tvar tables = Tables.create(0)\n"
+
+// retiringMap keeps each table it drains, so that the drop of a drained table is not timed.
+function retiringMap(text String) returns String throws harness.Failure
+	var lines = StringArray.create(0)
+	var found = 0 as Count
+	for line in text.split("\n") 'lines'
+		let dropped = droppedTable(line)
+		if not dropped.isSome() 'kept'
+			lines.push(line.clone())
+			continue 'lines'
+		end 'kept'
+		let drop = dropped.unwrap()
+		lines.push("{drop.before}retired.push(exchange({drop.table}, value: {drop.value}))")
+		found = past(found, by: 1)
+	end 'lines'
+	try requireDrops(found, what: "retired")
+	return try replacedOnce(lines.joined(separator: "\n"), old: tablesField, replacement: "{tablesField}\tvar retired = Tables.create(0)\n", what: "retired")
+end 'retiringMap'
+
+function isTabs(text String) returns bool
+	if text == "" then return false
+	for b in text.toByteArray() 'bytes'
+		if b != 9 then return false
+	end 'bytes'
+	return true
+end 'isTabs'
+
+let placeEnd = "\tend 'place'\n"
+
+// walkingMap walks each drained table once more before its drop, with the member `walkCleared`.
+function walkingMap(text String, walkCleared String) returns String throws harness.Failure
+	let split = text.split("\n")
+	var lines = StringArray.create(0)
+	var found = 0 as Count
+	for (i, line) in split.enumerated() 'lines'
+		let dropped = droppedTable(line)
+		if dropped.isSome() 'drop'
+			let drop = dropped.unwrap()
+			// The walk goes on a line of its own, so the drop must be a whole line.
+			if isTabs(drop.before) and past(i as Count, by: 1) < split.count() 'whole'
+				lines.push("{drop.before}({drop.table}).walkCleared()")
+				found = past(found, by: 1)
+			end 'whole'
+		end 'drop'
+		lines.push(line.clone())
+	end 'lines'
+	try requireDrops(found, what: "walkTwice")
+	return try replacedOnce(lines.joined(separator: "\n"), old: placeEnd, replacement: "{placeEnd}\n{walkCleared}", what: "walkTwice")
+end 'walkingMap'
+
+// variedMap is Map.maxon as the copy takes it, before it is specialised. Only the walkTwice copy takes `walkCleared`.
+function variedMap(mapText String, copy MapCopy, walkCleared String) returns String throws harness.Failure
+	return match copy 'copy'
+		copies or
+		extended or
+		base gives mapText.clone()
+		retired gives try retiringMap(mapText)
+		walkTwice gives try walkingMap(mapText, walkCleared: walkCleared)
+	end 'copy'
+end 'variedMap'
+
+let secondGet = "\treturn try map.get(last) otherwise panic(\"maparms: the last key was inserted\")\n"
+
+let oneGet = "\tif not map.contains(last) then panic(\"maparms: the last key was inserted\")\n\treturn try keys.count() - 1 otherwise panic(\"maparms: the keys are never empty\")\n"
+
+let lookupLoop = "\tfor _ in 0 upto passesOf(keys, iterations: iterations) 'eachPass'\n\t\tfor key in keys 'eachKey'\n\t\t\tsum = try sum + (try map.get(key) otherwise panic(\"maparms: every key was inserted\")) otherwise panic(\"out of range\")\n\t\tend 'eachKey'\n\tend 'eachPass'\n"
+
+let inlineLookup = "\tsum = map.sumOf(keys, passes: passesOf(keys, iterations: iterations))\n"
+
+// markerAt is where the program's text has the marker.
+function markerAt(text String, marker String, stem String) returns Count throws harness.Failure
+	let found = try text.findFirst(marker) otherwise throw harness.Failure.build("{stem}.maxon has no '{marker}' line")
+	return found.bytePos()
+end 'markerAt'
+
+// withoutSharedMap takes the alias of the library's Map out of the program's arm, so that the copy of that name is used, and
+// for the P arm has an insert row make its map at its final size.
+function withoutSharedMap(text String, planned PlannedMapArm) returns String throws harness.Failure
+	let stem = planned.program.rawValue
+	let alias = planned.program.alias()
+	let begin = try markerAt(text, marker: armBegin, stem: stem)
+	let stop = try markerAt(text, marker: armEnd, stem: stem)
+	var written = ""
+	if stop >= begin then written = text.sliceBytes(begin, endPos: stop).clone()
+	written = try replacedOnce(written, old: "public typealias {alias} = Map with {planned.program.key()}, {mapValue}\n", replacement: "", what: stem)
+	if planned.arm == MapArm.p then written = try replacedOnce(written, old: "\treturn {alias}.create()\n", replacement: "\treturn {alias}.sized(expected)\n", what: stem)
+	return "{text.sliceBytes(0, endPos: begin)}{written}{text.sliceBytes(stop, endPos: text.byteLength())}"
+end 'withoutSharedMap'
+
+let insertedHead = "\t\theld = "
+
+let insertedName = "inserted"
+
+let insertedCall = "(keys)"
+
+// keptInserts has an insert row keep every map it makes, where it holds the last one.
+function keptInserts(text String, stem String) returns String throws harness.Failure
+	let split = text.split("\n")
+	var lines = StringArray.create(0)
+	var found = 0 as Count
+	for (i, line) in split.enumerated() 'lines'
+		var written = line.clone()
+		let inserted = try line.findFirst("{insertedHead}{insertedName}") otherwise 'other'
+			lines.push(written)
+			continue 'lines'
+		end 'other'
+		let start = inserted.bytePos()
+		let call = "{line.sliceBytes(past(start, by: insertedHead.byteLength()), endPos: line.byteLength())}"
+		let name = try call.cutSuffix(insertedCall) otherwise ""
+		if isWord(name) and name.byteLength() > insertedName.byteLength() and past(i as Count, by: 1) < split.count() 'held'
+			written = "{line.sliceBytes(0, endPos: start)}\t\tkept.push(exchange(held, value: {name}{insertedCall}))"
+			found = past(found, by: 1)
+		end 'held'
+		lines.push(written)
+	end 'lines'
+	if found != 1 then throw harness.Failure.build("{stem}: expected one 'held = {insertedName}...{insertedCall}', found {found}")
+	return lines.joined(separator: "\n")
+end 'keptInserts'
+
+// heldSource is what the H and C arms change in a program: its insert rows keep every map they make, which is released with
+// the row's outcome, after the clock is read.
+function heldSource(source String, program MapProgram) returns String throws harness.Failure
+	let stem = program.rawValue
+	let alias = program.alias()
+	var text = try replacedOnce(source, old: "{armEnd}\n", replacement: "{armEnd}\n\npublic typealias Kept = Array with {alias}\n", what: stem)
+	let keyed = "\tkeyed(value Count, table {alias})\n"
+	text = try replacedOnce(text, old: keyed, replacement: "{keyed}\tkept(value Count, table {alias}, tables Kept)\n", what: stem)
+	let answered = "\t\t\tkeyed(value, _) gives value\n"
+	text = try replacedOnce(text, old: answered, replacement: "{answered}\t\t\tkept(value, _, _) gives value\n", what: stem)
+	let held = "\tvar held = new{alias}(0)\n"
+	text = try replacedOnce(text, old: held, replacement: "{held}\tvar kept = Kept.create(0)\n", what: stem)
+	text = try keptInserts(text, stem: stem)
+	return try replacedOnce(text, old: "\treturn Outcome.keyed(value, table: held)\n", replacement: "\treturn Outcome.kept(value, table: held, tables: kept)\n", what: stem)
+end 'heldSource'
+
+// mapArmSource is the program that the arm compiles, derived from its program's text.
+function mapArmSource(programText String, planned PlannedMapArm) returns String throws harness.Failure
+	var text = programText.clone()
+	if planned.arm.copy().isSome() then text = try withoutSharedMap(text, planned: planned)
+	let stem = planned.program.rawValue
+	return match planned.arm 'arm'
+		g2 or
+		s2 or
+		p or
+		r or
+		w gives text
+		g1 or
+		s1 gives try replacedOnce(text, old: secondGet, replacement: oneGet, what: stem)
+		k gives try replacedOnce(text, old: lookupLoop, replacement: inlineLookup, what: stem)
+		h or
+		c gives try heldSource(text, program: planned.program)
+	end 'arm'
+end 'mapArmSource'
