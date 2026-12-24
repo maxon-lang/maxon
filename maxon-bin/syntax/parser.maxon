@@ -467,11 +467,70 @@ type Parser
 	// atServiceEnd is whether the name here is the word that declares a service's end, which stands right after the name of a
 	// `service`: anywhere else it is a name, and after a type's name it is no word the header takes.
 	function atServiceEnd() returns bool
-		if not self.at(TokenKind.name) then return false
-		let word = self.text(self.cur())
-		if word != ast.drainsWord and word != ast.discardsWord then return false
-		return pos > 1 and (try toks.get(table.predecessor(table.predecessor(pos))) otherwise panic("toks: index out of range")).kind == TokenKind.kw_service
+		return self.namesEndAt(pos) and pos > 1 and self.tokAt(table.predecessor(table.predecessor(pos))).kind == TokenKind.kw_service
 	end 'atServiceEnd'
+
+	// namesEndAt is whether the token at at is a word that says a service's end after its name.
+	function namesEndAt(at Count) returns bool
+		if at >= toks.count() or self.tokAt(at).kind != TokenKind.name then return false
+		let word = self.text(self.tokAt(at))
+		return word == ast.drainsWord or word == ast.discardsWord
+	end 'namesEndAt'
+
+	// atHasClause is whether the name here is `has` before the word of a clause.
+	function atHasClause() returns bool
+		return self.at(TokenKind.name) and self.text(self.cur()) == ast.hasWord and self.peekIs(TokenKind.name)
+	end 'atHasClause'
+
+	// headerKeyword is the keyword of the declaration or the loop whose header holds the current token: the nearest one
+	// back, outside any bracket, that is no name (a function's or a member's may be any keyword).
+	function headerKeyword() returns Count
+		var depth = 0 as Count
+		var i = pos
+		while i > 0 'back'
+			i = i - 1
+			let kind = self.tokAt(i).kind
+			if closesBracket(kind) 'close'
+				depth = table.successor(depth)
+				continue 'back'
+			end 'close'
+			if opensBracket(kind) 'open'
+				if depth > 0 then depth = depth - 1
+				continue 'back'
+			end 'open'
+			if depth > 0 or not opensHeader(kind) then continue 'back'
+			if i > 0 'named'
+				let before = self.tokAt(table.predecessor(i)).kind
+				if before == TokenKind.dot or before == TokenKind.kw_function then continue 'back'
+			end 'named'
+			return i
+		end 'back'
+		panic("parser: a clause stands after no header")
+	end 'headerKeyword'
+
+	// annotatedAt is whether the line that holds the token at at stands under an `@` line.
+	function annotatedAt(at Count) returns bool
+		return self.followsAttributeLineAt(firstOfLine(toks, at: at))
+	end 'annotatedAt'
+
+	// atServiceHas, atFunctionHas and atLoopHas are whether `has` here opens the clause of the header: of a service that says
+	// no end after its name, and of a function or a parallel loop with no `@` line above it. A type and a `for` take none.
+	function atServiceHas() returns bool
+		if not self.atHasClause() then return false
+		let keyword = self.headerKeyword()
+		if self.tokAt(keyword).kind != TokenKind.kw_service then return false
+		return not self.namesEndAt(table.successor(table.successor(keyword)))
+	end 'atServiceHas'
+
+	function atFunctionHas() returns bool
+		return self.atHasClause() and not self.annotatedAt(self.headerKeyword())
+	end 'atFunctionHas'
+
+	function atLoopHas() returns bool
+		if not self.atHasClause() then return false
+		let keyword = self.headerKeyword()
+		return self.tokAt(keyword).kind == TokenKind.kw_parallel and not self.annotatedAt(keyword)
+	end 'atLoopHas'
 
 	// atUnrun is whether the name here, after a function's end, is the word that opens a message's unrun body.
 	function atUnrun() returns bool
@@ -742,7 +801,7 @@ type Parser
 		if format.displaced.count() > 0 then panic("the formatter took comments out of a line that did not end")
 		var rule = blanks
 		blanks = BlankRule.noBlanks
-		if rule == BlankRule.noBlanks and prevKind == TokenKind.newline and self.startsFunction() and not self.followsAttributeLine() 'function'
+		if rule == BlankRule.noBlanks and prevKind == TokenKind.newline and self.startsFunction() and not self.followsAttributeLineAt(pos) 'function'
 			rule = BlankRule.beforeFunction
 		end 'function' else if rule == BlankRule.noBlanks and prevKind == TokenKind.newline and format.owesBlank and self.cur().kind != TokenKind.fileEnd and (try toks.get(self.pastBlockTokens(pos)) otherwise panic("toks: index out of range")).kind != TokenKind.kw_end 'clauses'
 			rule = BlankRule.afterClauses
@@ -1097,12 +1156,12 @@ type Parser
 		return self.declaresFunctionAt(first)
 	end 'startsFunction'
 
-	// followsAttributeLine is whether the line before this one is an attribute, `@word operand`, which the line it stands above
-	// follows with no blank line between.
-	function followsAttributeLine() returns bool
-		if pos < 2 then return false
-		return (try toks.get(firstOfLine(toks, at: pos - 1)) otherwise panic("toks: index out of range")).kind == TokenKind.at
-	end 'followsAttributeLine'
+	// followsAttributeLineAt is whether the line before the one that starts at the token first is an attribute,
+	// `@word operand`, which the line it stands above follows with no blank line between.
+	function followsAttributeLineAt(first Count) returns bool
+		if first < 2 then return false
+		return self.tokAt(firstOfLine(toks, at: table.predecessor(first))).kind == TokenKind.at
+	end 'followsAttributeLineAt'
 
 	// declaresFunctionAt is whether the line that starts at the token first declares a function: its visibility, `static`
 	// or `function`, and a body, or a requirement set apart.
@@ -1199,6 +1258,12 @@ type Parser
 	function textRef(t Token) returns diag.U32
 		return ast.textRef(t.start)
 	end 'textRef'
+
+	// lowerAnnotation makes clauseWord, the word after an `@` above a function, the word of the clause that says the same.
+	// Another word keeps its `@`, so that the checker takes it for no clause's.
+	function lowerAnnotation(mutates clauseWord String) throws SyntaxError
+		clauseWord = ast.backlogPolicyWord.clone() if clauseWord == ast.policyAnnotationWord else "@{clauseWord}"
+	end 'lowerAnnotation'
 
 	function errorAt(at Count) returns borrowed diag.CompileError
 		return try errors.get(at) otherwise panic("Parser.errors: an index past the end")
@@ -1377,6 +1442,11 @@ function lineHolds(toks Tokens, at Count, kind TokenKind) returns bool
 	return false
 end 'lineHolds'
 
+// opensHeader is whether a token of kind is the keyword of a declaration or of a loop whose header may end in a clause.
+function opensHeader(kind TokenKind) returns bool
+	return kind == TokenKind.kw_service or kind == TokenKind.kw_type or kind == TokenKind.kw_function or kind == TokenKind.kw_parallel or kind == TokenKind.kw_for
+end 'opensHeader'
+
 // startsLine reports whether a token of kind is the last thing before a new line's first token.
 function startsLine(kind TokenKind) returns bool
 	return kind == TokenKind.newline or kind == TokenKind.indent or kind == TokenKind.dedent or kind == TokenKind.fileEnd
@@ -1524,7 +1594,7 @@ end 'pushDecl'
 // (ast.unrunName). An unrun body anywhere else stays where it is written, and the checker refuses it there.
 function withUnrunMethods(consumes d ast.Decl) returns ast.Decl
 	match consumes d 'k'
-		typeDecl(written) then return ast.Decl.typeDecl(withUnrunBodies(written))
+		typeDecl(written) then return ast.Decl.typeDecl(withUnrunBodies(withLoweredEnd(written)))
 		funcDecl(f) then return ast.Decl.funcDecl(f)
 		constDecl(cd) then return ast.Decl.constDecl(cd)
 		enumDecl(ed) then return ast.Decl.enumDecl(ed)
@@ -1534,6 +1604,15 @@ function withUnrunMethods(consumes d ast.Decl) returns ast.Decl
 		extensionDecl(xd) then return ast.Decl.extensionDecl(xd)
 	end 'k'
 end 'withUnrunMethods'
+
+// withLoweredEnd is written with the word after a service's name said as its stop policy's clause says it.
+function withLoweredEnd(consumes written ast.TypeDecl) returns ast.TypeDecl
+	var td = written
+	if td.libraryPolicy == "" then return td
+	td.clauseWord = ast.stopPolicyWord.clone()
+	td.libraryPolicy = ast.discardStopPolicy.clone() if td.libraryPolicy == ast.discardsWord else ast.drainStopPolicy.clone()
+	return td
+end 'withLoweredEnd'
 
 function withUnrunBodies(consumes written ast.TypeDecl) returns ast.TypeDecl
 	var td = written

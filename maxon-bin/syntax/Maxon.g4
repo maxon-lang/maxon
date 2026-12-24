@@ -7,8 +7,8 @@
 // Layout is not in the grammar's rules but in the lexer's: a newline ends a line of code unless a `(`, `[` or `{` is open
 // that closes later in the file, where it is whitespace (the lines of a `match` or a block `otherwise` written inside
 // brackets are the exception, and keep their line ends), and `//` and `/* */` comments are whitespace wherever they stand.
-// A line that begins with `requires`, one tab deeper than the line before, continues that line, which a blank line then
-// sets apart from what follows (the parser's endsHeader).
+// A line that begins with `requires`, or with `has` and a name, one tab deeper than the line before, continues that line,
+// which a blank line then sets apart from what follows (the parser's endsHeader).
 //
 // The notation is a subset of ANTLR 4. What each construct means here:
 //
@@ -55,7 +55,8 @@
 //                      rule it is called once the rule is parsed: with the rule's node in an alternative that builds no
 //                      node, as `grouped` records the parentheses an expression is written in, and with nothing elsewhere. After a
 //                      labelled rule, `x=rule{name(field)}` calls it with the value the label stores and the field of the
-//                      struct node being built that it sets, as `namesCase` gives a case the name of the literal that stands for it.
+//                      struct node being built that it sets, as `namesCase` gives a case the name of the literal that stands for it,
+//                      or, where the field is the label's own, with the field alone, to rewrite what was stored.
 //   {name}?           A predicate: at the start of the only alternative of an optional group, the group is entered only where the
 //                      hand-written parser method name is also true, as `atHandlerBinding` decides what the tokens cannot; at the
 //                      start of an alternative of a set rule, that alternative is chosen only where it is true, and it does not
@@ -134,24 +135,31 @@ testDecl builds FuncDecl
 
 // `returns borrowed T` gives a place of type T that the function borrows from its parameters instead of a value it makes.
 // `borrowed` is a word only between `returns` and a type, so it stays a name everywhere else. A function's name, as a
-// parameter's, may be any keyword, since nothing else stands there. A message of a service may start with
-// `@policy T`, the overload policy of its kind, or `@policy self.field`, a policy with state that a field of the service
-// holds (docs/SUBSET.md, "Overload policies"), an attribute on a line of its own above it; the checker refuses another word after the
-// `@`, and the parser an operand in brackets joined to the word (`@policy(T)`), as it does a loop setting's.
+// parameter's, may be any keyword, since nothing else stands there. A message of a service may say
+// `has backlogPolicy T`, the backlog policy of its kind, or `has backlogPolicy self.field`, a policy with state that a field
+// of the service holds (docs/SUBSET.md, "Backlog policies"); the checker refuses another word after `has`. `@policy T` on a
+// line of its own above the message says the same, and the parser refuses an operand in brackets joined to the word
+// (`@policy(T)`), as it does a loop setting's.
 funcDecl
-    : (isAnnotated='@' annotation=Name (policyOfSelf='self' ^'.' policyField=Name | policy=typeRef) Newline)?
+    : ('@' clauseWord=annotationWord{lowerAnnotation(clauseWord)} (policyOfSelf='self' ^'.' policyField=Name | policy=typeRef) Newline)?
       visibility=('export' | 'public')? isStatic='static'? 'function' name=(Name | Keyword){declares}
       ^'(' ( receiver=('mutates' | 'consumes' | 'destructs') 'self' (',' params+=param)*
           | params+=param (',' params+=param)*
           )?
-      ')' typeParams=usesClause? ('returns' ({atBorrowedResult}? resultMode=Name)? returns=typeRef)? ('throws' throws=typeRef)? where=whereClause? (requires+=requiresStmt)*
+      ')' typeParams=usesClause? ('returns' ({atBorrowedResult}? resultMode=Name)? returns=typeRef)? ('throws' throws=typeRef)? where=whereClause?
+      ({atFunctionHas}? Name{clause} clauseWord=Name (policyOfSelf='self' ^'.' policyField=Name | policy=typeRef))? (requires+=requiresStmt)*
       body=funcBody
       closer=blockEnd end=endLabel? ({atUnrun}? unrun+=unrunDecl)?
     ;
 
-// The second body of a message of a `discards` service, `end 'write' unrun 'dropped'` ... `end 'dropped'`, which runs in
-// place of the first where the service's end drops the message, with the message's parameters, which it owns. `unrun` is a
-// word only there.
+// The word after an `@`, as written.
+annotationWord returns [string word]
+    : word=Name
+    ;
+
+// The second body of a message of a service whose stop policy is `Discard`, `end 'write' unrun 'dropped'` ...
+// `end 'dropped'`, which runs in place of the first where the service's end drops the message, with the message's
+// parameters, which it owns. `unrun` is a word only there.
 unrunDecl builds FuncDecl
     : Name unrunLabel=Label (requires+=requiresStmt)* body=funcBody closer=blockEnd end=endLabel?
     ;
@@ -202,9 +210,11 @@ constDecl
 
 // A `service` has the body of a type, and its export and public instance methods are its messages by declaration, where `self.handle` and
 // `reply.later()` are written (docs/SUBSET.md, "Services"). It is a reserved word, so no module is named `service`.
-// `drains` or `discards` right after a service's name declares the end a stop gives it; each is a word only there.
+// A service's `has stopPolicy T` declares the end a stop gives it, and `drains` or `discards` right after its name says the
+// same of the library's two policies; each is a word only there.
 typeDecl
-    : visibility=('export' | 'public')? ('type' | isService='service') name=Name{declares} ({atServiceEnd}? ending=Name)? ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause? Newline{opensMembers}
+    : visibility=('export' | 'public')? ('type' | isService='service') name=Name{declares} ({atServiceEnd}? libraryPolicy=Name)? ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause?
+      ({atServiceHas}? Name{clause} clauseWord=Name policy=typeRef)? Newline{opensMembers}
       (Indent{passesMembers} ((aliases+=aliasDecl | fields+=fieldDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline{passesMembers})+ Dedent)?
       closer=blockEnd end=endLabel?
     ;
@@ -533,10 +543,11 @@ whileStmt
 // A parallel loop, `parallel i in a upto b 'l'`, runs its body once for each index of a range or each element of an array, on
 // every processor, the body reading what it does not declare and changing only the element it is lent. It shares the for
 // statement's node, told apart by isParallel; a `for` after the keyword, its first spelling, is a syntax error. A parallel loop
-// may follow settings, one on each line above it (`@workers n`), which a plain for may not. `for mutates x in xs` lends each
+// may say `has workers n` before its label, or follow settings, one on each line above it (`@workers n`), which a plain for
+// may not. `for mutates x in xs` lends each
 // element of an array the function may change to the variable to change, where a plain for lends it read-only.
 forStmt
-    : ((settings+=loopSetting)* isParallel='parallel' | 'for' isMutates='mutates'?) (var=(Name | 'from' | 'to' | '_') | '(' vars+=bindName (',' vars+=bindName)+ ')') 'in' from=expr ((inclusive='to' | 'upto') to=expr)? label=Label
+    : ((settings+=loopSetting)* isParallel='parallel' | 'for' isMutates='mutates'?) (var=(Name | 'from' | 'to' | '_') | '(' vars+=bindName (',' vars+=bindName)+ ')') 'in' from=expr ((inclusive='to' | 'upto') to=expr)? ({atLoopHas}? settings+=loopClause)? label=Label
       body=block
       closer=blockEnd end=endLabel?
     ;
@@ -545,6 +556,11 @@ forStmt
 // run at once. The operand runs to the end of the line and is evaluated once, before the loop; the checker knows the words.
 loopSetting
     : '@' name=Name value=expr Newline
+    ;
+
+// `has workers n`, the setting as a clause of the loop's header.
+loopClause builds LoopSetting
+    : Name{clause} name=Name value=expr
     ;
 
 // A try block's handler is a block, or maxon's terminal `otherwise panic("...")` or `otherwise throws E.x`, which is the one

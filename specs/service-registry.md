@@ -1236,7 +1236,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/service-registry/error.a-service-that-does-not-declare-an-interface-has-no-handle-of-it.maxon:23:34: 'Stranger' does not implement 'Greeter', so its handle is no handle of 'Greeter': declare 'service Stranger drains implements Greeter'
+error E3005: specs/service-registry/error.a-service-that-does-not-declare-an-interface-has-no-handle-of-it.maxon:23:34: 'Stranger' does not implement 'Greeter', so its handle is no handle of 'Greeter': declare 'service Stranger implements Greeter has stopPolicy Drain'
 ```
 
 <!-- test: a-worker-forwards-to-a-collector-while-both-drain -->

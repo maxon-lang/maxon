@@ -1,0 +1,49 @@
+// Each declaration takes its own clause: a service its stop policy, a message its backlog policy, which is no stop policy,
+// and a parallel loop its workers. Only a message has a clause among functions.
+typealias Small = int(0 to 9)
+
+typealias Smalls = Array with Small
+
+service Sink has stopPolicy Drain
+	var seen as Small
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function halted(mutates self) has stopPolicy Drain
+		self.seen = 1
+	end 'halted'
+
+	export function dropped(mutates self) has backlogPolicy Discard
+		self.seen = 2
+	end 'dropped'
+
+	export function worded(mutates self) has workers Latest
+		self.seen = 3
+	end 'worded'
+
+	function helper(mutates self) has backlogPolicy Latest
+		self.seen = 4
+	end 'helper'
+end 'Sink'
+
+function free() has stopPolicy Drain
+	print("free\n")
+end 'free'
+
+function main() returns ExitCode
+	var xs = Smalls.create(0)
+	parallel x in xs has backlogPolicy Latest 'walk'
+		if x > 8 then print("never\n")
+	end 'walk'
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E2001 containing Unknown clause 'stopPolicy' (a message takes 'has backlogPolicy')
+// expect-error: E3947 containing 'Discard' is no backlog policy: name one of Keep, Refuse, DropNewest, DropOldest, Latest and PerClientFair, or a type that implements 'BacklogPolicy with Sink.Message'
+// expect-error: E2001 containing Unknown clause 'workers' (a message takes 'has backlogPolicy')
+// expect-error: E3946 containing 'has backlogPolicy' stands on 'helper', which is no message
+// expect-error: E3946 containing 'has stopPolicy' stands on 'free', which is no message
+// expect-error: E2001 containing Unknown clause 'backlogPolicy' (a parallel loop takes 'has workers')

@@ -8,7 +8,16 @@ enum SourceKinds
 	code
 	// Maxon sources and files of tests: dupescan --include-generated.
 	codeWithGenerated
+	// Every file that holds Maxon text, the fixtures, fix cases and fuzz templates among them, less those a generator
+	// writes: rewrite --clauses.
+	converted
 end 'SourceKinds'
+
+// markdownJsxExtension ends a Markdown document that holds components, as the website writes its pages.
+let markdownJsxExtension = ".mdx"
+
+// templateExtension ends the program text that a fuzz lane reads from its directory.
+let templateExtension = ".txt"
 
 type SourceSelection
 	var endings as StringArray
@@ -22,7 +31,8 @@ type SourceSelection
 			code or
 			codeWithGenerated then return selection
 			laidOut or
-			run then selection.add("a driver file", suffixes: [project.projectFileExtension, project.taskFileExtension])
+			run or
+			converted then selection.add("a driver file", suffixes: [project.projectFileExtension, project.taskFileExtension])
 		end 'files'
 		if kinds == SourceKinds.run 'fixtures'
 			let count = selection.endings.count()
@@ -33,6 +43,12 @@ type SourceSelection
 			selection.descriptions.push("one of these stored as a fixture ({project.storedFixtureExtension})")
 		end 'fixtures'
 		selection.add("a spec file" if kinds == SourceKinds.run else "a Markdown document", suffixes: [project.markdownExtension])
+		if kinds == SourceKinds.converted 'texts'
+			selection.add("a document with components", suffixes: [markdownJsxExtension])
+			selection.add("a file stored as a fixture", suffixes: [project.storedFixtureExtension])
+			selection.add("a fix case or its result", suffixes: [fixCaseExtension, fixedExtension])
+			selection.add("a fuzz template", suffixes: [templateExtension])
+		end 'texts'
 		return selection
 	end 'ofKinds'
 
@@ -47,8 +63,15 @@ function readsFile(kinds SourceKinds, path String) returns bool
 end 'readsFile'
 
 function readsGenerated(kinds SourceKinds, path String) returns bool
-	return kinds != SourceKinds.code or not isGeneratedOnDisk(path)
+	return (kinds != SourceKinds.code and kinds != SourceKinds.converted) or not isGeneratedOnDisk(path)
 end 'readsGenerated'
+
+// walksFile is whether a walk of a directory takes the file at path, which has an ending of the kinds: of the files that end
+// as a template does, only a fuzz lane's are Maxon.
+function walksFile(kinds SourceKinds, path String) returns bool
+	if path.endsWith(templateExtension) and ast.lastComponent(project.parentDir(path)) != fuzzDirName then return false
+	return readsGenerated(kinds, path: path)
+end 'walksFile'
 
 function fileKinds(kinds SourceKinds) returns String
 	return quotedNames(SourceSelection.ofKinds(kinds).endings)
@@ -86,7 +109,7 @@ function collectSourceFiles(path String, kinds SourceKinds, mutates files ast.St
 	end 'file'
 	var walk = project.Walk.new()
 	for file in project.maxonTextUnder(path, endings: SourceSelection.ofKinds(kinds).endings, walk: walk, errs: errs) 'walked'
-		if readsGenerated(kinds, path: file) then files.push(file.clone())
+		if walksFile(kinds, path: file) then files.push(file.clone())
 	end 'walked'
 end 'collectSourceFiles'
 

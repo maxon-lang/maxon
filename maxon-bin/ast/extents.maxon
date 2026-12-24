@@ -774,10 +774,30 @@ let requiresWord = "requires"
 
 let commaByte = 44 as Byte
 
+// opensPolicyClause is whether the word of the header from at until past is the `has` of a policy clause.
+function opensPolicyClause(t Tree, at Count, past Count) returns bool
+	if t.text.sliceBytes(at, endPos: past) != hasWord then return false
+	let next = skipSpace(t, at: past)
+	let word = t.text.sliceBytes(next, endPos: wordEnd(t.text, at: next))
+	return word == stopPolicyWord or word == backlogPolicyWord
+end 'opensPolicyClause'
+
+// conformancesEnd is where the interfaces of the header of the type that starts at at and ends at finish end, or where they
+// would go: before its `where` and its clause, which follow them.
+export function conformancesEnd(t Tree, at Count, finish Count) returns Count
+	var i = at
+	while i < finish 'header'
+		let next = tokenEnd(t, at: i)
+		if t.text.sliceBytes(i, endPos: next) == whereWord or opensPolicyClause(t, at: i, past: next) then break 'header'
+		i = next
+	end 'header'
+	return codeEnd(t, from: at, until: i)
+end 'conformancesEnd'
+
 // boundPlace is where a bound on the type parameter param goes in the header of the function that starts at at and ends at
 // finish, its line as the lexer reads it: after the last bound of param's constraint, after the last constraint of the where
-// clause, or at the end of the header when there is no where clause, which its `requires` clauses follow. A header that ends
-// in a comment, after which nothing can be written, has none.
+// clause, or at the end of the header when there is no where clause, which its `has` and `requires` clauses follow. A header
+// that ends in a comment, after which nothing can be written, has none.
 export function boundPlace(t Tree, at Count, finish Count, param String) returns Option with BoundPlace
 	var stop = finish
 	var clause = Option.none as Option with Count
@@ -795,10 +815,10 @@ export function boundPlace(t Tree, at Count, finish Count, param String) returns
 			depth = try depth - 1 otherwise panic("a bracket of a declaration's header closes none that it opened: the brackets of a line that parsed balance")
 		end 'close' else if depth == 0 and t.text.sliceBytes(i, endPos: next) == whereWord 'where'
 			clause = Option.some(i)
-		end 'where' else if depth == 0 and t.text.sliceBytes(i, endPos: next) == requiresWord and not namesFunction(t.text, at: i, from: at) 'requires'
+		end 'where' else if depth == 0 and (opensPolicyClause(t, at: i, past: next) or t.text.sliceBytes(i, endPos: next) == requiresWord and not namesFunction(t.text, at: i, from: at)) 'clauses'
 			stop = i
 			break 'header'
-		end 'requires'
+		end 'clauses'
 		i = next
 	end 'header'
 	if not clause.isSome() 'noClause'

@@ -119,8 +119,8 @@ function newFuncEntry(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	fn.setRequires(f.requiresList)
 	fn.isTest = f.testName != ""
 	// A kind that names a policy, Keep included, even one refused later, meets the fed-from-outside rule (policies.maxon).
-	fn.policyWritten = f.isAnnotated and f.annotation == policyAnnotationWord
-	fn.policyUnsettled = f.isAnnotated
+	fn.policyWritten = f.clauseWord == ast.backlogPolicyWord
+	fn.policyUnsettled = f.clauseWord != ""
 	if ownerTy == ast.noType 'free'
 		fn.hasDecl = true
 		fn.decl = ref.clone()
@@ -306,7 +306,7 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 		let errBrand = brandOfTypeRef(p, ms: ms, tr: f.throwsRef, t: err)
 		ms.funcs.openEntry(fid).errBrand = errBrand
 	end 'plain'
-	if f.isAnnotated then placePolicy(c, p: p, ms: ms, f: f, fid: fid, nt: nt, errs: errs)
+	if f.clauseWord != "" then placePolicy(c, p: p, ms: ms, f: f, fid: fid, nt: nt, errs: errs)
 	declared.push(fid)
 end 'declareFunctionSignature'
 
@@ -381,14 +381,16 @@ function firstRequirement(p ast.Project, ms ast.ModuleState, ifaces ast.TypeIDLi
 end 'firstRequirement'
 
 // refuseStrayUnrun is E3959 for the unrun body of f, a method of the type nt or of none, where nothing would run it: one runs
-// only in place of a message of a service declared discards.
+// only in place of a message of a service whose stop policy is Discard. A service whose header has no accepted stop policy
+// is told of that alone.
 function refuseStrayUnrun(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, nt ast.TypeID, mutates errs diag.ErrorList)
+	let discard = ast.stopPolicyClause(ast.discardStopPolicy)
 	for body in f.unrun 'bodies'
-		var why = "an unrun body runs only in place of a message of a service declared '{ast.discardsWord}' that its end drops, and '{f.name}' is no message: remove it"
+		var why = "an unrun body runs only in place of a message that the stop of a service drops, one that '{discard}', and '{f.name}' is no message: remove it"
 		if nt != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).isService and ast.isMessageKind(f) 'message'
-			if ast.declaredDiscards(ms.types, reads: p.types, nt: nt) then continue 'bodies'
+			if c.unsettledStops.has(ast.originOf(ms.types, reads: p.types, t: nt) as Count) or ast.declaredDiscards(ms.types, reads: p.types, nt: nt) then continue 'bodies'
 			let serviceName = nameOfType(p, ms: ms, t: nt)
-			why = "the service '{serviceName}' drains, so a stop runs every message queued, and the unrun body of '{f.name}' never runs: remove it, or declare the service '{ast.discardsWord}'"
+			why = "the service '{serviceName}' {ast.stopPolicyClause(ast.drainStopPolicy)}, so a stop runs every message queued, and the unrun body of '{f.name}' never runs: remove it, or declare the service '{discard}'"
 		end 'message'
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: body.id), code: diag.errStrayUnrun, msg: why, errs: errs)
 	end 'bodies'
@@ -621,58 +623,6 @@ function mainFuncOf(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl
 	panic("the entry function of module {c.modID} was not declared")
 end 'mainFuncOf'
 
-// resolvePolicy is the policy that the annotation of message names, the type it writes or the type of the field of its service
-// that it names, or none where that is Keep, which it records, or where it refuses the annotation.
-function resolvePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, message PendingPolicy, mutates errs diag.ErrorList) returns Option with ResolvedPolicy
-	let f = message.decl.clone()
-	let fid = message.fid
-	let nt = message.nt
-	let off = offsetOf(c, p: p, ms: ms, node: f.id)
-	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name.clone()
-	var policy = ast.noType
-	var field = ast.noPolicyField
-	var at = off
-	let serviceName = nameOfType(p, ms: ms, t: nt)
-	let messages = ast.messageUnionOf(p, ms: ms, nt: nt)
-	if messages == ast.noType or not ast.hasMessageCase(ms.types, reads: p.types, u: messages, kind: name) 'outsideBody'
-		checkFail(c.modID, off: off, code: diag.errPolicyMisplaced, msg: "'@policy' names the policy of a message kind of '{serviceName}', a case of '{serviceName}.Message', which the body of '{serviceName}' declares: put '{name}' and its '@policy' in the body of '{serviceName}'", errs: errs)
-		return Option.none
-	end 'outsideBody'
-	if f.policyOfSelf 'field'
-		let found = ast.typeEntry(ms.types, reads: p.types, t: nt).findField(f.policyField)
-		if not found.isSome() 'missing'
-			let typeName = nameOfType(p, ms: ms, t: nt)
-			checkFail(c.modID, off: off, code: diag.errUnknownField, msg: "'{typeName}' has no field '{f.policyField}' to hold the policy of '{name}': declare one whose type implements 'OverloadPolicy', and set it in the factory", errs: errs)
-			return Option.none
-		end 'missing'
-		let i = found.unwrap()
-		policy = ast.typeEntry(ms.types, reads: p.types, t: nt).fieldAt(i).ty
-		field = table.successor(i)
-	end 'field' else 'type'
-		at = offsetOf(c, p: p, ms: ms, node: f.policy)
-		let own = atOwnParams(p, ms: ms, t: messages)
-		policy = policyTypeOf(c, p: p, ms: ms, tr: f.policy, messages: own, errs: errs)
-	end 'type'
-	if policy == ast.noType then return Option.none
-	let policyName = nameOfType(p, ms: ms, t: policy)
-	if not ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: policy, want: ast.LibraryInterface.named(ast.overloadPolicyName.clone())) 'notPolicy'
-		checkFail(c.modID, off: at, code: diag.errPolicyNotAPolicy, msg: "'{policyName}' is no overload policy: name one of Keep, Refuse, DropNewest, DropOldest, Latest and PerClientFair, or a type that implements 'OverloadPolicy with {writableName(p, ms: ms, name: serviceName.clone(), t: nt)}.Message'", errs: errs)
-		return Option.none
-	end 'notPolicy'
-	let read = ast.policyMessage(p, tt: ms.types, reads: p.types, t: policy)
-	let ownMessages = atOwnParams(p, ms: ms, t: messages)
-	if read != ownMessages 'otherMessages'
-		let readName = nameOfType(p, ms: ms, t: read)
-		checkFail(c.modID, off: at, code: diag.errPolicyReadsOtherMessages, msg: "'{policyName}' reads the messages '{readName}', and '{name}' is a message of '{serviceName}', whose policy is lent its own: implement the policy 'with {writableName(p, ms: ms, name: serviceName.clone(), t: nt)}.Message', or name a library policy bare, as '@policy DropOldest', which reads the messages of the type that names it", errs: errs)
-		return Option.none
-	end 'otherMessages'
-	if ast.isLibraryServiceType(p, tt: ms.types, reads: p.types, t: policy, name: ast.keepPolicyName) 'keep'
-		ms.funcs.openEntry(fid).policyUnsettled = false
-		return Option.none
-	end 'keep'
-	return Option.some(ResolvedPolicy.make(message.clone(), policy: policy, field: field, at: at))
-end 'resolvePolicy'
-
 // declarePolicy records the resolved policy of its message, or refuses it.
 function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, resolved ResolvedPolicy, mutates numbers ShedNumberings, mutates errs diag.ErrorList)
 	let fid = resolved.message.fid
@@ -721,30 +671,6 @@ function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	ms.funcs.openEntry(fid).policyUnsettled = false
 	if shedding then numberShedPolicy(ms, numbers: numbers, fid: fid, nt: nt, policy: policy, field: field)
 end 'declarePolicy'
-
-// policyTypeOf is the policy type that '@policy T' names: a generic policy written bare, as the library's are, is the
-// instance at the message union of the type whose message names it, which it reads.
-function policyTypeOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, messages ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let bare = ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: tr)) == 0 and not ast.typeRefIsTuple(ms.tree(), id: tr)
-	let origin = namedOrigin(p, ms: ms, tr: tr)
-	if bare and origin != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.count() == 1 'generic'
-		var args = ast.TypeIDList.create(0)
-		args.push(messages)
-		return ast.instantiateType(ms.types, reads: p.types, origin: origin, args: args)
-	end 'generic'
-	return resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: ast.noType, errs: errs)
-end 'policyTypeOf'
-
-// namedOrigin is the type of the declaration that the type reference tr names, or noType where it names none.
-function namedOrigin(p ast.Project, ms ast.ModuleState, tr ast.NodeID) returns ast.TypeID
-	return match consumes ast.nodeDecl(p, ms: ms, node: tr as Count) 'named'
-		some(ref) gives match consumes ast.declType(p, ms: ms, ref: ref) 'declared'
-			some(t) gives t
-			none gives ast.noType
-		end 'declared'
-		none gives ast.noType
-	end 'named'
-end 'namedOrigin'
 
 // numberShedPolicy gives the message fid its shedding policy's number among its type's (ShedNumbering).
 function numberShedPolicy(mutates ms ast.ModuleState, mutates numbers ShedNumberings, fid ast.FuncID, nt ast.TypeID, policy ast.TypeID, field Count)

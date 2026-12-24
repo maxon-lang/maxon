@@ -123,7 +123,7 @@ from the wall clock's counts; the core library makes it `Equatable`, `Comparable
 The [Scheduler builtins](/docs/stdlib/builtins/#scheduler) control green threads and report processor counts,
 machine affinity and scheduler events. `Scheduler` is a namespace with no fields.
 
-`Scheduler.processorCount()` can be used directly in `@workers Scheduler.processorCount()`. The runtime
+`Scheduler.processorCount()` can be used directly in a parallel loop's `has workers Scheduler.processorCount()`. The runtime
 resolves the count before `main` runs. `MAXON_MAX_PROCS` accepts values from 1 to 2147483647, even above
 the available processor count. `machineCpuCount()` counts active processors in every processor group
 on Windows and processors available to this process on Linux.
@@ -216,16 +216,27 @@ the busy times over the difference of the sums. The reading is described under [
 
 ### Services: ending, stopping and timers
 
-A service says on its declaration whether a stop runs the messages still queued (`drains`) or drops them (`discards`). A
+A service's [stop policy](#stop-policies) says whether a stop runs the messages still queued or drops them. A
 service's state implements `Ends` to be given itself when the service has stopped. `Timer` and `Ticker` post a
 `PostedMessage` to a
 service later, with no green thread waiting for it. An armed one keeps its service and the program alive, and the end of the service takes the arm back. The rules for owners and handles are under
 [Services](/docs/language/async/#services--spawn) in LANGUAGE_REFERENCE.md.
 
+### Stop policies
+
+A `service` names in its `has stopPolicy` clause what a stop does with the messages still queued (see
+[Stopping a Service](/docs/language/async/#stopping-a-service)). The stop policies are the library's two.
+
+| Type | Kind | Description |
+|------|------|-------------|
+| `StopPolicy` | interface | What a stop policy implements. It has no requirement, and the clause takes `Drain` or `Discard` alone. |
+| `Drain` | `StopPolicy` | The messages still queued run, then the service ends. |
+| `Discard` | `StopPolicy` | The messages still queued are dropped, then the service ends. |
+
 ### Ends
 
 A service type whose state ends with the service: its `finish` is given the state once the service has stopped, after the
-messages queued before the stop have run, or been dropped where the service discards them (a stop is its owner's `stop()`,
+messages queued before the stop have run, or been dropped where its stop policy is `Discard` (a stop is its owner's `stop()`,
 a `requestStop()` or a one-shot; no drop of a handle ends a service), so the state's linear fields, an open file or a
 socket, are closed rather than dropped. A service type whose state holds a value that cannot be dropped must implement it (E3956), and the
 body of `finish` ends each such field (E3919), with a destructor or by moving it on. What `finish` leaves is dropped where
@@ -280,22 +291,22 @@ service's state that holds one implements `Ends`, and its `finish` cancels it.
 | `reset(mutates self, period DurationMs, consumes message PostedMessage)` | — | Make the period `period` milliseconds and arm the ticker to post `message` on a new grid that starts now, its first tick one period from now, in whatever state it is: a message it was armed with and one whose tick is queued are dropped, never handled. |
 | `cancel(destructs self)` | — | Stop the ticker and free it: a message it was armed with and one whose tick is queued are dropped, never handled. |
 
-### Overload policies
+### Backlog policies
 
-A message names what becomes of its work while its service is behind with `@policy T` on the line above its `export function`
-(see [Services](/docs/language/async/#services--spawn)). The runtime asks a policy only while the service is behind, so a send
+A message names what becomes of its work while its service is behind in a `has backlogPolicy T` clause
+(see [Messages and Replies](/docs/language/async/#messages-and-replies)). The runtime asks a policy only while the service is behind, so a send
 to a service that keeps up costs what it does without one. In each policy type `Message` is the message union of the service,
 `Api.Message`, a case for each of its message kinds, whose payload is the message's arguments.
 
 | Type | Kind | Description |
 |------|------|-------------|
-| `OverloadPolicy` | interface, requires `service` | What a policy implements: `admit` is lent the message that arrives, which its sender still owns, and may read it but never keep it. |
-| `CoalescingPolicy` | interface, extends `OverloadPolicy` | A policy that may answer `Admission.replacePending`: its message kind has a word of the service's own, which holds the one message of the kind that was sent while the service was behind and has not run. It has no requirements of its own. |
-| `SheddingPolicy` | interface, extends `OverloadPolicy`, requires `service` | A policy that also sheds, on the receiver. |
+| `BacklogPolicy` | interface, requires `service` | What a policy implements: `admit` is lent the message that arrives, which its sender still owns, and may read it but never keep it. |
+| `CoalescingPolicy` | interface, extends `BacklogPolicy` | A policy that may answer `Admission.replacePending`: its message kind has a word of the service's own, which holds the one message of the kind that was sent while the service was behind and has not run. It has no requirements of its own. |
+| `SheddingPolicy` | interface, extends `BacklogPolicy`, requires `service` | A policy that also sheds, on the receiver. |
 | `ClientKey` | interface, requires `service` | What names the client of a message for `PerClientFair`. |
-| `Keep` | `OverloadPolicy` | Handles every message: the senders of a service that is behind are slowed until it catches up. It is what a message kind with no policy does. |
-| `Refuse` | `OverloadPolicy` | Handles no message sent while the service is behind: a message with a reply fails its send with `busy` at once, and the sender is not slowed. |
-| `DropNewest` | `OverloadPolicy` | Throws away a message sent while the service is behind, for telemetry, whose sender expects nothing back. |
+| `Keep` | `BacklogPolicy` | Handles every message: the senders of a service that is behind are slowed until it catches up. It is what a message kind with no policy does. |
+| `Refuse` | `BacklogPolicy` | Handles no message sent while the service is behind: a message with a reply fails its send with `busy` at once, and the sender is not slowed. |
+| `DropNewest` | `BacklogPolicy` | Throws away a message sent while the service is behind, for telemetry, whose sender expects nothing back. |
 | `DropOldest` | `SheddingPolicy` | Queues every message, and while its service is behind sheds the oldest of its kinds until a turn of them is left, so the newest are handled. |
 | `Latest` | `CoalescingPolicy` | Keeps only the newest message of its kind that has not run: one sent while the service is behind waits in the kind's pending word, and the next of the kind replaces it there and drops it, so its sender is never slowed. |
 | `PerClientFair` | `SheddingPolicy` | Queues every message, and while the service is behind sheds the oldest messages of each client that holds more than its share of a turn. The share is the most messages a client may keep for all of them to fit in a turn, and at least one; a client under it keeps every message. |
@@ -304,18 +315,18 @@ to a service that keeps up costs what it does without one. In each policy type `
 |----------|---------|-------------|
 | `underLoad()` | `bool` | Whether the service whose message runs is behind, so a handler may do cheaper work while it is. A coroutine or a parallel loop of a message, a factory or a `finish` gets its service's answer. In a task (`main`, a test body and what they start), it is false. |
 
-#### OverloadPolicy and its policies
+#### BacklogPolicy and its policies
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `OverloadPolicy.admit(arrival Arrival, message Message)` | `Admission` | What becomes of `message`, a message sent while the service is behind. |
+| `BacklogPolicy.admit(arrival Arrival, message Message)` | `Admission` | What becomes of `message`, a message sent while the service is behind. |
 | `Keep.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.queue`. |
 | `Refuse.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.refuse`. |
 | `DropNewest.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.discard`. |
 | `DropOldest.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.queue`. |
 | `DropOldest.shed(mutates self, pending PendingView with Message)` | — | Marks the oldest of the pending messages as shed until `turnSize` of them are left; it marks nothing when `count` is no more than `turnSize`. |
 | `Latest.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.replacePending`. |
-| `PerClientFair.create(consumes key Key)` | `PerClientFair` | A policy whose clients `key`, a `ClientKey with Message`, names. It has state, so it is a field of its service, set by the service's factory (`var fair as PerClientFair with (Api.Message, ByClient)`, `Self{fair: PerClientFair.create(ByClient.make())}`) and named by `@policy self.fair`. |
+| `PerClientFair.create(consumes key Key)` | `PerClientFair` | A policy whose clients `key`, a `ClientKey with Message`, names. It has state, so it is a field of its service, set by the service's factory (`var fair as PerClientFair with (Api.Message, ByClient)`, `Self{fair: PerClientFair.create(ByClient.make())}`) and named by `has backlogPolicy self.fair`. |
 | `PerClientFair.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.queue`. |
 | `PerClientFair.shed(mutates self, pending PendingView with Message)` | — | Walks the pending messages from the newest, keeps at most a client's share of them for each client and sheds the rest; it sheds nothing when `count` is no more than `turnSize`. |
 
@@ -465,7 +476,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Ledger drains
+service Ledger has stopPolicy Drain
 	var total as Tally
 	var waiting as TallyReplyArray
 

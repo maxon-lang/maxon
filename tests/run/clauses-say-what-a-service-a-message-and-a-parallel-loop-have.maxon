@@ -1,0 +1,158 @@
+// A service's stop policy, a message's backlog policy and a parallel loop's workers are clauses, on the line of what they
+// stand on or each below it. A stop policy of `Drain` runs what is queued at a stop, and one of `Discard` drops it, running
+// the unrun body of each message that has one. The words of a clause are names everywhere else.
+// schedules: 6
+//> run first
+//> run second
+//> unrun first
+//> ran second
+//> last=1000 handled=true noted=2
+//> has=2 workers=30
+typealias Amount = int(0 to 1000000)
+
+typealias Amounts = Array with Amount
+
+service Keeper has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function go() returns bool
+		try self.handle.halt() otherwise panic("its own service is running")
+		try self.handle.run("first") otherwise panic("its own service is running")
+		try self.handle.run("second") otherwise panic("its own service is running")
+		return true
+	end 'go'
+
+	export function halt()
+		self.handle.requestStop()
+	end 'halt'
+
+	export function run(what String)
+		print("run {what}\n")
+	end 'run'
+end 'Keeper'
+
+service Dropper
+	// A comment before a clause keeps it below the line.
+	has stopPolicy Discard
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function go() returns bool
+		try self.handle.halt() otherwise panic("its own service is running")
+		try self.handle.run("first") otherwise panic("its own service is running")
+		try self.handle.kept("second") otherwise panic("its own service is running")
+		return true
+	end 'go'
+
+	export function halt()
+		self.handle.requestStop()
+	end 'halt'
+
+	export function run(what String)
+		print("run {what}\n")
+	end 'run' unrun 'dropped'
+		print("unrun {what}\n")
+	end 'dropped'
+
+	export function kept(what String)
+		print("kept {what}\n")
+	end 'kept' unrun 'dropped'
+		print("ran {what}\n")
+	end 'dropped'
+end 'Dropper'
+
+service Gauge has stopPolicy Drain
+	var has as Amount
+	var handled as bool
+	var noted as Count
+	var gate as Counting with Gauge.Message
+
+	static function create() returns Self
+		return Self{has: 0, handled: false, noted: 0, gate: Counting.create()}
+	end 'create'
+
+	export function set(mutates self, backlogPolicy Amount) has backlogPolicy Latest
+		self.has = backlogPolicy
+		self.handled = true
+	end 'set'
+
+	export function note(mutates self)
+		// A policy with state is a field.
+		has backlogPolicy self.gate
+
+		self.noted = try self.noted + 1 otherwise 0
+	end 'note'
+
+	export function report() returns String
+		return "last={self.has} handled={self.handled} noted={self.noted}"
+	end 'report'
+end 'Gauge'
+
+type Counting uses Message implements SheddingPolicy with Message
+	var asked as Count
+
+	static function create() returns Self
+		return Self{asked: 0}
+	end 'create'
+
+	static function admit(arrival Arrival, message Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Message)
+		self.asked = pending.count
+	end 'shed'
+end 'Counting'
+
+type Tally
+	export var has as WorkerCount
+
+	static function create() returns Self
+		return Self{has: 2}
+	end 'create'
+end 'Tally'
+
+function main() returns ExitCode
+	let keeper = spawn Keeper.create()
+	let kept = try keeper.go() otherwise panic("a running service takes the send")
+	// No stop drops a reply of a `Drain` service, so its await cannot fail.
+	_ = await kept
+	let keeperEnded = keeper.stopped()
+	await keeperEnded
+	keeper.stop()
+	let dropper = spawn Dropper.create()
+	let dropped = try dropper.go() otherwise panic("a running service takes the send")
+	_ = try await dropped otherwise panic("the first message runs before the stop it asks for")
+	let dropperEnded = dropper.stopped()
+	await dropperEnded
+	dropper.stop()
+	let gauge = spawn Gauge.create()
+	for i in 1 to 1000 'send'
+		try gauge.set(i) otherwise ignore
+	end 'send'
+	try gauge.note() otherwise ignore
+	try gauge.note() otherwise ignore
+	print("{try await gauge.report() otherwise "stopped"}\n")
+	gauge.stop()
+	let tally = Tally.create()
+	let workers = Amounts.filled(4, value: 0)
+	var written = workers.clone()
+	parallel (stopPolicy, x) in written.enumerated()
+		// The label follows the last clause.
+		has workers tally.has 'fill'
+
+		x = try (stopPolicy as Amount) * 5 otherwise 0
+	end 'fill'
+	var sum = 0 as Amount
+	for x in written 'sum'
+		sum = try sum + x otherwise 0
+	end 'sum'
+	print("has={tally.has} workers={sum}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

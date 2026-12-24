@@ -310,12 +310,12 @@ end 'main'
 ## Whitespace
 
 Layout is what `maxon fmt` writes: the compiler requires only indentation, one statement per line, labels, directives
-at the start of their line, the blank line after `requires` clauses that stand below their declaration, and the encoding
+at the start of their line, the blank line after clauses that stand below their declaration, and the encoding
 rules, and accepts any other spacing and blank lines.
 
 ### Blank Lines
 
-There are no blank lines inside a function body. Where a declaration's `requires` clauses stand on lines below it, one
+There are no blank lines inside a function body. Where a declaration's clauses stand on lines below it, one
 blank line follows the last of them, unless `end` follows, and a requirement of an interface written so has one before
 it too, unless it is the interface's first line. A comment above a statement says what a group of statements is for:
 
@@ -362,9 +362,9 @@ leaves the file alone.
 ### Line Length
 
 Keep lines reasonably short for readability. `maxon fmt` writes what a bracket holds on one line, so bind a long
-argument to a name first. A declaration's `requires` clauses are the one thing `fmt` places by width: on the
-declaration's line where that is at most 120 columns, a tab counted as four, and else each on a line of its own
-([Preconditions](LANGUAGE_REFERENCE.md#preconditions)).
+argument to a name first. A declaration's clauses, `has` and `requires`, are the one thing `fmt`
+places by width: on the declaration's line where that is at most 120 columns, a tab counted as four, and else each on a
+line of its own ([Clauses](LANGUAGE_REFERENCE.md#clauses)).
 
 ```maxon
 function squared(x Count) returns Count throws ArithmeticError

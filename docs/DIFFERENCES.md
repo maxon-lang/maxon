@@ -251,10 +251,11 @@
   a `T.handle` that a spawn of `T` is bound to `T.owner`. It writes maxon's `shutdown()` as `requestStop()`, and as the
   owner's `stop()` where it is the last statement to name the owner in the block that binds it. `fix` writes the `stop()`
   an owner still lacks and `.handle` for a clone of one, and binds a spawn written where a handle is expected.
-- **A service says what a stop does with the messages still queued**, which maxon has no form for: `service Log drains` runs
-  them and `service Cache discards` drops them, whoever asks for the end. Every service says which (`E3908`); a maxon service
-  drains, so the converter writes `drains`. The owner's `stop()` waits for the end, except in a service's code, where it returns at once and that
-  service's own end waits for the child's. A message of a `discards` service whose parameter cannot be dropped has a second
+- **A service says what a stop does with the messages still queued**, which maxon has no form for: `service Log has stopPolicy Drain` runs
+  them and `service Cache has stopPolicy Discard` drops them, whoever asks for the end. Every service says which (`E3908`);
+  what waits at a maxon service's end is run, so the converter writes `has stopPolicy Drain`. The owner's `stop()` waits
+  for the end, except in a service's code, where it returns at once and that
+  service's own end waits for the child's. A message with a parameter that cannot be dropped, of a service whose stop policy is `Discard`, has a second
   body, `end 'write' unrun 'dropped'`, which runs in its place where a stop drops it (see "How a service ends" and "The
   unrun body" in SUBSET.md).
 - **A service may not declare a method that a built-in one hides.** `stop` is the end of the owner, so a method of that
@@ -283,7 +284,7 @@
   and its export and public instance methods are its messages by declaration, where maxon makes any type a service only where a
   `spawn` of it appears (see "Services" in SUBSET.md). Its rules (`E3216`, `E4014`, `E3956`, `E3217`, `E3140`, `E3221`, the policies) are
   checked once, at its declaration, in its own module, where maxon checks them at a spawn, so a service that no module spawns
-  is refused too. `service` is a reserved word, so the library's module that held the overload policies is `services` and
+  is refused too. `service` is a reserved word, so the library's module that holds the backlog policies is `services` and
   the conversion warns of a Maxon name `service`, and writes `service` for the `type` of each type that a converted program
   spawns, by its name (the files of one run are all read for the spawns, and the code of a spec test is one program), a generic
   type excepted, which it leaves a `type`.
@@ -314,15 +315,15 @@
   monitor took from it is in another's call takes it back, and the processor's `ProcStop` and `ProcStart` say so, where Go traces a
   `ProcSteal` and a `ProcStart`. The spec tests marked `AsyncTrace` pin those lines, run natively, and the ones that dial or sleep hold
   the schedule, a directive maxon's have not (`<!-- schedule: held -->`, docs/SPECS.md), so that each has one trace.
-- **A message kind may name an overload policy**, `@policy T` on the line above its `export function` or `public function`, which maxon has no form
-  for: what becomes of its work while the service is behind (see "Overload policies" in SUBSET.md). A send of a kind with a reply and
+- **A message kind may name a backlog policy**, `has backlogPolicy T` on its header, which maxon has no form
+  for: what becomes of its work while the service is behind (see "Backlog policies" in SUBSET.md). A send of a kind with a reply and
   a policy other than `Keep` fails with `SendBusyError` (`serviceStopped`, `cancelled`, `busy`), where maxon's send of any kind fails
   with the message's `sendError`; every other send fails with `SendError` as before. A policy with state is a field of
-  the service, `@policy self.field`. Every service has a message union, `Api.Message`, that the compiler declares (but one
+  the service, `has backlogPolicy self.field`. Every service has a message union, `Api.Message`, that the compiler declares (but one
   with a member `Message` of its own and no message that names a policy), which a policy reads its messages as (see "The
   message union" in SUBSET.md). The policies are the library's
   (`stdlib/services`), and maxon's spec tests name none.
-- **A stop may drop the queued messages**, which maxon has no form for: those of a `discards` service are not handled, so the
+- **A stop may drop the queued messages**, which maxon has no form for: those of a service whose stop policy is `Discard` are not handled, so the
   awaits of their replies fail with `serviceStopped`, a case the compiler adds to the error of every await of such a
   service's replies; a shed message's await fails with `busy` so. maxon's `shutdown()` is the owner's `stop()` here, and a
   handle's `requestStop()`; a message asks for its own service's end with `self.handle.requestStop()`. A task awaits a
@@ -411,8 +412,8 @@
   flag (the gate's and CI's cross builds), and its tables hash by the library's seeded fold (`maxon-bin/table`), so the compiler
   reads the variables as the programs the runners build do.
 - **`Scheduler.processorCount()` is a `WorkerCount`, a count from 1,** where maxon's is a plain count: the owner's ruling, so that
-  `@workers Scheduler.processorCount()` needs no conversion and a parallel loop's cap of 0 is a value its type refuses. It
-  implements `Count`, so every place of a count takes it as before. The loop setting `@workers` itself is this compiler's, as the
+  `has workers Scheduler.processorCount()` needs no conversion and a parallel loop's cap of 0 is a value its type refuses. It
+  implements `Count`, so every place of a count takes it as before. The `has workers` clause itself is this compiler's, as the
   parallel loop is.
 - **A let bound to a constant laid out in the data is lent it.** maxon's read of a constant copies it wherever it is
   taken; here `let x = CONST`, for a top-level or `static let` whose value is a box laid out in the executable's data, lends
@@ -702,7 +703,7 @@
   no `threadBound` row): as in maxon, it passes an `async` call and a closure, and is refused where it would cross to a service
   (a message's parameter, a factory's parameter, a reply, and a value that holds one of them) or be frozen.
 
-- Conditional compilation and tests (see "Conditional compilation, tests and annotations" in SUBSET.md): a branch of `#if` is indented a tab deeper than its
+- Conditional compilation and tests (see "Conditional compilation and tests" in SUBSET.md): a branch of `#if` is indented a tab deeper than its
   directives and each branch holds whole declarations, members or statements (Maxon lets the layout be what it likes and a branch
   be any run of tokens); `os(...)` and `arch(...)` hold for the target that the program is built for, `debugstream(true)` holds only in a build given `--debugstream`, and `bootstrap(true)`, a condition Maxon does not have, only
   in a build by a seed, given `--bootstrap`. A `test` of a module's `.maxtest` file runs under `maxon test`, which takes maxon's
@@ -995,8 +996,8 @@
   `match` takes by the cases' names; a reply enum that has a `serviceStopped`, a `cancelled` or a `busy` of its own is not merged, since maxon refuses
   the bare name of two cases (`E3085`), so it fails with two error types (`E3991`). A send through an interface handle merges as
   one through the type's own handle does, and so does a send of a kind with a policy, whose `SendBusyError` adds `busy` after
-  `cancelled`; the cases the compiler adds to the await (`busy` of a policy that sheds, `serviceStopped` of a `discards`
-  service) are the send's cases of those names. A try block's handler may be maxon's terminal
+  `cancelled`; the cases the compiler adds to the await (`busy` of a policy that sheds, `serviceStopped` of a
+  service whose stop policy is `Discard`) are the send's cases of those names. A try block's handler may be maxon's terminal
   `end 'work' otherwise panic("...")` or `otherwise throws E.x`, each with or without `(e)`, the one statement of its handler,
   which need not match on the error; there is no block handler `otherwise (e) 'label'` on a `try` expression
   inside brackets and no `default throws` in a match. Maxon's `E3168` (a `throws` that nothing throws) is not raised, so a sharper range analysis never breaks a program, but a `try` that covers nothing that can fail is `E3944` (see "Checked arithmetic" in SUBSET.md). A `try` covers every
@@ -1847,7 +1848,7 @@
   case `serviceStopped` carries the arguments (see "Services" in SUBSET.md, "A linear kind"), and for every other kind the built-in `SendError`
   (`serviceStopped`), which gives the arguments no way back: they are dropped; where maxon names `<Service>.<message>.sendError` for every kind, here it names the error of a
   kind that gives its arguments back alone, and the name of any other is `E3011` ("Services", "A linear kind"). A message that takes a value that cannot be dropped must take it `consumes`, names no policy
-  but `Keep`, is not posted and, on a `discards` service, has an unrun body, each judged of a generic service at the instance
+  but `Keep`, is not posted and, where the stop policy is `Discard`, has an unrun body, each judged of a generic service at the instance
   where its declaration cannot tell, where maxon, which drops a value of any type,
   has none of these rules. A `Reply with T` is built in, the cell its sender awaits, where maxon's library declares a record that holds
   it, and the state of a service whose state can hold a Reply is dropped once a stop's queued messages have run, where any
@@ -2109,10 +2110,13 @@
   the end of its signature, which every call proves at compile time and the body knows (see "Checked arithmetic" in
   SUBSET.md); a method that meets a requirement has exactly the requirement's preconditions. Maxon has no such clause.
   Its codes, `E3975` to `E3978`, are this compiler's own.
-- A `requires` clause stands on its declaration's line or on a line of its own below it, and the two read as one line
-  (see "Layout" in SUBSET.md). Where clauses stand below, the compiler requires a blank line after the last, one of the
-  few layout rules it checks. `maxon fmt` chooses between the two places by width, at most 120 columns on one line with
-  a tab counted as four, and breaks no other line by width.
+- **What a declaration has is a clause of it**, `has stopPolicy T` on a service, `has backlogPolicy T` on a message and
+  `has workers n` on a parallel loop, after `where` and before any `requires` clause. Maxon has none of the three.
+  `has`, `stopPolicy`, `backlogPolicy` and `workers` are words only there, so a Maxon name of one of them stays a name.
+- A clause, `has` or `requires`, stands on its declaration's line or on a line of its own below it, and the two read as
+  one line (see "Layout" in SUBSET.md). Where clauses stand below, the compiler requires a blank line after the last, one
+  of the few layout rules it checks. `maxon fmt` chooses between the two places by width, at most 120 columns on one line
+  with a tab counted as four, and breaks no other line by width.
 - A parameter convention is a verb written before the parameter's name, with the function as its subject:
   `push(consumes item T)`, `swap(mutates a T, mutates b T)`, `parse(sets result Ast)`, and `mutates self` or
   `consumes self` for a receiver, and `destructs self` for a destructor.
@@ -3163,15 +3167,14 @@
   and the connection kept. A handler in this style:
 
   <!-- within:
-  service Tally drains
+  service Tally has stopPolicy Drain
   	var seen as Count
 
   	static function create() returns Tally
   		return Tally{seen: 0}
   	end 'create'
 
-  	@policy Keep
-  	export function record(mutates self) returns Count
+  	export function record(mutates self) returns Count has backlogPolicy Keep
   		self.seen = try self.seen + 1 otherwise panic("out of range")
   		return self.seen
   	end 'record'
@@ -3221,15 +3224,15 @@
   and whoever holds the responder answers by one of `respond`, `respondWith`, `fail` and `abandon`, each of which ends it, so a
   responder dropped unanswered is refused at compile time (`E3919`); maxon's responder is linear too, but its answer may fail
   (`HttpResponderError.notSent`, which hands the responder back) and here it does not: an answer is a message to the
-  connection (`Conn.deliver`, `@policy Keep`) that keeps no reply, the connection writes it and a failed send is the
+  connection (`Conn.deliver`, `has backlogPolicy Keep`) that keeps no reply, the connection writes it and a failed send is the
   connection's, and an answer to a connection that has ended goes nowhere. While it waits, the connection reads nothing and
   runs no timer (a deadline on the deferred work is the answering service's), so a request pipelined behind the deferred one
   is answered after it, in order; a stop lets it wait for the answer, and its deadline closes it. The connection's own handle
   is taken once per message, and an exchange lends it to `respondLater`, so only a deferred answer costs a count of it.
   A responder may be sent to a service in a message, under the rules of a kind that carries a value that cannot be dropped:
-  the kind takes it `consumes` (`E3966`), names no policy or `@policy Keep` (`E3967`), is not posted (`E3968`), and is
+  the kind takes it `consumes` (`E3966`), names no policy or `has backlogPolicy Keep` (`E3967`), is not posted (`E3968`), and is
   sent through the service's own handle or the handle of an interface whose requirement takes the responder as declared
-  (`E3177`). On a `discards` service the kind has an unrun body, which answers the responder.
+  (`E3177`). On a service whose stop policy is `Discard` the kind has an unrun body, which answers the responder.
   So a service that receives responders is a Keep service. A send to it that fails gives
   the responder back to the sender in the message's own error (`Auth.check.sendError`, case `serviceStopped`), which
   must answer it, for example with `fail(StatusCode.serviceUnavailable)`.
@@ -3304,7 +3307,7 @@
 - **There is no `SharedValue`.** maxon's `SharedValue with T` is a cell that every thread reads and writes, and no atomic
   stands in for it: Hylo has no shared mutable cell, and neither has this compiler. A setting that changes lives in one service,
   and changing it is a message. A reader that needs it on a hot path keeps its own copy, refreshed by a message (the
-  `Latest` overload policy fits), as each logger keeps its own floor and takes a root's level change by a message (see "The log
+  `Latest` backlog policy fits), as each logger keeps its own floor and takes a root's level change by a message (see "The log
   library").
 - **TraceCapture is not brought over from maxon.** The spec tests that name it are left out of `specs/`.
 - **On Windows a socket's readiness is a poll of AFD, which Microsoft does not document.** An idle socket must hold no green

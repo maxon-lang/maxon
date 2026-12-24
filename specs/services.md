@@ -2902,7 +2902,7 @@ error E3994: specs/services/error.an-extension-shed-of-a-shedding-policy-is-refu
 ```
 
 <!-- test: error.an-extension-admit-of-an-overload-policy-is-refused -->
-The same holds for the `admit` of a type that implements `OverloadPolicy`.
+The same holds for the `admit` of a type that implements `BacklogPolicy`.
 ```maxon
 service Feed drains
 	var sampler as Gate
@@ -2918,7 +2918,7 @@ service Feed drains
 	end 'sample'
 end 'Feed'
 
-type Gate implements OverloadPolicy with Feed.Message
+type Gate implements BacklogPolicy with Feed.Message
 	var turned as Count
 
 	static function create() returns Self
@@ -2942,11 +2942,11 @@ end 'main'
 ```maxoncstderr
 error E3016: specs/services/error.an-extension-admit-of-an-overload-policy-is-refused.maxon:16:6: Partial interface implementation: type 'Gate' is missing 1 method(s):
   - static admit(arrival Arrival, message Feed.Message) returns Admission: an extension's 'admit' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Gate'
-error E3994: specs/services/error.an-extension-admit-of-an-overload-policy-is-refused.maxon:25:18: An extension of 'Gate' adds the method 'admit', which meets a requirement of `OverloadPolicy`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of 'Gate'
+error E3994: specs/services/error.an-extension-admit-of-an-overload-policy-is-refused.maxon:25:18: An extension of 'Gate' adds the method 'admit', which meets a requirement of `BacklogPolicy`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of 'Gate'
 ```
 
 <!-- test: error.an-extension-that-makes-a-policy-shed-is-refused -->
-How a policy treats a message is read from its declaration: an extension may not make an `OverloadPolicy` a
+How a policy treats a message is read from its declaration: an extension may not make an `BacklogPolicy` a
 `SheddingPolicy`, which its sends would never shed for.
 ```maxon
 service Feed drains
@@ -2963,7 +2963,7 @@ service Feed drains
 	end 'sample'
 end 'Feed'
 
-type Halve implements OverloadPolicy with Feed.Message
+type Halve implements BacklogPolicy with Feed.Message
 	var dropped as Count
 
 	static function create() returns Self
@@ -3010,7 +3010,7 @@ export service Feed drains
 	end 'sample'
 end 'Feed'
 
-export type Halve implements OverloadPolicy with Feed.Message
+export type Halve implements BacklogPolicy with Feed.Message
 	export var dropped as Count
 
 	export static function create() returns Self
@@ -3351,7 +3351,7 @@ end 'Holder'
 extension Holder implements Sized
 end 'Holder'
 
-type Gate implements OverloadPolicy with Holder.Message
+type Gate implements BacklogPolicy with Holder.Message
 	var turned as Count
 
 	static function create() returns Self
@@ -5037,7 +5037,7 @@ typealias Count = int(0 to 1000000)
 
 let flood = 200 as Count
 
-type AlwaysQueue implements OverloadPolicy with Store.Message
+type AlwaysQueue implements BacklogPolicy with Store.Message
 	static function admit(arrival Arrival, message Store.Message) returns Admission
 		return Admission.queue
 	end 'admit'
@@ -5127,7 +5127,7 @@ enum AskError implements Error
 	tooMany
 end 'AskError'
 
-type AlwaysQueue implements OverloadPolicy with Store.Message
+type AlwaysQueue implements BacklogPolicy with Store.Message
 	static function admit(arrival Arrival, message Store.Message) returns Admission
 		return Admission.queue
 	end 'admit'

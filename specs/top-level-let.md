@@ -3696,7 +3696,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E2004: specs/top-level-let/error.a-spawn-refusal-beside-another-methods-abandoned-body-is-still-reported.maxon:20:14: Expected expression but got '\n'
-error E3134: specs/top-level-let/error.a-spawn-refusal-beside-another-methods-abandoned-body-is-still-reported.maxon:25:10: `spawn` starts a `service`, and 'Maker with MachinePin' is declared with `type`: declare it `service Maker drains`, or `service Maker discards` to drop what waits at a stop
+error E3134: specs/top-level-let/error.a-spawn-refusal-beside-another-methods-abandoned-body-is-still-reported.maxon:25:10: `spawn` starts a `service`, and 'Maker with MachinePin' is declared with `type`: declare it `service Maker has stopPolicy Drain`, or `service Maker has stopPolicy Discard` to drop what waits at a stop
 ```
 
 <!-- test: error.an-unclosed-bracket-in-a-method-body-keeps-the-types-other-members -->
@@ -3772,7 +3772,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3004: specs/top-level-let/error.a-spawn-refusal-beside-an-unrelated-error-builds-no-loop-for-the-refused-instance.maxon:21:9: call to undefined function 'nothere'
-error E3134: specs/top-level-let/error.a-spawn-refusal-beside-an-unrelated-error-builds-no-loop-for-the-refused-instance.maxon:25:10: `spawn` starts a `service`, and 'Maker with MachinePin' is declared with `type`: declare it `service Maker drains`, or `service Maker discards` to drop what waits at a stop
+error E3134: specs/top-level-let/error.a-spawn-refusal-beside-an-unrelated-error-builds-no-loop-for-the-refused-instance.maxon:25:10: `spawn` starts a `service`, and 'Maker with MachinePin' is declared with `type`: declare it `service Maker has stopPolicy Drain`, or `service Maker has stopPolicy Discard` to drop what waits at a stop
 ```
 
 <!-- test: error.an-unclosed-bracket-ends-at-a-column-one-module-function -->

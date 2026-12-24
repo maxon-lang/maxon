@@ -93,8 +93,8 @@ let hexRadix = 16 as Count
 
 let newlineText = "\\n"
 
-// clauseWord begins a line that continues the declaration above it (Lexer.continuesLine).
-let clauseWord = "requires"
+// requiresWord, or `has` and a name, begins a line that continues the declaration above it (Lexer.continuesLine).
+let requiresWord = "requires"
 
 let fileEndText = "<end of file>"
 
@@ -400,7 +400,7 @@ type Lexer
 			let deeper = table.successor(indent)
 			// A line that continues the one before it takes back its newline and opens no block, and `indent` stays that
 			// of the declaration, which the next line is measured against.
-			if tabs == deeper and self.continuesLine(src, at: at) 'continues'
+			if tabs == deeper and try self.continuesLine(src, at: at) 'continues'
 				_ = try tokens.pop() otherwise panic("a line that is continued has no newline")
 				began = lineBegin
 				return
@@ -434,10 +434,10 @@ type Lexer
 	end 'kindAt'
 
 	// continuesLine is whether the code line that starts at at, one tab deeper than the line before, is part of that line:
-	// it begins with a word of a clause. No clause goes on from a directive, from the header of an enum or a union, or
-	// from a `match` that its label ends: the line under each of these may name a case `requires`.
-	function continuesLine(src Source, at Count) returns bool
-		if src.text.sliceBytes(at, endPos: ast.identEnd(src.text, at: at, stop: limit)) != clauseWord then return false
+	// it begins with a clause. No clause goes on from a directive, from the header of an enum or a union, or
+	// from a `match` that its label ends: the line under each of these may name a case `requires` or `has`.
+	function continuesLine(mutates self, src Source, at Count) returns bool throws SyntaxError
+		if not try self.beginsClause(src, at: at) then return false
 		if tokens.count() == 0 then return false
 		let newline = table.predecessor(tokens.count())
 		if self.kindAt(newline) != TokenKind.newline then return false
@@ -447,6 +447,19 @@ type Lexer
 		let keyword = self.kindAt(keywordAfterModifiers(tokens, at: first))
 		return keyword != TokenKind.kw_enum and keyword != TokenKind.kw_union
 	end 'continuesLine'
+
+	// beginsClause is whether a clause starts at at: `requires`, or `has` before a name on its line. `has(x)`, `has = 1`
+	// and `has.y` begin statements.
+	function beginsClause(mutates self, src Source, at Count) returns bool throws SyntaxError
+		let stop = ast.identEnd(src.text, at: at, stop: limit)
+		let word = src.text.sliceBytes(at, endPos: stop)
+		if word == requiresWord then return true
+		if word != ast.hasWord then return false
+		let next = try self.skipSpace(src, from: stop)
+		if next >= limit or isAsciiDigit(src.text.byteAt(next)) then return false
+		let name = src.text.sliceBytes(next, endPos: ast.identEnd(src.text, at: next, stop: limit))
+		return name != "" and not ast.isReserved(name)
+	end 'beginsClause'
 
 	// skipSpace is where the text from `from` holds more than spaces, tabs, carriage returns before a newline and block
 	// comments, which are whitespace wherever they stand.

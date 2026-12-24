@@ -1493,19 +1493,7 @@ end 'isDottedName'
 // dropped. It is the only change where each call is the one way to end its field (sole; diag.FixRule.oneEnding).
 function endsDeclFix(t ast.Tree, td ast.TypeDecl, calls ast.StringList, sole bool) returns diag.Fix
 	let start = t.startOf(td.id) as Count
-	let lineEnd = headerEnd(t, at: start)
-	var at = lineEnd
-	if td.whereList.count() > 0 'where'
-		let clause = " where "
-		var scan = start
-		while scan < lineEnd 'scan'
-			if holdsAt(t.text, at: scan, word: clause) 'found'
-				at = scan
-				break 'scan'
-			end 'found'
-			scan = table.successor(scan)
-		end 'scan'
-	end 'where'
+	let at = ast.conformancesEnd(t, at: start, finish: ast.headerEnd(t, at: start))
 	let named = ", Ends" if td.conforms != 0 else " implements Ends"
 	let endLine = t.lineTable.startOf(t.startOf(td.closer) as Count)
 	let indentEnd = ast.pastLineBlanks(t.text, at: endLine)
@@ -1529,7 +1517,7 @@ function unrunBodyFix(t ast.Tree, method ast.FuncDecl, service String, calls ast
 	let indent = t.text.sliceBytes(endLine, endPos: ast.pastLineBlanks(t.text, at: endLine))
 	let body = linesText("{indent}\t", calls: calls)
 	// A comment after the message's end stays on its line, which the body's lines follow.
-	let afterEnd = headerEnd(t, at: t.startOf(method.closer) as Count)
+	let afterEnd = ast.headerEnd(t, at: t.startOf(method.closer) as Count)
 	let lineEnd = ast.logicalLineEnd(t, at: afterEnd)
 	let opening = " {ast.unrunWord} '{label}'"
 	let closing = "\n{body}{indent}end '{label}'"
@@ -1543,12 +1531,11 @@ function unrunBodyFix(t ast.Tree, method ast.FuncDecl, service String, calls ast
 	return diag.Fix.judged(diag.FixKind.unrunBody, edits: edits, rule: diag.FixRule.oneEnding, holds: sole)
 end 'unrunBodyFix'
 
-// serviceEndFix writes `drains` after the name of the service that td declares, which says neither end. It is a choice
-// (diag.FixKind.rule): `discards` drops what `drains` runs.
-function serviceEndFix(t ast.Tree, td ast.TypeDecl) returns diag.Fix
-	let nameEnd = ast.wordEnd(t.text, at: t.reportStartOf(td.id) as Count)
-	return insertFix(t, kind: diag.FixKind.serviceEnd, at: ast.textOffset(nameEnd), text: " {ast.drainsWord}")
-end 'serviceEndFix'
+// stopPolicyFix writes clause at the end of the header of the service that td declares, which names no stop policy. It is a
+// choice (diag.FixKind.rule): one policy drops what the other runs.
+function stopPolicyFix(t ast.Tree, td ast.TypeDecl, clause String) returns diag.Fix
+	return insertFix(t, kind: diag.FixKind.stopPolicy, at: ast.textOffset(ast.headerEnd(t, at: t.reportStartOf(td.id) as Count)), text: " {clause}")
+end 'stopPolicyFix'
 
 // serviceHeaderFix writes `service` for the `type` that opens the declaration of the type that ref names, where a file of
 // the program declares it: a type of the library or of the runtime is no file that a fix may edit.
@@ -1559,15 +1546,18 @@ function serviceHeaderFix(p ast.Project, ref ast.DeclRef) returns diag.Fix
 	for modulePlace in 0 upto p.moduleCount() 'modules'
 		let declaring = p.moduleAt(modulePlace)
 		if declaring.id == ref.module 'declares'
-			return serviceHeaderEdit(declaring.tree, nameAt: declaring.tree.reportStartOf(ast.declNodeID(p, ref: ref)) as Count)
+			match consumes declaring.declAt(ref.ordinal as Count).record() 'declared'
+				some(td) then return serviceHeaderEdit(declaring.tree, nameAt: declaring.tree.reportStartOf(td.id) as Count, clause: ast.stopPolicyClause(stopPolicySpelling(declaring, td: td, policy: ast.drainStopPolicy)))
+				none then return diag.Fix.none()
+			end 'declared'
 		end 'declares'
 	end 'modules'
 	return diag.Fix.none()
 end 'serviceHeaderFix'
 
 // serviceHeaderEdit is the fix that writes `service` for the word `type` before the name at nameAt in the text of t, and
-// `drains` after that name. It is no fix where the word `type` does not stand there.
-function serviceHeaderEdit(t ast.Tree, nameAt Count) returns diag.Fix
+// the stop policy clause at the header's end. It is no fix where the word `type` does not stand there.
+function serviceHeaderEdit(t ast.Tree, nameAt Count, clause String) returns diag.Fix
 	var wordEnd = nameAt
 	while wordEnd > 0 and ast.isLineBlank(t.text.byteAt(wordEnd - 1)) 'blanks'
 		wordEnd = wordEnd - 1
@@ -1575,7 +1565,7 @@ function serviceHeaderEdit(t ast.Tree, nameAt Count) returns diag.Fix
 	let wordStart = try wordEnd - typeKeyword.byteLength() otherwise return diag.Fix.none()
 	if t.text.sliceBytes(wordStart, endPos: wordEnd) != typeKeyword then return diag.Fix.none()
 	var fix = replaceFix(t, kind: diag.FixKind.serviceHeader, begin: ast.textOffset(wordStart), until: ast.textOffset(wordEnd), text: serviceKeyword.clone())
-	fix.joined(insertFix(t, kind: diag.FixKind.serviceHeader, at: ast.textOffset(ast.wordEnd(t.text, at: nameAt)), text: " {ast.drainsWord}"))
+	fix.joined(insertFix(t, kind: diag.FixKind.serviceHeader, at: ast.textOffset(ast.headerEnd(t, at: nameAt)), text: " {clause}"))
 	return fix
 end 'serviceHeaderEdit'
 
@@ -1646,11 +1636,5 @@ end 'requiresServiceFix'
 
 // requiresServiceHeaderFix writes 'requires service' at the end of the header of the interface declared at decl.
 function requiresServiceHeaderFix(t ast.Tree, decl ast.NodeID) returns diag.Fix
-	return insertFix(t, kind: diag.FixKind.requiresService, at: ast.textOffset(headerEnd(t, at: t.startOf(decl) as Count)), text: " {requiresServiceWords}")
+	return insertFix(t, kind: diag.FixKind.requiresService, at: ast.textOffset(ast.headerEnd(t, at: t.startOf(decl) as Count)), text: " {requiresServiceWords}")
 end 'requiresServiceHeaderFix'
-
-// headerEnd is where the code of the header of the declaration that starts at at ends, on its line as the lexer reads it:
-// words written after the header there still belong to it, ahead of the comments that follow its code.
-function headerEnd(t ast.Tree, at Count) returns Count
-	return ast.codeEnd(t, from: at, until: ast.logicalLineEnd(t, at: at))
-end 'headerEnd'

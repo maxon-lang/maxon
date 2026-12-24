@@ -34,9 +34,9 @@ The syntax of Maxon. What a program means, and the rules the compiler checks bey
   written inside brackets still end.
 - Blocks are indented with one tab for each level.
 - One statement, member or match arm stands on each line.
-- A line that begins with `requires` continues the line before it, so a `requires` clause reads the same on its
-  declaration's line and on a line of its own below it, one tab deeper; a declaration may use both. Where clauses
-  stand below, a blank line follows the last of them, unless `end` follows.
+- A line that begins with `requires`, or with `has` and a name, one tab deeper than a declaration, continues it, so a
+  clause reads the same on its declaration's line and on a line of its own below it; a declaration may use both. Where
+  clauses stand below, a blank line follows the last of them, unless `end` follows.
 - Spaces, tabs inside a line and comments separate tokens.
 
 ### Comments
@@ -83,7 +83,8 @@ These words are names, with a meaning of their own in one place:
 | `from` | in `Type from literal` |
 | `to` | between the bounds of a range |
 | `spawn` | before a factory call |
-| `drains`, `discards` | after the name of a service |
+| `has` | begins a clause of a service, a message or a `parallel` loop |
+| `stopPolicy`, `backlogPolicy`, `workers` | after `has` |
 | `unrun` | after the end of a message, before a label |
 | `borrowed` | between `returns` and a type |
 | `lazy` | before a parameter's name |
@@ -122,7 +123,7 @@ TestName = '\'' { any character but '\'' and newline | escape } '\''
 ### Operators and Punctuation
 
 ```text
-+  -  *  /  =  ==  !=  <  <=  >  >=  (  )  [  ]  {  }  ,  :  .  @
++  -  *  /  =  ==  !=  <  <=  >  >=  (  )  [  ]  {  }  ,  :  .
 ```
 
 ## Program Structure
@@ -184,13 +185,13 @@ end_label = Label | TestName
 ### Functions
 
 ```text
-function_decl = [ policy NEWLINE ] [ visibility ] [ 'static' ] 'function' any_name
+function_decl = [ visibility ] [ 'static' ] 'function' any_name
                 '(' [ parameters ] ')' [ uses_clause ]
-                [ 'returns' [ 'borrowed' ] type ] [ 'throws' type ] [ where_clause ] { requires_clause }
+                [ 'returns' [ 'borrowed' ] type ] [ 'throws' type ] [ where_clause ]
+                [ backlog_clause ] { requires_clause }
                 function_body 'end' [ end_label ] [ unrun_body ]
 unrun_body    = 'unrun' Label function_body 'end' [ end_label ]
 any_name      = Name | keyword
-policy        = '@' 'policy' ( type | 'self' '.' Name )
 
 parameters    = receiver 'self' { ',' parameter } | parameter { ',' parameter }
 receiver      = 'mutates' | 'consumes' | 'destructs'
@@ -199,11 +200,12 @@ convention    = 'mutates' | 'consumes' | 'sets'
 
 function_body = NEWLINE [ INDENT { statement NEWLINE }+ DEDENT ]
 
+backlog_clause  = 'has' 'backlogPolicy' ( type | 'self' '.' Name )
 requires_clause = 'requires' expr
 ```
 
-`policy` stands above a message of a [service](#services), and `unrun_body` follows a message of a service that
-`discards`.
+`backlog_clause` belongs to a message of a [service](#services), and `unrun_body` follows a message of a service whose
+stop policy is `Discard`.
 
 A function states its preconditions with `requires` clauses, which end its header:
 
@@ -267,22 +269,22 @@ end 'main'
 ### Services
 
 ```text
-service_decl = [ visibility ] 'service' Name [ service_end ] [ 'is' 'noncopyable' ] [ uses_clause ]
-               [ conforms_clause ] [ where_clause ] NEWLINE
+service_decl = [ visibility ] 'service' Name [ 'is' 'noncopyable' ] [ uses_clause ]
+               [ conforms_clause ] [ where_clause ] [ stop_clause ] NEWLINE
                [ INDENT { type_member NEWLINE }+ DEDENT ]
                'end' [ end_label ]
-service_end  = 'drains' | 'discards'
+stop_clause  = 'has' 'stopPolicy' type
 ```
 
 The `export` and `public` instance methods of a service are its messages. `spawn` starts one
-(see [spawn, async, await](#spawn-async-await)). `service_end` says what a stop does with the messages still queued: a
-service that `drains` runs them, and one that `discards` runs none of them, but the `unrun_body` of each that has one. A
-declaration that says neither word is refused (E3908).
+(see [spawn, async, await](#spawn-async-await)). `stop_clause` says what a stop does with the messages still queued: a
+service with `has stopPolicy Drain` runs them, and one with `has stopPolicy Discard` runs none of them, but the
+`unrun_body` of each that has one. A declaration with no `stop_clause` is refused (E3908).
 
 ```maxon
 typealias Count = int(0 to 1000)
 
-service Tally drains
+service Tally has stopPolicy Drain
 	var count as Count
 
 	static function create() returns Self
@@ -653,18 +655,17 @@ end 'main'
 while_stmt = 'while' expr [ requires_clause ] Label block 'end' [ end_label ]
 
 for_stmt   = 'for' [ 'mutates' ] loop_vars 'in' loop_range Label block 'end' [ end_label ]
-           | { loop_setting } 'parallel' loop_vars 'in' loop_range Label block 'end' [ end_label ]
+           | 'parallel' loop_vars 'in' loop_range [ workers_clause ] Label block 'end' [ end_label ]
 loop_vars  = Name | 'from' | 'to' | '_' | '(' bind_name { ',' bind_name }+ ')'
 loop_range = expr [ ( 'to' | 'upto' ) expr ]
-loop_setting = '@' Name expr NEWLINE
+workers_clause = 'has' 'workers' expr
 
 break_stmt    = 'break' [ Label ]
 continue_stmt = 'continue' [ Label ]
 ```
 
 The expression after `requires` is the invariant of a `while`. `for mutates` lends each element of an array to
-change. `parallel` runs its iterations at once; the one setting is `@workers n`, the most chunks of the loop
-that run together.
+change. `parallel` runs its iterations at once; `has workers n` is the most chunks of the loop that run together.
 
 ```maxon
 typealias Num = int(0 to 1000)
@@ -680,8 +681,7 @@ function main() returns ExitCode
 	for mutates x in xs 'grow'
 		x = try x + 1 otherwise x
 	end 'grow'
-	@workers 2
-	parallel (n, x) in xs.enumerated() 'square'
+	parallel (n, x) in xs.enumerated() has workers 2 'square'
 		x = try (n as Num) * (n as Num) otherwise 0
 	end 'square'
 	for n in 0 upto 4 'outer'

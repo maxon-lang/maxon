@@ -170,7 +170,7 @@ parked green thread of the runtime for as long as the process runs. As with a `T
 returns.
 
 ```maxon
-service ExitReporter drains
+service ExitReporter has stopPolicy Drain
 	var reports as Count
 
 	static function create() returns Self

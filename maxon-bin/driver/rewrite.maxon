@@ -1,7 +1,7 @@
 // The rewrite command renames a keyword, or a run of keywords one space apart, in the .maxon files and in the code of the .md
 // files under some paths and in a file a path names, by token. It runs before Maxon.g4 changes, while the keyword is still
-// one. It also writes the services that spawns start, the ends of the owners of services, and the block ifs that the
-// single-line form says the same as single-line ifs.
+// one. It also writes the services that spawns start, the ends of the owners of services, the block ifs that the
+// single-line form says the same as single-line ifs, and the policies and worker settings that are written as clauses.
 
 let keywordSeparator = "="
 
@@ -39,35 +39,21 @@ end 'splitRename'
 function rewriteCommand(rest StringArray, given Options) returns ExitCode throws ast.OutputRefusal
 	if holdsCheckFlag(rest) and (rest.count() < 2 or rest.get(1) != commandline.singleLineIfFlag) then return usageFailure()
 	if rest.count() >= 3 and (rest.get(1) == commandline.servicesFlag or rest.get(1) == commandline.ownersFlag) 'rooted'
-		var roots = ast.StringList.create(0)
-		var at = 0 as Count
-		for argument in rest 'roots'
-			if at >= 2 then roots.push(argument.clone())
-			at = table.successor(at)
-		end 'roots'
+		let roots = operandsOf(rest)
 		if rest.get(1) == commandline.ownersFlag then return try rewriteOwners(roots, given: given)
 		return try rewriteServices(roots, given: given)
 	end 'rooted'
-	if rest.count() >= 3 and rest.get(1) == commandline.attributesFlag 'attributes'
-		var paths = ast.StringList.create(0)
-		var at = 0 as Count
-		for argument in rest 'paths'
-			if at >= 2 then paths.push(argument.clone())
-			at = table.successor(at)
-		end 'paths'
-		return try rewriteAttributes(paths)
-	end 'attributes'
+	if rest.count() >= 3 and rest.get(1) == commandline.attributesFlag then return try rewriteAttributes(operandsOf(rest))
+	if rest.count() >= 3 and rest.get(1) == commandline.clausesFlag then return try rewriteClauses(operandsOf(rest))
 	if rest.count() >= 3 and rest.get(1) == commandline.singleLineIfFlag 'lineIf'
 		var paths = ast.StringList.create(0)
 		var check = false
-		var at = 0 as Count
-		for argument in rest 'paths'
-			if at >= 2 and argument == commandline.checkFlag 'check'
+		for argument in operandsOf(rest) 'paths'
+			if argument == commandline.checkFlag 'check'
 				check = true
-			end 'check' else if at >= 2 'path'
+			end 'check' else 'path'
 				paths.push(argument.clone())
 			end 'path'
-			at = table.successor(at)
 		end 'paths'
 		if paths.count() == 0 then return usageFailure()
 		return try rewriteSingleLineIfs(paths, check: check)
@@ -77,15 +63,21 @@ function rewriteCommand(rest StringArray, given Options) returns ExitCode throws
 		return commandline.refusedExitCodeOf(commandline.rewriteCommandName)
 	end 'usage'
 	let spelled = try rest.get(1).cutPrefix(commandline.keywordFlagPrefix) otherwise panic("rewrite: the argument begins with the keyword flag")
-	var paths = ast.StringList.create(0)
-	for i in 2 upto rest.count() 'paths'
-		paths.push(rest.get(i).clone())
-	end 'paths'
+	let paths = operandsOf(rest)
 	return match consumes splitRename(spelled) 'rename'
 		some(rename) gives try renameKeyword(rename, paths: paths)
 		none gives usageFailure()
 	end 'rename'
 end 'rewriteCommand'
+
+// operandsOf are the arguments of a rewrite after its flag.
+function operandsOf(rest StringArray) returns ast.StringList
+	var operands = ast.StringList.create(0)
+	for i in 2 upto rest.count() 'operands'
+		operands.push(rest.get(i).clone())
+	end 'operands'
+	return operands
+end 'operandsOf'
 
 // holdsCheckFlag is whether the arguments of a rewrite hold --check, which only `--single-line-if` reads: another rewrite
 // that took it for a path would say it cannot read it.
@@ -111,7 +103,7 @@ function renameKeyword(rename Rename, paths ast.StringList) returns ExitCode thr
 		end 'reserved'
 	end 'words'
 	var files = ast.StringList.create(0)
-	if not collectNamedFiles(paths, files: files) then return diagnosticsExitCode
+	if not collectNamedFiles(paths, kinds: SourceKinds.laidOut, files: files) then return diagnosticsExitCode
 	var renamed = 0 as Count
 	var changedFiles = 0 as Count
 	var skipped = 0 as Count
@@ -183,7 +175,7 @@ end 'singleLineIfEditsOfFile'
 // text of the fuzz lanes). A bracket that does not close on its line, or nothing after it, leaves the line as it is.
 function rewriteAttributes(paths ast.StringList) returns ExitCode throws ast.OutputRefusal
 	var files = ast.StringList.create(0)
-	if not collectNamedFiles(paths, files: files) then return diagnosticsExitCode
+	if not collectNamedFiles(paths, kinds: SourceKinds.laidOut, files: files) then return diagnosticsExitCode
 	var moved = 0 as Count
 	var changedFiles = 0 as Count
 	for file in files 'files'
@@ -199,14 +191,50 @@ function rewriteAttributes(paths ast.StringList) returns ExitCode throws ast.Out
 	return 0
 end 'rewriteAttributes'
 
-// collectNamedFiles is the files of Maxon text and the .md files under the directories of paths, and any other file a path names
-// itself (the program text of the fuzz lanes), or false, having said so, where a path cannot be read or a directory listed.
-function collectNamedFiles(paths ast.StringList, mutates files ast.StringList) returns bool
+// rewriteClauses is `rewrite --clauses`: in the Maxon text of every kind under the paths and of any other file a path names
+// itself (syntax.writeClauses), it writes a service's end and a message's policy as clauses of the declaration's line, a
+// loop's worker setting as a clause before its label and BacklogPolicy for OverloadPolicy, and lists the lines that still
+// name an old form.
+function rewriteClauses(paths ast.StringList) returns ExitCode throws ast.OutputRefusal
+	var files = ast.StringList.create(0)
+	if not collectNamedFiles(paths, kinds: SourceKinds.converted, files: files) then return diagnosticsExitCode
+	var written = syntax.ClauseCounts.new()
+	var changedFiles = 0 as Count
+	var left = 0 as Count
+	for file in files 'files'
+		let text = readText(file)
+		let converted = syntax.writeClauses(text, markdown: holdsMarkdown(file))
+		if converted.text != text 'changed'
+			try ast.writeOutputText(file, content: converted.text)
+			written.add(converted.counts.clone())
+			changedFiles = table.successor(changedFiles)
+		end 'changed'
+		for place in converted.left 'left'
+			print("left  {file}:{place.line}: {place.what}\n")
+			left = table.successor(left)
+		end 'left'
+	end 'files'
+	print("wrote {counted(written.stopPolicies, one: "stop policy", many: "stop policies")}, {counted(written.backlogPolicies, one: "backlog policy", many: "backlog policies")}, {counted(written.workerSettings, one: "worker setting", many: "worker settings")} and {counted(written.renamedPolicies, one: "use", many: "uses")} of the new policy name in {counted(changedFiles, one: "file", many: "files")}; {counted(left, one: "line that names an old form is", many: "lines that name an old form are")} listed above\n")
+	return 0
+end 'rewriteClauses'
+
+// holdsMarkdown is whether the file at path is a Markdown document, a `.fix` case and its result among them.
+function holdsMarkdown(path String) returns bool
+	var name = project.builtName(path)
+	for ending in [fixCaseExtension, fixedExtension] 'endings'
+		if name.endsWith(ending) then name = name.sliceBytes(0 as Count, endPos: try name.byteLength() - ending.byteLength() otherwise panic("rewrite: a name shorter than its own ending")).clone()
+	end 'endings'
+	return name.endsWith(project.markdownExtension) or name.endsWith(markdownJsxExtension)
+end 'holdsMarkdown'
+
+// collectNamedFiles is the files of the kinds under the directories of paths, and any other file a path names itself (the
+// program text of the fuzz lanes), or false, having said so, where a path cannot be read or a directory listed.
+function collectNamedFiles(paths ast.StringList, kinds SourceKinds, mutates files ast.StringList) returns bool
 	for path in paths 'roots'
 		if refusesUnreadable(path) then return false
 		if project.isDirectoryPath(path) 'directory'
 			var errs = diag.ErrorList.create(0)
-			collectSourceFiles(path, kinds: SourceKinds.laidOut, files: files, errs: errs)
+			collectSourceFiles(path, kinds: kinds, files: files, errs: errs)
 			if errs.count() > 0 'unlisted'
 				_ = report(errs)
 				return false
@@ -369,14 +397,17 @@ function readFiles(reading ProgramReading, path String, mutates errs diag.ErrorL
 	end 'reading'
 end 'readFiles'
 
-// ServiceTarget is the header word `type` of a type that a spawn starts: where it stands in its file.
+// ServiceTarget is the header of a type that a spawn starts: where its word `type` stands in its file, where the header
+// ends, and the stop policy clause to write there.
 type ServiceTarget
 	var file as String
 	var offset as Count
+	var headerEnd as Count
+	var clause as String
 	var name as String
 
-	static function make(consumes file String, offset Count, consumes name String) returns ServiceTarget
-		return ServiceTarget{file: file, offset: offset, name: name}
+	static function make(consumes file String, offset Count, headerEnd Count, consumes clause String, consumes name String) returns ServiceTarget
+		return ServiceTarget{file: file, offset: offset, headerEnd: headerEnd, clause: clause, name: name}
 	end 'make'
 
 	// key tells one header from another.
@@ -446,6 +477,8 @@ type ServiceRewrite
 		for target in targets 'targets'
 			fields.text(target.file)
 			fields.count(target.offset)
+			fields.count(target.headerEnd)
+			fields.text(target.clause)
 			fields.text(target.name)
 		end 'targets'
 		fields.count(notes.count())
@@ -465,7 +498,9 @@ type ServiceRewrite
 		for _ in 0 upto found 'targets'
 			let file = try fields.text()
 			let offset = try fields.count()
-			self.noteTarget(ServiceTarget.make(file, offset: offset, name: try fields.text()))
+			let headerEnd = try fields.count()
+			let clause = try fields.text()
+			self.noteTarget(ServiceTarget.make(file, offset: offset, headerEnd: headerEnd, clause: clause, name: try fields.text()))
 		end 'targets'
 		let told = try fields.count()
 		for _ in 0 upto told 'notes'
@@ -494,10 +529,10 @@ function headerWordBefore(text String, nameAt Count) returns Option with Count
 	return Option.some(begin)
 end 'headerWordBefore'
 
-// headerOf is the header word of the type that the node id of a module declares, or nothing where the module's text does not
-// say `type` before its name.
-function headerOf(m ast.Module, id ast.NodeID, name String) returns Option with ServiceTarget
-	let nameAt = m.tree.reportStartOf(id)
+// headerOf is the header of the type that td of a module declares, or nothing where the module's text does not say `type`
+// before its name.
+function headerOf(m ast.Module, td ast.TypeDecl, name String) returns Option with ServiceTarget
+	let nameAt = m.tree.reportStartOf(td.id)
 	var file = ""
 	var start = 0 as diag.U32
 	for span in m.files 'files'
@@ -510,7 +545,9 @@ function headerOf(m ast.Module, id ast.NodeID, name String) returns Option with 
 	let local = try (nameAt as Count) - (start as Count) otherwise panic("rewrite: a declaration before its file")
 	let word = headerWordBefore(readText(file), nameAt: local)
 	if not word.isSome() then return Option.none
-	return Option.some(ServiceTarget.make(file.clone(), offset: word.unwrap(), name: name.clone()))
+	let headerEnd = try ast.headerEnd(m.tree, at: nameAt as Count) - (start as Count) otherwise panic("rewrite: a header before its file")
+	let clause = ast.stopPolicyClause(check.stopPolicySpelling(m, td: td, policy: ast.drainStopPolicy))
+	return Option.some(ServiceTarget.make(file.clone(), offset: word.unwrap(), headerEnd: headerEnd, clause: clause, name: name.clone()))
 end 'headerOf'
 
 // noteSpawn adds the type that the spawn at id starts, which the checker resolved, to found: the type that owns the static
@@ -535,7 +572,8 @@ function noteSpawn(mutates found ServiceRewrite, p ast.Project, m ast.Module, in
 	for modulePlace in 0 upto p.moduleCount() 'modules'
 		let declaring = p.moduleAt(modulePlace)
 		if declaring.id != entry.decl.module then continue 'modules'
-		match consumes headerOf(declaring, id: ast.declNodeID(p, ref: entry.decl), name: entry.name) 'header'
+		let td = declaring.declAt(entry.decl.ordinal as Count).record().unwrap()
+		match consumes headerOf(declaring, td: td, name: entry.name) 'header'
 			some(target) then found.noteTarget(target)
 			none then found.noteNotEdited(at, text: "the header of '{entry.name}' does not say `{typeKeyword}` before its name")
 		end 'header'
@@ -831,26 +869,18 @@ function rootOf(roots ast.StringList, file String) returns Option with Count
 	return Option.none
 end 'rootOf'
 
-// orderedCounts is counts in ascending order.
-function orderedCounts(counts project.CountList) returns project.CountList
-	var sorted = counts.clone()
-	sorted.sortBy(function(a Count, b Count) gives table.countOrder(a, b: b))
-	return sorted
-end 'orderedCounts'
-
-// writeServices writes `service` for the `type` at each of the offsets of file, and `drains` after the name that follows it,
-// and says how many types it did.
-function writeServices(file String, offsets project.CountList) returns Count throws ast.OutputRefusal
-	let sorted = orderedCounts(offsets)
-	let text = readText(file)
+// writeServices writes `service` for the `type` of each of the headers of file, and its stop policy clause at the header's
+// end, and says how many types it did.
+function writeServices(file String, targets ServiceTargets) returns Count throws ast.OutputRefusal
+	var sorted = targets.clone()
+	sorted.sortBy(function(a ServiceTarget, b ServiceTarget) gives table.countOrder(a.offset, b: b.offset))
 	var edits = syntax.Edits.create(0)
-	for offset in sorted 'edits'
-		let keywordEnd = try offset + typeKeyword.byteLength() otherwise panic("rewrite: a header past memory")
-		let nameEnd = ast.wordEnd(text, at: ast.pastLineBlanks(text, at: keywordEnd))
-		edits.push(syntax.Edit.make(offset, until: keywordEnd, replacement: serviceKeyword.clone()))
-		edits.push(syntax.Edit.make(nameEnd, until: nameEnd, replacement: " {ast.drainsWord}"))
+	for target in sorted 'edits'
+		let keywordEnd = try target.offset + typeKeyword.byteLength() otherwise panic("rewrite: a header past memory")
+		edits.push(syntax.Edit.make(target.offset, until: keywordEnd, replacement: serviceKeyword.clone()))
+		edits.push(syntax.Edit.make(target.headerEnd, until: target.headerEnd, replacement: " {target.clause}"))
 	end 'edits'
-	try ast.writeOutputText(file, content: syntax.applyEdits(text, edits: edits))
+	try ast.writeOutputText(file, content: syntax.applyEdits(readText(file), edits: edits))
 	return sorted.count()
 end 'writeServices'
 
@@ -939,16 +969,16 @@ function writeFound(mutates found ServiceRewrite, roots ast.StringList) returns 
 	var written = ast.StringList.create(0)
 	var writtenTypes = project.CountList.create(0)
 	for file in files 'files'
-		var offsets = project.CountList.create(0)
+		var targets = ServiceTargets.create(0)
 		for target in found.targets 'targets'
-			if target.file == file then offsets.push(target.offset)
+			if target.file == file then targets.push(target.clone())
 		end 'targets'
 		if not rootOf(roots, file: file).isSome() 'outside'
-			found.say(ServiceNote.make(false, place: file.clone(), text: "{offsets.count()} types that a spawn starts are declared outside the given roots"))
+			found.say(ServiceNote.make(false, place: file.clone(), text: "{targets.count()} types that a spawn starts are declared outside the given roots"))
 			continue 'files'
 		end 'outside'
 		written.push(file.clone())
-		writtenTypes.push(try writeServices(file, offsets: offsets))
+		writtenTypes.push(try writeServices(file, targets: targets))
 	end 'files'
 	var at = 0 as Count
 	for root in roots 'roots'

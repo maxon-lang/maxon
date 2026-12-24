@@ -81,18 +81,18 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/sends-without-a-policy/two-conformances-that-reach-one-send-are-each-refused.maxon:31:13: 'A.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
-error E3957: specs/sends-without-a-policy/two-conformances-that-reach-one-send-are-each-refused.maxon:43:13: 'B.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/two-conformances-that-reach-one-send-are-each-refused.maxon:31:13: 'A.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/two-conformances-that-reach-one-send-are-each-refused.maxon:43:13: 'B.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
 <!-- test: two-conformances-that-reach-one-send-are-each-refused-split -->
@@ -163,18 +163,18 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: a/specs/sends-without-a-policy/two-conformances-that-reach-one-send-are-each-refused-split.maxon:33:13: 'A.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
-error E3957: b/specs/sends-without-a-policy/two-conformances-that-reach-one-send-are-each-refused-split.maxon:46:13: 'B.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: a/specs/sends-without-a-policy/two-conformances-that-reach-one-send-are-each-refused-split.maxon:33:13: 'A.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: b/specs/sends-without-a-policy/two-conformances-that-reach-one-send-are-each-refused-split.maxon:46:13: 'B.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
 <!-- test: a-conformance-that-reaches-two-kinds-is-refused-for-each -->
@@ -230,18 +230,18 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/sends-without-a-policy/a-conformance-that-reaches-two-kinds-is-refused-for-each.maxon:32:13: 'A.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.note', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function note' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
-error E3957: specs/sends-without-a-policy/a-conformance-that-reaches-two-kinds-is-refused-for-each.maxon:32:13: 'A.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/a-conformance-that-reaches-two-kinds-is-refused-for-each.maxon:32:13: 'A.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.note', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function note' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/a-conformance-that-reaches-two-kinds-is-refused-for-each.maxon:32:13: 'A.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
 <!-- test: a-conformance-that-reaches-two-kinds-is-refused-for-each-split -->
@@ -299,18 +299,18 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/sends-without-a-policy/a-conformance-that-reaches-two-kinds-is-refused-for-each-split.maxon:34:13: 'A.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.note', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function note' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
-error E3957: specs/sends-without-a-policy/a-conformance-that-reaches-two-kinds-is-refused-for-each-split.maxon:34:13: 'A.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/a-conformance-that-reaches-two-kinds-is-refused-for-each-split.maxon:34:13: 'A.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.note', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function note' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/a-conformance-that-reaches-two-kinds-is-refused-for-each-split.maxon:34:13: 'A.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
 <!-- test: a-conformance-that-reaches-one-kind-by-two-sends-is-refused-once -->
@@ -373,12 +373,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/sends-without-a-policy/a-conformance-that-reaches-one-kind-by-two-sends-is-refused-once.maxon:39:13: 'A.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/a-conformance-that-reaches-one-kind-by-two-sends-is-refused-once.maxon:39:13: 'A.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
 <!-- test: each-post-is-refused-for-each-kind-that-its-handler-reaches -->
@@ -446,30 +446,30 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/sends-without-a-policy/each-post-is-refused-for-each-kind-that-its-handler-reaches.maxon:44:52: 'Log.note' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'logs' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function note' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
-error E3957: specs/sends-without-a-policy/each-post-is-refused-for-each-kind-that-its-handler-reaches.maxon:44:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'logs' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
-error E3957: specs/sends-without-a-policy/each-post-is-refused-for-each-kind-that-its-handler-reaches.maxon:48:52: 'Log.note' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'logs' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function note' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
-error E3957: specs/sends-without-a-policy/each-post-is-refused-for-each-kind-that-its-handler-reaches.maxon:48:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'logs' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/each-post-is-refused-for-each-kind-that-its-handler-reaches.maxon:44:52: 'Log.note' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'logs' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function note' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/each-post-is-refused-for-each-kind-that-its-handler-reaches.maxon:44:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'logs' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/each-post-is-refused-for-each-kind-that-its-handler-reaches.maxon:48:52: 'Log.note' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'logs' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function note' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/each-post-is-refused-for-each-kind-that-its-handler-reaches.maxon:48:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'logs' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
 <!-- test: each-post-is-refused-for-each-kind-that-its-handler-reaches-split -->
@@ -539,30 +539,30 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/sends-without-a-policy/each-post-is-refused-for-each-kind-that-its-handler-reaches-split.maxon:46:52: 'Log.note' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'logs' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function note' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
-error E3957: specs/sends-without-a-policy/each-post-is-refused-for-each-kind-that-its-handler-reaches-split.maxon:46:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'logs' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
-error E3957: specs/sends-without-a-policy/each-post-is-refused-for-each-kind-that-its-handler-reaches-split.maxon:50:52: 'Log.note' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'logs' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function note' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
-error E3957: specs/sends-without-a-policy/each-post-is-refused-for-each-kind-that-its-handler-reaches-split.maxon:50:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'logs' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/each-post-is-refused-for-each-kind-that-its-handler-reaches-split.maxon:46:52: 'Log.note' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'logs' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function note' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/each-post-is-refused-for-each-kind-that-its-handler-reaches-split.maxon:46:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'logs' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/each-post-is-refused-for-each-kind-that-its-handler-reaches-split.maxon:50:52: 'Log.note' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'logs' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function note' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/each-post-is-refused-for-each-kind-that-its-handler-reaches-split.maxon:50:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'logs' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
 <!-- test: a-services-message-that-meets-a-requirement-is-refused-at-the-conformance -->
@@ -618,18 +618,18 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/sends-without-a-policy/a-services-message-that-meets-a-requirement-is-refused-at-the-conformance.maxon:32:16: 'Desk.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.note', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function note' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
-error E3957: specs/sends-without-a-policy/a-services-message-that-meets-a-requirement-is-refused-at-the-conformance.maxon:32:16: 'Desk.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/a-services-message-that-meets-a-requirement-is-refused-at-the-conformance.maxon:32:16: 'Desk.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.note', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function note' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/a-services-message-that-meets-a-requirement-is-refused-at-the-conformance.maxon:32:16: 'Desk.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
 <!-- test: a-services-message-that-meets-a-requirement-is-refused-at-the-conformance-split -->
@@ -687,18 +687,18 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/sends-without-a-policy/a-services-message-that-meets-a-requirement-is-refused-at-the-conformance-split.maxon:34:16: 'Desk.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.note', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function note' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
-error E3957: specs/sends-without-a-policy/a-services-message-that-meets-a-requirement-is-refused-at-the-conformance-split.maxon:34:16: 'Desk.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/a-services-message-that-meets-a-requirement-is-refused-at-the-conformance-split.maxon:34:16: 'Desk.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.note', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function note' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/sends-without-a-policy/a-services-message-that-meets-a-requirement-is-refused-at-the-conformance-split.maxon:34:16: 'Desk.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'logs' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
 <!-- test: a-services-message-that-only-messages-send-may-reach-a-kind-with-no-policy -->

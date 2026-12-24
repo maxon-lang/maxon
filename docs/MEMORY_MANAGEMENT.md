@@ -311,10 +311,10 @@ There is **one count per frozen value**, however many objects it holds: the last
 
 State that threads share lives in a service. A service has **one owner**, `spawn` gives a `T.owner`, a linear value that is never copied (`clone()` is `E3918`), never crosses to another thread and never silently dropped: the scope that holds it ends it with `o.stop()`, or moves it on, else `E3919`. `o.handle` gives handles, a word each, that keep nothing alive: a send through one to an ended service fails with `serviceStopped`.
 
-A service says on its declaration what a stop does with the messages still queued, and so with what they hold: `service Log drains` runs them, `service Cache discards` drops them, and every service says one of the two. `o.stop()` returns once the service has ended; in a service's code it returns at once, and that service ends only after the child. A queued message owns its arguments. Where a `discards` service's message takes a value that cannot be dropped, the message has a second body, `end 'take' unrun 'dropped'` ... `end 'dropped'`, which runs in place of the first where a stop drops it and ends the value, so no stop loses one (see [The Unrun Body](LANGUAGE_REFERENCE.md#the-unrun-body)).
+A service says on its declaration what a stop does with the messages still queued, and so with what they hold: `service Log has stopPolicy Drain` runs them, `service Cache has stopPolicy Discard` drops them, and every service has one of the two. `o.stop()` returns once the service has ended; in a service's code it returns at once, and that service ends only after the child. A queued message owns its arguments. Where the stop policy is `Discard` and a message takes a value that cannot be dropped, the message has a second body, `end 'take' unrun 'dropped'` ... `end 'dropped'`, which runs in place of the first where a stop drops it and ends the value, so no stop loses one (see [The Unrun Body](LANGUAGE_REFERENCE.md#the-unrun-body)).
 
 ```maxon
-service Counter drains
+service Counter has stopPolicy Drain
 	var total as Count
 
 	static function create() returns Self

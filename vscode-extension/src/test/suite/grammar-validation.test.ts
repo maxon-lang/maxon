@@ -116,6 +116,26 @@ suite('TextMate Grammar Validation', () => {
 		assert.strictEqual(scopeOf('for test in tests', 'test'), undefined);
 	});
 
+	test('The words of a clause are coloured only in a clause', () => {
+		const clauses = grammar.repository.keywords.patterns.filter((p: any) => p.captures?.['1']?.name === 'keyword.control.clause.maxon');
+		const coloured = (line: string, word: string): boolean => clauses.some((p: any) => new RegExp(p.match).exec(line)?.[1] === word);
+		for (const [line, word] of [
+			['service Store has stopPolicy Drain', 'stopPolicy'],
+			['\thas backlogPolicy self.gate', 'backlogPolicy'],
+			['parallel i in 0 upto n has workers 4 \'each\'', 'workers'],
+		]) {
+			assert.ok(coloured(line, 'has'), `has should be coloured in ${line}`);
+			assert.ok(coloured(line, word), `${word} should be coloured in ${line}`);
+		}
+		for (const [line, word] of [
+			['if map.has(key) \'found\'', 'has'],
+			['var stopPolicy = 1', 'stopPolicy'],
+			['var workers = 4', 'workers'],
+		]) {
+			assert.ok(!coloured(line, word), `${word} is a name in ${line}`);
+		}
+	});
+
 	test('Attributes have their pattern', () => {
 		const attribute = grammar.repository.attributes.patterns.find((p: any) => p.captures?.['1']?.name === 'entity.other.attribute-name.maxon');
 		assert.ok(attribute, 'Attribute pattern should exist');

@@ -1,8 +1,9 @@
 // the old compiler has only `type`: its `spawn` starts an instance of any type. maxon's `spawn` starts a `service` alone (docs/SUBSET.md,
 // "Services"), so a type that a program spawns is declared with `service` in the converted text. The old compiler's stop of one runs
-// what is queued and waits for nothing, so the service is declared `drains` and its `shutdown()` is a `requestStop()`.
+// what is queued and waits for nothing, so the service is declared `has stopPolicy Drain` and its `shutdown()` is a
+// `requestStop()`.
 
-let drainsWord = "drains"
+let drainClauseWords = ["has", "stopPolicy", "Drain"]
 
 let shutdownMethod = "shutdown"
 
@@ -49,18 +50,19 @@ function spawnedTypeAfter(toks Tokens, from Count) returns String throws NotTheF
 	return chain.get(chain.count() - 2).clone()
 end 'spawnedTypeAfter'
 
-// writeSpawnedTypesAsServices writes `service` for the `type` of each declaration of a type in spawned, and `drains` after its
-// name. It runs after the conversion's other rules, which read the declaration as a `type`.
+// writeSpawnedTypesAsServices writes `service` for the `type` of each declaration of a type in spawned, and the clause
+// `has stopPolicy Drain` at the end of its header. It runs after the conversion's other rules, which read the declaration as a `type`.
 function writeSpawnedTypesAsServices(mutates lines SourceLines, spawned StringArray)
 	for i in 0 upto lines.count() 'lines'
 		let l = try lines.get(i) otherwise panic("out of range")
 		let at = skipModifiers(l.code)
 		if l.removed or (try at + 1 otherwise panic("out of range")) >= l.code.count() or not isWordAt(l.code, at: at, word: "type") then continue 'lines'
 		if not spawned.contains(textAt(l.code, at: try at + 1 otherwise panic("out of range"))) then continue 'lines'
-		var word = Tokens.create(0)
-		word.push(ident(drainsWord))
-		let afterName = try at + 2 otherwise panic("out of range")
-		setCode(lines, at: i, code: spliceTokens(l.code, start: afterName, stop: afterName, replacement: word))
+		var header = l.code.clone()
+		for word in drainClauseWords 'clause'
+			header.push(ident(word))
+		end 'clause'
+		setCode(lines, at: i, code: header)
 		setLineText(lines, line: i, at: at, text: "service")
 	end 'lines'
 end 'writeSpawnedTypesAsServices'

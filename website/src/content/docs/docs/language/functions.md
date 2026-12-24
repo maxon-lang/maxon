@@ -194,15 +194,10 @@ end 'main'
 
 ## Preconditions
 
-A function states a precondition with `requires` clauses at the end of its header, after `where`, and every call proves
-it at compile time. The body knows the clauses from its first statement, and nothing tests them when the program runs.
-An interface states the clauses of a requirement at the end of its signature, after `throws`.
-
-A clause stands on the declaration's line, or on a line of its own below it, one tab deeper. The two read as one line,
-and a declaration may use both. Where clauses stand below, a blank line follows the last of them, before the body or
-the next member of an interface; none stands before `end`. `maxon fmt` writes the clauses on the declaration's line
-where that line is at most 120 columns, a tab counted as four, and otherwise each on a line of its own. A `while`'s
-invariant is a `requires` clause too, before the loop's label.
+A function states a precondition with `requires` [clauses](/docs/language/overview/#clauses), which end its header, and every call proves it at
+compile time. The body knows the clauses from its first statement, and nothing tests them when the program runs. An
+interface states the clauses of a requirement at the end of its signature, after `throws`. A `while`'s invariant is a
+`requires` clause too, before the loop's label.
 
 ```maxon
 typealias Index = int(0 to 1000)

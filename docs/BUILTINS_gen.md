@@ -367,7 +367,7 @@ A colon marks an argument label. Pass arguments without a colon by position.
 
 ## Service
 
-- `T.handle.requestStop()` Asks the service for the end it declares, drains or discards, and returns without waiting.
+- `T.handle.requestStop()` Asks the service for the end its stop policy declares, Drain or Discard, and returns without waiting.
 
 - `T.handle.stopped() returns Promise with void` Returns a promise that completes when the service ends, or immediately if it has already ended.
 

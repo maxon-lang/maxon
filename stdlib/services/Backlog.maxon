@@ -1,23 +1,23 @@
 /// What becomes of the work of a message kind when its service is behind: the policy its type names with
-/// `@policy T` on the line above the message's `export function`. The runtime asks a policy only while the service is
+/// `has backlogPolicy T` on the header of the message's `export function`. The runtime asks a policy only while the service is
 /// behind, so a send to a service that keeps up costs what it does without one. `Message` is the message union of the
 /// service, `Api.Message`, a case for each of its message kinds, whose payload is the message's arguments: `admit` is lent
 /// the message that arrives, which its sender still owns, and may read it but never keep it.
 /// @category Services
-public interface OverloadPolicy uses Message requires service
+public interface BacklogPolicy uses Message requires service
 	static function admit(arrival Arrival, message Message) returns Admission
-end 'OverloadPolicy'
+end 'BacklogPolicy'
 
 /// A policy that may answer `replacePending`: its message kind has a word of the service's own, which holds the one
 /// message of the kind that was sent while the service was behind and has not run.
-public interface CoalescingPolicy uses Message extends OverloadPolicy with Message
+public interface CoalescingPolicy uses Message extends BacklogPolicy with Message
 end 'CoalescingPolicy'
 
 /// A policy that also sheds, on the receiver: its `shed` runs at the start of a message of the service while the service
 /// is behind, once for the messages queued since it last ran, single-threaded as a handler is, and marks which of the queued
 /// messages of its kinds are not handled. A policy with state of its own is a field of the service, set by its factory, and
-/// named by `@policy self.field`; its `shed` changes that field and nothing else of the service.
-public interface SheddingPolicy uses Message extends OverloadPolicy with Message requires service
+/// named by `has backlogPolicy self.field`; its `shed` changes that field and nothing else of the service.
+public interface SheddingPolicy uses Message extends BacklogPolicy with Message requires service
 	function shed(mutates self, pending PendingView with Message)
 end 'SheddingPolicy'
 
@@ -89,7 +89,7 @@ end 'Arrival'
 
 /// Keep handles every message: the senders of a service that is behind are slowed until it catches up. It is what a
 /// message kind with no policy does, and naming it says so on purpose.
-public type Keep uses Message implements OverloadPolicy with Message
+public type Keep uses Message implements BacklogPolicy with Message
 	public static function admit(arrival Arrival, message Message) returns Admission
 		return Admission.queue
 	end 'admit'
@@ -97,14 +97,14 @@ end 'Keep'
 
 /// Refuse handles no message sent while the service is behind: a message with a reply fails its send with `busy` at once,
 /// so its sender can answer "try later", and the sender is not slowed.
-public type Refuse uses Message implements OverloadPolicy with Message
+public type Refuse uses Message implements BacklogPolicy with Message
 	public static function admit(arrival Arrival, message Message) returns Admission
 		return Admission.refuse
 	end 'admit'
 end 'Refuse'
 
 /// DropNewest throws away a message sent while the service is behind: for telemetry, whose sender expects nothing back.
-public type DropNewest uses Message implements OverloadPolicy with Message
+public type DropNewest uses Message implements BacklogPolicy with Message
 	public static function admit(arrival Arrival, message Message) returns Admission
 		return Admission.discard
 	end 'admit'
@@ -145,7 +145,7 @@ end 'ClientKey'
 /// turn, and at least one; a client under it keeps every message. The `ClientKey` its factory is given names the client of
 /// a message, read from its arguments. A policy with state is a field of its service, set by the service's factory, `var fair
 /// as PerClientFair with (Api.Message, ByClient)` and `Self{fair: PerClientFair.create(ByClient.make())}`, for a `ByClient`
-/// that implements `ClientKey with Api.Message`, and named by `@policy self.fair`.
+/// that implements `ClientKey with Api.Message`, and named by `has backlogPolicy self.fair`.
 public type PerClientFair uses Message, Key implements SheddingPolicy with Message where Key implements ClientKey with Message
 	typealias Counts = Array with Count
 	let key as Key

@@ -1438,7 +1438,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias Amount = int(0 to 1000000)
 
-service Counter drains
+service Counter has stopPolicy Drain
 	var total as Tally
 
 	static function create() returns Self
@@ -1510,7 +1510,8 @@ time, and is the unit of shared state. `spawn T.create()` starts it through a st
 
 **Ending a service.** The owner is linear: end it with `o.stop()` on every path out of its scope, or move it on (E3919).
 
-- `service T drains` runs the messages still queued at a stop, and `service T discards` drops them.
+- The declaration's stop policy says what a stop does with the messages still queued: `service T has stopPolicy Drain`
+  runs them, and `service T has stopPolicy Discard` drops them.
 - `o.stop()` in a task returns once the service has ended; in a service's own code it returns at once.
 - `h.requestStop()`, on any handle, asks for the end and waits for nothing. The owner still calls `stop()`.
 - `_ = spawn T.create()` is a one-shot, stopped once it has run what it was sent.
@@ -1520,19 +1521,19 @@ The process exits when `main` returns. See [Owners and Handles](LANGUAGE_REFEREN
 [Stopping a Service](LANGUAGE_REFERENCE.md#stopping-a-service).
 
 
-**How a service ends** is said on its declaration: `service Log drains` runs the queued messages at a stop,
-`service Cache discards` drops them, and every service says one of the two (E3908). `o.stop()` gives that end and waits for it:
+**How a service ends** is said on its declaration: `service Log has stopPolicy Drain` runs the queued messages at a stop,
+`service Cache has stopPolicy Discard` drops them, and every service has one of the two (E3908). `o.stop()` gives that end and waits for it:
 in `main` or a test it returns once the service has ended; in a message, factory or `finish` it returns at once, the next
 line cannot rely on the child's end (`child.notifyStopped(...)` tells it), and the stopping service ends only after the
 child. `requestStop()`, on a handle or the owner (`self.handle.requestStop()` in a message), asks for the end and returns
 at once; the owner still calls `stop()`. `_ = spawn W.f()` starts and stops a service, and in `main` waits for its end.
 `stop()` hangs on a service whose message never returns; `Process.exit` is the way out. To have the queued work of a
-`discards` service done, await a reply before stopping it. Each message of a `discards` service that takes a value that
-cannot be dropped has a second body (E3958), which runs instead where a stop drops the message and ends the value; a
-posted message that a stop drops runs none, holding only values that can be dropped:
+service whose stop policy is `Discard` done, await a reply before stopping it. Each message of such a service that takes
+a value that cannot be dropped has a second body (E3958), which runs instead where a stop drops the message and ends the
+value; a posted message that a stop drops runs none, holding only values that can be dropped:
 
 ```maxon
-service Greeter discards
+service Greeter has stopPolicy Discard
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1547,15 +1548,15 @@ service Greeter discards
 end 'Greeter'
 ```
 
-- A send is a throwing call: `try h.m(x) otherwise …`, `try await h.m(x)` for a reply. A send fails with `serviceStopped` once the service has stopped, and with `cancelled` where a task's cancelled coroutine would park at the send; a mailbox has no capacity, and the runtime slows a sender of a service that is behind, or an `@policy` on a message says what becomes of its work (`Keep`, `Latest`, `DropNewest`, …, the library's `services` module). The `await` of a reply of a `discards` service may fail with `serviceStopped`, a case of its error.
+- A send is a throwing call: `try h.m(x) otherwise …`, `try await h.m(x)` for a reply. A send fails with `serviceStopped` once the service has stopped, and with `cancelled` where a task's cancelled coroutine would park at the send; a mailbox has no capacity, and the runtime slows a sender of a service that is behind, or a message's `has backlogPolicy` clause says what becomes of its work (`Keep`, `Latest`, `DropNewest`, …, the library's `services` module). The `await` of a reply of a service whose stop policy is `Discard` may fail with `serviceStopped`, a case of its error.
 - A message takes and gives only what crosses between threads (E3217, E3140): owned values move in, frozen values are shared. A value that cannot be dropped is taken `consumes` (E3966). A message that returns or throws, sent as a statement, is E3190; `_ = try h.m(x)` discards its reply.
-- A service's state holds no promise (E3216) and implements `Ends` where it holds a value that cannot be dropped (E3956). A message or a factory that waits on another party is E3221. A service declares no `stop` of its own, and no message named `requestStop`, `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested` (E3973); a factory is called by a spawn alone, and only its body makes a state, `Self{...}` (E3972); a state is never copied (E3918), passed on, replied, thrown, frozen or boxed (E3217, E3140, E3171), nor held by another state (E3972); an `extension` of a service adds no message, factory or `finish`, and no extension adds a conformance to `Ends` or an overload policy, or a policy's `admit` or `shed` (E3994); `spawn` of a `type` is E3134.
+- A service's state holds no promise (E3216) and implements `Ends` where it holds a value that cannot be dropped (E3956). A message or a factory that waits on another party is E3221. A service declares no `stop` of its own, and no message named `requestStop`, `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested` (E3973); a factory is called by a spawn alone, and only its body makes a state, `Self{...}` (E3972); a state is never copied (E3918), passed on, replied, thrown, frozen or boxed (E3217, E3140, E3171), nor held by another state (E3972); an `extension` of a service adds no message, factory or `finish`, and no extension adds a conformance to `Ends` or a backlog policy, or a policy's `admit` or `shed` (E3994); `spawn` of a `type` is E3134.
 - `self.handle` (a message's handle to its own service) and `reply.later()` are written in a service only.
 - `h.isStopRequested()` (every handle and the owner) is a `bool`, `true` for good once `stop()` or `requestStop()` was called on the service, though queued messages may still run. It never waits: a long message tests `self.handle.isStopRequested()` to stop itself, as on Go's `ctx.Err()`. `h.stopped()` is the promise of the end.
 
 ### Parallel loops
 
-`parallel` is a `for` whose iterations run at once on the processors: `parallel i in a upto b`, `parallel x in xs` and `parallel (i, x) in xs.enumerated()` over an `Array`. The body may write only its own element and what it declares (E3962); `break`, `return` and a jump out are E3961; it reads what is around it, which must cross between threads (E3963). A body that throws makes the loop throw the error of the lowest failing index, whose type may hold no promise and no OS handle (E3963), and must be droppable (E3919, since the loop drops the other iterations' errors), where a handler names it or the caller takes it. `@workers n` on the line above caps how many chunks run at once.
+`parallel` is a `for` whose iterations run at once on the processors: `parallel i in a upto b`, `parallel x in xs` and `parallel (i, x) in xs.enumerated()` over an `Array`. The body may write only its own element and what it declares (E3962); `break`, `return` and a jump out are E3961; it reads what is around it, which must cross between threads (E3963). A body that throws makes the loop throw the error of the lowest failing index, whose type may hold no promise and no OS handle (E3963), and must be droppable (E3919, since the loop drops the other iterations' errors), where a handler names it or the caller takes it. A `has workers n` clause before the label caps how many chunks run at once.
 
 ```maxon
 typealias Nums = Array with Count
@@ -1565,8 +1566,7 @@ function main() returns ExitCode
 	parallel (i, s) in squares.enumerated() 'fill'
 		s = i as Count
 	end 'fill'
-	@workers 2
-	parallel x in squares 'double'
+	parallel x in squares has workers 2 'double'
 		x = try x * 2 otherwise 0
 	end 'double'
 	return 0

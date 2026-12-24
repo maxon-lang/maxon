@@ -68,7 +68,7 @@ end 'main'
 ```
 
 ```maxon
-service Shutdown drains
+service Shutdown has stopPolicy Drain
 	var signals as Count
 
 	static function create() returns Self

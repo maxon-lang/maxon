@@ -1037,7 +1037,7 @@ A sink writes a record as a line of `key=value` pairs, as a JSON object per line
 No word is shared between threads: each logger carries its own copy of its floor, and a change reaches it by a new logger or
 by a message. A root's change makes a new frozen `LogLevelTable` and sends it to each service that subscribed. A service
 implements `LogLevelListener`, which hands the table to its
-logger's `applyLevels`; declare that message `@policy Latest`, so only the newest table is handled. A service that has stopped
+logger's `applyLevels`; declare that message `has backlogPolicy Latest`, so only the newest table is handled. A service that has stopped
 is dropped at the first send it fails. A service that did not subscribe, or code that holds a logger and is given no new one,
 keeps the floor it had.
 

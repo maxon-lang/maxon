@@ -81,8 +81,8 @@ omitted. A block may not reuse the label of a block that encloses it, nor the na
 or type it sits in (**E2081**), because `end '<label>'` closes the innermost block it names; two blocks
 that do not enclose one another may share a label. Statements end at the end of the line, except inside
 an open `(`, `[` or `{` (see
-[Line Breaks Inside Brackets](/docs/language/statements/#line-breaks-inside-brackets)) and before a line that begins with
-`requires` (see [Preconditions](/docs/language/functions/#preconditions)), and a block runs from its label to its
+[Line Breaks Inside Brackets](/docs/language/statements/#line-breaks-inside-brackets)) and before a line that begins with a
+[clause](#clauses), and a block runs from its label to its
 `end`. A block label, a statement and a match arm each end their line, so the next one starts on a line
 of its own; a token after one on the same line is **E2010** (`Expected the end of the line but got 'return'`):
 
@@ -95,6 +95,43 @@ ahead of E2001: an `otherwise` with no `try` is an error, a statement after a `r
 `break` or `continue` is **E3071** (even when it is also a self-assignment), a self-assignment is
 **E3067**, a token that opens no statement is **E2001** `unexpected token`, and an arm after a `default`
 is **E2029**.
+
+### Clauses
+
+A declaration's header may end in **clauses**, each begun by a word: `requires` states what must hold, and `has` says
+what the declaration has.
+
+| Clause | On |
+|--------|----|
+| `has stopPolicy Drain` or `has stopPolicy Discard` | a `service`, which must have one ([Stopping a Service](/docs/language/async/#stopping-a-service)) |
+| `has backlogPolicy T` | a message, optionally ([Messages and Replies](/docs/language/async/#messages-and-replies)) |
+| `has workers n` | a `parallel` loop, optionally ([The Parallel Loop](/docs/language/async/#the-parallel-loop--parallel)) |
+| `requires a < b` | a function and an interface's requirement ([Preconditions](/docs/language/functions/#preconditions)), and a `while`, as its invariant |
+| `requires service` | an interface ([Holders Never Wait](/docs/language/async/#holders-never-wait)) |
+
+Clauses come after the rest of the header, `where` included, and a `has` clause comes before the `requires` clauses;
+another order is a syntax error. A declaration has at most one `has` clause. A clause stands on the declaration's line,
+or on a line of its own below it, one tab deeper. The two read as one line, and a declaration may use both. Where
+clauses stand below, a blank line follows the last of them, before the body, the members or an interface's next
+requirement; none stands before `end`. A loop's label follows its last clause.
+
+`maxon fmt` writes the clauses on the declaration's line where that line is at most 120 columns, a tab counted as four,
+and otherwise each on a line of its own. A comment on a line of its own between clauses keeps them below. Written below
+their declarations, clauses read so:
+
+```text
+service Store
+	has stopPolicy Drain
+
+	export function progress(mutates self, percent Percent)
+		has backlogPolicy Latest
+
+		self.percent = percent
+	end 'progress'
+```
+
+`has`, `stopPolicy`, `backlogPolicy` and `workers` are words only in a clause, and names everywhere else, as the `has`
+of `map.has(key)` is.
 
 ### Conditional Compilation
 
@@ -254,6 +291,8 @@ else:
 | `lazy` | before a parameter's name (see [Lazy Parameters](/docs/language/functions/#lazy-parameters)) |
 | `borrowed` | after `returns` (see [Returning a Borrowed Place](/docs/language/ownership-and-borrowing/#returning-a-borrowed-place)) |
 | `captures` | after `mutates` in a function type (see [Function Types](/docs/language/functions/#function-types-and-function-values)) |
+| `has` | it begins a [clause](#clauses) |
+| `stopPolicy`, `backlogPolicy`, `workers` | after the `has` of a clause |
 | `min`, `max` | the open end of a `match` range pattern |
 
 `__line__` and `__file__` are valid only as parameter defaults (see

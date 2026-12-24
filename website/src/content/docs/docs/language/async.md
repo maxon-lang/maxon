@@ -571,7 +571,7 @@ The checker proves the body safe from the borrow rules, with no run-time check:
   the loop, throw: a body that throws makes the loop throw the error of the lowest index that failed. Every iteration
   below that index runs, and one past it may run too. The processors take the indices in chunks of consecutive ones: a
   chunk ends at its first iteration that throws, a chunk that has begun otherwise runs to its end, and a chunk that has
-  not begun and lies past a failed index is not run. With one processor, or `@workers 1`, the loop is one chunk, so no
+  not begun and lies past a failed index is not run. With one processor, or `has workers 1`, the loop is one chunk, so no
   iteration past the failed one runs. The body fails with one error type or several as any code there does: with several
   under a `try` block whose handler names no error, or in a test, which fails with the error of the lowest index.
 - It walks a range of integers or an `Array`; anything else (a String's characters, `drain()`, a type with the
@@ -583,23 +583,23 @@ The checker proves the body safe from the borrow rules, with no run-time check:
   Promises](#cancellation-and-dropped-promises)). The cancel skips no iteration, and the loop returns, or throws what an
   iteration throws, as any loop does.
 
-`@workers n`, on the line above the loop, caps how many of its chunks run at once, the caller's among them. `n` is a
-`WorkerCount`, a count from 1, which `Scheduler.processorCount()` returns, so `@workers Scheduler.processorCount()`
-needs no conversion. A loop of 0 or 1 indices, or one run with one processor, runs on the caller and allocates
-nothing.
+A `has workers n` [clause](/docs/language/overview/#clauses), before the loop's label, caps how many of its chunks run at once, the caller's
+among them. `n` is a `WorkerCount`, a count from 1, which `Scheduler.processorCount()` returns, so
+`has workers Scheduler.processorCount()` needs no conversion. A loop of 0 or 1 indices, or one run with one processor,
+runs on the caller and allocates nothing.
 
 ## Services — `spawn`
 
 A **service** is declared with `service`, which takes the body of a `type`: fields, static functions and methods.
 Its `export` and `public` instance methods are its **messages**. `spawn T.factory(args)` starts it: the static
 factory builds the state, and the messages run one at a time, in the order the sends were made. A service holds a
-green thread only while one of its messages runs. The word after its name, `drains` or `discards`, says whether a stop
-runs the messages still queued or drops them ([Stopping a Service](#stopping-a-service)).
+green thread only while one of its messages runs. Its stop policy, `has stopPolicy Drain` or `has stopPolicy Discard` on
+its header, says whether a stop runs the messages still queued or drops them ([Stopping a Service](#stopping-a-service)).
 
 ```maxon
 typealias Count = int(0 to 1000000)
 
-service Calc drains
+service Calc has stopPolicy Drain
 	var count as Count
 
 	static function create() returns Self
@@ -631,11 +631,11 @@ total=7
 ```
 
 - **`spawn` starts a `service` alone.** A spawn of a type declared with `type` is **E3134**, whose fix declares it
-  a `service` that `drains`; so is a spawn whose target is not a static factory returning the type. A factory that cannot throw runs as the service's first message, and the spawn returns
+  a `service` with `has stopPolicy Drain`; so is a spawn whose target is not a static factory returning the type. A factory that cannot throw runs as the service's first message, and the spawn returns
   at once; one that throws runs where the spawn is, and the spawn fails with its error (`try spawn ...`). `spawn` is
   a contextual keyword, still usable as a name; `service` and `parallel` are reserved words.
 - **Every service has a message union**, `Calc.Message`, with a case for each of its messages: code writes its cases
-  (`Calc.Message.bump(3)`) and reads a case's `name`, and a `@policy` function takes the messages
+  (`Calc.Message.bump(3)`) and reads a case's `name`, and a backlog policy takes the messages
   as values of it. A generic service's is `Box.Message with Small`, or `SmallBox.Message` through a typealias of an instance,
   from any module. The one service without it declares a member `Message` of its own and has no message that names a
   policy.
@@ -686,7 +686,7 @@ works, which end with it.
 ```maxon
 typealias Count = int(0 to 1000)
 
-service Tally drains
+service Tally has stopPolicy Drain
 	var count as Count
 
 	static function create(first Count) returns Self
@@ -747,7 +747,8 @@ service, goes in a `type`.
 - `o.stop()` consumes it, so a send through `o` after it is **E3102**. Send before the stop, or ask for the end with
   `o.requestStop()` and call `o.stop()` afterwards.
 - `_ = spawn W.f()` is a **one-shot**: the service is stopped as soon as its factory has run, and in `main` the statement
-  returns once the service has ended, so the work a `drains` one-shot was given is done before the next line.
+  returns once the service has ended, so the work given to a one-shot whose stop policy is `Drain` is done before the
+  next line.
 - It does not cross to another thread, and a closure does not capture it. It may be held by a local, a field, an
   element, a union's payload and a service's state, and returned. A state that holds owners implements `Ends` and
   stops them in its `finish` (below).
@@ -780,14 +781,15 @@ in a coroutine or a parallel loop of one, so where one of them never ends, neith
   from another module); naming one of a kind that takes nothing that cannot be dropped is **E3011**. Where that kind's send
   fails with `SendError`, `maxon fix` writes `SendError` over the whole name, unless the bare name there is another
   declaration's or a module's, a comment stands inside the name, the name is all that a `typealias` names, or the
-  annotation before the message declares no policy. A mailbox has no
+  message's backlog policy is itself refused. A mailbox has no
   capacity: a send never fails because the service is busy, though backpressure may slow it (below).
 - **Replies.** A message that returns or throws replies. `try await h.total() otherwise 0` sends and awaits; `let p =
   try h.total()` sends and keeps the reply as a promise (`Promise with T`, or `Promise with (T, E)` for a message that
   throws), awaited later. A reply's promise is never tied. A replying message sent as a statement is **E3190**: await
   it, keep it, or drop it on purpose with `_ = try h.total() ...`.
 - **The error of an await.** An await fails with what the message's handler throws, unless the reply may fail with more:
-  a message whose policy sheds it fails `busy`, and one of a `discards` service fails `serviceStopped`.
+  a message whose policy sheds it fails `busy`, and one of a service whose stop policy is `Discard` fails
+  `serviceStopped`.
   Its await then fails with an enum the compiler makes, `Worker.work.awaitError` (`lib.Worker.work.awaitError` from
   another module): the handler's cases, then `busy`, then `serviceStopped`. It is named wherever a type is written,
   `Array with Promise with (Count, Worker.work.awaitError)`, and its cases are values, `Worker.work.awaitError.busy`.
@@ -802,7 +804,7 @@ in a coroutine or a parallel loop of one, so where one of them never ends, neith
 - **An extension adds no message, factory or `finish` of a service, and no service or policy interface.** An `extension` of a `service` may not declare an
   `export` or `public` instance method with no type parameters of its own (a message), a static function that returns the
   service (a factory) or a method named `finish`; and no extension of any type says it implements an interface of the
-  library's `services` module (`Ends`, `OverloadPolicy`, `CoalescingPolicy`, `SheddingPolicy`) or one that
+  library's `services` module (`Ends`, `BacklogPolicy`, `CoalescingPolicy`, `SheddingPolicy`) or one that
   extends one, or adds a method that meets a requirement of one its declaration implements, as a policy's `admit` or
   `shed`; nor does an extension of such an interface add a method that meets one of its requirements, as
   `extension Ends` with a `finish` (**E3994**): declare them in the type itself, in each type that implements the
@@ -814,36 +816,41 @@ in a coroutine or a parallel loop of one, so where one of them never ends, neith
   loop is its service's: it does not park. A service's sends to itself never slow it. No program chooses a number. A
   cancel of a parked coroutine ends its wait (see Cancellation and Dropped Promises), and a stop of the
   receiver lets every sender it slowed go. A service that has been asked to stop is slowed by no receiver.
-- **Overload policies.** A message may name what becomes of its work while its service is behind with `@policy T` on
-  the line above it: `Keep` (the default: senders are slowed), `Refuse` (a message with a reply fails with `busy`),
-  `DropNewest`, `DropOldest`, `Latest` (only the newest message of the kind waits), and `PerClientFair`, all from the
-  library's `services` module, or a program's own type that implements `OverloadPolicy`.
+- **Backlog policies.** A message may name what becomes of its work while its service is behind, in a
+  `has backlogPolicy T` [clause](/docs/language/overview/#clauses): `Keep` (the default: senders are slowed), `Refuse` (a message with a reply
+  fails with `busy`), `DropNewest`, `DropOldest`, `Latest` (only the newest message of the kind waits), and
+  `PerClientFair`, all from the library's `services` module, or a program's own type that implements `BacklogPolicy`.
+  A policy with state is a field of the service, named as `has backlogPolicy self.field`.
 
 ```maxon fragment
-	@policy Latest
-	export function set(mutates self, value Level)
+	export function set(mutates self, value Level) has backlogPolicy Latest
 		self.level = value
 	end 'set'
 ```
 
 ### Stopping a Service
 
-A service says on its declaration what a stop does with the messages still queued, in the word directly after its name:
+A service says on its declaration what a stop does with the messages still queued, in its stop policy, a
+[clause](/docs/language/overview/#clauses) of its header:
 
-- **`service Log drains`** runs them, then ends. It is for messages that are work to be done: writes, saves, anything a
-  caller sent expecting it to happen.
-- **`service Search discards`** drops them, then ends. It is for work whose only point is its answer, or that is worthless
-  once the service is stopping: lookups, prefetches, progress updates.
+- **`service Log has stopPolicy Drain`** runs them, then ends. It is for messages that are work to be done: writes,
+  saves, anything a caller sent expecting it to happen.
+- **`service Search has stopPolicy Discard`** drops them, then ends. It is for work whose only point is its answer, or
+  that is worthless once the service is stopping: lookups, prefetches, progress updates.
 
-The message that is running as the stop comes runs to its end in either. A declaration says one of the two words: one
-that says neither is **E3908**, and `maxon fix --choices` writes `drains` there. Whoever stops a service does not choose: the end is the declared one. A caller that wants the queued work of a `discards` service
-done first awaits a reply: a service starts messages in the order they were sent, so the reply comes after what the
-caller sent before it.
+The message that is running as the stop comes runs to its end under either. The clause is required: a service without
+one is **E3908**, which names both, and `maxon fix --choices` writes `has stopPolicy Drain`. Whoever stops a service
+does not choose: the end is the declared one. A caller that wants the queued work of a service whose stop policy is
+`Discard` done first awaits a reply: a service starts messages in the order they were sent, so the reply comes after
+what the caller sent before it.
+
+`Drain` and `Discard` are types of the library's `services` module, which implement its interface `StopPolicy`. They
+are the two stop policies: a type of a program that implements `StopPolicy` is not accepted in the clause.
 
 ```maxon
 typealias Count = int(0 to 1000000)
 
-service Index discards
+service Index has stopPolicy Discard
 	var words as Count
 
 	static function create() returns Self
@@ -885,7 +892,7 @@ Output: `added 2`, `words=2`, and `added 3` only where the service had started i
 ```maxon
 typealias Job = int(0 to 1000000)
 
-service Worker drains
+service Worker has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -895,7 +902,7 @@ service Worker drains
 	end 'run'
 end 'Worker'
 
-service Supervisor drains
+service Supervisor has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -932,11 +939,11 @@ nothing: the owner still has to call `stop()`. To wait for an end that someone e
 
 Once a service has been asked to stop, its mailbox is closed: later sends fail with `serviceStopped`, and a sender that
 backpressure slowed is let go (a task waiting at its send goes on, and a sending service held after its handler runs its
-next message). The message a `discards` service drops releases what it holds, or runs its
+next message). A message that a `Discard` stop drops releases what it holds, or runs its
 [unrun body](#the-unrun-body), and the await of its reply fails with `serviceStopped`.
 
-No receiver slows a service that has been asked to stop: what the messages a `drains` service still runs, unrun bodies
-and `finish` send is queued, once each and in order. So its end waits only for its own work and for the services it
+No receiver slows a service that has been asked to stop: what unrun bodies, `finish` and the messages that a `Drain`
+stop still runs send is queued, once each and in order. So its end waits only for its own work and for the services it
 stopped as their owner.
 
 **`stop()` waits for as long as the service takes.** A service whose message never returns, in a loop that does not end,
@@ -967,7 +974,7 @@ it, as Go code does on `ctx.Err()`:
 ```maxon
 typealias Count = int(0 to 1000000)
 
-service Crawler drains
+service Crawler has stopPolicy Drain
 	var pages as Count
 
 	static function create() returns Self
@@ -1001,12 +1008,12 @@ its siblings from running: where one of them asks for the stop, the loop calls `
 
 ### The Unrun Body
 
-A message of a `discards` service that takes a value that cannot be dropped, such as a `TcpClient` or a `Timer`, has a
-second body, `end 'name' unrun 'label'`, which runs in place of the first where a stop drops the message, so the value is
+In a service whose stop policy is `Discard`, a message that takes a value that cannot be dropped, such as a `TcpClient`
+or a `Timer`, has a second body, `end 'name' unrun 'label'`, which runs in place of the first where a stop drops the message, so the value is
 still ended:
 
 ```maxon
-service Greeter discards
+service Greeter has stopPolicy Discard
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1034,8 +1041,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-- Every message of a `discards` service with a parameter that cannot be dropped must have one (**E3958**). Its other
-  messages may. A message of a service that drains may not, and neither may a function that is no message (**E3959**).
+- Every message with a parameter that cannot be dropped, of a service whose stop policy is `Discard`, must have one
+  (**E3958**). Its other messages may. A message of a service whose stop policy is `Drain` may not, and neither may a
+  function that is no message (**E3959**).
 - It has the message's parameters and owns every one of them, so it ends or moves on each that cannot be dropped
   (**E3919**), into a field that `finish` ends for one. It has `self` as the message has it: it changes the service's state
   where the message takes `mutates self`.
@@ -1071,7 +1079,7 @@ typealias Count = int(0 to 1000)
 
 typealias Counts = Array with Count
 
-service Sink drains
+service Sink has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1099,7 +1107,7 @@ interface Tally
 	function total() returns Count
 end 'Tally'
 
-service Counter drains implements Tally
+service Counter implements Tally has stopPolicy Drain
 	var n as Count
 
 	static function create() returns Self
@@ -1137,7 +1145,7 @@ total=5
 - Each requirement must be declared by the service as an `export` message (**E3136**), whose parameters, reply and
   errors are the requirement's (**E3177**). A message with a reply that names a policy other than `Keep` becomes no
   interface handle, since its send may be refused: it is sent through the type's own handle.
-- A reply that a stop of a `discards` service may drop needs a requirement whose error has a case `serviceStopped`, as
+- A reply that a `Discard` stop may drop needs a requirement whose error has a case `serviceStopped`, as
   the library's `ReplyStopped` has.
 
   ```maxon
@@ -1195,7 +1203,7 @@ typealias Tally = int(0 to 1000000)
 
 typealias TallyReply = Reply with Tally
 
-service Clerk drains
+service Clerk has stopPolicy Drain
 	var served as Tally
 
 	static function create() returns Self
@@ -1208,7 +1216,7 @@ service Clerk drains
 	end 'look'
 end 'Clerk'
 
-service Desk drains
+service Desk has stopPolicy Drain
 	let clerk as Clerk.handle
 
 	static function create(consumes clerk Clerk.handle) returns Self
@@ -1264,7 +1272,7 @@ typealias Count = int(0 to i64.max)
 
 typealias Counts = Array with Count
 
-service Reader drains
+service Reader has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'

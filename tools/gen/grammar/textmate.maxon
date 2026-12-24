@@ -93,7 +93,7 @@ export union KeywordProblem implements Error
 			contextualKeyword(line, word) gives "{keywordTablePath}:{line}: {output.quoted(word)} is a keyword of {grammarName}, a word wherever it stands: write a keyword row"
 			notName(line, word) gives "{keywordTablePath}:{line}: the contextual word {output.quoted(word)} is no name"
 			noPlace(line, word, place) gives "{keywordTablePath}:{line}: {grammarName} has no place {output.quoted(place)} that reads {output.quoted(word)}: name the rule and the label that read it"
-			neighbour(line, word, token) gives "{keywordTablePath}:{line}: {output.quoted(token)} beside {output.quoted(word)} is no keyword or punctuation of {grammarName}, nor a condition of its column"
+			neighbour(line, word, token) gives "{keywordTablePath}:{line}: {output.quoted(token)} beside {output.quoted(word)} is no keyword or punctuation of {grammarName}, no contextual word of a row above, and no condition of its column"
 			conditionAlone(line, word, condition) gives "{keywordTablePath}:{line}: {output.quoted(condition)} beside {output.quoted(word)} is the only word of its cell"
 			unclassified(word) gives "{keywordTablePath}: the keyword {output.quoted(word)} of {grammarName} has no row: add a keyword row that gives its class"
 			placeholder(found) gives "{editorTemplatePath}: the template holds {keywordsPlaceholder} {found} times, where the keyword patterns go once"
@@ -165,15 +165,21 @@ function addKeyword(m Model, mutates keywords StringArray, mutates keywordClasse
 	keywordClasses.push(at)
 end 'addKeyword'
 
+// addContextual adds a contextual row, whose word is claimed before its neighbours are read.
+function addContextual(m Model, mutates contextual ContextualWords, mutates seen Names, classes WordClasses, row tsv.Row) throws KeywordProblem
+	let at = try claimWord(seen, classes: classes, row: row)
+	contextual.push(try contextualWord(m, row: row, classes: classes, at: at, seen: seen))
+end 'addContextual'
+
 // contextualWord is a contextual row, of the class at at: a name the grammar has as no keyword, at a place it has.
-function contextualWord(m Model, row tsv.Row, classes WordClasses, at Count) returns ContextualWord throws KeywordProblem
+function contextualWord(m Model, row tsv.Row, classes WordClasses, at Count, seen Names) returns ContextualWord throws KeywordProblem
 	let word = row.column(1)
 	if m.keywords.contains(word) then throw KeywordProblem.contextualKeyword(row.line, word: word)
 	if not isName(word) then throw KeywordProblem.notName(row.line, word: word)
 	let place = row.column(3)
 	if not hasPlace(m, place: place) then throw KeywordProblem.noPlace(row.line, word: word, place: place)
-	let before = try neighbours(m, row: row, word: word, cell: row.column(4), conditions: [lineStartCondition, serviceNameCondition, labelCondition])
-	let after = try neighbours(m, row: row, word: word, cell: row.column(5), conditions: [nameCondition, typeCondition, quotedCondition])
+	let before = try neighbours(m, row: row, word: word, cell: row.column(4), conditions: [lineStartCondition, serviceNameCondition, labelCondition], seen: seen)
+	let after = try neighbours(m, row: row, word: word, cell: row.column(5), conditions: [nameCondition, typeCondition, quotedCondition], seen: seen)
 	return ContextualWord.make(word, scope: (try classes.get(at) otherwise panic("classOf gives a place among the classes")).scope.clone(), before: before, after: after)
 end 'contextualWord'
 
@@ -193,7 +199,7 @@ function keywordPatterns(m Model, table String) returns String throws KeywordPro
 		match kind 'kind'
 			class then try addClass(classes, row: row)
 			keyword then try addKeyword(m, keywords: keywords, keywordClasses: keywordClasses, row: row, at: try claimWord(seen, classes: classes, row: row))
-			contextual then contextual.push(try contextualWord(m, row: row, classes: classes, at: try claimWord(seen, classes: classes, row: row)))
+			contextual then try addContextual(m, contextual: contextual, seen: seen, classes: classes, row: row)
 		end 'kind'
 	end 'rows'
 	for k in m.keywords 'keywords'
@@ -246,15 +252,15 @@ function hasPlace(m Model, place String) returns bool
 end 'hasPlace'
 
 // neighbours are the words of a contextual word's cell of neighbours: one of conditions alone, or keywords and punctuation of
-// the grammar.
-function neighbours(m Model, row tsv.Row, word String, cell String, conditions StringArray) returns StringArray throws KeywordProblem
+// the grammar and words of the rows above, which seen holds.
+function neighbours(m Model, row tsv.Row, word String, cell String, conditions StringArray, seen Names) returns StringArray throws KeywordProblem
 	let tokens = tsv.words(cell)
 	for token in tokens 'tokens'
 		if conditions.contains(token) 'condition'
 			if tokens.count() != 1 then throw KeywordProblem.conditionAlone(row.line, word: word.clone(), condition: token.clone())
 			continue 'tokens'
 		end 'condition'
-		if not m.keywords.contains(token) and not m.punctuation.contains(token) then throw KeywordProblem.neighbour(row.line, word: word.clone(), token: token.clone())
+		if not m.keywords.contains(token) and not m.punctuation.contains(token) and not seen.contains(token) then throw KeywordProblem.neighbour(row.line, word: word.clone(), token: token.clone())
 	end 'tokens'
 	return tokens
 end 'neighbours'

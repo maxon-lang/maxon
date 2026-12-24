@@ -638,12 +638,6 @@ function refuseSpawnOfType(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	diag.pushFixedError(errs, code: diag.errSpawnTarget, message: msg, module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e), fix: serviceHeaderFix(p, ref: entry.decl.clone()))
 end 'refuseSpawnOfType'
 
-// requireServiceEnd refuses a `service` that says neither `drains` nor `discards` (E3908), at its declaration, with the fix
-// that writes `drains`.
-function requireServiceEnd(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, mutates errs diag.ErrorList)
-	diag.pushFixedError(errs, code: diag.errServiceEndUnsaid, message: diag.serviceEndUnsaid(td.name), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: td.id), fix: serviceEndFix(ms.tree(), td: td))
-end 'requireServiceEnd'
-
 // checkServiceDecl checks a `service` once, at its declaration, in its own module, whether or not any module spawns it: its
 // state holds no state of a service (E3972) and no promise (E3216) and can be dropped or implements Ends (E3956),
 // and each message carries only what can cross (E3217, E3140), at the message. The wait of its messages and its factories
@@ -725,7 +719,7 @@ function requireLinearsConsumedOf(mutates c Checker, p ast.Project, mutates ms a
 	end 'params'
 end 'requireLinearsConsumedOf'
 
-// requireNoDropOfLinears is E3958 for each message of a service declared discards, the one td declares, that takes a value
+// requireNoDropOfLinears is E3958 for each message of a service whose stop policy is Discard, the one td declares, that takes a value
 // that cannot be dropped and has no unrun body: a message that never runs never ends it.
 function requireNoDropOfLinears(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
 	if not ast.declaredDiscards(ms.types, reads: p.types, nt: state) then return
@@ -809,7 +803,7 @@ function requireEnds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'owners'
 	let stateName = nameOfType(p, ms: ms, t: state)
 	let why = ast.lackWhyText(p, ms: ms, info: lacking, capName: "Droppable")
-	let msg = "the state of the service '{stateName}' cannot be dropped ({why}), so the service cannot end it when it stops: declare '{stateHeaderText(p, ms: ms, stateName: stateName.clone(), state: state)} implements Ends' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there"
+	let msg = "the state of the service '{stateName}' cannot be dropped ({why}), so the service cannot end it when it stops: declare '{stateHeaderText(p, ms: ms, stateName: stateName.clone(), state: state)}' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there"
 	endsAtDecl(c, p: p, ms: ms, state: state, td: td, msg: msg, errs: errs)
 end 'requireEnds'
 
@@ -819,13 +813,12 @@ end 'requireEnds'
 function stateOwnersUnended(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
 	if not ast.holdsOwner(ms.types, reads: p.types, t: state) then return
 	let stateName = nameOfType(p, ms: ms, t: state)
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: td.id), code: diag.errServiceStateNotEnded, msg: "the state of the service '{stateName}' holds the owner of a service, which ends it and is never dropped, so the service cannot drop it when it stops: declare '{stateHeaderText(p, ms: ms, stateName: stateName.clone(), state: state)} implements Ends' and its 'function finish(consumes self)', and end each owner there with 'stop()'", errs: errs)
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: td.id), code: diag.errServiceStateNotEnded, msg: "the state of the service '{stateName}' holds the owner of a service, which ends it and is never dropped, so the service cannot drop it when it stops: declare '{stateHeaderText(p, ms: ms, stateName: stateName.clone(), state: state)}' and its 'function finish(consumes self)', and end each owner there with 'stop()'", errs: errs)
 end 'stateOwnersUnended'
 
-// stateHeaderText is the header of the service whose state is state, named stateName, as a message writes it.
+// stateHeaderText is the header that declares the service whose state is state, named stateName, Ends, as a message writes it.
 function stateHeaderText(p ast.Project, mutates ms ast.ModuleState, consumes stateName String, state ast.TypeID) returns String
-	let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: state))
-	return ast.serviceHeaderText(writableName(p, ms: ms, name: stateName, t: state), discards: entry.discards)
+	return ast.serviceHeaderText(writableName(p, ms: ms, name: stateName, t: state), discards: ast.declaredDiscards(ms.types, reads: p.types, nt: state), conformances: " implements Ends")
 end 'stateHeaderText'
 
 // endsAtDecl is E3956 at the declaration of the state type, with its fix.

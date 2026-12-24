@@ -1,11 +1,137 @@
-// Overload policies (docs/SUBSET.md, "Overload policies"): `@policy T` on the line above a message names what becomes of the work of
-// its kind while its service is behind. T implements the library's OverloadPolicy; Keep is what a kind with no policy does, so
-// it is recorded as none and compiles as one. A kind whose policy is a CoalescingPolicy gets a pending word of its type's.
+// The clauses that name a policy: `has stopPolicy T` on a service says what a stop does with the messages still queued
+// (docs/SUBSET.md, "Stops"), and `has backlogPolicy T` on a message what becomes of the work of its kind while its service
+// is behind (docs/SUBSET.md, "Backlog policies"). Keep is what a kind with no backlog policy does, so it is recorded as none
+// and compiles as one. A kind whose policy is a CoalescingPolicy gets a pending word of its type's.
 
-// policyAnnotationWord is the one word an annotation before a function may be.
-let policyAnnotationWord = "policy"
+// PolicyClause is a clause that names a policy.
+enum PolicyClause
+	stopPolicy
+	backlogPolicy
 
-// PendingPolicy is a message whose '@policy' waits for every type of its module to be declared, so that the policy it names
+	function noun() returns String
+		return match self 'clause'
+			stopPolicy gives "stop policy"
+			backlogPolicy gives "backlog policy"
+		end 'clause'
+	end 'noun'
+end 'PolicyClause'
+
+// clauseOperand is the type that the operand tr of a clause names. A generic type written bare, as the library's backlog
+// policies are, is its instance at messages, the message union that the clause reads, or its declaration where the clause
+// reads none. It is noType where the operand names no type, which is refused.
+function clauseOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, messages ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let bare = ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: tr)) == 0 and not ast.typeRefIsTuple(ms.tree(), id: tr)
+	let origin = namedOrigin(p, ms: ms, tr: tr)
+	if bare and origin != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.count() == 1 'generic'
+		if messages == ast.noType then return origin
+		var args = ast.TypeIDList.create(0)
+		args.push(messages)
+		return ast.instantiateType(ms.types, reads: p.types, origin: origin, args: args)
+	end 'generic'
+	return resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: ast.noType, errs: errs)
+end 'clauseOperand'
+
+// namedOrigin is the type of the declaration that the type reference tr names, or noType where it names none.
+function namedOrigin(p ast.Project, ms ast.ModuleState, tr ast.NodeID) returns ast.TypeID
+	return match consumes ast.nodeDecl(p, ms: ms, node: tr as Count) 'named'
+		some(ref) gives match consumes ast.declType(p, ms: ms, ref: ref) 'declared'
+			some(t) gives t
+			none gives ast.noType
+		end 'declared'
+		none gives ast.noType
+	end 'named'
+end 'namedOrigin'
+
+// requirePolicy is whether policy is one that the clause takes, and refuses it at at where it is none, with advice on what
+// the clause takes. The stop policies are the library's two types; a backlog policy is any type that implements the
+// library's BacklogPolicy, and no interface, which has no 'admit' to run.
+function requirePolicy(c Checker, p ast.Project, mutates ms ast.ModuleState, clause PolicyClause, policy ast.TypeID, at diag.U32, advice String, mutates errs diag.ErrorList) returns bool
+	let taken = match clause 'clause'
+		stopPolicy gives ast.isLibraryServiceType(p, tt: ms.types, reads: p.types, t: policy, name: ast.drainStopPolicy) or ast.isLibraryServiceType(p, tt: ms.types, reads: p.types, t: policy, name: ast.discardStopPolicy)
+		backlogPolicy gives ast.typeKind(ms.types, reads: p.types, t: policy) != ast.TypeKind.interfaceTy and ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: policy, want: ast.LibraryInterface.named(ast.backlogPolicyName.clone()))
+	end 'clause'
+	if not taken then checkFail(c.modID, off: at, code: diag.errPolicyNotAPolicy, msg: "'{nameOfType(p, ms: ms, t: policy)}' is no {clause.noun()}: {advice}", errs: errs)
+	return taken
+end 'requirePolicy'
+
+// refuseClauseWord is E2001 of a clause whose word is no clause of holder, what it stands on, which takes the clause takes.
+function refuseClauseWord(c Checker, off diag.U32, word String, holder String, takes String, mutates errs diag.ErrorList)
+	checkFail(c.modID, off: off, code: diag.errUnexpectedToken, msg: "Unknown clause '{word}' ({holder} takes '{ast.hasWord} {takes}')", errs: errs)
+end 'refuseClauseWord'
+
+// declareStopPolicies gives each service of the module the stop policy that its header names. It runs before any
+// declaration is read, since an unrun body, a bound and the error of an await are judged by it.
+function declareStopPolicies(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
+		let ref = ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
+		match consumes p.moduleAt(c.modIdx).declAt(i as Count).record() 'k'
+			some(td) then declareStopPolicy(c, p: p, ms: ms, td: td, tid: declTypeOf(p, ms: ms, ref: ref), errs: errs)
+			none then continue 'decls'
+		end 'k'
+	end 'decls'
+end 'declareStopPolicies'
+
+// declareStopPolicy records the stop policy of the service that td declares, or refuses its header and notes that the
+// service has none.
+function declareStopPolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates errs diag.ErrorList)
+	// An abandoned declaration stands by its name alone.
+	if not td.isService or ms.tree().isAbandoned(td.id) then return
+	if td.clauseWord == "" 'unsaid'
+		requireStopPolicy(c, p: p, ms: ms, td: td, errs: errs)
+		c.unsettledStops.insert(tid as Count, value: true)
+		return
+	end 'unsaid'
+	if td.clauseWord != ast.stopPolicyWord 'word'
+		refuseClauseWord(c, off: offsetOf(c, p: p, ms: ms, node: td.id), word: td.clauseWord, holder: "a service", takes: ast.stopPolicyWord, errs: errs)
+		c.unsettledStops.insert(tid as Count, value: true)
+		return
+	end 'word'
+	// The word after a service's name is the library's policy itself, which no name of the program's is read for.
+	if td.libraryPolicy != "" 'library'
+		ms.types.openEntry(tid).discards = td.libraryPolicy == ast.discardStopPolicy
+		return
+	end 'library'
+	let policy = clauseOperand(c, p: p, ms: ms, tr: td.policy, messages: ast.noType, errs: errs)
+	let at = offsetOf(c, p: p, ms: ms, node: td.policy)
+	if policy == ast.noType or not requirePolicy(c, p: p, ms: ms, clause: PolicyClause.stopPolicy, policy: policy, at: at, advice: stopPolicyAdvice(ms.tree(), tr: td.policy), errs: errs) 'refused'
+		c.unsettledStops.insert(tid as Count, value: true)
+		return
+	end 'refused'
+	ms.types.openEntry(tid).discards = ast.isLibraryServiceType(p, tt: ms.types, reads: p.types, t: policy, name: ast.discardStopPolicy)
+end 'declareStopPolicy'
+
+// stopPolicyAdvice says what a stop policy clause takes, after the refusal of the operand tr. An operand that is written as
+// one of the two and refused is a declaration of the program's that hides the library's.
+function stopPolicyAdvice(tree ast.Tree, tr ast.NodeID) returns String
+	let advice = "the stop policies are the library's '{ast.drainStopPolicy}', which runs the messages queued at a stop, and '{ast.discardStopPolicy}', which drops them"
+	if ast.typeRefIsTuple(tree, id: tr) then return advice
+	let written = ast.typeRefName(tree, id: tr)
+	if written != ast.drainStopPolicy and written != ast.discardStopPolicy then return advice
+	return "{advice}; the '{written}' named here is your program's own, so write '{ast.stopPolicyClause("{ast.stdlibQualifier}.{written}")}', or give your declaration another name"
+end 'stopPolicyAdvice'
+
+// stopPolicySpelling is how the header of the type td of module m writes the library's stop policy named policy, which a
+// declaration of that name in the module or in the type's body hides.
+export function stopPolicySpelling(m ast.Module, td ast.TypeDecl, policy String) returns String
+	var hidden = m.names.has(policy)
+	for alias in td.aliases 'aliases'
+		if alias.name == policy then hidden = true
+	end 'aliases'
+	for member in td.statics 'statics'
+		if member.name == policy then hidden = true
+	end 'statics'
+	return "{ast.stdlibQualifier}.{policy}" if hidden else policy.clone()
+end 'stopPolicySpelling'
+
+// requireStopPolicy refuses a `service` that names no stop policy (E3908), at its declaration, with the fix that writes the
+// policy that runs what is queued.
+function requireStopPolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, mutates errs diag.ErrorList)
+	let drain = ast.stopPolicyClause(stopPolicySpelling(p.moduleAt(c.modIdx), td: td, policy: ast.drainStopPolicy))
+	let discard = ast.stopPolicyClause(stopPolicySpelling(p.moduleAt(c.modIdx), td: td, policy: ast.discardStopPolicy))
+	diag.pushFixedError(errs, code: diag.errServiceEndUnsaid, message: diag.serviceEndUnsaid(td.name, drain: drain.clone(), discard: discard), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: td.id), fix: stopPolicyFix(ms.tree(), td: td, clause: drain))
+end 'requireStopPolicy'
+
+// PendingPolicy is a message whose backlog policy waits for every type of its module to be declared, so that the policy it names
 // may be any of them, and its pending word and its shedding policy are numbered in source order.
 export type PendingPolicy
 	var decl as ast.FuncDecl
@@ -19,8 +145,8 @@ end 'PendingPolicy'
 
 export typealias PendingPolicyList = Array with PendingPolicy
 
-// ResolvedPolicy is a '@policy' that names a policy other than Keep: the type it names, the field of the service that holds it,
-// noPolicyField where the annotation names the type, and where the policy is written.
+// ResolvedPolicy is a clause that names a backlog policy other than Keep: the type it names, the field of the service that
+// holds it, noPolicyField where the clause names the type, and where the policy is written.
 type ResolvedPolicy
 	var message as PendingPolicy
 	var policy as ast.TypeID
@@ -42,24 +168,24 @@ function namesPolicy(policies ResolvedPolicyList, fid ast.FuncID) returns bool
 	return false
 end 'namesPolicy'
 
-// placePolicy refuses an annotation that is no '@policy', or one before a function that is no message, and keeps the rest
-// for declarePolicies.
+// placePolicy refuses a function's clause that is no 'has backlogPolicy', or one on a function that is no message, and
+// keeps the rest for declarePolicies.
 function placePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates errs diag.ErrorList)
 	let off = offsetOf(c, p: p, ms: ms, node: f.id)
-	if f.annotation != policyAnnotationWord 'word'
-		checkFail(c.modID, off: off, code: diag.errUnexpectedToken, msg: "Unknown annotation '@{f.annotation}' (expected '@policy')", errs: errs)
-		return
-	end 'word'
 	if nt == ast.noType or ast.typeKind(ms.types, reads: p.types, t: nt) != ast.TypeKind.record or not ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).isService or not ast.isMessageKind(f) 'misplaced'
 		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name.clone()
-		checkFail(c.modID, off: off, code: diag.errPolicyMisplaced, msg: "'@policy' says what becomes of a message's work while its service is behind, and '{name}' is no message: put it before an 'export function' or 'public function' of a service, which a send runs", errs: errs)
+		checkFail(c.modID, off: off, code: diag.errPolicyMisplaced, msg: "'{ast.hasWord} {f.clauseWord}' stands on '{name}', which is no message: the clause of a message is 'has backlogPolicy', which says what becomes of its work while its service is behind, and stands on an 'export function' or 'public function' of a service, which a send runs", errs: errs)
 		return
 	end 'misplaced'
+	if f.clauseWord != ast.backlogPolicyWord 'word'
+		refuseClauseWord(c, off: off, word: f.clauseWord, holder: "a message", takes: ast.backlogPolicyWord, errs: errs)
+		return
+	end 'word'
 	c.pendingPolicies.push(PendingPolicy.make(f.clone(), fid: fid, nt: nt))
 end 'placePolicy'
 
-// resolvePolicies reads the annotation of each message kept by placePolicy, in source order: the policy it names, which
-// decides what a send of the message fails with (declareSendErrors). Keep, and a refused annotation, are no policy.
+// resolvePolicies reads the clause of each message kept by placePolicy, in source order: the policy it names, which
+// decides what a send of the message fails with (declareSendErrors). Keep, and a refused clause, are no policy.
 function resolvePolicies(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList) returns ResolvedPolicyList
 	let pending = exchange(c.pendingPolicies, value: PendingPolicyList.create(0))
 	var policies = ResolvedPolicyList.create(0)
@@ -72,6 +198,55 @@ function resolvePolicies(mutates c Checker, p ast.Project, mutates ms ast.Module
 	return policies
 end 'resolvePolicies'
 
+// resolvePolicy is the policy that the clause of message names, the type it writes or the type of the field of its service
+// that it names, or none where that is Keep, which it records, or where it refuses the clause.
+function resolvePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, message PendingPolicy, mutates errs diag.ErrorList) returns Option with ResolvedPolicy
+	let f = message.decl.clone()
+	let fid = message.fid
+	let nt = message.nt
+	let off = offsetOf(c, p: p, ms: ms, node: f.id)
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name.clone()
+	var policy = ast.noType
+	var field = ast.noPolicyField
+	var at = off
+	let serviceName = nameOfType(p, ms: ms, t: nt)
+	let messages = ast.messageUnionOf(p, ms: ms, nt: nt)
+	if messages == ast.noType or not ast.hasMessageCase(ms.types, reads: p.types, u: messages, kind: name) 'outsideBody'
+		checkFail(c.modID, off: off, code: diag.errPolicyMisplaced, msg: "'has backlogPolicy' names the policy of a message kind of '{serviceName}', a case of '{serviceName}.Message', which the body of '{serviceName}' declares: put '{name}' and its clause in the body of '{serviceName}'", errs: errs)
+		return Option.none
+	end 'outsideBody'
+	if f.policyOfSelf 'field'
+		let found = ast.typeEntry(ms.types, reads: p.types, t: nt).findField(f.policyField)
+		if not found.isSome() 'missing'
+			checkFail(c.modID, off: off, code: diag.errUnknownField, msg: "'{serviceName}' has no field '{f.policyField}' to hold the policy of '{name}': declare one whose type implements '{ast.backlogPolicyName}', and set it in the factory", errs: errs)
+			return Option.none
+		end 'missing'
+		let i = found.unwrap()
+		policy = ast.typeEntry(ms.types, reads: p.types, t: nt).fieldAt(i).ty
+		field = table.successor(i)
+	end 'field' else 'type'
+		at = offsetOf(c, p: p, ms: ms, node: f.policy)
+		let own = atOwnParams(p, ms: ms, t: messages)
+		policy = clauseOperand(c, p: p, ms: ms, tr: f.policy, messages: own, errs: errs)
+	end 'type'
+	if policy == ast.noType then return Option.none
+	let advice = "name one of Keep, Refuse, DropNewest, DropOldest, Latest and PerClientFair, or a type that implements '{ast.backlogPolicyName} with {writableName(p, ms: ms, name: serviceName.clone(), t: nt)}.Message'"
+	if not requirePolicy(c, p: p, ms: ms, clause: PolicyClause.backlogPolicy, policy: policy, at: at, advice: advice, errs: errs) then return Option.none
+	let policyName = nameOfType(p, ms: ms, t: policy)
+	let read = ast.policyMessage(p, tt: ms.types, reads: p.types, t: policy)
+	let ownMessages = atOwnParams(p, ms: ms, t: messages)
+	if read != ownMessages 'otherMessages'
+		let readName = nameOfType(p, ms: ms, t: read)
+		checkFail(c.modID, off: at, code: diag.errPolicyReadsOtherMessages, msg: "'{policyName}' reads the messages '{readName}', and '{name}' is a message of '{serviceName}', whose policy is lent its own: implement the policy 'with {writableName(p, ms: ms, name: serviceName.clone(), t: nt)}.Message', or name a library policy bare, as 'has backlogPolicy DropOldest', which reads the messages of the type that names it", errs: errs)
+		return Option.none
+	end 'otherMessages'
+	if ast.isLibraryServiceType(p, tt: ms.types, reads: p.types, t: policy, name: ast.keepPolicyName) 'keep'
+		ms.funcs.openEntry(fid).policyUnsettled = false
+		return Option.none
+	end 'keep'
+	return Option.some(ResolvedPolicy.make(message.clone(), policy: policy, field: field, at: at))
+end 'resolvePolicy'
+
 // declarePolicies declares each of policies, once the send errors are made, which the parameters of a message may take.
 function declarePolicies(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, policies ResolvedPolicyList, mutates errs diag.ErrorList)
 	var numbers = ShedNumberings.new()
@@ -80,7 +255,7 @@ function declarePolicies(mutates c Checker, p ast.Project, mutates ms ast.Module
 	end 'each'
 end 'declarePolicies'
 
-// The fed-from-outside rule (docs/SUBSET.md, "Overload policies"): a kind the runtime posts, one that `h.post(m)` names, is fed by a
+// The fed-from-outside rule (docs/SUBSET.md, "Backlog policies"): a kind the runtime posts, one that `h.post(m)` names, is fed by a
 // source that cannot be slowed, the event queue or the stop of a child, so the work its handler sends on must say what
 // becomes of it while its receiver is behind. A send made in a posted kind's handler, or in what it runs, as the wait inference
 // finds that (publication.maxon), is a first hop, and the kind it sends must name a policy, Keep included when written (E3957). A post
@@ -231,14 +406,14 @@ function verifyFirstHops(mutates c Checker, p ast.Project, mutates ms ast.Module
 end 'verifyFirstHops'
 
 // policyMenu lists the policies of the library, one line each, for the error that asks a kind to name one.
-let policyMenu = "\n  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)\n  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer \"try later\"\n  @policy DropNewest   a new message is thrown away and counted; for telemetry\n  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled\n  @policy Latest       only the newest message is kept; an older undelivered one is replaced"
+let policyMenu = "\n  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)\n  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer \"try later\"\n  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry\n  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled\n  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced"
 
 // fedFromOutside is the text of E3957 for hop, a first hop from the posted kind.
 function fedFromOutside(p ast.Project, ms ast.ModuleState, hop UnpolicedSend, posted ast.FuncID) returns String
 	let send = PolicySend.of(p, ms: ms, sent: hop, root: posted)
 	let source = funcTitle(p, ms: ms, f: posted)
 	if send.throughInterface 'requirement'
-		return "'{send.receiver}.{send.name}' is sent through '{send.receiver}.handle' with work from a source that cannot be slowed ('{source}', which the runtime posts{send.by}), and an interface handle does not say what each service behind it does with that work when it falls behind: send it through the service's own handle, and put an '@policy' line above its 'export function {send.name}'"
+		return "'{send.receiver}.{send.name}' is sent through '{send.receiver}.handle' with work from a source that cannot be slowed ('{source}', which the runtime posts{send.by}), and an interface handle does not say what each service behind it does with that work when it falls behind: send it through the service's own handle, and give its 'export function {send.name}' a 'has backlogPolicy' clause"
 	end 'requirement'
 	return "'{send.receiver}.{send.name}' receives work from a source that cannot be slowed ('{source}', which the runtime posts{send.by}), {send.advice()}"
 end 'fedFromOutside'
@@ -264,7 +439,7 @@ type PolicySend
 
 	// advice says what to write so that the work has a policy, after a text that says who sends the kind.
 	function advice() returns String
-		if ofLibrary then return "and '{receiver}' is the standard library's, so your program cannot give '{name}' a policy: send a message of a service of your own that has an '@policy' line, and send '{receiver}.{name}' in its handler"
-		return "so '{receiver}' must say what happens to that work when it falls behind. Put one of these on the line above 'export function {name}' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):{policyMenu}"
+		if ofLibrary then return "and '{receiver}' is the standard library's, so your program cannot give '{name}' a policy: send a message of a service of your own that has a 'has backlogPolicy' clause, and send '{receiver}.{name}' in its handler"
+		return "so '{receiver}' must say what happens to that work when it falls behind. Put one of these on the header of 'export function {name}' (or your own, 'has backlogPolicy YourType', a type that implements '{ast.backlogPolicyName}'):{policyMenu}"
 	end 'advice'
 end 'PolicySend'

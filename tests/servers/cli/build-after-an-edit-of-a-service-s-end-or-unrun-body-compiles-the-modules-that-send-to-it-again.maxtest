@@ -1,6 +1,6 @@
 let ServiceEndCaseDirName = "cli-build-after-a-service-changes-its-end"
 
-// A case of the corpus whose 'discards' service is sent to and stopped by the modules beside its own.
+// A case of the corpus whose discarding service is sent to and stopped by the modules beside its own.
 let ServiceEndProgram = "tests/modules/a-discards-service-of-another-module-drops-what-waits-at-a-request-through-an-interface-handle"
 
 let ServiceEndMain = "main.maxon"
@@ -46,7 +46,7 @@ test 'a build after an edit of a service that changes its end or a message s unr
 	harness.writeStagedFile(program.programDir.join(ServiceEndMain), content: serviceEndSource(ServiceEndMain))
 	harness.writeStagedFile(program.programDir.join(FilePath.fromSlash(ServiceEndMid)), content: serviceEndSource(ServiceEndMid))
 	let discards = serviceEndSource(ServiceEndLib)
-	let drains = serviceEndEdit(serviceEndEdit(discards, before: "service S discards", after: "service S drains"), before: ServiceEndUnrunBody, after: "\n")
+	let drains = serviceEndEdit(serviceEndEdit(discards, before: "has stopPolicy Discard", after: "has stopPolicy Drain"), before: ServiceEndUnrunBody, after: "\n")
 	try expectServiceEnd(program, lib: discards, output: ServiceEndDroppedOutput, when: "at first")
 	let main = serviceEndSource(ServiceEndMain)
 	harness.writeStagedFile(program.programDir.join(ServiceEndMain), content: serviceEndEdit(main, before: ServiceEndFallibleAwait, after: ServiceEndAwait))
@@ -65,3 +65,35 @@ test 'a build after an edit of a service that changes its end or a message s unr
 	try expectServiceEnd(program, lib: discards, output: ServiceEndDroppedOutput, when: "with the unrun body back")
 	program.discard()
 end 'a build after an edit of a service that changes its end or a message s unrun body compiles the modules that send to it again'
+
+let ServiceStopPolicyCaseDirName = "cli-build-after-a-service-changes-its-stop-policy"
+
+let ServiceStopPolicyLib = "export service S\n\thas stopPolicy Drain\n\n\texport static function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\texport function ask() returns Count\n\t\treturn 1\n\tend 'ask'\nend 'S'\n"
+
+// No stop drops the reply of a draining service, so its await needs no handler; that of a discarding one does.
+let ServiceStopPolicyMain = "function main() returns ExitCode\n\tlet s = spawn lib.S.create()\n\tlet p = try s.ask() otherwise panic(\"the service takes the send\")\n\tlet answer = await p\n\tprint(\"\{answer\}\\n\")\n\ts.stop()\n\treturn 0\nend 'main'\n"
+
+// expectServiceRefused builds the program with lib as the library's text over the cache of the builds before it, which must
+// fail with the error of code.
+function expectServiceRefused(program BuildCase, lib String, code String, when String) throws TestFailure
+	harness.writeStagedFile(program.programDir.join(FilePath.fromSlash(ServiceEndLib)), content: lib)
+	let refused = program.build(StringArray.create(0))
+	try Expect.equal(refused.exitCode(), expected: 1, message: "{when}, the build over the cache did not fail. It wrote to stderr: {refused.stderr}")
+	try Expect.isTrue(refused.stderr.contains("error {code}: "), message: "{when}, the build over the cache did not report {code}. It wrote to stderr: {refused.stderr}")
+end 'expectServiceRefused'
+
+test 'a build after an edit of a service s stop policy alone compiles the modules that await its replies again'
+	let program = BuildCase.stagedIn(ServiceStopPolicyCaseDirName)
+	_ = harness.stagingDir("{program.programDir.join("lib").path}")
+	harness.writeStagedFile(program.programDir.join(ServiceEndMain), content: ServiceStopPolicyMain)
+	let drains = ServiceStopPolicyLib
+	let discards = serviceEndEdit(drains, before: "has stopPolicy Drain", after: "has stopPolicy Discard")
+	try expectServiceEnd(program, lib: drains, output: "1\n", when: "at first")
+	try expectServiceRefused(program, lib: discards, code: "E3057", when: "with the policy alone changed to Discard")
+	try expectServiceEnd(program, lib: drains, output: "1\n", when: "with the policy back")
+	let fallible = serviceEndEdit(ServiceStopPolicyMain, before: "let answer = await p", after: "let answer = try await p otherwise 0")
+	harness.writeStagedFile(program.programDir.join(ServiceEndMain), content: fallible)
+	try expectServiceEnd(program, lib: discards, output: "1\n", when: "with the service discarding and its await handled")
+	try expectServiceRefused(program, lib: drains, code: "E3944", when: "with the policy alone changed to Drain")
+	program.discard()
+end 'a build after an edit of a service s stop policy alone compiles the modules that await its replies again'

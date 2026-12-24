@@ -312,11 +312,11 @@ function nameWrittenAt(tree ast.Tree, start Count) returns String
 	return tree.text.sliceBytes(start, endPos: ast.nameEnd(tree, at: start)).clone()
 end 'nameWrittenAt'
 
-// addPolicyFields adds the field that a message's `@policy self.field` names.
+// addPolicyFields adds the field that a message's backlog policy `self.field` names.
 function addPolicyFields(p ast.Project, module Count, file ModuleFile, functions ModuleFunctions, mutates into NameSites)
 	let m = p.moduleAt(module)
 	for f in functions.declared 'functions'
-		if not f.policyOfSelf then continue 'functions'
+		if not f.policyOfSelf or not file.holds(m.tree.startOf(f.id) as Count) then continue 'functions'
 		var func as ast.FuncID
 		match consumes m.tables.nodeFunc(f.id) 'function'
 			some(found) then func = found
@@ -328,18 +328,30 @@ function addPolicyFields(p ast.Project, module Count, file ModuleFile, functions
 			some(found) then index = found
 			none then continue 'functions'
 		end 'field'
-		addName(m.tree, file: file, node: f.id, start: policyFieldStart(m.tree, id: f.id), referent: Referent.field(owner, index: index), into: into)
+		match consumes policyFieldStart(m.tree, file: file, id: f.id) 'written'
+			some(start) then addName(m.tree, file: file, node: f.id, start: start, referent: Referent.field(owner, index: index), into: into)
+			none then continue 'functions'
+		end 'written'
 	end 'functions'
 end 'addPolicyFields'
 
-// policyFieldStart is where the field stands in the `@policy self.field` above the message id: after the annotation's name,
-// the `self` and the dot.
-function policyFieldStart(tree ast.Tree, id ast.NodeID) returns Count
-	let marker = tree.startOf(id) as Count
-	let annotation = ast.skipSpace(tree, at: table.successor(marker))
-	let holder = wordAfter(tree, at: annotation)
-	let dot = wordAfter(tree, at: holder)
-	return ast.skipSpace(tree, at: table.successor(dot))
+// policyFieldStart is where the field stands in the `self.field` that the policy of the message id names, none in a file
+// that does not lex. The tree keeps no place of it, and it is the first name after a `self.` that follows the word of the
+// policy, wherever that is written: in the header's clause, on its line or below it, or on a `@policy` line above.
+function policyFieldStart(tree ast.Tree, file ModuleFile, id ast.NodeID) returns Option with Count
+	let tokens = try documentTokens(tree.text.sliceBytes(file.start, endPos: file.finish).clone()) otherwise return Option.none
+	let from = file.byteOf(tree.startOf(id) as Count)
+	var afterWord = false
+	var afterSelf = false
+	for token in tokens 'tokens'
+		if (token.start as Count) < from then continue 'tokens'
+		if afterSelf and token.kind == syntax.TokenKind.name then return Option.some(file.offsetOf(token.start as Count))
+		if token.kind == syntax.TokenKind.dot then continue 'tokens'
+		afterSelf = afterWord and token.kind == syntax.TokenKind.kw_self
+		let word = tree.text.sliceBytes(file.offsetOf(token.start as Count), endPos: file.offsetOf(token.endOffset()))
+		afterWord = word == ast.backlogPolicyWord or word == ast.policyAnnotationWord
+	end 'tokens'
+	panic("lsp: a message whose policy a field holds, with no 'self.' after the word of its policy")
 end 'policyFieldStart'
 
 // wordAfter is where the word that follows the one at at starts.

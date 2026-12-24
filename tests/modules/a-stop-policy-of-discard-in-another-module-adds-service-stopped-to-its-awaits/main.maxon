@@ -1,0 +1,34 @@
+// A service whose stop policy is `Discard` may drop a queued message, so the await of its reply may fail with
+// `serviceStopped`, and nothing else drops one: of a service of another module, of an instance of its generic service that
+// the module of the service names, and of that module's own service, whose error it names at its top level. A message
+// with a value that cannot be dropped has an `unrun` body.
+//> 7 9 2
+function deskError(failure lib.CountDesk.ask.awaitError) returns Count
+	return match failure 'why'
+		serviceStopped gives 1
+	end 'why'
+end 'deskError'
+
+function main() returns ExitCode
+	let search = spawn lib.Search.create()
+	let searched = try search.ask() otherwise panic("a running service takes the send")
+	let found = try await searched otherwise (failure) 'gone'
+		print("{lib.stopped(failure)}\n")
+		panic("nothing stops the service")
+	end 'gone'
+	let desk = spawn lib.CountDesk.create()
+	let asked = try desk.ask() otherwise panic("a running service takes the send")
+	let answered = try await asked otherwise (failure) 'closed'
+		print("{deskError(failure)}\n")
+		panic("nothing stops the service")
+	end 'closed'
+	try desk.keep(lib.Token.make(2)) otherwise panic("a running service takes the send")
+	let held = try desk.held() otherwise panic("a running service takes the send")
+	let kept = try await held otherwise 0
+	print("{found} {answered} {kept}\n")
+	search.stop()
+	desk.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

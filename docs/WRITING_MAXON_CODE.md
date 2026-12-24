@@ -386,7 +386,7 @@ end 'report'
 
 Indent with tabs, one level per block: a code line indented with a space, or more than one tab deeper than the line above,
 is E2001. Tokens on a line are separated by one space or by none; there is no aligned spacing, no trailing whitespace
-and no blank line inside a function body. One blank line separates top-level declarations, and one follows `requires`
+and no blank line inside a function body. One blank line separates top-level declarations, and one follows the
 clauses that stand below their declaration, which the compiler requires. It accepts other spacing and blank lines, and
 `maxon fmt <path>` writes the normal form; see [Layout](#layout).
 
@@ -831,7 +831,7 @@ end 'render'
 
 An interface may be written as a parameter's or a field's type; a call through it runs the conformer's method. A
 requirement is read-only unless it says `mutates self`; a conformer's method meets it with the same convention. An
-interface lists its functions one signature per line with no blank lines between them, but around one whose `requires`
+interface lists its functions one signature per line with no blank lines between them, but around one whose
 clauses stand below it. A requirement that lends writes
 `returns borrowed T` (E3016 when a conformer cannot). An interface may say `requires service`, so that only a service
 implements it.
@@ -971,7 +971,7 @@ end 'reset'
 `parallel i in a upto b 'l'`, `parallel x in xs 'l'` and `parallel (i, x) in xs.enumerated() 'l'` run the iterations at once on
 the processors. A body writes only its own element (`parallel x in xs` lends each iteration its element to change); it
 changes or moves nothing else it did not declare (E3962), and has no `break`, `continue` or `return` (E3961). A loop walks a range of
-integers, an `Array` or an array's `enumerated()` (E3960). `@workers n` on the line above caps the processors.
+integers, an `Array` or an array's `enumerated()` (E3960). `has workers n` before the label caps the processors.
 
 ### break / continue
 
@@ -1540,13 +1540,14 @@ arguments are not changed or moved until the await (**E3943**, **E3102**). A pro
 
 A `service` is a `type` declared with `service`, whose state only its own messages touch: its exported instance methods are messages, and nothing
 else shares state between threads. `spawn T.create()` starts it with a static factory and gives its owner, which sends
-as a handle does. A message is sent with a call, and a reply is awaited. `owner.stop()` ends the service, and the word
-after its name says what becomes of the messages still queued then: `drains` runs them, `discards` drops them.
+as a handle does. A message is sent with a call, and a reply is awaited. `owner.stop()` ends the service, and its stop
+policy says what becomes of the messages still queued then: `has stopPolicy Drain` runs them, `has stopPolicy Discard`
+drops them.
 
 ```maxon
 typealias Num = int(0 to 1000000)
 
-service Tally drains
+service Tally has stopPolicy Drain
 	var sum as Num
 
 	static function create() returns Self
@@ -1576,10 +1577,10 @@ end 'main'
 
 - The owner is linear: end it on every path with `stop()`, or move it on (E3919 otherwise). `o.handle` is a copyable
   handle that owns nothing, and `_ = spawn W.create()` is the one-shot, which in `main` returns once the service has ended.
-- **Choose `drains` for work that must happen** (writes, saves, anything a caller sends expecting it done) **and
-  `discards` for work whose only point is its answer**, or that is worthless once the service is stopping (lookups,
-  prefetches, progress). A service says one of the two (E3908). The stopper does not choose. To have the queued work of a
-  `discards` service done, `await` a reply first: it comes after everything the caller sent before it.
+- **Choose `Drain` for work that must happen** (writes, saves, anything a caller sends expecting it done) **and
+  `Discard` for work whose only point is its answer**, or that is worthless once the service is stopping (lookups,
+  prefetches, progress). A service has one of the two (E3908). The stopper does not choose. To have the queued work of a
+  `Discard` service done, `await` a reply first: it comes after everything the caller sent before it.
 - `stop()` in `main` or a test waits for the service's end. In a message, factory or `finish` it returns at once (a
   message never waits), so **the next line cannot rely on the child having ended**: write
   `child.notifyStopped(self.handle.post(Sup.Message.childEnded))` before `child.stop()`, and put what follows the end in
@@ -1589,13 +1590,13 @@ end 'main'
   asks for, `await x.stopped()` and then `x.stop()`.
 - `stop()` hangs on a service whose message never returns (a loop that does not end, a wait on a socket or on standard
   input): no cancel ends the wait, and `Process.exit` is the way out.
-- A message of a `discards` service that takes a value that cannot be dropped has a second body, `end 'greet' unrun
-  'dropped'` ... `end 'dropped'`, which runs instead where a stop drops the message and ends the value (E3958 where it
-  is missing, E3959 on a service that drains). A posted message that a stop drops runs none, holding only values that
+- Where the stop policy is `Discard`, a message that takes a value that cannot be dropped has a second body,
+  `end 'greet' unrun 'dropped'` ... `end 'dropped'`, which runs instead where a stop drops the message and ends the value
+  (E3958 where it is missing, E3959 where the stop policy is `Drain`). A posted message that a stop drops runs none, holding only values that
   can be dropped:
 
 ```maxon
-service Greeter discards
+service Greeter has stopPolicy Discard
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1618,10 +1619,10 @@ end 'Greeter'
   holds no promise (E3216), and a message does not wait on another party (E3221). A service may not declare `stop`, nor
   a message named `requestStop`, `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`
   (E3973). An `extension` of a service adds no message, factory or `finish`, and an extension of
-  any type no conformance to `Ends` or an overload policy, nor a policy's `admit` or `shed` (E3994): declare
+  any type no conformance to `Ends` or a backlog policy, nor a policy's `admit` or `shed` (E3994): declare
   them in the type itself.
 - A long message stops itself by testing `self.handle.isStopRequested()`, which never waits, as Go code tests `ctx.Err()`.
-- A mailbox has no capacity: a message kind may name an overload policy with `@policy` on the line above it.
+- A mailbox has no capacity: a message may name a backlog policy, `has backlogPolicy T` on its header.
 - A value that several threads read is `frozen with T`: `freeze(x)` consumes `x`, `share(f)` is another owner and `thaw(f)`
   a mutable deep copy. Reading a frozen value lends its contents; changing it is E3197. State that threads share and
   change is a service.
@@ -1763,16 +1764,17 @@ The full rules are in the language reference's [Testing](LANGUAGE_REFERENCE.md#t
 ### Layout
 
 Layout is what `maxon fmt` writes; the compiler requires only indentation, one statement per line, labels, directives at
-the start of their line, the blank line after `requires` clauses that stand below their declaration, and the encoding
+the start of their line, the blank line after clauses that stand below their declaration, and the encoding
 rules. The normal form:
 
 - A line is indented with tabs, one per level. A blank line holds nothing.
 - Tokens on a line are separated by exactly one space, or by none: after `(`, before `)` and `,`, before the `(` of a call,
   around `.`. No trailing whitespace, no tab inside a line.
 - A line breaks only where the grammar has a break: `fmt` writes a long call on one line, and joins what a bracket holds across lines.
-- A function's, an interface requirement's and a `while`'s `requires` clauses end its header. `fmt` writes them on its
-  line where that is at most 120 columns, a tab counted as four, and else each on a line of its own one tab deeper,
-  with one blank line after the last unless `end` follows.
+- A header ends with its clauses: `has` (a service's stop policy, a message's backlog policy, a `parallel` loop's
+  workers, before its label) and then `requires` (a function's, an interface requirement's, a `while`'s). `fmt` writes
+  them on its line where that is at most 120 columns, a tab counted as four, and else each on a line of its own one tab
+  deeper, with one blank line after the last unless `end` follows.
 - Exactly one blank line separates top-level declarations. Inside a type, enum or union, one blank line comes before each
   function (unless it is the first line of the body). There are no other blank lines but the one after clauses above and,
   for a requirement of an interface written so, one before it (unless it is the first line of the body): none between

@@ -1,12 +1,13 @@
 // The program of the services lane of fuzz (maxon-bin/driver/services.maxon), which runs it under the interpreter, whose oracles
 // of backpressure check every schedule. It is run in two copies: as it is written, where every service under test is declared
-// `discards`, and the copy that the driver derives, where each of them is declared `drains`, no message has an unrun body and a
-// line that starts with "//drains " is one of the program: what only a draining service can have, such as a reply behind an
-// interface handle (E3177). The services that only keep count of a run are declared `drains` in both.
+// `has stopPolicy Discard`, and the copy that the driver derives, where each of them is declared `has stopPolicy Drain`, no
+// message has an unrun body and a line that starts with "//drains " is one of the program: what only a draining service can
+// have, such as a reply behind an interface handle (E3177). The services that only keep count of a run are declared
+// `has stopPolicy Drain` in both.
 //
 // Its standard input is a send graph of up to four services: a byte '0' or '1' for each edge, from service 0's to service 3 to
 // service 3's to itself, then how main asks one of them to stop after its first start, '0' for no asking, '1' by its own handle,
-// '2' by an interface handle and '3' by a message in which it asks itself, then which one, '0' to '3', then the overload policy
+// '2' by an interface handle and '3' by a message in which it asks itself, then which one, '0' to '3', then the backlog policy
 // of the kind every walk is sent as, '0' to '7' for Keep, Refuse, DropNewest, Latest, DropOldest, a policy with state of the
 // program's own, which a field holds, the library's PerClientFair keyed by the service a walk is at, and a policy of the
 // program's own that reads the walk's hops, then how the door's services are stopped, '0' by requestStop() through their own
@@ -227,7 +228,7 @@ interface Walker
 	function settle(mutates self)
 end 'Walker'
 
-service Node discards implements Walker
+service Node implements Walker has stopPolicy Discard
 	var handled as Amount
 	var sampler as EveryOther
 	var fair as PerClientFair with (Node.Message, ServiceOf)
@@ -243,38 +244,45 @@ service Node discards implements Walker
 		self.pass(left, at: at, edges: edges, policy: keeps, n0: n0, n1: n1, n2: n2, n3: n3)
 	end 'walk'
 
-	@policy Refuse
 	export function walkRefused(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		has backlogPolicy Refuse
+
 		self.pass(left, at: at, edges: edges, policy: refuses, n0: n0, n1: n1, n2: n2, n3: n3)
 	end 'walkRefused'
 
-	@policy DropNewest
 	export function walkDropped(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		has backlogPolicy DropNewest
+
 		self.pass(left, at: at, edges: edges, policy: dropsNewest, n0: n0, n1: n1, n2: n2, n3: n3)
 	end 'walkDropped'
 
-	@policy Latest
 	export function walkLatest(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		has backlogPolicy Latest
+
 		self.pass(left, at: at, edges: edges, policy: latest, n0: n0, n1: n1, n2: n2, n3: n3)
 	end 'walkLatest'
 
-	@policy DropOldest
 	export function walkOldest(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		has backlogPolicy DropOldest
+
 		self.pass(left, at: at, edges: edges, policy: dropsOldest, n0: n0, n1: n1, n2: n2, n3: n3)
 	end 'walkOldest'
 
-	@policy self.sampler
 	export function walkSampled(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		has backlogPolicy self.sampler
+
 		self.pass(left, at: at, edges: edges, policy: sampled, n0: n0, n1: n1, n2: n2, n3: n3)
 	end 'walkSampled'
 
-	@policy self.fair
 	export function walkFair(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		has backlogPolicy self.fair
+
 		self.pass(left, at: at, edges: edges, policy: fairs, n0: n0, n1: n1, n2: n2, n3: n3)
 	end 'walkFair'
 
-	@policy SpentFirst
 	export function walkSpent(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		has backlogPolicy SpentFirst
+
 		self.pass(left, at: at, edges: edges, policy: byHops, n0: n0, n1: n1, n2: n2, n3: n3)
 	end 'walkSpent'
 
@@ -282,8 +290,7 @@ service Node discards implements Walker
 		return self.handled
 	end 'count'
 
-	@policy DropOldest
-	export function tally() returns Amount throws ReplyStopped
+	export function tally() returns Amount throws ReplyStopped has backlogPolicy DropOldest
 		return self.handled
 	end 'tally'
 
@@ -374,7 +381,7 @@ function settlesCancelled(to Node.handle)
 end 'settlesCancelled'
 
 // Ledger counts the children that are started to be stopped, and of those the ones that have not ended yet.
-service Ledger drains
+service Ledger has stopPolicy Drain
 	var born as Amount
 	var unburied as Amount
 
@@ -401,7 +408,7 @@ service Ledger drains
 end 'Ledger'
 
 // Child ends after a sleep, so that its end is still to come when a party that does not wait for it has gone on.
-service Child discards implements Ends
+service Child implements Ends has stopPolicy Discard
 	var ledger as Ledger.handle
 
 	static function create(ledger Ledger.handle) returns Self
@@ -470,7 +477,7 @@ end 'cancelsQuit'
 
 // Boss ends children of its own and asks itself to stop, each from the place a message names, and ends the child it keeps in
 // its finish.
-service Boss discards implements Ends
+service Boss implements Ends has stopPolicy Discard
 	var ledger as Ledger.handle
 	var kept as Child.owner
 
@@ -665,7 +672,7 @@ function bumpTally(mutates tallies Tallies, at Amount)
 end 'bumpTally'
 
 // Book counts, by the id of a token, how often it was made and how often it ended, and how often each case was seen.
-service Book drains
+service Book has stopPolicy Drain
 	var made as Tallies
 	var ends as Tallies
 	var seen as Tallies
@@ -990,7 +997,7 @@ end 'Stoppable'
 
 // Vault and Chest take tokens, and each of their messages that takes a value has an unrun body. An unrun body cannot drop a
 // value of an opaque T, so Chest keeps what it takes.
-service Vault discards implements Taker, Shelf with Parcel, Stoppable
+service Vault implements Taker, Shelf with Parcel, Stoppable has stopPolicy Discard
 	var notes as Notes
 
 	static function create(consumes notes Notes) returns Self
@@ -1042,7 +1049,7 @@ service Vault discards implements Taker, Shelf with Parcel, Stoppable
 	end 'quit'
 end 'Vault'
 
-service Chest discards uses T implements Taker, Shelf with T, Stoppable where T implements sendable
+service Chest uses T implements Taker, Shelf with T, Stoppable where T implements sendable has stopPolicy Discard
 	var held as T
 	var spares as Array with T
 	var notes as Notes
@@ -1105,7 +1112,7 @@ service Chest discards uses T implements Taker, Shelf with T, Stoppable where T 
 end 'Chest'
 
 // Locker and Bin take only what can be dropped, and have no unrun body, so what their stop drops the compiler drops.
-service Locker discards implements Shelf with Parcel, Stoppable
+service Locker implements Shelf with Parcel, Stoppable has stopPolicy Discard
 	var notes as Notes
 
 	static function create(consumes notes Notes) returns Self
@@ -1136,7 +1143,7 @@ service Locker discards implements Shelf with Parcel, Stoppable
 	end 'quit'
 end 'Locker'
 
-service Bin discards uses T implements Shelf with T, Stoppable where T implements sendable
+service Bin uses T implements Shelf with T, Stoppable where T implements sendable has stopPolicy Discard
 	var held as T
 	var notes as Notes
 
@@ -1184,7 +1191,7 @@ end 'Hoard'
 
 // Depot keeps what Keepers hand on until main takes it back, since a generic message can do nothing with a value that holds a
 // T but hand it on or reply with it. It ends with nothing kept.
-service Depot drains uses T implements Ends
+service Depot uses T implements Ends has stopPolicy Drain
 	var kept as Array with (Freight with T)
 
 	static function create(named Named with T) returns Self
@@ -1210,7 +1217,7 @@ end 'Depot'
 
 // Keeper takes a value of each shape, in a message with no reply, which it hands on to its depot, and in one that replies
 // with it. The unrun body of each hands it on to the depot of what was dropped.
-service Keeper discards uses T implements Hoard with T, Stoppable
+service Keeper uses T implements Hoard with T, Stoppable has stopPolicy Discard
 	var depot as Depot.handle with T
 	var dropped as Depot.handle with T
 	var notes as Notes
@@ -1902,7 +1909,7 @@ end 'weighsOwnChest'
 //drains 	end 'refused'
 //drains 	_ = try await weight otherwise return
 //drains end 'asksFace'
-//drains 
+//drains
 //drains function redeemsFace(to Taker.handle, tag Amount, id Amount, notes Notes)
 //drains 	let reply = try to.redeem(Token.make(tag, id: id, notes: notes.clone())) otherwise (e) 'refused'
 //drains 		match consumes e 'why'
@@ -1939,7 +1946,7 @@ end 'sendsAll'
 
 // Courier is another service of the door: it sends the values with no reply from its own message, which may not wait for a
 // reply, and asks a service to stop.
-service Courier drains
+service Courier has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -2129,14 +2136,14 @@ let settleMs = 1
 // How long the receiver is behind at most, which only an end that it holds comes to.
 let guardMs = 1000
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
 end 'Gate'
 
 // Guard opens the receiver's gate where the leaver has not ended in time, so that a held end is found and does not hang.
-service Guard drains implements Ends
+service Guard implements Ends has stopPolicy Drain
 	let gate as Gate.handle
 	var fired as bool
 	var timer as Timer
@@ -2159,7 +2166,7 @@ service Guard drains implements Ends
 	end 'finish'
 end 'Guard'
 
-service Slow drains
+service Slow has stopPolicy Drain
 	var fills as Amount
 	var parcels as Amount
 	var misnumbered as bool
@@ -2211,7 +2218,7 @@ service Slow drains
 end 'Slow'
 
 // Feeder sends for main, which a receiver that is behind would park: a service's message ends, muted, once it has replied.
-service Feeder drains
+service Feeder has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -2231,7 +2238,7 @@ service Feeder drains
 	end 'queues'
 end 'Feeder'
 
-service Leaver discards implements Ends
+service Leaver implements Ends has stopPolicy Discard
 	let slow as Slow.handle
 	var sent as Amount
 

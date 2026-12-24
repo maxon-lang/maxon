@@ -47,6 +47,12 @@ release's version as its heading when the release is cut.
   one line to the compiler, so no directive stands inside it.
   Fix: write the whole declaration, its header, clauses and body, in each branch of the `#if`.
 
+- A message's policy and a parallel loop's worker setting are clauses of the declaration: `has backlogPolicy T` on the
+  message's header replaces `@policy T` on the line above it, `has workers n` before the loop's label replaces
+  `@workers n` on the line above the loop, and the interface `OverloadPolicy` is `BacklogPolicy`. The language has no `@`
+  form.
+  Fix: run `maxon rewrite --clauses <path>`, which writes the clauses and the new name, then `maxon fmt`.
+
 #### Arithmetic and types
 
 - A left shift between two integer constants now gives `E3005` if the result loses bits beyond 64 bits.
@@ -351,18 +357,18 @@ release's version as its heading when the release is cut.
 
 #### Services
 
-- A service says on its declaration how it ends, in the word after its name, and whoever stops it no longer chooses:
-  `service Log drains` runs the messages still queued, `service Cache discards` drops them, and a declaration that says
-  neither is `E3908`. `StopsNow`, `stopNow()`, `self.stop()`, `self.stopNow()`, an owner's `shutdown()` and `wait()` and a
-  handle's `shutdown()` are gone.
-  Fix: write `discards` after the name of a service that was stopped with `stopNow()`, and `drains` after every other one,
-  which `maxon fix --choices` does, and remove `implements StopsNow` and `extends StopsNow`. Write `o.stop()`, which also
-  waits for the end, for an owner's `o.shutdown()`, `o.stopNow()` and `o.wait()`, one for a stop and the `wait()` after it, and `h.requestStop()`, which waits for
-  nothing, for a handle's `shutdown()` and `stopNow()`; write `self.handle.requestStop()` for `self.stop()` and
+- A service says on its declaration how it ends, in its stop policy, and whoever stops it no longer chooses:
+  `service Log has stopPolicy Drain` runs the messages still queued, `service Cache has stopPolicy Discard` drops them, and
+  a declaration with neither is `E3908`. `StopsNow`, `stopNow()`, `self.stop()`, `self.stopNow()`, an owner's `shutdown()`
+  and `wait()` and a handle's `shutdown()` are gone.
+  Fix: end the header of a service that was stopped with `stopNow()` with `has stopPolicy Discard`, and that of every
+  other one with `has stopPolicy Drain`, which `maxon fix --choices` does, and remove `implements StopsNow` and
+  `extends StopsNow`. Write `o.stop()`, which also waits for the end, for an owner's `o.shutdown()`, `o.stopNow()` and
+  `o.wait()`, one for a stop and the `wait()` after it, and `h.requestStop()`, which waits for nothing, for a handle's `shutdown()` and `stopNow()`; write `self.handle.requestStop()` for `self.stop()` and
   `self.stopNow()`. Where another party stops the service and the owner only waited, write `await o.stopped()` and then
-  `o.stop()`. A service that was stopped both ways takes one end: of a `discards` one, `await` a reply before the stop
-  whose queued messages must run. Of a service that now drains, an await's error no longer has the `serviceStopped` that
-  `StopsNow` added: remove that arm.
+  `o.stop()`. A service that was stopped both ways takes one end: with `Discard`, `await` a reply before the
+  stop whose queued messages must run. With `Drain`, an await's error no longer has the `serviceStopped` that `StopsNow`
+  added: remove that arm.
 - A service's method named `stop`, and a message named `requestStop`, are `E3973`, since the owner and every handle have a
   method of the name.
   Fix: rename the method, and the interface requirement it meets.
@@ -375,7 +381,7 @@ release's version as its heading when the release is cut.
 - A `static let`, `static function` or nested `typealias` named `handle` or `owner` in a service or an extension of it
   conflicts with the type the compiler declares (`E3006`). Fields, instance methods and messages can keep either name.
   Fix: rename the static member or typealias and update its uses.
-- `@policy self.field` needs a `var` field for a policy that sheds (`PerClientFair`, or a `SheddingPolicy` of your own): a `let`
+- `has backlogPolicy self.field` needs a `var` field for a policy that sheds (`PerClientFair`, or a `SheddingPolicy` of your own): a `let`
   one is `E2013`, because `shed` takes its policy as `mutates self`. 0.6.0 and 0.7.0 accept the `let`, and there a policy that
   keeps state, such as a count of what it shed, changes that `let` field while the service runs. A policy that only admits or
   refuses messages may stay in a `let` field.
@@ -390,12 +396,12 @@ release's version as its heading when the release is cut.
   generic code.
 - A generic service is held at each instance to what only that instance can tell of a value that cannot be dropped. A spawn
   is refused where a message or its factory takes one as a `let` (`E3966`), a message's policy may drop it (`E3967`) or the
-  service is declared `discards` and the message has no `unrun` body (`E3958`), and so is a send of a message that only the sender's
+  service's stop policy is `Discard` and the message has no `unrun` body (`E3958`), and so is a send of a message that only the sender's
   module gives the instance, by a conformance the spawning module does not see; a post of such a message is `E3968`, and
   its handle becomes no interface handle whose send would drop it (`E3177`). 0.7.0 compiled these and dropped the value
   without its destructor.
-  Fix: declare the parameter `consumes`, name `@policy Keep`, give a message of a `discards` service an `unrun` body that
-  ends the value, or add `where T implements Droppable` to the message, which makes it no message of that instance; send
+  Fix: declare the parameter `consumes`, name `has backlogPolicy Keep`, give the message of a service whose stop policy
+  is `Discard` an `unrun` body that ends the value, or add `where T implements Droppable` to the message, which makes it no message of that instance; send
   the value instead of posting it, and send through the service's own handle.
 - A post of a message whose `where` its service's instance does not meet is `E3017`, as a send of it is; a message posted
   as a variable may be any case, so each kind's `where` must be met.
@@ -554,13 +560,14 @@ release's version as its heading when the release is cut.
   file is beside it: `maxon build` leaves it there, `maxon execute` and `maxon test` run their programs with one, and the
   programs of tasks and project files are built with one unless `--no-debug-info`. Without it the program writes offsets
   alone.
-- `service Name drains` and `service Name discards` say what a stop does with the messages still queued. An owner's
-  `stop()` ends the service: in `main` or a test it returns once the service has ended, so what a `drains` service was
-  sent has run before `main` returns; in a message, factory or `finish` it returns at once, and the stopping service ends
+- A service's stop policy, `has stopPolicy Drain` or `has stopPolicy Discard`, says what a stop does with the messages
+  still queued. An owner's `stop()` ends the service: in `main` or a test it returns once the service has ended, so what a
+  service with `Drain` was sent has run before `main` returns; in a message, factory or `finish` it returns at once, and the stopping service ends
   only after the child.
 - `requestStop()`, on every handle and owner, asks a service to stop and waits for nothing; a message asks for its own
   service's end with `self.handle.requestStop()`.
-- A message of a `discards` service that takes a value that cannot be dropped, such as a `TcpClient`, has a second body,
+- A message that takes a value that cannot be dropped, such as a `TcpClient`, of a service whose stop policy is `Discard`
+  has a second body,
   `end 'greet' unrun 'dropped'` through `end 'dropped'`, which runs where a stop drops the message and ends the value.
 
 ### Changed
@@ -643,7 +650,7 @@ release's version as its heading when the release is cut.
 - A `break` in the handler of a `try` that left a `match` whose arms all return or panic
   (`default then return f(try g() otherwise break 'which')`) skipped the statements after the `match`, and a function that
   returns a value returned zero without running them.
-- A call written in a parallel loop's `@workers` setting (`@workers cap()`) was `E3004`, "call to undefined function".
+- A call written in a parallel loop's worker setting (`has workers cap()`) was `E3004`, "call to undefined function".
 - A `var` of an enum or a union that was given another case read the raw value of the case it was declared with, where the
   raw values are records with a field that has to be computed (`Info{n: 3 if base > 2 else 4}`).
 - A read proven inside its collection and written in a map literal before a key that empties the collection

@@ -6,7 +6,7 @@ sidebar:
 ---
 
 What a service means for a user is in [Services](../LANGUAGE_REFERENCE.md#services--spawn) and in `docs/SUBSET.md`
-("Services", "Overload policies", "Stops"). This page is the map of the runtime underneath: which record holds a service,
+("Services", "Backlog policies", "Stops"). This page is the map of the runtime underneath: which record holds a service,
 how a send reaches it, who runs its messages and when it ends.
 
 ## What a service is
@@ -22,7 +22,7 @@ an idle service holds none, and a busy one holds the one that runs its current t
 | `maxon-bin/ir/services.maxon` | What `spawn`, a send, a reply and a stop lower to: the `when body service [%record] captures [...]` instruction, the reserve before it and the failure blocks |
 | `maxon-bin/backend` (`emitWhen`, `emitBehaviourThunk`) | The behaviour's record and its thunk |
 | `runtime/mailbox.maxon` | The queue: `serviceAcquire`, which queues a behaviour, and `releaseService`, which hands the service on |
-| `runtime/service.maxon` | The gate, the start and release of a behaviour, slowed senders, overload policies, shedding, stops, watches of a stop, posted messages |
+| `runtime/service.maxon` | The gate, the start and release of a behaviour, slowed senders, backlog policies, shedding, stops, watches of a stop, posted messages |
 | `runtime/servicetable.maxon` | The service table: records, handles, the grace period, completion |
 | `runtime/green.maxon`, `runtime/sched.maxon` | The green thread a behaviour runs on (`runTurn`) and the run queues |
 | `runtime/deadlock.maxon`, `runtime/quiesce.maxon` | The scheduler's deadlock and `Scheduler.quiesce` |
@@ -103,7 +103,7 @@ service's tail.
 | 62 | `serviceClosed` | The service has been asked to stop; later sends fail `serviceStopped` |
 | 61 | `serviceBehind` | A turn ended at `turnBehaviours` with messages still queued |
 | 60 | `serviceMuted` | A message of the service waits, its release kept, on a service it sent to |
-| 59 | `serviceStoppedNow` | With `serviceClosed`: the queued messages are not handled, as a `discards` service's stop has it |
+| 59 | `serviceStoppedNow` | With `serviceClosed`: the queued messages are not handled, as a `Discard` stop has it |
 | 32 to 58 | `serviceParked` | The places of slowed tasks that have not queued their messages yet |
 | 0 to 31 | `serviceQueued` | Places taken and not yet started |
 
@@ -145,15 +145,15 @@ muting never stops the program; in short:
   its listing, where the stop finds it on no list: a release therefore reads the gate once it has offered its record
   (`keepsRelease`). The stop exchanges the gate and then reads the listing, the release exchanges the wait word and then
   reads the gate, so one of the two sees the other.
-- A type's overload policies (`@policy`) decide what a send does while its service is behind: queue, refuse, discard, replace
+- A type's backlog policies (`has backlogPolicy`) decide what a send does while its service is behind: queue, refuse, discard, replace
   the pending message of a coalescing kind, or let a shedding policy drop queued messages as a message starts.
 
 ## Stops
 
-A service ends as its declaration says, `drains` or `discards`, whoever asks (`docs/SUBSET.md`, "How a service ends"), so
-the compiled code picks the entry from the service's type. A stop of a `drains` service sets `serviceClosed` once and, in
+A service ends as its stop policy says, `Drain` or `Discard`, whoever asks (`docs/SUBSET.md`, "How a service ends"), so
+the compiled code picks the entry from the service's type. A `Drain` stop sets `serviceClosed` once and, in
 the same exchange, takes the place of the behaviour that ends the state (`stopReserved`): the messages queued before it
-still run, and the service has not ended until that behaviour has started. A stop of a `discards` service closes it the same
+still run, and the service has not ended until that behaviour has started. A `Discard` stop closes it the same
 way and sets `serviceStoppedNow`: each queued behaviour still runs its thunk, in order, but instead of the handler it drops
 what it holds, or runs the message's unrun body, and fails its reply's await with `serviceStopped`. A state type that
 implements `Ends` has its finish called in place of the state's drop.

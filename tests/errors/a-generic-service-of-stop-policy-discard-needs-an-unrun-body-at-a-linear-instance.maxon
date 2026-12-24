@@ -1,0 +1,53 @@
+// A generic service whose stop policy is `Discard` is refused at the spawn of the instance whose type argument cannot be
+// dropped, since a message that a stop drops would never end it.
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Keeper uses T
+	// What a stop drops needs an unrun body.
+	has stopPolicy Discard
+
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes crate Crate with T) returns Crate with T
+		return crate
+	end 'take'
+end 'Keeper'
+
+typealias TokenTag = Tag with Token
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(TokenTag.make())
+	k.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3958 containing 'Keeper with Token' is declared 'has stopPolicy Discard', so a stop drops the messages queued on it unhandled

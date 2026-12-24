@@ -1564,7 +1564,7 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   library's own, the compiler's `maxon-bin/` among them (see "Packages"). It is laid out by what a programmer uses, which maxon's
   `stdlib/` is not, in modules and group directories, and the root holds no file, nor does a group directory (a `.maxon` file in
   either is `E3928`, which for the root names the module to move it to), so they list only modules. The modules are
-  `core` and `_helpers` and `math` and `services` (the overload policies, this compiler's own) and `testing` (`TestFailure`) at the
+  `core` and `_helpers` and `math` and `services` (the stop and backlog policies, this compiler's own) and `testing` (`TestFailure`) at the
   root, and in five group
   directories:
   - `crypto`: `aead`, `aes`, `chacha`, `poly1305`, `sha2`, `curves`, `rsa`, `der`, `pem`, `x509`, `random`;
@@ -1637,7 +1637,7 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   `stdlib/core/String.maxon` and `stdlib/core/Array.maxon`, the methods
   `stdlib/text/string/String.maxon` and `stdlib/collections/array/Array.maxon`). The conversion of maxon's library ended when its last file graduated (below): every file of `stdlib/` is edited by hand, and
   nothing converts one again. `tools/convert/` is run by hand to port code from the old compiler's git history. It accepts
-  `@policy`, `@workers`, ranged aliases in generic types and loops over `String.lines()` without warning. It walks `.maxon`
+  ranged aliases in generic types and loops over `String.lines()` without warning. It walks `.maxon`
   and `.maxtest` files, and converts the Maxon source a string literal of them holds as it converts a file, to the current
   syntax and layout, with a warning beside the literal where it moved lines or left the literal as written (one that does
   not parse, a piece joined to another at run time, one built by interpolation, one that holds a carriage return). Inside a
@@ -3739,7 +3739,7 @@ text the check read of it, never in its bytes on disk now. The server's tests ho
   implementing every interface of the call's receiver. The declarations and members of a module are listed by one walk
   (`declarationsOf`, `declarations.maxon`), which the index of the calls and `workspace/symbol` both read. The calls that
   lowering resolves for itself are asked of the same functions of `ast` as lowering asks: the `finish` of a service that
-  ends with it (`ast.endingOf`), an edge from the service's declaration with no site; the hooks of overload policies that a
+  ends with it (`ast.endingOf`), an edge from the service's declaration with no site; the hooks of backlog policies that a
   send runs (`ast.sendPolicyHooks`); the writer's `write` that a log sink's write calls (`ast.methodLookup`, or the
   requirement of the writer's bound); and the handlers that a posted message runs, from the declaration that writes the
   `post`: that of the case its value is written as (`ast.writtenCase`), or else of every message a post may name
@@ -6747,8 +6747,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   of another service, does pure work, awaits a coroutine of its own that does, asks a service whether it was asked
   to stop, or starts a one-shot; every door's code runs on every run but
   that of a method that ignores the function it is given, which ends its chain, so whether a chain's held body waits on
-  another party, its truth, is known by construction. Each service draws whether it drains or discards what waits at its
-  stop. Main spawns each service, sends each message once, then stops each service, which returns once it has ended. Some
+  another party, its truth, is known by construction. Each service draws its stop
+  policy. Main spawns each service, sends each message once, then stops each service, which returns once it has ended. Some
   programs also have a boss, a service whose messages end children of their own, one by `stop()` and one as a one-shot, from
   the message itself, a coroutine, a coroutine of a coroutine or a dropped coroutine; main then ends children itself through
   the same function, and holds that the boss ended after each of its children had and that each stop of its own returned
@@ -6978,8 +6978,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
 - **`fuzz --services`** is the brute force of backpressure (`maxon-bin/driver/services.maxon`): every send graph of one to four
   services that service 0 reaches, a service's edge to itself and cycles included, one of each class that renaming the others
   gives (6,898), runs `maxon-bin/fuzz/services.txt` under the interpreter. The program runs in two copies, a run of each in
-  turn: as it is written, where every service under test is declared `discards`, and one that the driver derives, where each
-  of them `drains`, no message has an unrun body and the lines that only a draining service can have are in (a reply behind
+  turn: as it is written, where every service under test has the stop policy `Discard`, and one that the driver derives, where each
+  has `Drain`, no message has an unrun body and the lines that only a draining service can have are in (a reply behind
   an interface handle). The program reads the graph from its standard input: main
   starts six walks at service 0, and a service passes a walk with hops left (four) on along each of its edges, from the
   message, a coroutine, a coroutine of one or a dropped coroutine; a boss, a service outside the graph, stops children of its
@@ -7016,7 +7016,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   never happened.
 
   Each run also ends a service whose receiver is behind, which sends it numbered values before it is asked to stop and then
-  from the messages a `drains` service still runs, from the unrun bodies of a `discards` one and from `finish`. A run fails
+  from the messages a `Drain` stop still runs, from the unrun bodies of a `Discard` one and from `finish`. A run fails
   where the service does not end while its receiver is behind, or where the values do not arrive once each and in the order
   sent. The lane counts what was sent from each of those places in each copy, and fails naming one that never sent.
 

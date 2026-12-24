@@ -2031,18 +2031,18 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it.maxon:181:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Early.record', in a send that 'Sooner.tap' makes, which names no policy, so 'Early' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
-error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it.maxon:181:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Late.record', in a send that 'Later.tap' makes, which names no policy, so 'Late' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it.maxon:181:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Early.record', in a send that 'Sooner.tap' makes, which names no policy, so 'Early' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it.maxon:181:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Late.record', in a send that 'Later.tap' makes, which names no policy, so 'Late' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 error E3930: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it.maxon:185:10: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'taps', or what it calls, calls 'Tap.tap' on 'Two with (W with Quiet)', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```
 
@@ -2244,18 +2244,18 @@ export service Early drains
 end 'Early'
 ```
 ```maxoncstderr
-error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it-shuffled.maxon:115:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Early.record', in a send that 'Sooner.tap' makes, which names no policy, so 'Early' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
-error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it-shuffled.maxon:115:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Late.record', in a send that 'Later.tap' makes, which names no policy, so 'Late' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it-shuffled.maxon:115:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Early.record', in a send that 'Sooner.tap' makes, which names no policy, so 'Early' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it-shuffled.maxon:115:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Late.record', in a send that 'Later.tap' makes, which names no policy, so 'Late' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 error E3930: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it-shuffled.maxon:119:10: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'taps', or what it calls, calls 'Tap.tap' on 'Two with (W with Quiet)', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```
 
@@ -2459,17 +2459,17 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it-split.maxon:183:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Early.record', in a send that 'Sooner.tap' makes, which names no policy, so 'Early' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
-error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it-split.maxon:183:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Late.record', in a send that 'Later.tap' makes, which names no policy, so 'Late' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
-  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
-  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
-  @policy DropNewest   a new message is thrown away and counted; for telemetry
-  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
-  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it-split.maxon:183:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Early.record', in a send that 'Sooner.tap' makes, which names no policy, so 'Early' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it-split.maxon:183:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Late.record', in a send that 'Later.tap' makes, which names no policy, so 'Late' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
+  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
+  has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 error E3930: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it-split.maxon:187:14: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'taps', or what it calls, calls 'Tap.tap' on 'Two with (W with Quiet)', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```

@@ -1,0 +1,204 @@
+// `rewrite --clauses`: what syntax.writeClauses writes for each old form, what it leaves and lists, and the files the
+// command reads.
+
+// requireClauses fails unless the conversion of input is want, and the conversion of want is want.
+function requireClauses(input String, want String, markdown bool = false)
+	let got = syntax.writeClauses(input, markdown: markdown)
+	if got.text != want then panic("clauses: {input} was written as {got.text}, not {want}")
+	let again = syntax.writeClauses(got.text, markdown: markdown)
+	if again.text != got.text then panic("clauses: a second conversion of {got.text} writes {again.text}")
+end 'requireClauses'
+
+function requireKept(input String, markdown bool = false)
+	requireClauses(input, want: input, markdown: markdown)
+end 'requireKept'
+
+// requireLeft fails unless the lines that the conversion of input lists are want, `<line> <form>` each, joined by `; `.
+function requireLeft(input String, want String, markdown bool = false)
+	let got = syntax.writeClauses(input, markdown: markdown)
+	var listed = StringArray.create(0)
+	for place in got.left 'left'
+		listed.push("{place.line} {place.what}")
+	end 'left'
+	let said = listed.joined(separator: "; ")
+	if said != want then panic("clauses: {input} lists {said}, not {want}")
+end 'requireLeft'
+
+test 'a service says its stop policy at the end of its header'
+	requireClauses("service Log drains\n\tvar n as Count\nend 'Log'\n", want: "service Log has stopPolicy Drain\n\tvar n as Count\nend 'Log'\n")
+	requireClauses("export service Cache discards\nend 'Cache'\n", want: "export service Cache has stopPolicy Discard\nend 'Cache'\n")
+	requireClauses("public service S drains is noncopyable\n", want: "public service S is noncopyable has stopPolicy Drain\n")
+	requireClauses("module service S discards uses T\n", want: "module service S uses T has stopPolicy Discard\n")
+	requireClauses("service S drains implements Ends, Sink with (A, B) where T implements Droppable and Cloneable\n", want: "service S implements Ends, Sink with (A, B) where T implements Droppable and Cloneable has stopPolicy Drain\n")
+	requireClauses("service S drains uses T // keeps \{Elem\}\nend 'S'\n", want: "service S uses T has stopPolicy Drain // keeps \{Elem\}\nend 'S'\n")
+	requireClauses("service S discards /* why */\n", want: "service S has stopPolicy Discard /* why */\n")
+end 'a service says its stop policy at the end of its header'
+
+test 'the word of a stop policy goes wherever its header is spaced, broken in brackets or ends a line'
+	requireClauses("export   service Ledger   drains  implements Ends\n", want: "export   service Ledger  implements Ends has stopPolicy Drain\n")
+	requireClauses("service S drains\r\nend 'S'\r\n", want: "service S has stopPolicy Drain\r\nend 'S'\r\n")
+	requireClauses("service S drains uses (A,\n\t\tB)\n\tvar n as A\nend 'S'\n", want: "service S uses (A,\n\t\tB) has stopPolicy Drain\n\tvar n as A\nend 'S'\n")
+	requireClauses("service S drains", want: "service S has stopPolicy Drain")
+	requireClauses("  service Tally drains\n", want: "  service Tally has stopPolicy Drain\n")
+end 'the word of a stop policy goes wherever its header is spaced, broken in brackets or ends a line'
+
+test 'a service may be named as a word of a stop policy, and the word stays a name elsewhere'
+	requireClauses("service drains drains\n", want: "service drains has stopPolicy Drain\n")
+	requireClauses("service discards discards uses T\n", want: "service discards uses T has stopPolicy Discard\n")
+	requireKept("type Box drains\n\tlet drains = discards(service)\nend 'Box'\n")
+	requireKept("function discards(drains Count) returns Count\n")
+end 'a service may be named as a word of a stop policy, and the word stays a name elsewhere'
+
+test 'a service whose header is a template keeps its placeholders'
+	requireClauses("export service @Plain drains implements @Carries\n", want: "export service @Plain implements @Carries has stopPolicy Drain\n")
+	requireClauses("service Walker\{n\} discards\n", want: "service Walker\{n\} has stopPolicy Discard\n")
+	requireClauses("service \{a if b\} drains\{rest\}\n", want: "service \{a if b\}\{rest\} has stopPolicy Drain\n")
+end 'a service whose header is a template keeps its placeholders'
+
+test 'a service with no stop policy is kept and listed'
+	let unworded = "// about\nservice Gone\n\tvar n as Count\nend 'Gone'\n"
+	requireKept(unworded)
+	requireLeft(unworded, want: "2 a service with no stop policy")
+	requireLeft("export service Gone uses T\nend 'Gone'\n", want: "1 a service with no stop policy")
+	requireLeft("service Has has stopPolicy Drain\nend 'Has'\n", want: "")
+	requireLeft("service Has\n\thas stopPolicy Drain\n\n\tvar n as Count\nend 'Has'\n", want: "")
+	requireLeft("print(\"service stopped\")\n", want: "")
+	requireLeft("\tprint(service)\n\tservice.run()\n", want: "")
+	requireLeft("\t\tservice or\n\t\towner gives false\n", want: "")
+end 'a service with no stop policy is kept and listed'
+
+test 'a policy annotation becomes a clause at the end of its function header'
+	requireClauses("\t@policy Keep\n\texport function record(mutates self)\n\tend 'record'\n", want: "\texport function record(mutates self) has backlogPolicy Keep\n\tend 'record'\n")
+	requireClauses("\t@policy self.field\n\tpublic function f(n Mark) returns bool\n", want: "\tpublic function f(n Mark) returns bool has backlogPolicy self.field\n")
+	requireClauses("\t@policy Gate with (Api.Message, shapes.Meter)\n\texport static function f() throws E\n", want: "\texport static function f() throws E has backlogPolicy Gate with (Api.Message, shapes.Meter)\n")
+	requireClauses("\t@policy services.Latest\n\tfunction f() where T implements Droppable // late\n", want: "\tfunction f() where T implements Droppable has backlogPolicy services.Latest // late\n")
+end 'a policy annotation becomes a clause at the end of its function header'
+
+test 'comments between an annotation and its function stay above it'
+	requireClauses("\t// before\n\t@policy Latest\n\t/// about\n\n\t// more\n\texport function f()\n", want: "\t// before\n\t/// about\n\n\t// more\n\texport function f() has backlogPolicy Latest\n")
+	requireClauses("\t@policy Latest // only the newest\n\texport function f()\n", want: "\t// only the newest\n\texport function f() has backlogPolicy Latest\n")
+end 'comments between an annotation and its function stay above it'
+
+test 'a clause goes after a header broken in brackets and before a requirement on its line'
+	requireClauses("\t@policy Latest\n\texport function f(a Mark,\n\t\t\tb Mark) returns Mark\n\t\treturn a\n", want: "\texport function f(a Mark,\n\t\t\tb Mark) returns Mark has backlogPolicy Latest\n\t\treturn a\n")
+	requireClauses("@policy Keep\nfunction f(n Mark) requires n > 0 requires n < 9\n", want: "function f(n Mark) has backlogPolicy Keep requires n > 0 requires n < 9\n")
+	requireClauses("@policy Keep\nfunction f(n Mark)\n\trequires n > 0\n", want: "function f(n Mark) has backlogPolicy Keep\n\trequires n > 0\n")
+	requireClauses("@policy Keep\nfunction requires(requires Mark = one(requires)) returns Mark\n", want: "function requires(requires Mark = one(requires)) returns Mark has backlogPolicy Keep\n")
+end 'a clause goes after a header broken in brackets and before a requirement on its line'
+
+test 'an annotation that no function takes is kept and listed'
+	requireKept("@policy(Latest) export function f()\n")
+	requireKept("\t@policy(Latest)\n\texport function f()\n")
+	requireKept("\t@policy\n\texport function f()\n")
+	requireKept("\t@policy Keep\n\t@policy Latest\n\texport function f()\n")
+	requireKept("\t@policy Keep\n\tvar n as Count\n")
+	requireKept("\t@policy Keep\n")
+	requireKept("@policy Keep         every message is handled\n@policy Refuse       the send fails\n")
+	requireKept("\t@frobnicate Keep\n\texport function f()\n")
+	requireLeft("\t@policy Keep\n\tvar n as Count\n\t// write `@policy Latest`\n", want: "1 `@policy`; 3 `@policy`")
+end 'an annotation that no function takes is kept and listed'
+
+test 'a worker setting becomes a clause before the label of its loop'
+	requireClauses("\t@workers 4\n\tparallel i in 0 upto n 'each'\n\t\twork(i)\n\tend 'each'\n", want: "\tparallel i in 0 upto n has workers 4 'each'\n\t\twork(i)\n\tend 'each'\n")
+	requireClauses("\t@workers max(1, xs.count('a'))\n\t// why\n\tparallel (i, x) in xs 'each' // note\n", want: "\t// why\n\tparallel (i, x) in xs has workers max(1, xs.count('a')) 'each' // note\n")
+	requireClauses("\t@workers 2\n\tparallel x in pick(a,\n\t\t\tb) 'each'\n", want: "\tparallel x in pick(a,\n\t\t\tb) has workers 2 'each'\n")
+	requireKept("\t@workers 2\n\tfor x in xs 'each'\n")
+	requireKept("\t@workers 2\n\t@workers 3\n\tparallel x in xs 'each'\n")
+	requireKept("\t@workers(2)\n\tparallel x in xs 'each'\n")
+	requireKept("\tparallel x in xs has workers 2 'each'\n")
+end 'a worker setting becomes a clause before the label of its loop'
+
+test 'the old policy name is renamed as a token and nowhere else'
+	requireClauses("type P implements OverloadPolicy with M\n\tfunction f(p services.OverloadPolicy)\n\t\tOverloadPolicy.admit()\n", want: "type P implements BacklogPolicy with M\n\tfunction f(p services.BacklogPolicy)\n\t\tBacklogPolicy.admit()\n")
+	requireClauses("public interface OverloadPolicy with M\nend 'OverloadPolicy'\n", want: "public interface BacklogPolicy with M\nend 'BacklogPolicy'\n")
+	let kept = "// an OverloadPolicy\nlet overloadPolicyName = MyOverloadPolicy('OverloadPolicy')\n"
+	requireKept(kept)
+	requireLeft(kept, want: "1 `OverloadPolicy`; 2 `OverloadPolicy`")
+	requireLeft("// Overload policies of an overload policy\n", want: "1 `overload policy`")
+	requireClauses("\t@policy OverloadPolicy.none\n\tfunction f()\n", want: "\tfunction f() has backlogPolicy BacklogPolicy.none\n")
+end 'the old policy name is renamed as a token and nowhere else'
+
+test 'the program text of a string is converted, escapes and all'
+	requireClauses("let p = \"service X drains\\n\\t@policy Keep\\n\\texport function f()\\n\\t@workers 2\\n\\tparallel i in 0 upto 2 'e'\\nend 'X'\\n\"\n", want: "let p = \"service X has stopPolicy Drain\\n\\texport function f() has backlogPolicy Keep\\n\\tparallel i in 0 upto 2 has workers 2 'e'\\nend 'X'\\n\"\n")
+	requireClauses("return String.from(b\"type A\\n\\nservice Sink discards\\n\tvar n as Count\\n\")\n", want: "return String.from(b\"type A\\n\\nservice Sink has stopPolicy Discard\\n\tvar n as Count\\n\")\n")
+	requireClauses("lines = [\"\", \"service Reader drains\", \"\\tvar id as Integer\"]\n", want: "lines = [\"\", \"service Reader has stopPolicy Drain\", \"\\tvar id as Integer\"]\n")
+	requireClauses("let p = \"\\texport service S drains\\n\"\n", want: "let p = \"\\texport service S has stopPolicy Drain\\n\"\n")
+	requireClauses("before: \"service S discards\", after: \"service S drains\"\n", want: "before: \"service S has stopPolicy Discard\", after: \"service S has stopPolicy Drain\"\n")
+	requireClauses("let p = \"let s = \\\"service S drains\\\\nend 'S'\\\"\\n\"\n", want: "let p = \"let s = \\\"service S has stopPolicy Drain\\\\nend 'S'\\\"\\n\"\n")
+	requireClauses("let p = \"service S\{n\} drains\\n\\t\\treturn Self\\\{\}\\n\"\n", want: "let p = \"service S\{n\} has stopPolicy Drain\\n\\t\\treturn Self\\\{\}\\n\"\n")
+	requireClauses("let p = \"print(\\\"\\\{x\}\\\")\\nservice S drains\\n\"\n", want: "let p = \"print(\\\"\\\{x\}\\\")\\nservice S has stopPolicy Drain\\n\"\n")
+	requireClauses("let p = \"type P implements OverloadPolicy\\n\"\n", want: "let p = \"type P implements BacklogPolicy\\n\"\n")
+end 'the program text of a string is converted, escapes and all'
+
+test 'a string that only speaks of an old form is kept and listed'
+	let spoken = "check(\"write 'service Log drains' to run them first\", \"declare 'service Bare drains implements Ends'\")\n"
+	requireKept(spoken)
+	requireLeft(spoken, want: "1 `drains` or `discards` after a service")
+	requireKept("print(\"meets 'OverloadPolicy.admit'\")\n")
+	requireKept("print(\"service discards them all\")\n")
+	requireKept("let rows = \"a|service Log drains|end 'Log'\"\n")
+	requireKept("let p = \"\{indent\}service Log drains\"\n")
+	requireLeft("let p = \"x\\nservice Log drains, or not\"\n", want: "1 `drains` or `discards` after a service")
+end 'a string that only speaks of an old form is kept and listed'
+
+test 'an annotation and its function in two strings are kept and listed'
+	let split = "out.append(\"\\t@policy Keep\\n\")\nout.append(\"\\texport function f()\\n\")\n"
+	requireKept(split)
+	requireLeft(split, want: "1 `@policy`")
+end 'an annotation and its function in two strings are kept and listed'
+
+test 'comments keep their old forms and are listed'
+	let commented = "// expect-error: E3958 at 1:1 containing the service 'Log' drains\n/* service Log discards\n@workers 2 */\n"
+	requireKept(commented)
+	requireLeft(commented, want: "1 `drains` or `discards` after a service; 2 `drains` or `discards` after a service; 3 `@workers`")
+end 'comments keep their old forms and are listed'
+
+test 'a Markdown document is converted in its Maxon blocks, sample surroundings and lone code spans'
+	requireClauses("```maxon\nservice A drains\nend 'A'\n```\n```maxon fragment\n\t@policy Latest\n\texport function set()\n```\n```\nservice B discards\n```\n", want: "```maxon\nservice A has stopPolicy Drain\nend 'A'\n```\n```maxon fragment\n\texport function set() has backlogPolicy Latest\n```\n```\nservice B has stopPolicy Discard\n```\n", markdown: true)
+	requireClauses("  <!-- within:\n  service Tally drains\n  \t@policy Keep\n  \texport function record()\n  `...`\n  -->\n", want: "  <!-- within:\n  service Tally has stopPolicy Drain\n  \texport function record() has backlogPolicy Keep\n  `...`\n  -->\n", markdown: true)
+	requireClauses("Say `service Log drains` or `service Name discards`, `@policy T`, `@policy self.field`, `@workers n` and `services.OverloadPolicy`.\n", want: "Say `service Log has stopPolicy Drain` or `service Name has stopPolicy Discard`, `has backlogPolicy T`, `has backlogPolicy self.field`, `has workers n` and `services.BacklogPolicy`.\n", markdown: true)
+end 'a Markdown document is converted in its Maxon blocks, sample surroundings and lone code spans'
+
+test 'prose, results and other blocks of a Markdown document are kept and listed'
+	let prose = "A service Log drains its queue; `@policy` and `@policy(T)` and `@policy Keep on the line above`.\n\n```maxoncstderr\n  @policy Keep         every message is handled\n```\n```bash\nservice Log drains\n```\n`service Log drains them`\n"
+	requireKept(prose, markdown: true)
+	requireLeft(prose, want: "1 `drains` or `discards` after a service, `@policy`; 4 `@policy`; 7 `drains` or `discards` after a service; 9 `drains` or `discards` after a service", markdown: true)
+end 'prose, results and other blocks of a Markdown document are kept and listed'
+
+let clausesUse = "rewrite-clauses"
+
+// clausesFile writes text as the file name below root, making its directory.
+function clausesFile(root FilePath, name String, text String) returns FilePath
+	let path = try FilePath.from(FilePath.joinedSpelling(root.path, name: name)) otherwise panic("{name} is not a path")
+	try Directory.createAll(try FilePath.from(project.parentDir(path.path)) otherwise panic("{name} has no directory")) otherwise panic("{name}: its directory cannot be made")
+	try File.writeText(path, content: text) otherwise panic("{path.path} cannot be written")
+	return path
+end 'clausesFile'
+
+test 'the command converts every kind of file that holds Maxon and no generated or other one'
+	var made = TestDirectory.make(clausesUse, of: "kinds")
+	let old = "service S drains\n"
+	let new = "service S has stopPolicy Drain\n"
+	var read = [clausesFile(made.root, name: "a.maxon", text: old), clausesFile(made.root, name: "b.maxtest", text: old), clausesFile(made.root, name: "main.maxon.fixture", text: old), clausesFile(made.root, name: "c.fix", text: old), clausesFile(made.root, name: "c.fixed", text: old), clausesFile(made.root, name: "fuzz/library.txt", text: old)]
+	let fenced = "`service S drains`\n"
+	var documents = [clausesFile(made.root, name: "d.md", text: fenced), clausesFile(made.root, name: "e.mdx", text: fenced), clausesFile(made.root, name: "f.md.fix", text: fenced), clausesFile(made.root, name: "f.md.fixed", text: fenced)]
+	let generated = "// Code generated by a test; DO NOT EDIT.\n{old}"
+	var kept = [clausesFile(made.root, name: "g_gen.maxon", text: generated), clausesFile(made.root, name: "notes.txt", text: old), clausesFile(made.root, name: "h.tsv", text: old)]
+	var paths = ast.StringList.create(0)
+	paths.push(made.root.path.clone())
+	if rewriteClauses(paths) != 0 then panic("rewrite: --clauses fails")
+	for file in read 'maxon'
+		requireLineIfText(file, want: new)
+	end 'maxon'
+	for file in documents 'documents'
+		requireLineIfText(file, want: "`service S has stopPolicy Drain`\n")
+	end 'documents'
+	requireLineIfText(kept.get(0), want: generated)
+	requireLineIfText(kept.get(1), want: old)
+	requireLineIfText(kept.get(2), want: old)
+	var named = ast.StringList.create(0)
+	named.push(kept.get(1).path.clone())
+	if rewriteClauses(named) != 0 then panic("rewrite: --clauses fails on a named file")
+	requireLineIfText(kept.get(1), want: new)
+	made.ended()
+end 'the command converts every kind of file that holds Maxon and no generated or other one'

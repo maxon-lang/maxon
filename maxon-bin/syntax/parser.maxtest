@@ -472,3 +472,84 @@ test 'a line that begins with requires continues a header, one tab deeper, and n
 	expectRefused("a clause no deeper than its header", text: "function f(a Count)\nrequires a < 9\n\n\treturn\nend 'f'\n", expectedMessage: "Expected 'end' but got 'requires'")
 	_ = parsedClean("function f(a Count)\n\t// why\n\trequires a < 9\n\n\t// and the body\n\treturn\nend 'f'\n\nfunction g(a Count)\n\trequires a < 9\nend 'g'\n")
 end 'a line that begins with requires continues a header, one tab deeper, and no other line'
+
+// clauseFields is what the tree of the module holds of each header's clause: a function's word and its operand, a service's
+// word and its stop policy, and each setting of a loop.
+function clauseFields(m ast.ParsedModule) returns String
+	var out = ""
+	for d in m.decls 'decls'
+		match d 'k'
+			typeDecl(td) then out = "{out}{serviceFields(m.tree, td: td)}"
+			funcDecl(f) then out = "{out}{functionFields(m.tree, f: f)}"
+			enumDecl(_) then continue 'decls'
+			unionDecl(_) then continue 'decls'
+			interfaceDecl(_) then continue 'decls'
+			extensionDecl(_) then continue 'decls'
+			constDecl(_) then continue 'decls'
+			aliasDecl(_) then continue 'decls'
+		end 'k'
+	end 'decls'
+	for at in 1 upto m.tree.records.count() 'records'
+		let id = ast.nodeOf(at)
+		if m.tree.kindOf(id) != ast.NodeKind.forStmt then continue 'records'
+		let settings = ast.forStmtSettingsRef(m.tree, id: id)
+		for i in 0 upto m.tree.listLen(settings) 'settings'
+			out = "{out}loop {ast.loopSettingName(m.tree, id: m.tree.listAt(settings, index: i) as ast.NodeID)}; "
+		end 'settings'
+	end 'records'
+	return out
+end 'clauseFields'
+
+function serviceFields(tree ast.Tree, td ast.TypeDecl) returns String
+	var declared = "-"
+	if td.clauseWord != "" then declared = td.libraryPolicy.clone() if td.policy == 0 else ast.typeRefName(tree, id: td.policy).clone()
+	var out = "{td.name}: {td.clauseWord} {declared}; "
+	for method in td.methods 'methods'
+		out = "{out}{functionFields(tree, f: method)}"
+	end 'methods'
+	return out
+end 'serviceFields'
+
+function functionFields(tree ast.Tree, f ast.FuncDecl) returns String
+	if f.clauseWord == "" then return ""
+	let operand = "self.{f.policyField}" if f.policyOfSelf else ast.typeRefName(tree, id: f.policy).clone()
+	return "{f.name}: {f.clauseWord} {operand}; "
+end 'functionFields'
+
+test 'the words after a service and the attribute lines fill the tree as clauses of has do'
+	let words = "service S drains\n\t@policy Latest\n\texport function f()\n\tend 'f'\n\n\t@policy self.p\n\texport function g()\n\tend 'g'\nend 'S'\n\nservice D discards\nend 'D'\n\nfunction h()\n\t@workers 2\n\tparallel i in 0 upto 3 'l'\n\t\th()\n\tend 'l'\nend 'h'\n"
+	let clauses = "service S has stopPolicy Drain\n\texport function f() has backlogPolicy Latest\n\tend 'f'\n\n\texport function g()\n\t\thas backlogPolicy self.p\n\n\tend 'g'\nend 'S'\n\nservice D\n\thas stopPolicy Discard\nend 'D'\n\nfunction h()\n\tparallel i in 0 upto 3\n\t\thas workers 2 'l'\n\n\t\th()\n\tend 'l'\nend 'h'\n"
+	let want = "S: stopPolicy Drain; f: backlogPolicy Latest; g: backlogPolicy self.p; D: stopPolicy Discard; loop workers; "
+	table.assertEqStr(clauseFields(parsedClean(words)), expected: want, label: "the words and the attributes")
+	table.assertEqStr(clauseFields(parsedClean(clauses)), expected: want, label: "the clauses")
+	table.assertEqStr(clauseFields(parsedClean("@limit T\nfunction f()\nend 'f'\n")), expected: "f: @limit T; ", label: "another word after an at")
+	table.assertEqStr(clauseFields(parsedClean("@backlogPolicy T\nfunction f()\nend 'f'\n")), expected: "f: @backlogPolicy T; ", label: "a clause's word after an at")
+	table.assertEqStr(clauseFields(parsedClean("function f() has policy T\nend 'f'\n")), expected: "f: policy T; ", label: "an attribute's word after has")
+end 'the words after a service and the attribute lines fill the tree as clauses of has do'
+
+test 'the words of the clauses of has are names everywhere else'
+	// The first line of each body is one tab below its header, where a clause would continue it.
+	let m = parsedClean("type T\n\tvar has as Count\n\tvar workers as Count\n\n\tfunction has(stopPolicy Count)\n\t\thas(stopPolicy)\n\tend 'has'\n\n\tfunction set()\n\t\thas = 1\n\tend 'set'\n\n\tfunction reach(backlogPolicy M)\n\t\thas.reach(backlogPolicy)\n\tend 'reach'\nend 'T'\n\nenum E\n\thas\n\tstopPolicy\n\tbacklogPolicy\n\tworkers\nend 'E'\n\nunion U\n\thas(n Count)\nend 'U'\n\nfunction f(map M, has Count) requires map.has(has)\n\tvar workers = has\n\tfor i in 0 upto workers 'l'\n\t\tworkers = i\n\tend 'l'\nend 'f'\n")
+	table.assertEqStr(clauseFields(m), expected: "T:  -; ", label: "no clause")
+	// A function's and a member's name may be a keyword, and the header of the clause is still the one around it.
+	table.assertEqStr(clauseFields(parsedClean("function for(a Count) has backlogPolicy T\nend 'for'\n")), expected: "for: backlogPolicy T; ", label: "a function named by a keyword")
+	table.assertEqStr(clauseFields(parsedClean(inMain("\tparallel i in 0 upto a.for has workers 2 'l'\n\t\tf()\n\tend 'l'"))), expected: "loop workers; ", label: "a member named by a keyword")
+end 'the words of the clauses of has are names everywhere else'
+
+test 'a clause of has stands in one place, once, on a declaration that takes it'
+	let late = "Expected the end of the line but got 'has'"
+	expectRefused("has after requires", text: "function f(a Count) requires a > 0 has backlogPolicy T\nend 'f'\n", expectedMessage: late)
+	expectRefused("has before returns", text: "function f() has backlogPolicy T returns Count\nend 'f'\n", expectedMessage: "Expected the end of the line but got 'returns'")
+	expectRefused("has before implements", text: "service S has stopPolicy Drain implements Ends\nend 'S'\n", expectedMessage: "Expected the end of the line but got 'implements'")
+	expectRefused("a second has", text: "function f() has backlogPolicy T has backlogPolicy T\nend 'f'\n", expectedMessage: late)
+	expectRefused("a second has below", text: "service S\n\thas stopPolicy Drain\n\thas stopPolicy Drain\n\nend 'S'\n", expectedMessage: late)
+	expectRefused("has on a type", text: "type T has stopPolicy Drain\nend 'T'\n", expectedMessage: late)
+	expectRefused("has on a requirement", text: "interface I\n\tfunction f() has backlogPolicy T\nend 'I'\n", expectedMessage: late)
+	expectRefused("has on a for", text: inMain("\tfor i in 0 upto 3 has workers 2 'l'\n\t\tf()\n\tend 'l'"), expectedMessage: "Expected a label but got 'has'")
+	expectRefused("has after a loop's label", text: inMain("\tparallel i in 0 upto 3 'l' has workers 2\n\t\tf()\n\tend 'l'"), expectedMessage: late)
+	expectRefused("a word after a service's name and has", text: "service S drains has stopPolicy Drain\nend 'S'\n", expectedMessage: late)
+	expectRefused("an attribute and has", text: "@policy T\nfunction f() has backlogPolicy T\nend 'f'\n", expectedMessage: late)
+	expectRefused("a loop setting and has", text: inMain("\t@workers 2\n\tparallel i in 0 upto 3 has workers 2 'l'\n\t\tf()\n\tend 'l'"), expectedMessage: "Expected a label but got 'has'")
+	expectRefused("a service with its clause below and no blank line", text: "service S\n\thas stopPolicy Drain\n\tvar x as Count\nend 'S'\n", expectedMessage: "Expected a blank line but got 'var'")
+	expectRefused("a clause no deeper than its header", text: "function f()\nhas backlogPolicy T\nend 'f'\n", expectedMessage: "Expected 'end' but got 'has'")
+end 'a clause of has stands in one place, once, on a declaration that takes it'

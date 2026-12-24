@@ -1,0 +1,46 @@
+// A header's clauses follow its interfaces and its `where`, so what `fix` adds to a header goes before them: the `Ends` of
+// a service's state, and the bound of a message's type parameter. A `type` that is spawned is made a service whose stop
+// policy follows its interfaces.
+interface Writes
+	function line(mutates self, consumes text String)
+end 'Writes'
+
+service Log implements Ends has stopPolicy Drain
+	var out as FileWriter
+
+	static function create(path FilePath) returns Self throws FileWriteError
+		return Self{out: try FileWriter.open(path)}
+	end 'create'
+
+	function finish(consumes self)
+		try self.out.close() otherwise ignore
+	end 'finish'
+end 'Log'
+
+service Bin uses T where T implements sendable has stopPolicy Discard
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function store(value T) where T implements Droppable has backlogPolicy Keep
+		print("handled\n")
+	end 'store' unrun 'dropped'
+		print("unrun\n")
+	end 'dropped'
+end 'Bin'
+
+service Meter implements Writes has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function line(mutates self, consumes text String)
+		print("{text}\n")
+	end 'line'
+end 'Meter'
+
+function main() returns ExitCode
+	let meter = spawn Meter.create()
+	meter.stop()
+	return 0
+end 'main'
