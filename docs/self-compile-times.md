@@ -1471,6 +1471,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 08:44:24 | c383cfe0 | An earlier landing of a task is a light one, and the last one gates the whole task | 421001 | 8517 | 8332 | 8134 | 19728996 | 1616.7 | 1707.8 | eric-pc x64-windows | C2 +11.3% since 3148dadd, Cached +33.6% since cf5def37, Lint +10.0% since f6d02133 | 5671 | 95049 | 0.9 | 0.4 | 0.1 | 19780 | — | 199702198386 (index 94.671597, f0024bc6) |
 | 2026-12-24 08:54:59 | e69657fd | `has` names the stop policy of a service, the backlog policy of a message and the workers of a loop | 422114 | 8710 | 8625 | 8159 | 19792100 | 1621.9 | 1710.1 | eric-pc x64-windows | C2 +11.4% since 3148dadd, Cached +33.2% since cf5def37, Lint +9.5% since f6d02133 | 5666 | 95064 | 0.7 | 1.6 | 0.9 | 19738 | — | 200124836868 (index 94.665033, per 1000 lines) |
 | 2026-12-24 08:56:26 | cdb49e8f | A cached build reads and digests a checked state once, however old the cache is | 422123 | 8646 | 8352 | 8215 | 19792868 | 1620.9 | 1711.3 | eric-pc x64-windows | C2 +12.1% since 3148dadd, Cached +33.9% since cf5def37, Lint +9.7% since f6d02133 | 5697 | 95064 | 2.3 | 4.0 | 0.3 | 19773 | — | 200129138880 (index 94.675328, e69657fd) |
+| 2026-12-24 08:59:17 | cd93a6d4 | CI's own scripts are the Maxon program tools/ci | 422123 | 8486 | 8353 | 8274 | 19792868 | 1634.3 | 1728.3 | eric-pc x64-windows | C2 +12.9% since 3148dadd, Cached +33.8% since cf5def37, Lint +10.6% since f6d02133 | 5691 | 95073 | 0.3 | 1.6 | 0.9 | 19924 | — | 200146747563 (index 94.695382, cdb49e8f) |
 
 ## Accepted rises
 
@@ -2101,6 +2102,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 08:44:24 | c383cfe0 | eric-pc x64-windows | 6 | 78298659 | 11102.2 | 13343 | 1089.6 | 1.999 | 2.24 | 1.83 | — | 54589255 | 2.000 |
 | 2026-12-24 08:54:59 | e69657fd | eric-pc x64-windows | 6 | 78339923 | 11103.8 | 13640 | 1095.9 | 1.999 | 2.28 | 1.86 | — | 54627687 | 2.000 |
 | 2026-12-24 08:56:26 | cdb49e8f | eric-pc x64-windows | 6 | 78339923 | 11103.8 | 13500 | 1091.4 | 1.999 | 2.04 | 1.82 | — | 54627687 | 2.000 |
+| 2026-12-24 08:59:17 | cd93a6d4 | eric-pc x64-windows | 6 | 78339922 | 11103.9 | 13406 | 1088.4 | 1.999 | 2.20 | 1.83 | — | 54627687 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
