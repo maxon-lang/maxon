@@ -299,4 +299,26 @@ P4 is one commit on main: the area stack alone costs time for nothing, and the e
 
 ## 9. Amendments
 
-None.
+**2026-12-24, after an adversarial review of the rule in 3.1 to 3.5, before any code of P4.** The approach stands. The rule trusted the functions that stay and the system's calls, and nothing checked them. Where this section and an earlier one differ, this section holds.
+
+The address rule:
+1. **The check also runs in every function that stays**, with its parameters tainted from the start. It may not store one outside a spill slot, into another frame object neither, nor pass it on but to a function that stays or a system call. A parameter that is no address is declared so on the function's row.
+2. **The result of a stays, system or host call that was given a tainted word is tainted**, unless the callee's row says that its result is no address. A host or system call that may keep an address it is given, or write it back, says so on its row; one without a row counts as keeping it, which puts the object in an area.
+3. **The home of a slot, frame or area, is decided once for the whole slot, before selection.** One function gives the base for every access: loads, stores, addresses, zeroing, wiping, drops and the bytes of an inline String. The check also refuses a frame access that falls into an object that lies in an area.
+4. **A function that stays calls nothing through a register** unless its row names the possible targets, each of which stays; the link adds the deepest. It calls no import but through `onWorkerStack`.
+5. **"Stays" and "switches" are two marks.** A function that stays has no way to `parkGreen`. The chain under `rt.asyncPreempt` and `rt.returnPreempt` that leaves for the scheduler is marked `switches`. A word in the green record, set by those two routines, says that a stopped frame is on the stack, and shrinking asks that word as well as the reason for the park.
+6. **Each compiled unit records which callees it took to stay.** The link refuses a unit where the final body of one, after the link's replacements, is not proven to stay. The set of functions without a check under the 128-byte rule is never used as the set that stays.
+7. The store of sp and the frame pointer into the thread's system record is the one named exception of the check, for that sequence alone.
+
+The runtime:
+
+8. **`onWorkerStack`** switches only from a green stack, and is a plain call on the worker's. It saves the green sp and frame pointer where the walks and the dump look, and `rt.moreStack` rewrites those two after the copy.
+9. **Room on Windows** below the limit is 4,096 bytes for the system's dispatch frame and the 928 bytes, so 3,168 of the first 8 KiB are for frames. A CONTEXT alone is 1,232 bytes. A host whose frame is larger than 4,096 has the headroom of Q7 under the mapping, and the named fatal.
+10. **A stack's top and its size class are one word**, read once, since the low end no longer follows from the top.
+11. **Every release of a stack**, by growth and by shrinking, into a cache as well as to the system, goes by the look at the freeze that `unmapStack` makes today.
+12. **Shrinking runs on the worker's stack inside `parkGreen`, before the switch**, not in `leaveGreen`, where nothing may lock or call the system.
+13. **An entry that wipes keys** has a check that asks for the whole depth it wipes, so nothing under it moves the stack. `stackFloor` answers by the running stack, the worker's included. What a caller of such an entry leaves in its own frames is not wiped, today or after.
+
+Added acceptance: units that return, offset, store and cross-store a frame address in a function that stays (refused); short Strings, frame boxes and owning slots used in place and also passed on, with areas filled at each take and give; a stays function with a call through a loaded word, with an import, and with a way to `parkGreen` (refused by the link); on Windows, special user APCs queued at threads that stand at their limit, with a red zone under each stack; dumps at random times under forced growth and shrinking, with freed stacks protected; a panic, a dump and a nested host call inside each function run by `onWorkerStack`. The first, second, fourth and fifth are shapes of the fuzz lanes.
+
+Attacks that failed, not to be repeated: late addresses made by spilling, SSA destruction or address modes; zeroing by `rep stosq`; arguments on the stack; `async` lends that outlive the frame; `parallel` helpers after the caller has left; a changed return; a stop inside `rt.moreStack` or between the two steps of a take; overlapped records kept by the kernel. The language's own constructs gave no hole. Not read in that review: every routine body, the macOS libraries, and most of the 366 raw address sites of `runtime/`.
