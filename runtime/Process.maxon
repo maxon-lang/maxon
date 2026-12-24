@@ -3174,28 +3174,38 @@ end 'endHold'
 		// endedUncollected is whether the process of an id has ended and waits for its tracer: every thread of it is a zombie or dead. A
 		// traced thread stays one until its tracer waits for it, and until only the leader is left the pidfd does not turn readable. The
 		// tracer may be this process with nothing waiting, as a debugger's is at a stop, and an end takes none of its reports, which are
-		// for the tracer's own waits. The listing is counted against the leader's threads, since it can stop short where a thread leaves
-		// as it is read. Go has no counterpart: it ends no process tree.
+		// for the tracer's own waits. A listing can stop short where a thread leaves as it is read, and a listed thread can start another
+		// and then end before its stat is read. So the count of the threads is read between two reads of the listed ones: those that are
+		// zombies before it and after it are zombies at it, and where they are as many as it counts, no thread is left to run. Go has no
+		// counterpart: it ends no process tree.
 		function endedUncollected(pid Count) returns bool
 			let scratch = allocUncounted(statScratchBytes)
 			let numbers = fieldAt(scratch, offset: detailsStatBytes)
-			let leader = statRead(pid, scratch: scratch)
 			var ended = false
-			if statHas(leader, wanted: statBitState or statBitThreads) and endedState(statState(numbers, read: leader)) 'leaderEnded'
-				let counted = __Raw.loadWord(numbers, offset: statThreadsOffset)
+			if endedState(statState(numbers, read: statRead(pid, scratch: scratch))) 'leaderEnded'
 				let tids = taskIdsOf(pid)
 				if tids != noBox 'listed'
-					ended = idsCount(tids) >= counted
-					for i in 0 upto idsCount(tids) 'threads'
-						let read = threadStatRead(pid, tid: __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0), scratch: scratch)
-						if not endedState(statState(numbers, read: read)) then ended = false
-					end 'threads'
+					if threadsEnded(pid, tids: tids, scratch: scratch) 'counted'
+						let leader = statRead(pid, scratch: scratch)
+						let whole = statHas(leader, wanted: statBitThreads) and __Raw.loadWord(numbers, offset: statThreadsOffset) == idsCount(tids)
+						ended = whole and threadsEnded(pid, tids: tids, scratch: scratch)
+					end 'counted'
 					freeUncounted(tids)
 				end 'listed'
 			end 'leaderEnded'
 			freeUncounted(scratch)
 			return ended
 		end 'endedUncollected'
+
+		// threadsEnded is whether the stat of each thread of a list of a process's reads a zombie or dead: one that cannot be read does not.
+		function threadsEnded(pid Count, tids Count, scratch Count) returns bool
+			let numbers = fieldAt(scratch, offset: detailsStatBytes)
+			for i in 0 upto idsCount(tids) 'threads'
+				let read = threadStatRead(pid, tid: __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0), scratch: scratch)
+				if not endedState(statState(numbers, read: read)) then return false
+			end 'threads'
+			return true
+		end 'threadsEnded'
 
 		// tracedProcess is whether a tracer holds the leader of the process of an id, by its status's TracerPid; a status that cannot be
 		// read says of none.
