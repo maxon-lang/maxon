@@ -7750,8 +7750,8 @@ distance from the table's start to the entry's block, a 32-bit field of `FixupKi
 until the block's label is bound, so it is as position independent as the code (a function is moved whole), with no
 relocation. A table of an `Indexed` switch has an entry for each case, so it repeats the arms' blocks. The frame below the frame pointer holds
 first the `fixedSlots` that selection gives the IR's slots and frame boxes, and then the spill slots allocation adds (a word for a general register's value, and for an xmm register's two words, 16-aligned on arm64, which hold a vector whole). Each
-block has a loop depth and a likelihood (`cold` for a failing check, and for the call of the read door of `--sanitize`) for the passes that
-will read them. A virtual register's class
+block has a loop depth and a likelihood (`cold` for a failing check, and for the call of the read door of `--sanitize`; `seldom` for
+the slow arm of a push written in place, which runs only where the buffer is full) for the passes that will read them. A virtual register's class
 (`RegClass`: `gpr` or `xmm`) is in `classes`, from `firstVirtual` (64) on;
 an operand below that is a physical register by its number in the register file, which is how selection fixes a value to a
 register: it copies the value into, say, rcx before a shift by `cl`, and the allocator sees the fixed register at the copy.
@@ -7825,13 +7825,13 @@ a call. A leaf with no slots, no spill and no call that names neither `rbp` nor 
 those registers and its epilogue pops them. `encodeMachineFunction` writes an allocated function into a code unit, laid out
 by a `BlockLayout` (`branches.maxon`): a block that only jumps on is left out and every branch to it goes where its chain of
 jumps ends; the blocks that leave the path the code goes on along (exits) come after the others, and the cold blocks (those of
-IR blocks that end in a trap, a failing check's, and of those that call the read door of `--sanitize`: `isColdBlock`) after them, so the
-code that goes on runs straight on past a branch that is not taken. An exit is a block that ends in a return or a trap with no branch in it (an early `return`, a `throw`, a panic that is
+IR blocks that end in a trap, a failing check's, and of those that call the read door of `--sanitize`: `isColdBlock`) after them, and with
+them the seldom blocks, so the code that goes on runs straight on past a branch that is not taken. An exit is a block that ends in a return or a trap with no branch in it (an early `return`, a `throw`, a panic that is
 not cold, the error return after a call), or that jumps only to such a block that no other branch goes to (a `throw` sets the
 error and jumps to the return), which one side of a two-way branch alone goes to, when the other side goes on (has a branch in
 it) or is longer; where both sides are such blocks of one length, or the branch is the one that closes a loop (the code after
 the loop is that loop's exit, which a loop's body goes on along), the function's order stays, since nothing says which side is
-likelier, and the other side of a branch to a cold block, a check, is never one (`BlockLayout.findExits`). Exits and cold blocks follow every block of every loop, so none lands inside the span that
+likelier, and the other side of a branch to a cold block, a check, or to a seldom one is never one (`BlockLayout.findExits`). Exits, cold and seldom blocks follow every block of every loop, so none lands inside the span that
 the loop's alignment measures, and a loop's body is shorter by each early return in it. A jump to the block laid out next is
 left out, and a conditional branch to it over a jump becomes one branch the other way, so the branch to an exit is the one
 that is taken to leave. Where the flags are dead after it, a constant 0 is the 32-bit `xor` of the register with itself, and a copy
@@ -7871,7 +7871,9 @@ into an x64 Linux executable and not run.
   natural loops come from `maxon-bin/ir/graph.maxon`, the graph algorithms that
   `ir.Flow` uses too. A block is cold when it is marked so (a failing check, or a check of a read at its door) or a cold block dominates it;
   an ordinary `if` arm is not, however rarely it runs, since nothing says so. A cold block comes back when it goes on to code that is not
-  cold, through cold blocks alone, as the block of a check of a read does and a failing check does not.
+  cold, through cold blocks alone, as the block of a check of a read does and a failing check does not. A seldom block, the
+  slow arm of a push, is no cold one: spilling treats it as any other, so E5001 refuses a loop with a push as it does one
+  with any call.
 - **Block parameters in memory** (`paramsToMemory`): a block with more parameters of a class than the class has registers
   could neither start with them in registers nor have an edge into it read all its arguments at its jump. The parameters
   past the registers, those whose uses weigh least by loop depth, are taken off it, each with a frame slot of its own:
@@ -8005,10 +8007,13 @@ register and takes the function out of SSA form; `Allocator.allocate` runs both 
   parameters, then each instruction's definitions; a definition may take the register of a value that dies at it. Since the
   definitions dominate their uses, the values live where one is defined are coloured already, and the sweep needs no more
   registers than the most live at a point.
-- **The choice** (`choose`), strongest first: the fixed register the value is copied to or from; the register of a value it
-  is copied to or from (an edge's argument and its parameter, a two-address operand, a copy), so the copy disappears; that
-  partner's fixed register; then the lowest free caller-saved register that values defined in its life do not want as their
-  fixed register, and only then a callee-saved one, which a value live across a call is confined to anyway.
+- **The choice** (`choose`): the fixed register the value is copied to or from, or the register of a value it is copied to or
+  from (an edge's argument and its parameter, a two-address operand, a copy), so the copy disappears: of the two, the one
+  whose copy runs more (`blockWeight`: a cold or seldom block least, then by loop depth), and the fixed one where they run
+  alike, so a loop's variable that is passed to a call after the loop is not moved in it. Then a partner's fixed register,
+  the value's own where the code runs less, and the lowest free caller-saved register that values defined in its life do not
+  want as their fixed register, each of them among the registers that the partners with none yet may be in too
+  (`partnersToo`); and only then a callee-saved one, which a value live across a call is confined to anyway.
 - **Two-address forms** (`colourReuse`): the definition takes the reused operand's register when that operand dies there; for
   a commutative form, the other use's when that one dies (the uses are swapped); otherwise another register, never one the
   instruction reads but the dying reused operand's, and a copy of the operand before it, which pressure has counted beside

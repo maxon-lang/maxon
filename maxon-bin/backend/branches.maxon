@@ -1,12 +1,12 @@
 // The layout of an allocated function's blocks for the encoder, and what it reads of the code around each instruction.
 // A block that only jumps on is left out, and every branch to it goes where its jump goes; the blocks that leave the path
 // the code goes on along (an exit: it ends in a return or a trap, and is one side of a two-way branch whose other side goes
-// on) are laid out after the others, and the cold blocks (a failing check's) after those, so the path that goes on runs
-// straight on past a branch that is not taken; and the encoder leaves out a jump to the block laid out next, and turns a
-// conditional branch to it over a jump the other way into one branch.
+// on) are laid out after the others, and the cold and seldom blocks (a failing check's, a full push's) after those, so
+// the path that goes on runs straight on past a branch that is not taken; and the encoder leaves out a jump to the block
+// laid out next, and turns a conditional branch to it over a jump the other way into one branch.
 
 // Placement is where in the layout a block goes: usual blocks in the order of the function, then the exits, then the cold
-// blocks.
+// and seldom blocks.
 enum Placement
 	usual
 	exit
@@ -298,7 +298,7 @@ type BlockLayout
 		findPositions(position, listed: order, blocks: blocks)
 		for pos in 0 upto order.count() 'blocks'
 			let b = order.get(pos) as Count
-			if fn.blockAt(b).likelihood == Likelihood.cold then continue 'blocks'
+			if runsSeldom(fn.blockAt(b).likelihood) then continue 'blocks'
 			for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instrs'
 				if fn.instrAt(k).kind == MKind.target and fn.instrAt(k).ref == MRef.edge 'branch'
 					let target = (try resolved.get(fn.edgeAt(refIndex(fn.instrAt(k))).target as Count) otherwise panic("resolved: index out of range")) as Count
@@ -446,13 +446,13 @@ type BlockLayout
 		return try forwards.get(b) otherwise panic("backend: a block past the function's")
 	end 'skipsBlock'
 
-	// isExit is whether block b, whose branches findExits has counted, is an exit. A cold block is laid out last as it is, and
-	// a branch to one is a check, where the code that goes on is the other side.
+	// isExit is whether block b, whose branches findExits has counted, is an exit. A cold or seldom block is laid out last as
+	// it is, and the code that goes on past a branch to one is the other side.
 	function isExit(fn MirFunction, b Count) returns bool
 		let side = try sideOf.get(b) otherwise panic("backend: a block past the function's")
 		let entered = try edgesIn.get(b) otherwise panic("backend: a block past the function's")
 		if entered != 1 or side == notPlaced then return false
-		if fn.blockLikelihood(b) == Likelihood.cold or fn.blockLikelihood(side) == Likelihood.cold then return false
+		if runsSeldom(fn.blockLikelihood(b)) or runsSeldom(fn.blockLikelihood(side)) then return false
 		let leaving = try leaves.get(b) otherwise panic("backend: a block past the function's")
 		let sideLeaves = try leaves.get(side) otherwise panic("backend: a block past the function's")
 		let own = try length.get(b) otherwise panic("backend: a block past the function's")
@@ -527,7 +527,7 @@ type BlockLayout
 
 	// placementOf is where block b goes in the layout.
 	function placementOf(fn MirFunction, b Count) returns Placement
-		if fn.blockLikelihood(b) == Likelihood.cold then return Placement.cold
+		if runsSeldom(fn.blockLikelihood(b)) then return Placement.cold
 		let leaving = try exits.get(b) otherwise panic("backend: a block past the function's")
 		if leaving then return Placement.exit
 		return Placement.usual

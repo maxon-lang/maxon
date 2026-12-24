@@ -1790,6 +1790,10 @@ function emitInPlace(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, entry
 	let done = sel.mir.addBlock()
 	let box = argAt(fn, start: start, index: 0)
 	let index = argAt(fn, start: start, index: 1)
+	// A push has no room only where its buffer is full, which grows by a factor, so it seldom does; an insert below the end is
+	// no such one.
+	let pushes = entry == InPlaceEntry.appendWord or (growsInPlace(entry) and sel.knownLength(fn, box: fn.argAt(start), index: fn.argAt(table.successor(start))))
+	if pushes then sel.mir.blockAt(slow as Count).likelihood = Likelihood.seldom
 	match entry 'entry'
 		arrayElem then emitElementAt(sel, box: box, index: index, slow: slow, done: done, keeps: keeps, shift: wordElementShift)
 		stringsElem then emitElementAt(sel, box: box, index: index, slow: slow, done: done, keeps: keeps, shift: stringElementShift)
@@ -1819,6 +1823,23 @@ function emitInPlace(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, entry
 		sel.mir.writeBlock(done)
 	end 'none'
 end 'emitInPlace'
+
+// growsInPlace is whether an entry written in place adds an element, which only an array that has room holds.
+function growsInPlace(entry InPlaceEntry) returns bool
+	return match entry 'entry'
+		stringsOpen or
+		recordsOpen or
+		arrayInsert or
+		bytesInsert or
+		appendWord gives true
+		arrayElem or
+		stringsElem or
+		recordsElem or
+		bytesGet or
+		bytesSet or
+		stringByteAt gives false
+	end 'entry'
+end 'growsInPlace'
 
 // emitElementAt is the address of an element of 1 shl shift bytes at an index below an array's length.
 function emitElementAt(mutates sel Selector, box MReg, index MReg, slow MBlockID, done MBlockID, keeps bool, shift Count)
