@@ -1453,6 +1453,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 06:55:05 | c81e9fe1 | Each support file of the corpus names what it needs, and a landing lints those it changes | 418059 | 8363 | 8110 | 8027 | 19619300 | 1607.4 | 1694.9 | eric-pc x64-windows | C2 +10.5% since 3148dadd, Cached +33.3% since cf5def37, Lint +8.0% since f6d02133 | 5622 | 94870 | 1.7 | 1.5 | 1.2 | 19300 | — | 198046161859 (index 94.052124, 3522a690) |
 | 2026-12-24 07:02:27 | 2133a060 | maxon profile lists the stacks whose every call is of the runtime | 418118 | 8365 | 8150 | 8110 | 19624356 | 1609.2 | 1696.8 | eric-pc x64-windows | C2 +11.6% since 3148dadd, Cached +33.2% since cf5def37, Lint +12.4% since f6d02133 | 5619 | 94870 | 5.4 | 1.8 | 0.7 | 20092 | — | 198020912352 (index 94.021333, c81e9fe1) |
 | 2026-12-24 07:04:33 | 1aa5c17c | The test of a SIGINT at a task's end looks for the program that `run` built, not for a report | 418118 | 8499 | 8231 | 8053 | 19624356 | 1609.0 | 1697.1 | eric-pc x64-windows | C2 +10.8% since 3148dadd, Cached +33.7% since cf5def37, Lint +9.4% since f6d02133 | 5640 | 94870 | 2.0 | 2.0 | 1.2 | 19552 | — | 198029309427 (index 94.039195, 2133a060) |
+| 2026-12-24 07:09:14 | 24468903 | The scheduler's model reports every plain access of runtime memory that races | 419880 | 8415 | 8230 | 8106 | 19666980 | 1624.0 | 1719.0 | eric-pc x64-windows | C2 +11.2% since 3148dadd, Cached +32.2% since cf5def37, Lint +7.3% since f6d02133 | 5598 | 94871 | 0.8 | 2.6 | 0.6 | 19245 | — | 198506388301 (index 94.066568, 1aa5c17c) |
 
 ## Accepted rises
 
@@ -2065,6 +2066,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 06:55:05 | c81e9fe1 | eric-pc x64-windows | 6 | 77975324 | 11083.4 | 13203 | 1090.9 | 1.999 | 2.16 | 1.83 | — | 54354456 | 2.000 |
 | 2026-12-24 07:02:27 | 2133a060 | eric-pc x64-windows | 6 | 77975328 | 11083.4 | 13734 | 1095.3 | 1.999 | 2.08 | 1.84 | — | 54354456 | 2.000 |
 | 2026-12-24 07:04:33 | 1aa5c17c | eric-pc x64-windows | 6 | 77975328 | 11083.4 | 13484 | 1091.3 | 1.999 | 1.97 | 1.81 | — | 54354456 | 2.000 |
+| 2026-12-24 07:09:14 | 24468903 | eric-pc x64-windows | 6 | 77975363 | 11083.4 | 13187 | 1088.7 | 1.999 | 2.15 | 1.82 | — | 54354476 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
