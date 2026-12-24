@@ -172,7 +172,8 @@ function pageAlloc(pages Count, count Count, zeroFrom Count, zeroTo Count) retur
 end 'pageAlloc'
 
 // pageFree gives a run of count pages back to the page heap, free for the next run at once, and in a process without the
-// monitor runs a release pass when its frees have made one due.
+// monitor runs a release pass when its frees have made one due, unless the thread is in an explicit scavenge
+// (scavengingNow).
 function pageFree(pages Count, run Count, count Count)
 	sanitizeRunFreed(pages, run: run, count: count)
 	lock(pages, offset: pagesLockOffset)
@@ -188,7 +189,9 @@ function pageFree(pages Count, run Count, count Count)
 	end 'lower'
 	if __Raw.loadWord(pages, offset: pagesMonitoredOffset) == unset 'unmonitored'
 		let freed = addWord(pages, offset: pagesFreedOffset, change: count)
-		if freed >= scavengeFreedPages then releasePass(pages, goal: retainGoal(pages), timedAt: passUntimed)
+		if freed >= scavengeFreedPages and not scavengingNow() 'due'
+			releasePass(pages, goal: retainGoal(pages), timedAt: passUntimed)
+		end 'due'
 	end 'unmonitored'
 	unlock(pages, offset: pagesLockOffset)
 end 'pageFree'
@@ -385,8 +388,21 @@ function takeRun(pages Count, arena Count, first Count, count Count)
 	if first == __Raw.loadWord(arena, offset: arenaHintOffset) 'past'
 		__Raw.storeWord(arena, offset: arenaHintOffset, value: __Raw.wrappingAdd(first, right: count))
 	end 'past'
-	if released != 0 then releaseForGrowth(pages, grew: released)
+	if released != 0 and not scavengingNow() then releaseForGrowth(pages, grew: released)
 end 'takeRun'
+
+// scavengingNow is whether the running thread is in an explicit scavenge (heapScavenge), none of whose own takes and frees
+// of pages decides a release: the pass that ends the call decides alone, so its answer counts all the call gives back, and
+// no page that the call freed is given back by it. Go's debug.FreeOSMemory releases by the one scavenge of scavengeAll
+// (mheap.go), which marks its M for the duration. Go's flush causes no scavenge of the heap's growth, its lists growing
+// by persistentalloc outside the page heap (mspanset.go); the central record's stacks are runs of the page heap, so a
+// flush takes pages here and its takes are held off too. A thread with no context, which the system started, scavenges
+// nothing.
+function scavengingNow() returns bool
+	let context = __Raw.threadContext()
+	if context == 0 then return false
+	return __Raw.loadWord(context, offset: contextScavengingOffset) != unset
+end 'scavengingNow'
 
 // useReleased is the system's part of a run that takes the released pages from low up to high: Go's mheap.grow, which maps
 // the arena from what it has mapped (sysMap) as the heap grows, then allocSpan's sysUsed of the pages the scavenger gave back.

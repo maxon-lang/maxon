@@ -1,0 +1,36 @@
+// A program without the scheduler has no monitor, so a count of the pages it frees decides its page heap's release passes,
+// and HeapStats.scavenge() frees pages itself: the runs its thread's heap keeps. A freed run of 8,000,000 bytes is 977 pages
+// and a kept run of 500,000 bytes 62: the program's free leaves the count under 1024, and the call's own free of the kept
+// run takes it past. No pass runs then, the one that ends the call deciding alone: a pass inside the call would age both
+// runs and the closing pass would give them back, though neither was free at a pass before the call.
+// expect-scheduler: none
+// native-only: heapCounts
+//> first 0
+
+typealias ByteArray = Array with Byte
+
+let longBytes = 8000000 as Count
+
+let keptBytes = 500000 as Count
+
+function block(bytes Count) returns ByteArray
+	var made = ByteArray.create(0)
+	made.reserve(bytes)
+	made.push(1)
+	return made
+end 'block'
+
+function churn() returns Count
+	let long = block(longBytes)
+	let short = block(keptBytes)
+	if long.count() != 1 then return 0
+	return short.count()
+end 'churn'
+
+function main() returns ExitCode
+	if churn() != 1 then return 1
+	let first = HeapStats.scavenge()
+	print("first {first}\n")
+	if first != 0 then return 2
+	return 0
+end 'main'

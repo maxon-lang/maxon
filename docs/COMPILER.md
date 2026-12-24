@@ -5909,14 +5909,14 @@ nothing.
   idle one gives them back within two seconds, so an idle service holds no more than it did.
 - **Counting allocations.** The runtime knows the heap boxes that are allocated and not freed in every executable, so the
   runtime is the same code whatever the build: each heap counts the slots it carves and the large boxes it holds, less those
-  it frees, and the live boxes are the sum over the threads' heaps less the slots on their stacks and lists
+  it frees, and the live boxes are the sum over the threads' heaps less the slots on their stacks
   (`runtime::liveBoxes`), so a box of a class costs no count; `checkLeaks` sums them once `main` has returned with nothing it
   started left live (else the executable says how many behaviours and green threads `main` left and exits with 99, as a leak
   does: `mainRunCounted`).
   `--count-allocations` changes the entry stub, which then passes `main`'s exit code to the runtime's `checkLeaks`, and the drop
   and the copy of a String, which check its ASCII bit (see "The ASCII bit"): when
   the count is not 0 the executable writes `leaked allocations: N` to standard error, then a line for each heap with the
-  figures its count is made of (`out`, `stacked`, `remote`, `batched`, `live`) and a line of the threads the count waited for
+  figures its count is made of (`out`, `stacked`, `live`) and a line of the threads the count waited for
   (`others`, `parked`) and the sum read as signed, and exits with 99, in place of `main`'s own exit code. `maxon corpus` and the program generator always use it, so every native run of the corpus ends with no box
   live, a literal not being one. A panic and a trap exit at once and skip the check, because they end the program with values
   still held; a run test that traps still shows no double free or crash, but not that it freed everything.
@@ -7936,8 +7936,9 @@ waiters it is among and its park note, Go's m.park), its idle flag, the pair of 
 preemption, what stops the thread (a handle on Windows, the thread id on Linux), the code `rt.asyncPreempt` and the
 preemption signal call, the processor it is handed, the idle list's link, and the code a thread the runtime starts runs
 (`contextStartCodeOffset`, which `workerMain` calls with the context in place of the scheduler when it is set), and its
-system record (`contextSystemRecordOffset`, which an import's call and a `callhost` write).
-`contextBytes` is 30 words, which the entry reserves for the main thread, so the stub of the compiler that built a
+system record (`contextSystemRecordOffset`, which an import's call and a `callhost` write), and whether it runs an
+explicit scavenge (`contextScavengingOffset`, set by `heapScavenge`, during which its takes and frees of pages decide no release).
+`contextBytes` is 32 words, which the entry reserves for the main thread, so the stub of the compiler that built a
 program fixes it and the offsets the stub reads. The entry stub of either system has three routines for them, each a section that the
 link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon`):
 

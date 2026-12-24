@@ -657,12 +657,17 @@ end 'heapProcessBytes'
 
 // heapScavenge gives the running thread's freed slots to the central record and its kept large runs back to the page heap,
 // then gives back to the system every committed free page that was free at the pass before as well, and answers the bytes
-// given back: a second call after a burst gives back what the first left as recent.
+// given back: a second call after a burst gives back what the first left as recent. The thread is marked for the whole call
+// (scavengingNow), from before its heap is made, which takes pages too.
 function heapScavenge() returns Count
-	let heap = heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset))
+	let context = __Raw.threadContext()
+	__Raw.storeWord(context, offset: contextScavengingOffset, value: set)
+	let heap = heapMade(__Raw.loadWord(context, offset: contextHeapOffset))
 	flushStacks(heap)
 	releaseKept(heap)
-	return scavengeNow(heapPages(heap))
+	let given = scavengeNow(heapPages(heap))
+	__Raw.storeWord(context, offset: contextScavengingOffset, value: unset)
+	return given
 end 'heapScavenge'
 
 // newHeapRecord makes the running thread's heap.

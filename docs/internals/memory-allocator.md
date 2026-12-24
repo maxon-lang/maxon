@@ -63,6 +63,12 @@ until free committed pages drop to `1/retainDivisor` (10% of in-use pages). Scav
 scheduler monitor every `scavengePeriodNanos` (1 second), or every `scavengeFreedPages` (1024) freed pages
 when no monitor runs, plus `releaseForGrowth` on commit.
 
+While a thread runs `HeapStats.scavenge()`, none of the pages it takes or frees decides a release: the flush of
+its stacks may commit released pages and giving back its kept runs may reach the count of freed pages, and
+neither runs a release there. The pass that ends the call decides alone, so the answer counts all the call gives
+back, and no page that the call freed is given back by it (`contextScavengingOffset`; Go's `scavengeAll` marks
+its M for the duration). Other threads that grow the heap meanwhile release for growth as ever.
+
 OS page release returns zeroed pages on all three hosts: Windows `VirtualFree(MEM_DECOMMIT)`
 (`runtime/pages.maxon`), Linux `MADV_DONTNEED` (`runtime/linux.maxon`), and macOS `mmap` over the run
 (`runtime/macos.maxon`).
