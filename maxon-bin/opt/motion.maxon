@@ -289,12 +289,13 @@ function keyed(m Motion) returns bool
 	return m == Motion.pure or m == Motion.divides or m == Motion.check or m == Motion.read
 end 'keyed'
 
-// foldsIntoAccess is whether instruction k of f is an address that instruction selection folds into the memory operand of
-// the access that reads it: an element's address, or a sum of a register and a constant that only the access right after
-// it, counters aside, reads, which the access takes as its displacement. Made again at each access it costs nothing, and merged or moved it
-// holds a register across what runs between. It follows isel.maxon's Selector.fuses, which decides the fold: a change to
-// either changes both. flow describes f, and reads is how many times f reads each register.
-function foldsIntoAccess(f ir.IrFunction, flow ir.Flow, reads Array with Count, k Count) returns bool
+// foldsIntoAccess is whether instruction k of f is an address that instruction selection for arch folds into the memory
+// operand of the access that reads it: an element's address, or a sum of a register and a constant that only the access right
+// after it, counters aside, reads, which the access takes as its displacement (holdsOffsetOf). Made again at each access it
+// costs nothing, and merged or moved it holds a register across what runs between. It follows isel.maxon's Selector.fuses
+// and the rules of arch, which decide the fold: a change to any changes this. flow describes f, and reads is how many times f
+// reads each register.
+function foldsIntoAccess(f ir.IrFunction, flow ir.Flow, reads Array with Count, k Count, arch ast.TargetArch) returns bool
 	let x = f.instrAt(k)
 	if x.op == ir.Opcode.opElemAddrAt then return true
 	if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binAdd or ir.binHasFail(x) then return false
@@ -309,15 +310,34 @@ function foldsIntoAccess(f ir.IrFunction, flow ir.Flow, reads Array with Count, 
 		next = table.successor(next)
 	end 'counters'
 	if next >= segEnd then return false
-	let access = f.instrAt(next)
-	if access.op == ir.Opcode.opVecLoad then return ir.vecLoadAddr(access) == x.dst
-	if access.op == ir.Opcode.opVecStore then return ir.vecStoreAddr(access) == x.dst
-	if access.op == ir.Opcode.opLoadAt then return ir.loadAtAddr(access) == x.dst
-	if access.op == ir.Opcode.opStoreAt then return ir.storeAtAddr(access) == x.dst
-	if access.op == ir.Opcode.opLoadRaw then return ir.loadRawAddr(access) == x.dst
-	if access.op == ir.Opcode.opStoreRaw then return ir.storeRawAddr(access) == x.dst
-	return false
+	return holdsOffsetOf(f, access: f.instrAt(next), address: x.dst, arch: arch)
 end 'foldsIntoAccess'
+
+// holdsOffsetOf is whether access reads or writes memory at the register address by an instruction that holds a constant of
+// the address as its displacement on arch. Every x64 instruction with a memory operand does, the ordered moves and the locked
+// ones among them. arm64's ldar, stlr and atomics take a bare register, so there the address of an ordered or atomic access
+// is a value like any other, worth keeping for the next one. Wasm's selection folds no address and is answered as arm64 is.
+function holdsOffsetOf(f ir.IrFunction, access ir.Instr, address ir.Reg, arch ast.TargetArch) returns bool
+	let op = access.op
+	if op == ir.Opcode.opVecLoad then return ir.vecLoadAddr(access) == address
+	if op == ir.Opcode.opVecStore then return ir.vecStoreAddr(access) == address
+	if op == ir.Opcode.opLoadAt then return ir.loadAtAddr(access) == address
+	if op == ir.Opcode.opStoreAt then return ir.storeAtAddr(access) == address
+	if op == ir.Opcode.opLoadRaw then return ir.loadRawAddr(access) == address
+	if op == ir.Opcode.opStoreRaw then return ir.storeRawAddr(access) == address
+	let orderedToo = match arch 'arch'
+		x64 gives true
+		arm64 or
+		wasm32 gives false
+	end 'arch'
+	if not orderedToo then return false
+	if op == ir.Opcode.opLoadAcquire then return ir.loadAcquireAddr(access) == address
+	if op == ir.Opcode.opStoreRelease then return ir.storeReleaseAddr(access) == address
+	if op == ir.Opcode.opAtomicAdd then return ir.atomicAddAddr(access) == address
+	if op == ir.Opcode.opAtomicExchange then return ir.atomicExchangeAddr(access) == address
+	if op == ir.Opcode.opCompareExchange then return f.argAt(ir.compareExchangeArgsStart(access)) == address
+	return false
+end 'holdsOffsetOf'
 
 // definedByConstant is whether an instruction of f whose motion is constant defines r. defs is where f defines each
 // register.

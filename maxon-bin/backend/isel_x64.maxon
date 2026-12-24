@@ -395,10 +395,30 @@ function emitUnsignedToFloat(mutates sel Selector, fn ir.IrFunction, ins ir.Inst
 	sel.join(done, r: ins.dst)
 end 'emitUnsignedToFloat'
 
+// The address is in the pool of arguments, which no pattern of x64.rules reaches, so the fold that they make of the other
+// accesses is made here: a sum of a register and a constant that only this reads is the instruction's own address operand.
 function emitCompareExchange(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let start = ir.compareExchangeArgsStart(ins)
+	let address = fn.argAt(start)
+	var base = address
+	var disp = 0 as ir.Word
+	if sel.definedBy(fn, r: address, op: ir.Opcode.opBin) and sel.fuses(fn, r: address) 'only'
+		let sum = fn.instrAt(sel.defOf(address))
+		if ir.binOp(sum) == ir.BinOp.binAdd and not ir.binHasFail(sum) 'add'
+			let constantRight = sel.definedBy(fn, r: ir.binRight(sum), op: ir.Opcode.opConst)
+			let offset = ir.binRight(sum) if constantRight else ir.binLeft(sum)
+			if sel.definedBy(fn, r: offset, op: ir.Opcode.opConst) 'constant'
+				let value = ir.constValue(fn.instrAt(sel.defOf(offset)))
+				if fitsImm32(value) 'fits'
+					base = ir.binLeft(sum) if constantRight else ir.binRight(sum)
+					disp = value
+				end 'fits'
+			end 'constant'
+		end 'add'
+	end 'only'
 	sel.copy(x64PhysReg(rax), src: argAt(fn, start: start, index: 1))
-	sel.target(X64Form.lockCmpxchgBaseDispReg, a: argAt(fn, start: start, index: 0), b: argAt(fn, start: start, index: 2), c: noMReg, aux: 0, imm: 0)
+	let aux = try disp as Imm32 otherwise panic("backend: a displacement that fits 32 bits does not")
+	sel.target(X64Form.lockCmpxchgBaseDispReg, a: vregOf(base), b: argAt(fn, start: start, index: 2), c: noMReg, aux: aux, imm: 0)
 	sel.takeFrom(ins.dst, r: rax)
 end 'emitCompareExchange'
 

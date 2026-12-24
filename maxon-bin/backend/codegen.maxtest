@@ -483,8 +483,6 @@ test 'codegen'
 	testStackOverflow(p)
 end 'codegen'
 
-// Two vector constants of the same words share one piece of the unit's read-only data, and each starts on a 16-byte
-// boundary, which the link keeps, so one aligned load reads it.
 // loadedParam is a register that holds the parameter param of the function b builds.
 function loadedParam(mutates b ir.FnBuilder, param Count) returns ir.Reg
 	let reg = b.reg()
@@ -700,6 +698,100 @@ test 'a raw access of every width holds a constant of its address up to the edge
 	end 'widths'
 end 'a raw access of every width holds a constant of its address up to the edges of its displacement'
 
+// Shared is the accesses that the runtime's source shares a word between threads by, each kind made twice at one address:
+// a release store and an acquire load, two atomic adds, exchanges or compare-exchanges, and the plain store and load that the
+// first of them is on x64.
+enum Shared
+	handover
+	add
+	exchange
+	compare
+	plain
+end 'Shared'
+
+// emitShared emits one access of kind at address: of a handover and of a plain pair, the store first and then the load.
+function emitShared(mutates b ir.FnBuilder, kind Shared, address ir.Reg, given ir.Reg, word ir.Reg, first bool)
+	match kind 'kind'
+		handover then b.emit(ir.newStoreRelease(address, src: given) if first else ir.newLoadAcquire(word, addr: address))
+		plain then b.emit(ir.newStoreRaw(address, src: given, width: ir.RawWidth.width64) if first else ir.newLoadRaw(word, addr: address, width: ir.RawWidth.width64))
+		add then b.emit(ir.newAtomicAdd(word, addr: address, src: given))
+		exchange then b.emit(ir.newAtomicExchange(word, addr: address, src: given))
+		compare then emitSharedCompare(b, address: address, given: given, word: word)
+	end 'kind'
+end 'emitShared'
+
+function emitSharedCompare(mutates b ir.FnBuilder, address ir.Reg, given ir.Reg, word ir.Reg)
+	let start = b.pushArgs([address, given, given] as ir.RegList)
+	b.emit(ir.newCompareExchange(word, argsStart: start, argsCount: 3))
+end 'emitSharedCompare'
+
+// sharedAddress is base plus offset as the lowering makes the address of a raw operation, a sum of its own.
+function sharedAddress(mutates b ir.FnBuilder, base ir.Reg, offset ir.Word) returns ir.Reg
+	if offset == 0 then return base
+	let distance = b.constant(offset)
+	return b.bin(ir.BinOp.binAdd, left: base, right: distance, unsigned: true, fail: ir.noBlock)
+end 'sharedAddress'
+
+// sharedTwice makes the accesses of kind at its second parameter plus offset. The address is no first parameter: arm64 gives
+// a compare-exchange its result in that one's register, so the bare address would cost a copy that hides the add.
+function sharedTwice(decl ast.FuncID, kind Shared, offset ir.Word) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "shared", paramCount: 2)
+	let given = loadedParam(b, param: 0)
+	let base = loadedParam(b, param: 1)
+	let ignored = b.reg()
+	let firstAddress = sharedAddress(b, base: base, offset: offset)
+	emitShared(b, kind: kind, address: firstAddress, given: given, word: ignored, first: true)
+	let word = b.reg()
+	let secondAddress = sharedAddress(b, base: base, offset: offset)
+	emitShared(b, kind: kind, address: secondAddress, given: given, word: word, first: false)
+	b.finish(ir.newRet(word))
+	return b.f
+end 'sharedTwice'
+
+// sharedUnit is the code of sharedTwice on target after the passes that follow the source form, which is where two equal
+// addresses can be merged.
+function sharedUnit(target ast.Target, kind Shared, offset ir.Word) returns CodeUnit
+	var p = ir.irProject(target: target.clone())
+	let id = addFunction(p, name: "shared", errTy: ast.noType)
+	var fns = ir.oneFunction(sharedTwice(id, kind: kind, offset: offset))
+	var ms = ast.lendProject(p)
+	var optimizer = opt.Optimizer.new(true, arch: target.arch)
+	var own = opt.Leaves.of(0)
+	var verdicts = opt.InlineVerdicts.of(false)
+	let named = opt.NamedModules.make(opt.LoweredLists.create(0), leaves: opt.LeavesList.create(0), places: ast.ModulePlaces.new())
+	opt.inlineModule(optimizer, fns: fns, own: own, preemptible: opt.Preemptible.every(), named: named, verdicts: verdicts, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
+	ast.giveBack(p, ms: ms)
+	let refined = try fns.get(0) otherwise panic("no function left")
+	return unitOf(p, f: refined.clone())
+end 'sharedUnit'
+
+// expectSharedGrowth requires the two accesses of each kind at an offset to be grown bytes of code longer than at none on
+// target, where `more` is what that growth is said to be.
+function expectSharedGrowth(target ast.Target, grown Count, more String)
+	for kind in [Shared.handover, Shared.add, Shared.exchange, Shared.compare] 'kinds'
+		let bare = sharedUnit(target, kind: kind, offset: 0).asm.code.count()
+		let offsetBytes = sharedUnit(target, kind: kind, offset: 40).asm.code.count()
+		let expectedBytes = try bare + grown otherwise panic("an access longer than memory")
+		if offsetBytes != expectedBytes then panic("{target.name()}: two accesses of the kind {kind.name} at an offset are {offsetBytes} bytes of code, and at none {bare}: it is not {more} more")
+	end 'kinds'
+end 'expectSharedGrowth'
+
+// Every x64 instruction that reads or writes memory holds a displacement, the ordered moves and the locked ones among them,
+// so an offset is one byte of each access and no instruction of its own.
+test 'an ordered or atomic access at an offset holds it in its own instruction on x64'
+	let x64 = ast.Target.linuxX64()
+	expectSharedGrowth(x64, grown: 2, more: "a byte of each")
+	let ordered = sharedUnit(x64, kind: Shared.handover, offset: 40)
+	let plain = sharedUnit(x64, kind: Shared.plain, offset: 40)
+	if ordered.asm.code != plain.asm.code then panic("a release store and an acquire load at an offset are not the code of a plain store and load")
+end 'an ordered or atomic access at an offset holds it in its own instruction on x64'
+
+// ldar, stlr and the atomics of LSE take a bare register, so on arm64 one add makes the address both accesses read.
+test 'the ordered and atomic accesses at one offset share its address on arm64'
+	let instructionBytes = 4 as Count
+	expectSharedGrowth(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), grown: instructionBytes, more: "one add")
+end 'the ordered and atomic accesses at one offset share its address on arm64'
+
 // swappedReader reads 4 bytes at the address it is given and swaps the bytes of width bits of the word, which is shifted right by
 // down when that is not 0: the four bytes a swap of the whole word moved to the upper half, where down is 32.
 function swappedReader(decl ast.FuncID, width ir.Word, down ir.Word) returns ir.IrFunction
@@ -859,6 +951,8 @@ test 'a function at level avx2 takes BMI2 instructions'
 	if other != 0 then panic("a function at the baseline level has {other} instructions of BMI2")
 end 'a function at level avx2 takes BMI2 instructions'
 
+// Two vector constants of the same words share one piece of the unit's read-only data, and each starts on a 16-byte
+// boundary, which the link keeps, so one aligned load reads it.
 test 'equal vector constants share one piece on a vector boundary'
 	var data = DataSection.new()
 	_ = data.wordOffset(5)
