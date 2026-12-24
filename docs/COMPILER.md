@@ -6758,7 +6758,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   await a coroutine of their own, lend a copy of their element to one, or hold a loop of their own; loops over a grid of
   rows; a helper whose loop throws at an index or where an element passes a limit, whose lowest index's error is folded in;
   async calls that lend a local cell and a number to be changed, or the cell to be read, with something done before the
-  awaits; a frozen table that the iterations of a loop read and share and that messages to the service carry; a drop of a value that holds promises below another holder, whose coroutines would print had they started; and a service whose handler runs a loop of its own over its state. Every program is written to be accepted once
+  awaits; a frozen table that the iterations of a loop read and share and that messages to the service carry; a drop of a value that holds promises below another holder, whose coroutines would print had they started, or that holds replies of the scenario's service in a tuple, an array or a record, which the drop waits for; and a service whose handler runs a loop of its own over its state. Every program is written to be accepted once
   `fix` takes out the tries the analysis proves needless, so any other refusal is a failure, and to give one output under
   every schedule and worker count: a loop's results land in its own elements, read in index order; a loop's error is its
   lowest index's; and the service's state does not depend on the order of its messages. Each runs under six schedules of the
@@ -7045,7 +7045,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   starts six walks at service 0, and a service passes a walk with hops left (four) on along each of its edges, from the
   message, a coroutine, a coroutine of one or a dropped coroutine; a boss, a service outside the graph, stops children of its
   own, one of them in its finish, and asks itself to stop, from a place that the input picks, and main holds that the boss
-  ended after each child had and that a stop it makes itself returns only once its child has ended. Each graph runs under the
+  ended after each child had and that a stop it makes itself returns only once its child has ended. After each start main also
+  drops a deferred reply unawaited, once it has sent the settle that answers it. Each graph runs under the
   seeds 0 to 3, one for each turn of 1 to 4, and once more with main asking one service to stop after its first start, by its
   own handle, an interface handle or a message of it, so later sends to it fail "stopped"; the interpreter's oracles of backpressure check each run (see "Services" in SUBSET.md). The lane
   counts the runs of each policy's `admit` and `shed` (`Outcome.hookRuns`, over every graph it runs) and fails naming the first that never ran, the

@@ -21,10 +21,11 @@
 // spent. A walk with an odd number of hops left goes through the service's handle as a Walker.handle, an interface every kind
 // of walk is a requirement of, as does every settle at the end, so the stubs of an interface handle's table are under the
 // oracles too. After each start main asks a service for a reply of each of three kinds, one that is kept, one that DropOldest
-// sheds, and one that the service defers with reply.later() and parks in its state, which a settle answers; at the end it
-// settles every service and awaits them all: each is answered once, with a value, busy or serviceStopped, a deferred one parked
-// in a service that stopped by the drop of its state. main then ends the owners of the services with stop(), two of which it
-// asked to stop first, and last posts through their stale handles, a watch's message and a timer's, which are dropped unhandled.
+// sheds, and one that the service defers with reply.later() and parks in its state, which a settle answers, and then for one
+// more deferred reply, which it drops unawaited once it has sent a settle (dropsParked); at the end it settles every service
+// and awaits them all: each is answered once, with a value, busy or serviceStopped, a deferred one parked in a service that
+// stopped by the drop of its state. main then ends the owners of the services with stop(), two of which it asked to stop
+// first, and last posts through their stale handles, a watch's message and a timer's, which are dropped unhandled.
 //
 // Then main opens the door ("The door", below), whose services are sent values that have a destructor: a Token, which is linear,
 // and strings, arrays and records, which are dropped. Each goes through the service's own handle and, where that is legal, an
@@ -368,6 +369,13 @@ function sendsOnceCancelled(consumes to Node.handle, policy Amount, left Amount,
 	send(to, policy: policy, left: left, at: at, edges: edges, n0: n0, n1: n1, n2: n2, n3: n3)
 	return true
 end 'sendsOnceCancelled'
+
+// dropsParked drops a deferred reply unawaited, which the node has mostly not yet taken up, so that it defers and answers a
+// reply whose promise is gone. The settle is sent first, since the drop waits for the answer.
+function dropsParked(to Node.handle)
+	let held = try (to.park(), 1) otherwise return
+	try to.settle() otherwise ignore
+end 'dropsParked'
 
 // settlesCancelled settles a node from a cancelled coroutine of a message, whose send is never refused as cancelled, however
 // far the node is behind.
@@ -2402,6 +2410,7 @@ function main() returns ExitCode
 		if i mod 2 == 0 'settled'
 			try next.settle() otherwise ignore
 		end 'settled'
+		dropsParked(next)
 	end 'starts'
 	for i in 0 upto nodes 'settle'
 		let settled = pick(i, n0: n0, n1: n1, n2: n2, n3: n3) as Walker.handle
