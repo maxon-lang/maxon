@@ -3092,7 +3092,7 @@
   §6.6.1), the second it was sent in as an IMF-fixdate. The head holds a placeholder of its 29 bytes, and the send writes the field
   over it in the buffer the head is sent from (`__Builtins.httpDateInto(buffer, at)`, the runtime's `osHttpDateInto`,
   `runtime/httpdate.maxon`), copied out of the running processor's own Date field, which that processor formats again only on
-  its first answer of a new second, from the clock read the answer makes (on Linux a raw `clock_gettime` into a timespec of the reading
+  its first answer of a new second, from the clock read the answer makes (on Linux the vDSO's `clock_gettime` into a timespec of the reading
   function's frame): no String and no allocation for it, no timer refreshes it and no connection holds one for it. An answer is
   written into the buffer the connection's `Wire` keeps (`headWriter.maxon`, `writeAnswerHead`): its head, of literals, the
   code's digits and the reason, and its body behind it where that is at most 16 KiB (`MostCopiedBodyBytes`), so it leaves in
@@ -3102,7 +3102,7 @@
   the client reads it. There is no drain of an unread body after an answer kept alive, and so no setting for one: every body
   is read whole before the handler is called and a refusal from the head closes, so no answer leaves a body unread; the drain
   comes with bodies streamed to the handler. maxon's `accept()`, `HttpServerLimits`, `HttpServeEnd` and accept deadline (`setAcceptDeadline`, ending `serve` as `acceptDeadlinePassed`) are not provided.
-- **The HTTP server's deferred speed-ups** (the vDSO clock read, a byte-view append, further allocation work, `zeroRange` removal) are not made (#435).
+- **The HTTP server's deferred speed-ups** (a byte-view append, further allocation work, `zeroRange` removal) are not made (#435).
 - **An absolute-form target decides a request's host** (RFC 9112 §3.2.2; SMUG-ABSOLUTE-URI-HOST-MISMATCH). The parser makes the
   target's authority the value of the head's Host line, by moving the line's range to it, so `field`, `hasField` and
   `fieldValue(i)` give one host, the target's, and the request that has another target pays nothing. The Host that came must

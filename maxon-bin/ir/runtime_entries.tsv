@@ -212,8 +212,11 @@ entry	ExitCode	g.exitCode	Runtime	global	change	-	other	-	-	-	-	the code that Pr
 entry	ExitSet	g.exitSet	Runtime	global	change	-	other	-	-	-	-	1 once Process.setExitCode has set g.exitCode in a program without the scheduler
 entry	PinDepth	g.pinDepth	Runtime	global	change	-	other	-	-	-	-	how many pins the one thread of a program without the scheduler holds
 entry	FatalBegun	g.fatalBegun	Runtime	global	change	-	other	-	-	-	-	1 once the program's ending has begun
+entry	CounterFrequency	g.counterFrequency	Runtime	global	change	-	other	-	-	-	-	the word a Windows program keeps the performance counter's frequency in, 0 until the first read of the monotonic clock (__Raw.counterFrequencyAddress)
+entry	VdsoClock	g.vdsoClock	Runtime	global	change	-	other	-	-	-	-	the address of the vDSO's clock_gettime, which rt.vdsoAtStart keeps before any clock is read, 0 where the kernel offers none (__Raw.vdsoClockAddress)
 entry	ThreadStart	rt.threadStart	Runtime	internal	change	-	other	-	-	-	-	(context) by Win64: the start of a thread the runtime makes, which keeps stack for the fault handler, stores the context in the thread-local slot and calls workerMain
 entry	StackSwitch	rt.stackSwitch	Runtime	internal	change	-	other	-	-	-	-	(pair) -> the record it left: saves the registers of the running stack into the switch record at the pair's first word and goes on the stack of the record at its second, by the internal convention (docs/COMPILER.md, "Green threads")
+entry	HostCall	rt.hostCall	Runtime	internal	change	-	other	-	-	-	windows,macos,wasi	the call of the code whose address rax or x9 holds by the host convention, with the words that r11 or x10 counts from the stack pointer up after those in registers, on the stack that the thread had when it switched to the running green thread, Go's asmcgocall; on any other stack, that one among them, it calls it where it stands (maxon-bin/backend/workerstack.maxon)
 entry	CopyBytes	rt.copyBytes	Runtime	internal	change	-	other	-	-	-	-	(source, target, count) by the internal convention: copies count bytes, count above 0, between places that do not overlap, with the copy routines' copy (__Raw.copyBytes)
 entry	StackWipe	rt.stackWipe	Runtime	internal	change	-	other	-	-	-	wasi	(bytes, floor): zeroes the vector registers the internal convention lets a call change, then the bytes below the caller's stack pointer down to the higher of floor and that pointer less bytes, from the top down, then the thread's signal stack where a signal came since the last wipe; it returns with every general register that a call may change zeroed
 entry	VectorRegistersStore	rt.vectorRegistersStore	Runtime	internal	change	-	other	-	-	-	-	(at) -> count: stores the vector registers the internal convention lets a call change at the address, sixteen bytes each in the order of their numbers
@@ -645,6 +648,10 @@ entry	ArrayEmpty	rt.array.empty	Runtime	global	change	-	other	-	-	-	-	the shared
 entry	AloneAtStart	rt.aloneAtStart	Source	internal	change	-	other	-	-	-	-	(): the start of a program without the scheduler before main, which rt.mainAlone calls: the reaper's start (rt.reaperAtStart), MAXON_WER's (werAtStart), the heap profile's (rt.heapProfileAtStart) and the hash state's (rt.hashAtStart), as rt.mainRun starts them
 entry	HashAtStart	rt.hashAtStart	Source	internal	change	-	other	-	-	-	-	(): writes the process's hash state (g.hashState) before main runs or a second thread starts, from the system's entropy or the pins of a build given --hash-env, whose malformed MAXON_HASH_SEED or unknown MAXON_HASH_TIER it refuses; the link makes it nothing (rt.unbracketed) where the live code reaches no hash (g.hashState)
 entry	CpuAtStart	rt.cpuAtStart	Source	internal	change	-	other	-	-	-	-	(): probes the processor's features and stores them in the word every cpuHas reads (g.cpuFeatures), as the process starts, before main, the scheduler, a hash or a thread can read it; the entry's rt.runMain and rt.mainAlone call it first, on every target
+entry	VdsoAtStart	rt.vdsoAtStart	Source	internal	change	-	other	-	-	-	windows,macos,wasi	(): keeps the address of the vDSO's clock_gettime (g.vdsoClock) as the process starts, before a clock is read; the link makes it nothing (rt.unbracketed) where the live code reads no clock (rt.clockNanosFrom)
+entry	ClockNanosFrom	rt.clockNanosFrom	Source	internal	change	-	other	-	-	-	windows,macos,wasi	(clock, address of a timespec) -> nanoseconds: every read of a clock but one thread's CPU time and those of the program's ending, whose reach links rt.vdsoAtStart and rt.clockGettime
+entry	ClockGettime	rt.clockGettime	Source	internal	change	-	other	-	-	-	windows,macos,wasi	(clock, address of a timespec): reads a clock by the vDSO, or by the system call where the kernel offers none; the link puts rt.clockSystemCall in place of it where the live code reads no clock (rt.clockNanosFrom)
+entry	ClockSystemCall	rt.clockSystemCall	Source	internal	change	-	other	-	-	-	windows,macos,wasi	(clock, address of a timespec): the clock_gettime system call
 entry	OsClockNanos	rt.os.clockNanos	Os	call	change	-	other	-	-	-	-	() -> Count: the monotonic clock in nanoseconds, from QueryPerformanceCounter
 entry	OsClockMillis	rt.os.clockMillis	Os	call	change	-	other	-	-	-	-	() -> Count: the monotonic clock in whole milliseconds, which is OsClockNanos divided by a million
 entry	OsTickMillis	rt.os.tickMillis	Os	call	change	-	other	-	-	-	wasi	() -> Count: the milliseconds since the machine booted, from GetTickCount64 and the POSIX boot clock
@@ -1275,6 +1282,10 @@ function	HeapProfileWriteFile	heapProfileWriteFile(status Count)
 function	AloneAtStart	aloneAtStart()
 function	HashAtStart	hashAtStart()
 function	CpuAtStart	cpuAtStart()
+function	VdsoAtStart	vdsoAtStart()
+function	ClockNanosFrom	clockNanosFrom(clock Count, time Count) Count
+function	ClockGettime	clockGettime(clock Count, time Count)
+function	ClockSystemCall	clockSystemCall(clock Count, time Count)
 function	OsClockNanos	osClockNanos() Count
 function	OsClockMillis	osClockMillis() Count
 function	OsTickMillis	osTickMillis() Count

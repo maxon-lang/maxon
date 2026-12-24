@@ -1,0 +1,85 @@
+// A read of a clock leaves the green thread's stack for the thread's own (rt.hostCall), whose free part starts where the switch to the
+// green thread left it, and is asked for by where the stack pointer is: the context names the green thread in two places where the
+// thread is off that stack, and a call that left it there would write over live frames of the thread's own. The scheduler reads a clock
+// between a green thread's switch back and the clearing of that word while the run log is on (execute's runLogClose), and the preemption
+// signal's handler reads one on the signal's stack, over a read of the green thread's that it stopped, while the preemptions are counted.
+// Green threads read and yield with the log on, and one reads while another signals its thread, and no read goes back.
+// with: runtime/lots
+// with: runtime/signals
+// runs: alone
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> the readers that yielded went on with the run log on
+//> the reader that was signalled went on with the preemptions counted
+
+let testReaders = 8 as Count
+
+let testYields = 500 as Count
+
+let testReads = 50000 as Count
+
+// The record the reader and the signaller share: the id of the reader's OS thread once it reads, and 1 once it has read.
+let testThreadOffset = 0 as Count
+
+let testDoneOffset = 8 as Count
+
+let testRecordBytes = 16 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	runLogStart()
+	let readers = lotStarted(__Raw.codeAddress("testYieldingReader"), argument: 0, count: testReaders)
+	_ = lotAwaited(readers, count: testReaders)
+	runLogStop()
+	print("the readers that yielded went on with the run log on\n")
+	__Raw.storeRelease(scheduler, offset: schedPreemptCountsOffset, value: keep(preemptCountsBytes))
+	let shared = alloc(testRecordBytes)
+	__Raw.storeWord(shared, offset: testThreadOffset, value: 0)
+	__Raw.storeWord(shared, offset: testDoneOffset, value: 0)
+	let signaller = lotStarted(__Raw.codeAddress("testSignaller"), argument: shared, count: 1)
+	let reader = lotStarted(__Raw.codeAddress("testSignalledReader"), argument: shared, count: 1)
+	_ = lotAwaited(reader, count: 1)
+	_ = lotAwaited(signaller, count: 1)
+	free(shared)
+	__Raw.storeRelease(scheduler, offset: schedPreemptCountsOffset, value: 0)
+	print("the reader that was signalled went on with the preemptions counted\n")
+	return 0
+end 'main'
+
+function testYieldingReader(g Count) returns Count
+	var last = 0 as Count
+	for _ in 0 upto testYields 'yields'
+		last = testRead(last)
+		greenYield()
+	end 'yields'
+	return 0
+end 'testYieldingReader'
+
+function testSignalledReader(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	let pin = schedPinToken()
+	__Raw.storeRelease(shared, offset: testThreadOffset, value: __Raw.loadAcquire(__Raw.threadContext(), offset: contextThreadOffset))
+	var last = 0 as Count
+	for _ in 0 upto testReads 'reads'
+		last = testRead(last)
+	end 'reads'
+	__Raw.storeRelease(shared, offset: testDoneOffset, value: 1)
+	schedUnpinToken(pin)
+	return 0
+end 'testSignalledReader'
+
+// testSignaller sends the reader's thread the preemption signal again and again until it has read.
+function testSignaller(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	while __Raw.loadAcquire(shared, offset: testDoneOffset) == 0 'reading'
+		let thread = __Raw.loadAcquire(shared, offset: testThreadOffset)
+		if thread != 0 then signalThread(thread, signal: linuxSigurg)
+		greenYield()
+	end 'reading'
+	return 0
+end 'testSignaller'
+
+function testRead(last Count) returns Count
+	let now = monotonicNanos()
+	if now < last then panic("the clock went back from {last} to {now}")
+	return now
+end 'testRead'

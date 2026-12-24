@@ -1,0 +1,41 @@
+// clockGettime makes the system call where the kernel offers no function of the vDSO, whose address is then 0, and where the function
+// refuses the clock, as Go's ports check the function's answer that must. Both read the kernel's one clock, so a read by one goes on from
+// a read by the other.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> a read with no function goes on from one by the vDSO
+//> a read by a function that refuses the clock goes on from it, and asked the function
+
+let testAsked = 7 as Count
+
+let testRefusal = 22 as Count
+
+// testMostNanos is more than two reads of a clock one after the other are ever apart, a minute.
+let testMostNanos = 60 * nanosPerSecond
+
+function main() returns ExitCode
+	let clock = __Raw.vdsoClockAddress()
+	let offered = __Raw.loadWord(clock, offset: 0) != noVdsoCode
+	let first = monotonicNanos()
+	__Raw.storeWord(clock, offset: 0, value: noVdsoCode)
+	let second = testNext(first)
+	print("a read with no function goes on from one by the vDSO\n")
+	// Where the kernel offers no vDSO nothing is called by the host convention.
+	if offered then __Raw.storeWord(clock, offset: 0, value: __Raw.codeAddress("testRefusing"))
+	_ = testNext(second)
+	if offered and __Raw.loadWord(clock, offset: 0) != testAsked then panic("the function that refuses the clock was not asked")
+	print("a read by a function that refuses the clock goes on from it, and asked the function\n")
+	return 0
+end 'main'
+
+function testNext(last Count) returns Count
+	let now = monotonicNanos()
+	if now < last or __Raw.wrappingSub(now, right: last) > testMostNanos then panic("a read gave {now} after {last}")
+	return now
+end 'testNext'
+
+// testRefusing is the function: it marks that it was asked in the word that led to it. What it leaves in the register of a host function's
+// answer is not 0 on any target: this result, or on x64, whose own convention gives it elsewhere, the address of the word.
+function testRefusing(word Count) returns Count
+	__Raw.storeWord(__Raw.vdsoClockAddress(), offset: 0, value: testAsked)
+	return testRefusal
+end 'testRefusing'

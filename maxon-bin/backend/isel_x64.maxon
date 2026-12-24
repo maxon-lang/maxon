@@ -429,8 +429,44 @@ function emitCallHost(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let start = ir.callHostArgsStart(ins)
 	let count = table.predecessor(ir.callHostArgsCount(ins))
 	let code = argAt(fn, start: start, index: 0)
-	emitHostCall(sel, fn: fn, ins: ins, start: table.successor(start), count: count, form: X64Form.callReg, code: code, ref: MRef.none, aux: 0)
+	if hostCallsThroughDoor(sel.system) 'door'
+		emitDoorCall(sel, fn: fn, ins: ins, start: table.successor(start), count: count, code: code)
+	end 'door' else 'here'
+		emitHostCall(sel, fn: fn, ins: ins, start: table.successor(start), count: count, form: X64Form.callReg, code: code, ref: MRef.none, aux: 0)
+	end 'here'
 end 'emitCallHost'
+
+// emitDoorCall calls the code a register holds by the host convention with the count words of the pool from start, through rt.hostCall,
+// which runs it on the worker's stack: the words past the registers it stores from the stack pointer up, in room it takes below the frame
+// for them. The door keeps what the internal convention keeps, so the call is one of that convention as the allocator sees it.
+function emitDoorCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, start Count, count Count, code MReg)
+	let inRegisters = argsInRegisters(sel.arch, kind: ConventionKind.host, system: sel.system, count: count)
+	let stackWords = try count - inRegisters otherwise panic("backend: more arguments in registers than a call has")
+	if stackWords > 0 'room'
+		let sp = x64PhysReg(rsp)
+		let bytes = target.product(stackWords, b: wordBytes)
+		sel.mir.noteBelowFrame(bytes)
+		sel.target(chooseSubRegImm(imm32Of(bytes)), a: sp, b: sp, c: noMReg, aux: 0, imm: imm32Of(bytes) as FullRangeInt)
+		for i in 0 upto stackWords 'stack'
+			sel.store(sp, disp: imm32Of(target.product(i, b: wordBytes)), src: argAt(fn, start: start, index: target.sum(inRegisters, b: i)))
+		end 'stack'
+	end 'room'
+	passHostRegisters(sel, fn: fn, start: start, count: inRegisters)
+	sel.copy(x64PhysReg(x64HostCallCode), src: code)
+	sel.constantInto(x64PhysReg(x64HostCallStackWords), value: imm32Of(stackWords) as FullRangeInt)
+	let argRegs = wordArgRegs(sel.arch, kind: ConventionKind.host, system: sel.system, count: inRegisters) or regMaskOf(x64HostCallCode) or regMaskOf(x64HostCallStackWords)
+	let door = sel.symbolRef(ir.rtSymbol(ir.Rt.rtHostCall))
+	sel.emit(newCall(X64Form.callRel32, a: noMReg, ref: door.ref, aux: door.aux, argRegs: argRegs))
+	sel.popWords(stackWords)
+	sel.takeFrom(ins.dst, r: x64HostResult(sel.system))
+end 'emitDoorCall'
+
+// passHostRegisters puts the first count words of the pool from start in the host convention's argument registers.
+function passHostRegisters(mutates sel Selector, fn ir.IrFunction, start Count, count Count)
+	for i in 0 upto count 'registers'
+		sel.copy(x64PhysReg(x64HostArg(sel.system, index: i)), src: argAt(fn, start: start, index: i))
+	end 'registers'
+end 'passHostRegisters'
 
 // emitHostCall calls by the host convention, Win64, with the count words of the pool from start: through the import slot
 // or the register that form, code, ref and aux name, with the system record written around the call (enterSystem), in
@@ -452,9 +488,7 @@ function emitHostCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, star
 	end 'stack'
 	let scratch = sel.offset(sp, disp: imm32Of(argumentBytes))
 	let record = enterSystem(sel, scratch: scratch)
-	for i in 0 upto inRegisters 'registers'
-		sel.copy(x64PhysReg(x64HostArg(sel.system, index: i)), src: argAt(fn, start: start, index: i))
-	end 'registers'
+	passHostRegisters(sel, fn: fn, start: start, count: inRegisters)
 	sel.emit(newCall(form, a: code, ref: ref, aux: aux, argRegs: wordArgRegs(sel.arch, kind: ConventionKind.host, system: sel.system, count: inRegisters)))
 	sel.takeFrom(ins.dst, r: x64HostResult(sel.system))
 	leaveSystem(sel, record: record)

@@ -894,6 +894,8 @@ export enum Intrinsic
 	intrRawCodeEndAddress
 	intrRawTraceFactsAddress
 	intrRawFatalBegunAddress
+	intrRawCounterFrequencyAddress
+	intrRawVdsoClockAddress
 	intrRawStoreVectorRegisters
 	intrRawCodeAddress
 	intrRawCallHost
@@ -1047,6 +1049,8 @@ export function intrinsicRuntimeOnly(op Intrinsic) returns bool
 	if op == Intrinsic.intrRawCodeEndAddress then return true
 	if op == Intrinsic.intrRawTraceFactsAddress then return true
 	if op == Intrinsic.intrRawFatalBegunAddress then return true
+	if op == Intrinsic.intrRawCounterFrequencyAddress then return true
+	if op == Intrinsic.intrRawVdsoClockAddress then return true
 	if op == Intrinsic.intrRawStoreVectorRegisters then return true
 	if op == Intrinsic.intrRawCodeAddress then return true
 	if op == Intrinsic.intrRawCallHost then return true
@@ -1090,7 +1094,11 @@ end 'intrinsicNeedsAvx2'
 // intrinsicRunsOn is whether a call of the intrinsic is lowered on the system (E3104): an intrinsic that names its systems (on) only on them, any other on every system.
 export function intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool
 	if op == Intrinsic.intrRawHeapAddress then return system == TargetSystem.windows
-	if op == Intrinsic.intrRawCallHost then return system == TargetSystem.windows or system == TargetSystem.macos
+	if op == Intrinsic.intrRawCounterFrequencyAddress then return system == TargetSystem.windows
+	if op == Intrinsic.intrRawVdsoClockAddress then return system == TargetSystem.linux
+	if op == Intrinsic.intrRawCallHost 'intrRawCallHost'
+		return system == TargetSystem.windows or system == TargetSystem.linux or system == TargetSystem.macos
+	end 'intrRawCallHost'
 	if op == Intrinsic.intrRawCallImport 'intrRawCallImport'
 		return system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi
 	end 'intrRawCallImport'
@@ -1379,6 +1387,8 @@ export function intrinsicJudgedAtCall(op Intrinsic) returns bool
 	if op == Intrinsic.intrRawCodeEndAddress then return true
 	if op == Intrinsic.intrRawTraceFactsAddress then return true
 	if op == Intrinsic.intrRawFatalBegunAddress then return true
+	if op == Intrinsic.intrRawCounterFrequencyAddress then return true
+	if op == Intrinsic.intrRawVdsoClockAddress then return true
 	if op == Intrinsic.intrRawStoreVectorRegisters then return true
 	if op == Intrinsic.intrRawCodeAddress then return true
 	if op == Intrinsic.intrRawCallHost then return true
@@ -1396,7 +1406,7 @@ end 'intrinsicJudgedAtCall'
 // systemMissesEntries is whether the runtime of the system has no implementation of some entry (the missing column of
 // maxon-bin/ir/runtime_entries.tsv).
 export function systemMissesEntries(system TargetSystem) returns bool
-	return system == TargetSystem.wasi
+	return system == TargetSystem.wasi or system == TargetSystem.windows or system == TargetSystem.macos
 end 'systemMissesEntries'
 
 // intrinsicEntryName is the name in the table of the runtime entry that a call of the intrinsic is, or that its row says it reaches, for an
@@ -1680,6 +1690,7 @@ end 'intrinsicEntryName'
 // entryNamedMissingOn is whether the runtime of the system has no implementation of the entry of the name in the table.
 export function entryNamedMissingOn(name String, system TargetSystem) returns bool
 	if name == "DumpCoverage" then return system == TargetSystem.wasi
+	if name == "HostCall" then return system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi
 	if name == "StackWipe" then return system == TargetSystem.wasi
 	if name == "ServiceAcquire" then return system == TargetSystem.wasi
 	if name == "ServicePostedTake" then return system == TargetSystem.wasi
@@ -1916,6 +1927,10 @@ export function entryNamedMissingOn(name String, system TargetSystem) returns bo
 	if name == "ProcessRecordsNone" then return system == TargetSystem.wasi
 	if name == "StartRequest" then return system == TargetSystem.wasi
 	if name == "HeapProfileWriteFile" then return system == TargetSystem.wasi
+	if name == "VdsoAtStart" then return system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi
+	if name == "ClockNanosFrom" then return system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi
+	if name == "ClockGettime" then return system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi
+	if name == "ClockSystemCall" then return system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi
 	if name == "OsTickMillis" then return system == TargetSystem.wasi
 	if name == "OsThreadCpuTicks" then return system == TargetSystem.wasi
 	if name == "OsMachineCpuCount" then return system == TargetSystem.wasi
@@ -2024,6 +2039,7 @@ end 'entryNamedMissingOn'
 // runtime of some system has no implementation of.
 export function entryNamedSymbol(name String) returns String
 	if name == "DumpCoverage" then return "rt.dumpCoverage"
+	if name == "HostCall" then return "rt.hostCall"
 	if name == "StackWipe" then return "rt.stackWipe"
 	if name == "ServiceAcquire" then return "rt.service.acquire"
 	if name == "ServicePostedTake" then return "rt.service.postedTake"
@@ -2260,6 +2276,10 @@ export function entryNamedSymbol(name String) returns String
 	if name == "ProcessRecordsNone" then return "rt.processRecordsNone"
 	if name == "StartRequest" then return "rt.startRequest"
 	if name == "HeapProfileWriteFile" then return "rt.heapProfileWriteFile"
+	if name == "VdsoAtStart" then return "rt.vdsoAtStart"
+	if name == "ClockNanosFrom" then return "rt.clockNanosFrom"
+	if name == "ClockGettime" then return "rt.clockGettime"
+	if name == "ClockSystemCall" then return "rt.clockSystemCall"
 	if name == "OsTickMillis" then return "rt.os.tickMillis"
 	if name == "OsThreadCpuTicks" then return "rt.os.threadCpuTicks"
 	if name == "OsMachineCpuCount" then return "rt.os.machineCpuCount"
@@ -3016,6 +3036,8 @@ export function intrinsicRequires(op Intrinsic) returns Precondition
 		intrRawCodeEndAddress or
 		intrRawTraceFactsAddress or
 		intrRawFatalBegunAddress or
+		intrRawCounterFrequencyAddress or
+		intrRawVdsoClockAddress or
 		intrRawStoreVectorRegisters or
 		intrRawCodeAddress or
 		intrRawCallHost or
@@ -3745,6 +3767,8 @@ export function intrinsicCountEffect(op Intrinsic) returns CountEffect
 		intrRawCodeEndAddress or
 		intrRawTraceFactsAddress or
 		intrRawFatalBegunAddress or
+		intrRawCounterFrequencyAddress or
+		intrRawVdsoClockAddress or
 		intrRawStoreVectorRegisters or
 		intrRawCodeAddress or
 		intrRawCallHost or
@@ -4491,6 +4515,8 @@ export function intrinsicMeasure(op Intrinsic) returns MeasureKind
 		intrRawCodeEndAddress or
 		intrRawTraceFactsAddress or
 		intrRawFatalBegunAddress or
+		intrRawCounterFrequencyAddress or
+		intrRawVdsoClockAddress or
 		intrRawStoreVectorRegisters or
 		intrRawCodeAddress or
 		intrRawCallHost or
@@ -5189,6 +5215,8 @@ export function intrinsicWidth(op Intrinsic) returns Count
 		intrRawCodeEndAddress or
 		intrRawTraceFactsAddress or
 		intrRawFatalBegunAddress or
+		intrRawCounterFrequencyAddress or
+		intrRawVdsoClockAddress or
 		intrRawStoreVectorRegisters or
 		intrRawCodeAddress or
 		intrRawCallHost or
@@ -9916,13 +9944,15 @@ function declareRawMethodsPart2(mutates tt TypeSlot, reads TypeTable, mutates ft
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawCodeEndAddress, name: "codeEndAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ParamSpecList.create(0), listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawTraceFactsAddress, name: "traceFactsAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ParamSpecList.create(0), listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawFatalBegunAddress, name: "fatalBegunAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ParamSpecList.create(0), listed: true)
-	var ps108 = ParamSpecList.create(0)
-	ps108.push(ParamSpec.make("at", ty: b.countTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawStoreVectorRegisters, name: "storeVectorRegisters", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps108, listed: true)
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawCounterFrequencyAddress, name: "counterFrequencyAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ParamSpecList.create(0), listed: true)
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawVdsoClockAddress, name: "vdsoClockAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ParamSpecList.create(0), listed: true)
 end 'declareRawMethodsPart2'
 
 // declareRawMethodsPart3 is part 3 of the rows of declareRawMethods (partLines).
 function declareRawMethodsPart3(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
+	var ps108 = ParamSpecList.create(0)
+	ps108.push(ParamSpec.make("at", ty: b.countTy, conv: Convention.convLet))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawStoreVectorRegisters, name: "storeVectorRegisters", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps108, listed: true)
 	var ps109 = ParamSpecList.create(0)
 	ps109.push(ParamSpec.make("name", ty: b.stringTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawCodeAddress, name: "codeAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps109, listed: true)

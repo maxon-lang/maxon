@@ -302,7 +302,7 @@ const	contextHeapOffset	3	words	runtime model	-	where a thread's context holds t
 const	contextRandomOffset	4	words	runtime	-	where a thread's context holds the state of its random numbers, which pick the processor it steals from first.
 const	contextProcOffset	5	words	runtime	-	where a thread's context holds the address of the processor (Go's P) whose queues it runs, 0 while it has none; in a blocking call the processor it left (Go's m.oldp).
 const	contextGreenOffset	6	words	runtime backend debugger model	-	where a thread's context holds the green thread it runs (Go's m.curg), 0 while it runs its scheduler: some thread's names a green thread for as long as its status says that it runs (execute, leaveGreen). Go's is plain; here it is stored with release, ordered with the acquire load of it by who asks the thread's green thread to stop (askHolder): what execute wrote of the green thread before, its ask word among it, comes before that ask, which it would else overwrite.
-const	contextSchedSwitchOffset	7	words	runtime	-	where a thread's context holds the address of its block (threadBlock rows), which starts with the switch record of its scheduler (Go's g0) that a green thread switches back to.
+const	contextSchedSwitchOffset	7	words	runtime backend	-	where a thread's context holds the address of its block (threadBlock rows), which starts with the switch record of its scheduler (Go's g0) that a green thread switches back to.
 const	contextSwitchFromOffset	8	words	runtime	-	where a thread's context holds the switch record that rt.stackSwitch saves the running stack's registers into.
 const	contextSwitchToOffset	9	words	runtime debugger	-	where a thread's context holds the switch record that rt.stackSwitch loads the registers of the stack it goes on from: the word after contextSwitchFromOffset, so the pair is the switch's one argument.
 const	contextIntentOffset	10	words	runtime	-	where a thread's context holds what the green thread that switched to its scheduler asks of it: to park it, requeue it, or finish it.
@@ -333,7 +333,7 @@ const	contextProcessPrngOffset	22	words	runtime	-	where the main thread's contex
 const	contextStackGuardOffset	23	words	runtime backend debugger model	-	where a thread's context holds the lowest address of the guard of the thread's own stack, the reserve it started on, which the fault handler holds a fault's stack pointer to; the entry writes the main thread's and a worker's start the worker's, and 0 is a stack the handler knows nothing of.
 const	contextInterruptHandlerOffset	21	words	runtime backend model	-	where the main thread's context holds the address of rt.interruptHandler, the handler of a watched interrupt (runtime/interrupts.maxon), which the entry writes so that the runtime can make it a signal's action or the console's control handler: the word of contextStartCodeOffset, which only a thread the runtime starts reads, and never the main thread's, so the main context of a program built by a compiler that emits no handler (the seed, for C1) holds 0 there and needs no word past its layout.
 const	contextDumpHandlerOffset	20	words	runtime backend model	-	where the main thread's context holds the address of rt.dumpHandler, the action of SIGQUIT on Linux and macOS (runtime/dump.maxon), which the entry writes and makeScheduler takes and clears before the scheduler runs: the word of contextIdleNextOffset, which links the main thread on the list of idle threads only once the scheduler runs, so the context needs no word of its own for it.
-const	contextSystemRecordOffset	24	words	runtime backend debugger	-	where a thread's context holds the record of where the thread's code called into the system's code it is in (Go's m.libcallsp and m.libcallpc), a system record, which a call of a library function or of code at an address writes before it where the record's sp is 0 and clears after it (Go's libcCall). sp is the record's owner flag (set first, cleared last), and pc is its validity flag (set last, cleared first): a pc of 0 while the thread is in no such call, whatever its stack and frame pointers hold. A call that finds the sp not 0, one made in a callback from the system, a signal's handler among them, writes room of its own frame instead, so it leaves the outer call's record.
+const	contextSystemRecordOffset	24	words	runtime backend debugger	-	where a thread's context holds the record of where the thread's code called into the system's code it is in (Go's m.libcallsp and m.libcallpc), a system record, which a call of a library function or of code at an address, on Linux rt.hostCall for it, writes before it where the record's sp is 0 and clears after it (Go's libcCall). sp is the record's owner flag (set first, cleared last), and pc is its validity flag (set last, cleared first): a pc of 0 while the thread is in no such call, whatever its stack and frame pointers hold. A call that finds the sp not 0, one made in a callback from the system, a signal's handler among them, writes room of its own frame instead, so it leaves the outer call's record.
 const	contextLocksOffset	27	words	runtime model	-	where a thread's context holds the count of the runtime's locks (lock) it holds, Go's m.locks, which a blocking call's entry (enterBlocking) requires to be 0.
 const	contextSignalledOffset	28	words	backend model	-	where a thread's context holds a word that is not 0 once a signal's handler has run on the thread's signal stack, where the system saved the registers of the code it stopped, since rt.stackWipe last zeroed that stack. Linux and macOS alone write it.
 const	contextSuspenderOffset	28	words	runtime debugger	-	where a thread's context on Windows holds the context of the thread suspending it for preemption, or 0. Linux and macOS use this word for contextSignalledOffset.
@@ -359,8 +359,9 @@ const	standardOutputStream	0	plain	runtime ir	-	the number of standard output, a
 const	standardErrorStream	1	plain	runtime ir	-	the number of standard error, as standardOutputStream.
 
 # The system record: where a thread's code called into the system's code, which a debugger walks the thread from while its
-# program counter is outside the image. A thread with no context, and a call made while the context's record is another call's,
-# writes it to room of the call's own frame, which nothing reads.
+# program counter is outside the image, and a trace the green thread whose stack the call left (rt.hostCall). A thread with no
+# context, and a call made while the context's record is another call's, writes it to room of the call's own frame, which nothing
+# reads, or, by rt.hostCall, writes none.
 const	systemRecordSpOffset	0	words	runtime backend debugger	-	where a system record holds the stack pointer at the call, the record's owner flag: set first, cleared last, and 0 while no call holds the record.
 const	systemRecordFpOffset	1	words	runtime backend debugger	-	where a system record holds the frame pointer of the code that made the call.
 const	systemRecordPcOffset	2	words	runtime backend debugger	-	where a system record holds the address the call returns to, the record's validity flag: set last, cleared first, and 0 while the thread is in no call into the system.
@@ -736,6 +737,7 @@ bit	schedTestHoldsOffset	testHoldInHand	0	47	holds the first take that does not 
 bit	schedTestHoldsOffset	testHoldDrainTake	0	48	holds a thread that has idled the last processor after main returned and not yet taken the events (endDrain), until the test clears testDrainTakeHeld, its mark.
 bit	schedTestHoldsOffset	testDrainTakeHeld	0	49	set by the thread testHoldDrainTake holds, and cleared by the test to let it take the events.
 bit	schedTestHoldsOffset	testHoldStopLooked	0	50	holds an end on Linux and macOS before each look of its confirmation of a member's stop (confirmStopped), as endHold holds it: a test that continues the member there has every look read it running: a stop that the end's looks never see.
+bit	schedTestHoldsOffset	testHoldNoFineTimer	0	51	has the system make no high-resolution waitable timer (highResolutionTimer) on Windows, as before Windows 10 1803.
 bit	schedTestHoldsOffset	testHoldPollStart	1	0	holds a thread on Windows that has claimed the start of a socket's poll and not yet made it (pollStarted), until the test ends the hold, its mark testPollStartHeld.
 bit	schedTestHoldsOffset	testPollStartHeld	1	1	set by the thread testHoldPollStart holds.
 bit	schedTestHoldsOffset	testHoldPollCancel	1	2	has the cancel of a socket's poll on Windows (pollSettle) left to the test, so that the completion comes when the test says.
@@ -811,6 +813,10 @@ const	schedMonitorNoteOffset	120	words	runtime	-	where the scheduler's record ho
 const	schedMonitorWaitingOffset	121	words	runtime	-	where the scheduler's record holds 1 while the monitor sleeps on its note (Go's sched.sysmonwait), written under the lock.
 const	schedMonitorIdleLapsOffset	122	words	runtime	-	where the scheduler's record holds how many of the monitor's rounds found nothing left to watch (mayRestDeeply: every processor idle and no green thread held), which only the monitor writes and the tests of its sleep read.
 const	schedMonitorNoteWakesOffset	123	words	runtime	-	where the scheduler's record holds how many of the monitor's sleeps while every processor was idle a thread that took a processor ended, which only the monitor writes and the tests of its sleep read.
+const	schedTickBeginOffset	58	words	runtime	-	where the scheduler's record holds, on Windows, the address of winmm's timeBeginPeriod where the system makes no high-resolution waitable timer (askFineTimerTick), 0 where it makes one.
+const	schedTickEndOffset	59	words	runtime	-	where the scheduler's record holds, on Windows, the address of winmm's timeEndPeriod where the system makes no high-resolution waitable timer (askFineTimerTick), 0 where it makes one.
+const	schedTickReleasesOffset	60	words	runtime	-	where the scheduler's record holds how many times timeEndPeriod has given the fine timer tick back (osRelax), which the tests of the monitor's sleep read.
+const	schedTickRetakesOffset	61	words	runtime	-	where the scheduler's record holds how many times timeBeginPeriod has asked for the fine timer tick (osRelax), first as the scheduler is made and then after each release, which the tests of the monitor's sleep read.
 const	schedDumpCodeOffset	124	words	runtime backend model	-	where the scheduler's record holds the address of the runtime's code that rt.dumpHandler, SIGQUIT's action on Linux and macOS, calls with the signal's context (dumpSignalled), written by initDump before it makes the handler the action, and read by the handler through rt.mainContext.
 const	schedListenBacklogOffset	125	words	runtime	-	where the scheduler's record holds the connections that a listener queues before an accept takes them, the system's own limit (Go's listenerBacklog), 0 until the first listener reads it.
 const	schedFatalHoldCodeOffset	126	words	runtime	-	where the scheduler's record holds the address of the fatal door's test hold (fatalHold), which the door calls through it once it has the exit claim, stored as the scheduler is made.
@@ -1677,6 +1683,7 @@ const	linuxAtGid	13	plain	model	-	AT_GID: the real group id of the process.
 const	linuxAtEgid	14	plain	model	-	AT_EGID: the effective group id of the process.
 const	linuxAtSecure	23	plain	model	-	AT_SECURE: whether the process runs with the privileges of a set-user-id or set-group-id file, 0 for one that does not.
 const	linuxAtHwcap2	26	plain	model	-	AT_HWCAP2: the processor's second word of features, of which x86-64 Linux gives the ring 3 MWAIT and FSGSBASE bits.
+const	linuxAtSysinfoEhdr	33	plain	runtime	-	AT_SYSINFO_EHDR: the address that the kernel mapped the vDSO's ELF image at.
 const	linuxAtExecfn	31	plain	model	-	AT_EXECFN: the address of the file name the executable was started by.
 const	modelUserId	1000	plain	model	-	the user id and the group id, real and effective, of the process the machine model starts: an ordinary user's.
 const	linuxAtPagesz	6	plain	runtime model	-	AT_PAGESZ: the system's page size in bytes, the unit of the resident memory of /proc/<pid>/stat.
@@ -1686,6 +1693,53 @@ const	linuxAtClktck	17	plain	runtime model	-	AT_CLKTCK: the frequency of times()
 const	linuxAtRandom	25	plain	model	-	AT_RANDOM: the address of 16 random bytes.
 const	linuxAtRandomBytes	16	plain	model	-	how many random bytes AT_RANDOM points at.
 const	linuxClockTicks	100	plain	model	-	USER_HZ, the value of AT_CLKTCK.
+
+# An ELF image of the 64-bit class (<elf.h>) as the runtime reads the vDSO's.
+const	elfPhoffOffset	32	plain	runtime	-	e_phoff: where an ELF header holds the offset of the program headers.
+const	elfPhnumOffset	56	plain	runtime	-	e_phnum: where an ELF header holds how many program headers there are, 16 bits.
+const	elfPhdrBytes	56	plain	runtime	-	the size of a program header, Elf64_Phdr.
+const	elfPhdrTypeOffset	0	plain	runtime	-	p_type: where a program header holds the kind of its segment, 32 bits.
+const	elfPhdrOffsetOffset	8	plain	runtime	-	p_offset: where a program header holds where its segment starts in the image.
+const	elfPhdrVaddrOffset	16	plain	runtime	-	p_vaddr: where a program header holds the address its segment was linked at.
+const	elfPtLoad	1	plain	runtime	-	PT_LOAD: a segment that is mapped.
+const	elfPtDynamic	2	plain	runtime	-	PT_DYNAMIC: the segment of the dynamic linking entries.
+const	elfDynBytes	16	plain	runtime	-	the size of an entry of the dynamic segment, Elf64_Dyn.
+const	elfDynTagOffset	0	plain	runtime	-	d_tag: where a dynamic entry holds what it is.
+const	elfDynValueOffset	8	plain	runtime	-	d_val: where a dynamic entry holds its value, an address as the image was linked.
+const	elfDtNull	0	plain	runtime	-	DT_NULL: the end of the dynamic segment.
+const	elfDtHash	4	plain	runtime	-	DT_HASH: the hash table of the symbols.
+const	elfDtStrtab	5	plain	runtime	-	DT_STRTAB: the names of the symbols and versions, each zero-terminated.
+const	elfDtSymtab	6	plain	runtime	-	DT_SYMTAB: the symbols.
+const	elfDtGnuHash	0x6FFFFEF5	plain	runtime	-	DT_GNU_HASH: the hash table of the symbols in GNU's form.
+const	elfDtVersym	0x6FFFFFF0	plain	runtime	-	DT_VERSYM: the version index of each symbol, 16 bits.
+const	elfDtVerdef	0x6FFFFFFC	plain	runtime	-	DT_VERDEF: the versions that the image defines.
+const	elfHashBucketsOffset	0	plain	runtime	-	where a DT_HASH table holds how many buckets it has, 32 bits.
+const	elfHashFirstBucketOffset	8	plain	runtime	-	where a DT_HASH table's buckets start, 32 bits each, which its chains follow.
+const	elfGnuHashBucketsOffset	0	plain	runtime	-	where a DT_GNU_HASH table holds how many buckets it has, 32 bits.
+const	elfGnuHashFirstOffset	4	plain	runtime	-	where a DT_GNU_HASH table holds the index of the first symbol it covers, 32 bits.
+const	elfGnuHashBloomWordsOffset	8	plain	runtime	-	where a DT_GNU_HASH table holds how many 64-bit words its Bloom filter has, 32 bits.
+const	elfGnuHashBloomOffset	16	plain	runtime	-	where a DT_GNU_HASH table's Bloom filter starts, which its buckets and then its chains follow, 32 bits each.
+const	elfGnuHashChainEnd	1	plain	runtime	-	the bit of a word of a DT_GNU_HASH chain, a symbol's hash but for this bit, that the last one has set.
+const	elfSymBytes	24	plain	runtime	-	the size of a symbol, Elf64_Sym.
+const	elfSymNameOffset	0	plain	runtime	-	st_name: where a symbol holds the offset of its name, 32 bits.
+const	elfSymInfoOffset	4	plain	runtime	-	st_info: where a symbol holds its binding and its type, a byte.
+const	elfSymSectionOffset	6	plain	runtime	-	st_shndx: where a symbol holds the section that defines it, 16 bits.
+const	elfSymValueOffset	8	plain	runtime	-	st_value: where a symbol holds its address as the image was linked.
+const	elfSymBindShift	4	plain	runtime	-	ELF64_ST_BIND: how far up st_info holds a symbol's binding.
+const	elfSymTypeMask	15	plain	runtime	-	ELF64_ST_TYPE: the bits of st_info that hold a symbol's type.
+const	elfSttFunc	2	plain	runtime	-	STT_FUNC: a symbol of code.
+const	elfStbGlobal	1	plain	runtime	-	STB_GLOBAL: a symbol that every object sees.
+const	elfStbWeak	2	plain	runtime	-	STB_WEAK: a symbol that every object sees, in place of which another may be defined.
+const	elfUndefinedSection	0	plain	runtime	-	SHN_UNDEF: the section of a symbol that the image does not define.
+const	elfUndefinedSymbol	0	plain	runtime	-	STN_UNDEF: the index of no symbol, which ends a chain of a DT_HASH table.
+const	elfVerdefFlagsOffset	2	plain	runtime	-	vd_flags: where a version definition holds its flags, 16 bits.
+const	elfVerdefIndexOffset	4	plain	runtime	-	vd_ndx: where a version definition holds its index, 16 bits.
+const	elfVerdefHashOffset	8	plain	runtime	-	vd_hash: where a version definition holds the hash of its name, 32 bits.
+const	elfVerdefAuxOffset	12	plain	runtime	-	vd_aux: where a version definition holds how far on its name's record is, 32 bits.
+const	elfVerdefNextOffset	16	plain	runtime	-	vd_next: where a version definition holds how far on the next one is, 0 for the last, 32 bits.
+const	elfVerdauxNameOffset	0	plain	runtime	-	vda_name: where the record of a version's name holds the offset of the name, 32 bits.
+const	elfVerFlagBase	1	plain	runtime	-	VER_FLG_BASE: the version definition is the image's own name.
+const	elfVersionIndexMask	0x7FFF	plain	runtime	-	VERSYM_VERSION: the bits of a version index besides the one that hides the symbol.
 
 # The errors told apart.
 const	linuxEperm	1	plain	runtime model	-	EPERM: an operation not permitted, such as a change of the alternate signal stack a thread runs on.

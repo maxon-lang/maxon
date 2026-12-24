@@ -1,0 +1,29 @@
+// monotonicNanos asks the system for the performance counter's frequency at the first read and keeps it: every read after scales
+// by the kept word and asks nothing. The test plants twice the frequency there, which no ask of the system gives: every read then
+// gives about half what the first one gave, and leaves the planted word. The program has no scheduler, so no other thread reads
+// the clock meanwhile.
+//> every read scaled by the kept frequency: true
+
+// testReads is how many reads follow the plant.
+let testReads = 100000 as Count
+
+function main() returns ExitCode
+	let kept = __Raw.counterFrequencyAddress()
+	let first = monotonicNanos()
+	let frequency = __Raw.loadWord(kept, offset: 0)
+	if frequency == 0 then panic("a read of the monotonic clock kept no frequency")
+	let planted = __Raw.wrappingAdd(frequency, right: frequency)
+	__Raw.storeWord(kept, offset: 0, value: planted)
+	var scaled = true
+	for i in 0 upto testReads 'reads'
+		// The counter counts from the machine's boot, so half of a later reading is under the first one on a machine that has been up
+		// longer than the reads take.
+		if monotonicNanos() >= first then scaled = false
+	end 'reads'
+	if __Raw.loadWord(kept, offset: 0) != planted then scaled = false
+	__Raw.storeWord(kept, offset: 0, value: frequency)
+	print("every read scaled by the kept frequency: {scaled}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi

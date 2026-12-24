@@ -389,9 +389,13 @@
 	end 'osTickMillis'
 
 	// threadCpuTime is the CPU time the running thread has used, in nanoseconds, as the runtime's own code reads it, outside
-	// any bracket.
+	// any bracket. It is a system call, which the vDSO would make for this clock too, and it reads into its own frame: the code that a stop
+	// of a green thread runs on the stopped stack reads this clock (switchToScheduler), within the room the link holds it to
+	// (asyncPreemptStackBytes).
 	function threadCpuTime() returns Count
-		return clockNanosOf(linuxClockThreadCpu)
+		let time = __Raw.frameBuffer(linuxTimespecBytes)
+		clockSystemCall(linuxClockThreadCpu, time: time)
+		return timespecNanos(time)
 	end 'threadCpuTime'
 
 	// osUnixNanos is the nanoseconds since 1970-01-01 UTC.
@@ -406,17 +410,13 @@
 		return clockNanosOf(linuxClockMonotonic)
 	end 'monotonicNanos'
 
-	// wallNanos is the calendar in nanoseconds since 1970 as the runtime's own code reads it, outside any bracket. It is a raw
-	// clock_gettime: Go reads the clock through the vDSO's (runtime/vdso_linux.go), which makes no system call, and the
-	// runtime has no vDSO path yet (docs/DIFFERENCES.md, "The HTTP server").
+	// wallNanos is the calendar in nanoseconds since 1970 as the runtime's own code reads it, outside any bracket.
 	function wallNanos() returns Count
 		return clockNanosOf(linuxClockRealtime)
 	end 'wallNanos'
 
 	// clockNanosOf is the clock that the system numbers clock, in nanoseconds, read into a timespec of its own frame, as Go's
-	// nanotime1 reads into its stack: it allocates nothing, since the code a stop of a green thread runs on the stopped stack
-	// reads the thread's clock (switchToScheduler) within the room the link holds it to (asyncPreemptStackBytes), and every
-	// answer's Date field reads the calendar (httpdate.maxon).
+	// nanotime1 reads into its stack: it allocates nothing, since every answer's Date field reads the calendar (httpdate.maxon).
 	function clockNanosOf(clock Count) returns Count
 		return clockNanosFrom(clock, time: __Raw.frameBuffer(linuxTimespecBytes))
 	end 'clockNanosOf'
@@ -426,9 +426,10 @@
 		return clockNanosFrom(linuxClockMonotonic, time: time)
 	end 'clockNanosInto'
 
-	// clockNanosFrom is a clock in nanoseconds, read through a timespec at an address.
+	// clockNanosFrom is a clock in nanoseconds, read through a timespec at an address. Its reach is what links the vDSO's clock
+	// (ir.linkOptions).
 	function clockNanosFrom(clock Count, time Count) returns Count
-		_ = __Raw.syscall2(linuxSysClockGettime, arg1: clock, arg2: time)
+		clockGettime(clock, time: time)
 		return timespecNanos(time)
 	end 'clockNanosFrom'
 

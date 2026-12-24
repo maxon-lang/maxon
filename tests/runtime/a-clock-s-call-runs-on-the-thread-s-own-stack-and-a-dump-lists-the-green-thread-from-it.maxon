@@ -1,0 +1,77 @@
+// A green thread reads a clock by the vDSO on the stack of the thread that runs it (rt.hostCall), as Go's nanotime1 runs it on g0's, since
+// nothing says how much of a stack the kernel's code takes. SIGQUIT or a fault that comes meanwhile finds the thread on its own stack with
+// the green thread named, as in the switch between the two (dumpThreads): the green thread is listed from its call, by the thread's system
+// record, and not from its switch record, which holds the calls of the last time it left its stack, here a yield. The test makes the
+// call of a function of its own, which holds the thread there: the runtime's own convention keeps what the system's has a callee keep.
+// Where the kernel offers no vDSO no such call is ever made, and the test says so on standard error.
+// with: runtime/stops
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> the call ran off the green thread's stack: yes
+//> the record of the call was of the green thread's stack: yes
+//> the green thread was listed from the call: yes
+//> the record was clear once the call was back: yes
+
+// testAnswersArgument is the argument of main's green thread, past those that the runtime gives it, that holds the answers' address.
+let testAnswersArgument = 2 as Count
+
+let testAnswersBytes = 24 as Count
+
+let testOffStackOffset = 0 as Count
+
+let testRecordedOffset = 8 as Count
+
+let testListedOffset = 16 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+	let answers = alloc(testAnswersBytes)
+	greenSetArgument(greenCurrent(), index: testAnswersArgument, value: answers)
+	greenYield()
+	testCall(answers)
+	report("the call ran off the green thread's stack", ok: __Raw.loadWord(answers, offset: testOffStackOffset) == set)
+	report("the record of the call was of the green thread's stack", ok: __Raw.loadWord(answers, offset: testRecordedOffset) == set)
+	report("the green thread was listed from the call", ok: __Raw.loadWord(answers, offset: testListedOffset) == set)
+	report("the record was clear once the call was back", ok: testRecordWord(systemRecordSpOffset) == 0 and testRecordWord(systemRecordPcOffset) == 0)
+	free(answers)
+	return 0
+end 'main'
+
+function report(name String, ok bool)
+	print("{name}: {"yes" if ok else "no"}\n")
+end 'report'
+
+// main's green thread makes the call, since the line of a dump is left with its last list, that of the oldest green thread.
+function testCall(answers Count)
+	if __Raw.loadWord(__Raw.vdsoClockAddress(), offset: 0) == noVdsoCode 'none'
+		writeText(standardError(), text: "the kernel offers no vDSO here, so nothing is shown\n")
+		__Raw.storeWord(answers, offset: testOffStackOffset, value: set)
+		__Raw.storeWord(answers, offset: testRecordedOffset, value: set)
+		__Raw.storeWord(answers, offset: testListedOffset, value: set)
+		return
+	end 'none'
+	_ = __Raw.callHost0(__Raw.codeAddress("testInCall"))
+end 'testCall'
+
+// testInCall is the code that rt.hostCall calls, which answers whether it runs off the green thread's stack, whether the system record says
+// where the call left it, and whether the dump lists the green thread from there.
+function testInCall(word Count) returns Count
+	let g = greenCurrent()
+	let answers = greenArgument(g, index: testAnswersArgument)
+	let stack = __Raw.framePointer()
+	let returned = testRecordWord(systemRecordPcOffset)
+	__Raw.storeWord(answers, offset: testOffStackOffset, value: unset if onStackOf(g, address: stack) else set)
+	let recorded = onStackOf(g, address: testRecordWord(systemRecordSpOffset)) and codeRowAt(returned) == codeRowAt(__Raw.codeAddress("testCall"))
+	__Raw.storeWord(answers, offset: testRecordedOffset, value: set if recorded else unset)
+	let line = traceLine(__Raw.frameBuffer(traceListBytes))
+	let registers = stoppedWith(__Raw.codeAddress("testInCall"), stackPointer: stack, framePointer: stack, link: 0)
+	let now = 0 as Count
+	dumpThreads(line, scheduler: schedulerOfThread(), registers: registers, own: stack, now: now)
+	let wanted = traceLine(__Raw.frameBuffer(traceListBytes))
+	let past = traceCall(wanted, at: dumpGreenHead(wanted, g: g, now: now), place: placeOfCall(returned, callee: noCallee))
+	__Raw.storeWord(answers, offset: testListedOffset, value: set if bytesEqual(line, other: wanted, count: past) else unset)
+	return 0
+end 'testInCall'
+
+function testRecordWord(offset Count) returns Count
+	return __Raw.loadWord(__Raw.wrappingAdd(__Raw.threadContext(), right: contextSystemRecordOffset), offset: offset)
+end 'testRecordWord'
