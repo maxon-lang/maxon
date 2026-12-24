@@ -13,7 +13,12 @@ function main() returns ExitCode
 end 'main'
 
 function testAsk(proc Count) returns Count
-	let asked = askSlice(schedulerOfThread(), proc: proc, tick: __Raw.loadWord(proc, offset: procSchedTickOffset), again: false)
+	let scheduler = schedulerOfThread()
+	// The monitor asks from its own thread. Here the thread asked is the one that asks, which on Windows would suspend itself: preemptThread
+	// suspends nothing while another party holds the exit claim.
+	lock(scheduler, offset: schedExitClaimOffset)
+	let asked = askSlice(scheduler, proc: proc, tick: __Raw.loadWord(proc, offset: procSchedTickOffset), again: false)
+	unlock(scheduler, offset: schedExitClaimOffset)
 	if not asked then panic("a processor that runs a green thread was not asked")
 	return proc
 end 'testAsk'
