@@ -44,7 +44,8 @@ end 'TlsHandshakePhase'
 /// negotiated is readable once that has completed. Use it through a `var` from one green thread. A
 /// stream that goes out of scope closes its socket without a close_notify, which the peer reads as
 /// `truncated`; `close()` sends one. A failed write ends the write side: every later `send` and
-/// `shutdownWrite` throws the same error, while reads go on.
+/// `shutdownWrite` throws the same error, while reads go on. That holds for what a read sends too, the
+/// reply to a peer that asks for new keys, which the write deadline bounds as it does a `send`.
 public type TlsStream implements stream.ByteSource
 	var transport as TlsTransport
 	var connection as TlsConnection
@@ -57,7 +58,6 @@ public type TlsStream implements stream.ByteSource
 	var phase as TlsHandshakePhase
 	var handshakeDeadlineMs as net.SocketDeadlineMs
 	export var readDeadlineMs as net.SocketDeadlineMs
-	// When the read deadline in force was set on the socket, and what it was: the handshake's, or the reads'.
 	export var writeDeadlineMs as net.SocketDeadlineMs
 
 	static function establish(consumes transport net.TcpClient, consumes endpoint TlsEndpoint, deadlineMs net.SocketDeadlineMs) returns TlsStream throws tlserror.TlsError
@@ -344,9 +344,10 @@ public type TlsStream implements stream.ByteSource
 	end 'completeHandshake'
 
 	// pump reads what comes next on the socket and gives it to the connection, then sends what that queued. A socket that
-	// ends while more is needed has cut the stream short.
-	// pump reads what came after the bytes of the record not yet whole, into the connection's own buffer, which it then
-	// gives back: the bytes are read where the connection cuts its records from, with no copy of them.
+	// ends while more is needed has cut the stream short. The read is made after the bytes of the record not yet whole, into
+	// the connection's own buffer, which it then gets back: the bytes are read where the connection cuts its records from,
+	// with no copy of them. Once the handshake has completed, a send that fails here (the reply to a KeyUpdate, an alert)
+	// is the write side's alone and the read goes on, as Go's handleKeyUpdate keeps its reply's error for the next write.
 	export function pump(mutates self) throws tlserror.TlsError
 		var buffer = connection.takeInbound()
 		let held = buffer.count()
@@ -355,7 +356,10 @@ public type TlsStream implements stream.ByteSource
 		try connection.feedOwned(buffer) otherwise (cause) 'refused'
 			throw refuse(cause)
 		end 'refused'
-		try flush()
+		try flush() otherwise (cause) 'unsent'
+			// sendOn has kept it (writeHealth), which every later write throws.
+			if phase != TlsHandshakePhase.complete then throw cause
+		end 'unsent'
 	end 'pump'
 
 	// refuse ends the stream for the connection's failure: the alert the connection queued is flushed before the socket

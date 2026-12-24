@@ -169,6 +169,20 @@ function runningStack(live Count, sets low Count, sets high Count) returns Runni
 	return RunningStack.thread if threadStack(live, low: low, high: high) else RunningStack.neither
 end 'runningStack'
 
+// leftGreenStack is whether the running thread, whose live stack goes down to an address, is in a call that left the stack of the green
+// thread g that its context names (rt.hostCall): it is off that stack, and the record of the call is on it. A call made on the thread's own
+// stack while the context still names a green thread that has switched away (execute's runLogClose) has a record that is on neither.
+function leftGreenStack(context Count, g Count, live Count) returns bool
+	if g == noGreen or __Raw.loadAcquire(context, offset: contextSystemRecordOffset + systemRecordPcOffset) == noReturn then return false
+	return not onStackOf(g, address: live) and onStackOf(g, address: __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset))
+end 'leftGreenStack'
+
+// onStackOf is whether an address is of a green thread's stack, its guard among it.
+function onStackOf(g Count, address Count) returns bool
+	let top = switchedStackTop(g)
+	return address >= pooledStackLow(top) and address <= top
+end 'onStackOf'
+
 // failingStart is where the list of a failing stack starts, its first call's place and fp, and gives the lowest address of the stack
 // that is live. A fault's list starts at the code that registers say was stopped, whose stack pointer that address is. Any other's
 // starts at the caller's call of the function whose frame record is own, which must not return before the walk ends: the calls made
@@ -191,6 +205,23 @@ function failingStart(registers Count, own Count, sets first Count, sets fp Coun
 	#endif
 	return sp
 end 'failingStart'
+
+// listingStart is failingStart as a dump lists a thread of the scheduler: one in a call that left its green thread's stack
+// (leftGreenStack) is listed from that call up, by its system record, as Go's traceback starts at m.vdsoSP. No stopped code is listed then,
+// so stopped is noRegisters, and otherwise registers.
+function listingStart(registers Count, own Count, sets first Count, sets fp Count, sets stopped Count) returns Count
+	var live = failingStart(registers, own: own, first: first, fp: fp)
+	stopped = registers
+	let context = __Raw.threadContext()
+	if leftGreenStack(context, g: __Raw.loadWord(context, offset: contextGreenOffset), live: live) 'left'
+		let record = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
+		first = placeOfCall(__Raw.loadWord(record, offset: systemRecordPcOffset), callee: noCallee)
+		fp = __Raw.loadWord(record, offset: systemRecordFpOffset)
+		live = __Raw.loadWord(record, offset: systemRecordSpOffset)
+		stopped = noRegisters
+	end 'left'
+	return live
+end 'listingStart'
 
 // switchedOnto is the switch record whose stack the stopped code stands on where its other registers may still be those of the stack it
 // left, or noSwitch. rt.stackSwitch loads the stack pointer before the frame pointer and, on arm64, before the return, which it pops from

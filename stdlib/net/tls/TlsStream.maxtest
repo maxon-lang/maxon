@@ -31,18 +31,30 @@ function readOf(mutates client TlsStream) returns String
 	return String.from(bytes)
 end 'readOf'
 
-// readAfter reads once `waitMs` have passed since a read deadline of `deadlineMs` was set, with every record already sent.
-function readAfter(deadlineMs net.SocketDeadlineMs, waitMs sleep.Milliseconds) returns String
-	let identity = try TlsIdentity.fromPem(certificatePem, key: keyPem) otherwise panic("the test's identity")
-	var listener = try TlsListener.bind("127.0.0.1", port: 0, options: TlsServerOptions.create(identity)) otherwise panic("a listener")
+function testIdentity() returns TlsIdentity
+	return try TlsIdentity.fromPem(certificatePem, key: keyPem) otherwise panic("the test's identity")
+end 'testIdentity'
+
+function testListener() returns TlsListener
+	return try TlsListener.bind("127.0.0.1", port: 0, options: TlsServerOptions.create(testIdentity())) otherwise panic("a listener")
+end 'testListener'
+
+// testClient is a session with the listener of testListener, its handshake done.
+function testClient(port NetworkPort) returns TlsStream
 	var options = TlsClientOptions.create()
 	options.setVerificationTime(verificationTime)
-	let own = (try identity.chain.get(0) otherwise panic("the identity has a certificate")).clone()
+	let own = (try testIdentity().chain.get(0) otherwise panic("the identity has a certificate")).clone()
 	try options.setTrustedRoots(RootCertificates from [own]) otherwise panic("the test's root")
 	try options.setServerName("localhost") otherwise panic("the test's server name")
+	return try TlsClient.connect("127.0.0.1", port: port, options: options) otherwise panic("a session")
+end 'testClient'
+
+// readAfter reads once `waitMs` have passed since a read deadline of `deadlineMs` was set, with every record already sent.
+function readAfter(deadlineMs net.SocketDeadlineMs, waitMs sleep.Milliseconds) returns String
+	var listener = testListener()
 	let port = listener.port()
 	let sending = async sendEmptyRecords(listener)
-	var client = try TlsClient.connect("127.0.0.1", port: port, options: options) otherwise panic("a session")
+	var client = testClient(port)
 	if not await sending then panic("the records were sent")
 	try client.setReadDeadline(deadlineMs) otherwise panic("the client is open")
 	sleep.sleep(waitMs)
@@ -58,3 +70,71 @@ test 'A read past its deadline ends at records that carry no data'
 	let late = readAfter(5, waitMs: 50)
 	if late != "timedOut" then panic("a read past its deadline: {late}")
 end 'A read past its deadline ends at records that carry no data'
+
+// askForNewKeys queues a KeyUpdate that asks the peer for one in reply (RFC 8446 4.6.3), which no public call of a stream
+// sends, and takes the next write keys after it, as followKeyUpdate does with its own.
+function askForNewKeys(mutates session TlsSession)
+	let request = try tlsEncodedMessage(TlsHandshakeMessage.keyUpdate(TlsKeyUpdateRequest.updateRequested)) otherwise panic("a KeyUpdate encodes")
+	try session.writer.writeHandshake(request) otherwise panic("a KeyUpdate is sealed")
+	let suite = try session.negotiatedSuite() otherwise panic("a suite of TLS 1.3")
+	let (clientSecret, serverSecret) = try session.applicationSecrets() otherwise panic("a connected session has its secrets")
+	let next = try tlsNextTrafficSecret(suite, secret: serverSecret) otherwise panic("the next secret")
+	session.writer.install(try tlsTrafficCipher(suite, secret: next) otherwise panic("the next cipher"))
+	session.keys = TlsTrafficSecrets.application(clientSecret, serverTraffic: next)
+end 'askForNewKeys'
+
+// askThenHear asks its client for new keys, sends it data under its own, and gives what it reads next.
+function askThenHear(mutates listener TlsListener) returns String
+	var stream = try listener.accept() otherwise return "no connection"
+	try stream.handshake() otherwise 'unshaken'
+		stream.close()
+		return "no handshake"
+	end 'unshaken'
+	askForNewKeys(stream.connection.session())
+	try stream.connection.seal("data".toByteArray()) otherwise panic("a record is sealed")
+	try stream.flush() otherwise panic("the records are sent")
+	let heard = readOf(stream)
+	stream.close()
+	return heard
+end 'askThenHear'
+
+function sendOf(mutates client TlsStream) returns String
+	_ = try client.send("after") otherwise (e) 'unsent'
+		return e.name
+	end 'unsent'
+	return "sent"
+end 'sendOf'
+
+let PassedWriteDeadlineMs = 1
+
+let PastItMs = 20
+
+// atAKeyUpdate runs a session whose server asks for new keys, and gives what the client reads then, what its send after that
+// gives and what the server reads. Where replyRefused, the client's write deadline has passed when it reads.
+function atAKeyUpdate(replyRefused bool) returns (String, String, String)
+	var listener = testListener()
+	let port = listener.port()
+	let hearing = async askThenHear(listener)
+	var client = testClient(port)
+	if replyRefused 'passed'
+		try client.setWriteDeadline(PassedWriteDeadlineMs) otherwise panic("the client is open")
+		sleep.sleep(PastItMs)
+	end 'passed'
+	let read = readOf(client)
+	try client.setWriteDeadline(0) otherwise panic("the client is open")
+	let sent = sendOf(client)
+	client.close()
+	let heard = await hearing
+	listener.close()
+	return (read, sent, heard)
+end 'atAKeyUpdate'
+
+test 'A key update is answered and both sides go on under the new keys'
+	let (read, sent, heard) = atAKeyUpdate(false)
+	if read != "data" or sent != "sent" or heard != "after" then panic("read {read}, send {sent}, the server read {heard}")
+end 'A key update is answered and both sides go on under the new keys'
+
+test 'A key update whose reply cannot be sent fails the next write and not the read'
+	let (read, sent, _) = atAKeyUpdate(true)
+	if read != "data" or sent != "timedOut" then panic("read {read}, send {sent}")
+end 'A key update whose reply cannot be sent fails the next write and not the read'

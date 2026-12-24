@@ -1,0 +1,182 @@
+// The clock of the vDSO, the shared library that the kernel maps in every process and whose clock_gettime reads the clock with no system
+// call: Go's vdso_linux.go and the nanotime1 and walltime of its sys_linux_amd64.s and sys_linux_arm64.s.
+
+#if os(Linux)
+	#if arch(arm64)
+		let vdsoClockName = "__kernel_clock_gettime"
+
+		let vdsoVersionName = "LINUX_2.6.39"
+
+		// The hashes of the names above, by the functions of DT_HASH and of DT_GNU_HASH.
+		let vdsoClockHash = 0xB0CD725 as Count
+
+		let vdsoClockGnuHash = 0xDFA941FD as Count
+
+		let vdsoVersionHash = 0x75FCB89 as Count
+	#else
+		let vdsoClockName = "__vdso_clock_gettime"
+
+		let vdsoVersionName = "LINUX_2.6"
+
+		// The hashes of the names above, by the functions of DT_HASH and of DT_GNU_HASH.
+		let vdsoClockHash = 0xD35EC75 as Count
+
+		let vdsoClockGnuHash = 0x6E43A318 as Count
+
+		let vdsoVersionHash = 0x3AE75F6 as Count
+	#endif
+
+	// noVdsoTable stands for a table that a vDSO's dynamic segment does not name, and noVdsoCode for a function that it does not have.
+	let noVdsoTable = 0 as Count
+
+	let noVdsoCode = 0 as Count
+
+	// noVersionIndex is the index of a version that a vDSO does not define: its first, of the file itself, is 1.
+	let noVersionIndex = 0 as Count
+
+	// clockGettime reads a clock into the timespec at an address, by the vDSO's function where the kernel offers one that reads that clock
+	// and else by the system call. The link puts clockSystemCall in place of it where nothing reads a clock but the ending of the program
+	// (ir.linkOptions). It takes a thread with no context, and a word of the function that is still 0, which the start writes (vdsoAtStart).
+	function clockGettime(clock Count, time Count)
+		let code = __Raw.loadWord(__Raw.vdsoClockAddress(), offset: 0)
+		// The function gives an int, whose register's upper half may hold anything.
+		if code != noVdsoCode and (__Raw.callHost2(code, arg1: clock, arg2: time) and lowHalfMask) == 0 then return
+		clockSystemCall(clock, time: time)
+	end 'clockGettime'
+
+	function clockSystemCall(clock Count, time Count)
+		_ = __Raw.syscall2(linuxSysClockGettime, arg1: clock, arg2: time)
+	end 'clockSystemCall'
+
+	// vdsoAtStart keeps the address of the vDSO's clock_gettime, Go's vdsoauxv, before any clock is read. The link makes it nothing where
+	// clockGettime is clockSystemCall.
+	function vdsoAtStart()
+		let image = auxiliaryValue(linuxAtSysinfoEhdr)
+		if image != 0 then __Raw.storeWord(__Raw.vdsoClockAddress(), offset: 0, value: vdsoClockIn(image))
+	end 'vdsoAtStart'
+
+	// vdsoClockIn is the address of clock_gettime in the ELF image mapped at an address, or noVdsoCode where the image has no such function
+	// of the kernel's version: Go's vdsoInitFromSysinfoEhdr and vdsoParseSymbols. A symbol is looked for by the image's hash table of
+	// either kind, the GNU one where it has both, since a kernel may leave out the older one.
+	function vdsoClockIn(image Count) returns Count
+		var dynamic as Count
+		let base = vdsoLoadBase(image, dynamic: dynamic)
+		if dynamic == noVdsoTable then return noVdsoCode
+		let strings = vdsoTable(dynamic, base: base, tag: elfDtStrtab)
+		let symbols = vdsoTable(dynamic, base: base, tag: elfDtSymtab)
+		if strings == noVdsoTable or symbols == noVdsoTable then return noVdsoCode
+		let definitions = vdsoTable(dynamic, base: base, tag: elfDtVerdef)
+		let versions = vdsoTable(dynamic, base: base, tag: elfDtVersym) if definitions != noVdsoTable else noVdsoTable
+		var version = noVersionIndex
+		if versions != noVdsoTable 'versioned'
+			version = vdsoVersionIn(definitions, strings: strings)
+			if version == noVersionIndex then return noVdsoCode
+		end 'versioned'
+		let gnuHash = vdsoTable(dynamic, base: base, tag: elfDtGnuHash)
+		let hash = vdsoTable(dynamic, base: base, tag: elfDtHash)
+		var index = 0 as Count
+		if gnuHash != noVdsoTable 'gnu'
+			let buckets = __Raw.loadWord32(gnuHash, offset: elfGnuHashBucketsOffset)
+			if buckets == 0 then return noVdsoCode
+			let first = __Raw.loadWord32(gnuHash, offset: elfGnuHashFirstOffset)
+			let bucketsAt = fieldAt(gnuHash, offset: __Raw.wrappingAdd(elfGnuHashBloomOffset, right: shiftedUp(__Raw.loadWord32(gnuHash, offset: elfGnuHashBloomWordsOffset), bits: wordBytesShift)))
+			let chains = fieldAt(bucketsAt, offset: halfWordsBytes(buckets))
+			index = __Raw.loadWord32(bucketsAt, offset: halfWordsBytes(vdsoClockGnuHash mod buckets))
+			if index < first then return noVdsoCode
+			while true 'chain'
+				let held = __Raw.loadWord32(chains, offset: halfWordsBytes(__Raw.wrappingSub(index, right: first)))
+				if (held or elfGnuHashChainEnd) == (vdsoClockGnuHash or elfGnuHashChainEnd) and isVdsoClock(index, symbols: symbols, strings: strings, versions: versions, version: version) then break 'chain'
+				if (held and elfGnuHashChainEnd) != 0 then return noVdsoCode
+				index = __Raw.wrappingAdd(index, right: 1)
+			end 'chain'
+		end 'gnu' else if hash != noVdsoTable 'old'
+			let buckets = __Raw.loadWord32(hash, offset: elfHashBucketsOffset)
+			if buckets == 0 then return noVdsoCode
+			let bucketsAt = fieldAt(hash, offset: elfHashFirstBucketOffset)
+			let chains = fieldAt(bucketsAt, offset: halfWordsBytes(buckets))
+			index = __Raw.loadWord32(bucketsAt, offset: halfWordsBytes(vdsoClockHash mod buckets))
+			while index != elfUndefinedSymbol and not isVdsoClock(index, symbols: symbols, strings: strings, versions: versions, version: version) 'chain'
+				index = __Raw.loadWord32(chains, offset: halfWordsBytes(index))
+			end 'chain'
+			if index == elfUndefinedSymbol then return noVdsoCode
+		end 'old' else 'neither'
+			return noVdsoCode
+		end 'neither'
+		return fieldAt(base, offset: __Raw.loadWord(symbolAt(symbols, index: index), offset: elfSymValueOffset))
+	end 'vdsoClockIn'
+
+	// vdsoLoadBase is what the addresses that an ELF image mapped at an address holds count from, by its first loaded segment, and gives
+	// where its dynamic segment is, noVdsoTable where it has none or loads nothing.
+	function vdsoLoadBase(image Count, sets dynamic Count) returns Count
+		var base = noVdsoTable
+		dynamic = noVdsoTable
+		var loaded = false
+		var header = fieldAt(image, offset: __Raw.loadWord(image, offset: elfPhoffOffset))
+		for _ in 0 upto __Raw.loadWord16(image, offset: elfPhnumOffset) 'headers'
+			let kind = __Raw.loadWord32(header, offset: elfPhdrTypeOffset)
+			let at = fieldAt(image, offset: __Raw.loadWord(header, offset: elfPhdrOffsetOffset))
+			if kind == elfPtLoad and not loaded 'load'
+				loaded = true
+				base = __Raw.wrappingSub(at, right: __Raw.loadWord(header, offset: elfPhdrVaddrOffset))
+			end 'load'
+			if kind == elfPtDynamic then dynamic = at
+			header = fieldAt(header, offset: elfPhdrBytes)
+		end 'headers'
+		if not loaded then dynamic = noVdsoTable
+		return base
+	end 'vdsoLoadBase'
+
+	// vdsoTable is the address of the table that an entry of a dynamic segment names by its tag, or noVdsoTable where none does.
+	function vdsoTable(dynamic Count, base Count, tag Count) returns Count
+		var entry = dynamic
+		while true 'entries'
+			let held = __Raw.loadWord(entry, offset: elfDynTagOffset)
+			if held == tag then return fieldAt(base, offset: __Raw.loadWord(entry, offset: elfDynValueOffset))
+			if held == elfDtNull then return noVdsoTable
+			entry = fieldAt(entry, offset: elfDynBytes)
+		end 'entries'
+		panic("vdsoTable's loop left without a return")
+	end 'vdsoTable'
+
+	// vdsoVersionIn is the index of vdsoVersionName among the version definitions of an image, or noVersionIndex: Go's vdsoFindVersion.
+	function vdsoVersionIn(definitions Count, strings Count) returns Count
+		var definition = definitions
+		while true 'definitions'
+			let ofFile = (__Raw.loadWord16(definition, offset: elfVerdefFlagsOffset) and elfVerFlagBase) != 0
+			if not ofFile and __Raw.loadWord32(definition, offset: elfVerdefHashOffset) == vdsoVersionHash 'hashed'
+				let name = __Raw.loadWord32(fieldAt(definition, offset: __Raw.loadWord32(definition, offset: elfVerdefAuxOffset)), offset: elfVerdauxNameOffset)
+				if isCText(fieldAt(strings, offset: name), text: vdsoVersionName) then return __Raw.loadWord16(definition, offset: elfVerdefIndexOffset) and elfVersionIndexMask
+			end 'hashed'
+			let next = __Raw.loadWord32(definition, offset: elfVerdefNextOffset)
+			if next == 0 then return noVersionIndex
+			definition = fieldAt(definition, offset: next)
+		end 'definitions'
+		panic("vdsoVersionIn's loop left without a return")
+	end 'vdsoVersionIn'
+
+	// isVdsoClock is whether the symbol of an index is a defined function that other objects may name, of vdsoClockName and of a version,
+	// where the image has versions.
+	function isVdsoClock(index Count, symbols Count, strings Count, versions Count, version Count) returns bool
+		let symbol = symbolAt(symbols, index: index)
+		let info = __Raw.loadByte(symbol, offset: elfSymInfoOffset) as Count
+		let bind = info shr elfSymBindShift
+		if (info and elfSymTypeMask) != elfSttFunc or (bind != elfStbGlobal and bind != elfStbWeak) then return false
+		if __Raw.loadWord16(symbol, offset: elfSymSectionOffset) == elfUndefinedSection then return false
+		if not isCText(fieldAt(strings, offset: __Raw.loadWord32(symbol, offset: elfSymNameOffset)), text: vdsoClockName) then return false
+		return versions == noVdsoTable or (__Raw.loadWord16(versions, offset: shiftedUp(index, bits: 1)) and elfVersionIndexMask) == version
+	end 'isVdsoClock'
+
+	function symbolAt(symbols Count, index Count) returns Count
+		return fieldAt(symbols, offset: entriesBytes(index, each: elfSymBytes))
+	end 'symbolAt'
+
+	// halfWordsBytes is the bytes of a number of 32-bit words.
+	function halfWordsBytes(count Count) returns Count
+		return shiftedUp(count, bits: wordBytesShift - 1)
+	end 'halfWordsBytes'
+
+	// isCText is whether the zero-terminated bytes at an address are those of a text.
+	function isCText(at Count, text String) returns bool
+		return bytesAreText(at, length: cLength(at), text: text)
+	end 'isCText'
+#endif

@@ -1,0 +1,38 @@
+// A fault in the code of the system that a green thread reads a clock by is on the thread's own stack, which the call runs on
+// (rt.hostCall). The trace of the program's end lists the green thread first, from the call, by the thread's system record, and not from its
+// switch record, which holds the calls of the last time it left its stack.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// expect-exit: 2
+// expect-stderr: panic: nil pointer or invalid memory access at rip=0x
+// expect-stderr: stack trace, build
+// expect-stderr: running, id 2: 0x
+
+// An address in the page that no process maps.
+let testUnmapped = 8 as Count
+
+function main() returns ExitCode
+	let g = greenSpawn(__Raw.codeAddress("testReading"))
+	greenReady(g)
+	_ = greenAwait(g)
+	panic("the program outlived its fault")
+end 'main'
+
+function testReading(g Count) returns Count
+	testYieldBefore()
+	testClockRead()
+	return 0
+end 'testReading'
+
+function testYieldBefore()
+	greenYield()
+end 'testYieldBefore'
+
+// testClockRead calls a function of the test's as it does the vDSO's, or where it stands where the kernel offers none.
+function testClockRead()
+	if __Raw.loadWord(__Raw.vdsoClockAddress(), offset: 0) == noVdsoCode then _ = testInCall(0)
+	_ = __Raw.callHost0(__Raw.codeAddress("testInCall"))
+end 'testClockRead'
+
+function testInCall(word Count) returns Count
+	return __Raw.loadWord(testUnmapped, offset: 0)
+end 'testInCall'

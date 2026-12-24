@@ -72,30 +72,9 @@ public type TcpClient implements stream.ByteSource
 		// Materialized once, outside the loop: a partial send drives this round again, and asking a
 		// short string for its bytes allocates and copies.
 		let bytes = data.addressableBytes()
-		var totalSent = 0 as BytePos
-		var remaining = bytes.length() as BytePos
-		while remaining > 0 'send_loop'
-			// bufferOutOfBounds is impossible here: remaining <= bytes.length() by loop invariant.
-			let sent = try socket.sendFrom(bytes, offset: totalSent, count: remaining if remaining < SendSliceBytes else SendSliceBytes) otherwise (e) 'sendErr'
-				// The deadline is a PREDICATE on the socket, not a variant of the builtin error: it says
-				// whether the call that just failed ran out of time rather than out of connection.
-				if socket.timedOut() then throw NetworkError.timedOut
-				match e 'matchSend'
-					bufferOutOfBounds then panic("TcpClient.send: sendFrom OOB — loop invariant violated")
-					resolveFailed or
-					connectFailed or
-					sendFailed or
-					recvFailed or
-					connectionClosed or
-					closed or
-					timedOut then throw NetworkError.sendFailed
-				end 'matchSend'
-			end 'sendErr'
-			if sent == 0 then throw NetworkError.connectionClosed
-			totalSent = try totalSent + sent otherwise panic("out of range")
-			remaining = try remaining - sent otherwise panic("out of range")
-		end 'send_loop'
-		return totalSent
+		let length = bytes.length() as BytePos
+		try self.sendSlices(bytes, from: 0, until: length)
+		return length
 	end 'send'
 
 	public function readSome(mutates self, most stream.ReadCapacity) returns ByteArray throws stream.StreamError
@@ -103,11 +82,7 @@ public type TcpClient implements stream.ByteSource
 			panic("TcpClient.readSome: create — most >= 1 guaranteed")
 		end 'createErr'
 		var managed = managedBlock
-		let received = try socket.recv(managed, most: most as Count) otherwise 'recvErr'
-			// See `send` for why the deadline crosses as a predicate.
-			if socket.timedOut() then throw stream.StreamError.timedOut
-			throw stream.StreamError.failed(ReceiveFailedReason)
-		end 'recvErr'
+		let received = try socket.recv(managed, most: most as Count) otherwise throw self.readFailure()
 		managed.setLength(received)
 		return ByteArray.init(managed)
 	end 'readSome'
@@ -118,10 +93,7 @@ public type TcpClient implements stream.ByteSource
 	export function readSomeInto(mutates self, mutates buffer ByteArray, most stream.ReadCapacity) returns BytePos throws stream.StreamError
 		let wanted = buffer.count() + (most as Count)
 		buffer.reserve(wanted as ElementIndex)
-		let received = try socket.recv(buffer.managed, most: most as Count) otherwise 'recvErr'
-			if socket.timedOut() then throw stream.StreamError.timedOut
-			throw stream.StreamError.failed(ReceiveFailedReason)
-		end 'recvErr'
+		let received = try socket.recv(buffer.managed, most: most as Count) otherwise throw self.readFailure()
 		return received
 	end 'readSomeInto'
 
@@ -254,7 +226,7 @@ public extension TcpClient
 			panic("TcpClient.readAvailable: create — most >= 1 guaranteed")
 		end 'createErr'
 		var managed = managedBlock
-		let received = try __Builtins.socketTryRead(socket.word, managed, most as Count) otherwise throw self.tryReadFailure()
+		let received = try __Builtins.socketTryRead(socket.word, managed, most as Count) otherwise throw self.readFailure()
 		if received == wouldBlockWord then return ReadAttempt.wouldBlock
 		if received == 0 then return ReadAttempt.ended
 		managed.setLength(received)
@@ -301,7 +273,7 @@ public extension TcpClient
 	public function readAvailableInto(mutates self, mutates buffer ByteArray, most stream.ReadCapacity) returns ReadInto throws stream.StreamError
 		let wanted = buffer.count() + (most as Count)
 		buffer.reserve(wanted as ElementIndex)
-		let received = try __Builtins.socketTryRead(socket.word, buffer.managed, most as Count) otherwise throw self.tryReadFailure()
+		let received = try __Builtins.socketTryRead(socket.word, buffer.managed, most as Count) otherwise throw self.readFailure()
 		if received == wouldBlockWord then return ReadInto.wouldBlock
 		if received == 0 then return ReadInto.ended
 		return ReadInto.read(received)
@@ -340,7 +312,8 @@ public extension TcpClient
 	/// not the send succeeds, since an open file is ended by its one owner: by the system's sendfile, a slice at a time, each
 	/// slice under a write deadline of `deadlineMs` set as it starts (0 for none), so a large file to a slow but live reader is
 	/// not cut while one that stops reading is. Throws `timedOut` past a slice's deadline, `connectionClosed` where the peer is
-	/// gone and `sendFailed` otherwise.
+	/// gone and `sendFailed` otherwise. Those deadlines are the file's alone: whether or not the send succeeds, the connection
+	/// then has the write deadline it had before the call, the same instant that `setWriteDeadline` set, passed or not, or none.
 	public function sendFile(mutates self, consumes reader file.FileStreamReader, deadlineMs SocketDeadlineMs) returns BytePos throws NetworkError
 		return try self.sendFileUpTo(reader, most: AnyFileBytes, deadlineMs: deadlineMs)
 	end 'sendFile'
@@ -349,10 +322,13 @@ public extension TcpClient
 	// exchange.maxon): a file that grows is sent no further, and one that ends sooner gives a count below `most`.
 	export function sendFileUpTo(mutates self, consumes reader file.FileStreamReader, most BytePos, deadlineMs SocketDeadlineMs) returns BytePos throws NetworkError
 		var reading = reader
+		let programs = socket.writeDeadline()
 		let sent = try self.sendFileFrom(reading, most: most, deadlineMs: deadlineMs) otherwise (e) 'failed'
+			socket.restoreWriteDeadline(programs)
 			try reading.source.close() otherwise ignore
 			throw e
 		end 'failed'
+		socket.restoreWriteDeadline(programs)
 		try reading.source.close() otherwise ignore
 		return sent
 	end 'sendFileUpTo'
@@ -383,20 +359,32 @@ public extension TcpClient
 		var at = from
 		while at < until 'sending'
 			let left = until - at
-			let sent = try socket.sendFrom(source, offset: at, count: left if left < SendSliceBytes else SendSliceBytes) otherwise throw self.sendFailure()
+			let sent = try socket.sendFrom(source, offset: at, count: left if left < SendSliceBytes else SendSliceBytes) otherwise (e) 'sendErr'
+				match e 'why'
+					bufferOutOfBounds then panic("TcpClient.sendSlices: sendFrom out of bounds: `at` and `until` lie in the source")
+					resolveFailed or
+					connectFailed or
+					sendFailed or
+					recvFailed or
+					connectionClosed or
+					closed or
+					timedOut then throw self.sendFailure()
+				end 'why'
+			end 'sendErr'
 			if sent == 0 then throw NetworkError.connectionClosed
 			at = try at + sent otherwise panic("sendSlices: more sent than there was")
 		end 'sending'
 	end 'sendSlices'
 
+	// The deadline is a predicate on the socket, not a case of the builtin error: it says whether the call that failed ran
+	// out of time rather than out of connection.
 	function sendFailure(mutates self) returns NetworkError
 		return NetworkError.timedOut if socket.timedOut() else NetworkError.sendFailed
 	end 'sendFailure'
 
-	// tryReadFailure is the error of a read that never waits and failed.
-	function tryReadFailure(mutates self) returns stream.StreamError
+	function readFailure(mutates self) returns stream.StreamError
 		return stream.StreamError.timedOut if socket.timedOut() else stream.StreamError.failed(ReceiveFailedReason)
-	end 'tryReadFailure'
+	end 'readFailure'
 
 	function sendFileRest(mutates self, mutates source file.FileSource, most BytePos, deadlineMs SocketDeadlineMs) returns BytePos throws NetworkError
 		var total = 0 as BytePos

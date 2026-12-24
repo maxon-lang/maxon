@@ -50,6 +50,10 @@ let eventsStaleNanos = 10000000 as Count
 // do and a thread to do it, Go's 10 ms.
 let syscallRetakeNanos = 10000000 as Count
 
+// tickRelaxLeastNanos is the shortest sleep of the monitor over which a process without a high-resolution timer gives its fine
+// timer tick back, Go's osRelaxMinNS on Windows.
+let tickRelaxLeastNanos = 60000000 as Count
+
 let nanosPerMicro = 1000 as Count
 
 // startMonitor starts the monitor's thread, which makeScheduler does once, so that every program that runs the scheduler has one.
@@ -58,7 +62,7 @@ function startMonitor(scheduler Count)
 		let context = newRuntimeThread(scheduler, code: __Raw.codeAddress("monitorMain"))
 		#if os(Windows)
 			__Raw.storeWord(scheduler, offset: schedRegistersOffset, value: keep(__Raw.wrappingAdd(windowsContextBytes, right: windowsContextAlignment + windowsRegionBytes)))
-			__Raw.storeWord(scheduler, offset: schedMonitorTimerOffset, value: highResolutionTimer())
+			__Raw.storeWord(scheduler, offset: schedMonitorTimerOffset, value: highResolutionTimer(scheduler))
 		#endif
 		#if os(macOS)
 			__Raw.storeWord(scheduler, offset: schedMonitorTimerOffset, value: monitorTimerQueue())
@@ -151,6 +155,15 @@ function mayRestDeeply(scheduler Count) returns bool
 	return allProcsIdle(scheduler) and __Raw.loadAcquire(scheduler, offset: schedHeldGreensOffset) == noGreen
 end 'mayRestDeeply'
 
+// fineTickRelaxes is whether a sleep of the monitor of rest nanoseconds from now gives the fine timer tick back (osRelax), next
+// being when the earliest timer is due: Go's rule, a sleep of tickRelaxLeastNanos or more, and the same of the timer. Go's sleep
+// ends at the earliest timer, so its rule on the sleep covers the timer; ours leaves out the one that the thread in the event
+// queue waits for (timersOwnedByWaiter), whose wait the system would then end late, in ticks of its own.
+function fineTickRelaxes(rest Count, next Count, now Count) returns bool
+	if rest < tickRelaxLeastNanos then return false
+	return next == noTimer or leftUntil(next, now: now) >= tickRelaxLeastNanos
+end 'fineTickRelaxes'
+
 // monitorRest is sysmon's deep sleep, Go's sysmonwait and sysmonnote: while nothing is left to watch (mayRestDeeply), read again under the
 // scheduler's lock, it sleeps on its note (notetsleep) until
 // the next release pass of the page heap and, unless the holder of the event queue's claim owns it (timersOwnedByWaiter), the
@@ -175,7 +188,16 @@ function monitorRest(context Count, scheduler Count, pages Count) returns bool
 	end 'awake'
 	__Raw.storeWord(scheduler, offset: schedMonitorWaitingOffset, value: set)
 	unlock(scheduler, offset: schedLockOffset)
-	let woken = notetsleep(scheduler, offset: schedMonitorNoteOffset, nanos: __Raw.wrappingSub(until, right: now))
+	let rest = __Raw.wrappingSub(until, right: now)
+	#if os(Windows)
+		// Go's sysmon gives the tick back around this sleep alone (osRelax).
+		let relaxes = fineTickRelaxes(rest, next: next, now: now)
+		if relaxes then osRelax(scheduler, relax: true)
+	#endif
+	let woken = notetsleep(scheduler, offset: schedMonitorNoteOffset, nanos: rest)
+	#if os(Windows)
+		if relaxes then osRelax(scheduler, relax: false)
+	#endif
 	lock(scheduler, offset: schedLockOffset)
 	__Raw.storeWord(scheduler, offset: schedMonitorWaitingOffset, value: unset)
 	noteclear(scheduler, offset: schedMonitorNoteOffset)
@@ -550,10 +572,23 @@ end 'exitClaimant'
 
 	// highResolutionTimer makes a waitable timer of high resolution (Go's createHighResTimer), set to a relative time in units
 	// of 100 ns and not by the system's timer tick, and gives its handle, or 0 where the system makes none (before Windows 10
-	// 1803).
-	function highResolutionTimer() returns Count
+	// 1803, and where a test holds testHoldNoFineTimer).
+	function highResolutionTimer(scheduler Count) returns Count
+		if testHeld(scheduler, bits: testHoldNoFineTimer) then return 0
 		return __Raw.callImport4("CreateWaitableTimerExW", arg1: 0, arg2: 0, arg3: createWaitableTimerHighResolution, arg4: timerAllAccess)
 	end 'highResolutionTimer'
+
+	// fineTickMillis is the period of the fine timer tick that timeBeginPeriod asks for and timeEndPeriod gives back.
+	let fineTickMillis = 1 as Count
+
+	// osRelax is Go's (os_windows.go): it gives the process's fine timer tick back (relax) or asks for it again, where the system
+	// makes no high-resolution timer (askFineTimerTick keeps winmm's two functions there alone), and counts the call.
+	function osRelax(scheduler Count, relax bool)
+		let period = __Raw.loadWord(scheduler, offset: schedTickEndOffset if relax else schedTickBeginOffset)
+		if period == 0 then return
+		_ = __Raw.callHost1(period, arg1: fineTickMillis)
+		stepCount(scheduler, offset: schedTickReleasesOffset if relax else schedTickRetakesOffset)
+	end 'osRelax'
 
 	// hundredNanosPerMicro is how many of a waitable timer's units a microsecond is.
 	let hundredNanosPerMicro = 10 as Count
@@ -569,7 +604,7 @@ end 'exitClaimant'
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		let asked = __Raw.loadWord(scheduler, offset: schedDumpEventOffset)
 		let monitor = __Raw.loadWord(scheduler, offset: schedMonitorOffset) == context
-		let timer = __Raw.loadWord(scheduler, offset: schedMonitorTimerOffset) if monitor else highResolutionTimer()
+		let timer = __Raw.loadWord(scheduler, offset: schedMonitorTimerOffset) if monitor else highResolutionTimer(scheduler)
 		let slept = timer != 0 and sleepOnTimer(scheduler, timer: timer, asked: asked, micros: micros)
 		if not monitor and timer != 0 then closeHandle(timer)
 		if slept then return

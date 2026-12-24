@@ -116,8 +116,11 @@ type Wire
 	end 'readSecure'
 
 	// sendRecords sends the records the connection queued, under writeDeadlineMs; a send that fails breaks the outcome. It
-	// gives whether records were queued and went out whole.
+	// gives whether records were queued and went out whole. A broken outcome sends nothing: the send that failed may have cut a
+	// record, and what came after it would reach the client as garbage. A read goes on all the same, as Go's handleKeyUpdate
+	// keeps its reply's error for the next write.
 	function sendRecords(mutates self, mutates connection tls.TlsConnection, writeDeadlineMs net.SocketDeadlineMs) returns bool
+		if self.outcome == Outcome.broken then return false
 		self.sealed.truncate(0)
 		connection.takeRecords(self.sealed)
 		if self.sealed.isEmpty() then return false
@@ -136,8 +139,10 @@ type Wire
 	// deadline, and notes in the outcome whether the connection is kept, closes after it, or failed. On a secure link both
 	// are sealed and their records sent in one send.
 	// The head's Date field, at dateAt (NoDateField for none), is written into out, the second of the send, as the runtime's
-	// processor keeps it (__Builtins.httpDateInto): no String and no allocation of its own.
+	// processor keeps it (__Builtins.httpDateInto): no String and no allocation of its own. A broken outcome stays broken and
+	// sends nothing, as sendRecords does.
 	function send(mutates self, body String, keeps bool, writeDeadlineMs net.SocketDeadlineMs, dateAt Count)
+		if self.outcome == Outcome.broken then return
 		self.outcome = Outcome.kept if keeps else Outcome.closing
 		if dateAt != NoDateField then __Builtins.httpDateInto(self.out.managed, dateAt)
 		match consumes exchange(self.link, value: WireLink.plain) 'link'

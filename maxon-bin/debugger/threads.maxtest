@@ -250,6 +250,32 @@ test 'a system record whose pc is 0 is no record, whatever its sp holds'
 	if not engine.frameWalk.systemEntry(engine.host, base: Option.some(tebOf(1))).isSome() then panic("a system record whose pc is not 0 names no frame")
 end 'a system record whose pc is 0 is no record, whatever its sp holds'
 
+// The image of the door's case: rt.hostCall after systemWriter's functions.
+let doorEnd = 48 as Count
+
+// doorNames are the functions of the walk of a thread stopped in rt.hostCall, its stack pointer on a stack whose word returns to
+// returned, the thread's slot that of the place at of systemMemory.
+function doorNames(at Count, returned Count) returns String
+	var w = systemWriter()
+	let door = ir.rtSymbol(ir.Rt.rtHostCall)
+	addFramelessFunction(w, name: door, displayName: door, origin: mxdbg.MxdbgOrigin.synthesized, codeStart: monitorEnd as mxdbg.MxdbgIndex, codeEnd: doorEnd as mxdbg.MxdbgIndex)
+	var words = systemMemory(contractRecord())
+	let sp = belowSp if returned == mainReturn else runtimeSp
+	let engine = DebugEngine.make(CodeHost.stepping(ScriptedEvents.create(0), shown: ShownThreads.create(0), stack: words, codeEnd: doorEnd), reader: sidecarWithThreadKey(w, keyAt: systemKeyAddress as mxdbg.MxdbgIndex), textRva: 0, budgetMs: 1000)
+	var names = StringArray.create(0)
+	for frame in engine.frameWalk.frames(engine.host, code: engine, seed: PhysicalFrame.make(monitorEnd, sp: sp, fp: 0, link: Option.none, top: true), base: Option.some(tebOf(at))) 'frames'
+		names.push(engine.reader.nameOf(engine.reader.funcs, i: engine.reader.functionAt(lookupOffset(frame, textBase: 0)).unwrap()))
+	end 'frames'
+	return names.joined(separator: " ")
+end 'doorNames'
+
+test 'a thread stopped in rt.hostCall is walked from its call where the system record names one, whatever stack it stands on, and as any other where it names none'
+	let left = doorNames(1, returned: outsideImage)
+	if left != "main" then panic("a thread in rt.hostCall with a record of the call walks as '{left}'")
+	let unrecorded = doorNames(2, returned: mainReturn)
+	if unrecorded != "rt.hostCall main" then panic("a thread in rt.hostCall with a record of 0 walks as '{unrecorded}'")
+end 'a thread stopped in rt.hostCall is walked from its call where the system record names one, whatever stack it stands on, and as any other where it names none'
+
 // rt.returnPreempt and rt.greenStart after systemWriter's functions, and the green threads of a case: parked's switch record stands on a stack
 // whose return into monitorMain's frame has a record that returns into main, changed, and switched's switch return was
 // changed itself.

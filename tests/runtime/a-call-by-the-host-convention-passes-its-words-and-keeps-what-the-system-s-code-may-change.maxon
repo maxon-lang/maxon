@@ -1,0 +1,101 @@
+// rt.hostCall calls code of the system, whose convention is not the runtime's: on x64 System V keeps no xmm register, where the runtime's
+// keeps ten that live values stand in over a call, and the words past the argument registers lie on the stack that the code runs on, which is
+// not the one that the call stored them on. The code is the test's own bytes, in place of a function of the vDSO's: it clears every xmm
+// register that the runtime keeps and adds the two words it finds on its stack. A green thread calls it, and calls a function that calls it
+// again, which stands on the thread's own stack by then and stays there. Where the kernel offers no vDSO no such call is ever made, and the
+// test says so on standard error.
+// with: runtime/lots
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> from a green thread's stack the words came and every number stayed
+//> from the thread's own stack the words came and every number stayed
+
+let testFirstWord = 1000 as Count
+
+let testSecondWord = 337 as Count
+
+// testReadExecute is PROT_READ or PROT_EXEC.
+let testReadExecute = 5 as Count
+
+let testNumbers = 11 as Count
+
+typealias NumberIndex = int(0 to 10)
+
+typealias TestNumber = float(0.0 to 1.0e30)
+
+function main() returns ExitCode
+	if __Raw.loadWord(__Raw.vdsoClockAddress(), offset: 0) == noVdsoCode 'none'
+		writeText(standardError(), text: "the kernel offers no vDSO here, so nothing is shown\n")
+	end 'none' else 'offered'
+		if lotAwaited(lotStarted(__Raw.codeAddress("testOnGreen"), argument: testCode(), count: 1), count: 1) != 1 then panic("the green thread gave no 0 back")
+	end 'offered'
+	print("from a green thread's stack the words came and every number stayed\n")
+	print("from the thread's own stack the words came and every number stayed\n")
+	return 0
+end 'main'
+
+function testOnGreen(g Count) returns Count
+	testCall(greenArgument(g, index: lotArgument))
+	_ = __Raw.callHost0(__Raw.codeAddress("testInCall"))
+	return 0
+end 'testOnGreen'
+
+function testInCall(word Count) returns Count
+	let g = greenCurrent()
+	if onStackOf(g, address: __Raw.framePointer()) then panic("the call stayed on the green thread's stack")
+	testCall(greenArgument(g, index: lotArgument))
+	return 0
+end 'testInCall'
+
+// testCall calls the code with more live numbers than the runtime's convention keeps registers for. Each is read again after the call from
+// the word it was made of, which the call may have changed as far as the compiler knows.
+function testCall(code Count)
+	let words = __Raw.frameBuffer(testNumbers * wordBytes)
+	for i in 0 upto testNumbers 'words'
+		__Raw.storeWord(words, offset: i * wordBytes, value: testFirstWord + i)
+	end 'words'
+	let a = testNumber(words, index: 0)
+	let b = testNumber(words, index: 1)
+	let c = testNumber(words, index: 2)
+	let d = testNumber(words, index: 3)
+	let e = testNumber(words, index: 4)
+	let f = testNumber(words, index: 5)
+	let g = testNumber(words, index: 6)
+	let h = testNumber(words, index: 7)
+	let i = testNumber(words, index: 8)
+	let j = testNumber(words, index: 9)
+	let k = testNumber(words, index: 10)
+	#if arch(arm64)
+		let sum = __Raw.callHost10(code, arg1: 1, arg2: 2, arg3: 3, arg4: 4, arg5: 5, arg6: 6, arg7: 7, arg8: 8, arg9: testFirstWord, arg10: testSecondWord)
+	#else
+		let sum = __Raw.callHost8(code, arg1: 1, arg2: 2, arg3: 3, arg4: 4, arg5: 5, arg6: 6, arg7: testFirstWord, arg8: testSecondWord)
+	#endif
+	if sum != testFirstWord + testSecondWord then panic("the code found {sum} in its words")
+	let stayed = a == testNumber(words, index: 0) and b == testNumber(words, index: 1) and c == testNumber(words, index: 2) and d == testNumber(words, index: 3) and e == testNumber(words, index: 4) and f == testNumber(words, index: 5) and g == testNumber(words, index: 6) and h == testNumber(words, index: 7) and i == testNumber(words, index: 8) and j == testNumber(words, index: 9) and k == testNumber(words, index: 10)
+	if not stayed then panic("a number changed over the call")
+end 'testCall'
+
+function testNumber(words Count, index NumberIndex) returns TestNumber
+	return __Raw.loadWord(words, offset: (index as Count) * wordBytes) as TestNumber
+end 'testNumber'
+
+// testCode is the address of the code, in a page of its own.
+function testCode() returns Count
+	let page = mapReserve(linuxPageBytes)
+	if failed(page) then panic("the system gave no page")
+	#if arch(arm64)
+		// ldr x0, [sp]; ldr x1, [sp, #8]; add x0, x0, x1; ret
+		__Raw.storeWord(page, offset: 0, value: 0xF94007E1F94003E0)
+		__Raw.storeWord(page, offset: 8, value: 0xD65F03C08B010000)
+	#else
+		// xorps of each of xmm6 to xmm15 with itself; mov rax, [rsp + 8]; add rax, [rsp + 16]; ret
+		__Raw.storeWord(page, offset: 0, value: 0x0F45FF570FF6570F)
+		__Raw.storeWord(page, offset: 8, value: 0x0F45C9570F45C057)
+		__Raw.storeWord(page, offset: 16, value: 0x0F45DB570F45D257)
+		__Raw.storeWord(page, offset: 24, value: 0x0F45ED570F45E457)
+		__Raw.storeWord(page, offset: 32, value: 0x8B48FF570F45F657)
+		__Raw.storeWord(page, offset: 40, value: 0x1024440348082444)
+		__Raw.storeByte(page, offset: 48, value: 0xC3)
+	#endif
+	if failed(__Raw.syscall3(linuxSysMprotect, arg1: page, arg2: linuxPageBytes, arg3: testReadExecute)) then panic("the system refused to run the page")
+	return page
+end 'testCode'

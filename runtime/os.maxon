@@ -1077,12 +1077,21 @@ let nanosPerFileTimeStep = 100 as Count
 	end 'osClockNanos'
 
 	// monotonicNanos is the monotonic clock in nanoseconds as the runtime's own code reads it, outside any bracket, from the
-	// performance counter.
+	// performance counter. Go's nanotime1 (sys_windows_amd64.s) loads the interrupt time of the system's shared page instead, which
+	// steps once a tick of the system's timer, milliseconds apart; the reference promises steps of 100 ns, which the counter gives.
+	//
+	// The counter's frequency is asked at the first read and kept (g.counterFrequency): the system fixes it at boot. Any thread may
+	// be the one that reads first, before the scheduler too. The word needs no lock or order: every ask stores the same value,
+	// whole, and nothing else is published by it.
 	function monotonicNanos() returns Count
 		var ticks = 0 as Count
-		var frequency = 0 as Count
 		var nanos = 0 as Count
-		_ = __Raw.callImport1("QueryPerformanceFrequency", arg1: __Raw.addressOf(frequency))
+		let kept = __Raw.counterFrequencyAddress()
+		var frequency = __Raw.loadWord(kept, offset: 0)
+		if frequency == 0 'unasked'
+			_ = __Raw.callImport1("QueryPerformanceFrequency", arg1: __Raw.addressOf(frequency))
+			__Raw.storeWord(kept, offset: 0, value: frequency)
+		end 'unasked'
 		_ = __Raw.callImport1("QueryPerformanceCounter", arg1: __Raw.addressOf(ticks))
 		if not ticksNanos(ticks, frequency: frequency, address: __Raw.addressOf(nanos)) then panic("the performance counter, {ticks} ticks at {frequency} a second, is not a monotonic clock a word of nanoseconds holds")
 		return nanos

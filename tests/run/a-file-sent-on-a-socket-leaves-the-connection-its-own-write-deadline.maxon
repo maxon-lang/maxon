@@ -1,0 +1,117 @@
+// TcpClient.sendFile sends each slice of a file under the deadline it is given, and leaves the connection the write deadline it
+// had: none where the program set none, so a later send has no deadline to be past, and the moment the program set with
+// setWriteDeadline where it set one, which a later send is refused past. A file whose send times out gives it back too, so the
+// next send waits for the peer to read; on Windows the cancel of that file's TransmitFile has reset the connection, so the
+// send there fails for the connection and never for a deadline.
+//> with no deadline of the program's: sent 7 after the file, 27 bytes read
+//> with the program's still ahead: sent 7 after the file, 27 bytes read
+//> with the program's passed: the send after the file failed: timedOut, 20 bytes read
+//> a file that timed out: the send after it was refused as timedOut: false
+#if os(Windows)
+	let separator = "\\"
+#else
+	let separator = "/"
+#endif
+
+function tempRoot() returns String
+	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
+	return area.join("maxon_send_file_own_deadline_test_{Process.id()}").path.clone()
+end 'tempRoot'
+
+let SmallContent = "twenty bytes of file"
+
+let BigBytes = 8388608
+
+let NoDeadline = 0
+
+let SoonDeadlineMs = 300
+
+let FarDeadlineMs = 10000
+
+let PastSoonMs = 400
+
+let NeverReadDeadlineMs = 200
+
+let Trailer = "trailer"
+
+function path(text String) returns FilePath
+	return try FilePath.from(text) otherwise panic("not a path")
+end 'path'
+
+function trailer(mutates conn TcpClient) returns String
+	let sent = try conn.send(Trailer) otherwise (e) 'failed'
+		return "the send after the file failed: {e.name}"
+	end 'failed'
+	return "sent {sent} after the file"
+end 'trailer'
+
+function readAll(mutates client TcpClient) returns ByteArray
+	var all = ByteArray.create(0)
+	while true 'reading'
+		let chunk = try client.readSome(65536) otherwise return all
+		if chunk.isEmpty() then return all
+		all.append(chunk)
+	end 'reading'
+	return all
+end 'readAll'
+
+// afterASmallFile sends a file the connection takes whole, with the peer reading nothing yet, and then sends again once the
+// shorter of the two deadlines has passed.
+function afterASmallFile(mutates listener TcpListener, name String, programs SocketDeadlineMs, slices SocketDeadlineMs) returns String
+	var client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("a connection to the listener")
+	var conn = try listener.accept() otherwise panic("the connection is accepted")
+	try conn.setWriteDeadline(programs) otherwise panic("the connection is open")
+	let reader = try File.openRead(path(name)) otherwise panic("the file opens")
+	_ = try conn.sendFile(reader, deadlineMs: slices) otherwise panic("a small file is sent")
+	sleep(PastSoonMs)
+	let said = trailer(conn)
+	try conn.close() otherwise ignore
+	let got = readAll(client)
+	try client.close() otherwise ignore
+	return "{said}, {got.count()} bytes read"
+end 'afterASmallFile'
+
+// afterAFileThatTimedOut sends a file larger than the sockets hold to a peer that reads only once the send has failed.
+function afterAFileThatTimedOut(mutates listener TcpListener, name String) returns String
+	var client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("a connection to the listener")
+	var conn = try listener.accept() otherwise panic("the connection is accepted")
+	let reader = try File.openRead(path(name)) otherwise panic("the file opens")
+	var timedOut = false
+	try conn.sendFile(reader, deadlineMs: NeverReadDeadlineMs) otherwise (e) 'failed'
+		timedOut = e == NetworkError.timedOut
+	end 'failed'
+	if not timedOut then panic("the send of a file no one reads did not time out")
+	let reading = async readAll(client)
+	var refused = false
+	try conn.send(Trailer) otherwise (e) 'unsent'
+		refused = e == NetworkError.timedOut
+	end 'unsent'
+	try conn.close() otherwise ignore
+	let got = await reading
+	try client.close() otherwise ignore
+	#if not os(Windows)
+		if not String.from(got).endsWith(Trailer) then panic("the peer read {got.count()} bytes, the trailer not last")
+	#endif
+	return "the send after it was refused as timedOut: {refused}"
+end 'afterAFileThatTimedOut'
+
+function main() returns ExitCode
+	let root = tempRoot()
+	try Directory.createAll(path(root)) otherwise panic("cannot make the directory")
+	let small = "{root}{separator}small.txt"
+	try File.writeText(path(small), content: SmallContent) otherwise panic("cannot write")
+	let big = "{root}{separator}big.bin"
+	try File.writeBinary(path(big), content: ByteArray.filled(BigBytes, value: 7 as Byte)) otherwise panic("cannot write")
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
+	print("with no deadline of the program's: {afterASmallFile(listener, name: small, programs: NoDeadline, slices: SoonDeadlineMs)}\n")
+	print("with the program's still ahead: {afterASmallFile(listener, name: small, programs: FarDeadlineMs, slices: SoonDeadlineMs)}\n")
+	print("with the program's passed: {afterASmallFile(listener, name: small, programs: SoonDeadlineMs, slices: FarDeadlineMs)}\n")
+	print("a file that timed out: {afterAFileThatTimedOut(listener, name: big)}\n")
+	try listener.close() otherwise ignore
+	try File.delete(path(small)) otherwise panic("cannot delete")
+	try File.delete(path(big)) otherwise panic("cannot delete")
+	try Directory.delete(path(root)) otherwise panic("cannot delete the directory")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

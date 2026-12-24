@@ -5436,8 +5436,8 @@ function pushes those it uses. A function copies its parameters out of the argum
 (`Selector.takeParams`), and reads one passed on the stack from the frame. The Win64 ABI applies only to the DLL imports
 that the runtime calls on Windows (`import`), none of which takes or returns a float, and the system call convention
 (the number in `rax`, up to six words in `rdi`, `rsi`, `rdx`, `r10`, `r8` and `r9`, the result in `rax`, `rcx` and `r11` lost) only to the
-system calls that it makes on Linux (`syscall`, `emitSyscall`); System V's host convention is in the table for a later call of a
-shared library, which no Linux executable makes.
+system calls that it makes on Linux (`syscall`, `emitSyscall`); System V's host convention applies only to
+the call of the vDSO's clock on Linux (`rt.hostCall`, "Green threads").
 
 **Floats across calls.** Which arguments of a call and whether its result are floats is its float signature
 (`ir.FloatSignature`, `maxon-bin/ir/convention.maxon`): a set of the places of the float arguments (below) and a
@@ -8373,7 +8373,8 @@ are a `Count`:
 | `__Raw.copyBytes(source, target: t, count: n)` | copies `n` bytes from `source` to `t` with the copy routines' copy (`RoutineOp.copyBytes`: Go's memmove plan on arm64, `rep movsb` on x64), which the entry stub's `rt.copyBytes` calls by the internal convention. The contract is the caller's to keep, and nothing checks it: `n` is above 0, so a caller that may have nothing to copy decides so with an `if` of its own and does not call; and the two places do not overlap, so it is no move within one buffer: an array's gaps move with the runtime's loops `copyForward` and `copyBackward`. The runtime's `copyBytes` calls it for a copy of more than 64 bytes (`longCopyBytes`) and runs `copyForward` for a shorter one, which a call would only slow (`tests/runtime/raw-copy-bytes.maxon` tests it) |
 | `__Raw.threadContext()` | the running thread's context: the word in the runtime's thread-local slot |
 | `__Raw.callCode1(code, arg1: a)` | calls the code at the address `code` with one word by the internal convention, as a behaviour's thunk is called with its record, and gives what it returns |
-| `__Raw.callHost0(code)` to `__Raw.callHost11(code, arg1: a, ..., arg11: k)` | calls the code at the address `code` with that many words by the host convention, as an import is called: a function of a library that the import table does not name, which the runtime found by its name; on Windows by Win64 (`LoadLibraryExA`, `GetProcAddress`), and on arm64 macOS by AAPCS64 (`dlopen`, `dlsym`), the systems whose programs reach the system through the functions of its libraries, so a call built for Linux or wasm32-wasi is E3104; words only, no float argument |
+| `__Raw.callHost0(code)` to `__Raw.callHost11(code, arg1: a, ..., arg11: k)` | calls the code at the address `code` with that many words by the host convention, as an import is called: a function of a library that the import table does not name, which the runtime found by its name; on Windows by Win64 (`LoadLibraryExA`, `GetProcAddress`), on arm64 macOS by AAPCS64 (`dlopen`, `dlsym`), and on Linux, by System V on x64 and AAPCS64 on arm64, the vDSO's clock, whose call goes through `rt.hostCall` (see "Green threads"); a call built for wasm32-wasi is E3104; words only, no float argument |
+| `__Raw.vdsoClockAddress()` | the address of `g.vdsoClock`, where a Linux program that reads a clock keeps the address of the vDSO's `clock_gettime`, 0 where the kernel offers none (`runtime/linux_vdso.maxon`); on any other system E3104 |
 | `__Raw.threadStartAddress()` | the address of `rt.threadStart`: on Windows the code a thread that `CreateThread` makes starts at, and on Linux the routine that clones the worker's thread (see "Threads") |
 | `__Raw.codeAddress(name)` | the address of the code of the function of the module that `name`, a string literal, names (`E2004` otherwise, and `E3004` when there is none): what a `callCode1` calls, as a test of the scheduler builds a behaviour's `run` |
 | `__Raw.stackSwitchAddress()`, `greenStartAddress()`, `asyncPreemptAddress()`, `returnPreemptAddress()` | the address of the entry stub's `rt.stackSwitch`, `rt.greenStart`, `rt.asyncPreempt` and `rt.returnPreempt` (see "Green threads") |
@@ -8388,6 +8389,7 @@ are a `Count`:
 | `__Raw.codeEndAddress()` | the address of `rt.codeEnd`, the byte past the program's code |
 | `__Raw.traceFactsAddress()` | the address of the link's record `g.traceFacts`, which the link lays out where live code names it (see "Stack traces") |
 | `__Raw.fatalBegunAddress()` | the address of `g.fatalBegun`, the word that says the program's ending has begun (see "Stack traces") |
+| `__Raw.counterFrequencyAddress()` | the address of `g.counterFrequency`, where a Windows program keeps the performance counter's frequency once it has read the clock |
 | `__Raw.codeStartAddress()` | the address of `rt.codeStart`, the first byte of the program's code, which the link defines in every build: a return address less it is the code offset a sidecar's tables hold, as the heap profile writes its frames |
 | `__Raw.storeVectorRegisters(at)` | `rt.vectorRegistersStore`: stores the vector registers the internal convention lets a call change at `at`, sixteen bytes each in the order of their numbers, and gives how many; a test reads through it that a wipe zeroed them |
 
@@ -8421,7 +8423,7 @@ the offset (`lock xadd`, `xchg`, `lock cmpxchg`; LSE's `ldaddal`, `swpal` and `c
 TEB (`mov rax, gs:[rcx + 0x1480]`, `rcx` the slot's offset in `g.tlsOffset`), on macOS the thread's slot of the TSD
 array that `tpidrro_el0` points at, and on Linux the word that `fs` points at
 (`mov rax, fs:[0]`, `tpidr_el0` on arm64), maxon's thread pointer; `callcode`, an indirect call; `callhost`, an indirect call by the host convention, which
-`emitHostCall` (`emitArm64HostCall` on arm64) sets up as it does an import's; and `copyBytes`, a call of the entry `rt.copyBytes`. Each
+`emitHostCall` (`emitArm64HostCall` on arm64) sets up as it does an import's, and which on Linux is a call of `rt.hostCall` (`emitDoorCall` on x64); and `copyBytes`, a call of the entry `rt.copyBytes`. Each
 ordered access, atomic operation and `spinpause` reads and writes memory, so no pass moves a load or a store across one;
 a plain `loadraw` or `storeraw` is ordered on x64 alone, so on arm64 a word that threads hand over without a lock
 needs an ordered access. The interpreter never runs the
@@ -8432,7 +8434,8 @@ say nothing of a String's layout: each lowers to the loads, stores, `rt.alloc` a
 from `strword`, room an `rt.alloc` that `strmake` makes an owner of, `stringSize` two words). `maxon-bin/backend` writes them
 (`visitLoadRaw`, `visitStoreRaw`, `visitGlobalAddr`, `emitSyscall`, and `emitCallImport`, which aligns the stack itself, since a Maxon
 function's frame is not aligned, and keeps `rsp` in a value that allocation puts in a register Win64 keeps).
-An import's call and a `callhost` write the thread's system record around the call (`enterSystem` and `leaveSystem`,
+An import's call and a `callhost` write the thread's system record around the call (`enterSystem` and `leaveSystem`, and on Linux `rt.hostCall`,
+which writes the same words of the code that called it by branches and leaves none where the record is another call's;
 Go's `m.libcallsp` and `m.libcallpc` and its `libcCall`): before it, in the context's words at `contextSystemRecordOffset`,
 the stack pointer the call is made with, the frame pointer and then the address the call returns to (`MRef.callReturn`, a
 `lea` of `rip` on x64 and an `adr` on arm64), and after it a 0 in the address and then in the stack pointer; the frame
@@ -8513,11 +8516,11 @@ waiters it is among and its park note, Go's m.park), its idle flag, the pair of 
 preemption, what stops the thread (a handle on Windows, the thread id on Linux), the code `rt.asyncPreempt` and the
 preemption signal call, the processor it is handed, the idle list's link, and the code a thread the runtime starts runs
 (`contextStartCodeOffset`, which `workerMain` calls with the context in place of the scheduler when it is set), and its
-system record (`contextSystemRecordOffset`, which an import's call and a `callhost` write), and whether it runs an
+system record (`contextSystemRecordOffset`, which an import's call and a `callhost` write, on Linux `rt.hostCall`), and whether it runs an
 explicit scavenge (`contextScavengingOffset`, set by `heapScavenge`, during which its takes and frees of pages decide no release).
 It holds too whether the thread ends (`contextEndOffset`), from when a green thread finished pinned to it until the thread is gone and the
 next one made takes the context. `contextBytes` is 33 words, which the entry reserves for the main thread, so the stub of the compiler that built a
-program fixes it and the offsets the stub reads. The entry stub of either system has four routines for them, each a section that the
+program fixes it and the offsets the stub reads. The entry stub of either system has these routines for them, each a section that the
 link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon`):
 
 - `rt.stackSwitch`, called by the internal convention with the address of the context's pair of switch records, saves
@@ -8557,6 +8560,16 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
   `rt.interruptHandler`, the handler of a watched interrupt (`maxon-bin/backend/interrupt.maxon`, `runtime/interrupts.maxon`), whose address
   the entry keeps in the main thread's context (`contextInterruptHandlerOffset`, a word the main thread has no other use for) for the
   runtime to install; SIGQUIT waits for its end on Linux and macOS too.
+- `rt.hostCall`, on Linux (`maxon-bin/backend/workerstack.maxon`, Go's `asmcgocall` and the stack switch of its `nanotime1`), is what every
+  `callhost` there calls: with the address of the code in `rax` (`x9` on arm64), its arguments in the registers of the host
+  convention and, stored from the stack pointer up, `r11` (`x10`) words of arguments more. Nothing says how much of a stack the
+  system's code takes, so a call from a green thread's stack runs on the thread's own, below the stack pointer that the switch to the
+  green thread left in the thread's switch record. Whether to leave is asked of the stack pointer against the bounds of the green
+  thread's stack, and not of whether the context names a green thread: `execute` reads the clock for the run log before it clears that word, and
+  the preemption signal's handler reads one on the signal's stack, and there, as on a thread with no scheduler or no context, the call
+  runs where it stands. The system record is written before the stack is left and cleared once the thread is back on it, so a
+  thread off its green thread's stack has a record of where it left it. The door saves the xmm registers that the internal
+  convention keeps and System V does not, so the call is one of the internal convention to the allocator.
 - `rt.returnPreempt` is where a return into the program's code goes that was changed to it (`greenReturnSlotOffset`, `greenReturnToOffset` of
   the green thread's record): it writes the address the return had into the word below the stack pointer, says in the record that no
   return is changed, and goes on in `rt.asyncPreempt`, which finds the registers, the flags and the stack that a stop at that address
@@ -8720,7 +8733,9 @@ so the code at `run` must have released and freed what the behaviour holds by th
   at that level for a quantum or more, and under a debugger loses its turn at each debug event. While every processor is idle it sleeps on
   a note instead (Go's `sysmonwait` and `sysmonnote`), until the page heap's next release pass and, unless the thread that waits
   in the event queue already waits for it, the earliest timer, and the first thread to take an idle processor wakes it, which
-  starts its sleeps short again; an idle program wakes it about once a second. It asks a green thread that has run 10 ms on
+  starts its sleeps short again; an idle program wakes it about once a second. On a Windows without the high-resolution
+  timer it gives the process's 1 ms timer tick back around such a sleep of 60 ms or more with no timer due sooner than that (Go's
+  `osRelax`). It asks a green thread that has run 10 ms on
   one schedule tick to stop, and stops its thread from outside, on Windows by
   `SuspendThread`, `GetThreadContext` and `SetThreadContext`, on Linux and macOS by SIGURG, which every thread that runs
   green threads unblocks for itself as it starts (Go's `minitSignalMask`), when the thread is on the green thread's stack
@@ -8844,7 +8859,8 @@ is not given one. The let-go of what a sampler's or a debugger's held table hold
 live code reaches `rt.profile.heldAdd`, which alone fills a table: on Linux it may leave a process to the event queue, which only
 the scheduler has. The write of the process's hash state before `main` (`rt.hashAtStart`) does nothing until live code reads the
 state (`g.hashState`, the witness that is data), so a program that never hashes draws no entropy and reads neither hash
-variable.
+variable. On Linux the vDSO's clock is looked for before `main` (`rt.vdsoAtStart`) and read (`rt.clockGettime`) only where live code reads a
+clock (`rt.clockNanosFrom`); the names of the calls that a program ends with read one too, by the system call until then.
 
 **Main with or without the scheduler** (`maxon-bin/backend/start.maxon`). The link decides by reachability, with no flag,
 whether a program runs the scheduler (`SchedulerChoice`): it marks the live code from the entry as for a program of one
@@ -9146,7 +9162,9 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   `maxon-bin/debugger/walk.maxon`), which reaches the context through the thread's base: a debug host's `threadBase`, and for the
   profile the sampler's `SampledProcess.base`, which answers on every system. `switches.maxtest` walks from every
   instruction of it, and of each routine of the entry stub that has a caller.
-- **The green thread that the listing's own thread is off.** A thread that names a green thread while it stands on its own stack is
+- **The green thread that the listing's own thread is off.** A thread that names a green thread while it stands on its own stack may be in a
+  call that left the green thread's stack (`rt.hostCall`): the thread's system record is then of an address in that stack, and the green
+  thread is listed from the call (`leftGreenStack`), as Go's `traceback` starts at `m.vdsoSP`. Otherwise it is
   in the switch or beside it, so that green thread is listed from its switch record, as a parked one is (`dumpThreads`). Where
   another thread names it too, that one runs it, and the line says so. Where the
   thread stands on neither stack, in another signal's handler (the fault handler's, since the runtime's others hold SIGQUIT off),
