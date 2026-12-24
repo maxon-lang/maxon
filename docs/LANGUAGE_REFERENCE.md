@@ -451,10 +451,13 @@ function main() returns ExitCode
 end 'main'
 ```
 
-The element type comes from the first element (or pair), and every later element is converted to it the
-way an argument is to its parameter: `[1.5, 1]` holds `1.0`, and `["a", 1]` is **E3005**. Function values join as the
-branches of a conditional do, in either order: beside one that takes a `Tally`, one that takes a narrower `Few` makes
-every element of the narrower type. A generic service's message
+The element type comes from all the elements at once, and a map's key and value types from all its keys and all its
+values, so the order they are written in never changes it. Numbers give the alias that holds them all, or the range they
+span: `[1.5, 1]` holds `1.0`, and beside a `Price`, `[price, 7]` is an `Array with Price`. A class beside an interface that
+it implements gives the interface, and function values called alike join: beside one that takes a `Tally`, one that takes
+a narrower `Few` makes every element of the narrower type. A value with no type of its own, such as `Option.none`, takes
+the type that the others give. Elements that no one type holds, such as `["a", 1]` or two unrelated aliases, are **E3005**,
+in words that name both types. A generic service's message
 that no instance types takes the instance that another element names, at any depth (see [Generic Types](#generic-types)).
 A `let` bound to a literal of bare numbers is a
 constant: its elements fit any element alias that admits them at each use, and it is a fresh `Array` or `Map` like any other value. A `var` of such a literal is **E2004**: cast the numbers, or name the alias of an

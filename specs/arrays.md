@@ -2186,7 +2186,7 @@ error E2015: specs/arrays/multi-line-literal-empty-still-rejected.maxon:3:10: Un
 
 ### An `as`-cast element fixes the literal's element type
 
-The literal's element type comes from what the first element IS, not from the token it starts with. An
+The literal's element type comes from what each element IS, not from the token it starts with. An
 `as`-cast to a ranged alias starts with an int literal and is not an `int`, and reading the token alone
 would refuse a literal with ONE element as holding an element of another type. The corpus's own case
 (`short-circuit-evaluation`'s `guard-protects-right-side`) covers the multi-element spelling, and these

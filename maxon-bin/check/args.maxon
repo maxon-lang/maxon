@@ -330,16 +330,16 @@ function settledPart(c Checker, e ast.NodeID, t ast.TypeID, from LeftMarks, slot
 	return JoinedPart.make(e, ty: t, reading: Option.some(Reading.since(e, from: from.clone(), c: c)), settled: true, slot: slot, statedAt: statedAt(c, node: e))
 end 'settledPart'
 
-// typesAlone types the expression e, which has the type then, and is whether it has one whatever the place it stands in expects.
-// Where it has none nothing of the attempt is kept, neither its errors nor what it left for later passes: the caller types e
+// typesAlone types the expression e, which has the type then, and is whether it has one whatever the place it stands in expects:
+// hint is all that the place suggests of it, a sibling's type it may take or leave. Where it has none nothing of the attempt is kept, neither its errors nor what it left for later passes: the caller types e
 // again as its place expects it, where what is wrong with it is told. That is found out once for e, so that a value in a
 // value in a value, none of which types alone, is not read twice as often at each level. e is added to parts, at slot: where it
 // has a type as one that is judged no further unless it holds messages, and where it has none as one that waits to be read
 // where it stands (placeWaiting).
-function typesAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates parts JoinedParts, slot Count) returns bool
+function typesAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates parts JoinedParts, slot Count, hint ast.TypeID = ast.noType) returns bool
 	let from = leftNow(c)
 	let stood = from.clone()
-	if failedAs(c, p: p, ms: ms, e: e, want: ast.noType, brand: ast.noBrand) 'failed'
+	if failedAs(c, p: p, ms: ms, e: e, want: hint, brand: ast.noBrand) 'failed'
 		parts.push(JoinedPart.waiting(e, stood: stood, slot: slot))
 		return false
 	end 'failed'
@@ -350,7 +350,7 @@ function typesAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let values = exchange(c.typing.unsoundValues, value: ast.NodeBoolMap.new())
 	var untold = diag.ErrorList.create(0)
 	c.trials = table.successor(c.trials)
-	let t = checkExpr(c, p: p, ms: ms, e: e, errs: untold)
+	let t = checkExpecting(c, p: p, ms: ms, e: e, want: hint, errs: untold, isHint: true)
 	let typed = t != ast.noType and untold.count() == 0
 	c.trials = table.predecessor(c.trials)
 	let reachesRefused = c.typing.unsoundBodies.count() > 0 or c.typing.unsoundValues.count() > 0
@@ -367,7 +367,7 @@ function typesAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	c.halted = halted
 	c.constNamesParams = named
 	if c.tries.count() > 0 then c.tries.get(c.tries.count() - 1).unknown = unknown
-	noteFailedAs(c, p: p, ms: ms, e: e, stores: c.brandsTaken.count(), want: ast.noType, brand: ast.noBrand)
+	noteFailedAs(c, p: p, ms: ms, e: e, stores: c.brandsTaken.count(), want: hint, brand: ast.noBrand)
 	parts.push(JoinedPart.waiting(e, stood: stood, slot: slot))
 	return false
 end 'typesAlone'

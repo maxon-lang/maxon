@@ -79,6 +79,22 @@ release's version as its heading when the release is cut.
   `try joined as Wide otherwise 0.0` into a `float(-1000.0 to 1000.0)` where `let joined = a if first else b`, `a` is an
   `int(0 to 10)` and `b` a `float(0.0 to 1.0)`. 0.7.0 compiled them.
   Fix: remove the `try` and its handler, or run `maxon fix`; remove the pattern that nothing matches.
+- An array or a map literal takes the type that all its values give, where 0.7.0 took the first one's and read each later
+  value as that. So a literal can have another type, and a use of the old one is `E3005`: `[1.5, price]` and
+  `[[1.5], [price]]` hold a `Price`, as with `price` first, where 0.7.0 gave `FullRangeFloat`; `[(amount, 7), (7, amount)]`
+  holds `(Amount, Amount)`; `[[1], [amount]]` holds `Array with Amount`; and a closure that states its parameters and no
+  result, after a function that returns an alias, gives what its body gives.
+  Fix: write the type with a typed head (`Prices from [1.5, price]`), or cast the value.
+- Arithmetic beside a value of an alias in an array or a map literal is held to that alias, as where it is an argument:
+  with `a` and `b` of `Amount = int(0 to 100)`, `[a, b + b]` was an `Array with int(0 to 200)` and is `E3005` unless the
+  range analysis proves the sum is an `Amount`.
+  Fix: give the literal a wider type with a typed head (`Counts from [a, b + b]`), or cast the arithmetic with
+  `try (b + b) as Amount otherwise 0`.
+- An enum with numbers beside integers that no alias names (`[5, 1, Level.low]`) is `E3005`.
+  Fix: give the literal its type with a typed head (`Amounts from [5, 1, Level.low]`).
+- A `let` above `i64.max` in a tuple of a literal that no place types, beside a value of an alias that admits it
+  (`[(big(), 1), (d, 1)]`), is `E2011`.
+  Fix: give the `let` its type where it is made: `let d = 18446744073709551615 as Big`.
 - A value keeps the brand its header writes in places that dropped it, so a value of one typealias of a generic instance is
   `E3005` where another of the instance is wanted (with `typealias Ys = Array with Count` beside `Xs`): what an `await` gives
   of a message's reply or of an `async` call, held in a local, a tuple, a collection, a field or a payload too; a name bound

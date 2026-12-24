@@ -1232,8 +1232,8 @@ trips 0 counts 0 0
 
 A `[k: v]` written as a top-level `let`/`var` initializer is parsed by the body's expression parser, so it is
 the same desugar a body's literal is — `Map.create()` plus one `Map.upsert(k, value: v)` per pair — in an
-initializer function `__module_init` calls before `main`. The first pair fixes both columns; every later
-pair is held to them, in the words a body's literal gets.
+initializer function `__module_init` calls before `main`. Each column has one type, found from all of its
+pairs, as in a body's literal.
 
 ⛔⛔ **BOTH HALVES OF EVERY PAIR ARE KEPT BY THE TABLE.** `Map.upsert` pushes its `key` and its `value` into
 `Array with Key` / `Array with Value`, which is a type-parameter FEED and not a consume bit. Releasing either
@@ -1274,12 +1274,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:3:26: Unsupported: this `Map`'s value is an int — got a 'String' value
+error E3005: <fragment>:3:26: the values of this literal are 'String' and 'int', and no one type holds both: give them one type
 ```
 
 <!-- test: error.top-level-literal-mixed-value-column -->
-The first pair fixes both columns. A later pair whose half has another type is refused where it is
-written, in the words a body's literal gets.
+A column whose pairs have no one type is refused at the later written of the two that show it, in the
+words a body's literal gets.
 ```maxon
 let m = [b"a": 1, b"b": "two"]
 
@@ -1288,7 +1288,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:2:25: Unsupported: this `Map`'s value is an int — got a 'String' value
+error E3005: <fragment>:2:25: the values of this literal are 'String' and 'int', and no one type holds both: give them one type
 ```
 
 <!-- test: body-literal.enum-value-column -->

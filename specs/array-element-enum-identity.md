@@ -57,7 +57,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:13:24: argument type mismatch for 'value': expected 'Reg', got 'CharClass'
+error E3005: <fragment>:13:24: the elements of this literal are 'CharClass' and 'Reg', and no one type holds both: give them one type
 ```
 
 <!-- test: a-literal-of-one-enum -->
@@ -89,7 +89,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:3:17: argument type mismatch for 'value': expected 'String', got 'int'
+error E3005: <fragment>:3:17: the elements of this literal are 'String' and 'int', and no one type holds both: give them one type
 ```
 
 <!-- test: error.a-top-level-literal-of-a-string-then-an-int -->
@@ -101,7 +101,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:2:16: argument type mismatch for 'value': expected 'String', got 'int'
+error E3005: <fragment>:2:16: the elements of this literal are 'String' and 'int', and no one type holds both: give them one type
 ```
 
 <!-- test: error.a-top-level-literal-of-two-unions -->
@@ -126,5 +126,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:14:29: argument type mismatch for 'value': expected 'Op', got 'Other'
+error E3005: <fragment>:14:29: the elements of this literal are 'Op' and 'Other', and no one type holds both: give them one type
 ```

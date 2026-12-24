@@ -472,7 +472,7 @@ is — so `Map with (String, bool)` is admissible, and the gate
 values may be WRITTEN to one are decided in two different files. A `boolean` in the first roster
 and in neither arm of the second would fall through to the integral residual, where
 `tagIsIntegral(boolean)` is FALSE **because a bool is not a number** — this spec's whole subject —
-and the program would be admitted at the `typealias` and refused at the first `upsert` as *"this `Map`'s value is a bool — got a 'bool' value"*, a sentence that argues
+and the program would be admitted at the `typealias` and refused at the first `upsert` as *"expected 'bool', got 'bool'"*, a sentence that argues
 against itself.
 
 The three cases below are the pin, and they must be read together: the column WORKS, and the

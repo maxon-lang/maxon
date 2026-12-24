@@ -266,7 +266,6 @@ The compiler reports it as:
 - `Unsupported: '{word}' outside a type declaration ('Self' names the type whose body encloses it, and there is none here)`
 - `Unsupported: a struct literal naming 'enum'/'union' '{typeName}' — an enum/union declares no fields to write; a value of it is a CASE ('{typeName}.<case>', or 'Self.<case>' from inside its own body)`
 - `Unsupported: no requirement named '{method}' is provided by the constraints on type parameter '{param}' — a method call on a value whose type is an interface, or on a constrained type parameter, dispatches through a witness table, so the method has to be one that interface declares`
-- `Unsupported: this 'Map''s {noun} is {column} — got a '{got}' value`
 - `Unsupported: 'zeroed:' takes the literal 'true' or 'false' — whether a type has a zero value is decided where 'create' is written`
 - `Unsupported: a method of the generic type '{typeName}' declaring type parameters of its own — declare it as a 'static function' or on a type with no 'uses' list`
 - `Unsupported: '{typeName}' member '{member}' — the compiler provides {roster}; that list IS the surface, so nothing else is served here`
@@ -618,6 +617,7 @@ The compiler reports it as:
 - `Cannot cast to bare 'float'. Define a typealias with range constraints, e.g., 'value as MyFloat' where 'typealias MyFloat = float(0.0 to 1.0)'`
 - `Cannot use bare 'float' as a type. Define a typealias with range constraints, e.g., typealias MyFloat = float(0.0 to 1.0)`
 - `no common integer type for {low} and {high}: cast the elements to an alias`
+- `the {noun} of this literal are '{first}' and '{second}', and no one type holds both: give them one type`
 - `operator '{op}' is not defined for type '{typeName}'`
 - `operator '{op}' requires integer operands, but this one is {operand}`
 - `operator '{op}' requires both operands to be the same type: '{left}' and '{right}' are different typealiases — cast one side with 'as'`

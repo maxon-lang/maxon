@@ -1956,6 +1956,10 @@
   numbers). Only the name of such a `let` is fitted, not a part of it (`xs.managed` keeps the `let`'s type), and a literal
   nested in it is built as it is written, a word to a number, so it is not fitted to an inner array that packs its
   elements in bytes nor to an inner map: those uses are `E3005` where maxon fits them.
+- A literal that no place types takes the type that all its elements give at once (a map's keys and values each), where maxon
+  takes the first element's and holds each later one to it: `[1.5, price]` is an `Array with Price` in either order, `[5, level]`
+  of an `enum` and `["a", 1]` are `E3005` naming both types, and a map whose values have no one type is that `E3005` too,
+  where maxon's is `E2015` (see "Primitives" in SUBSET.md).
 - `Array` and `List` have the names, the signatures and the errors of maxon's stdlib, but they are built-in
   types rather than stdlib code, and keep these differences: `SlotKey` and the list's slot key API (`prepend`
   and `append` return a `SlotKey`, `first` and `last` return one, `remove(h)`, `next`, `prev`, `moveToFront`) stand where

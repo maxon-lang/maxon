@@ -1442,8 +1442,8 @@ error E2015: <fragment>:2:13: Unsupported: an empty array literal `[]` — its e
 ```
 
 <!-- test: error.top-level-array-mixed-elements -->
-Every element must have the first element's type — the same rule, in the same words, a literal in a
-function body gets.
+The elements of a literal have one type, found from all of them — the same rule, in the same words, a
+literal in a function body gets.
 ```maxon
 let xs = [1, "a"]
 
@@ -1452,7 +1452,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/static-variables/error.top-level-array-mixed-elements.maxon:2:14: argument type mismatch for 'value': expected 'int(1 to 1)', got 'String'
+error E3005: specs/static-variables/error.top-level-array-mixed-elements.maxon:2:14: the elements of this literal are 'String' and 'int', and no one type holds both: give them one type
 ```
 
 <!-- test: a-body-array-bool-element -->
@@ -2557,7 +2557,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/static-variables/error.an-array-literal-may-not-mix-two-enums.maxon:12:23: argument type mismatch for 'value': expected 'Reg', got 'CharClass'
+error E3005: specs/static-variables/error.an-array-literal-may-not-mix-two-enums.maxon:12:23: the elements of this literal are 'CharClass' and 'Reg', and no one type holds both: give them one type
 ```
 
 ### A STATIC MEMBER'S VISIBILITY IS THE MEMBER'S, NOT ITS TYPE'S

@@ -2661,9 +2661,19 @@ does: an empty collection, then a `push` or an `upsert` of each element in the o
 each key before its value (`ir.lowerMapLiteralAs`), so each element is checked against
 `value` (and `key`) as that call's argument is, moved in under the same rules, and a later `upsert` of a key replaces its value. The
 element type is the one the context expects when it is an `Array with T` or the library's `Map with (K, V)` (an argument, a return, a field, an
-assignment, a typealias'd `let`), else the first element's, with a later integer or function value joined to it as the branches of a conditional are
-(`E3005` for two types that do not join; for a negative number and one above `i64.max`, "no common integer type"), and a generic
-service's message that no instance types joined to one of an instance, at any depth (see "The message union"). Bare numbers have
+assignment, a typealias'd `let`). Otherwise the elements give it all at once, as the arguments of a call give a type parameter
+(see "Calls infer"): `[a, b, c]` is an `Array with T` for the `T` that `f([a], b: [b], c: [c])` fixes for `f(a Array with T, b Array with T,
+c Array with T)`, and a map's keys and its values each have one type found so. No order of the elements chooses it. Each element is read by
+itself, in the order written, with the type of none of the others; one that has no type alone (`Option.none`, `Array.create(0)`, a closure
+that names no type) waits for the others to give it, and where every one waits the first is refused as it is alone. Numbers that no alias
+names are fitted to what the others join at: a written integer or a `let` of one beside a float is read as a float, a computed integer
+is refused there (`E3005`, as `push` refuses it), and a character literal beside integers is its code point. Each element then goes into
+`T` as into any place that takes one: a literal or a `let` of bare numbers is built as `T`, a value goes into an interface's box, a closure
+read again for an interface result gives its value in one, and what does not go is refused (`E3005`, `E3009` for a float into an
+integer). Elements that no one type holds are refused at the later written of two of them, the same two in every order: "the elements of
+this literal are 'A' and 'B', and no one type holds both" (`E3005`; "or cast one" for numbers of two aliases; "no common integer type" for
+a negative number and one above `i64.max`; two instances of a generic service's messages name both). A generic service's message that no
+instance types takes the instance that another element names, at any depth (see "The message union"). Bare numbers have
 no alias, so a literal of them keeps the range it spans, `[1, 2, 3]` being `Array with int(1 to 3)`, which a `let` reads at any alias that holds it
 (`return try [10, 20, 30].get(0) otherwise 0` is an `ExitCode`); a literal inside another takes the whole word instead. A `var` cannot
 start from a collection of bare numbers, which could not take another later (`E2004`, as for `var x = 5`): `var xs = [5 as Count, 6]`. A

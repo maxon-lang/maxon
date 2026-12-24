@@ -5,21 +5,29 @@
 // others alone: it is never the type of a node, of a part or of a call.
 
 // GivenJoin is what a join of the types that values give one place found besides the type: apart the named numbers that share
-// no alias, where it met such, unheld whether it met numbers that no one type holds, and unjoined the first parts it met that no
-// type holds, which a call leaves to the place each goes to. met holds the lists that joinWritten joined already.
+// no alias, where it met such, unheld whether it met numbers that no one type holds, unheldSpan the integers of the first such,
+// and unjoined the first parts it met that no type holds, which a call leaves to the place each goes to. met holds the lists
+// that joinWritten joined already.
 type GivenJoin
 	var met as MetJoins
 	var apart as ast.TypeIDList
 	var unheld as bool
+	var unheldSpan as Option with ast.IntBounds
 	var unjoined as ast.TypeIDList
 
 	static function new() returns Self
-		return Self{met: MetJoins.create(0), apart: ast.TypeIDList.create(0), unheld: false, unjoined: ast.TypeIDList.create(0)}
+		return Self{met: MetJoins.create(0), apart: ast.TypeIDList.create(0), unheld: false, unheldSpan: Option.none, unjoined: ast.TypeIDList.create(0)}
 	end 'new'
 
 	function isRefused() returns bool
 		return unheld or not apart.isEmpty()
 	end 'isRefused'
+
+	function noteUnheld(mutates self, numbers BareNumbers)
+		if unheld or not numbers.isUnheld() then return
+		unheld = true
+		unheldSpan = numbers.integers.clone()
+	end 'noteUnheld'
 
 	function noteClash(mutates self, parts ast.TypeIDList)
 		if unjoined.isEmpty() then unjoined = parts.clone()
@@ -80,13 +88,22 @@ type BareNumbers
 		floats = t if floats == ast.noType else spanningFloat(p, ms: ms, a: floats, b: t)
 	end 'add'
 
+	function isEmpty() returns bool
+		return not integers.isSome() and floats == ast.noType and not isWhole
+	end 'isEmpty'
+
 	// joined is what the numbers join at: the range that the integers span, and the range of floats where one is a float, as which
 	// an integer in a literal is read there. It is noType where there is no number.
 	function joined(p ast.Project, mutates ms ast.ModuleState) returns ast.TypeID
 		if not integers.isSome() then return p.builtins.anonFloatTy if isWhole else floats
 		if isWhole then return p.builtins.anonFloatTy
 		let bounds = integers.clone().unwrap()
-		let range = ast.internIntRange(ms.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(bounds.lo, hi: bounds.hi), inferred: true)
+		var range = ast.noType
+		// A range that is a whole word is the word, so that a value of the word is a value of the join as it stands.
+		for word in ast.TypeIDList from [p.builtins.anon64Ty, p.builtins.anonU64Ty] 'words'
+			if spanOfBoth(p, ms: ms, a: word, b: word).same(bounds) then range = word
+		end 'words'
+		if range == ast.noType then range = ast.internIntRange(ms.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(bounds.lo, hi: bounds.hi), inferred: true)
 		return range if floats == ast.noType else spanningFloat(p, ms: ms, a: range, b: floats)
 	end 'joined'
 
@@ -346,7 +363,7 @@ function joinWritten(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeID
 	var at = bare
 	// Numbers that no word holds are refused only where nothing says what they are.
 	if declared.isEmpty() 'bare'
-		join.unheld = join.unheld or numbers.isUnheld()
+		join.noteUnheld(numbers)
 	end 'bare' else 'declared'
 		at = joinParts(p, ms: ms, parts: declared, over: over, outer: outer, join: join, targetReads: targetReads)
 		if bare != ast.noType then at = joinBeside(p, ms: ms, other: at, bare: bare, over: over, join: join, targetReads: targetReads)
@@ -362,7 +379,13 @@ end 'joinWritten'
 // among integers: what it does not hold is refused where it is written. A part of any other type stands, but a character among
 // integers is its code point.
 function joinBeside(p ast.Project, mutates ms ast.ModuleState, other ast.TypeID, bare ast.TypeID, over Joining, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID
-	if not isNamedNumber(p, ms: ms, t: other) then return bare if other == p.builtins.characterTy and typeIsAnonInt(ms.types, reads: p.types, t: bare) else other
+	if not isNamedNumber(p, ms: ms, t: other) 'other'
+		if other == p.builtins.characterTy and typeIsAnonInt(ms.types, reads: p.types, t: bare) then return bare
+		if not assignable(p, ms: ms, src: bare, dst: other, targetReads: targetReads) and not becomes(p, ms: ms, t: bare, target: other) 'apart'
+			join.noteClash(ast.TypeIDList from [other, bare])
+		end 'apart'
+		return other
+	end 'other'
 	if over == Joining.fixed or other == p.builtins.byteTy then return other
 	let isFloat = ast.isFloatType(ms.types, reads: p.types, t: other)
 	if not isFloat and ast.isFloatType(ms.types, reads: p.types, t: bare) then return bare if bare == p.builtins.anonFloatTy else other
@@ -374,7 +397,7 @@ function joinBeside(p ast.Project, mutates ms ast.ModuleState, other ast.TypeID,
 	var both = BareNumbers.new()
 	both.add(other, p: p, ms: ms)
 	both.add(bare, p: p, ms: ms)
-	join.unheld = join.unheld or both.isUnheld()
+	join.noteUnheld(both)
 	return both.joined(p, ms: ms)
 end 'joinBeside'
 
@@ -646,17 +669,19 @@ function argumentsGiven(c Checker, p ast.Project, mutates ms ast.ModuleState, or
 		end 'parts'
 		var own = ast.noType if waits else ast.nodeType(c.typing, node: node)
 		if own == p.builtins.voidTy or own == p.builtins.neverTy then own = ast.noType
-		var writtenCase = ast.noType
-		if own != ast.noType and isEnumWithNumbers(p, ms: ms, t: own) 'case'
-			match consumes rawCaseConstant(c, p: p, ms: ms, e: node) 'written'
-				some(raw) then writtenCase = raw
-				none then break
-			end 'written'
-		end 'case'
-		given.push(GivenArgument.make(i as Count, own: own, form: own, written: written, writtenCase: writtenCase))
+		given.push(GivenArgument.make(i as Count, own: own, form: own, written: written, writtenCase: writtenCaseOf(c, p: p, ms: ms, node: node, own: own)))
 	end 'ordered'
 	return given
 end 'argumentsGiven'
+
+// writtenCaseOf is the number of the enum case that node, of type own, writes, or noType.
+function writtenCaseOf(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, own ast.TypeID) returns ast.TypeID
+	if own == ast.noType or not isEnumWithNumbers(p, ms: ms, t: own) then return ast.noType
+	return match consumes rawCaseConstant(c, p: p, ms: ms, e: node) 'written'
+		some(raw) gives raw
+		none gives ast.noType
+	end 'written'
+end 'writtenCaseOf'
 
 // isEnumWithNumbers is whether t is an enum whose cases are integers, written or counted, whose raw values are not refused.
 function isEnumWithNumbers(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
@@ -905,21 +930,34 @@ function openDefault(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID
 		let numbered = filledForm(p, ms: ms, form: each.form, own: each.own, spansWords: true)
 		written.append(partsGiven(p, ms: ms, param: param, declared: declared, arg: numbered))
 	end 'given'
-	return defaultOf(p, ms: ms, filled: filled, written: written, outer: outer, join: join, targetReads: targetReads)
+	return defaultOf(p, ms: ms, filled: filled, written: Option.some(written), outer: outer, join: join, targetReads: targetReads)
 end 'openDefault'
 
 // defaultOf is what values whose open forms join at an open type have there by themselves: filled is each one's own type at the
 // open parts (filledForm), and written the same with what it writes in place of a whole word, which spans a number that one of
-// them has as a whole word, as a literal in another has it, and another does not. It is noType where no one type holds the
+// them has as a whole word, as a literal in another has it, and another does not. written may be none where no number of
+// filled is narrower than a word (holdsNarrowRange), since nothing is spanned then. It is noType where no one type holds the
 // numbers. outer are the enum values among whole values.
-function defaultOf(p ast.Project, mutates ms ast.ModuleState, filled ast.TypeIDList, written ast.TypeIDList, outer Goings, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID
+function defaultOf(p ast.Project, mutates ms ast.ModuleState, filled ast.TypeIDList, written Option with ast.TypeIDList, outer Goings, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID
 	let at = joinWritten(p, ms: ms, parts: filled, over: Joining.values, outer: outer, join: join, targetReads: targetReads)
 	if join.isRefused() then return ast.noType
-	if filled.count() == 1 or not isOpenForm(p, ms: ms, t: at) then return at
+	if filled.count() == 1 or not written.isSome() or not isOpenForm(p, ms: ms, t: at) then return at
 	var spanned = GivenJoin.new()
-	let span = joinWritten(p, ms: ms, parts: written, over: Joining.values, outer: outer, join: spanned, targetReads: targetReads)
+	let span = joinWritten(p, ms: ms, parts: written.clone().unwrap(), over: Joining.values, outer: outer, join: spanned, targetReads: targetReads)
 	return at if spanned.isRefused() else spannedBeside(p, ms: ms, at: at, span: span, parts: filled)
 end 'defaultOf'
+
+// holdsNarrowRange is whether one of types is or names a range of integers that no alias names and that is no whole word.
+function holdsNarrowRange(p ast.Project, ms ast.ModuleState, types ast.TypeIDList) returns bool
+	for t in types 'types'
+		var parts = ast.partsOf(ms.types, reads: p.types, t: t, into: ast.everyPart)
+		parts.push(t)
+		for part in parts 'parts'
+			if typeIsAnonInt(ms.types, reads: p.types, t: part) and not isWholeWord(p, t: part) then return true
+		end 'parts'
+	end 'types'
+	return false
+end 'holdsNarrowRange'
 
 // joinedAt is the join of the open forms that the arguments give the type parameter param, beside from, which is noType or what
 // declared arguments fixed in all but the parts that a message left open, which alone give way.

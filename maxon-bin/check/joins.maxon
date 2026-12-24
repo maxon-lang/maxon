@@ -151,7 +151,8 @@ function joinPosition(p ast.Project, mutates ms ast.ModuleState, types ast.TypeI
 		var fits = true
 		for other in types 'others'
 			let src = candidate if isTaken else other
-			fits = fits and positionFits(p, ms: ms, src: src, dst: other if isTaken else candidate, targetReads: targetReads)
+			// What a function gives goes into an interface in a box too: a closure read again for the join makes one.
+			fits = fits and (positionFits(p, ms: ms, src: src, dst: other if isTaken else candidate, targetReads: targetReads) or not isTaken and becomes(p, ms: ms, t: other, target: candidate))
 		end 'others'
 		if fits then fitting.push(candidate)
 	end 'candidates'
@@ -243,8 +244,8 @@ end 'JoinStand'
 // JoinedPart is a value that joins others at one place. ty is the type its last reading gave and want, once every one is read,
 // what the place joined them at. reading is its first reading where another may give it another type, settled is whether the
 // value is judged no further, as that reading reported an error, for which it is not made again, or the place took the value as
-// what it is not, an interface that boxes it say, and slot is which of the columns or the parameters of the place the value
-// is for. statedAt is the type that the value was read for already in place of its first reading (readStated), or noType, and
+// what it is not, an interface that boxes it say, and slot is the parameter the value is for, or its place in the order of the
+// source among the values of a literal. statedAt is the type that the value was read for already in place of its first reading (readStated), or noType, and
 // waits where a value that has no type alone, and so none here, is to stand once it is read (typesAlone). literal is
 // whether it is an argument written for its place (isWrittenForItsPlace), which is read for that place where it is no value
 // of what the place wants.
@@ -289,7 +290,7 @@ end 'marksBefore'
 
 // hasOneType is whether an expression of the kind gives messages of no type but the one that its first reading finds, or none.
 function hasOneType(kind ast.NodeKind) returns bool
-	return kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.selfExpr or kind == ast.NodeKind.intLit or kind == ast.NodeKind.floatLit or kind == ast.NodeKind.boolLit or kind == ast.NodeKind.charLit or kind == ast.NodeKind.strLit or kind == ast.NodeKind.byteStrLit or kind == ast.NodeKind.binaryExpr or kind == ast.NodeKind.unaryExpr
+	return kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.selfExpr or kind == ast.NodeKind.intLit or kind == ast.NodeKind.floatLit or kind == ast.NodeKind.boolLit or kind == ast.NodeKind.charLit or kind == ast.NodeKind.strLit or kind == ast.NodeKind.byteStrLit or kind == ast.NodeKind.binaryExpr or kind == ast.NodeKind.unaryExpr or kind == ast.NodeKind.castExpr
 end 'hasOneType'
 
 // isWrittenForItsPlace is whether e writes a value whose type its place says: a tuple, array, map or byte string literal,
@@ -458,7 +459,7 @@ function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		let stated = parts.get(i).statedAt
 		if stated != ast.noType and stated == want 'stated'
 			parts.get(i).ty = ast.nodeType(c.typing, node: parts.get(i).node)
-			if isJoin then withdrawHeld(c, ms: ms, value: parts.get(i).node)
+			if isJoin then withdrawHeld(c, ms: ms, value: parts.get(i).node, from: 0)
 			continue 'waiting'
 		end 'stated'
 		// What was read as another type than its place wants of it now is read for that, whatever else is so of it.
@@ -483,11 +484,8 @@ function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		let part = table.itemAt(parts, at: i).clone()
 		let later = storesAfter(table.itemAt(stood, at: nth as Count), until: kept)
 		withdrawBrands(c, run: later)
-		let from = leftNow(c)
-		let t = readStanding(c, p: p, ms: ms, part: part, errs: errs)
+		let t = readAsWanted(c, p: p, ms: ms, part: part, isJoin: isJoin, readings: made, errs: errs)
 		restoreBrands(c, p: p, ms: ms, run: later)
-		if isJoin then withdrawHeld(c, ms: ms, value: part.node)
-		made.push(Reading.since(part.node, from: from, c: c))
 		if t == ast.noType 'untyped'
 			typed = false
 			break 'again'
@@ -498,6 +496,17 @@ function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	placeReadings(c, readings: made, at: stood)
 	return typed
 end 'rereadParts'
+
+// readAsWanted is readStanding of part, and adds what that left to readings. Where isJoin, what part wants is only what the
+// parts joined at, which admits no let that it holds (withdrawHeld).
+function readAsWanted(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, isJoin bool, mutates readings Readings, mutates errs diag.ErrorList) returns ast.TypeID
+	let from = leftNow(c)
+	let admitted = c.wideAdmissions.count()
+	let t = readStanding(c, p: p, ms: ms, part: part, errs: errs)
+	if isJoin then withdrawHeld(c, ms: ms, value: part.node, from: admitted)
+	readings.push(Reading.since(part.node, from: from, c: c))
+	return t
+end 'readAsWanted'
 
 // readStanding types the value of part as what it wants, where it stands.
 function readStanding(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, mutates errs diag.ErrorList) returns ast.TypeID
@@ -516,13 +525,6 @@ function readStanding(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'stood'
 	return t
 end 'readStanding'
-
-// JoinSite is the place that joins values, which words what it refuses: a literal, at the element, or a branching expression, at
-// off.
-union JoinSite
-	elements
-	branches(clash Clash, off diag.U32)
-end 'JoinSite'
 
 // closeParts makes parts values of what each wants, which their place joined them at, and is whether every one is: those that
 // are open where that is not are read again (rereadParts), and one that is still no such value is refused.
@@ -560,7 +562,7 @@ function failUnclosed(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		msg = openPlaceText(c, p: p, ms: ms, node: source, src: instance, place: holderWord(p, ms: ms, t: part.ty))
 	end 'open'
 	match site 'site'
-		elements then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: source), code: diag.errTypeMismatch, msg: msg, errs: errs)
+		elements(_) then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: source), code: diag.errTypeMismatch, msg: msg, errs: errs)
 		branches(clash, off) then failAtClash(c, off: off, clash: clash, msg: msg, errs: errs)
 	end 'site'
 end 'failUnclosed'
