@@ -1111,10 +1111,17 @@ test 'a build done again for a prediction it took wrongly keeps the records that
 end 'a build done again for a prediction it took wrongly keeps the records that a build which takes none keeps'
 
 // expectRefused builds the program of modules, gives each of edits, and holds the build on the cache to the errors of one that keeps
-// nothing, which are errors in number, and to running compiles compiles.
-function expectRefused(use String, modules BesideModules, edits ModuleEdits, errors Count, compiles Count)
+// nothing, which are errors in number, and to running compiles compiles. library is the home whose library the program is built with,
+// where it is not the small one of a test (stagedHome).
+function expectRefused(use String, modules BesideModules, edits ModuleEdits, errors Count, compiles Count, library Option with ast.Home = Option.none)
 	var made = TestDirectory.make(use, of: "layered")
-	let options = cachedOptions(made, name: "cache")
+	var options = cachedOptions(made, name: "cache")
+	var anew = uncachedOptions(made)
+	match library 'home'
+		some(home) then anew.home = home.clone()
+		none then break
+	end 'home'
+	options.home = anew.home.clone()
 	let program = LayeredProgram.of(made, modules: modules)
 	_ = program.lowered(options, what: "cold build")
 	for edit in edits 'edits'
@@ -1122,7 +1129,7 @@ function expectRefused(use String, modules BesideModules, edits ModuleEdits, err
 	end 'edits'
 	let warm = joinErrors(settledBuild(program.root.path, output: program.exe, options: program.measured(options)).errors)
 	let ran = compilesIn(program.metrics)
-	let clean = settledBuild(program.root.path, output: program.exe, options: uncachedOptions(made)).errors.clone()
+	let clean = settledBuild(program.root.path, output: program.exe, options: anew).errors.clone()
 	made.ended()
 	if clean.count() != errors then panic("the build that keeps nothing reports {joinErrors(clean)}, not {errors} errors")
 	table.assertEqStr(warm, expected: joinErrors(clean), label: "the errors of the build on the cache")
@@ -1171,6 +1178,20 @@ test 'a build of an edited module that is refused runs one compile where no othe
 	// The edited module is sound, and another is refused.
 	expectRefused("cache-refused-other", modules: modules, edits: [ModuleEdit.make("base", before: "\treturn 1\nend 'apart'", after: "\treturn 2\nend 'apart'"), ModuleEdit.make("top", before: "\tif n > 2 then return 1\n", after: "\tif n > 2 then return \"one\"\n")], errors: 1, compiles: 1)
 end 'a build of an edited module that is refused runs one compile where no other module reads what the edit changed'
+
+// lendingModules are base, whose apart no module reads, rows, whose Holder has a field with a default that borrows from a temporary, and
+// user, whose edit (leavesOut) has it leave that field out, which only what rows's check says of the default refuses.
+function lendingModules() returns BesideModules
+	return [BesideModule.make("base", text: "export typealias Num = int(0 to 1000000)\n\nfunction apart() returns Num\n\treturn 1\nend 'apart'\n\nexport function uses() returns Num\n\treturn apart()\nend 'uses'\n"), BesideModule.make("rows", text: "export typealias Nums = Array with base.Num\n\nexport typealias Walk = ArrayIterator with base.Num\n\nexport function numbers(n base.Num) returns Nums\n\treturn [n, base.uses()]\nend 'numbers'\n\nexport function walk(items Nums) returns Walk\n\treturn try items.createIterator() otherwise panic(\"no element\")\nend 'walk'\n\nfunction beside() returns base.Num\n\treturn 2\nend 'beside'\n\nexport type Holder\n\texport var n as base.Num\n\texport var at = walk(numbers(5)) as Walk\n\n\texport function first() returns base.Num\n\t\treturn at.current()\n\tend 'first'\nend 'Holder'\n\nexport function twice() returns base.Num\n\treturn beside()\nend 'twice'\n"), BesideModule.make("user", text: "export function bound() returns base.Num\n\treturn rows.Holder.fresh()\nend 'bound'\n\nextension rows.Holder\n\texport static function fresh() returns base.Num\n\t\tlet xs = rows.numbers(1)\n\t\tlet h = Self\{n: 1, at: rows.walk(xs)\}\n\t\treturn h.first()\n\tend 'fresh'\nend 'Holder'\n"), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{user.bound()\} \{rows.twice()\}\\n\")\n\treturn 0\nend 'main'\n")]
+end 'lendingModules'
+
+// What a field's default lends is judged of a module above a refused one, and of a refused one, as of any other (check.HeldValues),
+// so that a build that keeps nothing refuses user as one that restores rows does.
+test 'a build of a refused module refuses the use of a field default of a module above it, and of its own, as a build that keeps nothing'
+	let leavesOut = ModuleEdit.make("user", before: "\t\tlet xs = rows.numbers(1)\n\t\tlet h = Self\{n: 1, at: rows.walk(xs)\}\n", after: "\t\tlet h = Self\{n: 1\}\n")
+	expectRefused("cache-lends-above", modules: lendingModules(), edits: [ModuleEdit.make("base", before: "\treturn 1\n", after: "\treturn \"one\"\n"), leavesOut.clone()], errors: 2, compiles: 1, library: Option.some(checkoutHome()))
+	expectRefused("cache-lends-own", modules: lendingModules(), edits: [ModuleEdit.make("rows", before: "\treturn 2\n", after: "\treturn \"two\"\n"), leavesOut.clone()], errors: 2, compiles: 1, library: Option.some(checkoutHome()))
+end 'a build of a refused module refuses the use of a field default of a module above it, and of its own, as a build that keeps nothing'
 
 // StoredRecord is a kind and key that the store of a build cache indexes, the length of its newest record, and the digest of
 // the contents a get of it reads.

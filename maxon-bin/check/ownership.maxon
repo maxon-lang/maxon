@@ -1340,9 +1340,9 @@ function truncate(mutates xs Array with T, mark Count) uses T where T implements
 end 'truncate'
 
 // checkOwnership is the ownership pass over a module: what the borrowed result of each function of declared lies in
-// (decideLentPlaces), which the pass reads of every call, then the values its declarations hold outside any function where
-// values, then the functions of functions, in the order of their declarations.
-function checkOwnership(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, declared ast.FuncIDList, functions ast.FuncIDList, values bool, mutates errs diag.ErrorList)
+// (decideLentPlaces), which the pass reads of every call, then the values its declarations hold outside any function, as values
+// says, then the functions of functions, in the order of their declarations.
+function checkOwnership(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, declared ast.FuncIDList, functions ast.FuncIDList, values HeldValues, mutates errs diag.ErrorList)
 	let modID = c.modID
 	let checker = exchange(c, value: Checker.make(modID, typing: ast.Typing.new(modID)))
 	let found = exchange(errs, value: diag.ErrorList.create(0))
@@ -1352,12 +1352,14 @@ function checkOwnership(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		isDeclared.insert(functions.get(i) as Count, value: true)
 	end 'mark'
 	decideLentPlaces(o, p: p, ms: ms, declared: declared, walked: isDeclared)
-	if values 'values'
-		for i in 0 upto p.moduleAt(o.c.modIdx).decls.count() 'each'
-			let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
-			checkValues(o, p: p, ms: ms, ord: ord)
-		end 'each'
-	end 'values'
+	for i in 0 upto p.moduleAt(o.c.modIdx).decls.count() 'each'
+		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
+		match values 'values'
+			followed then checkValues(o, p: p, ms: ms, ord: ord)
+			judged then judgeFieldDefaults(o, p: p, ms: ms, ord: ord)
+			left then break 'each'
+		end 'values'
+	end 'each'
 	for i in 0 upto p.moduleAt(o.c.modIdx).decls.count() 'functions'
 		match p.moduleAt(o.c.modIdx).declAt(i) 'k'
 			funcDecl(f) then checkIfDeclaredOwn(o, p: p, ms: ms, f: f, isDeclared: isDeclared)
@@ -2196,13 +2198,25 @@ function checkFieldValues(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		if ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).hasDefault 'given'
 			let e = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).defaultExpr
 			let name = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).name.clone()
-			holdBounds(o.c, p: p, ms: ms, f: ast.noFunc, scope: Option.none)
-			resetOwn(o, fid: ast.noFunc)
-			_ = judgedDefault(o, p: p, ms: ms, e: e)
+			judgeHeldDefault(o, p: p, ms: ms, e: e)
 			checkValue(o, p: p, ms: ms, e: e, name: name, scope: Option.none)
 		end 'given'
 	end 'each'
 end 'checkFieldValues'
+
+// judgeHeldDefault judges what e, the default of a field, lends (judgedDefault), outside any function.
+function judgeHeldDefault(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
+	holdBounds(o.c, p: p, ms: ms, f: ast.noFunc, scope: Option.none)
+	resetOwn(o, fid: ast.noFunc)
+	_ = judgedDefault(o, p: p, ms: ms, e: e)
+end 'judgeHeldDefault'
+
+// judgeFieldDefaults judges what each default of a field that the declaration at ord holds lends (HeldValues.judged).
+function judgeFieldDefaults(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal)
+	for e in soundFieldDefaults(o.c.typing, module: o.c.modID, p: p, ms: ms, ord: ord) 'each'
+		judgeHeldDefault(o, p: p, ms: ms, e: e)
+	end 'each'
+end 'judgeFieldDefaults'
 
 function checkValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, name String, consumes scope Option with ExtensionScope)
 	holdBounds(o.c, p: p, ms: ms, f: ast.noFunc, scope: scope)

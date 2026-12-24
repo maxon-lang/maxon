@@ -2423,7 +2423,8 @@ refused. A constant whose value holds such an expression, as a closure in it may
 declaration its parse abandoned, runs neither, as maxon runs no semantic pass on a program its parser refused. The values of
 declarations and the tries the analysis finds needless are judged only in a module with no error that reaches no broken one,
 and the provisional findings of any other are dropped, since what an error refused may be what they rest on; an error in a
-module that it does not reach changes nothing in it. The range analysis reports
+module that it does not reach changes nothing in it. What the default of a field lends is judged all the same, with nothing
+reported, wherever the declarations are sound (`check.HeldValues`): the checks of other modules read it. The range analysis reports
 each operation or cast whose known value its type does not hold and goes on past it, with the value as any of its type's, where
 another failure is the last its function reports. The walk still goes on past most of those, silently and as if what it refused
 held, to judge the `try`s after it: one it finds needless, with its handler, may be all that the refusal rests on, and the function
@@ -3706,9 +3707,11 @@ or changes a record without naming the store's layout. None of the four makes a 
   that the prediction holds (`digestFacts`), and then as its inline finds of all that the settled keys took of it. A compile that
   an error refuses ends before any inline, and its errors rest on the facts alone, so it reports what it found where every
   predicted module has the facts it was taken to have, as an error in a body that nothing else reads leaves them, and is done
-  again where one has not. A module that is itself refused is held to its facts without what its defaults lend
-  (`ast.ExportedFacts.unjudged`), as its check judges none and a caller then takes each to last, which refuses nothing; one
-  refused before its bodies, or that holds two functions of one link name, has none, and has the compile done again. Nothing is kept of
+  again where one has not. A module that is itself refused is held to its facts too: one
+  refused before its bodies, or that holds two functions of one link name, has none, and has the compile done again. What a refusal
+  leaves out of the check of the modules above it is therefore no fact: the verify judges what the defaults of a module's fields
+  lend also where an error in a body, its own or one of a module it reaches, keeps the passes that follow values from the values
+  its declarations hold (`check.HeldValues`), as a module that the cache restores holds those defaults judged. Nothing is kept of
   a module that reaches an unconfirmed one, or one whose entry failed (`standsOnUnconfirmed`): no entry, checked state, looked
   record, prediction or `latest` record. A settled module between the two may have given it a digest that the refuted prediction
   led to, beside the other module's code and facts as they are, so that no key would say what it is made from.
