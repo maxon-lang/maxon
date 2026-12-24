@@ -1514,6 +1514,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 16:16:14 | 965729e7 | A test that lets a held traced child run on resumes the thread that is held, not always its first | 426412 | 8244 | 8730 | 8248 | 20082724 | 1636.5 | 1726.2 | eric-pc x64-windows | C2 +11.4% since 3148dadd, Cached +33.4% since cf5def37, Lint +13.7% since f6d02133 | 5735 | 96223 | 2.6 | 0.7 | 0.2 | 20713 | — | 202272354194 (index 94.523849, ebc4057c) |
 | 2026-12-24 16:22:39 | f3644a71 | One rule says what may stand after try: any expression in which something can fail | 426476 | 8318 | 8251 | 8246 | 20086308 | 1638.5 | 1728.4 | eric-pc x64-windows | C2 +11.4% since 3148dadd, Cached +34.5% since cf5def37, Lint +13.9% since f6d02133 | 5780 | 96223 | 0.2 | 1.3 | 1.0 | 20747 | — | 202233209024 (index 94.485596, 965729e7) |
 | 2026-12-24 16:28:47 | aed84bd2 | A child's refused pipe, its refused end, its file limit and its first argument are as Go has them | 426544 | 8202 | 8277 | 8241 | 20094372 | 1638.1 | 1727.7 | eric-pc x64-windows | C2 +11.2% since 3148dadd, Cached +33.9% since cf5def37, Lint +13.1% since f6d02133 | 5760 | 96543 | 1.7 | 1.5 | 1.0 | 20622 | — | 202317347140 (index 94.454792, per 1000 lines) |
+| 2026-12-24 16:30:27 | 40c4c4f7 | interp: a reply's cell outlives the drop of its sender's promise | 426543 | 8327 | 8418 | 8307 | 20094372 | 1637.5 | 1728.5 | eric-pc x64-windows | C2 +12.1% since 3148dadd, Cached +33.9% since cf5def37, Lint +12.5% since f6d02133 | 5760 | 96543 | 0.8 | 1.7 | 1.2 | 20496 | — | 202347200285 (index 94.630033, aed84bd2) |
 
 ## Accepted rises
 
@@ -2187,6 +2188,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 16:16:14 | 965729e7 | eric-pc x64-windows | 6 | 77427436 | 11082.9 | 13390 | 1090.1 | 1.999 | 2.23 | 1.84 | — | 53984982 | 2.000 |
 | 2026-12-24 16:22:39 | f3644a71 | eric-pc x64-windows | 6 | 77457554 | 11083.7 | 13437 | 1091.7 | 1.999 | 2.13 | 1.81 | — | 54022792 | 2.000 |
 | 2026-12-24 16:28:47 | aed84bd2 | eric-pc x64-windows | 6 | 77506229 | 11088.6 | 13640 | 1094.6 | 1.999 | 2.15 | 1.85 | — | 54022919 | 2.000 |
+| 2026-12-24 16:30:27 | 40c4c4f7 | eric-pc x64-windows | 6 | 77506229 | 11088.6 | 13828 | 1094.9 | 1.999 | 1.83 | 1.78 | — | 54022919 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
