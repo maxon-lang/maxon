@@ -1,0 +1,32 @@
+// A sink's record is freed with the last logger that names it, so a program opens any number of sinks: more here than 2^20,
+// four to a root, each root ended before the next is made. It is a test of a module because those run natively alone: the
+// interpreter would end at its step limit.
+let roots = 262144 as Count
+
+type Unread implements LogWriter
+	var writes as Count
+
+	static function create() returns Self
+		return Self{writes: 0}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		self.writes = try self.writes + 1 otherwise self.writes
+	end 'write'
+	function finish(consumes self)
+	end 'finish'
+end 'Unread'
+
+test 'a program opens more than a million sinks, one root after another'
+	let names = ["a", "b", "c", "d"]
+	var opened = 0 as Count
+	for _ in 0 upto roots 'roots'
+		var root = LogRoot.create()
+		for name in names 'sinks'
+			try root.addWriter(name.clone(), writer: Unread.create()) otherwise panic("a writer's sink was not added")
+			opened = try opened + 1 otherwise panic("more sinks than a count holds")
+		end 'sinks'
+		_ = try root.end() otherwise panic("a root did not end")
+	end 'roots'
+	testing.Expect.equal(opened, expected: 1048576, message: "the sinks opened")
+end 'a program opens more than a million sinks, one root after another'

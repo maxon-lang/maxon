@@ -1,10 +1,11 @@
 // maxon's float.fromString, which maxon reads with the reader of its float literals (Builtins.maxon's
 // __float_bitsFromText) and which is this library's own here, since that file is the compiler's: the same grammar, and the
-// double correctly rounded, as the compiler reads a literal (maxon-bin/ast/floats.maxon). The digits are one big integer and
-// the power of ten scales it or its denominator, so the value is an exact ratio that is rounded once, to the nearest
-// double, ties to even. floatTextRead is the reader of a prefix of a String, which fromString is built on. bitsFromText
-// and textFromBits are maxon's library statics over the same reader and over the printer of a float's text
-// (Builtins.maxon's __float_bitsFromText and __float_textFromBits, reached as float.bitsFromText and float.textFromBits).
+// double correctly rounded, as the compiler reads a literal (maxon-bin/ast/floats.maxon). The digits that decide the
+// rounding are one big integer and the power of ten scales it or its denominator, so the value is an exact ratio that is
+// rounded once, to the nearest double, ties to even. floatTextRead is the reader of a prefix of a String, which fromString
+// is built on. bitsFromText and textFromBits are maxon's library statics over the same reader and over the printer of a
+// float's text (Builtins.maxon's __float_bitsFromText and __float_textFromBits, reached as float.bitsFromText and
+// float.textFromBits).
 
 typealias FloatTextLimb = int(0 to 4294967295)
 
@@ -46,13 +47,20 @@ let floatTextSignBit = 9223372036854775808 as Count
 
 // The decimal magnitudes past which the text is surely past f64.max, or surely rounds to 0: a bound on the powers of ten
 // the ratio is built of.
-let floatTextOverflowMagnitude = 310 as FloatTextExponent
+let floatTextOverflowMagnitude = 310 as FullRangeInt
 
-let floatTextUnderflowMagnitude = -400 as FloatTextExponent
+let floatTextUnderflowMagnitude = -400 as FullRangeInt
 
-// floatTextExponentClamp is where an exponent stops growing: past both ends of the range, whatever the digits before it
-// shift by, as long as the text is shorter than the clamp, and ten times it and one more digit still fit FloatTextExponent.
-let floatTextExponentClamp = 100000 as FloatTextExponent
+// An exponent stops growing once it is past the length of the text by this margin, which is past both magnitudes above.
+// The digits move the magnitude by no more than the length, so a stopped exponent is still past them, and one that the
+// digits can cancel is read exactly.
+let floatTextExponentMargin = 1000 as Count
+
+// The significant digits that are kept, a bound on the big integers. The rounding turns only at a point halfway between
+// two doubles, an odd number below 2^54 times a power of two that is 2^-1075 at least, whose decimal has at most 768
+// significant digits: no such point is strictly between two neighbouring numbers of 768 digits, so of the digits after
+// the kept ones only whether any is not 0 can matter.
+let floatTextKeptDigits = 768 as Count
 
 // The bits of the infinity that a text past f64.max reads as, before the sign.
 let floatTextInfinityBits = 9218868437227405312 as Count
@@ -221,6 +229,7 @@ function floatTextRead(text String, at Count) returns FloatTextRead throws Parse
 	var significant = 0 as Count
 	var fractionDigits = 0 as Count
 	var pastPoint = false
+	var droppedNonZero = false
 	while cursor < n 'mantissa'
 		let c = text.byteAt(cursor) as Count
 		if c >= ParseByte.zero.rawValue and c <= ParseByte.nine.rawValue 'digit'
@@ -228,7 +237,11 @@ function floatTextRead(text String, at Count) returns FloatTextRead throws Parse
 			let d = (c - ParseByte.zero.rawValue) as FloatTextLimb
 			if significant > 0 or d != 0 'counted'
 				significant = try significant + 1 otherwise throw ParseError.invalidFormat
-				floatTextMulAdd(digits, m: 10, add: d)
+				if significant <= floatTextKeptDigits 'kept'
+					floatTextMulAdd(digits, m: 10, add: d)
+				end 'kept' else if d != 0 'dropped'
+					droppedNonZero = true
+				end 'dropped'
 			end 'counted'
 		end 'digit' else if c == ParseByte.point.rawValue and not pastPoint and floatTextDigitAt(text, at: cursor + 1) 'point'
 			pastPoint = true
@@ -237,7 +250,7 @@ function floatTextRead(text String, at Count) returns FloatTextRead throws Parse
 		end 'other'
 		cursor = cursor + 1
 	end 'mantissa'
-	var exp10 = 0 as FloatTextExponent
+	var exp10 = 0 as FullRangeInt
 	if cursor < n and (text.byteAt(cursor) == ParseByte.lowerE or text.byteAt(cursor) == ParseByte.upperE) 'exponent'
 		var first = cursor + 1
 		var negativeExponent = false
@@ -247,27 +260,33 @@ function floatTextRead(text String, at Count) returns FloatTextRead throws Parse
 		end 'sign'
 		if floatTextDigitAt(text, at: first) 'written'
 			cursor = first
+			let clamp = (n + floatTextExponentMargin) as FullRangeInt
 			while cursor < n 'digits'
 				let c = text.byteAt(cursor) as Count
 				if c < ParseByte.zero.rawValue or c > ParseByte.nine.rawValue then break 'digits'
-				if exp10 < floatTextExponentClamp 'grow'
-					exp10 = try exp10 * 10 + ((c - ParseByte.zero.rawValue) as FloatTextExponent) otherwise panic("FloatText: the exponent is clamped")
+				if exp10 < clamp 'grow'
+					exp10 = try exp10 * 10 + ((c - ParseByte.zero.rawValue) as FullRangeInt) otherwise panic("FloatText: the exponent is clamped")
 				end 'grow'
 				cursor = cursor + 1
 			end 'digits'
-			if negativeExponent then exp10 = -exp10
+			if negativeExponent then exp10 = try -exp10 otherwise panic("FloatText: the exponent is clamped")
 		end 'written'
 	end 'exponent'
 	let sign = floatTextSignBit if negative else 0
 	if digits.count() == 0 then return FloatTextRead.create(sign, pastRange: false, endAt: cursor)
-	let fraction = try fractionDigits as FloatTextExponent otherwise throw ParseError.invalidFormat
-	let kept = try significant as FloatTextExponent otherwise throw ParseError.invalidFormat
-	let scale = try (exp10 - fraction) as FloatTextExponent otherwise throw ParseError.invalidFormat
-	let magnitude = scale + kept
+	// magnitude is the decimal exponent of the number written as 0.d1d2..., d1 not 0.
+	let magnitude = try exp10 - (fractionDigits as FullRangeInt) + (significant as FullRangeInt) otherwise panic("FloatText: a magnitude is past the word")
 	if magnitude > floatTextOverflowMagnitude 'over'
 		return FloatTextRead.create(floatTextInfinityBits or sign, pastRange: true, endAt: cursor)
 	end 'over'
 	if magnitude < floatTextUnderflowMagnitude then return FloatTextRead.create(sign, pastRange: false, endAt: cursor)
+	let kept = significant if significant < floatTextKeptDigits else floatTextKeptDigits
+	var scale = (magnitude - (kept as FullRangeInt)) as FloatTextExponent
+	// A dropped digit that is not 0 is read as one more digit 1: it is strictly between the same two numbers of the kept digits.
+	if droppedNonZero 'sticky'
+		floatTextMulAdd(digits, m: 10, add: 1)
+		scale = scale - 1
+	end 'sticky'
 	var den = floatTextOne()
 	if scale >= 0 'whole'
 		floatTextMulPow10(digits, n: floatTextShift(scale))
@@ -294,7 +313,7 @@ function floatTextTrim(mutates a FloatTextLimbs)
 	end 'top'
 end 'floatTextTrim'
 
-// floatTextMulAdd sets a to a * m + add.
+// floatTextMulAdd sets a to a * m + add, for an m that is not 0, so that no zero limb comes on top.
 function floatTextMulAdd(mutates a FloatTextLimbs, m FloatTextLimb, add FloatTextLimb)
 	let factor = m as Count
 	var carry = add
@@ -304,7 +323,6 @@ function floatTextMulAdd(mutates a FloatTextLimbs, m FloatTextLimb, add FloatTex
 		carry = (t / floatTextLimbBase) as FloatTextLimb
 	end 'each'
 	if carry != 0 then a.push(carry)
-	floatTextTrim(a)
 end 'floatTextMulAdd'
 
 function floatTextMulPow10(mutates a FloatTextLimbs, n Count)

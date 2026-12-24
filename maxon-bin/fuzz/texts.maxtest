@@ -3,8 +3,25 @@ let textTestSeeds = 120 as Count
 
 let drawnTextsTested = 500 as Count
 
-// firstLeadPastUnicode is the smallest byte that starts only sequences past U+10FFFF, or none.
-let firstLeadPastUnicode = 245 as Count
+// holdsPastUnicode is whether bytes hold the lead of four and its three continuation bytes, of a value past U+10FFFF.
+function holdsPastUnicode(bytes project.CountList) returns bool
+	var value = 0 as Count
+	var wanted = 0 as Count
+	for byte in bytes 'bytes'
+		if wanted > 0 and byte >= firstContinuation and byte < firstContinuation + continuationValues 'continues'
+			value = try value * continuationValues + byte mod continuationValues otherwise panic("a value past memory")
+			wanted = wanted - 1
+			if wanted == 0 and value >= unicodeScalarEnd then return true
+		end 'continues' else 'starts'
+			wanted = 0
+			if byte >= firstFourByteLead and byte < firstLongLead 'four'
+				value = byte mod (firstLongLead - firstFourByteLead)
+				wanted = widestSequence - 1
+			end 'four'
+		end 'starts'
+	end 'bytes'
+	return false
+end 'holdsPastUnicode'
 
 // sequenceEnds are the ends of the well-formed sequences of the bytes from the first on, and the start.
 function sequenceEnds(bytes project.CountList) returns project.CountList
@@ -36,11 +53,9 @@ test 'well-formed text is cut between its sequences and nowhere else, and text o
 			if ends.get(i) != cut then panic("well-formed text is cut inside a sequence, at byte {cut}")
 		end 'cuts'
 		let any = drawText(rng, wellFormed: false)
-		for byte in any.bytes 'bytes'
-			if byte >= firstLeadPastUnicode then past = true
-		end 'bytes'
+		if holdsPastUnicode(any.bytes) then past = true
 	end 'texts'
-	if not past then panic("no text of any bytes starts a sequence past Unicode")
+	if not past then panic("no text of any bytes holds a sequence of four bytes past U+10FFFF")
 end 'well-formed text is cut between its sequences and nowhere else, and text of any bytes reaches past Unicode'
 
 test 'the seeds draw text of both kinds, the same each time, and leave most programs without'

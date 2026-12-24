@@ -1,0 +1,44 @@
+// The bits of 1.0.
+let oneBits = 4607182418800017408 as Count
+
+// longLiteral is a literal of `digits` ones before the point, its exponent taking it back to about 0.11.
+function longLiteral(digits Count) returns String
+	var text = ByteArray.create(0)
+	for _ in 0 upto digits 'each'
+		text.push(digitZeroByte + 1)
+	end 'each'
+	return "{String.from(text)}.0e-{digits}"
+end 'longLiteral'
+
+// bitsOfLiteral is the bits of a literal that is not past f64.max.
+function bitsOfLiteral(text String) returns Count
+	match floatFromText(text) 'read'
+		bits(value) then return value
+		overflow then panic("a literal is read as past f64.max")
+	end 'read'
+end 'bitsOfLiteral'
+
+// bytesToRead is the bytes that reading the literal allocates.
+function bytesToRead(text String) returns HeapBytes
+	let before = HeapStats.threadBytes()
+	let value = bitsOfLiteral(text)
+	let after = HeapStats.threadBytes()
+	if value == 0 then panic("a literal near 0.11 is read as 0")
+	return try after - before otherwise panic("the heap's count of bytes fell")
+end 'bytesToRead'
+
+function requireOne(text String, what String)
+	let value = bitsOfLiteral(text)
+	if value != oneBits then panic("{what} is read as the bits {value}, not as 1")
+end 'requireOne'
+
+test 'a literal of twice the digits is read in the same allocations'
+	let shorter = bytesToRead(longLiteral(10000))
+	let longer = bytesToRead(longLiteral(20000))
+	if longer != shorter then panic("10000 digits are read in {shorter} bytes and 20000 in {longer}: a big integer grows with the literal")
+end 'a literal of twice the digits is read in the same allocations'
+
+test 'an exponent cancels any number of digits of a literal'
+	requireOne("0.{zeros(10000000)}1e10000001", what: "a 1 after 10000000 zeros and its exponent")
+	requireOne("1{zeros(1500000)}.0e-1500000", what: "a 1 before 1500000 zeros and its exponent")
+end 'an exponent cancels any number of digits of a literal'

@@ -19,8 +19,8 @@ category: system
 A bare id cannot say whether a process has ended, because an id is used again once its process is gone: the question
 is asked of the handle, which is the process it opened. A child the program starts is opened by its spawn
 (`Configuration.runDetached()` gives its handle, `StreamingSubprocess.openProcess()` opens it), and a process the program
-learns of as text by its `ProcessIdentity`. A `Pid` is `int(1 to 2147483647)`: zero, a negative number and one past
-2147483647 are no `Pid`, so a constant of one is refused where the program writes it (`E3005`), and a wider number that
+learns of as text by its `ProcessIdentity`. A `Pid` is `int(1 to 4294967295)`, since an id of Windows is an unsigned
+32-bit number; Linux and macOS give none past 2147483647. Zero, a negative number and one past 4294967295 are no `Pid`, so a constant of one is refused where the program writes it (`E3005`), and a wider number that
 comes from outside has to be narrowed, which fails there. A `Pid` that no process has, the largest included, opens as
 `notFound`, never a range panic.
 The runtime's floor of the open is the library-tier intrinsic `__Builtins.processOpen`, whose arity is pinned by a case
@@ -58,12 +58,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/process-liveness/process-liveness.no-process-has-id-zero.maxon:3:27: Value 0 is outside the range of 'Pid' (int(1 to 2147483647))
+error E3005: specs/process-liveness/process-liveness.no-process-has-id-zero.maxon:3:27: Value 0 is outside the range of 'Pid' (int(1 to 4294967295))
 ```
 
 <!-- test: process-liveness.an-id-past-every-host-range-opens-no-process -->
 A wider number from outside, here one past the 32-bit range whose low half is this process's id, narrows to no `Pid`, so no
-open is asked of it. The largest `Pid` is past every host's ids and opens no process.
+open is asked of it. 2147483647 is past every id that Linux and macOS hand out, and their kill would read 4294967293 and the
+largest `Pid` as groups; no id of Windows is odd. So none of the three opens a process.
 ```maxon
 function isPid(word Count) returns bool
 	_ = try word as Pid otherwise return false
@@ -73,12 +74,15 @@ end 'isPid'
 function main() returns ExitCode
 	let wide = 4294967296 + (Process.id() as Count)
 	if isPid(wide) then return 1
-	let handle = try Process.open(2147483647) otherwise (e) 'none'
-		if e != ProcessError.notFound then return 2
-		return 3
-	end 'none'
-	handle.close()
-	return 4
+	for pid in [2147483647 as Pid, 4294967293 as Pid, 4294967295 as Pid] 'each'
+		let handle = try Process.open(pid) otherwise (e) 'none'
+			if e != ProcessError.notFound then return 2
+			continue 'each'
+		end 'none'
+		handle.close()
+		return 4
+	end 'each'
+	return 3
 end 'main'
 ```
 ```exitcode
@@ -95,7 +99,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/process-liveness/process-liveness.a-negative-id-is-no-pid.maxon:3:27: Value -1 is outside the range of 'Pid' (int(1 to 2147483647))
+error E3005: specs/process-liveness/process-liveness.a-negative-id-is-no-pid.maxon:3:27: Value -1 is outside the range of 'Pid' (int(1 to 4294967295))
 ```
 
 <!-- test: process-liveness.a-windows-id-off-the-granule-opens-no-process -->
@@ -351,19 +355,19 @@ An unsigned id past the largest `Pid` is no id: a constant one is refused where 
 range and the largest word alike.
 ```maxon
 function main() returns ExitCode
-	print("{2147483648 as Pid} {u64.max as Pid}\n")
+	print("{4294967296 as Pid} {u64.max as Pid}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/process-liveness/process-liveness.an-unsigned-id-past-every-host-range-opens-no-process.maxon:3:21: Value 2147483648 is outside the range of 'Pid' (int(1 to 2147483647))
-error E3005: specs/process-liveness/process-liveness.an-unsigned-id-past-every-host-range-opens-no-process.maxon:3:38: Value 18446744073709551615 is outside the range of 'Pid' (int(1 to 2147483647))
+error E3005: specs/process-liveness/process-liveness.an-unsigned-id-past-every-host-range-opens-no-process.maxon:3:21: Value 4294967296 is outside the range of 'Pid' (int(1 to 4294967295))
+error E3005: specs/process-liveness/process-liveness.an-unsigned-id-past-every-host-range-opens-no-process.maxon:3:38: Value 18446744073709551615 is outside the range of 'Pid' (int(1 to 4294967295))
 ```
 
-<!-- test: process-liveness.a-pid-runs-from-1-to-2147483647 -->
+<!-- test: process-liveness.a-pid-runs-from-1-to-4294967295 -->
 ```maxon
 function main() returns ExitCode
-	print("{1 as Pid} {2147483647 as Pid}\n")
+	print("{1 as Pid} {4294967295 as Pid}\n")
 	return 0
 end 'main'
 ```
@@ -371,7 +375,7 @@ end 'main'
 0
 ```
 ```stdout
-1 2147483647
+1 4294967295
 ```
 
 <!-- test: process-liveness.arity-checked -->

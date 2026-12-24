@@ -118,7 +118,7 @@ The text scanners of the library are public so that a program scanning a `String
 |----------|---------|-------------|
 | `utf8SequenceWidth(s String, pos BytePos)` | `Utf8SequenceWidth` | The number of bytes of the well-formed UTF-8 sequence (RFC 3629) that starts at the byte `pos` of `s`, 1 to 4, or 0 where none does: a continuation byte, a lead no sequence starts with, an overlong form, a surrogate, a value past U+10FFFF, or a sequence the string ends inside. |
 | `utf8ByteLengthAt(s String, pos BytePos)` | `ByteWidth`, 1 to 4 | The width `utf8SequenceWidth` gives, and 1 where it gives 0, so a scan that steps by it moves past a malformed byte alone. |
-| `utf8DecodeAt(s String, pos BytePos)` | `Codepoint` | The code point of the sequence that starts at `pos`, and for a byte that starts no well-formed sequence that byte itself. |
+| `utf8DecodeAt(s String, pos BytePos)` | `Codepoint` | The code point of the sequence that starts at `pos`, and U+FFFD for a byte that starts no well-formed sequence, for which `utf8SequenceWidth` is 0. |
 | `utf8AppendCodepoint(codepoint Codepoint, mutates out ByteArray)` | — | Appends the UTF-8 encoding of `codepoint` to `out`. A surrogate (U+D800 to U+DFFF) has no encoding and panics. |
 
 | Name | Definition |

@@ -1078,7 +1078,7 @@
   of `stdlib/text/json/utf8.maxon` made public and strict, the one decoder the library and its users read with:
   `utf8SequenceWidth(s, pos:)` is the width of the well-formed sequence (RFC 3629) at a byte position, or 0 where none starts
   there, and `utf8ByteLengthAt` and `utf8DecodeAt` step by it and decode it, a byte that starts no well-formed sequence
-  read as itself and one byte long, as maxon's decoders read a sequence the String ends inside. maxon has none of these
+  one byte long and U+FFFD, as Go's `utf8.DecodeRune` has it and as `codepoints()` reads it. maxon has none of these
   (its `utf8DecodeAt` decoded an overlong form, a surrogate or a lead before a byte that is no continuation as a sequence).
   What the library already had serves the rest: a lower-case String is `toLower()`, which maps the ASCII letters only, as
   maxon's does; a prefix from a byte position is `sliceBytes(at, endPos: byteLength()).startsWith(prefix)`, a view with no

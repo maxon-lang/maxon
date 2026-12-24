@@ -41,14 +41,23 @@ end 'endHold'
 // wasm32-wasi has no implementation of process identity, listing and the end of descendants: its entries are missing there (runtime_entries.tsv), so what follows is compiled for the other
 // systems alone.
 #if os(Windows) or os(Linux) or os(macOS)
-	// highestProbedProcessId is the largest id an open asks about: every host takes an id as 32 bits, and kill reads a negative
-	// one as a group, so a wider word would name another id.
-	let highestProbedProcessId = 2147483647 as Count
+	// highestProbedProcessId is the largest id an open asks about: an id is an unsigned 32-bit word on Windows and a signed one on the
+	// other hosts, whose kill reads a negative one as a group, so a wider word would name another id.
+	#if os(Windows)
+		let highestProbedProcessId = 4294967295 as Count
+	#else
+		let highestProbedProcessId = 2147483647 as Count
+	#endif
 
 	// isProcessId is whether a word is the id of one process: 0 names none, and a wider word, a failure's among them, is no id.
 	function isProcessId(id Count) returns bool
 		return id != 0 and id <= highestProbedProcessId
 	end 'isProcessId'
+
+	// currentProcessId is Process.id, the id that the system gives the running process (osProcessId).
+	function currentProcessId() returns Pid
+		return try osProcessId() as Pid otherwise panic("the system gave the running process a word that is no process's id")
+	end 'currentProcessId'
 
 	#if os(Linux) or os(macOS)
 		// The group of init's id has no signal: kill reads the word that would name it, -1, as every process that the user may signal.

@@ -253,24 +253,28 @@
 		return bytes
 	end 'subprocessReadHeld'
 
-	// streamStateOf is what a read of a stream of a child would answer next (a __SubprocessStreamState's ordinal), noSuchChild for a
+	// streamStateOf is what a read of a stream of a child would answer next, noSuchChild for a
 	// word that names no live streaming child: open while bytes that were read are not given yet, which the end of the run reads before
 	// it latches the end (settleOutput), and otherwise what a read found.
-	function streamStateOf(handle Count, which Count) returns Count
+	function streamStateOf(handle Count, which Count) returns __SubprocessStreamState
 		let child = streamingHold(handle)
-		if child == 0 then return streamNoSuchChild
+		if child == 0 then return __SubprocessStreamState.noSuchChild
 		let stream = streamOf(child, which: which)
 		var state = __Raw.loadAcquire(stream, offset: streamStateOffset)
 		if __Raw.loadAcquire(stream, offset: streamLengthOffset) != __Raw.loadAcquire(stream, offset: streamReadOffset) then state = streamOpen
 		childDrop(child)
-		return state
+		if state == streamOpen then return __SubprocessStreamState.open
+		if state == streamAtEof then return __SubprocessStreamState.atEof
+		if state == streamReadFailed then return __SubprocessStreamState.readFailed
+		if state == streamHeld then return __SubprocessStreamState.held
+		panic("a stream of a child holds a state that no read of it stores")
 	end 'streamStateOf'
 
-	function subprocessStdoutState(handle Count) returns Count
+	function subprocessStdoutState(handle Count) returns __SubprocessStreamState
 		return streamStateOf(handle, which: streamOutputWord)
 	end 'subprocessStdoutState'
 
-	function subprocessStderrState(handle Count) returns Count
+	function subprocessStderrState(handle Count) returns __SubprocessStreamState
 		return streamStateOf(handle, which: streamErrorWord)
 	end 'subprocessStderrState'
 

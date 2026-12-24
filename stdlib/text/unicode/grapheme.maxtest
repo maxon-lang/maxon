@@ -1,0 +1,30 @@
+typealias TextBytes = Array with ByteArray
+
+typealias ClusterEnds = Array with BytePos
+
+// Texts that hold bytes of no well-formed sequence: a stray continuation before a combining mark and after a letter, a
+// sequence cut short, an overlong form and a surrogate.
+function malformedTexts() returns TextBytes
+	return [b"\x85\xCC\x81", b"a\x80", b"\x80\x80\xCC\x81", b"\xE4\xB8", b"a\xE4\xB8\xCC\x81b", b"\xC0\xAF\xED\xA0\x80"]
+end 'malformedTexts'
+
+test 'the scans of clusters agree with count and with each other on bytes that start no sequence'
+	for bytes in malformedTexts() 'texts'
+		let text = String.from(bytes.clone())
+		var ends = ClusterEnds.create(0)
+		var at = 0 as BytePos
+		while at < text.byteLength() 'forward'
+			at = findGraphemeEnd(text, startPos: at)
+			ends.push(at)
+		end 'forward'
+		testing.Expect.equal(ends.count(), expected: text.count(), message: "the clusters of {ends.count()} steps forward through {text.byteLength()} bytes")
+		while at > 0 'backward'
+			_ = try ends.pop() otherwise panic("a step backward past the first cluster")
+			let start = findGraphemeStart(text, beforePos: at)
+			var expected = 0 as BytePos
+			if not ends.isEmpty() then expected = ends.last()
+			testing.Expect.equal(start, expected: expected, message: "the start of the cluster that ends at byte {at} of {text.byteLength()}")
+			at = start
+		end 'backward'
+	end 'texts'
+end 'the scans of clusters agree with count and with each other on bytes that start no sequence'

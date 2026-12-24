@@ -1,17 +1,18 @@
 // The String built-ins that look at more than one byte: the entries of the text operations (counting graphemes, searching,
-// replacing, changing case). These are the runtime's functions for those entries (`runtimeFunctions` in
-// maxon-bin/ir/runtime_entries.tsv) and also, copied by tools/gen/builtin to maxon-bin/interp/textops_gen.maxon, the interpreter's, so
-// that one text says what each means. Everything here uses only what both modules have: a String's byte operations,
-// interpolation and integers; a position is a byte position in a string, and a search gives its position plus 1, so that
-// 0 is no match. A string whose ASCII bit is set (strKnownSimple, which each module defines: the runtime by the bit, the
-// interpreter, which keeps none, as false) has one byte to each grapheme cluster and to each code point, so the operations
-// that walk clusters or code points take the byte at a time, or answer by its length, there. The search of a text for one byte
-// is strFindByte, which each module defines as well: the runtime on the target's vectors (runtime/bytesearch.maxon), the
-// interpreter and the parser, which have no vectors, by strFindByteWords. The renderers, stringReplace and
-// stringMapCase fill a room (strRoomNew, strRoomPut, strRoomCopy, strRoomText), defined by each module too: the
-// runtime's is raw memory that strRoomText takes over; the interpreter's and the parser's, a byte array, which tools/gen/builtin
-// writes after each copy (its host template) with their strKnownSimple, strFindByte, strMatchesAt and sanitizeText, which an
-// operation calls with a text before it reads the text's bytes itself (runtime/sanitize.maxon).
+// replacing, changing case). These are the runtime's functions for those entries (the `runtimeFunctions` rows of
+// runtime_entries.tsv). The generator of the built-ins also copies them to the interpreter's and the lexer's textops_gen.maxon,
+// and the decoder of code points alone to the library's Utf8Decoder_gen.maxon, so that one text says what each means.
+// Everything here uses only what each of those modules has: a String's byte operations, interpolation and integers; a
+// position is a byte position in a string, and a search gives its position plus 1, so that 0 is no match. A string whose
+// ASCII bit is set (strKnownSimple, which each module defines: the runtime by the bit, the interpreter, which keeps none, as
+// false) has one byte to each grapheme cluster and to each code point, so the operations that walk clusters or code points
+// take the byte at a time, or answer by its length, there. The search of a text for one byte is strFindByte, which each
+// module defines as well: the runtime on the target's vectors (bytesearch.maxon), the interpreter and the parser, which have
+// no vectors, by strFindByteWords. The renderers, stringReplace and stringMapCase fill a room (strRoomNew, strRoomPut,
+// strRoomCopy, strRoomText), defined by each module too: the runtime's is raw memory that strRoomText takes over; the
+// interpreter's and the parser's, a byte array, which the generator writes after each copy (its host template) with their
+// strKnownSimple, strFindByte, strMatchesAt and sanitizeText, which an operation calls with a text before it reads the
+// text's bytes itself (sanitize.maxon).
 
 let strAsciiLimit = 0x80 as Byte
 
@@ -112,6 +113,8 @@ let strLeadFourLast = 0xF4 as Count
 
 let strLastSecondLast = 0x8F as Count
 
+let strCodePointLast = 0x10FFFF as Count
+
 // strReplacementCode is what a byte that starts no well-formed sequence decodes as.
 let strReplacementCode = 0xFFFD as Count
 
@@ -174,7 +177,7 @@ function strTableDigit(at Count) returns Count
 	return strDigitValue(strGraphemeTable.byteAt(at) as Count)
 end 'strTableDigit'
 
-// strDigitValue is the value of a character of a table of tools/gen/unicode.
+// strDigitValue is the value of a character of a table that the generator of the Unicode tables writes.
 function strDigitValue(character Count) returns Count
 	if character > strTableDigitEscape then return strSub(strSub(character, right: strTableDigitFirst), right: 1)
 	return strSub(character, right: strTableDigitFirst)
@@ -250,7 +253,7 @@ function strGraphemeEnd(text String, start Count) returns Count
 		if following >= size or text.byteAt(following) < strAsciiLimit then return following
 	end 'plain'
 	let length = strSequenceLengthAt(text, at: start)
-	var before = strGraphemeClass(strCodePoint(text, at: start, length: length))
+	var before = strGraphemeClass(strCodePoint(text, at: start, length: length) as Count)
 	var next = strAdd(start, right: length)
 	var indicators = 0 as Count
 	if before == StrGraphemeClass.classRegionalIndicator then indicators = 1
@@ -259,7 +262,7 @@ function strGraphemeEnd(text String, start Count) returns Count
 	if before == StrGraphemeClass.classPictographic then pictures = 1
 	while next < size 'cluster'
 		let step = strSequenceLengthAt(text, at: next)
-		let after = strGraphemeClass(strCodePoint(text, at: next, length: step))
+		let after = strGraphemeClass(strCodePoint(text, at: next, length: step) as Count)
 		if before == StrGraphemeClass.classCarriageReturn and after == StrGraphemeClass.classLineFeed 'crlf'
 			return strAdd(next, right: step)
 		end 'crlf'
@@ -401,23 +404,31 @@ function strSequenceLengthAt(text String, at Count) returns Count
 	return length
 end 'strSequenceLengthAt'
 
-// strCodePoint is the code point at a position, of the length that strSequenceLengthAt gave for it.
-function strCodePoint(text String, at Count, length Count) returns Count
-	let first = text.byteAt(at) as Count
-	if length == 1 then return first if first < strAsciiCodeLimit else strReplacementCode
-	var mask = strTwoByteMask
-	if length == 3 then mask = strThreeByteMask
-	if length == 4 then mask = strFourByteMask
-	var code = first and mask
-	for i in 1 upto length 'continuations'
-		let next = text.byteAt(strAdd(at, right: i)) as Count
-		code = strAdd(try code * strContinuationSpan otherwise panic("a code point overflows"), right: next and strContinuationMask)
-	end 'continuations'
-	return code
+// StrSixBits are the bits of a code point that a continuation byte holds.
+typealias StrSixBits = int(0 to 63)
+
+// strContinuationValue is what the continuation byte at a position adds to its code point, its low six bits.
+function strContinuationValue(text String, at Count) returns StrSixBits
+	return ((text.byteAt(at) as Count) and strContinuationMask) as StrSixBits
+end 'strContinuationValue'
+
+// strCodePoint is the code point at a position, of the length that strSequenceLengthAt gave for it. A sequence of four
+// bytes can spell a number past U+10FFFF, which that length refuses and the last test shows the check of Codepoint.
+function strCodePoint(text String, at Count, length Count) returns Codepoint
+	let lead = text.byteAt(at) as Count
+	if length == 1 then return (lead if lead < strAsciiCodeLimit else strReplacementCode) as Codepoint
+	let second = strContinuationValue(text, at: strAdd(at, right: 1)) as Count
+	if length == 2 then return ((lead and strTwoByteMask) * strContinuationSpan + second) as Codepoint
+	let third = strContinuationValue(text, at: strAdd(at, right: 2)) as Count
+	if length == 3 then return (((lead and strThreeByteMask) * strContinuationSpan + second) * strContinuationSpan + third) as Codepoint
+	let fourth = strContinuationValue(text, at: strAdd(at, right: 3)) as Count
+	let code = (((lead and strFourByteMask) * strContinuationSpan + second) * strContinuationSpan + third) * strContinuationSpan + fourth
+	if code > strCodePointLast then return strReplacementCode as Codepoint
+	return code as Codepoint
 end 'strCodePoint'
 
 // stringCodePointAt is the code point that starts at a byte position.
-function stringCodePointAt(text String, bytePos Count) returns Count
+function stringCodePointAt(text String, bytePos Count) returns Codepoint
 	sanitizeText("rt.stringCodePointAt", text: text)
 	return strCodePoint(text, at: bytePos, length: strSequenceLengthAt(text, at: bytePos))
 end 'stringCodePointAt'
@@ -446,7 +457,7 @@ end 'stringCodePointCount'
 
 // charCodepoint is the code point a Character starts with, and 0 for the Character of no bytes, which charAt gives at the
 // end of a String.
-function charCodepoint(c String) returns Count
+function charCodepoint(c String) returns Codepoint
 	sanitizeText("rt.charCodepoint", text: c)
 	if c.byteLength() == 0 then return 0
 	return strCodePoint(c, at: 0, length: strSequenceLengthAt(c, at: 0))
@@ -467,12 +478,12 @@ let strSurrogateSpan = 0x400 as Count
 let strSupplementaryBytes = 4 as Count
 
 // stringUtf16Unit is the UTF-16 code unit at a state.
-function stringUtf16Unit(text String, state Count) returns Count
-	let code = stringCodePointAt(text, bytePos: state / strUnitsPerStateStep)
-	if code < strSupplementaryFirst then return code
-	let offset = strSub(code, right: strSupplementaryFirst)
-	if state mod strUnitsPerStateStep == 0 then return strAdd(strLeadSurrogateFirst, right: offset / strSurrogateSpan)
-	return strAdd(strTrailSurrogateFirst, right: offset mod strSurrogateSpan)
+function stringUtf16Unit(text String, state Count) returns CodeUnit16
+	let code = stringCodePointAt(text, bytePos: state / strUnitsPerStateStep) as Count
+	if code < strSupplementaryFirst then return code as CodeUnit16
+	let offset = code - strSupplementaryFirst
+	if state mod strUnitsPerStateStep == 0 then return (strLeadSurrogateFirst + offset / strSurrogateSpan) as CodeUnit16
+	return (strTrailSurrogateFirst + offset mod strSurrogateSpan) as CodeUnit16
 end 'stringUtf16Unit'
 
 // stringUtf16Next is the state of the code unit after the one at a state, plus 1, or 0 where there is none.
@@ -859,9 +870,8 @@ function stringMapCase(text String, upper bool) returns String
 	return fmtSealed(room, length: size, written: at)
 end 'stringMapCase'
 
-// The text of an interpolation's format specifier, `{value:08x}` (the Fmt entries of maxon-bin/ir/runtime_entries.tsv). A width is a minimum:
+// The text of an interpolation's format specifier, `{value:08x}` (the Fmt entries of runtime_entries.tsv). A width is a minimum:
 // text that is wider is never cut. A fill goes after a sign when it is zeros and before it when it is spaces.
-
 let fmtDigitsLower = "0123456789abcdef"
 
 let fmtDigitsUpper = "0123456789ABCDEF"

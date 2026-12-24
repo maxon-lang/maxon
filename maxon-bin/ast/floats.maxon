@@ -33,9 +33,11 @@ let overflowDecimalExponent = 310
 
 let underflowDecimalExponent = -400
 
-// exponentClamp is where the exponent of a literal stops growing: far past both ends of the range, and short of the
-// word, whatever the digits before it say.
-let exponentClamp = 1000000
+// The margin past a literal's length at which its exponent stops growing, and the significant digits of it that are
+// kept: the library reader's floatTextExponentMargin and floatTextKeptDigits, for their reasons.
+let exponentMargin = 1000 as Count
+
+let keptDigits = 768 as Count
 
 // The notation of a diagnostic's float, as maxon's: fixed from scale -3 to 17, scientific past it.
 let fixedMaxScale = 17
@@ -112,8 +114,8 @@ function bigTrim(mutates a Limbs)
 	end 'top'
 end 'bigTrim'
 
-// bigMulAdd sets a to a * m + add.
-function bigMulAdd(mutates a Limbs, m Limb, add Limb)
+// bigMulAdd sets a to a * m + add, for an m that is not 0, so that no zero limb comes on top.
+function bigMulAdd(mutates a Limbs, m NonZeroLimb, add Limb)
 	let factor = m as Count
 	var carry = add
 	for i in 0 upto a.count() 'each'
@@ -122,11 +124,10 @@ function bigMulAdd(mutates a Limbs, m Limb, add Limb)
 		carry = (t / limbBase) as Limb
 	end 'each'
 	if carry != 0 then a.push(carry)
-	bigTrim(a)
 end 'bigMulAdd'
 
 // bigMulPow sets a to a * base^n.
-function bigMulPow(mutates a Limbs, base Limb, n Count)
+function bigMulPow(mutates a Limbs, base NonZeroLimb, n Count)
 	for _ in 0 upto n 'each'
 		bigMulAdd(a, m: base, add: 0)
 	end 'each'
@@ -541,6 +542,7 @@ export function floatFromText(text String) returns FloatParse
 	var significant = 0 as Count
 	var fractionDigits = 0 as FullRangeInt
 	var pastPoint = false
+	var droppedNonZero = false
 	var at = 0 as Count
 	let n = text.byteLength()
 	while at < n 'mantissa'
@@ -552,8 +554,14 @@ export function floatFromText(text String) returns FloatParse
 				fractionDigits = try fractionDigits + 1 otherwise panic("floats: a literal has too many digits")
 			end 'fraction'
 			let d = (c - 48) as Limb
-			if significant > 0 or d != 0 then significant = table.successor(significant)
-			bigMulAdd(digits, m: 10, add: d)
+			if significant > 0 or d != 0 'counted'
+				significant = table.successor(significant)
+				if significant <= keptDigits 'kept'
+					bigMulAdd(digits, m: 10, add: d)
+				end 'kept' else if d != 0 'dropped'
+					droppedNonZero = true
+				end 'dropped'
+			end 'counted'
 		end 'digit' else if c != 95 'other'
 			break 'mantissa'
 		end 'other'
@@ -567,9 +575,10 @@ export function floatFromText(text String) returns FloatParse
 			negativeExponent = text.byteAt(at) == 45
 			at = at + 1
 		end 'sign'
+		let clamp = (n + exponentMargin) as FullRangeInt
 		while at < n 'digits'
 			let c = text.byteAt(at)
-			if exp10 < exponentClamp 'grow'
+			if exp10 < clamp 'grow'
 				exp10 = try exp10 * 10 + (c - 48) as FullRangeInt otherwise panic("floats: the exponent is clamped")
 			end 'grow'
 			at = at + 1
@@ -577,10 +586,17 @@ export function floatFromText(text String) returns FloatParse
 	end 'exponent'
 	if negativeExponent then exp10 = try -exp10 otherwise panic("floats: the exponent is clamped")
 	if digits.count() == 0 then return FloatParse.bits(0)
-	let scale = try exp10 - fractionDigits otherwise panic("floats: the exponent is clamped")
-	let magnitude = try scale + (significant as FullRangeInt) otherwise panic("floats: a literal has too many digits")
+	// magnitude is the decimal exponent of the number written as 0.d1d2..., d1 not 0.
+	let magnitude = try exp10 - fractionDigits + (significant as FullRangeInt) otherwise panic("floats: a magnitude is past the word")
 	if magnitude > overflowDecimalExponent then return FloatParse.overflow
 	if magnitude < underflowDecimalExponent then return FloatParse.bits(0)
+	let kept = significant if significant < keptDigits else keptDigits
+	var scale = magnitude - (kept as FullRangeInt)
+	// A dropped digit that is not 0 is read as one more digit 1: it is strictly between the same two numbers of the kept digits.
+	if droppedNonZero 'sticky'
+		bigMulAdd(digits, m: 10, add: 1)
+		scale = scale - 1
+	end 'sticky'
 	var bits = 0 as Count
 	if scale >= 0 'whole'
 		var num = digits.clone()

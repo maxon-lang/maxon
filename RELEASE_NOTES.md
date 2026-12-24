@@ -34,6 +34,10 @@ release's version as its heading when the release is cut.
   Fix: take U+FFFD as the mark of a bad byte. Where the bytes themselves are wanted, read them with `bytes()` or `byteAt`:
   a `String` keeps them as they are.
 
+- `utf8DecodeAt` gives U+FFFD for a byte that starts no well-formed UTF-8 sequence, where 0.7.0 gave the byte itself, so
+  that 0x80 was U+0080 and 0xE9 was U+00E9.
+  Fix: ask `utf8SequenceWidth(s, pos: at)`, which is 0 for such a byte, and take the byte with `s.byteAt(at as Count)`.
+
 #### Syntax
 
 - Each branch of an `#if` must end every block it opens. A branch that opens a function, type or loop and leaves
@@ -568,12 +572,14 @@ release's version as its heading when the release is cut.
 - A program's `extension Process` cannot add a member named `idForName` or `idFromName`, which the library now has (`E3942`
   where the name is used).
   Fix: delete your member and call the library's, or give yours another name.
-- `Pid` is `int(1 to 2147483647)`, where it was `int(0 to u64.max)`. A constant outside that range is `E3005`, so a `0 as
-  Pid` kept for no process no longer compiles, nor does `Process.open(0)`. A cast of a wider number to a `Pid` can fail
-  (`E3057`), a `try` that only the old range could fail is `E3944`, and `Pid.fromString` and `Pid.fromDigits` throw
-  `outOfRange` for such a number.
+- `Pid` is `int(1 to 4294967295)` on every target, where it was `int(0 to u64.max)`: an id of Windows is an unsigned 32-bit
+  number. A constant outside that range is `E3005`, so a `0 as Pid` kept for no process no longer compiles, nor does
+  `Process.open(0)`. A cast of a wider number to a `Pid` can fail (`E3057`), a `try` that only the old range could fail is
+  `E3944`, and `Pid.fromString` and `Pid.fromDigits` throw `outOfRange` for such a number. `Process.open` answers `notFound`
+  on Linux and macOS for an id past 2147483647.
   Fix: hold no process as an `Option with Pid`; narrow a number from outside where it arrives, with
-  `try n as Pid otherwise ...`; remove a needless `try` and its handler, or run `maxon fix`.
+  `try n as Pid otherwise ...`; where a `Pid` is converted to a narrower type of the program's, widen that type to
+  4294967295 or handle the failure with `try`; remove a needless `try` and its handler, or run `maxon fix`.
 - `ProcessEntry.parent` is an `Option with Pid`, `none` for a process that has no parent, where it was a `Pid` that was 0
   for one.
   Fix: `match` it, or compare it with `entry.parent.holds(id)`.
@@ -919,6 +925,11 @@ release's version as its heading when the release is cut.
 - A build whose cache held a damaged record of a module could be refused with a false `E3104`. It now makes the module again.
 - 46 powers of two, and their negatives, printed one digit more than they need: `{1.0 / 16777216.0}` was
   `0.000000059604644775390625` and is `0.00000005960464477539063`. What was printed always read back as the same value.
+- Reading a float took time that grew with the square of its digits, so one number of a few hundred thousand digits, in
+  input or in a literal, held `float.fromString`, `Json.parse` or a build for seconds or minutes. It takes time in
+  proportion to the digits. `float.fromString` also read a wrong value where many digits and a large exponent cancel
+  (`0.`, 1,500,000 zeros and `1e1500001` read as 0, not 1), and refused a number of more than 2,000,000 digits as
+  `invalidFormat`.
 
 ## 0.7.0 — 2026-12-23
 

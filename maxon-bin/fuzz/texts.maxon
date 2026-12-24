@@ -55,6 +55,10 @@ let continuationValues = 64 as Count
 // firstLead is the smallest byte that starts a sequence of two or more.
 let firstLead = 192 as Count
 
+let firstThreeByteLead = 224 as Count
+
+let firstFourByteLead = 240 as Count
+
 // firstLongLead is the smallest byte that UTF-8 gives no sequence.
 let firstLongLead = 248 as Count
 
@@ -104,8 +108,8 @@ typealias DrawnTexts = Array with DrawnText
 function leadMarker(width Count) returns Count
 	return match width 'width'
 		2 gives firstLead
-		3 gives 224
-		4 gives 240
+		3 gives firstThreeByteLead
+		4 gives firstFourByteLead
 		default panic("fuzz: no lead marker for a sequence of {width} bytes")
 	end 'width'
 end 'leadMarker'
@@ -136,7 +140,7 @@ end 'shortestWidth'
 
 // threeByteScalar draws a scalar value of three bytes, which is no surrogate.
 function threeByteScalar(mutates rng Rand) returns Count
-	let drawn = rng.atLeast(twoByteScalars, extra: 61440 - surrogates)
+	let drawn = rng.atLeast(twoByteScalars, extra: threeByteScalars - twoByteScalars - surrogates)
 	if drawn < firstSurrogate then return drawn
 	return try drawn + surrogates otherwise panic("fuzz: a scalar past memory")
 end 'threeByteScalar'
@@ -145,9 +149,9 @@ end 'threeByteScalar'
 function appendScalar(mutates bytes project.CountList, mutates rng Rand, kind TextScalar)
 	let value = match kind 'kind'
 		ascii gives rng.pick(asciiScalars)
-		twoBytes gives rng.atLeast(asciiScalars, extra: 1920)
+		twoBytes gives rng.atLeast(asciiScalars, extra: twoByteScalars - asciiScalars)
 		threeBytes gives threeByteScalar(rng)
-		fourBytes gives rng.atLeast(threeByteScalars, extra: 1048576)
+		fourBytes gives rng.atLeast(threeByteScalars, extra: unicodeScalarEnd - threeByteScalars)
 		edge gives chosen(rng, from: [127, 128, 2047, 2048, 55295, 57344, 65535, 65536, 1114111] as project.CountList)
 		joining gives chosen(rng, from: [10, 13, 769, 8205, 65039, 127995, 127467, 128105] as project.CountList)
 	end 'kind'

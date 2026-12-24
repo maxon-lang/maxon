@@ -30,10 +30,14 @@ enum GraphemeBreak
 	lvtSyllable
 end 'GraphemeBreak'
 
-// BytePos and GraphemeIndex are exported by stdlib/String.maxon.
 // How many regional-indicator codepoints run consecutively — a count of codepoints inside one
 // string, so `String.BytePos`'s bound holds: a signed machine word.
 typealias RegionalIndicatorCount = int(0 to u64.max)
+
+// The continuation bytes that a backward scan has passed, of the three a sequence of four bytes has.
+typealias ContinuationCount = int(0 to 3)
+
+let MostContinuations = 3
 
 // The lowest byte that is NOT a single-byte UTF-8 codepoint: at or above it, a byte either begins or
 // continues a multi-byte sequence.
@@ -47,7 +51,7 @@ let AsciiLimit = 128
 // ⚠ `String.CarriageReturnByte` states this byte a second time, because its classifier tests every
 // byte of every string at construction and a cross-file call per byte is not affordable (a second
 // WALK of the same bytes measured +90% on that path; a call per byte is worse). The two are held
-// together by a CHECK rather than by derivation: `specs/string-type-2`'s
+// together by a CHECK rather than by derivation: `string-type-2`'s
 // `crlf-is-one-grapheme-when-iterating` fails if either side stops treating CR specially — dropping
 // GB3 here makes `count()` say 4, and dropping CR from the classifier makes it say 4 the other way.
 let CarriageReturnByte = 13
@@ -117,16 +121,20 @@ end 'findGraphemeEnd'
 // Find grapheme start helpers (backward scanning, UAX #29)
 // ============================================
 
-// findPrevCodepointStart - Find the start byte position of the codepoint before pos.
-// Walks backward skipping UTF-8 continuation bytes (10xxxxxx).
+// The start of the codepoint that ends at `pos`, as Go's utf8.DecodeLastRune finds it: the nearest byte that is no
+// continuation, at most the continuations of one sequence back, where the sequence it starts ends at `pos`, and the byte
+// before `pos` alone otherwise. So a backward scan steps over the codepoints a forward one does, of any bytes.
 function findPrevCodepointStart(s String, pos BytePos) returns BytePos
-	var p = try pos - 1 otherwise panic("out of range")
-	while p > 0 'back'
-		let b = s.byteAt(p as Count)
-		if not json.utf8IsContinuation(b) then break
-		p = p - 1
+	let last = try pos - 1 otherwise panic("out of range")
+	var start = last
+	var continuations = 0 as ContinuationCount
+	while start > 0 and continuations < MostContinuations and json.utf8IsContinuation(s.byteAt(start as Count)) 'back'
+		start = start - 1
+		continuations = continuations + 1
 	end 'back'
-	return p
+	let finish = try start + (json.utf8ByteLengthAt(s, pos: start) as BytePos) otherwise panic("findPrevCodepointStart: a sequence past memory")
+	if finish == pos then return start
+	return last
 end 'findPrevCodepointStart'
 
 // One step of a backward scan: the start of the codepoint before `pos`, and its break property. Only a loop's step calls
@@ -443,7 +451,7 @@ end 'isExtendedPictographic'
 // COMPATIBLE WITH IT.** That one states the same packing as `GraphemeStateRiShift` / `GraphemeStateEmojiBit`
 // / `GraphemeStateParityBit`, for its own reason (a Std runtime function returns exactly one value). The
 // two are held together by a CHECK rather than by derivation —
-// `specs/stdlib-loading.md`'s `the-corpus-segmenter-agrees-with-the-synthesized-one` runs both over the
+// `stdlib-loading`'s `the-corpus-segmenter-agrees-with-the-synthesized-one` runs both over the
 // same inputs and compares — because neither can read the other's constants.
 typealias GraphemeStateBits = bits(64)
 
