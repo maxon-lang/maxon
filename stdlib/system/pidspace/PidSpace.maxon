@@ -69,13 +69,13 @@ type PidSpace
 
 	// entryNameOf is the name of the entry of prefix of the process of this space whose id is pid, without a tail.
 	function entryNameOf(prefix String, pid Pid) returns String
-		return "{prefix}{tag}{ownerSeparator}{pidTag(pid)}"
+		return "{prefix}{tag}{ownerSeparator}{Process.idForName(pid)}"
 	end 'entryNameOf'
 
 	// ownerState is what this space knows of the process that made name, an entry of prefix with or without a tail: the one
 	// judgement of every sweep. The owner is what stands between the space's tag and the end or the tail, and a name is judged only
-	// where entryNameOf gives back its head for that owner, so a spelling no maker makes (a sign, a width other than pidTag's) is
-	// never judged. An entry of another space, or one named otherwise, is unjudged here, as its id says nothing in this
+	// where Process.idFromName reads it, so a spelling no maker makes (a sign, another width, a value that is no id) is never
+	// judged. An entry of another space, or one named otherwise, is unjudged here, as its id says nothing in this
 	// space: the sweeps of its own space judge it. The owner is asked through a handle opened for the question and closed before
 	// the answer, so a sweep never waits and holds no process: an id that opens no process has ended, and one that a process the
 	// host refuses, fails to read or finds running holds is running, a process that reused the id until that one ends.
@@ -100,7 +100,7 @@ type PidSpace
 	end 'ownerEnded'
 
 	// ownerOf is the process of this space that name, an entry of prefix with or without a tail, names: none where the name is of
-	// another space, or where entryNameOf does not give back its head for the owner it reads.
+	// another space, or where its owner is no id as Process.idForName writes one.
 	function ownerOf(name String, prefix String) returns core.Option with Pid
 		let rest = try name.cutPrefix(prefix) otherwise return core.Option.none
 		let spaceHead = "{tag}{ownerSeparator}"
@@ -109,20 +109,10 @@ type PidSpace
 		while digits < owned.byteLength() and owned.byteAt(digits) != ownerSeparatorByte 'digits'
 			digits = digits + 1
 		end 'digits'
-		let ownerText = owned.sliceBytes(0, endPos: digits)
-		let owner = try int.fromString(ownerText) otherwise return core.Option.none
-		if owner < 1 or owner > i32.max then return core.Option.none
-		if self.entryNameOf(prefix, pid: owner as Pid) != "{prefix}{tag}{ownerSeparator}{ownerText}" then return core.Option.none
-		return core.Option.some(owner as Pid)
+		let owner = try Process.idFromName(owned.sliceBytes(0, endPos: digits)) otherwise return core.Option.none
+		return core.Option.some(owner)
 	end 'ownerOf'
 end 'PidSpace'
-
-// pidTag is pid zero-filled to the digits of the largest 32-bit id, so that a name has one length whatever the id: a compile's
-// allocations, which gate scale holds two builds of one program to, would otherwise differ by a byte in every copy of such a name
-// between a run whose id has four digits and one whose id has five.
-function pidTag(pid Pid) returns String
-	return "{pid:010}"
-end 'pidTag'
 
 /// Removes an entry that a process which has ended left, and gives the entries of it that stayed.
 public typealias EndedRemoval = function(filepath.FilePath) returns filepath.FilePathArray
@@ -343,6 +333,3 @@ end 'leftByEnded'
 
 function stringAnchor(anchored string.GraphemeIndex)
 end 'stringAnchor'
-
-function parsableAnchor(anchored parsable.ParseError)
-end 'parsableAnchor'

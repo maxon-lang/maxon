@@ -12,13 +12,14 @@ category: system
 | Function | Meaning |
 |---|---|
 | `Process.id() returns Pid` | the OS-assigned id of the RUNNING process |
+| `Process.idForName(pid Pid) returns String` | the text of an id in a name: ten digits, zero-filled; panics outside 1 to 2147483647 |
+| `Process.idFromName(field String) returns Pid` | the id that field holds; throws `ParseError.invalidFormat` or `outOfRange` |
 
-It takes no arguments and cannot fail. Its body is the library-tier intrinsic
-`__Builtins.currentProcessId()`, which only a source file under `stdlib/` or `runtime/` may call; a program
-calls `Process.id()`. The compiler's `TreeLock` stamps the id into a lock file so a later reader can tell a
-live holder from an abandoned one.
+`Process.id()` takes no arguments and cannot fail. It lowers to the runtime entry `rt.os.processId`, as the
+built-in `__Builtins.currentProcessId()` does, which only a source file under `stdlib/` or `runtime/` may call;
+a program calls `Process.id()`.
 
-### The id is MACHINE- AND RUN-SPECIFIC, so every case here asserts a PROPERTY
+### The id is MACHINE- AND RUN-SPECIFIC, so every case of `Process.id()` asserts a PROPERTY
 
 There is no literal to compare against — the value differs on every run of every case — so the
 properties asserted below are all that cannot vary:
@@ -44,18 +45,16 @@ everybody" and "the child's id".
 
 ### Where it is served
 
-The intrinsic lowers to `__proc_pid`, one of the two IDENTITY reads behind the `processInfo` host
-facility, gated by the `__proc_` PREFIX; a call reaching it on a target that does not provide the facility
-is refused with `E3104` at the call's own span. WASI is refused because a component has no process
-identity to report.
+A call on a target whose system has no implementation of the entry (`maxon-bin/ir/runtime_entries.tsv`) is
+refused with `E3104` at the call's own span. WASI is refused because a component has no process identity to
+report.
 
-⚠ **`fits-in-a-dword` IS FREE ON ONE LANE AND BOUGHT ON THE OTHER.** Writing `EAX` zeroes the upper
-half of `RAX` architecturally, so `GetCurrentProcessId`'s `DWORD` arrives clean; AAPCS64 leaves the
-upper half of a register holding an `int` return UNSPECIFIED, so the arm64 lowering must widen
-`getpid`'s `pid_t` itself.
+⚠ **`fits-in-a-dword` RESTS ON A WIDENING IN THE RUNTIME.** A `DWORD` or C `int` return leaves the upper half of
+its register unspecified, so the runtime masks `GetCurrentProcessId`'s answer to its low half (`dword`) and
+sign-extends macOS's `getpid` from it (`intResult`).
 
-The `arity-checked` case pins the intrinsic's own arity check, so it compiles as a library-tier source
-(`<!-- tier: stdlib -->`).
+The `arity-checked` case pins the arity check of `__Builtins.currentProcessId`, so it compiles as a library-tier
+source (`<!-- tier: stdlib -->`).
 
 ## Tests
 
@@ -77,10 +76,9 @@ end 'main'
 
 <!-- test: process-id.fits-in-a-dword -->
 `GetCurrentProcessId` answers a 32-bit `DWORD` and `getpid()` a 32-bit `pid_t`. The id must therefore
-land in `[1, 2^32)` — which is what a plain 32-bit write to `EAX` gives for free and what a stale
-high half, on either lane, would break. A wrong answer of that shape is still positive and still
-stable, so this is the case that separates it from a real id. ⚠ On arm64 it is the WIDENING at the
-call site that keeps it true, not the ABI; see the section above.
+land in `[1, 2^32)`, which a stale high half would break. A wrong answer of that shape is still
+positive and still stable, so this is the case that separates it from a real id. ⚠ It is the WIDENING
+in the runtime that keeps it true, not the ABI; see the section above.
 ```maxon
 function main() returns ExitCode
 	let pid = Process.id()
@@ -100,9 +98,8 @@ end 'main'
 ```
 
 <!-- test: process-id.is-stable-across-calls -->
-Three independent calls in one process agree. This is the property `TreeLock` actually leans on — a
-token written at `takeLock` and re-read at the release has to name the same process — and it is what
-a lowering that read a THREAD id, or that answered a fresh counter, would fail.
+Three independent calls in one process agree. This is what makes an id usable as a token, and it is
+what a lowering that read a THREAD id, or that answered a fresh counter, would fail.
 ```maxon
 function main() returns ExitCode
 	let first = Process.id()
@@ -163,10 +160,51 @@ end 'main'
 7
 ```
 
+<!-- test: process-id.spelled-for-a-name -->
+`Process.idForName` writes an id in ten digits, zero-filled, and `Process.idFromName` reads that field back. Neither asks the
+host for an id, so both are served on every target, wasm32-wasi among them.
+```maxon
+function main() returns ExitCode
+	let short = Process.idForName(4242 as Pid)
+	print("{short}\n")
+	print("{Process.idForName(2147483647 as Pid)}\n")
+	let read = try Process.idFromName(short) otherwise return 1
+	print("{read}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+0000004242
+2147483647
+4242
+```
+
+<!-- test: process-id.an-id-that-opens-no-process-is-not-spelled -->
+0 opens no process, so it has no spelling in a name: `Process.idForName` panics, as it does past 2147483647.
+```maxon
+function main() returns ExitCode
+	print(Process.idForName(0 as Pid))
+	return 0
+end 'main'
+```
+```exitcode
+2
+```
+```stdout
+```
+```stderr
+panic at Process.maxon:220: Process.idForName: 0 is no process's id, which is 1 to 2147483647
+Stack trace:
+  in stdlib.system.process::extension stdlib::Process.idForName
+  in export::main
+```
+
 <!-- test: process-id.arity-checked -->
 <!-- tier: stdlib -->
-The intrinsic takes no arguments. An intrinsic has no signature for the ordinary arity check to read, so
-it is refused by the same `builtinArity` check `executablePath`/`commandLineCount` use.
+The built-in takes no arguments, and a call that passes one is `E3036`.
 ```maxon
 function main() returns ExitCode
 	return __Builtins.currentProcessId(1) as ExitCode

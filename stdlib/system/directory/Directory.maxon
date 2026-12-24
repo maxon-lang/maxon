@@ -42,15 +42,6 @@ end 'DirectoryCreateError'
 // How many names createTemporary tries before it gives up, as Go's os.MkdirTemp does.
 let TemporaryNameTries = 10000
 
-// The widths of the fields of createTemporary's part, each the digits of the field's largest value (a process id, the clock's
-// nanoseconds, an attempt below TemporaryNameTries): every name one pattern makes has one length, so a program run from such a
-// directory builds paths of one length, whatever the clock read.
-let TemporaryPidDigits = 10
-
-let TemporaryNanosDigits = 19
-
-let TemporaryAttemptDigits = 4
-
 // What createAll's one look at a path found there (Directory.lookAt). It decides from one look: a directory another creator makes
 // between two looks is nothing to the first and an entry to the second, and would be refused as no directory.
 enum FoundEntry
@@ -168,7 +159,9 @@ extension Directory
 		var base = parent.clone()
 		if base.path == "" then base = try Directory.temporary()
 		for attempt in 0 upto TemporaryNameTries 'names'
-			let unique = "{Directory.zeroPadded("{Process.id()}", width: TemporaryPidDigits)}-{Directory.zeroPadded("{Clock.nowNanos()}", width: TemporaryNanosDigits)}-{Directory.zeroPadded("{attempt}", width: TemporaryAttemptDigits)}"
+			// Each field is as wide as its largest value (a process id, the clock's nanoseconds, an attempt below TemporaryNameTries),
+			// so every name one pattern makes has one length, and a program run from such a directory builds paths of one length.
+			let unique = "{Process.idForName(Process.id())}-{Clock.nowNanos():019}-{attempt:04}"
 			let made = base.join(Directory.temporaryName(pattern, unique: unique))
 			if __Builtins.directoryCreate(made.path) then return made
 			if not Directory.entryAt(made) then throw TemporaryDirectoryError.createFailed
@@ -202,14 +195,6 @@ extension Directory
 		end 'bytes'
 		return false
 	end 'holdsSeparator'
-
-	static function zeroPadded(digits String, width Count) returns String
-		var text = digits.clone()
-		while text.byteLength() < width 'pad'
-			text = "0{text}"
-		end 'pad'
-		return text
-	end 'zeroPadded'
 
 	static function temporaryName(pattern String, unique String) returns String
 		let star = try pattern.findLast("*") otherwise 'unstarred'

@@ -1,5 +1,44 @@
 // endedPid is an id that no process has: past every Linux and macOS pid_max, and no multiple of four, as every Windows id is.
+// It is also the largest id that a name carries.
 let endedPid = 2147483647 as Pid
+
+// idDigits is how many bytes an id takes in a name.
+let idDigits = 10 as Count
+
+function expectReadBack(pid Pid)
+	let field = Process.idForName(pid)
+	if field.byteLength() != idDigits then panic("the id {pid} is spelled {field}, not in {idDigits} bytes")
+	let read = try Process.idFromName(field) otherwise (e) 'unread'
+		panic("{field}, the spelling of {pid}, is refused: {e}")
+	end 'unread'
+	if read != pid then panic("{field}, the spelling of {pid}, is read back as {read}")
+end 'expectReadBack'
+
+function expectRefused(field String, refusal parsable.ParseError)
+	let read = try Process.idFromName(field) otherwise (e) 'refused'
+		if e != refusal then panic("the field '{field}' is refused as {e}, not {refusal}")
+		return
+	end 'refused'
+	panic("the field '{field}' is read as the id {read}")
+end 'expectRefused'
+
+test 'an id is spelled in ten digits and read back as itself'
+	let five = Process.idForName(5 as Pid)
+	if five != "0000000005" then panic("the id 5 is spelled {five}")
+	expectReadBack(1 as Pid)
+	expectReadBack(5 as Pid)
+	expectReadBack(Process.id())
+	expectReadBack(endedPid)
+end 'an id is spelled in ten digits and read back as itself'
+
+test 'a field read back is exactly ten digits of an id'
+	for field in ["5", "00000000005", "+000000005", "-000000005", "000000000x", ""] 'malformed'
+		expectRefused(field, refusal: parsable.ParseError.invalidFormat)
+	end 'malformed'
+	for field in ["0000000000", "2147483648", "4294967295"] 'past'
+		expectRefused(field, refusal: parsable.ParseError.outOfRange)
+	end 'past'
+end 'a field read back is exactly ten digits of an id'
 
 test 'the text of a failed end of the descendants names its case'
 	let unlisted = DescendantsEndError.unlisted.text()
