@@ -1552,6 +1552,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 20:57:47 | 7de7cfa8 | The test of a start's copy of the environment names the interpreter's reason to halt on each system | 430359 | 8348 | 8425 | 8490 | 20371428 | 1656.5 | 1749.5 | eric-pc x64-windows | C2 +13.5% since 3148dadd, Cached +38.6% since cf5def37, Lint +15.9% since f6d02133 | 6019 | 97838 | 0.8 | 2.9 | 0.2 | 21334 | — | 207025598512 (index 95.195446, dbb527d7) |
 | 2026-12-24 21:02:00 | e185c3f4 | Every growth of an array gives its place a box of its own first, by a column of the runtime's entries | 430849 | 8533 | 8572 | 8507 | 20465316 | 1663.7 | 1755.4 | eric-pc x64-windows | C2 +13.6% since 3148dadd, Cached +36.4% since cf5def37, Lint +14.5% since f6d02133 | 5933 | 97838 | 2.0 | 1.2 | 1.0 | 21084 | — | 207898861861 (index 95.468935, 7de7cfa8) |
 | 2026-12-24 21:16:31 | 83ea1f05 | Floats in the Win64 host convention, and the stubs that call a C function by its C types | 431198 | 8435 | 8454 | 8422 | 20466404 | 1675.8 | 1772.7 | eric-pc x64-windows | C2 +12.4% since 3148dadd, Cached +35.9% since cf5def37, Lint +14.7% since f6d02133 | 5912 | 97848 | 4.3 | 1.0 | 0.2 | 21152 | — | 208000749727 (index 95.480649, e185c3f4) |
+| 2026-12-24 21:18:53 | d1a1fb3d | A compile made once more waits for the store to have written what the one before it kept | 431249 | 8385 | 8486 | 8712 | 20468324 | 1658.4 | 1753.6 | eric-pc x64-windows | C2 +16.2% since 3148dadd, Cached +36.9% since cf5def37, Lint +14.8% since f6d02133 | 5958 | 97848 | 1.3 | 1.7 | 0.2 | 21155 | — | 208017942825 (index 95.452080, 83ea1f05) |
 
 ## Accepted rises
 
@@ -2263,6 +2264,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 20:57:47 | 7de7cfa8 | eric-pc x64-windows | 6 | 77728212 | 11137.5 | 13625 | 1098.1 | 1.999 | 2.19 | 1.84 | — | 54064218 | 2.000 |
 | 2026-12-24 21:02:00 | e185c3f4 | eric-pc x64-windows | 6 | 77756290 | 11145.8 | 13859 | 1097.0 | 1.999 | 2.05 | 1.81 | — | 54071510 | 2.000 |
 | 2026-12-24 21:16:31 | 83ea1f05 | eric-pc x64-windows | 6 | 77759359 | 11145.9 | 13953 | 1101.0 | 1.999 | 2.15 | 1.86 | — | 54071510 | 2.000 |
+| 2026-12-24 21:18:53 | d1a1fb3d | eric-pc x64-windows | 6 | 77759359 | 11145.9 | 13656 | 1091.6 | 1.999 | 2.30 | 1.85 | — | 54071510 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
