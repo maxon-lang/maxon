@@ -60,9 +60,9 @@ end 'InboxQueue'
 
 typealias ClientReadQueue = InboxQueue with ClientRead
 
-// ClientInbox decouples a session loop's await from ClientInput's blocking read of standard input: shutting the inbox down
+// ClientInbox decouples a session loop's await from ClientInput's blocking read of standard input: a stop of the inbox
 // fails a waiting next() with serviceStopped at once, so a signal ends the loop even while standard input stays open.
-export service ClientInbox
+export service ClientInbox drains
 	var queue as ClientReadQueue
 
 	export static function create() returns Self
@@ -80,7 +80,7 @@ export service ClientInbox
 	end 'deliver'
 end 'ClientInbox'
 
-// deliverRead sends read to sink, dropping it without failure if sink has already shut down.
+// deliverRead sends read to sink, dropping it without failure if sink has already ended.
 function deliverRead(sink ClientInbox.handle, consumes read ClientRead)
 	try sink.deliver(read) otherwise ignore
 end 'deliverRead'
@@ -90,7 +90,7 @@ let StdinEofDrainBytes = 4096 as BytePos
 // ClientInput reads the client's messages from standard input on a green thread of its own. A read of standard input blocks
 // the thread that makes it, so a session's own strand, whose coroutines read its children's output and run its work, never
 // reads it: it asks for the next message (askNext) or forwards one into a ClientInbox (forward) and awaits the reply.
-export service ClientInput
+export service ClientInput drains
 	var reader as StdinReader
 	var framing as Framing
 
@@ -174,9 +174,23 @@ end 'askNext'
 
 // endInput ends the service that reads the client, which no read is asked of any more.
 export function endInput(consumes input ClientInput.owner)
-	input.handle.shutdown()
-	input.wait()
+	input.stop()
 end 'endInput'
+
+// InputEnd is how the service that reads the client was left as its session ended: ended, or still in a read of an input that the
+// client holds open, which a stop would wait for. Whoever has that one holds it to the exit of the process
+// (toolchild.exitReading).
+export union InputEnd
+	ended
+	reading(input ClientInput.owner)
+end 'InputEnd'
+
+// leftInput ends the service that reads the client (endInput), or gives it back where reading says a read is still asked of it.
+export function leftInput(consumes input ClientInput.owner, reading bool) returns InputEnd
+	if reading then return InputEnd.reading(input)
+	endInput(input)
+	return InputEnd.ended
+end 'leftInput'
 
 // brokenSession prints the detail of a read of the client that failed after lead, the command that serves the session, and is
 // the exit code of the session it ends.

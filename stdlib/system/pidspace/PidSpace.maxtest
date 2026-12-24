@@ -169,6 +169,30 @@ test 'the entry door sweeps the entries of ended processes of its prefix and nam
 	_ = Directory.removeTree(dir)
 end 'the entry door sweeps the entries of ended processes of its prefix and names this process its own, with its tail'
 
+test 'a sweep of ended entries takes those of every prefix, and keeps what names a running process, another space or none'
+	let dir = scratchOf("every-prefix")
+	let space = PidSpace.own()
+	let other = PidSpace.of(hostSystemWord(), namespace: foreignNamespace)
+	let ended = [dir.join(space.entryNameOf(sweptPrefix, pid: endedPid)), dir.join("{space.entryNameOf("kept-", pid: endedPid)}-left")]
+	let kept = [dir.join(space.entryName(sweptPrefix)), dir.join(other.entryNameOf("kept-", pid: endedPid)), dir.join("{sweptPrefix}{pidTag(endedPid)}")]
+	for entry in ended 'ended'
+		try Directory.createAll(entry.clone()) otherwise panic("{entry.path} cannot be made")
+	end 'ended'
+	for entry in kept 'kept'
+		try Directory.createAll(entry.clone()) otherwise panic("{entry.path} cannot be made")
+	end 'kept'
+	var problems = StringArray.create(0)
+	sweepEndedEntries(dir, problems: problems)
+	if not problems.isEmpty() then panic("the sweep of {dir.path} met problems: {problems.joined(separator: "; ")}")
+	for entry in ended 'gone'
+		if Directory.exists(entry.clone()) then panic("{entry.path}, the entry of an ended process, is still there")
+	end 'gone'
+	for entry in kept 'stayed'
+		if not Directory.exists(entry.clone()) then panic("{entry.path}, which names no ended process of this space, was removed")
+	end 'stayed'
+	_ = Directory.removeTree(dir)
+end 'a sweep of ended entries takes those of every prefix, and keeps what names a running process, another space or none'
+
 // childWaitMs bounds every wait of a test for a child to end.
 let childWaitMs = 10000 as WaitDeadlineMs
 

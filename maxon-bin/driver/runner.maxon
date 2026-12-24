@@ -305,7 +305,7 @@ type Resting
 	function wakeOne(mutates self)
 		if lanes.count() == 0 then return
 		let wake = lanes.pop()
-		wake.shutdown()
+		wake.requestStop()
 	end 'wakeOne'
 
 	function wakeAll(mutates self)
@@ -723,7 +723,7 @@ end 'keptUnrun'
 // what it reports of its cases. The copies of a repeated program after the first
 // (Copies) start when the first has compiled, and take what it gave (compiles): a run of its executable, which the board
 // deletes once the last copy has ended (sharing), or its result.
-service Board
+service Board drains
 	var ledger as Ledger
 	var reports as CaseReports
 	var compiles as SharedCompiles
@@ -785,7 +785,7 @@ service Board
 	// some already.
 	export function rest(mutates self, bench frozen with Bench, consumes wake Signal.handle)
 		if ended or starts.waits() or self.mayRun(bench) 'ready'
-			wake.shutdown()
+			wake.requestStop()
 			return
 		end 'ready'
 		resting.add(wake)
@@ -1137,8 +1137,7 @@ function runJobs(consumes runtimes RunRuntimes, consumes jobs Jobs, consumes fil
 		runLane(bench)
 	end 'lanes'
 	let code = await (try board.exitCode() otherwise panic("test: the board ended before the run"))
-	board.handle.shutdown()
-	board.wait()
+	board.stop()
 	if run.finish() > 0 then return diagnosticsExitCode
 	return code
 end 'runJobs'
@@ -1161,7 +1160,7 @@ function restLane(bench frozen with Bench)
 	let wake = spawn Signal.create()
 	let board = bench.board.clone()
 	try board.rest(share(bench), wake: wake.handle) otherwise panic("test: the board ended before the run")
-	wake.wait()
+	awaitSignal(wake)
 end 'restLane'
 
 function reportStaged(bench frozen with Bench, index Count, consumes staged Staged)

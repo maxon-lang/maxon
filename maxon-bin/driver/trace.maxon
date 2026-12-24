@@ -19,7 +19,7 @@ export type Trace
 	// turns the run log on and holds the trace from then (scratch.Registry.startTrace), so that an order from then on writes it.
 	static function start(options Options) returns Trace
 		if options.trace == "" then return Trace.off()
-		let origin = try await options.scratches.startTrace(options.trace.clone(), holdsOrder: holdsAt(options, hold: TraceHold.order)) otherwise panic("driver: the scratch registry ended before the compile")
+		let origin = try await options.scratches.startTrace(options.trace.clone(), heldAt: exitHeldAt(options)) otherwise panic("driver: the scratch registry ended before the compile")
 		return Trace{path: options.trace.clone(), origin: origin, prepared: origin}
 	end 'start'
 
@@ -59,13 +59,47 @@ end 'tracedTasks'
 // traceOrdered registers with the scratch registry the tasks that the order added to the graph of a traced compile, past the from
 // it had.
 function traceOrdered(options Options, graph TaskGraph, from Count)
-	if traceHeld(options, hold: TraceHold.order) then scratch.OrderHold.of(options.trace).awaitOrdered()
+	_ = heldForExit(options, hold: TraceHold.order)
+	let late = heldForExit(options, hold: TraceHold.extend)
 	try options.scratches.extendTrace(tracedTasks(graph, from: from)) otherwise panic("driver: the scratch registry ended before the compile")
+	if late then scratch.OrderHold.of(options.trace).answer()
 end 'traceOrdered'
+
+// traceLaid gives the scratch registry the tasks of a traced compile, as they are about to start.
+function traceLaid(options Options, consumes layout timeline.TraceLayout)
+	let late = heldForExit(options, hold: TraceHold.lay)
+	try options.scratches.layTrace(layout) otherwise panic("driver: the scratch registry ended before the compile")
+	if late then scratch.OrderHold.of(options.trace).answer()
+end 'traceLaid'
+
+// heldForExit holds the compile at hold, where traceHoldVariable says so, until an order's exit has reached its own hold
+// (scratch.OrderHold), and is whether it did.
+function heldForExit(options Options, hold TraceHold) returns bool
+	if not traceHeld(options, hold: hold) then return false
+	scratch.OrderHold.of(options.trace).awaitExit()
+	return true
+end 'heldForExit'
+
+// exitHeldAt is where the hold that traceHoldVariable names holds an order's exit, for the holds that do.
+function exitHeldAt(options Options) returns Option with scratch.ExitPoint
+	var hold as TraceHold
+	match options.traceHold 'held'
+		some(at) then hold = at
+		none then return Option.none
+	end 'held'
+	return match hold 'which'
+		order gives Option.some(scratch.ExitPoint.stopping)
+		lay or
+		extend gives Option.some(scratch.ExitPoint.taken)
+		prepare or
+		task or
+		write gives Option.none
+	end 'which'
+end 'exitHeldAt'
 
 // addedTaskEnded is the end of a task that the order added to the graph of a compile that traceHoldVariable holds at its order.
 function addedTaskEnded(options Options)
-	if holdsAt(options, hold: TraceHold.order) then scratch.OrderHold.of(options.trace).taskEnded()
+	if holdsAt(options, hold: TraceHold.order) then scratch.OrderHold.of(options.trace).answer()
 end 'addedTaskEnded'
 
 // writeTrace is the build's own end of its trace, held by the scratch registry: it claims it, which an order that came first
@@ -91,14 +125,18 @@ end 'traceClaimEnded'
 // traceHoldVariable arms the trace's holds, a testing aid (CLI_REFERENCE.md, "Environment"), which hold a traced compile at a
 // point where an order may come: `prepare` holds the compile once its trace has begun, before its tasks are laid, and `task`
 // holds its last task once it has ended, each until the process exits; `write` holds its own write of its trace, once claimed,
-// until an order has closed the scratch registry; `order` holds the order task, once it has added its tasks, until an order's
-// exit has begun, and that exit until a task the order added has ended (scratch.OrderHold).
+// until an order has closed the scratch registry; `lay` and `extend` hold it before it sends the registry its tasks, and
+// those the order added, until an order's exit has taken the trace, and that exit until they are sent; `order` holds the
+// order task, once it has added its tasks, until an order's exit has begun, and that exit until a task the order added has
+// ended (scratch.OrderHold).
 let traceHoldVariable = "MAXON_TRACE_HOLD"
 
 // TraceHold is a point of a traced compile that traceHoldVariable may hold it at.
 enum TraceHold
 	prepare
 	task
+	lay
+	extend
 	write
 	order
 end 'TraceHold'

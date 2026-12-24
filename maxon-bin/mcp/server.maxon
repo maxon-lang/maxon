@@ -971,39 +971,44 @@ end 'slotChosen'
 
 // serve runs a session of the Model Context Protocol over standard input and output, or over loopback HTTP when `--http` is
 // given, until the transport ends or a signal arrives; ordered is whether it was given the order's flag (parseMcpOptions).
-export function serve(words StringArray, scratches scratch.Registry.handle, ordered bool) returns ExitCode
+export function serve(words StringArray, scratches scratch.Registry.handle, signals toolchild.CommandSignals.handle, ordered bool) returns ExitCode
 	return match consumes parseMcpOptions(words, ordered: ordered) 'start'
-		stdio gives serveOver(Transport.stdio(StdioTransport.start()), scratches: scratches)
-		http(config) gives serveHttp(config, scratches: scratches)
+		stdio gives serveOver(Transport.stdio(StdioTransport.start()), scratches: scratches, signals: signals, ordered: ordered)
+		http(config) gives serveHttp(config, scratches: scratches, signals: signals, ordered: ordered)
 		refused(problem) gives refusedStart(problem)
 	end 'start'
 end 'serve'
 
-function serveHttp(config HttpConfig, scratches scratch.Registry.handle) returns ExitCode
+function serveHttp(config HttpConfig, scratches scratch.Registry.handle, signals toolchild.CommandSignals.handle, ordered bool) returns ExitCode
 	return match consumes HttpEndpoint.start(config) 'started'
-		started(endpoint) gives announceAndServe(endpoint, scratches: scratches)
+		started(endpoint) gives serveOver(Transport.http(endpoint), scratches: scratches, signals: signals, ordered: ordered)
 		failed(problem) gives refusedStart(problem)
 	end 'started'
 end 'serveHttp'
-
-function announceAndServe(consumes endpoint HttpEndpoint, scratches scratch.Registry.handle) returns ExitCode
-	endpoint.announce()
-	return serveOver(Transport.http(endpoint), scratches: scratches)
-end 'announceAndServe'
 
 function refusedStart(problem String) returns ExitCode
 	reportProblem(problem)
 	return commandline.refusedExitCode
 end 'refusedStart'
 
+// endingSignals are the signals that end a session.
+function endingSignals() returns Signals
+	return [Signal.interrupt, Signal.terminate]
+end 'endingSignals'
+
 // serveOver runs the session loop over transport until the transport ends or an interrupt or terminate signal arrives,
 // taking every ending through one cleanup path that ends running calls, abandons held answers and removes the scratch directory.
-function serveOver(consumes transport Transport, scratches scratch.Registry.handle) returns ExitCode
+function serveOver(consumes transport Transport, scratches scratch.Registry.handle, signals toolchild.CommandSignals.handle, ordered bool) returns ExitCode
 	var active = transport
 	let methods = sessionMethods()
+	// Watched before the server holds a file or says that it listens, either of which a signal's default action would leave.
+	let alarm = try InterruptAlarm.start(endingSignals()) otherwise panic("mcp: interrupt and terminate are watched on every host")
+	// Held after the alarm watches them, so that none is taken before it does, and to the exit, so that one that comes during the
+	// cleanup neither cuts it off nor changes the exit.
+	_ = await (try signals.holdToExit(endingSignals()) otherwise panic("mcp: the watch of the process's signals ended before the session"))
 	var session = Session.make(serverScratch(scratches))
 	active.initializeSession(session)
-	let alarm = try InterruptAlarm.start([Signal.interrupt, Signal.terminate]) otherwise panic("mcp: interrupt and terminate are watched on every host")
+	active.announce()
 	session.events.push(async signalEvent(alarm.handle))
 	active.startBackgroundWatches(session.events)
 	session.events.push(active.listen())
@@ -1014,14 +1019,16 @@ function serveOver(consumes transport Transport, scratches scratch.Registry.hand
 		ending = stepSessionEvent(session, active: active, methods: methods, streamEnded: streamEnded, event: event)
 	end 'events'
 	let code = ending.unwrap()
-	alarm.handle.shutdown()
-	alarm.wait()
+	alarm.stop()
 	let closing = active.closeForShutdown()
 	session.abandonAll()
+	session.gates.awaitSessionEnd()
 	session.discardScratch(scratches)
 	session.events.dropEmpty()
-	closing.finish(streamEnded)
-	return code
+	match consumes closing.finish(streamEnded) 'input'
+		ended then toolchild.exitAsCommand(scratches, ordered: ordered, code: code)
+		reading(input) then toolchild.exitReading(input, scratches: scratches, ordered: ordered, code: code)
+	end 'input'
 end 'serveOver'
 
 // stepSessionEvent handles one event, then delivers the answers it made, so an HTTP call it answered is held by then.

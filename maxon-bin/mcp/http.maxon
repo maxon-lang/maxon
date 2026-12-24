@@ -309,7 +309,7 @@ end 'cancelIdleSlot'
 
 typealias HttpEventQueue = jsonrpc.InboxQueue with HttpEvent
 
-service HttpInbox implements Ends
+service HttpInbox drains implements Ends
 	var queue as HttpEventQueue
 	var timer as IdleTimerSlot
 
@@ -475,21 +475,21 @@ type HttpEndpoint
 	end 'isIdleArmed'
 
 	function closeForShutdown()
-		self.inbox.handle.shutdown()
+		self.inbox.requestStop()
 		match self.stdinWatch 'watch'
 			some(watch) then watch.closeForShutdown()
 			none then return
 		end 'watch'
 	end 'closeForShutdown'
 
-	// finish drains the already-shut-down inbox first so any arrival that raced into the queue has its responder abandoned
-	// immediately before HttpServing.stop waits for connections to close.
-	function finish(consumes self, streamEnded bool)
-		self.inbox.wait()
+	// finish ends the inbox first, so that any arrival that raced into its queue has its responder abandoned before HttpServing.stop waits
+	// for connections to close.
+	function finish(consumes self, streamEnded bool) returns jsonrpc.InputEnd
+		self.inbox.stop()
 		self.serving.stop(HttpStopDeadlineMs)
-		match consumes self.stdinWatch 'watch'
-			some(watch) then watch.finish(streamEnded)
-			none then return
+		return match consumes self.stdinWatch 'watch'
+			some(watch) gives watch.finish(streamEnded)
+			none gives jsonrpc.InputEnd.ended
 		end 'watch'
 	end 'finish'
 end 'HttpEndpoint'

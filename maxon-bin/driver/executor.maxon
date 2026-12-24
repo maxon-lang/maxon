@@ -94,7 +94,7 @@ end 'opened'
 
 // Station is the service of one module: its state is the module's work, the gates of its tasks, by task, and whether the
 // compile was asked to stop.
-service Station
+service Station drains
 	var work as ModuleWork
 	var gates as Gates
 	var stopped as bool
@@ -159,7 +159,7 @@ end 'Station'
 // ProjectStation is the service of the project, whose state is the project, with the modules' homes while a task of the project that
 // reads it whole runs, the units that the program is linked with (ready), the gates of the tasks of the project, and, by task,
 // what became of every task and the errors it found.
-service ProjectStation
+service ProjectStation drains
 	var p as ast.Project
 	var ready as frozen with Ready
 	// errs are the errors found before the compile began (earlier of them), and the compile's when it ends.
@@ -229,7 +229,7 @@ service ProjectStation
 	function answer(mutates self, ctx frozen with Context, consumes given CompileEnd)
 		ended = given
 		answered = true
-		ctx.signal.shutdown()
+		ctx.signal.requestStop()
 	end 'answer'
 
 	// receive takes in what an input gave task, and gives whether the task may start.
@@ -541,17 +541,23 @@ type Context
 	end 'seatAt'
 end 'Context'
 
-// Signal is a service that runs nothing: whoever holds its handle ends it to tell the one that waits on its owner that what
-// it waits for has come, as the project does once the compile has ended (ProjectStation.answer), and a board of tests when it
-// has work for a lane that rests (Resting). It stands for a deferred reply, since the compiler's own source names no library
+// Signal is a service that runs nothing: whoever holds its handle asks it to stop to tell the one that waits on its owner that
+// what it waits for has come, as the project does once the compile has ended (ProjectStation.answer), and a board of tests when
+// it has work for a lane that rests (Resting). It stands for a deferred reply, since the compiler's own source names no library
 // module, whose ReplyStopped that reply would name.
-service Signal
+service Signal drains
 	var unused as bool
 
 	static function create() returns Self
 		return Self{unused: false}
 	end 'create'
 end 'Signal'
+
+// awaitSignal waits until a holder of a handle of signal has asked it to stop, and ends it. A stop() alone would ask that itself.
+function awaitSignal(consumes signal Signal.owner)
+	await signal.stopped()
+	signal.stop()
+end 'awaitSignal'
 
 // CompileVerdict is what the end of a compile gives the caller that takes the verdict (EndTaker.verdict): the compile's errors,
 // located and unprinted; what the modules it reached read whose answer another target may give otherwise (targetReadsOf); what
@@ -643,18 +649,19 @@ type CompileRoot
 	end 'of'
 
 	// ended waits until the compile has ended, ends the services and gives what the compile's last task gave: nothing is
-	// queued on the services by then, so each ends at once, and their states are dropped on their own threads, all at once.
+	// queued on the services by then, so each ends at once, and every one is asked before any is waited for, so their states are
+	// dropped on their own threads, all at once.
 	function ended(destructs self) returns CompileEnd
-		signal.wait()
+		awaitSignal(signal)
 		let answer = await (try project.result() otherwise panic("driver: the project's service ended before the compile"))
-		for slot in 0 upto stations.count() 'shutdown'
-			stations.get(slot).handle.shutdown()
-		end 'shutdown'
-		project.handle.shutdown()
-		for station in stations.drain() 'wait'
-			station.wait()
-		end 'wait'
-		project.wait()
+		for slot in 0 upto stations.count() 'asked'
+			stations.get(slot).requestStop()
+		end 'asked'
+		project.requestStop()
+		for station in stations.drain() 'stopping'
+			station.stop()
+		end 'stopping'
+		project.stop()
 		return answer
 	end 'ended'
 end 'CompileRoot'
@@ -698,7 +705,7 @@ type PreparedCompile
 		owners = Array.create(0)
 		var handles as Array with Station.handle
 		handles = Array.create(0)
-		if trace.enabled() then try c.options.scratches.layTrace(trace.layout(p, works: works, graph: graph)) otherwise panic("driver: the scratch registry ended before the compile")
+		if trace.enabled() then traceLaid(c.options, layout: trace.layout(p, works: works, graph: graph))
 		for work in works.drain() 'modules'
 			let station = spawn Station.create(work)
 			handles.push(station.handle)

@@ -891,23 +891,15 @@ let droppedOutputChunk = 65536 as Count
 // The two streams of a captured run that are drained until the program closes them.
 let drainedStreams = 2 as Count
 
-// StopRequest is a service that runs nothing: its owner makes one for each check or captured run and ends it to ask that work
-// to stop. A running check holds its checker, and a captured run its program, so the owner cannot ask either itself.
-export service StopRequest
+// StopRequest is a service that runs nothing: its owner makes one for each check or captured run, and a requestStop() of it asks
+// that work to stop. A running check holds its checker, and a captured run its program, so the asker cannot ask either itself.
+export service StopRequest drains
 	var unused as bool
 
 	export static function create() returns Self
 		return Self{unused: false}
 	end 'create'
 end 'StopRequest'
-
-// isRequested is whether the stop was asked for: the service has ended.
-export function isRequested(stop StopRequest.handle) returns bool
-	let ended = stop.stopped()
-	let requested = ended.isComplete()
-	ended.cancel()
-	return requested
-end 'isRequested'
 
 // ProgramStreams is where the standard streams of a program the compiler runs go, as its caller says: forwarded, its standard
 // output and error the compiler's own and its standard input from input, as maxon's spawnForwarding; or captured, its standard
@@ -966,16 +958,17 @@ end 'forwardedEnd'
 function forwardedRun(program FilePath, path String, arguments StringArray, consumes environment Environment, consumes directory WorkingDirectory, input ProgramInput, speaker String) returns ProgramExit
 	input.programStarts()
 	var child = try spawnForwarded(program, arguments: arguments, environment: environment, directory: directory, input: input) otherwise (e) 'unspawnable'
-		input.programEnded(Option.none)
+		input.programLost()
 		return ProgramExit.refused(unrunnable(path, reason: e.displayReason(), speaker: speaker))
 	end 'unspawnable'
 	input.programRuns(child)
 	_ = try child.wait() otherwise (e) 'unwaited'
 		child.release()
-		input.programEnded(Option.none)
+		input.programLost()
 		return ProgramExit.refused(Refusal.saying("{speaker}: {path} could not be waited for ({e.displayReason()})\n"))
 	end 'unwaited'
 	let status = takeEnd(child)
+	input.programWaited()
 	input.programEnded(signalOf(status))
 	return ProgramExit.ended(status, retained: "")
 end 'forwardedRun'
@@ -995,24 +988,31 @@ function takeEnd(mutates child StreamingSubprocess) returns TerminationStatus
 	return status
 end 'takeEnd'
 
+// ProgramPlace is whether the command goes on after a program that it runs, or ends as that program did.
+export enum ProgramPlace
+	followed
+	last
+end 'ProgramPlace'
+
 // ProgramInput is what a program the compiler runs reads from its standard input: nothing, the compiler's own, or text the compiler
-// writes to it. One that reads the compiler's own is told of to signals (forwardedRun), which decides what a signal does meanwhile.
+// writes to it. One that reads the compiler's own is told of to signals (forwardedRun), which decides what a signal does meanwhile,
+// and by place what one that the program had not does at its end.
 export union ProgramInput
 	none
-	inherit(signals toolchild.CommandSignals.handle)
+	inherit(signals toolchild.CommandSignals.handle, place ProgramPlace)
 	text(text String)
 
 	function streaming() returns StreamingInput
 		return match self 'input'
 			none gives StreamingInput.none
-			inherit(_) gives StreamingInput.inherit
+			inherit(_, _) gives StreamingInput.inherit
 			text(_) gives StreamingInput.pipe
 		end 'input'
 	end 'streaming'
 
 	function programStarts()
 		match self 'input'
-			inherit(signals) then _ = await (try signals.programStarts() otherwise panic("manifest: the watch of the process's signals ended before the process"))
+			inherit(signals, _) then _ = await (try signals.programStarts() otherwise panic("manifest: the watch of the process's signals ended before the process"))
 			none then return
 			text(_) then return
 		end 'input'
@@ -1020,19 +1020,39 @@ export union ProgramInput
 
 	function programRuns(child StreamingSubprocess)
 		match self 'input'
-			inherit(signals) then _ = await (try signals.programRuns(try child.processId() otherwise panic("manifest: a program just started has no process id")) otherwise panic("manifest: the watch of the process's signals ended before the process"))
+			inherit(signals, _) then _ = await (try signals.programRuns(try child.processId() otherwise panic("manifest: a program just started has no process id")) otherwise panic("manifest: the watch of the process's signals ended before the process"))
 			none then return
 			text(_) then return
 		end 'input'
 	end 'programRuns'
 
+	// programWaited is told that the program's end is learned, before programEnded is.
+	function programWaited()
+		match self 'input'
+			inherit(signals, _) then toolchild.holdAtWaited(signals)
+			none then return
+			text(_) then return
+		end 'input'
+	end 'programWaited'
+
+	// programEnded is told of the end of the program that was waited for.
 	function programEnded(by Option with SignalNumber)
 		match self 'input'
-			inherit(signals) then _ = await (try signals.programEnded(by.clone()) otherwise panic("manifest: the watch of the process's signals ended before the process"))
+			inherit(signals, place) then _ = await (try signals.programEnded(by.clone(), last: place == ProgramPlace.last) otherwise panic("manifest: the watch of the process's signals ended before the process"))
 			none then return
 			text(_) then return
 		end 'input'
 	end 'programEnded'
+
+	// programLost is told that the program could not be started or waited for, so that the command goes on to say so, whatever its
+	// place.
+	function programLost()
+		match self 'input'
+			inherit(signals, _) then _ = await (try signals.programEnded(Option.none, last: false) otherwise panic("manifest: the watch of the process's signals ended before the process"))
+			none then return
+			text(_) then return
+		end 'input'
+	end 'programLost'
 end 'ProgramInput'
 
 // spawnForwarded starts the program as a process handle, which no deadline bounds: its standard output and error are the compiler's
@@ -1042,7 +1062,7 @@ export function spawnForwarded(program FilePath, arguments StringArray, consumes
 	match input 'input'
 		text(text) then feedAndClose(child, text: text)
 		none then break
-		inherit(_) then break
+		inherit(_, _) then break
 	end 'input'
 	return child
 end 'spawnForwarded'
@@ -1100,15 +1120,13 @@ function capturedRun(program FilePath, path String, arguments StringArray, consu
 	end 'running'
 	_ = try child.wait() otherwise (e) 'unwaited'
 		child.release()
-		own.handle.shutdown()
-		own.wait()
+		own.stop()
 		return ProgramExit.refused(unwaitedRefusal(e, path: path, speaker: speaker, state: state))
 	end 'unwaited'
 	let ended = takeEnd(child)
 	// The run's own RunEnd ends before the arrivals are dropped: their drop waits for the watch's coroutine, which only that end
 	// finishes where the program ended first. The child is released by then, so that end does not reach it.
-	own.handle.shutdown()
-	own.wait()
+	own.stop()
 	arrivals = CapturedArrivals.create(0)
 	return match state.stoppedBy 'stop'
 		some(unended) gives ProgramExit.refused(stoppedRefusal(path, unended: unended, speaker: speaker, retained: state.retained))

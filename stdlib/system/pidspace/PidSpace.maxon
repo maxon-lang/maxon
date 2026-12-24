@@ -165,6 +165,21 @@ public function ownerState(name String, prefix String) returns OwnerState
 	return PidSpace.own().ownerState(name, prefix: prefix)
 end 'ownerState'
 
+/// Removes, with `removal`, every entry of `parent`, under whatever prefix, that names a process of this pid space which has
+/// ended, adding a sentence to `problems` for each it could not remove and where `parent` cannot be listed. It is for a parent
+/// that ended processes of its own, in a directory none of whose entries is to outlive the process it names.
+public function sweepEndedEntries(parent filepath.FilePath, mutates problems StringArray, removal EndedRemoval = removedAtOnce)
+	let space = PidSpace.own()
+	let ownerHead = "{space.tag}{ownerSeparator}"
+	for entry in listedForSweep(parent, problems: problems) 'entries'
+		let name = entry.filename()
+		let parts = name.split(ownerHead)
+		if parts.count() < 2 then continue 'entries'
+		let prefix = parts.get(0)
+		if space.ownerEnded(name, prefix: prefix) then removeLeft(entry, removal: removal, problems: problems)
+	end 'entries'
+end 'sweepEndedEntries'
+
 /// Tells apart the shared-memory segments of one process. Its five digits at most keep every `segmentName` within the 31 bytes of
 /// a segment's name that every system takes.
 public typealias SegmentSerial = int(0 to 99999)
@@ -295,21 +310,31 @@ end 'besidePrefixOf'
 // to problems for each entry that stayed and where parent cannot be listed.
 function sweptEnded(parent filepath.FilePath, prefix String, removal EndedRemoval, mutates problems StringArray)
 	let space = PidSpace.own()
-	let entries = try Directory.list(parent) otherwise (e) 'unlistable'
+	for entry in listedForSweep(parent, problems: problems) 'entries'
+		if space.ownerEnded(entry.filename(), prefix: prefix) then removeLeft(entry, removal: removal, problems: problems)
+	end 'entries'
+end 'sweptEnded'
+
+// listedForSweep is the entries of parent that a sweep looks over: none where parent is not there, or where it cannot be listed,
+// which problems then says.
+function listedForSweep(parent filepath.FilePath, mutates problems StringArray) returns filepath.FilePathArray
+	return try Directory.list(parent) otherwise (e) 'unlistable'
 		match e 'why'
-			notFound then return
+			notFound then break
 			accessDenied or
 			listFailed then problems.push("could not list {parent.path} to find the scratch directories that processes which have ended left there")
 		end 'why'
-		return
+		return filepath.FilePathArray.create(0)
 	end 'unlistable'
-	for entry in entries 'entries'
-		if not space.ownerEnded(entry.filename(), prefix: prefix) then continue 'entries'
-		for stuck in removal(entry) 'stuck'
-			problems.push(leftByEnded(stuck))
-		end 'stuck'
-	end 'entries'
-end 'sweptEnded'
+end 'listedForSweep'
+
+// removeLeft removes an entry that a process which has ended left, with removal, adding a sentence to problems for each entry
+// that stayed.
+function removeLeft(entry filepath.FilePath, removal EndedRemoval, mutates problems StringArray)
+	for stuck in removal(entry) 'stuck'
+		problems.push(leftByEnded(stuck))
+	end 'stuck'
+end 'removeLeft'
 
 // leftByEnded is the sentence that names an entry that a process which has ended left, which could not be removed.
 function leftByEnded(stuck filepath.FilePath) returns String

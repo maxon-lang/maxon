@@ -122,11 +122,12 @@ type Supervisor uses R where R implements SupervisedRun
 	var command as WorkerCommand
 	// selection is the file that tells a worker its cases.
 	var selection as FilePath
+	var scratches as scratch.Registry.handle
 	// workerCode is the code of a worker that ended with every case reported and failed all the same, or 0.
 	var workerCode as ExitCode
 
-	static function make(consumes run R, consumes command WorkerCommand, scratch FilePath) returns Self
-		return Self{run: run, cases: Option.none, said: SaidCases.create(0), command: command, selection: scratch.join(selectionFileName), workerCode: 0}
+	static function make(consumes run R, consumes command WorkerCommand, directory FilePath, scratches scratch.Registry.handle) returns Self
+		return Self{run: run, cases: Option.none, said: SaidCases.create(0), command: command, selection: directory.join(selectionFileName), scratches: scratches.clone(), workerCode: 0}
 	end 'make'
 
 	// runAll gives every case a result, over as many workers as deaths call for, ends the run and gives its code.
@@ -271,7 +272,13 @@ type Supervisor uses R where R implements SupervisedRun
 	end 'startOver'
 
 	function start(text String) returns WorkerStarted
-		try File.writeText(selection, content: text) otherwise return WorkerStarted.unstarted("cannot write the selection of cases {selection.path}")
+		scratch.writingBegun(scratches)
+		var written = true
+		try File.writeText(selection, content: text) otherwise 'unwritten'
+			written = false
+		end 'unwritten'
+		scratch.placingEnded(scratches)
+		if not written then return WorkerStarted.unstarted("cannot write the selection of cases {selection.path}")
 		return command.start(selection.path)
 	end 'start'
 
@@ -304,6 +311,9 @@ type Supervisor uses R where R implements SupervisedRun
 			notEnded(reason) then ending = Option.some(reason.clone())
 		end 'end'
 		let held = await heldText
+		// An order ends the workers too: nothing is made of how one ended then.
+		scratch.runsOn(scratches)
+		if ending.isSome() then scratch.removeEndedScratches()
 		if ending.isSome() then return WorkerEnd.died(WorkerDeath.make(ending.unwrap(), text: trimSpace(held).clone(), open: open))
 		if held != "" then printError(held)
 		return WorkerEnd.judged(verdict.unwrap())
@@ -358,14 +368,14 @@ end 'Supervisor'
 // runScratch and gives the run's code.
 function supervised(consumes run R, consumes runScratch Scratch, pins HashPins, commandLine StringArray) uses R returns ExitCode where R implements SupervisedRun
 	var held = run
-	let compiler = try checkout.compilerOfRun(FilePath.init(runScratch.directory)) otherwise (e) 'uncopied'
+	let compiler = try runScratch.copiedCompiler() otherwise (e) 'uncopied'
 		_ = runScratch.finish()
 		held.abandon()
 		printError("{held.command()}: could not copy the compiler into the run's scratch directory {runScratch.directory}: {ast.replaceRefusal(e)}\n")
 		return commandline.refusedExitCodeOf(held.command())
 	end 'uncopied'
 	let command = WorkerCommand.make(compiler, pins: pins, commandLine: commandLine)
-	var supervisor = Supervisor.make(held, command: command, scratch: FilePath.init(runScratch.directory))
+	var supervisor = Supervisor.make(held, command: command, directory: FilePath.init(runScratch.directory), scratches: runScratch.scratches)
 	var code = supervisor.runAll()
 	if runScratch.finish() > 0 then code = diagnosticsExitCode
 	return code

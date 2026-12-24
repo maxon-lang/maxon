@@ -140,12 +140,17 @@ type CommandFeed
 		inputOver = true
 	end 'endedBy'
 
-	// abandon cancels the read a motion's wait left asked, which no command will take, before the service that reads standard
-	// input ends.
-	function abandon(mutates self)
-		while carried.count() > 0 'carried'
-			carried.pop().cancel()
-		end 'carried'
+	// abandon drops the read a motion's wait left asked, which no command will take, and is whether the service that reads
+	// standard input is still in it. That one stays held: a cancel waits for the read, which only the client ends.
+	function abandon(mutates self) returns bool
+		if carried.count() == 0 then return false
+		var read = carried.pop()
+		if read.isComplete() 'done'
+			read.cancel()
+			return false
+		end 'done'
+		carried.push(read)
+		return true
 	end 'abandon'
 end 'CommandFeed'
 
@@ -331,7 +336,7 @@ function servedUnlaunched(consumes client SessionClient, reason String) returns 
 end 'servedUnlaunched'
 
 // drive answers the front end's commands on the program the host launched, or says why it was not launched.
-function drive(consumes launch HostLaunch with H, executable String, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, consumes front SessionFront) uses H returns ExitCode where H implements DebugHost
+function drive(consumes launch HostLaunch with H, executable String, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, scratches scratch.Registry.handle, consumes front SessionFront) uses H returns ExitCode where H implements DebugHost
 	var engine as DebugEngine with H
 	match consumes launch 'launched'
 		launched(host) then engine = DebugEngine.make(host, reader: reader, textRva: textRva, budgetMs: budgetMs)
@@ -344,7 +349,7 @@ function drive(consumes launch HostLaunch with H, executable String, consumes re
 		refused(reason) then return unparked(engine, front: front, reason: reason)
 	end 'park'
 	return match consumes front 'front'
-		local(face) gives answerLocally(DebugSession.make(engine), front: face)
+		local(face) gives answerLocally(DebugSession.make(engine), front: face, scratches: scratches)
 		client(c) gives serveClient(DebugSession.make(engine), client: c)
 	end 'front'
 end 'drive'
@@ -418,7 +423,7 @@ function terminated(mutates session DebugSession with H) uses H returns DebugRep
 end 'terminated'
 
 // answerLocally answers the commands of a batch or a conversation, which the session reads and writes itself.
-function answerLocally(consumes engineSession DebugSession with H, consumes front FrontEnd) uses H returns ExitCode where H implements DebugHost
+function answerLocally(consumes engineSession DebugSession with H, consumes front FrontEnd, scratches scratch.Registry.handle) uses H returns ExitCode where H implements DebugHost
 	var session = engineSession
 	var face = front
 	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.line)
@@ -445,8 +450,8 @@ function answerLocally(consumes engineSession DebugSession with H, consumes fron
 		face.prompt(session.engine.state)
 	end 'commands'
 	face.write(session.takeOutput(), replies: held, sources: session.engine.sources)
-	face.feed.abandon()
-	jsonrpc.endInput(input)
+	let reading = face.feed.abandon()
+	let left = jsonrpc.leftInput(input, reading: reading)
 	if face.rendering == Rendering.text then print("\n")
 	if not session.outputFailure().isSome() 'ending'
 		let replies = session.ending(face.atEnd)
@@ -457,6 +462,10 @@ function answerLocally(consumes engineSession DebugSession with H, consumes fron
 	if outputBroke then printError("debug: reading the program's output failed: {outputFailure.unwrap()}\n")
 	let failed = session.engine.failedSession or session.engine.state == ProgramState.running or outputBroke
 	session.engine.terminate()
-	if unreadInput.isSome() then return jsonrpc.brokenSession(commandline.debugCommandName, detail: unreadInput.unwrap())
-	return sessionFailed if failed else sessionSucceeded
+	var code = sessionFailed if failed else sessionSucceeded
+	if unreadInput.isSome() then code = jsonrpc.brokenSession(commandline.debugCommandName, detail: unreadInput.unwrap())
+	match consumes left 'input'
+		ended then return code
+		reading(held) then toolchild.exitReading(held, scratches: scratches, ordered: face.atEnd == AtEndOfInput.ordered, code: code)
+	end 'input'
 end 'answerLocally'

@@ -63,20 +63,15 @@ type StdioTransport
 		jsonrpc.writeMessage(text, framing: SessionFraming)
 	end 'deliver'
 
-	// closeForShutdown shuts the inbox down once so any waiting read fails with serviceStopped immediately.
+	// closeForShutdown asks the inbox to stop, so that a read still waiting fails with serviceStopped at once.
 	function closeForShutdown()
-		self.inbox.handle.shutdown()
+		self.inbox.requestStop()
 	end 'closeForShutdown'
 
-	// finish drains the already-shut-down inbox and ends ClientInput; when a signal arrived while stdin stayed open,
-	// ClientInput's forward is blocked in OS read(0), so shutdown() ends the owner without waiting for read(0).
-	function finish(consumes self, streamEnded bool)
-		self.inbox.wait()
-		if streamEnded 'ended'
-			jsonrpc.endInput(self.input)
-			return
-		end 'ended'
-		self.input.shutdown()
+	// finish ends the inbox, and the service that reads the client where its stream has ended.
+	function finish(consumes self, streamEnded bool) returns jsonrpc.InputEnd
+		self.inbox.stop()
+		return jsonrpc.leftInput(self.input, reading: not streamEnded)
 	end 'finish'
 end 'StdioTransport'
 
@@ -143,10 +138,10 @@ type ClosingTransport
 		return Self{mode: mode}
 	end 'from'
 
-	function finish(consumes self, streamEnded bool)
-		match consumes self.mode 'mode'
-			stdio(transport) then transport.finish(streamEnded)
-			http(endpoint) then endpoint.finish(streamEnded)
+	function finish(consumes self, streamEnded bool) returns jsonrpc.InputEnd
+		return match consumes self.mode 'mode'
+			stdio(transport) gives transport.finish(streamEnded)
+			http(endpoint) gives endpoint.finish(streamEnded)
 		end 'mode'
 	end 'finish'
 end 'ClosingTransport'
@@ -170,11 +165,20 @@ type Transport
 	end 'http'
 
 	function initializeSession(mutates session Session)
+		session.gates = project.WorkGates.ofEnvironment(McpGatesVariable)
 		match self.mode 'mode'
 			stdio(_) then session.openClient(StdioClientId)
-			http(_) then session.gates = project.WorkGates.ofEnvironment(McpGatesVariable)
+			http(_) then return
 		end 'mode'
 	end 'initializeSession'
+
+	// announce says where the server listens, for a transport that a client is told of.
+	function announce()
+		match self.mode 'mode'
+			stdio(_) then return
+			http(endpoint) then endpoint.announce()
+		end 'mode'
+	end 'announce'
 
 	function startBackgroundWatches(mutates events SessionEvents)
 		match self.mode 'mode'

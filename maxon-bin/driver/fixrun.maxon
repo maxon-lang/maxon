@@ -251,7 +251,7 @@ end 'FixWork'
 // FixBoard is the service of a run of fix: its state is the slot of each job's result, the next job to start, how many are
 // under way, the started jobs that wait for a lane, the lanes that rest, how many results were taken in, and what takes them in.
 // The board of a worker holds no result: it reports each as it comes, and counts it as taken.
-service FixBoard
+service FixBoard drains
 	var results as FixSlots
 	var next as Count
 	var underWay as Count
@@ -294,7 +294,7 @@ service FixBoard
 	// some already.
 	export function rest(mutates self, consumes wake Signal.handle)
 		if ended or starts.waits() 'ready'
-			wake.shutdown()
+			wake.requestStop()
 			return
 		end 'ready'
 		resting.add(wake)
@@ -448,8 +448,7 @@ function runFixes(paths ast.StringList, checkOnly bool, options Options, choices
 		runFixLane(bench)
 	end 'lanes'
 	let code = await (try board.exitCode() otherwise panic("fix: the board ended before the run"))
-	board.handle.shutdown()
-	board.wait()
+	board.stop()
 	if own.isSome() and own.unwrap().finish() > 0 then return diagnosticsExitCode
 	return code
 end 'runFixes'
@@ -485,7 +484,7 @@ function restFixLane(bench frozen with FixBench)
 	let wake = spawn Signal.create()
 	let board = bench.board.clone()
 	try board.rest(wake.handle) otherwise panic("fix: the board ended before the run")
-	wake.wait()
+	awaitSignal(wake)
 end 'restFixLane'
 
 function settleFix(bench frozen with FixBench, index Count, consumes result FixResult)

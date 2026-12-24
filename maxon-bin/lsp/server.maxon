@@ -97,13 +97,13 @@ export function serve(consumes compiler Compiler, relayed bool) returns ExitCode
 	var session = Session.make(compiler, capabilities: capabilitiesText(methods), records: records.handle, gates: gates)
 	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
 	let code = served(session, methods: methods, input: input.handle, relayed: relayed)
-	// Every way a session ends comes here: its checks message the record until stopWork has taken in their ends, and the record's
-	// wait never returns until it is shut down.
+	// Every way a session ends comes here: its checks message the record until stopWork has taken in their ends, so the record
+	// is asked to stop only after it.
 	session.stopWork()
 	session.sources.dropEmpty()
-	records.handle.shutdown()
+	records.requestStop()
 	jsonrpc.endInput(input)
-	records.wait()
+	records.stop()
 	return code
 end 'serve'
 
@@ -184,7 +184,7 @@ end 'cancelledText'
 function readArrived(mutates session Session, consumes read jsonrpc.ClientRead, methods SessionMethods, input jsonrpc.ClientInput.handle) returns Option with ExitCode
 	let endedCode = exitCodeOf(session.shutdownRequested)
 	let ending = methods.take(session, read: read, framing: jsonrpc.Framing.contentLength, endedCode: endedCode, lead: commandLead())
-	if not ending.isSome() and not session.exited then session.listen(input)
+	if not ending.isSome() then session.listen(input)
 	return ending
 end 'readArrived'
 
@@ -320,7 +320,7 @@ type ProjectEntry
 	function supersede(mutates self)
 		due = true
 		match stop 'stop'
-			some(request) then request.shutdown()
+			some(request) then request.requestStop()
 			none then return
 		end 'stop'
 	end 'supersede'
@@ -467,18 +467,13 @@ end 'EventSource'
 // endSource ends the request that stops the work of an event no longer awaited, where it has one.
 function endSource(consumes source EventSource)
 	match consumes source 'source'
-		check(stop) then endRequest(stop)
-		run(stop) then endRequest(stop)
-		generate(stop) then endRequest(stop)
+		check(stop) then stop.stop()
+		run(stop) then stop.stop()
+		generate(stop) then stop.stop()
 		client or
 		quiet then return
 	end 'source'
 end 'endSource'
-
-function endRequest(consumes stop projectfile.StopRequest.owner)
-	stop.handle.shutdown()
-	stop.wait()
-end 'endRequest'
 
 // ParkedOn is what a parked request's answer is of: the document it names, at the text it had when the request came (its
 // arrival), which a change or a close outdates; or the session's projects as a whole, which nothing outdates.
@@ -525,7 +520,7 @@ end 'quietEvent'
 // generatedEvent runs the generate the request id asks for beside the session, which waits for its compile's service.
 function generatedEvent(consumes id jsonrpc.RequestId, consumes path String, consumes text String, consumes settings projectfile.Settings, serial Count, consumes generator Generator, consumes stop projectfile.StopRequest.handle) returns SessionEvent
 	let answer = generator.generate(path, text: text, settings: settings, serial: serial, stop: stop)
-	stop.shutdown()
+	stop.requestStop()
 	return SessionEvent.generated(id, answer: answer)
 end 'generatedEvent'
 
@@ -534,14 +529,14 @@ function resolvedEvent(consumes pending PendingRun) returns SessionEvent
 	var held = pending
 	var outcomes = TargetOutcomes.create(0)
 	for target in held.targets 'targets'
-		if projectfile.isRequested(held.stop) then break 'targets'
+		if held.stop.isStopRequested() then break 'targets'
 		match consumes held.resolver.resolve(held.path, target: target.name, stop: held.stop, start: held.start) 'resolution'
 			resolved(resolution) then outcomes.push(TargetOutcome.make(target.offset, resolution: resolution))
 			stopped then break 'targets'
 		end 'resolution'
 	end 'targets'
-	let stopped = projectfile.isRequested(held.stop)
-	held.stop.shutdown()
+	let stopped = held.stop.isStopRequested()
+	held.stop.requestStop()
 	if stopped 'stopped'
 		_ = await (try held.records.takeStarted(held.ident as Count) otherwise panic("resolvedEvent: the record of the disk ended before the run"))
 		return SessionEvent.resolved(held.ident, ending: ProjectRunEnd.stopped)
@@ -587,9 +582,9 @@ end 'clientEvent'
 function checkedEvent(consumes pending PendingCheck) returns SessionEvent
 	var held = pending
 	let answer = held.checker.check(exchange(held.files, value: project.SourceFiles.disk()), version: held.version, stop: held.stop, records: held.records)
-	// The compile's watches of the request hold the project's service until the request ends, so the check shuts it down, and the
-	// session waits for its end (takeEvent).
-	held.stop.shutdown()
+	// The compile's watches of the request hold the project's service until the request ends, so the check asks it to stop, and
+	// the session waits for its end (takeEvent).
+	held.stop.requestStop()
 	return match consumes answer 'answer'
 		checked(snapshot) gives SessionEvent.checkEnded(held.ident, ending: CheckEnd.checked(held.checker, snapshot: snapshot))
 		stopped gives SessionEvent.checkEnded(held.ident, ending: CheckEnd.stopped(held.checker))
@@ -1572,7 +1567,10 @@ type Session
 	end 'endRuns'
 
 	// listen asks input for the client's next frame.
+	// listen asks for the client's next frame, unless the client has ended the session: nothing would take the read, and the
+	// service that reads the client would be stopped only once it came.
 	function listen(mutates self, input jsonrpc.ClientInput.handle)
+		if self.exited then return
 		events.push(async clientEvent(jsonrpc.askNext(input)))
 		sources.push(EventSource.client)
 	end 'listen'
@@ -1905,7 +1903,7 @@ type Session
 	function askGeneratesToStop(mutates self)
 		for source in sources 'sources'
 			match source 'source'
-				generate(stop) then stop.handle.shutdown()
+				generate(stop) then stop.requestStop()
 				client or
 				check or
 				run or
@@ -2185,7 +2183,7 @@ end 'endingOf'
 
 // stoppedRun asks the run ident to stop, and is it ending with no run after it.
 function stoppedRun(ident Count, stop projectfile.StopRequest.handle) returns Option with ProjectFileRun
-	stop.shutdown()
+	stop.requestStop()
 	return Option.some(ProjectFileRun.ending(ident, again: false))
 end 'stoppedRun'
 

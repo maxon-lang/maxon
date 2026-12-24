@@ -281,8 +281,16 @@ type Options
 	// forwardedStreams are the streams of a program that a command runs on the compiler's behalf: the compiler's own output and
 	// error, and programInput.
 	function forwardedStreams() returns projectfile.ProgramStreams
-		return projectfile.ProgramStreams.forwarded(programInput())
+		return projectfile.ProgramStreams.forwarded(programInput(projectfile.ProgramPlace.followed))
 	end 'forwardedStreams'
+
+	// signalWatch is signals, which a command that runs a program or serves a session has.
+	function signalWatch() returns toolchild.CommandSignals.handle
+		return match signals 'signals'
+			some(watch) gives watch.clone()
+			none panic("driver: a command runs a program or a session with no watch of its signals (Options.signals)")
+		end 'signals'
+	end 'signalWatch'
 
 	// deliveryTo is what a compile with these options places at output.
 	function deliveryTo(output String) returns ast.Delivery
@@ -291,12 +299,9 @@ type Options
 
 	// programInput is the standard input of a program the command runs as though it had been started by name: the compiler's
 	// own, unless that carries the order.
-	function programInput() returns projectfile.ProgramInput
+	function programInput(place projectfile.ProgramPlace) returns projectfile.ProgramInput
 		if ordered then return projectfile.ProgramInput.none
-		return match signals 'signals'
-			some(watch) gives projectfile.ProgramInput.inherit(watch.clone())
-			none panic("driver: a command runs a program at its own standard input with no watch of its signals (Options.signals)")
-		end 'signals'
+		return projectfile.ProgramInput.inherit(signalWatch(), place: place)
 	end 'programInput'
 
 	// measuresCompile is whether a compile reports what it took, for --timings or --metrics=.
@@ -534,16 +539,12 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 	end 'metrics'
 	// A worker says nothing that its run has said.
 	if commandline.warnsOfUnmadeCache(command) and not options.worker.isSome() then warnOfUnmadeCache()
+	if takesSignals(command, rest: rest, ordered: options.ordered) then _ = await (try signals.takeThroughout() otherwise panic("driver: the watch of the process's signals ended before its command"))
 	if options.ordered and readsInputAsData(command, rest: rest) then toolchild.exitOnOrder(options.scratches, ending: scratch.ProcessEnd.exited(dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options)))
-	// A signal is the order for execute, whose files no later compile replaces, and for a command under the order, whose parent's Ctrl-C
-	// comes to it too.
-	if options.ordered or command == commandline.executeCommandName then _ = await (try signals.takeThroughout() otherwise panic("driver: the watch of the process's signals ended before its command"))
 	if not options.ordered then return dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options)
 	let watch = toolchild.watchOrder(options.scratches)
 	let code = dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options)
-	scratch.finished(options.scratches)
-	watch.shutdown()
-	return code
+	toolchild.exitWatched(watch, scratches: options.scratches, code: code)
 end 'run'
 
 // wasmRefusalOf is why a build for a WebAssembly target cannot honour the option flag, none for an option it honours.
@@ -612,7 +613,7 @@ function dispatch(command String, rest StringArray, words StringArray, positiona
 		if command == commandline.heapCommandName then return heapCommand(rest)
 		if command == commandline.profileCommandName then return profileCommand(rest, scratches: options.scratches)
 	#endif
-	if command == commandline.monitorCommandName then return monitorCommand(rest, input: options.programInput())
+	if command == commandline.monitorCommandName then return monitorCommand(rest, input: options.programInput(projectfile.ProgramPlace.followed))
 	if command == commandline.initCommandName then return projectfile.initCommand(positionals)
 	if command == commandline.helpCommandName then return commandline.helpCommand(positionals, data: helpData())
 	if command == commandline.upgradeCommandName then return upgradeCommand(words, home: options.home)
@@ -620,7 +621,7 @@ function dispatch(command String, rest StringArray, words StringArray, positiona
 	if command == commandline.buildCommandName then return try buildCommand(rest, output: output, options: options)
 	if command == commandline.runCommandName then return try runCommand(rest, output: output, options: options)
 	if command == commandline.lspCommandName then return lspCommand(words, options: options)
-	if command == commandline.mcpCommandName then return mcp.serve(words, scratches: options.scratches, ordered: options.ordered)
+	if command == commandline.mcpCommandName then return mcp.serve(words, scratches: options.scratches, signals: options.signalWatch(), ordered: options.ordered)
 	if command == commandline.dapCommandName then return dapCommand(words, scratches: options.scratches)
 	if command == commandline.lintCommandName then return try lintCommand(rest, options: options)
 	let path = (try rest.get(1) otherwise panic("driver: the roster gives {command} a path at least")).clone()
@@ -630,6 +631,15 @@ function dispatch(command String, rest StringArray, words StringArray, positiona
 	if command == commandline.interpCommandName then return interpCommand(rest, honoursHashEnvironment: options.honoursHashEnvironment, given: options)
 	panic("driver: the command {command} has no dispatch")
 end 'dispatch'
+
+// takesSignals is whether each signal that asks the process to end is the order from the start of the command line rest, the command
+// and its words, so that the files the command holds then are removed: those of execute, which no later compile replaces, and
+// those of a debugger or a profiler, among them a copy of the program beside the user's own. So is a command under the order,
+// whose parent's Ctrl-C comes to it too, but one that serves a client over the input, which answers for its own end.
+function takesSignals(command String, rest StringArray, ordered bool) returns bool
+	if readsInputAsData(command, rest: rest) then return command == commandline.debugCommandName or command == commandline.dapCommandName
+	return ordered or command == commandline.executeCommandName or command == commandline.profileCommandName
+end 'takesSignals'
 
 // readsInputAsData is whether the command line rest, the command and its words, reads standard input as its own data, so that
 // with the order's flag the end of that input is its own end, after which it exits by the order (toolchild.exitOnOrder) with its
@@ -816,7 +826,7 @@ function builtAndRepeated(source String, output String, settings projectfile.Set
 	built.keepsRunning = rebuild
 	let code = try deliveredBuild(source, output: output, options: built)
 	if code != 0 or not rebuild then return code
-	return exitOf(projectfile.repeatedWithOutput(output, target: options.target, input: options.programInput()))
+	return exitOf(projectfile.repeatedWithOutput(output, target: options.target, input: options.programInput(projectfile.ProgramPlace.followed)))
 end 'builtAndRepeated'
 
 // refusedWithoutSidecar refuses a build given an option that needs the debug-info sidecar (commandline.sidecarFlagIn) and writing
@@ -954,7 +964,7 @@ function executeProgram(path String, arguments StringArray, options Options) ret
 	building.keepsRunning = true
 	var code = buildPath(path, output: exe, options: building, hold: Option.none).unstopped().code
 	if code == 0 'compiled'
-		let ran = projectfile.forwarded(exe, arguments: arguments, input: options.programInput())
+		let ran = projectfile.forwarded(exe, arguments: arguments, input: options.programInput(projectfile.ProgramPlace.last))
 		// An order ends the program too, and the command says nothing of that end: after one, this waits for the order's exit.
 		scratch.finished(options.scratches)
 		code = exitOf(ran)

@@ -2,16 +2,7 @@ let OrderCaseDirName = "cli-exit-on-stdin-eof"
 
 let SleepingTestFileName = "sleeps.maxtest"
 
-let OrderEndedExitCode = 130
-
-// expectOrderTaken holds a compiler whose input was closed to exiting with the order's code, its program and its temporary
-// files gone with it.
-function expectOrderTaken(staged harness.CommandCase, ended harness.EndedCompiler, what String) throws TestFailure
-	try Expect.equal(ended.code, expected: OrderEndedExitCode, message: "{what} exits with the order's code. It wrote to stderr: {ended.errors}")
-	try Expect.isFalse(ended.outlived, message: "{what} ended its program before it exited")
-	try staged.expectTemporaryAreaEmpty(what)
-	staged.discard()
-end 'expectOrderTaken'
+let EndedProgramExitCode = 5
 
 // stagedSleepingTest is a case whose one test tells its identity at the rendezvous on port and sleeps.
 function stagedSleepingTest(label String, port NetworkPort) returns harness.CommandCase
@@ -23,11 +14,9 @@ function stagedSleepingTest(label String, port NetworkPort) returns harness.Comm
 end 'stagedSleepingTest'
 
 test 'execute with the order flag ends its program and exits 130 when its input closes'
-	let meeting = harness.Rendezvous.open()
-	let staged = harness.CommandCase.stagedProgram("{OrderCaseDirName}-execute", program: harness.sleepingProgram(meeting.port()))
-	let arguments = [harness.ExecuteCommandName, "{staged.tree.join(harness.StagedProgramFileName).path}"]
-	let ended = harness.endedWhileItsProgramSleeps(staged, arguments: arguments, ending: harness.CompilerEnding.inputClosed, meeting: meeting, what: "maxon execute")
-	try expectOrderTaken(staged, ended: ended, what: "maxon execute")
+	let (staged, ended) = harness.sleepingExecuteEnded("{OrderCaseDirName}-execute", what: "maxon execute")
+	try harness.expectOrderTaken(ended, staged: staged, what: "maxon execute")
+	staged.discard()
 end 'execute with the order flag ends its program and exits 130 when its input closes'
 
 test 'test with the order flag ends the test it runs and exits 130 when its input closes'
@@ -35,8 +24,18 @@ test 'test with the order flag ends the test it runs and exits 130 when its inpu
 	let staged = stagedSleepingTest("test", port: meeting.port())
 	let arguments = ["test", "{staged.tree.join(SleepingTestFileName).path}"]
 	let ended = harness.endedWhileItsProgramSleeps(staged, arguments: arguments, ending: harness.CompilerEnding.inputClosed, meeting: meeting, what: "maxon test")
-	try expectOrderTaken(staged, ended: ended, what: "maxon test")
+	try harness.expectOrderTaken(ended, staged: staged, what: "maxon test")
+	staged.discard()
 end 'test with the order flag ends the test it runs and exits 130 when its input closes'
+
+test 'execute with the order flag exits with the code of its program while its input stays open'
+	let what = "maxon execute, whose program has ended and whose input is held open,"
+	let staged = harness.CommandCase.stagedProgram("{OrderCaseDirName}-execute-ends", program: "function main() returns ExitCode\n\treturn {EndedProgramExitCode}\nend 'main'\n")
+	let arguments = [harness.ExitOnStdinEofFlag, harness.ExecuteCommandName, "{staged.tree.join(harness.StagedProgramFileName).path}"]
+	var compiler = harness.spawnServer(harness.testedCompilerPath(), arguments: arguments, environment: staged.environment(), what: what)
+	try harness.expectOwnEnd(compiler, staged: staged, code: EndedProgramExitCode, what: what)
+	staged.discard()
+end 'execute with the order flag exits with the code of its program while its input stays open'
 
 #if not os(Windows)
 	// The parent that holds the input may be of the same terminal, whose Ctrl-C then comes to the child as well.
@@ -44,10 +43,7 @@ end 'test with the order flag ends the test it runs and exits 130 when its input
 		let meeting = harness.Rendezvous.open()
 		let staged = stagedSleepingTest("test-interrupted", port: meeting.port())
 		let arguments = [harness.ExitOnStdinEofFlag, "test", "{staged.tree.join(SleepingTestFileName).path}"]
-		let ended = harness.endedWhileItsProgramSleeps(staged, arguments: arguments, ending: harness.CompilerEnding.signalled(Signal.interrupt), meeting: meeting, what: "maxon test")
-		try harness.expectEndedBySignal(ended.status, signal: Signal.interrupt, errors: ended.errors, what: "maxon test")
-		try Expect.isFalse(ended.outlived, message: "maxon test ended its program before it exited")
-		try staged.expectTemporaryAreaEmpty("maxon test")
+		try harness.expectSignalLeavesNothing(staged, arguments: arguments, signal: Signal.interrupt, meeting: meeting, what: "maxon test")
 		staged.discard()
 	end 'test with the order flag takes a Ctrl-C as the order and leaves nothing'
 
@@ -56,10 +52,7 @@ end 'test with the order flag ends the test it runs and exits 130 when its input
 		let meeting = harness.Rendezvous.open()
 		let staged = harness.CommandCase.stagedProgram("{OrderCaseDirName}-execute-terminated", program: harness.watchingProgram(meeting.port(), signal: Signal.terminate, exitCode: 3))
 		let arguments = [harness.ExitOnStdinEofFlag, harness.ExecuteCommandName, "{staged.tree.join(harness.StagedProgramFileName).path}"]
-		let ended = harness.endedWhileItsProgramSleeps(staged, arguments: arguments, ending: harness.CompilerEnding.signalled(Signal.terminate), meeting: meeting, what: "maxon execute")
-		try harness.expectEndedBySignal(ended.status, signal: Signal.terminate, errors: ended.errors, what: "maxon execute")
-		try Expect.isFalse(ended.outlived, message: "maxon execute ended its program before it exited")
-		try staged.expectTemporaryAreaEmpty("maxon execute")
+		try harness.expectSignalLeavesNothing(staged, arguments: arguments, signal: Signal.terminate, meeting: meeting, what: "maxon execute")
 		staged.discard()
 	end 'execute with the order flag takes SIGTERM as the order, whatever its program would do'
 #endif

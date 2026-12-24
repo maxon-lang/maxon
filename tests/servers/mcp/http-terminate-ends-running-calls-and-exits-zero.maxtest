@@ -27,15 +27,16 @@
 		let scratchAfter = File.exists(scratchDir)
 		return (scratchBefore, code, postOutcome, childEnded, scratchAfter)
 	end 'runTerminateCheck'
-#endif
 
-test 'terminate ends the http server with exit 0, closes held POSTs and leaves no child'
-	#if not os(Windows)
-		let program = harness.stagedProgram(HttpTerminateCaseDirName, source: sleeperSource())
-		let caseDir = harness.testScratchDir().join(HttpTerminateCaseDirName)
-		let temp = harness.freshCaseDir(HttpTerminateTempDirName)
+	// expectTerminateEnds sends a server SIGTERM while a call of a held POST runs and its standard input stays open, which it reads where
+	// endsWithItsStdin. label names the case's directories.
+	function expectTerminateEnds(label String, endsWithItsStdin bool) throws TestFailure
+		let caseDirName = "{HttpTerminateCaseDirName}-{label}"
+		let program = harness.stagedProgram(caseDirName, source: sleeperSource())
+		let caseDir = harness.testScratchDir().join(caseDirName)
+		let temp = harness.freshCaseDir("{HttpTerminateTempDirName}-{label}")
 		let dirs = [caseDir.clone(), temp.clone()]
-		var server = try startHttpServer(environment: tempAreaAt(temp), endsWithItsStdin: false)
+		var server = try startHttpServer(environment: tempAreaAt(temp), endsWithItsStdin: endsWithItsStdin)
 		var meeting = harness.Rendezvous.open()
 		let (scratchBefore, code, postOutcome, childEnded, scratchAfter) = try runTerminateCheck(server, program: program, meeting: meeting, temp: temp) otherwise (e) 'failed'
 			meeting.close()
@@ -49,5 +50,17 @@ test 'terminate ends the http server with exit 0, closes held POSTs and leaves n
 		try Expect.isTrue(isClosedWithoutResponse(postOutcome), message: "terminate must close held POSTs unanswered")
 		try Expect.isTrue(childEnded, message: "child survived HTTP server terminate")
 		try Expect.isFalse(scratchAfter, message: "terminate left scratch directory behind")
+	end 'expectTerminateEnds'
+#endif
+
+test 'terminate ends the http server with exit 0, closes held POSTs and leaves no child'
+	#if not os(Windows)
+		try expectTerminateEnds("unread", endsWithItsStdin: false)
 	#endif
 end 'terminate ends the http server with exit 0, closes held POSTs and leaves no child'
+
+test 'terminate ends the http server that reads its stdin for --exit-on-stdin-eof with exit 0 while that stdin stays open'
+	#if not os(Windows)
+		try expectTerminateEnds("read", endsWithItsStdin: true)
+	#endif
+end 'terminate ends the http server that reads its stdin for --exit-on-stdin-eof with exit 0 while that stdin stays open'

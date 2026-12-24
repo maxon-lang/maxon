@@ -1,0 +1,82 @@
+#if not os(Windows)
+	let EndHeldCaseDirName = "mcp-signal-while-ending"
+
+	let EndGate = "session.end"
+
+	// expectHeldEndOutlivesASignal waits for server, which something has ended, to hold its cleanup at the end gate of gates, sends
+	// it SIGTERM there, lets it go, and holds it to ending as it would have, its scratch directory removed. dirs, which hold
+	// gates and temp, are discarded.
+	function expectHeldEndOutlivesASignal(mutates managed ManagedServer, consumes gate harness.Rendezvous, gates FilePath, temp FilePath, dirs FilePaths) throws TestFailure
+		var met = gate
+		let pid = try managed.tryProcessId() otherwise (e) 'noId'
+			met.close()
+			throw abortManagedTest(managed, reason: e.message(), cleanupDirs: dirs)
+		end 'noId'
+		let scratchDir = temp.join("{ServerScratchPrefix}{harness.processTag(pid)}")
+		let told = try met.heard(HttpReadDeadlineMs) otherwise (e) 'notHeld'
+			met.close()
+			throw abortManagedTest(managed, reason: "the server's end did not come to {EndGate}: {e.explained()}", cleanupDirs: dirs)
+		end 'notHeld'
+		met.close()
+		if told != "session" then throw abortManagedTest(managed, reason: "unexpected signal at {EndGate}: {told}", cleanupDirs: dirs)
+		let heldWithScratch = File.exists(scratchDir)
+		try managed.tryTerminate() otherwise (e) 'unsignalled'
+			throw abortManagedTest(managed, reason: e.message(), cleanupDirs: dirs)
+		end 'unsignalled'
+		harness.removeFile(gates.join(EndGate))
+		let code = try managed.waitExited() otherwise (e) 'unended'
+			throw abortManagedTest(managed, reason: e.message(), cleanupDirs: dirs)
+		end 'unended'
+		let scratchLeft = File.exists(scratchDir)
+		managed.finish(code != 0)
+		discardStagedDirs(dirs)
+		try Expect.isTrue(heldWithScratch, message: "the server held its end with no scratch directory to remove")
+		try Expect.equal(code, expected: 0, message: "a signal during the server's end changed how it exited: {code}")
+		try Expect.isFalse(scratchLeft, message: "a signal during the server's end left its scratch directory behind")
+	end 'expectHeldEndOutlivesASignal'
+
+	// stagedEndGate is a directory whose end gate is closed, the listener the server tells of its hold, and a temporary area.
+	function stagedEndGate(label String) returns (FilePath, harness.Rendezvous, FilePath)
+		let gates = harness.freshOutsideCheckoutDir("{EndHeldCaseDirName}-{label}")
+		let temp = harness.freshCaseDir("{EndHeldCaseDirName}-temp-{label}")
+		let gate = harness.Rendezvous.open()
+		harness.writeCorpusFile(gates, fileName: EndGate, content: "held")
+		harness.writeCorpusFile(gates, fileName: "{EndGate}.port", content: portText(gate))
+		return (gates, gate, temp)
+	end 'stagedEndGate'
+
+	function gatedEnvironment(gates FilePath, temp FilePath) returns Environment
+		var environment = EnvMap.create()
+		harness.nameTemporaryArea(environment, dir: temp)
+		environment.upsert(McpGatesVariable, value: "{gates.path}")
+		return Environment.inheritUpdating(environment)
+	end 'gatedEnvironment'
+#endif
+
+test 'a signal that comes while a server whose input ended is ending leaves its cleanup whole'
+	#if not os(Windows)
+		var (gates, gate, temp) = stagedEndGate("stdio")
+		let dirs = [gates.clone(), temp.clone()]
+		var session = McpSession.start(environment: gatedEnvironment(gates, temp: temp))
+		session.handshake()
+		session.managed.process.closeStdin()
+		try expectHeldEndOutlivesASignal(session.managed, gate: gate, gates: gates, temp: temp, dirs: dirs)
+	#endif
+end 'a signal that comes while a server whose input ended is ending leaves its cleanup whole'
+
+test 'a second signal while the http server is ending leaves its cleanup whole'
+	#if not os(Windows)
+		var (gates, gate, temp) = stagedEndGate("http")
+		let dirs = [gates.clone(), temp.clone()]
+		var server = try startHttpServer(environment: gatedEnvironment(gates, temp: temp))
+		_ = try server.initializeOk() otherwise (e) 'uninitialized'
+			gate.close()
+			throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+		end 'uninitialized'
+		try server.managed.tryTerminate() otherwise (e) 'unsignalled'
+			gate.close()
+			throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+		end 'unsignalled'
+		try expectHeldEndOutlivesASignal(server.managed, gate: gate, gates: gates, temp: temp, dirs: dirs)
+	#endif
+end 'a second signal while the http server is ending leaves its cleanup whole'

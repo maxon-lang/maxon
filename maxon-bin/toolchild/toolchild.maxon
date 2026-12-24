@@ -151,12 +151,21 @@ export type ToolChild
 	// settle waits, until deadline, for the exit of a child whose input is closed, then ends what is left of its tree.
 	export function settle(mutates self, deadline InstantMs) returns ChildEnd
 		let wait = waitOf(self.process, deadlineMs: remainingMs(deadline))
-		return endOf(wait, tree: self.process.endTree())
+		let tree = self.process.endTree()
+		// A child that had to be ended removed nothing of its own.
+		match wait 'left'
+			timedOut or
+			treeNotEnded then scratch.removeEndedScratches()
+			exited or
+			lost then break
+		end 'left'
+		return endOf(wait, tree: tree)
 	end 'settle'
 end 'ToolChild'
 
 // exitOnOrder is a child's side of the order: it ends every program this process started, closing the process to new starts
-// first, so that a runner whose run ended starts no next one; has scratches remove what it holds; and ends the process by ending, or,
+// first, so that a runner whose run ended starts no next one; removes the scratch directories of the processes so ended; has
+// scratches remove what it holds; and ends the process by ending, or,
 // where a program could not be ended, with commandline.treeNotEndedExitCode after a line naming it. It never returns: a start
 // after the close waits for the exit, and the registry's last message exits. The registry is closed before the end, so that a
 // command whose run the end kills cannot finish (scratch.finished) and exit with that run's failure; a command that finished
@@ -169,6 +178,8 @@ export function exitOnOrder(scratches scratch.Registry.handle, ending scratch.Pr
 		printError("{commandline.programName}: {unended.unwrap()}\n")
 		ended = scratch.ProcessEnd.exited(commandline.treeNotEndedExitCode)
 	end 'unended'
+	// The end names none of the runs of this process's own, which it ends too, so it cannot say whether there were any.
+	scratch.removeEndedScratches()
 	exitAs(scratches, ending: ended)
 end 'exitOnOrder'
 
@@ -194,7 +205,7 @@ end 'awaitExit'
 // OrderWatch reads a command's standard input, which carries the order alone, on a green thread of its own, since a read of
 // standard input blocks the thread that makes it and the command's own may be in a run; the input's end, or a read that
 // fails because its parent is gone, is the order (exitOnOrder).
-export service OrderWatch
+export service OrderWatch drains
 	var scratches as scratch.Registry.handle
 
 	export static function create(consumes scratches scratch.Registry.handle) returns Self
@@ -211,13 +222,31 @@ export service OrderWatch
 	end 'watch'
 end 'OrderWatch'
 
-// watchOrder starts the watch of the order for a command whose standard input carries nothing else; its owner is shut down
-// and never waited for, since its read of the input may never end.
+// watchOrder starts the watch of the order for a command whose standard input carries nothing else, which exitWatched ends.
 export function watchOrder(scratches scratch.Registry.handle) returns OrderWatch.owner
 	let watch = spawn OrderWatch.create(scratches.clone())
 	try watch.handle.watch() otherwise panic("toolchild.watchOrder: the watch ended as it started")
 	return watch
 end 'watchOrder'
+
+// exitAsCommand ends the process with code as the end of its command does (driver.run), by the order where ordered says it runs
+// under one. It never returns, so what its caller holds then is held to the exit.
+export function exitAsCommand(scratches scratch.Registry.handle, ordered bool, code ExitCode)
+	if ordered then exitOnOrder(scratches, ending: scratch.ProcessEnd.exited(code))
+	scratch.ended(scratches, code: code, lead: commandline.programName)
+end 'exitAsCommand'
+
+// exitReading ends the process as exitAsCommand does, holding input, which is never stopped: a stop waits for its read of the
+// client, which only the client ends. It never returns.
+export function exitReading(consumes input jsonrpc.ClientInput.owner, scratches scratch.Registry.handle, ordered bool, code ExitCode)
+	exitAsCommand(scratches, ordered: ordered, code: code)
+end 'exitReading'
+
+// exitWatched ends the process with code as the end of its command does (scratch.ended), holding watch, which is never stopped: a stop
+// waits for the read of the input, which may never end. It never returns.
+export function exitWatched(consumes watch OrderWatch.owner, scratches scratch.Registry.handle, code ExitCode)
+	scratch.ended(scratches, code: code, lead: commandline.programName)
+end 'exitWatched'
 
 // unendedOnExit ends every program this process started as a process about to exit (Process.endDescendantsForExit), and is
 // none, or what could not be ended.

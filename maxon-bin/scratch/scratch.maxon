@@ -50,7 +50,7 @@ end 'ProcessEnd'
 // writes: the compile's own end, which claims it while the registry is open (takeTrace), or else the order's exit, so that an
 // order always leaves a whole trace. The log is turned on and stopped by a holder of the trace alone, here or by the claim, so a
 // turn on never meets a stop in progress.
-export service Registry
+export service Registry drains
 	var paths as StringArray
 	var state as RegistryState
 	var unanswered as Registrations
@@ -66,8 +66,10 @@ export service Registry
 	var settledExit as PendingExit
 	// exiting is whether an order's exit began (removeAllThenExit): the input's end and a signal may both be the order.
 	var exiting as bool
-	// orderHold is the hold of the trace's compile at its order, a testing aid (OrderHold), where its compile asked for it.
-	var orderHold as Option with OrderHold
+	// stopHold and takenHold are the holds of an order's exit with the trace held, testing aids (ExitPoint), where its compile
+	// asked for one.
+	var stopHold as Option with OrderHold
+	var takenHold as Option with OrderHold
 	// holds are the files by which this process holds what a sweep of another must keep (the build cache's holders), which
 	// every end of the process that runs Maxon code removes once its settler has written (exitSettled), and removeAll. A
 	// hold that a killed process leaves is swept by a later one, which finds its process ended.
@@ -76,7 +78,7 @@ export service Registry
 	var settler as Option with Settler.handle
 
 	export static function create() returns Self
-		return Self{paths: StringArray.create(0), state: RegistryState.open, unanswered: Registrations.create(0), trace: TraceSlot.none, unclaimed: TraceClaims.create(0), unstarted: TraceStarts.create(0), closeWaits: Registrations.create(0), heldExit: Option.none, placements: 0, settledExit: Option.none, exiting: false, orderHold: Option.none, holds: StringArray.create(0), settler: Option.none}
+		return Self{paths: StringArray.create(0), state: RegistryState.open, unanswered: Registrations.create(0), trace: TraceSlot.none, unclaimed: TraceClaims.create(0), unstarted: TraceStarts.create(0), closeWaits: Registrations.create(0), heldExit: Option.none, placements: 0, settledExit: Option.none, exiting: false, stopHold: Option.none, takenHold: Option.none, holds: StringArray.create(0), settler: Option.none}
 	end 'create'
 
 	// settleBy gives the registry the writer that the process's exit waits for, before the process runs its command.
@@ -148,9 +150,8 @@ export service Registry
 
 	// startTrace turns the run log on for a compile traced to path and holds its trace, begun, answering the clock it began at;
 	// the log and the trace of a compile before it that is done again are dropped. Once the registry is closed it never answers,
-	// so the order's write is of the trace held then. Where holdsOrder, an order's exit is held at the compile's order
-	// (OrderHold).
-	export function startTrace(mutates self, path String, holdsOrder bool) returns Count throws ReplyStopped
+	// so the order's write is of the trace held then. An order's exit is held where heldAt says (OrderHold).
+	export function startTrace(mutates self, path String, heldAt Option with ExitPoint) returns Count throws ReplyStopped
 		let asked = reply.later()
 		if self.state == RegistryState.ordered 'ordered'
 			self.unstarted.push(asked)
@@ -159,34 +160,53 @@ export service Registry
 		match consumes exchange(self.trace, value: TraceSlot.none) 'slot'
 			none then break
 			held(_) then timeline.emptied()
-			claimed then panic("scratch.Registry.startTrace: a trace begins while one is written")
+			claimed or
+			taken then panic("scratch.Registry.startTrace: a trace begins while one is written")
 		end 'slot'
-		self.orderHold = Option.none
-		if holdsOrder then self.orderHold = OrderHold.cleared(path)
+		self.holdExitAt(heldAt, path: path)
 		let origin = timeline.started()
 		self.trace = TraceSlot.held(timeline.TraceLayout.begun(path, origin: origin))
 		asked.answer(origin)
 		return
 	end 'startTrace'
 
+	// holdExitAt arms the hold of an order's exit that the compile traced to path asks for, and drops those of one before it.
+	function holdExitAt(mutates self, heldAt Option with ExitPoint, path String)
+		self.stopHold = Option.none
+		self.takenHold = Option.none
+		if not heldAt.isSome() then return
+		match heldAt.clone().unwrap() 'point'
+			stopping then self.stopHold = OrderHold.cleared(path)
+			taken then self.takenHold = OrderHold.cleared(path)
+		end 'point'
+	end 'holdExitAt'
+
 	// layTrace lays the tasks of the compile whose trace is begun (startTrace), as they are about to start.
 	export function layTrace(mutates self, consumes layout timeline.TraceLayout)
 		if self.trace.isLaid() then panic("scratch.Registry.layTrace: the trace's tasks are laid twice")
-		match consumes exchange(self.trace, value: TraceSlot.none) 'slot'
-			held(_) then self.trace = TraceSlot.held(layout)
-			none then panic("scratch.Registry.layTrace: no trace was begun")
-			claimed then panic("scratch.Registry.layTrace: the trace is written before its tasks start")
-		end 'slot'
+		if not self.heldForMore("layTrace").isSome() then return
+		self.trace = TraceSlot.held(layout)
 	end 'layTrace'
 
 	// extendTrace adds the tasks that the compile's order added to its graph to the trace held.
 	export function extendTrace(mutates self, consumes tasks timeline.TracedTasks)
-		match consumes exchange(self.trace, value: TraceSlot.none) 'slot'
-			held(layout) then self.trace = TraceSlot.held(timeline.extended(layout, tasks: tasks))
-			none then panic("scratch.Registry.extendTrace: no trace was begun")
-			claimed then panic("scratch.Registry.extendTrace: the trace is written while its compile runs")
-		end 'slot'
+		match consumes self.heldForMore("extendTrace") 'trace'
+			some(layout) then self.trace = TraceSlot.held(timeline.extended(layout, tasks: tasks))
+			none then return
+		end 'trace'
 	end 'extendTrace'
+
+	// heldForMore takes the trace held out of its slot, for the message sender that adds to it, or is none once the order's exit
+	// has taken it: the compile runs on while that exit writes the trace, and what it sends about it then is dropped.
+	function heldForMore(mutates self, sender String) returns Option with timeline.TraceLayout
+		match consumes exchange(self.trace, value: TraceSlot.none) 'slot'
+			held(layout) then return Option.some(layout)
+			taken then self.trace = TraceSlot.taken
+			none then panic("scratch.Registry.{sender}: no trace was begun")
+			claimed then panic("scratch.Registry.{sender}: the compile's own end claimed the trace, which it does once its tasks have run")
+		end 'slot'
+		return Option.none
+	end 'heldForMore'
 
 	// takeTrace gives the compile's own end the trace to write, and traceWritten ends the claim; once the registry is closed it
 	// never answers, since the order's exit writes the trace.
@@ -199,7 +219,8 @@ export service Registry
 		match consumes exchange(self.trace, value: TraceSlot.claimed) 'slot'
 			held(layout) then asked.answer(layout)
 			none then panic("scratch.Registry.takeTrace: no trace was begun")
-			claimed then panic("scratch.Registry.takeTrace: the trace is claimed twice")
+			claimed or
+			taken then panic("scratch.Registry.takeTrace: the trace is claimed twice")
 		end 'slot'
 		return
 	end 'takeTrace'
@@ -259,8 +280,33 @@ export service Registry
 		panic("scratch.Registry.withdraw: {path} was never registered")
 	end 'withdraw'
 
-	// waiting is how many registers, finishes and exiting traceWritten asks are parked unanswered, which a test reads to know that
-	// one has arrived.
+	// runsOn answers while no order has closed the registry; after that it never answers, and the asker waits for the order's
+	// exit. A runner asks it before it judges a process of its own that ended, as the order ends them.
+	export function runsOn(mutates self) returns bool throws ReplyStopped
+		let asked = reply.later()
+		if self.state == RegistryState.ordered 'ordered'
+			self.unanswered.push(asked)
+			return
+		end 'ordered'
+		asked.answer(true)
+		return
+	end 'runsOn'
+
+	// writing is runsOn for a maker about to write at paths registered, which counts as a delivery under way until placed: the
+	// removal of an order that comes meanwhile waits for it.
+	export function writing(mutates self) returns bool throws ReplyStopped
+		let asked = reply.later()
+		if self.state == RegistryState.ordered 'ordered'
+			self.unanswered.push(asked)
+			return
+		end 'ordered'
+		self.placing()
+		asked.answer(true)
+		return
+	end 'writing'
+
+	// waiting is how many asks are parked unanswered, registers and finishes among them, which a test reads to know that one has
+	// arrived.
 	export function waiting() returns Count
 		return unanswered.count()
 	end 'waiting'
@@ -317,8 +363,9 @@ export service Registry
 		self.exiting = true
 		match trace 'slot'
 			none then self.removeAllExiting(self.handle, ending: ending, lead: lead)
-			held(_) then stopThenWrite(self.handle, ending: ending, lead: lead, hold: orderHold)
+			held(_) then stopThenWrite(self.handle, ending: ending, lead: lead, hold: stopHold)
 			claimed then self.heldExit = PendingExit.some(HeldExit.make(ending, lead: lead))
+			taken then panic("scratch.Registry.removeAllThenExit: the trace was taken before the order's exit")
 		end 'slot'
 	end 'removeAllThenExit'
 
@@ -328,10 +375,13 @@ export service Registry
 	export function writeThenExit(mutates self, ending ProcessEnd, lead String)
 		var layout as timeline.TraceLayout
 		match consumes exchange(self.trace, value: TraceSlot.none) 'slot'
-			held(taken) then layout = taken
-			none then panic("scratch.Registry.writeThenExit: the trace held at the order's stop is gone")
+			held(found) then layout = found
+			none or
+			taken then panic("scratch.Registry.writeThenExit: the trace held at the order's stop is gone")
 			claimed then panic("scratch.Registry.writeThenExit: the trace was claimed after the order's close")
 		end 'slot'
+		self.trace = TraceSlot.taken
+		holdExit(takenHold)
 		try layout.writeStopped() otherwise (refusal) 'refused'
 			self.writtenExiting(self.handle, ending: ending, lead: lead, refused: Option.some(refusal))
 			return
@@ -357,60 +407,65 @@ export service Registry
 end 'Registry'
 
 // stopThenWrite stops the run log of the trace that registry holds, once hold lets it, and sends it the message that writes the
-// trace and exits (Registry.writeThenExit). The send cannot fail: only a shutdown closes the registry's mailbox, its one
-// shutdown is main's after driver.run returns, and a run whose registry an order closed never returns (its finish is never
-// answered, and a command that reads its input as data ends in the order's exit).
+// trace and exits (Registry.writeThenExit). The send cannot fail: only a stop closes the registry's mailbox, and the process stops it
+// nowhere, since it holds the owner to its exit.
 function stopThenWrite(registry Registry.handle, ending ProcessEnd, lead String, hold Option with OrderHold)
-	heldAtOrder(hold)
+	holdExit(hold)
 	timeline.stopped()
 	try registry.writeThenExit(ending.clone(), lead: lead.clone()) otherwise panic("scratch.Registry.removeAllThenExit: the registry ended before its exit")
 end 'stopThenWrite'
 
-// heldAtOrder holds an order's exit, where hold says so, until a task that the compile's order added has ended (OrderHold).
-function heldAtOrder(hold Option with OrderHold)
+// holdExit holds an order's exit at a point, where hold says so, until the compile has done what that point waits for.
+function holdExit(hold Option with OrderHold)
 	match hold 'hold'
-		some(held) then held.awaitTaskAdded()
+		some(held) then held.awaitCompile()
 		none then return
 	end 'hold'
-end 'heldAtOrder'
+end 'holdExit'
 
-// OrderHold is MAXON_TRACE_HOLD's `order`, a testing aid that pins an order's exit against the tasks that the compile's order
-// adds: the order task waits until the registry has begun the order's exit (ordered), so that its extendTrace is queued behind
-// that exit, and the exit waits until one of the tasks it added has ended and recorded its span (ended). Neither waits where it
-// could await a message, so each tells the other by a directory beside the trace.
+// ExitPoint is where a testing hold of an order's exit with a trace held stands (OrderHold).
+export enum ExitPoint
+	stopping // before the run log stops, until a task that the compile's order added has ended
+	taken // once the trace is taken from its slot, until the compile has sent what it adds to it
+end 'ExitPoint'
+
+// OrderHold is a testing aid of MAXON_TRACE_HOLD that pins an order's exit against what the compile sends the registry while
+// that exit goes on. The compile waits until the exit has reached its point (awaitExit), so that what it sends then is queued
+// behind it, and the exit waits until the compile has answered (answer). Neither waits where it could await a message, so each
+// tells the other by a directory beside the trace.
 export type OrderHold
-	let ordered as FilePath
-	let ended as FilePath
+	let reached as FilePath
+	let answered as FilePath
 
 	export static function of(trace String) returns OrderHold
-		return OrderHold{ordered: FilePath.init("{trace}{orderedMarkSuffix}"), ended: FilePath.init("{trace}{endedMarkSuffix}")}
+		return OrderHold{reached: FilePath.init("{trace}{reachedMarkSuffix}"), answered: FilePath.init("{trace}{answeredMarkSuffix}")}
 	end 'of'
 
 	// cleared is the hold of a compile traced to trace, with the marks that an earlier run left removed.
 	static function cleared(trace String) returns Option with OrderHold
 		let hold = OrderHold.of(trace)
-		for mark in [hold.ordered.clone(), hold.ended.clone()] 'marks'
+		for mark in [hold.reached.clone(), hold.answered.clone()] 'marks'
 			let stuck = project.removeAfterRun(mark)
 			if stuck.count() > 0 then panic("scratch.OrderHold: could not clear {joined(stuck)}")
 		end 'marks'
 		return Option.some(hold)
 	end 'cleared'
 
-	// awaitOrdered is the order task's wait for the order's exit to begin.
-	export function awaitOrdered()
-		self.awaitMark(ordered)
-	end 'awaitOrdered'
+	// awaitExit is the compile's wait for the order's exit to reach its point.
+	export function awaitExit()
+		self.awaitMark(reached)
+	end 'awaitExit'
 
-	// taskEnded is the end of a task that the order added.
-	export function taskEnded()
-		self.mark(ended)
-	end 'taskEnded'
+	// answer says that the compile has done what the exit waits for.
+	export function answer()
+		self.mark(answered)
+	end 'answer'
 
-	// awaitTaskAdded marks that the order's exit has begun, then waits for a task that the order added to end.
-	function awaitTaskAdded()
-		self.mark(ordered)
-		self.awaitMark(ended)
-	end 'awaitTaskAdded'
+	// awaitCompile marks that the exit has reached its point, then waits for the compile's answer.
+	function awaitCompile()
+		self.mark(reached)
+		self.awaitMark(answered)
+	end 'awaitCompile'
 
 	// mark makes the mark at, which every task the order added makes as it ends.
 	function mark(at FilePath)
@@ -424,25 +479,28 @@ export type OrderHold
 	end 'awaitMark'
 end 'OrderHold'
 
-let orderedMarkSuffix = ".ordered"
+let reachedMarkSuffix = ".reached"
 
-let endedMarkSuffix = ".ended"
+let answeredMarkSuffix = ".answered"
 
 // markPollMs is how long a side of OrderHold sleeps between looks for the other's mark.
 let markPollMs = 1
 
-// TraceSlot is the trace of the process's compile in the registry: none, held from its start until a writer takes it, or
-// claimed by the compile's own end while it writes it.
+// TraceSlot is the trace of the process's compile in the registry: none, held from its start until a writer takes it,
+// claimed by the compile's own end while it writes it, or taken by the order's exit, which ends the process once it has
+// written it.
 union TraceSlot
 	none
 	held(layout timeline.TraceLayout)
 	claimed
+	taken
 
 	function isLaid() returns bool
 		return match self 'slot'
 			none gives false
 			held(layout) gives layout.isLaid()
 			claimed gives false
+			taken gives false
 		end 'slot'
 	end 'isLaid'
 
@@ -451,6 +509,7 @@ union TraceSlot
 			none gives false
 			held(_) gives false
 			claimed gives true
+			taken gives false
 		end 'slot'
 	end 'isClaimed'
 end 'TraceSlot'
@@ -514,6 +573,34 @@ end 'Settler'
 export function finished(registry Registry.handle)
 	_ = try await registry.finish() otherwise panic("scratch: the registry ended before the process")
 end 'finished'
+
+// runsOn returns only where no order has closed registry (Registry.runsOn).
+export function runsOn(registry Registry.handle)
+	_ = try await registry.runsOn() otherwise panic("scratch: the registry ended before the process")
+end 'runsOn'
+
+// writingBegun is placingBegun for a caller that writes where an order removes: it returns only where no order has closed
+// registry (Registry.writing), and placingEnded ends it.
+export function writingBegun(registry Registry.handle)
+	_ = try await registry.writing() otherwise panic("scratch: the registry ended before the process")
+end 'writingBegun'
+
+// removeEndedScratches removes every entry of the compiler's temporary folder that names a process which has ended, under
+// whatever prefix: what a parent does for the processes of its own that it ended, or that died, which removed nothing. No entry
+// there is to outlive its process. An entry that stays is named on standard error.
+export function removeEndedScratches()
+	// The seed's library has no sweep of every prefix.
+	#if bootstrap(true)
+		return
+	#else
+		let area = try ast.temporaryFolderPath() otherwise return
+		var stuck = StringArray.create(0)
+		sweepEndedEntries(area, problems: stuck, removal: project.removeAtOrder)
+		for problem in stuck 'stuck'
+			printError("{commandline.programName}: {problem}\n")
+		end 'stuck'
+	#endif
+end 'removeEndedScratches'
 
 // placingBegun has the process's exit wait for the files that its caller places from here on (Registry.placing), and placingEnded no more.
 export function placingBegun(registry Registry.handle)

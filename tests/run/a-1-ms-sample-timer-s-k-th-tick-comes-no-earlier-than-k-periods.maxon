@@ -1,0 +1,30 @@
+// unsupported-targets: wasm32-wasi
+// A SampleTimer of 1 ms, waited 1000 times from a green thread pinned to its machine, as a profile at 1 kHz waits: every wait
+// returns, and the k-th no earlier than k periods after the timer was made, so no tick comes before its grid point and none
+// comes twice. A wake's lateness only moves a tick later, so this holds at any load. How close the ticks come to their grid is
+// a manual test's.
+//> 1000 ticks of 1 ms: the k-th no earlier than k periods
+typealias Ticks = int(0 to 1000)
+
+let TickCount = 1000 as Ticks
+
+let PeriodNanos = 1000000
+
+function main() returns ExitCode
+	if not Scheduler.pinToMachine() then panic("no machine to pin the timer's green thread to")
+	let made = Clock.nowNanos()
+	var timer = SampleTimer.create(PeriodNanos)
+	var early = 0 as Ticks
+	for i in 0 upto TickCount 'ticks'
+		timer.wait()
+		if Clock.elapsedNanos(made) < (i + 1) * PeriodNanos then early = try early + 1 otherwise panic("more ticks than were waited for")
+	end 'ticks'
+	timer.close()
+	Scheduler.unpinFromMachine()
+	if early == 0 'none'
+		print("{TickCount} ticks of 1 ms: the k-th no earlier than k periods\n")
+	end 'none' else 'some'
+		print("{TickCount} ticks of 1 ms: {early} earlier than that\n")
+	end 'some'
+	return 0
+end 'main'

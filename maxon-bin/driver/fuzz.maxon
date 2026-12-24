@@ -1308,7 +1308,7 @@ end 'judgeGeneratedProgram'
 function fuzzSupervisor(mutates options FuzzOptions) returns ExitCode throws ast.OutputRefusal
 	let runScratch = try Scratch.make(options.base.scratches, store: options.base.store, kind: fuzzRunKind, suffix: executableExtension(hostTarget()))
 	options.record = FilePath.joinedSpelling(runScratch.directory, name: recordDirName)
-	let compiler = try checkout.compilerOfRun(FilePath.init(runScratch.directory)) otherwise (e) 'uncopied'
+	let compiler = try runScratch.copiedCompiler() otherwise (e) 'uncopied'
 		_ = runScratch.finish()
 		printError("fuzz: could not copy the compiler into the run's scratch directory {runScratch.directory}: {ast.replaceRefusal(e)}\n")
 		return fuzzFailedExitCode
@@ -1422,7 +1422,10 @@ end 'WorkerHeard'
 // counts and the seeds it hands over, every other line printed. again is the seed that this is a second run of. A worker that
 // gives its counts and does not exit fails the run. None where no worker could be run.
 function heardWorker(options FuzzOptions, workers W, first Count, count Count, again Option with OverrunSeed, mutates tally FuzzTally) uses W returns Option with WorkerHeard where W implements ChunkWorkers
-	if not markRecord(options.record) 'unmade'
+	scratch.writingBegun(options.base.scratches)
+	let marked = markRecord(options.record)
+	scratch.placingEnded(options.base.scratches)
+	if not marked 'unmade'
 		printError("fuzz: cannot make a worker's record directory {options.record}\n")
 		return Option.none
 	end 'unmade'
@@ -1432,6 +1435,8 @@ function heardWorker(options FuzzOptions, workers W, first Count, count Count, a
 		end 'refusal'
 		return Option.none
 	end 'unrunnable'
+	// An order ends the worker too: nothing is made of how it ended then.
+	scratch.runsOn(options.base.scratches)
 	let output = withoutCarriageReturns(run.output, loneToo: false)
 	var counted = false
 	var counts = FuzzTally.new()
@@ -1453,6 +1458,8 @@ function heardWorker(options FuzzOptions, workers W, first Count, count Count, a
 			end 'echo'
 		end 'line'
 	end 'bytes'
+	// A worker that died, or was ended, removed nothing of its own.
+	if not counted or run.overran then scratch.removeEndedScratches()
 	// What a compile notes, such as a value that --verify-ir leaves unjudged, fails no seed.
 	if counted and run.said != "" then printError(run.said)
 	if counted and run.overran 'unexited'

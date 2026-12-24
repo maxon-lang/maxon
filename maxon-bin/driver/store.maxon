@@ -526,7 +526,7 @@ end 'LoadStep'
 // messages. A check spawns one and ends it once
 // it holds its state again; it holds the lap of the check's load from the lap's start until the step that loads it, or until
 // the check takes the lap back.
-service StoreWork
+service StoreWork drains
 	var lap as HeldLap
 
 	static function create() returns Self
@@ -609,8 +609,7 @@ type CheckStore implements lsp.Checker
 		let work = spawn StoreWork.create()
 		let answer = self.checkWith(work.handle, files: files, version: version, stop: stop, records: records)
 		// Every way out of checkWith has taken back what the service held of the check, which its end would drop.
-		work.handle.shutdown()
-		work.wait()
+		work.stop()
 		return answer
 	end 'check'
 
@@ -683,7 +682,7 @@ type CheckStore implements lsp.Checker
 	// lap learned of the disk goes back to records.
 	function loaded(mutates self, work StoreWork.handle, stop projectfile.StopRequest.handle, records lsp.DiskRecords.handle) returns HeldLap
 		while true 'steps'
-			if projectfile.isRequested(stop) 'stopped'
+			if stop.isStopRequested() 'stopped'
 				var lap = learnedOf(await (try work.release() otherwise panic("driver: the store's service ended before its check")), records: records)
 				stored = exchange(lap.basis.held, value: HeldCheck.none)
 				return Option.none

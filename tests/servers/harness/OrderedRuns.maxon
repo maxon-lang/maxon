@@ -11,10 +11,12 @@ public let OrderBoundMs = 15000 as WaitDeadlineMs
 
 // CompilerEnding is how a case ends the compiler: by the order, the end of its standard input (ExitOnStdinEofFlag), which is
 // what the death of the parent that holds it gives, or by a signal. The one signal of a Windows process is the interrupt, a Ctrl-Break
-// that its console gives to it and to its program both.
+// that its console gives to it and to its program both. Or the case ends nothing: the compiler, under the order, ends by itself
+// once it has read typed, its input held open.
 public union CompilerEnding
 	inputClosed
 	signalled(signal Signal)
+	byItself(typed StringArray)
 end 'CompilerEnding'
 
 // EndedCompiler is how a compiler ended while its program slept.
@@ -48,6 +50,37 @@ public function expectEndedBySignal(status TerminationStatus, signal Signal, err
 	try Expect.equal(said, expected: "ended by the signal {number}", message: "{what} did not end by {signal}. It wrote to stderr: {errors}")
 end 'expectEndedBySignal'
 
+// expectNothingOutlived holds a compiler that a case ended to its program gone with it, and to no file left in staged's
+// temporary area.
+public function expectNothingOutlived(ended EndedCompiler, staged CommandCase, what String) throws TestFailure
+	try Expect.isFalse(ended.outlived, message: "{what} ended its program before it exited")
+	try staged.expectTemporaryAreaEmpty(what)
+end 'expectNothingOutlived'
+
+// expectOrderTaken holds a compiler that a case ended by the order to the order's exit code, and to expectNothingOutlived.
+public function expectOrderTaken(ended EndedCompiler, staged CommandCase, what String) throws TestFailure
+	try Expect.equal(ended.code, expected: OrderEndedExitCode, message: "{what} exits with the order's code. It wrote to stderr: {ended.errors}")
+	try expectNothingOutlived(ended, staged: staged, what: what)
+end 'expectOrderTaken'
+
+// expectSignalLeavesNothing sends signal to the compiler on arguments while its program sleeps, as endedWhileItsProgramSleeps
+// does, and holds it to ending by that signal and to expectNothingOutlived.
+public function expectSignalLeavesNothing(staged CommandCase, arguments StringArray, signal Signal, consumes meeting Rendezvous, what String) throws TestFailure
+	let ended = endedWhileItsProgramSleeps(staged, arguments: arguments, ending: CompilerEnding.signalled(signal), meeting: meeting, what: what)
+	try expectEndedBySignal(ended.status, signal: signal, errors: ended.errors, what: what)
+	try expectNothingOutlived(ended, staged: staged, what: what)
+end 'expectSignalLeavesNothing'
+
+// sleepingExecuteEnded closes the input of an `execute` of a sleepingProgram, in a case directory of caseDirName, while the
+// program sleeps, and is the case and how the compiler ended.
+public function sleepingExecuteEnded(caseDirName String, what String) returns (CommandCase, EndedCompiler)
+	let meeting = Rendezvous.open()
+	let staged = CommandCase.stagedProgram(caseDirName, program: sleepingProgram(meeting.port()))
+	let arguments = [ExecuteCommandName, "{staged.tree.join(StagedProgramFileName).path}"]
+	let ended = endedWhileItsProgramSleeps(staged, arguments: arguments, ending: CompilerEnding.inputClosed, meeting: meeting, what: what)
+	return (staged, ended)
+end 'sleepingExecuteEnded'
+
 // statusOf is how a process that was waited for ended.
 public function statusOf(mutates process StreamingSubprocess, what String) returns TerminationStatus
 	return match process.pollTermination() 'termination'
@@ -56,6 +89,19 @@ public function statusOf(mutates process StreamingSubprocess, what String) retur
 		reapedElsewhere gives panic("{what} was waited for, and has not ended")
 	end 'termination'
 end 'statusOf'
+
+// expectOwnEnd holds a compiler that nothing ends to exiting by itself with code and to leaving nothing in staged's temporary area. A
+// compiler that does not is ended by the wait's deadline.
+public function expectOwnEnd(mutates compiler StreamingSubprocess, staged CommandCase, code ExitInt, what String) throws TestFailure
+	let ended = try compiler.wait(WaitDeadline.within(OrderBoundMs)) otherwise (e) 'unended'
+		compiler.release()
+		panic("{what} did not exit within {OrderBoundMs} ms: {e.displayReason()}")
+	end 'unended'
+	let errors = serverErrors(compiler)
+	compiler.release()
+	try Expect.equal(ended, expected: code, message: "{what} ends with its program's code. It wrote to stderr: {errors}")
+	try staged.expectTemporaryAreaEmpty(what)
+end 'expectOwnEnd'
 
 // sleepingStatements tell the program's identity at the rendezvous on port and sleep. The program holds cameToSource().
 public function sleepingStatements(port NetworkPort) returns StringArray
@@ -81,6 +127,30 @@ public function watchingProgram(port NetworkPort, signal Signal, exitCode ExitCo
 	return "{sourceText([functionSource("main", statements: statements), "", cameToSource()])}\n"
 end 'watchingProgram'
 
+// DebuggedStopLine is the line of debuggedProgram that a session breaks at to stop it.
+public let DebuggedStopLine = 2
+
+// DebuggedStopFunction is the function of debuggedProgram that a session breaks in to stop it.
+public let DebuggedStopFunction = "stopHere"
+
+// debuggedProgram is a program for a debugger: it tells its identity at the rendezvous on port, works on for longer than a
+// slice of a motion's wait, calls the function a session stops it in and sleeps.
+public function debuggedProgram(port NetworkPort) returns String
+	var statements = OwnIdentityStatements.clone()
+	statements.append(["if not cameTo(\"{port}\", said: ownIdentity, held: false) then panic(\"nobody came for the process id\")", "sleep(100)", "{DebuggedStopFunction}()", "sleep(600000)", "return 0"])
+	let stop = "function {DebuggedStopFunction}()\n\tprint(\"stopped\\n\")\nend '{DebuggedStopFunction}'"
+	return "{sourceText([stop, "", functionSource("main", statements: statements), "", cameToSource()])}\n"
+end 'debuggedProgram'
+
+// stagedDebuggee is a case in a directory of caseDirName whose debuggedProgram is built, with the listener its program tells
+// its identity and the program's executable.
+public function stagedDebuggee(caseDirName String, what String) returns (Rendezvous, CommandCase, FilePath)
+	let meeting = Rendezvous.open()
+	let staged = CommandCase.stagedProgram(caseDirName, program: debuggedProgram(meeting.port()))
+	let executable = buildStagedSource(staged.tree.join(StagedProgramFileName), staged: staged.root, what: what)
+	return (meeting, staged, executable)
+end 'stagedDebuggee'
+
 // WorksOnMs is how long a watching program goes on after its signal: long enough that a compiler that ended at its own would be gone.
 let WorksOnMs = 300 as Milliseconds
 
@@ -90,10 +160,16 @@ public function endedWhileItsProgramSleeps(staged CommandCase, arguments StringA
 	var words = StringArray.create(0)
 	match ending 'flag'
 		inputClosed then words.push(ExitOnStdinEofFlag)
+		byItself(_) then words.push(ExitOnStdinEofFlag)
 		signalled(_) then break
 	end 'flag'
 	words.append(arguments.clone())
 	var compiler = spawnedToEnd(words, staged: staged, what: what)
+	match ending 'typing'
+		byItself(typed) then typeLines(compiler, lines: typed, what: what)
+		inputClosed then break
+		signalled(_) then break
+	end 'typing'
 	var met = meeting
 	let identity = toldIdentity(compiler, meeting: met, what: what)
 	met.close()
@@ -106,11 +182,14 @@ public function endedWhileItsProgramSleeps(staged CommandCase, arguments StringA
 	match ending 'end'
 		inputClosed then compiler.closeStdin()
 		signalled(signal) then sendCompilerSignal(compiler, signal: signal, what: what)
+		byItself(_) then break
 	end 'end'
 	let code = try compiler.wait(WaitDeadline.within(OrderBoundMs)) otherwise (e) 'unended'
 		// On macOS the program leads a group of its own, which no end of this test's tree reaches.
 		_ = endedIfAlive(program, identity: identity, what: what)
 		program.close()
+		_ = compiler.endTree()
+		compiler.release()
 		panic("{what} did not exit within {OrderBoundMs} ms of its end: {e.displayReason()}")
 	end 'unended'
 	let status = statusOf(compiler, what: what)
@@ -122,6 +201,12 @@ public function endedWhileItsProgramSleeps(staged CommandCase, arguments StringA
 	compiler.release()
 	return EndedCompiler.make(code, status: status, heldWhileRunning: held, outlived: outlived, errors: errors)
 end 'endedWhileItsProgramSleeps'
+
+function typeLines(mutates compiler StreamingSubprocess, lines StringArray, what String)
+	for line in lines 'typed'
+		try compiler.writeStdinLine(line) otherwise panic("{what} refused the line '{line}'")
+	end 'typed'
+end 'typeLines'
 
 function sendCompilerSignal(mutates compiler StreamingSubprocess, signal Signal, what String)
 	#if os(Windows)
