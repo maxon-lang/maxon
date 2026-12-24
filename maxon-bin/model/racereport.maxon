@@ -1,0 +1,286 @@
+// What the race oracle tells of a race (races.maxon): the word, by the record of the runtime, the symbol or the stack that holds it,
+// and each of the two accesses, by its function and its place in the source.
+
+// RaceMode is what a run does with a race: it ends at the first, it goes on and lists each (ModelOutcome.races), or it looks for none.
+export enum RaceMode
+	ends
+	lists
+	unwatched
+end 'RaceMode'
+
+// RaceReport is a race as a report names it: the word, the two accesses, the earlier first, and how many times the run met it. Two
+// races of one word's name and one pair of accesses are one race of the program (key), whichever address and threads they were of.
+export type RaceReport
+	export var word as String
+	export var first as String
+	export var second as String
+	export var times as Count
+	var address as Count
+	var firstThread as Count
+	var secondThread as Count
+
+	static function of(race RawRace, consumes word String, consumes first String, consumes second String) returns RaceReport
+		return RaceReport{word: word, first: first, second: second, times: race.times, address: race.address, firstThread: race.firstThread, secondThread: race.secondThread}
+	end 'of'
+
+	export function key() returns String
+		if second < first then return "{word}\n{second}\n{first}"
+		return "{word}\n{first}\n{second}"
+	end 'key'
+
+	function text() returns String
+		return "nothing orders two accesses of {word}, at {address:x}: {first}, by thread {firstThread}, and then {second}, by thread {secondThread}"
+	end 'text'
+end 'RaceReport'
+
+export typealias RaceReports = Array with RaceReport
+
+// raceMet names the word of each race found since the last call, while the process's memory is as the race left it, and ends the run
+// for the first where the run does not go on. A race stands before whatever else the step that met it ended the run for.
+function raceMet(mutates m Machine, p ast.Project, lowered opt.LoweredLists)
+	while m.memory.races.untold() 'races'
+		let at = m.memory.races.told
+		let word = m.wordName(table.itemAt(m.memory.races.found, at: at).address)
+		m.raceWords.push(word)
+		m.memory.races.told = table.successor(at)
+	end 'races'
+	if m.memory.races.listing then return
+	let what = raceReportAt(m, p: p, lowered: lowered, at: 0).text()
+	m.ending = Ending.none
+	m.found(interp.Oracle.rawRace, what: what)
+end 'raceMet'
+
+function raceReports(m Machine, p ast.Project, lowered opt.LoweredLists) returns RaceReports
+	var reports = RaceReports.create(0)
+	for at in 0 upto m.raceWords.count() 'races'
+		reports.push(raceReportAt(m, p: p, lowered: lowered, at: at))
+	end 'races'
+	return reports
+end 'raceReports'
+
+function raceReportAt(m Machine, p ast.Project, lowered opt.LoweredLists, at Count) returns RaceReport
+	let race = table.itemAt(m.memory.races.found, at: at)
+	let word = table.itemAt(m.raceWords, at: at).clone()
+	let first = accessText(m, p: p, lowered: lowered, site: race.first)
+	let second = accessText(m, p: p, lowered: lowered, site: race.second)
+	return RaceReport.of(race, word: word, first: first, second: second)
+end 'raceReportAt'
+
+// accessText is an access as a report names it: "a plain write of 8 bytes in rt.runqPut (sched.maxon:1500:3)".
+function accessText(m Machine, p ast.Project, lowered opt.LoweredLists, site Count) returns String
+	let did = "write" if siteWrites(site) else "read"
+	return "{siteClass(site).described()} {did} of {widthText(site)} in {sitePlace(m, p: p, lowered: lowered, site: site)}{doorText(siteDoor(site))}"
+end 'accessText'
+
+function widthText(site Count) returns String
+	let code = siteWidth(site)
+	if code == bulkWidth then return "a run of bytes"
+	let bytes = try (1 as Count) shl code otherwise panic("model: a width past a word")
+	return "1 byte" if bytes == 1 else "{bytes} bytes"
+end 'widthText'
+
+function doorText(door Count) returns String
+	if door == ownDoor then return ""
+	if door == signalDoor then return ", by the delivery of a signal"
+	return ", by the call {callName(ir.wrapSub(door, b: firstCallDoor))}"
+end 'doorText'
+
+// sitePlace is the function that holds the code of a site, with its place in the source where it is code of the IR that has one. Code
+// that inlining copied has the callee's place first, and then that of each call that it was copied for.
+function sitePlace(m Machine, p ast.Project, lowered opt.LoweredLists, site Count) returns String
+	return match m.program.part(sitePart(site)).kind 'kind'
+		irCode(code, _) gives irPlace(m, p: p, lowered: lowered, code: code, step: siteStep(site))
+		routineCode(routine) gives m.program.routineAt(routine).symbol.clone()
+		intrinsicCode(symbol) gives symbol.clone()
+		unloweredCode(symbol) gives symbol.clone()
+		dataBytes gives panic("model: an access made by the image's data")
+	end 'kind'
+end 'sitePlace'
+
+function irPlace(m Machine, p ast.Project, lowered opt.LoweredLists, code Count, step Count) returns String
+	let f = functionAlong(lowered, path: m.program.pathOf(code))
+	let symbol = m.program.symbolOf(code)
+	let sites = ir.sitesOf(f)
+	var span = spanOfStep(f, step: step)
+	var text = ""
+	while span != ir.noSpan 'copies'
+		let at = ir.spanSite(f.origins, s: span)
+		if at == ir.ownBody then break 'copies'
+		let site = table.itemAt(sites, at: table.predecessor(at))
+		text = "{text}{ir.namedPlace(p, f: f, name: ast.funcLinkName(p, fid: site.callee), span: span)}, inlined in "
+		span = site.call
+	end 'copies'
+	return "{text}{ir.namedPlace(p, f: f, name: symbol, span: span)}"
+end 'irPlace'
+
+// The steps of a function of the IR in a site: the instructions by their places, and the terminators by their blocks, two of which may
+// end at one place.
+function instrStep(at Count) returns Count
+	return ir.wrapMul(at, b: 2)
+end 'instrStep'
+
+function termStep(block Count) returns Count
+	return table.successor(instrStep(block))
+end 'termStep'
+
+// spanOfStep is the span of the instruction, or of the terminator, that a step of f is: that of the nearest instruction before it in the
+// block where no statement made it, whose statement it belongs to (ir.noSpan).
+function spanOfStep(f ir.IrFunction, step Count) returns ir.Word
+	let at = step / 2
+	if step == termStep(at) 'term'
+		let span = ir.termSpanAt(f, b: at)
+		return span if span != ir.noSpan else spanBefore(f, block: at, stop: f.blockAt(at).endAt)
+	end 'term'
+	for b in 0 upto f.blocks.count() 'blocks'
+		if at >= f.blockAt(b).first and at < f.blockAt(b).endAt then return spanBefore(f, block: b, stop: table.successor(at))
+	end 'blocks'
+	return ir.noSpan
+end 'spanOfStep'
+
+// spanBefore is the last span of the instructions of a block of f before stop.
+function spanBefore(f ir.IrFunction, block Count, stop Count) returns ir.Word
+	var at = stop
+	while at > f.blockAt(block).first 'before'
+		at = at - 1
+		let span = ir.spanAt(f, k: at)
+		if span != ir.noSpan then return span
+	end 'before'
+	return ir.noSpan
+end 'spanBefore'
+
+// RuntimeRecord is a record of the runtime whose words the ABI table names.
+enum RuntimeRecord
+	scheduler
+	processor
+	context
+	green
+	heap
+	centralStack
+	arena
+
+	function described() returns String
+		return match self 'record'
+			scheduler gives "the scheduler"
+			processor gives "a processor"
+			context gives "a thread's context"
+			green gives "a green thread"
+			heap gives "a heap's record"
+			centralStack gives "a stack of the central record"
+			arena gives "an arena of the page heap"
+		end 'record'
+	end 'described'
+
+	function rowAt(word Count) returns Option with String
+		return match self 'record'
+			scheduler gives schedWordName(word)
+			processor gives procWordName(word)
+			context gives contextWordName(word)
+			green gives greenWordName(word)
+			heap gives heapWordName(word)
+			centralStack gives centralWordName(word)
+			arena gives arenaWordName(word)
+		end 'record'
+	end 'rowAt'
+
+	// wordText is the word at past bytes by the row that starts at it, or by the nearest below it, whose words the table gives one name.
+	function wordText(past Count) returns String
+		var word = past / bytesPerWord
+		let named = self.rowAt(word)
+		if named.isSome() then return "{named.unwrap()} of {self.described()}"
+		while word > 0 'below'
+			word = word - 1
+			let below = self.rowAt(word)
+			if below.isSome() then return "a word past {below.unwrap()} of {self.described()}"
+		end 'below'
+		return "a word of {self.described()}"
+	end 'wordText'
+end 'RuntimeRecord'
+
+extension Machine
+	// wordName is what a report calls the word at an address: the word of a record of the runtime by the ABI table's name for it, a
+	// symbol of the image, a stack, or the page heap. It names the kind of the thing and never which one it is, so that
+	// one race of the runtime has one name in every run.
+	function wordName(mutates self, address Count) returns String
+		let main = self.resolve(ir.rtSymbol(ir.Rt.rtMainContext))
+		let own = self.contextWord(main, address: address)
+		if own.isSome() then return own.unwrap()
+		let sched = self.addressIn(main, offset: contextSchedulerOffset)
+		if sched.isSome() 'scheduled'
+			let named = self.schedulerWord(sched.unwrap(), address: address)
+			if named.isSome() then return named.unwrap()
+		end 'scheduled'
+		match consumes linked.symbolAt(address) 'symbol'
+			some(at) then return at.symbol.clone() if at.past == 0 else "{at.symbol} + {at.past}"
+			none then break
+		end 'symbol'
+		let given = self.pagesWord(self.countIn(self.countIn(main, offset: contextHeapOffset), offset: heapPagesOffset), address: address)
+		return given.unwrap() if given.isSome() else "memory that the page heap does not hold"
+	end 'wordName'
+
+	// schedulerWord is wordName of a word that the scheduler at an address leads to, none for one it does not.
+	function schedulerWord(mutates self, sched Count, address Count) returns Option with String
+		let processors = self.countIn(sched, offset: schedProcsOffset)
+		let processorsAt = ir.wrapAdd(sched, b: schedProcessorsOffset)
+		if holds(sched, bytes: wordsPast(schedProcessorsOffset, words: processors), address: address) then return Option.some(RuntimeRecord.scheduler.wordText(ir.wrapSub(address, b: sched)))
+		for id in 0 upto processors 'processors'
+			let processor = self.countIn(processorsAt, offset: ir.wrapMul(id, b: bytesPerWord))
+			if processor != 0 and holds(processor, bytes: procBytes, address: address) then return Option.some(RuntimeRecord.processor.wordText(ir.wrapSub(address, b: processor)))
+		end 'processors'
+		var context = self.countIn(sched, offset: schedAllThreadsOffset)
+		while context != 0 'contexts'
+			let own = self.contextWord(context, address: address)
+			if own.isSome() then return own
+			context = self.countIn(context, offset: contextAllNextOffset)
+		end 'contexts'
+		var green = self.countIn(sched, offset: schedAllGreensOffset)
+		while green != 0 'greens'
+			if holds(green, bytes: greenBytes, address: address) then return Option.some(RuntimeRecord.green.wordText(ir.wrapSub(address, b: green)))
+			let record = ir.wrapAdd(green, b: greenSwitchOffset)
+			if address >= self.countIn(record, offset: switchStackLowOffset) and address < self.countIn(record, offset: switchStackBaseOffset) then return Option.some("a green thread's stack")
+			green = self.countIn(green, offset: greenAllNextOffset)
+		end 'greens'
+		return Option.none
+	end 'schedulerWord'
+
+	// contextWord is wordName of a word that the context of a thread leads to: its own, its stacks' and its heap's record.
+	function contextWord(mutates self, context Count, address Count) returns Option with String
+		if holds(context, bytes: contextBytes, address: address) then return Option.some(RuntimeRecord.context.wordText(ir.wrapSub(address, b: context)))
+		let heap = self.countIn(context, offset: contextHeapOffset)
+		if heap != 0 and holds(heap, bytes: heapRecordBytes, address: address) then return Option.some(RuntimeRecord.heap.wordText(ir.wrapSub(address, b: heap)))
+		let guard = self.countIn(context, offset: contextStackGuardOffset)
+		let root = self.countIn(context, offset: contextStackRootOffset)
+		if address >= guard and address < root then return Option.some("a thread's stack")
+		let signalStack = self.countIn(context, offset: contextSignalStackOffset)
+		if signalStack != 0 and holds(signalStack, bytes: backend.faultStackGuarantee as Count, address: address) then return Option.some("a thread's signal stack")
+		return Option.none
+	end 'contextWord'
+
+	// pagesWord is wordName of a word of the page heap whose first arena is pages.
+	function pagesWord(mutates self, pages Count, address Count) returns Option with String
+		let central = self.countIn(pages, offset: pagesCentralOffset)
+		if central != 0 and holds(central, bytes: pageBytes, address: address) 'central'
+			let past = ir.wrapSub(address, b: central)
+			if past < centralStacksOffset then return Option.some(RuntimeRecord.heap.wordText(past))
+			return Option.some(RuntimeRecord.centralStack.wordText(ir.wrapSub(past, b: centralStacksOffset) mod centralStackBytes))
+		end 'central'
+		var arena = pages
+		while arena != 0 'arenas'
+			if holds(arena, bytes: arenaBitmapsOffset, address: address) then return Option.some(RuntimeRecord.arena.wordText(ir.wrapSub(address, b: arena)))
+			if holds(arena, bytes: ir.wrapMul(self.countIn(arena, offset: arenaPagesOffset), b: pageBytes), address: address) then return Option.some("the memory of the page heap")
+			arena = self.countIn(arena, offset: arenaNextOffset)
+		end 'arenas'
+		return Option.none
+	end 'pagesWord'
+
+	// countIn is the word at a record's offset, 0 where memory holds none.
+	function countIn(mutates self, record Count, offset Count) returns Count
+		return match consumes self.addressIn(record, offset: offset) 'word'
+			some(word) gives word
+			none gives 0
+		end 'word'
+	end 'countIn'
+end 'Machine'
+
+function holds(start Count, bytes Count, address Count) returns bool
+	return address >= start and address - start < bytes
+end 'holds'

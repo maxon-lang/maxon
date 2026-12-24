@@ -116,6 +116,7 @@ extension Kernel
 			let at = reading if absolute else clock.after(value)
 			files.armTimer(index, at: at, period: period)
 		end 'on'
+		memory.races.sets(Point.of(PointKind.timer, id: index as Count))
 		return SyscallOutcome.returned(0)
 	end 'settimeArmed'
 
@@ -161,20 +162,22 @@ extension Kernel
 		if operation != linuxEpollCtlAdd and operation != linuxEpollCtlMod then return gapOf(GapKind.unmodelled, what: "epoll_ctl of the operation {operation}")
 		return match consumes registrationAt(memory, address: argumentAt(args, at: 3)) 'event'
 			refused(outcome) gives outcome
-			asked(events, data) gives self.registered(queue, fd: fd, found: found, adding: operation == linuxEpollCtlAdd, events: events, data: data)
+			asked(events, data) gives self.registered(memory, queue: queue, fd: fd, found: found, adding: operation == linuxEpollCtlAdd, events: events, data: data)
 		end 'event'
 	end 'epollCtlOperation'
 
 	// registered adds an fd to what a queue watches, or replaces what it is watched for, and makes it ready where it is.
-	function registered(mutates self, queue ElementIndex, fd Count, found Option with Count, adding bool, events Count, data Count) returns SyscallOutcome
+	function registered(mutates self, mutates memory Memory, queue ElementIndex, fd Count, found Option with Count, adding bool, events Count, data Count) returns SyscallOutcome
 		let isReady = (files.pollOf(fd) and events and reportableEvents()) != 0
 		if adding 'add'
 			if found.isSome() then return failure(linuxEexist)
 			files.watch(queue, fd: fd, events: events, data: data, isReady: isReady)
+			memory.races.sets(Point.watched(queue, fd: fd))
 			return SyscallOutcome.returned(0)
 		end 'add'
 		if not found.isSome() then return failure(linuxEnoent)
 		files.rewatch(queue, at: found.clone().unwrap(), events: events, data: data, isReady: isReady)
+		memory.races.sets(Point.watched(queue, fd: fd))
 		return SyscallOutcome.returned(0)
 	end 'registered'
 
@@ -203,11 +206,30 @@ extension Kernel
 		let most = argumentAt(args, at: 2) and intArgumentMask
 		if most == 0 or (most and intSignBit) != 0 then return failure(linuxEinval)
 		let reports = files.harvest(queue, most: most)
-		if reports.count() > 0 then return reportedAt(memory, reports: reports, address: argumentAt(args, at: 1))
+		if reports.count() > 0 'reports'
+			for report in reports 'handed'
+				self.handsOver(memory, queue: queue, fd: report.fd)
+			end 'handed'
+			return reportedAt(memory, reports: reports, address: argumentAt(args, at: 1))
+		end 'reports'
 		let timeout = argumentAt(args, at: 3) and intArgumentMask
 		if timeout == 0 then return SyscallOutcome.returned(0)
 		var deadline = Deadline.none
 		if (timeout and intSignBit) == 0 then deadline = Option.some(clock.after(timeout * nanosPerMilli))
 		return SyscallOutcome.blocked(Wait.make(WaitOn.epoll(fd), deadline: deadline, restart: RestartRule.never))
 	end 'epollWaitQueue'
+
+	// handsOver is what the report of an fd by an event queue orders for the thread that gets it: the epoll_ctl that asked for it, and
+	// what made the fd ready.
+	function handsOver(mutates memory Memory, queue ElementIndex, fd Count)
+		memory.races.takes(Point.watched(queue, fd: fd))
+		match files.descriptorAt(fd).unwrap().file 'file'
+			eventCounter(index) then memory.races.takes(Point.of(PointKind.counter, id: index as Count))
+			timer(index) then memory.races.takes(Point.of(PointKind.timer, id: index as Count))
+			standardInput or
+			standardOutput or
+			standardError or
+			eventQueue then panic("model: an event queue reported a file that it does not watch")
+		end 'file'
+	end 'handsOver'
 end 'Kernel'

@@ -75,8 +75,14 @@ let ifaceBoxBytes = 24 as Count
 // contextSchedulerOffset is where a thread's context holds the address of the scheduler's record, 0 on the main thread until the first behaviour or green thread is made.
 let contextSchedulerOffset = 0 as Count
 
+// contextAllNextOffset is where a thread's context holds the next of every thread that runs green threads (Go's allm), a list that only grows.
+let contextAllNextOffset = 8 as Count
+
 // contextStackRootOffset is where a thread's context holds the bound every frame record of the thread's own stack lies wholly below, above which a walk of its frames reads nothing (contextStackGuardOffset is the one below): on Windows and for a macOS worker the frame record of the thread's start, whose return is into the system and which the walk does not keep, on Linux and for the macOS main thread the top of the stack the entry moved the main thread to, and for a Linux worker the top word of its stack, which holds its context. The entry writes the main thread's, and a worker's start, or on Linux the runtime's startThread, the worker's, and 0 is a stack whose bound nothing wrote.
 let contextStackRootOffset = 16 as Count
+
+// contextHeapOffset is where a thread's context holds the address of its heap's record, 0 until the thread's first alloc makes it.
+let contextHeapOffset = 24 as Count
 
 // contextGreenOffset is where a thread's context holds the green thread it runs (Go's m.curg), 0 while it runs its scheduler. Go's is plain; here it is stored with release, ordered with the acquire load of it by who asks the thread's green thread to stop (askHolder): what execute wrote of the green thread before, its ask word among it, comes before that ask, which it would else overwrite.
 let contextGreenOffset = 48 as Count
@@ -120,6 +126,9 @@ let contextSignalStackOffset = 232 as Count
 // contextDyingOffset is where a thread's context holds how many faults the fatal door of the fault handler has counted on the thread, Go's m.dying: the first goes through the door, and a later one is inside it and ends the process at once.
 let contextDyingOffset = 240 as Count
 
+// contextBytes is the size of a thread's context.
+let contextBytes = 256 as Count
+
 // interruptPendingOffset is where the hub holds the word of signal 0, the first of interruptSignalLimit, each the one of its number.
 let interruptPendingOffset = 0 as Count
 
@@ -144,6 +153,12 @@ let switchStackLowOffset = 72 as Count
 // switchKeptGprs is how many general registers a switch record holds: those the internal convention keeps and the frame pointer.
 let switchKeptGprs = 6 as Count
 
+// schedProcsOffset is where the scheduler's record holds how many processors there are (Go's gomaxprocs): the processors the process may use, or what MAXON_MAX_PROCS asks.
+let schedProcsOffset = 0 as Count
+
+// schedAllThreadsOffset is where the scheduler's record holds the newest thread that runs green threads (Go's allm), linked through contextAllNextOffset.
+let schedAllThreadsOffset = 104 as Count
+
 // schedMonitorOffset is where the scheduler's record holds the monitor's context (Go's sysmon).
 let schedMonitorOffset = 224 as Count
 
@@ -153,8 +168,14 @@ let schedInterruptsOffset = 736 as Count
 // schedTestHoldsOffset is where the scheduler's record holds the first of the words of bits (testHoldWords of them, the bitset row) that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise, to be told of the states it waits for (testWatch), to keep every green thread unpreempted (testHoldNoPreempt), or to have it take a path that its host cannot be made to, and the marks the held parties set: each a bit row of this set, whose value carries the word it is in, 0 in every other program. Only sched.maxon's doors read and write the words (testHeld, holdAt, holdUntil, testHoldsChange), under schedHoldLockOffset for a change.
 let schedTestHoldsOffset = 384 as Count
 
+// schedAllGreensOffset is where the scheduler's record holds the green thread's record carved last, the head of the list of every record ever carved (greenAllNextOffset), which carve pushes under the lock; a debugger walks it while every thread of the program is stopped.
+let schedAllGreensOffset = 808 as Count
+
 // schedDumpCodeOffset is where the scheduler's record holds the address of the runtime's code that rt.dumpHandler, SIGQUIT's action on Linux and macOS, calls with the signal's context (dumpSignalled), written by initDump before it makes the handler the action, and read by the handler through rt.mainContext.
 let schedDumpCodeOffset = 992 as Count
+
+// schedProcessorsOffset is where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
+let schedProcessorsOffset = 1216 as Count
 
 // owedSkippedNoScheduler is schedOwed's answer where the program has made no scheduler.
 let owedSkippedNoScheduler = 1 as Count
@@ -225,17 +246,29 @@ let owedLostSpinner = 22 as Count
 // owedPassedOver is the bit of schedOwed's answer, past the skips, that says something waits on a busy processor or for one to come free, which is the monitor's retake's to find.
 let owedPassedOver = 256 as Count
 
+// procBytes is the size of a processor.
+let procBytes = 2560 as Count
+
 // greenStackOffset is where a green thread holds its pooled stack, 0 until it first runs and after it finishes.
 let greenStackOffset = 16 as Count
 
 // greenPreemptOffset is where a green thread holds 1 while the monitor asks that it be stopped (Go's g.preempt). Go's is plain; here every store is a release and every load from another thread an acquire, since the monitor's ask (askHolder) holds no lock. An ask that lands late is taken by whoever runs the record, or is made again (askAgain).
 let greenPreemptOffset = 72 as Count
 
+// greenSwitchOffset is where a green thread holds the switch record of its stack while it does not run.
+let greenSwitchOffset = 144 as Count
+
+// greenAllNextOffset is where a green thread's record holds the record carved before it on the list of every record (schedAllGreensOffset), 0 for the first: written once, as carve makes the record, and never unlinked, as Go's allgs.
+let greenAllNextOffset = 584 as Count
+
 // greenReturnSlotOffset is where a green thread holds the address of the word of its stack that holds the changed return, returnSlotLink where a register does, and noReturnSlot while no return is changed.
 let greenReturnSlotOffset = 792 as Count
 
 // greenReturnToOffset is where a green thread holds the address that the changed return had, which rt.returnPreempt goes on at. It stays as it is once the change has been taken, until the next one, so a green thread stopped anywhere in rt.returnPreempt goes on at it.
 let greenReturnToOffset = 800 as Count
+
+// greenBytes is the size of a green thread's record.
+let greenBytes = 808 as Count
 
 // noReturnSlot is what greenReturnSlotOffset holds while no return of the green thread is changed, as carve makes the record.
 let noReturnSlot = 0 as Count
@@ -245,6 +278,30 @@ let pooledStackLowOffset = 0 as Count
 
 // pooledStackHighOffset is where a pooled stack holds the address past its top, which is its record's.
 let pooledStackHighOffset = 8 as Count
+
+// heapPagesOffset is where a heap's record holds the process's page heap, its first arena, which every heap's record names.
+let heapPagesOffset = 2176 as Count
+
+// heapRecordBytes is the size of a heap's record in a build not given --sanitize, and the end of its kept large blocks: the sanitizer's words follow it, so that no other build's record or code changes with them.
+let heapRecordBytes = 2448 as Count
+
+// centralStacksOffset is where the central record holds its stacks, the first class's first, each centralStackBytes: past heapSanitizedRecordBytes, in what else its page holds.
+let centralStacksOffset = 2504 as Count
+
+// centralStackBytes is the size of a stack's record in the central record.
+let centralStackBytes = 40 as Count
+
+// arenaNextOffset is where an arena's header holds the next arena of the page heap, 0 after the last.
+let arenaNextOffset = 0 as Count
+
+// arenaPagesOffset is where an arena's header holds how many pages it spans, its header's among them, a multiple of 64.
+let arenaPagesOffset = 8 as Count
+
+// pagesCentralOffset is where the page heap's first arena holds the central record of the threads' heaps (runtime/heap.maxon): a heap's record that no thread owns, with stacks of its own (centralStacksOffset) that hold the freed slots that the heaps gave up, past their bound, at a thread's stop or at a scavenge, which any heap takes before it carves.
+let pagesCentralOffset = 104 as Count
+
+// arenaBitmapsOffset is where an arena's header ends and its bitmaps start, each the size of a bit per page: the pages given out, those written since the system zeroed them, those the system holds no memory for, those freed since the last release pass, and, a bit per group of releasePages pages, the groups a release may give back (no page given out, some committed). After them come 16 bits per page, the bytes of it that free slots of the central record and abandoned ends of chunks cover.
+let arenaBitmapsOffset = 240 as Count
 
 // stackReserveBytes is the stack each thread reserves, the main thread's in the executable's header and a worker's when the runtime starts it, so a behaviour has the same stack on every thread. The compiler's passes recurse once per level of an expression, and a left-leaning chain of operators is as deep as it is long: a sum of 4,000 names takes about 22 MB. A reserve is only address space, committed a page at a time as the stack grows, so it costs a program nothing that it does not use.
 let stackReserveBytes = 268435456 as Count
@@ -1126,6 +1183,376 @@ function linuxSyscallName(number Count) returns Option with String
 		default gives Option.none
 	end 'number'
 end 'linuxSyscallName'
+
+// schedWordName is what the ABI table names the word at a place in a record of the sched rows, none where no row starts at the word.
+function schedWordName(word Count) returns Option with String
+	return match word 'word'
+		0 gives Option.some("schedProcsOffset")
+		1 gives Option.some("schedMadeProcsOffset")
+		2 gives Option.some("schedLockOffset")
+		3 gives Option.some("schedDumpOffset")
+		4 gives Option.some("schedExitSetOffset")
+		5 gives Option.some("schedExitCodeOffset")
+		6 gives Option.some("schedRunqHeadOffset")
+		7 gives Option.some("schedRunqTailOffset")
+		8 gives Option.some("schedRunqSizeOffset")
+		9 gives Option.some("schedIdleProcsOffset")
+		10 gives Option.some("schedIdleProcCountOffset")
+		11 gives Option.some("schedIdleThreadsOffset")
+		12 gives Option.some("schedSpinningOffset")
+		13 gives Option.some("schedAllThreadsOffset")
+		14 gives Option.some("schedFreeGreensOffset")
+		15 gives Option.some("schedFreeStacksOffset")
+		16 gives Option.some("schedCountsSlowedOffset")
+		17 gives Option.some("schedSlowedSendsOffset")
+		18 gives Option.some("schedPreemptCountsOffset")
+		20 gives Option.some("schedEventQueueOffset")
+		21 gives Option.some("schedEventBreakOffset")
+		22 gives Option.some("schedLastTakeOffset")
+		23 gives Option.some("schedTakeUntilOffset")
+		24 gives Option.some("schedEventWakeSigOffset")
+		25 gives Option.some("schedEventWaitersOffset")
+		26 gives Option.some("schedExitClaimOffset")
+		27 gives Option.some("schedMainThreadOffset")
+		28 gives Option.some("schedMonitorOffset")
+		29 gives Option.some("schedRegistersOffset")
+		30 gives Option.some("schedCarveNextOffset")
+		31 gives Option.some("schedCarveEndOffset")
+		32 gives Option.some("schedCarveBytesOffset")
+		33 gives Option.some("schedFreeStackCountOffset")
+		34 gives Option.some("schedPinnedOffset")
+		35 gives Option.some("schedPreemptAsksOffset")
+		37 gives Option.some("schedPreemptStopsOffset")
+		38 gives Option.some("schedMonitorTimerOffset")
+		39 gives Option.some("schedEntryFreeOffset")
+		40 gives Option.some("schedPipeSerialOffset")
+		41 gives Option.some("schedHandlesOffset")
+		42 gives Option.some("schedProcessEntryFreeOffset")
+		43 gives Option.some("schedMachinesOffset")
+		44 gives Option.some("schedPreemptOffOffset")
+		45 gives Option.some("schedWriterCountOffset")
+		46 gives Option.some("schedWritersOffset")
+		47 gives Option.some("schedWriterCapacityOffset")
+		62 gives Option.some("schedWatchersOffset")
+		63 gives Option.some("schedFileLimitOffset")
+		64 gives Option.some("schedLiveTreesOffset")
+		65 gives Option.some("schedFileLimitRaisedOffset")
+		66 gives Option.some("schedWinsockOffset")
+		67 gives Option.some("schedTrustOffset")
+		68 gives Option.some("schedWaitTimerOffset")
+		69 gives Option.some("schedWaitPacketOffset")
+		70 gives Option.some("schedWaitAssociateOffset")
+		71 gives Option.some("schedWaitCancelOffset")
+		72 gives Option.some("schedRetakesOffset")
+		73 gives Option.some("schedTimerStartsOffset")
+		74 gives Option.some("schedGlobalPushesOffset")
+		75 gives Option.some("schedRecordsCarvedOffset")
+		76 gives Option.some("schedRecycledOffset")
+		77 gives Option.some("schedParkWakesOffset")
+		81 gives Option.some("schedServiceTableOffset")
+		78 gives Option.some("schedDescendantsOffset")
+		79 gives Option.some("schedSystemRootsOffset")
+		80 gives Option.some("schedServiceDirectoryOffset")
+		82 gives Option.some("schedLogTableOffset")
+		83 gives Option.some("schedLoggedStreamsOffset")
+		84 gives Option.some("schedQuiesceWaiterOffset")
+		85 gives Option.some("schedQuiesceAnswerOffset")
+		86 gives Option.some("schedDebugStreamOffset")
+		87 gives Option.some("schedQuerySystemOffset")
+		88 gives Option.some("schedProcessListBytesOffset")
+		89 gives Option.some("schedProcessKernelBytesOffset")
+		90 gives Option.some("schedIdleThreadCountOffset")
+		91 gives Option.some("schedLockedThreadCountOffset")
+		92 gives Option.some("schedInterruptsOffset")
+		93 gives Option.some("schedEntryPagesOffset")
+		94 gives Option.some("schedDumpEventOffset")
+		95 gives Option.some("schedMainGreenOffset")
+		96 gives Option.some("schedWaitCreateOffset")
+		48 gives Option.some("schedTestHoldsOffset")
+		98 gives Option.some("schedDescendantWalkOffset")
+		99 gives Option.some("schedDescendantExaminedOffset")
+		102 gives Option.some("schedAnchorPipeOffset")
+		103 gives Option.some("schedTreesOffset")
+		100 gives Option.some("schedHoldsOffset")
+		101 gives Option.some("schedAllGreensOffset")
+		104 gives Option.some("schedNextGreenIdOffset")
+		56 gives Option.some("schedStackGuardBytesOffset")
+		132 gives Option.some("schedExitingOffset")
+		133 gives Option.some("schedHoldSleepersOffset")
+		114 gives Option.some("schedHoldLockOffset")
+		115 gives Option.some("schedClockOffset")
+		116 gives Option.some("schedStopWaitOffset")
+		117 gives Option.some("schedStopNoteOffset")
+		118 gives Option.some("schedDebugStreamLockOffset")
+		119 gives Option.some("schedSpinOffset")
+		120 gives Option.some("schedMonitorNoteOffset")
+		121 gives Option.some("schedMonitorWaitingOffset")
+		122 gives Option.some("schedMonitorIdleLapsOffset")
+		123 gives Option.some("schedMonitorNoteWakesOffset")
+		124 gives Option.some("schedDumpCodeOffset")
+		126 gives Option.some("schedFatalHoldCodeOffset")
+		127 gives Option.some("schedHeldGreensOffset")
+		128 gives Option.some("schedNeedSpinningOffset")
+		129 gives Option.some("schedHandsOffset")
+		130 gives Option.some("schedOwedOffset")
+		131 gives Option.some("schedSyscallNoProcOffset")
+		134 gives Option.some("schedMonitorLongestSleepOffset")
+		135 gives Option.some("schedUnwatchedOffset")
+		136 gives Option.some("schedRunLogOnOffset")
+		137 gives Option.some("schedRunLogFullOffset")
+		139 gives Option.some("schedLateClaimantOffset")
+		140 gives Option.some("schedClaimWaitCodeOffset")
+		138 gives Option.some("schedMainEndedOffset")
+		141 gives Option.some("schedTestEndOffset")
+		142 gives Option.some("schedSemTableOffset")
+		144 gives Option.some("schedForkLockOffset")
+		146 gives Option.some("schedInterruptsLockOffset")
+		152 gives Option.some("schedProcessorsOffset")
+		default gives Option.none
+	end 'word'
+end 'schedWordName'
+
+// procWordName is what the ABI table names the word at a place in a record of the proc rows, none where no row starts at the word.
+function procWordName(word Count) returns Option with String
+	return match word 'word'
+		0 gives Option.some("procIdOffset")
+		1 gives Option.some("procStatusOffset")
+		2 gives Option.some("procThreadOffset")
+		3 gives Option.some("procLinkOffset")
+		4 gives Option.some("procSchedTickOffset")
+		5 gives Option.some("procSyscallTickOffset")
+		6 gives Option.some("procSeenTickOffset")
+		7 gives Option.some("procSeenWhenOffset")
+		8 gives Option.some("procSeenSyscallTickOffset")
+		9 gives Option.some("procSeenSyscallWhenOffset")
+		10 gives Option.some("procFreeGreensOffset")
+		11 gives Option.some("procFreeGreenCountOffset")
+		12 gives Option.some("procFreeStacksOffset")
+		13 gives Option.some("procFreeStackCountOffset")
+		14 gives Option.some("procLiveOffset")
+		15 gives Option.some("procRunNextOffset")
+		16 gives Option.some("procRunqHeadOffset")
+		17 gives Option.some("procRunqTailOffset")
+		18 gives Option.some("procRunqOffset")
+		274 gives Option.some("procAskGapOffset")
+		275 gives Option.some("procPostedAskOffset")
+		276 gives Option.some("procSliceAskedOffset")
+		277 gives Option.some("procInheritOffset")
+		278 gives Option.some("procDateSecondOffset")
+		279 gives Option.some("procDateOffset")
+		283 gives Option.some("procStealsOffset")
+		284 gives Option.some("procRecycledOffset")
+		285 gives Option.some("procPreemptsOffset")
+		286 gives Option.some("procNetpollBlocksOffset")
+		287 gives Option.some("procSyscallsOffset")
+		288 gives Option.some("procTimersLockOffset")
+		289 gives Option.some("procTimersOffset")
+		290 gives Option.some("procTimerCountOffset")
+		291 gives Option.some("procTimerCapacityOffset")
+		292 gives Option.some("procTimerNextOffset")
+		293 gives Option.some("procTimerZombiesOffset")
+		294 gives Option.some("procTimerModifiedOffset")
+		296 gives Option.some("procRunBufferOffset")
+		297 gives Option.some("procRunOpenOffset")
+		298 gives Option.some("procRunWritingOffset")
+		304 gives Option.some("procProgressOffset")
+		305 gives Option.some("procGreenIdNextOffset")
+		306 gives Option.some("procGreenIdEndOffset")
+		default gives Option.none
+	end 'word'
+end 'procWordName'
+
+// greenWordName is what the ABI table names the word at a place in a record of the green rows, none where no row starts at the word.
+function greenWordName(word Count) returns Option with String
+	return match word 'word'
+		0 gives Option.some("greenStatusOffset")
+		1 gives Option.some("greenLinkOffset")
+		2 gives Option.some("greenStackOffset")
+		3 gives Option.some("greenCodeOffset")
+		4 gives Option.some("greenArgOffset")
+		5 gives Option.some("greenResultOffset")
+		6 gives Option.some("greenWaiterOffset")
+		7 gives Option.some("greenKindOffset")
+		8 gives Option.some("greenWhenOffset")
+		9 gives Option.some("greenPreemptOffset")
+		10 gives Option.some("greenArgsOffset")
+		18 gives Option.some("greenSwitchOffset")
+		48 gives Option.some("greenStrandOffset")
+		49 gives Option.some("greenStrandHolderOffset")
+		50 gives Option.some("greenStrandHeadOffset")
+		51 gives Option.some("greenStrandTailOffset")
+		52 gives Option.some("greenStrandLockOffset")
+		53 gives Option.some("greenErrorOffset")
+		54 gives Option.some("greenLastFailureOffset")
+		55 gives Option.some("greenUnwantedOffset")
+		56 gives Option.some("greenCancelOffset")
+		57 gives Option.some("greenHandedOffset")
+		58 gives Option.some("greenLockedOffset")
+		59 gives Option.some("greenPinsOffset")
+		60 gives Option.some("greenCpuKeptOffset")
+		61 gives Option.some("greenCpuClockOffset")
+		62 gives Option.some("greenTimerIndexOffset")
+		63 gives Option.some("greenEventOffset")
+		64 gives Option.some("greenServiceOffset")
+		65 gives Option.some("greenMuteOffset")
+		66 gives Option.some("greenMarkOffset")
+		79 gives Option.some("greenSendOnOffset")
+		67 gives Option.some("greenTimerHeapOffset")
+		68 gives Option.some("greenTimerLockOffset")
+		69 gives Option.some("greenTimerKeyedOffset")
+		70 gives Option.some("greenSemTimedOffset")
+		71 gives Option.some("greenIdOffset")
+		72 gives Option.some("greenHoldOffset")
+		73 gives Option.some("greenAllNextOffset")
+		74 gives Option.some("greenParkReasonOffset")
+		75 gives Option.some("greenParkSubjectOffset")
+		76 gives Option.some("greenWalkOffset")
+		77 gives Option.some("greenReplyServiceOffset")
+		78 gives Option.some("greenReplyBodyOffset")
+		80 gives Option.some("greenHeapAllocsOffset")
+		81 gives Option.some("greenHeapFreesOffset")
+		82 gives Option.some("greenHeapBytesOffset")
+		83 gives Option.some("greenParkedAtOffset")
+		84 gives Option.some("greenChildrenOffset")
+		85 gives Option.some("greenChildrenLockOffset")
+		86 gives Option.some("greenCancelParentOffset")
+		87 gives Option.some("greenSiblingNextOffset")
+		88 gives Option.some("greenSiblingPrevOffset")
+		89 gives Option.some("greenDropHeadOffset")
+		90 gives Option.some("greenDropTailOffset")
+		91 gives Option.some("greenDropLinkOffset")
+		92 gives Option.some("greenDropSettleOffset")
+		93 gives Option.some("greenPartOffset")
+		94 gives Option.some("greenSemWaiterOffset")
+		99 gives Option.some("greenReturnSlotOffset")
+		100 gives Option.some("greenReturnToOffset")
+		default gives Option.none
+	end 'word'
+end 'greenWordName'
+
+// contextWordName is what the ABI table names the word at a place in a record of the context rows, none where no row starts at the word.
+function contextWordName(word Count) returns Option with String
+	return match word 'word'
+		0 gives Option.some("contextSchedulerOffset")
+		1 gives Option.some("contextAllNextOffset")
+		2 gives Option.some("contextStackRootOffset")
+		3 gives Option.some("contextHeapOffset")
+		4 gives Option.some("contextRandomOffset")
+		5 gives Option.some("contextProcOffset")
+		6 gives Option.some("contextGreenOffset")
+		7 gives Option.some("contextSchedSwitchOffset")
+		8 gives Option.some("contextSwitchFromOffset")
+		9 gives Option.some("contextSwitchToOffset")
+		10 gives Option.some("contextIntentOffset")
+		11 gives Option.some("contextSyscallOffset")
+		12 gives Option.some("contextSpinningOffset")
+		13 gives Option.some("contextDrainsOffset")
+		14 gives Option.some("contextSignalPendingOffset")
+		15 gives Option.some("contextThreadOffset")
+		16 gives Option.some("contextPreemptCodeOffset")
+		17 gives Option.some("contextSignalCodeOffset")
+		18 gives Option.some("contextNextProcOffset")
+		19 gives Option.some("contextStoppedOffset")
+		20 gives Option.some("contextIdleNextOffset or contextDumpHandlerOffset")
+		21 gives Option.some("contextStartCodeOffset or contextInterruptHandlerOffset")
+		22 gives Option.some("contextTestArgumentOffset")
+		23 gives Option.some("contextStackGuardOffset")
+		24 gives Option.some("contextSystemRecordOffset")
+		27 gives Option.some("contextLocksOffset")
+		28 gives Option.some("contextSignalledOffset or contextSuspenderOffset")
+		29 gives Option.some("contextSignalStackOffset or contextSavedFlagsOffset")
+		30 gives Option.some("contextDyingOffset")
+		31 gives Option.some("contextScavengingOffset")
+		default gives Option.none
+	end 'word'
+end 'contextWordName'
+
+// heapWordName is what the ABI table names the word at a place in a record of the heap rows, none where no row starts at the word.
+function heapWordName(word Count) returns Option with String
+	return match word 'word'
+		53 gives Option.some("heapOutOffset")
+		64 gives Option.some("heapLimitsOffset")
+		128 gives Option.some("heapBasesOffset")
+		192 gives Option.some("heapBoxBytesOffset")
+		256 gives Option.some("heapNextOffset")
+		257 gives Option.some("heapEndOffset")
+		258 gives Option.some("heapEmptyStackOffset")
+		260 gives Option.some("heapChunkBytesOffset")
+		261 gives Option.some("heapCentralOffset")
+		262 gives Option.some("heapSpilledOffset")
+		263 gives Option.some("heapAllocsOffset")
+		264 gives Option.some("heapFreesOffset")
+		265 gives Option.some("heapAllocBytesOffset")
+		266 gives Option.some("heapProfileOffset")
+		267 gives Option.some("heapProfileCountdownOffset")
+		268 gives Option.some("heapProfileRandomOffset")
+		269 gives Option.some("heapProfileStackOffset")
+		270 gives Option.some("heapLargeKeptOffset")
+		271 gives Option.some("heapLargeVictimOffset")
+		272 gives Option.some("heapPagesOffset")
+		273 gives Option.some("heapScratchOffset")
+		274 gives Option.some("heapLargeSlotsOffset")
+		306 gives Option.some("heapQuarantineHeadOffset")
+		307 gives Option.some("heapQuarantineTailOffset")
+		308 gives Option.some("heapQuarantineBytesOffset")
+		309 gives Option.some("heapRecordsNextOffset")
+		310 gives Option.some("heapRecordsEndOffset")
+		311 gives Option.some("heapRecordBlocksOffset")
+		312 gives Option.some("heapSanitizerRootOffset")
+		default gives Option.none
+	end 'word'
+end 'heapWordName'
+
+// centralWordName is what the ABI table names the word at a place in a record of the central rows, none where no row starts at the word.
+function centralWordName(word Count) returns Option with String
+	return match word 'word'
+		313 gives Option.some("centralStacksOffset")
+		0 gives Option.some("centralTopOffset")
+		1 gives Option.some("centralBaseOffset")
+		2 gives Option.some("centralHeldOffset")
+		3 gives Option.some("centralCountedOffset")
+		4 gives Option.some("centralCountedPlaceOffset")
+		default gives Option.none
+	end 'word'
+end 'centralWordName'
+
+// arenaWordName is what the ABI table names the word at a place in a record of the arena rows, none where no row starts at the word.
+function arenaWordName(word Count) returns Option with String
+	return match word 'word'
+		0 gives Option.some("arenaNextOffset")
+		1 gives Option.some("arenaPagesOffset")
+		2 gives Option.some("arenaHintOffset")
+		3 gives Option.some("pagesLockOffset")
+		4 gives Option.some("pagesInUseOffset")
+		5 gives Option.some("pagesRetainedOffset")
+		6 gives Option.some("pagesScavengedAtOffset")
+		7 gives Option.some("pagesFreedOffset")
+		8 gives Option.some("pagesMonitoredOffset")
+		9 gives Option.some("pagesReleaseVisitsOffset")
+		10 gives Option.some("arenaMappedOffset")
+		11 gives Option.some("arenaGroupPagesOffset")
+		12 gives Option.some("arenaGroupShiftOffset")
+		13 gives Option.some("pagesCentralOffset")
+		14 gives Option.some("pagesCentralLockOffset")
+		15 gives Option.some("pagesCoveredOffset")
+		16 gives Option.some("pagesClaimedOffset")
+		17 gives Option.some("pagesTrimLockOffset")
+		18 gives Option.some("pagesArenaIndexOffset")
+		19 gives Option.some("pagesTrimPhaseOffset")
+		20 gives Option.some("pagesTrimArenaOffset")
+		21 gives Option.some("pagesTrimKeyOffset")
+		22 gives Option.some("pagesTrimPositionOffset")
+		23 gives Option.some("pagesTrimEndOffset")
+		24 gives Option.some("pagesTrimLeftOffset")
+		25 gives Option.some("pagesTrimSliceOffset")
+		26 gives Option.some("pagesCentralWaitsOffset")
+		27 gives Option.some("pagesCentralServedOffset")
+		28 gives Option.some("pagesTrimPlaceOffset")
+		29 gives Option.some("pagesSegmentOffset")
+		30 gives Option.some("arenaBitmapsOffset")
+		default gives Option.none
+	end 'word'
+end 'arenaWordName'
 
 // testHoldNoPreempt is a bit of schedTestHoldsOffset: keeps every green thread from being preempted, as Go's debug.asyncpreemptoff keeps preemptone from signalling. The stopped thread reads it (stopFinding), so a green thread that set it and has not left its thread since is never stopped after.
 let testHoldNoPreempt = 72057594105036800 as Count

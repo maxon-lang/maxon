@@ -1,0 +1,171 @@
+// AccessCase is what two threads of one program do to a record of their own, at the address at: the first does what comes before the edge
+// that the case is of and the second what comes after it. Whether the race oracle is to find the two unordered is races.
+type AccessCase
+	var name as String
+	var first as String
+	var second as String
+	var races as bool
+
+	static function ordered(consumes name String, consumes first String, consumes second String) returns AccessCase
+		return AccessCase{name: name, first: first, second: second, races: false}
+	end 'ordered'
+
+	static function racing(consumes name String, consumes first String, consumes second String) returns AccessCase
+		return AccessCase{name: name, first: first, second: second, races: true}
+	end 'racing'
+end 'AccessCase'
+
+typealias AccessCases = Array with AccessCase
+
+// The record of a case holds its datum at 0, its flag at 8 and its own words from 16 on.
+let datumStored = "__Raw.storeWord(at, offset: 0, value: 1)"
+
+let datumLoaded = "_ = __Raw.loadWord(at, offset: 0)"
+
+let flagAwaited = "while __Raw.loadAcquire(at, offset: 8) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'"
+
+function accessCases() returns AccessCases
+	var cases = AccessCases.create(0)
+	cases.push(AccessCase.racing("Unordered", first: datumStored.clone(), second: datumLoaded.clone()))
+	cases.push(AccessCase.ordered("Release", first: "{datumStored}\n\t__Raw.storeRelease(at, offset: 8, value: 1)", second: "{flagAwaited}\n\t{datumLoaded}"))
+	cases.push(AccessCase.racing("PlainPoll", first: "{datumStored}\n\t__Raw.storeRelease(at, offset: 8, value: 1)", second: "while __Raw.loadWord(at, offset: 8) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\t{datumLoaded}"))
+	cases.push(AccessCase.ordered("Add", first: "{datumStored}\n\t_ = __Raw.atomicAdd(at, offset: 8, value: 1)", second: "{flagAwaited}\n\t{datumLoaded}"))
+	cases.push(AccessCase.ordered("Exchange", first: "{datumStored}\n\t_ = __Raw.atomicExchange(at, offset: 8, value: 1)", second: "while __Raw.atomicExchange(at, offset: 8, value: 0) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\t{datumLoaded}"))
+	cases.push(AccessCase.ordered("Swapped", first: "{datumStored}\n\t_ = __Raw.compareExchange(at, offset: 8, expected: 0, desired: 1)", second: "while __Raw.compareExchange(at, offset: 8, expected: 1, desired: 2) != 1 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\t{datumLoaded}"))
+	cases.push(AccessCase.racing("UnswappedGives", first: "{datumStored}\n\t_ = __Raw.compareExchange(at, offset: 8, expected: 5, desired: 6)", second: "_ = __Raw.loadAcquire(at, offset: 8)\n\t{datumLoaded}"))
+	cases.push(AccessCase.ordered("UnswappedTakes", first: "{datumStored}\n\t__Raw.storeRelease(at, offset: 8, value: 1)", second: "while __Raw.compareExchange(at, offset: 8, expected: 5, desired: 6) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\t{datumLoaded}"))
+	cases.push(AccessCase.racing("Overlapping", first: "__Raw.storeByte(at, offset: 3, value: 1)", second: "_ = __Raw.loadWord32(at, offset: 0)"))
+	cases.push(AccessCase.ordered("Neighbours", first: "__Raw.storeByte(at, offset: 3, value: 1)", second: "_ = __Raw.loadByte(at, offset: 4)"))
+	cases.push(AccessCase.racing("Copied", first: "__Raw.copyBytes(__Raw.wrappingAdd(at, right: 128), target: at, count: 40)", second: "_ = __Raw.loadByte(at, offset: 39)"))
+	cases.push(AccessCase.racing("KernelBuffer", first: datumStored.clone(), second: "_ = __Raw.syscall2(linuxSysClockGettime, arg1: linuxClockMonotonic, arg2: at)"))
+	cases.push(AccessCase.ordered("Woken", first: "{datumStored}\n\twhile __Raw.syscall3(linuxSysFutex, arg1: __Raw.wrappingAdd(at, right: 8), arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: 1) == 0 'asleep'\n\t\t__Raw.spinPause()\n\tend 'asleep'", second: "futexWait(__Raw.wrappingAdd(at, right: 8), value: 0)\n\t{datumLoaded}"))
+	cases.push(AccessCase.racing("TimedOut", first: datumStored.clone(), second: "futexWaitFor(__Raw.wrappingAdd(at, right: 8), value: 0, nanos: 1000, time: __Raw.wrappingAdd(at, right: 128))\n\t{datumLoaded}"))
+	cases.push(AccessCase.ordered("Action", first: "{datumStored}\n\thandle(linuxSigusr2, action: __Raw.wrappingAdd(at, right: 64))", second: "while handlerOf(linuxSigusr2, action: __Raw.wrappingAdd(at, right: 128)) != __Raw.codeAddress(\"onSignal\") 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\t__Raw.storeWord(__Raw.threadContext(), offset: contextGreenOffset, value: at)\n\t_ = __Raw.syscall3(linuxSysTgkill, arg1: osProcessId(), arg2: __Raw.syscall0(linuxSysGettid), arg3: linuxSigusr2)"))
+	cases.push(AccessCase.ordered("Signal", first: "handle(linuxSigusr1, action: __Raw.wrappingAdd(at, right: 64))\n\t{flagAwaited}\n\t{datumStored}\n\t_ = __Raw.syscall3(linuxSysTgkill, arg1: osProcessId(), arg2: __Raw.loadWord(at, offset: 8), arg3: linuxSigusr1)", second: "__Raw.storeWord(__Raw.threadContext(), offset: contextGreenOffset, value: at)\n\t__Raw.storeRelease(at, offset: 8, value: __Raw.syscall0(linuxSysGettid))\n\twhile __Raw.loadWord(at, offset: 16) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'"))
+	return cases
+end 'accessCases'
+
+// twoThreads is what every program of the cases holds: the start of the second thread, whose context's scheduler word names the records
+// of the cases as its code reads no scheduler, and whose green thread's word is the record that its handler reads the datum of.
+let twoThreads = "let recordBytes = 256 as Count\n\nlet handlerFlags = 0x04000004 as Count\n\nfunction handle(signal Count, action Count)\n\t__Raw.storeWord(action, offset: linuxSigactionHandlerOffset, value: __Raw.codeAddress(\"onSignal\"))\n\t__Raw.storeWord(action, offset: linuxSigactionFlagsOffset, value: handlerFlags)\n\t__Raw.storeWord(action, offset: linuxSigactionRestorerOffset, value: __Raw.signalReturnAddress())\n\t_ = __Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: action, arg3: 0, arg4: linuxSignalMaskBytes)\nend 'handle'\n\nfunction handlerOf(signal Count, action Count) returns Count\n\t_ = __Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: 0, arg3: action, arg4: linuxSignalMaskBytes)\n\treturn __Raw.loadWord(action, offset: linuxSigactionHandlerOffset)\nend 'handlerOf'\n\nfunction onSignal(signal Count, context Count, third Count)\n\tlet at = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)\n\t_ = __Raw.loadWord(at, offset: 0)\n\t__Raw.storeWord(at, offset: 16, value: 1)\nend 'onSignal'\n"
+
+// threadsSource is the program of the cases: main does the first part of each, in order, and the thread it starts the second. Every edge but
+// the tid of the last case goes from main to the thread, so that a case with no edge has none from the cases before it.
+function threadsSource(cases AccessCases) returns String
+	var firsts = ""
+	var seconds = ""
+	var parts = ""
+	for (at, c) in cases.enumerated() 'cases'
+		let record = "__Raw.wrappingAdd(records, right: {ir.wrapMul(at as Count, b: 256)})"
+		firsts = "{firsts}\tfirst{c.name}({record})\n"
+		seconds = "{seconds}\tsecond{c.name}({record})\n"
+		parts = "{parts}\nfunction first{c.name}(at Count)\n\t{c.first}\nend 'first{c.name}'\n\nfunction second{c.name}(at Count)\n\t{c.second}\nend 'second{c.name}'\n"
+	end 'cases'
+	let main = "function main() returns ExitCode\n\tlet records = keep({ir.wrapMul(table.successor(cases.count()), b: 256)})\n\tlet context = newContext()\n\t__Raw.storeWord(context, offset: contextSchedulerOffset, value: records)\n\t__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress(\"secondParts\"))\n\tstartThread(context)\n{firsts}\tlet done = __Raw.wrappingAdd(records, right: {ir.wrapMul(cases.count(), b: 256)})\n\twhile __Raw.loadAcquire(done, offset: 0) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\treturn 0\nend 'main'\n"
+	let second = "\nfunction secondParts(context Count)\n\tlet records = __Raw.loadWord(context, offset: contextSchedulerOffset)\n{seconds}\t__Raw.storeRelease(__Raw.wrappingAdd(records, right: {ir.wrapMul(cases.count(), b: 256)}), offset: 0, value: 1)\nend 'secondParts'\n"
+	return "{twoThreads}\n{main}{second}{parts}"
+end 'threadsSource'
+
+// listedRun is the run of source, a test of the runtime called name, on the machine model, which lists its races and must exit.
+function listedRun(name String, source String) returns SourceRun throws TestFailure
+	let run = outcomeOfSource(name, source: source, steps: model.stepBound, races: model.RaceMode.lists)
+	try Expect.isTrue(run.outcome.ending.exitCode().isSome(), message: run.outcome.text())
+	return run
+end 'listedRun'
+
+// racesNaming are the keys of the races of a run that hold text, each on lines of their own.
+function racesNaming(run SourceRun, text String) returns String
+	var found = ""
+	for race in run.outcome.races 'races'
+		if race.key().contains(text) then found = "{found}\n{race.key()}"
+	end 'races'
+	return found
+end 'racesNaming'
+
+// expectCases runs the program of cases, called name, and holds the race oracle to find a case's two threads unordered where the
+// case says so.
+function expectCases(name String, cases AccessCases) returns SourceRun throws TestFailure
+	let run = try listedRun(name, source: threadsSource(cases))
+	for c in cases 'cases'
+		let found = racesNaming(run, text: "{c.name} (")
+		try Expect.isTrue((found != "") == c.races, message: "the case {c.name} races: {c.races}, and the oracle found{found}")
+	end 'cases'
+	return run
+end 'expectCases'
+
+test 'the machine model finds a race of two threads of a program where no edge orders their accesses, and none where one does'
+	let run = expectCases("two-threads", cases: accessCases())
+	let every = racesNaming(run, text: "(")
+	Expect.isFalse(every.contains("bytes in export::secondParts ("), message: "the start of the thread:{every}")
+	Expect.isTrue(every.contains("a plain write of 1 byte in rt.copyBytes"), message: "the write of a backend routine:{every}")
+	Expect.isTrue(every.contains(", by the call clock_gettime"), message: "the write of the kernel:{every}")
+end 'the machine model finds a race of two threads of a program where no edge orders their accesses, and none where one does'
+
+test 'a list of races holds one that two runs met once, with both, and the command of the first'
+	let cases = [AccessCase.racing("Unordered", first: datumStored.clone(), second: datumLoaded.clone())] as AccessCases
+	let run = outcomeOfSource("listed-race", source: threadsSource(cases), steps: model.stepBound, races: model.RaceMode.lists)
+	var listed = RaceList.new()
+	listed.add(run.outcome.races, run: 3, harness: "one", replay: "replay 3")
+	let found = listed.races.count()
+	listed.add(run.outcome.races, run: 4, harness: "two", replay: "replay 4")
+	Expect.isTrue(found > 0 and listed.races.count() == found, message: listed.laneText())
+	Expect.contains(listed.laneText(), needle: "race: nothing orders two accesses of the memory of the page heap:\n", message: "the word of a block")
+	Expect.contains(listed.laneText(), needle: "  met 2 times in 2 runs of one, two; replay: replay 3\n", message: "the runs of a race")
+end 'a list of races holds one that two runs met once, with both, and the command of the first'
+
+test 'a store that nothing orders against the discard of its page is found'
+	let first = "let page = __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: 4096, arg3: linuxProtReadWrite, arg4: linuxMapAnonPrivate, arg5: noFd, arg6: noMappingOffset)\n\t__Raw.storeWord(at, offset: 16, value: page)\n\t__Raw.storeRelease(at, offset: 8, value: 1)\n\t__Raw.storeWord(page, offset: 0, value: 1)"
+	let cases = [AccessCase.racing("Discarded", first: first, second: "{flagAwaited}\n\t_ = unusedPages(__Raw.loadWord(at, offset: 16), bytes: 4096)")] as AccessCases
+	_ = expectCases("discarded-store", cases: cases)
+end 'a store that nothing orders against the discard of its page is found'
+
+// sentAgainCases are one case: the second thread blocks SIGUSR1, sends it to itself and sleeps, the first writes the datum and, where
+// it sends again, sends the signal that is pending, and the handler of the second reads the datum. The record holds the mask at 24
+// and the time that the second thread sleeps at 32.
+function sentAgainCases(again bool) returns AccessCases
+	let sent = "_ = __Raw.syscall3(linuxSysTgkill, arg1: osProcessId(), arg2: __Raw.loadWord(at, offset: 8), arg3: linuxSigusr1)"
+	let first = "{flagAwaited}\n\t{datumStored}\n\t{sent if again else datumLoaded}"
+	let second = "handle(linuxSigusr1, action: __Raw.wrappingAdd(at, right: 64))\n\t__Raw.storeWord(__Raw.threadContext(), offset: contextGreenOffset, value: at)\n\t__Raw.storeWord(at, offset: 24, value: 512)\n\t_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: __Raw.wrappingAdd(at, right: 24), arg3: 0, arg4: linuxSignalMaskBytes)\n\t_ = __Raw.syscall3(linuxSysTgkill, arg1: osProcessId(), arg2: __Raw.syscall0(linuxSysGettid), arg3: linuxSigusr1)\n\t__Raw.storeRelease(at, offset: 8, value: __Raw.syscall0(linuxSysGettid))\n\t__Raw.storeWord(at, offset: 40, value: 1000000)\n\t_ = __Raw.syscall2(linuxSysNanosleep, arg1: __Raw.wrappingAdd(at, right: 32), arg2: 0)\n\t_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigUnblock, arg2: __Raw.wrappingAdd(at, right: 24), arg3: 0, arg4: linuxSignalMaskBytes)\n\twhile __Raw.loadWord(at, offset: 16) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'"
+	let sentAgain = AccessCase.ordered("SentAgain", first: first, second: second) if again else AccessCase.racing("SentOnce", first: first, second: second)
+	return [sentAgain] as AccessCases
+end 'sentAgainCases'
+
+test 'a signal sent again while it is pending orders its sender before the handler'
+	for again in [false, true] 'again'
+		_ = expectCases("sent-again-{again}", cases: sentAgainCases(again))
+	end 'again'
+end 'a signal sent again while it is pending orders its sender before the handler'
+
+// raisingSource is a program whose second thread faults, and whose handler ends that thread, while its main thread reads the stack
+// that the handler's frame goes on: the words below a local of the faulting function.
+let raisingSource = "let handlerFlags = 0x04000004 as Count\n\nlet stackRead = 4096 as Count\n\nfunction onFault(signal Count, context Count, third Count)\n\t__Raw.storeRelease(__Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset), offset: 8, value: 1)\n\t_ = __Raw.syscall1(linuxSysExit, arg1: 0)\nend 'onFault'\n\nfunction faulting(context Count)\n\tlet record = __Raw.loadWord(context, offset: contextSchedulerOffset)\n\tvar held = 0 as Count\n\t__Raw.storeWord(__Raw.threadContext(), offset: contextGreenOffset, value: record)\n\t__Raw.storeWord(record, offset: 64, value: __Raw.codeAddress(\"onFault\"))\n\t__Raw.storeWord(record, offset: 72, value: handlerFlags)\n\t__Raw.storeWord(record, offset: 80, value: __Raw.signalReturnAddress())\n\t_ = __Raw.syscall4(linuxSysRtSigaction, arg1: linuxSigsegv, arg2: __Raw.wrappingAdd(record, right: 64), arg3: 0, arg4: linuxSignalMaskBytes)\n\t__Raw.storeRelease(record, offset: 0, value: __Raw.addressOf(held))\n\theld = __Raw.loadWord(65536, offset: 0)\nend 'faulting'\n\nfunction main() returns ExitCode\n\tlet record = keep(256)\n\tlet copied = keep(stackRead)\n\tlet context = newContext()\n\t__Raw.storeWord(context, offset: contextSchedulerOffset, value: record)\n\t__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress(\"faulting\"))\n\tstartThread(context)\n\twhile __Raw.loadAcquire(record, offset: 0) == 0 'started'\n\t\t__Raw.spinPause()\n\tend 'started'\n\tcopyBytes(__Raw.wrappingSub(__Raw.loadWord(record, offset: 0), right: stackRead), target: copied, count: stackRead)\n\twhile __Raw.loadAcquire(record, offset: 8) == 0 'faulted'\n\t\t__Raw.spinPause()\n\tend 'faulted'\n\treturn 0\nend 'main'\n"
+
+test 'the frame of a signal that a step raised is written for the code that raised it'
+	let run = listedRun("raised-frame", source: raisingSource)
+	var delivered = 0 as Count
+	for race in run.outcome.races 'races'
+		for access in [race.first.clone(), race.second.clone()] 'accesses'
+			if not access.contains("by the delivery of a signal") then continue 'accesses'
+			delivered = table.successor(delivered)
+			Expect.isTrue(access.contains("export::faulting ("), message: "the frame's write is credited to other code: {access}")
+		end 'accesses'
+	end 'races'
+	Expect.isTrue(delivered > 0, message: "no race of the frame with the read of the stack")
+end 'the frame of a signal that a step raised is written for the code that raised it'
+
+// takingTurnsSource is a program whose two threads each write one word, with no edge between the two writes, and then take turns by a
+// word that orders them, each spinning until its own: how many steps a run takes is its schedule's.
+let takingTurnsSource = "let turns = 64 as Count\n\nfunction takeTurns(record Count, mine Count)\n\tfor _ in 0 upto turns 'turns'\n\t\twhile __Raw.loadAcquire(record, offset: 8) != mine 'wait'\n\t\t\t__Raw.spinPause()\n\t\tend 'wait'\n\t\t__Raw.storeRelease(record, offset: 8, value: mine xor 1)\n\tend 'turns'\nend 'takeTurns'\n\nfunction other(context Count)\n\tlet record = __Raw.loadWord(context, offset: contextSchedulerOffset)\n\t__Raw.storeWord(record, offset: 0, value: 2)\n\ttakeTurns(record, mine: 1)\n\t__Raw.storeRelease(record, offset: 16, value: 1)\nend 'other'\n\nfunction main() returns ExitCode\n\tlet record = keep(24)\n\tlet context = newContext()\n\t__Raw.storeWord(context, offset: contextSchedulerOffset, value: record)\n\t__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress(\"other\"))\n\tstartThread(context)\n\t__Raw.storeWord(record, offset: 0, value: 1)\n\ttakeTurns(record, mine: 0)\n\twhile __Raw.loadAcquire(record, offset: 16) == 0 'done'\n\t\t__Raw.spinPause()\n\tend 'done'\n\treturn 0\nend 'main'\n"
+
+test 'a searched run takes the same steps whether races are listed or not looked for'
+	let program = modelProgramOfSource("taking-turns", source: takingTurnsSource)
+	let file = "x"
+	let calibrated = program.calibrated([file.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), steps: model.stepBound)
+	for seed in 1 upto 13 'seeds'
+		let schedule = model.Schedule.searched(calibrated, processors: model.ProcessorChoices.every())
+		let plain = program.run([file.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), seed: interp.seedOf(seed as Count), schedule: schedule, steps: model.stepBound, races: model.RaceMode.unwatched)
+		let listed = program.run([file.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), seed: interp.seedOf(seed as Count), schedule: schedule, steps: model.stepBound, races: model.RaceMode.lists)
+		Expect.isTrue(listed.races.count() > 0, message: "seed {seed} meets no race")
+		Expect.isTrue(plain.steps == listed.steps and plain.switchPoints == listed.switchPoints and plain.text() == listed.text(), message: "seed {seed}: {plain.steps} steps and {plain.switchPoints} points unwatched, {listed.steps} and {listed.switchPoints} listing {listed.races.count()}")
+	end 'seeds'
+end 'a searched run takes the same steps whether races are listed or not looked for'

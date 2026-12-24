@@ -60,7 +60,7 @@ extension Machine
 	// sent sends a signal with its si_code to the thread at to, none for the process where every thread blocks it, as Linux's
 	// prepare_signal and complete_signal do: it is dropped where its action drops it and the thread at checked does not block it;
 	// it ends the process at once where its default action ends it and the thread it goes to does not block it; and it is pending
-	// otherwise. A signal pending already is not sent again.
+	// otherwise. A signal pending already is not queued a second time.
 	function sent(mutates self, consumes to Option with ThreadIndex, checked ThreadIndex, signal Count, code Count) returns SyscallOutcome
 		let bit = pendingBit(signal)
 		let rule = dispositionOf(signal, action: kernel.action(signal)).atSend()
@@ -68,10 +68,17 @@ extension Machine
 		if rule == SendRule.drops and not checkedBlocks then return SyscallOutcome.returned(0)
 		match consumes to 'to'
 			some(index) then return self.sentTo(index, signal: signal, code: code, rule: rule)
-			none then sharedPending = sharedPending or bit
+			none then self.sentToProcess(signal)
 		end 'to'
 		return SyscallOutcome.returned(0)
 	end 'sent'
+
+	// sentToProcess makes a signal pending for the process. A send of one already pending is ordered before its delivery too: Linux
+	// takes siglock for it, which the taking thread takes after.
+	function sentToProcess(mutates self, signal Count)
+		sharedPending = sharedPending or pendingBit(signal)
+		memory.races.adds(Point.of(PointKind.processSignal, id: signal))
+	end 'sentToProcess'
 
 	function sentTo(mutates self, index ThreadIndex, signal Count, code Count, rule SendRule) returns SyscallOutcome
 		let wanted = (threadAt(thread, slots: threads, current: current, index: index).sigmask and pendingBit(signal)) == 0
@@ -82,7 +89,7 @@ extension Machine
 
 	// pendingFor makes a signal pending for the thread at index, which takes it once it has taken the steps the scheduler's delay
 	// asks (none for a signal a thread sends itself, which it takes on its return from the call), and whose wait it breaks off
-	// where it may take it now.
+	// where it may take it now. A send of one already pending is ordered before its delivery too (sentToProcess).
 	function pendingFor(mutates self, index ThreadIndex, signal Count, code Count)
 		let bit = pendingBit(signal)
 		var t = self.takeThread(index)
@@ -94,6 +101,7 @@ extension Machine
 			t.userSent = (t.userSent or bit) if code == linuxSiUser else (t.userSent and not bit)
 			if t.waitsSignalled(sharedPending) then t.breakWait()
 		end 'queued'
+		memory.races.adds(Point.signalled(index, signal: signal))
 		self.putThread(index, given: t)
 		self.dueMoved()
 	end 'pendingFor'
@@ -117,6 +125,7 @@ extension Machine
 		if not shared.isSome() then return Option.none
 		let signal = shared.unwrap()
 		sharedPending = sharedPending and not pendingBit(signal)
+		memory.races.takesOnly(Point.of(PointKind.processSignal, id: signal))
 		return Option.some(Taken.make(signal, cause: SignalCause.sent(linuxSiUser)))
 	end 'taken'
 
@@ -125,6 +134,7 @@ extension Machine
 		let code = linuxSiUser if (thread.userSent and bit) != 0 else linuxSiTkill
 		thread.pending = thread.pending and not bit
 		thread.userSent = thread.userSent and not bit
+		memory.races.takesOnly(Point.signalled(current, signal: signal))
 		return Taken.make(signal, cause: SignalCause.sent(code))
 	end 'takenOwn'
 
@@ -221,8 +231,10 @@ extension Machine
 			self.frameRefused(signal)
 			return
 		end 'fits'
+		memory.races.takes(Point.of(PointKind.action, id: signal))
 		let info = SignalInfo.some(cause) if action.has(linuxSaSiginfo) else SignalInfo.none
 		let contents = FrameContents.make(thread.regs.clone(), pc: pc, mask: thread.sigmask, alt: thread.altstack.clone(), restorer: action.restorer, signal: signal, cause: info)
+		memory.races.enters(signalDoor)
 		try storeSigframe(memory, place: place, contents: contents) otherwise 'unwritten'
 			self.frameRefused(signal)
 			return
@@ -267,6 +279,8 @@ extension Machine
 			self.defaultAction(signal)
 			thread.sigmask = thread.sigmask and not bit
 		end 'forced'
+		// Other threads may have run since the step: a handler's frame is written for the code that raised the signal.
+		memory.races.standsAgain(raised.place)
 		match consumes dispositionOf(signal, action: kernel.action(signal)) 'disposition'
 			handled(action) then self.enterHandler(signal, action: action, cause: raised.cause.clone())
 			ends then self.signalled(signal)

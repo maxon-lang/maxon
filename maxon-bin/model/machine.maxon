@@ -109,7 +109,7 @@ end 'resultNumber'
 // (stops.maxon), the layouts of the functions of
 // the IR entered so far, the bytes of the host that the frames of the IR of every thread and parked chain hold (framesHeld),
 // whether the run asks what the runtime owes (probes, probe.maxon), whether the running thread is a probe's, with the steps that it has
-// taken, and what the probes came to, and how the run ended once it has. Once it has ended, nothing it does changes the outcome.
+// taken, and what the probes came to, the names of the words of the races found (raceMet), and how the run ended once it has. Once it has ended, nothing it does changes the outcome.
 type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var memory as Memory
 	var kernel as Kernel
@@ -134,6 +134,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var probeSteps as Count
 	var tally as ProbeTally
 	var stops as StopsOwed
+	var raceWords as ast.StringList
 	// carried is the words a jump takes to its block's parameters, a field so that a jump makes no list.
 	var carried as Words
 
@@ -142,7 +143,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		var threads = ThreadSlots.create(0)
 		threads.push(ModelThread.vacant())
 		let main = ModelThread.make(modelProcessId, pc: pc, running: Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry)))
-		return Machine{memory: memory, kernel: kernel, program: program, linked: linked, thread: main, threads: threads, current: mainThread, parked: ParkedTable.new(), scheduler: scheduler, switchPoints: 0, sharedPending: 0, ending: Option.none, retired: 0, limit: limit, nextDue: Deadline.none, waitsBegun: 0, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopsOwed.none(), carried: Words.create(0)}
+		return Machine{memory: memory, kernel: kernel, program: program, linked: linked, thread: main, threads: threads, current: mainThread, parked: ParkedTable.new(), scheduler: scheduler, switchPoints: 0, sharedPending: 0, ending: Option.none, retired: 0, limit: limit, nextDue: Deadline.none, waitsBegun: 0, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopsOwed.none(), raceWords: ast.StringList.create(0), carried: Words.create(0)}
 	end 'make'
 
 	function ended() returns bool
@@ -291,7 +292,9 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			return
 		end 'probe'
 		if thread.raised.isSome() then return
-		thread.raised = Option.some(signal)
+		var placed = signal
+		placed.place = memory.races.place
+		thread.raised = Option.some(placed)
 	end 'raise'
 
 	// restoreFrame leaves the running function's frame at the instruction at of block, with its stack and frame pointers as
@@ -343,19 +346,46 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// load and store are a load and a store of the program: a fault raises its signal, and a load that faults gives 0, which
 	// nothing reads once the step has halted, when neither touches memory.
 	function load(mutates self, address Count, width ir.RawWidth) returns Count
+		return self.loadAs(address, width: width, how: AccessClass.plain)
+	end 'load'
+
+	function loadAs(mutates self, address Count, width ir.RawWidth, how AccessClass) returns Count
 		if self.halted() then return 0
-		return try memory.loadWord(address, width: width) otherwise (fault) 'faulted'
+		return try memory.loadWordAs(address, width: width, how: how) otherwise (fault) 'faulted'
 			self.faulted(fault)
 			return 0
 		end 'faulted'
-	end 'load'
+	end 'loadAs'
 
 	function store(mutates self, address Count, value Count, width ir.RawWidth)
+		self.storeAs(address, value: value, width: width, how: AccessClass.plain)
+	end 'store'
+
+	function storeAs(mutates self, address Count, value Count, width ir.RawWidth, how AccessClass)
 		if self.halted() then return
-		try memory.storeWord(address, value: value, width: width) otherwise (fault) 'faulted'
+		try memory.storeWordAs(address, value: value, width: width, how: how) otherwise (fault) 'faulted'
 			self.faulted(fault)
 		end 'faulted'
-	end 'store'
+	end 'storeAs'
+
+	// peekWord is loadWord of a word that the model asks for itself where the native code loads none, or loads it later.
+	function peekWord(mutates self, address Count) returns Count
+		if self.halted() then return 0
+		return try memory.peekWord(address, width: ir.RawWidth.width64) otherwise (fault) 'faulted'
+			self.faulted(fault)
+			return 0
+		end 'faulted'
+	end 'peekWord'
+
+	// updateFrom loads the word of a read-modify-write, and updateTo stores it, in one step of the thread's. A compare-exchange that
+	// finds another word is its load alone, an acquire.
+	function updateFrom(mutates self, address Count) returns Count
+		return self.loadAs(address, width: ir.RawWidth.width64, how: AccessClass.acquire)
+	end 'updateFrom'
+
+	function updateTo(mutates self, address Count, value Count)
+		self.storeAs(address, value: value, width: ir.RawWidth.width64, how: AccessClass.readModifyWrite)
+	end 'updateTo'
 
 	function loadWord(mutates self, address Count) returns Count
 		return self.load(address, width: ir.RawWidth.width64)
@@ -415,6 +445,13 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		end 'probe'
 		// The step that passed the limit makes no call: a wait begun in it would leave the thread at a place that nothing says (standStill).
 		if self.ended() then return Option.none
+		memory.races.enters(callDoor(number))
+		let answer = self.kernelAnswer(number, args: args)
+		memory.races.enters(ownDoor)
+		return answer
+	end 'kernelCall'
+
+	function kernelAnswer(mutates self, number Count, args Words) returns Option with Count
 		let outcome = match consumes self.threadsCall(number, args: args) 'threads'
 			some(made) gives made
 			none gives kernel.syscall(memory, thread: thread, number: number, args: args)
@@ -429,7 +466,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			gap(met) then self.gap(met.kind, what: met.what.clone())
 		end 'outcome'
 		return Option.none
-	end 'kernelCall'
+	end 'kernelAnswer'
 
 	// syscall is a system call of code that is not the IR's, which may not wait in it: such code keeps nothing in the machine
 	// across a wait.
@@ -731,7 +768,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// codeByte is the byte of code at an address, 0 where memory holds none.
 	function codeByte(mutates self, address Count) returns Count
-		return try memory.loadWord(address, width: ir.RawWidth.width8) otherwise return 0
+		return try memory.peekWord(address, width: ir.RawWidth.width8) otherwise return 0
 	end 'codeByte'
 
 	// layoutStillAt is place, whose layout names where its function's code starts: the link keeps one copy of a function.
@@ -1053,12 +1090,12 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitStoreRaw'
 
 	function visitLoadAcquire(mutates self, f ir.IrFunction, x ir.Instr)
-		let value = self.loadWord(self.word(ir.loadAcquireAddr(x)))
+		let value = self.loadAs(self.word(ir.loadAcquireAddr(x)), width: ir.RawWidth.width64, how: AccessClass.acquire)
 		self.setWord(x.dst, value: value)
 	end 'visitLoadAcquire'
 
 	function visitStoreRelease(mutates self, f ir.IrFunction, x ir.Instr)
-		self.storeWord(self.word(ir.storeReleaseAddr(x)), value: self.word(ir.storeReleaseSrc(x)))
+		self.storeAs(self.word(ir.storeReleaseAddr(x)), value: self.word(ir.storeReleaseSrc(x)), width: ir.RawWidth.width64, how: AccessClass.release)
 	end 'visitStoreRelease'
 
 	function visitGlobalAddr(mutates self, f ir.IrFunction, x ir.Instr)
@@ -1124,15 +1161,15 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	function visitAtomicAdd(mutates self, f ir.IrFunction, x ir.Instr)
 		let address = self.word(ir.atomicAddAddr(x))
-		let old = self.loadWord(address)
-		self.storeWord(address, value: ir.wrapAdd(old, b: self.word(ir.atomicAddSrc(x))))
+		let old = self.updateFrom(address)
+		self.updateTo(address, value: ir.wrapAdd(old, b: self.word(ir.atomicAddSrc(x))))
 		self.setKept(x.dst, value: old)
 	end 'visitAtomicAdd'
 
 	function visitAtomicExchange(mutates self, f ir.IrFunction, x ir.Instr)
 		let address = self.word(ir.atomicExchangeAddr(x))
-		let old = self.loadWord(address)
-		self.storeWord(address, value: self.word(ir.atomicExchangeSrc(x)))
+		let old = self.updateFrom(address)
+		self.updateTo(address, value: self.word(ir.atomicExchangeSrc(x)))
 		self.setKept(x.dst, value: old)
 	end 'visitAtomicExchange'
 
@@ -1141,15 +1178,16 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	function visitCompareExchange(mutates self, f ir.IrFunction, x ir.Instr)
 		let start = ir.compareExchangeArgsStart(x)
 		let address = self.argWord(f, start: start, at: 0)
-		let old = self.loadWord(address)
-		if old == self.argWord(f, start: start, at: 1) then self.storeWord(address, value: self.argWord(f, start: start, at: 2))
+		let old = self.updateFrom(address)
+		if old == self.argWord(f, start: start, at: 1) then self.updateTo(address, value: self.argWord(f, start: start, at: 2))
 		self.setKept(x.dst, value: old)
 	end 'visitCompareExchange'
 
+	// visitTally is one step that orders nothing: arm64's ldaddal to XZR has no acquire, and nothing reads the word.
 	function visitTally(mutates self, f ir.IrFunction, x ir.Instr)
 		let address = wordsPast(self.resolve(ir.tallyCounter(f, x: x)), words: ir.tallyIndex(x))
-		let count = self.loadWord(address)
-		self.storeWord(address, value: ir.wrapAdd(count, b: 1))
+		let count = self.loadAs(address, width: ir.RawWidth.width64, how: AccessClass.relaxedReadModifyWrite)
+		self.storeAs(address, value: ir.wrapAdd(count, b: 1), width: ir.RawWidth.width64, how: AccessClass.relaxedReadModifyWrite)
 	end 'visitTally'
 
 	function visitSpinPause(mutates self, f ir.IrFunction, x ir.Instr)

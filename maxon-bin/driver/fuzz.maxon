@@ -444,6 +444,8 @@ type FuzzOptions
 	// executable reports before its output is compared.
 	var sanitizes as bool
 	var lane as FuzzLane
+	// listsRaces has the runs of the scheduler lane go past the races of raw memory and list them (--list-races).
+	var listsRaces as bool
 	// record is where the workers of a run record their programs (fuzzkept.maxon): given by --worker to a process that a run
 	// started for some of its seeds, so that an internal compiler error ends only that process, and by the run to itself. It is
 	// empty where no worker records.
@@ -455,7 +457,7 @@ type FuzzOptions
 	var base as Options
 
 	static function new(consumes base Options) returns FuzzOptions
-		return FuzzOptions{base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, awaitedEvery: 1, keep: "", dump: false, native: false, sanitizes: false, lane: FuzzLane.standard, record: "", pins: HashPins.forRun()}
+		return FuzzOptions{base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, awaitedEvery: 1, keep: "", dump: false, native: false, sanitizes: false, lane: FuzzLane.standard, listsRaces: false, record: "", pins: HashPins.forRun()}
 	end 'new'
 
 	// refusal is why the flags of a run do not go together, or none.
@@ -463,6 +465,7 @@ type FuzzOptions
 		let nativeless = lane.nativeRefusal()
 		if native and nativeless.isSome() then return nativeless
 		if awaitedEvery != 1 and lane != FuzzLane.ownership then return Option.some("{commandline.fuzzAwaitedFlag}<n> applies to {commandline.fuzzOwnershipFlag} alone, whose programs have an awaited form")
+		if listsRaces and lane != FuzzLane.scheduler then return Option.some("{commandline.listRacesFlag} applies to {commandline.fuzzSchedulerFlag} alone, whose runs are the machine model's")
 		if sanitizes and lane == FuzzLane.scheduler then return Option.some("{commandline.sanitizeFlag} does not apply to {commandline.fuzzSchedulerFlag}, whose runs are the machine model's, which build no executable: run it without {commandline.sanitizeFlag}")
 		if sanitizes and not native and not lane.runsNatively() then return Option.some("{commandline.sanitizeFlag} builds the executables of {commandline.fuzzNativeFlag}: give it too")
 		if dump and lane == FuzzLane.services then return Option.some("{commandline.fuzzDumpFlag} does not apply to {commandline.fuzzServicesFlag}, whose send graphs are not written by a seed")
@@ -515,7 +518,9 @@ function readFuzzOptions(args StringArray, given Options) returns Option with Fu
 			options.dump = true
 		end 'dump' else if args.get(i) == commandline.fuzzNativeFlag 'native'
 			options.native = true
-		end 'native' else if worker.isSome() 'worker'
+		end 'native' else if args.get(i) == commandline.listRacesFlag 'listsRaces'
+			options.listsRaces = true
+		end 'listsRaces' else if worker.isSome() 'worker'
 			options.record = worker.unwrap()
 		end 'worker' else if lane.isSome() 'lane'
 			options.lane = lane.unwrap()
@@ -539,7 +544,7 @@ function readFuzzOptions(args StringArray, given Options) returns Option with Fu
 	return Option.some(options)
 end 'readFuzzOptions'
 
-// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--awaited=N] [--keep=DIR] [--native] [--sanitize] [--proofs] [--concurrent] [--services] [--waits] [--ownership] [--modules] [--splits] [--stacks] [--brands] [--mutants] [--scheduler] [--dump]`: it runs
+// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--awaited=N] [--keep=DIR] [--native] [--sanitize] [--proofs] [--concurrent] [--services] [--waits] [--ownership] [--modules] [--splits] [--stacks] [--brands] [--mutants] [--scheduler] [--list-races] [--dump]`: it runs
 // the programs of the seeds from --seed up, --count of them, and with --dump only prints the program of --seed; with --services
 // it runs the services lane instead.
 function fuzzCommand(args StringArray, given Options) returns ExitCode throws ast.OutputRefusal

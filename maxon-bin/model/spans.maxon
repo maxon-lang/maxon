@@ -1,0 +1,95 @@
+// Spans are ranges of the address space, sorted and disjoint, each holding two words. A range that touches the one before it with the
+// same words is one with it.
+type Spans
+	var starts as Counts
+	var ends as Counts
+	var values as Counts
+	var extras as Counts
+
+	static function new() returns Spans
+		return Spans{starts: Counts.create(0), ends: Counts.create(0), values: Counts.create(0), extras: Counts.create(0)}
+	end 'new'
+
+	function count() returns Count
+		return starts.count()
+	end 'count'
+
+	function lowerAt(at Count) returns Count
+		return table.itemAt(starts, at: at)
+	end 'lowerAt'
+
+	// upperAt is one past the range at at.
+	function upperAt(at Count) returns Count
+		return table.itemAt(ends, at: at)
+	end 'upperAt'
+
+	function valueAt(at Count) returns Count
+		return table.itemAt(values, at: at)
+	end 'valueAt'
+
+	function extraAt(at Count) returns Count
+		return table.itemAt(extras, at: at)
+	end 'extraAt'
+
+	// firstPast is the place of the first range that ends past an address, the count where none does.
+	function firstPast(address Count) returns Count
+		let (at, _) = ends.binarySearchBy(function(upper Count) gives Ordering.lessThan if upper <= address else Ordering.greaterThan)
+		return at as Count
+	end 'firstPast'
+
+	// find is the place of the range that holds an address.
+	function find(address Count) returns Option with Count
+		let at = self.firstPast(address)
+		if at < starts.count() and table.itemAt(starts, at: at) <= address then return Option.some(at)
+		return Option.none
+	end 'find'
+
+	// set cuts the part of every range from address up to limit away, and has the span hold value and extra where there is a value.
+	function set(mutates self, address Count, limit Count, value Option with Count, extra Count)
+		var runs = Spans.new()
+		var placed = not value.isSome()
+		for i in 0 upto starts.count() 'ranges'
+			let lower = table.itemAt(starts, at: i)
+			let upper = table.itemAt(ends, at: i)
+			let held = table.itemAt(values, at: i)
+			let more = table.itemAt(extras, at: i)
+			if upper <= address or lower >= limit 'apart'
+				if lower >= limit and not placed 'before'
+					runs.push(address, upper: limit, value: value.clone().unwrap(), extra: extra)
+					placed = true
+				end 'before'
+				runs.push(lower, upper: upper, value: held, extra: more)
+				continue 'ranges'
+			end 'apart'
+			if lower < address then runs.push(lower, upper: address, value: held, extra: more)
+			if not placed 'here'
+				runs.push(address, upper: limit, value: value.clone().unwrap(), extra: extra)
+				placed = true
+			end 'here'
+			if upper > limit then runs.push(limit, upper: upper, value: held, extra: more)
+		end 'ranges'
+		if not placed then runs.push(address, upper: limit, value: value.clone().unwrap(), extra: extra)
+		starts = runs.starts
+		ends = runs.ends
+		values = runs.values
+		extras = runs.extras
+	end 'set'
+
+	// push puts a range past every one there is.
+	function push(mutates self, lower Count, upper Count, value Count, extra Count)
+		let last = starts.count()
+		if last > 0 and table.itemAt(ends, at: last - 1) == lower and table.itemAt(values, at: last - 1) == value and table.itemAt(extras, at: last - 1) == extra 'join'
+			table.setItemAt(ends, at: last - 1, value: upper)
+			return
+		end 'join'
+		starts.push(lower)
+		ends.push(upper)
+		values.push(value)
+		extras.push(extra)
+	end 'push'
+
+	// hostBytes is what the ranges hold of the host.
+	function hostBytes() returns Count
+		return heldSum(heldSum(countsHeldBytes(starts), b: countsHeldBytes(ends)), b: heldSum(countsHeldBytes(values), b: countsHeldBytes(extras)))
+	end 'hostBytes'
+end 'Spans'

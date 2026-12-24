@@ -412,16 +412,19 @@ extension Kernel
 		return Option.none
 	end 'fileCall'
 
-	// retried makes the call of a thread that waits for the state of an fd again, as the kernel's wakeup does by its waiter
+	// retried makes the call of the thread at index, which waits for the state of an fd, again, as the kernel's wakeup does by its waiter
 	// running again, and ends the wait with its answer if it does not wait again. The wait it has stands until then.
-	function retried(mutates self, mutates memory Memory, mutates waiter ModelThread) returns bool
+	function retried(mutates self, mutates memory Memory, mutates waiter ModelThread, index ThreadIndex) returns bool
 		if not waiter.waitsOnFd() then return false
 		var args = Words.create(0)
 		for at in 0 upto syscallArgCount() 'args'
 			args.push(waiter.regs.word(syscallArg(at)))
 		end 'args'
 		let number = waiter.regs.word(syscallNumber())
-		match consumes self.syscall(memory, thread: waiter, number: number, args: args) 'outcome'
+		let acting = memory.races.actsAs(index, from: waiter.callPlace)
+		let outcome = self.syscall(memory, thread: waiter, number: number, args: args)
+		memory.races.actsAgain(acting)
+		match consumes outcome 'outcome'
 			returned(value) then waiter.woken(value)
 			blocked then return false
 			exited or
@@ -434,14 +437,15 @@ extension Kernel
 	end 'retried'
 
 	// waitersMoved lets each thread that waits for an fd go on that has what it waits for, where a call or the clock has changed
-	// what the fds are ready for, until none does: what a thread that goes on takes may make another ready.
-	function waitersMoved(mutates self, mutates memory Memory, mutates running ModelThread, mutates slots ThreadSlots)
+	// what the fds are ready for, until none does: what a thread that goes on takes may make another ready. running is the thread at the
+	// place current, whose slot is vacant.
+	function waitersMoved(mutates self, mutates memory Memory, mutates running ModelThread, mutates slots ThreadSlots, current ThreadIndex)
 		files.timeMoved(clock.elapsed)
 		var moved = true
 		while moved 'passes'
-			moved = self.retried(memory, waiter: running)
+			moved = self.retried(memory, waiter: running, index: current)
 			for at in 0 upto slots.count() 'threads'
-				if self.retried(memory, waiter: slots.get(at)) then moved = true
+				if self.retried(memory, waiter: slots.get(at), index: placeOf(at)) then moved = true
 			end 'threads'
 		end 'passes'
 	end 'waitersMoved'
@@ -507,6 +511,7 @@ extension Kernel
 		if not files.counter(index).fits(value) then return self.waiting(descriptor, on: WaitOn.writable(fd))
 		files.setCount(index, count: ir.wrapAdd(files.counter(index).count, b: value))
 		files.woke(fd, events: linuxEpollIn)
+		memory.races.adds(Point.of(PointKind.counter, id: index as Count))
 		return SyscallOutcome.returned(bytesPerWord)
 	end 'counterWrite'
 
@@ -543,7 +548,7 @@ extension Kernel
 	// counterRead is read(eventfd, buffer, 8): the whole counter, which is then 0 and has room to write.
 	function counterRead(mutates self, mutates memory Memory, fd Count, descriptor Descriptor, index ElementIndex, args Words) returns SyscallOutcome
 		let value = files.counter(index).count
-		return match consumes self.wordRead(memory, fd: fd, descriptor: descriptor, value: value, args: args) 'word'
+		return match consumes self.wordRead(memory, fd: fd, descriptor: descriptor, value: value, point: Point.of(PointKind.counter, id: index as Count), args: args) 'word'
 			refused(outcome) gives outcome
 			delivered gives self.counterTaken(fd, index: index)
 		end 'word'
@@ -558,7 +563,7 @@ extension Kernel
 	// timerRead is read(timerfd, buffer, 8): the expirations since the last read or the last arm, which are then none.
 	function timerRead(mutates self, mutates memory Memory, fd Count, descriptor Descriptor, index ElementIndex, args Words) returns SyscallOutcome
 		let ticks = files.timer(index).ticks
-		return match consumes self.wordRead(memory, fd: fd, descriptor: descriptor, value: ticks, args: args) 'word'
+		return match consumes self.wordRead(memory, fd: fd, descriptor: descriptor, value: ticks, point: Point.of(PointKind.timer, id: index as Count), args: args) 'word'
 			refused(outcome) gives outcome
 			delivered gives self.timerTaken(index)
 		end 'word'
@@ -569,10 +574,12 @@ extension Kernel
 		return SyscallOutcome.returned(bytesPerWord)
 	end 'timerTaken'
 
-	// wordRead writes the value that a read of an eventfd or a timerfd takes to the buffer of the call, or waits where there is none.
-	function wordRead(mutates self, mutates memory Memory, fd Count, descriptor Descriptor, value Count, args Words) returns Delivery
+	// wordRead writes the value that a read of an eventfd or a timerfd takes to the buffer of the call, or waits where there is none. The
+	// kernel takes the value first, so that the write of the buffer comes after what the point of the file hands over.
+	function wordRead(mutates self, mutates memory Memory, fd Count, descriptor Descriptor, value Count, point Point, args Words) returns Delivery
 		if argumentAt(args, at: 2) < bytesPerWord then return Delivery.refused(failure(linuxEinval))
 		if value == 0 then return Delivery.refused(self.waiting(descriptor, on: WaitOn.readable(fd)))
+		memory.races.takes(point)
 		try memory.storeWord(argumentAt(args, at: 1), value: value, width: ir.RawWidth.width64) otherwise return Delivery.refused(failure(linuxEfault))
 		return Delivery.delivered
 	end 'wordRead'

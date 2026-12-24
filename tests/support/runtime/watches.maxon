@@ -1,6 +1,6 @@
 // The states of the runtime that its tests wait for most, each a watch of the runtime's own (watchUntil): a green thread has parked, a
 // green thread waits in an event entry, a debugger's hold has taken a green thread off the run queues, a reader of a run's stream waits
-// holding it, and a count of the test's own has been reached.
+// holding it, something is queued for a semaphore, and a count of the test's own has been reached.
 // The test sets testWatch before it starts the party it waits for. A wait here keeps the strand of the green thread that makes it, so a
 // coroutine of that strand reaches no state meanwhile: its test yields to it first.
 
@@ -111,6 +111,30 @@
 		return set if claimed and entry != noEntry and readWaits(entry) else unset
 	end 'streamReadWaits'
 
+	// lockedSemFirst takes the lock of the root of a semaphore's address, under which alone the root's queue changes and is read, and
+	// gives the address's oldest waiter, or noSemWaiter. The caller lets the root go (unlockSemRoot).
+	export function lockedSemFirst(address Count) returns Count
+		let root = semRoot(address)
+		lock(root, offset: semRootLockOffset)
+		return semFirst(root, address: address)
+	end 'lockedSemFirst'
+
+	export function unlockSemRoot(address Count)
+		unlock(semRoot(address), offset: semRootLockOffset)
+	end 'unlockSemRoot'
+
+	// semFirstQueued is the oldest waiter queued for a semaphore as it looks, or noSemWaiter.
+	export function semFirstQueued(address Count) returns Count
+		let first = lockedSemFirst(address)
+		unlockSemRoot(address)
+		return first
+	end 'semFirstQueued'
+
+	// semHasWaiter is whether something is queued for a semaphore, a watch's condition.
+	export function semHasWaiter(address Count) returns Count
+		return set if semFirstQueued(address) != noSemWaiter else unset
+	end 'semHasWaiter'
+
 	// countTold steps a count that a test waits for and tells of it.
 	export function countTold(record Count, offset Count)
 		_ = __Raw.atomicAdd(record, offset: offset, value: 1)
@@ -141,7 +165,7 @@
 	let readingBytes = 24 as Count
 
 	// awaitReading sleeps until the function at code, one of the test's that reads of a subject what the runtime tells a watch of,
-	// gives value. The function is a watch's condition (watchUntil): it takes no lock.
+	// gives value. The function is a watch's condition (watchUntil), and keeps to what one may do.
 	export function awaitReading(code Count, subject Count, value Count)
 		let watched = __Raw.frameBuffer(readingBytes)
 		__Raw.storeWord(watched, offset: readingCodeOffset, value: code)

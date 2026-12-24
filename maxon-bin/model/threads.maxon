@@ -224,7 +224,7 @@ end 'switchIn'
 // of it: its id, its thread pointer (fs), its mask of blocked signals, its alternate signal stack, the signals pending for it,
 // a bit for each, signal n's at n - 1, of which those kill sent are in userSent, and the step of its own from which they are
 // delivered (Scheduler.signalDelay), the wait a signal broke off, whose call it stands at, the signal its step raised, when its
-// wait began among the process's waits (Machine.block), its nice value, and, while the preemption signal's handler runs for an
+// wait began among the process's waits (Machine.block), the place its call is made from (Races.place), its nice value, and, while the preemption signal's handler runs for an
 // ask that stood as it was entered (Machine.preemptHandlerEntered), the context of its frame, 0 otherwise.
 type ModelThread
 	var regs as Registers
@@ -247,11 +247,12 @@ type ModelThread
 	var steps as Count
 	var sliceFrom as Count
 	var waitedSince as Count
+	var callPlace as Count
 	var nice as ir.Word
 	var askedContext as Count
 
 	static function make(tid Count, pc Count, consumes running Running) returns ModelThread
-		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, threadPointer: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, nice: 0, askedContext: 0}
+		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, threadPointer: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0}
 	end 'make'
 
 	static function vacant() returns ModelThread
@@ -496,6 +497,7 @@ extension Machine
 			let ran = exchange(thread, value: next)
 			table.setItemAt(threads, at: current as Count, value: ran)
 			current = to
+			memory.races.runs(to)
 		end 'other'
 		if not scheduler.slicesSpanSwitches() then thread.sliceFrom = thread.steps
 	end 'switchTo'
@@ -518,7 +520,7 @@ extension Machine
 	// answered is the answer of a call that returned, after which a thread that waits for an fd may have what it waits for, and
 	// a timer that such a wait watches may have been armed.
 	function answered(mutates self, value Count) returns Option with Count
-		kernel.waitersMoved(memory, running: thread, slots: threads)
+		kernel.waitersMoved(memory, running: thread, slots: threads, current: current)
 		self.dueMoved()
 		return Option.some(value)
 	end 'answered'
@@ -558,6 +560,7 @@ extension Machine
 		thread.state = ThreadState.blocked(wait)
 		thread.waitedSince = waitsBegun
 		waitsBegun = try waitsBegun + 1 otherwise panic("model: more waits than a word counts")
+		thread.callPlace = memory.races.place
 		self.stopRunning()
 		thread.sliceFrom = thread.steps
 		scheduler.turnEnded(current)
@@ -591,7 +594,7 @@ extension Machine
 	function timeReached(mutates self)
 		let now = kernel.clock.elapsed
 		if not nextDue.isSome() or nextDue.clone().unwrap() > now then return
-		kernel.waitersMoved(memory, running: thread, slots: threads)
+		kernel.waitersMoved(memory, running: thread, slots: threads, current: current)
 		thread.timeUp(now)
 		for at in 0 upto threads.count() 'threads'
 			threads.get(at).timeUp(now)
@@ -667,6 +670,7 @@ extension Machine
 		child.sigmask = thread.sigmask
 		child.nice = thread.nice
 		threads.push(child)
+		memory.startRacer(index)
 		scheduler.created(index)
 		return SyscallOutcome.returned(tid)
 	end 'cloneCall'
@@ -691,6 +695,7 @@ extension Machine
 			var t = self.takeThread(waiter)
 			t.woken(0)
 			self.putThread(waiter, given: t)
+			memory.races.wakes(waiter)
 			woken = table.successor(woken)
 			if woken >= most then break 'waiters'
 		end 'waiters'
@@ -767,7 +772,7 @@ end 'rescheduled'
 // allBlocked is the step of a run in which no thread can run (blockedStep). Where no signal is about to be delivered, what the runtime
 // owes is asked before the clock moves: a thread whose deadline has come is no longer the cover that its wait was.
 function allBlocked(mutates m Machine, lowered opt.LoweredLists)
-	m.kernel.waitersMoved(m.memory, running: m.thread, slots: m.threads)
+	m.kernel.waitersMoved(m.memory, running: m.thread, slots: m.threads, current: m.current)
 	if not runnableOf(m.thread, slots: m.threads, current: m.current).isEmpty() then return
 	let earliest = m.earliestDue()
 	let step = blockedStep(m.thread, slots: m.threads, current: m.current, shared: m.sharedPending, earliest: earliest)
@@ -925,7 +930,7 @@ extension Kernel
 			end 'timeout'
 		end 'timed'
 		if address mod futexWordBytes != 0 then return failure(linuxEinval)
-		let word = try memory.loadWord(address, width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
+		let word = try memory.loadWordAs(address, width: ir.RawWidth.width32, how: AccessClass.relaxed) otherwise return failure(linuxEfault)
 		if word != (argumentAt(args, at: futexValueArg) and cIntMask) then return failure(linuxEagain)
 		let restart = RestartRule.restartBlock if deadline.isSome() else RestartRule.byAction
 		return SyscallOutcome.blocked(Wait.make(WaitOn.futex(address), deadline: deadline, restart: restart))

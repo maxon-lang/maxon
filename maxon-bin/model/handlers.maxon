@@ -118,7 +118,7 @@ function dumpHandler(mutates m Machine, step Count, start Count)
 end 'dumpHandler'
 
 // interruptHandler is rt.interruptHandler: where the hub is made and the signal has a word in it, it stores pendingStored in the
-// signal's word and writes a word of it to the hub's eventfd from the stack, and returns; but takes the word back and sends the signal to
+// signal's word with a release and writes a word of it to the hub's eventfd from the stack, and returns; but takes the word back and sends the signal to
 // the process again where the watched set does not have it. The step is one, so nothing takes the word between the two.
 function interruptHandler(mutates m Machine, step Count)
 	if step != stubStart 'inside'
@@ -131,10 +131,11 @@ function interruptHandler(mutates m Machine, step Count)
 	let signal = HandlerArgs.of(m).signal
 	if hub != backend.hubUnmade and signal < interruptSignalLimit 'pending'
 		let word = ir.wrapAdd(wordsPast(hub, words: signal), b: interruptPendingOffset)
-		m.storeWord(word, value: backend.pendingStored)
-		let watched = m.loadWord(ir.wrapAdd(hub, b: interruptWatchedOffset))
+		m.storeAs(word, value: backend.pendingStored, width: ir.RawWidth.width64, how: AccessClass.release)
+		let watched = m.loadAs(ir.wrapAdd(hub, b: interruptWatchedOffset), width: ir.RawWidth.width64, how: AccessClass.acquire)
 		if ((watched shr signal) and 1) == 0 'again'
-			m.storeWord(word, value: backend.pendingTaken)
+			_ = m.updateFrom(word)
+			m.updateTo(word, value: backend.pendingTaken)
 			_ = m.syscall(linuxSysKill, args: [modelProcessId, signal] as Words)
 			m.returnFrom()
 			return

@@ -1,0 +1,526 @@
+let datum = base + 0x40
+
+let flag = base + 0x80
+
+let worker = 1 as ThreadIndex
+
+let other = 2 as ThreadIndex
+
+let watchedWord = scratch + 0x600
+
+// watchedMemory is a memory whose main thread runs, having started the threads worker and other.
+function watchedMemory(mode RaceMode) returns Memory
+	var memory = mappedMemory(3)
+	watchRaces(memory, mode: mode)
+	return memory
+end 'watchedMemory'
+
+function watchRaces(mutates memory Memory, mode RaceMode)
+	memory.races.ask(mode)
+	memory.startRacer(worker)
+	memory.startRacer(other)
+end 'watchRaces'
+
+function read(mutates memory Memory, thread ThreadIndex, address Count, how AccessClass)
+	memory.races.runs(thread)
+	_ = try memory.loadWordAs(address, width: ir.RawWidth.width64, how: how) otherwise panic("a load of a mapped page faulted")
+end 'read'
+
+function write(mutates memory Memory, thread ThreadIndex, address Count, how AccessClass)
+	memory.races.runs(thread)
+	try memory.storeWordAs(address, value: 1, width: ir.RawWidth.width64, how: how) otherwise panic("a store to a mapped page faulted")
+end 'write'
+
+function access(mutates memory Memory, thread ThreadIndex, address Count, how AccessClass, asWrite bool)
+	if asWrite 'write'
+		write(memory, thread: thread, address: address, how: how)
+	end 'write' else 'read'
+		read(memory, thread: thread, address: address, how: how)
+	end 'read'
+end 'access'
+
+function expectRaces(memory Memory, count Count, what String) throws TestFailure
+	try Expect.isTrue(memory.races.found.count() == count, message: "{what}: {memory.races.found.count()} races, not {count}")
+end 'expectRaces'
+
+function firstRace(memory Memory) returns RawRace
+	return (try memory.races.found.first() otherwise panic("a run with no race")).clone()
+end 'firstRace'
+
+// handOver has main write a word plainly and then the flag as given says.
+function handOver(mutates memory Memory, given AccessClass)
+	write(memory, thread: mainThread, address: datum, how: AccessClass.plain)
+	write(memory, thread: mainThread, address: flag, how: given)
+end 'handOver'
+
+// expectHanded has main write a word plainly and then the flag as given says, and the worker read the flag as taken says and then the
+// word, and holds the two accesses of the word to be ordered where handed holds.
+function expectHanded(given AccessClass, taken AccessClass, handed bool) throws TestFailure
+	var memory = watchedMemory(RaceMode.lists)
+	handOver(memory, given: given)
+	read(memory, thread: worker, address: flag, how: taken)
+	let flagRaces = memory.races.found.count()
+	read(memory, thread: worker, address: datum, how: AccessClass.plain)
+	try expectRaces(memory, count: flagRaces if handed else flagRaces + 1, what: "{given.described()} write, then {taken.described()} read")
+end 'expectHanded'
+
+test 'two threads accesses of a word race where one writes and one is plain, whatever the classes'
+	for first in AccessClass.allCases 'first'
+		for second in AccessClass.allCases 'second'
+			for writes in 0 upto 4 'writes'
+				let firstWrites = (writes and 1) != 0
+				let secondWrites = (writes and 2) != 0
+				var memory = watchedMemory(RaceMode.ends)
+				access(memory, thread: worker, address: datum, how: first, asWrite: firstWrites)
+				access(memory, thread: other, address: datum, how: second, asWrite: secondWrites)
+				let races = (firstWrites or secondWrites) and (first == AccessClass.plain or second == AccessClass.plain)
+				expectRaces(memory, count: 1 if races else 0, what: "{first.described()} access that writes {firstWrites}, then {second.described()} one that writes {secondWrites}")
+			end 'writes'
+		end 'second'
+	end 'first'
+end 'two threads accesses of a word race where one writes and one is plain, whatever the classes'
+
+test 'what a thread did before a release or a read-modify-write comes before what an acquire or a read-modify-write of the word is followed by, and no other pair orders'
+	for given in AccessClass.allCases 'given'
+		for taken in AccessClass.allCases 'taken'
+			expectHanded(given, taken: taken, handed: given.releases() and taken.acquires())
+		end 'taken'
+	end 'given'
+end 'what a thread did before a release or a read-modify-write comes before what an acquire or a read-modify-write of the word is followed by, and no other pair orders'
+
+test 'an acquire of another word than the released one orders nothing'
+	var memory = watchedMemory(RaceMode.ends)
+	handOver(memory, given: AccessClass.release)
+	read(memory, thread: worker, address: flag + bytesPerWord, how: AccessClass.acquire)
+	read(memory, thread: worker, address: datum, how: AccessClass.plain)
+	expectRaces(memory, count: 1, what: "an acquire of the next word")
+end 'an acquire of another word than the released one orders nothing'
+
+test 'what a thread does after its release races with what the acquire is followed by'
+	var memory = watchedMemory(RaceMode.ends)
+	write(memory, thread: mainThread, address: flag, how: AccessClass.release)
+	write(memory, thread: mainThread, address: datum, how: AccessClass.plain)
+	read(memory, thread: worker, address: flag, how: AccessClass.acquire)
+	read(memory, thread: worker, address: datum, how: AccessClass.plain)
+	expectRaces(memory, count: 1, what: "a write after the release")
+end 'what a thread does after its release races with what the acquire is followed by'
+
+// expectAfterAnother has main write a word and release the flag, the worker write the flag as next says, and the other thread acquire it
+// and read the word, whose accesses are ordered where kept holds.
+function expectAfterAnother(next AccessClass, kept bool) throws TestFailure
+	var memory = watchedMemory(RaceMode.lists)
+	handOver(memory, given: AccessClass.release)
+	write(memory, thread: worker, address: flag, how: next)
+	read(memory, thread: other, address: flag, how: AccessClass.acquire)
+	let before = memory.races.found.count()
+	read(memory, thread: other, address: datum, how: AccessClass.plain)
+	try expectRaces(memory, count: before if kept else before + 1, what: "a release, then {next.described()} write of another thread")
+end 'expectAfterAnother'
+
+test 'a read-modify-write, relaxed or not, keeps what the release before it hands over, and a release or a plain store of another thread does not'
+	expectAfterAnother(AccessClass.readModifyWrite, kept: true)
+	expectAfterAnother(AccessClass.relaxedReadModifyWrite, kept: true)
+	expectAfterAnother(AccessClass.release, kept: false)
+	expectAfterAnother(AccessClass.plain, kept: false)
+end 'a read-modify-write, relaxed or not, keeps what the release before it hands over, and a release or a plain store of another thread does not'
+
+// tally has a thread add one to the flag as a Tally does.
+function tally(mutates memory Memory, thread ThreadIndex)
+	read(memory, thread: thread, address: flag, how: AccessClass.relaxedReadModifyWrite)
+	write(memory, thread: thread, address: flag, how: AccessClass.relaxedReadModifyWrite)
+end 'tally'
+
+test 'two threads that only count at one word are not ordered by it'
+	var memory = watchedMemory(RaceMode.ends)
+	write(memory, thread: mainThread, address: datum, how: AccessClass.plain)
+	for counting in [mainThread, worker] 'counts'
+		tally(memory, thread: counting)
+	end 'counts'
+	read(memory, thread: worker, address: datum, how: AccessClass.plain)
+	expectRaces(memory, count: 1, what: "a write before one tally, a read after another")
+end 'two threads that only count at one word are not ordered by it'
+
+test 'what a thread did before it starts another comes before all of it, and what it does after does not'
+	var memory = mappedMemory(3)
+	memory.races.ask(RaceMode.ends)
+	memory.startRacer(worker)
+	write(memory, thread: mainThread, address: datum, how: AccessClass.plain)
+	memory.startRacer(other)
+	read(memory, thread: other, address: datum, how: AccessClass.plain)
+	expectRaces(memory, count: 0, what: "a write before the start")
+	write(memory, thread: mainThread, address: flag, how: AccessClass.plain)
+	read(memory, thread: other, address: flag, how: AccessClass.plain)
+	expectRaces(memory, count: 1, what: "a write after the start")
+end 'what a thread did before it starts another comes before all of it, and what it does after does not'
+
+test 'a futex wake orders its caller before the thread whose wait it ends, and before no other'
+	for woken in [worker, other] 'woken'
+		var memory = watchedMemory(RaceMode.ends)
+		write(memory, thread: mainThread, address: datum, how: AccessClass.plain)
+		memory.races.wakes(woken)
+		read(memory, thread: worker, address: datum, how: AccessClass.plain)
+		expectRaces(memory, count: 0 if woken == worker else 1, what: "a wake of the thread {woken}")
+	end 'woken'
+end 'a futex wake orders its caller before the thread whose wait it ends, and before no other'
+
+// PointAct is what a second thread does at a point that main added to.
+enum PointAct
+	adds
+	sets
+	takes
+	takesOnly
+end 'PointAct'
+
+test 'a point of the kernel hands over what each thread added, what the last one set, and once where it is taken alone'
+	let point = Point.of(PointKind.counter, id: 0)
+	for act in PointAct.allCases 'acts'
+		var memory = watchedMemory(RaceMode.ends)
+		write(memory, thread: mainThread, address: datum, how: AccessClass.plain)
+		memory.races.adds(point)
+		memory.races.runs(worker)
+		match act 'act'
+			adds then memory.races.adds(point)
+			sets then memory.races.sets(point)
+			takes then memory.races.takes(point)
+			takesOnly then memory.races.takesOnly(point)
+		end 'act'
+		memory.races.runs(other)
+		memory.races.takes(point)
+		read(memory, thread: other, address: datum, how: AccessClass.plain)
+		expectRaces(memory, count: 0 if act == PointAct.adds or act == PointAct.takes else 1, what: "a point where the second thread {act.name}")
+	end 'acts'
+end 'a point of the kernel hands over what each thread added, what the last one set, and once where it is taken alone'
+
+function watchedRig() returns KernelRig
+	var m = newRig()
+	watchRaces(m.memory, mode: RaceMode.ends)
+	return m
+end 'watchedRig'
+
+// expectRigRaces has the worker of a rig read watchedWord, which main wrote, and holds the races of the run to count.
+function expectRigRaces(mutates m KernelRig, count Count, what String) throws TestFailure
+	read(m.memory, thread: worker, address: watchedWord, how: AccessClass.plain)
+	try expectRaces(m.memory, count: count, what: what)
+end 'expectRigRaces'
+
+test 'the read of an eventfd is ordered after the writes that it takes, and not after what their thread did next'
+	for before in [true, false] 'before'
+		var m = watchedRig()
+		let fd = newEventfd(m, flags: nonblockingEventfd)
+		if before then write(m.memory, thread: mainThread, address: watchedWord, how: AccessClass.plain)
+		bump(m, fd: fd, by: 1)
+		if not before then write(m.memory, thread: mainThread, address: watchedWord, how: AccessClass.plain)
+		m.memory.races.runs(worker)
+		expectDrained(m, fd: fd, count: 1)
+		expectRigRaces(m, count: 0 if before else 1, what: "a write before the eventfd's: {before}")
+	end 'before'
+end 'the read of an eventfd is ordered after the writes that it takes, and not after what their thread did next'
+
+test 'a read of an eventfd that finds no count is ordered after nothing'
+	var m = watchedRig()
+	let fd = newEventfd(m, flags: nonblockingEventfd)
+	write(m.memory, thread: mainThread, address: watchedWord, how: AccessClass.plain)
+	m.memory.races.runs(worker)
+	expectEmpty(m, fd: fd)
+	expectRigRaces(m, count: 1, what: "a read that fails with EAGAIN")
+end 'a read of an eventfd that finds no count is ordered after nothing'
+
+test 'the report of an eventfd or of an fd just watched is ordered after the write and after the epoll_ctl, and a wait that reports nothing after neither'
+	for counted in [true, false] 'counted'
+		var m = watchedRig()
+		let queue = newQueue(m)
+		let fd = newEventfd(m, flags: nonblockingEventfd)
+		if counted 'watched'
+			watch(m, queue: queue, fd: fd, events: linuxEpollIn, data: 7)
+		end 'watched' else 'written'
+			bump(m, fd: fd, by: 1)
+		end 'written'
+		write(m.memory, thread: mainThread, address: watchedWord, how: AccessClass.plain)
+		if counted 'write'
+			bump(m, fd: fd, by: 1)
+		end 'write' else 'watch'
+			watch(m, queue: queue, fd: fd, events: linuxEpollIn, data: 7)
+		end 'watch'
+		m.memory.races.runs(worker)
+		expectOne(m, queue: queue, data: 7)
+		expectRigRaces(m, count: 0, what: "a report that the eventfd's write made: {counted}")
+	end 'counted'
+	var m = watchedRig()
+	let queue = newQueue(m)
+	let fd = newEventfd(m, flags: nonblockingEventfd)
+	watch(m, queue: queue, fd: fd, events: linuxEpollIn, data: 7)
+	write(m.memory, thread: mainThread, address: watchedWord, how: AccessClass.plain)
+	m.memory.races.runs(worker)
+	expectNone(m, queue: queue)
+	expectRigRaces(m, count: 1, what: "a wait that reports nothing")
+end 'the report of an eventfd or of an fd just watched is ordered after the write and after the epoll_ctl, and a wait that reports nothing after neither'
+
+test 'a thread that waits for an eventfd is ordered after the write that ends its wait'
+	for queued in [true, false] 'queued'
+		var m = watchedRig()
+		let fd = newEventfd(m, flags: linuxOpenCloseOnExec)
+		let queue = newQueue(m)
+		watch(m, queue: queue, fd: fd, events: linuxEpollIn, data: 7)
+		m.memory.races.runs(worker)
+		var slots = slotsWith(blockedInWait(m, queue: queue, timeout: noTimeout) if queued else blockedIn(m, number: linuxSysRead, args: [fd, valueBuffer + 8, 8] as Words))
+		m.memory.races.runs(mainThread)
+		write(m.memory, thread: mainThread, address: watchedWord, how: AccessClass.plain)
+		bump(m, fd: fd, by: 1)
+		moveWaiters(m, slots: slots)
+		Expect.isTrue(table.itemAt(slots, at: 1).runnable())
+		expectRigRaces(m, count: 0, what: "a wait that the write ended, in an event queue: {queued}")
+	end 'queued'
+end 'a thread that waits for an eventfd is ordered after the write that ends its wait'
+
+test 'the read of a timer expiry is ordered after the call that armed it'
+	for armed in [true, false] 'armed'
+		var m = watchedRig()
+		let fd = newTimerfd(m)
+		if armed then write(m.memory, thread: mainThread, address: watchedWord, how: AccessClass.plain)
+		Expect.equal(armTimer(m, fd: fd, flags: 0, interval: 0, first: 1000, old: 0), expected: 0)
+		if not armed then write(m.memory, thread: mainThread, address: watchedWord, how: AccessClass.plain)
+		m.kernel.clock.advance(1000)
+		m.memory.races.runs(worker)
+		expectDrained(m, fd: fd, count: 1)
+		expectRigRaces(m, count: 0 if armed else 1, what: "a write before the timerfd_settime: {armed}")
+	end 'armed'
+end 'the read of a timer expiry is ordered after the call that armed it'
+
+test 'a system call accesses the buffer it is given as the thread that makes it'
+	var m = watchedRig()
+	write(m.memory, thread: mainThread, address: scratch, how: AccessClass.plain)
+	m.memory.races.runs(worker)
+	_ = m.call(linuxSysClockGettime, args: [linuxClockMonotonic, scratch] as Words)
+	expectRaces(m.memory, count: 1, what: "a clock_gettime into a word main wrote")
+end 'a system call accesses the buffer it is given as the thread that makes it'
+
+test 'accesses of different widths race where they share a byte, at the lowest one they share'
+	for at in 0 upto 2 * bytesPerWord 'bytes'
+		var memory = watchedMemory(RaceMode.ends)
+		memory.races.runs(worker)
+		store(memory, address: datum + 4, value: 1, width: ir.RawWidth.width64)
+		memory.races.runs(other)
+		_ = load(memory, address: datum + at, width: ir.RawWidth.width8)
+		let shares = at >= 4 and at < 12
+		expectRaces(memory, count: 1 if shares else 0, what: "a byte {at} past a word before one written at 4")
+		if shares then Expect.equal(firstRace(memory).address, expected: datum + at)
+	end 'bytes'
+end 'accesses of different widths race where they share a byte, at the lowest one they share'
+
+test 'the accesses of a word by parts are kept apart by their bytes'
+	var memory = watchedMemory(RaceMode.ends)
+	memory.races.runs(worker)
+	store(memory, address: datum, value: 1, width: ir.RawWidth.width32)
+	memory.races.runs(other)
+	store(memory, address: datum + 4, value: 1, width: ir.RawWidth.width32)
+	memory.races.runs(mainThread)
+	expectRaces(memory, count: 0, what: "two halves that two threads write")
+	_ = load(memory, address: datum + 3, width: ir.RawWidth.width8)
+	expectRaces(memory, count: 1, what: "a read of the first half")
+	Expect.equal(firstRace(memory).firstThread, expected: worker as Count)
+end 'the accesses of a word by parts are kept apart by their bytes'
+
+test 'a run of bytes is an access of each word it covers, over a page boundary too'
+	let run = base + linuxPageBytes - 24
+	for at in 0 upto 8 'words'
+		let word = ir.wrapAdd(run, b: ir.wrapMul(at as Count, b: bytesPerWord))
+		var memory = watchedMemory(RaceMode.ends)
+		write(memory, thread: worker, address: word, how: AccessClass.plain)
+		memory.races.runs(other)
+		_ = try memory.readBytes(run + 1, count: 40) otherwise panic("a read of mapped pages faulted")
+		expectRaces(memory, count: 1 if at < 6 else 0, what: "the word {at} of a run of bytes")
+	end 'words'
+end 'a run of bytes is an access of each word it covers, over a page boundary too'
+
+test 'a write races with each of the unordered reads before it'
+	var memory = watchedMemory(RaceMode.lists)
+	read(memory, thread: worker, address: datum, how: AccessClass.plain)
+	read(memory, thread: other, address: datum, how: AccessClass.plain)
+	expectRaces(memory, count: 0, what: "two reads")
+	write(memory, thread: mainThread, address: datum, how: AccessClass.plain)
+	expectRaces(memory, count: 1, what: "a write after two unordered reads at one place")
+	Expect.equal(firstRace(memory).times, expected: 2)
+end 'a write races with each of the unordered reads before it'
+
+// Wipe is a call that takes the memory of a page.
+enum Wipe
+	discards
+	unmaps
+	mapsOver
+end 'Wipe'
+
+function unmapAndMap(mutates memory Memory)
+	memory.unmap(base, length: linuxPageBytes)
+	memory.map(base, length: linuxPageBytes, protection: readWrite)
+end 'unmapAndMap'
+
+// wipeBase has a thread take the memory of the page at base, which is mapped after it.
+function wipeBase(mutates memory Memory, thread ThreadIndex, how Wipe)
+	memory.races.runs(thread)
+	match how 'how'
+		discards then memory.discard(base, length: linuxPageBytes)
+		unmaps then unmapAndMap(memory)
+		mapsOver then memory.map(base, length: linuxPageBytes, protection: readWrite)
+	end 'how'
+end 'wipeBase'
+
+// handTo orders what a thread did before what another does from here on, by a word of the second page.
+function handTo(mutates memory Memory, from ThreadIndex, to ThreadIndex)
+	write(memory, thread: from, address: base + linuxPageBytes, how: AccessClass.release)
+	read(memory, thread: to, address: base + linuxPageBytes, how: AccessClass.acquire)
+end 'handTo'
+
+test 'a discard, an unmap and a map over a page write it, and race with what nothing orders before them'
+	for how in Wipe.allCases 'calls'
+		for ordered in [false, true] 'ordered'
+			var memory = watchedMemory(RaceMode.ends)
+			write(memory, thread: worker, address: datum, how: AccessClass.plain)
+			if ordered then handTo(memory, from: worker, to: other)
+			wipeBase(memory, thread: other, how: how)
+			expectRaces(memory, count: 0 if ordered else 1, what: "a write by the worker, then a page taken by another thread that {how.name}, ordered: {ordered}")
+		end 'ordered'
+	end 'calls'
+end 'a discard, an unmap and a map over a page write it, and race with what nothing orders before them'
+
+test 'a page unmapped or mapped over has no history past it, and a discarded one the write of the discard'
+	for how in Wipe.allCases 'calls'
+		for ordered in [false, true] 'ordered'
+			var memory = watchedMemory(RaceMode.lists)
+			write(memory, thread: worker, address: datum, how: AccessClass.plain)
+			write(memory, thread: worker, address: flag, how: AccessClass.release)
+			wipeBase(memory, thread: worker, how: how)
+			if ordered then handTo(memory, from: worker, to: other)
+			write(memory, thread: other, address: datum, how: AccessClass.plain)
+			write(memory, thread: other, address: flag, how: AccessClass.plain)
+			expectRaces(memory, count: 2 if how == Wipe.discards and not ordered else 0, what: "two words written after a page that {how.name}, ordered: {ordered}")
+		end 'ordered'
+	end 'calls'
+end 'a page unmapped or mapped over has no history past it, and a discarded one the write of the discard'
+
+test 'a discard of a page that no access touched races with what nothing orders after it'
+	for after in Wipe.allCases 'calls'
+		var memory = watchedMemory(RaceMode.ends)
+		wipeBase(memory, thread: other, how: Wipe.discards)
+		wipeBase(memory, thread: worker, how: after)
+		expectRaces(memory, count: 1, what: "a discard by one thread, then another thread's page that {after.name}")
+	end 'calls'
+	var memory = watchedMemory(RaceMode.ends)
+	wipeBase(memory, thread: other, how: Wipe.discards)
+	write(memory, thread: worker, address: datum, how: AccessClass.plain)
+	expectRaces(memory, count: 1, what: "a discard by one thread, a write by another")
+end 'a discard of a page that no access touched races with what nothing orders after it'
+
+test 'a page first touched while the detector is paused can be accessed after, with the discard it had'
+	for discarded in [false, true] 'discarded'
+		var memory = watchedMemory(RaceMode.ends)
+		if discarded then wipeBase(memory, thread: other, how: Wipe.discards)
+		let watched = memory.races.pause()
+		_ = load64(memory, address: datum)
+		memory.races.resume(watched)
+		read(memory, thread: worker, address: datum, how: AccessClass.plain)
+		expectRaces(memory, count: 1 if discarded else 0, what: "a read of a page the model touched first, discarded: {discarded}")
+	end 'discarded'
+end 'a page first touched while the detector is paused can be accessed after, with the discard it had'
+
+test 'a page given back while the detector is paused leaves no history to the page that takes its memory'
+	var memory = watchedMemory(RaceMode.ends)
+	write(memory, thread: worker, address: datum, how: AccessClass.plain)
+	let watched = memory.races.pause()
+	memory.discard(base, length: linuxPageBytes)
+	memory.races.resume(watched)
+	write(memory, thread: other, address: base + linuxPageBytes + 0x40, how: AccessClass.plain)
+	expectRaces(memory, count: 0, what: "a word of another page in the same memory")
+end 'a page given back while the detector is paused leaves no history to the page that takes its memory'
+
+test 'a list holds each place of a thread that races with one write'
+	for how in [AccessClass.plain, AccessClass.release] 'writes'
+		var memory = watchedMemory(RaceMode.lists)
+		write(memory, thread: worker, address: datum, how: how)
+		memory.races.runs(other)
+		memory.races.stands(4, step: 10)
+		_ = load64(memory, address: datum)
+		memory.races.stands(4, step: 20)
+		_ = load64(memory, address: datum)
+		expectRaces(memory, count: 2, what: "two reads of one thread at two places, after {how.described()} write")
+	end 'writes'
+end 'a list holds each place of a thread that races with one write'
+
+// readAndWrite has a thread read the datum at one place and then access it at another.
+function readAndWrite(mutates memory Memory, thread ThreadIndex, then Count, asWrite bool)
+	memory.races.runs(thread)
+	memory.races.stands(4, step: 10)
+	_ = load64(memory, address: datum)
+	memory.races.stands(4, step: then)
+	access(memory, thread: thread, address: datum, how: AccessClass.plain, asWrite: asWrite)
+end 'readAndWrite'
+
+// readBeforeAll has main read the datum atomically, which makes its word a shared one, before all that the others do.
+function readBeforeAll(mutates memory Memory)
+	read(memory, thread: mainThread, address: datum, how: AccessClass.acquire)
+	handTo(memory, from: mainThread, to: worker)
+	handTo(memory, from: mainThread, to: other)
+end 'readBeforeAll'
+
+test 'a list holds each place of a thread for an access of another that comes after them'
+	for shared in [false, true] 'shared'
+		for asWrite in [false, true] 'writes'
+			var memory = watchedMemory(RaceMode.lists)
+			if shared then readBeforeAll(memory)
+			readAndWrite(memory, thread: other, then: 20, asWrite: asWrite)
+			write(memory, thread: worker, address: datum, how: AccessClass.plain)
+			expectRaces(memory, count: 2, what: "a write after accesses of one thread at two places, the second a write: {asWrite}, of a shared word: {shared}")
+		end 'writes'
+	end 'shared'
+end 'a list holds each place of a thread for an access of another that comes after them'
+
+test 'the place of the code is known from the start of the second thread on'
+	var memory = mappedMemory(3)
+	memory.races.ask(RaceMode.ends)
+	memory.races.stands(4, step: 10)
+	memory.startRacer(worker)
+	_ = load64(memory, address: datum)
+	write(memory, thread: worker, address: datum, how: AccessClass.plain)
+	Expect.equal(sitePart(firstRace(memory).first), expected: 4)
+end 'the place of the code is known from the start of the second thread on'
+
+test 'the words that threads share are counted in what memory holds of the host'
+	var memory = watchedMemory(RaceMode.ends)
+	let words = linuxPageBytes / bytesPerWord
+	read(memory, thread: worker, address: datum, how: AccessClass.plain)
+	let before = memory.heldBytes()
+	for at in 0 upto words 'words'
+		write(memory, thread: worker, address: wordsPast(base, words: at as Count), how: AccessClass.release)
+	end 'words'
+	let grown = memory.heldBytes() - before
+	Expect.isTrue(grown >= words * 64, message: "{words} shared words add {grown} bytes")
+end 'the words that threads share are counted in what memory holds of the host'
+
+test 'the reads of an oracle neither race nor order'
+	var memory = watchedMemory(RaceMode.ends)
+	handOver(memory, given: AccessClass.release)
+	memory.races.runs(worker)
+	let watched = memory.races.pause()
+	_ = try memory.loadWordAs(flag, width: ir.RawWidth.width64, how: AccessClass.acquire) otherwise panic("a load of a mapped page faulted")
+	_ = load64(memory, address: datum)
+	memory.races.resume(watched)
+	_ = try memory.peekWord(datum, width: ir.RawWidth.width64) otherwise panic("a load of a mapped page faulted")
+	expectRaces(memory, count: 0, what: "reads of the model's own")
+	read(memory, thread: worker, address: datum, how: AccessClass.plain)
+	expectRaces(memory, count: 1, what: "a read of the program after them")
+end 'the reads of an oracle neither race nor order'
+
+test 'an unwatched run records nothing, one that ends keeps its first race, and one that lists goes on'
+	for mode in RaceMode.allCases 'modes'
+		var memory = watchedMemory(mode)
+		write(memory, thread: worker, address: datum, how: AccessClass.plain)
+		write(memory, thread: other, address: datum, how: AccessClass.plain)
+		write(memory, thread: worker, address: flag, how: AccessClass.plain)
+		write(memory, thread: other, address: flag, how: AccessClass.plain)
+		let count = match mode 'mode'
+			ends gives 1
+			lists gives 2
+			unwatched gives 0
+		end 'mode'
+		expectRaces(memory, count: count, what: "two words that two threads write")
+	end 'modes'
+end 'an unwatched run records nothing, one that ends keeps its first race, and one that lists goes on'

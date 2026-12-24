@@ -43,7 +43,7 @@ function testCoordinator(g Count) returns Count
 	end 'clear'
 	let thread = startTestThread(scheduler, code: __Raw.codeAddress("testThread"), argument: shared)
 	let waiter = __Raw.wrappingAdd(threadBlockSwitch(thread), right: threadBlockSemWaiterOffset)
-	watchUntil(__Raw.codeAddress("testQueued"), argument: waiter)
+	awaitThreadQueued(__Raw.wrappingAdd(shared, right: threadSemOffset), waiter: waiter)
 	if __Raw.loadAcquire(shared, offset: threadStageOffset) != 0 then panic("a thread went on with no unit")
 	greenSemRelease(__Raw.wrappingAdd(shared, right: threadSemOffset), handoff: true)
 	awaitCount(shared, offset: threadStageOffset, count: 1)
@@ -52,7 +52,7 @@ function testCoordinator(g Count) returns Count
 	greenSemRelease(__Raw.wrappingAdd(shared, right: threadSemOffset), handoff: false)
 	awaitCount(shared, offset: threadStageOffset, count: 2)
 	testWrite("a thread's deadline came first and the unit given after was its next\n")
-	watchUntil(__Raw.codeAddress("testQueued"), argument: waiter)
+	awaitThreadQueued(__Raw.wrappingAdd(shared, right: threadSemOffset), waiter: waiter)
 	greenSemRelease(__Raw.wrappingAdd(shared, right: threadSemOffset), handoff: false)
 	awaitCount(shared, offset: threadStageOffset, count: 3)
 	if __Raw.loadWord(shared, offset: threadTimedOffset) != set then panic("a thread was given a unit before its deadline and says it was not")
@@ -71,10 +71,11 @@ function testCoordinator(g Count) returns Count
 	return 0
 end 'testCoordinator'
 
-// testQueued is whether a waiter is queued for a semaphore, whose address its word then holds.
-function testQueued(waiter Count) returns Count
-	return set if __Raw.loadAcquire(waiter, offset: semWaiterAddressOffset) > semExpired else unset
-end 'testQueued'
+// awaitThreadQueued sleeps until the thread is queued for a semaphore, which nothing else waits for, by the entry of its block.
+function awaitThreadQueued(semaphore Count, waiter Count)
+	watchUntil(__Raw.codeAddress("semHasWaiter"), argument: semaphore)
+	if semFirstQueued(semaphore) != waiter then panic("a thread waits for a semaphore by another entry than its block's")
+end 'awaitThreadQueued'
 
 function testThread(context Count) returns Count
 	setThreadIdentity(context)
@@ -83,7 +84,7 @@ function testThread(context Count) returns Count
 	let greens = __Raw.wrappingAdd(shared, right: greenSemOffset)
 	testAcquire(mine, greenThread: false)
 	let expired = not testAcquireWithin(mine, nanos: nearNanos, greenThread: false)
-	if semFirst(semRoot(mine), address: mine) != noSemWaiter then panic("a thread whose deadline came is still queued")
+	if semFirstQueued(mine) != noSemWaiter then panic("a thread whose deadline came is still queued")
 	__Raw.storeWord(shared, offset: threadExpiredOffset, value: set if expired else unset)
 	countTold(shared, offset: threadStageOffset)
 	testAcquire(mine, greenThread: false)

@@ -14,26 +14,28 @@ let framesNamed = 8 as Count
 
 // reported is the outcome of the run that ended, whose ending holds the whole report where an oracle's finding ended it. A probe's own
 // failure has no dump: what it did is a fault of rt.schedOwed, not a state of the process.
-function reported(mutates m Machine, lowered opt.LoweredLists) returns ModelOutcome
+function reported(mutates m Machine, p ast.Project, lowered opt.LoweredLists) returns ModelOutcome
 	var outcome = m.outcome()
+	outcome.races = raceReports(m, p: p, lowered: lowered)
 	let finding = outcome.ending.finding()
 	if not finding.isSome() then return outcome
 	var failure = finding.unwrap()
 	if failure.oracle == interp.Oracle.probe then return outcome
-	failure.found = "{failure.found}\n{dumped(m, lowered: lowered)}"
+	failure.found = "{failure.found}\n{dumped(m, p: p, lowered: lowered)}"
 	outcome.ending = ModelEnd.found(failure)
 	return outcome
 end 'reported'
 
 // dumped has the process write the dump of the runtime's state, and is what it wrote, with a line that says how the process went on
 // where the dump did not end it.
-function dumped(mutates m Machine, lowered opt.LoweredLists) returns String
+function dumped(mutates m Machine, p ast.Project, lowered opt.LoweredLists) returns String
 	m.standStill()
 	m.probes = false
+	m.memory.races.stop()
 	m.limit = heldSum(m.retired, b: dumpSteps)
 	let before = m.kernel.stderr.count()
 	match consumes m.killCall([modelProcessId, target.linuxSignalNumber("SIGQUIT")] as Words) 'sent'
-		returned then execute(m, lowered: lowered)
+		returned then execute(m, p: p, lowered: lowered)
 		signalled(signal) then m.signalled(signal)
 		blocked or
 		exited or

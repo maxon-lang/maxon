@@ -40,6 +40,25 @@ export type Linked
 		return Option.none
 	end 'resolve'
 
+	// symbolAt is the symbol that starts at address or the nearest below it, of those the link keeps in the section that holds it, with
+	// how far past the symbol's start the address is; none where no section does or no symbol names it.
+	export function symbolAt(address Count) returns Option with SymbolOffset
+		let section = self.sectionAt(address)
+		if not section.isSome() then return Option.none
+		let low = section.unwrap().start
+		var symbol = ""
+		var nearest = low
+		// Two symbols of one address name one thing: the first in the table's order, which is the same for one link.
+		for slot in parts.addresses.inTableOrder() 'symbols'
+			let begun = parts.addresses.valueAt(slot)
+			if begun < nearest or begun > address or (begun == nearest and symbol != "") then continue 'symbols'
+			nearest = begun
+			symbol = parts.addresses.keyAt(slot).clone()
+		end 'symbols'
+		if symbol == "" or nearest > address then return Option.none
+		return Option.some(SymbolOffset.make(symbol, past: address - nearest))
+	end 'symbolAt'
+
 	// sectionAt is the live part of the image that holds address, and none where no part does: the headers, the gaps that
 	// align a section and the addresses past the image.
 	export function sectionAt(address Count) returns Option with LinkedSection
@@ -139,6 +158,16 @@ export type LinkedSection
 end 'LinkedSection'
 
 export typealias LinkedSections = Array with LinkedSection
+
+// SymbolOffset is an address as a symbol names it: how many bytes past the symbol's it is.
+export type SymbolOffset
+	export var symbol as String
+	export var past as Count
+
+	export static function make(consumes symbol String, past Count) returns SymbolOffset
+		return SymbolOffset{symbol: symbol, past: past}
+	end 'make'
+end 'SymbolOffset'
 
 // TextAddresses are the addresses of the live literals of a unit's code, by their text.
 typealias TextAddresses = table.StringMap with Count

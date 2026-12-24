@@ -23,7 +23,7 @@
 // join and that a history has, with the joiners and the families of each (Sweep.histories): every question has the answer it has
 // in a run that gives none back, so no race is lost and none is made up. Nobody asks about any other id again, neither a join,
 // which is of a racer that a thread or a loop still has, nor an access, which is of a thread that runs; so its clock is taken out
-// of what every racer and every point has (Known.keepOnly) with no answer changed, and the racer that takes the id has a row
+// of what every racer and every point has (table.Known.keepOnly) with no answer changed, and the racer that takes the id has a row
 // made anew, of which nobody has a clock.
 //
 // What orders two racers is what a program hands a value over by, or waits for a thread's or a service's end by, and
@@ -46,59 +46,7 @@
 // family whose forks have all been joined has one racer left, which every earlier access of the family comes before, so it
 // records nothing: a program with no async call and no parallel loop pays one branch an access.
 
-// Known is what a racer or a point has of the racers' clocks, sorted by racer.
-type Known
-	var racers as project.CountList
-	var clocks as project.CountList
-
-	static function none() returns Known
-		return Known{racers: project.CountList.create(0), clocks: project.CountList.create(0)}
-	end 'none'
-
-	// position is where u is, or would go, among the racers.
-	function position(u Count) returns Count
-		let (at, _) = racers.binarySearch(u)
-		return at as Count
-	end 'position'
-
-	// holds is whether the clock of u is at position at.
-	function holds(at Count, u Count) returns bool
-		return at < racers.count() and racers.get(at) == u
-	end 'holds'
-
-	// of is the clock of u, 0 for none.
-	function of(u Count) returns Count
-		let at = self.position(u)
-		if not self.holds(at, u: u) then return 0
-		return try clocks.get(at) otherwise panic("Known.clocks: an index past the end")
-	end 'of'
-
-	// learn raises the clock of u to c.
-	function learn(mutates self, u Count, c Count)
-		let at = self.position(u)
-		if self.holds(at, u: u) 'found'
-			if (try clocks.get(at) otherwise panic("Known.clocks: an index past the end")) < c then try clocks.set(at, value: c) otherwise panic("Known.clocks: an index past the end")
-			return
-		end 'found'
-		racers.insert(at, value: u)
-		clocks.insert(at, value: c)
-	end 'learn'
-
-	// keepOnly takes out the clock of every racer that named, by racer, does not say is named.
-	function keepOnly(mutates self, named BoolList)
-		var kept = Known.none()
-		for i in 0 upto racers.count() 'racers'
-			let u = racers.get(i)
-			if not (try named.get(u) otherwise panic("interp: the clock of no racer is known")) then continue 'racers'
-			kept.racers.push(u)
-			kept.clocks.push(try clocks.get(i) otherwise panic("Known.clocks: an index past the end"))
-		end 'racers'
-		racers = kept.racers
-		clocks = kept.clocks
-	end 'keepOnly'
-end 'Known'
-
-typealias KnownList = Array with Known
+typealias KnownList = Array with table.Known
 
 // Clocks are the vector clocks, by racer: the racer's own clock, and what it has of the others'; the family each racer is
 // of, 0 for a racer that is its own root; the forks of each family not yet joined; the racer that joined each, 0 for none,
@@ -125,7 +73,7 @@ type Clocks
 
 	function writeRow(mutates self, row Row, at Count) uses Row where Row implements RowWrite
 		row.count(clock, at: at, value: 1)
-		putRow(known, at: at, value: Known.none())
+		putRow(known, at: at, value: table.Known.none())
 		row.count(family, at: at, value: 0)
 		row.count(open, at: at, value: 0)
 		row.count(joiner, at: at, value: 0)
@@ -167,13 +115,13 @@ type Clocks
 		return f < open.count() and open.get(f) > 0
 	end 'active'
 
-	function knownAt(t Count) returns borrowed Known
+	function knownAt(t Count) returns borrowed table.Known
 		return try known.get(t) otherwise panic("Clocks.known: an index past the end")
 	end 'knownAt'
 
 	// includes is whether what u did by its clock c comes before what t does with has for what it has of the others: by the
 	// clock of u there, or, where u has been joined, by that of the racer that joined it. A point is no racer, 0.
-	function includes(has Known, t Count, u Count, c Count) returns bool
+	function includes(has table.Known, t Count, u Count, c Count) returns bool
 		var by = u
 		var at = c
 		while by != t 'joiners'
@@ -191,11 +139,11 @@ type Clocks
 	function ordered(u Count, c Count, t Count) returns bool
 		if u == t then return true
 		if t < known.count() then return self.includes(self.knownAt(t), t: t, u: u, c: c)
-		return self.includes(Known.none(), t: t, u: u, c: c)
+		return self.includes(table.Known.none(), t: t, u: u, c: c)
 	end 'ordered'
 
 	// addTo raises what into, which t or a point has, has of each clock to what from has of it.
-	function addTo(mutates into Known, t Count, from Known)
+	function addTo(mutates into table.Known, t Count, from table.Known)
 		for i in 0 upto from.racers.count() 'racers'
 			let u = from.racers.get(i)
 			let c = try from.clocks.get(i) otherwise panic("Known.clocks: an index past the end")
@@ -206,7 +154,7 @@ type Clocks
 	// release adds what t has done and has of the others to into, which a point or a new racer has, and moves t's clock on, so
 	// that what t does from here is unordered with whoever acquires it. A racer whose family has no fork open did nothing that
 	// another may race with.
-	function release(mutates self, t Count, mutates into Known)
+	function release(mutates self, t Count, mutates into table.Known)
 		if t >= clock.count() then return
 		let runs = self.active(t)
 		if runs then into.learn(t, c: self.now(t))
@@ -215,20 +163,20 @@ type Clocks
 	end 'release'
 
 	// acquire gives t what from has.
-	function acquire(mutates self, t Count, from Known)
+	function acquire(mutates self, t Count, from table.Known)
 		if from.racers.isEmpty() then return
 		self.ensure(t)
 		// What t had is added after, since the joins that from knows of may stand for some of it.
-		var has = Known.none()
+		var has = table.Known.none()
 		self.addTo(has, t: t, from: from)
 		self.addTo(has, t: t, from: self.knownAt(t))
 		try known.set(t, value: has) otherwise panic("Clocks.known: an index past the end")
 	end 'acquire'
 
 	// takeKnown takes what t, which does nothing more, has of the others' clocks, and leaves it none.
-	function takeKnown(mutates self, t Count) returns Known
-		if t >= known.count() then return Known.none()
-		return exchange(known.get(t), value: Known.none())
+	function takeKnown(mutates self, t Count) returns table.Known
+		if t >= known.count() then return table.Known.none()
+		return exchange(known.get(t), value: table.Known.none())
 	end 'takeKnown'
 
 	// fork makes k a racer that parent forked: k has what parent has done so far, and parent's clock moves on, so that
@@ -238,7 +186,7 @@ type Clocks
 		let f = self.familyOf(parent)
 		try family.set(k, value: f) otherwise panic("Clocks.family: an index past the end")
 		table.countUp(open, at: f)
-		var given = Known.none()
+		var given = table.Known.none()
 		self.release(parent, into: given)
 		try known.set(k, value: given) otherwise panic("Clocks.known: an index past the end")
 	end 'fork'
@@ -472,7 +420,7 @@ type Race
 	var on as bool
 	var failed as bool
 	var clocks as Clocks
-	var points as table.IntMap with Known
+	var points as table.IntMap with table.Known
 	var cells as Shadow
 	var objects as Shadow
 	var spans as ReadSpans
@@ -551,16 +499,16 @@ type Race
 	end 'clearObject'
 
 	// takePoint takes what the point of a key has, which leaves none there.
-	function takePoint(mutates self, key Count) returns Known
+	function takePoint(mutates self, key Count) returns table.Known
 		return match consumes points.remove(key) 'point'
 			some(held) gives held
-			none gives Known.none()
+			none gives table.Known.none()
 		end 'point'
 	end 'takePoint'
 
 	// putPoint gives the point of a key what it has.
-	function putPoint(mutates self, key Count, has Known)
-		var kept = Known.none()
+	function putPoint(mutates self, key Count, has table.Known)
+		var kept = table.Known.none()
 		clocks.addTo(kept, t: 0, from: has)
 		if not kept.racers.isEmpty() then points.insert(key, value: kept)
 	end 'putPoint'

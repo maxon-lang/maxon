@@ -1,0 +1,869 @@
+// The race oracle of the model (rawRace): a happens-before detector over raw memory, FastTrack's, with a clock for each thread of
+// the process. Two accesses of a byte by two threads, one of them a write and one of them plain, that nothing orders are a race.
+// What orders them is what orders them on Linux: a word that one thread stores with a release and another loads with an acquire, a
+// read-modify-write, and the kernel where it hands a thread something (docs/COMPILER.md, "The race oracle").
+//
+// Its history is the memory's own shape: a cell for each word of the arena, which holds the last plain write and the last plain
+// read of the word where that is all there is to know, and names a SharedWord where it is not (an atomic word, one that threads
+// read side by side, one whose bytes were accessed apart). A call that takes a page's memory writes the page: a discard stands as
+// its last write, by the address until the page is made again, and the history ends at a page that is unmapped or mapped over.
+// Memory that the runtime's own allocators hand out again keeps its history, since only the runtime's locks order that.
+//
+// Nothing is recorded before the process starts its second thread, whose start comes after all that the first did.
+
+// AccessClass is how an access of the program, or of the kernel for it, orders its thread's memory. An acquire has what the
+// thread did that released the word; a release replaces what the word has, where a read-modify-write adds to it; a relaxed
+// access, which is atomic all the same, orders nothing. A read-modify-write is an acquire and a release in one, and a relaxed one
+// neither: the word keeps what it hands over, which a store, relaxed or not, would end.
+enum AccessClass
+	plain
+	relaxed
+	acquire
+	release
+	readModifyWrite
+	relaxedReadModifyWrite
+
+	function isAtomic() returns bool
+		return match self 'class'
+			plain gives false
+			relaxed or
+			acquire or
+			release or
+			readModifyWrite or
+			relaxedReadModifyWrite gives true
+		end 'class'
+	end 'isAtomic'
+
+	function acquires() returns bool
+		return match self 'class'
+			acquire or
+			readModifyWrite gives true
+			plain or
+			relaxed or
+			release or
+			relaxedReadModifyWrite gives false
+		end 'class'
+	end 'acquires'
+
+	function releases() returns bool
+		return match self 'class'
+			release or
+			readModifyWrite gives true
+			plain or
+			relaxed or
+			acquire or
+			relaxedReadModifyWrite gives false
+		end 'class'
+	end 'releases'
+
+	// described is the class as it stands before "read" or "write" in a report.
+	function described() returns String
+		return match self 'class'
+			plain gives "a plain"
+			relaxed gives "a relaxed atomic"
+			acquire gives "an acquiring"
+			release gives "a releasing"
+			readModifyWrite gives "a read-modify-write's"
+			relaxedReadModifyWrite gives "a relaxed read-modify-write's"
+		end 'class'
+	end 'described'
+end 'AccessClass'
+
+typealias AccessClasses = Array with AccessClass
+
+let accessClasses = [AccessClass.plain, AccessClass.relaxed, AccessClass.acquire, AccessClass.release, AccessClass.readModifyWrite, AccessClass.relaxedReadModifyWrite] as AccessClasses
+
+// A stamp is when an access was and what of its word it took: the thread's clock, the thread, and a bit for each byte. 0 is no
+// access, since a clock starts at 1.
+let stampThreadShift = 8 as Count
+
+let stampClockShift = 20 as Count
+
+let wordMask = 255 as Count
+
+let threadMask = 4095 as Count
+
+// sharedThread is the thread of a stamp that is no access: a cell's write that holds it names a SharedWord by its clock.
+let sharedThread = threadMask
+
+let firstClock = 1 as Count
+
+function stampOf(clock Count, thread Count, mask Count) returns Count
+	return (try clock shl stampClockShift otherwise panic("model: a thread's clock past a stamp")) or (try thread shl stampThreadShift otherwise panic("model: a thread past a stamp")) or mask
+end 'stampOf'
+
+function stampMask(stamp Count) returns Count
+	return stamp and wordMask
+end 'stampMask'
+
+function stampThread(stamp Count) returns Count
+	return (stamp shr stampThreadShift) and threadMask
+end 'stampThread'
+
+function stampClock(stamp Count) returns Count
+	return stamp shr stampClockShift
+end 'stampClock'
+
+// sameTime is whether two accesses are one thread's with no release of it between them.
+function sameTime(a Count, b Count) returns bool
+	return ((a xor b) shr stampThreadShift) == 0
+end 'sameTime'
+
+// A site is where the program made an access and how: whether it wrote, whether it was atomic, its class and its width, below the
+// door it came through, the instruction of a function of the IR or the step of other code, and the part of the image the code is
+// in (ProgramIndex.part).
+let siteWrite = 1 as Count
+
+let siteAtomic = 2 as Count
+
+let siteClassShift = 2 as Count
+
+let siteClassMask = 7 as Count
+
+let siteWidthShift = 5 as Count
+
+let siteWidthMask = 7 as Count
+
+let siteDoorShift = 8 as Count
+
+let siteDoorMask = 4095 as Count
+
+let siteStepShift = 20 as Count
+
+let siteStepMask = 1048575 as Count
+
+let sitePartShift = 40 as Count
+
+let sitePartMask = 16777215 as Count
+
+// The doors of an access: ownDoor, the code itself; the kernel as it writes a signal's frame; and, past those, a system call by its
+// number.
+let ownDoor = 0 as Count
+
+let signalDoor = 1 as Count
+
+let firstCallDoor = 2 as Count
+
+function callDoor(number Count) returns Count
+	return ir.wrapAdd(firstCallDoor, b: number)
+end 'callDoor'
+
+// bulkWidth is the width of a site whose access was no word's: a run of bytes, or of words, that a system call moved.
+let bulkWidth = 4 as Count
+
+function widthCode(bytes Count) returns Count
+	if bytes == 1 then return 0
+	if bytes == 2 then return 1
+	if bytes == 4 then return 2
+	if bytes == bytesPerWord then return 3
+	return bulkWidth
+end 'widthCode'
+
+function siteWrites(site Count) returns bool
+	return (site and siteWrite) != 0
+end 'siteWrites'
+
+function siteIsAtomic(site Count) returns bool
+	return (site and siteAtomic) != 0
+end 'siteIsAtomic'
+
+function siteClass(site Count) returns AccessClass
+	return table.itemAt(accessClasses, at: (site shr siteClassShift) and siteClassMask)
+end 'siteClass'
+
+function siteWidth(site Count) returns Count
+	return (site shr siteWidthShift) and siteWidthMask
+end 'siteWidth'
+
+function siteDoor(site Count) returns Count
+	return (site shr siteDoorShift) and siteDoorMask
+end 'siteDoor'
+
+function siteStep(site Count) returns Count
+	return (site shr siteStepShift) and siteStepMask
+end 'siteStep'
+
+function sitePart(site Count) returns Count
+	return site shr sitePartShift
+end 'sitePart'
+
+// siteKind is the read or write, class and width of a site.
+function siteKind(write bool, how AccessClass, bytes Count) returns Count
+	let kind = (siteWrite if write else 0) or (siteAtomic if how.isAtomic() else 0)
+	return kind or (try (how.ordinal as Count) shl siteClassShift otherwise panic("model: a class past a site")) or (try widthCode(bytes) shl siteWidthShift otherwise panic("model: a width past a site"))
+end 'siteKind'
+
+// conflicts is whether accesses of one byte at two sites race where nothing orders them.
+function conflicts(a Count, b Count) returns bool
+	return ((a or b) and siteWrite) != 0 and (a and b and siteAtomic) == 0
+end 'conflicts'
+
+// otherPlace is whether an access of a stamp at a site and one of mine at another are of one thread with no release between them, on
+// a byte of both. A list of races holds the two, since it names each place.
+function otherPlace(past Count, old Count, mine Count, site Count) returns bool
+	return past != 0 and old != site and sameTime(past, b: mine) and (stampMask(past) and stampMask(mine)) != 0
+end 'otherPlace'
+
+// covers is whether whatever conflicts with an access at old does with one at new, which then stands for it.
+function covers(new Count, old Count) returns bool
+	return (siteWrites(new) or not siteWrites(old)) and (siteIsAtomic(old) or not siteIsAtomic(new))
+end 'covers'
+
+// PointKind is what the kernel hands from one thread to another, besides a thread's start and a futex wake, by what it is of.
+enum PointKind
+	// counter is an eventfd's count, from each write to the read, or the report of an event queue, that finds it.
+	counter
+	// timer is a timerfd, from its last arming to the read, or the report, of an expiry.
+	timer
+	// watch is an fd that an event queue watches, from the epoll_ctl that said what it reports to its report.
+	watch
+	// action is a signal's action, from the rt_sigaction that set it to the start of its handler.
+	action
+	// signal is a signal queued for a thread, and processSignal one queued for the process, from the call that queued it to its
+	// delivery.
+	signal
+	processSignal
+end 'PointKind'
+
+let pointKindBits = 3 as Count
+
+// Point is a place where the kernel hands over, by its kind and by which it is of the kind.
+type Point
+	var key as Count
+
+	static function of(kind PointKind, id Count) returns Point
+		return Point{key: (try id shl pointKindBits otherwise panic("model: a point past a word")) or (kind.ordinal as Count)}
+	end 'of'
+
+	static function watched(queue ElementIndex, fd Count) returns Point
+		return Point.of(PointKind.watch, id: ir.wrapAdd(ir.wrapMul(queue as Count, b: fileLimitHard), b: fd))
+	end 'watched'
+
+	static function signalled(thread ThreadIndex, signal Count) returns Point
+		return Point.of(PointKind.signal, id: ir.wrapAdd(ir.wrapMul(thread as Count, b: signalSlots), b: signal))
+	end 'signalled'
+end 'Point'
+
+// sharedWordBytes is what the fields of a SharedWord and of its clock take in their boxes.
+let sharedWordBytes = 40 as Count
+
+let clockBytes = 16 as Count
+
+// SharedWord is the history of a word that a cell does not hold: the accesses that no later one stands for, each by its stamp and
+// its site, and what an acquire of the word has, nothing for a word whose last write was plain. counted is what it held of the host
+// when it was last counted, and countedRoom the room its arrays had then.
+type SharedWord
+	var stamps as Counts
+	var sites as Counts
+	var clock as table.Known
+	var counted as Count
+	var countedRoom as Count
+
+	static function new() returns SharedWord
+		return SharedWord{stamps: Counts.create(0), sites: Counts.create(0), clock: table.Known.none(), counted: 0, countedRoom: 0}
+	end 'new'
+
+	// room is how many words the word's arrays have room for, which changes only where what it holds of the host does.
+	function room() returns Count
+		return heldSum(heldSum(roomOf(stamps), b: roomOf(sites)), b: heldSum(roomOf(clock.racers), b: roomOf(clock.clocks)))
+	end 'room'
+
+	// hostBytes is what the word holds of the host: its boxes, its place in the list of the words, and the room of its arrays.
+	function hostBytes() returns Count
+		let boxes = heldSum(heldSum(heapBytes(sharedWordBytes), b: heapBytes(clockBytes)), b: bytesPerWord)
+		let accesses = heldSum(countsHeldBytes(stamps), b: countsHeldBytes(sites))
+		return heldSum(boxes, b: heldSum(accesses, b: heldSum(countsHeldBytes(clock.racers), b: countsHeldBytes(clock.clocks))))
+	end 'hostBytes'
+
+	function clear(mutates self)
+		stamps.clear()
+		sites.clear()
+		clock.clear()
+	end 'clear'
+
+	function add(mutates self, stamp Count, site Count)
+		stamps.push(stamp)
+		sites.push(site)
+	end 'add'
+
+	// holds is whether an access of the same thread at the same time stands for one of a stamp at a site: whatever has raced with
+	// the new one has raced with the old. Where each place counts, only an access at the same site does.
+	function holds(stamp Count, site Count, eachPlace bool) returns bool
+		for (i, old) in stamps.enumerated() 'accesses'
+			if not sameTime(old, b: stamp) or (stampMask(stamp) and not old) != 0 then continue 'accesses'
+			let held = table.itemAt(sites, at: i as Count)
+			if held == site or (not eachPlace and covers(held, old: site)) then return true
+		end 'accesses'
+		return false
+	end 'holds'
+
+	// note adds the access of a stamp at a site by a thread that has what has holds, and takes the bytes it stands for off each access
+	// that it covers, but for another place of its own time where each place counts. Those that race with it go to racing.
+	function note(mutates self, mine Count, site Count, has table.Known, eachPlace bool, mutates racing StampedAccesses)
+		if self.holds(mine, site: site, eachPlace: eachPlace) then return
+		let mask = stampMask(mine)
+		var i = 0 as Count
+		while i < stamps.count() 'accesses'
+			let past = table.itemAt(stamps, at: i)
+			let old = table.itemAt(sites, at: i)
+			if (past and mask) == 0 'apart'
+				i = table.successor(i)
+				continue 'accesses'
+			end 'apart'
+			let ordered = comesBefore(past, thread: stampThread(mine), has: has)
+			let races = not ordered and conflicts(old, b: site)
+			if races then racing.push(StampedAccess.make(past, site: old))
+			let kept = eachPlace and otherPlace(past, old: old, mine: mine, site: site)
+			if not kept and (ordered or races) and covers(site, old: old) and self.takenOff(i, mask: mask) then continue 'accesses'
+			i = table.successor(i)
+		end 'accesses'
+		self.add(mine, site: site)
+	end 'note'
+
+	// takenOff takes the bytes of mask off the access at a place, and is whether it is gone: the last is then at the place.
+	function takenOff(mutates self, at Count, mask Count) returns bool
+		let left = table.itemAt(stamps, at: at) and not mask
+		if stampMask(left) != 0 'part'
+			table.setItemAt(stamps, at: at, value: left)
+			return false
+		end 'part'
+		let lastStamp = try stamps.pop() otherwise panic("model: no access of a shared word to take off")
+		let lastSite = try sites.pop() otherwise panic("model: an access of a shared word with no site")
+		if at < stamps.count() 'moved'
+			table.setItemAt(stamps, at: at, value: lastStamp)
+			table.setItemAt(sites, at: at, value: lastSite)
+		end 'moved'
+		return true
+	end 'takenOff'
+end 'SharedWord'
+
+typealias SharedWords = Array with SharedWord
+
+// StampedAccess is an access by its stamp and its site.
+type StampedAccess
+	var stamp as Count
+	var site as Count
+
+	static function make(stamp Count, site Count) returns StampedAccess
+		return StampedAccess{stamp: stamp, site: site}
+	end 'make'
+end 'StampedAccess'
+
+typealias StampedAccesses = Array with StampedAccess
+
+typealias KnownList = Array with table.Known
+
+// comesBefore is whether the access whose stamp is past comes before what a thread that has what has holds does now.
+function comesBefore(past Count, thread Count, has table.Known) returns bool
+	return stampThread(past) == thread or has.of(stampThread(past)) >= stampClock(past)
+end 'comesBefore'
+
+// RawRace is a race: the lowest byte that both accesses took, the site and the thread of each, the earlier first, and how many
+// times the run met it.
+type RawRace
+	var address as Count
+	var first as Count
+	var firstThread as Count
+	var second as Count
+	var secondThread as Count
+	var times as Count
+
+	static function make(address Count, first StampedAccess, second StampedAccess) returns RawRace
+		return RawRace{address: address, first: first.site, firstThread: stampThread(first.stamp), second: second.site, secondThread: stampThread(second.stamp), times: 1}
+	end 'make'
+end 'RawRace'
+
+typealias RawRaces = Array with RawRace
+
+// Acting is whom the accesses are attributed to: a thread, and the place its code stands at (Races.place).
+type Acting
+	var thread as Count
+	var place as Count
+
+	static function make(thread Count, place Count) returns Acting
+		return Acting{thread: thread, place: place}
+	end 'make'
+end 'Acting'
+
+// Races is the detector's state: whether the run asks for it, whether it has started, whether it records now (not while it is
+// paused), and whether it lists each race and goes on or keeps the first; the cells, by the word of the arena: the stamp and the
+// site of the last plain write, and those of the last plain read; the words shared, and the places of those that no cell names; the
+// discards that stand for pages with no memory, by address; what the histories hold of the host; what each thread has of the
+// others' clocks, and its own clock;
+// what each point of the kernel has; whose accesses these are, by thread, by the stamp of an access of it now and by the place of its
+// code; and the races found, of which the machine has taken the first told, with the place of each by its sites and its word.
+type Races
+	var asked as bool
+	var started as bool
+	var watching as bool
+	var listing as bool
+	var writes as Counts
+	var writeSites as Counts
+	var reads as Counts
+	var readSites as Counts
+	var shared as SharedWords
+	var spare as Counts
+	var discarded as Spans
+	var cellsHeld as Count
+	var sharedHeld as Count
+	var discardedHeld as Count
+	var known as KnownList
+	var clocks as Counts
+	var points as table.IntMap with table.Known
+	var thread as Count
+	var stamp as Count
+	var place as Count
+	// racing is what the access being noted races with, a field so that an access makes no list.
+	var racing as StampedAccesses
+	var found as RawRaces
+	var told as Count
+	var siteIds as table.IntMap with Count
+	var pairIds as table.IntMap with Count
+	var listed as table.IntMap with Count
+
+	static function new() returns Races
+		return Races{asked: false, started: false, watching: false, listing: false, writes: Counts.create(0), writeSites: Counts.create(0), reads: Counts.create(0), readSites: Counts.create(0), shared: SharedWords.create(0), spare: Counts.create(0), discarded: Spans.new(), cellsHeld: 0, sharedHeld: 0, discardedHeld: 0, known: [table.Known.none()] as KnownList, clocks: [firstClock] as Counts, points: table.IntMap.new(), thread: mainThread as Count, stamp: stampOf(firstClock, thread: mainThread as Count, mask: 0), place: 0, racing: StampedAccesses.create(0), found: RawRaces.create(0), told: 0, siteIds: table.IntMap.new(), pairIds: table.IntMap.new(), listed: table.IntMap.new()}
+	end 'new'
+
+	// ask has the detector do what mode says from the start of the process's second thread on.
+	function ask(mutates self, mode RaceMode)
+		asked = mode != RaceMode.unwatched
+		listing = mode == RaceMode.lists
+	end 'ask'
+
+	// stop ends the detector for good: what runs from here is not what the program did by itself.
+	function stop(mutates self)
+		asked = false
+		started = false
+		watching = false
+	end 'stop'
+
+	// pause has the detector see no access until resume, which takes what pause gave: whether it was watching. The history of the
+	// memory is kept all the same.
+	function pause(mutates self) returns bool
+		return exchange(watching, value: false)
+	end 'pause'
+
+	function resume(mutates self, watched bool)
+		watching = watched
+	end 'resume'
+
+	// untold is whether a race was found that the machine has not taken.
+	function untold() returns bool
+		return told < found.count()
+	end 'untold'
+
+	// heldBytes is what the histories hold of the host: the cells, the shared words and the discards.
+	function heldBytes() returns Count
+		return heldSum(heldSum(cellsHeld, b: sharedHeld), b: discardedHeld)
+	end 'heldBytes'
+
+	// covering makes the cells those of an arena of a number of bytes, each new one of no history.
+	function covering(mutates self, bytes Count)
+		let words = bytes / bytesPerWord
+		writes.growFilled(words, value: 0)
+		writeSites.growFilled(words, value: 0)
+		reads.growFilled(words, value: 0)
+		readSites.growFilled(words, value: 0)
+		cellsHeld = ir.wrapMul(countsHeldBytes(writes), b: 4)
+	end 'covering'
+
+	// forgetPage forgets the history of the page of the arena that starts at at.
+	function forgetPage(mutates self, at Count)
+		let first = at / bytesPerWord
+		for i in 0 upto linuxPageBytes / bytesPerWord 'words'
+			let word = ir.wrapAdd(first, b: i as Count)
+			let wrote = table.itemAt(writes, at: word)
+			if stampThread(wrote) == sharedThread then self.giveBack(stampClock(wrote))
+			table.setItemAt(writes, at: word, value: 0)
+			table.setItemAt(reads, at: word, value: 0)
+		end 'words'
+	end 'forgetPage'
+
+	// The pages with no memory.
+
+	// pagesWritten is the write of a page that the acting thread makes now by the call it is in.
+	function pagesWritten() returns StampedAccess
+		return StampedAccess.make(stamp or wordMask, site: place or siteKind(true, how: AccessClass.plain, bytes: linuxPageBytes))
+	end 'pagesWritten'
+
+	// wipesDiscarded holds the acting thread's write of a span against the discards that stand for pages of it.
+	function wipesDiscarded(mutates self, address Count, length Count)
+		let limit = ir.wrapAdd(address, b: length)
+		let mine = self.pagesWritten()
+		var at = discarded.firstPast(address)
+		while at < discarded.count() and discarded.lowerAt(at) < limit 'discards'
+			let past = discarded.valueAt(at)
+			if not self.before(past) 'unordered'
+				racing.push(StampedAccess.make(past, site: discarded.extraAt(at)))
+				let from = discarded.lowerAt(at)
+				self.racedWith(from if from > address else address, mine: mine)
+			end 'unordered'
+			at = table.successor(at)
+		end 'discards'
+	end 'wipesDiscarded'
+
+	// discards has the acting thread's write of a span stand as the last of each of its pages, none of which has memory.
+	function discards(mutates self, address Count, length Count)
+		let mine = self.pagesWritten()
+		self.setDiscarded(address, length: length, value: Option.some(mine.stamp), site: mine.site)
+	end 'discards'
+
+	function forgetDiscards(mutates self, address Count, length Count)
+		self.setDiscarded(address, length: length, value: Option.none, site: 0)
+	end 'forgetDiscards'
+
+	function setDiscarded(mutates self, address Count, length Count, value Option with Count, site Count)
+		discarded.set(address, limit: ir.wrapAdd(address, b: length), value: value, extra: site)
+		discardedHeld = discarded.hostBytes()
+	end 'setDiscarded'
+
+	// pageMade gives the cells of the page just made at at in the arena the discard that stands for the page at address, where one
+	// does, which they hold from here on.
+	function pageMade(mutates self, at Count, address Count)
+		let span = discarded.find(address)
+		if not span.isSome() then return
+		let held = span.unwrap()
+		let wrote = discarded.valueAt(held)
+		let site = discarded.extraAt(held)
+		let first = at / bytesPerWord
+		for i in 0 upto linuxPageBytes / bytesPerWord 'words'
+			let word = ir.wrapAdd(first, b: i as Count)
+			table.setItemAt(writes, at: word, value: wrote)
+			table.setItemAt(writeSites, at: word, value: site)
+		end 'words'
+		self.forgetDiscards(address, length: linuxPageBytes)
+	end 'pageMade'
+
+	function giveBack(mutates self, at Count)
+		if at >= shared.count() then panic("model: a cell names no shared word")
+		shared.get(at).clear()
+		spare.push(at)
+	end 'giveBack'
+
+	// Whose accesses these are.
+
+	// stands has the accesses from here on made by the code of a part of the image, at a step of it.
+	function stands(mutates self, part Count, step Count)
+		if step > siteStepMask or part > sitePartMask then panic("model: the step {step} of the part {part} of the image, past what a site names")
+		place = (part shl sitePartShift) or (step shl siteStepShift)
+	end 'stands'
+
+	// steps has the code that the accesses are made by stand at another step.
+	function steps(mutates self, step Count)
+		self.stands(sitePart(place), step: step)
+	end 'steps'
+
+	// standsAgain has the accesses from here on made at a place that the detector gave before.
+	function standsAgain(mutates self, was Count)
+		place = was
+	end 'standsAgain'
+
+	// enters has the accesses from here on made through a door, or by the code itself (ownDoor).
+	function enters(mutates self, door Count)
+		if door > siteDoorMask then panic("model: the system call {ir.wrapSub(door, b: firstCallDoor)}, past what a site names")
+		place = (place and not (siteDoorMask shl siteDoorShift)) or (door shl siteDoorShift)
+	end 'enters'
+
+	// runs has the accesses from here on made by the thread at index.
+	function runs(mutates self, index ThreadIndex)
+		thread = index as Count
+		if started then self.timed()
+	end 'runs'
+
+	// actsAs has the accesses from here on attributed to another thread, which stands at the place from, and gives whom they were
+	// attributed to, for actsAgain.
+	function actsAs(mutates self, index ThreadIndex, from Count) returns Acting
+		let was = Acting.make(thread, place: place)
+		self.runs(index)
+		place = from
+		return was
+	end 'actsAs'
+
+	function actsAgain(mutates self, was Acting)
+		self.runs(placeOf(was.thread))
+		place = was.place
+	end 'actsAgain'
+
+	// timed makes the stamp that of an access of the thread now.
+	function timed(mutates self)
+		stamp = stampOf(table.itemAt(clocks, at: thread), thread: thread, mask: 0)
+	end 'timed'
+
+	// What orders the threads. A thread that gives what it did to others moves its clock on, so that what it does from there is
+	// unordered with them.
+
+	// giveInto adds what the thread did and has of the others to into.
+	function giveInto(mutates self, mutates into table.Known)
+		into.join(table.itemAt(known, at: thread))
+		into.learn(thread, c: table.itemAt(clocks, at: thread))
+		table.countUp(clocks, at: thread)
+		self.timed()
+	end 'giveInto'
+
+	function have(mutates self, from table.Known)
+		if thread >= known.count() then panic("model: a thread with no clock")
+		known.get(thread).join(from)
+	end 'have'
+
+	// starts is the start of the thread at index by the acting one, all of which so far comes before it. The first starts the
+	// detector: nothing that ran before it can race.
+	function starts(mutates self, index ThreadIndex, arenaBytes Count)
+		if index as Count != known.count() then panic("model: thread {index} starts out of order")
+		if index as Count >= sharedThread then panic("model: more threads than the race oracle holds apart")
+		if asked and not started 'first'
+			started = true
+			watching = true
+			self.covering(arenaBytes)
+		end 'first'
+		var given = table.Known.none()
+		self.giveInto(given)
+		known.push(given)
+		clocks.push(firstClock)
+	end 'starts'
+
+	// wakes is a futex wake by the acting thread that ends the wait of the thread at index.
+	function wakes(mutates self, index ThreadIndex)
+		if not watching then return
+		var given = table.Known.none()
+		self.giveInto(given)
+		let woken = index as Count
+		if woken >= known.count() then panic("model: a wake of a thread with no clock")
+		known.get(woken).join(given)
+	end 'wakes'
+
+	// adds has a point of the kernel hand over what the acting thread did, after what it has already.
+	function adds(mutates self, point Point)
+		if not watching then return
+		var has = self.pointTaken(point)
+		self.giveInto(has)
+		points.insert(point.key, value: has)
+	end 'adds'
+
+	// sets is adds to a point that hands over what the last thread to set it did, and no other.
+	function sets(mutates self, point Point)
+		if watching then _ = self.pointTaken(point)
+		self.adds(point)
+	end 'sets'
+
+	function pointTaken(mutates self, point Point) returns table.Known
+		return match consumes points.remove(point.key) 'point'
+			some(held) gives held
+			none gives table.Known.none()
+		end 'point'
+	end 'pointTaken'
+
+	// takes gives the acting thread what a point hands over, which the next to take it has too.
+	function takes(mutates self, point Point)
+		if not watching then return
+		let has = self.pointTaken(point)
+		self.have(has)
+		points.insert(point.key, value: has)
+	end 'takes'
+
+	// takesOnly is takes of a point that hands over once.
+	function takesOnly(mutates self, point Point)
+		if not watching then return
+		let has = self.pointTaken(point)
+		self.have(has)
+	end 'takesOnly'
+
+	// before is comesBefore of what the acting thread does now.
+	function before(past Count) returns bool
+		return comesBefore(past, thread: thread, has: table.itemAt(known, at: thread))
+	end 'before'
+
+	// The accesses.
+
+	// note records an access of count bytes from an address, which start at at in the arena, all of them in one page.
+	function note(mutates self, at Count, address Count, count Count, access Access, how AccessClass)
+		var word = at / bytesPerWord
+		if count == bytesPerWord and at mod bytesPerWord == 0 'word'
+			self.noteWord(word, address: address, mask: wordMask, count: count, asWrite: access == Access.write, how: how)
+			return
+		end 'word'
+		var from = at mod bytesPerWord
+		var wordAddress = ir.wrapSub(address, b: from)
+		var left = count
+		while left > 0 'words'
+			let room = ir.wrapSub(bytesPerWord, b: from)
+			let taken = left if left < room else room
+			let mask = (try (wordMask shr ir.wrapSub(bytesPerWord, b: taken)) shl from otherwise panic("model: the bytes of a word past it"))
+			self.noteWord(word, address: wordAddress, mask: mask, count: count, asWrite: access == Access.write, how: how)
+			word = table.successor(word)
+			wordAddress = ir.wrapAdd(wordAddress, b: bytesPerWord)
+			from = 0
+			left = ir.wrapSub(left, b: taken)
+		end 'words'
+	end 'note'
+
+	// noteWord records an access of the bytes of mask of a word, a part of one of count bytes.
+	function noteWord(mutates self, word Count, address Count, mask Count, count Count, asWrite bool, how AccessClass)
+		let mine = stamp or mask
+		if how == AccessClass.plain 'plain'
+			// Whatever would race with an access that the thread's own of this time covers races with that one. A list of races names
+			// each place, so there only the same access over again is skipped.
+			let wrote = table.itemAt(writes, at: word)
+			if not listing and (wrote == mine or (not asWrite and table.itemAt(reads, at: word) == mine)) then return
+			let site = place or siteKind(asWrite, how: how, bytes: count)
+			if listing and self.cellHolds(word, mine: mine, site: site) then return
+			if stampThread(wrote) != sharedThread and self.notedInCell(word, address: address, mine: mine, site: site) then return
+			self.noteShared(self.sharedAt(word), word: word, address: address, mine: mine, site: site, how: how)
+			return
+		end 'plain'
+		self.noteShared(self.sharedAt(word), word: word, address: address, mine: mine, site: place or siteKind(asWrite, how: how, bytes: count), how: how)
+	end 'noteWord'
+
+	// cellHolds is whether the word's cell has the plain access of a stamp at a site.
+	function cellHolds(word Count, mine Count, site Count) returns bool
+		if siteWrites(site) then return table.itemAt(writes, at: word) == mine and table.itemAt(writeSites, at: word) == site
+		return table.itemAt(reads, at: word) == mine and table.itemAt(readSites, at: word) == site
+	end 'cellHolds'
+
+	// noteShared records an access in the shared word that the cell of word names, with what its class orders.
+	function noteShared(mutates self, at Count, word Count, address Count, mine Count, site Count, how AccessClass)
+		if at >= shared.count() or thread >= known.count() then panic("model: a cell names no shared word")
+		if how.acquires() then known.get(thread).join(shared.get(at).clock)
+		shared.get(at).note(mine, site: site, has: known.get(thread), eachPlace: listing, racing: racing)
+		if not racing.isEmpty() then self.racedWith(address, mine: StampedAccess.make(mine, site: site))
+		if how == AccessClass.plain and siteWrites(site) then self.writtenPlainly(at, word: word)
+		if how.releases() then self.release(at, replaces: how == AccessClass.release)
+		self.counted(at)
+	end 'noteShared'
+
+	// counted takes into sharedHeld what the shared word at at holds of the host now.
+	function counted(mutates self, at Count)
+		if at >= shared.count() then panic("model: a cell names no shared word")
+		let room = shared.get(at).room()
+		if room == shared.get(at).countedRoom then return
+		shared.get(at).countedRoom = room
+		let now = shared.get(at).hostBytes()
+		sharedHeld = try sharedHeld + now - shared.get(at).counted otherwise panic("model: more bytes of shared words dropped than were counted")
+		shared.get(at).counted = now
+	end 'counted'
+
+	// release has a shared word hand over what the acting thread did, with what it handed over already unless the thread's write
+	// replaces it.
+	function release(mutates self, at Count, replaces bool)
+		if at >= shared.count() then panic("model: a cell names no shared word")
+		var has = exchange(shared.get(at).clock, value: table.Known.none())
+		if replaces then has.clear()
+		self.giveInto(has)
+		if at >= shared.count() then panic("model: a cell names no shared word")
+		shared.get(at).clock = has
+	end 'release'
+
+	// notedInCell records a plain access in the word's cell, where the cell can hold what there is to know after it, and is whether
+	// it did.
+	function notedInCell(mutates self, word Count, address Count, mine Count, site Count) returns bool
+		let wrote = table.itemAt(writes, at: word)
+		let read = table.itemAt(reads, at: word)
+		let mask = stampMask(mine)
+		let asWrite = siteWrites(site)
+		let last = wrote if asWrite else read
+		let lastSite = table.itemAt(writeSites, at: word) if asWrite else table.itemAt(readSites, at: word)
+		var next = mine
+		if listing and (otherPlace(read, old: table.itemAt(readSites, at: word), mine: mine, site: site) or (asWrite and otherPlace(wrote, old: table.itemAt(writeSites, at: word), mine: mine, site: site))) then return false
+		if (stampMask(last) and not mask) != 0 'beside'
+			if not sameTime(last, b: mine) or lastSite != site then return false
+			next = last or mask
+		end 'beside' else if not asWrite and last != 0 and not self.before(last) 'sideBySide'
+			return false
+		end 'sideBySide'
+		if (wrote and mask) != 0 and not self.before(wrote) then racing.push(StampedAccess.make(wrote, site: table.itemAt(writeSites, at: word)))
+		if asWrite 'write'
+			if (read and mask) != 0 and not self.before(read) then racing.push(StampedAccess.make(read, site: table.itemAt(readSites, at: word)))
+			let left = read and not mask
+			table.setItemAt(reads, at: word, value: left if stampMask(left) != 0 else 0)
+			table.setItemAt(writes, at: word, value: next)
+			table.setItemAt(writeSites, at: word, value: site)
+		end 'write' else 'read'
+			table.setItemAt(reads, at: word, value: next)
+			table.setItemAt(readSites, at: word, value: site)
+		end 'read'
+		if not racing.isEmpty() then self.racedWith(address, mine: StampedAccess.make(mine, site: site))
+		return true
+	end 'notedInCell'
+
+	// sharedAt is the place of the shared word that the cell of word names, made of what the cell held where it named none.
+	function sharedAt(mutates self, word Count) returns Count
+		let wrote = table.itemAt(writes, at: word)
+		if stampThread(wrote) == sharedThread then return stampClock(wrote)
+		if spare.isEmpty() 'new'
+			spare.push(shared.count())
+			shared.push(SharedWord.new())
+		end 'new'
+		let at = spare.pop()
+		if at >= shared.count() then panic("model: a shared word to spare that none is")
+		if wrote != 0 then shared.get(at).add(wrote, site: table.itemAt(writeSites, at: word))
+		let read = table.itemAt(reads, at: word)
+		if read != 0 then shared.get(at).add(read, site: table.itemAt(readSites, at: word))
+		table.setItemAt(writes, at: word, value: stampOf(at, thread: sharedThread, mask: 0))
+		table.setItemAt(reads, at: word, value: 0)
+		return at
+	end 'sharedAt'
+
+	// writtenPlainly has a shared word hand over nothing from here on, and gives the word back to its cell where the plain write that
+	// it holds is all there is to know of it.
+	function writtenPlainly(mutates self, at Count, word Count)
+		if at >= shared.count() then panic("model: a cell names no shared word")
+		shared.get(at).clock.clear()
+		if shared.get(at).stamps.count() != 1 then return
+		table.setItemAt(writes, at: word, value: table.itemAt(shared.get(at).stamps, at: 0))
+		table.setItemAt(writeSites, at: word, value: table.itemAt(shared.get(at).sites, at: 0))
+		self.giveBack(at)
+	end 'writtenPlainly'
+
+	// racedWith keeps the races of the access mine, of the word at an address, with each access of racing, which it empties: the first of
+	// the run, or, in a run that lists them, each pair of sites once for each word, with how often it came.
+	function racedWith(mutates self, address Count, mine StampedAccess)
+		for past in exchange(racing, value: StampedAccesses.create(0)) 'racing'
+			let race = RawRace.make(lowestByte(address, mask: stampMask(past.stamp) and stampMask(mine.stamp)), first: past, second: mine)
+			if not listing 'first'
+				if found.isEmpty() then found.push(race)
+				return
+			end 'first'
+			let at = self.listedAt(race)
+			if at < found.count() 'again'
+				found.get(at).times = table.successor(found.get(at).times)
+			end 'again' else 'new'
+				found.push(race)
+			end 'new'
+		end 'racing'
+	end 'racedWith'
+
+	// listedAt is the place in found of the race of the sites and the word of race, that of the next to find where there is none.
+	function listedAt(mutates self, race RawRace) returns Count
+		let first = numbered(siteIds, key: race.first)
+		let second = numbered(siteIds, key: race.second)
+		let pair = numbered(pairIds, key: (try first shl pairShift otherwise panic("model: more sites than a pair names")) or second)
+		return numbered(listed, key: (try pair shl listedWordShift otherwise panic("model: more pairs of sites than a race names")) or (race.address / bytesPerWord))
+	end 'listedAt'
+end 'Races'
+
+// lowestByte is the address of the lowest byte of mask of the word at an address.
+function lowestByte(address Count, mask Count) returns Count
+	if mask == 0 then panic("model: a race of two accesses of no byte")
+	var byte = address
+	var left = mask
+	while (left and 1) == 0 'bytes'
+		left = left shr 1
+		byte = ir.wrapAdd(byte, b: 1)
+	end 'bytes'
+	return byte
+end 'lowestByte'
+
+// pairShift is where the number of a pair's first site is in the pair's key, and listedWordShift where the number of a pair is in the
+// key of the pair at a word, whose address takes the bits below.
+let pairShift = 32 as Count
+
+let listedWordShift = 44 as Count
+
+// numbered is the number of a key, the next one where ids does not hold it yet.
+function numbered(mutates ids table.IntMap with Count, key Count) returns Count
+	var slot as Count
+	if ids.find(key, slot: slot) then return ids.valueAt(slot)
+	let next = ids.count()
+	ids.insert(key, value: next)
+	return next
+end 'numbered'

@@ -250,9 +250,9 @@ test 'a lowered call passes its arguments in the order the entries of the runtim
 end 'a lowered call passes its arguments in the order the entries of the runtime and the routines read them'
 
 // runOnModel runs the program compiled from file on the machine model, with the file as its one argument, no environment and no
-// input, under seed 0.
-function runOnModel(program ModelProgram, file String, schedule model.Schedule, steps Count) returns model.ModelOutcome
-	return program.run([file.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), seed: 0, schedule: schedule, steps: steps)
+// input, under seed 0, doing what races says with a race.
+function runOnModel(program ModelProgram, file String, schedule model.Schedule, steps Count, races model.RaceMode) returns model.ModelOutcome
+	return program.run([file.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), seed: 0, schedule: schedule, steps: steps, races: races)
 end 'runOnModel'
 
 // assertRunsAsNative runs the corpus's test of the runtime called name on the machine model, which must end as its directives
@@ -271,7 +271,7 @@ function assertRunsAsNativeUnder(name String, searched bool)
 	let program = modelProgramAt(file)
 	var schedule = model.Schedule.roundRobin
 	if searched then schedule = model.Schedule.searched(program.calibrated([file.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), steps: model.stepBound), processors: model.ProcessorChoices.every())
-	let outcome = runOnModel(program, file: file, schedule: schedule, steps: model.stepBound)
+	let outcome = runOnModel(program, file: file, schedule: schedule, steps: model.stepBound, races: model.RaceMode.ends)
 	let text = outcome.text()
 	match consumes outcome.ending 'ending'
 		exited(code) then assertExited(name, code: code, out: outcome.out, err: outcome.err, expect: expect)
@@ -321,18 +321,24 @@ let unmappedLoadSource = "let unmappedAddress = 65536 as Count\n\nfunction main(
 // it exits with 3 where the page its context names is not.
 let guardStoreSource = "let guardWordOffset = 8 as Count\n\nlet notTheGuard = 3 as ExitCode\n\nfunction main() returns ExitCode\n\tvar held = 0 as Count\n\tlet guard = __Raw.loadWord(__Raw.threadContext(), offset: contextStackGuardOffset)\n\tlet above = __Raw.wrappingSub(__Raw.addressOf(held), right: guard)\n\tif guard == 0 or above <= linuxPageBytes or above >= stackReserveBytes then return notTheGuard\n\t__Raw.storeWord(guard, offset: guardWordOffset, value: 1)\n\treturn 0\nend 'main'\n"
 
-// outcomeOfSource runs source, a test of the runtime called name, on the machine model for at most steps steps, and gives how it
-// ended with the link name of its main and the addresses of main and of the code's start.
-function outcomeOfSource(name String, source String, steps Count) returns SourceRun
+// modelProgramOfSource is source, a test of the runtime called name, compiled for the machine model, which must compile.
+function modelProgramOfSource(name String, source String) returns ModelProgram
 	var made = TestDirectory.make("model-faults", of: name)
 	let file = FilePath.joinedSpelling(made.path, name: "{name}{sourceExtension}")
 	try File.writeText(try FilePath.from(file) otherwise panic("model run: {file} is not a path"), content: source) otherwise panic("model run: cannot write {file}")
 	let program = modelProgramAt(file)
+	made.ended()
+	return program
+end 'modelProgramOfSource'
+
+// outcomeOfSource runs source, a test of the runtime called name, on the machine model for at most steps steps, and gives how it
+// ended with the link name of its main and the addresses of main and of the code's start.
+function outcomeOfSource(name String, source String, steps Count, races model.RaceMode) returns SourceRun
+	let program = modelProgramOfSource(name, source: source)
 	let main = mainOf(routineSteps(program.image.linked, symbol: ir.rtSymbol(ir.Rt.rtMainGreen)))
 	let mainAt = resolved(program.image.linked, symbol: main)
 	let codeStart = resolved(program.image.linked, symbol: ir.rtSymbol(ir.Rt.rtCodeStart))
-	let outcome = runOnModel(program, file: file, schedule: model.Schedule.roundRobin, steps: steps)
-	made.ended()
+	let outcome = runOnModel(program, file: name, schedule: model.Schedule.roundRobin, steps: steps, races: races)
 	return SourceRun.make(outcome, main: main, mainAt: mainAt, codeStart: codeStart)
 end 'outcomeOfSource'
 
@@ -361,7 +367,7 @@ end 'paddedHex'
 // handler ends a program whose main a memory fault stopped: the door's exit, and the line of an invalid access whose faulting
 // address is main's model.interruptOffset past its start and whose base is the code's start.
 function assertFaultLine(name String, source String)
-	let run = outcomeOfSource(name, source: source, steps: model.stepBound)
+	let run = outcomeOfSource(name, source: source, steps: model.stepBound, races: model.RaceMode.ends)
 	let text = run.outcome.text()
 	let line = "{backend.faultLineOpening(target.Fault.accessViolation)}{paddedHex(ir.wrapAdd(run.mainAt, b: model.interruptOffset))}{backend.diagBaseTag()}{paddedHex(run.codeStart)}\n"
 	let err = String.from(run.outcome.err)
@@ -379,7 +385,7 @@ end 'assertExitCode'
 // assertExitsWriting runs source, a test of the runtime called name, on the machine model, which must exit 0 having written to
 // its standard output what expected, which label names, holds.
 function assertExitsWriting(name String, source String, expected String, label String)
-	let run = outcomeOfSource(name, source: source, steps: model.stepBound)
+	let run = outcomeOfSource(name, source: source, steps: model.stepBound, races: model.RaceMode.ends)
 	let text = run.outcome.text()
 	match consumes run.outcome.ending 'ending'
 		exited(code) then assertExitCode(name, code: code, expected: 0)
@@ -413,7 +419,7 @@ end 'a handler runs on the machine model on its frame, and rt_sigreturn resumes 
 let blockedFaultSource = "let segvSet = 1024 as Count\n\nfunction main() returns ExitCode\n\tlet set = alloc(wordBytes)\n\t__Raw.storeWord(set, offset: 0, value: segvSet)\n\t_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: set, arg3: 0, arg4: linuxSignalMaskBytes)\n\tif __Raw.loadWord(65536, offset: 0) == 0 then return 1\n\treturn 0\nend 'main'\n"
 
 test 'a fault whose signal the thread blocks ends the process on the machine model by the signal, past its handler'
-	let run = outcomeOfSource("blocked-fault", source: blockedFaultSource, steps: model.stepBound)
+	let run = outcomeOfSource("blocked-fault", source: blockedFaultSource, steps: model.stepBound, races: model.RaceMode.ends)
 	let text = run.outcome.text()
 	match consumes run.outcome.ending 'ending'
 		signal(signal, symbol) then assertKilledIn(signal, symbol: symbol, main: run.main)
@@ -440,7 +446,7 @@ function assertSpinning(failure interp.OracleFailure, main String)
 end 'assertSpinning'
 
 test 'a run that is not over after the steps it was given ends on the machine model as a livelock found in main'
-	let run = outcomeOfSource("spinning", source: spinningSource, steps: spinningSteps)
+	let run = outcomeOfSource("spinning", source: spinningSource, steps: spinningSteps, races: model.RaceMode.ends)
 	let text = run.outcome.text()
 	match consumes run.outcome.ending 'ending'
 		found(failure) then assertSpinning(failure, main: run.main)
@@ -468,7 +474,7 @@ test 'a run that passes its limit in any step of a sleep and of its call reports
 	var within = false
 	var after = false
 	for more in 0 upto sleepingRuns 'limits'
-		let outcome = runOnModel(program, file: file, schedule: model.Schedule.roundRobin, steps: sleepingSteps + more)
+		let outcome = runOnModel(program, file: file, schedule: model.Schedule.roundRobin, steps: sleepingSteps + more, races: model.RaceMode.ends)
 		let text = outcome.text()
 		if not text.contains("the livelock oracle failed: ") then panic("model run: the sleeping program ended as {text}, not as a livelock")
 		if not text.contains("maxon: SIGQUIT: end of runtime state") then panic("model run: the livelock past {sleepingSteps + more} steps reports no whole dump: {text}")

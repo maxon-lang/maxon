@@ -698,6 +698,8 @@ test 'the scheduler lane is chosen by its flag, takes its default seeds and is o
 	let read = try readFuzzOptions(["fuzz", commandline.fuzzSchedulerFlag], given: process.options(checkoutHome())) otherwise panic("fuzz: reading the flags writes no output")
 	process.ended()
 	if not read.isSome() or read.unwrap().count != defaultSchedulerSeeds then panic("fuzz: --scheduler alone does not take {defaultSchedulerSeeds} seeds")
+	if readRefused(["fuzz", commandline.fuzzSchedulerFlag, commandline.listRacesFlag], sanitizes: false) then panic("fuzz: --scheduler --list-races is refused")
+	if not readRefused(["fuzz", commandline.fuzzOwnershipFlag, commandline.listRacesFlag], sanitizes: false) then panic("fuzz: --ownership --list-races is read as a run")
 end 'the scheduler lane is chosen by its flag, takes its default seeds and is one lane of a run'
 
 test 'the scheduler lane refuses --native, --sanitize and --dump, each refusal naming what to leave out'
@@ -728,7 +730,7 @@ test 'a failing seed of the scheduler lane says its seed, harness, end, search a
 	let path = "tests/runtime/scheduler.maxon"
 	let search = model.Schedule.searched(100, processors: model.ProcessorChoices.every()).text(interp.seedOf(7))
 	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName)
-	let replay = modelReplayCommand(path, pins: pins, seed: Option.some(7 as Count))
+	let replay = modelReplayCommand(path, pins: pins, seed: Option.some(7 as Count), races: model.RaceMode.ends)
 	let line = schedulerFailureLine(7, harness: "scheduler", kind: ModelVerdictKind.failed, ended: "the hang oracle\nfailed", schedule: search, replay: replay, runtimeNote: "")
 	let wanted = "seed 7: scheduler: failure: the hang oracle\nfailed\n{search}; replay: maxon --hash-seed={pins.seed} --hash-tier={pins.tier} --hash-env interp --model=x64-linux --seed=7 {path}"
 	if line != wanted then panic("fuzz: the line of a failing seed is {line}")
@@ -737,7 +739,7 @@ test 'a failing seed of the scheduler lane says its seed, harness, end, search a
 	if not gap.startsWith("seed 8: green-events: gap: ") then panic("fuzz: the line of a gap is {gap}")
 	let ending = model.ModelEnd.found(interp.OracleFailure.make(interp.Oracle.livelock, found: "more than 100 steps, the last in runtime::retake, block 5"))
 	let note = "; runtime/ differs from HEAD (runtime digest 0123456789abcdef)"
-	let livelock = schedulerFailureLine(3, harness: "scheduler", kind: ModelVerdictKind.failed, ended: ending.text(), schedule: search, replay: modelReplayCommand(path, pins: pins, seed: Option.some(3 as Count)), runtimeNote: note)
+	let livelock = schedulerFailureLine(3, harness: "scheduler", kind: ModelVerdictKind.failed, ended: ending.text(), schedule: search, replay: modelReplayCommand(path, pins: pins, seed: Option.some(3 as Count), races: model.RaceMode.ends), runtimeNote: note)
 	let livelockWanted = "seed 3: scheduler: failure: the livelock oracle failed: more than 100 steps, the last in runtime::retake, block 5; {search}{note}; replay: maxon --hash-seed={pins.seed} --hash-tier={pins.tier} --hash-env interp --model=x64-linux --seed=3 {path}"
 	if livelock != livelockWanted then panic("fuzz: the line of a livelock is {livelock}")
 end 'a failing seed of the scheduler lane says its seed, harness, end, search and the command that replays it, on one line where its end is'

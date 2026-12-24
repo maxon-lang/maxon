@@ -1,0 +1,87 @@
+// What --list-races prints: every race of raw memory that runs on the machine model met (model.RaceMode.lists), each once however many
+// runs, addresses and threads it came with.
+
+// raceModeOf is what a run on the model does with a race, by whether --list-races is given.
+function raceModeOf(lists bool) returns model.RaceMode
+	return model.RaceMode.lists if lists else model.RaceMode.ends
+end 'raceModeOf'
+
+// ListedRace is a race of the list: its text, how often the runs met it and how many of them did, the harnesses they were of, and the
+// command that runs the first again.
+type ListedRace
+	var text as String
+	var times as Count
+	var runs as Count
+	var lastRun as Count
+	var harnesses as ast.StringList
+	var replay as String
+
+	static function of(race model.RaceReport, run Count, harness String, replay String) returns ListedRace
+		return ListedRace{text: "race: nothing orders two accesses of {race.word}:\n  {race.first}\n  {race.second}\n", times: race.times, runs: 1, lastRun: run, harnesses: [harness.clone()] as ast.StringList, replay: replay.clone()}
+	end 'of'
+
+	// again counts the race once more, met in a run of a harness.
+	function again(mutates self, race model.RaceReport, run Count, harness String)
+		times = try times + race.times otherwise panic("racelist: more races than a word counts")
+		if run == lastRun then return
+		lastRun = run
+		runs = table.successor(runs)
+		if not harnesses.contains(harness) then harnesses.push(harness.clone())
+	end 'again'
+end 'ListedRace'
+
+function timesText(times Count) returns String
+	return "once" if times == 1 else "{times} times"
+end 'timesText'
+
+function runsText(runs Count) returns String
+	return "1 run" if runs == 1 else "{runs} runs"
+end 'runsText'
+
+typealias ListedRaces = Array with ListedRace
+
+// RaceList is the races met so far, in the order in which they first came.
+type RaceList
+	var races as ListedRaces
+	var places as table.StringMap with Count
+
+	static function new() returns RaceList
+		return RaceList{races: ListedRaces.create(0), places: table.StringMap.new()}
+	end 'new'
+
+	// add puts the races of a run of a harness, which replay runs again, in the list.
+	function add(mutates self, met model.RaceReports, run Count, harness String, replay String)
+		for race in met 'met'
+			let key = race.key()
+			var slot as Count
+			if places.find(key, slot: slot) 'known'
+				let at = places.valueAt(slot)
+				if at >= races.count() then panic("racelist: a race with no place")
+				races.get(at).again(race, run: run, harness: harness)
+				continue 'met'
+			end 'known'
+			places.insert(key, value: races.count())
+			races.push(ListedRace.of(race, run: run, harness: harness, replay: replay))
+		end 'met'
+	end 'add'
+
+	// runText is the races of a list of one run.
+	function runText() returns String
+		var lines = ast.StringList.create(0)
+		for race in races 'races'
+			lines.push("{race.text}  met {timesText(race.times)}\n")
+		end 'races'
+		return lines.joined(separator: "")
+	end 'runText'
+
+	// laneText is the races of a list of many runs, those that the most of them met first.
+	function laneText() returns String
+		var lines = ast.StringList.create(0)
+		var ordered = races.clone()
+		ordered.sortBy(function(a ListedRace, b ListedRace) gives table.countOrder(b.runs, b: a.runs))
+		for race in ordered 'races'
+			lines.push("{race.text}  met {timesText(race.times)} in {runsText(race.runs)} of {race.harnesses.joined(separator: ", ")}; replay: {race.replay}\n")
+		end 'races'
+		return lines.joined(separator: "")
+	end 'laneText'
+end 'RaceList'

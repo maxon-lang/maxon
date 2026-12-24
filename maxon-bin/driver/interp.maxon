@@ -34,6 +34,7 @@ function interpCommand(args StringArray, honoursHashEnvironment bool, given Opti
 	var seedBits = 0 as Count
 	var seeded = false
 	var races = false
+	var listsRaces = false
 	var models = false
 	var path = ""
 	var named = false
@@ -53,7 +54,9 @@ function interpCommand(args StringArray, honoursHashEnvironment bool, given Opti
 				return commandline.refusedExitCodeOf(commandline.interpCommandName)
 			end 'invalid'
 			models = true
-		end 'model' else if args.get(i) == commandline.raceFlag 'race'
+		end 'model' else if args.get(i) == commandline.listRacesFlag 'listsRaces'
+			listsRaces = true
+		end 'listsRaces' else if args.get(i) == commandline.raceFlag 'race'
 			races = true
 		end 'race' else if not named 'path'
 			path = args.get(i).clone()
@@ -64,7 +67,8 @@ function interpCommand(args StringArray, honoursHashEnvironment bool, given Opti
 		printError(commandline.usageBlock(commandline.interpCommandName))
 		return commandline.refusedExitCodeOf(commandline.interpCommandName)
 	end 'unnamed'
-	if models then return interpOnModel(path, seedBits: seedBits, searched: seeded, given: given)
+	if models then return interpOnModel(path, seedBits: seedBits, searched: seeded, races: raceModeOf(listsRaces), given: given)
+	if listsRaces then return printedRefusal("{commandline.interpCommandName}: {commandline.listRacesFlag} lists the races of the machine model: give {commandline.modelFlagPrefix}{commandline.modelTargetName} too", code: commandline.refusedExitCodeOf(commandline.interpCommandName))
 	match consumes programPathOf(path, home: given.home) 'path'
 		inTier(held) then return printedRefusal(tierRefusal(commandline.interpCommandName, path: path, held: held), code: commandline.refusedExitCodeOf(commandline.interpCommandName))
 		program or
@@ -82,8 +86,9 @@ end 'interpCommand'
 // replay command of a run (modelReplayCommand) replays it, with the step limit and the processors of the test's model-harness
 // directive where it has one. Its output and exit code are the program's own, and a run that ends otherwise (a signal's
 // default action, a gap, an oracle's finding, a livelock among them) says how on standard error, with the runtime/ it compiled
-// where that is not HEAD's (runtimeNoteSuffix), and exits as modelExitCode says.
-function interpOnModel(path String, seedBits Count, searched bool, given Options) returns ExitCode
+// where that is not HEAD's (runtimeNoteSuffix), and exits as modelExitCode says. A run whose races says to list them prints the list
+// last, and one with a race in it exits as an oracle's finding.
+function interpOnModel(path String, seedBits Count, searched bool, races model.RaceMode, given Options) returns ExitCode
 	var places = project.Places.new()
 	if not project.tierOf(given.home, path: path, places: places).isRuntimeTest() 'tier'
 		return printedRefusal("{commandline.interpCommandName}: '{path}' is not a test of the runtime, which is what {commandline.modelFlagPrefix}{commandline.modelTargetName} runs", code: commandline.refusedExitCodeOf(commandline.interpCommandName))
@@ -98,7 +103,13 @@ function interpOnModel(path String, seedBits Count, searched bool, given Options
 	let plan = test.planned(HashPins.forRun(), searched: searched)
 	if not plan.isSome() then return printedRefusal("{commandline.interpCommandName}: the environment cannot be read", code: commandline.refusedExitCodeOf(commandline.interpCommandName))
 	let runtimeNote = runtimeNoteSuffix(given.home)
-	return reportedModelEnd(plan.unwrap().run(test.program, seed: seedBits), runtimeNote: runtimeNote)
+	let outcome = plan.unwrap().run(test.program, seed: seedBits, races: races)
+	let code = reportedModelEnd(outcome, runtimeNote: runtimeNote)
+	if outcome.races.isEmpty() or races != model.RaceMode.lists then return code
+	var listed = RaceList.new()
+	listed.add(outcome.races, run: seedBits, harness: path, replay: "")
+	printError(listed.runText())
+	return commandline.interpViolationExitCode
 end 'interpOnModel'
 
 // modelExitCode is the exit of a run on the model: the program's own where it exited; the 128 and the signal's number of a

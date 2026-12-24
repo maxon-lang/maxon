@@ -71,7 +71,8 @@ function schedulerFailureLine(seed Count, harness String, kind ModelVerdictKind,
 	return "seed {seed}: {harness}: {word}: {ended}{separator}{schedule}{runtimeNote}; replay: {replay}"
 end 'schedulerFailureLine'
 
-// SeedRun is how the run of one seed of a harness went: its verdict, the steps and nanoseconds it took, and how it ended.
+// SeedRun is how the run of one seed of a harness went: its verdict, the steps and nanoseconds it took, how it ended, and the races it
+// met.
 type SeedRun
 	var kind as ModelVerdictKind
 	var steps as Count
@@ -79,13 +80,14 @@ type SeedRun
 	var ended as String
 	var probes as model.ProbeTally
 	var stops as model.StopTally
+	var races as model.RaceReports
 
-	static function make(kind ModelVerdictKind, steps Count, nanos Count, consumes ended String, consumes probes model.ProbeTally, consumes stops model.StopTally) returns SeedRun
-		return SeedRun{kind: kind, steps: steps, nanos: nanos, ended: ended, probes: probes, stops: stops}
+	static function make(kind ModelVerdictKind, nanos Count, consumes ended String, outcome model.ModelOutcome) returns SeedRun
+		return SeedRun{kind: kind, steps: outcome.steps, nanos: nanos, ended: ended, probes: outcome.probes.clone(), stops: outcome.stops.clone(), races: outcome.races.clone()}
 	end 'make'
 
 	static function waiting() returns SeedRun
-		return SeedRun{kind: ModelVerdictKind.passed, steps: 0, nanos: 0, ended: "", probes: model.ProbeTally.none(), stops: model.StopTally.none()}
+		return SeedRun{kind: ModelVerdictKind.passed, steps: 0, nanos: 0, ended: "", probes: model.ProbeTally.none(), stops: model.StopTally.none(), races: model.RaceReports.create(0)}
 	end 'waiting'
 end 'SeedRun'
 
@@ -101,6 +103,7 @@ end 'unrunnable'
 type BuiltHarness
 	var test as ModelTest
 	var plan as ModelPlan
+	var races as model.RaceMode
 
 	// of is the harness at file built for the machine model and its calibration run, or none where it cannot be run at all,
 	// which it has said.
@@ -117,18 +120,23 @@ type BuiltHarness
 			printError("fuzz: the environment of {file} cannot be read\n")
 			return Option.none
 		end 'unplanned'
-		return Option.some(BuiltHarness{test: test, plan: plan.unwrap()})
+		return Option.some(BuiltHarness{test: test, plan: plan.unwrap(), races: raceModeOf(options.listsRaces)})
 	end 'of'
 
 	function run(seed Count) returns SeedRun
 		let started = Clock.nowNanos() as Count
-		let outcome = plan.run(test.program, seed: seed)
+		let outcome = plan.run(test.program, seed: seed, races: races)
 		let nanos = try (Clock.nowNanos() as Count) - started otherwise panic("fuzz: the clock went backwards")
 		let verdict = judgedModelRun(outcome, expect: test.expect, file: test.file, excuse: GapExcuse.never)
 		var ended = outcome.ending.text()
 		if verdict.kind == ModelVerdictKind.failed and modelStatusOf(outcome.ending).isSome() then ended = "{ended}, which the directives do not say ({try verdict.detail.split("\n").get(0) otherwise panic("fuzz: a split of a text has a first part")})"
-		return SeedRun.make(verdict.kind, steps: outcome.steps, nanos: nanos, ended: ended, probes: outcome.probes.clone(), stops: outcome.stops.clone())
+		return SeedRun.make(verdict.kind, nanos: nanos, ended: ended, outcome: outcome)
 	end 'run'
+
+	// replay is the command that runs a seed of the harness again.
+	function replay(seed Count, pins HashPins) returns String
+		return modelReplayCommand(test.file, pins: pins, seed: Option.some(seed), races: races)
+	end 'replay'
 end 'BuiltHarness'
 
 // SchedulerHarness is a test of the runtime that the lane runs, named by its place below tests/runtime without its extension,
@@ -155,10 +163,18 @@ type SchedulerHarness
 	// failureLine is the line of the seed whose run was run, with the replay command at its end.
 	function failureLine(seed Count, run SeedRun, pins HashPins, runtimeNote String) returns String
 		return match built 'built'
-			some(ready) gives schedulerFailureLine(seed, harness: name, kind: run.kind, ended: run.ended, schedule: ready.plan.schedule.text(interp.seedOf(seed)), replay: modelReplayCommand(ready.test.file, pins: pins, seed: Option.some(seed)), runtimeNote: runtimeNote)
+			some(ready) gives schedulerFailureLine(seed, harness: name, kind: run.kind, ended: run.ended, schedule: ready.plan.schedule.text(interp.seedOf(seed)), replay: ready.replay(seed, pins: pins), runtimeNote: runtimeNote)
 			none gives panic("fuzz: {name} failed a seed before it was built")
 		end 'built'
 	end 'failureLine'
+
+	// lists puts the races that the run of a seed met in listed.
+	function lists(seed Count, run SeedRun, pins HashPins, mutates listed RaceList)
+		match built 'built'
+			some(ready) then listed.add(run.races, run: seed, harness: name, replay: ready.replay(seed, pins: pins))
+			none then panic("fuzz: {name} listed the races of a seed before it was built")
+		end 'built'
+	end 'lists'
 end 'SchedulerHarness'
 
 typealias SchedulerHarnesses = Array with SchedulerHarness
@@ -251,9 +267,9 @@ end 'foundHarnesses'
 let seedsPerBatch = 256 as Count
 
 // searchedSeeds runs each seed of the options', a batch at a time, on the harness it draws, building a harness when a seed first
-// draws it, and prints the line of each seed whose run did not pass, in the order of the seeds, each ending with its command. It
-// is false where a harness cannot be built, which it has said.
-function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions, runtimeNote String) returns bool
+// draws it, and prints the line of each seed whose run did not pass, in the order of the seeds, each ending with its command. The races
+// that the runs met go to listed. It is false where a harness cannot be built, which it has said.
+function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions, runtimeNote String, mutates listed RaceList) returns bool
 	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
 	var first = options.first
 	while first < last 'batches'
@@ -277,9 +293,10 @@ function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions
 			out = harness.run(try first + (i as Count) otherwise panic("fuzz: the seeds pass the largest number"))
 		end 'seeds'
 		for (i, run) in runs.enumerated() 'runs'
-			if run.kind == ModelVerdictKind.passed then continue 'runs'
+			let seed = try first + (i as Count) otherwise panic("fuzz: the seeds pass the largest number")
 			let harness = try harnesses.get(table.itemAt(drawn, at: i as Count)) otherwise panic("fuzz: a seed drew a harness past the set")
-			print("{harness.failureLine(try first + (i as Count) otherwise panic("fuzz: the seeds pass the largest number"), run: run, pins: options.pins, runtimeNote: runtimeNote)}\n")
+			if options.listsRaces then harness.lists(seed, run: run, pins: options.pins, listed: listed)
+			if run.kind != ModelVerdictKind.passed then print("{harness.failureLine(seed, run: run, pins: options.pins, runtimeNote: runtimeNote)}\n")
 		end 'runs'
 		var tallied = 0 as Count
 		for mutates harness in harnesses 'tallies'
@@ -294,7 +311,7 @@ function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions
 end 'searchedSeeds'
 
 // schedulerLane runs each seed on the harness it draws, under the search of the seed, and prints each harness's counts. It fails
-// when any run is a failure or a gap, and with fuzzFailedExitCode where the harnesses cannot be found or one cannot be run at all.
+// when any run is a failure or a gap, or lists a race, and with fuzzFailedExitCode where the harnesses cannot be found or one cannot be run at all.
 function schedulerLane(options FuzzOptions) returns ExitCode
 	let tests = options.base.home.tests.clone()
 	if not tests.isSome() 'untested'
@@ -307,8 +324,10 @@ function schedulerLane(options FuzzOptions) returns ExitCode
 		found(read) then harnesses = read
 		refused(reason) then return printedRefusal(reason, code: fuzzFailedExitCode)
 	end 'found'
-	if not searchedSeeds(harnesses, options: options, runtimeNote: runtimeNote) then return fuzzFailedExitCode
-	var failed = false
+	var listed = RaceList.new()
+	if not searchedSeeds(harnesses, options: options, runtimeNote: runtimeNote, listed: listed) then return fuzzFailedExitCode
+	print(listed.laneText())
+	var failed = not listed.races.isEmpty()
 	var probes = model.ProbeTally.none()
 	var stops = model.StopTally.none()
 	for harness in harnesses 'harnesses'
@@ -322,6 +341,7 @@ function schedulerLane(options FuzzOptions) returns ExitCode
 		end 'unjudged'
 	end 'harnesses'
 	print("every harness: {probes.text()}; {stops.text()}\n")
+	if options.listsRaces then print("{listed.races.count()} races listed\n")
 	if failed then return diagnosticsExitCode
 	return 0
 end 'schedulerLane'

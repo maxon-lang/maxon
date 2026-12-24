@@ -213,8 +213,15 @@ function probeOwed(mutates m Machine, lowered opt.LoweredLists)
 	if not m.probes then return
 	let entry = m.linked.resolve(owedSymbol())
 	if not entry.isSome() then return
+	// The model's reads from here on are none of the process's.
+	let watched = m.memory.races.pause()
+	owedJudged(m, entry: entry.unwrap(), lowered: lowered)
+	m.memory.races.resume(watched)
+end 'probeOwed'
+
+function owedJudged(mutates m Machine, entry Count, lowered opt.LoweredLists)
 	let scheduler = schedulerOfMain(m)
-	let code = probed(m, entry: entry.unwrap(), argument: scheduler, lowered: lowered)
+	let code = probed(m, entry: entry, argument: scheduler, lowered: lowered)
 	if m.ended() then return
 	let waiters = m.waiters()
 	let answer = probeAnswerOf(code, waiters: waiters)
@@ -223,7 +230,7 @@ function probeOwed(mutates m Machine, lowered opt.LoweredLists)
 		skipped then return
 		judged(owed, _) then m.judge(owed, waiters: waiters)
 	end 'answer'
-end 'probeOwed'
+end 'owedJudged'
 
 // probed calls the function of the runtime at entry with one word on the probe's thread and gives its result, which means nothing
 // where the probe ended the run.
@@ -328,7 +335,7 @@ extension Machine
 	// addressIn is the address that the word at a record's offset holds, none for no record and for a word that holds none.
 	function addressIn(mutates self, record Count, offset Count) returns Option with Count
 		if record == 0 then return Option.none
-		let word = try memory.loadWord(ir.wrapAdd(record, b: offset), width: ir.RawWidth.width64) otherwise return Option.none
+		let word = try memory.peekWord(ir.wrapAdd(record, b: offset), width: ir.RawWidth.width64) otherwise return Option.none
 		if word == 0 then return Option.none
 		return Option.some(word)
 	end 'addressIn'
