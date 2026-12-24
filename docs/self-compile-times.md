@@ -1555,6 +1555,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 21:18:53 | d1a1fb3d | A compile made once more waits for the store to have written what the one before it kept | 431249 | 8385 | 8486 | 8712 | 20468324 | 1658.4 | 1753.6 | eric-pc x64-windows | C2 +16.2% since 3148dadd, Cached +36.9% since cf5def37, Lint +14.8% since f6d02133 | 5958 | 97848 | 1.3 | 1.7 | 0.2 | 21155 | — | 208017942825 (index 95.452080, 83ea1f05) |
 | 2026-12-24 21:32:19 | 75522eec | The test of the foreign stubs loads its libraries by LoadLibraryExA, as the runtime does | 431249 | 8219 | 8964 | 8512 | 20468068 | 1673.7 | 1771.4 | eric-pc x64-windows | C2 +13.6% since 3148dadd, Cached +35.6% since cf5def37, Lint +14.1% since f6d02133 | 5900 | 97852 | 0.8 | 1.6 | 1.0 | 21030 | — | 208008773206 (index 95.426932, d1a1fb3d) |
 | 2026-12-24 21:35:46 | b8217d98 | maxon profile charges CPU time to the stacks that ran it, not to one that slept | 431487 | 8424 | 8524 | 8580 | 20475300 | 1674.8 | 1770.5 | eric-pc x64-windows | C2 +14.4% since 3148dadd, Cached +36.0% since cf5def37, Lint +14.6% since f6d02133 | 5922 | 97930 | 4.1 | 0.4 | 0.8 | 21147 | — | 208110919380 (index 95.411918, 75522eec) |
+| 2026-12-24 21:39:26 | bff8eb5b | The start of a Windows child takes its job, its records and what else it inherits as parameters | 431499 | 8339 | 8523 | 8552 | 20476132 | 1679.4 | 1772.8 | eric-pc x64-windows | C2 +14.0% since 3148dadd, Cached +38.0% since cf5def37, Lint +15.2% since f6d02133 | 6007 | 97937 | 2.0 | 1.6 | 0.1 | 21252 | — | 208099424297 (index 95.408935, b8217d98) |
 
 ## Accepted rises
 
@@ -2269,6 +2270,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 21:18:53 | d1a1fb3d | eric-pc x64-windows | 6 | 77759359 | 11145.9 | 13656 | 1091.6 | 1.999 | 2.30 | 1.85 | — | 54071510 | 2.000 |
 | 2026-12-24 21:32:19 | 75522eec | eric-pc x64-windows | 6 | 77759690 | 11146.0 | 14062 | 1099.4 | 1.999 | 2.36 | 1.89 | — | 54071510 | 2.000 |
 | 2026-12-24 21:35:46 | b8217d98 | eric-pc x64-windows | 6 | 77760806 | 11146.0 | 13484 | 1101.6 | 1.999 | 1.95 | 1.78 | — | 54072626 | 2.000 |
+| 2026-12-24 21:39:26 | bff8eb5b | eric-pc x64-windows | 6 | 77763986 | 11146.3 | 13812 | 1089.4 | 1.999 | 2.50 | 1.89 | — | 54072626 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
