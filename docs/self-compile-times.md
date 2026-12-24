@@ -1409,6 +1409,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 00:08:01 | de998665 | The IR case of a lent interface value says where each lend keeps its words | 409780 | 7600 | 8848 | 8636 | 19100196 | 1621.9 | 1703.8 | eric-pc x64-windows | C2 +21.2% since 6bdddc27, Cached +37.2% since cf5def37, Lint +15.8% since f6d02133 | 5679 | 93391 | 0.6 | 0.9 | 0.4 | 20310 | — | 206038347780 (index 100.078620, b3e8f0d4) |
 | 2026-12-24 00:21:34 | db9fe06d | No support file of the runtime's tests hides a name of the runtime | 409780 | 7167 | 8510 | 8256 | 19100196 | 1623.7 | 1704.7 | eric-pc x64-windows | C2 +15.8% since 6bdddc27, Cached +37.0% since cf5def37, Lint +14.2% since f6d02133 | 5669 | 93413 | 3.4 | 1.1 | 0.2 | 20027 | — | 206162991808 (index 100.124424, de998665) |
 | 2026-12-24 00:26:51 | f5c59e06 | Judge discarded calls beside a refused body without lowering its broken dependencies | 410097 | 7192 | 8499 | 8355 | 19110116 | 1625.4 | 1704.2 | eric-pc x64-windows | C2 +17.1% since 6bdddc27, Cached +41.2% since cf5def37, Lint +13.7% since f6d02133 | 5847 | 93413 | 4.6 | 0.5 | 0.2 | 19953 | — | 206383460130 (index 100.102742, db9fe06d) |
+| 2026-12-24 00:45:05 | d91d76c8 | A state made on another basis is a misprediction in a compile that speculates | 410101 | 7296 | 8675 | 8270 | 19110308 | 1625.0 | 1704.9 | eric-pc x64-windows | C2 +16.0% since 6bdddc27, Cached +37.2% since cf5def37, Lint +15.0% since f6d02133 | 5681 | 93413 | 1.5 | 1.7 | 0.2 | 20184 | — | 206251861451 (index 100.083082, f5c59e06) |
 
 ## Accepted rises
 
@@ -1977,6 +1978,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 00:08:01 | de998665 | eric-pc x64-windows | 6 | 88402220 | 11473.2 | 14656 | 1215.4 | 2.020 | 2.10 | 1.83 | — | 64345185 | 2.025 |
 | 2026-12-24 00:21:34 | db9fe06d | eric-pc x64-windows | 6 | 88405734 | 11473.4 | 13953 | 1215.3 | 2.020 | 1.88 | 1.76 | — | 64345185 | 2.025 |
 | 2026-12-24 00:26:51 | f5c59e06 | eric-pc x64-windows | 6 | 88537641 | 11477.3 | 14218 | 1209.9 | 2.020 | 2.06 | 1.80 | — | 64455314 | 2.025 |
+| 2026-12-24 00:45:05 | d91d76c8 | eric-pc x64-windows | 6 | 88537641 | 11477.3 | 14234 | 1209.9 | 2.020 | 1.99 | 1.79 | — | 64455314 | 2.025 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
