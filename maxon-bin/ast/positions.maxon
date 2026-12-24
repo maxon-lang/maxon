@@ -98,7 +98,7 @@ export function locateInFile(lines LineTable, files FileSpanList, file Count, of
 	if target < beginPos then target = beginPos
 	if target > endPos then target = endPos
 	let at = lines.indexInFile(file, at: target)
-	let line = table.successor(lines.placeInFile(file, at: target))
+	let line = table.successor(lines.placeOfIndex(file, index: at))
 	let col = try (target - lines.startAt(at)) + 1 otherwise panic("positions: an offset before its line")
 	return ErrorLocation.make((try files.get(file) otherwise panic("files: index out of range")).path.clone(), line: line, col: col)
 end 'locateInFile'
@@ -149,9 +149,16 @@ export type LineTable
 
 	// indexOf is the place in the table of the line that holds at: of the lines that start at at, the last file's.
 	export function indexOf(at Count) returns Count
-		let (after, _) = starts.binarySearchBy(function(start Count) gives Ordering.lessThan if start <= at else Ordering.greaterThan)
-		return try after - 1 otherwise panic("LineTable: no line starts at or before {at}")
+		return try table.countAtMost(starts, at: at) - 1 otherwise panic("LineTable: no line starts at or before {at}")
 	end 'indexOf'
+
+	// sameLine is whether indexOf gives a and b one line.
+	export function sameLine(a Count, b Count) returns bool
+		let earlier = a if a < b else b
+		let later = b if a < b else a
+		let next = table.successor(indexOf(earlier))
+		return next >= starts.count() or startAt(next) > later
+	end 'sameLine'
 
 	export function startAt(index Count) returns Count
 		return try starts.get(index) otherwise panic("LineTable: a line past the last")
@@ -187,17 +194,19 @@ export type LineTable
 		return index < starts.count() and not isFirstIndex(index)
 	end 'continuesFile'
 
+	// fileOfLine is the file of the line of the index.
+	function fileOfLine(index Count) returns Count
+		return try table.countAtMost(firsts, at: index) - 1 otherwise panic("LineTable: a line before the first file's")
+	end 'fileOfLine'
+
 	// fileEndAt is where the file of the line of the index ends.
 	function fileEndAt(index Count) returns Count
-		let (after, _) = firsts.binarySearchBy(function(first Count) gives Ordering.lessThan if first <= index else Ordering.greaterThan)
-		return try ends.get(try after - 1 otherwise panic("LineTable: a line before the first file's")) otherwise panic("LineTable: a file past the last")
+		return try ends.get(fileOfLine(index)) otherwise panic("LineTable: a file past the last")
 	end 'fileEndAt'
 
 	// fileStartOf is where the file of the line that holds at starts.
 	export function fileStartOf(at Count) returns Count
-		let index = indexOf(at)
-		let (after, _) = firsts.binarySearchBy(function(first Count) gives Ordering.lessThan if first <= index else Ordering.greaterThan)
-		return startAt(try firsts.get(try after - 1 otherwise panic("LineTable: a line before the first file's")) otherwise panic("LineTable: a file past the last"))
+		return startAt(firstOfFile(fileOfLine(indexOf(at))))
 	end 'fileStartOf'
 
 	// isFirstOfFile is whether the line that holds at is its file's first.
@@ -206,8 +215,7 @@ export type LineTable
 	end 'isFirstOfFile'
 
 	function isFirstIndex(index Count) returns bool
-		let (low, _) = firsts.binarySearchBy(function(first Count) gives Ordering.lessThan if first < index else Ordering.greaterThan)
-		return low < firsts.count() and firsts.get(low) == index
+		return firstOfFile(fileOfLine(index)) == index
 	end 'isFirstIndex'
 
 	// lineAbove is where the line above the one that holds at starts, in the same file: the line that holds at is not its
@@ -232,8 +240,13 @@ export type LineTable
 
 	// placeInFile is how many lines of the file of the index come before the one that holds at (indexInFile).
 	function placeInFile(file Count, at Count) returns Count
-		return try self.indexInFile(file, at: at) - self.firstOfFile(file) otherwise panic("LineTable: a line before its file's first")
+		return placeOfIndex(file, index: indexInFile(file, at: at))
 	end 'placeInFile'
+
+	// placeOfIndex is how many lines of the file of the index come before the line of the index, which is one of them.
+	function placeOfIndex(file Count, index Count) returns Count
+		return try index - firstOfFile(file) otherwise panic("LineTable: a line before its file's first")
+	end 'placeOfIndex'
 end 'LineTable'
 
 typealias LineStarts = Array with Count

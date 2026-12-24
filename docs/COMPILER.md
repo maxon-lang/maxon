@@ -2619,7 +2619,7 @@ rewrites is that of an `await` or a `.cancel()` written over a conditional or a 
 of the awaits or cancels (`check.distributes`), each node of it keeping the text written as its extent (`ast.Tree.writtenOver`);
 the constants stage makes it in a closure that a constant holds, in a copy of its own. Every other stage
 shares that tree, frozen. A stage reads its own module's lent parts in its state and every other module's in the project,
-through the accessors of the module tables (`ast.declType`, `ast.declFunc`, `ast.paramType`, `ast.nodeFunc`, `ast.declConst`,
+through the accessors of the module tables (`ast.declType`, `ast.declFunc`, `ast.paramType`, `ast.nodeFunc`, `ast.lentDeclConst`,
 `ast.rawTypeOf`, `ast.receiverLocal`, `ast.paramLocal`), of the extensions (`ast.methodLookup` and the rest) and of the
 modules a module names (`ast.namedCount`, `ast.namedModule`), each taking the state; the tables a project holds while a task
 holds them refuse a read (`ModuleTables.requireHeld`), and a setter refuses a module other than the state's (`requireOwn`).
@@ -3412,7 +3412,7 @@ or changes a record without naming the store's layout. None of the four makes a 
 
   A compile with `--verify-reads`, `--verify-cache` or `--verify-ir`, and every program that the runners of the corpora and of
   the spec files compile, also holds each read (`Options.holdsReads`, `readRule`): a task of a module up to its lower that reads
-  the entry of a function of another module (`ast.funcEntry`) or the value of a constant of one (`ast.declConst`,
+  the entry of a function of another module (`ast.funcEntry`) or the value of a constant of one (`ast.lentDeclConst`,
   `ast.constValueNode`) which that module's surface hides stops the compile with an internal error that names the declaration,
   unless the reader sees the declaration (`ast.seesUnexported`), whose key holds the owner's whole source; the cached lower's
   guard (`holdToSurfaces`) excuses a reader that sees the declaration alike. A reader that is refused a name it cannot see

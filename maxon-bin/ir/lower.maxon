@@ -155,8 +155,8 @@ function declareBindings(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	slotNames(l.b.f, names: l.slotBindings)
 end 'declareBindings'
 
-// lowerBody lowers the statements of the function that begin started, and finishes it.
-function lowerBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState) returns IrFunction
+// lowerBody lowers the statements of the function that begin started, up to the return that ends it.
+function lowerBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState)
 	pushScope(l, block: true)
 	adoptParams(l, p: p, ms: ms)
 	let bodyRef = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).declBody()
@@ -170,17 +170,15 @@ function lowerBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState)
 		let zero = konst(l, value: 0 as Word)
 		l.b.terminate(l.cur, t: newRet(zero))
 	end 'open'
-	return l.b.finish()
 end 'lowerBody'
 
 // lowerHeldValue lowers the body of a value stub (ast.valueStub), as a function whose one statement returns the value at node.
-function lowerHeldValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID) returns IrFunction
+function lowerHeldValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID)
 	let t = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
 	let isDefault = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).holdsDefault
 	pushScope(l, block: true)
 	let v = heldDefault(l, p: p, ms: ms, node: node, t: t) if isDefault else storedIn(l, p: p, ms: ms, e: ExprRef.make(l.module, node: node))
 	leaveGiving(l, p: p, ms: ms, v: v, t: t)
-	return l.b.finish()
 end 'lowerHeldValue'
 
 // leaveGiving ends the function being lowered with its result v, of the type t.
@@ -489,7 +487,7 @@ function placeWritten(mutates l Lowerer, p ast.Project, node ast.NodeID) returns
 	let at = p.moduleAt(l.mi).tree.startOf(node)
 	if p.moduleAt(l.mi).points.roleOf(at) != ast.SpanRole.plain then return around
 	let written = spanPlace(p, origins: l.b.f.origins, s: around) as Count
-	if p.moduleAt(l.mi).tree.lineTable.indexOf(at as Count) != p.moduleAt(l.mi).tree.lineTable.indexOf(written) then positionAt(l, p: p, offset: at)
+	if not p.moduleAt(l.mi).tree.lineTable.sameLine(at as Count, b: written) then positionAt(l, p: p, offset: at)
 	return around
 end 'placeWritten'
 
@@ -1558,7 +1556,12 @@ export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.
 	end 'value'
 	var l = Lowerer.new(exchange(instances, value: LoweringSet.none), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).witnesses.clone())
 	begin(l, p: p, ms: ms, fn: fn, name: "")
-	var f = lowerHeldValue(l, p: p, ms: ms, node: ast.heldMember(p, ft: ms.funcs, held: holds).node) if holds.isSome() else lowerBody(l, p: p, ms: ms)
+	if holds.isSome() 'held'
+		lowerHeldValue(l, p: p, ms: ms, node: ast.heldMember(p, ft: ms.funcs, held: holds).node)
+	end 'held' else 'body'
+		lowerBody(l, p: p, ms: ms)
+	end 'body'
+	var f = l.b.finish()
 	let sig = funcSignature(p, ms: ms, fid: fn, wide: f.wideArgs)
 	f.takeSignature(sig)
 	f.linkReplaced = linkReplacedRuntime(p, ms: ms, fn: fn, module: l.fnModule)
@@ -1569,7 +1572,7 @@ export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.
 	end 'starts'
 	if inRuntime then callOwnEntries(p, ms: ms, module: ast.runtimeSourceModule(p), f: f)
 	let numbers = l.numbers.taken()
-	recordNumbers(l, numbers: numbers, f: f)
+	recordNumbers(l.instances, numbers: numbers, f: f)
 	ms.targetReads.merge(heldSet(l.instances).reads)
 	instances = exchange(l.instances, value: LoweringSet.none)
 	return f

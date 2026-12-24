@@ -706,7 +706,7 @@ end 'funcPositionBrand'
 // for that position (declareFuncAliasBrands), as maxon's function types compare their tuples, brands and all. The message
 // names both shapes, each tuple by its items' brands. wrong says where the value goes, reported at at.
 function refusesFunctionBrands(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, expected ast.TypeID, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList) returns bool
-	if expected == ast.noType or not typeHasKind(p, ms: ms, t: expected, kind: ast.TypeKind.funcTy) or not ast.funcIsBrand(ms.types, reads: p.types, t: expected) then return false
+	if not isFunctionBrandPlace(p, ms: ms, t: expected) then return false
 	let fn = functionOfValue(c, p: p, ms: ms, e: e)
 	// A closure is not held to the brands of a function typealias's tuples.
 	if fn == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).isClosure then return false
@@ -727,6 +727,12 @@ function refusesFunctionBrands(mutates c Checker, p ast.Project, ms ast.ModuleSt
 	checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.words(names.first, got: names.second, advice: MismatchAdvice.none), errs: errs)
 	return true
 end 'refusesFunctionBrands'
+
+// isFunctionBrandPlace is whether a place of the type t holds a named function to the brands of its tuples
+// (refusesFunctionBrands).
+function isFunctionBrandPlace(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) and ast.funcIsBrand(ms.types, reads: p.types, t: t)
+end 'isFunctionBrandPlace'
 
 // funcBrandsName is how a message names the function type t whose positions, its parameters and then its result, carry
 // brands: its shape (ast.TypeWords.shape), with each position named by its brand (namedTypePart) as q tells it.
@@ -1768,21 +1774,50 @@ end 'brandPlaceType'
 // which a cast to the place's typealias re-brands at no cost, and is what fix writes. wrong says where the value goes,
 // reported at at.
 function refusesBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, expected ast.Brand, place ast.TypeID, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList) returns bool
-	if expected == ast.noBrand then return false
-	if e != 0 and ms.tree().kindOf(e) == ast.NodeKind.collectionLitExpr then return refusesElementBrands(c, p: p, ms: ms, literal: e, collection: expected, place: place, errs: errs)
-	if e != 0 and ms.tree().kindOf(e) == ast.NodeKind.tupleExpr and mergesByParts(p, ms: ms, b: expected) 'tupleLiteral'
-		return refusesTupleLiteralBrands(c, p: p, ms: ms, literal: e, expected: expected, wrong: wrong, at: at, errs: errs)
-	end 'tupleLiteral'
-	let clash = brandClash(c, p: p, ms: ms, expected: expected, place: place, value: e)
-	if not clash.isSome() then return false
-	let names = clash.unwrap()
+	let doubt = brandDoubt(c, p: p, ms: ms, e: e, expected: expected, place: place)
+	if not doubt.isSome() then return false
+	return refusesDoubtedBrand(c, p: p, ms: ms, doubt: doubt.unwrap(), e: e, expected: expected, place: place, wrong: wrong, at: at, errs: errs)
+end 'refusesBrand'
+
+// BrandDoubt is what is left to judge of a value at a place of a brand: a collection literal, by its elements, a tuple
+// literal, by its items, or a brand that conflicts with the place's.
+union BrandDoubt
+	elements
+	items
+	clash(names ClashNames)
+end 'BrandDoubt'
+
+// brandDoubt is none where the value e keeps to the brand expected at a place of the type place. It needs no Mismatch, so
+// a caller whose Mismatch is a text asks it before wording one for refusesDoubtedBrand.
+function brandDoubt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, expected ast.Brand, place ast.TypeID) returns Option with BrandDoubt
+	if expected == ast.noBrand then return Option.none
+	if e != 0 and ms.tree().kindOf(e) == ast.NodeKind.collectionLitExpr then return Option.some(BrandDoubt.elements)
+	if e != 0 and ms.tree().kindOf(e) == ast.NodeKind.tupleExpr and mergesByParts(p, ms: ms, b: expected) then return Option.some(BrandDoubt.items)
+	return match consumes brandClash(c, p: p, ms: ms, expected: expected, place: place, value: e) 'clash'
+		some(names) gives Option.some(BrandDoubt.clash(names))
+		none gives Option.none
+	end 'clash'
+end 'brandDoubt'
+
+// refusesDoubtedBrand is refusesBrand of a value whose brand is in doubt (brandDoubt).
+function refusesDoubtedBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, consumes doubt BrandDoubt, e ast.NodeID, expected ast.Brand, place ast.TypeID, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList) returns bool
+	match consumes doubt 'doubt'
+		elements then return refusesElementBrands(c, p: p, ms: ms, literal: e, collection: expected, place: place, errs: errs)
+		items then return refusesTupleLiteralBrands(c, p: p, ms: ms, literal: e, expected: expected, wrong: wrong, at: at, errs: errs)
+		clash(names) then failBrandClash(c, p: p, ms: ms, names: names, e: e, expected: expected, place: place, wrong: wrong, at: at, errs: errs)
+	end 'doubt'
+	return true
+end 'refusesDoubtedBrand'
+
+// failBrandClash refuses the value e, whose brand conflicts with expected, the brand of a place of the type place, as
+// names names the two.
+function failBrandClash(mutates c Checker, p ast.Project, ms ast.ModuleState, consumes names ClashNames, e ast.NodeID, expected ast.Brand, place ast.TypeID, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList)
 	if isConformerAt(p, ms: ms, place: place, valueType: ast.nodeType(c.typing, node: e)) 'conformer'
 		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: diag.headBrandMismatch(operandName(c, p: p, ms: ms, e: e, t: ast.nodeType(c.typing, node: e)), head: names.second, wanted: names.first), errs: errs)
 	end 'conformer' else 'value'
 		checkFailFixed(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.words(names.first, got: names.second, advice: MismatchAdvice.none), fix: rebrandFix(c, p: p, ms: ms, e: e, expected: expected, place: place, names: names), errs: errs)
 	end 'value'
-	return true
-end 'refusesBrand'
+end 'failBrandClash'
 
 // rebrandFix is the cast that re-brands the value e for a place of brand expected and type place, whose conflict names
 // names, and none where no cast can be written.
@@ -2076,10 +2111,18 @@ function declaredParam(c Checker, p ast.Project, ms ast.ModuleState, call ast.No
 	return Option.some(spec.clone())
 end 'declaredParam'
 
-// refusesArgumentBrand refuses the argument value of the parameter spec at call, whose brand is expected (paramBrand). A
-// literal at a parameter of no brand of its own is held to the elements' brand (refusesLiteralElements).
-function refusesArgumentBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, value ast.NodeID, expected ast.Brand, spec ast.ParamSpec, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList) returns bool
-	if not isLiteralOfNoBrand(ms, e: value, expected: expected) then return refusesBrand(c, p: p, ms: ms, e: value, expected: expected, place: spec.ty, wrong: wrong, at: at, errs: errs)
+// refusesParameterBrand is refusesBrand of an argument of the parameter spec of callee, whose Mismatch is a text, worded
+// only where the brand is in doubt.
+function refusesParameterBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, expected ast.Brand, spec ast.ParamSpec, callee String, at diag.U32, mutates errs diag.ErrorList) returns bool
+	let doubt = brandDoubt(c, p: p, ms: ms, e: value, expected: expected, place: spec.ty)
+	if not doubt.isSome() then return false
+	return refusesDoubtedBrand(c, p: p, ms: ms, doubt: doubt.unwrap(), e: value, expected: expected, place: spec.ty, wrong: argumentMismatch(spec, callee: callee, element: false), at: at, errs: errs)
+end 'refusesParameterBrand'
+
+// refusesArgumentBrand refuses the argument value of the parameter spec of callee at call, whose brand is expected
+// (paramBrand). A literal at a parameter of no brand of its own is held to the elements' brand (refusesLiteralElements).
+function refusesArgumentBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, value ast.NodeID, expected ast.Brand, spec ast.ParamSpec, callee String, at diag.U32, mutates errs diag.ErrorList) returns bool
+	if not isLiteralOfNoBrand(ms, e: value, expected: expected) then return refusesParameterBrand(c, p: p, ms: ms, value: value, expected: expected, spec: spec, callee: callee, at: at, errs: errs)
 	var declared = spec.clone()
 	match consumes declaredParam(c, p: p, ms: ms, call: call, spec: spec) 'declared'
 		some(found) then declared = found
