@@ -233,7 +233,10 @@
 
 	let waitInputOffset = waitErrorOffset + streamBytes
 
-	let waitBytes = waitInputOffset + inputRecordBytes
+	// Why the system refused a signal of the last end of a Linux run's tree, 0 where it refused none (treeNotEnded).
+	let waitRefusedOffset = waitInputOffset + inputRecordBytes
+
+	let waitBytes = (waitRefusedOffset + wordBytes) as Count
 
 	// A usage is what the reap of a child measured of it, five words: which of its figures the system gave (the bits of usageHasMemory,
 	// usageHasTimes and usageHasCommit), then the child's peak memory in bytes, its user CPU time and its system CPU time in
@@ -360,7 +363,10 @@
 
 	let streamEndOffset = (streamDrainLeftOffset + wordBytes) as Count
 
-	let streamBytes = (streamEndOffset + wordBytes) as Count
+	// A stream that a refused read ended (streamReadFailed) holds the system's error of it.
+	let streamErrorOffset = (streamEndOffset + wordBytes) as Count
+
+	let streamBytes = (streamErrorOffset + wordBytes) as Count
 
 	// Which end ended a stream (streamEndOffset), the first one that came: none yet; an end that answers no held stream (the stream's
 	// own read at the end of its pipe or with a failure, a deadline before the child's exit, a RunEnd, the caller's end of the tree, the
@@ -389,8 +395,8 @@
 
 	// newRunRequest is a new request for a child whose two outputs are of one kind and keep all they read: the shape of a library's run,
 	// of a command of a route's launcher and of a command line's.
-	function newRunRequest(blob Count, argc Count, inputKind Count, outputKind Count, flags Count) returns Count
-		return newRequest(blob, argc: argc, inputKind: inputKind, outputKind: outputKind, outputLimit: noLimit, errorKind: outputKind, errorLimit: noLimit, flags: flags)
+	function newRunRequest(program Count, programLength Count, blob Count, argc Count, inputKind Count, outputKind Count, flags Count) returns Count
+		return newRequest(program, programLength: programLength, blob: blob, argc: argc, inputKind: inputKind, outputKind: outputKind, outputLimit: noLimit, errorKind: outputKind, errorLimit: noLimit, flags: flags)
 	end 'newRunRequest'
 
 	let inputTextOffset = 8
@@ -417,7 +423,10 @@
 	// closing (inputClose): Go's fdMutex, whose last user out closes the end.
 	let inputUsesOffset = 72
 
-	let inputRecordBytes = 80
+	// inputRefusedOffset holds the system's error of a write of the input that the system refused (noteInputRefused), 0 for none.
+	let inputRefusedOffset = 80
+
+	let inputRecordBytes = 88
 
 	let inputClosing = 1 as Count
 
@@ -721,6 +730,7 @@
 		__Raw.storeWord(stream, offset: streamDrainMeasuredOffset, value: unset)
 		__Raw.storeWord(stream, offset: streamDrainLeftOffset, value: 0)
 		__Raw.storeWord(stream, offset: streamEndOffset, value: streamNotEnded)
+		__Raw.storeWord(stream, offset: streamErrorOffset, value: 0)
 	end 'startStream'
 
 	// streamRoom makes room for a read past a stream's text, which grows by doubling, and gives how much there is.
@@ -1037,13 +1047,15 @@
 
 	let routeEndVerb = "end"
 
-	// A route's record (subprocessLauncherRoute): how many tokens it has, the length of their bytes and the bytes, each token ended by a
-	// NUL.
+	// A route's record (subprocessLauncherRoute): how many tokens its arguments are, the length of their bytes, the length of its
+	// program, then the program's bytes and the tokens', each token ended by a NUL.
 	let routeArgcOffset = 0 as Count
 
 	let routeLengthOffset = 8 as Count
 
-	let routeBytesOffset = 16 as Count
+	let routeProgramLengthOffset = 16 as Count
+
+	let routeBytesOffset = 24 as Count
 
 	// routeBoundMs is how long the run of a route is waited for, whatever its verb: its own start (a new wsl.exe session takes up to a second)
 	// comes before the walk of an end, which lasts treeEndMostMs at most, and the dump grace begins only once the run has exited.
@@ -1064,10 +1076,11 @@
 		let length = wordAt(route, offset: routeLengthOffset)
 		let verbLength = __Raw.stringLength(verb)
 		let blob = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(length, right: verbLength), right: 1))
-		copyBytes(fieldAt(route, offset: routeBytesOffset), target: blob, count: length)
+		let programLength = wordAt(route, offset: routeProgramLengthOffset)
+		copyBytes(fieldAt(route, offset: __Raw.wrappingAdd(routeBytesOffset, right: programLength)), target: blob, count: length)
 		copyBytes(__Raw.stringBytes(verb), target: fieldAt(blob, offset: length), count: verbLength)
 		__Raw.storeByte(blob, offset: __Raw.wrappingAdd(length, right: verbLength), value: 0)
-		let request = newRunRequest(blob, argc: __Raw.wrappingAdd(wordAt(route, offset: routeArgcOffset), right: 1), inputKind: spawnStdinNone, outputKind: spawnOutputDiscard, flags: 0)
+		let request = newRunRequest(fieldAt(route, offset: routeBytesOffset), programLength: programLength, blob: blob, argc: __Raw.wrappingAdd(wordAt(route, offset: routeArgcOffset), right: 1), inputKind: spawnStdinNone, outputKind: spawnOutputDiscard, flags: 0)
 		let handle = spawnAnswer(request, held: 0, mode: childAttached)
 		freeUncounted(blob)
 		if handle == noHandle or handle == detachRefused or handle == startTreeNotEnded then return false
@@ -1201,7 +1214,10 @@
 		if wordAt(stream, offset: streamStateOffset) != streamOpen or entry == noEntry then return 0
 		let got = readChunk(stream, entry: entry, deadline: eventNoDeadline)
 		if got == 0 then __Raw.storeRelease(stream, offset: streamStateOffset, value: streamAtEof)
-		if got == transferFailed then __Raw.storeRelease(stream, offset: streamStateOffset, value: streamReadFailed)
+		if transferRefused(got) 'refused'
+			__Raw.storeWord(stream, offset: streamErrorOffset, value: transferError(got))
+			__Raw.storeRelease(stream, offset: streamStateOffset, value: streamReadFailed)
+		end 'refused'
 		if wordAt(stream, offset: streamStateOffset) != streamOpen 'ended'
 			releaseStreamEnd(stream)
 			runProgressed(wordAt(stream, offset: streamWaitOffset))
@@ -1388,9 +1404,16 @@
 		let buffer = __Raw.wrappingAdd(wordAt(stream, offset: streamTextOffset), right: length)
 		var got = transferClosed if evicted(entry) else pipeRead(entry, buffer: buffer, length: asked, deadline: deadline)
 		if got == transferClosed then got = drainChunk(stream, entry: entry, buffer: buffer, asked: asked)
+		if got <= asked and holdTaken(readHoldOf(stream)) then got = transferRefusedBy(transferDeviceError)
 		if got <= asked then __Raw.storeRelease(stream, offset: streamLengthOffset, value: __Raw.wrappingAdd(length, right: keptOf(stream, length: length, got: got)))
 		return got
 	end 'readChunk'
+
+	// readHoldOf is the hold of a test of the runtime that has the next read of a stream refused.
+	function readHoldOf(stream Count) returns Count
+		let output = fieldAt(wordAt(stream, offset: streamWaitOffset), offset: waitOutputOffset)
+		return testRefuseOutputRead if stream == output else testRefuseErrorRead
+	end 'readHoldOf'
 
 	// pipeRead is transferThrough's read of a pipe that a child writes, 0 only at the pipe's end: on Windows a write of no bytes ends a
 	// read with none, as ReadFile says, which the pipe itself tells from its end (pipeProbe). Go's internal/poll takes such a read for
@@ -1461,19 +1484,28 @@
 	end 'keptOf'
 
 	// inputWriterMain writes the input of a run to its pipe, in the input record that is its green thread's argument (inputWritten),
-	// and closes the end, which ends the child's input. A write that fails is a child that stopped reading, which is no failure of the
-	// run, and an end that the settle of the run at the child's exit closed is the end of what is written.
+	// and closes the end, which ends the child's input. A write that the system refused is kept for the run's verdict
+	// (noteInputRefused), and an end that the settle of the run at the child's exit closed is the end of what is written.
 	function inputWriterMain(g Count) returns Count
 		let input = greenArgument(g, index: 0)
-		_ = inputWritten(input, address: wordAt(input, offset: inputTextOffset), length: wordAt(input, offset: inputLengthOffset))
+		noteInputRefused(input, result: inputWritten(input, address: wordAt(input, offset: inputTextOffset), length: wordAt(input, offset: inputLengthOffset)))
 		inputClose(input)
 		return 0
 	end 'inputWriterMain'
+
+	// noteInputRefused keeps the system's error of a write of an input that a result says was refused, but for a reader that has
+	// gone: that is a child that stopped reading, which fails no run (readerGone).
+	function noteInputRefused(input Count, result Count)
+		if not transferRefused(result) then return
+		let error = transferError(result)
+		if not readerGone(error) then __Raw.storeWord(input, offset: inputRefusedOffset, value: error)
+	end 'noteInputRefused'
 
 	// inputWritten writes the length bytes at an address to a run's input, parked while its pipe is full, under a use of its end
 	// (inputUse), and gives 0 once all are written, transferClosed for an input that is closed or whose end is evicted, or the failure
 	// word of the write that stopped it.
 	function inputWritten(input Count, address Count, length Count) returns Count
+		if holdTaken(testRefuseInputWrite) then return transferRefusedBy(transferDeviceError)
 		let entry = inputUse(input)
 		if entry == noEntry then return transferClosed
 		let answer = writeAllThrough(input, offset: endKeyOffset, address: address, length: length, most: inputChunkBytes, deadline: eventNoDeadline)
@@ -1695,6 +1727,11 @@
 			_ = storeNextByte(blob, offset: lineBytes, value: 0)
 			return blob
 		end 'commandLineBlob'
+
+		// commandLineProgramLength is the length of the program at the front of a command line's blob: none, the raw line naming it.
+		function commandLineProgramLength() returns Count
+			return 0
+		end 'commandLineProgramLength'
 	#else
 		let commandShell = "/bin/sh"
 
@@ -1720,6 +1757,11 @@
 			_ = storeNextByte(blob, offset: __Raw.wrappingAdd(at, right: lineBytes), value: 0)
 			return blob
 		end 'commandLineBlob'
+
+		// commandLineProgramLength is the length of the program at the front of a command line's blob: the shell's path, its first token.
+		function commandLineProgramLength() returns Count
+			return __Raw.stringLength(commandShell)
+		end 'commandLineProgramLength'
 	#endif
 
 	// The cases of RunProcessError (maxon's stdlib/Subprocess.maxon): the child could not be started, its status could not be read (nor
@@ -1742,7 +1784,7 @@
 			return 0
 		end 'nul'
 		let blob = commandLineBlob(line)
-		let request = newRunRequest(blob, argc: commandLineArgc, inputKind: spawnStdinInherit, outputKind: spawnOutputInherit, flags: commandLineFlags)
+		let request = newRunRequest(blob, programLength: commandLineProgramLength(), blob: blob, argc: commandLineArgc, inputKind: spawnStdinInherit, outputKind: spawnOutputInherit, flags: commandLineFlags)
 		let run = allocUncounted(runRecordBytes)
 		let failure = runRequest(request, blob: blob, run: run, deadlineMs: noDeadline)
 		if failure != 0 'failed'
@@ -1851,25 +1893,25 @@
 			return terminatedLength(__Raw.wrappingAdd(blob, right: offset))
 		end 'tokenLengthAt'
 
-		// commandLineOfBlob is a new zero-terminated UTF-16 command line of the argc tokens of a blob, each quoted by the rules that
-		// maxon's runtime quotes them by (quoteArgument), with a space between them, which the caller frees with freeUncounted.
-		// CreateProcessW may write in it.
-		function commandLineOfBlob(blob Count, argc Count) returns Count
+		// commandLineOfBlob is a new zero-terminated UTF-16 command line of the argc tokens of a blob, the first of them written as the
+		// zero-terminated first, each quoted by the rules that maxon's runtime quotes them by (quoteArgument), with a space between
+		// them, which the caller frees with freeUncounted. CreateProcessW may write in it.
+		function commandLineOfBlob(blob Count, argc Count, first Count) returns Count
 			var capacity = 1 as Count
 			var offset = 0 as Count
-			for _ in 0 upto argc 'size'
-				let length = tokenLengthAt(blob, offset: offset)
+			for i in 0 upto argc 'size'
+				let length = terminatedLength(first) if i == 0 else tokenLengthAt(blob, offset: offset)
 				capacity = __Raw.wrappingAdd(capacity, right: __Raw.wrappingAdd(quotedBound(length), right: 1))
-				offset = __Raw.wrappingAdd(offset, right: __Raw.wrappingAdd(length, right: 1))
+				offset = __Raw.wrappingAdd(offset, right: __Raw.wrappingAdd(tokenLengthAt(blob, offset: offset), right: 1))
 			end 'size'
 			let line = allocUncounted(capacity)
 			var written = 0 as Count
 			offset = 0
 			for i in 0 upto argc 'write'
-				let length = tokenLengthAt(blob, offset: offset)
+				let word = first if i == 0 else __Raw.wrappingAdd(blob, right: offset)
 				if i != 0 then written = storeNextByte(line, offset: written, value: spaceByte)
-				written = __Raw.wrappingAdd(written, right: quoteArgument(__Raw.wrappingAdd(blob, right: offset), length: length, dst: __Raw.wrappingAdd(line, right: written)))
-				offset = __Raw.wrappingAdd(offset, right: __Raw.wrappingAdd(length, right: 1))
+				written = __Raw.wrappingAdd(written, right: quoteArgument(word, length: terminatedLength(word), dst: __Raw.wrappingAdd(line, right: written)))
+				offset = __Raw.wrappingAdd(offset, right: __Raw.wrappingAdd(tokenLengthAt(blob, offset: offset), right: 1))
 			end 'write'
 			if written >= textUnitLimit then panic("command line too long to convert")
 			let wide = allocUncounted((written + 1) * wideUnitBytes)
@@ -1878,28 +1920,37 @@
 			return wide
 		end 'commandLineOfBlob'
 
-		// commandLineOfRequest is the new zero-terminated UTF-16 command line that a request starts its child with: the one token of a
-		// request that has spawnFlagRawLine, as it stands, and for any other the tokens of its blob quoted.
-		function commandLineOfRequest(request Count) returns Count
-			let blob = wordAt(request, offset: requestArgvOffset)
-			if (wordAt(request, offset: requestFlagsOffset) and spawnFlagRawLine) != 0 'raw'
-				return wideOfBytes(blob, length: tokenLengthAt(blob, offset: 0))
-			end 'raw'
-			return commandLineOfBlob(blob, argc: wordAt(request, offset: requestArgcOffset))
-		end 'commandLineOfRequest'
+		// commandLineOfStart is the command line of a child whose program the lookup found: the tokens of its blob quoted
+		// (commandLineOfBlob), the first the name the program was asked for by. cmd.exe, which CreateProcessW starts for a batch
+		// file, looks the first word of the line up again by itself, the working directory first, so a batch file's line names the
+		// file found: a name would start whatever cmd finds.
+		function commandLineOfStart(found Count, blob Count, argc Count) returns Count
+			return commandLineOfBlob(blob, argc: argc, first: found if isBatchFile(found) else blob)
+		end 'commandLineOfStart'
 
-		// applicationOfBlob is the program that the first token of a blob asks a child in a directory for (resolveProgram), as a new
-		// zero-terminated UTF-16 path in the form Win32 takes (widePathOfBytes), which the caller frees with freeUncounted; 0 when the
-		// lookup finds none, and where it sets relative. CreateProcessW is handed it as its application, as Go's syscall.StartProcess hands argv0 as
-		// lpApplicationName: CreateProcessW reads the program of a command line into a buffer of MAX_PATH units, so a program whose
-		// path is longer starts only from the extended form of its application.
-		function applicationOfBlob(blob Count, directory Count, directoryLength Count, sets relative bool) returns Count
-			let found = resolveProgram(blob, length: tokenLengthAt(blob, offset: 0), directory: directory, directoryLength: directoryLength, relative: relative)
-			var application = 0 as Count
-			if found != 0 and not relative then application = widePathOfBytes(found, length: terminatedLength(found))
-			freeUncounted(found)
-			return application
-		end 'applicationOfBlob'
+		// isBatchFile is whether a zero-terminated path names a file that CreateProcessW runs with cmd.exe: its extension .bat or
+		// .cmd, in any case.
+		function isBatchFile(path Count) returns bool
+			return endsFolded(path, text: ".bat") or endsFolded(path, text: ".cmd")
+		end 'isBatchFile'
+
+		// endsFolded is whether a zero-terminated path ends in a text of lower-case ASCII letters and dots, in any case.
+		function endsFolded(path Count, text String) returns bool
+			let length = terminatedLength(path)
+			let textLength = __Raw.stringLength(text)
+			if length < textLength then return false
+			let tail = fieldAt(path, offset: __Raw.wrappingSub(length, right: textLength))
+			for i in 0 upto textLength 'bytes'
+				if (__Raw.loadByte(tail, offset: i) or asciiCaseBit) != __Raw.loadByte(__Raw.stringBytes(text), offset: i) then return false
+			end 'bytes'
+			return true
+		end 'endsFolded'
+
+		// freeStartTexts frees what a start made of its program, the application (none for a raw line) and the command line.
+		function freeStartTexts(application Count, command Count)
+			if application != noApplication then freeUncounted(application)
+			freeUncounted(command)
+		end 'freeStartTexts'
 
 		function inheritedBytes(count Count) returns Count
 			return try count * wordBytes otherwise panic("the handles the child inherits are past a word")
@@ -1935,7 +1986,10 @@
 			return win32Error()
 		end 'unopenedCode'
 
-		// createChild creates the child of the program that application names (applicationOfBlob), or that the first word of command
+		// createChild creates the child of the program that application names, the path the lookup found in the form Win32 takes
+		// (widePathOfBytes), which CreateProcessW is handed as its application, as Go's syscall.StartProcess hands argv0 as
+		// lpApplicationName: CreateProcessW reads the program of a command line into a buffer of MAX_PATH units, so a program whose
+		// path is longer starts only from the extended form of its application. Without one it creates what the first word of command
 		// names for noApplication, that command and the three standard handles that the caller put in the run's startup record
 		// describe, inheriting those handles and no others, with the creation flags given, in the directory that the zero-terminated
 		// UTF-16 path names, or in the caller's working directory for noCurrentDirectory, with the environment that the zero-terminated
@@ -2453,30 +2507,39 @@
 			let flags = wordAt(request, offset: requestFlagsOffset)
 			// A raw line is CreateProcessW's to split as it stands (osRunCommandLine), so its program is the line's first word as
 			// CreateProcessW reads it.
+			let blob = wordAt(request, offset: requestArgvOffset)
 			var application = noApplication as Count
+			var command as Count
 			if (flags and spawnFlagRawLine) == 0 'program'
 				var relative as bool
-				application = applicationOfBlob(wordAt(request, offset: requestArgvOffset), directory: wordAt(request, offset: requestDirectoryOffset), directoryLength: wordAt(request, offset: requestDirectoryLengthOffset), relative: relative)
-				if relative then return systemFailure(failureStepRelative, code: codeFileNotFound)
-				if application == 0 then return systemFailure(failureStepProgram, code: codeFileNotFound)
-			end 'program'
+				let found = resolveProgram(wordAt(request, offset: requestProgramOffset), length: wordAt(request, offset: requestProgramLengthOffset), directory: wordAt(request, offset: requestDirectoryOffset), directoryLength: wordAt(request, offset: requestDirectoryLengthOffset), relative: relative)
+				if relative 'relative'
+					freeUncounted(found)
+					return systemFailure(failureStepRelative, code: codeFileNotFound)
+				end 'relative'
+				if found == 0 then return systemFailure(failureStepProgram, code: codeFileNotFound)
+				application = widePathOfBytes(found, length: terminatedLength(found))
+				command = commandLineOfStart(found, blob: blob, argc: wordAt(request, offset: requestArgcOffset))
+				freeUncounted(found)
+			end 'program' else 'raw'
+				command = wideOfBytes(blob, length: tokenLengthAt(blob, offset: 0))
+			end 'raw'
 			let opened = openRunStreams(request, run: run)
 			if opened != 0 'unopened'
-				if application != noApplication then freeUncounted(application)
+				freeStartTexts(application, command: command)
 				return opened
 			end 'unopened'
 			let detached = isDetached(request)
 			let guarded = not detached or (flags and spawnFlagDetachInTree) == 0
 			if not detached then liveTreesSwept()
 			if guarded and not guardMade(run, detached: detached) 'unguarded'
-				if application != noApplication then freeUncounted(application)
+				freeStartTexts(application, command: command)
 				closeChildStreams(run, request: request)
 				closeOurEnds(waitOf(run))
 				return setupFailure()
 			end 'unguarded'
 			if (flags and spawnFlagGuardRefused) != 0 then guardWithheld(run)
 			placeChildStreams(fieldAt(run, offset: __Raw.wrappingAdd(runStartupOffset, right: startupInputOffset)), run: run, request: request)
-			let command = commandLineOfRequest(request)
 			var wideDirectory = noCurrentDirectory as Count
 			let directoryLength = wordAt(request, offset: requestDirectoryLengthOffset)
 			if directoryLength != 0 'directory'
@@ -2509,11 +2572,10 @@
 				if not unguarded then win32 = createChild(application, command: command, run: run, flags: creation, directory: wideDirectory, environment: wideEnvironment, inGuard: inGuard)
 			end 'outside'
 			let refusedDirectory = directoryLimitRefused(win32, request: request)
-			if application != noApplication then freeUncounted(application)
+			freeStartTexts(application, command: command)
 			if wideEnvironment != noEnvironment then freeUncounted(wideEnvironment)
 			if wideDirectory != noCurrentDirectory then freeUncounted(wideDirectory)
 			closeChildStreams(run, request: request)
-			freeUncounted(command)
 			let wait = waitOf(run)
 			let process = fieldAt(run, offset: runProcessOffset)
 			let guard = wordAt(run, offset: runGuardOffset)
@@ -2728,7 +2790,7 @@
 			var found = 0 as Count
 			if attributes != invalidFileAttributes and ((attributes and fileAttributeDirectory) != 0) == wantDirectory 'file'
 				// The full path is read from the name as given, so that it is spelled without the extended prefix that the probe's
-				// form may carry: it becomes the child's argv[0].
+				// form may carry: a batch file's command line names it (commandLineOfStart).
 				let wide = wideOfBytes(text, length: total)
 				found = fullPathOf(wide)
 				freeUncounted(wide)
@@ -3161,10 +3223,9 @@
 		// the zero-terminated copy of the directory and the vector of the environment, which are freed before it returns, on every way
 		// out, and keeps its pid in the run's wait; an attached run's child is then watched (each system's watchChild).
 		function startChild(request Count, run Count) returns Count
-			let blob = wordAt(request, offset: requestArgvOffset)
 			let directoryLength = wordAt(request, offset: requestDirectoryLengthOffset)
 			var relative as bool
-			let program = resolveProgram(blob, length: terminatedLength(blob), directory: wordAt(request, offset: requestDirectoryOffset), directoryLength: directoryLength, relative: relative)
+			let program = resolveProgram(wordAt(request, offset: requestProgramOffset), length: wordAt(request, offset: requestProgramLengthOffset), directory: wordAt(request, offset: requestDirectoryOffset), directoryLength: directoryLength, relative: relative)
 			if relative 'relative'
 				freeUncounted(program)
 				return systemFailure(failureStepRelative, code: errnoNoEntry)
@@ -3176,7 +3237,7 @@
 				return opened
 			end 'unopened'
 			placeChildStreams(fieldAt(run, offset: runChildStreamsOffset), run: run, request: request)
-			let vector = argumentVector(blob, argc: wordAt(request, offset: requestArgcOffset))
+			let vector = argumentVector(wordAt(request, offset: requestArgvOffset), argc: wordAt(request, offset: requestArgcOffset))
 			let own = ownEnvironment(request)
 			var envp = environment()
 			if own != 0 then envp = own

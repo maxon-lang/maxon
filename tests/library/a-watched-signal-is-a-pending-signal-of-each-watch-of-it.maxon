@@ -12,6 +12,7 @@
 // deadline of its own, so one that waited for a signal would never end, which the test's own deadline says. A signal whose default ignores it (SIGWINCH) is
 // watched and cancelled again and again while a service sends it to the process as fast as it can, which the process lives through
 // (macOS ended it where the last cancel gave the signal SIG_DFL back as it came), and a watch after it still takes it.
+// with: library/programs
 // native-only: hostProcesses
 // unsupported-targets: x64-windows, wasm32-wasi
 //> a signal the process sends itself is the next of its watch: true
@@ -88,8 +89,8 @@ let zeroDigit = 48 as Byte
 
 let decimalBase = 10 as Count
 
-// What a POSIX child that a signal ended exits with, less the signal.
-let signalledBase = 128 as FullRangeInt
+// The word of the end of a child that a signal ended (rt.subprocess.waitExit) holds this beside the signal.
+let signalledBit = 4294967296 as FullRangeInt
 
 service Catcher has stopPolicy Drain
 	var caught as Amount
@@ -134,9 +135,9 @@ function told(c Catcher.handle) returns Amount
 	return await pending
 end 'told'
 
-// diedBy is the exit code of a child that a signal ended.
+// diedBy is the word of the end of a child that a signal ended.
 function diedBy(signal FullRangeInt) returns FullRangeInt
-	return try signal + signalledBase otherwise panic("a signal's number past a word")
+	return try signal + signalledBit otherwise panic("a signal's number past a word")
 end 'diedBy'
 
 // bit is the bit of a signal in a set.
@@ -193,11 +194,11 @@ function spawnWith(words Words) returns FullRangeInt
 	var env = Blob.create(1)
 	env.push(terminator)
 	let empty = ""
-	return __Builtins.subprocessSpawnStreaming(argv.managed, (words.count() + 1) as ElementIndex, empty.cstr(), noFlags, env.managed, parentEnvironment)
+	return __Builtins.subprocessSpawnStreaming(programOf(argv).cstr(), argv.managed, (words.count() + 1) as ElementIndex, empty.cstr(), noFlags, env.managed, parentEnvironment)
 end 'spawnWith'
 
-// runChild starts this program as a child of a mode, waits for its end and gives its exit code (128 plus the signal that ended it,
-// where one did), or a negative number where it could not be started or waited for, which a line of its own says with the error.
+// runChild starts this program as a child of a mode, waits for its end and gives the word of its end (its exit code, or diedBy of
+// the signal that ended it), or a negative number where it could not be started or waited for, which a line of its own says with the error.
 function runChild(mode String) returns FullRangeInt
 	var words = Words.create(0)
 	words.push("child")

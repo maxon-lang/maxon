@@ -12,25 +12,27 @@
 	// PROCESS_INFORMATION's process id, after its two handles.
 	let processIdOffset = 16
 
-	// debugLaunch starts the executable with the arguments, quoted as osRun quotes them, as the calling thread's debuggee:
+	// debugLaunch starts the program that executable names, with the name it is asked for by and the arguments, quoted as a run's are,
+	// as the calling thread's debuggee:
 	// its standard input is the caller's, and its output and error the caller's own or, with outputToError, both the
 	// caller's error. It gives the child's process id; its handles come with its first debug event.
-	function debugLaunch(executable String, arguments Count, outputToError bool, errorAddress Count) returns Count
-		let blob = argvBlob(executable, arguments: arguments)
+	function debugLaunch(executable String, name String, arguments Count, outputToError bool, errorAddress Count) returns Count
 		var relative as bool
-		let application = applicationOfBlob(blob, directory: 0, directoryLength: 0, relative: relative)
+		let found = resolveProgram(__Raw.stringBytes(executable), length: __Raw.stringLength(executable), directory: 0, directoryLength: 0, relative: relative)
 		if relative 'relative'
-			freeUncounted(blob)
+			freeUncounted(found)
 			failWith(errorAddress, errorCase: foundRelative)
 			return 0
 		end 'relative'
-		if application == 0 'unfound'
-			freeUncounted(blob)
+		if found == 0 'unfound'
 			endWithError(errorAddress, osError: codeFileNotFound, table: spawnFailures())
 			return 0
 		end 'unfound'
-		let command = commandLineOfBlob(blob, argc: __Raw.wrappingAdd(collectionLength(arguments), right: 1))
+		let application = widePathOfBytes(found, length: terminatedLength(found))
+		let blob = argvBlob(name, arguments: arguments)
+		let command = commandLineOfStart(found, blob: blob, argc: __Raw.wrappingAdd(collectionLength(arguments), right: 1))
 		freeUncounted(blob)
+		freeUncounted(found)
 		let run = allocUncounted(runRecordBytes)
 		let startup = fieldAt(run, offset: runStartupOffset)
 		let errors = inheritedHandle(errorStream)
@@ -54,7 +56,7 @@
 		return id
 	end 'debugLaunch'
 #else
-	function debugLaunch(executable String, arguments Count, outputToError bool, errorAddress Count) returns Count
+	function debugLaunch(executable String, name String, arguments Count, outputToError bool, errorAddress Count) returns Count
 		panic("Debuggee.launch asks a host with no Win32 debug port")
 	end 'debugLaunch'
 #endif

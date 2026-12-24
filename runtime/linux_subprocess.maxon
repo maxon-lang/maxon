@@ -50,8 +50,8 @@
 	// What the child of the clone leads (childLeadsNothing, childLeadsGroup, childLeadsSession).
 	let runLeadsOffset = (runFoundActionOffset + linuxSigactionBytes) as Count
 
-	// The open-file limit the child is given back before its execve, the scheduler's record of the one the process started with,
-	// or 0 where the process did not raise it (ulimit.maxon).
+	// The scheduler's record of the open-file limit, from which the child is given one back before its execve (restoreFileLimit),
+	// or 0 where the process did not raise it.
 	let runFileLimitOffset = (runLeadsOffset + wordBytes) as Count
 
 	// The id of the thread that makes the run's traced start, which seizes the child and is its tracer (tracedStart), or unset for a
@@ -203,7 +203,7 @@
 		if failed(made) then return pipeFailure(win32CodeOf(errnoOf(made)))
 		let ours = aboveStreams(pipeFd(pair, writeEnd: false))
 		let theirs = aboveStreams(pipeFd(pair, writeEnd: true))
-		let program = aboveStreams(__Raw.syscall2(linuxSysPidfdOpen, arg1: osProcessId(), arg2: 0))
+		let program = aboveStreams(pidfdOpened(osProcessId()))
 		if failed(ours) or failed(theirs) or failed(program) 'unmade'
 			if not failed(ours) then closeFd(ours)
 			if not failed(theirs) then closeFd(theirs)
@@ -445,7 +445,7 @@
 	// execChild is the child of a clone: it closes its copy of each fd of the writers' list but the files of its own streams, a list
 	// that the fork lock that the run holds alone keeps as it is, before any step that may fail and end it (closeWriters,
 	// linux.maxon); it takes the lead of what the run names, if anything (runLeadsOffset), moves to the zero-terminated directory unless that is noDirectory, gives itself
-	// back the open-file limit the process started with where the process raised it (restoreFileLimit, as Go's child does), and
+	// back the open-file limit the process started with where its limit still reads as raised (restoreFileLimit), and
 	// executes with the environment that the vector of its entries is. The clone of the program, a detached child's or the reaper's
 	// or the launcher's, puts the fds that the run names in place of its standard streams (placeStreams); the clone of the reaper
 	// places none, and keeps the relay, the program's pidfd and the fds of the child's streams open at their numbers instead, so
@@ -768,11 +768,13 @@
 		var opened = 0 as Count
 		var verdict = leftEnded
 		var unended = 0 as Count
+		var refused = 0 as Count
 		let reaper = memberOpen(wordAt(wait, offset: waitReaperOffset), answerAddress: __Raw.addressOf(opened))
 		let lost = reaper == noMember or hostEnded(reaper)
 		if lost and reaper != noMember then memberRelease(reaper)
 		let root = wordAt(wait, offset: waitChildOffset) if lost else reaper
-		let found = endBelow(root, leavers: false, killRoot: lost, leads: false, greenThread: greenWalk(), deadline: deadline, verdictAddress: __Raw.addressOf(verdict), unendedAddress: __Raw.addressOf(unended))
+		let found = endBelow(root, leavers: false, killRoot: lost, leads: false, greenThread: greenWalk(), deadline: deadline, verdictAddress: __Raw.addressOf(verdict), unendedAddress: __Raw.addressOf(unended), refusedAddress: __Raw.addressOf(refused))
+		__Raw.storeWord(wait, offset: waitRefusedOffset, value: refused)
 		if names then noteLeft(wait, found: found, verdict: verdict, unended: unended)
 		if not lost and verdict == leftEnded then __Raw.storeRelease(runOfWait(wait), offset: runTreeWalkedOffset, value: set)
 		foundRelease(found)
@@ -965,12 +967,12 @@
 	end 'finishRun'
 
 	// prepareClone fills what the clone and its child read of the run's record: the set of every signal, SIG_DFL's struct
-	// sigaction, the open-file limit the process started with, where it raised it, and the mask that a reaper was given for its child, or
+	// sigaction, the record of the open-file limit, where the process raised it, and the mask that a reaper was given for its child, or
 	// everySignal.
 	function prepareClone(run Count, given Count)
 		__Raw.storeWord(run, offset: runAllSignalsOffset, value: everySignal)
 		__Raw.storeWord(run, offset: runGivenMaskOffset, value: given)
-		__Raw.storeWord(run, offset: runFileLimitOffset, value: startingFileLimit())
+		__Raw.storeWord(run, offset: runFileLimitOffset, value: raisedFileLimit())
 		for at in 0 upto linuxSigactionBytes / wordBytes 'action'
 			__Raw.storeWord(fieldAt(run, offset: runDefaultActionOffset), offset: at * wordBytes, value: 0)
 		end 'action'

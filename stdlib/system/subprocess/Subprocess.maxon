@@ -144,6 +144,9 @@ enum ResultStatusKind
 	treeNotEnded = 3
 	reapedElsewhere = 4
 	cancelled = 5
+	inputRefused = 6
+	outputRefused = 7
+	errorRefused = 8
 end 'ResultStatusKind'
 
 // =============================================================================
@@ -281,7 +284,7 @@ type SpawnOperands
 	static function prepare(executable Executable, arguments StringArray, workingDirectory WorkingDirectory, environment Environment) returns SpawnOperands throws MxSubprocessError
 		try requireNulFreeSpawn(executable, arguments: arguments, workingDirectory: workingDirectory, environment: environment)
 		let exePath = try resolveExecutablePath(executable, workingDirectory: workingDirectory)
-		return SpawnOperands{executablePath: exePath.clone(), argv: buildArgvBlob(exePath, args: arguments), argc: arguments.count() + 1, environment: try spawnEnvironmentFor(environment), workingDirectory: workingDirectory.clone()}
+		return SpawnOperands{executablePath: exePath.clone(), argv: buildArgvBlob(executable.displayName(), args: arguments), argc: arguments.count() + 1, environment: try spawnEnvironmentFor(environment), workingDirectory: workingDirectory.clone()}
 	end 'prepare'
 
 	function workingDirectoryOperand() returns cstring
@@ -382,7 +385,9 @@ end 'OutputDestination'
 /// meant to outlive it. A streaming child's read throws `stream.StreamError.outputHeld` for its own stream, with
 /// this wording, once `StreamingSubprocess.endAtDeadline` has ended its run after the exit.
 ///
-/// `ioFailed` is a pipe or a wait that failed, and a run whose coroutine was cancelled while it waited (`p.cancel()`):
+/// `ioFailed` is a pipe or a wait that failed, a run of a child that exited 0 while the system refused a write of its input or
+/// a read of one of its outputs (a child that stopped reading its input fails no run), and a run whose coroutine was cancelled
+/// while it waited (`p.cancel()`):
 /// the run ends its wait, closes its ends of the child's pipes and drops the output it had read. The wait ends at once,
 /// or, where an end of the child's tree is in progress (at its exit, at the deadline or by a `RunEnd`), once that end is
 /// made; a deadline or a `RunEnd` that has ended the tree is the run's end, which throws `timeout` or `treeNotEnded`.
@@ -816,7 +821,7 @@ type RouteOperands
 	end 'of'
 
 	function giveTo(handle FullRangeInt)
-		__Builtins.subprocessLauncherRoute(handle, self.operands.argv.addressableBytes(), self.operands.argc)
+		__Builtins.subprocessLauncherRoute(handle, self.operands.executablePath.cstr(), self.operands.argv.addressableBytes(), self.operands.argc)
 	end 'giveTo'
 end 'RouteOperands'
 
@@ -915,7 +920,7 @@ public type MxSubprocess
 		let stdoutTriple = outputTripleFromDestination(config.standardOutput)
 		let stderrTriple = outputTripleFromDestination(config.standardError)
 		let flags = attachedFlagsFor(config.platformOptions) or exitEndFlag(config.endsTreeAtExit)
-		let handle = __Builtins.subprocessSpawn(operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), operands.environment.block.addressableBytes(), operands.environment.source, stdinTriple.kind, stdinTriple.data.cstr(), stdoutTriple.kind, stdoutTriple.data.cstr(), stdoutTriple.limit, stderrTriple.kind, stderrTriple.data.cstr(), stderrTriple.limit, flags, stdinTriple.data.byteLength())
+		let handle = __Builtins.subprocessSpawn(operands.executablePath.cstr(), operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), operands.environment.block.addressableBytes(), operands.environment.source, stdinTriple.kind, stdinTriple.data.cstr(), stdoutTriple.kind, stdoutTriple.data.cstr(), stdoutTriple.limit, stderrTriple.kind, stderrTriple.data.cstr(), stderrTriple.limit, flags, stdinTriple.data.byteLength())
 		if handle == SpawnFailedAnswer or handle == StartTreeNotEndedAnswer then throw startFailure(handle, launchPath: operands.executablePath)
 		let pid = __Builtins.subprocessGetPid(handle)
 		__Builtins.subprocessDumpGrace(handle, process.waitMsOf(config.dumpGrace))
@@ -965,7 +970,7 @@ public type MxSubprocess
 		let stderrTriple = detachedOutputTriple(config.standardError)
 		let operands = try SpawnOperands.prepare(config.executable, arguments: config.arguments, workingDirectory: config.workingDirectory, environment: config.environment)
 		let flags = attachedFlagsFor(config.platformOptions) or SpawnFlag.detach.rawValue
-		let word = __Builtins.subprocessDetach(operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), operands.environment.block.addressableBytes(), operands.environment.source, stdinTriple.kind, stdinTriple.data.cstr(), stdoutTriple.kind, stdoutTriple.data.cstr(), stdoutTriple.limit, stderrTriple.kind, stderrTriple.data.cstr(), stderrTriple.limit, flags, stdinTriple.data.byteLength())
+		let word = __Builtins.subprocessDetach(operands.executablePath.cstr(), operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), operands.environment.block.addressableBytes(), operands.environment.source, stdinTriple.kind, stdinTriple.data.cstr(), stdoutTriple.kind, stdoutTriple.data.cstr(), stdoutTriple.limit, stderrTriple.kind, stderrTriple.data.cstr(), stderrTriple.limit, flags, stdinTriple.data.byteLength())
 		if word == SpawnFailedAnswer then throw spawnFailure(operands.executablePath)
 		if word == DetachRefusedAnswer then throw MxSubprocessError.detachRefused(process.lastOsErrorCode())
 		if word <= 0 'unknownAnswer'
@@ -1312,6 +1317,9 @@ function terminationStatusFromKind(statusKind ResultStatusKind, statusCode proce
 		treeNotEnded then throw MxSubprocessError.treeNotEnded(TreeEndCause.deadline(durationMs), stdout: stdout.clone(), stderr: stderr.clone(), osError: osError)
 		reapedElsewhere then throw MxSubprocessError.statusLost(stdout.clone(), stderr: stderr.clone())
 		cancelled then throw MxSubprocessError.ioFailed(runCancelledReason)
+		inputRefused then throw MxSubprocessError.ioFailed(writeRefusedReason(statusCode as process.OsErrorCode))
+		outputRefused then throw MxSubprocessError.ioFailed(readRefusedReason(StdioStream.stdout, refusal: core.Option.some(statusCode as process.OsErrorCode)))
+		errorRefused then throw MxSubprocessError.ioFailed(readRefusedReason(StdioStream.stderr, refusal: core.Option.some(statusCode as process.OsErrorCode)))
 	end 's'
 end 'terminationStatusFromKind'
 
@@ -1464,7 +1472,7 @@ public type ChildOutput implements stream.ByteSource
 		match streamState(handle, which: which) 'state'
 			atEof then return
 			open then throw stillOpen
-			readFailed then throw stream.StreamError.failed("a read on the child's {streamName(which)} failed")
+			readFailed then throw stream.StreamError.failed(readRefusedReason(which, refusal: pipeRefusal(handle, pipe: pipeOf(which))))
 			noSuchChild then throw stream.StreamError.closed
 			held then throw stream.StreamError.outputHeld(HeldStreams.ofStream(which).heldReason())
 		end 'state'
@@ -1480,11 +1488,13 @@ type ChildInput
 
 	export function write(text String) throws MxSubprocessError
 		let rc = __Builtins.subprocessWriteStdinBytes(try handle as FullRangeInt otherwise panic("out of range"), text.cstr(), text.byteLength())
+		if rc == StdinAcceptedAnswer then return
+		if rc >= StdinRefusedBase then throw MxSubprocessError.ioFailed(writeRefusedReason(try (rc - StdinRefusedBase) as process.OsErrorCode otherwise panic("writeStdin: an error past the system's")))
+		if rc == StdinBrokenAnswer then throw MxSubprocessError.ioFailed(stdinBrokenReason)
 		if rc == StdinQueuePendingAnswer then throw MxSubprocessError.ioFailed(stdinQueuedReason)
-		if rc == StdinClosedAnswer then throw MxSubprocessError.ioFailed(stdinClosedReason)
-		if rc != StdinAcceptedAnswer 'writeFailed'
-			throw MxSubprocessError.ioFailed("write to child stdin failed: {lastErrorMessage()}")
-		end 'writeFailed'
+		if rc == StdinClosedAnswer or rc == StdinNoChildAnswer then throw MxSubprocessError.ioFailed(stdinClosedReason)
+		if rc == StdinCancelledAnswer then throw MxSubprocessError.ioFailed(stdinCancelledReason)
+		panic("writeStdin: the runtime answered {rc}")
 	end 'write'
 end 'ChildInput'
 
@@ -1594,7 +1604,7 @@ public type StreamingSubprocess is noncopyable
 		let operands = try SpawnOperands.prepare(executable, arguments: arguments, workingDirectory: workingDirectory, environment: environment)
 		// Streaming spawns never detach: the parent has to keep the pipes open.
 		let flags = streamingFlagsOf(traced, input: standardInput, output: standardOutput, errors: standardError, endsTreeAtExit: endsTreeAtExit, options: platformOptions)
-		let rawHandle = __Builtins.subprocessSpawnStreaming(operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), flags, operands.environment.block.addressableBytes(), operands.environment.source)
+		let rawHandle = __Builtins.subprocessSpawnStreaming(operands.executablePath.cstr(), operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), flags, operands.environment.block.addressableBytes(), operands.environment.source)
 		if rawHandle == SpawnFailedAnswer or rawHandle == StartTreeNotEndedAnswer then throw startFailure(rawHandle, launchPath: operands.executablePath)
 		// rawHandle is the wide builtin return; -1 and -3 are excluded above, so the
 		// narrow StreamingHandle range is satisfied.
@@ -1608,14 +1618,14 @@ public type StreamingSubprocess is noncopyable
 		return child
 	end 'spawnTraceable'
 
-	/// Write `line + "\n"` to the child's stdin, NUL bytes included. Throws on broken pipe.
+	/// Write `line + "\n"` to the child's stdin, NUL bytes included. Throws `ioFailed` where the write fails.
 	/// Embeds the newline; pass payload WITHOUT a trailing newline.
 	public function writeStdinLine(line String) throws MxSubprocessError
 		try self.writeStdin("{line}\n")
 	end 'writeStdinLine'
 
-	/// Write `text` as given, NUL bytes included. Throws on a broken pipe, and while a queued payload
-	/// is still being pushed.
+	/// Write `text` as given, NUL bytes included. Throws `ioFailed` where the write fails, naming the system's error for one that
+	/// the system refused, and while a queued payload is still being pushed.
 	public function writeStdin(text String) throws MxSubprocessError
 		try requireLive()
 		try ChildInput.over(handle).write(text)
@@ -1639,6 +1649,14 @@ public type StreamingSubprocess is noncopyable
 		if remaining == StdinPushRefusedAnswer then throw MxSubprocessError.ioFailed(stdinClosedReason)
 		return try remaining as BytePos otherwise panic("out of range")
 	end 'pushQueuedStdin'
+
+	// The reason of the failure where the system refused a write of the queued payload, which the push answers as written out.
+	export function queuedStdinRefusal() returns core.Option with String
+		return match pipeRefusal(handle, pipe: PipeStream.input) 'refusal'
+			some(osError) gives core.Option.some(writeRefusedReason(osError))
+			none gives core.Option.none
+		end 'refusal'
+	end 'queuedStdinRefusal'
 
 	/// Take the child's stdout out as a `ChildOutputReader`, once: a second take throws `ioFailed`, and so does a take of
 	/// a stdout that is not a pipe, naming where it goes. The reader can run in a coroutine beside the child's owner because
@@ -2108,6 +2126,8 @@ let EndTreeUnconfirmedAnswer = -1
 
 let EndTreeSurvivedAnswer = -3
 
+let EndTreeRefusedAnswer = -4
+
 let StillRunningAnswer = -1
 
 let NoSuchChildAnswer = -5
@@ -2118,11 +2138,57 @@ let StdinQueuePendingAnswer = 2
 
 let StdinClosedAnswer = 3
 
+let StdinBrokenAnswer = 1
+
+let StdinCancelledAnswer = 4
+
+// An answer of a write at or past this one is this plus the system's error that refused it.
+let StdinRefusedBase = 0x100000000
+
+let StdinNoChildAnswer = -1
+
 let StdinPushRefusedAnswer = -1
 
 let stdinClosedReason = "the child's stdin is closed"
 
 let stdinQueuedReason = "a payload is already queued for the child's stdin"
+
+let stdinBrokenReason = "write to child stdin failed: the child no longer reads its input"
+
+let stdinCancelledReason = "the coroutine that wrote to the child's stdin was cancelled"
+
+function writeRefusedReason(osError process.OsErrorCode) returns String
+	return "write to child stdin failed: os error {osError}"
+end 'writeRefusedReason'
+
+function readRefusedReason(which StdioStream, refusal core.Option with process.OsErrorCode) returns String
+	let read = "a read on the child's {streamName(which)} failed"
+	return match refusal 'refusal'
+		some(osError) gives "{read}: os error {osError}"
+		none gives read
+	end 'refusal'
+end 'readRefusedReason'
+
+// `subprocessPipeError`'s streams.
+enum PipeStream
+	input = 0
+	output = 1
+	errors = 2
+end 'PipeStream'
+
+function pipeOf(which StdioStream) returns PipeStream
+	return match which 'stream'
+		stdout gives PipeStream.output
+		stderr gives PipeStream.errors
+	end 'stream'
+end 'pipeOf'
+
+// The system's error that refused a pipe of a streaming child, none for one that nothing refused.
+function pipeRefusal(handle StreamingHandle, pipe PipeStream) returns core.Option with process.OsErrorCode
+	let answer = __Builtins.subprocessPipeError(try handle as FullRangeInt otherwise panic("out of range"), try pipe.rawValue as FullRangeInt otherwise panic("out of range"))
+	if answer == 0 then return core.Option.none
+	return core.Option.some(try answer as process.OsErrorCode otherwise panic("subprocessPipeError: an error past the system's"))
+end 'pipeRefusal'
 
 let UncollectedStreamLimit = 0
 
@@ -2140,7 +2206,8 @@ function treeEndOf(rc FullRangeInt) returns process.TreeEnd
 	if rc == EndTreeEndedAnswer then return process.TreeEnd.ended
 	if rc == EndTreeUnconfirmedAnswer then return process.TreeEnd.unconfirmed(lastErrorMessage())
 	if rc == EndTreeSurvivedAnswer then return process.TreeEnd.survived(process.lastOsErrorCode())
-	panic("StreamingSubprocess: an end of the tree answered {rc}, which is none of {EndTreeEndedAnswer}, {EndTreeUnconfirmedAnswer} and {EndTreeSurvivedAnswer}")
+	if rc == EndTreeRefusedAnswer then return process.TreeEnd.refused(process.lastOsErrorCode())
+	panic("StreamingSubprocess: an end of the tree answered {rc}, which is none of {EndTreeEndedAnswer}, {EndTreeUnconfirmedAnswer}, {EndTreeSurvivedAnswer} and {EndTreeRefusedAnswer}")
 end 'treeEndOf'
 
 function exitPollOf(raw FullRangeInt) returns ExitPoll

@@ -2,7 +2,8 @@
 // (syscall/rlimit.go, init): the soft limit goes up to the hard one, on macOS no higher than kern.maxfilesperproc (Go's
 // adjustFileLimit, rlimit_darwin.go), so that a program that holds many sockets is not refused at a default soft limit of 256
 // (macOS) or 1024 (Linux), which is there for programs that use select(). The limit the process started with is kept in the
-// scheduler's record (schedFileLimitOffset), and on Linux a child is given it back before its execve (execChild,
+// scheduler's record (schedFileLimitOffset), and on Linux a child is given it back before its execve while the process's limit
+// still reads as the raise left it, so that a limit set since, by a prlimit from outside among them, is the child's (execChild,
 // restoreFileLimit), as Go's forkAndExecInChild does; on macOS, where posix_spawn has no attribute for a limit, a child inherits
 // the raised one (runtime/README.md, "The scheduler and Go's"). A limit that cannot be read, or a hard limit that is no higher, is
 // left as it was. A program whose code reaches no scheduler never raises it. The code runs once, so it lies here, after the
@@ -28,7 +29,7 @@
 		__Raw.storeWord(raised, offset: fileLimitHardOffset, value: hard)
 		let result = writeFileLimit(raised)
 		freeUncounted(raised)
-		if not failed(result) then __Raw.storeWord(scheduler, offset: schedFileLimitRaisedOffset, value: set)
+		if not failed(result) then __Raw.storeWord(scheduler, offset: schedFileLimitRaisedOffset, value: most)
 	end 'raiseFileLimit'
 #endif
 
@@ -49,19 +50,25 @@
 		return hard
 	end 'mostFilesPerProcess'
 
-	// startingFileLimit is the struct rlimit that a child is given back before its execve, or 0 where the limit was not raised.
-	function startingFileLimit() returns Count
+	// raisedFileLimit is the scheduler's record where the process raised its limit, which holds what restoreFileLimit reads, or 0.
+	function raisedFileLimit() returns Count
 		let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
 		if scheduler == 0 then return 0
-		if __Raw.loadWord(scheduler, offset: schedFileLimitRaisedOffset) != set then return 0
-		return __Raw.wrappingAdd(scheduler, right: schedFileLimitOffset)
-	end 'startingFileLimit'
+		return scheduler if __Raw.loadWord(scheduler, offset: schedFileLimitRaisedOffset) != 0 else 0
+	end 'raisedFileLimit'
 
-	// restoreFileLimit gives the child of a clone the open-file limit the process started with, where the process raised it,
-	// before its execve: one raw call, which allocates nothing (execChild); a refusal leaves the child the raised one, as Go's
-	// child ignores it.
-	function restoreFileLimit(limit Count)
-		if limit != 0 then _ = writeFileLimit(limit)
+	// restoreFileLimit gives the child of a clone the open-file limit the process started with, before its execve, unless the limit
+	// reads otherwise than the raise left it (Go's child also restores where it cannot read it): raw calls on its own frame, which
+	// allocate nothing (execChild). A refusal leaves the child the limit as it is, as Go's child ignores it.
+	function restoreFileLimit(raised Count)
+		if raised == 0 then return
+		let original = __Raw.wrappingAdd(raised, right: schedFileLimitOffset)
+		let current = __Raw.frameBuffer(fileLimitBytes)
+		if not failed(readFileLimit(current)) 'read'
+			if __Raw.loadWord(current, offset: 0) != __Raw.loadWord(raised, offset: schedFileLimitRaisedOffset) then return
+			if __Raw.loadWord(current, offset: fileLimitHardOffset) != __Raw.loadWord(original, offset: fileLimitHardOffset) then return
+		end 'read'
+		_ = writeFileLimit(original)
 	end 'restoreFileLimit'
 #endif
 

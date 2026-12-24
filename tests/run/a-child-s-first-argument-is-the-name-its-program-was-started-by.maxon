@@ -1,0 +1,115 @@
+// The first argument of a child is its program's name as the caller wrote it, as Go's exec.Command gives it (Args[0] is the name,
+// Path the file found): a bare name found on PATH, a relative path and an absolute path alike, whether the run collects the child,
+// streams it or detaches it. The file that was found is what is executed, and only that. This program starts itself once more with
+// PATH naming its own directory and that directory for its own, and from there starts itself by each spelling.
+// unsupported-targets: wasm32-wasi
+// native-only: streams
+//> a name on PATH, run: true
+//> a name on PATH, streaming: true
+//> a name on PATH, detached: true
+//> a path with no directory, run: true
+//> a path with no directory, streaming: true
+//> a path with no directory, detached: true
+//> a relative path, run: true
+//> a relative path, streaming: true
+//> a relative path, detached: true
+//> an absolute path, run: true
+//> an absolute path, streaming: true
+//> an absolute path, detached: true
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let childWaitMs = 60000
+
+let sayMode = "say"
+
+let writeMode = "write"
+
+let middleMode = "middle"
+
+function words(mode String, extra String) returns StringArray
+	var made = StringArray.create(0)
+	made.push(mode.clone())
+	if extra != "" then made.push(extra.clone())
+	return made
+end 'words'
+
+function collected(executable Executable) returns String
+	let result = try MxSubprocess.run(executable, arguments: words(sayMode, extra: ""), deadline: childRunDeadlineMs) otherwise (e) 'unrun'
+		return e.name
+	end 'unrun'
+	return result.stdout.trim().clone()
+end 'collected'
+
+function streamed(executable Executable) returns String
+	var child = try StreamingSubprocess.spawn(executable, arguments: words(sayMode, extra: "")) otherwise (e) 'unstarted'
+		return e.name
+	end 'unstarted'
+	var reader = try child.takeStdout() otherwise panic("the child has no output")
+	let line = try reader.readLine() otherwise panic("the child's output cannot be read")
+	_ = try child.wait(WaitDeadline.within(childWaitMs)) otherwise panic("the child did not end")
+	child.release()
+	return match line 'line'
+		line(text) gives text.clone()
+		ended gives "nothing"
+	end 'line'
+end 'streamed'
+
+function detached(executable Executable, report FilePath) returns String
+	let config = Configuration.create(executable, deadline: childRunDeadlineMs)
+	var configured = config
+	configured.arguments = words(writeMode, extra: report.path)
+	var child = try configured.runDetached() otherwise (e) 'unstarted'
+		return e.name
+	end 'unstarted'
+	_ = try child.waitExit(WaitDeadline.within(childWaitMs)) otherwise panic("the detached child cannot be waited for")
+	child.close()
+	let said = try File.readText(report) otherwise return "nothing"
+	try File.delete(report) otherwise panic("the report cannot be deleted")
+	return said
+end 'detached'
+
+function startedAs(form String, executable Executable, name String, report FilePath)
+	print("{form}, run: {collected(executable.clone()) == name}\n")
+	print("{form}, streaming: {streamed(executable.clone()) == name}\n")
+	print("{form}, detached: {detached(executable.clone(), report: report.clone()) == name}\n")
+end 'startedAs'
+
+function spellings(own FilePath) returns ExitCode
+	let directory = try own.parent() otherwise panic("this program is in no directory")
+	let name = own.filename()
+	let report = directory.join("{name}.argument")
+	let relative = try FilePath.from("./{name}") otherwise panic("not a path")
+	startedAs("a name on PATH", executable: Executable.name(name.clone()), name: name, report: report)
+	startedAs("a path with no directory", executable: Executable.path(try FilePath.from(name) otherwise panic("not a path")), name: name, report: report)
+	startedAs("a relative path", executable: Executable.path(relative.clone()), name: relative.path, report: report)
+	startedAs("an absolute path", executable: Executable.path(own.clone()), name: own.path, report: report)
+	return 0
+end 'spellings'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	let mode = try args.get(1) otherwise ""
+	let first = try args.get(0) otherwise panic("a process has no first argument")
+	if mode == sayMode 'say'
+		print("{first}\n")
+		return 0
+	end 'say'
+	if mode == writeMode 'write'
+		let report = try args.get(2) otherwise panic("no file to report in")
+		try File.writeText(try FilePath.from(report) otherwise panic("not a path"), content: first) otherwise panic("the argument cannot be written")
+		return 0
+	end 'write'
+	if mode == middleMode then return spellings(own)
+	let directory = try own.parent() otherwise panic("this program is in no directory")
+	var middle = Configuration.create(Executable.path(own.clone()), deadline: childRunDeadlineMs, workingDirectory: WorkingDirectory.at(directory.clone()))
+	middle.arguments = words(middleMode, extra: "")
+	middle.environment = Environment.inheritUpdating(["PATH": directory.path.clone()])
+	middle.standardOutput = OutputDestination.inherit
+	_ = try middle.run() otherwise (e) 'unrun'
+		print("{e.name}\n")
+		return 1
+	end 'unrun'
+	return 0
+end 'main'

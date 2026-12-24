@@ -44,6 +44,7 @@ function deadlineReached(child StreamingSubprocess) returns ChildEnd
 	let treeEnded = match tree 'tree'
 		ended gives true
 		survived or
+		refused or
 		unconfirmed gives false
 	end 'tree'
 	return match exit 'exit'
@@ -118,7 +119,6 @@ end 'ChildRunReport'
 
 public union FedChildOutcome
 	ran(report ChildRunReport)
-	outputBroken(stream StdioStream, reason String, report ChildRunReport)
 	outputHeld(streams HeldStreams, report ChildRunReport)
 end 'FedChildOutcome'
 
@@ -147,26 +147,21 @@ public function runChildFedAfterLine(exe Executable, argv StringArray, workingDi
 		throw e
 	end 'cancelled'
 	let elapsedMs = Clock.elapsedMs(started)
-	// The conclusion releases the child, after which its handle answers nothing of the end at its exit.
+	// The conclusion releases the child, after which its handle answers nothing of the end at its exit, nor of its input.
 	let exitTreeEnd = try child.exitTreeEnd() otherwise panic("runChildFedAfterLine: the child is released only by its conclusion")
+	let inputRefusal = child.queuedStdinRefusal()
 	concludeChild(pump, child: child, into: capture, ending: ending)
 	let stdout = exchange(capture.stdout, value: "")
 	let stderr = exchange(capture.stderr, value: "")
 	let held = exchange(capture.heldStreams, value: core.Option.none as core.Option with HeldStreams)
 	let report = ChildRunReport.create(ending, stdout: stdout, stderr: stderr, elapsedMs: elapsedMs, exitTreeEnd: exitTreeEnd)
-	return fedOutcomeOf(report, health: capture.health, held: held)
+	return try fedOutcomeOf(report, inputRefusal: inputRefusal, health: capture.health, held: held)
 end 'runChildFedAfterLine'
 
-// A stream that broke fails the run whatever else happened. A held stream is the run's own failure only where the child had exited
-// when the deadline came; a deadline before the exit, a failed wait or an exit taken elsewhere fails the run already.
-function fedOutcomeOf(consumes report ChildRunReport, consumes health OutputHealth, consumes held core.Option with HeldStreams) returns FedChildOutcome
-	return match consumes health 'health'
-		intact gives heldOutcomeOf(report, held: held)
-		failed(stream, reason) gives FedChildOutcome.outputBroken(stream, reason: reason, report: report)
-	end 'health'
-end 'fedOutcomeOf'
-
-function heldOutcomeOf(consumes report ChildRunReport, consumes held core.Option with HeldStreams) returns FedChildOutcome
+// A held stream is the run's own failure only where the child had exited when the deadline came; a deadline before the exit, a
+// failed wait or an exit taken elsewhere fails the run already. A pipe that the system refused fails a run whose child succeeded
+// and whose output no process held, as Go's Cmd.Wait reports the error of a copy.
+function fedOutcomeOf(consumes report ChildRunReport, consumes inputRefusal core.Option with String, consumes health OutputHealth, consumes held core.Option with HeldStreams) returns FedChildOutcome throws MxSubprocessError
 	let exited = match report.ending 'ending'
 		ended gives true
 		reapedElsewhere or
@@ -175,6 +170,29 @@ function heldOutcomeOf(consumes report ChildRunReport, consumes held core.Option
 	end 'ending'
 	match consumes held 'held'
 		some(streams) then return FedChildOutcome.outputHeld(streams, report: report) if exited else FedChildOutcome.ran(report)
-		none then return FedChildOutcome.ran(report)
+		none then break
 	end 'held'
-end 'heldOutcomeOf'
+	if childSucceeded(report.ending) then try requirePipesUnrefused(inputRefusal, health: health)
+	return FedChildOutcome.ran(report)
+end 'fedOutcomeOf'
+
+function childSucceeded(ending ChildEnd) returns bool
+	return match ending 'ending'
+		ended(status) gives status.isSuccess()
+		reapedElsewhere or
+		deadline or
+		waitFailed gives false
+	end 'ending'
+end 'childSucceeded'
+
+// The input is judged first, as it is for a collected run.
+function requirePipesUnrefused(consumes inputRefusal core.Option with String, consumes health OutputHealth) throws MxSubprocessError
+	match consumes inputRefusal 'input'
+		some(reason) then throw MxSubprocessError.ioFailed(reason.clone())
+		none then break
+	end 'input'
+	match consumes health 'health'
+		intact then break
+		failed(_, reason) then throw MxSubprocessError.ioFailed(reason.clone())
+	end 'health'
+end 'requirePipesUnrefused'

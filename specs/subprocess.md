@@ -793,6 +793,7 @@ function treeEndedCleanly(found TreeEnd) returns bool
 	return match found 'seen'
 		ended gives true
 		survived or
+		refused or
 		unconfirmed gives false
 	end 'seen'
 end 'treeEndedCleanly'
@@ -934,6 +935,7 @@ function main() returns ExitCode
 		match found 'seen'
 			ended then ended = try ended + 1 otherwise panic("out of range")
 			survived or
+			refused or
 			unconfirmed then print("lap {lap}: {found.displayReason()}\n")
 		end 'seen'
 		child.release()
@@ -984,6 +986,7 @@ function treeEndedCleanly(found TreeEnd) returns bool
 	return match found 'seen'
 		ended gives true
 		survived or
+		refused or
 		unconfirmed gives false
 	end 'seen'
 end 'treeEndedCleanly'
@@ -1040,6 +1043,7 @@ function treeEndedCleanly(found TreeEnd) returns bool
 	return match found 'seen'
 		ended gives true
 		survived or
+		refused or
 		unconfirmed gives false
 	end 'seen'
 end 'treeEndedCleanly'
@@ -1095,6 +1099,7 @@ function treeEndedCleanly(found TreeEnd) returns bool
 	return match found 'seen'
 		ended gives true
 		survived or
+		refused or
 		unconfirmed gives false
 	end 'seen'
 end 'treeEndedCleanly'
@@ -5524,7 +5529,6 @@ function main() returns ExitCode
 	let outcome = try runChildFedAfterLine(exe, argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: 20000, anchor: "ready", feed: builder) otherwise return 3
 	match outcome 'outcome'
 		ran(report) then print(report.stdout)
-		outputBroken(_, reason, _) then print("output broke: {reason}\n")
 		outputHeld(streams, _) then print("output held: {streams.heldReason()}\n")
 	end 'outcome'
 	print("parent continues\n")

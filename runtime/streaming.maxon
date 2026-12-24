@@ -19,8 +19,8 @@
 // systems alone.
 #if os(Windows) or os(Linux) or os(macOS)
 	// What a write of the child's input answers: the bytes were written, the child no longer reads it, a payload that is queued is not
-	// written out yet, and the input is closed, by the caller or at the child's exit (settleRun). -1 is a word that names no live
-	// streaming child.
+	// written out yet, the input is closed, by the caller or at the child's exit (settleRun), the writer's coroutine was cancelled, or
+	// the system refused the write (stdinRefusedBase). -1 is a word that names no live streaming child.
 	let stdinAccepted = 0 as Count
 
 	let stdinBroken = 1 as Count
@@ -28,6 +28,11 @@
 	let stdinQueuePending = 2 as Count
 
 	let stdinClosed = 3 as Count
+
+	let stdinCancelled = 4 as Count
+
+	// A write that the system refused answers this plus its error, past every other answer.
+	let stdinRefusedBase = 0x100000000 as Count
 
 	// What a wait for the child's exit answers besides its exit code: the deadline ended the child's tree (-2), or part of the tree still
 	// ran afterwards (-3, endTreeSurvived); the end of the child's run (subprocessEndRunTree) ended it (-6), or part of it still ran
@@ -213,13 +218,35 @@
 		return streamStateOf(handle, which: streamErrorWord)
 	end 'subprocessStderrState'
 
+	// subprocessPipeError is the system's error that refused the pipe of a standard stream of a streaming child, 0 its input (a write of a
+	// queued payload), 1 its output and 2 its error (the read that ended the stream), 0 for none, for another stream and for a word that
+	// names no live streaming child.
+	function subprocessPipeError(handle Count, stream Count) returns Count
+		let child = streamingHold(handle)
+		if child == 0 then return 0
+		var error = 0 as Count
+		if stream == inputStream as Count 'input'
+			error = wordAt(inputOf(child), offset: inputRefusedOffset)
+		end 'input' else if stream == outputStream as Count or stream == errorStream as Count 'output'
+			let record = streamOf(child, which: streamOutputWord if stream == outputStream as Count else streamErrorWord)
+			if __Raw.loadAcquire(record, offset: streamStateOffset) == streamReadFailed then error = wordAt(record, offset: streamErrorOffset)
+		end 'output'
+		childDrop(child)
+		return error
+	end 'subprocessPipeError'
+
 	// writeToInput writes the length bytes at an address to the child's input, parked while its pipe is full (inputWritten), and says
-	// whether it did (stdinAccepted), the input is closed (stdinClosed), or the child no longer reads it (stdinBroken).
+	// whether it did (stdinAccepted), the input is closed (stdinClosed), the child no longer reads it (stdinBroken), the writer's
+	// coroutine was cancelled (stdinCancelled), or the system refused the write (stdinRefusedBase). A caller's own write is never
+	// excused, as Go's write of a Cmd.StdinPipe is not.
 	function writeToInput(input Count, address Count, length Count) returns Count
 		let written = inputWritten(input, address: address, length: length)
 		if written == 0 then return stdinAccepted
 		if written == transferClosed then return stdinClosed
-		return stdinBroken
+		if written == transferCancelled then return stdinCancelled
+		if not transferRefused(written) then panic("a write of a child's input ended as no write without a deadline does")
+		let error = transferError(written)
+		return stdinBroken if readerGone(error) else stdinRefusedBase or error
 	end 'writeToInput'
 
 	// inputChunk is what the next write of a queued payload offers, of what is left of it past the bytes done: at most inputChunkBytes.
@@ -242,7 +269,8 @@
 
 	// subprocessWriteStdinAll writes the text of a cstring up to its NUL to the child's input as it takes it, parking while the pipe is
 	// full, and answers 0, 1 for a child that no longer reads, 2 while a payload queued for it is not written out, 3 for an input that is
-	// closed, by the caller or at the child's exit, and -1 for a word that names no live streaming child. No newline is added.
+	// closed, by the caller or at the child's exit, 4 for a cancel of the writer's coroutine, stdinRefusedBase plus the system's error
+	// for a write that it refused, and -1 for a word that names no live streaming child. No newline is added.
 	function subprocessWriteStdinAll(handle Count, data String) returns Count
 		return writeStdin(handle, address: __Raw.stringBytes(data), length: cstringLength(data))
 	end 'subprocessWriteStdinAll'
@@ -261,12 +289,10 @@
 	end 'pendingOf'
 
 	// The outcome of a turn of a queued payload's write: some bytes were written or none could be (the pipe takes no more, or a write is
-	// in flight), or the child no longer reads.
+	// in flight); a write that the system refused gives its transfer's word (transferRefused).
 	let stepMoved = 0 as Count
 
 	let stepBlocked = 1 as Count
-
-	let stepFailed = 2 as Count
 
 	#if os(Windows)
 		// overlappedPending is STATUS_PENDING, the status that an OVERLAPPED holds until its operation has completed.
@@ -289,7 +315,7 @@
 				completionTaken(entry, mode: eventWrite)
 				__Raw.storeWord(input, offset: inputInflightOffset, value: 0)
 				__Raw.storeWord(input, offset: inputBlockedOffset, value: 0)
-				if status != statusSuccess then return stepFailed
+				if status != statusSuccess then return transferRefusedBy(completionError(__Raw.loadWord(entry, offset: entryHandleOffset), overlapped: overlapped))
 				__Raw.storeWord(input, offset: inputDoneOffset, value: __Raw.wrappingAdd(wordAt(input, offset: inputDoneOffset), right: __Raw.loadWord(overlapped, offset: wordBytes)))
 				return stepMoved
 			end 'inFlight'
@@ -297,7 +323,7 @@
 			let asked = inputChunk(input, done: done)
 			let error = transferStartError(__Raw.loadWord(entry, offset: entryHandleOffset), mode: eventWrite, buffer: __Raw.wrappingAdd(wordAt(input, offset: inputTextOffset), right: done), length: asked, overlapped: overlapped)
 			if error != errorSuccess 'notDone'
-				if error != errorIoPending then return stepFailed
+				if error != errorIoPending then return transferRefusedBy(error)
 				operationStarted(entry, mode: eventWrite)
 				__Raw.storeWord(input, offset: inputInflightOffset, value: asked)
 				__Raw.storeWord(input, offset: inputBlockedOffset, value: set)
@@ -333,7 +359,7 @@
 				return stepMoved
 			end 'moved'
 			if interrupted(result) then return stepMoved
-			if not unready(result) then return stepFailed
+			if not unready(result) then return transferRefusedBy(errnoOf(result))
 			__Raw.storeWord(input, offset: inputBlockedOffset, value: set)
 			return stepBlocked
 		end 'writeStep'
@@ -352,7 +378,11 @@
 		if entry == noEntry then return 0
 		let length = wordAt(input, offset: inputLengthOffset)
 		if wordAt(input, offset: inputDoneOffset) < length 'unwritten'
-			if writeStep(input, entry: entry) == stepFailed then inputClose(input)
+			let step = transferRefusedBy(transferDeviceError) if holdTaken(testRefuseInputWrite) else writeStep(input, entry: entry)
+			if transferRefused(step) 'refused'
+				noteInputRefused(input, result: step)
+				inputClose(input)
+			end 'refused'
 		end 'unwritten'
 		if wordAt(input, offset: inputDoneOffset) >= length and wordAt(input, offset: inputInflightOffset) == 0 then inputClose(input)
 		inputDone(input)
@@ -378,6 +408,7 @@
 			__Raw.storeWord(input, offset: inputDoneOffset, value: 0)
 			__Raw.storeWord(input, offset: inputInflightOffset, value: 0)
 			__Raw.storeWord(input, offset: inputBlockedOffset, value: 0)
+			__Raw.storeWord(input, offset: inputRefusedOffset, value: 0)
 			__Raw.storeRelease(input, offset: inputQueuedOffset, value: set)
 			__Raw.storeWord(child, offset: childQueueOffset, value: payload)
 			answer = stdinAccepted
@@ -499,7 +530,7 @@
 		if verdict == verdictRunEnded then return waitRunEndedAnswer
 		if verdict == verdictCancelled then return waitCancelledAnswer
 		if verdict == verdictTreeSurvived or verdict == verdictRunEndSurvived 'survived'
-			treeSurvivedFailure()
+			_ = treeNotEnded(wordAt(wait, offset: waitRefusedOffset))
 			return endTreeSurvived if verdict == verdictTreeSurvived else waitRunEndSurvivedAnswer
 		end 'survived'
 		if verdict == verdictExited or verdict == verdictHeld or verdict == verdictLost then return exitAnswer(wait)

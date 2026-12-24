@@ -580,10 +580,27 @@ release's version as its heading when the release is cut.
 - `Subprocess.run` and `Subprocess.runInDirectory` return an `MxCollectedOutput`, and the built-in `CollectedOutput` is
   gone. `MxCollectedOutput.exitCode()` is gone too.
   Fix: write `MxCollectedOutput` for `CollectedOutput`; ask `succeeded()`, or read `status.exitCode()`, an `Option`.
-- `Subprocess.run` and `runInDirectory` start a child as `MxSubprocess.run` does. The child's first argument (`argv[0]`)
-  is the path of the file that was found, where it was the name as given, and a start that fails before the program is
+- `Subprocess.run` and `runInDirectory` start a child as `MxSubprocess.run` does. A start that fails before the program is
   launched, as where no pipe can be made, throws `spawnFailed`, where it threw `ioFailed`.
-  Fix: a child that reads its own first argument takes the file's name from it; handle such a start as `spawnFailed`.
+  Fix: handle such a start as `spawnFailed`.
+- The first argument (`argv[0]`) of a child of `MxSubprocess.run`, of a `Configuration` and of a `StreamingSubprocess` is
+  the name as written, the word of `Executable.name` or the path of `Executable.path`, where 0.7.0 gave the path of the
+  file that the search found. The file found is still the one started. A batch file on Windows is as before.
+  Fix: a child that needs its own path asks `Process.executablePath()`; a parent whose child reads it from its first
+  argument starts it with `Executable.path` of an absolute path.
+- `TreeEnd` has a case `refused(osError)`: part of the tree runs because the system refused the signal that would end it,
+  which `ProcessHandle.killTree`, `StreamingSubprocess.endTree` and `endAtDeadline` answered as `survived`.
+  Fix: add a `refused` arm to a match of a `TreeEnd`.
+- On Linux a child is given the open-file limit that its parent started with only while the parent's limit still reads as
+  its start raised it, so a limit set since from outside (`prlimit`) is the child's, where 0.7.0 replaced it.
+  Fix: a child that needs one limit sets it itself, or is started through a shell that does (`ulimit -S -n`).
+- A run of a child that exited 0 throws `ioFailed`, naming the stream and the system's error, where the system refused a
+  write of its input or a read of one of its outputs: `MxSubprocess.run`, a `Configuration`'s `run()`, `Subprocess.run` and
+  `runChildFedAfterLine`, where 0.7.0 answered success with the bytes it had. A child that stopped reading its input fails
+  no run, and a child that did not succeed gives its own status.
+  Fix: handle `ioFailed` where the run is made.
+- `FedChildOutcome.outputBroken` is gone.
+  Fix: drop the arm, and handle the `ioFailed` that `runChildFedAfterLine` throws.
 
 #### Files
 

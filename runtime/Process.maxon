@@ -838,7 +838,10 @@ end 'endHold'
 
 	let openHostStateOffset = 96 as Count
 
-	let openBytes = 104 as Count
+	// Why the system refused the last signal of the process that it refused, in Win32's words (signalRefused).
+	let openSignalFailureOffset = 104 as Count
+
+	let openBytes = 112 as Count
 
 	// The states of what the host opened for a record (openHostStateOffset): kept; to be closed by the last call that asks the host
 	// through it (hostGive); closed.
@@ -1233,8 +1236,9 @@ end 'endHold'
 	// What a signal to an open process and the end of its tree answer where they do not deliver or end it all: the word of -1 for a word
 	// that names no open process, and, for a signal, for a process that has ended or whose id another process has taken (never delivered
 	// to that process); -2 where the host refuses the user the signal, or the end of the root; -3 where the host failed, its error the
-	// last failure's (subprocessLastErrorCode), or, for an end, where part of the tree still ran after the bound; and, for a signal
-	// alone, -4 for a signal that the host has no way to give (Windows gives the kill and no other).
+	// last failure's (subprocessLastErrorCode), or, for an end, where part of the tree still ran after the bound (endTreeSurvived); and -4,
+	// for a signal, for one that the host has no way to give (Windows gives the kill and no other), and, for an end, where the system
+	// refused the signal that would end what still runs (endTreeRefused), its error the last failure's.
 	let processSignalNotFound = 0xFFFFFFFFFFFFFFFF as Count
 
 	let processSignalNotPermitted = 0xFFFFFFFFFFFFFFFE as Count
@@ -1247,8 +1251,6 @@ end 'endHold'
 
 	let processEndTreeNotPermitted = 0xFFFFFFFFFFFFFFFE as Count
 
-	let processEndTreeSurvived = 0xFFFFFFFFFFFFFFFD as Count
-
 	// osProcessSignalOpen sends the host's signal number to the open process that a word names, which is that process and no other
 	// (hostSignal holds the identity the open kept), and gives 0 where it was delivered: a request, the process ends on its own time,
 	// which a wait for its end confirms. A process that has been seen to have ended is never signalled, and the call that finds it so says
@@ -1257,9 +1259,17 @@ end 'endHold'
 		let record = processHold(handle)
 		if record == 0 then return processSignalNotFound
 		let answer = signalOpen(record, number: number)
+		if answer == processSignalFailed then setLastError(systemFailure(failureStepProgram, code: wordAt(record, offset: openSignalFailureOffset)))
 		processDrop(record)
 		return answer
 	end 'osProcessSignalOpen'
+
+	// signalRefused keeps in a record why the system refused a signal of its process, and gives the answer that says so. No signal sets
+	// the last failure itself: a run's reaper signals too, which has no handle table to keep one.
+	function signalRefused(record Count, answer Count, code Count) returns Count
+		__Raw.storeWord(record, offset: openSignalFailureOffset, value: code)
+		return answer
+	end 'signalRefused'
 
 	// signalOpen is what a signal to the process of a record answers: the host's refusal of a number it has no signal for first, since
 	// the process cannot change that, then the end of the process, which no host's signal may follow.
@@ -1276,8 +1286,8 @@ end 'endHold'
 	end 'signalOpen'
 
 	// osProcessEndTree ends the open process that a word names and every process below it, as the host knows the tree (hostEndOpenTree),
-	// and gives 0 once none is left running, -2 where the root's end was refused (nothing was ended), and -3 where part of the tree
-	// still ran at the end's bound (killedDeadline). It gives -1 for a word that names no open process, and where the host cannot tie the tree to
+	// and gives 0 once none is left running, -2 where the root's end was refused (nothing was ended), and -3 or -4 where part of the
+	// tree still ran at the end's bound (killedDeadline: treeNotEnded). It gives -1 for a word that names no open process, and where the host cannot tie the tree to
 	// the root's identity any more: a root that has ended (Linux and macOS), or whose id another process has taken, and a root whose word
 	// a close shut what the host opened for (hostShut), which has ended.
 	function osProcessEndTree(handle Count) returns Count
@@ -2040,7 +2050,10 @@ end 'endHold'
 
 		let walkSessionOffset = 80 as Count
 
-		let walkAccountOffset = 88 as Count
+		// Why the system refused a kill of this end, 0 while it has refused none (killNoted).
+		let walkRefusedOffset = 88 as Count
+
+		let walkAccountOffset = 96 as Count
 
 		let walkBytes = (walkAccountOffset + accountBytes) as Count
 
@@ -2284,9 +2297,9 @@ end 'endHold'
 				walkTimed(walk, offset: accountRoundsEndedOffset)
 				let fresh = foundCount(list) != ended
 				let killsFound = fresh and not membersOutlive(tracking)
-				if killsFound then killFound(list, from: ended)
+				if killsFound then killFound(list, from: ended, walk: walk)
 				let killing = not rootKilled
-				if killing then killRoot(root, leads: leads)
+				if killing then killRoot(root, walk: walk, leads: leads)
 				walkTimed(walk, offset: accountKilledOffset)
 				let kills = killsFound or killing
 				if cut and (killedBy != 0 or not kills or killLosesOrphans(root)) then cause = leftUnfinished
@@ -2361,13 +2374,21 @@ end 'endHold'
 		// sent its stop, which a look may never have seen take (confirmStopped): what such a member started meanwhile is the next round's
 		// (endWalked). Each is killed by the identity of its record (signalOpen), so that an id another process has taken since the entry
 		// was made is never signalled.
-		function killFound(found Count, from Count)
+		function killFound(found Count, from Count, walk Count)
 			var i = foundCount(found)
 			while i > from 'kill'
 				i = i - 1
-				if foundKilled(found, index: i) then _ = signalOpen(foundRecord(found, index: i), number: killSignal)
+				if foundKilled(found, index: i) then killNoted(foundRecord(found, index: i), walk: walk)
 			end 'kill'
 		end 'killFound'
+
+		// killNoted sends the kill to the process of a record, and keeps in the walk why the system refused it, where it did: an end that
+		// leaves such a process running is told as refused (treeNotEnded).
+		function killNoted(record Count, walk Count)
+			let answer = signalOpen(record, number: killSignal)
+			if answer != processSignalNotPermitted and answer != processSignalFailed then return
+			__Raw.storeWord(walk, offset: walkRefusedOffset, value: wordAt(record, offset: openSignalFailureOffset))
+		end 'killNoted'
 
 		// memberEnded waits until the process of a record has ended, by the record's identity, which an id that another process has taken
 		// is not, at most until the deadline (the event queue's clock, in nanoseconds), and says whether it has. Ended is what processOver
@@ -2433,7 +2454,7 @@ end 'endHold'
 			#if os(macOS)
 				for i in from upto foundCount(found) 'anchors'
 					let anchor = foundRecord(found, index: i)
-					if foundRoleIs(found, index: i, role: roleAwaited) and not hostEnded(anchor) then killRoot(anchor, leads: leadsGroup(anchor))
+					if foundRoleIs(found, index: i, role: roleAwaited) and not hostEnded(anchor) then killRoot(anchor, walk: walk, leads: leadsGroup(anchor))
 				end 'anchors'
 				return found
 			#endif
@@ -2452,20 +2473,30 @@ end 'endHold'
 					end 'late'
 					at = __Raw.wrappingAdd(at, right: 1)
 				end 'reapers'
-				killFound(list, from: from)
+				killFound(list, from: from, walk: walk)
 				return list
 			#endif
 		end 'awaitedEnded'
 
-		// signalAnswerOf is what a host's signal call answered, as processSignal answers it: 0 for a delivery, -1 for a process that is
-		// gone (ESRCH), -2 for a refusal of the user (EPERM), and else -3 with the error as the last failure's.
-		function signalAnswerOf(result Count) returns Count
+		// killHeld is whether a test of the runtime has this signal, a kill of an open process, refused (testRefuseKill).
+		function killHeld(number Count) returns bool
+			return number == killSignal and holdStands(testRefuseKill)
+		end 'killHeld'
+
+		// killRefused is what the call of a kill that the system refuses gives, -errno.
+		function killRefused() returns Count
+			return __Raw.wrappingSub(0, right: errnoPermission)
+		end 'killRefused'
+
+		// signalAnswerOf is what a host's signal call to the process of a record answered, as processSignal answers it: 0 for a delivery,
+		// -1 for a process that is gone (ESRCH), and else the refusal that the record keeps (signalRefused), -2 where it is the user's
+		// (EPERM).
+		function signalAnswerOf(record Count, result Count) returns Count
 			if not failed(result) then return 0
 			let error = errnoOf(result)
 			if error == esrch then return processSignalNotFound
-			if error == errnoPermission then return processSignalNotPermitted
-			setLastError(systemFailure(failureStepProgram, code: win32CodeOf(error)))
-			return processSignalFailed
+			let answer = processSignalNotPermitted if error == errnoPermission else processSignalFailed
+			return signalRefused(record, answer: answer, code: win32CodeOf(error))
 		end 'signalAnswerOf'
 
 		// reaperLive is whether an id is a reaper of this process's runs that the tracking holds (runReaperHeld): none without the tracking,
@@ -2769,10 +2800,10 @@ end 'endHold'
 		// left in its group, and else to the process, by the identity its record keeps. The root has not ended (hostEnded is asked first),
 		// and its id is its own while it has not: no other process has taken it, nor the group's. The root is init where the program opened
 		// the process 1, whose group has no signal of its own (isSignalledGroup).
-		function killRoot(record Count, leads bool)
+		function killRoot(record Count, walk Count, leads bool)
 			let root = wordAt(record, offset: openPidOffset)
 			if leads and isSignalledGroup(root) and not hostEnded(record) then _ = signalGroup(root, signal: killSignal)
-			_ = signalOpen(record, number: killSignal)
+			killNoted(record, walk: walk)
 		end 'killRoot'
 
 		// hostEndOpenTree ends the open process of a record and what descends from it by parent, as the end of a child's tree does, and
@@ -2793,27 +2824,28 @@ end 'endHold'
 			let root = wordAt(record, offset: openPidOffset)
 			if root != osProcessId() 'stopping'
 				let stopped = endStop(record)
+				if stopped == processSignalFailed then return treeNotEnded(wordAt(record, offset: openSignalFailureOffset))
 				if stopped != 0 then return stopped
 			end 'stopping'
 			var verdict = leftEnded
 			var unended = 0 as Count
-			foundRelease(endBelow(record, leavers: true, killRoot: true, leads: leadsGroup(record), greenThread: greenWalk(), deadline: deadline, verdictAddress: __Raw.addressOf(verdict), unendedAddress: __Raw.addressOf(unended)))
-			if verdict == leftEnded then return 0
-			treeSurvivedFailure()
-			return processEndTreeSurvived
+			var refused = 0 as Count
+			foundRelease(endBelow(record, leavers: true, killRoot: true, leads: leadsGroup(record), greenThread: greenWalk(), deadline: deadline, verdictAddress: __Raw.addressOf(verdict), unendedAddress: __Raw.addressOf(unended), refusedAddress: __Raw.addressOf(refused)))
+			return 0 if verdict == leftEnded else treeNotEnded(refused)
 		end 'hostEndOpenTree'
 
 		// endBelow ends the tree of the open process of a record, walked from its id (endWalked, on a green thread where greenThread, and
-		// else on a thread of its own: WSL's launcher, which has no scheduler), the root killed too where killRoot, stores at two addresses
-		// the end's verdict (endVerdict) and the id of the first process that ran on, and gives the list of what it found, which the caller
-		// releases (foundRelease). A root that its caller stopped (endStop) has its stop confirmed first, as each member's is, so that a
+		// else on a thread of its own: WSL's launcher, which has no scheduler), the root killed too where killRoot, stores at three addresses
+		// the end's verdict (endVerdict), the id of the first process that ran on and why the system refused a kill (0 where it refused
+		// none), and gives the list of what it found, which the caller releases (foundRelease). A root that its caller stopped (endStop) has its stop confirmed first, as each member's is, so that a
 		// fork it was making is done before the first round.
-		function endBelow(record Count, leavers bool, killRoot bool, leads bool, greenThread bool, deadline Count, verdictAddress Count, unendedAddress Count) returns Count
+		function endBelow(record Count, leavers bool, killRoot bool, leads bool, greenThread bool, deadline Count, verdictAddress Count, unendedAddress Count, refusedAddress Count) returns Count
 			let pid = wordAt(record, offset: openPidOffset)
 			let walk = endWalk(pid, deadline: deadline)
 			if __Raw.loadAcquire(record, offset: openStoppedOffset) != unset then _ = confirmStopped(record, walk: walk, greenThread: greenThread)
 			let root = record if killRoot else noMember
 			let found = endWalked(0, walk: walk, found: endRooted(record, walk: walk, leavers: leavers), leavers: leavers, greenThread: greenThread, deadline: deadline, root: root, leads: leads, verdictAddress: verdictAddress, unendedAddress: unendedAddress)
+			__Raw.storeWord(refusedAddress, offset: 0, value: __Raw.loadWord(walk, offset: walkRefusedOffset))
 			walkRecord(walk)
 			walkRelease(walk)
 			return found
@@ -4011,6 +4043,48 @@ end 'endHold'
 		// The figures that /proc keeps from a process of another user where it is mounted so (hidepid): all but the start time.
 		let detailsReadFigures = processDetailTimes or processDetailResident or processDetailPeakResident or processDetailVirtual or processDetailPeakCommit or processDetailPath or processDetailOwnerId
 
+		// pidfdProbe is what the kernel refuses this process of the pidfd calls, the one record that every decision on a pidfd reads: found
+		// at the first need and kept in the main thread's context, so a run's reaper and WSL's launcher each find their own. It is 0 where
+		// nothing is refused and nothing kept: a probe that failed for want of a resource (pidfdProbed) is made again at the next need.
+		function pidfdProbe() returns Count
+			let main = mainContext(__Raw.threadContext())
+			let kept = __Raw.loadAcquire(main, offset: contextPidfdProbeOffset)
+			if kept != 0 then return kept
+			let found = pidfdProbed()
+			if found != 0 then _ = __Raw.compareExchange(main, offset: contextPidfdProbeOffset, expected: 0, desired: found)
+			return found
+		end 'pidfdProbe'
+
+		// The bits of a probe's word: it is made; the kernel gives this process no pidfd_open, its errno above these bits; and it refuses
+		// pidfd_send_signal, which signal 0 to the process's own pidfd finds with nothing sent.
+		let pidfdProbeMade = 1 as Count
+
+		let pidfdOpenRefused = 2 as Count
+
+		let pidfdSendRefused = 4 as Count
+
+		let pidfdOpenErrorShift = 8 as Count
+
+		function pidfdProbed() returns Count
+			let own = __Raw.syscall2(linuxSysPidfdOpen, arg1: osProcessId(), arg2: 0)
+			if failed(own) 'unopened'
+				let error = errnoOf(own)
+				if not pidfdMissing(error) then return 0
+				return pidfdProbeMade or pidfdOpenRefused or shiftedUp(error, bits: pidfdOpenErrorShift)
+			end 'unopened'
+			var found = pidfdProbeMade
+			if failed(pidfdSendSignal(own, number: 0)) then found = found or pidfdSendRefused
+			closeFd(own)
+			return found
+		end 'pidfdProbed'
+
+		// pidfdOpened is pidfd_open of a process, and where the probe found that the kernel gives this process none, its refusal.
+		function pidfdOpened(pid Count) returns Count
+			let probe = pidfdProbe()
+			if (probe and pidfdOpenRefused) != 0 then return __Raw.wrappingSub(0, right: probe shr pidfdOpenErrorShift)
+			return __Raw.syscall2(linuxSysPidfdOpen, arg1: pid, arg2: 0)
+		end 'pidfdOpened'
+
 		// pidfdMissing is whether an error of pidfd_open says that the kernel does not give one to this process, which is no failure of the
 		// open: an old kernel, a seccomp filter and a kernel built without it.
 		function pidfdMissing(error Count) returns bool
@@ -4045,7 +4119,7 @@ end 'endHold'
 			if not check then failure = statStartOf(scratch, pid: pid, startAddress: __Raw.addressOf(before))
 			var host = noPidfd
 			if failure == 0 'opening'
-				let fd = __Raw.syscall2(linuxSysPidfdOpen, arg1: pid, arg2: 0)
+				let fd = pidfdOpened(pid)
 				if not failed(fd) 'opened'
 					host = fd
 				end 'opened' else if noSuchProcess(fd) 'gone'
@@ -4136,31 +4210,36 @@ end 'endHold'
 
 		let noSignalFlags = 0 as Count
 
+		// pidfdSendSignal is the call that signals the process a pidfd names, and gives 0 or -errno.
+		function pidfdSendSignal(pidfd Count, number Count) returns Count
+			if holdStands(testRefusePidfdSignals) then return __Raw.wrappingSub(0, right: linuxEnosys)
+			return __Raw.syscall4(linuxSysPidfdSendSignal, arg1: pidfd, arg2: number, arg3: noSignalInfo, arg4: noSignalFlags)
+		end 'pidfdSendSignal'
+
 		// hostSignals is whether the host has a signal of a number to give: the numbers that the library hands a Linux are the kernel's.
 		function hostSignals(number Count) returns bool
 			return true
 		end 'hostSignals'
 
 		// hostSignal sends a signal to the open process. A pidfd names the process exactly, so that a signal never reaches another that took
-		// its id (pidfd_send_signal answers ESRCH for one that has ended and been waited for); a record with no pidfd (a kernel without
-		// pidfd_open or pidfd_send_signal) signals by id once the start time that the open kept is the one the process has now, which Go's
-		// fallback does too: the reuse of an id needs the kernel's counter to wrap between that read and the signal.
+		// its id (pidfd_send_signal answers ESRCH for one that has ended and been waited for). Where the record has no pidfd, or the probe
+		// found pidfd_send_signal refused (pidfdProbe), it signals by id once the start time that the open kept is the one the process has
+		// now, which Go's fallback does too: the reuse of an id needs the kernel's counter to wrap between that read and the signal. A
+		// signal that fails is never sent again by id.
 		function hostSignal(record Count, number Count) returns Count
 			let host = wordAt(record, offset: openHostOffset)
-			if host != noPidfd then return signalAnswerOf(__Raw.syscall4(linuxSysPidfdSendSignal, arg1: host, arg2: number, arg3: noSignalInfo, arg4: noSignalFlags))
+			if killHeld(number) then return signalAnswerOf(record, result: killRefused())
+			if host != noPidfd and (pidfdProbe() and pidfdSendRefused) == 0 then return signalAnswerOf(record, result: pidfdSendSignal(host, number: number))
 			let pid = wordAt(record, offset: openPidOffset)
 			let scratch = allocUncounted(statScratchBytes)
 			var start = 0 as Count
 			let failure = statStartOf(scratch, pid: pid, startAddress: __Raw.addressOf(start))
 			freeUncounted(scratch)
 			if failure == processOpenNotFound then return processSignalNotFound
-			if failure == processOpenNotPermitted then return processSignalNotPermitted
-			if failure != 0 'unread'
-				setLastError(systemFailure(failureStepProgram, code: codeGeneralFailure))
-				return processSignalFailed
-			end 'unread'
+			if failure == processOpenNotPermitted then return signalRefused(record, answer: processSignalNotPermitted, code: win32CodeOf(errnoPermission))
+			if failure != 0 then return signalRefused(record, answer: processSignalFailed, code: codeGeneralFailure)
 			if start != wordAt(record, offset: openStartOffset) then return processSignalNotFound
-			return signalAnswerOf(signalProcess(pid, signal: number))
+			return signalAnswerOf(record, result: signalProcess(pid, signal: number))
 		end 'hostSignal'
 
 		// hostMemberOpen opens the process of a record's id as a member of an end: hostOpen, whose pidfd and start time are the identity. A
@@ -5026,7 +5105,8 @@ end 'endHold'
 		// that read and the signal, microseconds, in which another process would need the kernel's counter of 99999 ids to wrap to take the id;
 		// it is documented (docs/DIFFERENCES.md, "Where it differs from Maxon"), not closed.
 		function hostSignal(record Count, number Count) returns Count
-			return signalAnswerOf(signalProcess(wordAt(record, offset: openPidOffset), signal: number))
+			if killHeld(number) then return signalAnswerOf(record, result: killRefused())
+			return signalAnswerOf(record, result: signalProcess(wordAt(record, offset: openPidOffset), signal: number))
 		end 'hostSignal'
 
 		// hostChildOf is whether the open process of a record is a child of the open process of another: the unique id it has now is the one
@@ -6582,9 +6662,8 @@ end 'endHold'
 			if process == 0 'unopened'
 				let error = win32Error()
 				if error == errorInvalidParameter then return processSignalNotFound
-				if error == errorAccessDenied then return processSignalNotPermitted
-				setLastError(systemFailure(failureStepProgram, code: error))
-				return processSignalFailed
+				let answer = processSignalNotPermitted if error == errorAccessDenied else processSignalFailed
+				return signalRefused(record, answer: answer, code: error)
 			end 'unopened'
 			var created = 0 as Count
 			let timed = creationTimeOf(process, createdAddress: __Raw.addressOf(created))
@@ -6597,12 +6676,9 @@ end 'endHold'
 				let error = win32Error()
 				if dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: noWait)) == waitObjectSignalled or processExiting(process) 'late'
 					answer = processSignalNotFound
-				end 'late' else if error == errorAccessDenied 'denied'
-					answer = processSignalNotPermitted
-				end 'denied' else 'failed'
-					setLastError(systemFailure(failureStepProgram, code: error))
-					answer = processSignalFailed
-				end 'failed'
+				end 'late' else 'refusal'
+					answer = signalRefused(record, answer: processSignalNotPermitted if error == errorAccessDenied else processSignalFailed, code: error)
+				end 'refusal'
 			end 'refused'
 			closeHandle(process)
 			return answer
@@ -6980,11 +7056,7 @@ end 'endHold'
 				setLastError(systemFailure(failureStepProgram, code: refused))
 				return processEndTreeNotPermitted
 			end 'refused'
-			if survived != 0 'survived'
-				treeSurvivedFailure()
-				return processEndTreeSurvived
-			end 'survived'
-			return 0
+			return 0 if survived == 0 else treeNotEnded(0)
 		end 'hostEndOpenTree'
 
 		// putSidNumber writes the decimal text of a number after a dash at an address and gives where the text ends.

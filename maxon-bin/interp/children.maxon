@@ -365,6 +365,7 @@ typealias StreamAsks = Array with StreamAsk
 // A Spawn is what a row asks of a start: the words of rt.subprocess.spawn that the start reads, whichever row it is made for.
 type Spawn
 	var row as String
+	var program as String
 	var argv as ast.StringList
 	var directory as String
 	var inherits as bool
@@ -377,14 +378,14 @@ type Spawn
 	var flags as Count
 
 	// running is the start of a row that is not a spawn's: the caller's environment, an input and both outputs of one kind.
-	static function running(consumes row String, consumes argv ast.StringList, consumes directory String, input InputKind, consumes inputData String, streams StreamKind) returns Spawn
+	static function running(consumes row String, consumes program String, consumes argv ast.StringList, consumes directory String, input InputKind, consumes inputData String, streams StreamKind) returns Spawn
 		let length = inputData.byteLength()
-		return Spawn{row: row, argv: argv, directory: directory, inherits: true, block: ast.StringList.create(0), input: input, inputData: inputData, inputLength: length, output: StreamAsk.make(streams, data: "", limit: 0, stream: ir.standardOutputStream), errors: StreamAsk.make(streams, data: "", limit: 0, stream: ir.standardErrorStream), flags: 0}
+		return Spawn{row: row, program: program, argv: argv, directory: directory, inherits: true, block: ast.StringList.create(0), input: input, inputData: inputData, inputLength: length, output: StreamAsk.make(streams, data: "", limit: 0, stream: ir.standardOutputStream), errors: StreamAsk.make(streams, data: "", limit: 0, stream: ir.standardErrorStream), flags: 0}
 	end 'running'
 
 	// spawned is the start that the words of an rt.subprocess.spawn call that is not refused make.
-	static function spawned(consumes row String, consumes argv ast.StringList, consumes directory String, inherits bool, consumes block ast.StringList, input InputKind, consumes inputData String, inputLength Count, consumes output StreamAsk, consumes errors StreamAsk, flags Count) returns Spawn
-		return Spawn{row: row, argv: argv, directory: directory, inherits: inherits, block: block, input: input, inputData: inputData, inputLength: inputLength, output: output, errors: errors, flags: flags}
+	static function spawned(consumes row String, consumes program String, consumes argv ast.StringList, consumes directory String, inherits bool, consumes block ast.StringList, input InputKind, consumes inputData String, inputLength Count, consumes output StreamAsk, consumes errors StreamAsk, flags Count) returns Spawn
+		return Spawn{row: row, program: program, argv: argv, directory: directory, inherits: inherits, block: block, input: input, inputData: inputData, inputLength: inputLength, output: output, errors: errors, flags: flags}
 	end 'spawned'
 
 	// asks are the asks of the output stream and of the error stream, in that order.
@@ -504,8 +505,7 @@ function startChild(mutates vm Vm, spawn Spawn) returns Started throws Halt
 	let row = spawn.row.clone()
 	if vm.depth >= childDepthLimit then throw unmodelled(vm, why: HaltReason.depth, row: row, reached: Option.none)
 	if (spawn.flags and spawnFlagsManaged) != 0 then throw unmodelled(vm, why: HaltReason.manages, row: row, reached: Option.none)
-	let program = (try spawn.argv.get(0) otherwise panic("interp: a start without a program")).clone()
-	let resolved = try programNamed(vm, row: row, name: program, directory: spawn.directory)
+	let resolved = try programNamed(vm, row: row, name: spawn.program, directory: spawn.directory)
 	match resolved 'program'
 		foundRelative(_) then return Started.failed(SpawnFailure.make(SpawnStep.foundRelative, refusal: Refusal.noEntry))
 		refused(refusal) then return Started.failed(SpawnFailure.make(SpawnStep.program, refusal: refusal))

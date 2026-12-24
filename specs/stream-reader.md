@@ -548,7 +548,6 @@ function main() returns ExitCode
 	let outcome = try runChildFedAfterLine(exe, argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: 20000, anchor: "ready", feed: builder) otherwise return 3
 	match outcome 'outcome'
 		ran(report) then print(report.stdout)
-		outputBroken(_, reason, _) then print("output broke: {reason}\n")
 		outputHeld(streams, _) then print("output held: {streams.heldReason()}\n")
 	end 'outcome'
 	return 0

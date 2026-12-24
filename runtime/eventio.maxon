@@ -1,11 +1,12 @@
 // Reads and writes through the event queue (eventqueue.maxon): eventTransfer reads or writes a handle's entry, parking the green
 // thread while the handle is not ready, and eventPipe makes a pipe whose two ends the event queue takes. A transfer gives the
 // count it moved, 0 for a read at the end of the data, or what ended its wait (transferExpired, transferClosed,
-// transferCancelled), or transferFailed when the system refused the call; a transfer of an evicted entry starts
-// nothing and gives transferClosed, where transferThrough still makes its call, so that a read takes what the handle holds and only
-// its wait ends with transferClosed. A write may move less than it was given, as the system's does, and its caller writes
-// the rest. A write to a pipe whose reader has closed it fails (transferFailed), since the runtime ignores SIGPIPE. Only a
-// program write through a standard output slot (writeProgramSlot) raises that signal.
+// transferCancelled), or, when the system refused the call, a word that carries the system's error (transferRefused,
+// transferError); a transfer of an evicted entry starts nothing and gives transferClosed, where transferThrough still makes its
+// call, so that a read takes what the handle holds and only its wait ends with transferClosed. A write may move less than it was
+// given, as the system's does, and its caller writes the rest. A write to a pipe whose reader has closed it is refused
+// (readerGone), since the runtime ignores SIGPIPE. Only a program write through a standard output slot (writeProgramSlot) raises
+// that signal.
 //
 // eventChildPipe makes a pipe between this process and a child it starts: this process's end is the one eventPipe makes, and
 // the child's, which becomes its standard input, output or error, waits as a file's does (and on Windows is the end the child
@@ -14,8 +15,23 @@
 // wasm32-wasi has no implementation of transfers through the event queue: its entries are missing there (runtime_entries.tsv), so what follows is compiled for the other
 // systems alone.
 #if os(Windows) or os(Linux) or os(macOS)
-	// The results of a transfer that moved nothing: above any count.
-	let transferFailed = 0xFFFFFFFFFFFFFFFF as Count
+	// The results of a transfer that moved nothing: above any count. A refused one has transferRefusedMark in its high half and the
+	// system's error, an errno or a Win32 error, in its low half.
+	let transferRefusedMark = 0xFFFFFFFE00000000 as Count
+
+	function transferRefusedBy(error Count) returns Count
+		return transferRefusedMark or error
+	end 'transferRefusedBy'
+
+	function transferRefused(result Count) returns bool
+		return (result shr transferErrorBits) == (transferRefusedMark shr transferErrorBits)
+	end 'transferRefused'
+
+	function transferError(result Count) returns Count
+		return result and lowHalfMask
+	end 'transferError'
+
+	let transferErrorBits = 32 as Count
 
 	let transferExpired = 0xFFFFFFFFFFFFFFFE as Count
 
@@ -39,7 +55,7 @@
 	function transferOf(status Count) returns Count
 		if status == eventExpired then return transferExpired
 		if status == eventClosed then return transferClosed
-		if status == eventNotPollable then return transferFailed
+		if status == eventNotPollable then return transferRefusedBy(transferDeviceError)
 		return transferCancelled
 	end 'transferOf'
 
@@ -68,7 +84,7 @@
 			let asked = left if left < most else most
 			let wrote = eventTransfer(entry, mode: eventWrite, buffer: __Raw.wrappingAdd(address, right: done), length: asked, deadline: deadline)
 			if wrote > asked then return wrote
-			if not advanceWrite(done, written: wrote) then return transferFailed
+			if not advanceWrite(done, written: wrote) then return transferRefusedBy(transferDeviceError)
 		end 'write'
 		return 0
 	end 'writeAllThrough'
@@ -84,6 +100,15 @@
 	end 'eventTransfer'
 
 	#if os(Linux) or os(macOS)
+		// The error of a transfer that failed with none of the system's to name.
+		let transferDeviceError = eio
+
+		// readerGone is whether a write was refused because no process reads the pipe: the one error of a copy of a child's input that
+		// Go's os/exec passes over (skipStdinCopyError).
+		function readerGone(error Count) returns bool
+			return error == epipe
+		end 'readerGone'
+
 		// transferThrough reads up to length bytes of a handle into buffer, or writes them from it, for a mode, waiting for the
 		// handle, until a deadline (eventNoDeadline for none), as long as the call would wait (EAGAIN).
 		function transferThrough(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
@@ -94,7 +119,7 @@
 				if not failed(result) then return result
 				let errno = errnoOf(result)
 				if errno == eintr then continue 'attempt'
-				if errno != eagain then return transferFailed
+				if errno != eagain then return transferRefusedBy(errno)
 				let status = eventWait(entry, mode: mode, deadline: deadline)
 				if status != eventReady then return transferOf(status)
 			end 'attempt'
@@ -262,6 +287,25 @@
 
 		let errorHandleEof = 38 as Count
 
+		let errorNoData = 232 as Count
+
+		// ERROR_IO_DEVICE, the error of a transfer that failed with none of the system's to name.
+		let transferDeviceError = 1117 as Count
+
+		// readerGone is whether a write was refused because no process reads the pipe, as Linux's is: Go's skipStdinCopyError passes over
+		// these two on Windows.
+		function readerGone(error Count) returns bool
+			return error == errorBrokenPipe or error == errorNoData
+		end 'readerGone'
+
+		// completionError is the Win32 error of an operation on a handle that completed with a failing NTSTATUS in its OVERLAPPED, as
+		// GetOverlappedResult names it (Go's poll.execIO).
+		function completionError(handle Count, overlapped Count) returns Count
+			var moved = 0 as Count
+			if dword(__Raw.callImport4("GetOverlappedResult", arg1: handle, arg2: overlapped, arg3: __Raw.addressOf(moved), arg4: 0)) != 0 then return transferDeviceError
+			return dword(win32Error())
+		end 'completionError'
+
 		let statusSuccess = 0 as Count
 
 		let statusEndOfFile = 0xC0000011 as Count
@@ -297,7 +341,7 @@
 			if error != errorSuccess 'notDone'
 				if error != errorIoPending 'refused'
 					if mode == eventRead and (error == errorBrokenPipe or error == errorHandleEof) then return 0
-					return transferFailed
+					return transferRefusedBy(error)
 				end 'refused'
 				operationStarted(entry, mode: mode)
 				let status = eventWait(entry, mode: mode, deadline: deadline)
@@ -306,7 +350,7 @@
 			let result = dword(__Raw.loadWord(overlapped, offset: 0))
 			if result == statusSuccess then return __Raw.loadWord(overlapped, offset: wordBytes)
 			if mode == eventRead and (result == statusEndOfFile or result == statusPipeBroken) then return 0
-			return transferFailed
+			return transferRefusedBy(completionError(handle, overlapped: overlapped))
 		end 'transferThrough'
 
 		let errorSuccess = 0 as Count

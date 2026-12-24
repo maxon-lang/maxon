@@ -3,8 +3,8 @@
 // names no open process and for a process that has ended, -2 where the host refuses the user the signal and -4 for a number that
 // the host has no signal for (Windows gives the kill, 9). This program starts two children of itself that wait for the end of
 // their input and opens each by its id, as it would any process: one is given the signal that the host ends a process by at
-// its default (SIGUSR1 where there is one, the kill on Windows), which ends it with the exit code that says so (128 plus the number
-// on Linux and macOS, 1 on Windows), the other the kill; a signal to a process that has ended, to a closed word and to a word that
+// its default (SIGUSR1 where there is one, the kill on Windows), which ends it: its end says the signal on Linux and macOS, and the
+// exit code 1 on Windows, the other the kill; a signal to a process that has ended, to a closed word and to a word that
 // names none answers -1; Windows refuses a signal that is not the kill with -4, and the process it was asked of runs on; and the
 // host's most protected process (the system process on Windows, launchd and init elsewhere) opens, and refuses the signal to the
 // user (-2), where the user is not the one it belongs to (a Linux or macOS user that is root, or that init or launchd belongs to, is
@@ -14,6 +14,7 @@
 // every host, which does init and launchd no harm where it is let (Linux drops it at an init, macOS refuses it to launchd even from
 // root) and which no host lets past its rule of users: SIGCONT is, to any process of the sender's session (POSIX), and macOS 15
 // delivered it to launchd from a GitHub runner, whose processes are in launchd's session.
+// with: library/programs
 // native-only: streams
 //> a signal that the host has none for is refused, and the process runs on: true
 //> a signal is delivered: true
@@ -43,17 +44,17 @@ let signalUnsupported = -4 as FullRangeInt
 // A word that names no open process.
 let noProcess = 2147483644 as FullRangeInt
 
-// The kill's number and the code it gives a parent (a signal that ended a POSIX child is 128 plus its number, the kill of a Windows
-// process 1); then the number that a host ends a process by at its default and the code that it gives for it, a signal that Windows
-// has no number for, and the id of the host's most protected process.
+// The kill's number and the word of the end it gives a parent (rt.subprocess.waitExit: of a POSIX child that a signal ended, 1 shl 32
+// and the number; the kill of a Windows process is an exit with 1); then the number that a host ends a process by at its default and
+// the word it gives for it, a signal that Windows has no number for, and the id of the host's most protected process.
 let killNumber = 9 as Count
 
 #if os(Windows)
-	let killedCode = 1 as FullRangeInt
+	let killedWord = 1 as FullRangeInt
 
 	let endingNumber = 9 as Count
 
-	let endingCode = 1 as FullRangeInt
+	let endingWord = 1 as FullRangeInt
 
 	let otherNumber = 2 as Count
 
@@ -61,11 +62,11 @@ let killNumber = 9 as Count
 #endif
 
 #if os(Linux)
-	let killedCode = 137 as FullRangeInt
+	let killedWord = 4294967305 as FullRangeInt
 
 	let endingNumber = 10 as Count
 
-	let endingCode = 138 as FullRangeInt
+	let endingWord = 4294967306 as FullRangeInt
 
 	let otherNumber = 12 as Count
 
@@ -73,11 +74,11 @@ let killNumber = 9 as Count
 #endif
 
 #if os(macOS)
-	let killedCode = 137 as FullRangeInt
+	let killedWord = 4294967305 as FullRangeInt
 
 	let endingNumber = 30 as Count
 
-	let endingCode = 158 as FullRangeInt
+	let endingWord = 4294967326 as FullRangeInt
 
 	let otherNumber = 31 as Count
 
@@ -109,7 +110,7 @@ function spawnStreaming() returns FullRangeInt
 	var env = Blob.create(1)
 	env.push(terminator)
 	let empty = ""
-	return __Builtins.subprocessSpawnStreaming(argv.managed, 2, empty.cstr(), 0, env.managed, parentEnvironment)
+	return __Builtins.subprocessSpawnStreaming(programOf(argv).cstr(), argv.managed, 2, empty.cstr(), 0, env.managed, parentEnvironment)
 end 'spawnStreaming'
 
 // opened is the word of the open process that a streaming child is, or -1.
@@ -217,14 +218,14 @@ function main() returns ExitCode
 	print("a signal that the host has none for is refused, and the process runs on: {refused and runs}\n")
 	let code = endedWith(first, word: word, number: endingNumber)
 	print("a signal is delivered: {code != -1}\n")
-	print("the process ends by it, with the code of that signal: {code == endingCode}\n")
+	print("the process ends by it, with the code of that signal: {code == endingWord}\n")
 	let after = __Builtins.processSignal(word, killNumber)
 	__Builtins.processClose(word)
 	let closed = __Builtins.processSignal(word, killNumber)
 	let none = __Builtins.processSignal(noProcess, killNumber)
 	print("a signal to a process that has ended, to a closed word and to a word that names none: {after} {closed} {none}\n")
 	let killed = endedWith(second, word: other, number: killNumber)
-	print("the kill ends a process: {killed == killedCode}\n")
+	print("the kill ends a process: {killed == killedWord}\n")
 	print("the most protected process refuses the signal: {protectedRefuses()}\n")
 	__Builtins.processClose(other)
 	__Builtins.subprocessReleaseHandle(first)

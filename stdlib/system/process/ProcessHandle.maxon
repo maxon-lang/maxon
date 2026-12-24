@@ -282,7 +282,8 @@ let SignalUnsupported = -4 as FullRangeInt
 
 // What `__Builtins.processEndTree` answers (the row's own): no process of the tree is left running, the word names no open process or
 // the host cannot tie a tree to the root any more, the host refused the end of the root (nothing was ended), part of the tree still
-// ran after the row's bound (the error is the last failure's).
+// ran after the row's bound, and part of it runs because the system refused a signal of the end (the error of the last two is the
+// last failure's).
 let TreeAnswerEnded = 0 as FullRangeInt
 
 let TreeAnswerNotFound = -1 as FullRangeInt
@@ -290,6 +291,8 @@ let TreeAnswerNotFound = -1 as FullRangeInt
 let TreeAnswerRefused = -2 as FullRangeInt
 
 let TreeAnswerSurvived = -3 as FullRangeInt
+
+let TreeAnswerSignalRefused = -4 as FullRangeInt
 
 // The operating-system error of the last failure that the runtime's subprocess and process rows keep: its low 32 bits.
 let osErrorCodeMask = 0xFFFFFFFF
@@ -303,14 +306,17 @@ export function lastOsErrorCode() returns OsErrorCode
 	return (__Builtins.subprocessLastErrorCode() and osErrorCodeMask) as OsErrorCode
 end 'lastOsErrorCode'
 
-/// What an end of a process tree found. `ended`: the process and everything it left running are gone. `survived`: the process is
-/// gone but part of its tree could not be ended, with the operating-system code of the refusal. `unconfirmed` (only
+/// What an end of a process tree found. `ended`: the process and everything it left running are gone. `survived`: part of the tree
+/// still ran after the end's bound, with an operating-system code. `refused`: part of the tree runs because the system refused the
+/// signal that would end it, with the system's error (a sandbox or a security policy that lets the process be seen and not
+/// signalled). `unconfirmed` (only
 /// `StreamingSubprocess.endTree` gives it, for its own meaning): the kill was refused and no wait saw the child end within five
 /// seconds, so it may still run, or the handle was released, with the reason.
 /// @category System
 public union TreeEnd
 	ended
 	survived(osError OsErrorCode)
+	refused(osError OsErrorCode)
 	unconfirmed(reason String)
 
 	/// One-line description for diagnostics.
@@ -318,6 +324,7 @@ public union TreeEnd
 		return match self 'e'
 			ended gives "the process tree ended"
 			survived(osError) gives "the process tree could not be fully ended: os error {osError}"
+			refused(osError) gives "the system refused the signal that would end the process tree: os error {osError}"
 			unconfirmed(reason) gives "no kill of the process tree was confirmed: {reason}"
 		end 'e'
 	end 'displayReason'
@@ -466,7 +473,8 @@ export type OpenProcess
 		if answer == TreeAnswerNotFound then throw ProcessError.notFound
 		if answer == TreeAnswerRefused then throw ProcessError.notPermitted
 		if answer == TreeAnswerSurvived then return TreeEnd.survived(lastOsErrorCode())
-		panic("ProcessHandle.killTree: the runtime answered {answer}, which is none of {TreeAnswerEnded}, {TreeAnswerNotFound}, {TreeAnswerRefused} and {TreeAnswerSurvived}")
+		if answer == TreeAnswerSignalRefused then return TreeEnd.refused(lastOsErrorCode())
+		panic("ProcessHandle.killTree: the runtime answered {answer}, which is none of {TreeAnswerEnded}, {TreeAnswerNotFound}, {TreeAnswerRefused}, {TreeAnswerSurvived} and {TreeAnswerSignalRefused}")
 	end 'killTree'
 
 	export function identity() returns ProcessIdentity
@@ -631,7 +639,8 @@ public type ProcessHandle is noncopyable
 	/// `StreamingSubprocess.endTree()` end all of it, as that function states for each host, and so does the end of the program
 	/// that started the run, however it ends. A program's own `runDetached()` belongs to none of its runs and outlives the program.
 	///
-	/// `survived` with the host's error where part of the tree still ran five seconds after. Throws `notPermitted` where the host
+	/// `survived` with the host's error where part of the tree still ran five seconds after, and `refused` where what still runs is
+	/// there because the system refused to signal it. Throws `notPermitted` where the host
 	/// refused the end of the root (nothing was ended), as `kill` and `signal` do, and `notFound` for a handle whose process cannot
 	/// be tied to its tree any more: a root that has ended (Linux and macOS) or whose id another process has taken. It never
 	/// answers `unconfirmed`, which is `StreamingSubprocess.endTree`'s. It ends or signals any process the user may open, a

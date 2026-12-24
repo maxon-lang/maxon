@@ -1225,7 +1225,7 @@
   -4, which a signal that `Signal.number()` calls `unsupported` never reaches the row for (Windows gives the kill alone). The
   signal is a request that `waitExit` confirms. **`killTree()` answers a `TreeEnd`** (the union that `StreamingSubprocess.endTree`
   gives, now declared beside `OsErrorCode` in the process module that both modules can name): `ended` for the row's 0,
-  and `survived(osError)` for -3, and throws `notPermitted` for -2 (the host refused the end of the root, nothing ended, as `kill`
+  `survived(osError)` for -3 and `refused(osError)` for -4 (the system refused a signal of the end), and throws `notPermitted` for -2 (the host refused the end of the root, nothing ended, as `kill`
   and `signal` throw it) and `notFound` for -1 (a handle that no longer names a tree); `unconfirmed(reason)` is
   `StreamingSubprocess.endTree`'s alone (its kill refused and no wait saw the child end, or the child released), never `killTree`'s. **Linux and macOS: success means that every process FOUND was
   ended, not that no descendant remains.** On Linux the shape that escapes: root, then a middle process that has exited, then a
@@ -1501,8 +1501,10 @@
   of process 1, before the system is asked, since `kill` takes such a word for the caller's own group or for every process. Linux
   sends it with `pidfd_send_signal` on the pidfd of the open (`linuxSysPidfdSendSignal`,
   kernel 5.1, an `abi.tsv` const and no import), which names the process exactly, so that no process that took its id is signalled; a
-  Linux with no pidfd signals by id once `/proc/<pid>/stat` gives the start time the open kept, a window of microseconds (the reuse of an
-  id needs the kernel's counter to wrap in it), as Go's fallback does. **macOS has no pidfd and signals by id**: the call asks whether the
+  Linux with no pidfd, or whose system refuses `pidfd_send_signal` (a seccomp filter; one probe of signal 0 to the process's own pidfd,
+  made at the first need, says so), signals by id once `/proc/<pid>/stat` gives the start time the open kept, a window of microseconds
+  (the reuse of an id needs the kernel's counter to wrap in it), as Go's fallback does. A signal that fails is never sent again by
+  id: a refusal of one signal is the answer. **macOS has no pidfd and signals by id**: the call asks whether the
   process has ended (its unique id, which no other process of the boot has, is the one the open kept, and it is no zombie) and then
   `kill`s, so that the window left is the microseconds between the two, in which another process would have to take the id by the
   counter of 99999 ids wrapping: documented and not closed. Windows opens the process again at each signal (`OpenProcess` with the
@@ -1714,8 +1716,8 @@
   exit, parked on the child's exit, and only then end its tree; the run stays one that the deadline ended. The streams of
   the run read until the deadline and the grace (`streamDeadline`), so the dump the child writes is collected. 0 is no grace, and a
   word that names no live child is skipped. The interpreter keeps the grace, and ends the run at the collect of a child it cuts under one.
-- **`__Builtins.subprocessLauncherRoute(handle, argv, argc)` gives a child a launcher route**, an addition beyond maxon: the `argc`
-  NUL-ended tokens of the `argv` blob, a program and its arguments, for a child whose own process is only the transport to where its
+- **`__Builtins.subprocessLauncherRoute(handle, program, argv, argc)` gives a child a launcher route**, an addition beyond maxon: the
+  file `program` to execute and the `argc` NUL-ended tokens of the `argv` blob, its words, for a child whose own process is only the transport to where its
   program runs (`wsl.exe`). The dump that a deadline or `subprocessEndTree` asks for (`askedForDump`) and the end of the child's tree
   (`routeEnded`) first run the route as a run of its own with the verb `dump` or `end` as one more argument, which reaches the program
   and its tree where the child's id and job reach nothing of them. The `dump` run is bounded by the dump grace, which starts once it has
@@ -2510,7 +2512,10 @@
   destructors.
 - **The subprocess rows are maxon's `__Builtins.subprocess*`.** The rows
   (`runtime/spawn.maxon`, "Primitives": `__Builtins`) serve a spawn whose environment is this process's or a block of
-  `NAME=VALUE` entries (`envInherit` 0, all of the child's environment, a block that is not one refused as Win32's 87), whose standard
+  `NAME=VALUE` entries (`envInherit` 0, all of the child's environment, a block that is not one refused as Win32's 87), whose file
+  to execute is an operand of its own beside the blob of the child's words, whose first is its `argv[0]`: the library passes the file
+  its search found and the name as written, as Go's `Cmd.Path` and `Args[0]`, where maxon passes one command (a Windows batch file's
+  command line begins with the file, since `cmd.exe` looks its first word up again, the working directory first; Go's does not), whose standard
   input is none (the null device), inherited, bytes or a file, whose output and error are discarded, inherited, collected (a limit
   caps what is kept, never what is read) or a file (made or emptied), and whose flags are the hidden window (Windows only) and the new
   process group, and on Windows the traced child: the child is created with `DEBUG_ONLY_THIS_PROCESS`, so that the thread that
@@ -2671,7 +2676,7 @@
   where `CreateProcessW` looks and walks `PATH` as `execvp` does, and no start runs a file found only through the working
   directory (`SubprocessError.foundRelativeToWorkingDirectory`). `subprocessSpawnStreaming` starts a child whose input is a pipe that
   `subprocessWriteStdinAll` and `subprocessWriteStdinBytes` write (parking while it is full: 0, 1 for a child that no longer reads it,
-  2 while a payload is queued, 3 for an input that is closed, by `subprocessCloseStdin` or at the child's exit) and whose output and error are pipes that `subprocessReadAvailable`
+  2 while a payload is queued, 3 for an input that is closed, by `subprocessCloseStdin` or at the child's exit, 4 for a cancel of the writer's coroutine, 0x100000000 plus the system's error for a write that it refused) and whose output and error are pipes that `subprocessReadAvailable`
   reads when the caller chooses: at most the count asked of what was read and not given yet, parking only while there is none
   and the run has not ended (the child's exit alone ends no read, as Go's copying goroutines wait for the pipe's end), empty at the end of the stream, for a count of 0 or less and for a handle that names nothing (`subprocessReadHeld`, an
   addition beyond maxon, gives all that was read and all the pipe holds at the call, and waits for none), which `subprocessStdoutState`
@@ -2686,7 +2691,11 @@
   never waits (EAGAIN is blocked on Linux and macOS; Windows keeps one overlapped write in flight) and gives how many bytes are not
   written, closing the input once all are, and `subprocessAwaitStdinWritable` waits for the input entry's write readiness where a
   push was blocked; nothing is written before a push, and no green thread holds the payload. A child is the same record for both spawns, so
-  `subprocessEndTree`, `subprocessGetPid` and `subprocessReleaseHandle` serve either. The interpreter halts at each streaming row and runs the others over nested runs of the machine's own program.
+  `subprocessEndTree`, `subprocessGetPid` and `subprocessReleaseHandle` serve either. A pipe that the system refuses is told, as
+  Go's `Cmd.Wait` reports the error of a copy: `subprocessPipeError` (an addition beyond maxon) gives the error that refused a
+  streaming child's pipe, and a collected run whose child exited 0 while a write of its input or a read of an output was refused
+  answers a status kind past maxon's with that error as its code; a reader that has gone (`EPIPE`, `ERROR_BROKEN_PIPE`,
+  `ERROR_NO_DATA`) is no failure. The interpreter halts at each streaming row and runs the others over nested runs of the machine's own program.
   maxon's `Subprocess.maxon` is converted over them (`stdlib/system/subprocess`, next bullet).
   `subprocessResultUsage` (a collected run's result) and `subprocessChildUsage` (a streaming child) are this compiler's, an addition
   beyond maxon: what the reap of the child measured of it, one figure by number (0 which of the others the system gave, 1 the peak

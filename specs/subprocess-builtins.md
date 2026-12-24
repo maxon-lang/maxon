@@ -18,20 +18,24 @@ that drive the public surface compile as an ordinary program.
 
 | Family | Intrinsics |
 |---|---|
-| the ATTACHED run | `subprocessSpawn` / `subprocessDetach` (fifteen arguments), `subprocessGetPid`, `subprocessQueueStdin`, `subprocessWaitCollect`, `subprocessResultStatusKind` / `StatusCode` / `Stdout` / `Stderr` / `DurationMs` / `Release`, `subprocessReleaseHandle` |
+| the ATTACHED run | `subprocessSpawn` / `subprocessDetach` (sixteen arguments), `subprocessGetPid`, `subprocessQueueStdin`, `subprocessWaitCollect`, `subprocessResultStatusKind` / `StatusCode` / `Stdout` / `Stderr` / `DurationMs` / `Release`, `subprocessReleaseHandle` |
 | the STREAMING child | `subprocessSpawnStreaming`, `subprocessWriteStdinAll` / `subprocessWriteStdinBytes`, `subprocessReadAvailable`, `subprocessReadHeld` (what the pipe holds, with no wait), `subprocessStdoutState` / `subprocessStderrState`, `subprocessCloseStdin`, `subprocessWaitExit`, and `subprocessPollExit`, which asks rather than commits |
 | the helpers | `subprocessResolveOnPath`, `subprocessLastErrorMessage`, and `managedIsNull` (a `__ManagedMemory` predicate whose only corpus caller is the executable lookup) |
 
 `subprocessKill` and `subprocessSendSignal` are deliberately NOT surfaced, because no corpus file calls
 either.
 
-### The fifteen-argument spawn contract
+### The sixteen-argument spawn contract
 
-`subprocessSpawn(argv_mm, argc, cwd_cstr, env_mm, envInherit, stdinKind, stdinData_cstr,
+`subprocessSpawn(program_cstr, argv_mm, argc, cwd_cstr, env_mm, envInherit, stdinKind, stdinData_cstr,
 stdoutKind, stdoutData_cstr, stdoutLimit, stderrKind, stderrData_cstr, stderrLimit, flags, stdinLength)`.
 
+- **program** is the `cstring` of what is executed: a path, or a name that the runtime finds as the lookup of a child
+  does. `stdlib/system/subprocess/Subprocess.maxon` gives the path it found.
+
 - **argv** is a NUL-SEPARATED BLOB of `argc` tokens — the shape `stdlib/system/subprocess/Subprocess.maxon`'s
-  `buildArgvBlob` packs — joined into a Windows command line by the runtime. A token is quoted iff
+  `buildArgvBlob` packs, the first the child's `argv[0]`, the name the program was asked for by — joined into a Windows command
+  line by the runtime. A token is quoted iff
   it is empty or holds a space, a tab or a `"`; inside a quoted token a `"` is written `\"`.
 - **cwd** is a `cstring`; the EMPTY one means "inherit", which is
   `stdlib/system/subprocess/Subprocess.maxon`'s own sentinel.
@@ -49,7 +53,7 @@ stdoutKind, stdoutData_cstr, stdoutLimit, stderrKind, stderrData_cstr, stderrLim
   (a pipe the runtime drains), `3` file. A `collect` limit of 0 means uncapped.
 - **flags** is `SpawnFlag`'s bitfield: bit 0 hide window, bit 1 new process group, bit 2 detach.
 
-`subprocessDetach` takes the identical fifteen and differs only in the detach bit its caller has
+`subprocessDetach` takes the identical sixteen and differs only in the detach bit its caller has
 already set; the runtime answers the child opened, the word of a `ProcessHandle` that the caller closes, instead
 of a table handle, and releases the slot.
 
@@ -134,7 +138,7 @@ be. The pairs deliberately do not agree on their numbers — `/bin/echo` ends a 
 where `cmd /c echo` writes CRLF, so a six is the same answer as the sibling's seven.
 
 ⚠ **AND THE TWO LANES DIVIDE ON ONE PROPERTY OF THIS SURFACE, NOT MERELY ON SPELLING.** The
-fifteen-argument spawn takes an argv BLOB, and this lane's primitive takes an argv VECTOR — so the
+sixteen-argument spawn takes an argv BLOB, and this lane's primitive takes an argv VECTOR — so the
 Win32 quoting rule at the top of this section has NOTHING to do on arm64-macOS, where nothing is
 ever re-split and therefore nothing needs escaping. `argv-quoting` asserts that a token holding a
 space becomes ONE quoted argument; `posix-argv-reaches-the-child-verbatim` asserts the same subject
@@ -158,14 +162,15 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "cmd"
 	var argv = ""
-	appendToken(argv, token: "cmd")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "echo")
 	appendToken(argv, token: "hello")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let err = String.init(__Builtins.subprocessResultStderr(r))
@@ -202,12 +207,13 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "/bin/echo"
 	var argv = ""
-	appendToken(argv, token: "/bin/echo")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "hello")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 2, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let err = String.init(__Builtins.subprocessResultStderr(r))
@@ -259,9 +265,10 @@ end 'appendToken'
 
 // One attached run, collected: whether the child exited 0 having written a line.
 function collectOne() returns bool
+	let program = "/usr/bin/git"
 	var argv = ""
 	#if os(Macos)
-		appendToken(argv, token: "/usr/bin/git")
+		appendToken(argv, token: program)
 		appendToken(argv, token: "--version")
 	#else
 		appendToken(argv, token: "/bin/echo")
@@ -269,7 +276,7 @@ function collectOne() returns bool
 	#endif
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 2, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let exitedZero = __Builtins.subprocessResultStatusKind(r) == 0 and __Builtins.subprocessResultStatusCode(r) == 0
@@ -316,8 +323,9 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "/bin/sh"
 	var argv = ""
-	appendToken(argv, token: "/bin/sh")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "-c")
 	appendToken(argv, token: "printf '[%s]' \"$@\"")
 	appendToken(argv, token: "sh")
@@ -326,7 +334,7 @@ function main() returns ExitCode
 	appendToken(argv, token: "a*b")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 7, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 7, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let expected = "[$HOME][a b][a*b]"
@@ -420,14 +428,15 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "cmd"
 	var argv = ""
-	appendToken(argv, token: "cmd")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "echo hi")
 	let empty = ""
 	let env = ""
 	let missing = "Z:/no/such/dir/nope.txt"
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 3, missing.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 3, missing.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	let reason = String.init(__Builtins.subprocessLastErrorMessage())
 	let expected = "os error 3"
 	print("spawn={h} reason={reason == expected}\n")
@@ -455,14 +464,15 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "cmd"
 	var argv = ""
-	appendToken(argv, token: "cmd")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "more & echo oops 1>&2")
 	let empty = ""
 	let payload = "fed-in\r\n"
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 2, payload.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, payload.byteLength())
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 2, payload.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, payload.byteLength())
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let err = String.init(__Builtins.subprocessResultStderr(r))
@@ -496,12 +506,13 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "/bin/cat"
 	var argv = ""
-	appendToken(argv, token: "/bin/cat")
+	appendToken(argv, token: program)
 	let empty = ""
 	let payload = "fed-in\n"
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 1, empty.cstr(), env.addressableBytes(), 1, 2, payload.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, payload.byteLength())
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 1, empty.cstr(), env.addressableBytes(), 1, 2, payload.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, payload.byteLength())
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let echoed = out == payload
@@ -552,13 +563,14 @@ function main() returns ExitCode
 		return 0
 	end 'childMode'
 	let exe = try Process.executablePath() otherwise return 2
+	let program = exe.path
 	var argv = ""
-	appendToken(argv, token: exe.path)
+	appendToken(argv, token: program)
 	appendToken(argv, token: "child")
 	let empty = ""
 	let payload = "a\0b"
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 2, empty.cstr(), env.addressableBytes(), 1, 2, payload.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, payload.byteLength())
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), env.addressableBytes(), 1, 2, payload.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, payload.byteLength())
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	print("kind={__Builtins.subprocessResultStatusKind(r)} code={__Builtins.subprocessResultStatusCode(r)} out={out}")
@@ -589,13 +601,14 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "/bin/sh"
 	var argv = ""
-	appendToken(argv, token: "/bin/sh")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "-c")
 	appendToken(argv, token: "printf sout; printf err 1>&2")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let err = String.init(__Builtins.subprocessResultStderr(r))
@@ -629,13 +642,14 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "/bin/sh"
 	var argv = ""
-	appendToken(argv, token: "/bin/sh")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "-c")
 	appendToken(argv, token: "exit 7")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let kind = __Builtins.subprocessResultStatusKind(r)
 	let code = __Builtins.subprocessResultStatusCode(r)
@@ -667,13 +681,14 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "cmd"
 	var argv = ""
-	appendToken(argv, token: "cmd")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "ping -n 20 127.0.0.1 > nul")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 300)
 	let kind = __Builtins.subprocessResultStatusKind(r)
 	print("kind={kind}")
@@ -706,12 +721,13 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "/bin/sleep"
 	var argv = ""
-	appendToken(argv, token: "/bin/sleep")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "5")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 2, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 300)
 	let kind = __Builtins.subprocessResultStatusKind(r)
 	let durationMs = __Builtins.subprocessResultDurationMs(r)
@@ -754,15 +770,16 @@ function main() returns ExitCode
 	if File.exists(marker) 'stale'
 		try File.delete(marker) otherwise panic("a marker left by an earlier run must not decide this case")
 	end 'stale'
+	let program = "cmd"
 	var argv = ""
-	appendToken(argv, token: "cmd")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "cmd")
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "ping -n 4 127.0.0.1 > nul & echo x > {markerName}")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 5, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 5, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 300)
 	let kind = __Builtins.subprocessResultStatusKind(r)
 	__Builtins.subprocessResultRelease(r)
@@ -800,13 +817,14 @@ function main() returns ExitCode
 	if File.exists(marker) 'stale'
 		try File.delete(marker) otherwise panic("a marker left by an earlier run must not decide this case")
 	end 'stale'
+	let program = "/bin/sh"
 	var argv = ""
-	appendToken(argv, token: "/bin/sh")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "-c")
 	appendToken(argv, token: "/bin/sh -c 'sleep 3; echo x > {markerName}'")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 300)
 	let kind = __Builtins.subprocessResultStatusKind(r)
 	__Builtins.subprocessResultRelease(r)
@@ -857,13 +875,14 @@ function awaitExit(h FullRangeInt)
 end 'awaitExit'
 
 function main() returns ExitCode
+	let program = "cmd"
 	var argv = ""
-	appendToken(argv, token: "cmd")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "start /b ping -n 5 127.0.0.1 & exit 3")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	awaitExit(h)
 	let r = __Builtins.subprocessWaitCollect(h, 300)
 	let kind = __Builtins.subprocessResultStatusKind(r)
@@ -949,14 +968,15 @@ end 'awaitExit'
 function main() returns ExitCode
 	if (try CommandLine.args().get(1) otherwise "") == identifyMode then return identify(try CommandLine.args().get(2) otherwise "")
 	let me = try Process.executablePath() otherwise return 2
+	let program = "/bin/sh"
 	var argv = ""
-	appendToken(argv, token: "/bin/sh")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "-c")
 	appendToken(argv, token: "sleep 30 & \"$0\" {identifyMode} $!; exit 3")
 	appendToken(argv, token: me.path)
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	awaitExit(h)
 	let r = __Builtins.subprocessWaitCollect(h, 300)
 	let kind = __Builtins.subprocessResultStatusKind(r)
@@ -1050,14 +1070,15 @@ end 'memberEndsWithinGrace'
 function main() returns ExitCode
 	if (try CommandLine.args().get(1) otherwise "") == identifyMode then return identify(try CommandLine.args().get(2) otherwise "")
 	let me = try Process.executablePath() otherwise return 2
+	let program = "/bin/sh"
 	var argv = ""
-	appendToken(argv, token: "/bin/sh")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "-c")
 	appendToken(argv, token: "sleep 30 & \"$0\" {identifyMode} $!; exit 3")
 	appendToken(argv, token: me.path)
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	awaitZombie(try __Builtins.subprocessGetPid(h) as Pid otherwise panic("the spawned child has a process id"))
 	let r = __Builtins.subprocessWaitCollect(h, 300)
 	let kind = __Builtins.subprocessResultStatusKind(r)
@@ -1148,17 +1169,19 @@ end 'collector'
 function main() returns ExitCode
 	var argv = ""
 	#if os(Windows)
-		appendToken(argv, token: "cmd")
+		let program = "cmd"
+		appendToken(argv, token: program)
 		appendToken(argv, token: "/c")
 		appendToken(argv, token: "set /p released=")
 		let argc = 3
 	#else
-		appendToken(argv, token: "/bin/cat")
+		let program = "/bin/cat"
+		appendToken(argv, token: program)
 		let argc = 1
 	#endif
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), argc, empty.cstr(), env.addressableBytes(), 1, holdStdin, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), argc, empty.cstr(), env.addressableBytes(), 1, holdStdin, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
 	let board = spawn ParkBoard.create()
 	let collecting = async collector(h, board: board.handle.clone())
 	while not parkedInCollect(board.handle.clone()) 'untilParkedInCollect'
@@ -1245,17 +1268,19 @@ end 'collector'
 function main() returns ExitCode
 	var argv = ""
 	#if os(Windows)
-		appendToken(argv, token: "cmd")
+		let program = "cmd"
+		appendToken(argv, token: program)
 		appendToken(argv, token: "/c")
 		appendToken(argv, token: "set /p released=")
 		let argc = 3
 	#else
-		appendToken(argv, token: "/bin/cat")
+		let program = "/bin/cat"
+		appendToken(argv, token: program)
 		let argc = 1
 	#endif
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), argc, empty.cstr(), env.addressableBytes(), 1, holdStdin, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), argc, empty.cstr(), env.addressableBytes(), 1, holdStdin, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
 	let board = spawn ParkBoard.create()
 	let first = async collector(h, board: board.handle.clone())
 	while not parkedInCollect(board.handle.clone()) 'untilParkedInCollect'
@@ -1303,13 +1328,14 @@ function endedWithin(child ProcessHandle) returns bool
 end 'endedWithin'
 
 function main() returns ExitCode
+	let program = "cmd"
 	var argv = ""
-	appendToken(argv, token: "cmd")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "exit")
 	let empty = ""
 	let env = ""
-	let word = __Builtins.subprocessDetach(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
+	let word = __Builtins.subprocessDetach(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
 	print("positive={word > 0}")
 	if word > 0 'started'
 		let child = ProcessHandle.adopted(word)
@@ -1355,11 +1381,12 @@ function endedWithin(child ProcessHandle) returns bool
 end 'endedWithin'
 
 function main() returns ExitCode
+	let program = "/usr/bin/true"
 	var argv = ""
-	appendToken(argv, token: "/usr/bin/true")
+	appendToken(argv, token: program)
 	let empty = ""
 	let env = ""
-	let word = __Builtins.subprocessDetach(argv.addressableBytes(), 1, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
+	let word = __Builtins.subprocessDetach(program.cstr(), argv.addressableBytes(), 1, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
 	print("positive={word > 0}")
 	if word > 0 'started'
 		let child = ProcessHandle.adopted(word)
@@ -1405,8 +1432,9 @@ function endedWithin(child ProcessHandle) returns bool
 end 'endedWithin'
 
 function main() returns ExitCode
+	let program = "cmd"
 	var argv = ""
-	appendToken(argv, token: "cmd")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "exit")
 	let empty = ""
@@ -1415,7 +1443,7 @@ function main() returns ExitCode
 	var firstFailure = -1 as FullRangeInt
 	var lingering = 0 as Count
 	for i in 0 upto 65 'detachLoop'
-		let word = __Builtins.subprocessDetach(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
+		let word = __Builtins.subprocessDetach(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
 		if word > 0 'counted'
 			spawned = spawned + 1
 			let child = ProcessHandle.adopted(word)
@@ -1466,15 +1494,16 @@ function endedWithin(child ProcessHandle) returns bool
 end 'endedWithin'
 
 function main() returns ExitCode
+	let program = "/usr/bin/true"
 	var argv = ""
-	appendToken(argv, token: "/usr/bin/true")
+	appendToken(argv, token: program)
 	let empty = ""
 	let env = ""
 	var spawned = 0 as Count
 	var firstFailure = -1 as FullRangeInt
 	var lingering = 0 as Count
 	for i in 0 upto 65 'detachLoop'
-		let word = __Builtins.subprocessDetach(argv.addressableBytes(), 1, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
+		let word = __Builtins.subprocessDetach(program.cstr(), argv.addressableBytes(), 1, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
 		if word > 0 'counted'
 			spawned = spawned + 1
 			let child = ProcessHandle.adopted(word)
@@ -1543,30 +1572,33 @@ end 'endedWithin'
 function main() returns ExitCode
 	let empty = ""
 	let env = ""
+	let cleanupProgram = "/bin/sh"
 	var cleanup = ""
-	appendToken(cleanup, token: "/bin/sh")
+	appendToken(cleanup, token: cleanupProgram)
 	appendToken(cleanup, token: "-c")
 	appendToken(cleanup, token: "rm -f posix-detach-session-probe.txt")
-	let cleanupHandle = __Builtins.subprocessSpawn(cleanup.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let cleanupHandle = __Builtins.subprocessSpawn(cleanupProgram.cstr(), cleanup.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
 	let cleanupResult = __Builtins.subprocessWaitCollect(cleanupHandle, 0)
 	__Builtins.subprocessResultRelease(cleanupResult)
 	__Builtins.subprocessReleaseHandle(cleanupHandle)
+	let probeProgram = "/bin/sh"
 	var probe = ""
-	appendToken(probe, token: "/bin/sh")
+	appendToken(probe, token: probeProgram)
 	appendToken(probe, token: "-c")
 	appendToken(probe, token: "mine=$(python3 -c 'import os;print(os.getsid(0))'); theirs=$(python3 -c 'import os,sys;print(os.getsid(int(sys.argv[1])))' $PPID); if [ x$mine != x ] && [ x$mine != x$theirs ]; then echo differs; else echo same; fi > posix-detach-session-probe.txt")
-	let word = __Builtins.subprocessDetach(probe.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
+	let word = __Builtins.subprocessDetach(probeProgram.cstr(), probe.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
 	var lingers = false
 	if word > 0 'started'
 		let child = ProcessHandle.adopted(word)
 		lingers = not endedWithin(child)
 		child.close()
 	end 'started'
+	let readerProgram = "/bin/sh"
 	var reader = ""
-	appendToken(reader, token: "/bin/sh")
+	appendToken(reader, token: readerProgram)
 	appendToken(reader, token: "-c")
 	appendToken(reader, token: "i=0; while [ $i -lt 100 ]; do if [ -s posix-detach-session-probe.txt ]; then cat posix-detach-session-probe.txt; rm -f posix-detach-session-probe.txt; exit 0; fi; sleep 0.1; i=$((i+1)); done; echo timeout")
-	let readerHandle = __Builtins.subprocessSpawn(reader.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let readerHandle = __Builtins.subprocessSpawn(readerProgram.cstr(), reader.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
 	let readerResult = __Builtins.subprocessWaitCollect(readerHandle, 0)
 	let verdict = String.init(__Builtins.subprocessResultStdout(readerResult))
 	let newSession = verdict.startsWith("differs")
@@ -1605,13 +1637,14 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function runEcho(word String, outKind OutputKindWord) returns Integer
+	let program = "cmd"
 	var argv = ""
-	appendToken(argv, token: "cmd")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: word)
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), outKind, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), outKind, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let collected = String.init(__Builtins.subprocessResultStdout(r)).byteLength()
 	__Builtins.subprocessResultRelease(r)
@@ -1659,13 +1692,14 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function runEcho(word String, outKind OutputKindWord) returns Integer
+	let program = "/bin/echo"
 	var argv = ""
-	appendToken(argv, token: "/bin/echo")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "-n")
 	appendToken(argv, token: word)
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), outKind, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), outKind, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let collected = String.init(__Builtins.subprocessResultStdout(r)).byteLength()
 	__Builtins.subprocessResultRelease(r)
@@ -1707,14 +1741,15 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "cmd"
 	var argv = ""
-	appendToken(argv, token: "cmd")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "echo")
 	appendToken(argv, token: "a b")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let quoted = "\"a b\""
@@ -1746,13 +1781,14 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "cmd"
 	var argv = ""
-	appendToken(argv, token: "cmd")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "for /L %i in (1,1,200) do @echo 0123456789012345678901234567890123456789")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	print("kind={__Builtins.subprocessResultStatusKind(r)} code={__Builtins.subprocessResultStatusCode(r)} outLen={out.byteLength()}")
@@ -1790,13 +1826,14 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "/bin/sh"
 	var argv = ""
-	appendToken(argv, token: "/bin/sh")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "-c")
 	appendToken(argv, token: "i=0; while [ $i -lt 1200 ]; do echo 0123456789012345678901234567890123456789012345678; echo 0123456789012345678901234567890123456789012345678 1>&2; i=$((i+1)); done")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let err = String.init(__Builtins.subprocessResultStderr(r))
@@ -1825,13 +1862,14 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "cmd"
 	var argv = ""
-	appendToken(argv, token: "cmd")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "for /L %i in (1,1,200) do @echo 0123456789012345678901234567890123456789")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 64, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 64, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	print("kind={__Builtins.subprocessResultStatusKind(r)} code={__Builtins.subprocessResultStatusCode(r)} capped={out.byteLength() <= 64}")
@@ -1865,13 +1903,14 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "cmd"
 	var argv = ""
-	appendToken(argv, token: "cmd")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "more")
 	let empty = ""
 	let envBlock = "\0"
-	let h = __Builtins.subprocessSpawnStreaming(argv.addressableBytes(), 3, empty.cstr(), 0, envBlock.addressableBytes(), 1)
+	let h = __Builtins.subprocessSpawnStreaming(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), 0, envBlock.addressableBytes(), 1)
 	let payload = "ping\n"
 	let wrote = __Builtins.subprocessWriteStdinAll(h, payload.cstr())
 	__Builtins.subprocessCloseStdin(h)
@@ -1915,13 +1954,14 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "cmd"
 	var argv = ""
-	appendToken(argv, token: "cmd")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "more")
 	let empty = ""
 	let envBlock = "\0"
-	let h = __Builtins.subprocessSpawnStreaming(argv.addressableBytes(), 3, empty.cstr(), 0, envBlock.addressableBytes(), 1)
+	let h = __Builtins.subprocessSpawnStreaming(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), 0, envBlock.addressableBytes(), 1)
 	let payload = "abcdefghij\n"
 	let wrote = __Builtins.subprocessWriteStdinAll(h, payload.cstr())
 	__Builtins.subprocessCloseStdin(h)
@@ -1966,12 +2006,13 @@ function main() returns ExitCode
 		return 0
 	end 'childMode'
 	let exe = try Process.executablePath() otherwise return 2
+	let program = "{exe.path}"
 	var argv = ""
-	appendToken(argv, token: "{exe.path}")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "emit")
 	let empty = ""
 	let envBlock = "\0"
-	let h = __Builtins.subprocessSpawnStreaming(argv.addressableBytes(), 2, empty.cstr(), 0, envBlock.addressableBytes(), 1)
+	let h = __Builtins.subprocessSpawnStreaming(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), 0, envBlock.addressableBytes(), 1)
 	__Builtins.subprocessCloseStdin(h)
 	let first = String.init(__Builtins.subprocessReadAvailable(h, StdioStream.stdout.rawValue, 100))
 	let second = String.init(__Builtins.subprocessReadAvailable(h, StdioStream.stdout.rawValue, 100))
@@ -2005,13 +2046,14 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "cmd"
 	var argv = ""
-	appendToken(argv, token: "cmd")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "more")
 	let empty = ""
 	let envBlock = "\0"
-	let h = __Builtins.subprocessSpawnStreaming(argv.addressableBytes(), 3, empty.cstr(), 0, envBlock.addressableBytes(), 1)
+	let h = __Builtins.subprocessSpawnStreaming(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), 0, envBlock.addressableBytes(), 1)
 	let negative = String.init(__Builtins.subprocessReadAvailable(h, StdioStream.stdout.rawValue, -1))
 	let zero = String.init(__Builtins.subprocessReadAvailable(h, StdioStream.stdout.rawValue, 0))
 	let state = __Builtins.subprocessStdoutState(h)
@@ -2049,12 +2091,13 @@ function main() returns ExitCode
 		return 0
 	end 'childMode'
 	let exe = try Process.executablePath() otherwise return 2
+	let program = "{exe.path}"
 	var argv = ""
-	appendToken(argv, token: "{exe.path}")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "emit")
 	let empty = ""
 	let envBlock = "\0"
-	let h = __Builtins.subprocessSpawnStreaming(argv.addressableBytes(), 2, empty.cstr(), 0, envBlock.addressableBytes(), 1)
+	let h = __Builtins.subprocessSpawnStreaming(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), 0, envBlock.addressableBytes(), 1)
 	__Builtins.subprocessCloseStdin(h)
 	let code = __Builtins.subprocessWaitExit(h, 0)
 	let past = String.init(__Builtins.subprocessReadAvailable(h, 2, 100))
@@ -2089,12 +2132,13 @@ function main() returns ExitCode
 		return 0
 	end 'childMode'
 	let exe = try Process.executablePath() otherwise return 2
+	let program = "{exe.path}"
 	var argv = ""
-	appendToken(argv, token: "{exe.path}")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "emit")
 	let empty = ""
 	let envBlock = "\0"
-	let h = __Builtins.subprocessSpawnStreaming(argv.addressableBytes(), 2, empty.cstr(), 0, envBlock.addressableBytes(), 1)
+	let h = __Builtins.subprocessSpawnStreaming(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), 0, envBlock.addressableBytes(), 1)
 	__Builtins.subprocessCloseStdin(h)
 	let code = __Builtins.subprocessWaitExit(h, 0)
 	__Builtins.subprocessReleaseHandle(h)
@@ -2130,12 +2174,13 @@ function main() returns ExitCode
 		return 0
 	end 'childMode'
 	let exe = try Process.executablePath() otherwise return 2
+	let program = "{exe.path}"
 	var argv = ""
-	appendToken(argv, token: "{exe.path}")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "emit")
 	let empty = ""
 	let envBlock = "\0"
-	let h = __Builtins.subprocessSpawnStreaming(argv.addressableBytes(), 2, empty.cstr(), 0, envBlock.addressableBytes(), 1)
+	let h = __Builtins.subprocessSpawnStreaming(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), 0, envBlock.addressableBytes(), 1)
 	__Builtins.subprocessCloseStdin(h)
 	let err = String.init(__Builtins.subprocessReadAvailable(h, StdioStream.stderr.rawValue, 100))
 	let out = String.init(__Builtins.subprocessReadAvailable(h, StdioStream.stdout.rawValue, 100))
@@ -2175,12 +2220,13 @@ function main() returns ExitCode
 		return 0
 	end 'childMode'
 	let exe = try Process.executablePath() otherwise return 2
+	let program = "{exe.path}"
 	var argv = ""
-	appendToken(argv, token: "{exe.path}")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "emit")
 	let empty = ""
 	let envBlock = "\0"
-	let h = __Builtins.subprocessSpawnStreaming(argv.addressableBytes(), 2, empty.cstr(), 0, envBlock.addressableBytes(), 1)
+	let h = __Builtins.subprocessSpawnStreaming(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), 0, envBlock.addressableBytes(), 1)
 	__Builtins.subprocessCloseStdin(h)
 	let out = readOut(h)
 	let code = __Builtins.subprocessWaitExit(h, 0)
@@ -2219,13 +2265,14 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "cmd"
 	var argv = ""
-	appendToken(argv, token: "cmd")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "more")
 	let empty = ""
 	let envBlock = "\0"
-	let h = __Builtins.subprocessSpawnStreaming(argv.addressableBytes(), 3, empty.cstr(), 0, envBlock.addressableBytes(), 1)
+	let h = __Builtins.subprocessSpawnStreaming(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), 0, envBlock.addressableBytes(), 1)
 	let payload = "abc\n"
 	let wrote = __Builtins.subprocessWriteStdinAll(h, payload.cstr())
 	__Builtins.subprocessCloseStdin(h)
@@ -2382,11 +2429,12 @@ end 'appendToken'
 
 function main() returns ExitCode
 	let clean = String.init(__Builtins.subprocessLastErrorMessage())
+	let program = "definitely-not-a-real-executable-xyz.exe"
 	var argv = ""
-	appendToken(argv, token: "definitely-not-a-real-executable-xyz.exe")
+	appendToken(argv, token: program)
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 1, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 1, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	let failed = String.init(__Builtins.subprocessLastErrorMessage())
 	let expected = "os error 2"
 	print("cleanLen={clean.byteLength()} spawn={h} message={failed == expected}")
@@ -2425,8 +2473,9 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "cmd"
 	var argv = ""
-	appendToken(argv, token: "cmd")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "echo")
 	appendToken(argv, token: "%MAXON_ENV_PROBE%")
@@ -2434,7 +2483,7 @@ function main() returns ExitCode
 	appendToken(env, token: "MAXON_ENV_PROBE=seen")
 	env = "{env}\0"
 	let empty = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 0, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 0, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	print("spawned={h >= 0} echoed={out.startsWith("seen")} len={out.byteLength()}")
@@ -2475,15 +2524,16 @@ function appendToken(mutates out String, token String)
 end 'appendToken'
 
 function main() returns ExitCode
+	let program = "/bin/sh"
 	var argv = ""
-	appendToken(argv, token: "/bin/sh")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "-c")
 	appendToken(argv, token: "echo probe=$MAXON_ENV_PROBE home=$HOME")
 	var env = ""
 	appendToken(env, token: "MAXON_ENV_PROBE=seen")
 	env = "{env}\0"
 	let empty = ""
-	let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 0, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 0, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	print("spawned={h >= 0} echoed={out.startsWith("probe=seen home=")} len={out.byteLength()}")
@@ -2517,7 +2567,7 @@ function main() returns ExitCode
 	let argv = try RawBytes.create(1, 1) otherwise panic("create(1, 1) cannot fail")
 	let empty = ""
 	let env = try RawBytes.create(1, 1) otherwise panic("create(1, 1) cannot fail")
-	let h = __Builtins.subprocessSpawn(argv, 0, empty.cstr(), env, 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(empty.cstr(), argv, 0, empty.cstr(), env, 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
 	return try h as ExitCode otherwise 1
 end 'main'
 ```
@@ -2546,7 +2596,7 @@ marker and the text are the pair the runner checks against each other; a name is
 verifies.
 
 ⚠ **IT IS NOT A DUPLICATE OF `subprocess-builtins.rejected-on-wasm`, AND THE ENTRIES SEPARATE THEM.**
-That case calls the raw fifteen-argument `__Builtins.subprocessSpawn` and names `rt.subprocess.spawn`; this one spawns
+That case calls the raw sixteen-argument `__Builtins.subprocessSpawn` and names `rt.subprocess.spawn`; this one spawns
 through `StreamingSubprocess`, whose door is the streaming spawn. This compiler has no bare-name `subpSpawn` (docs/DIFFERENCES.md).
 ```maxon
 function main() returns ExitCode
@@ -2654,11 +2704,12 @@ service FifoReader has stopPolicy Drain
 	end 'create'
 
 	export function catFrom(mutates self, fifo String) has backlogPolicy Keep
+		let program = "/bin/cat"
 		var argv = ""
-		appendToken(argv, token: "/bin/cat")
+		appendToken(argv, token: program)
 		let empty = ""
 		let env = ""
-		let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 1, empty.cstr(), env.addressableBytes(), 1, 3, fifo.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+		let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 1, empty.cstr(), env.addressableBytes(), 1, 3, fifo.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 		let r = __Builtins.subprocessWaitCollect(h, 0)
 		let out = String.init(__Builtins.subprocessResultStdout(r))
 		self.summary = "kind={__Builtins.subprocessResultStatusKind(r)} code={__Builtins.subprocessResultStatusCode(r)} out={out}"
@@ -2672,13 +2723,14 @@ service FifoReader has stopPolicy Drain
 end 'FifoReader'
 
 function main() returns ExitCode
+	let program = "/bin/sh"
 	var argv = ""
-	appendToken(argv, token: "/bin/sh")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "-c")
 	appendToken(argv, token: "d=$(mktemp -d) && mkfifo \"$d/f\" && printf %s \"$d\"")
 	let empty = ""
 	let env = ""
-	let first = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let first = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	let made = __Builtins.subprocessWaitCollect(first, 0)
 	let dir = String.init(__Builtins.subprocessResultStdout(made))
 	__Builtins.subprocessResultRelease(made)
@@ -2727,13 +2779,14 @@ service FifoReader has stopPolicy Drain
 	end 'create'
 
 	export function countFrom(mutates self, fifo String)
+		let program = "/bin/sh"
 		var argv = ""
-		appendToken(argv, token: "/bin/sh")
+		appendToken(argv, token: program)
 		appendToken(argv, token: "-c")
 		appendToken(argv, token: "head -c {payloadBytes} >/dev/null; t=$(readlink /proc/$$/fd/0); n=0; for f in /proc/$$/fd/*; do if [ \"$(readlink \"$f\")\" = \"$t\" ]; then n=$((n+1)); fi; done; echo $n")
 		let empty = ""
 		let env = ""
-		let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 3, fifo.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+		let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 3, fifo.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 		let r = __Builtins.subprocessWaitCollect(h, 0)
 		let out = String.init(__Builtins.subprocessResultStdout(r))
 		self.summary = "kind={__Builtins.subprocessResultStatusKind(r)} code={__Builtins.subprocessResultStatusCode(r)} fds={out.trim()}"
@@ -2747,13 +2800,14 @@ service FifoReader has stopPolicy Drain
 end 'FifoReader'
 
 function main() returns ExitCode
+	let program = "/bin/sh"
 	var argv = ""
-	appendToken(argv, token: "/bin/sh")
+	appendToken(argv, token: program)
 	appendToken(argv, token: "-c")
 	appendToken(argv, token: "d=$(mktemp -d) && mkfifo \"$d/f\" && printf %s \"$d\"")
 	let empty = ""
 	let env = ""
-	let first = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let first = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	let made = __Builtins.subprocessWaitCollect(first, 0)
 	let dir = String.init(__Builtins.subprocessResultStdout(made))
 	__Builtins.subprocessResultRelease(made)

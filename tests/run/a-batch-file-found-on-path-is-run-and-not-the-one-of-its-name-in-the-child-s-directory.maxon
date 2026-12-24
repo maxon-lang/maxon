@@ -1,0 +1,73 @@
+// A batch file that a child is started from by a bare name through PATH is the file that is run. cmd.exe, which runs it, looks the
+// first word of its command line up again by itself, in the child's working directory first, so the line names the file found and
+// never the name: here the child's directory holds another batch file of the name.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignProgram
+//> run: the file on PATH
+//> streaming: the file on PATH
+//> detached: the file on PATH
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let childWaitMs = 60000
+
+let toolName = "tool"
+
+let batchFile = "tool.cmd"
+
+// The file that the detached start's batch writes, beside itself: a detached child's output is discarded.
+let reportFile = "report.txt"
+
+function placed(directory FilePath, says String) returns FilePath
+	try Directory.createAll(directory) otherwise panic("cannot make {directory.path}")
+	let file = directory.join(batchFile)
+	try File.writeText(file, content: "@echo {says}\r\n@echo {says}>\"%~dp0{reportFile}\"\r\n") otherwise panic("cannot write {file.path}")
+	return directory.clone()
+end 'placed'
+
+function collected(configuration Configuration) returns String
+	let result = try configuration.run() otherwise (e) 'unrun'
+		return e.displayReason()
+	end 'unrun'
+	return result.stdout.trim().clone()
+end 'collected'
+
+function streamed(directory FilePath) returns String
+	var child = try StreamingSubprocess.spawnWithCwd(Executable.name(toolName), arguments: StringArray.create(0), workingDirectory: WorkingDirectory.at(directory.clone())) otherwise (e) 'unstarted'
+		return e.displayReason()
+	end 'unstarted'
+	var reader = try child.takeStdout() otherwise panic("the child has no output")
+	let line = try reader.readLine() otherwise panic("the child's output cannot be read")
+	_ = try child.wait(WaitDeadline.within(childWaitMs)) otherwise panic("the child did not end")
+	child.release()
+	return match line 'line'
+		line(text) gives text.trim().clone()
+		ended gives "nothing"
+	end 'line'
+end 'streamed'
+
+function detached(configuration Configuration, report FilePath) returns String
+	if File.exists(report) then try File.delete(report) otherwise panic("the report cannot be deleted")
+	var child = try configuration.runDetached() otherwise (e) 'unstarted'
+		return e.displayReason()
+	end 'unstarted'
+	_ = try child.waitExit(WaitDeadline.within(childWaitMs)) otherwise panic("the detached child cannot be waited for")
+	child.close()
+	let said = try File.readText(report) otherwise return "nothing"
+	return said.trim().clone()
+end 'detached'
+
+function main() returns ExitCode
+	let root = try Directory.createTemporary("batch-by-name-*") otherwise panic("no temporary directory")
+	let onPath = placed(root.join("onpath"), says: "the file on PATH")
+	let inDirectory = placed(root.join("directory"), says: "the file in the child's directory")
+	try Process.setEnvironmentVariable("PATH", value: onPath.path) otherwise panic("PATH cannot be set")
+	// With this variable set cmd.exe passes over the directory too, and a line that names the name alone would do.
+	try Process.removeEnvironmentVariable("NoDefaultCurrentDirectoryInExePath") otherwise panic("the variable cannot be removed")
+	let configuration = Configuration.create(Executable.name(toolName), deadline: childRunDeadlineMs, workingDirectory: WorkingDirectory.at(inDirectory.clone()))
+	print("run: {collected(configuration)}\n")
+	print("streaming: {streamed(inDirectory)}\n")
+	print("detached: {detached(configuration, report: onPath.join(reportFile))}\n")
+	_ = Directory.removeTree(root, waitForBusy: WaitDeadline.within(childWaitMs))
+	return 0
+end 'main'

@@ -86,6 +86,13 @@
 	// A child that ran on, or whose output did, when a cancel of the coroutine that waited for it ended the wait (cancelEnd).
 	let resultCancelled = 5 as Count
 
+	// A child that exited 0 while the system refused a write of its input or a read of one of its outputs, whose code is that error.
+	let resultInputRefused = 6 as Count
+
+	let resultOutputRefused = 7 as Count
+
+	let resultErrorRefused = 8 as Count
+
 	// A word that names no live child or result, which every row that answers a word answers.
 	let noHandle = 0xFFFFFFFFFFFFFFFF as Count
 
@@ -240,7 +247,8 @@
 	end 'lastErrorOf'
 
 	// The request of a start: what the child is to be, in words that the rows and the runtime's own runs make and each system's start reads. The
-	// program and the arguments are the tokens of a blob, each ended by a NUL, which argc counts; the bytes a request names are the
+	// program is the path to execute, or a name the lookup finds it by (resolveProgram); the child's arguments are the tokens of a blob,
+	// each ended by a NUL, which argc counts, the first the name the program was asked for by; the bytes a request names are the
 	// caller's, borrowed until the start returns, except the input's, which are kept until the child's wait ends. A request has every
 	// word 0 that its maker does not set (newRequest).
 	let requestArgvOffset = 0 as Count
@@ -287,7 +295,11 @@
 	// bytes' (a pipe with none to write), which every system's start serves.
 	let requestInputHoldOffset = 168 as Count
 
-	let requestBytes = 176 as Count
+	let requestProgramOffset = 176 as Count
+
+	let requestProgramLengthOffset = 184 as Count
+
+	let requestBytes = 192 as Count
 
 	// A text that a request names takes two words: its address, then its length.
 	let requestTextBytes = 16 as Count
@@ -577,10 +589,12 @@
 		__Raw.storeWord(handleTable(), offset: tableLastErrorOffset, value: word)
 	end 'setLastError'
 
-	// treeSurvivedFailure records what every answer that part of a tree still ran after its end's bound carries.
-	function treeSurvivedFailure()
-		setLastError(systemFailure(failureStepProgram, code: codeGeneralFailure))
-	end 'treeSurvivedFailure'
+	// treeNotEnded records why part of a tree still runs after its end, and gives the answer of an end that left it: endTreeRefused with
+	// the system's error where it refused a signal (refused), and endTreeSurvived with ERROR_GEN_FAILURE where it refused none (0).
+	function treeNotEnded(refused Count) returns Count
+		setLastError(systemFailure(failureStepProgram, code: refused if refused != 0 else codeGeneralFailure))
+		return endTreeRefused if refused != 0 else endTreeSurvived
+	end 'treeNotEnded'
 
 	// terminatedLength is the length of the zero-terminated bytes at an address.
 	function terminatedLength(address Count) returns Count
@@ -602,19 +616,19 @@
 		return tokens == argc and __Raw.loadByte(blob, offset: __Raw.wrappingSub(length, right: 1)) == 0
 	end 'blobHoldsTokens'
 
-	// argvBlob is a new blob of an executable and its arguments: each text and a NUL.
-	function argvBlob(executable String, arguments Count) returns Count
-		var bytes = __Raw.wrappingAdd(__Raw.stringLength(executable), right: 1)
+	// argvBlob is a new blob of a program's name and its arguments: each text and a NUL.
+	function argvBlob(name String, arguments Count) returns Count
+		var bytes = __Raw.wrappingAdd(__Raw.stringLength(name), right: 1)
 		let count = collectionLength(arguments)
 		for i in 0 upto count 'sizes'
 			bytes = __Raw.wrappingAdd(bytes, right: __Raw.wrappingAdd(__Raw.stringLengthAt(argumentAt(arguments, index: i), offset: 0), right: 1))
 		end 'sizes'
 		let dst = allocUncounted(bytes)
 		var at = 0 as Count
-		if __Raw.stringLength(executable) != 0 'executable'
-			copyBytes(__Raw.stringBytes(executable), target: dst, count: __Raw.stringLength(executable))
-			at = __Raw.stringLength(executable)
-		end 'executable'
+		if __Raw.stringLength(name) != 0 'name'
+			copyBytes(__Raw.stringBytes(name), target: dst, count: __Raw.stringLength(name))
+			at = __Raw.stringLength(name)
+		end 'name'
 		at = storeNextByte(dst, offset: at, value: 0)
 		for i in 0 upto count 'arguments'
 			let argument = argumentAt(arguments, index: i)
@@ -655,7 +669,7 @@
 	// spawnRefusal is the failure of a spawn that is not served or whose words are malformed, which is refused before anything starts
 	// or is allocated, and 0 for one that is neither. A flag of spawnFlagsUnserved is the one it does not serve; an environment block that is not a block, a
 	// path or a working directory that holds a NUL and the words that name no kind or flag are the malformed ones.
-	function spawnRefusal(argv Count, argc Count, cwd String, env Count, envInherit Count, stdinKind Count, stdinData String, stdoutKind Count, stdoutData String, stderrKind Count, stderrData String, flags Count, stdinLength Count) returns Count
+	function spawnRefusal(program String, argv Count, argc Count, cwd String, env Count, envInherit Count, stdinKind Count, stdinData String, stdoutKind Count, stdoutData String, stderrKind Count, stderrData String, flags Count, stdinLength Count) returns Count
 		if envInherit > spawnEnvironmentParent or (envInherit == spawnEnvironmentBlock and not environmentIsWhole(env)) 'environment'
 			return refusedFailure(codeInvalidParameter)
 		end 'environment'
@@ -675,7 +689,7 @@
 		if not blobHoldsTokens(collectionData(argv), length: collectionLength(argv), argc: argc) 'tokens'
 			return refusedFailure(codeInvalidParameter)
 		end 'tokens'
-		if pathHoldsNul(cwd) or (stdinKind == spawnStdinFile and pathHoldsNul(stdinData)) or (stdoutKind == spawnOutputFile and pathHoldsNul(stdoutData)) or (stderrKind == spawnOutputFile and pathHoldsNul(stderrData)) 'paths'
+		if pathHoldsNul(program) or pathHoldsNul(cwd) or (stdinKind == spawnStdinFile and pathHoldsNul(stdinData)) or (stdoutKind == spawnOutputFile and pathHoldsNul(stdoutData)) or (stderrKind == spawnOutputFile and pathHoldsNul(stderrData)) 'paths'
 			return refusedFailure(codeInvalidParameter)
 		end 'paths'
 		if stdinKind == spawnStdinBytes and stdinLength > __Raw.stringLength(stdinData) 'inputLength'
@@ -700,10 +714,12 @@
 		return (wordAt(request, offset: requestFlagsOffset) and spawnFlagsDetached) != 0
 	end 'isDetached'
 
-	// newRequest is a new request for the child of the argc tokens of a blob, whose standard streams are of the kinds given and whose
+	// newRequest is a new request for a child of a program, borrowed until the start returns (none for a raw command line, whose first
+	// word names it), given the argc tokens of a blob, whose standard streams are of the kinds given and whose
 	// outputs keep up to their limits; every other word is 0.
-	function newRequest(blob Count, argc Count, inputKind Count, outputKind Count, outputLimit Count, errorKind Count, errorLimit Count, flags Count) returns Count
+	function newRequest(program Count, programLength Count, blob Count, argc Count, inputKind Count, outputKind Count, outputLimit Count, errorKind Count, errorLimit Count, flags Count) returns Count
 		let request = allocUncounted(requestBytes)
+		storeText(request, offset: requestProgramOffset, bytes: program, length: programLength)
 		__Raw.storeWord(request, offset: requestArgvOffset, value: blob)
 		__Raw.storeWord(request, offset: requestArgcOffset, value: argc)
 		__Raw.storeWord(request, offset: requestInputKindOffset, value: inputKind)
@@ -734,9 +750,9 @@
 		__Raw.storeWord(request, offset: __Raw.wrappingAdd(offset, right: wordBytes), value: length)
 	end 'storeText'
 
-	// subprocessSpawn starts the child that its words describe and gives its handle, or -1 with the failure recorded. The program is
-	// the first token of the argv blob, which is searched for on PATH where it holds no separator; the child's directory is cwd, the
-	// caller's own where it is empty; its environment is this process's, or with envInherit 0 the block of NAME=VALUE entries that env
+	// subprocessSpawn starts the child that its words describe and gives its handle, or -1 with the failure recorded. The program that
+	// is executed is the one program names, searched for on PATH where it holds no separator, and its arguments are the argc tokens of
+	// the argv blob, the first its argv[0]; the child's directory is cwd, the caller's own where it is empty; its environment is this process's, or with envInherit 0 the block of NAME=VALUE entries that env
 	// holds, which is all of it; its standard input is none (the null device), inherited, the stdinLength bytes of stdinData, which the
 	// child's record keeps a copy of, or the file that stdinData names; and its standard output and error are discarded, inherited,
 	// collected up to a limit, or the file that stdoutData and stderrData name, made or emptied. A kind, a flag or an environment that
@@ -747,17 +763,17 @@
 	// whose tree this process is of (jobsMade), whose end ends it. The answer is the word of its open process (osProcessOpen), opened while this process held it, or -2 (detachRefused) where the job that this process runs in does not allow the breakaway, with the
 	// code of the system's refusal recorded. An attached start that failed after its child ran answers -3 (startTreeNotEnded) where its end
 	// of the child's tree did not finish. A child of a POSIX system that has ended is waited for when the event queue takes its exit (eventProcessOrphan).
-	function subprocessSpawn(argv Count, argc Count, cwd String, env Count, envInherit Count, stdinKind Count, stdinData String, stdoutKind Count, stdoutData String, stdoutLimit Count, stderrKind Count, stderrData String, stderrLimit Count, flags Count, stdinLength Count) returns Count
-		let refused = spawnRefusal(argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: stdinKind, stdinData: stdinData, stdoutKind: stdoutKind, stdoutData: stdoutData, stderrKind: stderrKind, stderrData: stderrData, flags: flags, stdinLength: stdinLength)
-		return spawnServed(refused, argv: argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: stdinKind, stdinData: stdinData, stdinLength: stdinLength, stdoutKind: stdoutKind, stdoutData: stdoutData, stdoutLimit: stdoutLimit, stderrKind: stderrKind, stderrData: stderrData, stderrLimit: stderrLimit, flags: flags, mode: childAttached)
+	function subprocessSpawn(program String, argv Count, argc Count, cwd String, env Count, envInherit Count, stdinKind Count, stdinData String, stdoutKind Count, stdoutData String, stdoutLimit Count, stderrKind Count, stderrData String, stderrLimit Count, flags Count, stdinLength Count) returns Count
+		let refused = spawnRefusal(program, argv: argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: stdinKind, stdinData: stdinData, stdoutKind: stdoutKind, stdoutData: stdoutData, stderrKind: stderrKind, stderrData: stderrData, flags: flags, stdinLength: stdinLength)
+		return spawnServed(refused, program: program, argv: argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: stdinKind, stdinData: stdinData, stdinLength: stdinLength, stdoutKind: stdoutKind, stdoutData: stdoutData, stdoutLimit: stdoutLimit, stderrKind: stderrKind, stderrData: stderrData, stderrLimit: stderrLimit, flags: flags, mode: childAttached)
 	end 'subprocessSpawn'
 
 	// spawnServed answers a spawn that its refusal is given for: -1 with the failure recorded for one that is refused, and otherwise
 	// the answer of the start (spawnAnswer) of the request that its words describe, whose input's bytes are a copy of stdinData's for a
-	// stream of bytes. The request holds the bytes of cwd and of the paths of the streams' files where it does not copy them: the bytes
+	// stream of bytes. The request holds the bytes of program, of cwd and of the paths of the streams' files where it does not copy them: the bytes
 	// of a short string are held in the words of the String that this call was handed (storeText), which stay until the start has
 	// returned.
-	function spawnServed(refused Count, argv Count, argc Count, cwd String, env Count, envInherit Count, stdinKind Count, stdinData String, stdinLength Count, stdoutKind Count, stdoutData String, stdoutLimit Count, stderrKind Count, stderrData String, stderrLimit Count, flags Count, mode Count) returns Count
+	function spawnServed(refused Count, program String, argv Count, argc Count, cwd String, env Count, envInherit Count, stdinKind Count, stdinData String, stdinLength Count, stdoutKind Count, stdoutData String, stdoutLimit Count, stderrKind Count, stderrData String, stderrLimit Count, flags Count, mode Count) returns Count
 		if refused != 0 'refused'
 			setLastError(lastErrorOf(refused))
 			return noHandle
@@ -766,7 +782,7 @@
 		if stdinKind == spawnStdinBytes and stdinLength != 0 then held = bytesHeldOf(stdinData, length: stdinLength)
 		let holding = stdinKind == spawnStdinHold
 		let inputKind = spawnStdinBytes if holding else stdinKind
-		let request = newRequest(collectionData(argv), argc: argc, inputKind: inputKind, outputKind: stdoutKind, outputLimit: stdoutLimit, errorKind: stderrKind, errorLimit: stderrLimit, flags: flags)
+		let request = newRequest(__Raw.stringBytes(program), programLength: __Raw.stringLength(program), blob: collectionData(argv), argc: argc, inputKind: inputKind, outputKind: stdoutKind, outputLimit: stdoutLimit, errorKind: stderrKind, errorLimit: stderrLimit, flags: flags)
 		if holding then __Raw.storeWord(request, offset: requestInputHoldOffset, value: set)
 		storeText(request, offset: requestDirectoryOffset, bytes: __Raw.stringBytes(cwd), length: __Raw.stringLength(cwd))
 		storeText(request, offset: requestInputOffset, bytes: held, length: stdinLength if held != 0 else 0)
@@ -862,7 +878,7 @@
 	// pipe reads as at its end. A detached child is refused, and so is a flag the system does not serve (spawnFlagsUnserved), and both
 	// of a stream's two bits. A traced child's debug events go to the thread that started it (on Linux, its tracer), which is the
 	// caller's, so the caller keeps to that machine from the start to the pin that its debugger takes.
-	function subprocessSpawnStreaming(argv Count, argc Count, cwd String, flags Count, env Count, envInherit Count) returns Count
+	function subprocessSpawnStreaming(program String, argv Count, argc Count, cwd String, flags Count, env Count, envInherit Count) returns Count
 		let streams = flags and streamingStreamBits
 		let spawnFlags = __Raw.wrappingSub(flags, right: streams)
 		let inputKind = streamKindOf(streams, firstBit: streamingInputNone, firstKind: spawnStdinNone, secondBit: streamingInputInherit, secondKind: spawnStdinInherit, piped: spawnStdinHold)
@@ -874,9 +890,9 @@
 		end 'unserved' else if bothSet(streams, pair: streamingInputNone or streamingInputInherit) or bothSet(streams, pair: streamingErrorsOntoOutput or streamingErrorsInherit) 'both'
 			refused = refusedFailure(codeInvalidParameter)
 		end 'both' else 'served'
-			refused = spawnRefusal(argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: inputKind, stdinData: "", stdoutKind: outputKind, stdoutData: "", stderrKind: errorKind, stderrData: "", flags: spawnFlags, stdinLength: 0)
+			refused = spawnRefusal(program, argv: argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: inputKind, stdinData: "", stdoutKind: outputKind, stdoutData: "", stderrKind: errorKind, stderrData: "", flags: spawnFlags, stdinLength: 0)
 		end 'served'
-		return spawnServed(refused, argv: argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: inputKind, stdinData: "", stdinLength: 0, stdoutKind: outputKind, stdoutData: "", stdoutLimit: noLimit, stderrKind: errorKind, stderrData: "", stderrLimit: noLimit, flags: spawnFlags, mode: childStreaming)
+		return spawnServed(refused, program: program, argv: argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: inputKind, stdinData: "", stdinLength: 0, stdoutKind: outputKind, stdoutData: "", stdoutLimit: noLimit, stderrKind: errorKind, stderrData: "", stderrLimit: noLimit, flags: spawnFlags, mode: childStreaming)
 	end 'subprocessSpawnStreaming'
 
 	// subprocessGetPid is the process id that the spawn recorded for a child.
@@ -927,7 +943,7 @@
 			__Raw.storeWord(result, offset: resultStatusKindOffset, value: resultTimedOut)
 			__Raw.storeWord(result, offset: resultStatusCodeOffset, value: killedCodeOf(status))
 		end 'late' else if verdict == verdictTreeSurvived or verdict == verdictRunEndSurvived 'survived'
-			treeSurvivedFailure()
+			_ = treeNotEnded(wordAt(wait, offset: waitRefusedOffset))
 			__Raw.storeWord(result, offset: resultStatusKindOffset, value: resultTreeNotEnded)
 			__Raw.storeWord(result, offset: resultStatusCodeOffset, value: killedCodeOf(status))
 			__Raw.storeWord(result, offset: resultHeldOffset, value: heldStreams(wait))
@@ -941,6 +957,7 @@
 			__Raw.storeWord(result, offset: resultStatusKindOffset, value: statusKindOf(status))
 			__Raw.storeWord(result, offset: resultStatusCodeOffset, value: statusCodeOf(status))
 			__Raw.storeWord(result, offset: resultHeldOffset, value: heldStreams(wait))
+			if verdict == verdictExited and statusKindOf(status) == resultExited and statusCodeOf(status) == 0 then notePipeRefusal(result, wait: wait)
 		end 'ended' else 'unknown'
 			panic("a run's verdict is none that a collect answers")
 		end 'unknown'
@@ -954,6 +971,24 @@
 		childDrop(child)
 		return handleInsert(result)
 	end 'waitCollected'
+
+	// notePipeRefusal has the result of a run whose child succeeded answer the first of its pipes that the system refused, the input
+	// first: Go's Cmd.Wait reports the error of a copy only where the process succeeded and no pipe was held (ErrWaitDelay).
+	function notePipeRefusal(result Count, wait Count)
+		var kind = resultInputRefused
+		var error = wordAt(fieldAt(wait, offset: waitInputOffset), offset: inputRefusedOffset)
+		if error == 0 'input'
+			kind = resultOutputRefused
+			error = wordAt(fieldAt(wait, offset: waitOutputOffset), offset: streamErrorOffset)
+		end 'input'
+		if error == 0 'output'
+			kind = resultErrorRefused
+			error = wordAt(fieldAt(wait, offset: waitErrorOffset), offset: streamErrorOffset)
+		end 'output'
+		if error == 0 then return
+		__Raw.storeWord(result, offset: resultStatusKindOffset, value: kind)
+		__Raw.storeWord(result, offset: resultStatusCodeOffset, value: error)
+	end 'notePipeRefusal'
 
 	// heldStreams is which output streams of a run a process other than its exited child held at the run's deadline (resultHeldOffset).
 	function heldStreams(wait Count) returns Count
@@ -1040,32 +1075,39 @@
 		childDrop(child)
 	end 'subprocessDumpGrace'
 
-	// subprocessLauncherRoute gives a child the launcher route of the argc NUL-ended tokens of the argv blob, the first the program: a
+	// subprocessLauncherRoute gives a child the launcher route of a program and the argc NUL-ended tokens of the argv blob that are its
+	// arguments: a
 	// child whose own process is only the transport to where its program runs (WSL's wsl.exe) is asked for its dump and has its tree
 	// ended by running the route with the verb dump or end as one more argument (routeAnswered), where the child's own id and job reach
 	// nothing of the program. The route is copied, and a second one replaces the first. The child's exit then waits for its own tree to
 	// end (transportAwaited). A word that names no live child is skipped.
-	function subprocessLauncherRoute(handle Count, argv Count, argc Count)
+	function subprocessLauncherRoute(handle Count, program String, argv Count, argc Count)
 		let child = childHold(handle)
 		if child == 0 then return
 		let length = collectionLength(argv)
 		if not blobHoldsTokens(collectionData(argv), length: length, argc: argc) then panic("subprocessLauncherRoute: the route is not argc tokens, each ended by a NUL")
 		let wait = waitOf(wordAt(child, offset: childRunOffset))
 		freeRoute(wait)
-		let route = allocUncounted(__Raw.wrappingAdd(routeBytesOffset, right: length))
+		let programLength = __Raw.stringLength(program)
+		let route = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(routeBytesOffset, right: programLength), right: length))
 		__Raw.storeWord(route, offset: routeArgcOffset, value: argc)
 		__Raw.storeWord(route, offset: routeLengthOffset, value: length)
-		copyBytes(collectionData(argv), target: fieldAt(route, offset: routeBytesOffset), count: length)
+		__Raw.storeWord(route, offset: routeProgramLengthOffset, value: programLength)
+		copyBytes(__Raw.stringBytes(program), target: fieldAt(route, offset: routeBytesOffset), count: programLength)
+		copyBytes(collectionData(argv), target: fieldAt(route, offset: __Raw.wrappingAdd(routeBytesOffset, right: programLength)), count: length)
 		__Raw.storeWord(wait, offset: waitRouteOffset, value: route)
 		transportAwaited(wait)
 		childDrop(child)
 	end 'subprocessLauncherRoute'
 
-	// The word that subprocessEndTree answers for a tree that is still running after the kill, -3.
+	// The words that an end of a tree answers for a tree that is still running after it (treeNotEnded): -3, and -4 where the system
+	// refused a signal of the end.
 	let endTreeSurvived = 0xFFFFFFFFFFFFFFFD as Count
 
-	// subprocessEndTree ends the child and every process it started, and gives 0 once none is left running, -3 when part of the tree
-	// still runs after the bound that the end is given (the failure recorded as ERROR_GEN_FAILURE), and -1 for a word that names no live
+	let endTreeRefused = 0xFFFFFFFFFFFFFFFC as Count
+
+	// subprocessEndTree ends the child and every process it started, and gives 0 once none is left running, -3 or -4 when part of the
+	// tree still runs after the bound that the end is given (treeNotEnded), and -1 for a word that names no live
 	// child, for an attached child whose wait has given its result, or for a kill that the system refused (its error recorded). It may
 	// come while a wait is parked on the child, which sees the child's exit that the end makes. It and a deadline make one end of the
 	// tree (endClaim): one that finds the tree ended answers what that end left. A child whose tree is ended and that is waited for after
@@ -1094,10 +1136,7 @@
 		let wait = childWait(child)
 		deadlineEnd(wait, afterExit: childSettled(wait))
 		var answer = 0 as Count
-		if wordAt(wait, offset: waitSurvivedOffset) != 0 'survived'
-			treeSurvivedFailure()
-			answer = endTreeSurvived
-		end 'survived'
+		if wordAt(wait, offset: waitSurvivedOffset) != 0 then answer = treeNotEnded(wordAt(wait, offset: waitRefusedOffset))
 		childDrop(child)
 		return answer
 	end 'subprocessEndAtDeadline'
@@ -1114,8 +1153,8 @@
 		return answer
 	end 'endTreeOfHandle'
 
-	// endTreeOf ends the tree of a child's wait where no end has been made, and gives subprocessEndTree's answer for it: 0, -3 for a tree
-	// still running after the bound, or -1 for a kill that the system refused, which leaves the end to be made, and for a run whose wait
+	// endTreeOf ends the tree of a child's wait where no end has been made, and gives subprocessEndTree's answer for it: 0, -3 or -4 for
+	// a tree still running after the bound, or -1 for a kill that the system refused, which leaves the end to be made, and for a run whose wait
 	// has given its result.
 	function endTreeOf(wait Count, endsRun bool) returns Count
 		let state = endClaim(wait)
@@ -1141,8 +1180,7 @@
 		end 'unmade'
 		var answer = 0 as Count
 		if not endComplete(wait) 'survived'
-			treeSurvivedFailure()
-			answer = endTreeSurvived
+			answer = treeNotEnded(wordAt(wait, offset: waitRefusedOffset))
 			if makesRunEnd 'noted'
 				__Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedSurvived)
 				outlivedNoted(wait)

@@ -1,0 +1,38 @@
+// A child is given back the open-file limit the program started with only while the program's limit still reads as the one it raised
+// itself to, as Go's child is (syscall/exec_linux.go): a limit set since, by the program or from outside it (prlimit), is the
+// child's. The program runs itself through a shell that lowers the soft limit to 256 first; the child finds its limit raised, sets
+// another one and runs a shell that says its soft limit.
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+// with: runtime/members
+// with: runtime/runs
+//> a child's soft limit is the one that was set after the start: true
+
+let testStartingLimit = 256 as Count
+
+let testLaterLimit = 200 as Count
+
+function testLimitSet(soft Count)
+	let limit = alloc(fileLimitBytes)
+	if failed(readFileLimit(limit)) then panic("the open-file limit cannot be read")
+	__Raw.storeWord(limit, offset: 0, value: soft)
+	if failed(writeFileLimit(limit)) then panic("the open-file limit cannot be set")
+	free(limit)
+end 'testLimitSet'
+
+// testShell is what a shell that runs a script prints, with a fourth token as its $0.
+function testShell(script String, own String) returns String
+	return runOutput(runStarted(fourTokens("/bin/sh", second: "-c", third: script, fourth: own), argc: 4, output: spawnOutputCollect, flags: 0), ms: memberWithinMs)
+end 'testShell'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'child'
+		testLimitSet(testLaterLimit)
+		let printed = testShell("ulimit -S -n", own: ownPath())
+		write(standardOutputStream, text: "a child's soft limit is the one that was set after the start: {streq(printed, right: "{testLaterLimit}\n")}\n")
+		return 0
+	end 'child'
+	write(standardOutputStream, text: testShell("ulimit -S -n {testStartingLimit} && exec \"$0\" child", own: ownPath()))
+	return 0
+end 'main'

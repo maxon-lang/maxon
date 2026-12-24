@@ -1,0 +1,141 @@
+// A Linux sandbox that lets a program open a pidfd and refuses pidfd_send_signal has every signal go by the process's id, after
+// the check of its start time: a deadline still ends its child, and a signal, the end of an open tree and the end of a run's tree
+// are delivered. Where the probe finds the call good, a kill that the system then refuses is told as refused with its error, and
+// is not sent by the id. A test of the runtime has the call answer as such a sandbox does (testRefusePidfdSignals) and has its
+// kills refused (testRefuseKill). The probe is made once in a process, so the sandbox's half is a process of its own.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+// with: runtime/members
+//> a run's tree end with its kill refused: the system refused the signal that would end the process tree: os error 5
+//> the same end asked again: the system refused the signal that would end the process tree: os error 5
+//> the child: exited with 0
+//> a deadline with its kill refused: its deadline fired and its tree was not ended: os error 5
+//> in the sandbox, a deadline: ran past its deadline
+//> in the sandbox, a signal: ended by signal 15 (SIGTERM)
+//> in the sandbox, the end of an open tree: the process tree ended
+//> in the sandbox, the end of a run's tree: the process tree ended
+
+let childWord = "child"
+
+let sleepWord = "sleep"
+
+let sandboxWord = "sandbox"
+
+let childReadMost = 4096
+
+// ERROR_ACCESS_DENIED, which a refusal of the user is told as.
+let killRefusedCode = 5
+
+// Past the bound of an end (treeEndMostMs), so that no child that sleeps this long ends by itself while its end waits for it.
+let childSleepMs = 30000
+
+let deadlineMs = 200 as WaitDeadlineMs
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let word = try args.get(1) otherwise ""
+	if word == childWord then return childMain()
+	if word == sleepWord then return sleepMain()
+	let own = try FilePath.from(ownPath()) otherwise return 2
+	if word == sandboxWord then return sandboxMain(own)
+	let refused = refusedRun(own)
+	if refused != 0 then return refused
+	refuseKill()
+	print("a deadline with its kill refused: {sleeperRun(own)}\n")
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	var sandbox = Configuration.create(Executable.path(own.clone()), deadline: 60000 as WaitDeadlineMs)
+	var sandboxArguments = StringArray.create(0)
+	sandboxArguments.push(sandboxWord)
+	sandbox.arguments = sandboxArguments
+	let out = try sandbox.run() otherwise return 3
+	print(out.stdout)
+	return 0
+end 'main'
+
+function childMain() returns ExitCode
+	var stdin = Console.stdin()
+	_ = try stdin.readBytes(childReadMost) otherwise ByteArray.create(0)
+	return 0
+end 'childMain'
+
+function sleepMain() returns ExitCode
+	sleep(childSleepMs)
+	return 0
+end 'sleepMain'
+
+// started is a child that waits for input.
+function started(own FilePath) returns StreamingSubprocess throws MxSubprocessError
+	var argv = StringArray.create(0)
+	argv.push(childWord)
+	return try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: argv)
+end 'started'
+
+// refusedRun ends a run's tree with the kill refused. The child, which the end continues as it gives it back, exits once its
+// input ends.
+function refusedRun(own FilePath) returns ExitCode
+	var child = try started(own) otherwise panic("started(own) failed")
+	refuseKill()
+	print("a run's tree end with its kill refused: {child.endTree().displayReason()}\n")
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	print("the same end asked again: {child.endTree().displayReason()}\n")
+	child.closeStdin()
+	let status = try child.wait() otherwise panic("child.wait() failed")
+	print("the child: {status.description()}\n")
+	child.release()
+	return 0
+end 'refusedRun'
+
+// sleeperRun is what a run over a child that sleeps past its deadline answers.
+function sleeperRun(own FilePath) returns String
+	var config = Configuration.create(Executable.path(own.clone()), deadline: deadlineMs)
+	var argv = StringArray.create(0)
+	argv.push(sleepWord)
+	config.arguments = argv
+	let out = try config.run() otherwise (e) 'failed'
+		return deadlineText(e)
+	end 'failed'
+	return out.status.description()
+end 'sleeperRun'
+
+// deadlineText is a deadline's answer without how long the run took, which is in the reason.
+function deadlineText(e MxSubprocessError) returns String
+	if e.timedOut() then return "ran past its deadline"
+	let refused = "os error {killRefusedCode}"
+	if e.deadlineFired() and e.displayReason().endsWith(refused) then return "its deadline fired and its tree was not ended: {refused}"
+	return e.displayReason()
+end 'deadlineText'
+
+function sandboxMain(own FilePath) returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testRefusePidfdSignals)
+	print("in the sandbox, a deadline: {sleeperRun(own)}\n")
+	var signalled = try started(own) otherwise panic("started(own) failed")
+	let handle = try signalled.openProcess() otherwise panic("signalled.openProcess() failed")
+	try handle.signal(Signal.terminate) otherwise (e) 'unsent'
+		print("in the sandbox, a signal failed: {e == ProcessError.failed}\n")
+		signalled.closeStdin()
+	end 'unsent'
+	let status = try signalled.wait() otherwise panic("signalled.wait() failed")
+	print("in the sandbox, a signal: {status.description()}\n")
+	handle.close()
+	signalled.release()
+	var opened = try started(own) otherwise panic("started(own) failed")
+	let tree = try opened.openProcess() otherwise panic("opened.openProcess() failed")
+	let ended = try tree.killTree() otherwise panic("tree.killTree() failed")
+	print("in the sandbox, the end of an open tree: {ended.displayReason()}\n")
+	tree.close()
+	opened.closeStdin()
+	_ = try opened.wait() otherwise panic("opened.wait() failed")
+	opened.release()
+	var run = try started(own) otherwise panic("started(own) failed")
+	print("in the sandbox, the end of a run's tree: {run.endTree().displayReason()}\n")
+	run.closeStdin()
+	_ = try run.wait() otherwise panic("run.wait() failed")
+	run.release()
+	return 0
+end 'sandboxMain'
+
+// refuseKill arms the refusal of kills, with the bound of an end shortened: the two holds lie in two words.
+function refuseKill()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testShortTreeEnd)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testRefuseKill)
+end 'refuseKill'

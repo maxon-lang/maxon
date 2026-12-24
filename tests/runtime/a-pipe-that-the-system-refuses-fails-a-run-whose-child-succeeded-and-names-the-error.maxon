@@ -1,0 +1,162 @@
+// A write of a child's input that the system refuses, and a read of its output, fail a run whose child succeeded, naming the stream
+// and the system's error: Go's Cmd.Wait reports the error of a copy only where the process succeeded, so a child that did not
+// succeed answers its own end. A caller's own write and read name the error too. A test of the runtime holds the next transfer of
+// a stream (testRefuseInputWrite, testRefuseOutputRead, testRefuseErrorRead), since no child can have the system refuse one.
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// with: runtime/members
+//> input, exit 0: I/O failed: write to child stdin failed: os error of the device
+//> input, exit 3: exited with 3
+//> stdout, exit 0: I/O failed: a read on the child's stdout failed: os error of the device
+//> stdout, exit 3: exited with 3
+//> stderr, exit 0: I/O failed: a read on the child's stderr failed: os error of the device
+//> stderr, exit 3: exited with 3
+//> the caller's own write: I/O failed: write to child stdin failed: os error of the device
+//> the caller's own read: the read failed: a read on the child's stdout failed: os error of the device
+//> fed, input, exit 0: I/O failed: write to child stdin failed: os error of the device
+//> fed, input, exit 3: ran, exited with 3
+//> fed, stderr, exit 0: I/O failed: the read failed: a read on the child's stderr failed: os error of the device
+//> fed, stderr, exit 3: ran, exited with 3
+
+let childDeadlineMs = 60000 as WaitDeadlineMs
+
+let childWord = "child"
+
+let inputStream = "input"
+
+let outputStream = "stdout"
+
+let errorStream = "stderr"
+
+let succeeds = "0"
+
+let fails = "3"
+
+let failureCode = 3 as ExitCode
+
+let readyLine = "ready"
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'child'
+		return childMain(args)
+	end 'child'
+	let own = try FilePath.from(ownPath()) otherwise return 2
+	for code in [succeeds, fails] 'input'
+		print("input, exit {code}: {collected(own, stream: inputStream, code: code, hold: testRefuseInputWrite)}\n")
+	end 'input'
+	for code in [succeeds, fails] 'output'
+		print("stdout, exit {code}: {collected(own, stream: outputStream, code: code, hold: testRefuseOutputRead)}\n")
+	end 'output'
+	for code in [succeeds, fails] 'errors'
+		print("stderr, exit {code}: {collected(own, stream: errorStream, code: code, hold: testRefuseErrorRead)}\n")
+	end 'errors'
+	print("the caller's own write: {callersWrite(own)}\n")
+	print("the caller's own read: {callersRead(own)}\n")
+	for code in [succeeds, fails] 'fedInput'
+		print("fed, input, exit {code}: {fed(own, stream: inputStream, code: code, hold: testRefuseInputWrite)}\n")
+	end 'fedInput'
+	for code in [succeeds, fails] 'fedErrors'
+		print("fed, stderr, exit {code}: {fed(own, stream: errorStream, code: code, hold: testRefuseErrorRead)}\n")
+	end 'fedErrors'
+	return 0
+end 'main'
+
+// childMain writes one line to the stream that is read, or none, and exits with the code asked for. Under "fed" it then says it is
+// ready and takes a line.
+function childMain(args StringArray) returns ExitCode
+	let stream = try args.get(2) otherwise panic("the child has no stream")
+	if stream == errorStream then printError("said\n")
+	if stream == outputStream then print("said\n")
+	if args.count() > 4 'fed'
+		print("{readyLine}\n")
+		var stdin = Console.stdin()
+		_ = try stdin.readBytes(4096) otherwise ByteArray.create(0)
+	end 'fed'
+	let code = try args.get(3) otherwise panic("the child has no exit code")
+	return failureCode if code == fails else 0
+end 'childMain'
+
+function childArguments(stream String, code String) returns StringArray
+	var argv = StringArray.create(0)
+	argv.push(childWord)
+	argv.push(stream.clone())
+	argv.push(code.clone())
+	return argv
+end 'childArguments'
+
+// refused arms a hold for the next transfer it names.
+function refused(hold Count)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: hold)
+end 'refused'
+
+// named is a reason whose error is the one that the hold makes, which each system numbers for itself.
+function named(reason String) returns String
+	let number = "os error {transferDeviceError}"
+	if not reason.endsWith(number) then return reason.clone()
+	let kept = try reason.byteLength() - number.byteLength() otherwise panic("a reason shorter than its end")
+	return "{reason.sliceBytes(0, endPos: kept)}os error of the device"
+end 'named'
+
+function collected(own FilePath, stream String, code String, hold Count) returns String
+	var config = Configuration.create(Executable.path(own.clone()), deadline: childDeadlineMs)
+	config.arguments = childArguments(stream, code: code)
+	if stream == inputStream then config.standardInput = InputSource.bytes("text\n")
+	refused(hold)
+	let out = try config.run() otherwise (e) 'failed'
+		return named(e.displayReason())
+	end 'failed'
+	return out.status.description()
+end 'collected'
+
+function callersWrite(own FilePath) returns String
+	var child = try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: childArguments(inputStream, code: succeeds)) otherwise return "no child"
+	refused(testRefuseInputWrite)
+	var answer = "written"
+	try child.writeStdin("text\n") otherwise (e) 'failed'
+		answer = named(e.displayReason())
+	end 'failed'
+	child.closeStdin()
+	_ = try child.wait() otherwise return "no end"
+	child.release()
+	return answer
+end 'callersWrite'
+
+function callersRead(own FilePath) returns String
+	var child = try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: childArguments(outputStream, code: succeeds)) otherwise return "no child"
+	var output = try child.takeStdout() otherwise return "no reader"
+	refused(testRefuseOutputRead)
+	let answer = lineRead(output)
+	_ = try child.wait() otherwise return "no end"
+	child.release()
+	return answer
+end 'callersRead'
+
+function lineRead(mutates output ChildOutputReader) returns String
+	_ = try output.readLine() otherwise (e) 'failed'
+		return named(e.displayReason())
+	end 'failed'
+	return "read"
+end 'lineRead'
+
+function fed(own FilePath, stream String, code String, hold Count) returns String
+	var argv = childArguments(stream, code: code)
+	argv.push("fed")
+	refused(hold)
+	let outcome = try runChildFedAfterLine(Executable.path(own.clone()), argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: childDeadlineMs, anchor: readyLine, feed: "line") otherwise (e) 'failed'
+		return named(e.displayReason())
+	end 'failed'
+	return match outcome 'outcome'
+		ran(report) gives "ran, {endText(report.ending)}"
+		outputHeld(streams, _) gives "output held: {streams.heldReason()}"
+	end 'outcome'
+end 'fed'
+
+function endText(ending ChildEnd) returns String
+	return match ending 'ending'
+		ended(status) gives status.description()
+		deadline gives "its deadline came"
+		reapedElsewhere gives "its status is lost"
+		waitFailed(refusal) gives refusal.displayReason()
+	end 'ending'
+end 'endText'
