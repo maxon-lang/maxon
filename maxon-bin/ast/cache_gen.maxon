@@ -1108,6 +1108,27 @@ function loadArrayOfWitness(mutates r table.CacheReader) returns Array with Witn
 	return a
 end 'loadArrayOfWitness'
 
+function storeArrayOfWrittenOver(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with WrittenOver)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeWrittenOver(w, held: held, v: item)
+	end 'items'
+end 'storeArrayOfWrittenOver'
+
+function loadArrayOfWrittenOver(mutates r table.CacheReader) returns Array with WrittenOver
+	let n = r.items()
+	var a as Array with WrittenOver
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(16, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 16 otherwise panic("cache: a place past memory")
+		a.push(WrittenOver.cacheLoadAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfWrittenOver'
+
 function storeAssociatedInstance(mutates w table.CacheWriter, mutates held HeldPlaces, v AssociatedInstance)
 	storeTypePlace(w, held: held, v: v.iface, field: "ast.AssociatedInstance.iface")
 	storeTypePlace(w, held: held, v: v.param, field: "ast.AssociatedInstance.param")
@@ -2623,6 +2644,7 @@ function storeKeptTree(mutates w table.CacheWriter, mutates held HeldPlaces, v T
 	storeKeptTreeStrings(w, v: v.strings, keep: keep)
 	storeTargetSet(w, v: v.conditionalOtherwise)
 	storeKeptTreeGrouped(w, held: held, v: v.grouped, keep: keep)
+	storeKeptTreeWrittenOver(w, held: held, v: v.writtenOver, keep: keep)
 end 'storeKeptTree'
 
 extension Tree
@@ -2640,9 +2662,10 @@ extension Tree
 		let theNameUses = NameUses.create(0)
 		let theConditionalOtherwise = TargetSet.cacheLoad(r)
 		let theGrouped = loadArrayOfGroupedNode(r)
+		let theWrittenOver = loadArrayOfWrittenOver(r)
 		let theLines = LineSpans.create(0)
 		let theLineTable = LineTable.empty()
-		return Tree{module: theModule, text: theText, records: theRecords, lists: theLists, strings: theStrings, refusedBodies: theRefusedBodies, abandoned: theAbandoned, lostMembers: theLostMembers, lostExtensions: theLostExtensions, inactiveNames: theInactiveNames, nameUses: theNameUses, conditionalOtherwise: theConditionalOtherwise, grouped: theGrouped, lines: theLines, lineTable: theLineTable}
+		return Tree{module: theModule, text: theText, records: theRecords, lists: theLists, strings: theStrings, refusedBodies: theRefusedBodies, abandoned: theAbandoned, lostMembers: theLostMembers, lostExtensions: theLostExtensions, inactiveNames: theInactiveNames, nameUses: theNameUses, conditionalOtherwise: theConditionalOtherwise, grouped: theGrouped, writtenOver: theWrittenOver, lines: theLines, lineTable: theLineTable}
 	end 'cacheLoadKept'
 end 'Tree'
 
@@ -2764,6 +2787,17 @@ function storeKeptTreeGrouped(mutates w table.CacheWriter, mutates held HeldPlac
 		if keep.keeps(KeptBy.node, at: item.node as Count) then storeGroupedNode(w, held: held, v: item)
 	end 'items'
 end 'storeKeptTreeGrouped'
+
+function storeKeptTreeWrittenOver(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with WrittenOver, keep KeptParts)
+	var kept = 0 as Count
+	for item in v 'count'
+		if keep.keeps(KeptBy.node, at: item.node as Count) then kept = try kept + 1 otherwise panic("cache: more kept entries than memory")
+	end 'count'
+	w.word64(kept as Word64)
+	for item in v 'items'
+		if keep.keeps(KeptBy.node, at: item.node as Count) then storeWrittenOver(w, held: held, v: item)
+	end 'items'
+end 'storeKeptTreeWrittenOver'
 
 function storeKeptTyping(mutates w table.CacheWriter, mutates held HeldPlaces, v Typing, keep KeptParts)
 	w.word64(v.module as Word64)
@@ -4856,6 +4890,7 @@ function storeTree(mutates w table.CacheWriter, mutates held HeldPlaces, v Tree)
 	storeArrayOfString(w, v: v.strings)
 	storeTargetSet(w, v: v.conditionalOtherwise)
 	storeArrayOfGroupedNode(w, held: held, v: v.grouped)
+	storeArrayOfWrittenOver(w, held: held, v: v.writtenOver)
 end 'storeTree'
 
 function storeTypeEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v TypeEntry)
@@ -5126,6 +5161,23 @@ extension Witness
 		return Witness{argTy: theArgTy, ifaceTy: theIfaceTy, module: theModule, carries: theCarries}
 	end 'cacheLoad'
 end 'Witness'
+
+function storeWrittenOver(mutates w table.CacheWriter, mutates held HeldPlaces, v WrittenOver)
+	storePlace(w, held: held, v: v.node as Count, field: "ast.WrittenOver.node")
+	storePlace(w, held: held, v: v.root as Count, field: "ast.WrittenOver.root")
+	storePlace(w, held: held, v: v.begin as Count, field: "ast.WrittenOver.begin")
+	storePlace(w, held: held, v: v.until as Count, field: "ast.WrittenOver.until")
+end 'storeWrittenOver'
+
+extension WrittenOver
+	static function cacheLoadAt(r table.CacheReader, at Count) returns WrittenOver
+		let theNode = try (r.word32At(at, offset: 0) as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
+		let theRoot = try (r.word32At(at, offset: 4) as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
+		let theBegin = try (r.word32At(at, offset: 8) as TextOffset) otherwise panic("cache: a stored TextOffset is out of its range")
+		let theUntil = try (r.word32At(at, offset: 12) as TextOffset) otherwise panic("cache: a stored TextOffset is out of its range")
+		return WrittenOver{node: theNode, root: theRoot, begin: theBegin, until: theUntil}
+	end 'cacheLoadAt'
+end 'WrittenOver'
 
 function basisModuleBasis(mutates held HeldPlaces, v ModuleBasis) returns table.Digest
 	var w = table.CacheWriter.new()

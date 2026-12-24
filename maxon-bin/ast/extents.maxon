@@ -307,25 +307,10 @@ end 'closesOuter'
 
 // lineHolding is the code line of t.lines that holds at, or none where at stands on a line that holds no code.
 function lineHolding(t Tree, at Count) returns Option with LineSpan
-	let low = firstLineEndingAt(t, at: at)
+	let low = table.firstPlace(t.lines, key: at)
 	if low < t.lines.count() and (t.lines.get(low).begin as Count) <= at then return Option.some(t.lines.get(low).clone())
 	return Option.none
 end 'lineHolding'
-
-// firstLineEndingAt is the place in t.lines of the first code line that ends at or after at, or past the last.
-function firstLineEndingAt(t Tree, at Count) returns Count
-	var low = 0 as Count
-	var high = t.lines.count()
-	while low < high 'search'
-		let middle = low + (high - low) / 2
-		if ((try t.lines.get(middle) otherwise panic("lines: index out of range")).until as Count) < at 'before'
-			low = table.successor(middle)
-		end 'before' else 'atOrAfter'
-			high = middle
-		end 'atOrAfter'
-	end 'search'
-	return low
-end 'firstLineEndingAt'
 
 // logicalLineBegin is where the line that holds at starts as the lexer reads lines (Tree.lines): a line that starts inside
 // brackets that close later continues the one before it, and a line that holds no code, blank or a comment, stands alone.
@@ -456,8 +441,13 @@ export function innerExtent(t Tree, e NodeID) returns Option with Extent
 end 'innerExtent'
 
 // innerStart is where the expression's own text starts, inside the grouping parentheses it stands in: its first operand's
-// as that operand is written.
+// as that operand is written, and for a node that stands for a written await or cancel (Tree.writtenOver) that of what is
+// written.
 export function innerStart(t Tree, e NodeID) returns Count
+	match consumes t.writtenOverOf(e) 'over'
+		some(over) then return over.begin as Count
+		none then break
+	end 'over'
 	let k = t.kindOf(e)
 	if k == NodeKind.binaryExpr then return exprStart(t, e: binaryExprL(t, id: e))
 	if k == NodeKind.castExpr then return exprStart(t, e: castExprE(t, id: e))
@@ -481,6 +471,10 @@ end 'innerStart'
 
 // innerEnd is past the expression's own text, inside the grouping parentheses it stands in, or nothing where exprEnd is.
 export function innerEnd(t Tree, e NodeID) returns Option with Count
+	match consumes t.writtenOverOf(e) 'over'
+		some(over) then return Option.some(over.until as Count)
+		none then break
+	end 'over'
 	let k = t.kindOf(e)
 	let start = t.startOf(e) as Count
 	return match k 'kind'

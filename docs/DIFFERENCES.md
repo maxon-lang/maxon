@@ -585,7 +585,9 @@
   it, move it or pass it `mutates` meanwhile (`E3943`, this compiler's), where the old compiler lets the caller write a `var` its
   coroutine reads, kept alive by reference counts. A place at a `mutates` parameter lends the variable it is rooted at, which nothing uses
   until the await (`E3102`): an element or a field of `self` too, where maxon takes a local variable alone (`E2015`), and maxon hands a
-  promise to no parameter that only reads it (`E3141`). A temporary that an argument lies in or borrows moves into the coroutine with
+  promise to no parameter that only reads it (`E3141`). An `await` or a `.cancel()` written over a conditional or a match is
+  the conditional or the match of the awaits or cancels, so each branch is awaited where it starts, where maxon refuses a promise
+  that reaches its await through a join (`E3141`). A temporary that an argument lies in or borrows moves into the coroutine with
   it. A statement that awaits or cancels the coroutine it starts is held to none of this, only to the rules of the call without
   `async`. A tied
   promise is any whose call lent a place, not only mutable data, or whose result is a borrowed place or whose result or error holds a borrow, and it may not be assigned to a variable declared before

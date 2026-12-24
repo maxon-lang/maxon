@@ -103,14 +103,13 @@ end 'leftUntil'
 
 typealias LeftCounts = Array with Count
 
-// LeftMarks is how far a check had come at one moment: how many entries each list held and how many slots were given.
+// LeftMarks is how far a check had come at one moment: how many entries each list held.
 type LeftMarks
 	var counts as LeftCounts
-	var nextSlot as Count
 
 	// make is marks with no count yet, with room for those of lists lists.
-	static function make(nextSlot Count, lists Count) returns Self
-		return Self{counts: LeftCounts.create(lists, zeroed: false), nextSlot: nextSlot}
+	static function make(lists Count) returns Self
+		return Self{counts: LeftCounts.create(lists, zeroed: false)}
 	end 'make'
 
 	function of(left Left) returns Count
@@ -132,7 +131,7 @@ typealias LeftMarksList = Array with LeftMarks
 // leftNow is how far the check has come.
 function leftNow(c Checker) returns LeftMarks
 	let lists = Left.allCases
-	var now = LeftMarks.make(c.nextSlot, lists: lists.count())
+	var now = LeftMarks.make(lists.count())
 	for left in lists 'lists'
 		now.counts.push(leftCount(c, left: left))
 	end 'lists'
@@ -408,9 +407,6 @@ function forgetReadings(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		changeLeft(c, left: left, change: LeftChange.cutting(runsOf(readings, left: left)))
 	end 'lists'
 	restoreBrands(c, p: p, ms: ms, run: LeftRun.make(firstStore, until: c.brandsTaken.count()))
-	let last = try readings.last() otherwise panic("forgetReadings: no reading to forget")
-	// The slots of a reading that others were given slots after stay unused.
-	if last.until.nextSlot == c.nextSlot then c.nextSlot = last.from.nextSlot
 	c.partStated = Option.none
 	forgetLoopReads(c, read: read)
 	forgetClosedMarks(c, t: ms.tree(), readings: readings, read: read)
@@ -437,7 +433,7 @@ function standings(readings Readings) returns LeftMarksList
 		gone.push(0)
 	end 'lists'
 	for reading in readings 'readings'
-		var at = LeftMarks.make(reading.from.nextSlot, lists: lists.count())
+		var at = LeftMarks.make(lists.count())
 		for left in lists 'counts'
 			let before = table.itemAt(gone, at: left.ordinal)
 			at.counts.push(try reading.from.of(left) - before otherwise panic("standings: more was forgotten before a reading than stood there"))
@@ -489,10 +485,11 @@ function nodesRead(c Checker, p ast.Project, ms ast.ModuleState, roots ast.NodeI
 	return read
 end 'nodesRead'
 
-// restoreNode makes node what it is in written. A for alone keeps words that the check writes outside its record: what it
-// walks, and its body.
+// restoreNode makes node what it is in written. A for and a match arm keep words that the check writes outside their
+// records: what a for walks and its body, and the value that an arm gives.
 function restoreNode(mutates ms ast.ModuleState, written ast.Tree, node ast.NodeID)
 	ms.ownTree.restore(node, written: written)
+	if written.kindOf(node) == ast.NodeKind.matchArm then ast.setMatchArmValue(ms.ownTree, id: node, value: ast.matchArmValue(written, id: node))
 	if written.kindOf(node) != ast.NodeKind.forStmt then return
 	ast.setForStmtFrom(ms.ownTree, id: node, value: ast.forStmtFrom(written, id: node))
 	ast.setForStmtBodyRef(ms.ownTree, id: node, ref: ast.forStmtBodyRef(written, id: node))

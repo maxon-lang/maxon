@@ -524,7 +524,9 @@ release's version as its heading when the release is cut.
   element or a field of `self`; and a `let` parameter takes a promise. `await async f(x)` takes every argument that `f(x)` takes, one that is
   not `Droppable` too (`await async conn.close()`, `E2015` before). A promise of a place that is lent through a temporary iterator, or a
   record or tuple that holds nothing but one, is kept as any is (`let p = async nameOf(try names.createIterator() otherwise return)`,
-  `E3927` before).
+  `E3927` before). An `await` or a `.cancel()` written over a conditional or a `match` is the conditional or the `match` of the
+  awaits or cancels, so each branch's call takes what it takes where it is awaited at once
+  (`await (async one(a) if c else async two(b))`; `E2015`, `E2028`, `E3141` or `E3212` before).
   A coroutine that read what a lazy parameter gave read freed memory, and one given `freeze(value)` at a parameter that reads
   the contents leaked it. One refusal is new: a promise whose call is given an interface value that another call lends
   (`async show(petOf(dog))`) stays in its scope also where `dog` is a constant (`E3212`); to hand it on, pass a clone.
@@ -564,6 +566,9 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- A branch of a conditional, or an arm of a `match`, whose value is a `panic` ends its path: what another branch moves or
+  awaits is owed nothing there. `take(conn) if c else panic("no")` was `E3919`, and `await p if c else panic("no")` `E3213`.
+- `maxon lint --fix` and `maxon fix` write the missing `try` of `await async f(x)`, where `f` throws.
 - A literal argument of a generic call takes the type that a declared value or the place of the result gives, whichever
   is written first. `later(("food", 12), b: stock())` over a `stock()` that returns `(String, Amount)`,
   `take(later(("food", 12), b: ("coal", 3)))` over a `take(s Stock)`, and `(Box.Message.put(5), 14)` beside a message of

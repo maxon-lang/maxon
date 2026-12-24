@@ -108,6 +108,7 @@ end 'slotIndexOf'
 // declareSlots makes a slot for each of the locals ids that is not a parameter, at the index the checker gave it from the first
 // of them (Lowerer.slotBase).
 function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ids ast.LocalIDList)
+	l.slotLocals = ids.clone()
 	var count = 0 as Count
 	for i in 0 upto ids.count() 'count'
 		if not localEntry(p, module: l.fnModule, id: ids.get(i)).isParam then count = table.successor(count)
@@ -149,6 +150,16 @@ function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		end 'slotted'
 	end 'each'
 end 'declareSlots'
+
+// firstSlotFrom is the slot of the first of Lowerer.slotLocals whose handle is from or a later one, or the slot past them all
+// where none is: they have their slots in the order of their handles.
+function firstSlotFrom(l Lowerer, p ast.Project, from ast.LocalID) returns Count
+	var slot = l.slotBase
+	for id in l.slotLocals 'locals'
+		if id < from and not localEntry(p, module: l.fnModule, id: id).isParam then slot = table.successor(slot)
+	end 'locals'
+	return slot
+end 'firstSlotFrom'
 
 // bindsToChange is whether loc is a variable that is lent a place to change (ast.lentToChange), the one binding that
 // borrows which a write goes through: the checker refuses a change through any other.
@@ -472,7 +483,9 @@ function lowerStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		lowerOwnedStmt(l, p: p, ms: ms, s: s)
 		return
 	end 'plain'
-	let mark = EmitMark.ofStatement(l, firstLocal: heldSet(l.instances).discarding.expect(s as Count, what: "a discarding statement"))
+	let held = heldSet(l.instances).discarding.expect(s as Count, what: "a discarding statement")
+	let first = try held as ast.LocalID otherwise panic("lower: a discarding statement's first local is no local")
+	let mark = EmitMark.ofStatement(l, firstSlot: firstSlotFrom(l, p: p, from: first))
 	lowerOwnedStmt(l, p: p, ms: ms, s: s)
 	l.callRecord().statements.push(loweredStatement(l, node: s, mark: mark))
 end 'lowerStmt'
@@ -1696,7 +1709,7 @@ export function lowerModule(p ast.Project, mutates ms ast.ModuleState, functions
 	instances.marksLets = marksLets
 	if recordsCalls 'discarding'
 		for site in p.typingAt(ast.modIndex(ms.module)).discards 'sites'
-			if not instances.discarding.has(site.statement as Count) then instances.discarding.insert(site.statement as Count, value: site.firstLocal)
+			if not instances.discarding.has(site.statement as Count) then instances.discarding.insert(site.statement as Count, value: site.firstLocal as Count)
 		end 'sites'
 	end 'discarding'
 	let inRuntime = ast.isRuntimeModule(p, modID: ms.module)

@@ -36,7 +36,6 @@ function enterContext(mutates c Checker, p ast.Project, ms ast.ModuleState, code
 	c.scopes = ScopeList.create(0)
 	c.scopes.push(LocalScope.new())
 	c.blocks = BlockFrameList.create(0)
-	c.nextSlot = 0 as Count
 	c.dead = false
 	c.tries = Array.create(0)
 	c.bindings = Array.create(0)
@@ -79,8 +78,25 @@ end 'staticScope'
 
 // keepValueLocals keeps the locals that the value node, checked in no function, declares (ast.Typing.valueLocals).
 function keepValueLocals(mutates c Checker, node ast.NodeID)
-	if c.fnLocals.count() > 0 then c.typing.valueLocals.insert(node as Count, value: c.fnLocals.clone())
+	let locals = slottedLocals(c)
+	if locals.count() > 0 then c.typing.valueLocals.insert(node as Count, value: locals.clone())
 end 'keepValueLocals'
+
+// slottedLocals gives the locals of the body just checked, having given each that is no parameter its slot, from 0 in the
+// order of their handles. A slot is given here alone, when no reading of the body can be forgotten any more (forgetReadings),
+// so the slots of a body are dense; the order of the handles keeps those that a statement declares past those made before it
+// (ast.DiscardSite.firstLocal).
+function slottedLocals(mutates c Checker) returns ast.LocalIDList
+	var slotted = ast.LocalIDList.create(0)
+	for local in c.fnLocals 'locals'
+		if not c.typing.localAt(local as Count).isParam then slotted.push(local)
+	end 'locals'
+	slotted.sort()
+	for (slot, local) in slotted.enumerated() 'slots'
+		(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).slot = try slot as ast.SlotIndex otherwise panic("too many locals in one function")
+	end 'slots'
+	return c.fnLocals.clone()
+end 'slottedLocals'
 
 // bodiesSite is the name that the closures and behaviours made in the code being checked are numbered after: the function
 // they are in, or outside any function the declaration whose value it is (CheckedCode).

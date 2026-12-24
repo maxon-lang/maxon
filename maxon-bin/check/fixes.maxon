@@ -170,8 +170,10 @@ function panicClause() returns String
 	return " otherwise panic(\"{fixPanicText}\")"
 end 'panicClause'
 
-// isCompound is whether the expression e needs parentheses where a cast is written after it.
+// isCompound is whether the expression e, as it is written, needs parentheses where a cast is written after it: a node that
+// stands for a written await or cancel (Tree.writtenOver) is taken for one, whatever it was made.
 function isCompound(t ast.Tree, e ast.NodeID) returns bool
+	if t.writtenOverOf(e).isSome() then return true
 	let k = t.kindOf(e)
 	return k == ast.NodeKind.binaryExpr or k == ast.NodeKind.unaryExpr or k == ast.NodeKind.condExpr or k == ast.NodeKind.rangeExpr or k == ast.NodeKind.tryExpr or k == ast.NodeKind.castExpr or k == ast.NodeKind.asyncExpr or k == ast.NodeKind.awaitExpr or k == ast.NodeKind.spawnExpr
 end 'isCompound'
@@ -180,14 +182,25 @@ end 'isCompound'
 // handling of its own. The try passes the failure to the caller where the function throws its error itself (passes), and
 // panics otherwise. An arithmetic failure goes under a try around the whole arithmetic expression e is part of, every
 // failure of which is an ArithmeticError too; any other failure has an error of its own, and its try goes around e alone.
-function tryFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, arithmetic bool, passes bool, throwing ast.NodeList) returns diag.Fix
+function tryFix(typing ast.Typing, ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, arithmetic bool, passes bool, throwing ast.NodeList) returns diag.Fix
 	var others = ast.NodeList.create(0)
 	for call in throwing 'calls'
-		if call != e then others.push(call)
+		if not caughtWith(typing, p: p, ms: ms, call: call, e: e) then others.push(call)
 	end 'calls'
 	let after = "" if passes else panicClause()
-	return coverFix(ms, p: p, fn: fn, kind: diag.FixKind.tryFailure, e: ast.coveredByTry(ms.tree(), e: e, arithmetic: arithmetic), before: "try ", after: after, castsAfter: false, throwing: others)
+	// A try is written around the whole of a written await, one branch of which e may be the await of.
+	let covered = ast.coveredByTry(ms.tree(), e: ms.tree().writtenRootOf(e), arithmetic: arithmetic)
+	return coverFix(ms, p: p, fn: fn, kind: diag.FixKind.tryFailure, e: covered, before: "try ", after: after, castsAfter: false, throwing: others)
 end 'tryFix'
+
+// caughtWith is whether the try that a fix writes for the failure of e is to catch that of call too: call is e, or each is
+// the await of a branch of one written await (Tree.writtenOver), which only a try around that covers, and they fail with
+// one error.
+function caughtWith(typing ast.Typing, p ast.Project, ms ast.ModuleState, call ast.NodeID, e ast.NodeID) returns bool
+	if call == e then return true
+	if not ms.tree().inOneWritten(call, b: e) then return false
+	return ownFailure(typing, p: p, ms: ms, node: call) == ownFailure(typing, p: p, ms: ms, node: e)
+end 'caughtWith'
 
 // coverFix writes before and after around the expression e as wrapFix does, where they cover it with a try of their own. A
 // try inside e that passes its failure on (one with no otherwise of its own) would pass it to that try, which would then
@@ -260,27 +273,36 @@ function coversThrowingCall(t ast.Tree, extent ast.Extent, throwing ast.NodeList
 end 'coversThrowingCall'
 
 // throwingCalls are the calls and awaits of the module that fail with an error of their own, as typing records them: a
-// function's throws, an await's. An access that the range analysis has proven (proven) runs the twin that does not throw, and is
-// not among them; one it has not walked yet is, and a fix that would cover it is left out.
+// function's throws, an await's, but not the call that an 'async' starts, whose failure is its await's. An access that the
+// range analysis has proven (proven) runs the twin that does not throw, and is not among them; one it has not walked yet is,
+// and a fix that would cover it is left out.
 function throwingCalls(typing ast.Typing, p ast.Project, ms ast.ModuleState, proven ast.NodeBoolMap) returns ast.NodeList
 	var found = ast.NodeList.create(0)
 	let t = ms.tree()
+	var started = ast.NodeBoolMap.new()
+	for i in 1 upto t.records.count() 'starts'
+		let node = ast.nodeOf(i)
+		if t.kindOf(node) == ast.NodeKind.asyncExpr then started.insert(ast.asyncExprCall(t, id: node) as Count, value: true)
+	end 'starts'
 	for i in 1 upto t.records.count() 'nodes'
 		let node = ast.nodeOf(i)
-		if failsOnItsOwn(typing, p: p, ms: ms, node: node) and not proven.has(node as Count) then found.push(node)
+		if proven.has(node as Count) or started.has(node as Count) then continue 'nodes'
+		if ownFailure(typing, p: p, ms: ms, node: node) != ast.noType then found.push(node)
 	end 'nodes'
 	return found
 end 'throwingCalls'
 
-function failsOnItsOwn(typing ast.Typing, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns bool
+// ownFailure is the error that node fails with of its own, as typing records it, or noType where it fails with none.
+function ownFailure(typing ast.Typing, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns ast.TypeID
 	let t = ms.tree()
-	let k = t.kindOf(node)
-	if k == ast.NodeKind.awaitExpr 'await'
+	if t.kindOf(node) == ast.NodeKind.awaitExpr 'await'
 		let promise = ast.nodeType(typing, node: ast.awaitExprE(t, id: node))
-		return ast.hasTypeKind(ms.types, reads: p.types, t: promise, kind: ast.TypeKind.builtinPromise) and ast.promiseError(ms.types, reads: p.types, t: promise) != ast.noType
+		if not ast.hasTypeKind(ms.types, reads: p.types, t: promise, kind: ast.TypeKind.builtinPromise) then return ast.noType
+		return ast.promiseError(ms.types, reads: p.types, t: promise)
 	end 'await'
-	return not ast.isLentCursorCall(t, call: node) and recordedErrorType(p, ms: ms, typing: typing, e: node) != ast.noType
-end 'failsOnItsOwn'
+	if ast.isLentCursorCall(t, call: node) then return ast.noType
+	return recordedErrorType(p, ms: ms, typing: typing, e: node)
+end 'ownFailure'
 
 function triesIn(t ast.Tree, extent ast.Extent) returns ast.NodeList
 	var tries = ast.NodeList.create(0)
@@ -678,9 +700,9 @@ function cloneFix(mutates ms ast.ModuleState, p ast.Project, e ast.NodeID, t ast
 end 'cloneFix'
 
 function cloneEdits(t ast.Tree, e ast.NodeID) returns diag.FixEdits
-	// A call written after an await is one of its operand.
-	if t.kindOf(e) == ast.NodeKind.awaitExpr then return groupedEdits(t, e: e, text: ".clone()")
-	if t.kindOf(e) != ast.NodeKind.tryExpr then return appendEdits(t, e: e, text: ".clone()")
+	// The await of one branch of a written await is not written apart from it, and a copy of the whole copies no branch.
+	if t.writtenRootOf(e) != e then return diag.FixEdits.create(0)
+	if t.kindOf(e) != ast.NodeKind.tryExpr then return methodEdits(t, e: e, text: ".clone()")
 	return match ast.tryFailure(t, e: e) 'failure'
 		// A block handler cannot stand inside brackets, and what it leaves with is no value of the try: the copy is of the
 		// value that succeeded.
@@ -696,6 +718,12 @@ function cloneEdits(t ast.Tree, e ast.NodeID) returns diag.FixEdits
 		throws gives groupedEdits(t, e: e, text: ".clone()")
 	end 'failure'
 end 'cloneEdits'
+
+// methodEdits writes text, a call of a method, after the value of e. A call written after a compound expression is one of
+// its last operand, as one written after an await is, so such a value is grouped.
+function methodEdits(t ast.Tree, e ast.NodeID, text String) returns diag.FixEdits
+	return groupedEdits(t, e: e, text: text) if isCompound(t, e: e) else appendEdits(t, e: e, text: text)
+end 'methodEdits'
 
 // groupedEdits writes text, a call of a method, after the expression e in parentheses, which it adds where e stands in none.
 function groupedEdits(t ast.Tree, e ast.NodeID, text String) returns diag.FixEdits
@@ -755,7 +783,7 @@ end 'respelledCopyFix'
 
 function toArrayEdits(t ast.Tree, e ast.NodeID) returns diag.FixEdits
 	if t.kindOf(e) == ast.NodeKind.tryExpr then return toArrayEdits(t, e: ast.tryExprE(t, id: e))
-	return appendEdits(t, e: e, text: ".toArray()")
+	return methodEdits(t, e: e, text: ".toArray()")
 end 'toArrayEdits'
 
 // thawFix passes an owned copy of the contents of the frozen value e instead of the frozen value.
@@ -1409,7 +1437,7 @@ end 'discardResultFix'
 
 // discardSite is the site of call, whose result the statement s, which the expression value ends, takes none of
 // (ast.DiscardSite), with where s begins, the lines it stands on and whether nothing but blanks shares them.
-function discardSite(t ast.Tree, statement ast.NodeID, value ast.NodeID, call ast.NodeID, callee ast.FuncID, door ast.DiscardDoor, offset diag.U32, consumes subject String, firstLocal Count) returns ast.DiscardSite
+function discardSite(t ast.Tree, statement ast.NodeID, value ast.NodeID, call ast.NodeID, callee ast.FuncID, door ast.DiscardDoor, offset diag.U32, consumes subject String, firstLocal ast.LocalID) returns ast.DiscardSite
 	let lines = StatementLines.of(t, statement: statement, value: value)
 	return ast.DiscardSite.make(statement, call: call, callee: callee, door: door, offset: offset, subject: subject, start: lines.begin, linesBegin: lines.linesBegin, linesUntil: lines.linesUntil, alone: lines.alone, firstLocal: firstLocal)
 end 'discardSite'

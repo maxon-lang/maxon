@@ -478,11 +478,13 @@ end 'ChunkState'
 // module's bodies: a body that lowering reaches may be another module's (an instance of its generic, a constant, a
 // field's default), so a node is looked up in the typing of the module it is in, which module names.
 type Lowerer
-	// module is the module of the nodes being lowered, mi its index, and fnModule the module whose locals the nodes name, whose
-	// slots start at slotBase: the function's, or those of a default or a constant's value being lowered in it (enterValue).
+	// module is the module of the nodes being lowered, mi its index, and fnModule the module whose locals the nodes name, which
+	// are slotLocals, whose slots start at slotBase: the function's, or those of a default or a constant's value being lowered in
+	// it (enterValue).
 	var module as diag.ModuleID
 	var mi as Count
 	var fnModule as diag.ModuleID
+	var slotLocals as ast.LocalIDList
 	var slotBase as Count
 	var fn as ast.FuncID
 	// origin is the function whose declaration the body is: the function itself, or the generic that it is an instance of.
@@ -598,7 +600,7 @@ type Lowerer
 	var taken as Option with ExprRef
 
 	static function new(consumes instances LoweringSet) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: Option.none, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, lentWords: 0, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: Option.none}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: Option.none, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, lentWords: 0, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: Option.none}
 	end 'new'
 
 	// targetReads and callRecord are the parts of the module's set that lowering writes.
@@ -667,13 +669,14 @@ function enterExpr(mutates l Lowerer, p ast.Project, e ExprRef)
 	setModule(l, m: e.module)
 end 'enterExpr'
 
-// NamedLocals are whose locals the nodes being lowered name: those of module, whose slots start at base.
+// NamedLocals are whose locals the nodes being lowered name: locals, those of module, whose slots start at base.
 type NamedLocals
 	var module as diag.ModuleID
+	var locals as ast.LocalIDList
 	var base as Count
 
-	static function make(module diag.ModuleID, base Count) returns NamedLocals
-		return NamedLocals{module: module, base: base}
+	static function make(module diag.ModuleID, consumes locals ast.LocalIDList, base Count) returns NamedLocals
+		return NamedLocals{module: module, locals: locals, base: base}
 	end 'make'
 end 'NamedLocals'
 
@@ -681,7 +684,7 @@ end 'NamedLocals'
 // declares some (ast.Typing.valueLocals), and gives those it leaves, which leaveValue enters again. Each evaluation has slots
 // of its own, since the function it is lowered in has others at the indexes the checker gave these.
 function enterValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ExprRef) returns NamedLocals
-	let outer = NamedLocals.make(l.fnModule, base: l.slotBase)
+	let outer = NamedLocals.make(l.fnModule, locals: l.slotLocals.clone(), base: l.slotBase)
 	var at as Count
 	if not p.typingAt(ast.modIndex(e.module)).valueLocals.find(e.node as Count, slot: at) then return outer
 	l.fnModule = e.module
@@ -692,6 +695,7 @@ end 'enterValue'
 
 function leaveValue(mutates l Lowerer, outer NamedLocals)
 	l.fnModule = outer.module
+	l.slotLocals = outer.locals.clone()
 	l.slotBase = outer.base
 end 'leaveValue'
 

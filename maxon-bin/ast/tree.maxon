@@ -48,13 +48,17 @@ export typealias RecordList = Array with Record
 
 // LineSpan is a code line as the lexer reads it (syntax.Lexer): from the start of its first line to the newline that ends it,
 // past every break inside brackets that the lexer joined.
-export type LineSpan
+export type LineSpan implements table.Keyed
 	export var begin as diag.U32
 	export var until as diag.U32
 
 	export static function make(begin diag.U32, until diag.U32) returns LineSpan
 		return LineSpan{begin: begin, until: until}
 	end 'make'
+
+	export function sortKey() returns Count
+		return until as Count
+	end 'sortKey'
 end 'LineSpan'
 
 export typealias LineSpans = Array with LineSpan
@@ -63,7 +67,7 @@ export typealias LineSpans = Array with LineSpan
 // accepts any nesting, so the depth has no record's room and is held apart. opens is where the outermost `(` stands and
 // closes is past its `)`: what lies between a parenthesis and the expression is any run of whitespace and comments, so
 // the text cannot be scanned back from the expression to find it.
-export type GroupedNode
+export type GroupedNode implements table.Keyed
 	export var node as NodeID
 	export var depth as Count
 	export var opens as TextOffset
@@ -72,6 +76,10 @@ export type GroupedNode
 	export static function make(node NodeID, depth Count, opens Count, closes Count) returns GroupedNode
 		return GroupedNode{node: node, depth: depth, opens: groupedAt(opens), closes: groupedAt(closes)}
 	end 'make'
+
+	export function sortKey() returns Count
+		return node as Count
+	end 'sortKey'
 end 'GroupedNode'
 
 function groupedAt(at Count) returns TextOffset
@@ -79,6 +87,26 @@ function groupedAt(at Count) returns TextOffset
 end 'groupedAt'
 
 export typealias GroupedNodes = Array with GroupedNode
+
+// WrittenOver is a node that stands for an await, or a cancel, that the program writes over a conditional or a match, which
+// the check made into the conditional or the match of the awaits or cancels (check.distributes): the node that was made of
+// what is written, root, and the text of that, which every extent of the node is.
+export type WrittenOver implements table.Keyed
+	export var node as NodeID
+	export var root as NodeID
+	export var begin as TextOffset
+	export var until as TextOffset
+
+	export static function make(node NodeID, root NodeID, begin TextOffset, until TextOffset) returns WrittenOver
+		return WrittenOver{node: node, root: root, begin: begin, until: until}
+	end 'make'
+
+	export function sortKey() returns Count
+		return node as Count
+	end 'sortKey'
+end 'WrittenOver'
+
+export typealias WrittenOvers = Array with WrittenOver
 
 export function isIdentByte(b Byte) returns bool
 	if b >= 65 and b <= 90 then return true
@@ -132,6 +160,17 @@ let partDecodedTag = 1 as diag.U32
 let partRunTag = 2 as diag.U32
 
 let partFormatTag = 2147483648 as diag.U32
+
+// newMethodCall makes the call of a method on obj as a program writes it, `obj.name()`, for what the check writes: the name
+// is what nameRef refers to, or none for 0, the member starts at memberStart and the call at callStart.
+export function newMethodCall(mutates t Tree, obj NodeID, nameRef diag.U32, memberStart diag.U32, callStart diag.U32) returns NodeID
+	let member = newMemberExpr(t, start: memberStart)
+	setMemberExprObj(t, id: member, value: obj)
+	setMemberExprNameRef(t, id: member, ref: nameRef)
+	let call = newCallExpr(t, start: callStart)
+	setCallExprCallee(t, id: call, value: member)
+	return call
+end 'newMethodCall'
 
 // StrPartsBuilder makes the parts of a string literal in a tree.
 export type StrPartsBuilder
@@ -226,6 +265,8 @@ export type Tree
 	export var conditionalOtherwise as TargetSet
 	// grouped holds the expressions written in grouping parentheses, in the order of their nodes.
 	export var grouped as GroupedNodes
+	// writtenOver holds what the check made of a written await or cancel, in the order of the nodes.
+	export var writtenOver as WrittenOvers
 	// lines are the module's code lines in the order of the text, every one the lexer read, a directive's and those of the
 	// branches the target leaves out included: the one record of where a line that brackets span starts and ends.
 	export var lines as LineSpans
@@ -237,7 +278,7 @@ export type Tree
 		recs.push(Record.make(NodeKind.none, start: 0 as diag.U32))
 		var ls = U32List.create(0)
 		ls.push(0 as diag.U32)
-		return Tree{module: module, text: text, records: recs, lists: ls, strings: StringList.create(0), refusedBodies: NodeIDList.create(0), abandoned: NodeIDList.create(0), lostMembers: LostMemberList.create(0), lostExtensions: LostExtensionList.create(0), inactiveNames: NameUses.create(0), nameUses: NameUses.create(0), conditionalOtherwise: TargetSet.none(), grouped: GroupedNodes.create(0), lines: LineSpans.create(0), lineTable: lineTable}
+		return Tree{module: module, text: text, records: recs, lists: ls, strings: StringList.create(0), refusedBodies: NodeIDList.create(0), abandoned: NodeIDList.create(0), lostMembers: LostMemberList.create(0), lostExtensions: LostExtensionList.create(0), inactiveNames: NameUses.create(0), nameUses: NameUses.create(0), conditionalOtherwise: TargetSet.none(), grouped: GroupedNodes.create(0), writtenOver: WrittenOvers.create(0), lines: LineSpans.create(0), lineTable: lineTable}
 	end 'new'
 
 	// writes is whether the module's code writes name (nameUses): a mention in a comment or in the text of a string is none.
@@ -251,25 +292,51 @@ export type Tree
 	// rewind drops the records, list words and strings made after the tree held as many as the counts: what the parse of a
 	// declaration that a syntax error ended made.
 	export function rewind(mutates self, recordCount Count, listCount Count, stringCount Count)
-		grouped.truncate(self.groupedFrom(nodeOf(recordCount)))
+		grouped.truncate(table.firstPlace(grouped, key: recordCount))
+		writtenOver.truncate(table.firstPlace(writtenOver, key: recordCount))
 		records.truncate(recordCount)
 		lists.truncate(listCount)
 		strings.truncate(stringCount)
 	end 'rewind'
 
-	function groupedFrom(id NodeID) returns Count
-		var low = 0 as Count
-		var high = grouped.count()
-		while low < high 'search'
-			let middle = low + (high - low) / 2
-			if (try grouped.get(middle) otherwise panic("grouped: index out of range")).node < id 'below'
-				low = table.successor(middle)
-			end 'below' else 'atOrAbove'
-				high = middle
-			end 'atOrAbove'
-		end 'search'
-		return low
-	end 'groupedFrom'
+	// writtenOverOf is the written await or cancel that the node id stands for, or none where it stands for itself.
+	export function writtenOverOf(id NodeID) returns Option with WrittenOver
+		let at = table.firstPlace(writtenOver, key: id as Count)
+		if at >= writtenOver.count() or writtenOver.get(at).node != id then return Option.none
+		let held = writtenOver.get(at)
+		return Option.some(WrittenOver.make(held.node, root: held.root, begin: held.begin, until: held.until))
+	end 'writtenOverOf'
+
+	// inOneWritten is whether a and b each stand for a part of one written await or cancel.
+	export function inOneWritten(a NodeID, b NodeID) returns bool
+		return self.writtenOverOf(a).isSome() and self.writtenOverOf(b).isSome() and self.writtenRootOf(a) == self.writtenRootOf(b)
+	end 'inOneWritten'
+
+	// writtenRootOf is the node made of what is written where id stands for a part of that, and id anywhere else.
+	export function writtenRootOf(id NodeID) returns NodeID
+		return match consumes self.writtenOverOf(id) 'over'
+			some(over) gives over.root
+			none gives id
+		end 'over'
+	end 'writtenRootOf'
+
+	// standFor records that the node id stands for what written does.
+	export function standFor(mutates self, id NodeID, written WrittenOver)
+		let at = table.firstPlace(writtenOver, key: id as Count)
+		let over = WrittenOver.make(id, root: written.root, begin: written.begin, until: written.until)
+		if at < writtenOver.count() and writtenOver.get(at).node == id 'again'
+			writtenOver.set(at, value: over)
+		end 'again' else 'first'
+			writtenOver.insert(at, value: over)
+		end 'first'
+	end 'standFor'
+
+	// becomeLast makes the node target the one made last, which leaves the tree: what a node is can be written over it
+	// with the generated setters of another.
+	export function becomeLast(mutates self, target NodeID)
+		let made = try records.pop() otherwise panic("becomeLast: a tree with no records")
+		try records.set(target as Count, value: made) otherwise panic("records: index out of range")
+	end 'becomeLast'
 
 	function holdsAt(at Count, id NodeID) returns bool
 		return at < grouped.count() and grouped.get(at).node == id
@@ -277,7 +344,7 @@ export type Tree
 
 	// groupingOf is how many pairs of grouping parentheses the expression id is written in.
 	export function groupingOf(id NodeID) returns Count
-		let at = self.groupedFrom(id)
+		let at = table.firstPlace(grouped, key: id as Count)
 		if not self.holdsAt(at, id: id) then return 0 as Count
 		return (try grouped.get(at) otherwise panic("grouped: index out of range")).depth
 	end 'groupingOf'
@@ -285,7 +352,7 @@ export type Tree
 	// parenthesesOf is the outermost grouping parentheses the expression id is written in, or none where it is written in
 	// none.
 	export function parenthesesOf(id NodeID) returns Option with GroupedNode
-		let at = self.groupedFrom(id)
+		let at = table.firstPlace(grouped, key: id as Count)
 		if not self.holdsAt(at, id: id) then return Option.none
 		let held = try grouped.get(at) otherwise panic("grouped: index out of range")
 		return Option.some(GroupedNode.make(held.node, depth: held.depth, opens: held.opens as Count, closes: held.closes as Count))
@@ -294,7 +361,7 @@ export type Tree
 	// group records that the expression id is written in one more pair of parentheses, which stand from opens until closes
 	// and enclose the pairs it was in.
 	export function group(mutates self, id NodeID, opens Count, closes Count)
-		let at = self.groupedFrom(id)
+		let at = table.firstPlace(grouped, key: id as Count)
 		if self.holdsAt(at, id: id) 'deeper'
 			let depth = table.successor((try grouped.get(at) otherwise panic("grouped: index out of range")).depth)
 			try grouped.set(at, value: GroupedNode.make(id, depth: depth, opens: opens, closes: closes)) otherwise panic("grouped: index out of range")
@@ -308,7 +375,7 @@ export type Tree
 	export function regroup(mutates self, replaced NodeID, by NodeID)
 		let parentheses = self.parenthesesOf(replaced)
 		if not parentheses.isSome() then return
-		let at = self.groupedFrom(by)
+		let at = table.firstPlace(grouped, key: by as Count)
 		if self.holdsAt(at, id: by) then panic("regroup: the node {by} that the check made is written in parentheses of its own")
 		let held = parentheses.unwrap()
 		grouped.insert(at, value: GroupedNode.make(by, depth: held.depth, opens: held.opens as Count, closes: held.closes as Count))
@@ -575,7 +642,16 @@ export type Tree
 	// restore makes the node target what it is in written, the tree this one was copied from, whatever the check made of it.
 	export function restore(mutates self, target NodeID, written Tree)
 		try records.set(target as Count, value: written.recordAt(target as Count).clone()) otherwise panic("records: index out of range")
+		match consumes written.writtenOverOf(target) 'over'
+			some(over) then self.standFor(target, written: over)
+			none then self.forgetWrittenOver(target)
+		end 'over'
 	end 'restore'
+
+	function forgetWrittenOver(mutates self, id NodeID)
+		if not self.writtenOverOf(id).isSome() then return
+		_ = try writtenOver.remove(table.firstPlace(writtenOver, key: id as Count)) otherwise panic("writtenOver: index out of range")
+	end 'forgetWrittenOver'
 
 	export function appendCaptureRefs(mutates self, useNode NodeID, depth Count)
 		let first = try records.count() as diag.U32 otherwise panic("AST node count overflow")

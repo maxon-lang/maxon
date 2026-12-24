@@ -3623,7 +3623,12 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   call without `async` and to no other: what the statement makes stays the statement's, which drops it at its end, also after an
   error that a `try` of the statement takes, an argument may lie in such a value or borrow it, and a `mutates` parameter takes any
   place that it takes without `async`. `f(self)` in a `mutates self` method is no such place: a `mutates` parameter may
-  replace its argument whole, and `self` is refused there with or without `async` (`E2013`). The rules of the others:
+  replace its argument whole, and `self` is refused there with or without `async` (`E2013`). An `await` of a conditional or of a
+  match is the conditional or the match of the awaits, through any nesting and parentheses (`await (async a(x) if c else async
+  b(y))` is `(await async a(x)) if c else (await async b(y))`), so each branch's call is awaited where it starts; a branch that
+  panics stays as it is, and a `try` around the `await` covers the conditional. `(X if c else Y).cancel()`, where every value of
+  the conditional or the match is written `async ...`, is likewise the conditional of the cancels. The check writes the tree so
+  (`check.distributes`), and every later pass meets what it meets where a program writes that. The rules of the others:
   - a scalar is copied, and a value passed to a `consumes` parameter moves in;
   - a place passed to a `let` parameter, a field, an element or what a method lends among them, is lent to be read until the
     promise is awaited: the caller may read it, but changing it, moving it or passing it `mutates` is `E3943`. What an
@@ -3709,7 +3714,8 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   returned or passed to a `consumes` parameter, else `E3213` (a failure that ends a test aside, and one in its `parallel` loop for a promise begun before the loop). Awaiting or cancelling it again is `E3142`, and awaiting
   inside a loop one started outside it `E3100` (the loop's paths meeting refuse it no second time). Where paths meet and an await, a cancel, a store or a move spent it on only some of them, it is spent for what comes after, as maxon's is: a use of it then is `E3142` after an await or a cancel and `E3102` after a store or a move, said once, and an exit of its scope that the other paths would take holding it is `E3213` (`E3212` for a tied one), reported at the exit itself, a `return` for one, and at the `let` that bound it where the path falls off the end of the function or its block ends. A promise whose call lent anything, and one of a borrowed place or of a result or an error that holds a borrow, is **tied** to what it borrows: it is bound by the declaration
   of a local, which ends inside the scope of everything it borrows, and awaited there; returning it, storing it, passing
-  it on, passing its variable to a `mutates` parameter (an `exchange`'s too) or assigning it to a variable declared before it is `E3212`, and so is any drop of it unawaited (an exit, but a failure that ends a test or, for a promise begun before its `parallel` loop, an iteration of it, or an assignment over it), as maxon's. A
+  it on, passing its variable to a `mutates` parameter (an `exchange`'s too) or assigning it to a variable declared before it is `E3212`, and so is any drop of it unawaited (an exit, but a failure that ends a test or, for a promise begun before its `parallel` loop, an iteration of it, or an assignment over it), as maxon's. A conditional or a match of starts that is kept, `let p = async a(x) if c else async b(y)`, is no single start, so none of
+  its calls may lend (`E3212`). A
   closure that captures a promise, or that moves in a value that holds one at any depth, is `E3141` (once: neither its tie nor
   its drop is refused again), naming the way to the promise (`ast.promiseCaptureRefusal`): the coroutine belongs to its strand, and
   the closure's type says nothing of what it owns. A frozen value holds none whatever its type, since `freeze` refuses one that

@@ -96,7 +96,9 @@ run at once.
 Where the statement awaits or cancels the coroutine it starts, as `await async f(x)` does, nothing else runs in between, so the
 call takes what `f(x)` takes and lends nothing. Awaited so, it also takes a value that is not `Droppable` to consume or end, as in
 `await async conn.close()`; a promise that is kept or cancelled does not (**E2015**), since a cancel before the coroutine starts
-would drop the value.
+would drop the value. An `await` of a conditional or of a `match` holds each branch to this rule, and so does a `.cancel()`
+written over `async` calls ([Awaiting Results](#awaiting-results)); a conditional of two starts that is kept,
+`let p = async f(a) if c else async g(b)`, is no single start, so neither call may lend (**E3212**).
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -131,6 +133,30 @@ A promise is consumed exactly once. Awaiting it again, or using it after `.cance
 loop a promise that was started outside the loop is **E3100**. `p.isComplete()` asks whether the coroutine has
 finished, without waiting and without consuming the promise, and `p.requestCancel()` asks it to end early and consumes
 nothing either ([Cancellation and Dropped Promises](#cancellation-and-dropped-promises)).
+
+**A conditional or a `match`.** An `await` of one is the conditional or the `match` of the awaits: `await (X if c else Y)`
+awaits `X` where `c` holds and `Y` where it does not, and so for the value of each `gives` arm, through any nesting and
+parentheses. Each branch is therefore awaited where it starts, and a `try` around the `await` covers the conditional.
+`(X if c else Y).cancel()`, where every value is written `async ...`, is the conditional of the cancels.
+
+```maxon
+typealias Count = int(0 to 1000)
+
+typealias Counts = Array with Count
+
+function record(mutates xs Counts, n Count)
+	xs.push(n)
+end 'record'
+
+function main() returns ExitCode
+	var small = Counts.create(0)
+	var large = Counts.create(0)
+	let n = 7 as Count
+	await (async record(small, n: n) if n < 10 else async record(large, n: n))
+	print("{small.count()} {large.count()}\n")
+	return 0
+end 'main'
+```
 
 **A borrowed result.** The await of a function that `returns borrowed T` gives the place that the call without `async`
 gives, with the same lenders, the same life and the same errors: a change of what lends it while it is still read is

@@ -210,7 +210,7 @@ end 'discardText'
 
 function checkStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
 	let outer = c.firstStmtLocal
-	c.firstStmtLocal = c.nextSlot
+	c.firstStmtLocal = c.typing.nextLocal()
 	checkStmtOfKind(c, p: p, ms: ms, s: s, errs: errs)
 	c.firstStmtLocal = outer
 end 'checkStmt'
@@ -479,11 +479,11 @@ function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let hasValue = t != p.builtins.voidTy and t != p.builtins.neverTy
 	let at = ifTryKeywordOffset(ms.tree(), call: call)
 	if not binds and not discards and hasValue 'bare'
-		checkFail(c.modID, off: at, code: diag.errIfTryDiscardsResult, msg: diag.ifTryDiscardsResult(ifTryTargetText(c, p: p, ms: ms, target: call)), errs: errs)
+		checkFail(c.modID, off: at, code: diag.errIfTryDiscardsResult, msg: diag.ifTryDiscardsResult(ifTryText(c, p: p, ms: ms, target: call, givesValue: true)), errs: errs)
 		return
 	end 'bare'
 	if (binds or discards) and not hasValue 'noValue'
-		checkFail(c.modID, off: at, code: diag.errErrorTypeMismatch, msg: diag.callReturnsNoValue(ifTryVoidText(c, p: p, ms: ms, target: call)), errs: errs)
+		checkFail(c.modID, off: at, code: diag.errErrorTypeMismatch, msg: diag.callReturnsNoValue(ifTryText(c, p: p, ms: ms, target: call, givesValue: false)), errs: errs)
 		return
 	end 'noValue'
 	pushScope(c)
@@ -500,18 +500,14 @@ function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	checkHandlerScope(c, p: p, ms: ms, s: call, declaredBy: s, binding: Option.some(failed) if failed != "" else Option.none, caught: caught, body: handler, errs: errs)
 end 'checkIfTryStmt'
 
-// ifTryTargetText names what a conditional try tests, as maxon's tryTargetNoun: the callee as the call writes it, or the
-// type of the promise that an await gives the result of.
-function ifTryTargetText(c Checker, p ast.Project, ms ast.ModuleState, target ast.NodeID) returns String
-	if ms.tree().kindOf(target) == ast.NodeKind.awaitExpr then return awaitedText(c, p: p, ms: ms, target: target)
-	return calleeText(ms.tree(), call: target)
-end 'ifTryTargetText'
-
-// ifTryVoidText names what a conditional try tests that gives nothing: the callee as maxon names it, or the promise's type.
-function ifTryVoidText(c Checker, p ast.Project, ms ast.ModuleState, target ast.NodeID) returns String
-	if ms.tree().kindOf(target) == ast.NodeKind.awaitExpr then return awaitedText(c, p: p, ms: ms, target: target)
-	return voidCalleeText(c, p: p, ms: ms, call: target)
-end 'ifTryVoidText'
+// ifTryText names what a conditional try tests, as maxon's tryTargetNoun: the callee as the call writes it, where the call
+// gives a value (givesValue), or as maxon names one that gives none, or the type of the promise that an await gives the
+// result of.
+function ifTryText(c Checker, p ast.Project, ms ast.ModuleState, target ast.NodeID, givesValue bool) returns String
+	let tested = leadingWritten(ms.tree(), e: target)
+	if ms.tree().kindOf(tested) == ast.NodeKind.awaitExpr then return awaitedText(c, p: p, ms: ms, target: tested)
+	return calleeText(ms.tree(), call: tested) if givesValue else voidCalleeText(c, p: p, ms: ms, call: tested)
+end 'ifTryText'
 
 function awaitedText(c Checker, p ast.Project, ms ast.ModuleState, target ast.NodeID) returns String
 	return nameOfType(p, ms: ms, t: ast.nodeType(c.typing, node: ast.awaitExprE(ms.tree(), id: target)))
@@ -639,7 +635,7 @@ function enterForBody(mutates c Checker, p ast.Project, ms ast.ModuleState, s as
 	if ast.forStmtIsParallel(ms.tree(), id: s) 'parallel'
 		let top = table.predecessor(c.blocks.count())
 		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).isParallel = true
-		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).firstInner = try c.typing.locals.count() as ast.LocalID otherwise panic("check: more variables than a LocalID counts")
+		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).firstInner = c.typing.nextLocal()
 		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).walked = walkedVariable(c, p: p, ms: ms, s: s)
 		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).tries = c.tries.count()
 	end 'parallel'
@@ -1014,10 +1010,7 @@ end 'checkIteration'
 function walkLentCursor(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, factory ProtocolCall, mutates errs diag.ErrorList) returns bool
 	let source = ast.forStmtFrom(ms.tree(), id: s)
 	let start = ms.tree().reportStartOf(source)
-	let member = ast.newMemberExpr(ms.ownTree, start: start)
-	ast.setMemberExprObj(ms.ownTree, id: member, value: source)
-	let call = ast.newCallExpr(ms.ownTree, start: start)
-	ast.setCallExprCallee(ms.ownTree, id: call, value: member)
+	let call = ast.newMethodCall(ms.ownTree, obj: source, nameRef: 0 as diag.U32, memberStart: start, callStart: start)
 	ast.setForStmtFrom(ms.ownTree, id: s, value: call)
 	ast.setNodeType(c.typing, node: call, ty: factory.result)
 	if not recordCall(c, p: p, ms: ms, at: call, record: RecordedCall.lender(factory.info.clone()), errs: errs) then return false
@@ -2222,8 +2215,8 @@ function handlerError(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let merged = mergedAwaitError(c, p: p, ms: ms, s: s, errors: caught.errors)
 	if merged != ast.noType then return merged
 	let names = clashNames(c, p: p, ms: ms, a: caught.errors.get(0), b: caught.errors.get(1), aBrand: caught.brandAt(0), bBrand: caught.brandAt(1))
-	let first = caughtText(ms.tree(), source: table.itemAt(caught.sources, at: 0), err: names.first)
-	let second = caughtText(ms.tree(), source: table.itemAt(caught.sources, at: 1), err: names.second)
+	let first = caughtText(ms.tree(), source: table.itemAt(caught.sources, at: 0), other: table.itemAt(caught.sources, at: 1), err: names.first)
+	let second = caughtText(ms.tree(), source: table.itemAt(caught.sources, at: 1), other: table.itemAt(caught.sources, at: 0), err: names.second)
 	var droppable = ""
 	if ms.tree().kindOf(s) == ast.NodeKind.tryStmt and allDroppable(c, p: p, ms: ms, errors: caught.errors) then droppable = binding.clone()
 	let remedy = partedRemedy(ms.tree(), first: table.itemAt(caught.sources, at: 0), second: table.itemAt(caught.sources, at: 1))
@@ -2252,14 +2245,18 @@ end 'twoErrorsText'
 // second, else the second. first is 0 where only the handler's binder says what it takes. A 'throw' is a statement, which a
 // block alone covers.
 function partedRemedy(t ast.Tree, first ast.NodeID, second ast.NodeID) returns String
+	if t.inOneWritten(first, b: second) then return "in place of the one 'await' write an 'await' in each branch, each with a 'try' of its own"
 	var parted = second
 	if first != 0 and t.kindOf(first) != ast.NodeKind.throwStmt then parted = first
 	if t.kindOf(parted) == ast.NodeKind.throwStmt then return "put '{failingText(t, source: parted)}' in a 'try' block of its own, with its own 'otherwise'"
 	return "give '{failingText(t, source: parted)}' a 'try' of its own, with its own 'otherwise'"
 end 'partedRemedy'
 
-// caughtText names a failure that a try covers: the node that fails, as the source writes it, and its error.
-function caughtText(t ast.Tree, source ast.NodeID, err String) returns String
+// caughtText names a failure that a try covers: the node that fails, as the source writes it, and its error. The await of a
+// branch of one written await, where other is that of another, is named as the 'await' that the branch would write, since
+// what is written is the same for both.
+function caughtText(t ast.Tree, source ast.NodeID, other ast.NodeID, err String) returns String
+	if t.inOneWritten(source, b: other) then return "'await {exprText(t, e: ast.awaitExprE(t, id: source))}' fails with '{err}'"
 	return "'{failingText(t, source: source)}' fails with '{err}'"
 end 'caughtText'
 

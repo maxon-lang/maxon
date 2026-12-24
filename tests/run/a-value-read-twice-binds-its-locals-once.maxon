@@ -1,0 +1,293 @@
+// An argument of a generic call whose type a later argument fixes is read a second time, and so is one that an element of a
+// literal or a branch of a conditional holds, and what each binds has one slot: a payload, an error, the value of an
+// `if try`, the variables of loops, the names of a destructuring, the locals of a closure and the one that holds the
+// fallback of a lent try, however many readings hold one another and whatever binds between them.
+//> payload 2/2 0/2 4/2
+//> changed 6/2
+//> error 1/2
+//> bad
+//> error left
+//> if try 3/2
+//> bad 2
+//> if try left
+//> loops 3/2
+//> bad 123 012 ab1cd1ab2cd2
+//> loops left
+//> names 3/2
+//> bad ab2 cd2
+//> names left
+//> assigned 3/2
+//> bad 4 2
+//> assigned left
+//> closure 3/2 3/2 4/2 3
+//> fallback 4/2 2/2
+//> nested 3/2
+//> both 3/2 3/2
+//> later 3/2
+//> bad
+//> later left
+//> element 3/2 0/1
+//> branch 2/2
+//> branch 3/1
+typealias Bytes = Array with Byte
+
+typealias Names = Array with String
+
+typealias Pair = (String, String)
+
+typealias Counted = (Count, Bytes)
+
+typealias Measure = function(Count) returns Count
+
+type Box
+	export var name as String
+
+	static function make(name String) returns Self
+		return Self{name: name.clone()}
+	end 'make'
+
+	function grow(mutates self, by String) returns Count
+		self.name = "{self.name}{by}"
+		return self.name.byteLength()
+	end 'grow'
+end 'Box'
+
+union Load
+	text(s String)
+	box(b Box)
+	none
+end 'Load'
+
+enum Refusal implements Error
+	bad
+end 'Refusal'
+
+function risky(n Count) returns Count throws Refusal
+	if n > 3 then throw Refusal.bad
+	return n
+end 'risky'
+
+function pair(n Count) returns Pair
+	return ("ab{n}", "cd{n}")
+end 'pair'
+
+function yes() returns bool
+	return "q{1}" == "q1"
+end 'yes'
+
+function zero() returns Count
+	return 0
+end 'zero'
+
+function applied(f Measure) returns Count
+	return f(4)
+end 'applied'
+
+function pickOf(consumes first T, consumes other T) uses T returns T where T implements Droppable
+	return first if yes() else other
+end 'pickOf'
+
+function shown(r Counted) returns String
+	return "{r.0}/{r.1.count()}"
+end 'shown'
+
+function payload(l Load) returns String
+	let r = pickOf((match l 'l'
+		text(s) gives s.byteLength()
+		box(b) gives b.name.byteLength()
+		none gives 0
+	end 'l', [1, 2]), other: (5, [3] as Bytes))
+	return shown(r)
+end 'payload'
+
+function changed(mutates l Load) returns String
+	let r = pickOf((match l 'l'
+		text(s) gives s.byteLength()
+		box(mutates b) gives b.grow("++")
+		none gives 0
+	end 'l', [1, 2]), other: (5, [3] as Bytes))
+	return shown(r)
+end 'changed'
+
+function errorName(n Count) returns String
+	let r = pickOf((try risky(n) otherwise (e) 'h'
+		print("{e.name}\n")
+		return "left"
+	end 'h', [1, 2]), other: (5, [3] as Bytes))
+	return shown(r)
+end 'errorName'
+
+function ifTry(n Count) returns String
+	let r = pickOf((try risky(n) otherwise (e) 'h'
+		if let w = try risky(2) 'i'
+			print("{e.name} {w}\n")
+		end 'i' else (second) 'el'
+			print("{second.name}\n")
+		end 'el'
+		return "left"
+	end 'h', [1, 2]), other: (5, [3] as Bytes))
+	return shown(r)
+end 'ifTry'
+
+function loops(n Count) returns String
+	let r = pickOf((try risky(n) otherwise (e) 'h'
+		var plain = ""
+		var indexed = ""
+		var paired = ""
+		for x in [1, 2, 3] 'f'
+			plain = "{plain}{x}"
+		end 'f'
+		for (i, _) in [1, 2, 3].enumerated() 'g'
+			indexed = "{indexed}{i}"
+		end 'g'
+		for (left, right) in [pair(1), pair(2)] 'p'
+			paired = "{paired}{left}{right}"
+		end 'p'
+		print("{e.name} {plain} {indexed} {paired}\n")
+		return "left"
+	end 'h', [1, 2]), other: (5, [3] as Bytes))
+	return shown(r)
+end 'loops'
+
+function names(n Count) returns String
+	let r = pickOf((try risky(n) otherwise (e) 'h'
+		let (left, right) = pair(2)
+		print("{e.name} {left} {right}\n")
+		return "left"
+	end 'h', [1, 2]), other: (5, [3] as Bytes))
+	return shown(r)
+end 'names'
+
+function assigned(n Count) returns String
+	let r = pickOf((try risky(n) otherwise (e) 'h'
+		var low = "1"
+		var high = "2"
+		(low, high) = (high, "{low}{3 + 1}")
+		(low, let spare) = (high, low)
+		print("{e.name} {low.byteLength() + low.byteLength()} {spare}\n")
+		return "left"
+	end 'h', [1, 2]), other: (5, [3] as Bytes))
+	return shown(r)
+end 'assigned'
+
+function closures(l Load)
+	let own = pickOf((function(given Load) returns Count gives match given 'm'
+		text(s) gives s.byteLength()
+		box(b) gives b.name.byteLength()
+		none gives 0
+	end 'm', [1, 2]), other: (function(given Load) returns Count gives 0, [3] as Bytes))
+	let measure = own.0
+	let capturing = pickOf((match l 'l'
+		text(s) gives applied(function(x Count) returns Count gives s.byteLength() if x > 0 else 0)
+		box(b) gives applied(function(x Count) returns Count gives b.name.byteLength() if x > 0 else 0)
+		none gives 0
+	end 'l', [1, 2]), other: (5, [3] as Bytes))
+	let caught = pickOf((applied(function(x Count) returns Count gives try risky(x) otherwise (e) 'h'
+		print("closure {measure(l)}/{own.1.count()} {shown(capturing)}")
+		return e.name.byteLength() + 1
+	end 'h'), [1, 2]), other: (5, [3] as Bytes))
+	let within = applied(function(x Count) returns Count gives pickOf((match l 'n'
+		text(s) gives s.byteLength() if x > 0 else 0
+		box(b) gives b.name.byteLength()
+		none gives 0
+	end 'n', [1, 2]), other: (5, [3] as Bytes)).0)
+	print(" {shown(caught)} {within}\n")
+end 'closures'
+
+function fallback(rows Names, at Count) returns String
+	let r = pickOf(((try rows.get(at) otherwise "n{at}").byteLength(), [1, 2]), other: (5, [3] as Bytes))
+	return shown(r)
+end 'fallback'
+
+function nested(l Load) returns String
+	let r = pickOf((pickOf((match l 'a'
+		text(s) gives s.byteLength()
+		box(b) gives b.name.byteLength()
+		none gives 0
+	end 'a', [1]), other: (match l 'b'
+		text(s) gives s.byteLength()
+		box(b) gives b.name.byteLength()
+		none gives 0
+	end 'b', [2] as Bytes)).0, [1, 2]), other: (5, [3] as Bytes))
+	return shown(r)
+end 'nested'
+
+function both(l Load) returns String
+	let r = pickOf((match l 'a'
+		text(s) gives s.byteLength()
+		box(b) gives b.name.byteLength()
+		none gives 0
+	end 'a', [1, 2]), other: (match l 'b'
+		text(s) gives s.byteLength()
+		box(b) gives b.name.byteLength()
+		none gives 0
+	end 'b', [3] as Bytes))
+	return "{shown(r)} {shown(r)}"
+end 'both'
+
+// The second argument binds between the first reading of the first and its second.
+function later(l Load, n Count) returns String
+	let r = pickOf((match l 'l'
+		text(s) gives s.byteLength()
+		box(b) gives b.name.byteLength()
+		none gives 0
+	end 'l', [1, 2]), other: (try risky(n) otherwise (e) 'h'
+		print("{e.name}\n")
+		return "left"
+	end 'h', [3] as Bytes))
+	let after = shown(r)
+	return after
+end 'later'
+
+function element(l Load) returns String
+	let rows = pickOf([(match l 'a'
+		text(s) gives s.byteLength()
+		box(b) gives b.name.byteLength()
+		none gives 0
+	end 'a', [1, 2]), (zero(), [3])], other: [(5, [4] as Bytes)])
+	let first = try rows.get(0) otherwise panic("no first row")
+	let second = try rows.get(1) otherwise panic("no second row")
+	return "{shown(first)} {shown(second)}"
+end 'element'
+
+function branch(l Load, first bool) returns String
+	let r = pickOf((match l 'a'
+		text(s) gives s.byteLength()
+		box(b) gives b.name.byteLength()
+		none gives 0
+	end 'a', [1, 2]) if first else (match l 'b'
+		text(s) gives s.byteLength()
+		box(b) gives b.name.byteLength()
+		none gives 0
+	end 'b', [4]), other: (5, [3] as Bytes))
+	return shown(r)
+end 'branch'
+
+function main() returns ExitCode
+	var text = Load.text("ab")
+	var box = Load.box(Box.make("abcd"))
+	print("payload {payload(text)} {payload(Load.none)} {payload(box)}\n")
+	print("changed {changed(box)}\n")
+	print("error {errorName(1)}\n")
+	print("error {errorName(4)}\n")
+	print("if try {ifTry(3)}\n")
+	print("if try {ifTry(4)}\n")
+	print("loops {loops(3)}\n")
+	print("loops {loops(4)}\n")
+	print("names {names(3)}\n")
+	print("names {names(4)}\n")
+	print("assigned {assigned(3)}\n")
+	print("assigned {assigned(4)}\n")
+	text = Load.text("abc")
+	closures(text)
+	let rows = ["wxyz"]
+	print("fallback {fallback(rows, at: 0)} {fallback(rows, at: 7)}\n")
+	print("nested {nested(text)}\n")
+	print("both {both(text)}\n")
+	print("later {later(text, n: 1)}\n")
+	print("later {later(text, n: 4)}\n")
+	print("element {element(text)}\n")
+	print("branch {branch(Load.text("ab"), first: true)}\n")
+	print("branch {branch(text, first: false)}\n")
+	return 0
+end 'main'

@@ -191,9 +191,132 @@ function noteAwaitedLend(mutates c Checker, p ast.Project, ms ast.ModuleState, a
 	c.typing.awaitedLends.insert(started as Count, value: call)
 end 'noteAwaitedLend'
 
-// checkAwait types an await: of a promise, giving what its function returns, and failing with what it throws.
+// Spread is what distributes writes at each value of a conditional or a match: an await, or the cancel whose member is
+// callee.
+union Spread
+	awaits
+	cancels(callee ast.NodeID)
+end 'Spread'
+
+// distributes writes e, a written await of over or a written cancel of it (spread), as the conditional or the match that
+// over is, with each value it gives awaited or cancelled where it is given, so that the typing and every pass after it meet
+// what they meet where a program writes that: what a branch lends, drops and moves ends where it would there. A value that
+// is a conditional or a match in turn is distributed when its own await or cancel is typed. Nothing of e is typed yet. It
+// is false, and leaves e alone, where over is no conditional or match that gives a value.
+function distributes(mutates ms ast.ModuleState, e ast.NodeID, over ast.NodeID, spread Spread) returns bool
+	let kind = ms.tree().kindOf(over)
+	if kind != ast.NodeKind.condExpr and kind != ast.NodeKind.matchExpr then return false
+	if not ast.comes(ms.tree(), e: over) then return false
+	ms.ownsTree()
+	let extent = match consumes ast.innerExtent(ms.tree(), e: e) 'written'
+		some(found) gives found
+		none gives panic("check: an await or a cancel of a conditional or a match whose end no text holds")
+	end 'written'
+	// What e was made of is written where the await or the cancel that was first distributed is.
+	let written = ast.WrittenOver.make(e, root: ms.tree().writtenRootOf(e), begin: extent.begin as ast.TextOffset, until: extent.until as ast.TextOffset)
+	let start = ms.tree().startOf(over)
+	var leads = true
+	if kind == ast.NodeKind.condExpr 'conditional'
+		let cond = ast.condExprCond(ms.tree(), id: over)
+		var values = ast.NodeIDList.create(0)
+		for value in ast.branchValues(ms.tree(), e: over) 'branches'
+			values.push(spreadValue(ms, e: e, value: value, spread: spread, written: written, leads: leads))
+		end 'branches'
+		let made = ast.newCondExpr(ms.ownTree, start: start)
+		ast.setCondExprCond(ms.ownTree, id: made, value: cond)
+		ast.setCondExprThen(ms.ownTree, id: made, value: table.itemAt(values, at: 0))
+		ast.setCondExprElse(ms.ownTree, id: made, value: table.itemAt(values, at: 1))
+	end 'conditional' else 'matched'
+		// The arms are written in place, since what the payloads they bind are named by is keyed by the arm.
+		let core = ast.matchExprMatch(ms.tree(), id: over)
+		let arms = ast.matchCoreArmsRef(ms.tree(), id: core)
+		for i in 0 upto ms.tree().listLen(arms) 'arms'
+			let arm = ms.tree().listAt(arms, index: i) as ast.NodeID
+			if ast.matchArmForm(ms.tree(), id: arm) != ast.ArmKind.armGives then continue 'arms'
+			let given = ast.matchArmValue(ms.tree(), id: arm)
+			let value = spreadValue(ms, e: e, value: given, spread: spread, written: written, leads: leads)
+			ast.setMatchArmValue(ms.ownTree, id: arm, value: value)
+		end 'arms'
+		let made = ast.newMatchExpr(ms.ownTree, start: start)
+		ast.setMatchExprMatch(ms.ownTree, id: made, value: core)
+	end 'matched'
+	ms.ownTree.becomeLast(e)
+	ms.ownTree.standFor(e, written: written)
+	return true
+end 'distributes'
+
+// spreadValue is the await or the cancel of value that stands in its place in what distributes makes of e, or value itself
+// where it never comes.
+function spreadValue(mutates ms ast.ModuleState, e ast.NodeID, value ast.NodeID, spread Spread, written ast.WrittenOver, mutates leads bool) returns ast.NodeID
+	if not ast.comes(ms.tree(), e: value) then return value
+	let made = match spread 'spread'
+		awaits gives awaitAt(ms, e: e, value: value, leads: leads)
+		cancels(callee) gives cancelAt(ms, e: e, value: value, callee: callee)
+	end 'spread'
+	leads = false
+	ms.ownTree.standFor(made, written: written)
+	return made
+end 'spreadValue'
+
+// awaitAt makes the await of value. It starts where e does for the first value that comes (leads) and where its value is
+// written for each other, so that two that are refused are refused at two places.
+function awaitAt(mutates ms ast.ModuleState, e ast.NodeID, value ast.NodeID, leads bool) returns ast.NodeID
+	let start = ms.tree().startOf(e) if leads else ast.textOffset(ast.exprStart(ms.tree(), e: value))
+	let made = ast.newAwaitExpr(ms.ownTree, start: start)
+	ast.setAwaitExprE(ms.ownTree, id: made, value: value)
+	return made
+end 'awaitAt'
+
+// cancelAt makes the cancel of value, which is written as e is, a call of the member callee. It starts where e does, at the
+// '(' that the extent of a call is read from.
+function cancelAt(mutates ms ast.ModuleState, e ast.NodeID, value ast.NodeID, callee ast.NodeID) returns ast.NodeID
+	let dot = ms.tree().startOf(callee)
+	let name = ast.memberExprNameRef(ms.tree(), id: callee)
+	let paren = ms.tree().startOf(e)
+	return ast.newMethodCall(ms.ownTree, obj: value, nameRef: name, memberStart: dot, callStart: paren)
+end 'cancelAt'
+
+// distributesCancel is distributes of the call e where it is a written cancel of a conditional or a match each of whose
+// values is written 'async ...', which alone says before the typing that the cancel is a promise's.
+function distributesCancel(mutates ms ast.ModuleState, e ast.NodeID) returns bool
+	let found = ast.memberCallee(ms.tree(), call: e)
+	if not found.isSome() then return false
+	let callee = found.unwrap()
+	if ast.memberExprName(ms.tree(), id: callee) != cancelDoor or ms.tree().listLen(ast.callExprArgsRef(ms.tree(), id: e)) != 0 then return false
+	let over = ast.memberExprObj(ms.tree(), id: callee)
+	return startsOnly(ms.tree(), e: over) and distributes(ms, e: e, over: over, spread: Spread.cancels(callee))
+end 'distributesCancel'
+
+// startsOnly is whether every value that e gives is written 'async ...'.
+function startsOnly(t ast.Tree, e ast.NodeID) returns bool
+	if not ast.comes(t, e: e) then return true
+	let kind = t.kindOf(e)
+	if kind != ast.NodeKind.condExpr and kind != ast.NodeKind.matchExpr then return kind == ast.NodeKind.asyncExpr
+	for value in ast.branchValues(t, e: e) 'values'
+		if not startsOnly(t, e: value) then return false
+	end 'values'
+	return true
+end 'startsOnly'
+
+// leadingWritten is what a message names e by: e itself, or where e stands for a written await or cancel that distributes
+// made a conditional or a match of, the first await or cancel that it gives.
+function leadingWritten(t ast.Tree, e ast.NodeID) returns ast.NodeID
+	var at = e
+	while t.writtenOverOf(at).isSome() and (t.kindOf(at) == ast.NodeKind.condExpr or t.kindOf(at) == ast.NodeKind.matchExpr) 'down'
+		for value in ast.branchValues(t, e: at) 'values'
+			if not ast.comes(t, e: value) then continue 'values'
+			at = value
+			break 'values'
+		end 'values'
+	end 'down'
+	return at
+end 'leadingWritten'
+
+// checkAwait types an await: of a promise, giving what its function returns, and failing with what it throws. An await of a
+// conditional or a match is that conditional or match of the awaits (distributes).
 function checkAwait(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let operand = ast.awaitExprE(ms.tree(), id: e)
+	if distributes(ms, e: e, over: operand, spread: Spread.awaits) then return visitExpr(c, p: p, ms: ms, e: e, errs: errs)
 	var t as ast.TypeID
 	if ms.tree().kindOf(operand) == ast.NodeKind.asyncExpr 'atOnce'
 		c.awaiting = operand

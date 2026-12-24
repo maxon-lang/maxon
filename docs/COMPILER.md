@@ -2545,7 +2545,10 @@ decided it); the resolve alone holds its `Resolution`, which every later stage r
 (`ast.Lent`): the module it makes for the parse (`source`, what the parse writes being an `ast.ParsedModule` in `ms.parsed`),
 the tree and the resolution for the resolve (`resolution`), the tree for the check (`tree`), nothing more for the lower, the
 inline and the emit (`tables`). A stage reads its module's tree through `ms.tree()`: the resolve, which rewrites qualified names, and the
-bodies, which desugar, write a copy of the tree the stage before made (`ms.ownTree`, `ast.lendTree`), and every other stage
+bodies, which desugar, write a copy of the tree the stage before made (`ms.ownTree`, `ast.lendTree`). One of the bodies'
+rewrites is that of an `await` or a `.cancel()` written over a conditional or a match, which becomes the conditional or the match
+of the awaits or cancels (`check.distributes`), each node of it keeping the text written as its extent (`ast.Tree.writtenOver`);
+the constants stage makes it in a closure that a constant holds, in a copy of its own. Every other stage
 shares that tree, frozen. A stage reads its own module's lent parts in its state and every other module's in the project,
 through the accessors of the module tables (`ast.declType`, `ast.declFunc`, `ast.paramType`, `ast.nodeFunc`, `ast.declConst`,
 `ast.rawTypeOf`, `ast.receiverLocal`, `ast.paramLocal`), of the extensions (`ast.methodLookup` and the rest) and of the
