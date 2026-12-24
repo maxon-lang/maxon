@@ -3,7 +3,8 @@
 // and the first is let go only once the second has ended: the end is complete and names the second, which one that waits for the first
 // before it kills the second is not, since its bound has passed by then. On Windows the first refuses to be ended (runtime/refusals),
 // and the end can only wait for it. On Linux its exit is under way when the end meets it: it is killed with one of its threads traced
-// by this program, and a thread that has ended stays until its tracer waits for it, and its process with it.
+// by this program, and a thread that has ended stays until its tracer waits for it, and its process with it. The program asks the kernel
+// for that itself, as another tracer does, since a look of the runtime's takes the ends of the threads that the runtime has traced.
 // model-gap: processes
 // with: runtime/members
 // with: runtime/ends
@@ -41,8 +42,6 @@ let noHold = 0 as Count
 		return servedAsRefusing()
 	end 'servedAsHeld'
 #else
-	let ptraceSeize = 0x4206 as Count
-
 	let heldLine = "held"
 
 	let leavesWithinNanos = 5000 * nanosPerMilli
@@ -51,7 +50,7 @@ let noHold = 0 as Count
 	function heldStarted(rendezvous Count) returns Count
 		_ = spawnMember(heldLine, rendezvous: rendezvous)
 		let member = heldMember(rendezvous, line: heldLine, step: "the member whose exit is held")
-		if traceRequest(ptraceSeize, a1: otherThread(memberPid(member)), a2: 0, a3: 0) == 0 then panic("the thread of the member was not traced")
+		if failed(__Raw.syscall4(linuxSysPtrace, arg1: linuxPtraceSeize, arg2: otherThread(memberPid(member)), arg3: 0, arg4: 0)) then panic("the thread of the member was not traced")
 		_ = signalProcess(memberPid(member), signal: linuxSigkill)
 		if not lookUntil(UnsignalledState.leaderThreadLeft(memberPid(member)), withinNanos: leavesWithinNanos) then panic("the killed member did not begin its exit")
 		return member
@@ -64,9 +63,11 @@ let noHold = 0 as Count
 
 	// heldLetGo takes the status of the traced thread, which is then gone, and the member's process with it.
 	function heldLetGo(member Count)
-		var status = 0 as Count
 		let thread = otherThread(memberPid(member))
-		if traceAwait(__Raw.addressOf(status), a1: memberWithinMs, a2: thread) != thread then panic("the traced thread of the member did not end")
+		enterBlocking()
+		let taken = __Raw.syscall4(linuxSysWait4, arg1: thread, arg2: 0, arg3: linuxWaitAll, arg4: noUsage)
+		exitBlocking()
+		if taken != thread then panic("the traced thread of the member did not end")
 		memberLetGo(member)
 	end 'heldLetGo'
 

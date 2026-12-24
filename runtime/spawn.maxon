@@ -538,6 +538,40 @@
 		usersLeft(child, users: childUsersOffset, sem: childCloseSemOffset)
 	end 'childDrop'
 
+	#if os(Linux)
+		// runWaitsTraced has the wait for the run of each child that a newly traced thread is one of, which may be parked, look at its child
+		// again (traceRunTraced). The child of a command line's run (osRunCommandLine) is in no handle, and its id is told to nobody.
+		function runWaitsTraced(tid Count)
+			let table = handleTable()
+			var slot = 0 as Count
+			var child = childFrom(table, from: __Raw.addressOf(slot))
+			while child != 0 'children'
+				let wait = childWait(child)
+				let pid = wordAt(wait, offset: waitPidOffset)
+				if not isReaped(wait) and (pid == tid or traceIsThreadOf(pid, tid: tid)) then traceRunTraced(wait)
+				childDrop(child)
+				child = childFrom(table, from: __Raw.addressOf(slot))
+			end 'children'
+		end 'runWaitsTraced'
+
+		// childFrom is the first child that the table holds from the slot in a word on, with one more user of it as childHold counts one, or 0
+		// where there is none, and moves the word past its slot.
+		function childFrom(table Count, from Count) returns Count
+			lock(table, offset: tableLockOffset)
+			var child = 0 as Count
+			var slot = __Raw.loadWord(from, offset: 0)
+			while child == 0 and slot < __Raw.loadWord(table, offset: tableUsedOffset) 'slots'
+				let at = slotAddress(table, slot: slot)
+				if __Raw.loadWord(at, offset: slotGenerationOffset) mod 2 == 1 and __Raw.loadWord(__Raw.loadWord(at, offset: slotRecordOffset), offset: 0) == childKind then child = __Raw.loadWord(at, offset: slotRecordOffset)
+				slot = __Raw.wrappingAdd(slot, right: 1)
+			end 'slots'
+			if child != 0 then _ = __Raw.atomicAdd(child, offset: childUsersOffset, value: 1)
+			unlock(table, offset: tableLockOffset)
+			__Raw.storeWord(from, offset: 0, value: slot)
+			return child
+		end 'childFrom'
+	#endif
+
 	// resultHold is the record of a result that a word names, or 0, with one more hold on it, which the caller gives back (resultDrop).
 	function resultHold(word Count) returns Count
 		return handleFindHolding(word, kind: resultKind, remove: false, hold: resultUsersOffset)

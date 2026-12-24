@@ -1303,13 +1303,31 @@
 	// thread has settled yet. Go's os.Process.Wait (os/exec_unix.go pidWait, os/pidfd_linux.go pidfdWait) parks with no bound, after
 	// a Kill too, and Cmd.WaitDelay bounds the pipes alone: a run differs, so that its caller has an answer at its deadline. An end that
 	// another party makes of the run ends the wait the same way where it left part of the tree running (runLooked, endOutlived).
+	//
+	// On Linux a wait whose child this process traces is woken by the reports of the child's threads too, and its look lets the child
+	// end (traceRunListed, traceRunFreed). The exit watcher of a streaming child is not (untilExitSeen): it is there from the start of the
+	// child, and the trace's reports are its tracer's while no call waits for the run.
 	function waitForRun(wait Count, deadline Count, until Count, cancelledWith Count) returns bool
+		let came = runAwaited(wait, deadline: deadline, until: until, cancelledWith: cancelledWith)
+		#if os(Linux)
+			if until != untilExitSeen then traceRunUnlisted(wait)
+		#endif
+		return came
+	end 'waitForRun'
+
+	function runAwaited(wait Count, deadline Count, until Count, cancelledWith Count) returns bool
 		let pair = lookedPair(__Raw.frameBuffer(lookedPairBytes), first: wait, second: until)
+		var slice = endSliceNanos
 		while true 'run'
+			#if os(Linux)
+				if until != untilExitSeen then traceRunListed(wait)
+			#endif
 			let look = looked(__Raw.codeAddress("runLooked"), subject: pair, deadline: deadline, greenThread: true)
 			if look == WaitLook.seen then return true
 			let key = exitKeyOf(wait) if until == untilExitWatched or until == untilExitSeen else __Raw.loadAcquire(wait, offset: waitProgressKeyOffset)
-			let status = eventWaitAttached(entryOfKey(key), deadline: deadline, parent: cancelledWith)
+			let park = runParkBound(wait, deadline: deadline, slice: slice)
+			if park != deadline then slice = nextSlice(slice)
+			let status = eventWaitAttached(entryOfKey(key), deadline: park, parent: cancelledWith)
 			if status == eventReady or (status == eventExpired and look == WaitLook.again) then continue 'run'
 			if status != eventExpired then return false
 			deadlineEnd(wait, afterExit: until == untilOutputEnded)
@@ -1317,7 +1335,16 @@
 			return true
 		end 'run'
 		panic("a wait for a run left the loop that only its answers leave")
-	end 'waitForRun'
+	end 'runAwaited'
+
+	// runParkBound is the deadline of one park of a wait for a run: the wait's own, or a slice from now where a thread that this one is to
+	// let go waits for others of the child, whose ends no event may tell (traceRunStalls).
+	function runParkBound(wait Count, deadline Count, slice Count) returns Count
+		#if os(Linux)
+			if traceRunStalls(wait) then return slicedUntil(deadline, slice: slice)
+		#endif
+		return deadline
+	end 'runParkBound'
 
 	// eventWaitAttached is a wait for a read of an entry (eventWait) for which the running green thread is a cancel child of parent
 	// (attachChild), noGreen for none. It is one for the wait alone: the ends that the waiter makes of a run (settleRun, deadlineEnd) wait
@@ -1338,7 +1365,13 @@
 	function runReached(wait Count, until Count) returns bool
 		if until == untilExitWatched then return childSettled(wait)
 		if until == untilExitSeen then return exitSeenSettled(wait)
-		if until == untilSettled then return settled(wait) and childSettled(wait)
+		if until == untilSettled 'settle'
+			// The settle is the exit watcher's to make, on a thread that is not the child's tracer.
+			#if os(Linux)
+				if not settled(wait) and not isReaped(wait) then traceRunFreed(wait)
+			#endif
+			return settled(wait) and childSettled(wait)
+		end 'settle'
 		if until == untilOutputEnded then return outputEnded(wait)
 		panic("a wait for a run waits for none of its exit, its settle and its output's end")
 	end 'runReached'
@@ -1364,14 +1397,19 @@
 		return __Raw.loadAcquire(wait, offset: waitSurvivedOffset) != unset
 	end 'endOutlived'
 
-	// outlivedNoted says in the wait that an end of the run left part of the tree running (endOutlived), and wakes the wait for the run,
-	// whichever entry it is parked on (waitForRun). Go has no such wake: the kill of a Cmd's context (os/exec Cmd.watchCtx) leaves
+	// outlivedNoted says in the wait that an end of the run left part of the tree running (endOutlived), and wakes the wait for the run
+	// (runWaitKicked). Go has no such wake: the kill of a Cmd's context (os/exec Cmd.watchCtx) leaves
 	// Process.Wait parked until the process exits.
 	function outlivedNoted(wait Count)
 		__Raw.storeRelease(wait, offset: waitSurvivedOffset, value: set)
+		runWaitKicked(wait)
+	end 'outlivedNoted'
+
+	// runWaitKicked wakes the wait for a run, whichever entry it is parked on (waitForRun), or has its next park find the kick.
+	function runWaitKicked(wait Count)
 		runProgressed(wait)
 		eventKeyed(exitKeyOf(wait), evicts: false)
-	end 'outlivedNoted'
+	end 'runWaitKicked'
 
 	// exitKeyOf is the key of the entry that the wait for a run's child parks on (waitForRun): the run's, or the child's own once the
 	// run's status is lost (markLost).

@@ -1,0 +1,104 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 120000
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+// A killed traced child is held at the stop of each thread on its way out, and then at each thread's end, until its tracer has taken them.
+// The thread that traces it waits for the run in place of its trace, so the wait lets it end, whether the kill comes before the wait or
+// while it is parked, and where the child was attached to by its first thread alone, whose other threads report nothing. The trace then
+// still has the end of the child to report. A stop that the trace has read is the caller's to resume: the wait leaves it, and its
+// deadline finds the thread there.
+//> killed before the wait: ended by signal 9 (SIGKILL), the trace then says killed by 9
+//> killed in the wait true: ended by signal 9 (SIGKILL), the trace then says killed by 9
+//> its way out read: treeNotEnded, and once resumed ended by signal 9 (SIGKILL)
+//> attached to by its first thread: ended by signal 9 (SIGKILL), the trace then says killed by 9
+
+let readWaitMs = 100 as WaitDeadlineMs
+
+// leaderEndSaid takes the reports that the trace still has, up to the end of the first thread.
+function leaderEndSaid(trace ProcessTrace, pid Pid) returns String
+	while true 'reports'
+		let report = trace.wait(boundMs as DebuggeeWaitMs, target: TraceWaitTarget.process(pid as DebuggeeProcessId))
+		if not report.arrived() then return "nothing"
+		if endIn(report).holds(pid as DebuggeeThreadId) then return lastSaid(report)
+	end 'reports'
+	panic("the reports of the child left the loop that only its end leaves")
+end 'leaderEndSaid'
+
+function printEnd(how String, mutates child StreamingSubprocess, mutates trace ProcessTrace, pid Pid)
+	print("{how}: {endSaid(child)}, the trace then says {leaderEndSaid(trace, pid: pid)}\n")
+	child.release()
+	trace.close()
+end 'printEnd'
+
+// awaitedOver waits until the child has ended but for its tracer.
+function awaitedOver(pid Pid)
+	var handle = try Process.open(pid) otherwise panic("the child {pid} cannot be opened")
+	_ = try handle.waitExit() otherwise panic("the end of the child {pid} cannot be waited for")
+	handle.close()
+end 'awaitedOver'
+
+function killedBefore()
+	var (child, tracee) = startedTracee()
+	killedNow(tracee.pid)
+	awaitedOver(tracee.pid)
+	printEnd("killed before the wait", child: child, trace: tracee.trace, pid: tracee.pid)
+end 'killedBefore'
+
+function killedMeanwhile()
+	var (child, tracee) = startedTracee()
+	let killing = async killedOnceAwaited(tracee.pid)
+	let ended = endSaid(child)
+	print("killed in the wait {await killing}: {ended}, the trace then says {leaderEndSaid(tracee.trace, pid: tracee.pid)}\n")
+	child.release()
+	tracee.trace.close()
+end 'killedMeanwhile'
+
+function attachedByOne()
+	var (child, pid) = childThatIsReady()
+	var trace = seizedBy(pid)
+	if not trace.interrupt(pid as DebuggeeThreadId) then panic("the first thread of {pid} was not interrupted")
+	attachedAt(trace, thread: pid as DebuggeeThreadId)
+	let killing = async killedOnceAwaited(pid)
+	printEnd("attached to by its first thread", child: child, trace: trace, pid: pid)
+	if not await killing then panic("the wait for the run was not in the kernel")
+end 'attachedByOne'
+
+// leaderReadOnItsWayOut takes the reports of a killed child until its first thread's stop on the way out, which it leaves. The kill ends
+// every other stop, so the resume of one that was reported before it may find it over.
+function leaderReadOnItsWayOut(mutates tracee Tracee)
+	while true 'reports'
+		let found = stopIn(tracee.next())
+		if not found.isSome() then continue 'reports'
+		let stop = found.unwrap()
+		if stop.thread == tracee.leader() and stop.event == TraceEvent.exitEvent then return
+		_ = tracee.trace.resume(stop.thread, signal: 0, stepping: false)
+	end 'reports'
+end 'leaderReadOnItsWayOut'
+
+function readByTheTrace()
+	var (child, tracee) = startedTracee()
+	killedNow(tracee.pid)
+	leaderReadOnItsWayOut(tracee)
+	let waited = try child.wait(WaitDeadline.within(readWaitMs)) otherwise (e) 'late'
+		tracee.ran(tracee.leader(), signal: 0)
+		print("its way out read: {e.name}, and once resumed {endSaid(child)}\n")
+		child.release()
+		tracee.trace.close()
+		return
+	end 'late'
+	print("its way out read: {waited.description()}\n")
+end 'readByTheTrace'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.contains("tracee") then return traceeMain()
+	if args.contains("attached") then return attachedMain()
+	killedBefore()
+	killedMeanwhile()
+	readByTheTrace()
+	attachedByOne()
+	return 0
+end 'main'
