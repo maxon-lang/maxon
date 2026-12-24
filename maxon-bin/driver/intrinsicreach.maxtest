@@ -1,0 +1,202 @@
+// The table of the targets that lower each __Raw intrinsic (the `on` and `arch` facts of builtins_raw.tsv, which
+// ast.intrinsicRunsOn and ast.intrinsicRunsOnArch read) against the emitters, for every intrinsic on every known target. Each
+// intrinsic is called by a function of its own, in a program compiled with the check's refusal off
+// (ast.RuntimeSwitches.excusesReach), so that what refuses a call is the back end or the link: an operation with no form, a
+// routine that no unit of the program defines, or a 256-bit vector on arm64.
+
+// RawIntrinsic is an intrinsic of __Raw, with what a call of it is written from.
+type RawIntrinsic
+	export var name as String
+	export var op as ast.Intrinsic
+	export var paramNames as ProbeWords
+	export var paramTypes as ProbeWords
+	// result is the name of the result's type, empty for a call that gives nothing.
+	export var result as String
+
+	static function make(consumes name String, op ast.Intrinsic, consumes paramNames ProbeWords, consumes paramTypes ProbeWords, consumes result String) returns RawIntrinsic
+		return RawIntrinsic{name: name, op: op, paramNames: paramNames, paramTypes: paramTypes, result: result}
+	end 'make'
+
+	// isWide is whether the function that makes the call is at level avx2: the call holds a 256-bit vector, which arm64
+	// refuses before any link, or is the level's marker.
+	function isWide() returns bool
+		return result == vector256Name or paramTypes.contains(vector256Name) or op == ast.Intrinsic.intrRawAvx2Level
+	end 'isWide'
+
+	// isImport is whether a call names a library function, which a target imports only where its table has a row of the name.
+	function isImport() returns bool
+		return op == ast.Intrinsic.intrRawCallImport
+	end 'isImport'
+end 'RawIntrinsic'
+
+typealias RawIntrinsics = Array with RawIntrinsic
+
+typealias ProbeWords = Array with String
+
+let vector128Name = "__Vector128"
+
+let vector256Name = "__Vector256"
+
+let avx2Marker = "\t__Raw.avx2Level()\n"
+
+let codeAddressTarget = "probeTarget"
+
+// runtimeReferrer starts the link name of a function of the runtime, in a refusal of the link.
+let runtimeReferrer = "runtime::"
+
+// placeName stands for the type of a parameter that the call writes, whose argument is the variable of this name.
+let placeName = "word"
+
+// An import of this name is one a system that lowers no import is asked for: the check of the name is excused with the rest.
+let unimportedName = "getpid"
+
+function rawIntrinsics() returns RawIntrinsics
+	let p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
+	var out = RawIntrinsics.create(0)
+	for method in ast.typeEntry(ast.TypeSlot.none(), reads: p.types, t: p.builtins.rawTy).methods 'methods'
+		var names = ProbeWords.create(0)
+		var types = ProbeWords.create(0)
+		let entry = ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: method.func).clone()
+		for param in entry.params 'params'
+			names.push(param.name.clone())
+			types.push(placeName if param.conv == ast.Convention.convMutates else ast.typeEntry(ast.TypeSlot.none(), reads: p.types, t: param.ty).name.clone())
+		end 'params'
+		var result = ""
+		if entry.retTy != p.builtins.voidTy then result = ast.typeEntry(ast.TypeSlot.none(), reads: p.types, t: entry.retTy).name.clone()
+		out.push(RawIntrinsic.make(method.name.clone(), op: entry.intrinsic, paramNames: names, paramTypes: types, result: result))
+	end 'methods'
+	return out
+end 'rawIntrinsics'
+
+// importOfWords is a library function that a call with words after its name is written for on system: on a system of
+// components one whose signature takes that many words, none where it has no such function, and elsewhere any function of the
+// system whose words are not fixed.
+function importOfWords(system ast.TargetSystem, words Count) returns Option with String
+	for host in ast.HostImport.allCases 'rows'
+		if ast.hostImportSystem(host) != system or ast.hostImportFixed(host).isSome() then continue 'rows'
+		if ast.systemReach(system) != ast.SystemReach.components then return Option.some(ast.hostImportName(host))
+		if takesWords(host, words: words) then return Option.some(ast.hostImportName(host))
+	end 'rows'
+	return Option.some(unimportedName) if ast.systemReach(system) == ast.SystemReach.syscalls else Option.none
+end 'importOfWords'
+
+// takesWords is whether the core signature of a function of a component takes that many words.
+function takesWords(host ast.HostImport, words Count) returns bool
+	return match consumes ast.hostImportSignature(host) 'signature'
+		some(core) gives core.params.count() == words
+		none gives false
+	end 'signature'
+end 'takesWords'
+
+// probeCall is a call of the intrinsic on system, none for a call of an import that no function of the system takes.
+function probeCall(intrinsic RawIntrinsic, system ast.TargetSystem) returns Option with String
+	var args = ProbeWords.create(0)
+	for (i, ty) in intrinsic.paramTypes.enumerated() 'params'
+		var argument = "1"
+		if ty == "bool" then argument = "true"
+		if ty == placeName then argument = placeName
+		if ty == vector128Name then argument = "__Raw.vectorZero()"
+		if ty == vector256Name then argument = "__Raw.vector256OfWords(1, w1: 1, w2: 1, w3: 1)"
+		if ty == "String" then argument = "\"{codeAddressTarget}\""
+		if intrinsic.isImport() and i == 0 'name'
+			let imported = importOfWords(system, words: try intrinsic.paramTypes.count() - 1 otherwise panic("intrinsic reach: an import with no name"))
+			if not imported.isSome() then return Option.none
+			argument = "\"{imported.unwrap()}\""
+		end 'name'
+		let name = try intrinsic.paramNames.get(i as Count) otherwise panic("intrinsic reach: {intrinsic.name} has no parameter {i}")
+		args.push(argument if i == 0 else "{name}: {argument}")
+	end 'params'
+	return Option.some("__Raw.{intrinsic.name}({args.joined(separator: ", ")})")
+end 'probeCall'
+
+// probeFunction is the function that makes the call. It calls itself where a word of its frame says so, which no run does, so
+// that it is never copied into main and the link names it.
+function probeFunction(intrinsic RawIntrinsic, call String) returns String
+	let marker = avx2Marker if intrinsic.isWide() else ""
+	var statement = "\t__Raw.storeWord(sink, offset: 0, value: {call})\n"
+	if intrinsic.result == "" then statement = "\t{call}\n"
+	if intrinsic.result == "Byte" then statement = "\t__Raw.storeByte(sink, offset: 0, value: {call})\n"
+	if intrinsic.result == "bool" then statement = "\tif {call} then __Raw.storeWord(sink, offset: 0, value: 1)\n"
+	if intrinsic.result == "String" then statement = "\t__Raw.storeWord(sink, offset: 0, value: __Raw.stringLength({call}))\n"
+	if intrinsic.result == vector128Name then statement = "\t__Raw.vectorStore(sink, offset: 0, value: {call})\n"
+	if intrinsic.result == vector256Name then statement = "\t__Raw.vector256Store(sink, offset: 0, value: {call})\n"
+	if intrinsic.op == ast.Intrinsic.intrRawAvx2Level then statement = ""
+	let name = probeName(intrinsic)
+	let place = "\tvar {placeName} = 1 as Count\n" if intrinsic.paramTypes.contains(placeName) else ""
+	return "function {name}()\n{marker}{place}\tlet sink = __Raw.frameBuffer(64)\n\tif __Raw.loadWord(sink, offset: 0) == 1 then {name}()\n{statement}end '{name}'\n\n"
+end 'probeFunction'
+
+function probeName(intrinsic RawIntrinsic) returns String
+	return "probe_{intrinsic.name}"
+end 'probeName'
+
+// lacksOn compiles the program called name that calls each of the probed intrinsics for target and gives the names of those
+// that the program is refused for.
+function lacksOn(directory TestDirectory, probed RawIntrinsics, target ast.Target, name String) returns ProbeWords
+	var functions = ""
+	var calls = ""
+	var made = 0 as Count
+	for intrinsic in probed 'probed'
+		let call = probeCall(intrinsic, system: target.system)
+		if not call.isSome() then continue 'probed'
+		functions = "{functions}{probeFunction(intrinsic, call: call.unwrap())}"
+		// Each call stands under a condition of its own, so that none is dead after one that does not come back.
+		calls = "{calls}\tif chosen == {made} then {probeName(intrinsic)}()\n"
+		made = table.successor(made)
+	end 'probed'
+	var marker = ""
+	for intrinsic in probed 'levels'
+		if intrinsic.isWide() then marker = avx2Marker
+	end 'levels'
+	let source = "{functions}function {codeAddressTarget}(word Count)\n\t__Raw.storeWord(word, offset: 0, value: word)\nend '{codeAddressTarget}'\n\nfunction main() returns ExitCode\n{marker}\tlet chosen = __Raw.loadWord(__Raw.cpuFeaturesAddress(), offset: 0)\n{calls}\treturn 0\nend 'main'\n"
+	let file = FilePath.joinedSpelling(directory.path, name: "{name}{sourceExtension}")
+	writeSource(file, text: source)
+	var options = testBuildOptions(directory.process.options(project.findHome()))
+	options.target = target.clone()
+	options.runtimeSwitches.excusesReach = true
+	// The path of the .mxheap file is a word that only a build given --heap-profile defines, which a WebAssembly one refuses.
+	options.runtimeSwitches.profilesHeap = not target.isWasm()
+	var errs = diag.ErrorList.create(0)
+	_ = compileRuntimeTest(file, output: stagedExecutable(directory.path, name: name, target: target), options: options, errs: errs)
+	var lacked = ProbeWords.create(0)
+	for i in 0 upto errs.count() 'errors'
+		let code = errs.get(i).code.clone()
+		let message = errs.get(i).message.clone()
+		if code != diag.errTargetUnsupported and code != diag.errWideVectorTarget then panic("intrinsic reach: {name} is refused by no refusal of its target: {code} {message}")
+		// The runtime's own arms that WebAssembly has no form of are its excused traps, which the link names too here.
+		if target.isWasm() and message.startsWith("'{runtimeReferrer}") then continue 'errors'
+		let at = try probed.findFirstWhere(function(intrinsic RawIntrinsic) gives message.contains("{probeName(intrinsic)}'")) otherwise panic("intrinsic reach: {name} has an error that names no probe: {errs.get(i).message}")
+		lacked.push((try probed.get(at) otherwise panic("intrinsic reach: the probe found is gone")).name.clone())
+	end 'errors'
+	return lacked
+end 'lacksOn'
+
+test 'each __Raw intrinsic is refused by the back end or the link on the targets the table says lack it, and on no other'
+	var made = TestDirectory.make("intrinsic-reach", of: "probes")
+	let every = rawIntrinsics()
+	if every.count() == 0 then panic("intrinsic reach: __Raw has no intrinsic")
+	var disagreements = ProbeWords.create(0)
+	for target in ast.knownTargets() 'targets'
+		// arm64 refuses a function that holds a 256-bit vector before it links anything, so those are a program of their own.
+		var apart = RawIntrinsics.create(0)
+		var together = RawIntrinsics.create(0)
+		for intrinsic in every 'every'
+			if target.arch == ast.TargetArch.arm64 and intrinsic.isWide() 'apart'
+				apart.push(intrinsic.clone())
+			end 'apart' else 'together'
+				together.push(intrinsic.clone())
+			end 'together'
+		end 'every'
+		var lacked = lacksOn(made, probed: together, target: target, name: "reach-{target.name()}")
+		if apart.count() > 0 then lacked.append(lacksOn(made, probed: apart, target: target, name: "reach-{target.name()}-wide"))
+		for intrinsic in every 'compare'
+			// A system of components has no function of some numbers of words, so no program there calls an import of them.
+			if not probeCall(intrinsic, system: target.system).isSome() then continue 'compare'
+			let listed = ast.intrinsicRunsOn(intrinsic.op, system: target.system) and ast.intrinsicRunsOnArch(intrinsic.op, arch: target.arch)
+			if listed != lacked.contains(intrinsic.name) then continue 'compare'
+			disagreements.push("{intrinsic.name} on {target.name()}: builtins_raw.tsv says it is {"lowered" if listed else "not lowered"}")
+		end 'compare'
+	end 'targets'
+	made.ended()
+	if disagreements.count() > 0 then panic("intrinsic reach: the table and the emitters disagree:\n{disagreements.joined(separator: "\n")}")
+end 'each __Raw intrinsic is refused by the back end or the link on the targets the table says lack it, and on no other'

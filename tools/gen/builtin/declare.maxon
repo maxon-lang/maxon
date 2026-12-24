@@ -350,23 +350,33 @@ function trueIfs(names StringArray) returns String
 	return out
 end 'trueIfs'
 
-// runsOnIfs are the ifs of intrinsicRunsOn: for each intrinsic that names the systems it lowers on, whether the system is one of them.
-function runsOnIfs(built Built) returns String
+// TargetNames reads the systems or the architectures that the row of an intrinsic names.
+typealias TargetNames = function(Intrinsic) returns Option with StringArray
+
+// loweredIfs are the ifs of intrinsicRunsOn and intrinsicRunsOnArch: for each intrinsic whose row names what lowers it (named),
+// whether the value of the variable, of the enum ty, is one of them.
+function loweredIfs(built Built, named TargetNames, variable String, ty String) returns String
 	var out = ""
 	for each in built.intrinsics 'intrinsics'
-		if not each.on.isSome() then continue 'intrinsics'
-		out = "{out}\tif op == Intrinsic.intr{each.name} 'intr{each.name}'\n\t\treturn {systemsTest(each.on.clone().unwrap())}\n\tend 'intr{each.name}'\n"
+		let names = named(each)
+		if not names.isSome() then continue 'intrinsics'
+		out = "{out}\tif op == Intrinsic.intr{each.name} 'intr{each.name}'\n\t\treturn {oneOfTest(variable, ty: ty, names: names.unwrap())}\n\tend 'intr{each.name}'\n"
 	end 'intrinsics'
 	return out
-end 'runsOnIfs'
+end 'loweredIfs'
+
+// oneOfTest is the expression that holds where the variable is one of the cases of ty named.
+function oneOfTest(variable String, ty String, names StringArray) returns String
+	var tests = StringArray.create(0)
+	for name in names 'names'
+		tests.push("{variable} == {ty}.{name}")
+	end 'names'
+	return output.joined(tests, separator: " or ")
+end 'oneOfTest'
 
 // systemsTest is the expression that holds where `system` is one of the systems named.
 function systemsTest(systems StringArray) returns String
-	var tests = StringArray.create(0)
-	for system in systems 'systems'
-		tests.push("system == TargetSystem.{system}")
-	end 'systems'
-	return output.joined(tests, separator: " or ")
+	return oneOfTest("system", ty: "TargetSystem", names: systems)
 end 'systemsTest'
 
 // boundSystemsTest is systemsTest of the systems a threadBound row names, true where it names none, since it binds everywhere.
@@ -480,12 +490,13 @@ function declareText(t Types, built Built, runtime RuntimeTable) returns String 
 		if each.runtimeOnly then runtimeOnly.push(each.name.clone())
 		if each.needsAvx2 then needsAvx2.push(each.name.clone())
 		if each.mayOverlap then mayOverlap.push(each.name.clone())
-		if each.checked or each.runtimeOnly or each.needsAvx2 or each.atCall or each.constant.isSome() or each.on.isSome() or unchecked.contains(each.name) then judgedAtCall.push(each.name.clone())
+		if each.checked or each.runtimeOnly or each.needsAvx2 or each.atCall or each.constant.isSome() or each.on.isSome() or each.arch.isSome() or unchecked.contains(each.name) then judgedAtCall.push(each.name.clone())
 	end 'intrinsics'
 	sb = "{sb}end 'Intrinsic'\n\n"
 	sb = "{sb}// intrinsicRuntimeOnly is whether only the runtime module may call the intrinsic (E3152).\nfunction intrinsicRuntimeOnly(op Intrinsic) returns bool\n{trueIfs(runtimeOnly)}\treturn false\nend 'intrinsicRuntimeOnly'\n\n"
 	sb = "{sb}// intrinsicNeedsAvx2 is whether a call of the intrinsic needs the function it stands in at level avx2 (E3982): the 256-bit vector\n// operations.\nfunction intrinsicNeedsAvx2(op Intrinsic) returns bool\n{trueIfs(needsAvx2)}\treturn false\nend 'intrinsicNeedsAvx2'\n\n"
-	sb = "{sb}// intrinsicRunsOn is whether a call of the intrinsic is lowered on the system (E3104): an intrinsic that names its systems (on) only on them, any other on every system.\nfunction intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool\n{runsOnIfs(built)}\treturn true\nend 'intrinsicRunsOn'\n\n"
+	sb = "{sb}// intrinsicRunsOn is whether a call of the intrinsic is lowered on the system (E3104): an intrinsic that names its systems (on) only on them, any other on every system.\nfunction intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool\n{loweredIfs(built, named: function(each Intrinsic) gives each.on.clone(), variable: "system", ty: "TargetSystem")}\treturn true\nend 'intrinsicRunsOn'\n\n"
+	sb = "{sb}// intrinsicRunsOnArch is whether a call of the intrinsic is lowered on the architecture (E3104): an intrinsic that names its architectures (arch) only on them, any other on every one.\nfunction intrinsicRunsOnArch(op Intrinsic, arch TargetArch) returns bool\n{loweredIfs(built, named: function(each Intrinsic) gives each.arch.clone(), variable: "arch", ty: "TargetArch")}\treturn true\nend 'intrinsicRunsOnArch'\n\n"
 	sb = "{sb}// intrinsicMayOverlap is whether an argument of a call of the intrinsic may name the place of its receiver.\nfunction intrinsicMayOverlap(op Intrinsic) returns bool\n{trueIfs(mayOverlap)}\treturn false\nend 'intrinsicMayOverlap'\n\n"
 	sb = "{sb}// intrinsicJudgedAtCall is whether the checker judges a call of the intrinsic on what only the call shows: its element,\n// its arguments, its receiver or the module and target that make it. A call through a bound shows none of these.\nfunction intrinsicJudgedAtCall(op Intrinsic) returns bool\n{trueIfs(judgedAtCall)}\treturn false\nend 'intrinsicJudgedAtCall'\n\n"
 	sb = "{sb}{missingEntriesText(runtime, built: built)}{columnsText(built)}{rawSurfaceText(t, built: built)}"

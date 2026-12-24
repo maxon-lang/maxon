@@ -54,18 +54,22 @@ let rotateHigh = 0x0C0F0E0D080B0A09 as Count
 
 function main() returns ExitCode
 	let features = testProbeWord()
-	testClmulLanes()
-	testGhash()
-	if (features and featureAes) != 0 'aes'
-		testAes()
-	end 'aes' else 'noAes'
-		testPassOver("the processor has no AES instructions", names: "aes-128 first round ok\naes-128 encrypt ok\naes-128 decrypt ok\naes-256 encrypt ok\naes-256 decrypt ok\n")
-	end 'noAes'
-	if (features and featureSha) != 0 'sha'
-		testSha()
-	end 'sha' else 'noSha'
-		testPassOver("the processor has no SHA-256 instructions", names: "sha-256 abc ok\n")
-	end 'noSha'
+	#if arch(x64) or arch(arm64)
+		testClmulLanes()
+		testGhash()
+		if (features and featureAes) != 0 'aes'
+			testAes()
+		end 'aes' else 'noAes'
+			testPassOver("the processor has no AES instructions", names: "aes-128 first round ok\naes-128 encrypt ok\naes-128 decrypt ok\naes-256 encrypt ok\naes-256 decrypt ok\n")
+		end 'noAes'
+		if (features and featureSha) != 0 'sha'
+			testSha()
+		end 'sha' else 'noSha'
+			testPassOver("the processor has no SHA-256 instructions", names: "sha-256 abc ok\n")
+		end 'noSha'
+	#else
+		testPassOver("WebAssembly has no carry-less product, AES or SHA instructions", names: "clmul lanes ok\nghash ok\naes-128 first round ok\naes-128 encrypt ok\naes-128 decrypt ok\naes-256 encrypt ok\naes-256 decrypt ok\nsha-256 abc ok\n")
+	#endif
 	return 0
 end 'main'
 
@@ -83,158 +87,160 @@ function testProbeWord() returns Count
 	return found
 end 'testProbeWord'
 
-// testClmulLanes multiplies each pair of 64-bit lanes that a selection picks: 3 and 5 by 7 and 0x100.
-function testClmulLanes()
-	let a = __Raw.vectorOfWords(3, high: 5)
-	let b = __Raw.vectorOfWords(7, high: 0x100)
-	let lows = __Raw.vectorClmul(a, right: b, select: 0x00)
-	let highs = __Raw.vectorClmul(a, right: b, select: 0x11)
-	let highLeft = __Raw.vectorClmul(a, right: b, select: 0x01)
-	let highRight = __Raw.vectorClmul(a, right: b, select: 0x10)
-	let same = __Raw.vectorWord(lows, lane: 0) == 9 and __Raw.vectorWord(lows, lane: 1) == 0
-	let sameHigh = __Raw.vectorWord(highs, lane: 0) == 0x500 and __Raw.vectorWord(highs, lane: 1) == 0
-	let sameMixed = __Raw.vectorWord(highLeft, lane: 0) == 27 and __Raw.vectorWord(highRight, lane: 0) == 0x300
-	testCheck("clmul lanes", ok: same and sameHigh and sameMixed)
-end 'testClmulLanes'
+#if arch(x64) or arch(arm64)
+	// testClmulLanes multiplies each pair of 64-bit lanes that a selection picks: 3 and 5 by 7 and 0x100.
+	function testClmulLanes()
+		let a = __Raw.vectorOfWords(3, high: 5)
+		let b = __Raw.vectorOfWords(7, high: 0x100)
+		let lows = __Raw.vectorClmul(a, right: b, select: 0x00)
+		let highs = __Raw.vectorClmul(a, right: b, select: 0x11)
+		let highLeft = __Raw.vectorClmul(a, right: b, select: 0x01)
+		let highRight = __Raw.vectorClmul(a, right: b, select: 0x10)
+		let same = __Raw.vectorWord(lows, lane: 0) == 9 and __Raw.vectorWord(lows, lane: 1) == 0
+		let sameHigh = __Raw.vectorWord(highs, lane: 0) == 0x500 and __Raw.vectorWord(highs, lane: 1) == 0
+		let sameMixed = __Raw.vectorWord(highLeft, lane: 0) == 27 and __Raw.vectorWord(highRight, lane: 0) == 0x300
+		testCheck("clmul lanes", ok: same and sameHigh and sameMixed)
+	end 'testClmulLanes'
 
-// testGhash is the GCM specification's X1 of test case 2, its ciphertext C by its hash subkey H, the bytes of each
-// reversed, H shifted up a bit and reduced, the Karatsuba product, and two folds by the polynomial.
-function testGhash()
-	let reverse = __Raw.vectorOfWords(reverseLow, high: reverseHigh)
-	let h = __Raw.vectorShuffleBytes(__Raw.vectorOfWords(0x3B2C8AEFD44BE966, high: 0x2E2B34CA59FA4C88), picks: reverse)
-	let carry = __Raw.wrappingSub(0, right: __Raw.vectorWord(h, lane: 1) shr 63)
-	let polynomial = __Raw.vectorOfWords(1, high: ghashPolynomialHigh)
-	var shifted = __Raw.vectorOr(__Raw.vectorShiftLanesLeft(h, bits: 1), right: __Raw.vectorShiftBytesUp(__Raw.vectorShiftLanesRight(h, bits: 63), bytes: 8))
-	shifted = __Raw.vectorXor(shifted, right: __Raw.vectorAnd(polynomial, right: __Raw.vectorOfWords(carry, high: carry)))
-	let x = __Raw.vectorShuffleBytes(__Raw.vectorOfWords(0x92A3B660CEDA8803, high: 0x78FEB271B9C228F3), picks: reverse)
-	var low = __Raw.vectorClmul(x, right: shifted, select: 0x00)
-	var high = __Raw.vectorClmul(x, right: shifted, select: 0x11)
-	let xFolded = __Raw.vectorXor(x, right: __Raw.vectorShuffleDwords(x, order: 0x4E))
-	let hFolded = __Raw.vectorXor(shifted, right: __Raw.vectorShuffleDwords(shifted, order: 0x4E))
-	var middle = __Raw.vectorClmul(xFolded, right: hFolded, select: 0x00)
-	middle = __Raw.vectorXor(middle, right: __Raw.vectorXor(low, right: high))
-	low = __Raw.vectorXor(low, right: __Raw.vectorShiftBytesUp(middle, bytes: 8))
-	high = __Raw.vectorXor(high, right: __Raw.vectorShiftBytesDown(middle, bytes: 8))
-	low = __Raw.vectorXor(__Raw.vectorShuffleDwords(low, order: 0x4E), right: __Raw.vectorClmul(polynomial, right: low, select: 0x01))
-	low = __Raw.vectorXor(__Raw.vectorShuffleDwords(low, order: 0x4E), right: __Raw.vectorClmul(polynomial, right: low, select: 0x01))
-	let product = __Raw.vectorShuffleBytes(__Raw.vectorXor(low, right: high), picks: reverse)
-	testCheck("ghash", ok: __Raw.vectorWord(product, lane: 0) == 0x8862709146C72E5E and __Raw.vectorWord(product, lane: 1) == 0xB7DE535368B0852C)
-end 'testGhash'
+	// testGhash is the GCM specification's X1 of test case 2, its ciphertext C by its hash subkey H, the bytes of each
+	// reversed, H shifted up a bit and reduced, the Karatsuba product, and two folds by the polynomial.
+	function testGhash()
+		let reverse = __Raw.vectorOfWords(reverseLow, high: reverseHigh)
+		let h = __Raw.vectorShuffleBytes(__Raw.vectorOfWords(0x3B2C8AEFD44BE966, high: 0x2E2B34CA59FA4C88), picks: reverse)
+		let carry = __Raw.wrappingSub(0, right: __Raw.vectorWord(h, lane: 1) shr 63)
+		let polynomial = __Raw.vectorOfWords(1, high: ghashPolynomialHigh)
+		var shifted = __Raw.vectorOr(__Raw.vectorShiftLanesLeft(h, bits: 1), right: __Raw.vectorShiftBytesUp(__Raw.vectorShiftLanesRight(h, bits: 63), bytes: 8))
+		shifted = __Raw.vectorXor(shifted, right: __Raw.vectorAnd(polynomial, right: __Raw.vectorOfWords(carry, high: carry)))
+		let x = __Raw.vectorShuffleBytes(__Raw.vectorOfWords(0x92A3B660CEDA8803, high: 0x78FEB271B9C228F3), picks: reverse)
+		var low = __Raw.vectorClmul(x, right: shifted, select: 0x00)
+		var high = __Raw.vectorClmul(x, right: shifted, select: 0x11)
+		let xFolded = __Raw.vectorXor(x, right: __Raw.vectorShuffleDwords(x, order: 0x4E))
+		let hFolded = __Raw.vectorXor(shifted, right: __Raw.vectorShuffleDwords(shifted, order: 0x4E))
+		var middle = __Raw.vectorClmul(xFolded, right: hFolded, select: 0x00)
+		middle = __Raw.vectorXor(middle, right: __Raw.vectorXor(low, right: high))
+		low = __Raw.vectorXor(low, right: __Raw.vectorShiftBytesUp(middle, bytes: 8))
+		high = __Raw.vectorXor(high, right: __Raw.vectorShiftBytesDown(middle, bytes: 8))
+		low = __Raw.vectorXor(__Raw.vectorShuffleDwords(low, order: 0x4E), right: __Raw.vectorClmul(polynomial, right: low, select: 0x01))
+		low = __Raw.vectorXor(__Raw.vectorShuffleDwords(low, order: 0x4E), right: __Raw.vectorClmul(polynomial, right: low, select: 0x01))
+		let product = __Raw.vectorShuffleBytes(__Raw.vectorXor(low, right: high), picks: reverse)
+		testCheck("ghash", ok: __Raw.vectorWord(product, lane: 0) == 0x8862709146C72E5E and __Raw.vectorWord(product, lane: 1) == 0xB7DE535368B0852C)
+	end 'testGhash'
 
-function testAes()
-	let key = alloc(2 * vectorBytes)
-	let schedule = alloc((aes256Rounds + 1) * vectorBytes)
-	let block = alloc(vectorBytes)
-	let out = alloc(vectorBytes)
-	testStoreVector(key, words: 0x0706050403020100, high: 0x0F0E0D0C0B0A0908)
-	testStoreVector(__Raw.wrappingAdd(key, right: vectorBytes), words: 0x1716151413121110, high: 0x1F1E1D1C1B1A1918)
-	testStoreVector(block, words: 0x7766554433221100, high: 0xFFEEDDCCBBAA9988)
-	testExpand128(key, schedule: schedule)
-	testFirstRound(schedule, block: block, out: out)
-	testCheck("aes-128 first round", ok: testVectorIs(out, low: 0x68CE5A85E810D889, high: 0xE48F12CBD843182D))
-	testEncrypt(schedule, rounds: aes128Rounds, block: block, out: out)
-	testCheck("aes-128 encrypt", ok: testVectorIs(out, low: 0x30047B6AD8E0C469, high: 0x5AC5B47080B7CDD8))
-	testNative(schedule, rounds: aes128Rounds, block: block, low: 0x30047B6AD8E0C469, high: 0x5AC5B47080B7CDD8)
-	testDecrypt(schedule, rounds: aes128Rounds, block: out, out: out)
-	testCheck("aes-128 decrypt", ok: testVectorIs(out, low: 0x7766554433221100, high: 0xFFEEDDCCBBAA9988))
-	testExpand256(key, schedule: schedule)
-	testEncrypt(schedule, rounds: aes256Rounds, block: block, out: out)
-	testCheck("aes-256 encrypt", ok: testVectorIs(out, low: 0xBF456751CAB7A28E, high: 0x8960494B9049FCEA))
-	testNative(schedule, rounds: aes256Rounds, block: block, low: 0xBF456751CAB7A28E, high: 0x8960494B9049FCEA)
-	testDecrypt(schedule, rounds: aes256Rounds, block: out, out: out)
-	testCheck("aes-256 decrypt", ok: testVectorIs(out, low: 0x7766554433221100, high: 0xFFEEDDCCBBAA9988))
-	free(key)
-	free(schedule)
-	free(block)
-	free(out)
-end 'testAes'
+	function testAes()
+		let key = alloc(2 * vectorBytes)
+		let schedule = alloc((aes256Rounds + 1) * vectorBytes)
+		let block = alloc(vectorBytes)
+		let out = alloc(vectorBytes)
+		testStoreVector(key, words: 0x0706050403020100, high: 0x0F0E0D0C0B0A0908)
+		testStoreVector(__Raw.wrappingAdd(key, right: vectorBytes), words: 0x1716151413121110, high: 0x1F1E1D1C1B1A1918)
+		testStoreVector(block, words: 0x7766554433221100, high: 0xFFEEDDCCBBAA9988)
+		testExpand128(key, schedule: schedule)
+		testFirstRound(schedule, block: block, out: out)
+		testCheck("aes-128 first round", ok: testVectorIs(out, low: 0x68CE5A85E810D889, high: 0xE48F12CBD843182D))
+		testEncrypt(schedule, rounds: aes128Rounds, block: block, out: out)
+		testCheck("aes-128 encrypt", ok: testVectorIs(out, low: 0x30047B6AD8E0C469, high: 0x5AC5B47080B7CDD8))
+		testNative(schedule, rounds: aes128Rounds, block: block, low: 0x30047B6AD8E0C469, high: 0x5AC5B47080B7CDD8)
+		testDecrypt(schedule, rounds: aes128Rounds, block: out, out: out)
+		testCheck("aes-128 decrypt", ok: testVectorIs(out, low: 0x7766554433221100, high: 0xFFEEDDCCBBAA9988))
+		testExpand256(key, schedule: schedule)
+		testEncrypt(schedule, rounds: aes256Rounds, block: block, out: out)
+		testCheck("aes-256 encrypt", ok: testVectorIs(out, low: 0xBF456751CAB7A28E, high: 0x8960494B9049FCEA))
+		testNative(schedule, rounds: aes256Rounds, block: block, low: 0xBF456751CAB7A28E, high: 0x8960494B9049FCEA)
+		testDecrypt(schedule, rounds: aes256Rounds, block: out, out: out)
+		testCheck("aes-256 decrypt", ok: testVectorIs(out, low: 0x7766554433221100, high: 0xFFEEDDCCBBAA9988))
+		free(key)
+		free(schedule)
+		free(block)
+		free(out)
+	end 'testAes'
 
-// testExpand128 writes the eleven round keys of an AES-128 key: SubWord(RotWord(w3)) on every lane from the last round of
-// w3 broadcast under a zero key, whose ShiftRows leaves four equal columns as they are, then the rotation and rcon.
-function testExpand128(key Count, schedule Count)
-	let zero = __Raw.vectorZero()
-	let rotate = __Raw.vectorOfWords(rotateLow, high: rotateHigh)
-	var k = __Raw.vectorLoad(key, offset: 0)
-	__Raw.vectorStore(schedule, offset: 0, value: k)
-	var rcon = 1 as Count
-	for round in 1 upto aes128Rounds + 1 'rounds'
-		var t = __Raw.vectorShuffleDwords(k, order: 0xFF)
-		t = __Raw.vectorAesEncryptLast(t, key: zero)
-		t = __Raw.vectorShuffleBytes(t, picks: rotate)
-		let word = rcon or ((rcon and 0xFF) shl 32)
-		t = __Raw.vectorXor(t, right: __Raw.vectorOfWords(word, high: word))
-		var spread = __Raw.vectorShiftBytesUp(k, bytes: 4)
-		k = __Raw.vectorXor(k, right: spread)
-		spread = __Raw.vectorShiftBytesUp(spread, bytes: 4)
-		k = __Raw.vectorXor(k, right: spread)
-		spread = __Raw.vectorShiftBytesUp(spread, bytes: 4)
-		k = __Raw.vectorXor(__Raw.vectorXor(k, right: spread), right: t)
-		__Raw.vectorStore(schedule, offset: round * vectorBytes, value: k)
-		rcon = (rcon and 0xFF) shl 1
-		if rcon > 0xFF then rcon = rcon xor 0x11B
-	end 'rounds'
-end 'testExpand128'
-
-// testExpand256 writes the fifteen round keys of an AES-256 key: an even one from SubWord(RotWord) and rcon, an odd one
-// from SubWord alone.
-function testExpand256(key Count, schedule Count)
-	let zero = __Raw.vectorZero()
-	let rotate = __Raw.vectorOfWords(rotateLow, high: rotateHigh)
-	var previous = __Raw.vectorLoad(key, offset: 0)
-	var current = __Raw.vectorLoad(key, offset: vectorBytes)
-	__Raw.vectorStore(schedule, offset: 0, value: previous)
-	__Raw.vectorStore(schedule, offset: vectorBytes, value: current)
-	var rcon = 1 as Count
-	for round in 2 upto aes256Rounds + 1 'rounds'
-		var t = __Raw.vectorShuffleDwords(current, order: 0xFF)
-		t = __Raw.vectorAesEncryptLast(t, key: zero)
-		if (round and 1) == 0 'even'
+	// testExpand128 writes the eleven round keys of an AES-128 key: SubWord(RotWord(w3)) on every lane from the last round of
+	// w3 broadcast under a zero key, whose ShiftRows leaves four equal columns as they are, then the rotation and rcon.
+	function testExpand128(key Count, schedule Count)
+		let zero = __Raw.vectorZero()
+		let rotate = __Raw.vectorOfWords(rotateLow, high: rotateHigh)
+		var k = __Raw.vectorLoad(key, offset: 0)
+		__Raw.vectorStore(schedule, offset: 0, value: k)
+		var rcon = 1 as Count
+		for round in 1 upto aes128Rounds + 1 'rounds'
+			var t = __Raw.vectorShuffleDwords(k, order: 0xFF)
+			t = __Raw.vectorAesEncryptLast(t, key: zero)
 			t = __Raw.vectorShuffleBytes(t, picks: rotate)
 			let word = rcon or ((rcon and 0xFF) shl 32)
 			t = __Raw.vectorXor(t, right: __Raw.vectorOfWords(word, high: word))
+			var spread = __Raw.vectorShiftBytesUp(k, bytes: 4)
+			k = __Raw.vectorXor(k, right: spread)
+			spread = __Raw.vectorShiftBytesUp(spread, bytes: 4)
+			k = __Raw.vectorXor(k, right: spread)
+			spread = __Raw.vectorShiftBytesUp(spread, bytes: 4)
+			k = __Raw.vectorXor(__Raw.vectorXor(k, right: spread), right: t)
+			__Raw.vectorStore(schedule, offset: round * vectorBytes, value: k)
 			rcon = (rcon and 0xFF) shl 1
 			if rcon > 0xFF then rcon = rcon xor 0x11B
-		end 'even'
-		var k = previous
-		var spread = __Raw.vectorShiftBytesUp(k, bytes: 4)
-		k = __Raw.vectorXor(k, right: spread)
-		spread = __Raw.vectorShiftBytesUp(spread, bytes: 4)
-		k = __Raw.vectorXor(k, right: spread)
-		spread = __Raw.vectorShiftBytesUp(spread, bytes: 4)
-		k = __Raw.vectorXor(__Raw.vectorXor(k, right: spread), right: t)
-		__Raw.vectorStore(schedule, offset: round * vectorBytes, value: k)
-		previous = current
-		current = k
-	end 'rounds'
-end 'testExpand256'
+		end 'rounds'
+	end 'testExpand128'
 
-// testFirstRound is FIPS-197's state after its first round: the block with the first key, and one round.
-function testFirstRound(schedule Count, block Count, out Count)
-	var s = __Raw.vectorXor(__Raw.vectorLoad(block, offset: 0), right: __Raw.vectorLoad(schedule, offset: 0))
-	s = __Raw.vectorAesEncrypt(s, key: __Raw.vectorLoad(__Raw.wrappingAdd(schedule, right: vectorBytes), offset: 0))
-	__Raw.vectorStore(out, offset: 0, value: s)
-end 'testFirstRound'
+	// testExpand256 writes the fifteen round keys of an AES-256 key: an even one from SubWord(RotWord) and rcon, an odd one
+	// from SubWord alone.
+	function testExpand256(key Count, schedule Count)
+		let zero = __Raw.vectorZero()
+		let rotate = __Raw.vectorOfWords(rotateLow, high: rotateHigh)
+		var previous = __Raw.vectorLoad(key, offset: 0)
+		var current = __Raw.vectorLoad(key, offset: vectorBytes)
+		__Raw.vectorStore(schedule, offset: 0, value: previous)
+		__Raw.vectorStore(schedule, offset: vectorBytes, value: current)
+		var rcon = 1 as Count
+		for round in 2 upto aes256Rounds + 1 'rounds'
+			var t = __Raw.vectorShuffleDwords(current, order: 0xFF)
+			t = __Raw.vectorAesEncryptLast(t, key: zero)
+			if (round and 1) == 0 'even'
+				t = __Raw.vectorShuffleBytes(t, picks: rotate)
+				let word = rcon or ((rcon and 0xFF) shl 32)
+				t = __Raw.vectorXor(t, right: __Raw.vectorOfWords(word, high: word))
+				rcon = (rcon and 0xFF) shl 1
+				if rcon > 0xFF then rcon = rcon xor 0x11B
+			end 'even'
+			var k = previous
+			var spread = __Raw.vectorShiftBytesUp(k, bytes: 4)
+			k = __Raw.vectorXor(k, right: spread)
+			spread = __Raw.vectorShiftBytesUp(spread, bytes: 4)
+			k = __Raw.vectorXor(k, right: spread)
+			spread = __Raw.vectorShiftBytesUp(spread, bytes: 4)
+			k = __Raw.vectorXor(__Raw.vectorXor(k, right: spread), right: t)
+			__Raw.vectorStore(schedule, offset: round * vectorBytes, value: k)
+			previous = current
+			current = k
+		end 'rounds'
+	end 'testExpand256'
 
-function testEncrypt(schedule Count, rounds Count, block Count, out Count)
-	var s = __Raw.vectorXor(__Raw.vectorLoad(block, offset: 0), right: __Raw.vectorLoad(schedule, offset: 0))
-	for round in 1 upto rounds 'rounds'
-		s = __Raw.vectorAesEncrypt(s, key: __Raw.vectorLoad(__Raw.wrappingAdd(schedule, right: try round * vectorBytes otherwise panic("a round past memory")), offset: 0))
-	end 'rounds'
-	s = __Raw.vectorAesEncryptLast(s, key: __Raw.vectorLoad(__Raw.wrappingAdd(schedule, right: try rounds * vectorBytes otherwise panic("a round past memory")), offset: 0))
-	__Raw.vectorStore(out, offset: 0, value: s)
-end 'testEncrypt'
+	// testFirstRound is FIPS-197's state after its first round: the block with the first key, and one round.
+	function testFirstRound(schedule Count, block Count, out Count)
+		var s = __Raw.vectorXor(__Raw.vectorLoad(block, offset: 0), right: __Raw.vectorLoad(schedule, offset: 0))
+		s = __Raw.vectorAesEncrypt(s, key: __Raw.vectorLoad(__Raw.wrappingAdd(schedule, right: vectorBytes), offset: 0))
+		__Raw.vectorStore(out, offset: 0, value: s)
+	end 'testFirstRound'
 
-// testDecrypt is the equivalent inverse cipher: the round keys in the other order, the middle ones through InvMixColumns.
-function testDecrypt(schedule Count, rounds Count, block Count, out Count)
-	var s = __Raw.vectorXor(__Raw.vectorLoad(block, offset: 0), right: __Raw.vectorLoad(__Raw.wrappingAdd(schedule, right: try rounds * vectorBytes otherwise panic("a round past memory")), offset: 0))
-	var round = rounds
-	while round > 1 'rounds'
-		round = round - 1
-		s = __Raw.vectorAesDecrypt(s, key: __Raw.vectorAesInverseMix(__Raw.vectorLoad(__Raw.wrappingAdd(schedule, right: try round * vectorBytes otherwise panic("a round past memory")), offset: 0)))
-	end 'rounds'
-	s = __Raw.vectorAesDecryptLast(s, key: __Raw.vectorLoad(schedule, offset: 0))
-	__Raw.vectorStore(out, offset: 0, value: s)
-end 'testDecrypt'
+	function testEncrypt(schedule Count, rounds Count, block Count, out Count)
+		var s = __Raw.vectorXor(__Raw.vectorLoad(block, offset: 0), right: __Raw.vectorLoad(schedule, offset: 0))
+		for round in 1 upto rounds 'rounds'
+			s = __Raw.vectorAesEncrypt(s, key: __Raw.vectorLoad(__Raw.wrappingAdd(schedule, right: try round * vectorBytes otherwise panic("a round past memory")), offset: 0))
+		end 'rounds'
+		s = __Raw.vectorAesEncryptLast(s, key: __Raw.vectorLoad(__Raw.wrappingAdd(schedule, right: try rounds * vectorBytes otherwise panic("a round past memory")), offset: 0))
+		__Raw.vectorStore(out, offset: 0, value: s)
+	end 'testEncrypt'
+
+	// testDecrypt is the equivalent inverse cipher: the round keys in the other order, the middle ones through InvMixColumns.
+	function testDecrypt(schedule Count, rounds Count, block Count, out Count)
+		var s = __Raw.vectorXor(__Raw.vectorLoad(block, offset: 0), right: __Raw.vectorLoad(__Raw.wrappingAdd(schedule, right: try rounds * vectorBytes otherwise panic("a round past memory")), offset: 0))
+		var round = rounds
+		while round > 1 'rounds'
+			round = round - 1
+			s = __Raw.vectorAesDecrypt(s, key: __Raw.vectorAesInverseMix(__Raw.vectorLoad(__Raw.wrappingAdd(schedule, right: try round * vectorBytes otherwise panic("a round past memory")), offset: 0)))
+		end 'rounds'
+		s = __Raw.vectorAesDecryptLast(s, key: __Raw.vectorLoad(schedule, offset: 0))
+		__Raw.vectorStore(out, offset: 0, value: s)
+	end 'testDecrypt'
+#endif
 
 #if arch(arm64)
 	// testNative encrypts the block by arm64's aese and aesmc, which take the key first, and decrypts what that gave by aesd
@@ -266,29 +272,31 @@ end 'testDecrypt'
 	end 'testNative'
 #endif
 
-// testSha compresses the one block of "abc", padded, into SHA-256's initial state.
-function testSha()
-	let state = alloc(testShaStateBytes)
-	let data = alloc(testShaBlockBytes)
-	let constants = alloc(shaConstantBytes)
-	let schedule = alloc(shaLoadedGroups * vectorBytes)
-	for i in 0 upto testShaBlockBytes 'zero'
-		__Raw.storeByte(data, offset: i, value: 0)
-	end 'zero'
-	__Raw.storeByte(data, offset: 0, value: 0x61)
-	__Raw.storeByte(data, offset: 1, value: 0x62)
-	__Raw.storeByte(data, offset: 2, value: 0x63)
-	__Raw.storeByte(data, offset: 3, value: 0x80)
-	__Raw.storeByte(data, offset: testShaBlockBytes - 1, value: 24)
-	testFillConstants(constants)
-	testFillState(state)
-	testCompress(state, data: data, constants: constants, schedule: schedule)
-	testCheck("sha-256 abc", ok: testDigestMatches(state))
-	free(state)
-	free(data)
-	free(constants)
-	free(schedule)
-end 'testSha'
+#if arch(x64) or arch(arm64)
+	// testSha compresses the one block of "abc", padded, into SHA-256's initial state.
+	function testSha()
+		let state = alloc(testShaStateBytes)
+		let data = alloc(testShaBlockBytes)
+		let constants = alloc(shaConstantBytes)
+		let schedule = alloc(shaLoadedGroups * vectorBytes)
+		for i in 0 upto testShaBlockBytes 'zero'
+			__Raw.storeByte(data, offset: i, value: 0)
+		end 'zero'
+		__Raw.storeByte(data, offset: 0, value: 0x61)
+		__Raw.storeByte(data, offset: 1, value: 0x62)
+		__Raw.storeByte(data, offset: 2, value: 0x63)
+		__Raw.storeByte(data, offset: 3, value: 0x80)
+		__Raw.storeByte(data, offset: testShaBlockBytes - 1, value: 24)
+		testFillConstants(constants)
+		testFillState(state)
+		testCompress(state, data: data, constants: constants, schedule: schedule)
+		testCheck("sha-256 abc", ok: testDigestMatches(state))
+		free(state)
+		free(data)
+		free(constants)
+		free(schedule)
+	end 'testSha'
+#endif
 
 #if arch(x64)
 	// testCompress is maxon's X64ShaRuntime: the state's A, B, E, F and C, D, G, H in two vectors, two sha256rnds2 for each
@@ -328,7 +336,7 @@ end 'testSha'
 		__Raw.vectorStore(state, offset: 0, value: __Raw.vectorBlendWords(temp, right: low, mask: 0xF0))
 		__Raw.vectorStore(state, offset: vectorBytes, value: __Raw.vectorAlignBytes(low, low: temp, bytes: 8))
 	end 'testCompress'
-#else
+#elseif arch(arm64)
 	// testCompress is maxon's Arm64ShaRuntime: the state's A to D and E to H as they are laid out, sha256h and sha256h2 for
 	// each four rounds, and sha256su0 and sha256su1 for the schedule.
 	function testCompress(state Count, data Count, constants Count, schedule Count)

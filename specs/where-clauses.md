@@ -661,6 +661,53 @@ end 'main'
 witness=4000000000
 ```
 
+<!-- test: where-clauses.error.witness-exitcode-return-high-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The other half of the pair above, on Linux, macOS and WASI, where `ExitCode` is `int(0 to 255)`: the witness's `return 4000000000` is refused at compile time.
+```maxon
+typealias Num = int(0 to 10)
+
+interface Coded
+	function code() returns ExitCode
+end 'Coded'
+
+type Widget implements Coded
+	export var n as Num
+
+	static function create(n Num) returns Self
+		return Self{n: n}
+	end 'create'
+
+	function code() returns ExitCode
+		return 4000000000
+	end 'code'
+end 'Widget'
+
+type Box uses T where T implements Coded
+	export var item as T
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
+	end 'create'
+
+	function show() returns ExitCode
+		let v = self.item.code()
+		print("witness={v}\n")
+		return 0
+	end 'show'
+end 'Box'
+
+typealias WidgetBox = Box with Widget
+
+function main() returns ExitCode
+	let b = WidgetBox.create(Widget.create(1))
+	return b.show()
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/where-clauses/where-clauses.error.witness-exitcode-return-high-on-posix.maxon:16:3: Value 4000000000 is outside the range of 'ExitCode' (int(0 to 255))
+```
+
 <!-- test: where-clauses.error.instantiate-nonconforming -->
 A concrete argument that does not implement the constrained interface is rejected at the instantiation (E3017).
 ```maxon

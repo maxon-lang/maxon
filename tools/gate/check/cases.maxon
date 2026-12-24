@@ -1,12 +1,12 @@
 // The case steps of the focused gate: each runs the cases of its kind that the change selects (Selection) in one run of the
 // compiler for each target or kind of run, however many there are (the files of tests in one for each directory), and says so when
-// there are none. The focused gate runs them in this order: the wasm compiles take about a second, and a new case often fails them.
+// there are none. The focused gate runs them in this order: the wasm cases take seconds, and a new case often fails them.
 
 enum CaseStep
-	// wasmCompiles compiles each corpus case that a changed path names (Selection.touched) for wasm32-wasi and runs none, whether or
-	// not the host runs it: the corpus leaves out a case marked unsupported there, so the compile is what keeps a marker true. CI's
-	// wasm part compiles the whole corpus.
-	wasmCompiles
+	// wasmCases compiles each corpus case that a changed path names (Selection.touched) for wasm32-wasi, whether or not the host
+	// runs it: the corpus leaves out a case marked unsupported there, so the compile is what keeps a marker true. Those that CI's
+	// wasm part runs too (Selection.wasmRun) it then runs. That part compiles the whole corpus.
+	wasmCases
 	corpus
 	benchmarks
 	testFiles
@@ -21,7 +21,7 @@ enum CaseStep
 			testFiles gives "test files"
 			specs gives "spec cases"
 			otherTargets gives "other targets"
-			wasmCompiles gives "wasm cases"
+			wasmCases gives "wasm cases"
 		end 'step'
 	end 'name'
 
@@ -33,7 +33,7 @@ enum CaseStep
 			testFiles gives "a .maxtest file that `stdlib's tests` does not run"
 			specs gives "a spec file or a row of specs/passed.txt"
 			otherTargets gives "a program or a project of tests/ that names the host in its unsupported targets"
-			wasmCompiles gives "a program or a project of tests/, or a fix case"
+			wasmCases gives "a program or a project of tests/, or a fix case"
 		end 'step'
 	end 'what'
 
@@ -45,11 +45,11 @@ enum CaseStep
 			testFiles gives selection.testFiles.clone()
 			specs gives selection.specFiles.clone()
 			otherTargets gives selection.hostSkipped.clone()
-			wasmCompiles gives selection.touched.clone()
+			wasmCases gives selection.touched.clone()
 		end 'step'
 	end 'cases'
 
-	// Only otherTargets runs a foreign executable. A wasm case only compiles, and the optional Linux recording of the spec
+	// Only otherTargets and a wasm case that is run run a foreign executable, and the optional Linux recording of the spec
 	// tests leaves its rows to Linux when there is no WSL (specs.recordOnLinux).
 	function needs(host suites.Host, selection Selection) returns suites.Needs
 		if self.cases(selection).count() == 0 then return suites.Needs.create(0)
@@ -58,8 +58,8 @@ enum CaseStep
 			otherTargets gives [suites.Need.wsl] if host.windows() and suites.runsExecutablesOf(host, t: suites.wslTarget) else suites.Needs.create(0)
 			specs gives [suites.Need.linuxRecording] if host.windows() else suites.Needs.create(0)
 			corpus gives [suites.Need.shell] if host.windows() and selection.corpus.contains("tests/library/a-cancel-ends-a-parked-read-of-a-child-s-output-at-once.maxon") else suites.Needs.create(0)
-			benchmarks or
-			wasmCompiles gives suites.Needs.create(0)
+			wasmCases gives [suites.Need.bash, suites.Need.wasmtime] if selection.wasmRun.count() > 0 else suites.Needs.create(0)
+			benchmarks gives suites.Needs.create(0)
 		end 'step'
 	end 'needs'
 
@@ -84,12 +84,12 @@ enum CaseStep
 
 	function run(suite suites.Suite, selection Selection) throws sys.Failure
 		match self 'step'
-			corpus then _ = try runCorpus(suite, step: self, cases: selection.corpus, t: suite.host.target)
+			corpus then _ = try runCorpus(suite, step: self, cases: selection.corpus, t: suite.host.target, runs: corpusCaseRunFlags(suite.host.target))
 			benchmarks then try compileFor(suite, units: selection.benchmarks, targets: suite.host.table.all)
 			testFiles then try suite.runTestFiles(selection.testFiles)
 			specs then try specs.selected(selection.root, compiler: suite.compiler, files: selection.specFiles)
 			otherTargets then try runHostSkipped(suite, cases: selection.hostSkipped)
-			wasmCompiles then try compileFor(suite, units: selection.touched, targets: [suites.wasmTarget])
+			wasmCases then try runWasmCases(suite, selection: selection)
 		end 'step'
 	end 'run'
 end 'CaseStep'
@@ -100,11 +100,18 @@ function corpusCaseRunFlags(t String) returns CorpusRuns
 	return [suites.words("--target={t} {compilers.verifyIrFlag} {compilers.debugInfoFlag}"), suites.words("--behaviours --target={t} --worker-counts={suites.behaviourWorkers}")]
 end 'corpusCaseRunFlags'
 
-// runCorpus runs the corpus over the cases for the target t. A run that skips a program for what it does not honour or the host
-// lacks passes all the same, so each such program is said once, as the step's, and they are given.
-function runCorpus(suite suites.Suite, step CaseStep, cases StringArray, t String) returns StringArray throws sys.Failure
+// runWasmCases compiles the touched cases for wasm32-wasi, then runs those of them that the wasm lane runs.
+function runWasmCases(suite suites.Suite, selection Selection) throws sys.Failure
+	try compileFor(suite, units: selection.touched, targets: [suites.wasmTarget])
+	_ = try runCorpus(suite, step: CaseStep.wasmCases, cases: selection.wasmRun, t: suites.wasmTarget, runs: [suites.targetRunFlags(suites.wasmTarget)])
+end 'runWasmCases'
+
+// runCorpus runs the corpus over the cases for the target t, once with the flags of each of runs. A run that skips a program for
+// what it does not honour or the host lacks passes all the same, so each such program is said once, as the step's, and they are
+// given.
+function runCorpus(suite suites.Suite, step CaseStep, cases StringArray, t String, runs CorpusRuns) returns StringArray throws sys.Failure
 	var skipped = StringArray.create(0)
-	for flags in corpusCaseRunFlags(t) 'runs'
+	for flags in runs 'runs'
 		for named in try compileCorpus(suite, units: cases, flags: flags) 'skipped'
 			if skipped.contains(named) then continue 'skipped'
 			print("{step.name()}: not run for {t}, {named}\n")
@@ -121,7 +128,7 @@ function runHostSkipped(suite suites.Suite, cases StringArray) throws sys.Failur
 	var ran = false
 	for t in suite.host.table.all 'targets'
 		if t == suite.host.target or not suites.runsExecutablesOf(suite.host, t: t) then continue 'targets'
-		_ = try runCorpus(suite, step: CaseStep.otherTargets, cases: cases, t: t)
+		_ = try runCorpus(suite, step: CaseStep.otherTargets, cases: cases, t: t, runs: corpusCaseRunFlags(t))
 		ran = true
 	end 'targets'
 	if not ran then print("{CaseStep.otherTargets.name()}: {suite.host.target} runs no other target's executables, so CI's lanes of their targets run {summarize(cases)}\n")
@@ -164,20 +171,13 @@ function corpusRuns(units StringArray, flags StringArray) returns CorpusRuns
 	for unit in units 'units'
 		let grown = try bytes + unit.byteLength() + 1 otherwise panic("gate: a run of the corpus past any length")
 		if batch.count() > 0 and grown > commandLineBudget 'full'
-			runs.push(corpusArgs(batch, flags: flags))
+			runs.push(suites.corpusArgs(batch, flags: flags))
 			batch = StringArray.create(0)
 			bytes = 0
 		end 'full'
 		batch.push(unit.clone())
 		bytes = try bytes + unit.byteLength() + 1 otherwise panic("gate: a run of the corpus past any length")
 	end 'units'
-	if batch.count() > 0 then runs.push(corpusArgs(batch, flags: flags))
+	if batch.count() > 0 then runs.push(suites.corpusArgs(batch, flags: flags))
 	return runs
 end 'corpusRuns'
-
-function corpusArgs(units StringArray, flags StringArray) returns StringArray
-	var args = suites.words("corpus")
-	args.append(units.clone())
-	args.append(flags.clone())
-	return args
-end 'corpusArgs'

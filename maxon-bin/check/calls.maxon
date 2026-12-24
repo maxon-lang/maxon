@@ -1498,10 +1498,11 @@ function callFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		failAt(c, p: p, ms: ms, node: call, code: diag.errRawIntrinsicOutsideRuntime, msg: diag.rawIntrinsicOutsideRuntime(funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: target)), errs: errs)
 		return ast.noType
 	end 'outsideRuntime'
-	if refusesIntrinsicReach(c, p: p, ms: ms, call: call, target: target, errs: errs) then return ast.noType
 	if refusesRawCall(c, p: p, ms: ms, call: call, target: target, errs: errs) then return ast.noType
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic == ast.Intrinsic.intrRawAvx2Level and refusesLevelMarker(c, p: p, ms: ms, call: call, errs: errs) then return ast.noType
-	if ast.intrinsicNeedsAvx2(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic) and refusesVectorWithoutLevel(c, p: p, ms: ms, call: call, target: target, errs: errs) then return ast.noType
+	// A target that lacks the operation refuses it below (refusesUnreachedIntrinsic), where a marker of the level would not help.
+	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic
+	if ast.intrinsicNeedsAvx2(op) and targetLowers(c, p: p, op: op) and refusesVectorWithoutLevel(c, p: p, ms: ms, call: call, target: target, errs: errs) then return ast.noType
 	if refusesLevelCall(c, p: p, ms: ms, call: call, target: target, errs: errs) then return ast.noType
 	if kind != ast.CallKind.callSend and ast.defers(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)) 'deferring'
 		refuseDirectDeferrer(c, p: p, ms: ms, call: call, target: target, errs: errs)
@@ -1652,7 +1653,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'inferred'
 	let isFree = intrinsic != ast.Intrinsic.intrNone and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).ownerTy == ast.noType
 	if isFree 'checkFirst'
-		checkIntrinsicArgs(c, p: p, ms: ms, call: call, target: target, ordered: ordered, errs: errs)
+		judgeBuiltinCall(c, p: p, ms: ms, call: call, target: target, ordered: ordered, errs: errs)
 		if failedSince(errs, mark: mark) then return ast.noType
 	end 'checkFirst'
 	let off = offsetOf(c, p: p, ms: ms, node: call)
@@ -1704,7 +1705,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if intrinsic == ast.Intrinsic.intrNone 'user'
 		recordUse(c, call: call)
 	end 'user' else if not isFree 'checkAfter'
-		checkIntrinsicArgs(c, p: p, ms: ms, call: call, target: target, ordered: ordered, errs: errs)
+		judgeBuiltinCall(c, p: p, ms: ms, call: call, target: target, ordered: ordered, errs: errs)
 		if failedSince(errs, mark: mark) then return ast.noType
 	end 'checkAfter'
 	if not declares(c, p: p, ms: ms, f: target) 'pending'
@@ -2279,7 +2280,7 @@ function recordOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	recordCallFailure(c, p: p, ms: ms, call: e, errs: errs)
 	if intrinsic != ast.Intrinsic.intrNone 'builtIn'
 		let mark = errs.count()
-		checkIntrinsicArgs(c, p: p, ms: ms, call: e, target: target, ordered: ordered, errs: errs)
+		judgeBuiltinCall(c, p: p, ms: ms, call: e, target: target, ordered: ordered, errs: errs)
 		if failedSince(errs, mark: mark) then return ast.noType
 		return p.builtins.boolTy
 	end 'builtIn'

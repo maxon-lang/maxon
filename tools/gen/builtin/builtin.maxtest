@@ -573,25 +573,27 @@ type Tables
 	var unprovided as Unprovideds
 	var families as Families
 	var systems as StringArray
+	var arches as StringArray
 
 	static function read() returns Tables
 		let types = try readTypes(repositoryRoot) otherwise panic("the table of the types")
 		let runtime = try readEntries(repositoryRoot) otherwise panic("the table of the entries")
 		let tables = try readFunctions(repositoryRoot) otherwise panic("the tables of the functions")
 		let systems = try systemNames(repositoryRoot) otherwise panic("the target table")
-		return Tables{types: types, runtime: runtime, rows: tables.rows, unprovided: tables.unprovided, families: tables.families, systems: systems}
+		let arches = try archNames(repositoryRoot) otherwise panic("the target table")
+		return Tables{types: types, runtime: runtime, rows: tables.rows, unprovided: tables.unprovided, families: tables.families, systems: systems, arches: arches}
 	end 'read'
 
 	// problem is the refusal of the tables, which a test expects refused.
 	function problem() returns String
-		_ = try loadAll(types, rows: rows, unprovided: unprovided, families: families, runtime: runtime, systems: systems) otherwise (error) 'refused'
+		_ = try loadAll(types, rows: rows, unprovided: unprovided, families: families, runtime: runtime, systems: systems, arches: arches) otherwise (error) 'refused'
 			return error.text()
 		end 'refused'
 		panic("the tables was accepted, where a test expects a refusal")
 	end 'problem'
 
 	function loaded() returns Built
-		return try loadAll(types, rows: rows, unprovided: unprovided, families: families, runtime: runtime, systems: systems) otherwise (error) 'refused'
+		return try loadAll(types, rows: rows, unprovided: unprovided, families: families, runtime: runtime, systems: systems, arches: arches) otherwise (error) 'refused'
 			panic("{error.text()}")
 		end 'refused'
 	end 'loaded'
@@ -724,6 +726,7 @@ function changed(owner String, name String, column String, value String, field S
 		"result" then f.result = tsv.optionalCell(value)
 		"proven" then f.proven = tsv.optionalCell(value)
 		"on" then f.on = onOf(value)
+		"arch" then f.arch = onOf(value)
 		"whole" then f.whole.push(try tsv.integer(value, line: 0) otherwise panic("{value} is no argument"))
 		default panic("changed has no column {column}")
 	end 'column'
@@ -920,15 +923,12 @@ test 'a member that maxon provides and this compiler does not is a row of its ow
 	expectParseRefused([["unprovided\tString\tx\t-\n", "t.tsv:1: an unprovided row has 5 tab-separated columns, found 4"]])
 end 'a member that maxon provides and this compiler does not is a row of its owner, whose words the refusal says'
 
-test 'the systems a row lowers on are read, held to the target table, and become the predicate of the ast and the reach call of the checker'
-	let table = try parsedTable("function\tRaw\tx\tstatic\t-\t-\t-\tX\truntimeOnly on=windows,macos\t-\n") otherwise (error) 'refused'
-		panic("{error.text()}")
-	end 'refused'
-	if not table.rows.first().on.isSome() or table.rows.first().on.clone().unwrap() != ["windows", "macos"] or table.rows.first().familyFacts.count() != 0 then panic("the systems of a row")
-	expectParseRefused([["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=\t-\n", "t.tsv:1: \"on=\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=windows,,macos\t-\n", "t.tsv:1: \"on=windows,,macos\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=,linux\t-\n", "t.tsv:1: \"on=,linux\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=linux,\t-\n", "t.tsv:1: \"on=linux,\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=linux,linux\t-\n", "t.tsv:1: \"on=linux,linux\" is no fact of a function row"]])
+test 'the systems and the architectures a row lowers on are read, held to the target table, and become predicates of the ast and the reach call of the checker'
+	expectRawRowNames("on=windows,macos", said: function(row FunctionRow) gives row.on.clone(), wanted: ["windows", "macos"], refused: [["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=\t-\n", "t.tsv:1: \"on=\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=windows,,macos\t-\n", "t.tsv:1: \"on=windows,,macos\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=,linux\t-\n", "t.tsv:1: \"on=,linux\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=linux,\t-\n", "t.tsv:1: \"on=linux,\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=linux,linux\t-\n", "t.tsv:1: \"on=linux,linux\" is no fact of a function row"]])
+	expectRawRowNames("arch=x64,arm64", said: function(row FunctionRow) gives row.arch.clone(), wanted: ["x64", "arm64"], refused: [["function\tRaw\tx\tstatic\t-\t-\t-\tX\tarch=x64,x64\t-\n", "t.tsv:1: \"arch=x64,x64\" is no fact of a function row"]])
 	let tables = Tables.read()
 	let b = tables.loaded()
-	let wants = [["RawCallImport", "windows,macos,wasi"], ["RawCallHost", "windows,macos,wasi"], ["RawSyscall", "linux"], ["RawProcessStartAddress", "linux,macos,wasi"], ["RawMemoryGrow", "wasi"], ["RawSignalReturnAddress", "linux,macos"], ["RawPreemptHandlerAddress", "linux,macos"], ["RawHeapAddress", "windows"]]
+	let wants = [["RawCallImport", "windows,macos,wasi"], ["RawCallHost", "windows,macos"], ["RawSyscall", "linux"], ["RawProcessStartAddress", "linux,macos,wasi"], ["RawMemoryGrow", "wasi"], ["RawSignalReturnAddress", "linux,macos"], ["RawPreemptHandlerAddress", "linux,macos"], ["RawHeapAddress", "windows"]]
 	for want in wants 'wants'
 		let name = try want.get(0) otherwise panic("a want")
 		let systems = try want.get(1) otherwise panic("a want")
@@ -936,12 +936,7 @@ test 'the systems a row lowers on are read, held to the target table, and become
 		if not said.isSome() or output.joined(said.unwrap(), separator: ",") != systems then panic("{name} is lowered on other systems than {systems}")
 	end 'wants'
 	if intrinsicNamed(b, name: "RawStdoutAddress").on.isSome() then panic("an intrinsic every system lowers names no system")
-	let declared = try declareText(tables.types, built: b, runtime: tables.runtime) otherwise (error) 'declare'
-		panic("{error.text()}")
-	end 'declare'
-	for each in ["function intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool\n", "\tif op == Intrinsic.intrRawSyscall 'intrRawSyscall'\n\t\treturn system == TargetSystem.linux\n\tend 'intrRawSyscall'\n", "\tif op == Intrinsic.intrRawCallImport 'intrRawCallImport'\n\t\treturn system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi\n\tend 'intrRawCallImport'\n"] 'predicate'
-		if not declared.contains(each) then panic("the predicate of the ast lacks {output.quoted(each)}")
-	end 'predicate'
+	let declared = declaredHolding(tables, built: b, wanted: ["function intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool\n", "\tif op == Intrinsic.intrRawSyscall 'intrRawSyscall'\n\t\treturn system == TargetSystem.linux\n\tend 'intrRawSyscall'\n", "\tif op == Intrinsic.intrRawCallImport 'intrRawCallImport'\n\t\treturn system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi\n\tend 'intrRawCallImport'\n"])
 	if declared.contains("\tif op == Intrinsic.intrRawStdoutAddress 'intrRawStdoutAddress'\n\t\treturn system") then panic("the predicate holds an intrinsic that names no system")
 	let dispatch = checkText(b)
 	for each in ["function refusesIntrinsicReach(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool\n", "op == ast.Intrinsic.intrRawSyscall", "\t\treturn refusesUnreachedIntrinsic(c, p: p, ms: ms, call: call, target: target, errs: errs)\n"] 'reach'
@@ -953,9 +948,38 @@ test 'the systems a row lowers on are read, held to the target table, and become
 	changed("Raw", name: "syscall1", column: "on", value: "linux,beos").expectRefused("Raw.syscall1: on names beos, which is no system of the target table")
 	changed("Raw", name: "syscall1", column: "on", value: "windows").expectRefused("the rows of intrinsic RawSyscall disagree")
 	changed("Raw", name: "syscall1", column: "on", value: "-").expectRefused("the rows of intrinsic RawSyscall disagree")
-end 'the systems a row lowers on are read, held to the target table, and become the predicate of the ast and the reach call of the checker'
+	_ = declaredHolding(tables, built: b, wanted: ["function intrinsicRunsOnArch(op Intrinsic, arch TargetArch) returns bool\n", "\tif op == Intrinsic.intrRawCpuid 'intrRawCpuid'\n\t\treturn arch == TargetArch.x64\n\tend 'intrRawCpuid'\n", "\tif op == Intrinsic.intrRawVectorClmul 'intrRawVectorClmul'\n\t\treturn arch == TargetArch.x64 or arch == TargetArch.arm64\n\tend 'intrRawVectorClmul'\n"])
+	if not checkText(b).contains("op == ast.Intrinsic.intrRawCpuid") then panic("the checker's reach call lacks an intrinsic that names its architectures")
+	changed("Raw", name: "cpuid", column: "arch", value: "x64,sparc").expectRefused("Raw.cpuid: arch names sparc, which is no architecture of the target table")
+	changed("Raw", name: "callHost1", column: "arch", value: "x64").expectRefused("the rows of intrinsic RawCallHost disagree")
+end 'the systems and the architectures a row lowers on are read, held to the target table, and become predicates of the ast and the reach call of the checker'
 
-// onOf is the on fact a column value says, none for tsv.noneCell.
+typealias NamedOfRow = function(FunctionRow) returns Option with StringArray
+
+// expectRawRowNames panics unless a row of __Raw that says the facts beside runtimeOnly is read with the names wanted where said
+// looks and with no fact of a family, and each table of refused is refused in its words.
+function expectRawRowNames(facts String, said NamedOfRow, wanted StringArray, refused Array with StringArray)
+	let table = try parsedTable("function\tRaw\tx\tstatic\t-\t-\t-\tX\truntimeOnly {facts}\t-\n") otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+	let row = (try table.rows.first() otherwise panic("the row was not read")).clone()
+	let names = said(row)
+	if not names.isSome() or names.unwrap() != wanted or row.familyFacts.count() != 0 then panic("a row that says {facts} is read otherwise")
+	expectParseRefused(refused)
+end 'expectRawRowNames'
+
+// declaredHolding is the ast's generated text of the tables, which holds each of the pieces wanted.
+function declaredHolding(tables Tables, built Built, wanted StringArray) returns String
+	let declared = try declareText(tables.types, built: built, runtime: tables.runtime) otherwise (error) 'declare'
+		panic("{error.text()}")
+	end 'declare'
+	for each in wanted 'predicate'
+		if not declared.contains(each) then panic("the predicate of the ast lacks {output.quoted(each)}")
+	end 'predicate'
+	return declared
+end 'declaredHolding'
+
+// onOf is the on or the arch fact a column value says, none for tsv.noneCell.
 function onOf(value String) returns Option with StringArray
 	if value == tsv.noneCell then return Option.none
 	return Option.some(tsv.words(value.replace(",", with: " ")))

@@ -266,8 +266,8 @@ end 'main'
 ```
 
 <!-- test: float-arithmetic-in-constant -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-Top-level float constants fold `+`, `*`, and `/` with the host's f64 (X=3.0, Y=6.0, Z=2.5). x64-windows only: the exit code 362 is outside `ExitCode` everywhere but there. `ExitCode` is `int(0 to u32.max)` on Windows and `int(0 to 255)` on Linux, macOS and WASI, so the computed 362 panics at the `return` on those lanes. The three sibling tests below (codes <= 255) exercise float const folding on every other target.
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+Top-level float constants fold `+`, `*`, and `/` with the host's f64 (X=3.0, Y=6.0, Z=2.5). x64-windows only: the exit code 362 is outside `ExitCode` everywhere but there. `ExitCode` is `int(0 to u32.max)` on Windows and `int(0 to 255)` on Linux, macOS and WASI, so the computed 362 panics at the `return` on those lanes, which the case below pins. The three float cases after that pair (codes <= 255) exercise float const folding on every target.
 ```maxon
 let X = 1.0 + 2.0
 
@@ -281,6 +281,27 @@ end 'main'
 ```
 ```exitcode
 362
+```
+
+<!-- test: float-arithmetic-in-constant-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The other half of the pair above, on Linux, macOS and WASI: the folded constants give 362, which is no exit code there, so the conversion fails and the handler panics.
+```maxon
+let X = 1.0 + 2.0
+
+let Y = X * 2.0
+
+let Z = 10.0 / 4.0
+
+function main() returns ExitCode
+	return try trunc(X) * 100 + trunc(Y) * 10 + trunc(Z) otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+2
+```
+```stderr
+panic at float-arithmetic-in-constant-on-posix.test:9: out of range
 ```
 
 <!-- test: float-mixed-int-promotion-in-constant -->

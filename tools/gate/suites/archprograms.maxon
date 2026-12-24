@@ -1,0 +1,41 @@
+// The programs of the wasm lane that it runs as well as compiles: those of tests/runtime/ that hold instructions only some
+// architectures have, where a call that wasm32-wasi lacks compiles and traps only when it runs.
+
+export let runtimeProgramsDirectory = "tests/runtime/"
+
+let conditionDirectives = ["#if ", "#elseif "]
+
+let archCondition = "arch("
+
+let rawCall = "__Raw."
+
+// runsManualDirective of maxon-bin/driver/test.maxon: the gate runs no such program, and a run that names its path would.
+let runByHandLine = "// runs: manual"
+
+// runsOnWasm is whether the text of a program of tests/runtime/ is one that the wasm lane runs: a condition of it names an
+// architecture, it calls `__Raw`, and it is neither marked unsupported on wasm32-wasi nor run by hand. The `__Raw` call need not
+// be inside the arm, since what an architecture lacks may be a built-in that no `__Raw` spells.
+export function runsOnWasm(text String) returns bool
+	if unsupportedOn(text, target: wasmTarget) then return false
+	var namesArch = false
+	for line in text.lines() 'lines'
+		let trimmed = line.trim()
+		if trimmed == runByHandLine then return false
+		for directive in conditionDirectives 'directives'
+			if trimmed.startsWith(directive) and trimmed.contains(archCondition) then namesArch = true
+		end 'directives'
+	end 'lines'
+	return namesArch and text.contains(rawCall)
+end 'runsOnWasm'
+
+// archPrograms are the programs below tests/runtime/ of the repository at root that runsOnWasm holds. It fails when there is none,
+// so that a change of how such a program is written cannot leave the step that runs them with nothing to run.
+function archPrograms(root String) returns StringArray throws sys.Failure
+	var programs = StringArray.create(0)
+	for path in try sys.filesBelowRoot(root, dir: runtimeProgramsDirectory) 'files'
+		if not path.endsWith(sourceExtension) then continue 'files'
+		if runsOnWasm(try sys.readText(sys.inRoot(root, path: path))) then programs.push(path.clone())
+	end 'files'
+	if programs.count() == 0 then throw sys.fail("{archProgramsStep}: no program of {runtimeProgramsDirectory} names an architecture in a condition and calls {rawCall}, so the step would run nothing")
+	return programs
+end 'archPrograms'

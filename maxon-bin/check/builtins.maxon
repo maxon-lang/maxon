@@ -42,22 +42,43 @@ function checkArrayCreateZeroedArgs(mutates c Checker, p ast.Project, ms ast.Mod
 	end 'zeroed'
 end 'checkArrayCreateZeroedArgs'
 
-// refusesUnreachedIntrinsic refuses a call of a __Raw intrinsic that the target's system does not lower (E3104) and names the
-// systems that do, since the runtime keeps such a call in the `#if` arm of them. The runtime compiled for wasm32-wasi is not refused
-// (trapsWhereUnlowered).
+// judgeBuiltinCall refuses of a built-in's call what its signature alone cannot: an argument, and then a call the target does
+// not lower. The target is judged last, so that a call that every target refuses is refused alike on each.
+function judgeBuiltinCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, target ast.FuncID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	checkIntrinsicArgs(c, p: p, ms: ms, call: call, target: target, ordered: ordered, errs: errs)
+	if not failedSince(errs, mark: mark) then _ = refusesIntrinsicReach(c, p: p, ms: ms, call: call, target: target, errs: errs)
+end 'judgeBuiltinCall'
+
+// targetLowers is whether the target's system and architecture lower a call of the intrinsic.
+function targetLowers(mutates c Checker, p ast.Project, op ast.Intrinsic) returns bool
+	return p.targetAnswerBy(c.reads, test: function(each ast.Target) gives ast.intrinsicRunsOn(op, system: each.system) and ast.intrinsicRunsOnArch(op, arch: each.arch))
+end 'targetLowers'
+
+// refusesUnreachedIntrinsic refuses a call of a __Raw intrinsic that the target's system or architecture does not lower (E3104)
+// and names those that do, since the runtime keeps such a call in the `#if` arm of them. The runtime's own source compiled for
+// wasm32-wasi is not refused (trapsWhereUnlowered).
 function refusesUnreachedIntrinsic(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)
 	let op = entry.intrinsic
-	if p.systemAnswerBy(c.reads, test: function(system ast.TargetSystem) gives ast.intrinsicRunsOn(op, system: system)) then return false
+	if targetLowers(c, p: p, op: op) then return false
 	if trapsWhereUnlowered(c, p: p) then return false
 	let compiled = p.targetReadBy(c.reads).clone()
 	var names = ast.StringList.create(0)
 	var arms = ast.StringList.create(0)
-	for system in ast.TargetSystem.allCases 'systems'
-		if not ast.intrinsicRunsOn(entry.intrinsic, system: system) then continue 'systems'
-		names.push(ast.systemName(system))
-		arms.push("os({ast.systemName(system)})")
-	end 'systems'
+	if not ast.intrinsicRunsOn(op, system: compiled.system) 'system'
+		for system in ast.TargetSystem.allCases 'systems'
+			if not ast.intrinsicRunsOn(op, system: system) then continue 'systems'
+			names.push(ast.systemName(system))
+			arms.push("os({ast.systemName(system)})")
+		end 'systems'
+	end 'system' else 'architecture'
+		for arch in ast.TargetArch.allCases 'architectures'
+			if not ast.intrinsicRunsOnArch(op, arch: arch) then continue 'architectures'
+			names.push(ast.archName(arch))
+			arms.push("arch({ast.archName(arch)})")
+		end 'architectures'
+	end 'architecture'
 	failAt(c, p: p, ms: ms, node: call, code: diag.errTargetUnsupported, msg: "'__Raw.{entry.name}' is not available for {compiled.name()}: it is lowered only on {names.joined(separator: " and ")}; keep the call in the '#if {arms.joined(separator: " or ")}' arm of the function", errs: errs)
 	return true
 end 'refusesUnreachedIntrinsic'
@@ -83,7 +104,9 @@ function refusesUnlistedImport(mutates c Checker, p ast.Project, ms ast.ModuleSt
 	let text = literalText(ms, node: name)
 	let words = try ordered.count() - 1 otherwise panic("ordered: a call of callImport has no name")
 	let sought = text.clone()
-	if p.systemAnswerBy(c.reads, test: function(each ast.TargetSystem) gives importTakes(each, name: sought, words: words)) then return
+	// A target that lowers no import is refused at the intrinsic (E3104), with nothing to say of the name.
+	if not targetLowers(c, p: p, op: ast.Intrinsic.intrRawCallImport) then return
+	if p.targetAnswerBy(c.reads, test: function(each ast.Target) gives importTakes(each.system, name: sought, words: words)) then return
 	let system = p.targetReadBy(c.reads).system
 	let row = ast.hostImportNamed(system, name: text)
 	if not row.isSome() 'unlisted'

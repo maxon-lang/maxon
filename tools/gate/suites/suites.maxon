@@ -100,9 +100,9 @@ let specsLane = "specs"
 
 let nativeLane = "native"
 
-// wasmLane holds the steps of wasm32-wasi: the whole corpus compiled for it, its spec tests held to their own list of passes, and
-// the compiler's tests that run its components, the last two by the vendored wasmtime: the part wasm, which one row of
-// targets.tsv gives to its jobs.
+// wasmLane holds the steps of wasm32-wasi: the whole corpus compiled for it, the programs of it that hold instructions only some
+// architectures have, run, its spec tests held to their own list of passes, and the compiler's tests that run its components,
+// the last three by the vendored wasmtime: the part wasm, which one row of targets.tsv gives to its jobs.
 let wasmLane = "wasm"
 
 let behavioursSuffix = "-behaviours"
@@ -128,6 +128,10 @@ let wasmRunsStep = "wasm32-wasi runs"
 // corpusCompilesForWasmStep is the step of the wasm lane that compiles the whole corpus, running none of it: the focused gate's
 // `wasm cases` compile the cases a change touches.
 export let corpusCompilesForWasmStep = "corpus compiles for wasm32-wasi"
+
+// archProgramsStep is the step of the wasm lane that runs the programs of archPrograms: the focused gate's `wasm cases` run those
+// a change touches.
+export let archProgramsStep = "arch programs on wasm32-wasi"
 
 // wasmTarget is the target of the wasm lane, and wasmtimeTool the vendored tool that runs its executables, which
 // tools/scripts/fetch-vendor.sh places in vendor/ for the host.
@@ -190,10 +194,25 @@ function everyLaneParts() returns StringArray
 	return [partMain, partServers, partFuzz, partCross, partSpecs, partRun]
 end 'everyLaneParts'
 
+// targetRunFlags are the corpus runner's flags that run its cases for a target, their IR verified.
+export function targetRunFlags(t String) returns StringArray
+	return words("--target={t} {compilers.verifyIrFlag}")
+end 'targetRunFlags'
+
 // compileOnlyFlags are the corpus runner's flags that compile its cases for a target and run none.
 export function compileOnlyFlags(t String) returns StringArray
-	return words("--compile-only --target={t} {compilers.verifyIrFlag}")
+	var flags = words("--compile-only")
+	flags.append(targetRunFlags(t))
+	return flags
 end 'compileOnlyFlags'
+
+// corpusArgs are the compiler's arguments that run the corpus over the units with the flags.
+export function corpusArgs(units StringArray, flags StringArray) returns StringArray
+	var args = words("corpus")
+	args.append(units.clone())
+	args.append(flags.clone())
+	return args
+end 'corpusArgs'
 
 // partJoiner joins the parts of a run of several (`--part=fuzz+cross`), as targets.tsv joins those of one CI job; a
 // comma there separates the jobs.
@@ -402,6 +421,7 @@ union Work
 	corpusOn(target String)
 	behavioursOn(target String)
 	corpusCompilesForWasm
+	archProgramsOnWasm
 	specsOnWasm
 	wasmRuns
 	memcheck
@@ -439,6 +459,7 @@ export type Step
 			selftestOn(t) gives targetRunNeeds(host, t: t)
 			corpusOn(t) gives targetRunNeeds(host, t: t)
 			behavioursOn(t) gives targetRunNeeds(host, t: t)
+			archProgramsOnWasm or
 			specsOnWasm or
 			wasmRuns gives [Need.bash, Need.wasmtime]
 			memcheck gives memcheckNeeds(host)
@@ -616,6 +637,9 @@ export type Suite
 		// A case marked unsupported on wasm32-wasi is left out of the corpus's compile for it, so a marker stays true only while the
 		// whole corpus is compiled for the target: the focused gate compiles the cases a change touches (`wasm cases`).
 		all.push(Step.make(corpusCompilesForWasmStep, lane: wasmLane, work: Work.corpusCompilesForWasm))
+		// A call that wasm32-wasi lacks compiles for it and traps when it runs, so the programs that hold what only some
+		// architectures have are run too.
+		all.push(Step.make(archProgramsStep, lane: wasmLane, work: Work.archProgramsOnWasm))
 		// wasm32-wasi's executables run on every host that has the vendored wasmtime, which the step fetches: the spec tests are held
 		// to the list of the target, as the others are to passed.txt.
 		all.push(Step.make(specsOnWasmStep, lane: wasmLane, work: Work.specsOnWasm))
@@ -703,6 +727,7 @@ export type Suite
 			corpusOn(t) then try self.otherCorpus(t)
 			behavioursOn(t) then try self.otherBehaviours(t)
 			corpusCompilesForWasm then try self.compilesCorpusFor(wasmTarget, flags: StringArray.create(0))
+			archProgramsOnWasm then try self.runsArchPrograms(tools)
 			specsOnWasm then try self.specsOnWasm(tools)
 			wasmRuns then try self.wasmRuns(tools)
 			memcheck then try Memcheck.run(self, tools: tools)
@@ -1040,6 +1065,15 @@ export type Suite
 		print("{specsUnsharedPrefix}{counts}\n")
 	end 'specsUnshared'
 
+	// runsArchPrograms is a step of the wasm lane: the programs of archPrograms, run by the vendored wasmtime. It names them, as
+	// a run that passes prints nothing.
+	function runsArchPrograms(tools StepTools) throws sys.Failure
+		try self.fetchesWasmtime(tools)
+		let programs = try archPrograms(root)
+		try self.compile(self.withTestArgs(corpusArgs(programs, flags: targetRunFlags(wasmTarget))))
+		print("{archProgramsStep}: ran {programs.joined(separator: " ")}\n")
+	end 'runsArchPrograms'
+
 	// specsOnWasm is a step of the wasm lane: the spec tests, compiled for wasm32-wasi and run by the vendored wasmtime, held to the
 	// tests of the target's own list (specs/passed.wasm32-wasi.txt). wasmtime is fetched first where vendor/ lacks it, which
 	// fetch-vendor.sh does nothing for where it has the pinned version.
@@ -1064,7 +1098,7 @@ export type Suite
 	function otherCorpus(mutates self, t String) throws sys.Failure
 		match try runsTarget(host, t: t) 'why'
 			some(why) then skip("corpus on {t}", why: why)
-			none then try self.corpusKeeping(words("corpus --target={t} {compilers.verifyIrFlag}"), target: t)
+			none then try self.corpusKeeping(corpusArgs(StringArray.create(0), flags: targetRunFlags(t)), target: t)
 		end 'why'
 	end 'otherCorpus'
 

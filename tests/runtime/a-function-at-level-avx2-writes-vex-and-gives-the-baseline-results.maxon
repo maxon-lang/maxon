@@ -3,7 +3,8 @@
 // writes vzeroupper before each call and return: it gives what the same function at the baseline gives, for the 128-bit
 // vectors (bitwise operations, lanes, shuffles, the search of bytes, AES and the carry-less product, more vectors live than the
 // xmm registers) and for floats (arithmetic, rounding, conversions, comparisons, floats live across calls and more than the
-// registers). The processor is probed as the BMI2 test does, and where it has no AVX2 the check is passed over.
+// registers). The processor is probed as the BMI2 test does, and where it has no AVX2 the check is passed over. WebAssembly
+// has no shuffle, shift, AES or carry-less product, so its vectors are held to the rest.
 //> float arithmetic ok
 //> float rounding ok
 //> float spills ok
@@ -54,9 +55,7 @@ function floatsBase(n Count) returns Real
 		b = b * 0.5 - c
 		c = c * 0.25 + a - b
 	end 'rounds'
-	if a > b 'bigger'
-		return a - b / c
-	end 'bigger'
+	if a > b then return a - b / c
 	return a * b + c
 end 'floatsBase'
 
@@ -71,9 +70,7 @@ function floatsAvx(n Count) returns Real
 		b = b * 0.5 - c
 		c = c * 0.25 + a - b
 	end 'rounds'
-	if a > b 'bigger'
-		return a - b / c
-	end 'bigger'
+	if a > b then return a - b / c
 	return a * b + c
 end 'floatsAvx'
 
@@ -190,10 +187,14 @@ function bitwiseBase(salt Word) returns Word
 	let z = __Raw.vectorOr(x, right: y)
 	let s = __Raw.vectorAddLanes32(z, right: a)
 	let t = __Raw.vectorAddLanes64(s, right: b)
-	let u = __Raw.vectorShiftLanes32Left(t, bits: 5)
-	let v = __Raw.vectorShiftLanes32Right(u, bits: 3)
-	let w = __Raw.vectorShiftLanesLeft(v, bits: 9)
-	let r = __Raw.vectorShiftLanesRight(w, bits: 17)
+	#if arch(x64) or arch(arm64)
+		let u = __Raw.vectorShiftLanes32Left(t, bits: 5)
+		let v = __Raw.vectorShiftLanes32Right(u, bits: 3)
+		let w = __Raw.vectorShiftLanesLeft(v, bits: 9)
+		let r = __Raw.vectorShiftLanesRight(w, bits: 17)
+	#else
+		let r = t
+	#endif
 	var acc = 0 as Word
 	acc = mix(acc, w: __Raw.vectorWord(r, lane: 0))
 	acc = mix(acc, w: __Raw.vectorWord(r, lane: 1))
@@ -210,10 +211,14 @@ function bitwiseAvx(salt Word) returns Word
 	let z = __Raw.vectorOr(x, right: y)
 	let s = __Raw.vectorAddLanes32(z, right: a)
 	let t = __Raw.vectorAddLanes64(s, right: b)
-	let u = __Raw.vectorShiftLanes32Left(t, bits: 5)
-	let v = __Raw.vectorShiftLanes32Right(u, bits: 3)
-	let w = __Raw.vectorShiftLanesLeft(v, bits: 9)
-	let r = __Raw.vectorShiftLanesRight(w, bits: 17)
+	#if arch(x64) or arch(arm64)
+		let u = __Raw.vectorShiftLanes32Left(t, bits: 5)
+		let v = __Raw.vectorShiftLanes32Right(u, bits: 3)
+		let w = __Raw.vectorShiftLanesLeft(v, bits: 9)
+		let r = __Raw.vectorShiftLanesRight(w, bits: 17)
+	#else
+		let r = t
+	#endif
 	var acc = 0 as Word
 	acc = mix(acc, w: __Raw.vectorWord(r, lane: 0))
 	acc = mix(acc, w: __Raw.vectorWord(r, lane: 1))
@@ -225,12 +230,19 @@ function shufflesBase(salt Word) returns Word
 	let a = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 0), high: highFirst)
 	let b = __Raw.vectorOfWords(lowSecond, high: plus(highSecond, salt: salt, k: 0))
 	let picks = __Raw.vectorOfWords(plus(reversePicks, salt: salt, k: 0), high: plus(reversePicksHigh, salt: salt, k: 0))
-	let bytes = __Raw.vectorShuffleBytes(a, picks: picks)
-	let dwords = __Raw.vectorShuffleDwords(b, order: 0x1B)
-	let aligned = __Raw.vectorAlignBytes(bytes, low: dwords, bytes: 5)
-	let blended = __Raw.vectorBlendWords(aligned, right: a, mask: 0x5A)
-	let up = __Raw.vectorShiftBytesUp(blended, bytes: 3)
-	let down = __Raw.vectorShiftBytesDown(bytes, bytes: 7)
+	#if arch(x64) or arch(arm64)
+		let bytes = __Raw.vectorShuffleBytes(a, picks: picks)
+		let dwords = __Raw.vectorShuffleDwords(b, order: 0x1B)
+		let aligned = __Raw.vectorAlignBytes(bytes, low: dwords, bytes: 5)
+		let blended = __Raw.vectorBlendWords(aligned, right: a, mask: 0x5A)
+		let up = __Raw.vectorShiftBytesUp(blended, bytes: 3)
+		let down = __Raw.vectorShiftBytesDown(bytes, bytes: 7)
+	#else
+		let aligned = b
+		let blended = picks
+		let up = a
+		let down = b
+	#endif
 	let folded = __Raw.vectorXor(up, right: down)
 	var acc = 0 as Word
 	acc = mix(acc, w: __Raw.vectorWord(folded, lane: 0))
@@ -244,12 +256,19 @@ function shufflesAvx(salt Word) returns Word
 	let a = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 0), high: highFirst)
 	let b = __Raw.vectorOfWords(lowSecond, high: plus(highSecond, salt: salt, k: 0))
 	let picks = __Raw.vectorOfWords(plus(reversePicks, salt: salt, k: 0), high: plus(reversePicksHigh, salt: salt, k: 0))
-	let bytes = __Raw.vectorShuffleBytes(a, picks: picks)
-	let dwords = __Raw.vectorShuffleDwords(b, order: 0x1B)
-	let aligned = __Raw.vectorAlignBytes(bytes, low: dwords, bytes: 5)
-	let blended = __Raw.vectorBlendWords(aligned, right: a, mask: 0x5A)
-	let up = __Raw.vectorShiftBytesUp(blended, bytes: 3)
-	let down = __Raw.vectorShiftBytesDown(bytes, bytes: 7)
+	#if arch(x64) or arch(arm64)
+		let bytes = __Raw.vectorShuffleBytes(a, picks: picks)
+		let dwords = __Raw.vectorShuffleDwords(b, order: 0x1B)
+		let aligned = __Raw.vectorAlignBytes(bytes, low: dwords, bytes: 5)
+		let blended = __Raw.vectorBlendWords(aligned, right: a, mask: 0x5A)
+		let up = __Raw.vectorShiftBytesUp(blended, bytes: 3)
+		let down = __Raw.vectorShiftBytesDown(bytes, bytes: 7)
+	#else
+		let aligned = b
+		let blended = picks
+		let up = a
+		let down = b
+	#endif
 	let folded = __Raw.vectorXor(up, right: down)
 	var acc = 0 as Word
 	acc = mix(acc, w: __Raw.vectorWord(folded, lane: 0))
@@ -274,36 +293,44 @@ function matchAvx(salt Word) returns Word
 end 'matchAvx'
 
 function cryptoBase(salt Word) returns Word
-	let a = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 0), high: highFirst)
-	let b = __Raw.vectorOfWords(lowSecond, high: plus(highSecond, salt: salt, k: 0))
-	let encrypted = __Raw.vectorAesEncrypt(a, key: b)
-	let last = __Raw.vectorAesEncryptLast(encrypted, key: a)
-	let decrypted = __Raw.vectorAesDecrypt(last, key: b)
-	let decryptedLast = __Raw.vectorAesDecryptLast(decrypted, key: a)
-	let mixed = __Raw.vectorAesInverseMix(decryptedLast)
-	let first = __Raw.vectorClmul(mixed, right: b, select: 0x11)
-	let second = __Raw.vectorClmul(first, right: a, select: 0x01)
-	var acc = 0 as Word
-	acc = mix(acc, w: __Raw.vectorWord(last, lane: 0))
-	acc = mix(acc, w: __Raw.vectorWord(second, lane: 0))
-	return mix(acc, w: __Raw.vectorWord(second, lane: 1))
+	#if arch(x64) or arch(arm64)
+		let a = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 0), high: highFirst)
+		let b = __Raw.vectorOfWords(lowSecond, high: plus(highSecond, salt: salt, k: 0))
+		let encrypted = __Raw.vectorAesEncrypt(a, key: b)
+		let last = __Raw.vectorAesEncryptLast(encrypted, key: a)
+		let decrypted = __Raw.vectorAesDecrypt(last, key: b)
+		let decryptedLast = __Raw.vectorAesDecryptLast(decrypted, key: a)
+		let mixed = __Raw.vectorAesInverseMix(decryptedLast)
+		let first = __Raw.vectorClmul(mixed, right: b, select: 0x11)
+		let second = __Raw.vectorClmul(first, right: a, select: 0x01)
+		var acc = 0 as Word
+		acc = mix(acc, w: __Raw.vectorWord(last, lane: 0))
+		acc = mix(acc, w: __Raw.vectorWord(second, lane: 0))
+		return mix(acc, w: __Raw.vectorWord(second, lane: 1))
+	#else
+		return salt
+	#endif
 end 'cryptoBase'
 
 function cryptoAvx(salt Word) returns Word
 	__Raw.avx2Level()
-	let a = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 0), high: highFirst)
-	let b = __Raw.vectorOfWords(lowSecond, high: plus(highSecond, salt: salt, k: 0))
-	let encrypted = __Raw.vectorAesEncrypt(a, key: b)
-	let last = __Raw.vectorAesEncryptLast(encrypted, key: a)
-	let decrypted = __Raw.vectorAesDecrypt(last, key: b)
-	let decryptedLast = __Raw.vectorAesDecryptLast(decrypted, key: a)
-	let mixed = __Raw.vectorAesInverseMix(decryptedLast)
-	let first = __Raw.vectorClmul(mixed, right: b, select: 0x11)
-	let second = __Raw.vectorClmul(first, right: a, select: 0x01)
-	var acc = 0 as Word
-	acc = mix(acc, w: __Raw.vectorWord(last, lane: 0))
-	acc = mix(acc, w: __Raw.vectorWord(second, lane: 0))
-	return mix(acc, w: __Raw.vectorWord(second, lane: 1))
+	#if arch(x64) or arch(arm64)
+		let a = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 0), high: highFirst)
+		let b = __Raw.vectorOfWords(lowSecond, high: plus(highSecond, salt: salt, k: 0))
+		let encrypted = __Raw.vectorAesEncrypt(a, key: b)
+		let last = __Raw.vectorAesEncryptLast(encrypted, key: a)
+		let decrypted = __Raw.vectorAesDecrypt(last, key: b)
+		let decryptedLast = __Raw.vectorAesDecryptLast(decrypted, key: a)
+		let mixed = __Raw.vectorAesInverseMix(decryptedLast)
+		let first = __Raw.vectorClmul(mixed, right: b, select: 0x11)
+		let second = __Raw.vectorClmul(first, right: a, select: 0x01)
+		var acc = 0 as Word
+		acc = mix(acc, w: __Raw.vectorWord(last, lane: 0))
+		acc = mix(acc, w: __Raw.vectorWord(second, lane: 0))
+		return mix(acc, w: __Raw.vectorWord(second, lane: 1))
+	#else
+		return salt
+	#endif
 end 'cryptoAvx'
 
 // spillsBase makes twenty vectors of the run's own words before it uses any, more than the xmm registers, so that some are

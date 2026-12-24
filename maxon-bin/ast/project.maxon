@@ -1402,14 +1402,17 @@ export type RuntimeSwitches
 	export var sanitizes as bool
 	// recordsTestEnd settles the hooks by which an executable of tests tells its runner that it came to its end (ir.testEndSwaps).
 	export var recordsTestEnd as bool
+	// excusesReach leaves a __Raw intrinsic that the target lacks for the back end to meet, where the checker refuses it: the
+	// compiler's test of which targets the emitters lower each intrinsic on sets it, and no command does.
+	export var excusesReach as bool
 
 	export static function none() returns RuntimeSwitches
-		return RuntimeSwitches{preemptsFast: false, poisonsFreed: false, tracesAsync: false, profilesHeap: false, sanitizes: false, recordsTestEnd: false}
+		return RuntimeSwitches{preemptsFast: false, poisonsFreed: false, tracesAsync: false, profilesHeap: false, sanitizes: false, recordsTestEnd: false, excusesReach: false}
 	end 'none'
 
 	// text names the value of each switch, for a message.
 	export function text() returns String
-		return "preemptsFast {preemptsFast}, poisonsFreed {poisonsFreed}, tracesAsync {tracesAsync}, profilesHeap {profilesHeap}, sanitizes {sanitizes}, recordsTestEnd {recordsTestEnd}"
+		return "preemptsFast {preemptsFast}, poisonsFreed {poisonsFreed}, tracesAsync {tracesAsync}, profilesHeap {profilesHeap}, sanitizes {sanitizes}, recordsTestEnd {recordsTestEnd}, excusesReach {excusesReach}"
 	end 'text'
 end 'RuntimeSwitches'
 
@@ -1521,23 +1524,23 @@ export type Project
 
 	// targetReadBy is the target the project is compiled for, read by the module whose record reads is, where the target is the
 	// answer itself (a name in a message, a choice of code): every other known target answers otherwise (TargetRead.system).
-	// Every read of the target goes through it or systemAnswerBy; a stage past the check passes a record nobody reads.
+	// Every read of the target goes through it or targetAnswerBy; a stage past the check passes a record nobody reads.
 	export function targetReadBy(mutates reads TargetReads) returns borrowed Target
 		reads.note(TargetRead.system, answering: TargetSet.except(target))
 		return target
 	end 'targetReadBy'
 
-	// systemAnswerBy is test's answer for the system of the target, read by the module whose record reads is: the known targets
-	// whose system answers otherwise are noted (TargetRead.system), so that a table that answers every system alike notes none.
-	export function systemAnswerBy(mutates reads TargetReads, test SystemTest) returns bool
-		let answer = test(target.system)
+	// targetAnswerBy is test's answer for the target, read by the module whose record reads is: the known targets that answer
+	// otherwise are noted (TargetRead.system), so that a table that answers every target alike notes none.
+	export function targetAnswerBy(mutates reads TargetReads, test TargetTest) returns bool
+		let answer = test(target)
 		var differing = TargetSet.none()
 		for other in knownTargets() 'targets'
-			if test(other.system) != answer then differing.add(other)
+			if test(other) != answer then differing.add(other)
 		end 'targets'
 		reads.note(TargetRead.system, answering: differing)
 		return answer
-	end 'systemAnswerBy'
+	end 'targetAnswerBy'
 
 	export function moduleAt(at Count) returns borrowed Module
 		if views.count() > 0 then return views.get(0).moduleAt(at)

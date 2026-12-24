@@ -784,11 +784,11 @@ function wasmImportCall(mutates e WasmFn, f ir.IrFunction, host ast.HostImport, 
 end 'wasmImportCall'
 
 // wasmCallImport traps where the runtime calls a function that Wasi has no import row for (check.trapsWhereUnlowered).
-function wasmCallImport(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
+function wasmCallImport(mutates e WasmFn, p ast.Project, f ir.IrFunction, x ir.Instr)
 	let name = ir.callImportName(f, x: x)
 	match ast.hostImportNamed(ast.TargetSystem.wasi, name: name) 'host'
 		some(host) then wasmImportCall(e, f: f, host: host, start: ir.callImportArgsStart(x), count: ir.callImportArgsCount(x), dst: x.dst)
-		none then e.body.unreachable()
+		none then wasmNoForm(e, p: p, x: x)
 	end 'host'
 end 'wasmCallImport'
 
@@ -1167,18 +1167,39 @@ function wasmLoadWordOf(mutates e WasmFn, x ir.Instr)
 	e.set(x.dst)
 end 'wasmLoadWordOf'
 
+// wasmNoForm traps where an operation has no WebAssembly form, which the checker refuses every __Raw call of but the runtime's
+// own (check.trapsWhereUnlowered). The test of the intrinsics each target lowers has the link refuse it too, by the name of a
+// routine that no program has.
+function wasmNoForm(mutates e WasmFn, p ast.Project, x ir.Instr)
+	if p.switches.excusesReach then e.callSymbol(noFormSymbol(x.op, where: ast.archName(ast.TargetArch.wasm32)))
+	e.body.unreachable()
+end 'wasmNoForm'
+
+// isWideVector is whether r holds a 256-bit vector, which WebAssembly has no form of.
+function isWideVector(f ir.IrFunction, r ir.Reg) returns bool
+	return f.kindAt(r) == ir.IrKind.kindVector256
+end 'isWideVector'
+
 // The vectors a WebAssembly program has are the two words of a 128-bit one, in two locals, and only the operations the runtime
 // reaches on every machine are written: the zero, the words, the loads and stores, the exclusive or, and, or and the sums of
 // lanes, and the comparison of bytes and the mask of it, which the search of bytes reads. The others (the shuffles, the shifts,
-// the cipher steps) are unreachable.
-function wasmVecLoad(mutates e WasmFn, x ir.Instr)
+// the cipher steps, and every operation on a 256-bit vector) have no form (wasmNoForm).
+function wasmVecLoad(mutates e WasmFn, p ast.Project, f ir.IrFunction, x ir.Instr)
+	if isWideVector(f, r: x.dst) 'wide'
+		wasmNoForm(e, p: p, x: x)
+		return
+	end 'wide'
 	e.loadFrom(ir.vecLoadAddr(x), disp: 0, access: WasmMemOp.i64Load)
 	e.loadFrom(ir.vecLoadAddr(x), disp: 8, access: WasmMemOp.i64Load)
 	e.setSecond(x.dst)
 	e.set(x.dst)
 end 'wasmVecLoad'
 
-function wasmVecStore(mutates e WasmFn, x ir.Instr)
+function wasmVecStore(mutates e WasmFn, p ast.Project, f ir.IrFunction, x ir.Instr)
+	if isWideVector(f, r: ir.vecStoreSrc(x)) 'wide'
+		wasmNoForm(e, p: p, x: x)
+		return
+	end 'wide'
 	let low = e.pushAddress(ir.vecStoreAddr(x), disp: 0)
 	e.get(ir.vecStoreSrc(x))
 	e.body.memory(WasmMemOp.i64Store, offset: low)
@@ -1277,7 +1298,7 @@ function wasmVecBinWord(mutates e WasmFn, op ir.VecBinOp)
 		vecAddLanes64 then e.body.i64Add()
 		vecAddLanes32 then wasmAddLanes32(e)
 		vecCompareBytesEqual then wasmCompareBytes(e)
-		vecShuffleBytes then e.body.unreachable()
+		vecShuffleBytes then panic("backend: a shuffle of bytes is no operation on a lane's words")
 	end 'op'
 end 'wasmVecBinWord'
 
@@ -1286,12 +1307,12 @@ function wasmCompareBytes(mutates e WasmFn)
 	wasmEqualBytes(e)
 end 'wasmCompareBytes'
 
-function wasmVecBin(mutates e WasmFn, x ir.Instr)
+function wasmVecBin(mutates e WasmFn, p ast.Project, f ir.IrFunction, x ir.Instr)
 	let op = ir.vecBinOp(x)
-	if op == ir.VecBinOp.vecShuffleBytes 'shuffle'
-		e.body.unreachable()
+	if op == ir.VecBinOp.vecShuffleBytes or isWideVector(f, r: x.dst) 'noForm'
+		wasmNoForm(e, p: p, x: x)
 		return
-	end 'shuffle'
+	end 'noForm'
 	for lane in 0 upto 2 'lanes'
 		wasmVecLane(e, r: ir.vecBinLeft(x), high: lane == 1)
 		wasmVecLane(e, r: ir.vecBinRight(x), high: lane == 1)
@@ -1312,11 +1333,11 @@ function wasmMatchBits(mutates e WasmFn)
 	e.body.i64ShrU()
 end 'wasmMatchBits'
 
-function wasmVecMatchMask(mutates e WasmFn, x ir.Instr)
-	if ir.vecMatchMaskStride(x) != 1 'stride'
-		e.body.unreachable()
+function wasmVecMatchMask(mutates e WasmFn, p ast.Project, f ir.IrFunction, x ir.Instr)
+	if ir.vecMatchMaskStride(x) != 1 or isWideVector(f, r: ir.vecMatchMaskSrc(x)) 'noForm'
+		wasmNoForm(e, p: p, x: x)
 		return
-	end 'stride'
+	end 'noForm'
 	e.get(ir.vecMatchMaskSrc(x))
 	wasmMatchBits(e)
 	e.getSecond(ir.vecMatchMaskSrc(x))
@@ -1916,7 +1937,7 @@ end 'wasmBoxWord'
 
 // wasmInstr writes one instruction of f. The operations a WebAssembly program has no form of (the system calls, the vectors, the
 // processor's own, a message or a coroutine, which the checker refuses a program) trap where they run: the runtime's source holds
-// them only in code that no program of WebAssembly's reaches.
+// them only in code that no program of WebAssembly's reaches (wasmNoForm).
 function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, x ir.Instr, defs DefAtList, symbol String)
 	match x.op 'op'
 		opNone then panic("backend: an instruction of no operation")
@@ -1943,9 +1964,7 @@ function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates 
 		opLoadAcquire then wasmLoadWord(e, addr: ir.loadAcquireAddr(x), access: WasmMemOp.i64Load, dst: x.dst)
 		opStoreRelease then wasmStoreWord(e, addr: ir.storeReleaseAddr(x), access: WasmMemOp.i64Store, src: ir.storeReleaseSrc(x))
 		opGlobalAddr then wasmGlobalAddr(e, x: x)
-		opCallImport then wasmCallImport(e, f: f, x: x)
-		opSyscall or
-		opCallHost or
+		opCallImport then wasmCallImport(e, p: p, f: f, x: x)
 		opWhen or
 		opAsync or
 		opStart then e.body.unreachable()
@@ -1984,13 +2003,13 @@ function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates 
 		opElemLoad then wasmElemLoad(e, f: f, x: x)
 		opLoadByte then wasmLoadByte(e, x: x)
 		opLoadWord then wasmLoadWordOf(e, x: x)
-		opVecLoad then wasmVecLoad(e, x: x)
-		opVecStore then wasmVecStore(e, x: x)
+		opVecLoad then wasmVecLoad(e, p: p, f: f, x: x)
+		opVecStore then wasmVecStore(e, p: p, f: f, x: x)
 		opVecZero then wasmVecZero(e, x: x)
 		opVecFromWords then wasmVecFromWords(e, x: x)
 		opVecWord then wasmVecWord(e, x: x)
-		opVecMatchMask then wasmVecMatchMask(e, x: x)
-		opVecBin then wasmVecBin(e, x: x)
+		opVecMatchMask then wasmVecMatchMask(e, p: p, f: f, x: x)
+		opVecBin then wasmVecBin(e, p: p, f: f, x: x)
 		opVecConst then wasmVecConst(e, x: x)
 		opVecShift or
 		opVecShuffleDwords or
@@ -2007,7 +2026,9 @@ function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates 
 		opVecSha or
 		opVecSha1Rounds4 or
 		opCpuid or
-		opXgetbv then e.body.unreachable()
+		opXgetbv or
+		opSyscall or
+		opCallHost then wasmNoForm(e, p: p, x: x)
 		opBuffer then wasmBuffer(e, x: x)
 		opElemAt then wasmElemAt(e, f: f, x: x)
 		opElemAddrAt then wasmElemAddrAt(e, x: x)

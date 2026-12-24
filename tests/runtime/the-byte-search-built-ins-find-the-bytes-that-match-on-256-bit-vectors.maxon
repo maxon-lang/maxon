@@ -31,36 +31,48 @@ let testBufferBytes = 64 as Count
 let noPlace = 255 as Index
 
 function hasAvx2() returns bool
-	if __Raw.cpuid(0, subleaf: 0, register: 0) < 7 then return false
-	let features = __Raw.cpuid(1, subleaf: 0, register: 2)
-	if (features and 0x18000000) != 0x18000000 then return false
-	if (__Raw.xgetbv(0) and 6) != 6 then return false
-	let extended = __Raw.cpuid(7, subleaf: 0, register: 1)
-	return (extended and 0x128) == 0x128
+	#if arch(x64)
+		if __Raw.cpuid(0, subleaf: 0, register: 0) < 7 then return false
+		let features = __Raw.cpuid(1, subleaf: 0, register: 2)
+		if (features and 0x18000000) != 0x18000000 then return false
+		if (__Raw.xgetbv(0) and 6) != 6 then return false
+		let extended = __Raw.cpuid(7, subleaf: 0, register: 1)
+		return (extended and 0x128) == 0x128
+	#else
+		return false
+	#endif
 end 'hasAvx2'
 
 // find32 is the place of the first byte of the 32 at buf that is wanted, or 32.
 function find32(buf Count, wanted Byte) returns Word
 	__Raw.avx2Level()
-	let spread = (wanted as Count) * everyByteOne
-	let pattern = __Raw.vector256OfWords(spread, w1: spread, w2: spread, w3: spread)
-	let hits = __Raw.vector256MatchMask(__Raw.vector256CompareBytesEqual(__Raw.vector256Load(buf, offset: 0), right: pattern))
-	if hits == 0 then return oneVectorBytes
-	return (__Builtins.trailingZeros(hits) / __Raw.vectorMatchStride()) as Word
+	#if arch(x64)
+		let spread = (wanted as Count) * everyByteOne
+		let pattern = __Raw.vector256OfWords(spread, w1: spread, w2: spread, w3: spread)
+		let hits = __Raw.vector256MatchMask(__Raw.vector256CompareBytesEqual(__Raw.vector256Load(buf, offset: 0), right: pattern))
+		if hits == 0 then return oneVectorBytes
+		return (__Builtins.trailingZeros(hits) / __Raw.vectorMatchStride()) as Word
+	#else
+		panic("WebAssembly has no 256-bit vector")
+	#endif
 end 'find32'
 
 // find64 is the place of the first byte of the 64 at buf that is wanted, or 64: the two vectors are compared and tested together,
 // and only a hit has the mask of each taken.
 function find64(buf Count, wanted Byte) returns Word
 	__Raw.avx2Level()
-	let spread = (wanted as Count) * everyByteOne
-	let pattern = __Raw.vector256OfWords(spread, w1: spread, w2: spread, w3: spread)
-	let first = __Raw.vector256CompareBytesEqual(__Raw.vector256Load(buf, offset: 0), right: pattern)
-	let second = __Raw.vector256CompareBytesEqual(__Raw.vector256Load(buf, offset: 32), right: pattern)
-	if __Raw.vector256MatchMask(__Raw.vector256Or(first, right: second)) == 0 then return twoVectorBytes
-	let inFirst = __Raw.vector256MatchMask(first)
-	if inFirst != 0 then return (__Builtins.trailingZeros(inFirst) / __Raw.vectorMatchStride()) as Word
-	return oneVectorBytes + ((__Builtins.trailingZeros(__Raw.vector256MatchMask(second)) / __Raw.vectorMatchStride()) as Word)
+	#if arch(x64)
+		let spread = (wanted as Count) * everyByteOne
+		let pattern = __Raw.vector256OfWords(spread, w1: spread, w2: spread, w3: spread)
+		let first = __Raw.vector256CompareBytesEqual(__Raw.vector256Load(buf, offset: 0), right: pattern)
+		let second = __Raw.vector256CompareBytesEqual(__Raw.vector256Load(buf, offset: 32), right: pattern)
+		if __Raw.vector256MatchMask(__Raw.vector256Or(first, right: second)) == 0 then return twoVectorBytes
+		let inFirst = __Raw.vector256MatchMask(first)
+		if inFirst != 0 then return (__Builtins.trailingZeros(inFirst) / __Raw.vectorMatchStride()) as Word
+		return oneVectorBytes + ((__Builtins.trailingZeros(__Raw.vector256MatchMask(second)) / __Raw.vectorMatchStride()) as Word)
+	#else
+		panic("WebAssembly has no 256-bit vector")
+	#endif
 end 'find64'
 
 // testFill makes the 64 bytes at buf the other byte but for the wanted one at the places first and second.

@@ -1,0 +1,52 @@
+let armedProgram = "function main() returns ExitCode\n\t#if not arch(wasm32)\n\t\t__Raw.pause()\n\t#endif\n\treturn 0\nend 'main'\n"
+
+let unarmedProgram = "function main() returns ExitCode\n\t#if os(Linux)\n\t\t__Raw.pause()\n\t#endif\n\treturn 0\nend 'main'\n"
+
+function writtenProgram(root String, name String, text String)
+	try sys.writeText("{root}/{runtimeProgramsDirectory}{name}", text: text) otherwise (error) 'unwritten'
+		panic("{error.text()}")
+	end 'unwritten'
+end 'writtenProgram'
+
+function scratchPrograms() returns String
+	let root = try sys.scratchDirectory("gate-arch-") otherwise panic("no scratch directory")
+	try sys.makeDirectories("{root}/{runtimeProgramsDirectory}") otherwise (error) 'unmade'
+		panic("{error.text()}")
+	end 'unmade'
+	return root
+end 'scratchPrograms'
+
+test 'the step picks the programs that name an architecture, and neither an unarmed, a marked nor a manual one'
+	let root = scratchPrograms()
+	writtenProgram(root, name: "armed.maxon", text: armedProgram)
+	writtenProgram(root, name: "unarmed.maxon", text: unarmedProgram)
+	writtenProgram(root, name: "marked.maxon", text: "{armedProgram}// unsupported-targets: wasm32-wasi\n")
+	writtenProgram(root, name: "manual.maxon", text: "// runs: manual\n{armedProgram}")
+	writtenProgram(root, name: "no-raw.maxon", text: "#if arch(x64)\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n#endif\n")
+	writtenProgram(root, name: "note.md", text: armedProgram)
+	let picked = try archPrograms(root) otherwise (error) 'none'
+		panic("{error.text()}")
+	end 'none'
+	sys.removeTree(root)
+	let want = FilePath.joinedSpelling(runtimeProgramsDirectory, name: "armed.maxon")
+	if picked.joined(separator: ", ") != want then panic("picked \"{picked.joined(separator: ", ")}\", want \"{want}\"")
+end 'the step picks the programs that name an architecture, and neither an unarmed, a marked nor a manual one'
+
+test 'a selection that finds nothing fails'
+	let root = scratchPrograms()
+	writtenProgram(root, name: "unarmed.maxon", text: unarmedProgram)
+	_ = try archPrograms(root) otherwise (error) 'refusal'
+		sys.removeTree(root)
+		if not error.text().contains("so the step would run nothing") then panic("the refusal says {error.text()}")
+		return
+	end 'refusal'
+	panic("a selection of nothing passed")
+end 'a selection that finds nothing fails'
+
+test 'the programs of the repository that the step picks hold the vector instructions'
+	let picked = try archPrograms(repositoryRoot) otherwise (error) 'none'
+		panic("{error.text()}")
+	end 'none'
+	let crypto = FilePath.joinedSpelling(runtimeProgramsDirectory, name: "vector-crypto.maxon")
+	if not picked.contains(crypto) then panic("{crypto} is not among {picked.joined(separator: ", ")}")
+end 'the programs of the repository that the step picks hold the vector instructions'

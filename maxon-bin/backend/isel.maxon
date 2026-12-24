@@ -1256,22 +1256,36 @@ enum HostCall
 	kernel
 end 'HostCall'
 
-// requireSystemReach is the invariant that the call is of an intrinsic the target's system lowers, which the checker holds the
-// runtime to (E3104).
-function requireSystemReach(system ast.TargetSystem, call HostCall)
+// meetsUnreachedCall is whether the call is one the target's system does not lower, which the checker refuses first (E3104).
+// The instruction then gets the call of no routine (callNoForm).
+function meetsUnreachedCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, call HostCall) returns bool
 	let intrinsic = match call 'intrinsic'
 		byName gives ast.Intrinsic.intrRawCallImport
 		byAddress gives ast.Intrinsic.intrRawCallHost
 		kernel gives ast.Intrinsic.intrRawSyscall
 	end 'intrinsic'
-	if ast.intrinsicRunsOn(intrinsic, system: system) then return
-	panic("backend: the runtime makes a {call.name} call, which {ast.systemName(system)} does not lower: the checker refuses it (E3104)")
-end 'requireSystemReach'
+	if ast.intrinsicRunsOn(intrinsic, system: sel.system) then return false
+	callNoForm(sel, fn: fn, ins: ins, where: ast.systemName(sel.system))
+	return true
+end 'meetsUnreachedCall'
+
+// callNoForm stands for an instruction that the target has no form of: it calls a routine that no program has, named for the
+// instruction, so that the link refuses a program that reaches it (E3104). The checker refuses every such __Raw call first; the
+// test of the intrinsics each target lowers reads this refusal.
+function callNoForm(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, where String)
+	sel.callSymbol(noFormSymbol(ins.op, where: where))
+	sel.takeResult(ins.dst, float: false)
+end 'callNoForm'
+
+// noFormSymbol is the name of the routine that stands for an operation that where has no form of.
+function noFormSymbol(op ir.Opcode, where String) returns String
+	return "no {where} form of {ir.opcodeName(op)}"
+end 'noFormSymbol'
 
 // emitSyscall calls the kernel by the system call convention: the number and the words in its registers, the kernel
 // call, and the result in its result register.
 function emitSyscall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	requireSystemReach(sel.system, call: HostCall.kernel)
+	if meetsUnreachedCall(sel, fn: fn, ins: ins, call: HostCall.kernel) then return
 	let start = ir.syscallArgsStart(ins)
 	emitKernelCall(sel, fn: fn, ins: ins, number: argAt(fn, start: start, index: 0), first: table.successor(start), words: table.predecessor(ir.syscallArgsCount(ins)))
 end 'emitSyscall'
@@ -1335,7 +1349,7 @@ end 'leaveSystem'
 
 // emitCallImport calls the library function that the runtime names, with its words.
 function emitCallImport(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	requireSystemReach(sel.system, call: HostCall.byName)
+	if meetsUnreachedCall(sel, fn: fn, ins: ins, call: HostCall.byName) then return
 	let name = ir.callImportName(fn, x: ins)
 	match ast.hostImportNamed(sel.system, name: name) 'host'
 		some(host) then emitImportCall(sel, fn: fn, ins: ins, host: host, start: ir.callImportArgsStart(ins), count: ir.callImportArgsCount(ins))
@@ -1375,11 +1389,11 @@ function emitKernelCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, nu
 	if ins.dst != ir.noReg then sel.copy(vregOf(ins.dst), src: result)
 end 'emitKernelCall'
 
-// emitWasmOperation refuses an operation of WebAssembly's, which only the wasm32 emitter lowers: the runtime's source has it
-// only under #if os(Wasi).
-function emitWasmOperation(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	panic("backend: {ir.opcodeName(ins.op)} is a WebAssembly operation, which {ast.archName(sel.arch)} has no form of: the runtime's source has it only under #if os(Wasi)")
-end 'emitWasmOperation'
+// emitForeignOperation is an operation of another architecture's instructions, which the runtime's source has only in the
+// `#if` arm of that one.
+function emitForeignOperation(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	callNoForm(sel, fn: fn, ins: ins, where: ast.archName(sel.arch))
+end 'emitForeignOperation'
 
 // emitShift shifts by a count that is not negative. A count past the word gives what every bit leaving gives: 0, or the
 // sign for a signed right shift. A checked left shift goes to its failure block when a bit that is not 0, or the sign,

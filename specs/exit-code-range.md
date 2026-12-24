@@ -10,7 +10,7 @@ category: runtime
 ## Documentation
 
 `ExitCode` is a **narrow declared type**, and its range is **the compile TARGET's**: `int(0 to u32.max)`
-on Windows, `int(0 to 255)` on Linux and macOS — the platform's own exit-status domain, which is
+on Windows, `int(0 to 255)` on Linux, macOS and WASI — the platform's own exit-status domain, which is
 what `docs/LANGUAGE_REFERENCE.md` states at the entry
 point. It is a builtin rather than a `typealias` the program writes, and that is the only thing that
 distinguishes it from `typealias Percent = int(0 to 100)`. **It is not a distinction the range rule may
@@ -30,7 +30,7 @@ element:
   `try ... as ExitCode otherwise ...` converts it, which checks it where it lands. That `try` is no needless
   `try` (E3944) on a target where the conversion cannot fail, as long as it can fail on another, so one
   program builds for every target; and a value OF `ExitCode` is taken to lie anywhere in `0` to `u32.max`
-  on every target, so narrowing one takes a `try` or a guard on Linux and macOS too.
+  on every target, so narrowing one takes a `try` or a guard on Linux, macOS and WASI too.
 
 **A range derived from the width would make two doors unable to refuse anything.** At `u32` width
 `int(0 to u32.max)` **is** the full span, so *every bit pattern is in range*: there is no
@@ -41,7 +41,7 @@ value can fire. What closes the call-argument door (see below) is a range that s
 
 `ExitCode` carries a second job that has nothing to do with exit codes: it is the one INTEGER type in the language
 whose values may be wider than their declared range on some target, so it is the vehicle for six cases that pin
-the behaviour of a value above the POSIX range:
+the behaviour of a value above `255`, the top of the range everywhere but Windows:
 
 | case | property |
 |---|---|
@@ -52,9 +52,10 @@ the behaviour of a value above the POSIX range:
 | `division/divide-a-value-whose-declared-type-is-narrower-than-a-machine-word` | `/` and `mod` of a narrow operand at the machine word |
 | `closure-capture/closure-capture.capture-exitcode-wide-value` | the closure's captured slot |
 
-All six carry a value the POSIX range does not admit (`4000000000`, or `100000` for the captured slot),
+All six carry a value `int(0 to 255)` does not admit (`4000000000`, or `100000` for the captured slot),
 so all six exclude every lane but x64-windows — the honest marker, because those programs are
-*illegal* on POSIX rather than untested there: no legal program on those lanes can put a value above `255` in an `ExitCode`.
+*illegal* on Linux, macOS and WASI rather than untested there: no legal program on those lanes can put a value above `255` in an `ExitCode`.
+`where-clauses.error.witness-exitcode-return-high-on-posix` pins that refusal for the witness program.
 
 ⚠ **AN ARRAY ELEMENT IS NOT A SUBSTITUTE VEHICLE.** A `u32`-ranged array element holds a `4000000000` and reads it back
 identically on every lane, but that is a property of the element's storage; it does not exercise a narrow VALUE of the kind
@@ -67,7 +68,7 @@ The reproducer. `-1` is a literal, `ExitCode` starts at 0 on every platform, and
 in hand at the `return`. The **lower** bound is the one part of the range no target argues about, so this
 case would read identically on every lane were the diagnostic not obliged to print the whole range — which
 is why it, and the three below it, carry a `` ```Maxoncstderr:x64-windows `` block beside the portable one.
-The portable block is the POSIX text; the qualified block wins on Windows.
+The portable block is the text of Linux, macOS and WASI; the qualified block wins on Windows.
 ```maxon
 function negOne() returns ExitCode
 	return -1
@@ -172,13 +173,13 @@ end 'main'
 
 <!-- test: both-bounds-are-reachable-values -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-On Linux and macOS the wide exit value this case computes is outside ExitCode (int(0 to 255)): refused at compile time (E3005).
+On Linux, macOS and WASI the wide exit value this case computes is outside ExitCode (int(0 to 255)): refused at compile time (E3005).
 
 ⭐ **THE CLAIM IS "BOTH ENDS ARE ORDINARY VALUES", AND THE TOP END IS A DIFFERENT NUMBER PER
 PLATFORM — so this is a TWIN PAIR, not one case with a marker.** A single case would have to pick one
 platform's top bound and would then be asserting the claim on one lane only; two cases assert it on all
-four. The bound is a `unsupported-targets:` restriction rather than a `` ```Stdout: `` fence because `4294967295` is
-not merely *printed* differently on POSIX — it is **not a legal `ExitCode` there at all**, so the program
+five. The bound is a `unsupported-targets:` restriction rather than a `` ```Stdout: `` fence because `4294967295` is
+not merely *printed* differently on Linux, macOS and WASI — it is **not a legal `ExitCode` there at all**, so the program
 does not compile and there is no stdout to name. That is exactly what an `unsupported-targets:` entry is for.
 
 This is the Windows half: `int(0 to u32.max)`, whose top bound sits in the band where a signed and an
@@ -197,7 +198,7 @@ low=0 high=4294967295
 
 <!-- test: both-bounds-are-reachable-values-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The POSIX half of the pair above: the same claim against `int(0 to 255)`. `255` is the top of the
+The other half of the pair above, on Linux, macOS and WASI: the same claim against `int(0 to 255)`. `255` is the top of the
 platform's exit-status domain and an ordinary value — the range is narrower than the `u32` slot it rides
 in, and a bound being far from its slot's edge is not a reason for it to be unreachable.
 ```maxon
@@ -233,7 +234,7 @@ end 'main'
 
 <!-- test: computed-wide-exit-code-panics-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The POSIX half of the pair above. On Linux and macOS the range is `int(0 to 255)`, the low byte the system keeps of a status, so
+The other half of the pair above. On Linux, macOS and WASI the range is `int(0 to 255)`, so
 `300` is no exit code: the cast fails where the value lands, the program's own `otherwise` panics (exit code `2`), and no
 truncated status of `44` is ever handed to the system.
 ```maxon
@@ -275,7 +276,7 @@ end 'main'
 
 <!-- test: error.a-wide-computed-code-returned-bare-is-unchecked-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The same program on Linux and macOS, where `ExitCode` is `int(0 to 255)`: the value may not fit, and nothing handles the
+The same program on Linux, macOS and WASI, where `ExitCode` is `int(0 to 255)`: the value may not fit, and nothing handles the
 failure.
 ```maxon
 typealias Wide = int(0 to u32.max)
@@ -294,7 +295,7 @@ error E3057: specs/exit-code-range/error.a-wide-computed-code-returned-bare-is-u
 
 <!-- test: a-try-that-only-posix-can-fail-builds-on-windows -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-The conversion cannot fail on Windows, but it can on Linux and macOS, so the `try` that makes the program build there is no
+The conversion cannot fail on Windows, but it can on Linux, macOS and WASI, so the `try` that makes the program build there is no
 needless `try` here (no E3944): one source builds for every target. Windows has no check to make, and ends with `300`.
 ```maxon
 typealias Wide = int(0 to u32.max)
@@ -313,7 +314,7 @@ end 'main'
 
 <!-- test: a-try-that-only-posix-can-fail-panics-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The POSIX half of the pair above: `300` is no exit code there, so the conversion fails and the handler panics.
+The other half of the pair above, on Linux, macOS and WASI: `300` is no exit code there, so the conversion fails and the handler panics.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -334,7 +335,7 @@ panic at a-try-that-only-posix-can-fail-panics-on-posix.test:9: not an exit code
 
 <!-- test: error.a-try-into-exit-code-no-target-can-fail-is-needless -->
 Every value of `Percent` is an exit code on every target, so the `try` handles a failure that never happens, on Windows as on
-Linux and macOS.
+Linux, macOS and WASI.
 ```maxon
 typealias Percent = int(0 to 100)
 
@@ -672,13 +673,13 @@ error E3002: specs/exit-code-range/error.main-returning-an-authors-exit-code-wid
 ### Every door a value meets `ExitCode` by, on each target
 
 A value goes into `ExitCode` against the range of the target compiled for, and a value of `ExitCode` is taken to be any exit
-code some target has. Each pair below is one program: the Windows half ends with `300`, the Linux and macOS half refuses it
+code some target has. Each pair below is one program: the Windows half ends with `300`, the Linux, macOS and WASI half refuses it
 or fails its `try`. Each door is a return, an argument, a payload, a function value's position, a loop, a constant or an
 operation.
 
 <!-- test: a-sum-on-an-exit-code-past-posix-is-the-exit-code-on-windows -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-A sum over an `ExitCode` is held to the range of the target it runs on where its result becomes one: `200 + 100` is an exit code on Windows and fails its `try` on Linux and macOS.
+A sum over an `ExitCode` is held to the range of the target it runs on where its result becomes one: `200 + 100` is an exit code on Windows and fails its `try` on Linux, macOS and WASI.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -701,7 +702,7 @@ end 'main'
 
 <!-- test: a-sum-on-an-exit-code-past-posix-panics-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -727,7 +728,7 @@ panic at a-sum-on-an-exit-code-past-posix-panics-on-posix.test:14: sum
 
 <!-- test: a-product-on-an-exit-code-past-posix-is-the-exit-code-on-windows -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-The same door for a product returned under its `try`: `150 * 2` is an exit code on Windows, and fails on Linux and macOS.
+The same door for a product returned under its `try`: `150 * 2` is an exit code on Windows, and fails on Linux, macOS and WASI.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -746,7 +747,7 @@ end 'main'
 
 <!-- test: a-product-on-an-exit-code-past-posix-panics-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -768,7 +769,7 @@ panic at a-product-on-an-exit-code-past-posix-panics-on-posix.test:10: product
 
 <!-- test: a-sum-of-a-known-exit-code-past-posix-is-the-exit-code-on-windows -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-Operands the analysis knows are judged where the result becomes an `ExitCode`: `255 + 45` fits Windows' range and, with no `try`, is refused on Linux and macOS.
+Operands the analysis knows are judged where the result becomes an `ExitCode`: `255 + 45` fits Windows' range and, with no `try`, is refused on Linux, macOS and WASI.
 ```maxon
 function main() returns ExitCode
 	let k = 255 as ExitCode
@@ -781,7 +782,7 @@ end 'main'
 
 <!-- test: error.a-sum-of-a-known-exit-code-past-posix-is-unchecked-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 function main() returns ExitCode
 	let k = 255 as ExitCode
@@ -794,7 +795,7 @@ error E3057: specs/exit-code-range/error.a-sum-of-a-known-exit-code-past-posix-i
 
 <!-- test: a-default-argument-past-posix-is-the-exit-code-on-windows -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-A parameter's default is a constant held to the target's range: `300` is an exit code on Windows, outside the range on Linux and macOS.
+A parameter's default is a constant held to the target's range: `300` is an exit code on Windows, outside the range on Linux, macOS and WASI.
 ```maxon
 function f(c ExitCode = 300) returns ExitCode
 	return c
@@ -810,7 +811,7 @@ end 'main'
 
 <!-- test: error.a-default-argument-past-posix-is-refused-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 function f(c ExitCode = 300) returns ExitCode
 	return c
@@ -826,7 +827,7 @@ error E3005: specs/exit-code-range/error.a-default-argument-past-posix-is-refuse
 
 <!-- test: a-raw-value-past-posix-is-the-exit-code-on-windows -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-An enum's raw value returned as an `ExitCode` is a constant: `300` on Windows, refused on Linux and macOS.
+An enum's raw value returned as an `ExitCode` is a constant: `300` on Windows, refused on Linux, macOS and WASI.
 ```maxon
 enum E
 	a = 300
@@ -842,7 +843,7 @@ end 'main'
 
 <!-- test: error.a-raw-value-past-posix-is-refused-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 enum E
 	a = 300
@@ -858,7 +859,7 @@ error E3005: specs/exit-code-range/error.a-raw-value-past-posix-is-refused-on-po
 
 <!-- test: a-try-around-a-constant-past-posix-is-the-exit-code-on-windows -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-A constant that does not fit is refused whatever handles it: on Windows `300` fits, and the `try` is not needless since Linux and macOS cannot convert it; there the constant is refused.
+A constant that does not fit is refused whatever handles it: on Windows `300` fits, and the `try` is not needless since Linux, macOS and WASI cannot convert it; there the constant is refused.
 ```maxon
 function main() returns ExitCode
 	return try 300 as ExitCode otherwise 1
@@ -870,7 +871,7 @@ end 'main'
 
 <!-- test: error.a-try-around-a-constant-past-posix-is-refused-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 function main() returns ExitCode
 	return try 300 as ExitCode otherwise 1
@@ -896,7 +897,7 @@ end 'main'
 
 <!-- test: error.a-global-constant-past-posix-is-refused-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 let k = try 300 as ExitCode otherwise panic("cast")
 
@@ -927,7 +928,7 @@ end 'main'
 
 <!-- test: a-global-computed-past-posix-panics-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -947,7 +948,7 @@ panic at a-global-computed-past-posix-panics-on-posix.test:5: cast
 
 <!-- test: a-closure-giving-a-wide-value-is-the-exit-code-on-windows -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-A closure's result goes into its function type's `ExitCode` as a `return` does: bare on Windows, refused without a `try` on Linux and macOS.
+A closure's result goes into its function type's `ExitCode` as a `return` does: bare on Windows, refused without a `try` on Linux, macOS and WASI.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -971,7 +972,7 @@ end 'main'
 
 <!-- test: error.a-closure-giving-a-wide-value-is-unchecked-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1023,7 +1024,7 @@ end 'main'
 
 <!-- test: error.a-function-of-a-wide-result-is-no-exit-code-maker-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1051,7 +1052,7 @@ error E3005: specs/exit-code-range/error.a-function-of-a-wide-result-is-no-exit-
 
 <!-- test: a-function-of-an-exit-code-takes-a-wide-argument-on-windows -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-A function over an `ExitCode` parameter stands for a `function(Wide)` only where every `Wide` is an `ExitCode`, Windows: on Linux and macOS a call through the value would hand it `300`.
+A function over an `ExitCode` parameter stands for a `function(Wide)` only where every `Wide` is an `ExitCode`, Windows: on Linux, macOS and WASI a call through the value would hand it `300`.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1079,7 +1080,7 @@ end 'main'
 
 <!-- test: error.a-function-of-an-exit-code-takes-no-wide-argument-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1129,7 +1130,7 @@ end 'main'
 
 <!-- test: error.a-generic-result-past-posix-is-unchecked-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1175,7 +1176,7 @@ end 'main'
 
 <!-- test: error.an-async-result-past-posix-is-unchecked-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1223,7 +1224,7 @@ end 'main'
 
 <!-- test: error.an-awaited-wide-value-is-unchecked-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1247,7 +1248,7 @@ error E3057: specs/exit-code-range/error.an-awaited-wide-value-is-unchecked-on-p
 
 <!-- test: a-tuple-of-exit-codes-is-the-exit-code-on-windows -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-A tuple of `ExitCode`s holds values that passed the cast: on Linux and macOS the cast fails before the tuple is built.
+A tuple of `ExitCode`s holds values that passed the cast: on Linux, macOS and WASI the cast fails before the tuple is built.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1267,7 +1268,7 @@ end 'main'
 
 <!-- test: a-tuple-of-exit-codes-panics-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1311,7 +1312,7 @@ end 'main'
 
 <!-- test: a-bit-pattern-cast-past-posix-panics-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1335,7 +1336,7 @@ panic at a-bit-pattern-cast-past-posix-panics-on-posix.test:12: cast
 
 <!-- test: a-match-on-a-wide-exit-code-is-the-exit-code-on-windows -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-A match over an `ExitCode` past `255` exists only on Windows; on Linux and macOS the cast that makes it fails.
+A match over an `ExitCode` past `255` exists only on Windows; on Linux, macOS and WASI the cast that makes it fails.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1362,7 +1363,7 @@ high
 
 <!-- test: a-match-on-a-wide-exit-code-panics-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1389,7 +1390,7 @@ panic at a-match-on-a-wide-exit-code-panics-on-posix.test:9: cast
 
 <!-- test: a-match-arm-past-posix-is-the-exit-code-on-windows -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-A `return` of a `match` converts each arm's value: bare on Windows, refused without a `try` on Linux and macOS.
+A `return` of a `match` converts each arm's value: bare on Windows, refused without a `try` on Linux, macOS and WASI.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1414,7 +1415,7 @@ end 'main'
 
 <!-- test: error.a-match-arm-past-posix-is-unchecked-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1461,7 +1462,7 @@ end 'main'
 
 <!-- test: error.a-conditional-past-posix-is-unchecked-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1483,7 +1484,7 @@ error E3057: specs/exit-code-range/error.a-conditional-past-posix-is-unchecked-o
 
 <!-- test: a-guard-at-300-is-the-exit-code-on-windows -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-A guard proves what it says: `n <= 300` is enough on Windows and not on Linux and macOS.
+A guard proves what it says: `n <= 300` is enough on Windows and not on Linux, macOS and WASI.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1506,7 +1507,7 @@ end 'main'
 
 <!-- test: error.a-guard-at-300-is-unchecked-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1545,7 +1546,7 @@ end 'main'
 
 <!-- test: error.an-accumulator-past-posix-is-unchecked-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
@@ -1561,7 +1562,7 @@ error E3057: specs/exit-code-range/error.an-accumulator-past-posix-is-unchecked-
 
 <!-- test: a-range-loop-past-posix-is-the-exit-code-on-windows -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-A counted loop from an `ExitCode` to `300` counts in `ExitCode`: its bound is refused on Linux and macOS.
+A counted loop from an `ExitCode` to `300` counts in `ExitCode`: its bound is refused on Linux, macOS and WASI.
 ```maxon
 function main() returns ExitCode
 	var last = 0 as ExitCode
@@ -1577,7 +1578,7 @@ end 'main'
 
 <!-- test: error.a-range-loop-past-posix-is-refused-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 function main() returns ExitCode
 	var last = 0 as ExitCode
@@ -1615,7 +1616,7 @@ end 'main'
 
 <!-- test: error.a-loop-counter-past-posix-is-no-argument-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1663,7 +1664,7 @@ end 'main'
 
 <!-- test: error.a-loop-counter-past-posix-is-no-payload-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1707,7 +1708,7 @@ end 'main'
 
 <!-- test: error.a-loop-counter-past-posix-is-not-assigned-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1743,7 +1744,7 @@ end 'main'
 
 <!-- test: error.a-loop-counter-past-posix-is-no-option-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
@@ -1761,7 +1762,7 @@ error E3005: specs/exit-code-range/error.a-loop-counter-past-posix-is-no-option-
 
 <!-- test: an-authors-exit-code-to-1000-is-an-entry-on-windows -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-An author's `ExitCode` is an entry's return type where the builtin holds its range: `int(0 to 1000)` on Windows, not on Linux and macOS.
+An author's `ExitCode` is an entry's return type where the builtin holds its range: `int(0 to 1000)` on Windows, not on Linux, macOS and WASI.
 ```maxon
 typealias ExitCode = int(0 to 1000)
 
@@ -1781,7 +1782,7 @@ end 'main'
 
 <!-- test: error.an-authors-exit-code-to-1000-is-no-entry-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 typealias ExitCode = int(0 to 1000)
 
@@ -1801,7 +1802,7 @@ error E3002: specs/exit-code-range/error.an-authors-exit-code-to-1000-is-no-entr
 
 <!-- test: halving-an-exit-code-is-an-exit-code-on-windows -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-A value of `ExitCode` may be any exit code some target has, so even `c / 2` may not fit `int(0 to 255)`: Linux and macOS refuse it without a `try`, which the case below writes.
+A value of `ExitCode` may be any exit code some target has, so even `c / 2` may not fit `int(0 to 255)`: Linux, macOS and WASI refuse it without a `try`, which the case below writes.
 ```maxon
 function half(c ExitCode) returns ExitCode
 	return c / 2
@@ -1817,7 +1818,7 @@ end 'main'
 
 <!-- test: error.halving-an-exit-code-is-unchecked-on-posix -->
 <!-- unsupported-targets: x64-windows -->
-The Linux and macOS half of the case above.
+The Linux, macOS and WASI half of the case above.
 ```maxon
 function half(c ExitCode) returns ExitCode
 	return c / 2
@@ -1869,7 +1870,7 @@ end 'main'
 ```
 
 <!-- test: comparing-an-exit-code-with-255-is-allowed-on-every-target -->
-A comparison past `255` is no refusal on Linux and macOS: the analysis takes an `ExitCode` to be any exit code of some target.
+A comparison past `255` is no refusal on Linux, macOS and WASI: the analysis takes an `ExitCode` to be any exit code of some target.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
