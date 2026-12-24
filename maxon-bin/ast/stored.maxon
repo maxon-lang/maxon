@@ -169,10 +169,7 @@ export function namedCase(p Project, ms ModuleState, tree Tree, typing Typing, e
 	var name as Count
 	if not typing.names.find(read as Count, slot: name) then return Option.none
 	if typing.names.valueAt(name).kind == NameKind.nameConst 'constant'
-		return match consumes declConst(p, ms: ms, ref: typing.names.valueAt(name).decl) 'value'
-			some(value) gives Option.some(value.caseIndex) if value.namesCase else Option.none
-			none gives Option.none
-		end 'value'
+		return (try lentDeclConst(p, ms: ms, ref: typing.names.valueAt(name).decl) otherwise return Option.none).namedCaseIndex()
 	end 'constant'
 	if typing.names.valueAt(name).kind != NameKind.nameLocal then return Option.none
 	let written = try typing.locals.get(typing.names.valueAt(name).local as Count) otherwise panic("ast: a name reads a local that is not declared")
@@ -367,7 +364,7 @@ end 'isValueRead'
 // constantRead is the value of the constant ref that site reads, where the read builds it.
 function constantRead(p Project, ms ModuleState, typing Typing, site NodeID, ref DeclRef, mutates out StoredCodeList)
 	if verifiesReads(p.views) then holdConstantToShown(p, ref: ref)
-	if ref.module == diag.stdlibID or not tablesOf(p, ms: ms, module: ref.module).constIsBuilt(ref.ordinal) then return
+	if ref.module == diag.stdlibID or not (try tablesOf(p, ms: ms, module: ref.module).lentConst(ref.ordinal) otherwise return).mayBeBuilt() then return
 	out.push(constantCode(p, ms: ms, typing: typing, site: site, ref: ref))
 end 'constantRead'
 
@@ -392,10 +389,9 @@ end 'constantCode'
 // is read with bound, and none for any other constant. The finder of the instances a constant's value needs and the lowering of
 // its read must agree on them.
 export function storedConstantParams(p Project, ms ModuleState, ref DeclRef) returns TypeIDList
-	return match consumes declConst(p, ms: ms, ref: ref) 'value'
-		some(value) gives cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: value.instanceOf).typeParams) if value.instanceOf != noType else TypeIDList.create(0)
-		none gives TypeIDList.create(0)
-	end 'value'
+	let instanceOf = (try lentDeclConst(p, ms: ms, ref: ref) otherwise return TypeIDList.create(0)).instanceOf
+	if instanceOf == noType then return TypeIDList.create(0)
+	return cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: instanceOf).typeParams)
 end 'storedConstantParams'
 
 // MemberCode is what holds stored code: a field with its default, a case with its raw value or a constant with its value.

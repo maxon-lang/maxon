@@ -400,15 +400,13 @@ function visitFromExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	if ast.isLiteralCollection(ms.types, reads: p.types, t: ty) 'collection'
 		return lowerCollectionLit(l, p: p, ms: ms, e: value, ty: ty, again: false)
 	end 'collection'
-	let info = callInfoAt(p, module: l.module, node: e)
-	let ordered = info.ordered.clone()
-	let c = CallSite.make(e, info: info.clone(), receiver: 0 as ast.NodeID, ordered: ordered)
+	let c = CallSite.recorded(p, module: l.module, node: e, receiver: 0 as ast.NodeID)
 	return lowerCall(l, p: p, ms: ms, c: c)
 end 'visitFromExpr'
 
 // lowerIntrinsic lowers a call of a built-in method into the runtime entries of its primitive.
 function lowerIntrinsic(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns Reg
-	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).intrinsic
+	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn).intrinsic
 	if op == ast.Intrinsic.intrArrayAppend and not l.given.isOf(c.node) 'append'
 		let slice = intrinsicCallArg(l, p: p, ms: ms, c: c, op: ast.Intrinsic.intrArraySlice, mustTry: true)
 		var copied = 0 as ast.NodeID
@@ -419,12 +417,12 @@ function lowerIntrinsic(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 			let box = arrayOfCall(l, p: p, ms: ms, c: c)
 			if slice != 0 'slice'
 				let sliceSite = callSite(l, p: p, node: slice)
-				appendThrough(l, p: p, ms: ms, t: c.orderedAt(0), source: FusedAppend.slice(sliceSite), box: box, arr: target)
-			end 'slice' else if c.orderedAt(0) == copied 'plain'
+				appendThrough(l, p: p, ms: ms, t: c.info(p).orderedAt(0), source: FusedAppend.slice(sliceSite), box: box, arr: target)
+			end 'slice' else if c.info(p).orderedAt(0) == copied 'plain'
 				// An argument that is not a try is the copy itself.
 				appendViewOf(l, p: p, ms: ms, copied: copied, box: box, arr: target)
 			end 'plain' else 'through'
-				appendThrough(l, p: p, ms: ms, t: c.orderedAt(0), source: FusedAppend.viewCopy(copied), box: box, arr: target)
+				appendThrough(l, p: p, ms: ms, t: c.info(p).orderedAt(0), source: FusedAppend.viewCopy(copied), box: box, arr: target)
 			end 'through'
 			popPending(l, n: mark)
 			return konst(l, value: 0 as Word)
@@ -467,7 +465,7 @@ end 'lowerArrayEmptySlots'
 // lowerArrayCreateZeroed is create(n, zeroed:) with the literal flag read off the call: n zero elements, or an empty array
 // with room for n.
 function lowerArrayCreateZeroed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	if ast.boolLitValue(p.moduleAt(l.mi).tree, id: c.orderedAt(1)) 'zeroed'
+	if ast.boolLitValue(p.moduleAt(l.mi).tree, id: c.info(p).orderedAt(1)) 'zeroed'
 		return arrayZeroed(l, p: p, ms: ms, c: c, count: argAt(args, index: 0))
 	end 'zeroed'
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
@@ -508,7 +506,7 @@ end 'arrayZeroed'
 
 // arrayZeroedOf is arrayZeroed of the array box a: none where its element has no zero value.
 function arrayZeroedOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, count Reg) returns Reg
-	if not ast.hasZero(ms.types, reads: p.types, t: arrayElem(p, ms: ms, box: box), targetReads: l.instances.reads) then return arrayNew(l, p: p, ms: ms, box: box)
+	if not ast.hasZero(ms.types, reads: p.types, t: arrayElem(p, ms: ms, box: box), targetReads: l.targetReads()) then return arrayNew(l, p: p, ms: ms, box: box)
 	let out = arrayNewWith(l, p: p, ms: ms, box: box, count: count)
 	arrayFillZero(l, p: p, ms: ms, box: box, arr: out, count: count)
 	return out
@@ -777,7 +775,7 @@ end 'lowerTableSide'
 // lowerSideTableExtend grows a side table to the count of a table of its key, each new element a copy of its first.
 function lowerSideTableExtend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let side = arrayOfCall(l, p: p, ms: ms, c: c)
-	let table = arrayOfNode(l, p: p, ms: ms, at: c.node, typed: try c.ordered.get(0) otherwise panic("lower: an extend of a side table with no table"))
+	let table = arrayOfNode(l, p: p, ms: ms, at: c.node, typed: try c.info(p).ordered.get(0) otherwise panic("lower: an extend of a side table with no table"))
 	let count = arrayLength(l, p: p, ms: ms, box: table, arr: argAt(args, index: 0))
 	let elements = binConst(l, op: BinOp.binAdd, a: count, value: sideFirstKey, unsigned: true)
 	let zero = konst(l, value: 0 as Word)
@@ -892,7 +890,7 @@ end 'lowerArrayResize'
 // whose stride the raw intrinsics read it by, and otherwise what sizeof gives for the element.
 function lowerArrayElementSize(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	if ast.packsByte(ms.types, reads: p.types, b: p.builtins, elem: arrayElem(p, ms: ms, box: a), targetReads: l.instances.reads) then return konst(l, value: 1 as Word)
+	if ast.packsByte(ms.types, reads: p.types, b: p.builtins, elem: arrayElem(p, ms: ms, box: a), targetReads: l.targetReads()) then return konst(l, value: 1 as Word)
 	let size = try ast.byteSize(ms.types, reads: p.types, t: arrayElem(p, ms: ms, box: a)) as Word otherwise panic("lower: a size is a word")
 	return konst(l, value: size)
 end 'lowerArrayElementSize'

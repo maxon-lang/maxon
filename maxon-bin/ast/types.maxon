@@ -2677,6 +2677,8 @@ end 'oneType'
 
 // atInstance is t, written in the declaration of instance's type, at instance's type arguments.
 export function atInstance(mutates tt TypeSlot, reads TypeTable, instance TypeID, t TypeID) returns TypeID
+	// Only a type parameter or a type with arguments names a parameter.
+	if t == noType or (typeKind(tt, reads: reads, t: t) != TypeKind.typeParam and typeEntry(tt, reads: reads, t: t).typeArgs.count() == 0) then return t
 	let params = cloneTypeArgs(typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: instance)).typeParams)
 	return substituteType(tt, reads: reads, t: t, params: params, args: typeArgsOf(tt, reads: reads, t: instance))
 end 'atInstance'
@@ -4360,13 +4362,16 @@ end 'instantiateFunc'
 
 // memberType is the type of a field or a payload that its declaration gives as declared, in the instance owner.
 function memberType(mutates tt TypeSlot, reads TypeTable, owner TypeID, declared TypeID) returns TypeID
-	let origin = originOf(tt, reads: reads, t: owner)
-	if owner == origin or typeEntry(tt, reads: reads, t: owner).typeArgs.count() == 0 then return declared
+	if partsAsDeclared(tt, reads: reads, t: owner) then return declared
 	if typeKind(tt, reads: reads, t: declared) == TypeKind.typeParam then return boundType(tt, reads: reads, owner: owner, declared: declared)
-	let params = cloneTypeArgs(typeEntry(tt, reads: reads, t: origin).typeParams)
-	let args = cloneTypeArgs(typeEntry(tt, reads: reads, t: owner).typeArgs)
-	return substituteType(tt, reads: reads, t: declared, params: params, args: args)
+	return atInstance(tt, reads: reads, instance: owner, t: declared)
 end 'memberType'
+
+// partsAsDeclared is whether each part of t has the type that its declaration writes, as t is no instance with arguments of
+// its own.
+function partsAsDeclared(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return originOf(tt, reads: reads, t: t) == t or typeEntry(tt, reads: reads, t: t).typeArgs.count() == 0
+end 'partsAsDeclared'
 
 // fieldType is the type of the field at index of the record owner, an instance's with its arguments applied.
 export function fieldType(mutates tt TypeSlot, reads TypeTable, owner TypeID, index Count) returns TypeID
@@ -5220,7 +5225,7 @@ end 'sendStub'
 // of the generic service that sendTy names, and none for a handler with no type parameters, as a stop's, every handle's.
 export function stubTypeArgs(ft FuncSlot, funcReads FuncTable, tt TypeSlot, reads TypeTable, handler FuncID, sendTy TypeID) returns TypeIDList
 	if funcEntry(ft, funcReads: funcReads, f: handler).generics.count() == 0 then return TypeIDList.create(0)
-	return cloneTypeArgs(typeArgsOf(tt, reads: reads, t: serviceState(tt, reads: reads, t: sendTy)))
+	return typeArgsOf(tt, reads: reads, t: serviceState(tt, reads: reads, t: sendTy))
 end 'stubTypeArgs'
 
 // stubBehaviour is the function, named name, of the behaviour that the send stub stub queues, or of the one its stop ends

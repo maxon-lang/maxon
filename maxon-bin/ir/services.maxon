@@ -21,7 +21,7 @@ function spawnService(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let c = callSite(l, p: p, node: call)
 	let mark = l.pending.count()
 	let handleTy = appliedTypeOf(l, p: p, ms: ms, node: e)
-	if c.info.body == ast.noFunc 'here'
+	if c.info(p).body == ast.noFunc 'here'
 		let made = lowerExpr(l, p: p, ms: ms, e: call)
 		let state = boxed(l, p: p, ms: ms, v: made, t: exprType(p, module: l.module, node: call))
 		let handle = newService(l, p: p, ms: ms, site: site, state: state, stateTy: exprType(p, module: l.module, node: call))
@@ -75,14 +75,14 @@ end 'lowerSend'
 // sendMessage sends the message c to the service of handle with the arguments captures, which move into its behaviour: the
 // send of lowerSend, and of a send stub (lowerSendStub), which a send through an interface handle calls.
 function sendMessage(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, handle Reg, handleTy ast.TypeID, captures RegList, mark Count) returns Reg
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).policy != ast.noType 'policy'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn).policy != ast.noType 'policy'
 		return lowerPolicySend(l, p: p, ms: ms, c: c, handle: handle, handleTy: handleTy, captures: captures, mark: mark)
 	end 'policy'
 	let ok = l.b.newBlock()
 	let status = reserveOrFail(l, p: p, ms: ms, c: c, handle: handle, captures: captures, mark: mark, ok: ok)
 	var behaviourCaptures = captures.clone()
-	addMark(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), handler: c.info.fn, captures: behaviourCaptures)
-	let reply = queueBehaviour(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: false, cell: c.info.replyKept, pendingSlot: ast.noPendingSlot, shot: ast.noFunc, record: status, captures: behaviourCaptures)
+	addMark(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), handler: c.info(p).fn, captures: behaviourCaptures)
+	let reply = queueBehaviour(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: false, cell: c.info(p).replyKept, pendingSlot: ast.noPendingSlot, shot: ast.noFunc, record: status, captures: behaviourCaptures)
 	popPending(l, n: mark)
 	if reply == noReg then return konst(l, value: 0 as Word)
 	return reply
@@ -137,7 +137,7 @@ end 'recordOf'
 // service it reaches (CallInfo.failure), which holds the arguments, moved here into the case status names, for the sender to
 // end. Every send that fails with its arguments in flight fails through it.
 function sendFailure(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, status Reg, captures RegList, mark Count) returns BlockID
-	if not ast.givesArgumentsBack(p, errTy: c.info.failure) then return refusedWord(l, p: p, ms: ms, c: c, status: status)
+	if not ast.givesArgumentsBack(p, errTy: c.info(p).failure) then return refusedWord(l, p: p, ms: ms, c: c, status: status)
 	let build = l.b.newBlock()
 	let resume = l.cur
 	l.cur = build
@@ -162,10 +162,10 @@ function returnedFailure(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let build = l.b.newBlock()
 	let resume = l.cur
 	l.cur = build
-	let error = returnedError(l, p: p, ms: ms, errTy: c.info.failure, caseIndex: caseIndex, captures: captures)
+	let error = returnedError(l, p: p, ms: ms, errTy: c.info(p).failure, caseIndex: caseIndex, captures: captures)
 	// The arguments are the error's now, so the failure drops what else is in flight, and not them.
 	let moved = takePending(l, first: mark)
-	let errDrop = errorDropType(l, p: p, ms: ms, t: c.info.failure)
+	let errDrop = errorDropType(l, p: p, ms: ms, t: c.info(p).failure)
 	let stub = sendFailed(l, p: p, ms: ms, c: c, errorCase: caseIndex, err: error, errDrop: errDrop)
 	restorePending(l, taken: moved)
 	l.b.terminate(l.cur, t: newJump(stub))
@@ -189,7 +189,7 @@ end 'refusedWord'
 // sendFailed is failure of the send c where no handler binds its error merged with its await's, with the send's own error:
 // SendError, a policy's SendBusyError or the one that gives the arguments back.
 function sendFailed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, errorCase Count, err Reg, errDrop ast.TypeID) returns BlockID
-	let error = applyType(l, p: p, ms: ms, t: c.info.failure)
+	let error = applyType(l, p: p, ms: ms, t: c.info(p).failure)
 	return failure(l, p: p, ms: ms, errorCase: errorCase, err: err, errDrop: errDrop, raised: Raised.errorOf(error, at: c.node))
 end 'sendFailed'
 
@@ -225,7 +225,7 @@ let sendBusyWord = 3 as Word
 // kind replaces the one of its kind that waits in its pending word, or queues a behaviour for the word when it was empty.
 function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, handle Reg, handleTy ast.TypeID, captures RegList, mark Count) returns Reg
 	let site = siteOf(l, p: p, node: c.node)
-	let handler = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).clone()
+	let handler = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn).clone()
 	let stateTy = ast.serviceState(ms.types, reads: p.types, t: handleTy)
 	let slot = handler.pendingSlot
 	let busy = ast.answersBusy(handler, voidTy: p.builtins.voidTy)
@@ -250,7 +250,7 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let stopped = sendFailure(l, p: p, ms: ms, c: c, status: status, captures: captures, mark: mark)
 	let isBehind = compareWith(l, op: CmpOp.cmpEq, a: status, value: sendBehind, unsigned: false)
 	branch(l, cond: isBehind, ifTrue: behind, ifFalse: stopped, next: behind)
-	let message = arrivingMessage(l, p: p, ms: ms, handler: c.info.fn, stateTy: stateTy, captures: captures)
+	let message = arrivingMessage(l, p: p, ms: ms, handler: c.info(p).fn, stateTy: stateTy, captures: captures)
 	let policy = ast.atInstance(ms.types, reads: p.types, instance: stateTy, t: handler.policy)
 	let answer = admitted(l, p: p, ms: ms, site: site, handle: handle, home: handler.module, policy: policy, message: message)
 	let notQueue = l.b.newBlock()
@@ -282,9 +282,9 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	end 'dropped'
 	l.cur = queued
 	var behaviourCaptures = captures.clone()
-	addMark(l, p: p, ms: ms, site: site, handler: c.info.fn, captures: behaviourCaptures)
+	addMark(l, p: p, ms: ms, site: site, handler: c.info(p).fn, captures: behaviourCaptures)
 	let record = recordOf(l, p: p, site: site, handle: handle)
-	let reply = queueBehaviour(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: false, cell: c.info.replyKept, pendingSlot: ast.noPendingSlot, shot: ast.noFunc, record: record, captures: behaviourCaptures)
+	let reply = queueBehaviour(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: false, cell: c.info(p).replyKept, pendingSlot: ast.noPendingSlot, shot: ast.noFunc, record: record, captures: behaviourCaptures)
 	l.b.terminate(l.cur, t: newJump(done))
 	if pending != noBlock 'replace'
 		l.cur = pending
@@ -581,15 +581,15 @@ let sendStoppedWord = 1 as Word
 // service shut down drops its own box.
 function replacePending(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, handle Reg, handleTy ast.TypeID, captures RegList, mark Count, done BlockID)
 	let site = siteOf(l, p: p, node: c.node)
-	let slot = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).pendingSlot
+	let slot = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn).pendingSlot
 	let zero = konst(l, value: 0 as Word)
-	let boxTy = pendingType(p, ms: ms, handler: c.info.fn, stateTy: ast.serviceState(ms.types, reads: p.types, t: handleTy))
+	let boxTy = pendingType(p, ms: ms, handler: c.info(p).fn, stateTy: ast.serviceState(ms.types, reads: p.types, t: handleTy))
 	var values = RegList.create(0)
 	values.push(zero)
 	values.append(captures.clone())
 	let box = boxedRecord(l, p: p, ms: ms, t: boxTy, values: values)
 	popPending(l, n: mark)
-	if ast.givesArgumentsBack(p, errTy: c.info.failure) then panic("ir: a coalescing kind takes a value that cannot be dropped, which E3967 refuses")
+	if ast.givesArgumentsBack(p, errTy: c.info(p).failure) then panic("ir: a coalescing kind takes a value that cannot be dropped, which E3967 refuses")
 	let status = konst(l, value: sendStoppedWord)
 	let stopped = refusedWord(l, p: p, ms: ms, c: c, status: status)
 	let word = pendingWord(l, slot: slot)
@@ -604,7 +604,7 @@ function replacePending(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	l.b.terminate(l.cur, t: newBranch(refused, ifTrue: stopped, ifFalse: done))
 	l.cur = first
 	var marked = RegList.create(0)
-	addMark(l, p: p, ms: ms, site: site, handler: c.info.fn, captures: marked)
+	addMark(l, p: p, ms: ms, site: site, handler: c.info(p).fn, captures: marked)
 	let record = recordOf(l, p: p, site: site, handle: handle)
 	_ = queueBehaviour(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: false, cell: false, pendingSlot: slot, shot: ast.noFunc, record: record, captures: marked)
 	l.b.terminate(l.cur, t: newJump(done))
@@ -617,8 +617,8 @@ function messageArgs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	pushOrderedArgs(l, p: p, ms: ms, c: c)
 	var args = argsSince(l, base: base)
 	for i in 0 upto args.count() 'args'
-		if c.info.paramSpecAt(i).conv == ast.Convention.convLet 'lent'
-			let t = exprRefType(l, p: p, ms: ms, e: ExprRef.make(l.module, node: c.orderedAt(i)))
+		if c.info(p).paramSpecAt(i).conv == ast.Convention.convLet 'lent'
+			let t = exprRefType(l, p: p, ms: ms, e: ExprRef.make(l.module, node: c.info(p).orderedAt(i)))
 			args.set(i, value: boxed(l, p: p, ms: ms, v: args.get(i), t: t))
 		end 'lent'
 	end 'args'
@@ -634,28 +634,28 @@ end 'messageArgs'
 // it drops once the handler has run. The factory of a one-shot then stops the service, its end queued by the function shot
 // (spawnService).
 function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, handleTy ast.TypeID, factory bool, cell bool, pendingSlot Count, shot ast.FuncID) returns Count
-	let target = callee(l, p: p, ms: ms, node: c.node, info: c.info, receiver: c.receiver)
+	let target = callee(l, p: p, ms: ms, node: c.node, info: c.info(p), receiver: c.receiver)
 	let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).clone()
 	let params = fn.params.count()
 	let pending = pendingSlot != ast.noPendingSlot
 	var boxTy = ast.noType
 	if pending then boxTy = pendingType(p, ms: ms, handler: target, stateTy: ast.serviceState(ms.types, reads: p.types, t: handleTy))
-	let sheds = not factory and handlerSheds(p, ms: ms, handler: c.info.fn)
-	let stops = not factory and handlerStops(p, ms: ms, handler: c.info.fn)
+	let sheds = not factory and handlerSheds(p, ms: ms, handler: c.info(p).fn)
+	let stops = not factory and handlerStops(p, ms: ms, handler: c.info(p).fn)
 	// A message of a type with shedding kinds is given its mark word, enqueue time and case before its arguments.
 	let first = 4 if sheds else 1
 	let cellIndex = first if pending else params + first
-	var inner = nestedLowerer(l, p: p, ms: ms, fn: c.info.body, name: behaviourBodyName(l, p: p, ms: ms))
+	var inner = nestedLowerer(l, p: p, ms: ms, fn: c.info(p).body, name: behaviourBodyName(l, p: p, ms: ms))
 	inner.b.f.paramCount = cellIndex + (1 if cell else 0)
 	inner.b.f.borrowsReply = cell
-	inner.b.f.runsUnrun = not factory and ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: c.info.fn).isSome()
+	inner.b.f.runsUnrun = not factory and ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: c.info(p).fn).isSome()
 	let state = paramReg(inner, index: 0 as Count, kind: IrKind.kindScalar)
 	var args = RegList.create(0)
 	let ends = endsState(l, p: p, ms: ms, handleTy: handleTy, factory: factory)
 	let from = ArgumentSource.make(first, pendingBoxTy: boxTy)
 	let stateTy = ast.serviceState(ms.types, reads: p.types, t: handleTy)
 	// A factory has no unrun body, and its call no receiver.
-	let written = stateTy if factory else ast.serviceState(ms.types, reads: p.types, t: c.info.receiverTy)
+	let written = stateTy if factory else ast.serviceState(ms.types, reads: p.types, t: c.info(p).receiverTy)
 	let unhandled = Unhandled.make(first, pendingSlot: pendingSlot, cellIndex: cellIndex, cell: cell, stateTy: stateTy, written: written, ends: ends)
 	if sheds 'shedding'
 		startShedding(inner, l: l, p: p, ms: ms, c: c, state: state, unhandled: unhandled, stops: stops)
@@ -853,7 +853,7 @@ end 'lowerReplyLater'
 function lowerReplyAnswer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let site = siteOf(l, p: p, node: c.node)
 	let t = appliedTypeOf(l, p: p, ms: ms, node: c.receiver)
-	let valueTy = try ast.typeArgsOf(ms.types, reads: p.types, t: t).get(0) otherwise panic("typeArgsOf: index out of range")
+	let valueTy = ast.typeArgAt(ms.types, reads: p.types, t: t, index: 0)
 	let held = entry(l, p: p, site: site, symbol: Rt.rtReplyHeld, kind: IrKind.kindScalar, args: argsOf1(recv))
 	let answered = l.b.newBlock()
 	let unanswered = l.b.newBlock()
@@ -883,9 +883,9 @@ end 'lowerServiceRequestStop'
 // of c that ends the state where the stop closed the mailbox (endStateIf).
 function stopHandle(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, handle Reg) returns Reg
 	// A stop's stub has no receiver written, and stops a handle of the type the call records.
-	let written = c.info.receiverTy if c.receiver == 0 else exprType(p, module: l.module, node: c.receiver)
+	let written = c.info(p).receiverTy if c.receiver == 0 else exprType(p, module: l.module, node: c.receiver)
 	let handleTy = applyType(l, p: p, ms: ms, t: written)
-	stopByEntry(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), body: c.info.body, handle: handle, handleTy: handleTy)
+	stopByEntry(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), body: c.info(p).body, handle: handle, handleTy: handleTy)
 	return konst(l, value: 0 as Word)
 end 'stopHandle'
 
@@ -932,13 +932,13 @@ end 'adoptService'
 // the service, which is stopped here.
 function lowerOneShot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
 	let shot = callSite(l, p: p, node: e)
-	let handle = spawnService(l, p: p, ms: ms, e: e, shot: shot.info.body)
+	let handle = spawnService(l, p: p, ms: ms, e: e, shot: shot.info(p).body)
 	let site = siteOf(l, p: p, node: e)
 	let adopted = adoptService(l, p: p, site: site, handle: handle)
 	let call = callSite(l, p: p, node: ast.spawnExprCall(p.moduleAt(l.mi).tree, id: e))
-	if call.info.body == ast.noFunc 'here'
-		let handleTy = applyType(l, p: p, ms: ms, t: shot.info.receiverTy)
-		stopByEntry(l, p: p, ms: ms, site: site, body: shot.info.body, handle: handle, handleTy: handleTy)
+	if call.info(p).body == ast.noFunc 'here'
+		let handleTy = applyType(l, p: p, ms: ms, t: shot.info(p).receiverTy)
+		stopByEntry(l, p: p, ms: ms, site: site, body: shot.info(p).body, handle: handle, handleTy: handleTy)
 	end 'here'
 	awaitEndUnless(l, p: p, site: site, handle: handle, adopted: adopted)
 end 'lowerOneShot'
@@ -1166,8 +1166,8 @@ end 'Unhandled'
 // that runs the handler.
 function startShedding(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, state Reg, unhandled Unhandled, stops bool)
 	let site = siteOf(l, p: p, node: c.node)
-	let handler = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).clone()
-	let decl = serviceDecl(p, ms: ms, handler: c.info.fn)
+	let handler = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn).clone()
+	let decl = serviceDecl(p, ms: ms, handler: c.info(p).fn)
 	let words = ast.pendingWords(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: decl)
 	let horizon = konst(inner, value: try words as Word otherwise panic("ir: a pending word past a word"))
 	let status = entry(inner, p: p, site: site, symbol: Rt.rtServiceShedStart, kind: IrKind.kindScalar, args: argsOf2(state, b: horizon))
@@ -1178,7 +1178,7 @@ function startShedding(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 	var dropped = noBlock
 	if mayShed then dropped = inner.b.newBlock()
 	if stops 'stops'
-		leaveWhereStopped(inner, l: l, p: p, ms: ms, site: site, handler: c.info.fn, state: state, unhandled: unhandled, status: status, stoppedWord: shedStoppedWord)
+		leaveWhereStopped(inner, l: l, p: p, ms: ms, site: site, handler: c.info(p).fn, state: state, unhandled: unhandled, status: status, stoppedWord: shedStoppedWord)
 	end 'stops'
 	let isDue = compareWith(inner, op: CmpOp.cmpEq, a: status, value: shedDueWord, unsigned: false)
 	branch(inner, cond: isDue, ifTrue: due, ifFalse: notDue, next: notDue)
@@ -1193,7 +1193,7 @@ function startShedding(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 	if mayShed 'shedNow'
 		let marked = entry(inner, p: p, site: site, symbol: Rt.rtServiceShedMarked, kind: IrKind.kindScalar, args: argsOf1(state))
 		branch(inner, cond: marked, ifTrue: dropped, ifFalse: run, next: dropped)
-		dropUnhandled(inner, l: l, p: p, ms: ms, site: site, handler: c.info.fn, state: state, unhandled: unhandled, failure: ast.busyCaseName, unrun: Option.none)
+		dropUnhandled(inner, l: l, p: p, ms: ms, site: site, handler: c.info(p).fn, state: state, unhandled: unhandled, failure: ast.busyCaseName, unrun: Option.none)
 	end 'shedNow' else 'noShed'
 		inner.b.terminate(inner.cur, t: newJump(run))
 	end 'noShed'
@@ -1220,7 +1220,7 @@ end 'handlerStops'
 function startStopping(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, state Reg, unhandled Unhandled)
 	let site = siteOf(l, p: p, node: c.node)
 	let status = entry(inner, p: p, site: site, symbol: Rt.rtServiceStopStart, kind: IrKind.kindScalar, args: argsOf1(state))
-	leaveWhereStopped(inner, l: l, p: p, ms: ms, site: site, handler: c.info.fn, state: state, unhandled: unhandled, status: status, stoppedWord: stopStoppedWord)
+	leaveWhereStopped(inner, l: l, p: p, ms: ms, site: site, handler: c.info(p).fn, state: state, unhandled: unhandled, status: status, stoppedWord: stopStoppedWord)
 end 'startStopping'
 
 // leaveWhereStopped ends a message whose service was stopped at once, which its start's answer status says by being
@@ -1415,7 +1415,7 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let state = applyType(l, p: p, ms: ms, t: ast.serviceState(ms.types, reads: p.types, t: watcherTy))
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: state).effectiveOrigin()
 	let messages = messageUnionAt(p, ms: ms, stateTy: state)
-	var inner = nestedLowerer(l, p: p, ms: ms, fn: c.info.body, name: behaviourBodyName(l, p: p, ms: ms))
+	var inner = nestedLowerer(l, p: p, ms: ms, fn: c.info(p).body, name: behaviourBodyName(l, p: p, ms: ms))
 	let unionIndex = postedLinkWords + 2
 	inner.b.f.paramCount = unionIndex + 1
 	let stateReg = paramReg(inner, index: 0 as Count, kind: IrKind.kindScalar)
@@ -1431,9 +1431,9 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let zero = konst(inner, value: 0 as Word)
 	let isDropped = compare(inner, op: CmpOp.cmpNe, a: status, b: zero, unsigned: false)
 	branch(inner, cond: isDropped, ifTrue: dropped, ifFalse: run, next: dropped)
-	let cases = postedCases(p, ms: ms, module: l.module, message: c.info.orderedAt(0), decl: decl, messages: messages)
+	let cases = postedCases(p, ms: ms, module: l.module, message: c.info(p).orderedAt(0), decl: decl, messages: messages)
 	// The handlers and unrun bodies are called by the state type as the post writes it (noteStateCall).
-	let written = ast.serviceState(ms.types, reads: p.types, t: c.info.receiverTy)
+	let written = ast.serviceState(ms.types, reads: p.types, t: c.info(p).receiverTy)
 	var unruns = PostedUnruns.create(0)
 	for posted in cases 'bodies'
 		let unrun = ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: postedMethod(p, ms: ms, decl: decl, kind: posted.kind))
@@ -1538,7 +1538,7 @@ end 'lowerServicePost'
 // lowerServiceNotifyStopped registers the record of the PostedMessage it is given, which moves in, to be queued once the
 // service of the receiver has ended.
 function lowerServiceNotifyStopped(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let postedTy = applyType(l, p: p, ms: ms, t: c.info.paramSpecAt(0).ty)
+	let postedTy = applyType(l, p: p, ms: ms, t: c.info(p).paramSpecAt(0).ty)
 	let offset = recordFieldOffset(ms.types, reads: p.types, owner: postedTy, index: 0 as Count)
 	let record = readField(l, obj: argAt(args, index: 0), offset: offset, kind: IrKind.kindScalar)
 	let drop = dropType(l, p: p, ms: ms, t: postedTy)

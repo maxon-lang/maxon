@@ -34,7 +34,7 @@ end 'irNode'
 
 // loweringOf is a lowerer that has started the lowering of fn, which has no binds, in a scope of its own.
 function loweringOf(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID) returns Lowerer
-	var l = Lowerer.new(InstanceSet.new())
+	var l = Lowerer.new(Option.some(InstanceSet.new()))
 	begin(l, p: p, ms: ms, fn: fn, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), name: "")
 	pushScope(l, block: true)
 	return l
@@ -172,8 +172,8 @@ test 'main'
 	irLocal(p, fn: main, name: "h", ty: countTy, slot: 1 as ast.SlotIndex)
 	let createNode = irNode(p, kind: ast.NodeKind.callExpr, ty: arrayTy)
 	let receiverNode = irNode(p, kind: ast.NodeKind.nameExpr, ty: arrayTy)
-	let createSite = CallSite.make(createNode, info: ast.CallInfo.make(ast.CallKind.callStatic, fn: ast.noFunc, receiverTy: ast.noType), receiver: 0 as ast.NodeID, ordered: ast.NodeIDList.create(0))
-	let pushSite = CallSite.make(createNode, info: ast.CallInfo.make(ast.CallKind.callMethod, fn: ast.noFunc, receiverTy: arrayTy), receiver: receiverNode, ordered: ast.NodeIDList.create(0))
+	let createSite = CallSite.holding(createNode, info: ast.CallInfo.make(ast.CallKind.callStatic, fn: ast.noFunc, receiverTy: ast.noType), receiver: 0 as ast.NodeID)
+	let pushSite = CallSite.holding(createNode, info: ast.CallInfo.make(ast.CallKind.callMethod, fn: ast.noFunc, receiverTy: arrayTy), receiver: receiverNode)
 	var ms = ast.lendProject(p)
 	var l = loweringOf(p, ms: ms, fn: main)
 	// xs = Array.create(3)
@@ -261,7 +261,8 @@ function rawSite(p ast.Project, first ast.NodeID, consumes ordered ast.NodeIDLis
 	for i in 0 upto ordered.count() 'specs'
 		info.paramSpecs.push(ast.ParamSpec.make("arg{i}", ty: p.builtins.countTy, conv: ast.Convention.convLet))
 	end 'specs'
-	return CallSite.make(first, info: info, receiver: 0 as ast.NodeID, ordered: ordered)
+	info.ordered = ordered
+	return CallSite.holding(first, info: info, receiver: 0 as ast.NodeID)
 end 'rawSite'
 
 // The runtime's raw intrinsics, lowered through the dispatch the lowering of a call goes through, in the function
@@ -442,7 +443,9 @@ test 'lowering marks the registers that select a let field, only where the inter
 	let obj = paramReg(l, index: 0 as Count, kind: IrKind.kindManaged)
 	let unmarked = fieldAddr(l, p: p, ms: ms, obj: obj, owner: holder, index: 0 as Count)
 	let unread = loadField(l, p: p, ms: ms, obj: obj, owner: holder, index: 0 as Count, t: p.builtins.countTy, moves: false)
-	l.instances.marksLets = true
+	var marking = InstanceSet.new()
+	marking.marksLets = true
+	l.instances = Option.some(marking)
 	let lent = fieldAddr(l, p: p, ms: ms, obj: obj, owner: holder, index: 0 as Count)
 	let read = loadField(l, p: p, ms: ms, obj: obj, owner: holder, index: 0 as Count, t: p.builtins.countTy, moves: false)
 	let varLent = fieldAddr(l, p: p, ms: ms, obj: obj, owner: holder, index: 1 as Count)

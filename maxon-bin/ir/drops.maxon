@@ -11,7 +11,7 @@ end 'popScope'
 
 // emitDrain empties the array walked by a draining scope.
 function emitDrain(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, scope Count)
-	let walk = l.scopeAt(scope).walk.clone()
+	let walk = l.scopeAt(scope).walk.clone().unwrap()
 	let arr = load(l, slot: walk.slot)
 	let none = konst(l, value: 0 as Word)
 	shrinkWith(l, p: p, ms: ms, box: walk.box, arr: arr, keep: none, drop: walk.drop)
@@ -24,7 +24,7 @@ function unwind(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, de
 	while i > depth 'scopes'
 		i = i - 1
 		emitDropsFrom(l, p: p, ms: ms, scope: i, mark: 0)
-		if l.scopeAt(i).drains then emitDrain(l, p: p, ms: ms, scope: i)
+		if l.scopeAt(i).walk.isSome() then emitDrain(l, p: p, ms: ms, scope: i)
 	end 'scopes'
 	endBindings(l, depth: depth)
 	// Leaving the function takes the frame buffers that were to be wiped, after everything that read them.
@@ -39,7 +39,7 @@ function hasSharedCleanup(l Lowerer, dest ExitDest) returns bool
 	let lowest = dest.lowestScope(l.scopes.count())
 	if not lowest.isSome() then return false
 	for s in lowest.unwrap() upto l.scopes.count() 'scopes'
-		if s >= dest.stopDepth() and l.scopeAt(s).drains then return true
+		if s >= dest.stopDepth() and l.scopeAt(s).walk.isSome() then return true
 		for i in dest.baseOf(s) upto l.scopeAt(s).drops.count() 'drops'
 			if l.scopeAt(s).dropAt(i).inSlot then return true
 		end 'drops'
@@ -132,7 +132,7 @@ function leaveFromScope(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		while s > table.successor(lowScope) 'above'
 			s = s - 1
 			emitDropsFrom(l, p: p, ms: ms, scope: s, mark: 0 as Count)
-			if s >= dest.stopDepth() and l.scopeAt(s).drains then emitDrain(l, p: p, ms: ms, scope: s)
+			if s >= dest.stopDepth() and l.scopeAt(s).walk.isSome() then emitDrain(l, p: p, ms: ms, scope: s)
 		end 'above'
 		emitDropsFrom(l, p: p, ms: ms, scope: lowScope, mark: lowIdx)
 		stopScope = lowScope
@@ -144,7 +144,7 @@ end 'leaveFromScope'
 // ladderFrom returns the entry block of the shared pure-slot drop ladder for dest from scope down to floor.
 function ladderFrom(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dest ExitDest, scope Count, count Count, floor Count) returns BlockID
 	let base = dest.baseOf(scope)
-	let drainsThis = scope >= dest.stopDepth() and l.scopeAt(scope).drains
+	let drainsThis = scope >= dest.stopDepth() and l.scopeAt(scope).walk.isSome()
 	let needed = try count - base otherwise 0 as Count
 	if needed == 0 and not drainsThis 'skip'
 		if scope == floor then return exitTerminal(l, dest: dest)
@@ -362,11 +362,11 @@ end 'awaitArgument'
 // arguments, already lowered, are the last of l.args.
 function defineSetArguments(mutates l Lowerer, p ast.Project, c CallSite)
 	if not l.b.keepsSpans then return
-	let count = c.ordered.count()
+	let count = c.info(p).ordered.count()
 	let first = try l.args.count() - count otherwise panic("ir: a call with fewer arguments lowered than it is given")
 	for i in 0 upto count 'arguments'
-		if c.info.paramSpecAt(i).conv != ast.Convention.convSets then continue 'arguments'
-		let loc = setArgument(p, module: l.module, fnModule: l.fnModule, e: c.orderedAt(i))
+		if c.info(p).paramSpecAt(i).conv != ast.Convention.convSets then continue 'arguments'
+		let loc = setArgument(p, module: l.module, fnModule: l.fnModule, e: c.info(p).orderedAt(i))
 		if isByRef(l, local: loc) 'parameter'
 			let addr = try l.args.get(first + i) otherwise panic("ir: an argument past those lowered")
 			defineParam(l, loc: loc, addr: addr)
@@ -389,9 +389,8 @@ end 'slotBinding'
 // 0 with its buffer.
 function pushDrainScope(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, slot Count)
 	var scope = Scope.make(false)
-	scope.drains = true
 	let drop = elementDrop(l, p: p, ms: ms, box: box)
-	scope.walk = DrainWalk.make(box.clone(), slot: slot, drop: drop)
+	scope.walk = Option.some(DrainWalk.make(box.clone(), slot: slot, drop: drop))
 	l.scopes.push(scope)
 end 'pushDrainScope'
 
@@ -634,7 +633,7 @@ end 'dropAt'
 function storeField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, t ast.TypeID, v Reg)
 	var box = obj
 	var offset = fieldAt(l, p: p, ms: ms, owner: owner, index: index)
-	if l.instances.marksLets and letFieldRecord(l, p: p, ms: ms, owner: owner, index: index).isSome() 'let'
+	if heldSet(l.instances).marksLets and letFieldRecord(l, p: p, ms: ms, owner: owner, index: index).isSome() 'let'
 		box = fieldAddr(l, p: p, ms: ms, obj: obj, owner: owner, index: index)
 		offset = 0
 	end 'let'

@@ -95,6 +95,30 @@ export type ConstValue
 		return runsCode or instanceOf != noType or form.mayBeBuilt()
 	end 'mayBeBuilt'
 
+	// asKnownInteger is the integer that the constant is, where a read of it has nothing to run (known).
+	function asKnownInteger() returns Option with I128
+		return match number 'number'
+			between(low, _) gives Option.some(low.clone()) if known else Option.none
+			noNumber or
+			rawsRefused gives Option.none
+		end 'number'
+	end 'asKnownInteger'
+
+	// heldForm is the form that a read of the constant finds it in: one of each instance of a generic type is built where it is
+	// read, with the instance's arguments bound.
+	function heldForm() returns ConstForm
+		return ConstForm.built if instanceOf != noType else form
+	end 'heldForm'
+
+	// asPart is what the check knows of the constant, as of a part of one.
+	function asPart() returns ConstPart
+		return ConstPart.make(number.clone(), hasFolded: hasFolded, folded: folded.clone(), parts: parts.clone())
+	end 'asPart'
+
+	function namedCaseIndex() returns Option with Count
+		return Option.some(caseIndex) if namesCase else Option.none
+	end 'namedCaseIndex'
+
 	export function boundFunction() returns FuncID
 		return fn
 	end 'boundFunction'
@@ -356,25 +380,16 @@ export type ModuleTables
 		(try open.get(k) otherwise panic("open: index out of range")).nodeFuncs.insert(node as Count, value: f)
 	end 'setNodeFunc'
 
-	export function declConst(ord DeclOrdinal) returns Option with ConstValue
-		var k = partCount()
-		while k > 0 'parts'
-			k = k - 1
-			if part(k).declConsts.has(ord as Count) then return part(k).declConsts.copied(ord as Count)
-		end 'parts'
-		return Option.none
-	end 'declConst'
-
-	// constIsBuilt is whether a read of the constant ord may build its value, read in place: false for a constant with no value.
-	export function constIsBuilt(ord DeclOrdinal) returns bool
+	// lentConst lends the value of the constant ord where it lies, and fails where it has none.
+	export function lentConst(ord DeclOrdinal) returns borrowed ConstValue throws table.MapMiss
 		var k = partCount()
 		while k > 0 'parts'
 			k = k - 1
 			var slot as Count
-			if part(k).declConsts.find(ord as Count, slot: slot) then return part(k).declConsts.valueAt(slot).mayBeBuilt()
+			if part(k).declConsts.find(ord as Count, slot: slot) then return part(k).declConsts.valueAt(slot)
 		end 'parts'
-		return false
-	end 'constIsBuilt'
+		throw table.MapMiss.keyNotFound
+	end 'lentConst'
 
 	export function setDeclConst(mutates self, ord DeclOrdinal, consumes value ConstValue)
 		let k = written()
@@ -975,11 +990,17 @@ export function setNodeFunc(mutates ms ModuleState, module diag.ModuleID, node N
 	ms.tables.setNodeFunc(node, f: f)
 end 'setNodeFunc'
 
-// declConst is the value of the constant ref, once the module that declares it has typed it.
+// declConst is a copy of the value of the constant ref, once the module that declares it has typed it, for a caller that
+// keeps it: a reader is lent it by lentDeclConst.
 export function declConst(p Project, ms ModuleState, ref DeclRef) returns Option with ConstValue
-	if verifiesReads(p.views) then holdConstantToShown(p, ref: ref)
-	return tablesOf(p, ms: ms, module: ref.module).declConst(ref.ordinal)
+	return Option.some((try lentDeclConst(p, ms: ms, ref: ref) otherwise return Option.none).clone())
 end 'declConst'
+
+// lentDeclConst lends the value of the constant ref where it lies, and fails where it has none.
+export function lentDeclConst(p Project, ms ModuleState, ref DeclRef) returns borrowed ConstValue throws table.MapMiss
+	if verifiesReads(p.views) then holdConstantToShown(p, ref: ref)
+	return try tablesOf(p, ms: ms, module: ref.module).lentConst(ref.ordinal)
+end 'lentDeclConst'
 
 export function setDeclConst(mutates ms ModuleState, ref DeclRef, consumes value ConstValue)
 	requireOwn(ms, module: ref.module)

@@ -391,7 +391,7 @@ end 'letFieldRecord'
 // markLetField records that d, which reads or lends the field at index of a box of the record owner, selects a let field
 // where the field is one, in IR that the interpreter runs.
 function markLetField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, d Reg, owner ast.TypeID, index Count)
-	if not l.instances.marksLets then return
+	if not heldSet(l.instances).marksLets then return
 	match letFieldRecord(l, p: p, ms: ms, owner: owner, index: index) 'let'
 		some(record) then l.b.f.markLetField(d, field: LetField.make(record, field: index))
 		none then break
@@ -472,9 +472,9 @@ function lowerStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		lowerOwnedStmt(l, p: p, ms: ms, s: s)
 		return
 	end 'plain'
-	let mark = EmitMark.ofStatement(l, firstLocal: l.instances.discarding.expect(s as Count, what: "a discarding statement"))
+	let mark = EmitMark.ofStatement(l, firstLocal: heldSet(l.instances).discarding.expect(s as Count, what: "a discarding statement"))
 	lowerOwnedStmt(l, p: p, ms: ms, s: s)
-	l.instances.calls.statements.push(loweredStatement(l, node: s, mark: mark))
+	l.callRecord().statements.push(loweredStatement(l, node: s, mark: mark))
 end 'lowerStmt'
 
 // lowerOwnedStmt lowers a statement, which owns the temporaries it makes: they are dropped when it ends, and every value it
@@ -1153,7 +1153,7 @@ function countedRange(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let variable = entryOfNode(p, module: l.fnModule, written: l.module, node: s).ty
 	if not ast.isIntegerSelf(ms.types, reads: p.types, t: variable) then return counted
 	let instance = applyType(l, p: p, ms: ms, t: variable)
-	let own = ast.rangeOf(ast.typeEntry(ms.types, reads: p.types, t: instance), targetReads: l.instances.reads)
+	let own = ast.rangeOf(ast.typeEntry(ms.types, reads: p.types, t: instance), targetReads: l.targetReads())
 	let lowerTy = exprType(p, module: l.module, node: fromNode)
 	if ast.typeKind(ms.types, reads: p.types, t: lowerTy) == ast.TypeKind.constInt 'lower'
 		let first = constValueOf(p, ms: ms, t: lowerTy)
@@ -1446,7 +1446,7 @@ end 'visitForCursor'
 // lentCursor is the cursor that call, the one the checker made for the for s, lends of its collection, or the way to exit
 // where it fails: the address of the cursor's words, or its box, which a cursor that moves on changes where it lies.
 function lentCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, call ast.NodeID, exit BlockID, asPlace bool) returns Reg
-	let info = callInfoAt(p, module: l.module, node: call).clone()
+	let info = callInfoAt(p, module: l.module, node: call)
 	let t = exprType(p, module: l.module, node: call)
 	let receiver = ast.callReceiver(p.moduleAt(l.mi).tree, e: call, kind: info.kind)
 	let byAddress = protocolByAddress(l, p: p, ms: ms, s: s, info: info)
@@ -1556,7 +1556,7 @@ end 'protocolCall'
 // lowerFunction is the IR of a function, or of an instance of a generic one. instances are the ones the function's module
 // needs, which every generic call in the body must be one of. inRuntime is whether that module is the runtime's, whose functions call
 // the entries of the tier Source as calls of the functions that define them (callOwnEntries).
-export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates instances InstanceSet, inRuntime bool) returns IrFunction
+export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates instances LoweringSet, inRuntime bool) returns IrFunction
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).sendsTo != ast.noFunc 'stub'
 		return lowerSendStub(p, ms: ms, fn: fn, instances: instances)
 	end 'stub'
@@ -1565,7 +1565,7 @@ export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.
 	end 'adapter'
 	let holds = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).holds.clone()
 	if not holds.isSome() then ast.enterBody(p, ms: ms, f: fn)
-	var l = Lowerer.new(exchange(instances, value: InstanceSet.new()))
+	var l = Lowerer.new(exchange(instances, value: LoweringSet.none))
 	var bindParams = ast.TypeIDList.create(0)
 	var bindArgs = ast.TypeIDList.create(0)
 	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).genericOrigin
@@ -1588,9 +1588,9 @@ export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.
 	end 'starts'
 	if inRuntime then callOwnEntries(p, ms: ms, module: ast.runtimeSourceModule(p), f: f)
 	let numbers = l.numbers.taken()
-	recordNumbers(l.instances, numbers: numbers, f: f)
-	ms.targetReads.merge(l.instances.reads)
-	instances = exchange(l.instances, value: InstanceSet.new())
+	recordNumbers(l, numbers: numbers, f: f)
+	ms.targetReads.merge(heldSet(l.instances).reads)
+	instances = exchange(l.instances, value: LoweringSet.none)
 	return f
 end 'lowerFunction'
 
@@ -1701,20 +1701,22 @@ export function lowerModule(p ast.Project, mutates ms ast.ModuleState, functions
 		end 'sites'
 	end 'discarding'
 	let inRuntime = ast.isRuntimeModule(p, modID: ms.module)
+	var lent = Option.some(instances)
 	for i in 0 upto lowers.count() 'functions'
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: lowers.get(i)).generics.count() == 0 and ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: lowers.get(i)), tt: ms.types, reads: p.types) == ast.Expansion.notExpanded 'plain'
-			lowered.push(lowerFunction(p, ms: ms, fn: lowers.get(i), instances: instances, inRuntime: inRuntime))
+			lowered.push(lowerFunction(p, ms: ms, fn: lowers.get(i), instances: lent, inRuntime: inRuntime))
 		end 'plain'
 	end 'functions'
-	let found = instances.list.clone()
+	let found = heldSet(lent).list.clone()
 	for i in 0 upto found.count() 'instances'
-		if ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: found.get(i)), tt: ms.types, reads: p.types) == ast.Expansion.notExpanded then lowered.push(lowerFunction(p, ms: ms, fn: found.get(i), instances: instances, inRuntime: inRuntime))
+		if ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: found.get(i)), tt: ms.types, reads: p.types) == ast.Expansion.notExpanded then lowered.push(lowerFunction(p, ms: ms, fn: found.get(i), instances: lent, inRuntime: inRuntime))
 	end 'instances'
-	let expanded = instances.expanded.clone()
+	let expanded = heldSet(lent).expanded.clone()
 	for i in 0 upto expanded.count() 'expanded'
-		copies.push(lowerFunction(p, ms: ms, fn: expanded.get(i), instances: instances, inRuntime: inRuntime))
+		copies.push(lowerFunction(p, ms: ms, fn: expanded.get(i), instances: lent, inRuntime: inRuntime))
 	end 'expanded'
-	calls = exchange(instances.calls, value: CallRecord.new())
+	var done = lent.unwrap()
+	calls = exchange(done.calls, value: CallRecord.new())
 	return lowered
 end 'lowerModule'
 

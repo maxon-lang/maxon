@@ -138,10 +138,10 @@ end 'stopSlot'
 function lowerInterfaceSend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, box Reg, handleTy ast.TypeID, mark Count) returns Reg
 	let args = messageArgs(l, p: p, ms: ms, c: c)
 	var dst = noReg
-	if c.info.replyKept then dst = newReg(l, kind: IrKind.kindManaged)
-	let err = errorRegOf(l, p: p, ms: ms, errTy: c.info.failure)
+	if c.info(p).replyKept then dst = newReg(l, kind: IrKind.kindManaged)
+	let err = errorRegOf(l, p: p, ms: ms, errTy: c.info(p).failure)
 	let floats = argumentFloats(l, p: p, ms: ms, c: c)
-	let slot = interfaceSlot(p, ms: ms, handleTy: handleTy, sig: c.info.fn, kept: c.info.replyKept)
+	let slot = interfaceSlot(p, ms: ms, handleTy: handleTy, sig: c.info(p).fn, kept: c.info(p).replyKept)
 	let places = args.count() + 1
 	var owns = ownershipOf(ast.Convention.convLet, places: places, wide: l.b.f.wideArgs)
 	for i in 0 upto args.count() 'moved'
@@ -153,8 +153,8 @@ function lowerInterfaceSend(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 	popPending(l, n: mark)
 	let ok = l.b.newBlock()
 	var stopped = noBlock
-	if ast.givesArgumentsBack(p, errTy: c.info.failure) 'givesBack'
-		stopped = thrownFailure(l, p: p, ms: ms, err: err, t: c.info.failure, at: c.node)
+	if ast.givesArgumentsBack(p, errTy: c.info(p).failure) 'givesBack'
+		stopped = thrownFailure(l, p: p, ms: ms, err: err, t: c.info(p).failure, at: c.node)
 	end 'givesBack' else 'dropped'
 		stopped = refusedWord(l, p: p, ms: ms, c: c, status: err)
 	end 'dropped'
@@ -194,7 +194,7 @@ end 'receivedInterface'
 
 // lowerSendStub is the IR of a send stub: it takes the service's handle, lent, and the message's arguments, which it owns,
 // and sends them as a send through that handle does, or makes the stop of a stop's stub.
-function lowerSendStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates instances InstanceSet) returns IrFunction
+function lowerSendStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates instances LoweringSet) returns IrFunction
 	// A send that fails gives its error to the caller, the send through the interface handle.
 	var l = startStub(p, ms: ms, fn: fn, instances: instances)
 	let stub = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
@@ -203,7 +203,7 @@ function lowerSendStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID,
 	var info = stubSend(p, ms: ms, stub: fn)
 	info.body = stubBody(l, p: p, ms: ms, stub: fn)
 	if handler.intrinsic == ast.Intrinsic.intrServiceRequestStop 'stop'
-		let c = CallSite.make(0 as ast.NodeID, info: info, receiver: 0 as ast.NodeID, ordered: ast.NodeIDList.create(0))
+		let c = CallSite.holding(0 as ast.NodeID, info: info, receiver: 0 as ast.NodeID)
 		let none = lowerStop(l, p: p, ms: ms, c: c, recv: handle)
 		return finishStub(l, p: p, ms: ms, fn: fn, result: none, instances: instances)
 	end 'stop'
@@ -220,7 +220,7 @@ function lowerSendStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID,
 		end 'owned'
 		captures.push(v)
 	end 'params'
-	let c = CallSite.make(0 as ast.NodeID, info: info, receiver: 0 as ast.NodeID, ordered: ast.NodeIDList.create(0))
+	let c = CallSite.holding(0 as ast.NodeID, info: info, receiver: 0 as ast.NodeID)
 	let reply = sendMessage(l, p: p, ms: ms, c: c, handle: handle, handleTy: stub.ownerTy, captures: captures, mark: mark)
 	return finishStub(l, p: p, ms: ms, fn: fn, result: reply, instances: instances)
 end 'lowerSendStub'
@@ -244,19 +244,19 @@ end 'stubBody'
 
 // startStub is the lowerer of the stub fn, which is no part of any function: it has no type arguments bound, takes the
 // instances of the program so far, and hands any failure of a call to the caller of the stub.
-function startStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates instances InstanceSet) returns Lowerer
-	var l = Lowerer.new(exchange(instances, value: InstanceSet.new()))
+function startStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates instances LoweringSet) returns Lowerer
+	var l = Lowerer.new(exchange(instances, value: LoweringSet.none))
 	let unbound = ast.TypeIDList.create(0)
 	begin(l, p: p, ms: ms, fn: fn, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), name: "")
 	_ = enterPropagating(l)
 	return l
 end 'startStub'
 
-function finishStub(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, result Reg, mutates instances InstanceSet) returns IrFunction
+function finishStub(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, result Reg, mutates instances LoweringSet) returns IrFunction
 	l.b.terminate(l.cur, t: newRet(result))
 	var f = l.b.finish()
 	let sig = funcSignature(p, ms: ms, fid: fn, wide: f.wideArgs)
 	f.takeSignature(sig)
-	instances = exchange(l.instances, value: InstanceSet.new())
+	instances = exchange(l.instances, value: LoweringSet.none)
 	return f
 end 'finishStub'

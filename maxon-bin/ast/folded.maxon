@@ -195,10 +195,7 @@ export type ConstantRuns
 		let info = typing.names.valueAt(slot)
 		if info.kind == NameKind.nameFunc then return ConstantHold.runs
 		if info.kind != NameKind.nameConst then return ConstantHold.plain
-		match consumes declConst(p, ms: ms, ref: info.decl) 'value'
-			some(value) then return self.constantHolds(value)
-			none then return ConstantHold.plain
-		end 'value'
+		return self.constantHolds(try lentDeclConst(p, ms: ms, ref: info.decl) otherwise return ConstantHold.plain)
 	end 'name'
 
 	function constantHolds(mutates self, value ConstValue) returns ConstantHold
@@ -246,14 +243,7 @@ end 'ConstantRuns'
 
 // knownInteger is the integer that the constant ref is, where a read of it has nothing to run (ConstValue.known).
 function knownInteger(p Project, ms ModuleState, ref DeclRef) returns Option with I128
-	return match consumes declConst(p, ms: ms, ref: ref) 'value'
-		some(value) gives match value.number 'number'
-			between(low, _) gives Option.some(low.clone()) if value.known else Option.none
-			noNumber or
-			rawsRefused gives Option.none
-		end 'number'
-		none gives Option.none
-	end 'value'
+	return (try lentDeclConst(p, ms: ms, ref: ref) otherwise return Option.none).asKnownInteger()
 end 'knownInteger'
 
 // constantHeld is what the check knows of the constant that e names, or of the part of one that e reads, `pair.0` or
@@ -263,10 +253,7 @@ export function constantHeld(p Project, ms ModuleState, tree Tree, typing Typing
 	if isNameRead(tree, typing: typing, e: read) 'name'
 		var slot as Count
 		if not typing.names.find(read as Count, slot: slot) or typing.names.valueAt(slot).kind != NameKind.nameConst then return Option.none
-		return match consumes declConst(p, ms: ms, ref: typing.names.valueAt(slot).decl) 'value'
-			some(value) gives Option.some(ConstPart.make(value.number.clone(), hasFolded: value.hasFolded, folded: value.folded.clone(), parts: value.parts.clone()))
-			none gives Option.none
-		end 'value'
+		return Option.some((try lentDeclConst(p, ms: ms, ref: typing.names.valueAt(slot).decl) otherwise return Option.none).asPart())
 	end 'name'
 	if tree.kindOf(read) != NodeKind.memberExpr then return Option.none
 	var written as Count
@@ -288,10 +275,7 @@ end 'buildsBox'
 
 // computesInPlace is whether stored code computes the value of the constant ref where it reads it (ConstValue.inPlaceSize).
 function computesInPlace(p Project, ms ModuleState, ref DeclRef) returns bool
-	return match consumes declConst(p, ms: ms, ref: ref) 'value'
-		some(value) gives value.inPlaceSize > 0
-		none gives false
-	end 'value'
+	return (try lentDeclConst(p, ms: ms, ref: ref) otherwise return false).inPlaceSize > 0
 end 'computesInPlace'
 
 // defaultInPlace is computesInPlace of the default e, which the constants stage says nothing of.

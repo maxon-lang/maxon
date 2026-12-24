@@ -65,9 +65,8 @@ end 'holdsBorrowWithin'
 // argsHoldBorrow is whether a type argument of a built-in instance holds a borrow: an element of a collection, or what a
 // frozen value holds.
 function argsHoldBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked) returns bool
-	let args = typeArgsOf(tt, reads: reads, t: t)
-	for i in 0 upto args.count() 'each'
-		if holdsBorrowWithin(tt, reads: reads, t: args.get(i), borrowing: borrowing, visiting: visiting) then return true
+	for i in 0 upto typeArgCount(tt, reads: reads, t: t) 'each'
+		if holdsBorrowWithin(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: i), borrowing: borrowing, visiting: visiting) then return true
 	end 'each'
 	return false
 end 'argsHoldBorrow'
@@ -76,15 +75,21 @@ end 'argsHoldBorrow'
 // at the instance's type arguments. A type that contains itself is looked at once.
 function nominalHoldsBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked) returns bool
 	if not visiting.enters(t) then return false
-	for part in partTypes(tt, reads: reads, t: t) 'parts'
+	let made = substitutedParts(tt, reads: reads, t: t)
+	var group = 0 as Count
+	var index = 0 as Count
+	var part as TypeID
+	while nextPart(tt, reads: reads, t: t, made: made, group: group, index: index, part: part) 'parts'
 		if holdsBorrowWithin(tt, reads: reads, t: part, borrowing: borrowing, visiting: visiting) then return true
 	end 'parts'
 	return false
 end 'nominalHoldsBorrow'
 
-// partTypes are the types of the fields of a record, a tuple's elements among them, and of the payloads of a union, at the
-// instance's type arguments.
-function partTypes(mutates tt TypeSlot, reads TypeTable, t TypeID) returns TypeIDList
+// substitutedParts are the types that nextPart walks of an instance with arguments of its own, at those arguments, and none
+// for any other type, whose parts a walk reads in place. An instance's are all made before its walk starts, since types are
+// numbered in the order they are made.
+function substitutedParts(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with TypeIDList
+	if partsAsDeclared(tt, reads: reads, t: t) then return Option.none
 	var out = TypeIDList.create(0)
 	let orig = originOf(tt, reads: reads, t: t)
 	for fi in 0 upto typeEntry(tt, reads: reads, t: orig).fields.count() 'fields'
@@ -95,21 +100,63 @@ function partTypes(mutates tt TypeSlot, reads TypeTable, t TypeID) returns TypeI
 			out.push(payloadType(tt, reads: reads, owner: t, caseIndex: ci, index: pi))
 		end 'payload'
 	end 'cases'
-	return out
-end 'partTypes'
+	return Option.some(out)
+end 'substitutedParts'
+
+// nextPart gives in part the next type that a walk of the parts of the record or the union t goes over, and is whether there
+// was one: the types of the fields, a tuple's elements among them, and then of each case's payloads. made holds them where
+// they had to be made (substitutedParts, followedParts), and index counts through it. Else they are the ones the declaration
+// writes, which group and index count through: group 0 the fields and group c + 1 the payload of case c.
+function nextPart(tt TypeSlot, reads TypeTable, t TypeID, made Option with TypeIDList, mutates group Count, mutates index Count, sets part TypeID) returns bool
+	return match made 'parts'
+		some(list) gives nextListed(list, index: index, part: part)
+		none gives nextDeclared(tt, reads: reads, orig: originOf(tt, reads: reads, t: t), group: group, index: index, part: part)
+	end 'parts'
+end 'nextPart'
+
+function nextListed(list TypeIDList, mutates index Count, sets part TypeID) returns bool
+	part = noType
+	if index >= list.count() then return false
+	part = table.itemAt(list, at: index)
+	index = table.successor(index)
+	return true
+end 'nextListed'
+
+function nextDeclared(tt TypeSlot, reads TypeTable, orig TypeID, mutates group Count, mutates index Count, sets part TypeID) returns bool
+	part = noType
+	while index >= declaredInGroup(tt, reads: reads, orig: orig, group: group) 'spent'
+		if group >= typeEntry(tt, reads: reads, t: orig).cases.count() then return false
+		group = table.successor(group)
+		index = 0
+	end 'spent'
+	if group == 0 'field'
+		part = typeEntry(tt, reads: reads, t: orig).fieldAt(index).ty
+	end 'field' else 'payload'
+		part = typeEntry(tt, reads: reads, t: orig).caseAt(table.predecessor(group)).payloadAt(index).ty
+	end 'payload'
+	index = table.successor(index)
+	return true
+end 'nextDeclared'
+
+// declaredInGroup is how many types the group of nextPart has.
+function declaredInGroup(tt TypeSlot, reads TypeTable, orig TypeID, group Count) returns Count
+	if group == 0 then return typeEntry(tt, reads: reads, t: orig).fields.count()
+	return typeEntry(tt, reads: reads, t: orig).caseAt(table.predecessor(group)).payload.count()
+end 'declaredInGroup'
 
 // followedParts are the types that a walk which follows what a promise gives too, and gathers one answer over all it reaches, goes
-// on to from the record or the union t: its parts. In a type that nests without end by promises (TypeEntry.nestsByPromise)
-// that is so of the first instance alone. Any other adds only what its type arguments do, where the type holds or gives a
-// value of them, since all else its parts reach is what those of the first do: so the walk ends, with the answer it would have.
-function followedParts(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns TypeIDList
+// on to from the record or the union t, as nextPart takes them: its parts. In a type that nests without end by promises
+// (TypeEntry.nestsByPromise) that is so of the first instance alone. Any other adds only what its type arguments do, where the
+// type holds or gives a value of them, since all else its parts reach is what those of the first do: so the walk ends, with the
+// answer it would have.
+function followedParts(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns Option with TypeIDList
 	let origin = originOf(tt, reads: reads, t: t)
-	if not typeEntry(tt, reads: reads, t: origin).nestsByPromise or visiting.follows(origin) then return partTypes(tt, reads: reads, t: t)
+	if not typeEntry(tt, reads: reads, t: origin).nestsByPromise or visiting.follows(origin) then return substitutedParts(tt, reads: reads, t: t)
 	var given = TypeIDList.create(0)
 	for (i, param) in typeEntry(tt, reads: reads, t: origin).typeParams.enumerated() 'params'
 		if typeEntry(tt, reads: reads, t: origin).nestingGives.contains(param) then given.push(typeArgAt(tt, reads: reads, t: t, index: i as Count))
 	end 'params'
-	return given
+	return Option.some(given)
 end 'followedParts'
 
 // ownsLendable is whether a value of the type t owns storage that a borrow of it could point into, beside what it borrows.
@@ -134,8 +181,8 @@ end 'ownsLendable'
 export function placeLiesWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, place TypeID) returns bool
 	if givenByWords(tt, reads: reads, t: place) then return false
 	if isTupleType(tt, reads: reads, t: place) 'elements'
-		for element in typeArgsOf(tt, reads: reads, t: place) 'each'
-			if placeLiesWithin(tt, reads: reads, t: t, place: element) then return true
+		for i in 0 upto typeArgCount(tt, reads: reads, t: place) 'each'
+			if placeLiesWithin(tt, reads: reads, t: t, place: typeArgAt(tt, reads: reads, t: place, index: i)) then return true
 		end 'each'
 		return false
 	end 'elements'
@@ -154,7 +201,11 @@ function holdsOrigin(mutates tt TypeSlot, reads TypeTable, t TypeID, origin Type
 	if originOf(tt, reads: reads, t: t) == origin then return true
 	let k = typeKind(tt, reads: reads, t: t)
 	if k != TypeKind.record and k != TypeKind.unionTy then return false
-	for part in partTypes(tt, reads: reads, t: t) 'parts'
+	let made = substitutedParts(tt, reads: reads, t: t)
+	var group = 0 as Count
+	var index = 0 as Count
+	var part as TypeID
+	while nextPart(tt, reads: reads, t: t, made: made, group: group, index: index, part: part) 'parts'
 		if holdsOrigin(tt, reads: reads, t: part, origin: origin, visiting: visiting) then return true
 	end 'parts'
 	return false
@@ -179,7 +230,11 @@ type LendingWalk
 	function meetsLending(mutates self, mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
 		let at = met.count()
 		met.push(t)
-		for part in partTypes(tt, reads: reads, t: t) 'parts'
+		let made = substitutedParts(tt, reads: reads, t: t)
+		var group = 0 as Count
+		var index = 0 as Count
+		var part as TypeID
+		while nextPart(tt, reads: reads, t: t, made: made, group: group, index: index, part: part) 'parts'
 			if part == noType then continue 'parts'
 			let k = typeKind(tt, reads: reads, t: part)
 			if k == TypeKind.record or k == TypeKind.unionTy 'nominal'
@@ -383,10 +438,10 @@ function holdsKindWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, held He
 end 'holdsKindWithin'
 
 function argsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypesWalked, mutates way TypeIDList) returns bool
-	let args = typeArgsOf(tt, reads: reads, t: t)
-	for i in 0 upto args.count() 'each'
-		if holdsKindWithin(tt, reads: reads, t: args.get(i), held: held, visiting: visiting, way: way) 'found'
-			way.push(args.get(i))
+	for i in 0 upto typeArgCount(tt, reads: reads, t: t) 'each'
+		let arg = typeArgAt(tt, reads: reads, t: t, index: i)
+		if holdsKindWithin(tt, reads: reads, t: arg, held: held, visiting: visiting, way: way) 'found'
+			way.push(arg)
 			return true
 		end 'found'
 	end 'each'
@@ -394,7 +449,11 @@ function argsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held,
 end 'argsHoldKind'
 
 function partsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypesWalked, mutates way TypeIDList) returns bool
-	for part in followedParts(tt, reads: reads, t: t, visiting: visiting) 'parts'
+	let made = followedParts(tt, reads: reads, t: t, visiting: visiting)
+	var group = 0 as Count
+	var index = 0 as Count
+	var part as TypeID
+	while nextPart(tt, reads: reads, t: t, made: made, group: group, index: index, part: part) 'parts'
 		if holdsKindWithin(tt, reads: reads, t: part, held: held, visiting: visiting, way: way) 'found'
 			way.push(part)
 			return true
@@ -465,7 +524,11 @@ function recordThreadBound(mutates tt TypeSlot, reads TypeTable, t TypeID, mutat
 end 'recordThreadBound'
 
 function partsThreadBound(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns Option with String
-	for part in followedParts(tt, reads: reads, t: t, visiting: visiting) 'parts'
+	let made = followedParts(tt, reads: reads, t: t, visiting: visiting)
+	var group = 0 as Count
+	var index = 0 as Count
+	var part as TypeID
+	while nextPart(tt, reads: reads, t: t, made: made, group: group, index: index, part: part) 'parts'
 		let why = threadBoundWithin(tt, reads: reads, t: part, visiting: visiting)
 		if why.isSome() then return why
 	end 'parts'
@@ -473,9 +536,8 @@ function partsThreadBound(mutates tt TypeSlot, reads TypeTable, t TypeID, mutate
 end 'partsThreadBound'
 
 function argsThreadBound(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns Option with String
-	let args = typeArgsOf(tt, reads: reads, t: t)
-	for i in 0 upto args.count() 'each'
-		let why = threadBoundWithin(tt, reads: reads, t: args.get(i), visiting: visiting)
+	for i in 0 upto typeArgCount(tt, reads: reads, t: t) 'each'
+		let why = threadBoundWithin(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: i), visiting: visiting)
 		if why.isSome() then return why
 	end 'each'
 	return Option.none
@@ -795,9 +857,8 @@ end 'partsUnsendable'
 
 // argsUnsendable is why a built-in container or a frozen value cannot cross: the first of what it holds that cannot.
 function argsUnsendable(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool, mutates visiting TypesWalked) returns Option with String
-	let args = typeEntry(tt, reads: reads, t: t).typeArgs.clone()
-	for i in 0 upto args.count() 'args'
-		let why = unsendableWithin(tt, reads: reads, t: args.get(i), functions: functions, borrows: borrows, visiting: visiting)
+	for i in 0 upto typeEntry(tt, reads: reads, t: t).typeArgs.count() 'args'
+		let why = unsendableWithin(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(i), functions: functions, borrows: borrows, visiting: visiting)
 		if why.isSome() then return why
 	end 'args'
 	return Option.none

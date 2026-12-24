@@ -11,7 +11,7 @@
 // here on.
 function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
 	let node = ast.asyncExprCall(p.moduleAt(l.mi).tree, id: e)
-	var c = callSite(l, p: p, node: node)
+	let c = callSite(l, p: p, node: node)
 	let owned = p.typingAt(l.mi).asyncOwned.getOr(e as Count, fallback: table.noArgs)
 	let held = p.typingAt(l.mi).asyncHeld.getOr(e as Count, fallback: table.noArgs)
 	requireInstanceStays(l, p: p, ms: ms, e: e, c: c)
@@ -19,36 +19,39 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	// viewTypes is, by argument, the view that an array the coroutine owns goes to its let parameter as, or ast.noType: the
 	// array itself is lowered, in flight as any consumed value is.
 	var viewTypes = ast.TypeIDList.create(0)
-	for i in 0 upto c.info.paramSpecs.count() 'owned'
+	var info = c.info(p).clone()
+	for i in 0 upto info.paramSpecs.count() 'owned'
 		let moves = startOwns(l, p: p, owned: owned, place: i)
 		let viewed = moves and ownsArrayOfView(l, p: p, ms: ms, c: c, index: i)
-		viewTypes.push(applyType(l, p: p, ms: ms, t: c.info.paramSpecAt(i).ty) if viewed else ast.noType)
-		if moves then c.info.paramSpecs.get(i).conv = ast.Convention.convConsumes
-		if viewed then c.info.paramSpecs.get(i).ty = appliedTypeOf(l, p: p, ms: ms, node: c.orderedAt(i))
+		viewTypes.push(applyType(l, p: p, ms: ms, t: c.info(p).paramSpecAt(i).ty) if viewed else ast.noType)
+		if moves then info.paramSpecs.get(i).conv = ast.Convention.convConsumes
+		if viewed then info.paramSpecs.get(i).ty = appliedTypeOf(l, p: p, ms: ms, node: c.info(p).orderedAt(i))
 	end 'owned'
-	let target = callee(l, p: p, ms: ms, node: node, info: c.info, receiver: 0 as ast.NodeID)
+	// The call as its coroutine takes it.
+	let started = CallSite.holding(node, info: info, receiver: c.receiver)
+	let target = callee(l, p: p, ms: ms, node: node, info: started.info(p), receiver: 0 as ast.NodeID)
 	let mark = l.pending.count()
 	let base = l.args.count()
 	let places = l.writeBacks.count()
-	pushCountAndArgs(l, p: p, ms: ms, c: c, target: target)
+	pushCountAndArgs(l, p: p, ms: ms, c: started, target: target)
 	var args = argsSince(l, base: base)
 	let leading = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target))
-	for i in 0 upto c.ordered.count() 'words'
+	for i in 0 upto started.info(p).ordered.count() 'words'
 		// The coroutine reads a view after the statement has ended what it was read from. The frame that holds the copy outlives
 		// the coroutine, whose promise is tied (check.givesFrameWords). One that the coroutine owns is in a box of its own.
-		if c.info.paramSpecAt(i).conv != ast.Convention.convLet then continue 'words'
+		if started.info(p).paramSpecAt(i).conv != ast.Convention.convLet then continue 'words'
 		let at = try leading + i otherwise panic("lower: an argument past memory")
 		let given = try args.get(at) otherwise panic("lower: an async call's argument past its list")
-		let kept = keptWords(l, p: p, ms: ms, c: c, index: i, v: given)
+		let kept = keptWords(l, p: p, ms: ms, c: started, index: i, v: given)
 		try args.set(at, value: kept) otherwise panic("lower: an async call's argument past its list")
 	end 'words'
-	for i in 0 upto c.ordered.count() 'views'
+	for i in 0 upto started.info(p).ordered.count() 'views'
 		let viewTy = try viewTypes.get(i) otherwise panic("lower: an async call's argument past its parameters")
 		if viewTy != ast.noType 'view'
 			// Every argument is lowered by now, so nothing fails between the box and the async that takes it.
 			let at = try leading + i otherwise panic("lower: an argument past memory")
 			let arr = try args.get(at) otherwise panic("lower: an async call's argument past its list")
-			let arrTy = c.info.paramSpecAt(i).ty
+			let arrTy = started.info(p).paramSpecAt(i).ty
 			let box = viewBox(l, p: p, ms: ms, site: siteOf(l, p: p, node: node), arr: arr, arrTy: arrTy, ty: viewTy)
 			try args.set(at, value: box) otherwise panic("lower: an async call's argument past its list")
 		end 'view'
@@ -56,7 +59,7 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	pushStartArea(l, p: p, ms: ms, args: args, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).result, given: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy)
 	// The arguments its coroutine owns, by their place among the call's, after the leading ones.
 	var owns = table.noArgs
-	let declared = c.info.paramSpecs.count()
+	let declared = started.info(p).paramSpecs.count()
 	let ownsPlaces = try leading + declared otherwise panic("lower: an async call's arguments past memory")
 	for i in 0 upto declared 'places'
 		if not startOwns(l, p: p, owned: owned, place: i) then continue 'places'
@@ -76,10 +79,10 @@ end 'visitAsyncExpr'
 function requireInstanceStays(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, c CallSite)
 	let loose = p.typingAt(l.mi).asyncLoose.getOr(e as Count, fallback: table.noArgs)
 	if loose == table.noArgs then return
-	for place in 0 upto ast.startPlaces(c.info) 'places'
+	for place in 0 upto ast.startPlaces(c.info(p)) 'places'
 		if not startOwns(l, p: p, owned: loose, place: place) then continue 'places'
-		let made = place == ast.subjectPlace(c.info)
-		let arg = ast.callSubject(p.moduleAt(l.mi).tree, e: c.node, kind: c.info.kind) if made else c.orderedAt(place)
+		let made = place == ast.subjectPlace(c.info(p))
+		let arg = ast.callSubject(p.moduleAt(l.mi).tree, e: c.node, kind: c.info(p).kind) if made else c.info(p).orderedAt(place)
 		let t = appliedTypeOf(l, p: p, ms: ms, node: arg)
 		if not ast.takesResultArea(ms.types, reads: p.types, result: ast.ResultConv.resultBorrowed, t: t) then continue 'places'
 		if lentByAddress(l, p: p, ms: ms, e: arg) then continue 'places'
@@ -90,16 +93,16 @@ end 'requireInstanceStays'
 
 // keptWords is v, the let argument at index of the call c, or its default, as a coroutine reads it after the statement has ended.
 function keptWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count, v Reg) returns Reg
-	if c.orderedAt(index) == 0 then return ownDefaultWords(l, p: p, ms: ms, t: c.info.paramSpecAt(index).ty, v: v)
-	return ownWords(l, p: p, ms: ms, e: c.orderedAt(index), v: v)
+	if c.info(p).orderedAt(index) == 0 then return ownDefaultWords(l, p: p, ms: ms, t: c.info(p).paramSpecAt(index).ty, v: v)
+	return ownWords(l, p: p, ms: ms, e: c.info(p).orderedAt(index), v: v)
 end 'keptWords'
 
 // ownsArrayOfView is whether the argument at index of an async call is an array that its coroutine owns and that its let
 // parameter takes as a view of the whole array.
 function ownsArrayOfView(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count) returns bool
-	if c.orderedAt(index) == 0 then return false
-	let have = appliedTypeOf(l, p: p, ms: ms, node: c.orderedAt(index))
-	let want = applyType(l, p: p, ms: ms, t: c.info.paramSpecAt(index).ty)
+	if c.info(p).orderedAt(index) == 0 then return false
+	let have = appliedTypeOf(l, p: p, ms: ms, node: c.info(p).orderedAt(index))
+	let want = applyType(l, p: p, ms: ms, t: c.info(p).paramSpecAt(index).ty)
 	return ast.lendsAsView(ms.types, reads: p.types, b: p.builtins, have: have, want: want)
 end 'ownsArrayOfView'
 

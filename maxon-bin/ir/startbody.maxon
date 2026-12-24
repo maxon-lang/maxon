@@ -123,10 +123,10 @@ end 'StartWords'
 // and held are startWithBody's.
 function needsStartBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, owned table.ArgSet, held table.ArgSet) returns bool
 	if held != table.noArgs then return true
-	if c.info.kind != ast.CallKind.callFunction and c.info.kind != ast.CallKind.callStatic then return true
-	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn)
+	if c.info(p).kind != ast.CallKind.callFunction and c.info(p).kind != ast.CallKind.callStatic then return true
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn)
 	if entry.intrinsic != ast.Intrinsic.intrNone or ast.expandedBy(entry, tt: ms.types, reads: p.types) != ast.Expansion.notExpanded then return true
-	for i in 0 upto c.ordered.count() 'args'
+	for i in 0 upto c.info(p).ordered.count() 'args'
 		if lendsByte(l, p: p, ms: ms, c: c, index: i) or (startOwns(l, p: p, owned: owned, place: i) and lendsHeld(l, p: p, ms: ms, c: c, index: i)) then return true
 	end 'args'
 	return false
@@ -135,16 +135,16 @@ end 'needsStartBody'
 // lendsHeld is whether the call c is given, at index, a frozen value where it reads what the value holds: a coroutine that owns the
 // value drops the value, and not what it lent of it.
 function lendsHeld(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count) returns bool
-	if c.orderedAt(index) == 0 then return false
-	let have = appliedTypeOf(l, p: p, ms: ms, node: c.orderedAt(index))
-	return ast.typeKind(ms.types, reads: p.types, t: have) == ast.TypeKind.builtinFrozen and applyType(l, p: p, ms: ms, t: c.info.paramSpecAt(index).ty) != have
+	if c.info(p).orderedAt(index) == 0 then return false
+	let have = appliedTypeOf(l, p: p, ms: ms, node: c.info(p).orderedAt(index))
+	return ast.typeKind(ms.types, reads: p.types, t: have) == ast.TypeKind.builtinFrozen and applyType(l, p: p, ms: ms, t: c.info(p).paramSpecAt(index).ty) != have
 end 'lendsHeld'
 
 // lendsByte is whether the call c is given, at index, a place one byte wide that a method lends (lentInByte). A call stores back
 // what its callee left in the word it was given for such a place, which only the code that runs the callee can do.
 function lendsByte(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count) returns bool
-	let arg = c.orderedAt(index)
-	if arg == 0 or not ast.isByAddress(c.info.paramSpecAt(index).conv) then return false
+	let arg = c.info(p).orderedAt(index)
+	if arg == 0 or not ast.isByAddress(c.info(p).paramSpecAt(index).conv) then return false
 	return lentByAddress(l, p: p, ms: ms, e: arg) and lentInByte(l, p: p, ms: ms, t: exprType(p, module: l.module, node: arg))
 end 'lendsByte'
 
@@ -163,13 +163,13 @@ function startWithBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let places = l.writeBacks.count()
 	var words = StartWords.new()
 	var temporaries = PendingList.create(0)
-	let subjectAt = ast.subjectPlace(c.info)
+	let subjectAt = ast.subjectPlace(c.info(p))
 	let subjectHeld = startOwns(l, p: p, owned: held, place: subjectAt)
 	if subjectHeld then pushScope(l, block: false)
 	let subject = crossSubject(l, p: p, ms: ms, c: c, words: words, moves: startOwns(l, p: p, owned: owned, place: subjectAt), held: subjectHeld)
 	if subjectHeld then takeTemporaries(l, p: p, ms: ms, at: c.node, into: temporaries)
-	var crossings = CrossingList.filled(c.ordered.count(), value: Crossing.made)
-	for i in ast.evaluationOrder(p.moduleAt(l.mi).tree, parts: c.ordered) 'args'
+	var crossings = CrossingList.filled(c.info(p).ordered.count(), value: Crossing.made)
+	for i in ast.evaluationOrder(p.moduleAt(l.mi).tree, parts: c.info(p).ordered) 'args'
 		let argumentHeld = startOwns(l, p: p, owned: held, place: i)
 		if argumentHeld then pushScope(l, block: false)
 		table.setItemAt(crossings, at: i, value: crossArgument(l, p: p, ms: ms, c: c, index: i, words: words, moves: startOwns(l, p: p, owned: owned, place: i), held: argumentHeld))
@@ -186,7 +186,7 @@ function startWithBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	var body = startBodyLowerer(l, p: p, ms: ms, c: c, words: words, result: result, given: given, addressed: awaitsAddress(l, p: p, ms: ms, at: e))
 	let promised = appliedTypeOf(l, p: p, ms: ms, node: e)
 	body.b.f.startBody = StartBody.make(words.params.clone(), errTy: ast.promiseError(ms.types, reads: p.types, t: promised))
-	let lazily = ast.takesLazily(c.info)
+	let lazily = ast.takesLazily(c.info(p))
 	let outerSlots = l.b.f.slots.count()
 	if lazily then mirrorFrame(l, inner: body, outerSlots: outerSlots)
 	// They are dropped last, so what borrows from one ends before it.
@@ -310,20 +310,20 @@ end 'pushStartArea'
 // crossSubject gives the body the receiver of the call c, or the function value it calls; moves is whether the coroutine owns one
 // that the call only borrows, and held whether it lies in what the coroutine owns, or borrows that.
 function crossSubject(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, mutates words StartWords, moves bool, held bool) returns Crossing
-	let subject = ast.callSubject(p.moduleAt(l.mi).tree, e: c.node, kind: c.info.kind)
+	let subject = ast.callSubject(p.moduleAt(l.mi).tree, e: c.node, kind: c.info(p).kind)
 	if subject == 0 then return Crossing.made
 	if moves then return crossKept(l, p: p, ms: ms, e: subject, words: words)
 	let ty = exprRefType(l, p: p, ms: ms, e: ExprRef.make(l.module, node: subject))
 	let applied = applyType(l, p: p, ms: ms, t: ty)
-	if ast.ownsValue(c.info.selfConv) 'consumed'
-		let iface = witnessInterface(p, ms: ms, module: l.module, receiver: c.receiver, info: c.info, bindParams: l.bindParams, bindArgs: l.bindArgs)
+	if ast.ownsValue(c.info(p).selfConv) 'consumed'
+		let iface = witnessInterface(p, ms: ms, module: l.module, receiver: c.receiver, info: c.info(p), bindParams: l.bindParams, bindArgs: l.bindArgs)
 		let v = lowerRead(l, p: p, ms: ms, e: subject)
 		let given = v if iface != ast.noType else boxedInFlight(l, p: p, ms: ms, v: v, t: ty)
 		return Crossing.word(words.add(given, ty: applied, access: accessOfOwner(l, v: given)))
 	end 'consumed'
 	if held and heldInPlace(l, p: p, ms: ms, t: applied) then return crossKept(l, p: p, ms: ms, e: subject, words: words)
 	// A copy of a frozen value is of the value, as the call's lowering takes it, where any other call reads what it holds.
-	if c.info.kind == ast.CallKind.callCopy 'copied'
+	if c.info(p).kind == ast.CallKind.callCopy 'copied'
 		let whole = lowerExpr(l, p: p, ms: ms, e: subject)
 		let copied = ownWords(l, p: p, ms: ms, e: subject, v: whole)
 		return Crossing.word(words.add(copied, ty: applied, access: ParamAccess.reads))
@@ -332,7 +332,7 @@ function crossSubject(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let content = ast.contentType(ms.types, reads: p.types, t: applied)
 	// The coroutine reads a view after the statement has ended what it was read from, as an argument's (crossArgument).
 	let v = ownWords(l, p: p, ms: ms, e: subject, v: read)
-	return Crossing.word(words.add(v, ty: content, access: conventionAccess(ast.subjectConv(ms.types, reads: p.types, info: c.info, t: applied))))
+	return Crossing.word(words.add(v, ty: content, access: conventionAccess(ast.subjectConv(ms.types, reads: p.types, info: c.info(p), t: applied))))
 end 'crossSubject'
 
 // crossKept gives the body the value of e, which the call only borrows, to own: one that the statement makes, or a copy of the words
@@ -357,8 +357,8 @@ end 'accessOfOwner'
 // crossArgument gives the body the argument at index of the call c, computed as the call's lowering computes it; moves and held are
 // crossSubject's.
 function crossArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count, mutates words StartWords, moves bool, held bool) returns Crossing
-	let spec = c.info.paramSpecAt(index).clone()
-	let arg = c.orderedAt(index)
+	let spec = c.info(p).paramSpecAt(index).clone()
+	let arg = c.info(p).orderedAt(index)
 	let taker = takerOf(l, p: p, ms: ms, c: c)
 	let ty = applyType(l, p: p, ms: ms, t: spec.ty)
 	let form = taker.formAt(index)
@@ -376,7 +376,7 @@ function crossArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	end 'place'
 	if moves and arg != 0 then return crossKept(l, p: p, ms: ms, e: arg, words: words)
 	if moves 'default'
-		var info = c.info.clone()
+		var info = c.info(p).clone()
 		(try info.paramSpecs.get(index) otherwise panic("lower: a default past the parameters")).conv = ast.Convention.convConsumes
 		let v = lowerDefault(l, p: p, ms: ms, node: c.node, info: info, place: index)
 		return keptAs(l, words: words, v: v, ty: ty)
@@ -398,7 +398,7 @@ end 'crossArgument'
 // what the coroutine owns, or borrows that: its words where it is held in place, and else the value lent. What the parameter takes
 // is made of it in the body, since a view that a conversion makes lies in the frame of the code that makes it.
 function crossHeld(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count, mutates words StartWords, ty ast.TypeID) returns Crossing
-	let arg = c.orderedAt(index)
+	let arg = c.info(p).orderedAt(index)
 	if arg != 0 'written'
 		let have = appliedTypeOf(l, p: p, ms: ms, node: arg)
 		if heldInPlace(l, p: p, ms: ms, t: have) then return crossKept(l, p: p, ms: ms, e: arg, words: words)
@@ -413,7 +413,7 @@ end 'crossHeld'
 
 // crossCount gives the body the count that the static c calls takes, and is noReg's crossing for any other call.
 function crossCount(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, mutates words StartWords) returns Crossing
-	if not c.info.kind.runsItsFunction() or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).facts.takesCount then return Crossing.made
+	if not c.info(p).kind.runsItsFunction() or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn).facts.takesCount then return Crossing.made
 	let count = countAt(l, p: p, ms: ms, node: c.node)
 	return Crossing.word(words.add(count, ty: ast.noType, access: ParamAccess.reads))
 end 'crossCount'
@@ -491,10 +491,10 @@ end 'takeGiven'
 // startNamed is the function that names the green thread of a coroutine that makes the call c (waitName): the one c calls, or, for a
 // call of a function value, which names none, the function around it.
 function startNamed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns ast.FuncID
-	if c.info.kind == ast.CallKind.callBound then return c.info.method
-	if c.info.fn == ast.noFunc then return l.fn
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).intrinsic != ast.Intrinsic.intrNone then return c.info.fn
-	return callee(l, p: p, ms: ms, node: c.node, info: c.info, receiver: c.receiver)
+	if c.info(p).kind == ast.CallKind.callBound then return c.info(p).method
+	if c.info(p).fn == ast.noFunc then return l.fn
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn).intrinsic != ast.Intrinsic.intrNone then return c.info(p).fn
+	return callee(l, p: p, ms: ms, node: c.node, info: c.info(p), receiver: c.receiver)
 end 'startNamed'
 
 // receiveCrossings makes, at the start of the body l, what the call c is given of the parameters that hold it (GivenCall).
@@ -504,7 +504,7 @@ function receiveCrossings(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	for (i, crossing) in crossings.enumerated() 'args'
 		let v = receive(l, p: p, ms: ms, crossing: crossing)
 		// A default crosses as what its parameter takes.
-		let given = convertedArgument(l, p: p, ms: ms, c: c, index: i as Count, v: v) if crossing.converts() and c.orderedAt(i as Count) != 0 else v
+		let given = convertedArgument(l, p: p, ms: ms, c: c, index: i as Count, v: v) if crossing.converts() and c.info(p).orderedAt(i as Count) != 0 else v
 		l.given.args.push(given)
 		if crossing.isByte() then l.given.bytes.push(i as Count)
 	end 'args'
@@ -519,8 +519,8 @@ function receiveSubject(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	if not subject.isKept() then return receive(l, p: p, ms: ms, crossing: subject)
 	if receiverByAddress(l, p: p, ms: ms, c: c) then return keptPlace(l, p: p, ms: ms, crossing: subject)
 	let v = receive(l, p: p, ms: ms, crossing: subject)
-	if c.info.kind == ast.CallKind.callCopy then return v
-	return readContents(l, p: p, ms: ms, e: ast.callSubject(p.moduleAt(l.mi).tree, e: c.node, kind: c.info.kind), v: v)
+	if c.info(p).kind == ast.CallKind.callCopy then return v
+	return readContents(l, p: p, ms: ms, e: ast.callSubject(p.moduleAt(l.mi).tree, e: c.node, kind: c.info(p).kind), v: v)
 end 'receiveSubject'
 
 // receive is what crossed into the body l as crossing says, as the lowering of its call takes it.

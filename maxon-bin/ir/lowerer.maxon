@@ -279,9 +279,8 @@ type Scope
 	var block as bool
 	var drops as PendingList
 	var ladders as ScopeLadderList
-	// drains is whether the scope is a walk of a drain (pushDrainScope), which walk is then.
-	var drains as bool
-	var walk as DrainWalk
+	// walk is set where the scope is a walk of a drain (pushDrainScope).
+	var walk as Option with DrainWalk
 	// rebinds is whether a var declared in it is bound to a borrowed result (LocalEntry.isView), so that a statement of a
 	// loop in it may keep a value here (openKept).
 	var rebinds as bool
@@ -289,7 +288,7 @@ type Scope
 	var declared as Count
 
 	static function make(block bool) returns Scope
-		return Scope{block: block, drops: PendingList.create(0), ladders: ScopeLadderList.create(0), declared: 0, drains: false, rebinds: false, walk: DrainWalk.make(ArrayBox.make(diag.Site.make(diag.stdlibID, offset: 0), ty: ast.noType), slot: 0 as Count, drop: ElementDrop.make(Holding.heldWord, walks: false, drops: false, ty: ast.noType))}
+		return Scope{block: block, drops: PendingList.create(0), ladders: ScopeLadderList.create(0), declared: 0, rebinds: false, walk: Option.none}
 	end 'make'
 
 	function dropAt(at Count) returns borrowed PendingDrop
@@ -489,8 +488,9 @@ type Lowerer
 	// origin is the function whose declaration the body is: the function itself, or the generic that it is an instance of.
 	var origin as ast.FuncID
 	var b as Builder
-	// instances are the ones the module needs, which every generic call in the body must be one of.
-	var instances as InstanceSet
+	// instances is the set of those the module needs, which every generic call in the body must be one of. The lowerer of a body
+	// inside this function takes it while it lowers that (nestedLowerer, bodyLowerer, adoptBody).
+	var instances as LoweringSet
 	// bindParams and bindArgs give the type parameters of the function being lowered their arguments, when it is an
 	// instance of a generic function. The body was checked once against the parameters, so every type it names is read
 	// through them.
@@ -597,9 +597,24 @@ type Lowerer
 	// judges a default once for every site, did not mark it consumed (takenDefault).
 	var taken as Option with ExprRef
 
-	static function new(consumes instances InstanceSet) returns Lowerer
+	static function new(consumes instances LoweringSet) returns Lowerer
 		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: Option.none, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, lentWords: 0, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: Option.none}
 	end 'new'
+
+	// targetReads and callRecord are the parts of the module's set that lowering writes.
+	function targetReads(mutates self) returns borrowed ast.TargetReads
+		match instances 'held'
+			some(mutates set) then return set.reads
+			none then panic("ir: the module's instances are read where another lowerer has them")
+		end 'held'
+	end 'targetReads'
+
+	function callRecord(mutates self) returns borrowed CallRecord
+		match instances 'held'
+			some(mutates set) then return set.calls
+			none then panic("ir: the module's instances are read where another lowerer has them")
+		end 'held'
+	end 'callRecord'
 
 	function handlerAt(at Count) returns borrowed TryHandler
 		return try handlers.get(at) otherwise panic("Lowerer.handlers: an index past the end")
@@ -680,12 +695,15 @@ function leaveValue(mutates l Lowerer, outer NamedLocals)
 	l.slotBase = outer.base
 end 'leaveValue'
 
-// DefaultReader is what the reader of a default had, which leaveDefault gives back: Lowerer.inStored and keeping.
+typealias ReaderKeeping = Option with DefaultKeeping
+
+// DefaultReader is what the reader of a default had, which leaveDefault gives back: Lowerer.inStored, and keeping where
+// entering the default replaced it.
 type DefaultReader
 	export var inStored as bool
-	export var keeping as DefaultKeeping
+	export var keeping as ReaderKeeping
 
-	static function make(inStored bool, consumes keeping DefaultKeeping) returns Self
+	static function make(inStored bool, consumes keeping ReaderKeeping) returns Self
 		return Self{inStored: inStored, keeping: keeping}
 	end 'make'
 end 'DefaultReader'
@@ -693,11 +711,10 @@ end 'DefaultReader'
 // enterDefault makes what is lowered next e, the default that its site leaves out, where it has one, and gives what leaveDefault
 // takes.
 function enterDefault(mutates l Lowerer, p ast.Project, e ExprRef) returns DefaultReader
-	let reader = DefaultReader.make(l.inStored, keeping: l.keeping.clone())
-	if not e.site.isSome() then return reader
-	l.inStored = true
-	l.keeping = DefaultKeeping.make(e.module, values: keptOf(p, code: e, kept: keptAt(l, p: p, site: e.site.clone().unwrap())))
-	return reader
+	if not e.site.isSome() then return DefaultReader.make(l.inStored, keeping: ReaderKeeping.none)
+	let entered = DefaultKeeping.make(e.module, values: keptOf(p, code: e, kept: keptAt(l, p: p, site: e.site.clone().unwrap())))
+	let inStored = exchange(l.inStored, value: true)
+	return DefaultReader.make(inStored, keeping: ReaderKeeping.some(exchange(l.keeping, value: entered)))
 end 'enterDefault'
 
 // keptAt is as what a binding keeps the default that site leaves out, and empty where the statement ends all it makes. What a
@@ -730,7 +747,10 @@ end 'keptOf'
 function leaveDefault(mutates l Lowerer, consumes reader DefaultReader)
 	var outer = reader
 	l.inStored = outer.inStored
-	l.keeping = exchange(outer.keeping, value: DefaultKeeping.none())
+	match consumes exchange(outer.keeping, value: ReaderKeeping.none) 'replaced'
+		some(keeping) then l.keeping = keeping
+		none then break
+	end 'replaced'
 end 'leaveDefault'
 
 // keptOfDefault is whether a binding keeps the value of e, a node of the default being lowered.

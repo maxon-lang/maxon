@@ -527,18 +527,18 @@ end 'CallRecord'
 // calls (InstanceSet.recordsCalls) and the body it lowers is of the module that ms holds. A generic body of another module that
 // this one lowers holds that module's nodes, which are no nodes of this one, and whose discards that module's facts hold.
 function recordsOwn(l Lowerer, ms ast.ModuleState) returns bool
-	return l.instances.recordsCalls and l.mi == ast.modIndex(ms.module)
+	return heldSet(l.instances).recordsCalls and l.mi == ast.modIndex(ms.module)
 end 'recordsOwn'
 
 // noteCalled records, where the lowering records it (recordsOwn), that the call at node called callee.
 function noteCalled(mutates l Lowerer, ms ast.ModuleState, node ast.NodeID, callee ast.FuncID)
-	if recordsOwn(l, ms: ms) then l.instances.calls.called.push(CalledAt.of(node, callee: callee))
+	if recordsOwn(l, ms: ms) then l.callRecord().called.push(CalledAt.of(node, callee: callee))
 end 'noteCalled'
 
 // noteWitnessed records, where the lowering records it (recordsOwn), that the call at node went through an interface value's
 // table.
 function noteWitnessed(mutates l Lowerer, ms ast.ModuleState, node ast.NodeID)
-	if recordsOwn(l, ms: ms) then l.instances.calls.witnessed.push(node)
+	if recordsOwn(l, ms: ms) then l.callRecord().witnessed.push(node)
 end 'noteWitnessed'
 
 // noteNumber notes that v, which the lowering of the expression e of the type t as applied gave, holds a number: a word of its
@@ -550,10 +550,10 @@ function noteNumber(mutates l Lowerer, p ast.Project, ms ast.ModuleState, e ast.
 	if holdsNumber(ast.typeKind(ms.types, reads: p.types, t: t)) then l.numbers.note(v)
 end 'noteNumber'
 
-// recordNumbers records in instances, where the module's lowering records its calls, numbers, the registers of f that its
-// lowering noted hold a number.
-function recordNumbers(mutates instances InstanceSet, consumes numbers RegList, f IrFunction)
-	if instances.recordsCalls then instances.calls.addNumbers(NumberRegs.make(f.decl, name: f.name.clone(), regs: numbers))
+// recordNumbers records, where the module's lowering records its calls, numbers, the registers of f that its lowering noted
+// hold a number, in the record that l has.
+function recordNumbers(mutates l Lowerer, consumes numbers RegList, f IrFunction)
+	if heldSet(l.instances).recordsCalls then l.callRecord().addNumbers(NumberRegs.make(f.decl, name: f.name.clone(), regs: numbers))
 end 'recordNumbers'
 
 // holdsNumber is whether a value of a type of the kind k is a number, a truth value or a case of an enum: words that are no
@@ -599,14 +599,14 @@ function recordedIntrinsic(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 	if not recordsOwn(l, ms: ms) then return intrinsicCall(l, p: p, ms: ms, op: op, c: c, recv: recv, args: args)
 	let mark = EmitMark.of(l)
 	let result = intrinsicCall(l, p: p, ms: ms, op: op, c: c, recv: recv, args: args)
-	l.instances.calls.builtins.push(loweredSince(l, node: c.node, mark: mark))
+	l.callRecord().builtins.push(loweredSince(l, node: c.node, mark: mark))
 	return result
 end 'recordedIntrinsic'
 
 // recordsStatement is whether the lowering of the statement s records what it emits (LoweredOps): where the lowering records it
 // (recordsOwn) and s takes none of a call's result.
 function recordsStatement(l Lowerer, ms ast.ModuleState, s ast.NodeID) returns bool
-	return recordsOwn(l, ms: ms) and l.instances.discarding.has(s as Count)
+	return recordsOwn(l, ms: ms) and heldSet(l.instances).discarding.has(s as Count)
 end 'recordsStatement'
 
 // EmitMark is where a lowering stood before it emitted what a LoweredOps records: how many instructions and blocks its function
