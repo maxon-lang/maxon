@@ -1,0 +1,98 @@
+// The programs benchrun uses that are not Maxon's: how one is found, and what a run left out for want of one.
+
+// goPathVariable names the go command to use, ahead of the PATH.
+let goPathVariable = "MAXON_GO"
+
+// pathListSeparator separates the directories of PATH.
+function pathListSeparator() returns String
+	#if os(Windows)
+		return ";"
+	#else
+		return ":"
+	#endif
+end 'pathListSeparator'
+
+// environmentText is the value of a variable of the environment, empty where it is not set.
+function environmentText(name String) returns String
+	return try Process.environmentVariable(name) otherwise ""
+end 'environmentText'
+
+function isExecutableFile(at FilePath) returns bool
+	let mode = try File.mode(at) otherwise return false
+	if mode.kind != FileKind.regular then return false
+	return match mode.permissions 'permissions'
+		bits(_) gives mode.isExecutableByOwner()
+		notReported gives true
+	end 'permissions'
+end 'isExecutableFile'
+
+// findOnPath is the file of the program of that name in the first directory of searchPath, a PATH, that holds it.
+function findOnPath(name String, searchPath String) returns Option with String throws Failure
+	for dir in searchPath.split(pathListSeparator()) 'dirs'
+		if dir == "" then continue 'dirs'
+		let at = try absolute(FilePath.joinedSpelling(dir, name: "{name}{executableSuffix()}"))
+		if isExecutableFile(at) then return Option.some(at.path.clone())
+	end 'dirs'
+	return Option.none
+end 'findOnPath'
+
+// goInstallPath is where Go is installed when it is on no PATH.
+function goInstallPath() returns String
+	#if os(Windows)
+		return "C:\\Program Files\\Go\\bin\\go.exe"
+	#else
+		return FilePath.joinedSpelling(environmentText("HOME"), name: ".local/go/bin/go")
+	#endif
+end 'goInstallPath'
+
+// locateGo is the go command: the one configured names, which must run, else the PATH's, else the installed one.
+function locateGo(configured String, searchPath String, installed String) returns Option with String throws Failure
+	if configured != "" 'configured'
+		let at = try absolute(configured)
+		if not isExecutableFile(at) then throw fail("{goPathVariable}={configured} is not an executable file; unset it to search the PATH, or point it at the go command")
+		return Option.some(at.path.clone())
+	end 'configured'
+	match try findOnPath("go", searchPath: searchPath) 'listed'
+		some(path) then return Option.some(path.clone())
+		none then break
+	end 'listed'
+	let at = try FilePath.from(installed) otherwise return Option.none
+	if isExecutableFile(at) then return Option.some(at.path.clone())
+	return Option.none
+end 'locateGo'
+
+function findGo() returns Option with String throws Failure
+	return try locateGo(environmentText(goPathVariable), searchPath: environmentText("PATH"), installed: goInstallPath())
+end 'findGo'
+
+// noGo says that there is no go command, and where one was looked for.
+function noGo() returns String
+	return "Go is not installed ({goPathVariable} is unset, no go is on the PATH and there is no {goInstallPath()})"
+end 'noGo'
+
+// requireGo is the go command of a run that cannot go on without it, for the purpose given.
+function requireGo(purpose String) returns String throws Failure
+	match try findGo() 'go'
+		some(path) then return path.clone()
+		none then throw fail("{noGo()}: {purpose}, so install Go or set {goPathVariable}")
+	end 'go'
+end 'requireGo'
+
+// Skipped is what a run left out and why, which it tells last, below every figure it did measure.
+type Skipped
+	var lines as StringArray
+
+	static function create() returns Self
+		return Self{lines: StringArray.create(0)}
+	end 'create'
+
+	function add(mutates self, line String)
+		lines.push(line.clone())
+	end 'add'
+
+	function printLast()
+		for line in lines 'skipped'
+			print("{line}\n")
+		end 'skipped'
+	end 'printLast'
+end 'Skipped'

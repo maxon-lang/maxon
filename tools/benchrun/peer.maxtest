@@ -1,0 +1,50 @@
+function writeProgram(dir FilePath, name String, mode FilePermission) returns String throws Failure
+	try makeDirectories(dir)
+	let at = dir.join("{name}{executableSuffix()}")
+	try File.writeText(at, content: "#!/bin/sh\n", mode: mode) otherwise throw fail("cannot write {at.path}")
+	return at.path.clone()
+end 'writeProgram'
+
+function expectLocated(found Option with String, wanted String) throws Failure
+	let got = match found 'found'
+		some(path) gives path.clone()
+		none gives "none"
+	end 'found'
+	if got != wanted then throw fail("located {got}, not {wanted}")
+end 'expectLocated'
+
+function expectUnrunnable(configured String, installed String) throws Failure
+	_ = try locateGo(configured, searchPath: "", installed: installed) otherwise (error) 'refused'
+		if not error.text().contains("is not an executable file") then throw fail("refused as {error.text()}")
+		return
+	end 'refused'
+	throw fail("{configured} was taken for the go command")
+end 'expectUnrunnable'
+
+function checkLocatingGo(dir FilePath) throws Failure
+	let configured = try writeProgram(dir.join("configured"), name: "go", mode: FilePermission.executable)
+	let listed = try writeProgram(dir.join("listed"), name: "go", mode: FilePermission.executable)
+	let installed = try writeProgram(dir.join("installed"), name: "go", mode: FilePermission.executable)
+	let missing = dir.join("none").path.clone()
+	let searchPath = [missing.clone(), "", dir.join("listed").path.clone()].joined(separator: pathListSeparator())
+	try expectLocated(try locateGo(configured, searchPath: searchPath, installed: installed), wanted: configured)
+	try expectLocated(try locateGo("", searchPath: searchPath, installed: installed), wanted: listed)
+	try expectLocated(try locateGo("", searchPath: missing, installed: installed), wanted: installed)
+	try expectLocated(try locateGo("", searchPath: missing, installed: missing), wanted: "none")
+	try expectUnrunnable(missing, installed: installed)
+	try expectUnrunnable(dir.path, installed: installed)
+	#if not os(Windows)
+		let plain = try writeProgram(dir.join("plain"), name: "go", mode: FilePermission.normal)
+		try expectUnrunnable(plain, installed: installed)
+		try expectLocated(try locateGo("", searchPath: dir.join("plain").path, installed: missing), wanted: "none")
+	#endif
+end 'checkLocatingGo'
+
+test 'the go command is MAXON_GO s, which must run, else the PATH s, else the installed one'
+	let dir = try Directory.createTemporary("maxon-bench-go-*") otherwise panic("no directory for the go commands")
+	try checkLocatingGo(dir) otherwise (error) 'failed'
+		removeTree(dir)
+		panic("{error.text()}")
+	end 'failed'
+	removeTree(dir)
+end 'the go command is MAXON_GO s, which must run, else the PATH s, else the installed one'
