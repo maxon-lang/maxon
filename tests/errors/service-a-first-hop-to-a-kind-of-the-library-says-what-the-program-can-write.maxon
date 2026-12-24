@@ -1,0 +1,33 @@
+// A program cannot give a policy to a kind of the standard library, so the refusal says what it can write in its own code.
+service Watcher implements Ends
+	var heard as InterruptWatch
+	var runs as RunEnd.handle
+
+	static function create(consumes heard InterruptWatch, runs RunEnd.handle) returns Self
+		var state = Self{heard: heard, runs: runs.clone()}
+		state.heard.rearm(self.handle.post(Watcher.Message.signalled))
+		return state
+	end 'create'
+
+	export function signalled(mutates self)
+		_ = try self.runs.end() otherwise return
+	end 'signalled'
+
+	function finish(consumes self)
+		var listening = self.heard
+		listening.cancel()
+	end 'finish'
+end 'Watcher'
+
+function main() returns ExitCode
+	let runs = spawn RunEnd.create()
+	let heard = try InterruptWatch.watch([Signal.interrupt]) otherwise panic("no watch")
+	let watcher = spawn Watcher.create(heard, runs: runs.handle)
+	watcher.stop()
+	runs.stop()
+	return 0
+end 'main'
+
+// expect-error: E3957 at 8:54 containing 'RunEnd.end' receives work from a source that cannot be slowed ('Watcher.signalled', which the runtime posts), and 'RunEnd' is the standard library's, so your program cannot give 'end' a policy: send a message of a service of your own that has an '@policy' line, and send 'RunEnd.end' in its handler
+
+// unsupported-targets: wasm32-wasi

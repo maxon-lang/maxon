@@ -1,0 +1,49 @@
+// What E3957 tells a program to write for a kind of the standard library: the posted handler sends a kind of the program's own that
+// names a policy, whose handler sends the library's.
+service Ender implements Ends
+	var runs as RunEnd.handle
+
+	static function create(runs RunEnd.handle) returns Self
+		return Self{runs: runs.clone()}
+	end 'create'
+
+	@policy Keep
+	export function endRuns(mutates self)
+		_ = try self.runs.end() otherwise return
+	end 'endRuns'
+	function finish(consumes self)
+	end 'finish'
+end 'Ender'
+
+service Watcher implements Ends
+	var heard as InterruptWatch
+	var ender as Ender.handle
+
+	static function create(consumes heard InterruptWatch, ender Ender.handle) returns Self
+		var state = Self{heard: heard, ender: ender.clone()}
+		state.heard.rearm(self.handle.post(Watcher.Message.signalled))
+		return state
+	end 'create'
+
+	export function signalled(mutates self)
+		try self.ender.endRuns() otherwise ignore
+	end 'signalled'
+
+	function finish(consumes self)
+		var listening = self.heard
+		listening.cancel()
+	end 'finish'
+end 'Watcher'
+
+function main() returns ExitCode
+	let runs = spawn RunEnd.create()
+	let ender = spawn Ender.create(runs.handle)
+	let heard = try InterruptWatch.watch([Signal.interrupt]) otherwise panic("no watch")
+	let watcher = spawn Watcher.create(heard, ender: ender.handle)
+	watcher.stop()
+	ender.stop()
+	runs.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

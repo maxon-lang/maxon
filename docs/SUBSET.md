@@ -4409,7 +4409,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   behind. A send made in the handler of a posted kind, or in a function of the module the handler calls, walked as the
   wait inference walks (each call at its type arguments, so a call through a bound of a type parameter reaches the method
   of the type argument the instance gives), is a first hop, and the kind it sends must name a policy: any `@policy T` or `@policy self.field`,
-  `Keep` included when written (`E3957`, with the menu of the library's policies, one line each). The error stands at the
+  `Keep` included when written (`E3957`, with the menu of the library's policies, one line each, or, for a kind
+  of the standard library, which the program cannot give one, with the way round it: a kind of its own that names a policy). The error stands at the
   post, which lets the source in, once for each kind with no policy that the posted kind's handler reaches, in the order of the kinds'
   names: several sends of one kind are one error, since one line at the kind mends them all, and two posts whose handlers reach one send
   are two. It names the kind, and the function that sends it, or the first of another module that is called on the way. A function

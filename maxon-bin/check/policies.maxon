@@ -240,7 +240,7 @@ function fedFromOutside(p ast.Project, ms ast.ModuleState, hop UnpolicedSend, po
 	if send.throughInterface 'requirement'
 		return "'{send.receiver}.{send.name}' is sent through '{send.receiver}.handle' with work from a source that cannot be slowed ('{source}', which the runtime posts{send.by}), and an interface handle does not say what each service behind it does with that work when it falls behind: send it through the service's own handle, and put an '@policy' line above its 'export function {send.name}'"
 	end 'requirement'
-	return "'{send.receiver}.{send.name}' receives work from a source that cannot be slowed ('{source}', which the runtime posts{send.by}), so '{send.receiver}' must say what happens to that work when it falls behind. Put one of these on the line above 'export function {send.name}' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):{policyMenu}"
+	return "'{send.receiver}.{send.name}' receives work from a source that cannot be slowed ('{source}', which the runtime posts{send.by}), {send.advice()}"
 end 'fedFromOutside'
 
 // PolicySend is what a message says of a send of a kind with no policy that root runs: the kind's receiver and name, where another
@@ -251,12 +251,20 @@ type PolicySend
 	var name as String
 	var by as String
 	var throughInterface as bool
+	// ofLibrary is whether the kind is one of the standard library's, whose declaration the program cannot give a policy.
+	var ofLibrary as bool
 
 	static function of(p ast.Project, ms ast.ModuleState, sent UnpolicedSend, root ast.FuncID) returns PolicySend
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sent.kind)
 		let past = " at {ast.tooDeepWords()}" if sent.via != ast.noFunc and sent.depth.isPast(sent.via) else pastWords(p, tt: ms.types, ft: ms.funcs, depth: sent.depth)
 		var by = "" if past.isEmpty() else ", in a send{past}"
 		if sent.via != ast.noFunc and sent.via != root then by = ", in a send that '{funcTitle(p, ms: ms, f: sent.via)}' makes{past}"
-		return PolicySend{receiver: nameOfType(p, ms: ms, t: entry.ownerTy), name: entry.name.clone(), by: by, throughInterface: ast.typeKind(ms.types, reads: p.types, t: entry.ownerTy) == ast.TypeKind.interfaceTy}
+		return PolicySend{receiver: nameOfType(p, ms: ms, t: entry.ownerTy), name: entry.name.clone(), by: by, throughInterface: ast.typeKind(ms.types, reads: p.types, t: entry.ownerTy) == ast.TypeKind.interfaceTy, ofLibrary: (entry.module == diag.stdlibID or ast.isLibraryModule(p, modID: entry.module)) and not ast.isLibraryModule(p, modID: ms.module)}
 	end 'of'
+
+	// advice says what to write so that the work has a policy, after a text that says who sends the kind.
+	function advice() returns String
+		if ofLibrary then return "and '{receiver}' is the standard library's, so your program cannot give '{name}' a policy: send a message of a service of your own that has an '@policy' line, and send '{receiver}.{name}' in its handler"
+		return "so '{receiver}' must say what happens to that work when it falls behind. Put one of these on the line above 'export function {name}' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):{policyMenu}"
+	end 'advice'
 end 'PolicySend'
