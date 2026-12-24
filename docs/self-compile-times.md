@@ -1421,6 +1421,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 02:15:23 | 3148dadd | Bound text searches in both directions with Two-Way matching | 415691 | 8021 | 9141 | 8907 | 19423140 | 1647.0 | 1727.7 | eric-pc x64-windows | C2 +23.4%, Cached +44.3% since cf5def37, Lint +22.6% since f6d02133 | 6046 | 93921 | 1.1 | 1.3 | 0.2 | 21767 | — | 209884865773 (index 100.417532, 126cc0ad) |
 | 2026-12-24 02:19:58 | 9fd8fb11 | The pages that small boxes leave empty go back to the page heap | 415721 | 7417 | 8764 | 8474 | 19435300 | 1601.4 | 1687.3 | eric-pc x64-windows | C2 +17.3% since 3148dadd, Cached +39.6% since cf5def37, Lint +18.6% since f6d02133, Instructions +0.60% | 5856 | 94466 | 0.9 | 0.5 | 1.2 | 21082 | — | 210468812387 (index 100.583427, per 1000 lines) |
 | 2026-12-24 02:52:21 | 5993860b | Retire obsolete generators and the empty Fannkuch code census | 415721 | 7321 | 8750 | 8570 | 19435300 | 1600.3 | 1688.1 | eric-pc x64-windows | C2 +18.6% since 3148dadd, Cached +37.8% since cf5def37, Lint +19.9% since f6d02133, Instructions +0.58% since 9fd8fb11 | 5782 | 94463 | 2.5 | 0.3 | 0.9 | 21322 | — | 210575566717 (index 100.559529, 9fd8fb11) |
+| 2026-12-24 03:05:30 | 543ed372 | The five cases that were red on main at 126cc0ad pass on every target | 415721 | 7120 | 8525 | 8264 | 19435236 | 1603.3 | 1686.2 | eric-pc x64-windows | C2 +14.4% since 3148dadd, Cached +39.8% since cf5def37, Lint +18.3% since f6d02133, Instructions +0.54% since 9fd8fb11 | 5864 | 94470 | 1.0 | 1.8 | 1.1 | 21038 | — | 210460462407 (index 100.527776, 5993860b) |
 
 ## Accepted rises
 
@@ -2001,6 +2002,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 02:15:23 | 3148dadd | eric-pc x64-windows | 6 | 89633732 | 11512.9 | 14609 | 1214.4 | 2.020 | 2.12 | 1.84 | — | 64936583 | 2.025 |
 | 2026-12-24 02:19:58 | 9fd8fb11 | eric-pc x64-windows | 6 | 89793333 | 11525.2 | 14281 | 1087.2 | 2.020 | 2.18 | 1.84 | — | 64936583 | 2.025 |
 | 2026-12-24 02:52:21 | 5993860b | eric-pc x64-windows | 6 | 89793325 | 11525.2 | 14218 | 1086.2 | 2.020 | 2.11 | 1.83 | — | 64936565 | 2.025 |
+| 2026-12-24 03:05:30 | 543ed372 | eric-pc x64-windows | 6 | 89794742 | 11525.3 | 14515 | 1089.0 | 2.020 | 2.32 | 1.90 | — | 64936565 | 2.025 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
