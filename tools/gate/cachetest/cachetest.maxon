@@ -1,6 +1,7 @@
 // gate cache holds the build cache to what an uncached build makes. A project whose main inlines a leaf of the module it names is
-// built cold and warm, then the leaf's body is edited: the order takes the leaf's module to make the summary it made before,
-// main's entry is linked, the leaf's lower finds another summary and the compile is done again, and the executable must be the
+// built cold and warm, then the leaf's body is edited, which has main compiled again, and then a constant that another leaf reads,
+// which leaves that leaf's text as it is: the order predicts that the leaf's module makes the code it made before, main's entry is
+// linked, the leaf's inline makes other code and the compile is done again. After each the executable must be the
 // uncached one of the edited source and print what that source prints. Then each project of editCases is built with the cache,
 // edited and built again, each build after an edit held to the uncached build of the same source: the same exit status, the same
 // diagnostics, the same executable, and where the build fails the previous executable left as it was. Their edits change a
@@ -32,6 +33,14 @@ let leafBefore = "\t\treturn i\n\tend 'inside'"
 let leafAfter = "\t\treturn i + 1\n\tend 'inside'"
 
 let printedBeforeEdit = "7909"
+
+// The edit of the constant that the leaf drift reads, whose text names the constant alone.
+let constantBefore = "let offset = 0"
+
+let constantAfter = "let offset = 1"
+
+// predictedCompiles is how many compiles a build runs whose first took a prediction that was refuted (heldAfterRefuted).
+let predictedCompiles = 2
 
 let gaugesModule = "gauges"
 
@@ -206,6 +215,23 @@ type Run
 		end 'differs'
 	end 'endedAlike'
 
+	// printedBy is what the executable of the build of the name prints.
+	function printedBy(name String) returns String throws sys.Failure
+		return (try sys.capture(repository, env: sys.noEnvironment(), name: exeOf(name), args: StringArray.create(0))).trim().clone()
+	end 'printedBy'
+
+	// heldAfterRefuted edits the constant that an inlined leaf reads and holds the build after it to the uncached one, to having run
+	// its compile again (predictedCompiles), and to printing other than printed, what the program printed before.
+	function heldAfterRefuted(printed String) throws sys.Failure
+		try Edit.make(moduleFile(gaugesModule), before: constantBefore, after: constantAfter).apply(project)
+		_ = try self.uncached("constant-uncached")
+		let report = try self.built(env, name: "constant", flags: timingsFlags())
+		let compiles = reportedCounts(report, prefix: modulesLowered).count()
+		if compiles != predictedCompiles then throw sys.fail("the build after an edit of a constant that an inlined leaf reads ran {compiles} compiles, not {predictedCompiles}: no prediction was refuted, so that the build is right shows nothing: {report}")
+		try self.alike("constant", other: "constant-uncached", what: "after a misprediction the build differs from the uncached one")
+		if (try self.printedBy("constant")) == printed then throw sys.fail("the edited constant did not change what the program prints")
+	end 'heldAfterRefuted'
+
 	// tested runs the project's tests with the cache, which must pass.
 	function tested() throws sys.Failure
 		var args = StringArray.create(0)
@@ -295,10 +321,11 @@ type CaseRun
 		try r.same("moved", other: "moved-uncached", what: "after an inlined leaf moved the build differs from the uncached one")
 		try Edit.make(moduleFile(gaugesModule), before: leafBefore, after: leafAfter).apply(project)
 		_ = try r.uncached("edited-uncached")
-		try r.same("edited", other: "edited-uncached", what: "after a misprediction the build differs from the uncached one")
+		try r.same("edited", other: "edited-uncached", what: "after an edit of an inlined leaf the build differs from the uncached one")
 		try r.same("edited-warm", other: "edited-uncached", what: "the warm build of the edited source differs from the uncached one")
-		let printed = try sys.capture(repository, env: sys.noEnvironment(), name: r.exeOf("edited"), args: StringArray.create(0))
-		if printed.trim() == printedBeforeEdit then throw sys.fail("the edited leaf did not change what the program prints")
+		let printed = try r.printedBy("edited")
+		if printed == printedBeforeEdit then throw sys.fail("the edited leaf did not change what the program prints")
+		try r.heldAfterRefuted(printed)
 		// Two edits of main's body: the first checks the module main names again and keeps its checked state, the second loads that
 		// state instead.
 		let mainPath = FilePath.joinedSpelling(project, name: mainFile)

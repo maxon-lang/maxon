@@ -750,10 +750,11 @@ function moduleText(staged StagedProgram, fns ir.IrFunctionList) returns String
 	return ir.moduleIrText(staged.p, tt: ast.TypeSlot.none(), reads: staged.p.types, ft: ast.FuncSlot.none(), funcReads: staged.p.funcs, functions: fns)
 end 'moduleText'
 
-// calleeLeafDigest is the leaf digest of the callee's module in staged, as the build cache's summary of it reads it.
-function calleeLeafDigest(staged StagedProgram, work ModuleWork) returns table.Digest
+// calleeTableDigest is the digest of the function table of the callee's module in staged, which the keys of the modules that look
+// at its functions are made of.
+function calleeTableDigest(staged StagedProgram, work ModuleWork) returns table.Digest
 	return ModuleFunctions.of(staged.p, ms: ast.ModuleState.idle(work.home.module), fns: work.inlineSource, leaves: work.leaves, surface: ast.Surface.whole()).whole()
-end 'calleeLeafDigest'
+end 'calleeTableDigest'
 
 // stagedPrograms are the program of two modules staged in made without --sanitize and with it.
 function stagedPrograms(made TestDirectory) returns (StagedProgram, StagedProgram)
@@ -795,7 +796,7 @@ function doorCallsIn(irText String) returns Count
 	return calls
 end 'doorCallsIn'
 
-test 'a leaf that a caller of another module inlines is the same inline source and leaf digest under --sanitize, and the caller keeps every Bounds of a plain build and adds the checks'
+test 'a leaf that a caller of another module inlines is the same inline source and function table under --sanitize, and the caller keeps every Bounds of a plain build and adds the checks'
 	var made = TestDirectory.make("sanitize", of: "modules")
 	let (plain, sanitized) = stagedPrograms(made)
 	made.ended()
@@ -805,13 +806,13 @@ test 'a leaf that a caller of another module inlines is the same inline source a
 	if not sanitizedCallee.leaves.holds(leaf.decl) then panic("sanitize: {calleeFunction} is no leaf, so no caller inlines its read")
 	if moduleText(sanitized, fns: sanitizedCallee.code) == moduleText(sanitized, fns: sanitizedCallee.inlineSource) then panic("sanitize: the code of {calleeModule} has no check under --sanitize")
 	table.assertEqStr(moduleText(sanitized, fns: sanitizedCallee.inlineSource), expected: moduleText(plain, fns: plainCallee.inlineSource), label: "the inline source of {calleeModule} under --sanitize")
-	if not calleeLeafDigest(sanitized, work: sanitizedCallee).equals(calleeLeafDigest(plain, work: plainCallee)) then panic("sanitize: the leaf digest of {calleeModule} differs under --sanitize")
+	if not calleeTableDigest(sanitized, work: sanitizedCallee).equals(calleeTableDigest(plain, work: plainCallee)) then panic("sanitize: the function table of {calleeModule} differs under --sanitize")
 	let (plainChecks, plainBounds) = boundsTests(functionIn(plain, fns: workOf(plain, name: plantedFunction).code, name: plantedFunction))
 	let (checks, bounds) = boundsTests(functionIn(sanitized, fns: workOf(sanitized, name: plantedFunction).code, name: plantedFunction))
 	if plainChecks != 0 or plainBounds == 0 then panic("sanitize: a plain build's {plantedFunction} has {plainBounds} Bounds of its own and {plainChecks} checks, not the inlined read's Bounds alone")
 	if bounds != plainBounds then panic("sanitize: {plantedFunction} has {bounds} Bounds of its own under --sanitize, and {plainBounds} in a plain build")
 	if checks == 0 then panic("sanitize: {plantedFunction} has no check under --sanitize")
-end 'a leaf that a caller of another module inlines is the same inline source and leaf digest under --sanitize, and the caller keeps every Bounds of a plain build and adds the checks'
+end 'a leaf that a caller of another module inlines is the same inline source and function table under --sanitize, and the caller keeps every Bounds of a plain build and adds the checks'
 
 // projectChecksStrings is whether the project that a compile with the given switches starts from checks the ASCII bit of each
 // owned String it drops or copies.

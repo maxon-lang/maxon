@@ -677,12 +677,11 @@ export type Inliner
 				if (try copies.get(k) otherwise panic("InlinePlan.copies: an index past the end")) 'copy'
 					let call = f.instrAt(k).clone()
 					let span = ir.spanAt(f, k: k)
-					var fromOwn as bool
 					var list as Count
 					var place as Count
-					_ = findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: looks, fromOwn: fromOwn, list: list, place: place)
+					_ = findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: looks, list: list, place: place)
 					looks.noteCopy(ir.callCallee(f, x: call))
-					self.splice(f, call: call, callee: inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place), span: span)
+					self.splice(f, call: call, callee: inlineeOf(ownFns, named: named, list: list, place: place), span: span)
 					sites = table.successor(sites)
 				end 'copy' else 'kept'
 					splicer.push(f.instrAt(k).clone(), span: ir.spanAt(f, k: k))
@@ -714,42 +713,43 @@ export type Inliner
 	end 'splice'
 end 'Inliner'
 
-// inlineeOf is the IR of the function that findInlinee found where fromOwn, list and place say.
-function inlineeOf(ownFns ir.IrFunctionList, named NamedModules, fromOwn bool, list Count, place Count) returns borrowed ir.IrFunction
-	if fromOwn then return try ownFns.get(place) otherwise panic("opt: a function past the module's")
-	return try (try named.lowered.get(list) otherwise panic("opt: a module past the lowered ones")).get(place) otherwise panic("opt: a function past the module's")
+// ownList is the list of the functions of the module being inlined among those that findInlinee finds a function in: the lists of
+// the modules it named come after it, in their order.
+let ownList = 0 as Count
+
+// inlineeOf is the IR of the function that findInlinee found where list and place say.
+function inlineeOf(ownFns ir.IrFunctionList, named NamedModules, list Count, place Count) returns borrowed ir.IrFunction
+	if list == ownList then return try ownFns.get(place) otherwise panic("opt: a function past the module's")
+	return try (try named.lowered.get(table.predecessor(list)) otherwise panic("opt: a module past the lowered ones")).get(place) otherwise panic("opt: a function past the module's")
 end 'inlineeOf'
 
 // findInlinee is whether x is a call of a leaf or a body that f may copy, its module's own or one of a module it named that
-// this compile lowers (named), and sets fromOwn, list and place to where its IR is: at place in the module's own functions,
-// or in the named module at list. A function is never a body to itself.
-function findInlinee(x ir.Instr, f ir.IrFunction, own Leaves, named NamedModules, mutates looks Looks, sets fromOwn bool, sets list Count, sets place Count) returns InlineKind
-	fromOwn = false
-	list = 0
+// this compile lowers (named), and sets list and place to where its IR is: at place in the module's own functions (ownList),
+// or in those of a named module. A function is never a body to itself.
+function findInlinee(x ir.Instr, f ir.IrFunction, own Leaves, named NamedModules, mutates looks Looks, sets list Count, sets place Count) returns InlineKind
+	list = ownList
 	place = 0
 	if x.op != ir.Opcode.opCall then return InlineKind.neither
 	let callee = ir.callCallee(f, x: x)
 	if own.holds(callee) 'own'
-		fromOwn = true
 		place = own.placeOf(callee)
 		return InlineKind.leaf
 	end 'own'
 	if callee == f.decl then return InlineKind.neither
 	if own.holdsBody(callee) 'ownBody'
-		fromOwn = true
 		place = own.bodyPlaceOf(callee)
 		return InlineKind.body
 	end 'ownBody'
 	var at as Count
 	if not named.readsAt(callee, at: at) then return InlineKind.neither
 	looks.note(callee)
-	list = at
-	if named.leavesAt(list).sharesLeaf(callee) 'leaf'
-		place = named.leavesAt(list).placeOf(callee)
+	list = table.successor(at)
+	if named.leavesAt(at).sharesLeaf(callee) 'leaf'
+		place = named.leavesAt(at).placeOf(callee)
 		return InlineKind.leaf
 	end 'leaf'
-	if named.leavesAt(list).sharesBody(callee) 'body'
-		place = named.leavesAt(list).bodyPlaceOf(callee)
+	if named.leavesAt(at).sharesBody(callee) 'body'
+		place = named.leavesAt(at).bodyPlaceOf(callee)
 		return InlineKind.body
 	end 'body'
 	return InlineKind.neither
@@ -941,11 +941,10 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 		let cold = isColdBlock(f, b: b)
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 			if f.instrAt(k).op == ir.Opcode.opCalleeStackDepth then return false
-			var fromOwn as bool
 			var list as Count
 			var place as Count
-			let kind = findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: o.plan.looks, fromOwn: fromOwn, list: list, place: place)
-			if cold and (kind != InlineKind.leaf or not isEmptyBody(inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place))) then continue 'instrs'
+			let kind = findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: o.plan.looks, list: list, place: place)
+			if cold and (kind != InlineKind.leaf or not isEmptyBody(inlineeOf(ownFns, named: named, list: list, place: place))) then continue 'instrs'
 			if kind == InlineKind.leaf 'leaf'
 				try o.plan.copies.set(k, value: true) otherwise panic("InlinePlan.copies: an index past the end")
 				any = true
@@ -963,11 +962,10 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 		let looped = l != ir.noLoop
 		let flattened = l != ir.noLoop and o.plan.flattenAt(l as Count)
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
-			var fromOwn as bool
 			var list as Count
 			var place as Count
-			if findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: o.plan.looks, fromOwn: fromOwn, list: list, place: place) == InlineKind.body 'body'
-				let callee = inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place)
+			if findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: o.plan.looks, list: list, place: place) == InlineKind.body 'body'
+				let callee = inlineeOf(ownFns, named: named, list: list, place: place)
 				if not looped and chooseStraight(o, f: f, k: k, callee: callee, copied: copied, own: own, ownFns: ownFns, named: named, depth: depth) 'straight'
 					any = true
 					continue 'instrs'
@@ -1260,11 +1258,10 @@ end 'findResultReads'
 // makesFresh is whether x, an instruction of f, is a call of a function that returnsFresh, which a copy makes an allocation.
 function makesFresh(mutates plan InlinePlan, f ir.IrFunction, x ir.Instr, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
 	if x.dst == ir.noReg then return false
-	var fromOwn as bool
 	var list as Count
 	var place as Count
-	if findInlinee(x, f: f, own: own, named: named, looks: plan.looks, fromOwn: fromOwn, list: list, place: place) == InlineKind.neither then return false
-	return returnsFresh(inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place))
+	if findInlinee(x, f: f, own: own, named: named, looks: plan.looks, list: list, place: place) == InlineKind.neither then return false
+	return returnsFresh(inlineeOf(ownFns, named: named, list: list, place: place))
 end 'makesFresh'
 
 // readAs records that the register r is read as how, and so is the box whose field's address it is.
@@ -1477,16 +1474,15 @@ end 'loopOfBlock'
 // (bringsLoopOnce), and sets cost to what copying all of it adds and loopDepth to how deep its loops nest (treeCost). What
 // the copy of f knows of its registers is plan.treeKnown's from callerBase on.
 function copiedCost(mutates plan InlinePlan, x ir.Instr, f ir.IrFunction, callerBase Count, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count, region ir.Index, sets cost Count, sets loopDepth Count) returns bool
-	var fromOwn as bool
 	var list as Count
 	var place as Count
-	let kind = findInlinee(x, f: f, own: own, named: named, looks: plan.looks, fromOwn: fromOwn, list: list, place: place)
+	let kind = findInlinee(x, f: f, own: own, named: named, looks: plan.looks, list: list, place: place)
 	if kind == InlineKind.neither or depth == 0 or ir.callCallee(f, x: x) == current 'kept'
 		cost = 0
 		loopDepth = 0
 		return false
 	end 'kept'
-	let g = inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place)
+	let g = inlineeOf(ownFns, named: named, list: list, place: place)
 	if not treeCost(plan, g: g, call: x, caller: f, callerBase: callerBase, current: current, own: own, ownFns: ownFns, named: named, depth: depth, region: region, cost: cost, loopDepth: loopDepth) then return false
 	return kind == InlineKind.leaf or bringsLoopOnce(plan, g: g, region: region, loopDepth: loopDepth)
 end 'copiedCost'
@@ -1686,11 +1682,10 @@ function forwardsToDispatch(mutates plan InlinePlan, f ir.IrFunction, call ir.In
 		for k in block.first upto block.endAt 'instrs'
 			if opAt(callee, k: k) != ir.Opcode.opCall then continue 'instrs'
 			let inner = callee.instrAt(k)
-			var fromOwn as bool
 			var list as Count
 			var place as Count
 			if not passesAnyOf(callee, call: inner, regs: plan.scratch) then continue 'instrs'
-			if findInlinee(inner, f: callee, own: own, named: named, looks: plan.looks, fromOwn: fromOwn, list: list, place: place) == InlineKind.neither then continue 'instrs'
+			if findInlinee(inner, f: callee, own: own, named: named, looks: plan.looks, list: list, place: place) == InlineKind.neither then continue 'instrs'
 			if not judged 'judge'
 				around = inCycle(plan, f: callee, b: b)
 				judged = true
@@ -1700,7 +1695,7 @@ function forwardsToDispatch(mutates plan InlinePlan, f ir.IrFunction, call ir.In
 			walked = true
 			if not table.itemAt(plan.reached, at: b) then continue 'blocks'
 			walked = false
-			if dispatchesForCall(plan, caller: callee, k: k, callee: inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place)) then return true
+			if dispatchesForCall(plan, caller: callee, k: k, callee: inlineeOf(ownFns, named: named, list: list, place: place)) then return true
 		end 'instrs'
 	end 'blocks'
 	return false

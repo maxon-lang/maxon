@@ -405,7 +405,7 @@ end 'forms'
   sets the facts on the function's entry (`FuncFacts.diverges`, `alwaysThrows`): what the body shows alone, then, until a
   round finds no more, a function whose paths end in calls of ones already found (`check.inferDiverging`), reading a call
   written with a function's name, bare or after its module's, or after the built-in type whose row it is; the check of the body marks the statement
-  (`ExprStmt.Diverges`). The fact travels to other modules in the entry, so in the module summary and the build cache.
+  (`ExprStmt.Diverges`). The fact travels to other modules in the entry, so in the module's surface digest and the build cache.
 - **Proven accesses.** A `get` or a `set` of an `Array` or a `FixedArray`, and a `remove` or a `swapRemove` of an `Array` (a call whose built-in
   row says `Requires`), whose index the range analysis proves below the collection's count, and a `first`, a `last` or a `pop`
   of an `Array` the analysis proves is not empty, and a `slice(start, endIndex: e)` of an `Array` whose run it proves inside
@@ -4320,8 +4320,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   message's entry (`sendErrTy`), which its declare stage wrote, so the error is made only in the declare stage of its module, in a
   declare-stage file, and a typealias of another module's error is `E2015`, since the typealiases come before that module's declare;
   a typealias of the module's own is fine. The name is no text of its own: the error is made from the message's declaration, so
-  the build cache's module summary and key already hold it, in the shown text that names the message and the types of its
-  parameters, and in the summaries of the modules that declare those types. A library author who passes an `HttpExchange` to a
+  the build cache's surface digest and keys of the module already hold it, in the shown text that names the message and the types of its
+  parameters, and in the surface digests of the modules that declare those types. A library author who passes an `HttpExchange` to a
   connection's message writes the parameter `consumes`, the kind with no policy or `has backlogPolicy Keep`, and a handler at each send, or a
   function that throws the error.
 - **Backpressure** is the runtime's, Pony's (`runtime/service.maxon`), and no program chooses a number. A service is
@@ -4566,7 +4566,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   A call of a requirement of such an interface, through a value of it or a bound `where T implements Route`, may sleep or do
   I/O and nothing more (`noteCall`): it adds no wait on another party and no send. The flag is part of the interface's
   declaration (`ast.TypeEntry.requiresService`), so a module that names the interface reads it from there, and of the public
-  text that the build cache's summary of a module digests (`ast.Surface`), whose header line holds it. It holds for the
+  text that the build cache's surface digest of a module digests (`ast.Surface`), whose header line holds it. It holds for the
   requirements that the interface declares, and for those that an interface extending it inherits, but an interface that
   extends it holds the requirements it declares itself to it only by saying so. A generic type's conformance is judged once,
   at its declaration, where the methods of its type parameters are not seen: a requirement's method that calls one is

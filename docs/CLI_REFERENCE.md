@@ -273,8 +273,8 @@ and `maxon cache clear` delete from it (their row in [Commands](#commands)).
 
 The compile that `check` or `lint` makes takes no cache, nor does a build for `wasm32-wasi` or a compile asked for `--emit-ir`,
 `--emit-reach` or `--explain-inline`. `MAXON_RUN_CACHE_ROOT=off` compiles without the cache, and `--verify-cache` (development only) compiles every module
-and stops with an internal error at the first whose code or summary differs from the entry the cache holds under its key, or
-whose checked state differs from the one under its checked key.
+and stops with an internal error at the first whose code, surface digest, function table or key differs from those of the
+entry the cache holds under its key, or whose checked state differs from the one under its checked key.
 
 ### Profiles
 

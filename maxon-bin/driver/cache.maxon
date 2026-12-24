@@ -277,9 +277,10 @@ type CacheSetup
 	// modules are the compile's modules by their paths, which its units' entries name them by.
 	var modules as backend.UnitModules
 	var verifies as bool
-	// speculates takes the summary that a module whose source changed made the last time its shown text and the summaries of
-	// the modules it names were what they are (UnitKeyKind.speculation) for the one it will make, so that the modules that name it find
-	// their entries before it is lowered; a compile whose module then makes another is done again without (finishCompile).
+	// speculates takes the summary and the function table that a module whose source changed made the last time its shown text and
+	// the summaries of the modules it names were what they are (UnitKeyKind.speculation) for those it will make, but for the functions
+	// whose code may differ (readPrediction), so that the modules that name it find their entries before it is lowered; a compile in
+	// which a key took something that its module does not make is done again without (finishCompile).
 	var speculates as bool
 	// now is the file system's time when the compile began, which an entry's time is held to, or none where it cannot be read.
 	var now as Option with Count
@@ -304,6 +305,14 @@ type CacheSetup
 		return storeGet(index, store: store, kind: kind, key: key, now: now, check: check)
 	end 'get'
 
+	// contentsOf is a reader of the contents of the record that get gives, its digest held as it was read, or none.
+	function contentsOf(kind SealedKind, key table.Digest) returns Option with table.ByteReader
+		return match consumes get(kind, key: key, check: ContentsCheck.onRead) 'get'
+			some(file) gives Option.some(contentsIn(file))
+			none gives Option.none
+		end 'get'
+	end 'contentsOf'
+
 	function put(kind SealedKind, key table.Digest, contents ByteArray)
 		storePut(index, store: store, kind: kind, key: key, unchecked: project.CountList.create(0), contents: contents, now: now)
 	end 'put'
@@ -318,6 +327,11 @@ type CacheSetup
 		return ContentsCheck.onRead
 	end 'entryCheck'
 end 'CacheSetup'
+
+function contentsIn(consumes file SealedFile) returns table.ByteReader
+	var held = file
+	return held.contents()
+end 'contentsIn'
 
 // usesBuildCache is whether a compile with options uses the build cache, which every site that could use it asks: one that names
 // the cache's directory and keeps nothing that a module the cache holds does not make again, since such a module runs no stage
@@ -547,7 +561,7 @@ function waitsOnName(p ast.Project, ms ast.ModuleState, surface ast.Surface, fid
 	return entry.module == ms.module and (entry.genericOrigin != ast.noFunc or ast.hidesFunction(p, ms: ms, module: ms.module, surface: surface, f: fid))
 end 'waitsOnName'
 
-// NamedFunctions are the functions a leaf digest has met, each once, in the order it met them.
+// NamedFunctions are functions that a walk has met, each once, in the order it met them.
 type NamedFunctions
 	var list as ast.FuncIDList
 	var met as table.IntMap with bool
@@ -692,7 +706,7 @@ end 'summaryOf'
 
 // unitNameOf is the name of kind of module m of p, whose digests are own and whose order inputs are order, with the summaries of
 // the modules it names, and none where its place is unkept, or where the unit's key of a module that m sees whole is not known.
-// That of a unit is the module's first key (finalNameOf). The speculation key names what the module made the last time its
+// That of a unit is the module's first key (finalNameOf). The speculation key finds what the module made the last time its
 // shown text and those summaries were what they are (readPrediction).
 function unitNameOf(c Compile, p ast.Project, m Count, kind UnitKeyKind, own ModuleDigests, digests D, order OrderInputs) uses D returns Option with CacheName where D implements NamedDigests
 	var place as table.Digest
@@ -750,8 +764,8 @@ type NameHasher
 	end 'name'
 end 'NameHasher'
 
-// UnitKeyKind is which of a module's keys a hasher begins: its unit's (unitNameOf), or the one the summary its last lower made is
-// kept under.
+// UnitKeyKind is which of a module's keys a hasher begins: its unit's (unitNameOf), or the one the name of its latest unit is
+// kept under (writeLatest).
 enum UnitKeyKind
 	unit
 	speculation
@@ -1149,8 +1163,8 @@ type CachePlan
 	var entryName as CacheName
 	var found as Option with CachedEntry
 	var reach as Reach
-	// speculated is the summary the module is taken to make, where its key finds no entry, its speculation key a summary, and the
-	// keys of a module that names it were made of that summary.
+	// summary is the summary of the entry found; or, where speculated, the one the module is taken to make, its key finding no
+	// entry, its speculation key a prediction, and the keys of a module that reaches it being made of that prediction.
 	var speculated as bool
 	var summary as table.Digest
 	// functions is the function table of the entry found, and pins what the keys of the settled modules took of the predicted one.
@@ -1206,10 +1220,12 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 				some(entry) then settleModule(c, p: p, m: m, entry: entry, plan: try plans.get(slot) otherwise panic("plans: index out of range"), base: checkedBase, digests: digests, planned: planned)
 				none then break
 			end 'hit'
+			let latest = speculationKeyOf(c, p: p, m: m, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range"))
 			if (try plans.get(slot) otherwise panic("plans: index out of range")).found.isSome() 'settled'
 				try settled.set(slot, value: true) otherwise panic("settled: index out of range")
+				writeLatest(c.cache, key: latest, unit: (try plans.get(slot) otherwise panic("plans: index out of range")).entryName)
 			end 'settled' else if c.cache.speculates 'speculate'
-				match consumes readPrediction(c.cache, key: speculationKeyOf(c, p: p, m: m, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range")), m: p.moduleAt(m), keepsSpans: p.keepsSpans, planned: planned) 'last'
+				match consumes readPrediction(c.cache, key: latest, m: p.moduleAt(m), keepsSpans: p.keepsSpans, planned: planned) 'last'
 					some(prediction) then speculate(try plans.get(slot) otherwise panic("plans: index out of range"), prediction: prediction, planned: planned, summaries: digests.summaries, base: checkedBase, slot: slot, m: m)
 					none then break
 				end 'last'
@@ -1400,6 +1416,7 @@ enum SealedKind
 	entry
 	checked
 	summary
+	latest
 	looked
 	index
 
@@ -1407,7 +1424,8 @@ enum SealedKind
 		return match self 'kind'
 			entry gives entryMagic.clone()
 			checked gives checkedMagic.clone()
-			summary gives speculationMagic.clone()
+			summary gives predictionMagic.clone()
+			latest gives latestMagic.clone()
 			looked gives lookedMagic.clone()
 			index gives indexMagic.clone()
 		end 'kind'
@@ -1417,7 +1435,8 @@ enum SealedKind
 		return match self 'kind'
 			entry gives entryFormat
 			checked gives checkedFormat
-			summary gives speculationFormat
+			summary gives predictionFormat
+			latest gives latestFormat
 			looked gives lookedFormat
 			index gives indexFormat
 		end 'kind'
@@ -1431,6 +1450,7 @@ enum SealedKind
 			entry or
 			checked or
 			summary or
+			latest or
 			looked gives 0
 			index gives 1
 		end 'kind'
@@ -2312,8 +2332,9 @@ end 'cacheRootCure'
 
 // The checked state of a module is kept in the store under its key and what the modules it reaches publish (checkedNameOf): it
 // names an entry of another module by its place, which the outline of that module decides (ast.HeldPlaces refuses any other), and
-// what it holds of what another module's check inferred or lowered follows from that module's summary. A state is read back only
-// where both are the same, and nothing in it is ever relocated or checked after.
+// what it holds of what another module's check inferred follows from that module's summary, and of the code it copied from the
+// digests of the functions its inline looked at, which its unit's key holds (finalNameOf). A state is read back only where all are
+// the same, and nothing in it is ever relocated or checked after.
 let checkedMagic = "maxon module cache checked state"
 
 let checkedFormat = 14 as Count
@@ -2564,7 +2585,7 @@ function restoreChecked(c Compile, mutates work ModuleWork) returns bool
 	var r = table.CacheReader.from(exchange(file.text, value: ""), start: file.start)
 	try work.home.loadChecked(r, basis: work.basis, key: work.checkedName.key) otherwise (fault) 'otherBasis'
 		if not c.cache.speculates then panic("driver: {fault.text()}")
-		work.mispredicted = true
+		work.unconfirmed = true
 		return false
 	end 'otherBasis'
 	let checked = check.ModuleChecked.cacheLoad(r)

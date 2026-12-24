@@ -264,6 +264,8 @@ type ModuleLooks
 	var placeOf as table.IntMap with Count
 	var headOf as project.CountList
 	var nextOf as project.CountList
+	// isWhole is whether the digests hold all that the looks took (holdsTaken).
+	var isWhole as bool
 
 	// of are those of the module m, whose inline of functions functions had looks and whose modules known holds as they ended.
 	static function of(c Compile, p ast.Project, ms ast.ModuleState, m Count, known Known, looks opt.Looks, functions Count) returns ModuleLooks
@@ -274,6 +276,7 @@ type ModuleLooks
 		pathOf = table.IntMap.new()
 		var headOf = project.CountList.filled(functions, value: 0)
 		var nextOf = project.CountList.create(0)
+		var isWhole = true
 		for (i, by) in looks.copier.enumerated() 'copies'
 			nextOf.push(try headOf.get(by) otherwise panic("driver: a copy into no function of the module"))
 			try headOf.set(by, value: table.successor(i as Count)) otherwise panic("driver: a copy into no function of the module")
@@ -293,23 +296,26 @@ type ModuleLooks
 			foreign.modules.push(pathOf.expect(d, what: "the path of a module looked at"))
 			let name = functionNameDigest(p, ms: ms, fid: fid)
 			let digest = known.functionsAt(c.compiled.slotOf(d)).find(name)
-			holdToTable(p, m: m, d: d, leaves: known.at(c.compiled.slotOf(d)).leaves, fid: fid, digest: digest)
+			if not holdsTaken(c, p: p, m: m, d: d, leaves: known.at(c.compiled.slotOf(d)).leaves, fid: fid, digest: digest) then isWhole = false
 			foreign.names.push(name)
 			foreign.digests.push(digest)
 		end 'looks'
-		return ModuleLooks{foreign: foreign, placeOf: placeOf, headOf: headOf, nextOf: nextOf}
+		return ModuleLooks{foreign: foreign, placeOf: placeOf, headOf: headOf, nextOf: nextOf, isWhole: isWhole}
 	end 'of'
 end 'ModuleLooks'
 
-// holdToTable stops the compile where module m of p looked at the function fid of module d, which digest says gives it nothing,
-// and leaves, d's, say otherwise: the key of m would not hold what it took. A module that sees every declaration of d may, as
-// its first key holds the whole of what d is made from (addNamedSummaries).
-function holdToTable(p ast.Project, m Count, d Count, leaves opt.Leaves, fid ast.FuncID, digest table.Digest)
-	if not digest.equals(plainDigest()) then return
-	if not (leaves.sharesLeaf(fid) or leaves.sharesBody(fid)) and leaves.framedArgs(fid) == table.noArgs then return
-	if ast.seesUnexported(p.moduleAt(d), from: p.moduleAt(m)) then return
-	panic("driver: module {p.moduleAt(m).display()} looked at the function {fid as Count} of {p.moduleAt(d).display()}, whose function table leaves out what it gives")
-end 'holdToTable'
+// holdsTaken is whether digest, which the function table of module d of p gives the function fid that module m looked at, says
+// that it gives m something where leaves, d's, do: the key of m would not hold what it took. A module that sees every declaration
+// of d may look at one that the table leaves out, as its first key holds the whole of what d is made from (addNamedSummaries). A
+// compile that speculates takes the tables of the entries it finds unchecked (ContentsCheck.onUse), so it is done again where one
+// says otherwise; in any other it is a fault of the compiler.
+function holdsTaken(c Compile, p ast.Project, m Count, d Count, leaves opt.Leaves, fid ast.FuncID, digest table.Digest) returns bool
+	if not digest.equals(plainDigest()) then return true
+	if not (leaves.sharesLeaf(fid) or leaves.sharesBody(fid)) and leaves.framedArgs(fid) == table.noArgs then return true
+	if ast.seesUnexported(p.moduleAt(d), from: p.moduleAt(m)) then return true
+	if not c.cache.speculates then panic("driver: module {p.moduleAt(m).display()} looked at the function {fid as Count} of {p.moduleAt(d).display()}, whose function table leaves out what it gives")
+	return false
+end 'holdsTaken'
 
 let lookedMark = "looked"
 
@@ -339,19 +345,24 @@ let lookedKept = 4 as Count
 
 typealias LookedLists = Array with LookedFunctions
 
+// requireWhole is for r, which read the contents of the record of kind under key: they held their digest, so where it did not read
+// them whole, the compiler that wrote or reads them is at fault.
+function requireWhole(r table.ByteReader, kind SealedKind, key table.Digest)
+	if r.broken or not r.atEnd() then panic("driver: the record of the {kind.magic()} under {key.hex()} holds the bytes it was written with and does not load")
+end 'requireWhole'
+
 function readLooked(setup CacheSetup, first CacheName) returns LookedLists
-	var file as SealedFile
-	match consumes setup.get(SealedKind.looked, key: first.key, check: ContentsCheck.onRead) 'read'
-		some(found) then file = found
+	var r as table.ByteReader
+	match consumes setup.contentsOf(SealedKind.looked, key: first.key) 'read'
+		some(contents) then r = contents
 		none then return LookedLists.create(0)
 	end 'read'
-	var r = file.contents()
 	var lists = LookedLists.create(0)
 	let n = r.items()
 	for _ in 0 upto n 'lists'
 		lists.push(LookedFunctions.read(r))
 	end 'lists'
-	if r.broken or not r.atEnd() then panic("driver: the build cache's looked functions under {first.key.hex()} hold the bytes they were written with and do not load")
+	requireWhole(r, kind: SealedKind.looked, key: first.key)
 	return lists
 end 'readLooked'
 
@@ -439,13 +450,38 @@ type PlannedFunctions
 	end 'fills'
 end 'PlannedFunctions'
 
-let speculationMagic = "maxon module cache prediction"
+let predictionMagic = "maxon module cache prediction"
 
-let speculationFormat = 3 as Count
+let predictionFormat = 4 as Count
+
+let latestMagic = "maxon module cache latest unit"
+
+let latestFormat = 1 as Count
+
+// writeLatest keeps under key, a speculation key, the name of the unit that the module of it was compiled to last, made or found:
+// what the module makes after its next edit is predicted from what is kept of that unit (writePrediction), so that an edit taken
+// back leaves no trace in what is predicted.
+function writeLatest(setup CacheSetup, key table.Digest, unit CacheName)
+	var w = table.ByteWriter.new()
+	w.digest(unit.key)
+	setup.put(SealedKind.latest, key: key, contents: w.bytes)
+end 'writeLatest'
+
+// readLatest is the name kept under key, or none.
+function readLatest(setup CacheSetup, key table.Digest) returns CacheName
+	var r as table.ByteReader
+	match consumes setup.contentsOf(SealedKind.latest, key: key) 'read'
+		some(contents) then r = contents
+		none then return CacheName.none()
+	end 'read'
+	let unit = r.digest()
+	requireWhole(r, kind: SealedKind.latest, key: key)
+	return CacheName.make(unit)
+end 'readLatest'
 
 // Prediction is what the order takes an unsettled module to make: the surface digest it made the last time its shown text and the
 // surface digests of the modules it names were what they are, and its functions as they were then, but for each that another
-// module may copy and whose code may differ (readPrediction), which is unknown. The module's lower may refute either.
+// module may copy and whose code may differ (readPrediction), which is unknown. The module's inline may refute either.
 type Prediction
 	var surface as table.Digest
 	var functions as FunctionTable
@@ -465,18 +501,19 @@ type OwnLook
 	end 'make'
 end 'OwnLook'
 
-// readPrediction is what the module m made, kept under key, or nothing where none is kept. An item of the record is a leaf or a
-// body of the module: one whose declaration's text differs, or that holds a copy of a function of another module whose digest
-// is not known or is not what it saw, or of an item that changed, has changed, and is unknown where another module may copy
-// it. A function that was neither is taken to be neither again, whatever its text. It copies nothing forward: the lower of a module whose prediction was
-// looked for puts its own (writePrediction).
+// readPrediction is what the module m, whose speculation key is key, made as its latest unit was made (readLatest), or nothing
+// where none is kept. An item of the record is a leaf or a body of the module: one whose declaration's text differs, or that
+// holds a copy of a function of another module whose digest is not known or is not what it saw, or of an item that changed, has
+// changed, and is unknown where another module may copy it. A function that was neither is taken to be neither again, whatever
+// its text.
 function readPrediction(setup CacheSetup, key table.Digest, m ast.Module, keepsSpans bool, planned PlannedFunctions) returns Option with Prediction
-	var file as SealedFile
-	match consumes storeGet(setup.index, store: Option.none, kind: SealedKind.summary, key: key, now: setup.now, check: ContentsCheck.onRead) 'read'
-		some(found) then file = found
+	let unit = readLatest(setup, key: key)
+	if unit.isNone() then return Option.none
+	var r as table.ByteReader
+	match consumes setup.contentsOf(SealedKind.summary, key: unit.key) 'read'
+		some(contents) then r = contents
 		none then return Option.none
 	end 'read'
-	var r = file.contents()
 	let surface = r.digest()
 	let functions = FunctionTable.of(r.text())
 	let foreign = LookedFunctions.read(r)
@@ -504,7 +541,7 @@ function readPrediction(setup CacheSetup, key table.Digest, m ast.Module, keepsS
 		end 'ownLooks'
 		changed.push(differs)
 	end 'items'
-	if r.broken or not r.atEnd() then panic("driver: the build cache's prediction under {key.hex()} holds the bytes it was written with and does not load as a prediction")
+	requireWhole(r, kind: SealedKind.summary, key: unit.key)
 	var grew = true
 	while grew 'spread'
 		grew = false
@@ -559,9 +596,9 @@ type CopiedText
 	end 'isAsWritten'
 end 'CopiedText'
 
-// writePrediction keeps under key what the module of ms made (readPrediction): its surface digest, its table, what it looked at,
-// and each leaf or body that another module may copy or that one of those holds a copy of.
-function writePrediction(setup CacheSetup, key table.Digest, surface table.Digest, functions ModuleFunctions, looks ModuleLooks, raw opt.Looks, p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, leaves opt.Leaves)
+// writePrediction keeps under unit, its unit's name, what the module of ms made (readPrediction): its surface digest, its table,
+// what it looked at, and each leaf or body that another module may copy or that one of those holds a copy of.
+function writePrediction(setup CacheSetup, unit CacheName, surface table.Digest, functions ModuleFunctions, looks ModuleLooks, raw opt.Looks, p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, leaves opt.Leaves)
 	var items = NamedFunctions.new()
 	for fid in functions.shared 'shared'
 		items.add(fid)
@@ -614,5 +651,5 @@ function writePrediction(setup CacheSetup, key table.Digest, surface table.Diges
 	end 'saw'
 	contents.count(items.list.count())
 	contents.bytes.append(laid.bytes)
-	setup.put(SealedKind.summary, key: key, contents: contents.bytes)
+	setup.put(SealedKind.summary, key: unit.key, contents: contents.bytes)
 end 'writePrediction'

@@ -314,7 +314,7 @@ test 'a build over a build cache older than an hour restores what it copies forw
 	let copied = copiesBeyondFirst(dir, kind: SealedKind.checked)
 	if copied == 0 then panic("the build over an aged cache copied no checked state forward")
 	let summaries = copiesBeyondFirst(dir, kind: SealedKind.summary)
-	if summaries != 1 then panic("the build over an aged cache added {summaries} records of top's summary again, not the one that its lower of top puts")
+	if summaries != 1 then panic("the build over an aged cache copied {summaries} predictions forward, not top's alone, which its order read")
 	changeStoredRecords(dir, kinds: SealedKinds from [SealedKind.checked], change: CacheChange.lastByte)
 	leftByEndedProcess(dir, round: 2, age: copiedAge)
 	built.program.touch("top", mark: 2)
@@ -524,8 +524,9 @@ test 'an error sited in a module whose key found an entry is a fault of the key,
 	empty.count(0)
 	empty.count(0)
 	empty.count(0)
+	empty.count(0)
 	work.found = CachedEntry.of(SealedFile.make("", text: String.from(empty.bytes), unchecked: project.CountList.create(0), digest: table.Digest.none(), start: 0), checked: true)
-	if not work.found.isSome() then panic("an entry of a unit, facts and reads of no bytes does not read as one")
+	if not work.found.isSome() then panic("an entry of a function table, a unit, facts and reads of no bytes does not read as one")
 	try holdErrorsToEntry(work, errs: erredIn(erringModule + 1), mark: 0) otherwise panic("an error sited in another module is a fault of the key of the module that reported it")
 	try holdErrorsToEntry(work, errs: erredIn(erringModule), mark: 1) otherwise panic("an error before the task's mark is the task's")
 	try holdErrorsToEntry(work, errs: erredIn(erringModule), mark: 0) otherwise (fault) 'fault'
@@ -1005,9 +1006,9 @@ test 'a build on the cache refuses a chain of lending defaults past the limit th
 	end 'builds'
 end 'a build on the cache refuses a chain of lending defaults past the limit the same way before and after a touch'
 
-// main is a leaf another module could copy, so an edit of it leaves what it shows as it was and changes its summary, which no
-// module of the compile reads, since none names main: the build after it takes main's summary from before, and a summary that no
-// module took cannot have it done again.
+// main is a leaf another module could copy, so an edit of it leaves what it shows as it was and changes its function table, which
+// no module of the compile looks at, since none names main: the build after it predicts what main makes, and a prediction that no
+// key took cannot have it done again.
 let loopedMain = "function main() returns ExitCode\n\tvar total = 0 as Count\n\tfor i in 0 upto 3 'each'\n\t\ttotal = try total + top.two() + i otherwise panic(\"the total passes a word\")\n\tend 'each'\n\tif total == 9 then return 0\n\treturn 1\nend 'main'\n"
 
 test 'a build after an edit of the body of a module that no module names runs one compile and keeps its checked state'
@@ -1022,7 +1023,7 @@ test 'a build after an edit of the body of a module that no module names runs on
 	let compiles = compilesIn(program.metrics)
 	let rekeyed = addedLines(states, after: storedKeys(options.cacheDir, kind: SealedKind.checked))
 	made.ended()
-	if compiles != 1 then panic("the build after an edit of main's body ran {compiles} compiles, not one: a summary of main that no module took had it done again")
+	if compiles != 1 then panic("the build after an edit of main's body ran {compiles} compiles, not one: a prediction of main that no key took had it done again")
 	if edited != 1 then panic("the build after an edit of main's body lowered {edited} modules, not main alone")
 	if rekeyed != 1 then panic("the build after an edit of main's body added {rekeyed} checked states under new keys, not main's one")
 end 'a build after an edit of the body of a module that no module names runs one compile and keeps its checked state'
@@ -1083,11 +1084,12 @@ test 'a build after an edit of one module and then a touch of a module that name
 end 'a build after an edit of one module and then a touch of a module that names it lowers the touched module alone'
 
 // base's edit changes an unexported constant that the leaf top inlines reads, and neither the leaf's text nor anything base shows.
-// After it and a touch of main, the order takes base's summary from before the edit, finds top's entry under a key made of it, and
-// checks and lowers top, as main changed; the compile then finds base's summary changed and is done again.
+// After it and a touch of main, the order predicts the leaf that base made before the edit, finds top's entry under a key made of
+// it, and lowers main, as it changed; the inline of base then makes another leaf and the compile is done again. What the first
+// compile made of main, which reaches base through top, stands on the refuted prediction, and is not kept.
 let constantBase = "let answer = 1\n\nexport function one() returns Count\n\treturn answer\nend 'one'\n"
 
-test 'a build done again for a summary it took wrongly keeps the checked states that a build which takes none keeps'
+test 'a build done again for a prediction it took wrongly keeps the records that a build which takes none keeps'
 	var made = TestDirectory.make("cache-redo", of: "layered")
 	let speculating = linkOnlyOptions(made, name: "speculating")
 	var plain = speculating.clone()
@@ -1097,12 +1099,32 @@ test 'a build done again for a summary it took wrongly keeps the checked states 
 	program.write("base", text: constantBase)
 	program.editedAfterCold(Array from [plain.clone(), speculating.clone()], before: "answer = 1", after: "answer = 2", touched: ast.StringList from [layeredMain])
 	let compiles = compilesIn(program.metrics)
-	let kept = storedKeys(speculating.cacheDir, kind: SealedKind.checked)
-	let expected = storedKeys(plain.cacheDir, kind: SealedKind.checked)
+	var kept = ast.StringList.create(0)
+	var expected = ast.StringList.create(0)
+	for kind in moduleKinds() 'kinds'
+		kept.push("{kind.magic()}\n{storedKeys(speculating.cacheDir, kind: kind)}")
+		expected.push("{kind.magic()}\n{storedKeys(plain.cacheDir, kind: kind)}")
+	end 'kinds'
 	made.ended()
-	if compiles != 2 then panic("the build after an edit of a constant that a copied body reads ran {compiles} compiles, not two: it took no summary wrongly")
-	table.assertEqStr(kept, expected: expected, label: "the checked states of the builds that speculate, against those of the builds that do not")
-end 'a build done again for a summary it took wrongly keeps the checked states that a build which takes none keeps'
+	if compiles != 2 then panic("the build after an edit of a constant that a copied body reads ran {compiles} compiles, not two: it predicted nothing wrongly")
+	table.assertEqStr(kept.joined(separator: "\n"), expected: expected.joined(separator: "\n"), label: "the records of the builds that speculate, against those of the builds that do not")
+end 'a build done again for a prediction it took wrongly keeps the records that a build which takes none keeps'
+
+// base.stop never comes back until the edit, which base's other private function has refused in the same build, and top gives
+// nothing after its call. The refused base makes nothing that the prediction which kept top is held to, so the build is done again
+// with none, and finds top refused too.
+test 'a build of an edited module that is refused refuses what a build that keeps nothing refuses'
+	let halts = "\tpanic(\"\{n\}\")\nend 'halt'\n\nfunction apart() returns Count\n\treturn 1\nend 'apart'\n"
+	var made = TestDirectory.make("cache-refused", of: "layered")
+	let options = cachedOptions(made, name: "cache")
+	let program = LayeredProgram.builtCold(made, options: options, base: "function halt(n Count)\n\tprint(\"\{apart()\}\\n\")\n{halts}\nexport function stop(n Count)\n\thalt(n)\nend 'stop'\n", top: "export function two() returns Count\n\tif CommandLine.args().count() > 9 then return 1\n\tbase.stop(2)\nend 'two'\n")
+	program.edit("base", before: halts, after: "end 'halt'\n\nfunction apart() returns Count\n\treturn \"one\"\nend 'apart'\n")
+	let warm = settledBuild(program.root.path, output: program.exe, options: options)
+	let clean = settledBuild(program.root.path, output: program.exe, options: uncachedOptions(made))
+	made.ended()
+	if clean.errors.count() != 2 then panic("the build that keeps nothing reports {joinErrors(clean.errors)}, not an error of base and one of top")
+	table.assertEqStr(joinErrors(warm.errors), expected: joinErrors(clean.errors), label: "the errors of the build on the cache")
+end 'a build of an edited module that is refused refuses what a build that keeps nothing refuses'
 
 // StoredRecord is a kind and key that the store of a build cache indexes, the length of its newest record, and the digest of
 // the contents a get of it reads.
@@ -1120,6 +1142,11 @@ end 'StoredRecord'
 typealias StoredRecordList = Array with StoredRecord
 
 typealias SealedKinds = Array with SealedKind
+
+// moduleKinds are the kinds of records that the build cache keeps of a module.
+function moduleKinds() returns SealedKinds
+	return SealedKinds from [SealedKind.entry, SealedKind.checked, SealedKind.summary, SealedKind.latest, SealedKind.looked]
+end 'moduleKinds'
 
 function kindAmong(kind SealedKind, kinds SealedKinds) returns bool
 	for k in kinds 'kinds'
@@ -1233,12 +1260,27 @@ function withNextFormat(at StoreLocator, kind SealedKind)
 	writeFileBytes(at.segment, bytes: bytes)
 end 'withNextFormat'
 
-// CacheChange is what a test changes in each record of a build cache: the last byte, which lies in its contents, or the format
-// its head holds.
+// CacheChange is what a test changes in each record of a build cache: the last byte, which lies in its contents, the format its
+// head holds, or, in an entry, the name of the first function of its table, where it has one.
 enum CacheChange
 	lastByte
 	nextFormat
+	functionName
 end 'CacheChange'
+
+// changeFunctionName changes the first byte of the function table of the entry whose record is at.
+function changeFunctionName(record StoreRecord)
+	let file = match consumes wholeRecord([record.at.clone()], kind: SealedKind.entry, key: record.key, check: ContentsCheck.onRead) 'record'
+		some(held) gives held
+		none gives panic("the store's entry {record.key.hex()} is broken before the test breaks it")
+	end 'record'
+	let entry = match consumes CachedEntry.of(file, checked: true) 'entry'
+		some(held) gives held
+		none gives panic("the store's entry {record.key.hex()} is not laid out as one")
+	end 'entry'
+	if entry.functions.start == entry.functions.finish then return
+	changeByte(record.at.segment, place: try record.at.offset + entry.functions.start otherwise panic("a record past memory"))
+end 'changeFunctionName'
 
 // changeStoredRecords changes, as change says, every record of a kind among kinds that the store of the build cache at dir
 // indexes, each copy of a key among them.
@@ -1248,6 +1290,7 @@ function changeStoredRecords(dir String, kinds SealedKinds, change CacheChange)
 		match change 'change'
 			lastByte then changeByte(record.at.segment, place: table.predecessor(try record.at.offset + record.at.length otherwise panic("a record past memory")))
 			nextFormat then withNextFormat(record.at, kind: record.kind)
+			functionName then changeFunctionName(record)
 		end 'change'
 	end 'records'
 end 'changeStoredRecords'
@@ -1314,14 +1357,16 @@ type ChangedCacheRun
 	end 'of'
 end 'ChangedCacheRun'
 
-test 'a build over a cache whose entries, checked states and summaries changed on disk writes the cold executable and replaces each of them'
-	let run = ChangedCacheRun.of("cache-changed", kinds: SealedKinds from [SealedKind.entry, SealedKind.checked, SealedKind.summary], change: CacheChange.lastByte)
+test 'a build over a cache whose records of the modules changed on disk writes the cold executable and replaces each of them'
+	let run = ChangedCacheRun.of("cache-changed", kinds: moduleKinds(), change: CacheChange.lastByte)
 	if not run.faults.isEmpty() then panic("{run.faults.joined(separator: "\n")}")
 	if run.after != run.warm then panic("the build after the one over the changed cache lowered {run.after} modules, where a warm build lowers {run.warm}")
-end 'a build over a cache whose entries, checked states and summaries changed on disk writes the cold executable and replaces each of them'
+end 'a build over a cache whose records of the modules changed on disk writes the cold executable and replaces each of them'
 
 test 'a record of each kind of the build cache written under another format is a miss that the next build replaces'
-	let run = ChangedCacheRun.of("cache-format", kinds: SealedKinds from [SealedKind.entry, SealedKind.checked, SealedKind.summary, SealedKind.index], change: CacheChange.nextFormat)
+	var kinds = moduleKinds()
+	kinds.push(SealedKind.index)
+	let run = ChangedCacheRun.of("cache-format", kinds: kinds, change: CacheChange.nextFormat)
 	if not run.faults.isEmpty() then panic("{run.faults.joined(separator: "\n")}")
 	if run.changed < 3 then panic("the build over a cache of other formats lowered {run.changed} modules, fewer than the program's three: it took a record of another format")
 end 'a record of each kind of the build cache written under another format is a miss that the next build replaces'
@@ -1348,6 +1393,22 @@ test 'a build over broken entries is done again once, and the build after it tak
 	if afterCompiles != warmCompiles then panic("the build after the one over the broken entries ran {afterCompiles} compiles, where a warm build runs {warmCompiles}: it took a broken entry before the one put anew under its key and was done again")
 end 'a build over broken entries is done again once, and the build after it takes the entries that compile put anew'
 
+// A touch of main has every other module restored beside the entry that the order took of it unchecked: its emit finds a broken one,
+// and a module that looks at a function finds that a changed table leaves it out.
+test 'a build over broken entries of modules that it restores is done again, whatever of them is broken'
+	for change in [CacheChange.lastByte, CacheChange.functionName] 'changes'
+		var built = ColdLayered.make("cache-restored-{change.name}")
+		changeStoredRecords(built.options.cacheDir, kinds: SealedKinds from [SealedKind.entry], change: change)
+		built.program.touch(layeredMain, mark: 1)
+		_ = built.lowered("build over entries with another {change.name}")
+		let compiles = compilesIn(built.program.metrics)
+		let wrote = built.wroteCold()
+		built.ended()
+		if compiles < 2 then panic("the build over entries with another {change.name} ran {compiles} compile: it was not done again")
+		if not wrote then panic("the build over entries with another {change.name} wrote another executable than the cold build")
+	end 'changes'
+end 'a build over broken entries of modules that it restores is done again, whatever of them is broken'
+
 // otherTarget is a target the compiler has that is not the host's.
 function otherTarget() returns ast.Target
 	for target in ast.knownTargets() 'targets'
@@ -1373,6 +1434,26 @@ test 'two builds that differ only in their target keep an entry each of every mo
 	if ofBoth.count(SealedKind.entry) != 2 * ofHost.count(SealedKind.entry) then panic("the builds for two targets kept {ofBoth.count(SealedKind.entry)} entries, where the build for the host kept {ofHost.count(SealedKind.entry)}: they share an entry")
 	if lowered < 3 then panic("the build for {other.target.name()} lowered {lowered} modules, fewer than the program's three: it took the host's")
 end 'two builds that differ only in their target keep an entry each of every module and the runtime, and one names index'
+
+// Every key of a compile holds the compiler that made it (CompileKeyInputs), so that no record of another is found even where the two
+// share a directory, which the caches of two compilers do not (takeIdentity).
+test 'a build by another compiler over the build cache of the first takes no record of it'
+	var made = TestDirectory.make("cache-compilers", of: "layered")
+	let first = linkOnlyOptions(made, name: "cache")
+	var second = first.clone()
+	second.compiler = table.digestOfBytes("another compiler".toByteArray())
+	var program = LayeredProgram.make(made)
+	let cold = program.lowered(first, what: "cold build")
+	let ofFirst = StoredRecords.of(first.cacheDir, kinds: moduleKinds())
+	let lowered = program.lowered(second, what: "build by another compiler")
+	let ofBoth = StoredRecords.of(first.cacheDir, kinds: moduleKinds())
+	made.ended()
+	if lowered != cold then panic("the build by another compiler lowered {lowered} modules, where the cold build lowered {cold}: it took records of the first")
+	for kind in moduleKinds() 'kinds'
+		if ofFirst.count(kind) == 0 then panic("the cold build kept no record of {kind.magic()}")
+		if ofBoth.count(kind) != 2 * ofFirst.count(kind) then panic("the builds by two compilers kept {ofBoth.count(kind)} records of {kind.magic()}, where the first kept {ofFirst.count(kind)}: they share one")
+	end 'kinds'
+end 'a build by another compiler over the build cache of the first takes no record of it'
 
 // storedKeys are the keys of the records of kind that the store of the build cache at dir indexes, sorted and each once, a line
 // each: a copy forward holds a key twice.
@@ -1797,13 +1878,13 @@ test 'an edit of which parameter a function returns a place of is read by the mo
 	let lowered = program.lowered(options, what: "build after an edit that returns the same parameter")
 	if lowered != 1 then panic("an edit that returns the same parameter lowers {lowered} modules")
 	program.refusedByEdit(options, before: "\treturn a\n", after: "\treturn b\n", code: diag.errBorrowEscapes)
-	// The refused build lowered base, so the next edit of it is taken to make that build's summary and is done again, and the
-	// one after it to make the summary that compile made, though the store held it before the refused build.
-	program.edit("base", before: "\treturn a\n", after: "\tnote()\n\treturn a\n")
-	_ = program.lowered(options, what: "build after an edit that follows the refused build")
-	program.edit("base", before: "\treturn a\n", after: "\tnote()\n\treturn a\n")
-	let settled = program.lowered(options, what: "build after one more such edit")
-	if settled != 1 then panic("the second edit after a refused build lowers {settled} modules")
+	// The refused build made another summary of base, and the build after the edit was undone found the entry before it, so the
+	// edits after it are predicted from that entry and not from the refused build.
+	for edit in 1 to 2 'edits'
+		program.edit("base", before: "\treturn a\n", after: "\tnote()\n\treturn a\n")
+		let settled = program.lowered(options, what: "build after edit {edit} after the refused build")
+		if settled != 1 then panic("edit {edit} after a refused build lowers {settled} modules")
+	end 'edits'
 	made.ended()
 end 'an edit of which parameter a function returns a place of is read by the module that calls it'
 
@@ -1843,7 +1924,7 @@ test 'an edit of a leaf an extension adds remakes the module that inlines it'
 	expectEdits("cache-extension-leaf", base: base, top: top, main: main, edits: [BaseEdit.make("another comparison in an extension method", before: "n < 7", after: "n > 6", remakesTop: true)])
 end 'an edit of a leaf an extension adds remakes the module that inlines it'
 
-test 'moving only a copied terminator changes the leaf digest when the build keeps spans'
+test 'moving only a copied terminator changes the digest of the copied code when the build keeps spans'
 	var p = ir.irProject()
 	p.moduleToChange(ast.modIndex(p.rootModule)).anchors = freeze(ast.AnchorTable.of(ast.ParsedModule.new(p.rootModule, files: ast.FileSpanList.create(0))))
 	p.keepsSpans = true
@@ -1863,8 +1944,8 @@ test 'moving only a copied terminator changes the leaf digest when the build kee
 	b.f.blockAt(0).term.span = moved
 	addCopied(after, p: p, ms: ms, f: b.f)
 	ast.giveBack(p, ms: ms)
-	if before.digest().equals(after.digest()) then panic("moving a copied return left the leaf digest unchanged")
-end 'moving only a copied terminator changes the leaf digest when the build keeps spans'
+	if before.digest().equals(after.digest()) then panic("moving a copied return left the digest of the copied code unchanged")
+end 'moving only a copied terminator changes the digest of the copied code when the build keeps spans'
 
 test 'an unexported member that the conformance or the extension of another module meets is read by that module'
 	let base = "export type Box\n\texport var held as Count\n\n\texport static function of(n Count) returns Box\n\t\treturn Box\{held: n\}\n\tend 'of'\n\n\tstatic function fresh() returns Count\n\t\treturn 4\n\tend 'fresh'\n\n\texport function worth() returns Count\n\t\treturn held\n\tend 'worth'\nend 'Box'\n"

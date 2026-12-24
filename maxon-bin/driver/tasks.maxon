@@ -200,12 +200,13 @@ type ModuleWork
 	var firstName as CacheName
 	var looked as LookedFunctions
 	var pins as Pins
-	// speculated is whether the order took the module's summary to be the one it made the last time (CacheSetup.speculates),
-	// and mispredicted whether its lower then made another, or whether a module below it was so taken and its checked state was
-	// made on another basis (restoreChecked). entryFailed is whether the contents of the entry the order found failed their
-	// digest at their first use (ContentsCheck.onUse).
+	// speculated is whether keys of the compile took what the order predicted of the module (CacheSetup.speculates). unconfirmed is
+	// whether something that a key took of the module is not what the module made, or is not held to it yet: true of a
+	// predicted module until its inline made what was taken (keyModule), so that a compile that ends before it does, as one that
+	// is refused, is no answer; and of a module whose checked state was made on another basis (restoreChecked). entryFailed is
+	// whether the contents of the entry the order found failed their digest at their first use (ContentsCheck.onUse).
 	var speculated as bool
-	var mispredicted as bool
+	var unconfirmed as bool
 	var entryFailed as bool
 	// checkedParts are what the module's stages after its constants made, as its lower left them, which its keep keeps under
 	// checkedName; checkedFound is the state the order found there for a module it restores, and restored what that state gives
@@ -258,7 +259,7 @@ type ModuleWork
 
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
-		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), pins: Pins.none(), speculated: false, mispredicted: false, entryFailed: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.none, inactive: freeze(check.TopRefList.create(0)), settling: Option.none, remade: false, cutsShort: false}
+		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), pins: Pins.none(), speculated: false, unconfirmed: false, entryFailed: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.none, inactive: freeze(check.TopRefList.create(0)), settling: Option.none, remade: false, cutsShort: false}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -278,6 +279,7 @@ type ModuleWork
 		end 'found'
 		pins = exchange(held.pins, value: Pins.none())
 		speculated = held.speculated
+		unconfirmed = held.speculated
 		if speculated then digests.summary = held.summary.clone()
 		checkedName = held.checkedName
 		checkedFound = exchange(held.checked, value: FoundChecked.none)
@@ -296,10 +298,10 @@ type ModuleWork
 	end 'endCheck'
 
 	// doneAgain is whether the module has the compile be done again, taking no summary before it is made: the units the compile
-	// linked of the modules that name a module whose summary it mispredicted may not be those their keys name, and the unit or
-	// the facts of a module whose entry failed its digest are not those it was written with.
+	// linked of the modules that reach an unconfirmed one may not be those their keys name, and the unit or the facts of a module
+	// whose entry failed its digest are not those it was written with.
 	function doneAgain() returns bool
-		return mispredicted or entryFailed
+		return unconfirmed or entryFailed
 	end 'doneAgain'
 
 	function holdFacts(mutates self, consumes facts LintFacts)
@@ -564,9 +566,12 @@ function effectsOf(products Known) returns opt.ModuleEffectsList
 end 'effectsOf'
 
 // supersedes is whether product a of a module is what a task that knows the product than of it should know instead: it has more of the
-// module's segments, or as many and a has read the names of the library module (its scan, which makes no segment).
+// module's segments, or as many and a has read the names of the library module (its scan, which makes no segment), or has the
+// compile be done again where than has not (an emit that finds that the module's entry failed, which makes none either).
 function supersedes(a frozen with Product, than frozen with Product) returns bool
-	return a.segments() > than.segments() or (a.segments() == than.segments() and a.namesRead and not than.namesRead)
+	if a.segments() != than.segments() then return a.segments() > than.segments()
+	if a.namesRead != than.namesRead then return a.namesRead
+	return a.doneAgain and not than.doneAgain
 end 'supersedes'
 
 // earliestFailure is the earliest phase a task failed in, of failedPhase, where it failed, and phase.
@@ -1590,25 +1595,42 @@ function keyModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.Mod
 		some(first) then work.firstName = first
 		none then work.firstName = CacheName.none()
 	end 'first'
-	if not work.firstName.isNone() then name = finalNameOf(work.firstName, looked: looked.foreign)
+	if not looked.isWhole then work.unconfirmed = true
+	if looked.isWhole and not work.firstName.isNone() then name = finalNameOf(work.firstName, looked: looked.foreign)
 	if work.found.isSome() 'found'
 		if not summary.equals(work.digests.summary) or functions.made.rows != work.functions.rows or not name.key.equals(work.entryName.key) 'differs'
 			if not c.cache.speculates then panic("driver: module {m} ({work.home.display()}) makes another summary, function table or key than the build cache's entry under its key was made with, so its key leaves out something they read")
-			work.mispredicted = true
+			work.unconfirmed = true
 		end 'differs'
 	end 'found' else 'made'
-		if work.speculated and (not summary.equals(work.digests.summary) or not work.pins.holds(functions.made)) then work.mispredicted = true
+		if work.speculated and looked.isWhole and summary.equals(work.digests.summary) and work.pins.holds(functions.made) then work.unconfirmed = false
+		if standsOnUnconfirmed(c, p: p, m: m, known: known) then name = CacheName.none()
 		work.entryName = name.clone()
-		match consumes unitNameOf(c, p: p, m: m, kind: UnitKeyKind.speculation, own: work.digests, digests: known, order: work.order) 'name'
-			some(key) then writePrediction(c.cache, key: key.key, surface: summary, functions: functions, looks: looked, raw: looks, p: p, ms: ms, fns: fns, leaves: work.leaves)
-			none then break
-		end 'name'
+		if not name.isNone() 'kept'
+			writePrediction(c.cache, unit: name, surface: summary, functions: functions, looks: looked, raw: looks, p: p, ms: ms, fns: fns, leaves: work.leaves)
+			writeLatest(c.cache, key: speculationKeyOf(c, p: p, m: m, own: work.digests, digests: known, order: work.order), unit: name)
+		end 'kept'
 	end 'made'
 	work.looked = looked.foreign.clone()
 	work.functions = freeze(functions.made.clone())
 	work.digests.summary = summary
 	work.digests.unit = name.key.clone()
 end 'keyModule'
+
+// standsOnUnconfirmed is whether a module that module m of p reaches is unconfirmed as its inline left it, or its entry failed
+// (ModuleWork.doneAgain): a settled module between the two may then give m a digest that a refuted prediction found, beside code
+// and facts of the unconfirmed one as they are, so that no key of m says what m is made from. Nothing is kept of such a module,
+// which the compile done again makes. m's inline waited for the inline of every module that it reaches but one that
+// typealiases alone name, of which it reads neither.
+function standsOnUnconfirmed(c Compile, p ast.Project, m Count, known Known) returns bool
+	if not doneAgain(known) then return false
+	for d in ast.reachOf(p, m: m, fence: c.compiled) 'reached'
+		if d == m then continue 'reached'
+		let slot = c.compiled.slotOf(d)
+		if known.at(slot).segments() >= segmentsUpTo(Stage.inline) and known.at(slot).doneAgain then return true
+	end 'reached'
+	return false
+end 'standsOnUnconfirmed'
 
 // keepsChecked is whether the inline of the module of work takes the parts of its checked state, which its keep writes beside
 // its entry: in a compile that makes code, wherever the module's stages after its constants run. A module compiled anew, as
