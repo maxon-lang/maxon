@@ -1,0 +1,131 @@
+// While a green thread's status says that it runs, the context of a thread names it (Go's mp.curg around casgstatus: execute, park_m,
+// goschedImpl, goyield_m, gdestroy): a look from another thread that finds neither would have a dump say that it runs on a thread
+// that did not stop, with its stack saved and nobody running it. A thread with no processor looks at every green thread
+// again and again while others start, park, yield, give way to one they ready, lose their processor in a call and finish.
+//
+// A look finds the green thread running, then no thread that names it, then the green thread running still. The counts of the scheduling
+// points that the processors have passed are the same before and after, so it is one run of it that both saw: another starts
+// with a step of its processor's (execute).
+// with: runtime/threads
+//> every green thread that ran was named by a thread
+// model-harness: processors 1 2 3 4, steps 384937
+
+let testRounds = 12 as Count
+
+let testCallMicros = 30 as Count
+
+// The words the parties share: the semaphores that a pair hands a unit back and forth by, whether the looks are to end, and the
+// semaphore that the looker ends by.
+let testPingOffset = 0 as Count
+
+let testPongOffset = 8 as Count
+
+let testEndsOffset = 16 as Count
+
+let testEndedOffset = 24 as Count
+
+let testRecordBytes = 32 as Count
+
+function main() returns ExitCode
+	let shared = alloc(testRecordBytes)
+	for word in 0 upto testRecordBytes / wordBytes 'clear'
+		__Raw.storeWord(shared, offset: word * wordBytes, value: 0)
+	end 'clear'
+	_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testLooker"), argument: shared)
+	let ping = testStart(__Raw.codeAddress("testPing"), shared: shared)
+	let pong = testStart(__Raw.codeAddress("testPong"), shared: shared)
+	let caller = testStart(__Raw.codeAddress("testCaller"), shared: shared)
+	for _ in 0 upto testRounds 'rounds'
+		let brief = testStart(__Raw.codeAddress("testBrief"), shared: shared)
+		greenYield()
+		_ = greenAwait(brief)
+	end 'rounds'
+	_ = greenAwait(ping)
+	_ = greenAwait(pong)
+	_ = greenAwait(caller)
+	__Raw.storeRelease(shared, offset: testEndsOffset, value: set)
+	testAcquire(__Raw.wrappingAdd(shared, right: testEndedOffset))
+	free(shared)
+	print("every green thread that ran was named by a thread\n")
+	return 0
+end 'main'
+
+function testStart(code Count, shared Count) returns Count
+	let g = greenSpawn(code)
+	greenSetArgument(g, index: 0, value: shared)
+	greenReady(g)
+	return g
+end 'testStart'
+
+function testAcquire(address Count)
+	greenSemAcquire(address, lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject)
+end 'testAcquire'
+
+function testPing(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	for _ in 0 upto testRounds 'rounds'
+		greenSemRelease(__Raw.wrappingAdd(shared, right: testPingOffset), handoff: true)
+		testAcquire(__Raw.wrappingAdd(shared, right: testPongOffset))
+	end 'rounds'
+	return 0
+end 'testPing'
+
+function testPong(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	for _ in 0 upto testRounds 'rounds'
+		testAcquire(__Raw.wrappingAdd(shared, right: testPingOffset))
+		greenSemRelease(__Raw.wrappingAdd(shared, right: testPongOffset), handoff: true)
+	end 'rounds'
+	return 0
+end 'testPong'
+
+function testCaller(g Count) returns Count
+	for _ in 0 upto testRounds 'rounds'
+		enterBlocking()
+		sleepMicros(__Raw.threadContext(), micros: testCallMicros)
+		exitBlocking()
+	end 'rounds'
+	return 0
+end 'testCaller'
+
+function testBrief(g Count) returns Count
+	return 0
+end 'testBrief'
+
+function testLooker(context Count) returns Count
+	setThreadIdentity(context)
+	let shared = testThreadArgument(context)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	while __Raw.loadAcquire(shared, offset: testEndsOffset) == unset 'looks'
+		var g = __Raw.loadAcquire(scheduler, offset: schedAllGreensOffset)
+		while g != noGreen 'greens'
+			if testRunsUnnamed(scheduler, g: g) then panic("a green thread runs by its status, and no thread names it")
+			g = __Raw.loadWord(g, offset: greenAllNextOffset)
+		end 'greens'
+		__Raw.spinPause()
+	end 'looks'
+	greenSemRelease(__Raw.wrappingAdd(shared, right: testEndedOffset), handoff: false)
+	endTestThread(context)
+	return 0
+end 'testLooker'
+
+function testRunsUnnamed(scheduler Count, g Count) returns bool
+	let before = testPassed(scheduler)
+	if not testRuns(g) or threadRunning(scheduler, g: g) != noThread or not testRuns(g) then return false
+	return testPassed(scheduler) == before
+end 'testRunsUnnamed'
+
+function testRuns(g Count) returns bool
+	return __Raw.loadAcquire(g, offset: greenStatusOffset) == greenRunning
+end 'testRuns'
+
+// testPassed is how many scheduling points the processors have passed, each count of which only rises.
+function testPassed(scheduler Count) returns Count
+	var passed = 0 as Count
+	for i in 0 upto madeProcs(scheduler) 'procs'
+		passed = __Raw.wrappingAdd(passed, right: __Raw.loadAcquire(procAt(scheduler, index: i), offset: procProgressOffset))
+	end 'procs'
+	return passed
+end 'testPassed'
+
+// unsupported-targets: wasm32-wasi

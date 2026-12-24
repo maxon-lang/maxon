@@ -8713,7 +8713,7 @@ writes `fatal error: signal 0x<number> during the fatal path at …` and exits w
 `PROT_NONE` guard page below it, a signal stack that cannot be mapped ending the program with a line; a
 `SIGSEGV` or `SIGBUS` within 64 KB of the faulting `rsp` is a stack overflow (maxon's `StackFaultReachBytes`) when that `rsp` is
 within 64 KB of the guard of a stack the thread knows, its own (`contextStackGuardOffset`, which the entry and a worker's start
-write) or the running green thread's (its pooled stack's low end), any other an access violation (arm64 on Linux and macOS alike), and a `SIGFPE` an integer divide fault, an integer overflow when its `si_code` says so. The handler
+write) or the running green thread's (the low end its switch record names, since the stack may be unmapped under a thread that has just parked it), any other an access violation (arm64 on Linux and macOS alike), and a `SIGFPE` an integer divide fault, an integer overflow when its `si_code` says so. The handler
 calls only kernel32 and allocates nothing up to the end of its line, so the line is written when the heap or the stack is what
 failed. An exception that is not the program's, outside its code, goes on to the system's handlers. A `panic(message)` of the program, or of the runtime's source, writes maxon's line, `panic at <file>:<line>:
 <message>`, with the last component of the file's path (`runtime::panicAt`, the location a constant of the call; an interpolated
@@ -8808,9 +8808,9 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   in the switch or beside it, so that green thread is listed from its switch record, as a parked one is (`dumpThreads`). Where
   another thread names it too, that one runs it, and the line says so. Where the
   thread stands on neither stack, in another signal's handler (the fault handler's, since the runtime's others hold SIGQUIT off),
-  the record may be an old one and the line says `in a signal's handler, its stack unavailable`. The scheduler does not write a green
-  thread's status and the thread's word of it at once, so one that is running by its status while no thread names it has no list
-  either: `changing threads, its stack unavailable`.
+  the record may be an old one and the line says `in a signal's handler, its stack unavailable`. A thread names a green thread for as long as its
+  status says that it runs (`execute`, `leaveGreen`), but the listing reads the status before it looks for the thread, so one whose run
+  ends between the two has no list either: `changing threads, its stack unavailable`.
 - **What is written.** A return address less one (`placeOfCall`), but for two that no call made, which are written as they are:
   where a return address lies inside `rt.asyncPreempt`, the next one is where the monitor stopped the thread, and the first
   instruction of `rt.greenStart` is where a stack that has not run returns to. A return address that the runtime changed ("A stop at a return")

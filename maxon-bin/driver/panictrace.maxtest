@@ -307,20 +307,23 @@ test 'a fault inside the dump writes its line and ends the program, whoever hold
 	end 'programs'
 end 'a fault inside the dump writes its line and ends the program, whoever holds the exit claim'
 
-// brokenChain is a test of the runtime that panics on a stack whose top it has moved far up (raised) and whose own frame record
-// leads to an address below that top, which no system maps, so that the walk of the chain faults.
-function brokenChain(raised String) returns String
+// listsUnmapped is a test of the runtime that panics once it has done raised, with its own frame record leading to an address that no
+// system maps.
+function listsUnmapped(raised String) returns String
 	return "let unmapped = {unmappedAddress} as Count\n\nlet farTop = 0x2000000000000 as Count\n\nfunction main() returns ExitCode\n{raised}\t__Raw.storeWord(__Raw.framePointer(), offset: 0, value: unmapped)\n\tpanic(\"listed\")\nend 'main'\n"
-end 'brokenChain'
+end 'listsUnmapped'
 
+// threadRaised moves the top of the thread's own stack above the address, so that the walk of the chain faults.
 let threadRaised = "\t__Raw.storeWord(__Raw.threadContext(), offset: contextStackRootOffset, value: farTop)\n"
 
-let greenRaised = "\tsleepMs(0)\n\tlet g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)\n\t__Raw.storeWord(__Raw.loadWord(g, offset: greenStackOffset), offset: pooledStackHighOffset, value: farTop)\n"
+// greenRaised has the list of green threads lead to the address, which a fatal error on a green thread reads after its own calls. The
+// chain of a green thread's stack ends at it: both bounds of that stack come from one word (switchedStackTop), so its top is never far off.
+let greenRaised = "\tsleepMs(0)\n\t__Raw.storeWord(schedulerOfThread(), offset: schedAllGreensOffset, value: unmapped)\n"
 
 test 'a fault while the calls are listed ends the program with one list'
 	for (i, raised) in [threadRaised, greenRaised].enumerated() 'programs'
-		let what = "broken-chain-{i}"
-		requireFaultWhileListing(what, source: brokenChain(raised), listing: ["panic at {what}.maxon:", ": listed\n"])
+		let what = "lists-unmapped-{i}"
+		requireFaultWhileListing(what, source: listsUnmapped(raised), listing: ["panic at {what}.maxon:", ": listed\n"])
 	end 'programs'
 end 'a fault while the calls are listed ends the program with one list'
 

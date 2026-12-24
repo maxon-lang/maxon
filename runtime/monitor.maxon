@@ -315,28 +315,29 @@ function askAgain(scheduler Count, proc Count, tick Count, now Count, mutates na
 	return sliceOver
 end 'askAgain'
 
-// askSlice asks the slice of schedtick tick that a processor runs to stop, and says whether it did: the green thread that runs there
-// (preemptOne), or, while the thread that holds the processor runs none, as it looks for the next, the slice itself, by a post that the
-// next green thread to inherit it takes (postedAskTaken). Go's preemptone gives such an ask up (mp.curg is nil) and its sysmon asks
-// again at its next round. Here a green thread that readies itself through its timer may spend most of its slice's time in the
-// scheduler, and nothing keeps the monitor's rounds, a slice apart, from finding it there each time: an ask given up so is one that a
-// green thread queued behind it could wait for without end.
+// askSlice asks the slice of schedtick tick that a processor runs to stop, and says whether it did, where Go's preemptone asks mp.curg
+// alone: green threads inherit a slice, so the ask is the slice's. It is posted to the processor, where each green thread that inherits
+// the slice finds it (sliceAsked) until one honours it (stopAsked), and then delivered to the green thread that runs there (preemptOne).
+// The post comes first: the green thread found may park meanwhile and another thread start it unasked, which leaves the post alone to tell
+// the slice's heir. Where the thread that holds the processor runs none, as it looks for the next, the post is the whole of the ask, which
+// Go gives up until its sysmon's next round. Here a green thread that readies itself through its timer may spend most of its slice's
+// time in the scheduler, and nothing keeps the monitor's rounds, a slice apart, from finding it there each time: an ask given up so is
+// one that a green thread queued behind it could wait for without end.
 function askSlice(scheduler Count, proc Count, tick Count, again bool) returns bool
+	let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
+	if status != procRunning and status != procSyscall then return false
+	__Raw.storeRelease(proc, offset: procPostedAskOffset, value: tick)
 	if preemptOne(scheduler, proc: proc, again: again) then return true
 	if __Raw.loadAcquire(proc, offset: procStatusOffset) != procRunning then return false
-	__Raw.storeRelease(proc, offset: procPostedAskOffset, value: tick)
 	countAsk(scheduler, again: again)
 	return true
 end 'askSlice'
 
-// postedAskTaken takes the ask that the monitor posted to the slice a processor runs (askSlice), for the green thread that inherits
-// the slice, and says whether there was one. A post to a slice that has ended names another schedtick, so it stops nothing. The
-// monitor may post again between the load and the store: that is an ask of the same slice, which the green thread has then taken too.
-function postedAskTaken(proc Count) returns bool
-	if __Raw.loadAcquire(proc, offset: procPostedAskOffset) != __Raw.loadWord(proc, offset: procSchedTickOffset) then return false
-	__Raw.storeRelease(proc, offset: procPostedAskOffset, value: noSchedTick)
-	return true
-end 'postedAskTaken'
+// sliceAsked is whether the monitor has asked the slice that a processor runs to stop (askSlice), and nobody has honoured it. A post to a
+// slice that has ended names another schedtick.
+function sliceAsked(proc Count) returns bool
+	return __Raw.loadAcquire(proc, offset: procPostedAskOffset) == __Raw.loadWord(proc, offset: procSchedTickOffset)
+end 'sliceAsked'
 
 // countAsk counts an ask of the monitor's, and in the scheduler's record one a slice: an ask again is not counted there.
 function countAsk(scheduler Count, again bool)

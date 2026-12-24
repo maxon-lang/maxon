@@ -75,9 +75,12 @@ end 'isFrozen'
 // stopsAtFreeze is whether a thread stops for good at a schedule point (freezeStop): the world is frozen, and not by the thread's
 // own listing of the fatal door, whose exit hooks may still make a blocking call.
 function stopsAtFreeze(scheduler Count, context Count) returns bool
-	let word = __Raw.loadAcquire(scheduler, offset: schedDumpOffset)
-	return word != unset and not frozeWorld(word, context: context)
+	return frozenByAnother(__Raw.loadAcquire(scheduler, offset: schedDumpOffset), context: context)
 end 'stopsAtFreeze'
+
+function frozenByAnother(word Count, context Count) returns bool
+	return word != unset and not frozeWorld(word, context: context)
+end 'frozenByAnother'
 
 // frozeWorld is whether a word of schedDumpOffset names the thread of a context, which then ends the process: every other waits for it.
 function frozeWorld(word Count, context Count) returns bool
@@ -423,8 +426,11 @@ end 'threadRunning'
 // dumpGreenStack writes the line of a green thread that is not the failing one: one that runs on another thread as running, as Go's
 // tracebackothers does, with why the freeze did not stop it, and one that does not run from its switch record. One that a ready made
 // greenNotified runs or waits on a queue (markReady), which only the threads tell. One that is switched is off its stack, whatever its
-// status and the listing's own thread say (dumpThreads), unless another thread has it. The status and the thread's word are not written at once (execute), so a green
-// thread may run by its status while no thread has it.
+// status and the listing's own thread say (dumpThreads), unless another thread has it. A run that ends between the look at the status and
+// the look for its thread leaves a green thread that no thread has.
+//
+// A thread that the freeze missed may run the green thread on, and finish it, at any point of this. Its stack stays mapped even so, since
+// the status is read after the freeze is claimed, and it was no finished one's (dumpThreads, unmapStack).
 function dumpGreenStack(line Count, scheduler Count, g Count, switched bool, now Count)
 	let at = dumpGreenHead(line, g: g, now: now)
 	let stack = __Raw.loadAcquire(g, offset: greenStackOffset)
