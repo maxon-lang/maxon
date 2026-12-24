@@ -878,6 +878,8 @@ release's version as its heading when the release is cut.
 - A build from the build cache that refused an edited module could leave out the errors of another module that names it, and
   give them only once the first was put right.
 - A build whose cache held a damaged record of a module could be refused with a false `E3104`. It now makes the module again.
+- 46 powers of two, and their negatives, printed one digit more than they need: `{1.0 / 16777216.0}` was
+  `0.000000059604644775390625` and is `0.00000005960464477539063`. What was printed always read back as the same value.
 
 ## 0.7.0 — 2026-12-23
 

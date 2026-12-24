@@ -1,0 +1,347 @@
+// The generator of what the shortest digits of a double (runtime/floatdigits.maxon) are computed with: the powers of ten
+// that scale a double, each rounded up to 128 bits and computed with whole numbers alone, and the constants of the
+// logarithms that find them. Every run holds each logarithm to the whole numbers over every exponent of a double and
+// refuses one that misses.
+
+// The exponents of the unit of a double's significand read as a whole number.
+let leastExponent = -1074
+
+let greatestExponent = 971
+
+// The powers of ten that the logarithms are held against: one past each end of those that the widths of the rounding
+// intervals of the doubles lie between, 2^-1074 being above 10^-324 and 2^971 below 10^293.
+let firstComputed = -325
+
+let lastComputed = 325
+
+let partBits = 32 as Count
+
+// wholeParts is the length of every whole number here: 10^325 needs 1080 bits, and a division doubles a number only while
+// it is below twice its divisor.
+let wholeParts = 34 as Count
+
+let wordBits = 64 as Count
+
+let topBit = 0x8000000000000000 as Count
+
+// threeHalves is the high word of 1.5, as a row holds its number.
+let threeHalves = 0xC000000000000000 as Count
+
+// entryDigits is the characters of an entry of the table, of digitBits bits each: the 128 bits of a power and four zero
+// bits above them.
+let entryDigits = 22 as Count
+
+let digitBits = 6 as Count
+
+typealias Part = int(0 to 4294967295)
+
+typealias Owed = int(0 to 1)
+
+// Whole is a whole number, its least significant part first.
+typealias Whole = Array with Part
+
+typealias SmallFactor = int(2 to 10)
+
+typealias PowerOfTen = int(-400 to 400)
+
+typealias Bits = bits(64)
+
+// Row is 10^p as m * 2^binary with m from 1 up to 2: high and low are the first 128 bits of m, and whole whether they are
+// all of it.
+type Row
+	var binary as FullRangeInt
+	var high as Count
+	var low as Count
+	var whole as bool
+
+	static function make(binary FullRangeInt, high Count, low Count, whole bool) returns Row
+		return Row{binary: binary, high: high, low: low, whole: whole}
+	end 'make'
+end 'Row'
+
+typealias Rows = Array with Row
+
+// Estimate is (n * slope + start) shr shift, floatLogarithm's, by the name its constants are generated with.
+type Estimate
+	var name as String
+	var slope as FullRangeInt
+	var start as FullRangeInt
+	var shift as Count
+
+	static function make(consumes name String, slope FullRangeInt, start FullRangeInt, shift Count) returns Estimate
+		return Estimate{name: name, slope: slope, start: start, shift: shift}
+	end 'make'
+
+	function at(n FullRangeInt) returns FullRangeInt
+		let sum = try n * slope + start otherwise panic("floatpowers: an estimate past the word")
+		return sum shr shift
+	end 'at'
+end 'Estimate'
+
+// Estimates are the three logarithms: floor(log10(2^e)), floor(log10(3/4 * 2^e)) and floor(log2(10^p)).
+type Estimates
+	var width as Estimate
+	var uneven as Estimate
+	var binary as Estimate
+
+	static function make(consumes width Estimate, consumes uneven Estimate, consumes binary Estimate) returns Estimates
+		return Estimates{width: width, uneven: uneven, binary: binary}
+	end 'make'
+end 'Estimates'
+
+// The slopes are log10(2) and log2(10) in units of 2^-20 and 2^-16, and the uneven start -log10(4/3) in the first.
+function ownEstimates() returns Estimates
+	let width = Estimate.make("floatLog10", slope: 315653, start: 0, shift: 20)
+	let uneven = Estimate.make("floatUneven", slope: 315653, start: -131008, shift: 20)
+	return Estimates.make(width, uneven: uneven, binary: Estimate.make("floatLog2", slope: 217706, start: 0, shift: 16))
+end 'ownEstimates'
+
+// Problem is an estimate that is not the logarithm it stands for.
+export union Problem implements Error
+	estimate(name String, n FullRangeInt, given FullRangeInt, wanted FullRangeInt)
+
+	export function text() returns String
+		return match self 'problem'
+			estimate(name, n, given, wanted) gives "the estimate {name} gives {given} at {n}, where the exact value is {wanted}: correct its constants"
+		end 'problem'
+	end 'text'
+end 'Problem'
+
+// Scales are the powers of ten that scale a double: the table's.
+type Scales
+	var least as FullRangeInt
+	var most as FullRangeInt
+
+	static function make(least FullRangeInt, most FullRangeInt) returns Scales
+		return Scales{least: least, most: most}
+	end 'make'
+end 'Scales'
+
+export function run() returns output.Outputs throws Problem
+	return try generate(ownEstimates())
+end 'run'
+
+function generate(estimates Estimates) returns output.Outputs throws Problem
+	let rows = rowsOfPowers()
+	let scales = try heldWidths(rows, estimates: estimates)
+	try holdBinary(rows, scales: scales, binary: estimates.binary)
+	let shared = sharedText(rows, scales: scales, estimates: estimates)
+	var outs = output.Outputs.create(0)
+	outs.push(output.Output.make("runtime/floatpowers_gen.maxon", code: "{shared}{runtimeChunk()}"))
+	outs.push(output.Output.make("maxon-bin/ast/floatpowers_gen.maxon", code: "{shared}{compilerChunk()}"))
+	return outs
+end 'generate'
+
+// heldWidths holds the logarithms of an interval's width to the rows, over every exponent, and gives the powers of ten that
+// scale the widths to 1 up to 10: the negations of those logarithms.
+function heldWidths(rows Rows, estimates Estimates) returns Scales throws Problem
+	var width = firstComputed as FullRangeInt
+	var uneven = firstComputed as FullRangeInt
+	var least = 0 as FullRangeInt
+	var most = 0 as FullRangeInt
+	for e in leastExponent to greatestExponent 'exponents'
+		while atMostPower(rowOfPower(rows, power: successor(width)), power: successor(width), e: e) 'wider'
+			width = successor(width)
+		end 'wider'
+		try hold(estimates.width, n: e, wanted: width)
+		if least > negated(width) then least = negated(width)
+		if most < negated(width) then most = negated(width)
+		// The least exponent is the subnormals', whose two neighbours are equally far.
+		if e == leastExponent then continue 'exponents'
+		while atMostThreeQuarters(rowOfPower(rows, power: successor(uneven)), e: e) 'widerUneven'
+			uneven = successor(uneven)
+		end 'widerUneven'
+		try hold(estimates.uneven, n: e, wanted: uneven)
+		if most < negated(uneven) then most = negated(uneven)
+	end 'exponents'
+	return Scales.make(least, most: most)
+end 'heldWidths'
+
+// atMostPower is whether the row's power of ten is at most 2^e.
+function atMostPower(row Row, power FullRangeInt, e FullRangeInt) returns bool
+	return row.binary < e or (row.binary == e and power == 0)
+end 'atMostPower'
+
+// atMostThreeQuarters is whether the row's power of ten is at most 3 * 2^(e - 2), which no power but 1 comes close enough to
+// equal.
+function atMostThreeQuarters(row Row, e FullRangeInt) returns bool
+	let below = try e - row.binary otherwise panic("floatpowers: an exponent past the word")
+	return below >= 2 or (below == 1 and row.high < threeHalves)
+end 'atMostThreeQuarters'
+
+// holdBinary holds the logarithm of a power of ten to its row's exponent, over the powers of the table.
+function holdBinary(rows Rows, scales Scales, binary Estimate) throws Problem
+	for power in scales.least to scales.most 'powers'
+		try hold(binary, n: power, wanted: rowOfPower(rows, power: power).binary)
+	end 'powers'
+end 'holdBinary'
+
+function hold(estimate Estimate, n FullRangeInt, wanted FullRangeInt) throws Problem
+	let given = estimate.at(n)
+	if given != wanted then throw Problem.estimate(estimate.name.clone(), n: n, given: given, wanted: wanted)
+end 'hold'
+
+function successor(n FullRangeInt) returns FullRangeInt
+	return try n + 1 otherwise panic("floatpowers: a power past the word")
+end 'successor'
+
+function negated(n FullRangeInt) returns FullRangeInt
+	return try -n otherwise panic("floatpowers: a power past the word")
+end 'negated'
+
+function rowOfPower(rows Rows, power FullRangeInt) returns Row
+	let at = try (try power - firstComputed otherwise panic("floatpowers: a power past the word")) as Count otherwise panic("floatpowers: a power below the rows")
+	return try rows.get(at).clone() otherwise panic("floatpowers: a power past the rows")
+end 'rowOfPower'
+
+function sharedText(rows Rows, scales Scales, estimates Estimates) returns String
+	var entries = ByteArray.create(0)
+	for power in scales.least to scales.most 'powers'
+		pushEntry(entries, row: rowOfPower(rows, power: power))
+	end 'powers'
+	var b = "// Code generated by tools/gen/floatpowers; DO NOT EDIT.\n\n"
+	b = "{b}// The constants of floatLogarithm for floor(log10(2^e)), floor(log10(3/4 * 2^e)) and floor(log2(10^p)).\n"
+	b = "{b}{estimateText(estimates.width)}{estimateText(estimates.uneven)}{estimateText(estimates.binary)}"
+	b = "{b}// floatPowers is an entry of floatPowerChars characters for each power of ten from 10^floatLeastPower up: 10^p, scaled\n// by a power of two to 128 bits and rounded up, as high * 2^64 - low, six bits a character, the first the most significant,\n// from '0' and leaving out the backslash.\n"
+	b = "{b}let floatLeastPower = {scales.least} as FullRangeInt\n\n"
+	b = "{b}let floatPowerChars = {entryDigits} as Count\n\n"
+	return "{b}let floatPowers = \"{String.from(entries)}\"\n\n// floatPowerChunk is the floatChunkChars characters of floatPowers from at, the first in the word's low byte.\n"
+end 'sharedText'
+
+function estimateText(e Estimate) returns String
+	return "let {e.name}Slope = {e.slope} as FullRangeInt\n\nlet {e.name}Start = {e.start} as FullRangeInt\n\nlet {e.name}Shift = {e.shift} as FloatScaleShift\n\n"
+end 'estimateText'
+
+function runtimeChunk() returns String
+	return "function floatPowerChunk(at Count) returns FloatWord\n\treturn __Raw.loadWord(__Raw.stringBytes(floatPowers), offset: at) as FloatWord\nend 'floatPowerChunk'\n"
+end 'runtimeChunk'
+
+function compilerChunk() returns String
+	return "function floatPowerChunk(at Count) returns FloatWord\n\tvar word = 0 as FloatWord\n\tvar i = floatChunkChars\n\twhile i > 0 'characters'\n\t\ti = i - 1\n\t\tword = (word shl 8) or (floatPowers.byteAt(try at + i otherwise panic(\"a chunk past the table of powers\")) as FloatWord)\n\tend 'characters'\n\treturn word\nend 'floatPowerChunk'\n"
+end 'compilerChunk'
+
+// pushEntry writes the row's power as the table holds it: its 128 bits rounded up, as high * 2^64 - low.
+function pushEntry(mutates out ByteArray, row Row)
+	var high = row.high
+	var low = row.low
+	if not row.whole 'rounded'
+		if low == u64.max 'carry'
+			low = 0
+			high = try high + 1 otherwise panic("floatpowers: a power rounds up past 128 bits")
+		end 'carry' else 'within'
+			low = low + 1
+		end 'within'
+	end 'rounded'
+	// high * 2^64 + low is (high + 1) * 2^64 - (2^64 - low).
+	if low != 0 'borrow'
+		high = try high + 1 otherwise panic("floatpowers: a power's high word is past a word")
+		low = (u64.max - low) + 1
+	end 'borrow'
+	// The entry's digits are written in three runs: the first two, then ten and ten, which are sixty bits each.
+	let upper = high as Bits
+	let lower = low as Bits
+	let tenDigits = (1 as Bits shl (10 * digitBits)) - 1
+	unicode.pushDigits(out, value: (upper shr 56) as Count, count: entryDigits - 20)
+	unicode.pushDigits(out, value: (((upper shl 4) or (lower shr 60)) and tenDigits) as Count, count: 10)
+	unicode.pushDigits(out, value: (lower and tenDigits) as Count, count: 10)
+end 'pushEntry'
+
+function rowsOfPowers() returns Rows
+	var rows = Rows.create(0)
+	for power in firstComputed to lastComputed 'powers'
+		rows.push(rowOf(power))
+	end 'powers'
+	return rows
+end 'rowsOfPowers'
+
+// rowOf is the row of 10^power, by the long division of the two whole numbers whose ratio it is.
+function rowOf(power PowerOfTen) returns Row
+	var above = wholeOne()
+	var below = wholeOne()
+	for _ in 0 upto (power if power >= 0 else -power) 'tens'
+		if power > 0 'up'
+			multiply(above, by: 10)
+		end 'up' else 'down'
+			multiply(below, by: 10)
+		end 'down'
+	end 'tens'
+	var binary = 0 as FullRangeInt
+	while not reaches(above, other: below) 'tooSmall'
+		multiply(above, by: 2)
+		binary = try binary - 1 otherwise panic("floatpowers: an exponent past the word")
+	end 'tooSmall'
+	// The ratio is 1 or more: below is doubled up to the last double that above still reaches.
+	var next = below.clone()
+	multiply(next, by: 2)
+	while reaches(above, other: next) 'tooLarge'
+		multiply(below, by: 2)
+		multiply(next, by: 2)
+		binary = successor(binary)
+	end 'tooLarge'
+	let high = quotientWord(above, divisor: below)
+	let low = quotientWord(above, divisor: below)
+	if high < topBit then panic("floatpowers: a row's first bit is not 1")
+	return Row.make(binary, high: high, low: low, whole: isZero(above))
+end 'rowOf'
+
+// quotientWord is the next 64 bits of rest / divisor, for a rest below twice the divisor, and leaves what is left, shifted up
+// to give the bits after them.
+function quotientWord(mutates rest Whole, divisor Whole) returns Count
+	var word = 0 as Count
+	for i in 0 upto wordBits 'bits'
+		if reaches(rest, other: divisor) 'one'
+			takeAway(rest, other: divisor)
+			word = word or (topBit shr i)
+		end 'one'
+		multiply(rest, by: 2)
+	end 'bits'
+	return word
+end 'quotientWord'
+
+function wholeOne() returns Whole
+	var out = Whole.create(wholeParts)
+	try out.set(0, value: 1) otherwise panic("floatpowers: a whole number has parts")
+	return out
+end 'wholeOne'
+
+function partAt(whole Whole, i Count) returns Part
+	return try whole.get(i) otherwise panic("floatpowers: the whole numbers are of one length")
+end 'partAt'
+
+function multiply(mutates whole Whole, by SmallFactor)
+	var carry = 0 as Count
+	for i in 0 upto whole.count() 'parts'
+		let product = try (whole.get(i) as Count) * (by as Count) + carry otherwise panic("floatpowers: a part's product past the word")
+		whole.set(i, value: (product mod (1 as Count shl partBits)) as Part)
+		carry = product shr partBits
+	end 'parts'
+	if carry != 0 then panic("floatpowers: a whole number past its parts")
+end 'multiply'
+
+// reaches is whether whole is other or more.
+function reaches(whole Whole, other Whole) returns bool
+	var i = wholeParts
+	while i > 0 'down'
+		i = i - 1
+		let mine = partAt(whole, i: i)
+		let theirs = partAt(other, i: i)
+		if mine != theirs then return mine > theirs
+	end 'down'
+	return true
+end 'reaches'
+
+// takeAway takes other from whole, which reaches it.
+function takeAway(mutates whole Whole, other Whole)
+	var owed = 0 as Owed
+	for i in 0 upto whole.count() 'parts'
+		let taken = (partAt(other, i: i) as Count) + (owed as Count)
+		let mine = whole.get(i) as Count
+		owed = 1 if mine < taken else 0
+		whole.set(i, value: try (mine + ((owed as Count) shl partBits) - taken) as Part otherwise panic("floatpowers: a difference past a part"))
+	end 'parts'
+	if owed != 0 then panic("floatpowers: a difference below 0")
+end 'takeAway'
+
+function isZero(whole Whole) returns bool
+	return not whole.containsWhere(function(part Part) gives part != 0)
+end 'isZero'

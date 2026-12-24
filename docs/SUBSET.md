@@ -325,14 +325,16 @@ holds every double, the infinities and NaN among them. A float is an IEEE-754 do
   integers are an integer (see "Where it differs from Maxon" in DIFFERENCES.md): compared in the word that holds both, as an operator's operands
   are, two aliases with no common ancestor refused as an operator's are (`E3005`), and the result of the operands' alias or,
   with none, of the exact range of the smaller or the larger (`maxon-bin/check/floats.maxon`, `callPick`).
-- A float prints as maxon prints one: the shortest decimal that reads back as the same double, always with a fraction and
+- A float prints in maxon's notation: the shortest decimal that reads back as the same double, always with a fraction and
   never with an exponent (`100.0`, `0.1`, `-0.0`, `inf`, `nan`); a diagnostic writes maxon's notation (`2.5`, `1E+20`).
 
 The compiler has no floats of its own, so `maxon-bin/ast/floats.maxon` computes on the 64 bits of a double with exact integer
 arithmetic: a value is a ratio of big integers times a power of two, rounded once, ties to even. It reads literals, folds
-constants, runs the interpreter's float operations and writes the text; `runtime/floats.maxon` writes the text natively by
-the same algorithm, maxon's: the exact decimal of the double rounded to 1, 2, ... significant digits, the first that lies
-between the midpoints to its neighbours. Natively a float is in an xmm register, computed with SSE2 (and SSE4.1's
+constants, runs the interpreter's float operations and writes the text; `runtime/floats.maxon` writes the text natively.
+Both find the shortest digits with `runtime/floatdigits.maxon`, one text that the compiler holds a copy of: integer
+arithmetic on words over a table of 128-bit powers of ten, which `tools/gen/floatpowers` computes, giving the fewest
+significant digits that read back as the double and, among those, the nearest. Natively a float is in an xmm register,
+computed with SSE2 (and SSE4.1's
 `roundsd`) on any of `xmm0` to `xmm15`, and passed to and returned from a call in one (see "Floats across calls" in COMPILER.md); it is
 a word like any other in memory, and to the integer operations that read its bits (negation, `abs`), which `movq` moves
 it to (see "The machine IR" in COMPILER.md).
