@@ -32,7 +32,7 @@ pinned to 0, which is also the leak check of `--count-allocations`.
 A case cannot make two processors contend. A case sets its processor count with a `procs` marker, and the
 `services-churning-*` cases run at four, but whether the operating system runs a second machine at the moment that
 matters is not the program's to decide: those cases are green whether or not it did, so a contention bug shows as a
-failure rate across runs, not as a red on every run. `multicore-stress/` sweeps the processor count for that reading.
+failure rate across runs, not as a red on every run. `probes multicore` sweeps the processor count for that reading.
 
 The heap counts the allocations it makes, the frees it makes and the bytes (`HeapStats`). It does not keep a per-class
 census, a count of the frees that crossed threads or a count of parked runs, so no case reads one.

@@ -1,0 +1,57 @@
+// `compile`: every program of the table built, or linted, with its preludes, and none run.
+
+enum CompileAction
+	build = "build"
+	lint = "lint"
+end 'CompileAction'
+
+function compileUsage() returns StringArray
+	return ["  probes compile {CompileAction.build.rawValue}|{CompileAction.lint.rawValue}", "      Build every program of {stressSource}/ with its preludes, or lint each as it is built, and hold the directory to", "      the table of the programs. None is run."]
+end 'compileUsage'
+
+function compileActionOf(words StringArray) returns CompileAction throws Failure
+	let word = try words.get(0) otherwise ""
+	if word == CompileAction.build.rawValue then return CompileAction.build
+	if word == CompileAction.lint.rawValue then return CompileAction.lint
+	throw refuse("compile takes `{CompileAction.build.rawValue}` or `{CompileAction.lint.rawValue}` first")
+end 'compileActionOf'
+
+type Compiling implements Probing
+	var action as CompileAction
+	var checkout as Checkout
+
+	static function make(action CompileAction, consumes checkout Checkout) returns Self
+		return Self{action: action, checkout: checkout}
+	end 'make'
+
+	function probe(mutates self, mutates work Work) throws Failure
+		let faults = try tableFaults(checkout.stressDirectory())
+		if faults.count() == 0 then work.report.pass("{stressSource}/ holds the files of the table and no other")
+		for fault in faults 'faults'
+			work.report.fail(fault)
+		end 'faults'
+		for program in programs() 'programs'
+			try compileOne(program, action: action, checkout: checkout, work: work) otherwise (e) 'unstaged'
+				work.report.fail("{program.name}: {e.text()}")
+			end 'unstaged'
+		end 'programs'
+	end 'probe'
+end 'Compiling'
+
+function compileCommand(words StringArray) returns ExitCode throws Failure
+	let action = try compileActionOf(words)
+	let flags = try verbFlags((try words.slice(1, endIndex: words.count()) otherwise panic("compile: its action is a word")).toArray(), own: StringArray.create(0))
+	var compiling = Compiling.make(action, checkout: try checkoutOf(flags))
+	return try probed(compiling)
+end 'compileCommand'
+
+function compileOne(program Program, action CompileAction, checkout Checkout, mutates work Work) throws Failure
+	let compiled = match action 'action'
+		build gives try buildProgram(program, checkout: checkout, work: work, name: program.name)
+		lint gives try lintProgram(program, checkout: checkout, work: work)
+	end 'action'
+	match compiled 'compiled'
+		succeeded then work.report.pass("{program.name}: {action.rawValue}")
+		failed(log) then work.report.fail("{program.name}: {action.rawValue}\n{log}")
+	end 'compiled'
+end 'compileOne'

@@ -1,0 +1,38 @@
+// Work created in one place: one producer coroutine starts thousands of short children before it awaits any. They are
+// coroutines of main's strand, which run one at a time, and `aggregate=` shows that each ran exactly once however the
+// strand moved between threads.
+
+// A few thousand children, each a short pure-integer spin. Deliberately NOT
+// allocation-heavy — that is `alloc-torture`'s subject, and mixing the two would
+// make a failure ambiguous between the allocator and the scheduler.
+let childCount = 4000
+
+let childWork = 400
+
+function child(idx Integer, work Integer) returns Integer
+	// The +1 is what makes the aggregate count the children as well as sum them:
+	// a child that never ran removes a 1 from it.
+	return try mixedSum(work, seed: idx) + 1 otherwise panic("out of range")
+end 'child'
+
+// The single producer: every child is created here.
+function producer(count Integer, work Integer) returns Integer
+	var promises = HarnessReplies.create(0)
+	// Start every child before awaiting any, so all are waiting at once.
+	for i in 0 upto count 'spawn'
+		promises.push(async child(i, work: work))
+	end 'spawn'
+	return sumReplies(promises)
+end 'producer'
+
+function main() returns ExitCode
+	let p = async producer(childCount, work: childWork)
+	let total = await p
+	// `probes multicore` reads these lines. `aggregate` is the core-count-invariant
+	// determinism signal (and the proof every child ran exactly once).
+	print("aggregate={total}\n")
+	printSchedulerReadings()
+	// Fixed success ExitCode: deterministic across runs (so the exit-code
+	// identity assertion holds) and never 99, the leak check's exit.
+	return 42
+end 'main'

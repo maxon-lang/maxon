@@ -201,13 +201,14 @@ deadlock, Go's fatal error and exit code 2 (`runtime/deadlock.maxon`, Go's `chec
 
 ## Where to look when it breaks
 
-The programs are in `tools/scripts/multicore-stress/`, built with the leak check by its drivers.
+The programs are in `tools/stress/`; `probes multicore` builds them with the leak check and runs each at several processor
+counts (`tools/probes/README.md`).
 
 - A message handled twice, or never: the gate's count and the start that gives the place back. `cown-close-race-torture`
   races a stop against a burst and checks that the victim ran every message a send accepted.
 - A send delivered out of order: the tail exchange and the `next` link. `cown-handoff-torture` checks each sender's order.
-- One service starving another at one processor: the turn of 64 and the run queue after it.
-  `cown-batch-fairness-torture` pins it.
+- One service starving another at one processor: the turn of 64 and the run queue after it. The spec case
+  `a-service-yields-its-processor-after-a-batch` (`specs/services.md`) pins it.
 - A lost step of a hold or a count across threads: `service-torture` (one sender, twelve services) and
   `service-fanin-torture` (twelve senders, one service), whose exit code is the leak check's.
 - A behaviour's coroutine left behind on a service's green thread: `service-async-strand-torture`.

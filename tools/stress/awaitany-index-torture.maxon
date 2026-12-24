@@ -1,0 +1,156 @@
+// AWAIT-ANY INDEX torture — the standing instrument for whether a machine's
+// timed wait can be BROKEN by a reply that lands on another M.
+//
+// ⭐⭐⭐ WHAT IT MEASURES, AND WHY IT IS AN EXIT CODE AND NOT A PRINT. The
+// program is `specs/await-any.md`'s `over-service-replies` run in a loop
+// with the SELECT LATENCY encoded in the exit status. Two services are sent to
+// in each round: `Slow` sleeps and `Quick` answers at once, so
+// `awaitAny` must come back with index 1 within a millisecond. A
+// machine that waits out the whole timer delta instead of being woken by the
+// reply comes back with the SLEEP's duration — and, because both replies are
+// then complete, with index 0.
+//
+// ⛔ NOTHING here prints: a `print` is a call into the system on the thread that runs
+// `main`, which perturbs exactly the window this program is about. The whole reading
+// is the exit status, and `probes awaitany` is what tabulates it.
+//
+//   exit 150 + min(worstMs, 99)    the worst SELECT LATENCY in ms — so a clean
+//                                  run is 150-152 and a machine that waited its
+//                                  timer out is ~175. Capped at 249.
+//   exit 250                       a round answered the WRONG INDEX (see below)
+//   exit 60                        a reply decoded wrong — the program itself is
+//                                  broken, not the scheduler
+//
+// ⛔ THE CAP IS 99 AND NOT 100, AND THAT IS THE WHOLE REASON THE TWO VERDICTS ARE
+// DISTINGUISHABLE. The latency scale stops at 249, so 250 can mean nothing but a
+// wrong index; a cap of 100 would let a round that merely took 100 ms or more
+// claim the same number, and one exit code with two meanings is a reading the
+// reader cannot act on.
+//
+// ⭐ THE WRONG INDEX IS THE SHARPER HALF OF THE SAME DEFECT, and it is why this
+// program is named for the index rather than for the latency. When the machine
+// waits the whole timer delta out, `Slow`'s deadline fires during that wait, so by
+// the time the exit test runs BOTH replies are complete — and the scan answers
+// the FIRST completed slot it finds, which is slot 0. So a late select does not
+// merely arrive late: it returns the promise that finished SECOND. It is tracked
+// as its own flag rather than as a large latency, so it gets its own exit code
+// and cannot be confused with a slow but CORRECT answer.
+//
+// ⚠ IT IS A RACE AND A SINGLE RUN PROVES NOTHING. The window is the machine
+// running `main` reaching its timed poller wait — nothing runnable, `Slow`'s timer
+// pending — BEFORE `Quick`'s reply lands, which needs worker Ms to have taken
+// both handlers off main. So the failure rate rises with `MAXON_MAX_PROCS` and is ~0 at 1,
+// which is why `probes awaitany` gates on a count of many processors.
+
+typealias Integer = int(i64.min to i64.max)
+
+typealias RoundTally = int(0 to u64.max)
+
+typealias ReplyPromise = Promise with (Integer)
+
+typealias ReplyPromiseArray = Array with ReplyPromise
+
+// ⭐ ROUNDS × `slowSleepMs` IS THE RUN LENGTH, and each round is one chance at
+// the race: many tries in a process that still costs well under a second.
+let rounds = 16
+
+// ⚠ SHORT ENOUGH THAT A RUN IS CHEAP, LONG ENOUGH THAT A LOST WAKEUP IS
+// UNMISTAKABLE. It is above the granularity of the system's sleep, so it cannot
+// be confused with scheduler jitter, and far above the clean answer.
+let slowSleepMs = 25
+
+// ⚠ THE PASS/FAIL THRESHOLD IS `probes awaitany`'S AND NOT THIS PROGRAM'S. A
+// clean select is 0-1 ms and a lost wakeup is `slowSleepMs`, two orders apart,
+// so the program reports the NUMBER and the verb decides where the line is — one
+// place, and it is the place that also holds the run count.
+//
+// The latency verdict is `exitBase + min(worstMs, worstCap)`, which leaves
+// 150-249 — clear of 99 (the leak check, which a green thread still live at
+// main's end fails too) and of 2 (a fault).
+let exitBase = 150
+
+let worstCap = 99
+
+// The WRONG INDEX gets the one code the latency scale cannot reach, so the two
+// verdicts are never the same number. See the header.
+let wrongIndexExit = 250
+
+// The program's own consistency failure — `Slow` replies 1 and `Quick` replies
+// 2, so every round's drain must total 3 whatever order they arrived in.
+let decodeFailureExit = 60
+
+let repliedSum = 3
+
+let nanosPerMilli = 1000000
+
+service Slow has stopPolicy Drain
+	var replies as RoundTally
+
+	static function create() returns Self
+		return Self{replies: 0}
+	end 'create'
+
+	// The sleep is what puts a TIMER in the store, which is the only reason
+	// the machine running `main` reaches the timed wait this program is about.
+	export function value(mutates self, ms Integer) returns Integer
+		self.replies = try self.replies + 1 otherwise panic("out of range")
+		sleep(try ms as Milliseconds otherwise panic("out of range"))
+		return 1
+	end 'value'
+end 'Slow'
+
+service Quick has stopPolicy Drain
+	var replies as RoundTally
+
+	static function create() returns Self
+		return Self{replies: 0}
+	end 'create'
+
+	// Answers without yielding, so its reply cell is completed on whatever M
+	// picked the handler up — which for `MAXON_MAX_PROCS > 1` is a DIFFERENT M
+	// from the one `main` is blocked on.
+	export function value(mutates self) returns Integer
+		self.replies = try self.replies + 1 otherwise panic("out of range")
+		return 2
+	end 'value'
+end 'Quick'
+
+function main() returns ExitCode
+	// Spawned ONCE and re-sent to every round: a fresh pair per round would
+	// measure the spawn as much as the select.
+	let slow = spawn Slow.create()
+	let quick = spawn Quick.create()
+	var worstMs = 0 as Milliseconds
+	var sawWrongIndex = false
+	var decodedWrong = false
+	var r = 0 as RoundTally
+	while r < rounds 'eachRound'
+		var ps = ReplyPromiseArray.create(0)
+		ps.push(try slow.value(slowSleepMs) otherwise panic("awaitany-index-torture: Slow refused a round's only message"))
+		ps.push(try quick.value() otherwise panic("awaitany-index-torture: Quick refused a round's only message"))
+		let started = Clock.nowNanos()
+		let ready = ps.awaitAny()
+		let waitedMs = (Clock.elapsedNanos(started) / nanosPerMilli) as Milliseconds
+		// The two verdicts are tracked SEPARATELY, so that each has its own exit
+		// code (see the header).
+		if ready != 1 then sawWrongIndex = true
+		if waitedMs > worstMs then worstMs = waitedMs
+		// ⚠ BOTH REPLIES ARE DRAINED. `awaitAny` retires nothing, so the loser is
+		// still in the array and still owned, and the sum checks that each decoded.
+		var sum = 0 as Integer
+		for p in ps.drain() 'drainboth'
+			sum = try sum + (await p) otherwise panic("out of range")
+		end 'drainboth'
+		if sum != repliedSum 'decodeFailure'
+			decodedWrong = true
+			break 'eachRound'
+		end 'decodeFailure'
+		r = try r + 1 otherwise panic("out of range")
+	end 'eachRound'
+	quick.stop()
+	slow.stop()
+	if decodedWrong then return decodeFailureExit as ExitCode
+	if sawWrongIndex then return wrongIndexExit as ExitCode
+	let capped = worstCap if worstMs > worstCap else worstMs
+	return (exitBase + capped) as ExitCode
+end 'main'

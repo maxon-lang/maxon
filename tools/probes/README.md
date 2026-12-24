@@ -1,0 +1,66 @@
+# probes
+
+The probes of the scheduler, the allocator and the debug stream: readings that a spec case, run once, cannot take. Most verbs
+build programs of `tools/stress/` with a compiler under test and judge what they do at chosen processor counts, many times over or at
+chosen pacings. People run them; the gate only builds and lints the programs (its steps `stress programs` and `lint tools/stress`).
+
+```bash
+./tools/gate.sh program tools/probes
+bin/probes help
+```
+
+The first command builds `bin/probes` (on Windows, `.\tools\gate.ps1 program tools/probes` builds `bin\probes.exe`). `bin/probes help`
+lists every verb with its flags. `--compiler=<file>` names another compiler, such as one built from a parent commit for a reading to
+compare with; it finds `runtime/` and `stdlib/` above its own path.
+
+## What each verb proves
+
+- **`compile`**: every program of `tools/stress/` builds, or lints clean, with its preludes, and the directory holds the files of
+  the program table and no other.
+- **`multicore`**: a program gives one answer at every processor count, run after run. Every run ends with its program's own exit
+  status, prints its figures, one `aggregate=` line and `leaked=0` where it has them, and leaves nothing live. Where a program prints
+  the scheduler's readings: above one processor one that spawns services reaches a second worker and steals, and at one processor a
+  program has one worker unless the system monitor stepped in, and steals nothing.
+- **`awaitany`**: a machine with nothing to run is woken by a reply from another thread and does not wait out its timer.
+  `awaitAny` over a slow and a quick service answers with the quick one, in time. The program prints nothing, since a print disturbs
+  the window, so its exit status is the whole reading. The window needs a second machine: the gated processor counts judge, and the
+  others are controls.
+- **`debugstream`**: the monitor never reads a half-written entry. Each entry of a busy producer is checked against its own payload,
+  none torn, lost or duplicated; a run that dropped events says nothing about the counts, so one pacing at least must drop none. A
+  producer killed while the monitor follows it does not hang the monitor. A traced run of `alloc-torture` at one processor logs one
+  `alloc-task` event for each task and drops none. The racing runs have `MAXON_MAX_PROCS` unset whatever the shell has; on a
+  machine that gives one processor nothing races, and the pacing checks fail.
+- **`peak`**: the most memory a command held, which the allocator cannot say of itself (`HeapStats.scavenge` answers only with what
+  it handed back).
+
+## Reading a verdict
+
+An `async` call starts a coroutine on the caller's strand, which no other machine takes: a program of coroutines alone asks for no
+second worker. A `spawn` starts a green thread that another machine can take. A program's row in `programs.maxon` says which it is,
+and so what `multicore` holds it to.
+
+`MAXON_MAX_PROCS=N` sets the processor count exactly, above the machine's own too. `default` in `--procs` leaves it unset.
+
+No reading counts a free made by another thread: `HeapStats` gives only what the heap counts, so a run that frees across threads
+shows that it was driven there, not that it was taken.
+
+Some programs judge themselves and end with 0, or with the number of what failed: `cown-handoff-torture` 3 for a wrong count, 4 for a
+message out of its sender's order, 5 for a wrong checksum; `cown-close-race-torture` 3 for an accepted message that never ran.
+
+Two programs say what they assert only in their code:
+
+- `drop-sleeping-torture` drops promises whose coroutines sleep or wait on a socket read, sweeping each drop across the moment the
+  deadline fires or the data arrives, so that the drop and the waker race to ready one parked coroutine. `leaked=` is its assertion.
+- `service-async-strand-torture` ends services in batches after a handler awaited a coroutine it started. `leaked=` is how far the
+  scheduler's carved thread records run past the most that a runtime which reclaims every one carves. The coroutine holds a heap
+  `String`, so the leak check is a second witness.
+
+## Adding a program
+
+1. Write `tools/stress/<name>.maxon`, its header saying what it proves. It ends with 42, or with 0 where it judges itself, and never
+   with the leak check's 99. It takes the preludes whose declarations it calls and no other, since what a program does not call is an
+   unused declaration in it: `monitor-witness` for the scheduler's readings, `worker-arrival` for a program that spawns,
+   `leak-witness` for `leaked=`, `harness` with `sum-replies` and `mixed-sum` for shared work and totals.
+2. Add its row to `programs()` in `programs.maxon`: name, preludes, family (which gives the exit status) and the figures it prints.
+   `compile` and a test hold the table to the files of `tools/stress/`: every file is a row or a prelude, and the reverse.
+3. `bin/probes compile lint`, then the verb that runs its family.

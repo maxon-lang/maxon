@@ -1,0 +1,180 @@
+// `multicore`: each program that schedules, at each processor count, many times over.
+
+let programFlag = "program"
+
+let defaultProcessorList = "1,2,7,12,default"
+
+let defaultRepeat = 15 as RepeatCount
+
+function multicoreUsage() returns StringArray
+	return ["  probes multicore [--{procsFlag}={defaultProcessorList}] [--{repeatFlag}={defaultRepeat}] [--{programFlag}=<name>]...", "      Build each program that schedules, run it --{repeatFlag} times at each processor count of --{procsFlag} (`{unsetProcessorsWord}` leaves", "      {processorsVariable} unset) and hold every run to its exit status, its figures, one aggregate, no leak and the scheduler's rules."]
+end 'multicoreUsage'
+
+function isJudged(family Family) returns bool
+	return match family 'family'
+		coroutine or
+		spawning gives true
+		awaitAny or
+		traced gives false
+	end 'family'
+end 'isJudged'
+
+// selectedPrograms are the programs that this verb runs, those of the names where there is one, in the table's order.
+function selectedPrograms(names StringArray) returns Programs throws Failure
+	var judged = Programs.create(0)
+	var known = StringArray.create(0)
+	for program in programs() 'programs'
+		if not isJudged(program.family) then continue 'programs'
+		known.push(program.name.clone())
+		if names.count() == 0 or names.contains(program.name) then judged.push(program.clone())
+	end 'programs'
+	for name in names 'names'
+		if not known.contains(name) then throw refuse("--{programFlag}={name}: multicore runs no program of that name, but {known.joined(separator: ", ")}")
+	end 'names'
+	return judged
+end 'selectedPrograms'
+
+// runName names the kept streams of one run.
+function runName(program Program, count Processors, run Count) returns String
+	return "{program.name}.{count.label()}.{run}"
+end 'runName'
+
+// Cell is what the runs of one program at one processor count gave.
+type Cell
+	var ran as Count
+	var faulty as Count
+	// faults are the distinct faults, each with the first run that had it.
+	var faults as StringArray
+	var distinct as StringArray
+	// figures are the lines that the first run printed of those its row names.
+	var figures as String
+	// detail is what the first failing run leaves to look at.
+	var detail as String
+	var exit as ExitInt
+
+	static function create() returns Self
+		return Self{ran: 0, faulty: 0, faults: StringArray.create(0), distinct: StringArray.create(0), figures: "", detail: "", exit: 0}
+	end 'create'
+
+	function add(mutates self, run Count, found StringArray)
+		ran = try ran + 1 otherwise panic("Cell: more runs than a count holds")
+		if found.count() == 0 then return
+		faulty = try faulty + 1 otherwise panic("Cell: more runs than a count holds")
+		var fresh = StringArray.create(0)
+		for fault in found 'faults'
+			if distinct.contains(fault) then continue 'faults'
+			distinct.push(fault.clone())
+			fresh.push(fault.clone())
+		end 'faults'
+		if fresh.count() > 0 then faults.push("run {run}: {fresh.joined(separator: " / ")}")
+	end 'add'
+
+	function firstFigures(mutates self, program Program, output String)
+		var lines = StringArray.create(0)
+		for figure in program.prints 'figures'
+			match lineOf(output, figure: figure) 'line'
+				some(line) then lines.push(line.clone())
+				none then break
+			end 'line'
+		end 'figures'
+		figures = lines.joined(separator: " ")
+	end 'firstFigures'
+end 'Cell'
+
+// judgeUnfinished records a run that gave no status, and says that the runs stop.
+function judgeUnfinished(program Program, count Processors, run Count, command String, reason String, stdout String, stderr String, work Work, mutates cell Cell) returns bool throws Failure
+	if cell.faulty == 0 then cell.detail = try work.keepStreams(runName(program, count: count, run: run), command: command, stdout: stdout, stderr: stderr)
+	cell.add(run, found: [reason.clone()])
+	return false
+end 'judgeUnfinished'
+
+function tellCell(program Program, count Processors, cell Cell, mutates report Report)
+	let cellName = "{program.name} at procs={count.label()}"
+	if cell.faulty == 0 'passed'
+		report.pass("{cellName}: {cell.ran} runs, the first with exit status {cell.exit} and {cell.figures}")
+		return
+	end 'passed'
+	report.fail("{cellName}: {cell.faulty} of {cell.ran} runs failed; {cell.faults.joined(separator: "; ")}\n{cell.detail}")
+end 'tellCell'
+
+type Matrix implements Probing
+	var checkout as Checkout
+	var leakExit as ExitInt
+	var repeat as RepeatCount
+	var processors as ProcessorList
+	var chosen as Programs
+	var rows as StringArray
+
+	static function make(consumes checkout Checkout, leakExit ExitInt, repeat RepeatCount, consumes processors ProcessorList, consumes chosen Programs) returns Self
+		return Self{checkout: checkout, leakExit: leakExit, repeat: repeat, processors: processors, chosen: chosen, rows: StringArray.create(0)}
+	end 'make'
+
+	function probe(mutates self, mutates work Work) throws Failure
+		for program in chosen.clone() 'programs'
+			try self.judge(program, work: work) otherwise (e) 'unrun'
+				work.report.fail("{program.name}: {e.text()}")
+			end 'unrun'
+		end 'programs'
+		print("\n{tableHeader()}\n")
+		for line in rows 'rows'
+			print("{line}\n")
+		end 'rows'
+	end 'probe'
+
+	function judge(mutates self, program Program, mutates work Work) throws Failure
+		let built = try builds(program, checkout: checkout, work: work, name: program.name)
+		if built then try self.judgeBuilt(program, work: work)
+	end 'judge'
+
+	function judgeBuilt(mutates self, program Program, mutates work Work) throws Failure
+		var aggregate = Option.none as Option with String
+		for count in processors.clone() 'counts'
+			try self.judgeAt(program, count: count, work: work, aggregate: aggregate)
+		end 'counts'
+	end 'judgeBuilt'
+
+	// judgeAt runs the program at the processor count, and stops at a run that did not finish, since each further one
+	// could take as long.
+	function judgeAt(mutates self, program Program, count Processors, mutates work Work, mutates aggregate Option with String) throws Failure
+		let launch = work.programRun(program.name, count: count)
+		let command = launch.commandText()
+		var cell = Cell.create()
+		var run = 1 as Count
+		while run <= repeat as Count 'runs'
+			let ended = try launch.run()
+			let goesOn = match ended 'ended'
+				finished(output) gives try self.judgeFinished(program, count: count, run: run, command: command, output: output, work: work, cell: cell, aggregate: aggregate)
+				unfinished(reason, stdout, stderr) gives try judgeUnfinished(program, count: count, run: run, command: command, reason: reason, stdout: stdout, stderr: stderr, work: work, cell: cell)
+			end 'ended'
+			if not goesOn then break 'runs'
+			run = try run + 1 otherwise panic("judgeAt: more runs than a count holds")
+		end 'runs'
+		tellCell(program, count: count, cell: cell, report: work.report)
+	end 'judgeAt'
+
+	// judgeFinished judges a run that gave a status, and says that the runs go on.
+	function judgeFinished(mutates self, program Program, count Processors, run Count, command String, output MxCollectedOutput, work Work, mutates cell Cell, mutates aggregate Option with String) returns bool throws Failure
+		let observed = Observed.make(output.status.clone(), output: output.stdout.clone())
+		if not aggregate.isSome() then aggregate = lineOf(observed.output, figure: Figure.aggregate)
+		let found = faultsOf(program, run: observed, bounds: Bounds.make(count.clone(), leakExit: leakExit, firstAggregate: aggregate.clone()))
+		if run == 1 'first'
+			rows.push(tableRow(program, processors: count, run: observed))
+			cell.exit = output.status.code()
+			cell.firstFigures(program, output: output.stdout)
+		end 'first'
+		if found.count() > 0 and cell.faulty == 0 then cell.detail = try work.keepStreams(runName(program, count: count, run: run), command: command, stdout: output.stdout, stderr: output.stderr)
+		cell.add(run, found: found)
+		return true
+	end 'judgeFinished'
+end 'Matrix'
+
+function multicoreCommand(words StringArray) returns ExitCode throws Failure
+	let flags = try verbFlags(words, own: [procsFlag, repeatFlag, programFlag])
+	let counts = try processorList(procsFlag, text: flags.value(procsFlag, fallback: defaultProcessorList))
+	let repeat = try repeatCount(flags, fallback: defaultRepeat)
+	let chosen = try selectedPrograms(flags.all(programFlag))
+	let checkout = try checkoutOf(flags)
+	let leakExit = try checkout.leakExit()
+	var matrix = Matrix.make(checkout, leakExit: leakExit, repeat: repeat, processors: counts, chosen: chosen)
+	return try probed(matrix)
+end 'multicoreCommand'

@@ -12,8 +12,8 @@ category: system
 ⚖ **THE DEFAULT PROCESSOR COUNT IS `osCpuCount`.** A Maxon program that sets no `MAXON_MAX_PROCS` runs
 on every processor the machine reports, so every multi-processor property the scheduler has — the ring's
 head CAS under contention, the Dekker fence on its publish, the four stealing rounds, the handoff of a P
-off a blocked M — runs under the ordinary program, not only under a driver script that sets the variable
-by hand (`tools/scripts/multicore-stress/pin-matrix.sh`).
+off a blocked M — runs under the ordinary program, not only under a probe that sets the variable
+(`probes multicore`).
 
 ⭐ **THE DEFAULT IS NOT A CONSTANT, WHICH IS WHY IT IS NOT A CONSTANT SUBSTITUTION.** A
 processor count is a fact about the machine, so `emitResolveMaxProcs` reads `StdOp.osCpuCount` at scheduler

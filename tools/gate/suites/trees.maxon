@@ -17,8 +17,8 @@ union Upkeep
 	tested
 	// testedAndTimed is `maxon test` of the tree, which says how long it took and which tests took longest.
 	testedAndTimed
-	// scripted is the programs below the tree, which the scripts of the tree stage and compile (scriptprograms.maxon).
-	scripted
+	// probed is the programs below the tree, which tools/probes stages and compiles (stressprograms.maxon).
+	probed
 end 'Upkeep'
 
 let serverTestsSource = "tests/servers"
@@ -45,7 +45,8 @@ export type Tree
 	var upkeep as Upkeep
 	// tests is whether the tree's lint reads its files of tests (`lint --tests`), as the tree has some: a test holds the row to it.
 	var tests as bool
-	// extra are the prefixes, besides the tree's own, of the files that use what the tree declares and are no part of it.
+	// extra are the prefixes, besides the tree's own, of the files that use what the tree declares or say how its programs are
+	// compiled, and are no part of it.
 	var extra as StringArray
 
 	static function make(root String, step String, lane String, consumes upkeep Upkeep, tests bool, extra StringArray = StringArray.create(0)) returns Tree
@@ -104,6 +105,9 @@ export function trees() returns Trees
 	all.push(Tree.make(programs.wslLauncherSource, step: "WSL launcher", lane: checksLane, upkeep: Upkeep.built, tests: false))
 	// tools/benchrun/ is run by hand to measure the generated code, alone or against Go (docs/benchmarks.md): this holds it to the language and the library.
 	all.push(Tree.make(programs.benchRunnerSource, step: "bench runner", lane: checksLane, upkeep: Upkeep.built, tests: true))
+	// tools/probes/ is run by hand to probe the scheduler and the allocator, and built by the step that compiles the programs it runs:
+	// its tests run here.
+	all.push(Tree.make(programs.probesSource, step: "probes' tests", lane: checksLane, upkeep: Upkeep.tested, tests: true))
 	// The generators written in Maxon (tools/gen/) run in the step "generators"; their tests run here.
 	all.push(Tree.make(programs.generatorsSource, step: "generators' tests", lane: checksLane, upkeep: Upkeep.tested, tests: true))
 	// The site sync (tools/sitesync/) is built when a command of the gate runs it; its tests run here.
@@ -114,8 +118,8 @@ export function trees() returns Trees
 	all.push(Tree.make(programs.gateSource, step: "gate's tests", lane: checksLane, upkeep: Upkeep.testedAndTimed, tests: true))
 	all.push(Tree.make(serverTestsSource, step: serverTestsStep, lane: serversLane, upkeep: Upkeep.tested, tests: true))
 	all.push(Tree.make(coverageTestsSource, step: "coverage tests", lane: serversLane, upkeep: Upkeep.tested, tests: true))
-	// The programs below tools/scripts/ are run by scripts that nobody runs, so a change of the language or the library that breaks one
-	// would otherwise show only when somebody measures with it.
-	all.push(Tree.make(scriptsRoot, step: scriptProgramsStep, lane: buildsLane, upkeep: Upkeep.scripted, tests: false))
+	// The programs below tools/stress/ are run by probes that a person runs, so a change of the language or the library that breaks one
+	// would otherwise show only then. tools/probes/ holds their table, so a change of it calls for this tree's steps too.
+	all.push(Tree.make(stressSource, step: stressProgramsStep, lane: buildsLane, upkeep: Upkeep.probed, tests: false, extra: ["{programs.probesSource}/"]))
 	return all
 end 'trees'

@@ -1,0 +1,39 @@
+// Frees after a park: each coroutine allocates, sleeps, and then drops what it allocated. The thread that resumes its
+// strand need not be the one that ran it before, and then the free is of another thread's memory. `aggregate=` is a
+// function of the tasks alone, so it is the same at every processor count.
+
+let taskCount = 400
+
+let heldPerTask = 6
+
+let churnPerTask = 25
+
+function task(idx Integer) returns Integer
+	var acc = idx
+	// Allocated on whichever thread runs the strand now.
+	var held = StringArray.create(0)
+	for k in 0 upto heldPerTask 'build'
+		held.push("held{idx}-slot{k}")
+	end 'build'
+	// The park: the thread that resumes the strand is not necessarily the one above.
+	sleep(1)
+	for j in 0 upto churnPerTask 'churn'
+		let tmp = "task{idx}-churn-{j}"
+		if not tmp.isEmpty() then acc = try acc + 1 otherwise panic("out of range")
+	end 'churn'
+	for h in held 'read'
+		if not h.isEmpty() then acc = try acc + 1 otherwise panic("out of range")
+	end 'read'
+	// `held` and its Strings are released here, after the sleep.
+	return acc
+end 'task'
+
+function main() returns ExitCode
+	var promises = HarnessReplies.create(0)
+	for i in 0 upto taskCount 'spawn'
+		promises.push(async task(i))
+	end 'spawn'
+	print("aggregate={sumReplies(promises)}\n")
+	printSchedulerReadings()
+	return 42
+end 'main'

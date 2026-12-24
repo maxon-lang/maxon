@@ -1,0 +1,58 @@
+// Allocation torture: many coroutines, each given a freshly built array of Strings that it reads and drops, and each
+// building and dropping many Strings of its own. `aggregate=` is a function of the tasks alone, so it is the same at
+// every processor count. The tasks are coroutines of main's strand (`async`), which run one at a time.
+
+// Each of the taskCount tasks does churnPerTask allocations of its own and is
+// given argsPerTask Strings inside one array.
+let taskCount = 600
+
+let churnPerTask = 40
+
+let argsPerTask = 3
+
+// A build given `--debugstream` logs one event a task as it ends, which the
+// traced check of `probes debugstream` counts under `maxon monitor`; any other build writes nothing.
+let taskEventCategory = 1
+
+let taskEventLevel = 1
+
+function task(idx Integer, consumes args StringArray, churn Integer) returns Integer
+	var acc = idx
+	// Read every argument, so the array and its Strings are live until they are
+	// dropped here.
+	for a in args 'read'
+		if not a.isEmpty() then acc = try acc + 1 otherwise panic("out of range")
+	end 'read'
+	// Volume churn, to load the allocator's hot path.
+	for j in 0 upto churn 'churn'
+		let tmp = "task{idx}-churn-{j}"
+		if not tmp.isEmpty() then acc = try acc + 1 otherwise panic("out of range")
+	end 'churn'
+	__DebugStream.event(__DebugStream.nameId("alloc-task"), taskEventCategory, taskEventLevel, idx, acc, 0)
+	return acc
+end 'task'
+
+function argvOf(i Integer) returns StringArray
+	var argv = StringArray.create(0)
+	for k in 0 upto argsPerTask 'build'
+		argv.push("arg{i}-slot{k}")
+	end 'build'
+	return argv
+end 'argvOf'
+
+function main() returns ExitCode
+	var promises = HarnessReplies.create(0)
+	// Start every task before awaiting any.
+	for i in 0 upto taskCount 'spawn'
+		// argv is handed to the task and never referenced again by main.
+		promises.push(async task(i, args: argvOf(i), churn: churnPerTask))
+	end 'spawn'
+	// `probes` reads these lines. `aggregate` is the core-count-invariant
+	// determinism signal; `tasks` is how many events a traced run logs.
+	print("aggregate={sumReplies(promises)}\n")
+	print("tasks={taskCount}\n")
+	printSchedulerReadings()
+	// Fixed success ExitCode: deterministic across runs (so the exit-code
+	// identity assertion holds) and never 99, the leak check's exit.
+	return 42
+end 'main'

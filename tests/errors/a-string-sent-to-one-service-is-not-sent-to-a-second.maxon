@@ -1,0 +1,30 @@
+// A send is a move: the sending frame gives up the reference it holds and the service is the box's one owner, so one
+// String owned by two services has no spelling.
+typealias Integer = int(i64.min to i64.max)
+
+service Hammer has stopPolicy Drain
+	var acc as Integer
+
+	static function create() returns Self
+		return Self{acc: 0}
+	end 'create'
+
+	export function churn(mutates self, s String)
+		self.acc = try self.acc + (s.byteLength() as Integer) otherwise panic("out of range")
+	end 'churn'
+end 'Hammer'
+
+function main() returns ExitCode
+	let first = spawn Hammer.create()
+	let second = spawn Hammer.create()
+	let parts = 2
+	let shared = "a shared payload {parts}"
+	try first.churn(shared) otherwise panic("a fresh service refused its only message")
+	try second.churn(shared) otherwise panic("a fresh service refused its only message")
+	second.stop()
+	first.stop()
+	return 0
+end 'main'
+
+// expect-error: E3102 at 23:19 containing use of moved value 'shared'
+// unsupported-targets: wasm32-wasi

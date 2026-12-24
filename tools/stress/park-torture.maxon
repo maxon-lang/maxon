@@ -1,0 +1,41 @@
+// Many parks: each coroutine sleeps for no time again and again, so its timer is due the moment it is armed, and any
+// processor may run it while the coroutine is still on its way off its thread. `aggregate=` is a function of the tasks
+// alone, so it is the same however they were parked and resumed; a coroutine resumed from a stale stack faults or
+// gives a wild number.
+
+// Thousands of parks, still cheap enough to run at every processor count.
+let taskCount = 400
+
+let sleepsPerTask = 8
+
+// Zero, so that the timer is due when it is armed.
+let sleepMs = 0
+
+function parker(idx Integer) returns Integer
+	var acc = 0 as Integer
+	for j in 0 upto sleepsPerTask 'sleeps'
+		sleep(sleepMs)
+		acc = try acc + mixedSum(1, seed: try idx + j otherwise panic("out of range")) otherwise panic("out of range")
+	end 'sleeps'
+	// The +1 is what makes the aggregate COUNT the tasks as well as sum them: a
+	// task that never ran removes a 1 the fixed expectation includes.
+	return try acc + 1 otherwise panic("out of range")
+end 'parker'
+
+function main() returns ExitCode
+	var promises = HarnessReplies.create(0)
+	// Start every task before awaiting any, so that their parks overlap.
+	for i in 0 upto taskCount 'spawn'
+		promises.push(async parker(i))
+	end 'spawn'
+	// The tasks suspended and resumed an arbitrary number of times, and the total is the same.
+	let total = sumReplies(promises)
+	// `probes multicore` reads these. `aggregate` is the assertion; `workers` and `steals`
+	// are the pin's own reading, and are 1 and 0 for a coroutine-only program at
+	// one processor unless `monitor` says the system monitor stepped in
+	// (`monitor-witness.maxon`).
+	print("aggregate={total}\n")
+	printSchedulerReadings()
+	// Fixed success ExitCode, never 99, the leak check's exit.
+	return 42
+end 'main'

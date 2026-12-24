@@ -1,0 +1,147 @@
+// The work directory of a verb, the programs staged in it and the compiler's verbs on them.
+
+let countAllocationsFlag = "--count-allocations"
+
+let builtDirectory = "bin"
+
+let failedDirectory = "failed"
+
+// shownErrorLines is how much of a failing run's standard error its FAIL line carries; the whole of it is kept.
+let shownErrorLines = 12 as Count
+
+let buildVerb = "build"
+
+let lintVerb = "lint"
+
+// runDeadlineMs is how long one run of a program may take: a backstop against a hang, far above the longest run.
+let runDeadlineMs = 120000 as WaitDeadlineMs
+
+// compileDeadlineMs is how long the compiler may take over one program: a backstop against a hang.
+let compileDeadlineMs = 600000 as WaitDeadlineMs
+
+// Work is a directory of a verb's own, which holds what it stages, builds and keeps of a failed run, and the report of
+// its checks. `probed` is the one place that makes one and finishes it.
+type Work
+	var directory as FilePath
+	var report as Report
+
+	static function create() returns Self throws Failure
+		let made = try Directory.createTemporary("maxon-probes-*") otherwise throw fail("cannot create a work directory below the system's temporary directory")
+		try makeDirectories(made.join(builtDirectory))
+		return Self{directory: made, report: Report.create()}
+	end 'create'
+
+	// executable is where the build of that name is written.
+	function executable(name String) returns FilePath
+		return directory.join(builtDirectory).join("{name}{executableSuffix()}")
+	end 'executable'
+
+	// keepStreams writes a failing run's streams under its name, and gives what its FAIL line says of it.
+	function keepStreams(run String, command String, stdout String, stderr String) returns String throws Failure
+		let dir = directory.join(failedDirectory)
+		try makeDirectories(dir)
+		try writeText(dir.join("{run}.stdout"), text: stdout)
+		try writeText(dir.join("{run}.stderr"), text: stderr)
+		var lines = ["  command: {command}", "  streams of the run: {dir.join(run).path}.stdout and .stderr"]
+		for (i, line) in stderr.lines().enumerated() 'lines'
+			if i >= shownErrorLines then break 'lines'
+			lines.push("  | {line}")
+		end 'lines'
+		return lines.joined(separator: "\n")
+	end 'keepStreams'
+
+	// programRun is a run of the program built under that name at the processor count, in the work directory, where a
+	// program that writes files writes them.
+	function programRun(name String, count Processors) returns Launch
+		var launch = Launch.make(Executable.path(self.executable(name)), arguments: StringArray.create(0), deadline: runDeadlineMs)
+		launch.processors = count.clone()
+		launch.directory = WorkingDirectory.at(directory.clone())
+		return launch
+	end 'programRun'
+
+	// finish prints the summary and gives the verb's exit code. It removes the directory of a verb whose every check passed,
+	// and names it where one failed.
+	function finish() returns ExitCode
+		let exit = report.finish()
+		if report.allPassed() 'passed'
+			removeTree(directory)
+			return exit
+		end 'passed'
+		print("the work directory is kept: {directory.path}\n")
+		return exit
+	end 'finish'
+end 'Work'
+
+// Probing is what a verb does in its work directory.
+interface Probing
+	function probe(mutates self, mutates work Work) throws Failure
+end 'Probing'
+
+// probed runs a verb in a work directory of its own. What stops it short is a failed check, so that the report is told
+// and the directory removed or named however the verb ends.
+function probed(mutates verb Probe) uses Probe returns ExitCode throws Failure where Probe implements Probing
+	var work = try Work.create()
+	try verb.probe(work) otherwise (e) 'stopped'
+		work.report.fail(e.text())
+	end 'stopped'
+	return work.finish()
+end 'probed'
+
+// stage writes the program and its preludes into a directory of their own, since a program is built from one path, the
+// directory of its every file.
+function stage(program Program, checkout Checkout, work Work) returns FilePath throws Failure
+	let into = work.directory.join("src").join(program.name)
+	try makeDirectories(into)
+	let from = checkout.stressDirectory()
+	for file in program.sourceFiles() 'files'
+		try writeText(into.join(file), text: try readText(from.join(file)))
+	end 'files'
+	return into
+end 'stage'
+
+// Compiled is what the compiler's verb on a program gave.
+union Compiled
+	succeeded
+	failed(log String)
+end 'Compiled'
+
+function runCompiler(checkout Checkout, arguments StringArray) returns Compiled throws Failure
+	let launch = Launch.make(Executable.path(checkout.compiler.clone()), arguments: arguments.clone(), deadline: compileDeadlineMs)
+	let ended = try launch.run()
+	return match ended 'ended'
+		finished(output) gives Compiled.succeeded if output.succeeded() else Compiled.failed("{launch.commandText()}: {endingOf(output.status)}\n{output.stdout}{output.stderr}")
+		unfinished(reason, stdout, stderr) gives Compiled.failed("{launch.commandText()}: {reason}\n{stdout}{stderr}")
+	end 'ended'
+end 'runCompiler'
+
+function buildArguments(source FilePath, executable FilePath, flags StringArray) returns StringArray
+	var arguments = [buildVerb, countAllocationsFlag]
+	arguments.append(flags.clone())
+	arguments.push(source.path.clone())
+	arguments.push("--output={executable.path}")
+	return arguments
+end 'buildArguments'
+
+function lintArguments(source FilePath) returns StringArray
+	return [lintVerb, source.path.clone()]
+end 'lintArguments'
+
+// buildProgram stages the program and builds it with the leak check and the flags, as `work.executable(name)`.
+function buildProgram(program Program, checkout Checkout, work Work, name String, flags StringArray = StringArray.create(0)) returns Compiled throws Failure
+	let source = try stage(program, checkout: checkout, work: work)
+	return try runCompiler(checkout, arguments: buildArguments(source, executable: work.executable(name), flags: flags))
+end 'buildProgram'
+
+// builds is whether the program was built as `name`, with a FAIL line where it was not.
+function builds(program Program, checkout Checkout, mutates work Work, name String, flags StringArray = StringArray.create(0)) returns bool throws Failure
+	match try buildProgram(program, checkout: checkout, work: work, name: name, flags: flags) 'compiled'
+		succeeded then return true
+		failed(log) then work.report.fail("{name}: did not build\n{log}")
+	end 'compiled'
+	return false
+end 'builds'
+
+function lintProgram(program Program, checkout Checkout, work Work) returns Compiled throws Failure
+	let source = try stage(program, checkout: checkout, work: work)
+	return try runCompiler(checkout, arguments: lintArguments(source))
+end 'lintProgram'

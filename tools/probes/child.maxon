@@ -1,0 +1,154 @@
+// One run of a program. Every child of the probes is a Launch, so that each has a deadline that ends its process tree.
+
+// processorsVariable is the runtime's clamp on the processors a program schedules on.
+let processorsVariable = "MAXON_MAX_PROCS"
+
+let procsFlag = "procs"
+
+// unsetProcessorsWord asks for a run with no clamp on its processors.
+let unsetProcessorsWord = "default"
+
+// dumpGraceMs is how long a child past its deadline is given to write the dump of its runtime's state before its tree ends.
+let dumpGraceMs = 5000 as WaitDeadlineMs
+
+typealias ProcessorNumber = int(1 to 4096)
+
+// Processors is what a child is told about its processors.
+union Processors
+	// inherited leaves the tool's own environment as it is.
+	inherited
+	// unset removes the clamp, which is the count that an ordinary program runs at.
+	unset
+	atMost(count ProcessorNumber)
+
+	function label() returns String
+		return match self 'processors'
+			inherited gives "inherited"
+			unset gives "default"
+			atMost(count) gives "{count}"
+		end 'processors'
+	end 'label'
+end 'Processors'
+
+typealias ProcessorList = Array with Processors
+
+// processorList reads the processor counts that the flag of that name is given.
+function processorList(flag String, text String) returns ProcessorList throws Failure
+	var list = ProcessorList.create(0)
+	for word in text.split(",") 'words'
+		if word == unsetProcessorsWord 'unclamped'
+			list.push(Processors.unset)
+			continue 'words'
+		end 'unclamped'
+		let count = try ProcessorNumber.fromDigits(word) otherwise throw refuse("--{flag} takes processor counts from 1, or `{unsetProcessorsWord}`, apart by commas, not {word:q}")
+		list.push(Processors.atMost(count))
+	end 'words'
+	return list
+end 'processorList'
+
+// ChildEnd is how a run of a child ended.
+union ChildEnd
+	finished(output MxCollectedOutput)
+	// unfinished is a run that gave no status: it was past its deadline, or could not be started or waited for.
+	unfinished(reason String, stdout String, stderr String)
+end 'ChildEnd'
+
+type Launch
+	var program as Executable
+	var arguments as StringArray
+	var deadline as WaitDeadlineMs
+	var processors as Processors
+	var directory as WorkingDirectory
+	var standardInput as InputSource
+	var standardOutput as OutputDestination
+	var standardError as OutputDestination
+
+	// make is a run of the program with the tool's environment and directory and no input, which collects both its streams.
+	static function make(consumes program Executable, consumes arguments StringArray, deadline WaitDeadlineMs) returns Self
+		return Self{program: program, arguments: arguments, deadline: deadline, processors: Processors.inherited, directory: WorkingDirectory.inherit, standardInput: InputSource.none, standardOutput: OutputDestination.collect(captureLimit), standardError: OutputDestination.collect(captureLimit)}
+	end 'make'
+
+	// commandText is the command that a person runs to make the same run.
+	function commandText() returns String
+		var words = StringArray.create(0)
+		match processors 'processors'
+			inherited then break
+			unset then words.push("env -u {processorsVariable}")
+			atMost(count) then words.push("{processorsVariable}={count}")
+		end 'processors'
+		words.push(program.displayName())
+		words.append(arguments.clone())
+		return words.joined(separator: " ")
+	end 'commandText'
+
+	// start is the run as a child that is followed while it runs: no input, its two streams one pipe, and no bound but
+	// that of the caller's wait.
+	function start() returns StreamingSubprocess throws Failure
+		let environment = try environmentFor(processors)
+		return try StreamingSubprocess.spawnTraceable(program.clone(), arguments: arguments.clone(), workingDirectory: directory.clone(), environment: environment, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.pipe, standardError: StreamingErrorOutput.ontoOutput) otherwise (e) 'unstarted'
+			throw fail("{self.commandText()}: could not be started ({e.displayReason()})")
+		end 'unstarted'
+	end 'start'
+
+	function run() returns ChildEnd throws Failure
+		var config = Configuration.create(program.clone(), deadline: deadline)
+		config.arguments = arguments.clone()
+		config.workingDirectory = directory.clone()
+		config.environment = try environmentFor(processors)
+		config.standardInput = standardInput.clone()
+		config.standardOutput = standardOutput.clone()
+		config.standardError = standardError.clone()
+		config.dumpGrace = WaitDeadline.within(dumpGraceMs)
+		let output = try config.run() otherwise (e) 'unfinished'
+			return unfinishedBy(e, deadline: deadline)
+		end 'unfinished'
+		return ChildEnd.finished(output)
+	end 'run'
+end 'Launch'
+
+// captureLimit is the most of one stream of a child that is collected.
+let captureLimit = 16 * 1024 * 1024
+
+function unfinishedBy(error MxSubprocessError, deadline WaitDeadlineMs) returns ChildEnd
+	let reason = "did not finish within {deadline} ms" if error.deadlineFired() else error.displayReason()
+	return match error 'error'
+		timeout(_, stdout, stderr) gives ChildEnd.unfinished(reason, stdout: stdout.clone(), stderr: stderr.clone())
+		treeNotEnded(_, stdout, stderr, _) gives ChildEnd.unfinished("{reason}; its process tree could not be fully ended", stdout: stdout.clone(), stderr: stderr.clone())
+		statusLost(stdout, stderr) gives ChildEnd.unfinished(reason, stdout: stdout.clone(), stderr: stderr.clone())
+		outputHeld(_, _, stdout, stderr, _) gives ChildEnd.unfinished(reason, stdout: stdout.clone(), stderr: stderr.clone())
+		executableNotFound or
+		foundRelativeToWorkingDirectory or
+		spawnFailed or
+		busy or
+		ioFailed or
+		detachRefused or
+		inputTooLarge gives ChildEnd.unfinished(reason, stdout: "", stderr: "")
+	end 'error'
+end 'unfinishedBy'
+
+function environmentFor(processors Processors) returns Environment throws Failure
+	return match processors 'processors'
+		inherited gives Environment.inherit
+		unset gives Environment.custom(try environmentWithout(processorsVariable))
+		atMost(count) gives Environment.inheritUpdating(oneVariable(processorsVariable, value: "{count}"))
+	end 'processors'
+end 'environmentFor'
+
+function oneVariable(name String, value String) returns EnvMap
+	var variables = EnvMap.create()
+	variables.upsert(name.clone(), value: value.clone())
+	return variables
+end 'oneVariable'
+
+// environmentWithout is the tool's own environment without the variable of that name.
+function environmentWithout(name String) returns EnvMap throws Failure
+	let entries = try Process.currentEnvironmentEntries() otherwise throw fail("this process's environment cannot be read")
+	let removed = Process.envNameKey(name)
+	var variables = EnvMap.create()
+	for entry in entries 'entries'
+		let own = Process.envEntryName(entry)
+		if Process.envNameKey(own) == removed then continue 'entries'
+		variables.upsert(own, value: Process.envEntryValue(entry))
+	end 'entries'
+	return variables
+end 'environmentWithout'

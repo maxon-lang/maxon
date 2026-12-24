@@ -1,0 +1,213 @@
+// `debugstream`: the debug stream under load. ds-race under `maxon monitor` at a band of pacings, its producer killed
+// while the monitor follows it, and alloc-torture's trace, which has to be whole.
+
+let pacingFlag = "pacing"
+
+// Pacing is the turns of a loop that each of ds-race's producers waits between events. The torn entries lie where the ring
+// is never empty and never deep, and that pacing depends on the machine, so a band of them is run.
+typealias Pacing = int(0 to u32.max)
+
+let defaultPacings = [60000, 80000, 100000, 120000, 160000, 220000, 450000, 1000000]
+
+typealias Pacings = Array with Pacing
+
+let racedProgramName = "ds-race"
+
+let tracedProgramName = "alloc-torture"
+
+let monitorVerb = "monitor"
+
+let logFilter = "--filter=log"
+
+let debugStreamFlag = "--debugstream"
+
+// monitorDeadlineMs is how long one traced run may take: a backstop against a hang, far above the slowest pacing.
+let monitorDeadlineMs = 600000 as WaitDeadlineMs
+
+function debugstreamUsage() returns StringArray
+	var shownPacings = StringArray.create(0)
+	for pacing in defaultPacings 'pacings'
+		shownPacings.push("{pacing}")
+	end 'pacings'
+	return ["  probes debugstream [--{pacingFlag}=<n>]...", "      Run {racedProgramName} under `maxon monitor` at each pacing, the turns its producers wait between events (default", "      {shownPacings.joined(separator: ", ")}), and hold every decoded entry to its own payload, and the counts", "      to what was emitted where the ring dropped nothing, which one pacing at least has to show. Then kill its producer", "      under a monitor, which has to end, and trace {tracedProgramName} at one processor, whose trace has to be whole."]
+end 'debugstreamUsage'
+
+function pacingsOf(given StringArray) returns Pacings throws Failure
+	var pacings = Pacings.create(0)
+	for text in given 'given'
+		let pacing = try Pacing.fromDigits(text) otherwise throw refuse("--{pacingFlag} takes a number of loop turns, not {text:q}")
+		pacings.push(pacing)
+	end 'given'
+	if pacings.count() > 0 then return pacings
+	for pacing in defaultPacings 'defaults'
+		pacings.push(pacing as Pacing)
+	end 'defaults'
+	return pacings
+end 'pacingsOf'
+
+// monitorLaunch is a run of the monitor over the image that schedules on every processor it may: a count left in the
+// tool's environment would decide whether the producers race at all.
+function monitorLaunch(compiler FilePath, directory FilePath, image FilePath, extra StringArray) returns Launch
+	var arguments = [monitorVerb, logFilter, image.path.clone()]
+	arguments.append(extra.clone())
+	var launch = Launch.make(Executable.path(compiler.clone()), arguments: arguments, deadline: monitorDeadlineMs)
+	launch.processors = Processors.unset
+	launch.directory = WorkingDirectory.at(directory.clone())
+	return launch
+end 'monitorLaunch'
+
+// verdictSuffix is what a pacing's line says of the entries it counts.
+function verdictSuffix(verdict TraceVerdict) returns String
+	return match verdict 'verdict'
+		sound gives ", each as emitted, none lost or duplicated"
+		inconclusive(dropped) gives ", each as emitted; the counts say nothing, since the ring overflowed and dropped {dropped} events"
+		unraced or
+		broken gives ""
+	end 'verdict'
+end 'verdictSuffix'
+
+type Sweep implements Probing
+	var checkout as Checkout
+	var leakExit as ExitInt
+	var pacings as Pacings
+	// answered is how many pacings raced and ran with no event dropped, so that their counts were judged.
+	var answered as Count
+
+	static function make(consumes checkout Checkout, leakExit ExitInt, consumes pacings Pacings) returns Self
+		return Self{checkout: checkout, leakExit: leakExit, pacings: pacings, answered: 0}
+	end 'make'
+
+	function probe(mutates self, mutates work Work) throws Failure
+		try self.racePacings(work) otherwise (e) 'unraced'
+			work.report.fail("{racedProgramName}: {e.text()}")
+		end 'unraced'
+		try self.traceAllocations(work) otherwise (e) 'untraced'
+			work.report.fail("{tracedProgramName}: {e.text()}")
+		end 'untraced'
+	end 'probe'
+
+	function racePacings(mutates self, mutates work Work) throws Failure
+		let program = programNamed(racedProgramName)
+		if not try builds(program, checkout: checkout, work: work, name: program.name, flags: [debugStreamFlag]) then return
+		let image = work.executable(program.name)
+		for pacing in pacings.clone() 'pacings'
+			try self.racePacing(program, image: image, pacing: pacing, work: work)
+		end 'pacings'
+		self.tellAnswered(work.report)
+		self.killProducer(image, work: work)
+	end 'racePacings'
+
+	// racePacing runs one monitored pacing, its trace written to a file and read as a stream.
+	function racePacing(mutates self, program Program, image FilePath, pacing Pacing, mutates work Work) throws Failure
+		let trace = work.directory.join("trace-{pacing}.txt")
+		var launch = monitorLaunch(checkout.compiler, directory: work.directory, image: image, extra: ["{pacing}"])
+		launch.standardOutput = OutputDestination.file(trace.clone())
+		let command = launch.commandText()
+		let name = "{program.name} at pacing={pacing}"
+		match try launch.run() 'ended'
+			finished(output) then try self.judgePacing(name, program: program, command: command, output: output, trace: trace, report: work.report)
+			unfinished(reason, stdout, stderr) then work.report.fail("{name}: {reason}\n{try work.keepStreams("{program.name}.{pacing}", command: command, stdout: stdout, stderr: stderr)}")
+		end 'ended'
+	end 'racePacing'
+
+	function judgePacing(mutates self, name String, program Program, command String, output MxCollectedOutput, trace FilePath, mutates report Report) throws Failure
+		var faults = StringArray.create(0)
+		exitFaults(output.status, expected: ownExit(program), leakExit: leakExit, faults: faults)
+		var check = TraceCheck.make(TraceShape.race())
+		try readTrace(trace, check: check)
+		for line in output.stderr.lines() 'errors'
+			check.take(line)
+		end 'errors'
+		let verdict = check.verdict()
+		match verdict 'verdict'
+			sound then answered = try answered + 1 otherwise panic("Sweep: more pacings than a count holds")
+			inconclusive then break
+			unraced(processors) then faults.push("ran at {processors} processor, where no two producers race: the trace shows nothing of torn entries")
+			broken(reason) then faults.push(reason.clone())
+		end 'verdict'
+		let seen = "{check.decodedCounts()}{verdictSuffix(verdict)}"
+		if faults.count() == 0 'passed'
+			report.pass("{name}: {seen}")
+			try File.delete(trace) otherwise throw fail("cannot delete {trace.path}")
+			return
+		end 'passed'
+		var lines = ["{name}: {faults.joined(separator: "; ")} ({seen})"]
+		lines.append(check.shown.clone())
+		lines.push("  command: {command}")
+		lines.push("  the trace is kept: {trace.path}")
+		report.fail(lines.joined(separator: "\n"))
+	end 'judgePacing'
+
+	function tellAnswered(mutates report Report)
+		let check = "{racedProgramName} drop-free: {answered} of {pacings.count()} pacings raced and ran with no event dropped"
+		if answered > 0 'some'
+			report.pass("{check}, so the exact counts were judged")
+			return
+		end 'some'
+		report.fail("{check}, so no run showed that no event is lost or duplicated")
+	end 'tellAnswered'
+
+	function killProducer(image FilePath, mutates work Work)
+		let check = "{racedProgramName} killed while it emits"
+		let launch = monitorLaunch(checkout.compiler, directory: work.directory, image: image, extra: StringArray.create(0))
+		let seen = try killedProducerCheck(launch, image: image) otherwise (e) 'failed'
+			work.report.fail("{check}: {e.text()}\n  command: {launch.commandText()}")
+			return
+		end 'failed'
+		work.report.pass("{check}: {seen}")
+	end 'killProducer'
+
+	// traceAllocations runs alloc-torture plain and traced, both at one processor.
+	function traceAllocations(mutates self, mutates work Work) throws Failure
+		let program = programNamed(tracedProgramName)
+		let traced = "{program.name}-debugstream"
+		if not try builds(program, checkout: checkout, work: work, name: program.name) then return
+		if not try builds(program, checkout: checkout, work: work, name: traced, flags: [debugStreamFlag]) then return
+		let plain = work.programRun(program.name, count: Processors.atMost(1))
+		var monitored = monitorLaunch(checkout.compiler, directory: work.directory, image: work.executable(traced), extra: StringArray.create(0))
+		monitored.processors = Processors.atMost(1)
+		let check = "{program.name} traced at procs=1"
+		match try plain.run() 'untraced'
+			finished(output) then try self.traceRun(program, check: check, plain: output, monitored: monitored, work: work)
+			unfinished(reason, _, _) then work.report.fail("{check}: the untraced run {reason}: {plain.commandText()}")
+		end 'untraced'
+	end 'traceAllocations'
+
+	function traceRun(mutates self, program Program, check String, plain MxCollectedOutput, monitored Launch, mutates work Work) throws Failure
+		match try monitored.run() 'traced'
+			finished(output) then try self.judgeTrace(program, check: check, plain: plain, traced: output, command: monitored.commandText(), work: work)
+			unfinished(reason, _, _) then work.report.fail("{check}: {reason}: {monitored.commandText()}")
+		end 'traced'
+	end 'traceRun'
+
+	function judgeTrace(program Program, check String, plain MxCollectedOutput, traced MxCollectedOutput, command String, mutates work Work) throws Failure
+		let untraced = Observed.make(plain.status.clone(), output: plain.stdout.clone())
+		let faults = allocationTraceFaults(program, plain: untraced, traced: Observed.make(traced.status.clone(), output: traced.stdout.clone()), errors: traced.stderr, leakExit: leakExit)
+		if faults.count() == 0 'passed'
+			work.report.pass("{check}: every task's event decoded and counted, none dropped, and the untraced run's exit status")
+			return
+		end 'passed'
+		let kept = try work.keepStreams("{program.name}.traced", command: command, stdout: traced.stdout, stderr: traced.stderr)
+		work.report.fail("{check}: {faults.joined(separator: "; ")}\n{kept}")
+	end 'judgeTrace'
+end 'Sweep'
+
+// readTrace reads the trace a line at a time, since it is far larger than what is worth holding.
+function readTrace(path FilePath, mutates check TraceCheck) throws Failure
+	var reader = try File.openRead(path) otherwise throw fail("cannot read {path.path}")
+	let unread = readLines(reader, taker: check)
+	try reader.source.close() otherwise throw fail("cannot close {path.path}")
+	match unread 'unread'
+		some(reason) throws fail("cannot read {path.path}: {reason}")
+		none then break
+	end 'unread'
+end 'readTrace'
+
+function debugstreamCommand(words StringArray) returns ExitCode throws Failure
+	let flags = try verbFlags(words, own: [pacingFlag])
+	let pacings = try pacingsOf(flags.all(pacingFlag))
+	let checkout = try checkoutOf(flags)
+	let leakExit = try checkout.leakExit()
+	var sweep = Sweep.make(checkout, leakExit: leakExit, pacings: pacings)
+	return try probed(sweep)
+end 'debugstreamCommand'

@@ -1,0 +1,112 @@
+// OWNER-COUNT RACE — services step the count of owners of ONE frozen box, from as many threads as the scheduler
+// gives them.
+//
+// A frozen value (`freeze`) is a box that threads share, and `share` makes another owner of it: the box's count of
+// owners goes up by one, and each owner's drop takes it down by one. The runtime steps that count with a locked
+// operation (`runtime/frozen.maxon`), because owners on two threads reach the one word at once. Each service is sent
+// its own share of the box and churns it, `rounds * chunk` owners made and dropped, so every step of the count lands
+// on one word.
+//
+// ⇒ **THE EXIT CODE IS THE DISCRIMINATOR.** A lost step down is a box left live at the leak check (99, in a build with
+// `--count-allocations`), and a lost step up frees the box under a live owner. `aggregate=` is a function of the tasks
+// alone, so it is the same in a passing and in a failing run.
+//
+// At one processor the services run one at a time, so no two threads reach the word at once.
+
+// More services than the processors of most machines, so that every thread the scheduler runs has one to step the
+// word from.
+let taskCount = 12
+
+// Rounds of churn per task. Each round is one `chunk`-sized bag built and
+// dropped, so a task makes `rounds * chunk` owners and drops as many. The
+// race window is a handful of instructions wide, so the count has to be large
+// enough that thousands of steps overlap across Ms.
+let rounds = 6000
+
+// Owners per round. Small enough that the bag is built and dropped promptly —
+// which keeps the shared count OSCILLATING rather than climbing monotonically,
+// and an oscillating count is what lets a lost step up reach the "last owner"
+// arm and free the box under a live owner.
+let chunk = 8
+
+type SharedText
+	export let text as String
+
+	static function create(text String) returns SharedText
+		return Self{text: text.clone()}
+	end 'create'
+end 'SharedText'
+
+// Interpolation makes the text a heap record of its own, so the box holds what it owns.
+function makeSharedBox() returns String
+	var box = "the one box every task shares"
+	box = "{box} :: {taskCount}"
+	return box
+end 'makeSharedBox'
+
+typealias SharedOwners = Array with frozen with SharedText
+
+// ⭐ ONE ROUND OF CHURN ON THE SHARED BOX. `share(shared)` is another owner of the
+// one frozen box, a step up of its count of owners per push. `bag` dies at this
+// function's scope end, and each element's drop steps the same count down.
+//
+// It is a separate function rather than an inner block so the drop point is
+// unambiguous — the bag cannot be kept alive past the round by a scope rule
+// this program did not intend.
+function churnRound(shared frozen with SharedText, n Integer) returns Integer
+	var bag = SharedOwners.create(0)
+	var j = 0 as Integer
+	while j < n 'push'
+		bag.push(share(shared))
+		j = j + 1
+	end 'push'
+	return bag.count()
+end 'churnRound'
+
+// ⭐ THE RACING SERVICES. Each of the `taskCount` of them churns the SAME frozen box, so every step of its count of
+// owners below lands on ONE word.
+service Hammer has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function hammer(shared frozen with SharedText, idx Integer, roundCount Integer, perRound Integer) returns Integer
+		var acc = 0 as Integer
+		var r = 0 as Integer
+		while r < roundCount 'round'
+			acc = try acc + churnRound(shared, n: perRound) otherwise panic("out of range")
+			r = r + 1
+		end 'round'
+		// ⭐ READ THE BOX AFTER THE CHURN. A lost step up frees the box while this
+		// service still owns it; touching the bytes here turns that into a fault or a
+		// wrong answer rather than a quiet pass.
+		acc = try acc + (shared.text.byteLength() as Integer) otherwise panic("out of range")
+		// Index-derived so the aggregate changes if a task ran twice or not at all.
+		return try acc + idx otherwise panic("out of range")
+	end 'hammer'
+end 'Hammer'
+
+typealias HammerOwners = Array with Hammer.owner
+
+function main() returns ExitCode
+	let shared = freeze(SharedText.create(makeSharedBox()))
+	var hammers = HammerOwners.create(0)
+	var promises = HarnessReplies.create(0)
+	// Send every message before awaiting any, so the services' turns overlap.
+	for i in 0 upto taskCount 'spawn'
+		hammers.push(spawn Hammer.create())
+		let hammer = try hammers.get(i) otherwise panic("refcount-torture: the service was pushed just above")
+		promises.push(try hammer.hammer(share(shared), idx: i, roundCount: rounds, perRound: chunk) otherwise panic("refcount-torture: a fresh service refused its only message"))
+	end 'spawn'
+	printWorkerArrival()
+	print("aggregate={sumReplies(promises)}\n")
+	for hammer in hammers.drain() 'endEach'
+		hammer.stop()
+	end 'endEach'
+	// ⚠ `live` IS PRINTED FOR THE RECORD AND IS **NOT** A SIGNAL: the exit code is.
+	print("live={HeapStats.allocationsLive()}\n")
+	printSchedulerReadings()
+	// Fixed, and never 99: the leak check owns that value, so a clean run must
+	// not be able to produce it by accident.
+	return 42
+end 'main'

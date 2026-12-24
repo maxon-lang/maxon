@@ -1,0 +1,235 @@
+// The producer killed while the monitor follows it: the monitor has to see that it ended and end too, though the producer
+// may have left an entry that nothing will commit.
+
+// producerWritesMs is how long the producer runs before it is killed: past its start, and well short of its end.
+let producerWritesMs = 400 as Milliseconds
+
+let producerLookMs = 5 as Milliseconds
+
+// producerSeenWithinMs bounds the wait for the producer to appear under the monitor.
+let producerSeenWithinMs = 60000
+
+// monitorEndsWithinMs is how long the monitor has to end once its producer is gone, past which it is spinning on the entry
+// that was never committed.
+let monitorEndsWithinMs = 30000 as WaitDeadlineMs
+
+typealias ParentIds = Map with Pid, Pid
+
+typealias KilledReading = Promise with KilledTrace
+
+// TakesLines is what reads a trace line by line.
+interface TakesLines
+	function take(mutates self, line String)
+end 'TakesLines'
+
+// readLines hands the taker every line of the reader, and gives why it could not where a read failed.
+function readLines(mutates reader StreamReader with Source, mutates taker Taker) uses Source, Taker returns Option with String where Source implements ByteSource, Taker implements TakesLines
+	while true 'lines'
+		let read = try reader.readLine() otherwise (e) 'failed'
+			return Option.some(e.displayReason())
+		end 'failed'
+		match consumes read 'read'
+			line(text) then taker.take(text)
+			ended then return Option.none
+		end 'read'
+	end 'lines'
+	panic("readLines: the loop returns at the end of the stream")
+end 'readLines'
+
+// KilledTrace is what the monitor wrote over such a run, as far as the check reads it.
+type KilledTrace implements TakesLines
+	// counted says that the producer printed its counts, which it does once every thread of its has emitted everything.
+	var counted as bool
+	var summary as Option with TraceSummary
+	var unread as Option with String
+	// unended says why what the monitor left running could not be ended.
+	var unended as Option with String
+
+	static function make() returns Self
+		return Self{counted: false, summary: Option.none, unread: Option.none, unended: Option.none}
+	end 'make'
+
+	function take(mutates self, line String)
+		if line.startsWith("{Figure.emitted.rawValue}=") 'counts'
+			counted = true
+		end 'counts' else if line.startsWith(summaryPrefix) 'closing'
+			summary = traceSummaryOf(line)
+		end 'closing'
+	end 'take'
+end 'KilledTrace'
+
+// killedTrace reads the monitor's output to its end, as it comes: a monitor whose pipe is full drains no ring.
+function killedTrace(consumes output ChildOutputReader) returns KilledTrace
+	var reader = output
+	var trace = KilledTrace.make()
+	let unread = readLines(reader, taker: trace)
+	trace.unread = unread.clone()
+	return trace
+end 'killedTrace'
+
+// descendsFrom says whether the chain of parents from the process reaches the ancestor. The chain is bounded by the number
+// of processes listed, since an id that was taken again can make a ring of it.
+function descendsFrom(pid Pid, ancestor Pid, parents ParentIds) returns bool
+	var at = pid
+	for _ in 0 upto parents.count() 'up'
+		let parent = try parents.get(at) otherwise return false
+		if parent == ancestor then return true
+		at = parent
+	end 'up'
+	return false
+end 'descendsFrom'
+
+// isImage says whether a running process's executable is the one that was built, by its name and the two directories above
+// it, the second being the work directory's own: the system may give the path through a link that the temporary
+// directory's path does not spell.
+function isImage(path FilePath, image FilePath) returns bool
+	if path.filename() != image.filename() then return false
+	let directory = try path.parent() otherwise return false
+	let built = try image.parent() otherwise return false
+	if directory.filename() != built.filename() then return false
+	let work = try directory.parent() otherwise return false
+	let builtWork = try built.parent() otherwise return false
+	return work.filename() == builtWork.filename()
+end 'isImage'
+
+// ProducerSearch is what one look through the processes found.
+union ProducerSearch
+	found(handle ProcessHandle)
+	absent
+end 'ProducerSearch'
+
+// runsImage says whether the process's executable is the image. A process that ends while it is looked at does not.
+function runsImage(handle ProcessHandle, image FilePath) returns bool
+	let details = try handle.details() otherwise return false
+	return match details.path 'path'
+		value(path) gives isImage(path, image: image)
+		unsupported or
+		denied or
+		ended gives false
+	end 'path'
+end 'runsImage'
+
+// producerUnder is the producer among the processes below the monitor: it is the monitor's child, with the runtime's own
+// reaper between them on Linux.
+function producerUnder(monitor Pid, image FilePath) returns ProducerSearch throws Failure
+	let listing = try Process.list() otherwise (e) 'unlisted'
+		throw fail("the processes cannot be listed ({e})")
+	end 'unlisted'
+	var parents = ParentIds.create()
+	for entry in listing 'parents'
+		match entry.parent 'parent'
+			some(parent) then parents.upsert(entry.pid, value: parent)
+			none then break
+		end 'parent'
+	end 'parents'
+	for entry in listing 'candidates'
+		if entry.name() != image.filename() or not descendsFrom(entry.pid, ancestor: monitor, parents: parents) then continue 'candidates'
+		let handle = try entry.open() otherwise continue 'candidates'
+		if runsImage(handle, image: image) then return ProducerSearch.found(handle)
+		handle.close()
+	end 'candidates'
+	return ProducerSearch.absent
+end 'producerUnder'
+
+// producerOf waits for the producer to appear under the monitor.
+function producerOf(monitor StreamingSubprocess, image FilePath) returns ProcessHandle throws Failure
+	let monitorId = try monitor.processId() otherwise (e) 'unnamed'
+		throw fail("the monitor has no process id ({e.displayReason()})")
+	end 'unnamed'
+	let since = Clock.nowMs()
+	while Clock.elapsedMs(since) < producerSeenWithinMs 'looking'
+		match consumes try producerUnder(monitorId, image: image) 'search'
+			found(handle) then return handle
+			absent then break
+		end 'search'
+		match monitor.pollExit() 'monitor'
+			running then sleep(producerLookMs)
+			reapedElsewhere or
+			exited then throw fail("the monitor ended and no child of it that runs {image.filename()} was seen")
+		end 'monitor'
+	end 'looking'
+	throw fail("no child of the monitor that runs {image.filename()} was seen within {producerSeenWithinMs} ms")
+end 'producerOf'
+
+// killRunning lets the producer write for a while and kills it alone, and gives why where it was not there to be killed: one
+// that ended by itself tests nothing.
+function killRunning(producer ProcessHandle) returns Option with String
+	sleep(producerWritesMs)
+	let ended = try producer.hasEnded() otherwise (e) 'unasked'
+		return Option.some("the producer cannot be asked whether it runs ({e})")
+	end 'unasked'
+	if ended then return Option.some("the producer ended by itself before it could be killed")
+	try producer.kill() otherwise (e) 'unkilled'
+		return Option.some("the producer cannot be killed ({e})")
+	end 'unkilled'
+	return Option.none
+end 'killRunning'
+
+function killProducerOf(monitor StreamingSubprocess, image FilePath) throws Failure
+	let producer = try producerOf(monitor, image: image)
+	let fault = killRunning(producer)
+	producer.close()
+	match fault 'fault'
+		some(why) throws fail(why)
+		none then break
+	end 'fault'
+end 'killProducerOf'
+
+// endedTrace ends what the monitor left running, gives what was read of its output and lets go of the monitor. The read
+// ends where the pipe does, which a process that outlives the monitor holds open, so it is awaited only once the tree is
+// ended.
+function endedTrace(mutates monitor StreamingSubprocess, consumes reading KilledReading) returns KilledTrace
+	let treeEnd = monitor.endTree()
+	var trace = await reading
+	match treeEnd 'tree'
+		ended then break
+		survived or
+		unconfirmed then trace.unended = Option.some(treeEnd.displayReason())
+	end 'tree'
+	monitor.release()
+	return trace
+end 'endedTrace'
+
+// unendedNote is what a failure says besides where the monitor's tree was not ended.
+function unendedNote(trace KilledTrace) returns String
+	return match trace.unended 'unended'
+		some(why) gives "; {why}"
+		none gives ""
+	end 'unended'
+end 'unendedNote'
+
+// killedProducerCheck runs the monitor of the launch, kills the producer of the image under it and gives what the monitor
+// then did.
+function killedProducerCheck(launch Launch, image FilePath) returns String throws Failure
+	var monitor = try launch.start()
+	let output = try monitor.takeStdout() otherwise panic("killedProducerCheck: the output of a program just started is taken")
+	let reading = async killedTrace(output)
+	try killProducerOf(monitor, image: image) otherwise (e) 'untested'
+		let left = endedTrace(monitor, reading: reading)
+		throw fail("{e.text()}{unendedNote(left)}")
+	end 'untested'
+	let exit = try monitor.wait(WaitDeadline.within(monitorEndsWithinMs)) otherwise (e) 'hung'
+		let left = endedTrace(monitor, reading: reading)
+		if e.deadlineFired() then throw fail("the monitor still ran {monitorEndsWithinMs} ms after its producer was killed: it hung{unendedNote(left)}")
+		throw fail("the monitor's end could not be had ({e.displayReason()}){unendedNote(left)}")
+	end 'hung'
+	return try judgeKilled(exit, trace: endedTrace(monitor, reading: reading))
+end 'killedProducerCheck'
+
+// judgeKilled holds a monitor that ended to have read what its producer left. Whether the kill fell inside an entry is a
+// race, so the summary may name an abandoned one or none.
+function judgeKilled(exit ExitInt, trace KilledTrace) returns String throws Failure
+	match trace.unended 'unended'
+		some(why) throws fail("the monitor, with exit status {exit}, left processes that could not be ended: {why}")
+		none then break
+	end 'unended'
+	match trace.unread 'unread'
+		some(reason) throws fail("the monitor's output could not be read ({reason})")
+		none then break
+	end 'unread'
+	if trace.counted then throw fail("the producer printed its counts, so it was not killed while it emitted")
+	return match trace.summary 'summary'
+		some(summary) gives "the monitor ended, with exit status {exit}, after its producer was killed, and reported {summary.abandoned} abandoned entries: {summary.line}"
+		none throws fail("the monitor ended, with exit status {exit}, without its summary")
+	end 'summary'
+end 'judgeKilled'

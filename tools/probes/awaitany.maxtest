@@ -1,0 +1,68 @@
+function decoded(code ExitInt, lateMs LateMs = 10) returns String
+	return match awaitRunOf(TerminationStatus.exited(code), lateMs: lateMs, leakExit: 99) 'run'
+		clean(ms) gives "clean {ms}"
+		late(ms) gives "late {ms}"
+		wrongIndex gives "wrong index"
+		other(what) gives what.clone()
+	end 'run'
+end 'decoded'
+
+function expectDecoded(code ExitInt, want String)
+	let found = decoded(code)
+	if found != want then panic("exit status {code} was read as {found:q}, not {want:q}")
+end 'expectDecoded'
+
+test 'an exit status gives the worst latency, a wrong index or what else ended the run'
+	expectDecoded(150, want: "clean 0")
+	expectDecoded(160, want: "clean 10")
+	expectDecoded(161, want: "late 11")
+	expectDecoded(249, want: "late 99")
+	expectDecoded(250, want: "wrong index")
+	expectDecoded(60, want: "exit status 60: a reply decoded wrong")
+	expectDecoded(99, want: "exit status 99, the leak check's: something was still live")
+	expectDecoded(2, want: "exit status 2")
+	expectDecoded(251, want: "exit status 251")
+	if decoded(175, lateMs: 25) != "clean 25" then panic("the threshold is not the line's: {decoded(175, lateMs: 25)}")
+end 'an exit status gives the worst latency, a wrong index or what else ended the run'
+
+test 'a tally counts each kind, keeps the worst latency, and is bad for any run that is not clean'
+	var tally = AwaitTally.create()
+	for code in [151, 150] 'clean'
+		tally.add(awaitRunOf(TerminationStatus.exited(code), lateMs: 10, leakExit: 99))
+	end 'clean'
+	if tally.bad() != 0 or tally.worstText() != "1" then panic("{tally.bad()} bad, worst {tally.worstText()}")
+	for code in [175, 250, 2, 2] 'bad'
+		tally.add(awaitRunOf(TerminationStatus.exited(code), lateMs: 10, leakExit: 99))
+	end 'bad'
+	let shown = awaitRow(Processors.atMost(16), tally: tally, gated: true)
+	let want = row(awaitProgramName, processors: "16", columns: ["6", "2", "1", "1", "25", "2", "gated"])
+	if shown != want then panic("{shown:q}, not {want:q}")
+	if tally.otherKinds.count() != 1 then panic("{tally.otherKinds.count()} kinds")
+end 'a tally counts each kind, keeps the worst latency, and is bad for any run that is not clean'
+
+test 'a gated count passes only where all its runs ran and each was clean'
+	let path = try FilePath.from("unused") otherwise panic("not a path")
+	var latencies = Latencies.make(Checkout.make(path.clone(), compiler: path.clone()), leakExit: 99, repeat: 2, lateMs: 10, counts: ProcessorList.create(0), gated: StringArray.create(0))
+	var tally = AwaitTally.create()
+	tally.add(AwaitRun.clean(0))
+	latencies.judge("short", tally: tally)
+	tally.add(AwaitRun.clean(1))
+	latencies.judge("whole", tally: tally)
+	tally.add(AwaitRun.wrongIndex)
+	latencies.judge("wrong", tally: tally)
+	let passed = latencies.verdicts.joined(separator: "; ")
+	let failed = latencies.failures.joined(separator: "; ")
+	if latencies.verdicts.count() != 1 or not passed.startsWith("whole: 2 runs") then panic("passed: {passed}")
+	if latencies.failures.count() != 1 or not failed.startsWith("wrong: 1 of 3 runs failed") then panic("failed: {failed}")
+end 'a gated count passes only where all its runs ran and each was clean'
+
+test 'a gate on a count that is not run is refused'
+	for words in [["--procs=4"], ["--gated-procs=8"], ["--late-ms=99"], ["--repeat=0"], ["--rounds=1"], ["more"]] 'refused'
+		let exit = exitOf(Verb.awaitany, words: words.clone())
+		if exit != exitUsage then panic("{words.joined(separator: " ")} exits {exit}")
+	end 'refused'
+end 'a gate on a count that is not run is refused'
+
+test 'the exit statuses read are the ones the program s source declares'
+	requireLines(awaitProgramName, lines: ["let exitBase = {latencyExitBase}", "let worstCap = {latencyCapMs}", "let wrongIndexExit = {wrongIndexExit}", "let decodeFailureExit = {decodeFailureExit}"])
+end 'the exit statuses read are the ones the program s source declares'

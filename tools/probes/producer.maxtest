@@ -1,0 +1,94 @@
+typealias Pids = Array with Pid
+
+// family is the listing's parents: each child's is the id at its own place in the second list.
+function family(children Pids, parents Pids) returns ParentIds
+	var ids = ParentIds.create()
+	for (i, child) in children.enumerated() 'children'
+		ids.upsert(child, value: try parents.get(i as Count) otherwise panic("a child with no parent"))
+	end 'children'
+	return ids
+end 'family'
+
+test 'a process is below the monitor through any number of parents, and a ring of ids ends the walk'
+	let ids = family([30, 20, 40, 50, 60], parents: [20, 10, 1, 60, 50])
+	if not descendsFrom(30, ancestor: 10, parents: ids) then panic("a grandchild is not below")
+	if not descendsFrom(20, ancestor: 10, parents: ids) then panic("a child is not below")
+	if descendsFrom(40, ancestor: 10, parents: ids) then panic("another tree's process is below")
+	if descendsFrom(10, ancestor: 10, parents: ids) then panic("the monitor is below itself")
+	if descendsFrom(50, ancestor: 10, parents: ids) then panic("a ring reaches the monitor")
+end 'a process is below the monitor through any number of parents, and a ring of ids ends the walk'
+
+test 'the producer is the process that runs the built image, through whatever link the system spells its path'
+	let image = try absolute("/var/tmp/maxon-probes-a1/bin/ds-race") otherwise panic("not a path")
+	let linked = try absolute("/private/var/tmp/maxon-probes-a1/bin/ds-race") otherwise panic("not a path")
+	if not isImage(linked, image: image) then panic("the image through a link is not it")
+	for other in ["/var/tmp/maxon-probes-b2/bin/ds-race", "/var/tmp/maxon-probes-a1/bin/maxon-reaper", "/var/tmp/maxon-probes-a1/src/ds-race", "ds-race"] 'others'
+		let path = try absolute(other) otherwise panic("{other} is not a path")
+		if isImage(path, image: image) then panic("{other} is taken for the image")
+	end 'others'
+end 'the producer is the process that runs the built image, through whatever link the system spells its path'
+
+function killedRun(lines StringArray) returns String
+	var trace = KilledTrace.make()
+	for line in lines 'lines'
+		trace.take(line)
+	end 'lines'
+	return try judgeKilled(137, trace: trace) otherwise (e) 'failed'
+		return "failed: {e.text()}"
+	end 'failed'
+end 'killedRun'
+
+test 'a monitor whose producer was killed passes with its summary, whether or not an entry was abandoned'
+	let abandoned = killedRun(["[+0000.001] log_text cat=7", "[debugstream] 5 events, 0 dropped, 2 abandoned (producer died mid-entry), peak buffer: 1 bytes / 2 bytes (50%)"])
+	if not abandoned.contains("exit status 137") or not abandoned.contains("reported 2 abandoned entries") then panic("{abandoned}")
+	let none = killedRun(["[debugstream] 5 events, 0 dropped, peak buffer: 1 bytes / 2 bytes (50%)"])
+	if not none.contains("reported 0 abandoned entries") then panic("{none}")
+end 'a monitor whose producer was killed passes with its summary, whether or not an entry was abandoned'
+
+test 'a monitor with no summary, and a producer that had finished, fail the kill check'
+	let silent = killedRun(["[+0000.001] log_text cat=7"])
+	if not silent.contains("without its summary") then panic("{silent}")
+	let finished = killedRun(["emitted=180000", "[debugstream] 5 events, 0 dropped, peak buffer: 1 bytes / 2 bytes (50%)"])
+	if not finished.contains("not killed while it emitted") then panic("{finished}")
+end 'a monitor with no summary, and a producer that had finished, fail the kill check'
+
+// A program that leaves behind a process which holds its output for a minute.
+let holderSource = "function main() returns ExitCode\n\tlet args = CommandLine.args()\n\tif args.count() > 1 'hold'\n\t\tsleep(60000)\n\t\treturn 0\n\tend 'hold'\n\tlet path = try args.get(0) otherwise return 1\n\tlet own = try FilePath.from(path) otherwise return 1\n\tvar config = Configuration.create(Executable.path(own), deadline: 60000 as WaitDeadlineMs)\n\tconfig.arguments = [\"hold\"]\n\tconfig.standardOutput = OutputDestination.inherit\n\tconfig.standardError = OutputDestination.inherit\n\tvar holder = try config.runDetached() otherwise return 1\n\tholder.close()\n\treturn 0\nend 'main'\n"
+
+// holderBoundMs is well below the time the holder keeps the pipe.
+let holderBoundMs = 30000
+
+function readPastHolder(dir FilePath) throws Failure
+	let exe = try builtProgram(dir, name: "holder", source: holderSource)
+	var monitor = try Launch.make(Executable.path(exe), arguments: StringArray.create(0), deadline: childDeadlineMs).start()
+	let output = try monitor.takeStdout() otherwise throw fail("the output cannot be taken")
+	let reading = async killedTrace(output)
+	let since = Clock.nowMs()
+	let exit = try monitor.wait(WaitDeadline.within(childDeadlineMs)) otherwise 'unended'
+		_ = endedTrace(monitor, reading: reading)
+		throw fail("the program did not end")
+	end 'unended'
+	let trace = endedTrace(monitor, reading: reading)
+	if exit != 0 then throw fail("the program left no holder: exit status {exit}")
+	if Clock.elapsedMs(since) > holderBoundMs then throw fail("the read ended only with the holder")
+	if trace.unended.isSome() or trace.unread.isSome() then throw fail("the tree was not ended, or the output not read{unendedNote(trace)}")
+end 'readPastHolder'
+
+test 'the read of a monitor s output ends though a process it left behind holds the pipe'
+	let dir = try Directory.createTemporary("maxon-probes-test-*") otherwise panic("no directory")
+	try readPastHolder(dir) otherwise (e) 'failed'
+		removeTree(dir)
+		panic("{e.text()}")
+	end 'failed'
+	removeTree(dir)
+end 'the read of a monitor s output ends though a process it left behind holds the pipe'
+
+test 'a monitor that left processes which could not be ended fails the kill check'
+	var trace = KilledTrace.make()
+	trace.unended = Option.some("os error 1")
+	let found = try judgeKilled(137, trace: trace) otherwise (e) 'failed'
+		if not e.text().contains("could not be ended: os error 1") then panic("{e.text()}")
+		return
+	end 'failed'
+	panic("the check passed: {found}")
+end 'a monitor that left processes which could not be ended fails the kill check'

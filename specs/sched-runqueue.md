@@ -61,8 +61,8 @@ reply. The COROUTINE half holds at any count: a strand runs one member at a time
 own queue's order, so the `async` answers below are the answers everywhere, except a reuse count
 (`recycledThreads`), which is a property of one processor's free list and is pinned to one. **Work stealing, the
 head compare-and-swap under contention and the fence on the ring publish are out of reach from a case pinned to one
-P**; the multi-processor gate is `tools/scripts/multicore-stress/pin-matrix.sh`, which drives the
-`multicore-stress` programs across `MAXON_MAX_PROCS ∈ {1, 2, 7, 12}`.
+P**; the multi-processor probe is `probes multicore` (`tools/probes/README.md`), which runs the programs
+of `tools/stress/` at `MAXON_MAX_PROCS ∈ {1, 2, 7, 12}` and at the default.
 
 ⛔⛔ **`procs: 1` PINS THE PROCESSOR COUNT AND NOTHING ELSE; AN ORDER THAT ALSO ASSUMES `main` KEEPS THAT PROCESSOR
 ACROSS ITS SPAWNS CARRIES `<!-- preempt: off -->` AS WELL.** One processor does not mean `main` holds it: the
@@ -76,7 +76,7 @@ count, a sum or a `steals=0` do not, because those hold whoever runs when.
 ⛔ **AND THE DROPPED-WHILE-EXECUTING SHAPE IS UNREACHABLE FOR A COROUTINE ALTOGETHER, WHATEVER ELSE THE PROGRAM
 SPAWNS.** It needs a second M popping the thread out of the dropper's queue while the dropper is still spawning. A
 coroutine's queue is its strand's, and only the machine holding the strand pops it, so no processor count exposes
-it. `tools/scripts/multicore-stress/drop-running-torture.maxon` measures the shape a `spawn` DOES expose.
+it. `tools/stress/drop-running-torture.maxon` drops coroutines that have not run.
 
 ## Tests
 
@@ -846,7 +846,7 @@ it ended up in.
 ⛔⛔ **A SERVICE HAS NO MODULE-LEVEL CHANNEL.** `specs/green-thread-globals.md` refuses a message's write to
 a module-level `var`, so each `Sink` tallies into its own field and `main` sums 300 awaited replies on the
 one green thread that awaited them. This program's answer is processor-independent by construction, so the
-shape can be read at more than one processor here as well as in `multicore-stress/service-torture.maxon`.
+shape can be read at more than one processor here as well as in `tools/stress/service-torture.maxon`.
 
 ⭐ **AND `beforeAnyRan` IS AN AWAITED REPLY FROM SINK #1, WHICH IS STRICTLY MORE THAN A GLOBAL COULD
 SAY.** Read off a global, the number could only ever be 0 — nothing has been *sent*, so no handler can have
@@ -1343,8 +1343,8 @@ latestPos=1 kickedPos=2 yPos=3
 <!-- procs: 1 -->
 The service case reads the steal counter after all twelve services answer. Runnable service work goes
 on the processor's run queue. With one processor, a steal round has no other run queue to take work from.
-The coroutine case samples the counter while work is still in its private strand FIFO. The multicore
-stress matrix exercises successful steals of published service work.
+The coroutine case samples the counter while work is still in its private strand FIFO. `probes
+multicore` requires a successful steal of published service work above one processor.
 
 ⛔⛔ **THE TALLY IS IN `self` AND NOT IN A MODULE-LEVEL `var`, WHICH `green-thread-globals.md` REFUSES.**
 `done = done + 1` on a module-level word inside `Work.go` would be a load, an add and a store on a word twelve

@@ -39,7 +39,7 @@ change machines at a handoff, and only its holder runs program code.
 
 A service started by `spawn` has independent work that can run in parallel with the caller's strand.
 
-⭐ `tools/scripts/multicore-stress/pin-matrix.sh` drives the `multicore-stress` programs across
+⭐ `probes multicore` (`tools/probes/README.md`) runs the programs of `tools/stress/` at
 `MAXON_MAX_PROCS ∈ {1, 2, 7, 12}` and at the default.
 
 A spec case sets the processor count with `<!-- procs: N -->`. Without that marker the program inherits

@@ -1,0 +1,51 @@
+function labelsOf(text String) returns String
+	let list = try processorList(procsFlag, text: text) otherwise panic("{text} was refused")
+	var labels = StringArray.create(0)
+	for processors in list 'list'
+		labels.push(processors.label())
+	end 'list'
+	return labels.joined(separator: " ")
+end 'labelsOf'
+
+test 'the processor counts are numbers from one, or default for none'
+	if labelsOf(defaultProcessorList) != "1 2 7 12 default" then panic("the default counts were read as {labelsOf(defaultProcessorList)}")
+	for refused in ["0", "two", "1,,2", ""] 'refused'
+		let taken = try processorList(procsFlag, text: refused) otherwise continue 'refused'
+		panic("{refused:q} was taken as {taken.count()} processor counts")
+	end 'refused'
+end 'the processor counts are numbers from one, or default for none'
+
+function selectedNames(names StringArray) returns String
+	let chosen = try selectedPrograms(names) otherwise (e) 'refused'
+		return e.text()
+	end 'refused'
+	var found = StringArray.create(0)
+	for program in chosen 'programs'
+		found.push(program.name.clone())
+	end 'programs'
+	return found.joined(separator: " ")
+end 'selectedNames'
+
+test 'multicore runs the programs that schedule, or those named of them'
+	let all = selectedNames(StringArray.create(0))
+	if all.contains("awaitany-index-torture") or all.contains("ds-race") then panic("multicore runs another verb's program: {all}")
+	if not all.contains("cown-handoff-torture") or not all.contains("alloc-torture") then panic("multicore leaves a program out: {all}")
+	let two = selectedNames(["service-torture", "steal-torture"])
+	if two != "steal-torture service-torture" then panic("named programs were selected as {two}")
+	if not selectedNames(["ds-race"]).contains("runs no program of that name") then panic("another verb's program was taken")
+end 'multicore runs the programs that schedule, or those named of them'
+
+test 'a cell counts its failing runs and names each fault with the first run that had it'
+	var cell = Cell.create()
+	cell.add(1, found: StringArray.create(0))
+	cell.add(2, found: ["lost"])
+	cell.add(3, found: ["lost", "late"])
+	if cell.ran != 3 or cell.faulty != 2 then panic("counted {cell.faulty} of {cell.ran}")
+	let named = cell.faults.joined(separator: "; ")
+	if named != "run 2: lost; run 3: late" then panic("named {named}")
+end 'a cell counts its failing runs and names each fault with the first run that had it'
+
+test 'a command line with a flag that multicore does not take is refused as usage'
+	let exit = exitOf(Verb.multicore, words: ["--rounds=3"])
+	if exit != exitUsage then panic("exit {exit}")
+end 'a command line with a flag that multicore does not take is refused as usage'

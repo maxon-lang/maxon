@@ -1,0 +1,219 @@
+// A trace small enough to write out: two threads of four events and two texts, each text's tail four bytes long.
+function smallShape() returns TraceShape
+	return TraceShape.make(2, textsPerThread: 2, eventsPerText: 2, padDoublings: 2)
+end 'smallShape'
+
+function eventLine(thread Count, seq Count) returns String
+	let a0 = try 1 + thread * raceSeqBase + seq otherwise panic("an argument past a count")
+	let a1 = try a0 * raceCheckMul + raceCheckAdd otherwise panic("a checksum past a count")
+	let unit = try thread + 1 otherwise panic("a thread past a count")
+	return "[+0000.012] log_event stress cat=7 lvl=5 gt=0x21d4 P3 unit={unit} a0={a0} a1={a1}"
+end 'eventLine'
+
+function textLine(thread Count, seq Count) returns String
+	let unit = try thread + 1 otherwise panic("a thread past a count")
+	return "[+0000.012] log_text cat=7 lvl=5 gt=0x21d4 P3 unit={unit} t{thread}s{seq}-AAAA"
+end 'textLine'
+
+function closingLine(dropped Count, note String = "") returns String
+	return "[debugstream] 12 events, {dropped} dropped{note}, peak buffer: 64 bytes / 2097152 bytes (0%)"
+end 'closingLine'
+
+// soundTrace is the whole trace of a run that lost nothing.
+function soundTrace() returns StringArray
+	var lines = StringArray.create(0)
+	for thread in 0 upto 2 'threads'
+		for seq in 0 upto 4 'events'
+			lines.push(eventLine(thread, seq: seq))
+		end 'events'
+		for seq in 0 upto 2 'texts'
+			lines.push(textLine(thread, seq: seq))
+		end 'texts'
+	end 'threads'
+	lines.push("procs=4")
+	lines.push("emitted=8")
+	lines.push("emittedTexts=4")
+	lines.push(closingLine(0))
+	return lines
+end 'soundTrace'
+
+function checked(lines StringArray) returns TraceCheck
+	var check = TraceCheck.make(smallShape())
+	for line in lines 'lines'
+		check.take(line)
+	end 'lines'
+	return check
+end 'checked'
+
+function judged(lines StringArray) returns String
+	let check = checked(lines)
+	return match check.verdict() 'verdict'
+		sound gives "sound"
+		inconclusive(dropped) gives "inconclusive, {dropped} dropped"
+		unraced(processors) gives "unraced at {processors}"
+		broken(reason) gives reason.clone()
+	end 'verdict'
+end 'judged'
+
+// without is the sound trace less the line.
+function without(gone String) returns StringArray
+	var lines = StringArray.create(0)
+	for line in soundTrace() 'lines'
+		if line != gone then lines.push(line.clone())
+	end 'lines'
+	return lines
+end 'without'
+
+// swapped is the sound trace with one line in another's place.
+function swapped(old String, fresh String) returns StringArray
+	var lines = StringArray.create(0)
+	for line in soundTrace() 'lines'
+		lines.push(fresh.clone() if line == old else line.clone())
+	end 'lines'
+	return lines
+end 'swapped'
+
+function added(line String) returns StringArray
+	var lines = soundTrace()
+	lines.push(line.clone())
+	return lines
+end 'added'
+
+function expectVerdict(lines StringArray, containing String)
+	let found = judged(lines)
+	if not found.contains(containing) then panic("expected a verdict holding {containing:q}, not {found:q}")
+end 'expectVerdict'
+
+// expectViolation is a trace whose line is a violation for the reason.
+function expectViolation(lines StringArray, containing String)
+	let check = checked(lines)
+	let shown = check.shown.joined(separator: " ")
+	if not shown.contains(containing) then panic("expected a violation holding {containing:q}, not {shown:q}")
+	expectVerdict(lines, containing: "torn reads")
+end 'expectViolation'
+
+test 'a trace with every entry as emitted is sound'
+	let found = judged(soundTrace())
+	if found != "sound" then panic("{found}")
+end 'a trace with every entry as emitted is sound'
+
+test 'an event whose checksum, sequence number or unit is not its payload s is a violation'
+	let event = eventLine(1, seq: 2)
+	expectViolation(swapped(event, fresh: event.replace("a1=3000020", with: "a1=0")), containing: "a1=0, want 3000020")
+	expectViolation(swapped(event, fresh: event.replace("unit=2", with: "unit=1")), containing: "unit=1, want 2")
+	expectViolation(swapped(event, fresh: "[+0000.012] log_event stress cat=7 lvl=5 gt=0x21d4 P3 unit=1 a0=5 a1=26"), containing: "sequence number 4 is past")
+	expectViolation(swapped(event, fresh: "[+0000.012] log_event stress cat=7 lvl=5 gt=0x21d4 P3 unit=1 a0=0 a1=11"), containing: "a0=0 is outside")
+end 'an event whose checksum, sequence number or unit is not its payload s is a violation'
+
+test 'fresh ring memory, read as an entry, is a violation in every field'
+	let fresh = "[+0000.012] log_event name=0 cat=0 lvl=0 gt=0x0 P0 unit=0 a0=0 a1=0"
+	let check = checked(added(fresh))
+	let shown = check.shown.joined(separator: " ")
+	for why in ["name is \"name=0\"", "cat=0, want 7", "lvl=0, want 5", "gt is null", "a0=0 is outside"] 'reasons'
+		if not shown.contains(why) then panic("{why} is not in {shown}")
+	end 'reasons'
+end 'fresh ring memory, read as an entry, is a violation in every field'
+
+test 'a text whose tail was not yet written is a violation'
+	let text = textLine(0, seq: 1)
+	expectViolation(swapped(text, fresh: text.replace("-AAAA", with: "-AA")), containing: "a tail of 2 bytes that is not 4")
+	expectViolation(swapped(text, fresh: text.replace("-AAAA", with: "-AABB")), containing: "that is not 4")
+	expectViolation(swapped(text, fresh: text.replace(" t0s1-AAAA", with: " AAAAAAAA")), containing: "torn tail of 8 bytes")
+	expectViolation(swapped(text, fresh: text.replace(" t0s1-AAAA", with: "")), containing: "0 words follow the unit")
+	expectViolation(swapped(text, fresh: text.replace("t0s1", with: "t1s1")), containing: "unit=1, want 2")
+	expectViolation(swapped(text, fresh: text.replace("t0s1", with: "t0s9")), containing: "is none that was emitted")
+end 'a text whose tail was not yet written is a violation'
+
+test 'a doubled event or text is a violation, counted as a duplicate'
+	expectViolation(added(eventLine(0, seq: 3)), containing: "duplicate a0=4")
+	expectViolation(added(textLine(1, seq: 0)), containing: "duplicate text 0 of thread 1")
+	expectVerdict(added(eventLine(0, seq: 3)), containing: "1 of them duplicates")
+end 'a doubled event or text is a violation, counted as a duplicate'
+
+test 'a lost event or text breaks a trace that dropped nothing'
+	expectVerdict(without(eventLine(1, seq: 1)), containing: "7 events decoded of 8 emitted")
+	expectVerdict(without(textLine(0, seq: 0)), containing: "3 texts decoded of 4 emitted")
+end 'a lost event or text breaks a trace that dropped nothing'
+
+test 'a ring that dropped events leaves the counts inconclusive, but not a violation'
+	var lines = without(eventLine(1, seq: 1))
+	lines.push(closingLine(1))
+	let found = judged(lines)
+	if found != "inconclusive, 1 dropped" then panic("{found}")
+	var torn = swapped(eventLine(0, seq: 0), fresh: eventLine(0, seq: 0).replace("a1=14", with: "a1=0"))
+	torn.push(closingLine(1))
+	expectVerdict(torn, containing: "torn reads")
+end 'a ring that dropped events leaves the counts inconclusive, but not a violation'
+
+test 'an abandoned entry, a missing summary and a missing or wrong count each break a trace, in that order'
+	var abandoned = without(closingLine(0))
+	abandoned.push(closingLine(3, note: ", 2 abandoned (producer died mid-entry)"))
+	expectVerdict(abandoned, containing: "2 entries abandoned")
+	expectVerdict(without(closingLine(0)), containing: "no summary")
+	expectVerdict(without("emitted=8"), containing: "did not print how many")
+	expectVerdict(without("emittedTexts=4"), containing: "did not print how many")
+	expectVerdict(swapped("emitted=8", fresh: "emitted=9"), containing: "9 events and 4 texts, not 8 and 4")
+	var violated = without(closingLine(0))
+	violated.push(eventLine(0, seq: 0))
+	expectVerdict(violated, containing: "torn reads")
+end 'an abandoned entry, a missing summary and a missing or wrong count each break a trace, in that order'
+
+test 'a run on one processor raced nothing, whatever its entries and counts say'
+	let alone = judged(swapped("procs=4", fresh: "procs=1"))
+	if alone != "unraced at 1" then panic("{alone}")
+	var dropping = swapped("procs=4", fresh: "procs=1")
+	dropping.push(closingLine(3))
+	let dropped = judged(dropping)
+	if dropped != "unraced at 1" then panic("{dropped}")
+	expectVerdict(without("procs=4"), containing: "how many processors")
+end 'a run on one processor raced nothing, whatever its entries and counts say'
+
+test 'no more than the first violations are shown, each with its line cut short'
+	var long = textLine(0, seq: 0)
+	for _ in 0 upto shownLineBytes 'long'
+		long = "{long}B"
+	end 'long'
+	var lines = StringArray.create(0)
+	for _ in 0 upto 12 'torn'
+		lines.push(long.clone())
+	end 'torn'
+	let check = checked(lines)
+	if check.violations != 12 or check.shown.count() != shownViolations then panic("{check.violations} violations, {check.shown.count()} shown")
+	let first = check.shown.get(0)
+	if first.contains(long) then panic("the line is shown whole: {first}")
+end 'no more than the first violations are shown, each with its line cut short'
+
+test 'the figures of the traced program are the ones its source declares'
+	let shape = TraceShape.race()
+	requireLines(racedProgramName, lines: ["let threadCount = {shape.threads}", "let textsPerThread = {shape.textsPerThread}", "let eventsPerText = {shape.eventsPerText}", "let padDoublings = {shape.padDoublings}", "let seqBase = {raceSeqBase}", "let checkMul = {raceCheckMul}", "let checkAdd = {raceCheckAdd}", "let logCategory = {raceCategory}", "let logLevel = {raceLevel}", "	let name = __DebugStream.nameId(\"{raceEventName}\") as TraceName"])
+	requireLines(tracedProgramName, lines: ["	__DebugStream.event(__DebugStream.nameId(\"{allocationEventName}\"), taskEventCategory, taskEventLevel, idx, acc, 0)"])
+end 'the figures of the traced program are the ones its source declares'
+
+function allocationLine() returns String
+	return "[+0000.001] log_event alloc-task cat=1 lvl=1 gt=0x1 P0 unit=0 a0=43 a1=0"
+end 'allocationLine'
+
+function allocationFaults(tracedEvents Count, plainExit ExitInt = 42, tracedExit ExitInt = 42, closing String = "[debugstream] 2 events, 0 dropped, peak buffer: 1 bytes / 2 bytes (50%)") returns String
+	var events = StringArray.create(0)
+	for _ in 0 upto tracedEvents 'events'
+		events.push(allocationLine())
+	end 'events'
+	let plain = Observed.make(TerminationStatus.exited(plainExit), output: "aggregate=1\ntasks=2\n")
+	let traced = Observed.make(TerminationStatus.exited(tracedExit), output: events.joined(separator: "\n"))
+	return allocationTraceFaults(programNamed(tracedProgramName), plain: plain, traced: traced, errors: closing, leakExit: 99).joined(separator: "; ")
+end 'allocationFaults'
+
+test 'a traced run of the allocation program has one event a task and the untraced run s exit status'
+	let sound = allocationFaults(2)
+	if sound != "" then panic("{sound}")
+	let lost = allocationFaults(1)
+	if not lost.contains("1 alloc-task events decoded, 2 counted") then panic("{lost}")
+	let dropped = allocationFaults(2, closing: "[debugstream] 2 events, 1 dropped, peak buffer: 1 bytes / 2 bytes (50%)")
+	if not dropped.contains("1 dropped") then panic("{dropped}")
+	let silent = allocationFaults(2, closing: "")
+	if not silent.contains("never attached") then panic("{silent}")
+	let leaked = allocationFaults(2, tracedExit: 99)
+	if not leaked.contains("the traced run ended with exit status 99, the leak check's") then panic("{leaked}")
+	let died = allocationFaults(2, plainExit: 2, tracedExit: 2)
+	if not died.contains("the untraced run ended with exit status 2") then panic("{died}")
+end 'a traced run of the allocation program has one event a task and the untraced run s exit status'

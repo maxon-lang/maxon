@@ -1,0 +1,74 @@
+// What a verb reads of the checkout it runs in: the programs of tools/stress/, the compiler under test and the compiler's
+// own table of numbers.
+
+let rootFlag = "root"
+
+let compilerFlag = "compiler"
+
+// checkoutFlags are the flags that every verb takes.
+let checkoutFlags = [rootFlag, compilerFlag]
+
+let defaultRoot = "."
+
+// defaultCompilerName is the compiler that the gate builds, below the root and without its extension.
+let defaultCompilerName = "maxon-bin/.maxon/maxon"
+
+let stressSource = "tools/stress"
+
+let layoutTable = "maxon-bin/backend/abi.tsv"
+
+let leakExitRow = "leakExitCode"
+
+type Checkout
+	var root as FilePath
+	var compiler as FilePath
+
+	static function make(consumes root FilePath, consumes compiler FilePath) returns Self
+		return Self{root: root, compiler: compiler}
+	end 'make'
+
+	function stressDirectory() returns FilePath
+		return root.join(stressSource)
+	end 'stressDirectory'
+
+	// leakExit is what a program built with --count-allocations exits with when something is still live.
+	function leakExit() returns ExitInt throws Failure
+		let table = root.join(layoutTable)
+		return match leakExitIn(try readText(table)) 'row'
+			some(code) gives code
+			none throws fail("{table.path} has no {leakExitRow} row")
+		end 'row'
+	end 'leakExit'
+end 'Checkout'
+
+// leakExitIn is the value of the layout table's row of the leak check's exit code.
+function leakExitIn(table String) returns Option with ExitInt
+	for line in table.lines() 'lines'
+		let cells = line.split("\t")
+		if cells.count() < 3 then continue 'lines'
+		if cells.get(0) != "const" or cells.get(1) != leakExitRow then continue 'lines'
+		let code = try ExitInt.fromString(cells.get(2)) otherwise return Option.none
+		return Option.some(code)
+	end 'lines'
+	return Option.none
+end 'leakExitIn'
+
+// verbFlags reads the flags of a verb that takes the checkout's and its own, and no argument.
+function verbFlags(words StringArray, own StringArray) returns Flags throws Failure
+	let flags = try parseFlags(words)
+	var allowed = checkoutFlags.clone()
+	allowed.append(own.clone())
+	try flags.requireOnly(allowed)
+	try flags.requireNoArguments()
+	return flags
+end 'verbFlags'
+
+// checkoutOf is the checkout and the compiler that the flags name.
+function checkoutOf(flags Flags) returns Checkout throws Failure
+	let root = try absolute(flags.value(rootFlag, fallback: defaultRoot))
+	let given = flags.value(compilerFlag, fallback: "")
+	var compiler = root.join("{defaultCompilerName}{executableSuffix()}")
+	if given != "" then compiler = try absolute(given)
+	if not File.exists(compiler) then throw fail("there is no compiler at {compiler.path}: build it (the gate's `build` command), or name one with --{compilerFlag}=<file>")
+	return Checkout.make(root, compiler: compiler)
+end 'checkoutOf'

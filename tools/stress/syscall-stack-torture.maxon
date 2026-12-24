@@ -1,0 +1,99 @@
+// Many threads inside calls into the system at once: services each make thousands of file system calls, most an
+// existence check and some a write, a read and a delete of a file of their own. `aggregate=` is the sum of the services'
+// checksums, a function of the calls alone, so a thread that ran on another's stack shows as a fault or a changed sum.
+//
+// It writes scratch files into the current directory, one for each service, and deletes each in the round that made it.
+
+typealias Integer = int(i64.min to i64.max)
+
+typealias ProbeOwnerArray = Array with StackProbe.owner
+
+// More services than the processors of most machines, so that several are in the system at once.
+let serviceCount = 12
+
+// Calls per service: enough that the services' calls overlap, and that a second worker arrives while there is work.
+let rounds = 2000
+
+// A round of a write, a read and a delete every this many, since each costs far more than an existence check.
+let fileEvery = 40
+
+service StackProbe has stopPolicy Drain
+	var id as Integer
+	var checksum as Integer
+
+	static function create() returns Self
+		return Self{id: 0, checksum: 0}
+	end 'create'
+
+	export function identify(mutates self, n Integer)
+		self.id = n
+	end 'identify'
+
+	// The whole run is one message, so that the services are in the system at the same time.
+	export function churn(mutates self, count Integer)
+		var k = 0 as Integer
+		while k < count 'each'
+			// The path is never created, so the checksum is a function of `count` alone.
+			let absent = try FilePath.from(".w213-absent-{self.id}-{k}") otherwise panic("syscall-stack-torture: a relative name with no separator is a path")
+			if not File.exists(absent) then self.checksum = try self.checksum + 1 otherwise panic("out of range")
+			if k mod fileEvery == 0 'fileRound'
+				let scratch = try FilePath.from(".w213-stack-probe-{self.id}.tmp") otherwise panic("syscall-stack-torture: a relative name with no separator is a path")
+				let payload = "probe {self.id}:{k}"
+				// ⚠ `otherwise panic` rather than a default, because a swallowed
+				// IO failure would change the checksum SILENTLY — and a torture
+				// whose aggregate can move for a reason that is not its subject
+				// is worse than no torture.
+				try File.writeText(scratch, content: payload) otherwise panic("syscall-stack-torture: writeText failed for service {self.id} at round {k}")
+				let back = try File.readText(scratch) otherwise panic("syscall-stack-torture: readText failed for service {self.id} at round {k}")
+				self.checksum = try self.checksum + (back.byteLength() as Integer) otherwise panic("out of range")
+				try File.delete(scratch) otherwise panic("syscall-stack-torture: delete failed for service {self.id} at round {k}")
+			end 'fileRound'
+			k = k + 1
+		end 'each'
+	end 'churn'
+
+	export function total() returns Integer
+		return self.checksum
+	end 'total'
+end 'StackProbe'
+
+function main() returns ExitCode
+	var probes = ProbeOwnerArray.create(0)
+	var i = 0 as Integer
+	while i < serviceCount 'spawnEach'
+		probes.push(spawn StackProbe.create())
+		i = i + 1
+	end 'spawnEach'
+	// Every service is sent its work before any reply is awaited: `churn` has no reply, so this loop hands the
+	// scheduler every long-running green thread at once.
+	i = 0
+	while i < serviceCount 'kick'
+		let probe = try probes.get(i as ElementIndex) otherwise panic("syscall-stack-torture: probes.get OOB at {i} — the loop is bounded by the count the pushes above filled")
+		try probe.identify(i) otherwise panic("syscall-stack-torture: a fresh service refused its first message")
+		try probe.churn(rounds) otherwise panic("syscall-stack-torture: a fresh service refused its second message")
+		i = i + 1
+	end 'kick'
+	// Every long-running green thread is queued; what is not yet certain is that the
+	// OS has run the machine created to take them. Waiting here and not after `collect`,
+	// where the replies are already in and there is nothing left to wake for.
+	printWorkerArrival()
+	// The aggregate: an order-independent sum of the deterministic checksums,
+	// so a difference between two processor counts is a handler that ran twice,
+	// not at all, or on top of another one's stack.
+	var total = 0 as Integer
+	i = 0
+	while i < serviceCount 'collect'
+		let slot = try i as ElementIndex otherwise panic("syscall-stack-torture: {i} is not an index")
+		let probe = try probes.get(slot) otherwise panic("syscall-stack-torture: probes.get OOB at {i} in the collect loop")
+		total = try total + (try await probe.total() otherwise panic("syscall-stack-torture: service {i} did not answer — a stopped service cannot be the reason, since this frame still holds its owner")) otherwise panic("out of range")
+		i = i + 1
+	end 'collect'
+	print("aggregate={total}\n")
+	// Read before the services end, as cumulative counters. At one processor the monitor hands the processor of a
+	// thread that is in a call to another thread, which `monitor=` counts (`monitor-witness.maxon`).
+	printSchedulerReadings()
+	for probe in probes.drain() 'endEach'
+		probe.stop()
+	end 'endEach'
+	return 42
+end 'main'

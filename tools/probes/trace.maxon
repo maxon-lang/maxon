@@ -1,0 +1,429 @@
+// What `debugstream` holds a `maxon monitor --filter=log` trace to: each decoded entry to what its own payload says of it,
+// and the counts to what the program emitted. The figures are ds-race.maxon's, and a test holds them to its text.
+
+let raceSeqBase = 1000000 as Count
+
+let raceCheckMul = 3 as Count
+
+let raceCheckAdd = 11 as Count
+
+let raceCategory = 7 as Count
+
+let raceLevel = 5 as Count
+
+let raceEventName = "stress"
+
+let racePadByte = "A"
+
+// A green thread's address, which a log entry carries, as the monitor writes a null one.
+let nullGreenThread = "0x0"
+
+let logEventWord = "log_event"
+
+let logTextWord = "log_text"
+
+let unitField = "unit="
+
+// The monitor's closing line, `[debugstream] N events, M dropped[, K abandoned ...], peak buffer: ...`.
+let summaryPrefix = "[debugstream]"
+
+let summaryEventsWord = "events"
+
+let summaryDroppedWord = "dropped"
+
+let summaryAbandonedWord = "abandoned"
+
+// shownViolations is how many of a trace's violations are printed, and shownLineBytes how much of each one's line.
+let shownViolations = 8 as Count
+
+let shownLineBytes = 110 as Count
+
+let tailMark = 45 as Byte
+
+let textSeqMark = 115 as Byte
+
+typealias Marks = Array with bool
+
+// TraceShape is how much the program emits: each thread's texts, one to every eventsPerText events, and the length of a
+// text's tail as doublings of one byte.
+type TraceShape
+	var threads as Count
+	var textsPerThread as Count
+	var eventsPerText as Count
+	var padDoublings as Count
+
+	static function make(threads Count, textsPerThread Count, eventsPerText Count, padDoublings Count) returns Self
+		return Self{threads: threads, textsPerThread: textsPerThread, eventsPerText: eventsPerText, padDoublings: padDoublings}
+	end 'make'
+
+	static function race() returns Self
+		return Self.make(12, textsPerThread: 600, eventsPerText: 25, padDoublings: 14)
+	end 'race'
+
+	function eventsPerThread() returns Count
+		return try eventsPerText * textsPerThread otherwise panic("TraceShape: more events than a count holds")
+	end 'eventsPerThread'
+
+	function expectedEvents() returns Count
+		return try threads * self.eventsPerThread() otherwise panic("TraceShape: more events than a count holds")
+	end 'expectedEvents'
+
+	function expectedTexts() returns Count
+		return try threads * textsPerThread otherwise panic("TraceShape: more texts than a count holds")
+	end 'expectedTexts'
+
+	// pad is the tail that every text ends in.
+	function pad() returns String
+		var pad = racePadByte.clone()
+		for _ in 0 upto padDoublings 'grow'
+			pad = "{pad}{pad}"
+		end 'grow'
+		return pad
+	end 'pad'
+end 'TraceShape'
+
+type TraceSummary
+	var line as String
+	var events as Count
+	var dropped as Count
+	var abandoned as Count
+
+	static function make(line String, events Count, dropped Count, abandoned Count) returns Self
+		return Self{line: line.clone(), events: events, dropped: dropped, abandoned: abandoned}
+	end 'make'
+end 'TraceSummary'
+
+// countBefore is the count that stands before the word which starts with label.
+function countBefore(words StringArray, label String) returns Option with Count
+	for (i, word) in words.enumerated() 'words'
+		if i == 0 or not word.startsWith(label) then continue 'words'
+		return parsedCount(try words.get(i as Count - 1) otherwise panic("countBefore: a word before every word past the first"))
+	end 'words'
+	return Option.none
+end 'countBefore'
+
+// traceSummaryOf is the monitor's summary where the line is one. A summary that names no abandoned entry has none.
+function traceSummaryOf(line String) returns Option with TraceSummary
+	if not line.startsWith(summaryPrefix) then return Option.none
+	let words = line.split(" ")
+	let events = countBefore(words, label: summaryEventsWord)
+	let dropped = countBefore(words, label: summaryDroppedWord)
+	if not events.isSome() or not dropped.isSome() then return Option.none
+	var abandoned = 0 as Count
+	match countBefore(words, label: summaryAbandonedWord) 'named'
+		some(count) then abandoned = count
+		none then break
+	end 'named'
+	return Option.some(TraceSummary.make(line, events: events.unwrap(), dropped: dropped.unwrap(), abandoned: abandoned))
+end 'traceSummaryOf'
+
+// fieldOf is what follows the prefix in the first word that starts with it.
+function fieldOf(words StringArray, prefix String) returns Option with String
+	for word in words 'words'
+		if not word.startsWith(prefix) then continue 'words'
+		return Option.some(word.sliceBytes(prefix.byteLength(), endPos: word.byteLength()).clone())
+	end 'words'
+	return Option.none
+end 'fieldOf'
+
+// numberOf is the field's value where the entry has the field and it is a count.
+function numberOf(words StringArray, prefix String) returns Option with Count
+	return match fieldOf(words, prefix: prefix) 'field'
+		some(value) gives parsedCount(value)
+		none gives Option.none
+	end 'field'
+end 'numberOf'
+
+function placeOf(words StringArray, prefix String) returns Option with Count
+	for (i, word) in words.enumerated() 'words'
+		if word.startsWith(prefix) then return Option.some(i as Count)
+	end 'words'
+	return Option.none
+end 'placeOf'
+
+function shownField(words StringArray, prefix String) returns String
+	return match fieldOf(words, prefix: prefix) 'field'
+		some(value) gives "{prefix}{value}"
+		none gives "no {prefix}"
+	end 'field'
+end 'shownField'
+
+// holdField adds a fault for a field that is not there or does not hold the number.
+function holdField(words StringArray, prefix String, want Count, mutates why StringArray)
+	if not numberOf(words, prefix: prefix).holds(want) then why.push("{shownField(words, prefix: prefix)}, want {want}")
+end 'holdField'
+
+// holdCommon holds what every log entry carries. Fresh ring memory reads as 0 in each of them.
+function holdCommon(words StringArray, mutates why StringArray)
+	holdField(words, prefix: "cat=", want: raceCategory, why: why)
+	holdField(words, prefix: "lvl=", want: raceLevel, why: why)
+	match fieldOf(words, prefix: "gt=") 'thread'
+		some(address) then holdThread(address, why: why)
+		none then why.push("has no gt=")
+	end 'thread'
+end 'holdCommon'
+
+// wordAfter is the word that follows the one at the place, empty past the last.
+function wordAfter(words StringArray, at Count) returns String
+	let next = try at + 1 otherwise panic("wordAfter: a place past a count")
+	return try words.get(next).clone() otherwise ""
+end 'wordAfter'
+
+// holdName holds the word after the event's kind, which names it.
+function holdName(words StringArray, at Count, mutates why StringArray)
+	let name = wordAfter(words, at: at)
+	if name != raceEventName then why.push("the name is {name:q}")
+end 'holdName'
+
+function holdThread(address String, mutates why StringArray)
+	if address == nullGreenThread then why.push("gt is null")
+end 'holdThread'
+
+// TextName is the producer and the sequence number that a text's tail names, and the pad that follows them.
+type TextName
+	var thread as Count
+	var seq as Count
+	var pad as String
+
+	static function make(thread Count, seq Count, pad String) returns Self
+		return Self{thread: thread, seq: seq, pad: pad.clone()}
+	end 'make'
+end 'TextName'
+
+// textNameOf reads a tail of the shape `t<thread>s<seq>-<pad>`.
+function textNameOf(tail String) returns Option with TextName
+	let dash = indexOfByte(tail, byte: tailMark)
+	if not tail.startsWith("t") or dash == tail.byteLength() then return Option.none
+	let head = tail.sliceBytes(1, endPos: dash).clone()
+	let mark = indexOfByte(head, byte: textSeqMark)
+	if mark == head.byteLength() then return Option.none
+	let thread = parsedCount(head.sliceBytes(0, endPos: mark).clone())
+	let seq = parsedCount(head.sliceBytes(try mark + 1 otherwise panic("textNameOf: a mark past a position"), endPos: head.byteLength()).clone())
+	if not thread.isSome() or not seq.isSome() then return Option.none
+	return Option.some(TextName.make(thread.unwrap(), seq: seq.unwrap(), pad: tail.sliceBytes(try dash + 1 otherwise panic("textNameOf: a dash past a position"), endPos: tail.byteLength()).clone()))
+end 'textNameOf'
+
+// markSeen marks the place, and says whether it was marked already.
+function markSeen(mutates marks Marks, place Count) returns bool
+	let marked = try marks.get(place) otherwise panic("markSeen: a place past the trace's shape")
+	if marked then return true
+	try marks.set(place, value: true) otherwise panic("markSeen: a place past the trace's shape")
+	return false
+end 'markSeen'
+
+// TraceVerdict is what a whole trace shows.
+union TraceVerdict
+	// sound is a trace with every entry as emitted and as many of them.
+	sound
+	// inconclusive is a trace whose every entry is as emitted, of a ring that overflowed, so that its counts say nothing.
+	inconclusive(dropped Count)
+	// unraced is a trace of a run on too few processors for two producers to be on the ring at once, which shows nothing.
+	unraced(processors Count)
+	broken(reason String)
+end 'TraceVerdict'
+
+type TraceCheck implements TakesLines
+	var shape as TraceShape
+	var pad as String
+	var events as Count
+	var texts as Count
+	var violations as Count
+	var duplicates as Count
+	var shown as StringArray
+	var eventsSeen as Marks
+	var textsSeen as Marks
+	var emitted as Option with Count
+	var emittedTexts as Option with Count
+	var summary as Option with TraceSummary
+	var processors as Option with Count
+
+	static function make(consumes shape TraceShape) returns Self
+		let eventsSeen = Marks.create(shape.expectedEvents() as ElementIndex)
+		let textsSeen = Marks.create(shape.expectedTexts() as ElementIndex)
+		let pad = shape.pad()
+		return Self{shape: shape, pad: pad, events: 0, texts: 0, violations: 0, duplicates: 0, shown: StringArray.create(0), eventsSeen: eventsSeen, textsSeen: textsSeen, emitted: Option.none, emittedTexts: Option.none, summary: Option.none, processors: Option.none}
+	end 'make'
+
+	// take reads a line of the trace: an event, a count that the program printed or the monitor's summary.
+	function take(mutates self, line String)
+		if line.startsWith("{Figure.emitted.rawValue}=") 'events'
+			emitted = countOf(line, figure: Figure.emitted)
+		end 'events' else if line.startsWith("{Figure.emittedTexts.rawValue}=") 'texts'
+			emittedTexts = countOf(line, figure: Figure.emittedTexts)
+		end 'texts' else if line.startsWith("{Figure.procs.rawValue}=") 'processors'
+			processors = countOf(line, figure: Figure.procs)
+		end 'processors' else if line.startsWith(summaryPrefix) 'closing'
+			match traceSummaryOf(line) 'read'
+				some(read) then summary = Option.some(read.clone())
+				none then break
+			end 'read'
+		end 'closing' else if line.contains(" {logEventWord} ") 'event'
+			self.takeEvent(line)
+		end 'event' else if line.contains(" {logTextWord} ") 'text'
+			self.takeText(line)
+		end 'text'
+	end 'take'
+
+	function takeEvent(mutates self, line String)
+		events = try events + 1 otherwise panic("TraceCheck: more events than a count holds")
+		let words = line.split(" ")
+		var why = StringArray.create(0)
+		match placeOf(words, prefix: logEventWord) 'word'
+			some(at) then holdName(words, at: at, why: why)
+			none then why.push("has no {logEventWord}")
+		end 'word'
+		holdCommon(words, why: why)
+		match numberOf(words, prefix: "a0=") 'first'
+			some(a0) then self.holdPayload(words, a0: a0, why: why)
+			none then why.push("has no a0")
+		end 'first'
+		self.judged(why, line: line)
+	end 'takeEvent'
+
+	// holdPayload holds an event to its first argument, which names its producer and its sequence number.
+	function holdPayload(mutates self, words StringArray, a0 Count, mutates why StringArray)
+		let perThread = shape.eventsPerThread()
+		let mostThread = try shape.threads - 1 otherwise panic("holdPayload: a trace of no thread")
+		let mostSeq = try perThread - 1 otherwise panic("holdPayload: a thread that emits nothing")
+		let most = try 1 + mostThread * raceSeqBase + mostSeq otherwise panic("holdPayload: an argument past a count")
+		if a0 < 1 or a0 > most 'outside'
+			why.push("a0={a0} is outside 1 to {most}")
+			return
+		end 'outside'
+		holdField(words, prefix: "a1=", want: try a0 * raceCheckMul + raceCheckAdd otherwise panic("holdPayload: a checksum past a count"), why: why)
+		let thread = (a0 - 1) / raceSeqBase
+		let seq = (a0 - 1) mod raceSeqBase
+		holdField(words, prefix: unitField, want: thread + 1, why: why)
+		if seq >= perThread 'past'
+			why.push("sequence number {seq} is past a thread's {perThread}")
+			return
+		end 'past'
+		let place = try thread * perThread + seq otherwise panic("holdPayload: a place past a count")
+		if markSeen(eventsSeen, place: place) then self.duplicated("a0={a0}", why: why)
+	end 'holdPayload'
+
+	function takeText(mutates self, line String)
+		texts = try texts + 1 otherwise panic("TraceCheck: more texts than a count holds")
+		let words = line.split(" ")
+		var why = StringArray.create(0)
+		holdCommon(words, why: why)
+		match placeOf(words, prefix: unitField) 'unit'
+			some(at) then self.holdTail(words, at: at, why: why)
+			none then why.push("has no unit")
+		end 'unit'
+		self.judged(why, line: line)
+	end 'takeText'
+
+	// holdTail holds the one word after the unit: the text, whose bytes were copied after the entry could be seen.
+	function holdTail(mutates self, words StringArray, at Count, mutates why StringArray)
+		let tail = wordAfter(words, at: at)
+		let following = try words.count() - at - 1 otherwise panic("holdTail: the unit is one of the words")
+		if following != 1 then why.push("torn tail: {following} words follow the unit")
+		match textNameOf(tail) 'name'
+			some(name) then self.holdTextName(words, name: name, why: why)
+			none then why.push("torn tail of {tail.byteLength()} bytes")
+		end 'name'
+	end 'holdTail'
+
+	function holdTextName(mutates self, words StringArray, name TextName, mutates why StringArray)
+		if name.pad != pad then why.push("a tail of {name.pad.byteLength()} bytes that is not {pad.byteLength()} of {racePadByte}")
+		holdField(words, prefix: unitField, want: try name.thread + 1 otherwise panic("holdTextName: a thread past a count"), why: why)
+		if name.thread >= shape.threads or name.seq >= shape.textsPerThread 'outside'
+			why.push("text {name.seq} of thread {name.thread} is none that was emitted")
+			return
+		end 'outside'
+		let place = try name.thread * shape.textsPerThread + name.seq otherwise panic("holdTextName: a place past a count")
+		if markSeen(textsSeen, place: place) then self.duplicated("text {name.seq} of thread {name.thread}", why: why)
+	end 'holdTextName'
+
+	// duplicated counts a payload that was decoded before: a stale one of an earlier lap of the ring.
+	function duplicated(mutates self, what String, mutates why StringArray)
+		duplicates = try duplicates + 1 otherwise panic("TraceCheck: more duplicates than a count holds")
+		why.push("duplicate {what}")
+	end 'duplicated'
+
+	function judged(mutates self, why StringArray, line String)
+		if why.count() == 0 then return
+		violations = try violations + 1 otherwise panic("TraceCheck: more violations than a count holds")
+		if violations > shownViolations then return
+		let shownEnd = shownLineBytes if line.byteLength() > shownLineBytes else line.byteLength()
+		shown.push("  violation: {why.joined(separator: ", ")}  <<{line.sliceBytes(0, endPos: shownEnd)}>>")
+	end 'judged'
+
+	// decodedCounts says how much of the trace was decoded.
+	function decodedCounts() returns String
+		let ranAt = processors.clone()
+		var at = ""
+		if ranAt.isSome() then at = " of a run at {ranAt.unwrap()} processors"
+		return "{events} events and {texts} texts decoded{at}"
+	end 'decodedCounts'
+
+	// verdict judges the whole trace. A violation is one whatever else the run did, and the counts can only be judged where
+	// the ring dropped nothing.
+	function verdict() returns TraceVerdict
+		if violations > 0 then return TraceVerdict.broken("{violations} entries do not match their own payload, {duplicates} of them duplicates: torn reads")
+		let closing = summary.clone()
+		if not closing.isSome() then return TraceVerdict.broken("the monitor printed no summary, so it did not finish")
+		let read = closing.unwrap()
+		if read.abandoned != 0 then return TraceVerdict.broken("{read.abandoned} entries abandoned, where no producer was killed")
+		let ranAt = processors.clone()
+		if not ranAt.isSome() then return TraceVerdict.broken("the program did not print how many processors it ran at")
+		let raced = ranAt.unwrap()
+		if raced < 2 then return TraceVerdict.unraced(raced)
+		let counted = emitted.clone()
+		let countedTexts = emittedTexts.clone()
+		if not counted.isSome() or not countedTexts.isSome() then return TraceVerdict.broken("the program did not print how many events and texts it emitted")
+		return self.countsVerdict(counted.unwrap(), countedTexts: countedTexts.unwrap(), dropped: read.dropped)
+	end 'verdict'
+
+	function countsVerdict(counted Count, countedTexts Count, dropped Count) returns TraceVerdict
+		if counted != shape.expectedEvents() or countedTexts != shape.expectedTexts() then return TraceVerdict.broken("the program emitted {counted} events and {countedTexts} texts, not {shape.expectedEvents()} and {shape.expectedTexts()}")
+		if dropped != 0 then return TraceVerdict.inconclusive(dropped)
+		if events != counted then return TraceVerdict.broken("{events} events decoded of {counted} emitted: lost or duplicated")
+		if texts != countedTexts then return TraceVerdict.broken("{texts} texts decoded of {countedTexts} emitted: lost or duplicated")
+		return TraceVerdict.sound
+	end 'countsVerdict'
+end 'TraceCheck'
+
+// The traced run of alloc-torture logs one event of this name for each task.
+let allocationEventName = "alloc-task"
+
+// ownExitFaults adds what is wrong with how the run of that name ended, where it did not end with the program's own status.
+function ownExitFaults(run String, status TerminationStatus, program Program, leakExit ExitInt, mutates faults StringArray)
+	var found = StringArray.create(0)
+	exitFaults(status, expected: ownExit(program), leakExit: leakExit, faults: found)
+	for fault in found 'found'
+		faults.push("the {run} run {fault}")
+	end 'found'
+end 'ownExitFaults'
+
+// allocationTraceFaults holds alloc-torture at one processor under the monitor to its untraced run: the same exit status,
+// which is its own, and one event decoded and counted for every task, none dropped.
+function allocationTraceFaults(program Program, plain Observed, traced Observed, errors String, leakExit ExitInt) returns StringArray
+	var faults = StringArray.create(0)
+	ownExitFaults("untraced", status: plain.status, program: program, leakExit: leakExit, faults: faults)
+	ownExitFaults("traced", status: traced.status, program: program, leakExit: leakExit, faults: faults)
+	var decoded = 0 as Count
+	for line in traced.output.lines() 'lines'
+		if line.contains(" {logEventWord} {allocationEventName} ") then decoded = try decoded + 1 otherwise panic("allocationTraceFaults: more events than a count holds")
+	end 'lines'
+	var closing = Option.none as Option with TraceSummary
+	for line in errors.lines() 'errors'
+		if line.startsWith(summaryPrefix) then closing = traceSummaryOf(line)
+	end 'errors'
+	match closing 'closing'
+		some(summary) then incompleteTrace(plain.output, decoded: decoded, summary: summary, faults: faults)
+		none then faults.push("the monitor printed no summary: the traced program never attached to the debug stream")
+	end 'closing'
+	return faults
+end 'allocationTraceFaults'
+
+function incompleteTrace(plainOutput String, decoded Count, summary TraceSummary, mutates faults StringArray)
+	let counted = countOf(plainOutput, figure: Figure.tasks)
+	if not counted.isSome() 'uncounted'
+		faults.push("the untraced run printed no count of its tasks")
+		return
+	end 'uncounted'
+	let tasks = counted.unwrap()
+	if decoded != tasks or summary.events != tasks or summary.dropped != 0 then faults.push("the trace is incomplete: {decoded} {allocationEventName} events decoded, {summary.events} counted and {summary.dropped} dropped, for {tasks} tasks")
+end 'incompleteTrace'

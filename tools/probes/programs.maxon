@@ -1,0 +1,141 @@
+// The closed table of the programs of tools/stress/: what each is built with, the verb that runs it, how it ends and what it
+// prints. Every file of that directory is a row's program or a prelude of one.
+
+let sourceExtension = ".maxon"
+
+// A prelude is a file of declarations that a program is compiled with. A program takes only the ones it calls, since what it
+// does not call is an unused declaration in it.
+enum Prelude
+	harness = "harness"
+	sumReplies = "sum-replies"
+	mixedSum = "mixed-sum"
+	monitorWitness = "monitor-witness"
+	leakWitness = "leak-witness"
+	workerArrival = "worker-arrival"
+end 'Prelude'
+
+typealias Preludes = Array with Prelude
+
+// A figure is a line `name=value` that a program prints.
+enum Figure
+	aggregate = "aggregate"
+	tasks = "tasks"
+	workers = "workers"
+	steals = "steals"
+	monitor = "monitor"
+	workerwait = "workerwait"
+	leaked = "leaked"
+	taken = "taken"
+	counter = "counter"
+	races = "races"
+	procs = "procs"
+	emitted = "emitted"
+	emittedTexts = "emittedTexts"
+end 'Figure'
+
+typealias Figures = Array with Figure
+
+// schedulerFigures are the scheduler's readings that monitor-witness.maxon prints, each a count.
+let schedulerFigures = [Figure.workers, Figure.steals, Figure.monitor, Figure.procs]
+
+// scheduled are a program's own figures and the scheduler's readings.
+function scheduled(own Figures) returns Figures
+	var all = own.clone()
+	all.append(schedulerFigures.clone())
+	return all
+end 'scheduled'
+
+// Family is the verb that runs a program, with what that verb may hold the scheduler to.
+union Family
+	// coroutine is a program whose every task is a coroutine of main: no second machine is asked for.
+	coroutine(exit ExitInt)
+	// spawning is a program that spawns services, whose green threads are what a second machine takes.
+	spawning(exit ExitInt)
+	// awaitAny is run by `awaitany`, which reads its exit status.
+	awaitAny
+	// traced is run by `debugstream`, under the monitor.
+	traced(exit ExitInt)
+end 'Family'
+
+// ownExitCode is what a program ends with when it ran to its end, so that no run of it ends with the leak check's code by
+// accident.
+let ownExitCode = 42 as ExitInt
+
+// verdictExitCode is that of a program that judges itself and ends with 0 where all held.
+let verdictExitCode = 0 as ExitInt
+
+type Program
+	var name as String
+	var preludes as Preludes
+	var family as Family
+	var prints as Figures
+
+	static function make(name String, consumes preludes Preludes, consumes family Family, consumes prints Figures) returns Self
+		return Self{name: name.clone(), preludes: preludes, family: family, prints: prints}
+	end 'make'
+
+	// sourceFiles are the files of tools/stress/ that the program is built from: its own first.
+	function sourceFiles() returns StringArray
+		var files = ["{name}{sourceExtension}"]
+		for prelude in preludes 'preludes'
+			files.push("{prelude.rawValue}{sourceExtension}")
+		end 'preludes'
+		return files
+	end 'sourceFiles'
+end 'Program'
+
+typealias Programs = Array with Program
+
+// programNamed is the table's row of that name, which a verb asks for by a name of its own.
+function programNamed(name String) returns Program
+	for program in programs() 'programs'
+		if program.name == name then return program.clone()
+	end 'programs'
+	panic("the table has no program {name}")
+end 'programNamed'
+
+// tableFaults are where the table and the directory of its programs disagree. A file that is no row's program nor a
+// prelude of one is compiled and run by nothing, and a row needs its files.
+function tableFaults(directory FilePath) returns StringArray throws Failure
+	var named = StringArray.create(0)
+	for program in programs() 'programs'
+		for file in program.sourceFiles() 'files'
+			if not named.contains(file) then named.push(file.clone())
+		end 'files'
+	end 'programs'
+	let entries = try Directory.list(directory) otherwise throw fail("cannot list {directory.path}")
+	var held = StringArray.create(0)
+	for entry in entries 'entries'
+		held.push(entry.filename())
+	end 'entries'
+	held.sort()
+	var faults = StringArray.create(0)
+	for file in held 'held'
+		if not named.contains(file) then faults.push("{stressSource}/{file} is no program of the table nor a prelude of one")
+	end 'held'
+	for file in named 'named'
+		if not held.contains(file) then faults.push("the table names {stressSource}/{file}, and there is no such file")
+	end 'named'
+	return faults
+end 'tableFaults'
+
+function programs() returns Programs
+	var all = Programs.create(0)
+	all.push(Program.make("steal-torture", preludes: [Prelude.monitorWitness, Prelude.harness, Prelude.sumReplies, Prelude.mixedSum], family: Family.coroutine(ownExitCode), prints: scheduled([Figure.aggregate])))
+	all.push(Program.make("drop-running-torture", preludes: [Prelude.monitorWitness, Prelude.harness, Prelude.mixedSum, Prelude.leakWitness], family: Family.coroutine(ownExitCode), prints: scheduled([Figure.leaked])))
+	all.push(Program.make("drop-sleeping-torture", preludes: [Prelude.monitorWitness, Prelude.leakWitness], family: Family.coroutine(ownExitCode), prints: scheduled([Figure.aggregate, Figure.leaked])))
+	all.push(Program.make("park-torture", preludes: [Prelude.monitorWitness, Prelude.harness, Prelude.sumReplies, Prelude.mixedSum], family: Family.coroutine(ownExitCode), prints: scheduled([Figure.aggregate])))
+	all.push(Program.make("alloc-torture", preludes: [Prelude.monitorWitness, Prelude.harness, Prelude.sumReplies], family: Family.coroutine(ownExitCode), prints: scheduled([Figure.aggregate, Figure.tasks])))
+	all.push(Program.make("remote-free-torture", preludes: [Prelude.monitorWitness, Prelude.harness, Prelude.sumReplies], family: Family.coroutine(ownExitCode), prints: scheduled([Figure.aggregate])))
+	all.push(Program.make("refcount-torture", preludes: [Prelude.workerArrival, Prelude.monitorWitness, Prelude.harness, Prelude.sumReplies], family: Family.spawning(ownExitCode), prints: scheduled([Figure.workerwait, Figure.aggregate])))
+	all.push(Program.make("service-torture", preludes: [Prelude.workerArrival, Prelude.monitorWitness], family: Family.spawning(ownExitCode), prints: scheduled([Figure.workerwait, Figure.aggregate])))
+	all.push(Program.make("service-fanin-torture", preludes: [Prelude.workerArrival, Prelude.monitorWitness], family: Family.spawning(ownExitCode), prints: scheduled([Figure.workerwait, Figure.aggregate, Figure.taken])))
+	all.push(Program.make("syscall-stack-torture", preludes: [Prelude.workerArrival, Prelude.monitorWitness], family: Family.spawning(ownExitCode), prints: scheduled([Figure.workerwait, Figure.aggregate])))
+	all.push(Program.make("cown-handoff-torture", preludes: Preludes.create(0), family: Family.spawning(verdictExitCode), prints: [Figure.counter, Figure.procs]))
+	all.push(Program.make("cown-close-race-torture", preludes: Preludes.create(0), family: Family.spawning(verdictExitCode), prints: [Figure.races, Figure.procs]))
+	all.push(Program.make("scavenge-race-torture", preludes: [Prelude.harness, Prelude.sumReplies], family: Family.spawning(ownExitCode), prints: [Figure.aggregate]))
+	all.push(Program.make("service-async-strand-torture", preludes: [Prelude.harness, Prelude.sumReplies], family: Family.spawning(ownExitCode), prints: [Figure.leaked]))
+	all.push(Program.make("awaitany-index-torture", preludes: Preludes.create(0), family: Family.awaitAny, prints: Figures.create(0)))
+	all.push(Program.make("ds-race", preludes: Preludes.create(0), family: Family.traced(ownExitCode), prints: [Figure.emitted, Figure.emittedTexts, Figure.procs]))
+	return all
+end 'programs'

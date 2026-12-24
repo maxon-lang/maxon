@@ -1,0 +1,57 @@
+function requestOf(words StringArray) returns String
+	let request = try peakRequest(words) otherwise (e) 'refused'
+		return "refused: {e.text()}"
+	end 'refused'
+	return "{request.repeat}|{request.command}|{request.arguments.joined(separator: " ")}"
+end 'requestOf'
+
+test 'the flags end at the command, and every word after it is the command s'
+	let request = requestOf(["--repeat=2", "tool", "--repeat=9", "-x", "--"])
+	if request != "2|tool|--repeat=9 -x --" then panic("{request}")
+	let bare = requestOf(["--", "-tool"])
+	if bare != "1|-tool|" then panic("{bare}")
+	for words in [["--repeat=2"], StringArray.create(0), ["--root=.", "tool"], ["--repeat=none", "tool"]] 'refused'
+		if not requestOf(words.clone()).startsWith("refused: ") then panic("{words.joined(separator: " ")} was taken")
+	end 'refused'
+end 'the flags end at the command, and every word after it is the command s'
+
+function figures(bytes ByteCount) returns String
+	var lines = StringArray.create(0)
+	figureLines("peak", bytes: bytes, lines: lines)
+	return lines.joined(separator: " ")
+end 'figures'
+
+test 'a figure is in bytes and in mebibytes cut to two places'
+	if figures(1212416) != "peak_bytes=1212416 peak_mb=1.15" then panic("{figures(1212416)}")
+	if figures(1048576 * 3 + 52429) != "peak_bytes=3198157 peak_mb=3.05" then panic("{figures(1048576 * 3 + 52429)}")
+	if figures(1048575) != "peak_bytes=1048575 peak_mb=0.99" then panic("{figures(1048575)}")
+end 'a figure is in bytes and in mebibytes cut to two places'
+
+function measured(resident Reading with ByteCount) returns String
+	let use = ProcessUse.create(Reading.unsupported, peakResident: resident.clone(), peakCommit: Reading.value(5))
+	let peak = try peakOf(use) otherwise (e) 'unmeasured'
+		return e.text()
+	end 'unmeasured'
+	return "{peak.resident}"
+end 'measured'
+
+test 'a figure the system does not give, or gives as 0, is an error and never 0'
+	if measured(Reading.value(7)) != "7" then panic("{measured(Reading.value(7))}")
+	for (reading, why) in [(Reading.unsupported as Reading with ByteCount, "gives none"), (Reading.denied, "may not be read"), (Reading.ended, "has none left"), (Reading.value(0), "says 0")] 'readings'
+		let found = measured(reading.clone())
+		if not found.contains("cannot be read") or not found.contains(why) then panic("{found} does not say {why}")
+	end 'readings'
+end 'a figure the system does not give, or gives as 0, is an error and never 0'
+
+test 'the figures of several runs are the largest of each'
+	var peak = Peak.make(10, commit: Option.some(30))
+	peak.larger(Peak.make(20, commit: Option.some(5)))
+	peak.larger(Peak.make(15, commit: Option.none))
+	let lines = peak.lines().joined(separator: " ")
+	if not lines.startsWith("peak_commit_bytes=30 ") or not lines.contains(" {residentFigureName}_bytes=20 ") then panic("{lines}")
+end 'the figures of several runs are the largest of each'
+
+test 'a command ended by a signal has the status a shell reports'
+	if exitStatusOf(TerminationStatus.exited(3)) != 3 then panic("an exit status is not the command's")
+	if exitStatusOf(TerminationStatus.signalled(9)) != 137 then panic("signal 9 is {exitStatusOf(TerminationStatus.signalled(9))}")
+end 'a command ended by a signal has the status a shell reports'

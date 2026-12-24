@@ -1,0 +1,94 @@
+// The flags of a command line, as Go's flag package reads them.
+
+let dashByte = 45 as Byte
+
+let equalsByte = 61 as Byte
+
+let repeatFlag = "repeat"
+
+typealias RepeatCount = int(1 to 10000)
+
+// Flags are the flags of a command line, by name, and the arguments after them.
+type Flags
+	var names as StringArray
+	var values as StringArray
+	var rest as StringArray
+
+	static function empty() returns Self
+		return Self{names: StringArray.create(0), values: StringArray.create(0), rest: StringArray.create(0)}
+	end 'empty'
+
+	// all are the values of the flag of that name, in the line's order.
+	function all(name String) returns StringArray
+		var found = StringArray.create(0)
+		for (i, n) in names.enumerated() 'names'
+			if n == name then found.push((try values.get(i as Count) otherwise panic("Flags: a name with no value")).clone())
+		end 'names'
+		return found
+	end 'all'
+
+	// value is the last value of the flag of that name, or fallback when the line does not give it.
+	function value(name String, fallback String) returns String
+		let given = self.all(name)
+		return try given.last().clone() otherwise fallback.clone()
+	end 'value'
+
+	// requireOnly refuses a flag that is none of those named.
+	function requireOnly(allowed StringArray) throws Failure
+		for n in names 'names'
+			if not allowed.contains(n) then throw refuse("there is no flag --{n}")
+		end 'names'
+	end 'requireOnly'
+
+	// requireNoArguments refuses whatever follows the flags.
+	function requireNoArguments() throws Failure
+		if rest.count() > 0 then throw refuse("there is no argument {rest.joined(separator: " ")}")
+	end 'requireNoArguments'
+end 'Flags'
+
+// repeatCount is the number of runs that --{repeatFlag} asks for, or fallback where the line does not give it.
+function repeatCount(flags Flags, fallback RepeatCount) returns RepeatCount throws Failure
+	let text = flags.value(repeatFlag, fallback: "{fallback}")
+	return try RepeatCount.fromDigits(text) otherwise throw refuse("--{repeatFlag} takes a number of runs from 1, not {text:q}")
+end 'repeatCount'
+
+// indexOfByte is the place of the first such byte of text, or its length where it has none.
+function indexOfByte(text String, byte Byte) returns Count
+	var i = 0 as Count
+	while i < text.byteLength() and text.byteAt(i) != byte 'scan'
+		i = i + 1
+	end 'scan'
+	return i
+end 'indexOfByte'
+
+// parseFlags reads the flags as -name=value, --name=value or -name value, up to the first argument that is not a flag or a
+// lone `--`.
+function parseFlags(args StringArray) returns Flags throws Failure
+	var f = Flags.empty()
+	var at = 0 as Count
+	while at < args.count() 'flags'
+		let arg = args.get(at).clone()
+		if arg.byteLength() < 2 or arg.byteAt(0) != dashByte then break 'flags'
+		at = at + 1
+		if arg == "--" then break 'flags'
+		var start = 1 as Count
+		if arg.byteAt(1) == dashByte then start = 2
+		let body = arg.sliceBytes(start, endPos: arg.byteLength()).clone()
+		let eq = indexOfByte(body, byte: equalsByte)
+		if eq < body.byteLength() 'assigned'
+			let name = body.sliceBytes(0, endPos: eq).clone()
+			f.names.push(name)
+			f.values.push(body.sliceBytes(eq + 1, endPos: body.byteLength()).clone())
+			continue 'flags'
+		end 'assigned'
+		if at >= args.count() then throw refuse("the flag {arg} has no value")
+		f.names.push(body)
+		f.values.push(args.get(at).clone())
+		at = at + 1
+	end 'flags'
+	while at < args.count() 'rest'
+		f.rest.push(args.get(at).clone())
+		at = at + 1
+	end 'rest'
+	return f
+end 'parseFlags'

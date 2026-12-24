@@ -1,0 +1,77 @@
+// Services, each sent thousands of freshly built Strings by `main`. A service's green thread is queued for a
+// processor, so another thread can take it. A send moves its String: the service is its one owner and drops it on
+// whatever thread runs it, so a count stepped wrongly is a leak or a fault. A send has no reply, so `aggregate=` is the
+// sender's own tally.
+
+typealias Integer = int(i64.min to i64.max)
+
+typealias SinkOwnerArray = Array with Sink.owner
+
+// More services than the processors of most machines, so that every thread the scheduler runs has one to take.
+let sinkCount = 12
+
+// Messages per sink. Each is one fresh `String` moved across, so a round is
+// `sinkCount` allocations handed to `sinkCount` different green threads. There are
+// enough that messages are still being run when a second worker arrives, so that it
+// has something to steal; a shorter run fails that rule by how fast it ends.
+let rounds = 4000
+
+service Sink has stopPolicy Drain
+	var taken as Integer
+	var bytes as Integer
+
+	static function create() returns Self
+		return Self{taken: 0, bytes: 0}
+	end 'create'
+
+	// This borrows `s`, so the drop of the payload is the service's, after the message.
+	export function take(mutates self, s String)
+		self.taken = try self.taken + 1 otherwise panic("out of range")
+		self.bytes = try self.bytes + (s.byteLength() as Integer) otherwise panic("out of range")
+	end 'take'
+
+	export function tick(mutates self, by Integer)
+		self.taken = try self.taken + by otherwise panic("out of range")
+	end 'tick'
+end 'Sink'
+
+function main() returns ExitCode
+	var sinks = SinkOwnerArray.create(0)
+	var i = 0 as Integer
+	while i < sinkCount 'spawnEach'
+		sinks.push(spawn Sink.create())
+		i = i + 1
+	end 'spawnEach'
+	// The sender's own deterministic tally — an order-independent function of the
+	// inputs, so a difference between two processor counts is a send that ran
+	// twice or not at all rather than a scheduling artefact.
+	var total = 0 as Integer
+	var r = 0 as Integer
+	while r < rounds 'eachRound'
+		var k = 0 as ElementIndex
+		while k < sinkCount 'eachSink'
+			// Interpolation, not a literal: a literal is no heap record, so there would be nothing to drop.
+			let payload = "msg {r}:{k}"
+			total = try total + (payload.byteLength() as Integer) otherwise panic("out of range")
+			let sink = try sinks.get(k) otherwise panic("service-torture: sinks.get OOB at {k} — the loop is bounded by the count the pushes above filled")
+			try sink.take(payload) otherwise panic("service-torture: a sink runs until main ends it")
+			try sink.tick(1) otherwise panic("service-torture: a sink runs until main ends it")
+			k = k + 1
+		end 'eachSink'
+		r = r + 1
+	end 'eachRound'
+	// Blocked on rather than sampled: every message is published, so the work a woken
+	// machine would take exists — what is not yet certain is that the OS has run the
+	// machine.
+	printWorkerArrival()
+	print("aggregate={total}\n")
+	// Read before the sinks end, so that these cumulative counters show what the sends did
+	// rather than what the teardown did.
+	printSchedulerReadings()
+	// The queued messages still run before each sink ends and drops its state. Nothing else in this program
+	// frees them.
+	for sink in sinks.drain() 'endEach'
+		sink.stop()
+	end 'endEach'
+	return 42
+end 'main'

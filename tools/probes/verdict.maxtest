@@ -1,0 +1,100 @@
+let leakCheckExit = 99 as ExitInt
+
+// printed is what a program that prints the scheduler's readings writes.
+function printed(workers Count, steals Count, monitor Count, procs Count, aggregate Count = 5, wait String = "ok") returns String
+	return "workerwait={wait}\naggregate={aggregate}\nworkers={workers}\nsteals={steals}\nmonitor={monitor}\nprocs={procs}\ncpucount=4\n"
+end 'printed'
+
+// faultsAt judges a run that ended with the code, asked for the processors, after a first run whose aggregate was 5.
+function faultsAt(name String, output String, asked Processors = Processors.unset, code ExitInt = 42) returns String
+	let run = Observed.make(TerminationStatus.exited(code), output: output.clone())
+	return faultsOf(programNamed(name), run: run, bounds: Bounds.make(asked.clone(), leakExit: leakCheckExit, firstAggregate: Option.some("aggregate=5"))).joined(separator: "; ")
+end 'faultsAt'
+
+function expectPass(found String)
+	if found != "" then panic("a sound run was faulted: {found}")
+end 'expectPass'
+
+function expectFault(found String, containing String)
+	if not found.contains(containing) then panic("expected a fault holding {containing:q}, not {found:q}")
+end 'expectFault'
+
+test 'a sound run of each family passes at one processor and at several'
+	expectPass(faultsAt("service-torture", output: printed(1, steals: 0, monitor: 0, procs: 1), asked: Processors.atMost(1)))
+	expectPass(faultsAt("service-torture", output: printed(4, steals: 9, monitor: 0, procs: 4)))
+	expectPass(faultsAt("steal-torture", output: printed(1, steals: 0, monitor: 0, procs: 1), asked: Processors.atMost(1)))
+	expectPass(faultsAt("steal-torture", output: printed(3, steals: 2, monitor: 0, procs: 7), asked: Processors.atMost(7)))
+end 'a sound run of each family passes at one processor and at several'
+
+test 'an exit status that is not the program s own is a fault, and the leak check s is named a leak'
+	let sound = printed(4, steals: 9, monitor: 0, procs: 4)
+	expectFault(faultsAt("service-torture", output: sound, code: 2), containing: "exit status 2, not its own 42")
+	expectFault(faultsAt("service-torture", output: sound, code: leakCheckExit), containing: "the leak check's")
+	expectFault(faultsAt("cown-close-race-torture", output: "races=400\nprocs=4\n", code: 3), containing: "not its own 0")
+end 'an exit status that is not the program s own is a fault, and the leak check s is named a leak'
+
+test 'a run ended by a signal is a fault'
+	let run = Observed.make(TerminationStatus.signalled(11), output: "aggregate=5\nprocs=4\n")
+	let found = faultsOf(programNamed("scavenge-race-torture"), run: run, bounds: Bounds.make(Processors.unset, leakExit: leakCheckExit, firstAggregate: Option.none))
+	expectFault(found.joined(separator: "; "), containing: "signal 11")
+end 'a run ended by a signal is a fault'
+
+test 'a figure that the row requires and the run did not print is a fault, as is a count that is no number'
+	expectFault(faultsAt("cown-handoff-torture", output: "procs=4\n", code: 0), containing: "printed no counter= line")
+	expectFault(faultsAt("steal-torture", output: "aggregate=5\nworkers=many\nsteals=0\nmonitor=0\nprocs=4\n"), containing: "workers=many, which is no count")
+end 'a figure that the row requires and the run did not print is a fault, as is a count that is no number'
+
+test 'an aggregate that differs from the first run s is a fault'
+	expectFault(faultsAt("service-torture", output: printed(4, steals: 9, monitor: 0, procs: 4, aggregate: 6)), containing: "printed aggregate=6, where the first run printed aggregate=5")
+end 'an aggregate that differs from the first run s is a fault'
+
+test 'a leaked reading above zero is a fault'
+	expectPass(faultsAt("service-async-strand-torture", output: "leaked=0 carved=9 bound=200\n"))
+	expectFault(faultsAt("service-async-strand-torture", output: "leaked=3 carved=203 bound=200\n"), containing: "leaked=3")
+end 'a leaked reading above zero is a fault'
+
+test 'a program that resolves another processor count than it was asked for is a fault'
+	expectFault(faultsAt("service-torture", output: printed(2, steals: 1, monitor: 0, procs: 4), asked: Processors.atMost(2)), containing: "procs=4 where MAXON_MAX_PROCS asked for 2")
+end 'a program that resolves another processor count than it was asked for is a fault'
+
+test 'a spawning program that waited in vain for a second worker is a fault at every count'
+	expectFault(faultsAt("service-torture", output: printed(4, steals: 9, monitor: 0, procs: 4, wait: "timeout")), containing: "workerwait=timeout")
+	expectFault(faultsAt("service-torture", output: printed(1, steals: 0, monitor: 0, procs: 1, wait: "timeout"), asked: Processors.atMost(1)), containing: "workerwait=timeout")
+end 'a spawning program that waited in vain for a second worker is a fault at every count'
+
+test 'a spawning program needs a second worker and a steal above one processor'
+	expectFault(faultsAt("service-torture", output: printed(1, steals: 9, monitor: 0, procs: 4)), containing: "workers=1 at 4 processors")
+	expectFault(faultsAt("service-torture", output: printed(4, steals: 0, monitor: 0, procs: 4)), containing: "steals=0 at 4 processors")
+end 'a spawning program needs a second worker and a steal above one processor'
+
+test 'at one processor a program of either family has one worker unless the monitor stepped in, and steals nothing'
+	let one = Processors.atMost(1)
+	for name in ["service-torture", "steal-torture"] 'families'
+		expectFault(faultsAt(name, output: printed(2, steals: 0, monitor: 0, procs: 1), asked: one), containing: "workers=2 at one processor with monitor=0")
+		expectFault(faultsAt(name, output: printed(1, steals: 1, monitor: 0, procs: 1), asked: one), containing: "steals=1 at one processor")
+		expectPass(faultsAt(name, output: printed(2, steals: 0, monitor: 3, procs: 1), asked: one))
+	end 'families'
+end 'at one processor a program of either family has one worker unless the monitor stepped in, and steals nothing'
+
+test 'a steal at one processor where the monitor stepped in is a fault of a spawning program alone'
+	let output = printed(2, steals: 1, monitor: 3, procs: 1)
+	expectFault(faultsAt("service-torture", output: output, asked: Processors.atMost(1)), containing: "steals=1 at one processor")
+	expectPass(faultsAt("steal-torture", output: output, asked: Processors.atMost(1)))
+end 'a steal at one processor where the monitor stepped in is a fault of a spawning program alone'
+
+test 'a coroutine program is held to nothing above one processor'
+	expectPass(faultsAt("steal-torture", output: printed(1, steals: 0, monitor: 0, procs: 4)))
+end 'a coroutine program is held to nothing above one processor'
+
+test 'the pin cannot be judged without the monitor s reading or the processor count'
+	let noMonitor = faultsAt("steal-torture", output: "aggregate=5\nworkers=1\nsteals=0\nprocs=1\n", asked: Processors.atMost(1))
+	expectFault(noMonitor, containing: "no monitor= reading")
+	let noProcessors = faultsAt("steal-torture", output: "aggregate=5\nworkers=1\nsteals=0\nmonitor=0\n")
+	expectFault(noProcessors, containing: "no procs= reading")
+end 'the pin cannot be judged without the monitor s reading or the processor count'
+
+test 'a figure is read from the start of its line up to a space'
+	let output = "rounds=3 leaked=9\nleaked=0 carved=4\n"
+	if not valueOf(output, figure: Figure.leaked).holds("0") then panic("leaked was not read from its own line")
+	if valueOf(output, figure: Figure.workers).isSome() then panic("workers was read where none is printed")
+end 'a figure is read from the start of its line up to a space'

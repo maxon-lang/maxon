@@ -17,8 +17,8 @@ declares. This spec pins two QUERIES:
 | `__Builtins.cpuCount()` | how many logical CPUs the OS reports for this MACHINE, as an `int`, never below 1 |
 | `__Builtins.schedMaxActiveWorkers()` | how many green-thread worker Ms this PROCESS has started, `main`'s own among them, as an `int`, never below 1; none ends, and there may be more than processors |
 
-Both take no arguments. The multicore stress harness reports the processor count as `cpucount=` and the
-number of worker machines the scheduler started as `workers=`. A worker counts even if it finds no work.
+Both take no arguments. The stress programs of `tools/stress/` report the processor count as `cpucount=` and
+the number of worker machines the scheduler started as `workers=`. A worker counts even if it finds no work.
 
 ### When another worker starts
 
@@ -33,8 +33,9 @@ never runs a green thread and does not count as a worker.
 
 ### What the compiler answers for `alloc-torture.maxon`
 
-`tools/scripts/multicore-stress/alloc-torture.maxon` queues its coroutines before awaiting their results.
-Its harness checks `aggregate=205500` and exit code 42 across processor counts. The worker count can vary.
+`tools/stress/alloc-torture.maxon` queues its coroutines before awaiting their results. It prints
+`aggregate=205500` and exits 42, and `probes multicore` holds it to that exit code and to one `aggregate=`
+line across processor counts. The worker count can vary.
 
 ### `cpuCount` returns the count of ACTIVE logical processors, ALL groups
 

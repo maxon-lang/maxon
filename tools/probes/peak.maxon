@@ -1,0 +1,186 @@
+// `peak`: the most memory a command held, as the system measured it when the command was reaped.
+
+// peakDeadlineMs ends a command that is still running after an hour: a backstop against a hang.
+let peakDeadlineMs = 3600000 as WaitDeadlineMs
+
+let defaultPeakRepeat = 1 as RepeatCount
+
+let bytesPerMebibyte = 1048576 as Count
+
+let hundredths = 100 as Count
+
+// signalExitBase is what a shell adds to the number of the signal that ended a command to give its exit status.
+let signalExitBase = 128 as ExitInt
+
+// The names of the figures, which are the ones the system keeps.
+#if os(Windows)
+	let residentFigureName = "peak_working_set"
+#else
+	let residentFigureName = "peak_rss"
+#endif
+
+let commitFigureName = "peak_commit"
+
+function peakUsage() returns StringArray
+	return ["  probes peak [--{repeatFlag}={defaultPeakRepeat}] <command> [args...]", "      Run the command --{repeatFlag} times with this tool's own standard streams, and print the largest peak memory of the runs", "      in bytes and MiB, then its exit status, which is the verb's (where the runs differ, the first that is not 0). Every", "      word after <command> is the command's. A command still running after an hour is ended.", "      On Windows the figures are the peak working set and the peak commit of the command's own process alone. On Linux", "      and macOS the figure is the most memory it held resident; on Linux it takes in the largest of the processes it", "      waited for, and is at least what the run's reaper holds, a small process of this tool's image that starts it."]
+end 'peakUsage'
+
+type PeakRequest
+	var repeat as RepeatCount
+	var command as String
+	var arguments as StringArray
+
+	static function make(repeat RepeatCount, command String, consumes arguments StringArray) returns Self
+		return Self{repeat: repeat, command: command.clone(), arguments: arguments}
+	end 'make'
+end 'PeakRequest'
+
+// peakRequest reads the verb's flags up to the command, and every word after it as the command's own.
+function peakRequest(words StringArray) returns PeakRequest throws Failure
+	let flags = try parseFlags(words)
+	try flags.requireOnly([repeatFlag])
+	let repeat = try repeatCount(flags, fallback: defaultPeakRepeat)
+	let command = try flags.rest.get(0) otherwise throw refuse("peak takes a command after its flags")
+	let arguments = (try flags.rest.slice(1, endIndex: flags.rest.count()) otherwise panic("peakRequest: the command is a word")).toArray()
+	return PeakRequest.make(repeat, command: command, arguments: arguments)
+end 'peakRequest'
+
+// Peak is the largest figures of the runs so far. The committed peak is one that Windows alone keeps of an ended process.
+type Peak
+	var resident as ByteCount
+	var commit as Option with ByteCount
+
+	static function make(resident ByteCount, consumes commit Option with ByteCount) returns Self
+		return Self{resident: resident, commit: commit}
+	end 'make'
+
+	// larger takes in another run's figures, each the larger of the two.
+	function larger(mutates self, other Peak)
+		if other.resident > resident then resident = other.resident
+		match other.commit 'commit'
+			some(bytes) then self.commitAtLeast(bytes)
+			none then break
+		end 'commit'
+	end 'larger'
+
+	function commitAtLeast(mutates self, bytes ByteCount)
+		let held = commit.clone()
+		if held.isSome() 'seen'
+			if bytes <= held.unwrap() then return
+		end 'seen'
+		commit = Option.some(bytes)
+	end 'commitAtLeast'
+
+	// lines are the figures as `name_bytes=` and `name_mb=`, the second in MiB cut to two places.
+	function lines() returns StringArray
+		var lines = StringArray.create(0)
+		match commit 'commit'
+			some(bytes) then figureLines(commitFigureName, bytes: bytes, lines: lines)
+			none then break
+		end 'commit'
+		figureLines(residentFigureName, bytes: resident, lines: lines)
+		return lines
+	end 'lines'
+end 'Peak'
+
+function figureLines(name String, bytes ByteCount, mutates lines StringArray)
+	let whole = bytes as Count / bytesPerMebibyte
+	let part = (bytes as Count mod bytesPerMebibyte) * hundredths / bytesPerMebibyte
+	let places = "0{part}" if part < 10 else "{part}"
+	lines.push("{name}_bytes={bytes}")
+	lines.push("{name}_mb={whole}.{places}")
+end 'figureLines'
+
+// figureOf is a figure the system gave. One that it did not give, or gave as 0, would read as a perfect result, so it is an
+// error.
+function figureOf(reading Reading with ByteCount, name String) returns ByteCount throws Failure
+	return match reading 'reading'
+		value(bytes) gives try nonZero(bytes, name: name)
+		unsupported throws unreadable(name, why: "the system gives none")
+		denied throws unreadable(name, why: "it may not be read")
+		ended throws unreadable(name, why: "the process has none left")
+	end 'reading'
+end 'figureOf'
+
+function nonZero(bytes ByteCount, name String) returns ByteCount throws Failure
+	if bytes == 0 then throw unreadable(name, why: "the system says 0")
+	return bytes
+end 'nonZero'
+
+function unreadable(name String, why String) returns Failure
+	return fail("the {name} figure cannot be read: {why}")
+end 'unreadable'
+
+// peakOf is what one run used.
+function peakOf(usage ProcessUse) returns Peak throws Failure
+	let resident = try figureOf(usage.peakResident, name: residentFigureName)
+	#if os(Windows)
+		return Peak.make(resident, commit: Option.some(try figureOf(usage.peakCommit, name: commitFigureName)))
+	#else
+		return Peak.make(resident, commit: Option.none)
+	#endif
+end 'peakOf'
+
+// exitStatusOf is the status a shell would report of the command.
+function exitStatusOf(status TerminationStatus) returns ExitInt
+	return match status 'status'
+		exited(code) gives code
+		signalled(signal) gives signalStatus(signal)
+	end 'status'
+end 'exitStatusOf'
+
+function signalStatus(signal ExitInt) returns ExitInt
+	return try signalExitBase + signal otherwise panic("signalStatus: a signal's number is small")
+end 'signalStatus'
+
+function printLines(lines StringArray)
+	for line in lines 'lines'
+		print("{line}\n")
+	end 'lines'
+end 'printLines'
+
+// PeakRuns is what the runs so far used, and the status of the first that did not end with 0.
+type PeakRuns
+	var largest as Option with Peak
+	var status as ExitInt
+
+	static function make() returns Self
+		return Self{largest: Option.none, status: 0}
+	end 'make'
+
+	function take(mutates self, output MxCollectedOutput, command String) throws Failure
+		var peak = try peakOf(output.usage)
+		match largest 'largest'
+			some(held) then peak.larger(held)
+			none then break
+		end 'largest'
+		largest = Option.some(peak)
+		match output.status 'status'
+			exited then break
+			signalled(signal) then printError("probes: {command} was ended by signal {signal}\n")
+		end 'status'
+		if status == 0 then status = exitStatusOf(output.status)
+	end 'take'
+end 'PeakRuns'
+
+function peakCommand(words StringArray) returns ExitCode throws Failure
+	let request = try peakRequest(words)
+	var launch = Launch.make(Executable.name(request.command.clone()), arguments: request.arguments.clone(), deadline: peakDeadlineMs)
+	launch.standardInput = InputSource.inherit
+	launch.standardOutput = OutputDestination.inherit
+	launch.standardError = OutputDestination.inherit
+	var runs = PeakRuns.make()
+	for _ in 0 upto request.repeat as Count 'runs'
+		match try launch.run() 'ended'
+			finished(output) then try runs.take(output, command: launch.commandText())
+			unfinished(reason, _, _) throws fail("{launch.commandText()}: {reason}")
+		end 'ended'
+	end 'runs'
+	match runs.largest 'figures'
+		some(peak) then printLines(peak.lines())
+		none then panic("peakCommand: a command is run once at least")
+	end 'figures'
+	let status = runs.status
+	print("exit={status}\n")
+	return try status as ExitCode otherwise throw fail("the command's exit status {status} is past what this system gives")
+end 'peakCommand'

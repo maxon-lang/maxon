@@ -1,0 +1,268 @@
+// What a run of a stress program is held to, judged on what it printed and how it ended.
+
+// lineOf is the first line of the output that prints the figure.
+function lineOf(output String, figure Figure) returns Option with String
+	let start = "{figure.rawValue}="
+	for line in output.lines() 'lines'
+		if line.startsWith(start) then return Option.some(line.clone())
+	end 'lines'
+	return Option.none
+end 'lineOf'
+
+let spaceByte = 32 as Byte
+
+// valueOf is the figure's value: what follows its name on its line, up to a space.
+function valueOf(output String, figure Figure) returns Option with String
+	return match lineOf(output, figure: figure) 'line'
+		some(line) gives Option.some(line.sliceBytes(figure.rawValue.byteLength() + 1, endPos: indexOfByte(line, byte: spaceByte)).clone())
+		none gives Option.none
+	end 'line'
+end 'valueOf'
+
+// countOf is the figure's value where it is printed and is a count.
+function countOf(output String, figure Figure) returns Option with Count
+	return match valueOf(output, figure: figure) 'value'
+		some(value) gives parsedCount(value)
+		none gives Option.none
+	end 'value'
+end 'countOf'
+
+function parsedCount(text String) returns Option with Count
+	let count = try Count.fromDigits(text) otherwise return Option.none
+	return Option.some(count)
+end 'parsedCount'
+
+// Observed is how one run of a program ended and what it printed.
+type Observed
+	var status as TerminationStatus
+	var output as String
+
+	static function make(consumes status TerminationStatus, consumes output String) returns Self
+		return Self{status: status, output: output}
+	end 'make'
+end 'Observed'
+
+// Bounds is what a run is held to besides its program's row.
+type Bounds
+	// asked is what the run was told about its processors.
+	var asked as Processors
+	var leakExit as ExitInt
+	// firstAggregate is the aggregate line of the program's first run that printed one.
+	var firstAggregate as Option with String
+
+	static function make(consumes asked Processors, leakExit ExitInt, consumes firstAggregate Option with String) returns Self
+		return Self{asked: asked, leakExit: leakExit, firstAggregate: firstAggregate}
+	end 'make'
+end 'Bounds'
+
+// ownExit is what the program ends with when it passed, for a program that has one such status.
+function ownExit(program Program) returns ExitInt
+	return match program.family 'family'
+		coroutine(exit) gives exit
+		spawning(exit) gives exit
+		traced(exit) gives exit
+		awaitAny panic("ownExit: {program.name} ends with what it measured")
+	end 'family'
+end 'ownExit'
+
+// faultsOf is what the run broke, nothing where it passed.
+function faultsOf(program Program, run Observed, bounds Bounds) returns StringArray
+	var faults = StringArray.create(0)
+	exitFaults(run.status, expected: ownExit(program), leakExit: bounds.leakExit, faults: faults)
+	figureFaults(program, output: run.output, faults: faults)
+	aggregateFaults(run.output, first: bounds.firstAggregate, faults: faults)
+	leakFaults(run.output, faults: faults)
+	processorFaults(run.output, asked: bounds.asked, faults: faults)
+	schedulingFaults(program, output: run.output, faults: faults)
+	return faults
+end 'faultsOf'
+
+function exitFaults(status TerminationStatus, expected ExitInt, leakExit ExitInt, mutates faults StringArray)
+	match status 'status'
+		exited(code) then exitCodeFaults(code, expected: expected, leakExit: leakExit, faults: faults)
+		signalled(signal) then faults.push("was ended by signal {signal}")
+	end 'status'
+end 'exitFaults'
+
+function exitCodeFaults(code ExitInt, expected ExitInt, leakExit ExitInt, mutates faults StringArray)
+	if code == expected then return
+	if code == leakExit 'leaked'
+		faults.push("ended with exit status {code}, the leak check's: something was still live")
+		return
+	end 'leaked'
+	faults.push("ended with exit status {code}, not its own {expected}")
+end 'exitCodeFaults'
+
+function figureFaults(program Program, output String, mutates faults StringArray)
+	for figure in program.prints 'figures'
+		match lineOf(output, figure: figure) 'line'
+			some(line) then garbledFault(line, output: output, figure: figure, faults: faults)
+			none then faults.push("printed no {figure.rawValue}= line")
+		end 'line'
+	end 'figures'
+end 'figureFaults'
+
+function garbledFault(line String, output String, figure Figure, mutates faults StringArray)
+	if schedulerFigures.contains(figure) and not countOf(output, figure: figure).isSome() then faults.push("printed {line}, which is no count")
+end 'garbledFault'
+
+function aggregateFaults(output String, first Option with String, mutates faults StringArray)
+	match first 'first'
+		some(reference) then differingAggregate(output, reference: reference, faults: faults)
+		none then break
+	end 'first'
+end 'aggregateFaults'
+
+function differingAggregate(output String, reference String, mutates faults StringArray)
+	match lineOf(output, figure: Figure.aggregate) 'line'
+		some(line) then unlikeAggregate(line, reference: reference, faults: faults)
+		none then break
+	end 'line'
+end 'differingAggregate'
+
+function unlikeAggregate(line String, reference String, mutates faults StringArray)
+	if line != reference then faults.push("printed {line}, where the first run printed {reference}")
+end 'unlikeAggregate'
+
+function leakFaults(output String, mutates faults StringArray)
+	match valueOf(output, figure: Figure.leaked) 'leaked'
+		some(leaked) then unreclaimed(leaked, faults: faults)
+		none then break
+	end 'leaked'
+end 'leakFaults'
+
+function unreclaimed(leaked String, mutates faults StringArray)
+	if leaked != "0" then faults.push("printed leaked={leaked}: the record of a thread was never reclaimed")
+end 'unreclaimed'
+
+let mostCount = u64.max as Count
+
+// holdCount adds a fault for a figure that is printed outside the range. One that is not printed is for the program's row to
+// require.
+function holdCount(output String, figure Figure, least Count, most Count, why String, mutates faults StringArray)
+	match countOf(output, figure: figure) 'count'
+		some(count) then outsideRange(count, figure: figure, least: least, most: most, why: why, faults: faults)
+		none then break
+	end 'count'
+end 'holdCount'
+
+function outsideRange(count Count, figure Figure, least Count, most Count, why String, mutates faults StringArray)
+	if count < least or count > most then faults.push("{figure.rawValue}={count} {why}")
+end 'outsideRange'
+
+// processorFaults holds the runtime to the count it was asked for, which the machine's own count does not cap. The
+// scheduler's pins are then judged at the count that the program says it resolved.
+function processorFaults(output String, asked Processors, mutates faults StringArray)
+	match asked 'asked'
+		atMost(count) then holdCount(output, figure: Figure.procs, least: count as Count, most: count as Count, why: "where {processorsVariable} asked for {count}", faults: faults)
+		inherited then break
+		unset then break
+	end 'asked'
+end 'processorFaults'
+
+function spawnsServices(program Program) returns bool
+	return match program.family 'family'
+		coroutine gives false
+		spawning gives true
+		awaitAny panic("spawnsServices: {program.name} is run by a verb that does not hold it to the scheduling rules")
+		traced panic("spawnsServices: {program.name} is run by a verb that does not hold it to the scheduling rules")
+	end 'family'
+end 'spawnsServices'
+
+let arrived = "ok"
+
+function lateWorker(wait String, mutates faults StringArray)
+	if wait != arrived then faults.push("workerwait={wait}: no second worker arrived within the program's budget")
+end 'lateWorker'
+
+function schedulingFaults(program Program, output String, mutates faults StringArray)
+	let spawns = spawnsServices(program)
+	if spawns 'awaited'
+		match valueOf(output, figure: Figure.workerwait) 'wait'
+			some(wait) then lateWorker(wait, faults: faults)
+			none then break
+		end 'wait'
+	end 'awaited'
+	if not countOf(output, figure: Figure.workers).isSome() and not countOf(output, figure: Figure.steals).isSome() then return
+	match countOf(output, figure: Figure.procs) 'processors'
+		some(processors) then processorPins(output, processors: processors, spawns: spawns, faults: faults)
+		none then faults.push("printed no procs= reading, at which the scheduler's pins are judged")
+	end 'processors'
+end 'schedulingFaults'
+
+// processorPins holds a program that spawns services to a second worker wherever there can be one. A coroutine program
+// asks for none, and above one processor nothing is held of it: a machine that stops spinning wakes another without
+// asking whether work is left.
+function processorPins(output String, processors Count, spawns bool, mutates faults StringArray)
+	if processors == 1 'one'
+		oneProcessorPins(output, spawns: spawns, faults: faults)
+		return
+	end 'one'
+	if not spawns then return
+	holdCount(output, figure: Figure.workers, least: 2, most: mostCount, why: "at {processors} processors: no spawned green thread reached a second worker", faults: faults)
+	holdCount(output, figure: Figure.steals, least: 1, most: mostCount, why: "at {processors} processors: no spawned green thread was ever stolen", faults: faults)
+end 'processorPins'
+
+let noSteal = "at one processor, where there is nobody to steal from"
+
+// oneProcessorPins allows a second worker only where the system monitor stepped in: a preemption, a retake or a machine
+// started for an overdue timer. A spawning program steals nothing even then, since that machine is on the same one
+// processor.
+function oneProcessorPins(output String, spawns bool, mutates faults StringArray)
+	if spawns then holdCount(output, figure: Figure.steals, least: 0, most: 0, why: noSteal, faults: faults)
+	let monitor = countOf(output, figure: Figure.monitor)
+	if not monitor.isSome() 'unread'
+		faults.push("printed no monitor= reading, on which the one-processor pin depends")
+		return
+	end 'unread'
+	if not monitor.holds(0) then return
+	holdCount(output, figure: Figure.workers, least: 1, most: 1, why: "at one processor with monitor=0, where no action of the monitor accounts for a second worker", faults: faults)
+	if not spawns then holdCount(output, figure: Figure.steals, least: 0, most: 0, why: noSteal, faults: faults)
+end 'oneProcessorPins'
+
+// The widths of the table's columns, the last of which is not padded.
+let nameWidth = 28 as Count
+
+let columnWidth = 11 as Count
+
+let wideColumnWidth = 14 as Count
+
+let absentFigure = "-"
+
+function padded(text String, width Count) returns String
+	var out = text.clone()
+	while out.byteLength() < width 'pad'
+		out = " {out}"
+	end 'pad'
+	return out
+end 'padded'
+
+// row is one line of the table: the program's name, its processor count and the columns after them.
+function row(name String, processors String, columns StringArray) returns String
+	var line = name.clone()
+	while line.byteLength() < nameWidth 'pad'
+		line = "{line} "
+	end 'pad'
+	line = "{line}{padded(processors, width: columnWidth)}"
+	for (i, column) in columns.enumerated() 'columns'
+		let width = wideColumnWidth if i == 0 else columnWidth
+		line = "{line}{padded(column, width: width)}"
+	end 'columns'
+	return line
+end 'row'
+
+function tableHeader() returns String
+	return row("program", processors: "procs", columns: ["aggregate", "workers", "steals", "monitor", "exit", "leaked", "workerwait"])
+end 'tableHeader'
+
+function shownFigure(output String, figure Figure) returns String
+	return match valueOf(output, figure: figure) 'value'
+		some(value) gives value.clone()
+		none gives absentFigure.clone()
+	end 'value'
+end 'shownFigure'
+
+function tableRow(program Program, processors Processors, run Observed) returns String
+	let exit = "{run.status.code()}"
+	return row(program.name, processors: processors.label(), columns: [shownFigure(run.output, figure: Figure.aggregate), shownFigure(run.output, figure: Figure.workers), shownFigure(run.output, figure: Figure.steals), shownFigure(run.output, figure: Figure.monitor), exit, shownFigure(run.output, figure: Figure.leaked), shownFigure(run.output, figure: Figure.workerwait)])
+end 'tableRow'

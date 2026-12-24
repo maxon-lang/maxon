@@ -82,7 +82,7 @@ test 'every rule names a step'
 		if not names.contains(name) then panic("no step {name}")
 	end 'names'
 	if not names.contains("{suites.stdlibCompilesStep}{hosts.target()}") then panic("no step {suites.stdlibCompilesStep}{hosts.target()}")
-	for name in ["real git tests", compilerThroughC1Step, "single-line ifs", "nightly fuzz runner", "bench runner", "generators' tests", "gate's tests", "benchmarks compile", suites.examplesStep, suites.scriptProgramsStep, "specs unshared", chainStep().name.clone(), "debug info", curveTablesStep, suites.samplesStep, suites.sitePagesStep, suites.extensionTypesStep, suites.driverTasksStep, suites.duplicationLedgerStep, suites.waitsLedgerStep, suites.serverTestsStep, suites.libraryTestsCompileStep, "corpus cases", "benchmark cases", "test files", "spec cases", "other targets", "wasm cases"] 'named'
+	for name in ["real git tests", compilerThroughC1Step, "single-line ifs", "nightly fuzz runner", "bench runner", "probes' tests", "generators' tests", "gate's tests", "benchmarks compile", suites.examplesStep, suites.stressProgramsStep, "specs unshared", chainStep().name.clone(), "debug info", curveTablesStep, suites.samplesStep, suites.sitePagesStep, suites.extensionTypesStep, suites.driverTasksStep, suites.duplicationLedgerStep, suites.waitsLedgerStep, suites.serverTestsStep, suites.libraryTestsCompileStep, "corpus cases", "benchmark cases", "test files", "spec cases", "other targets", "wasm cases"] 'named'
 		if not names.contains(name) then panic("no step {name}")
 	end 'named'
 end 'every rule names a step'
@@ -199,10 +199,10 @@ test 'a change of a checked document calls for the samples of that document'
 	if chosenBy.joined(separator: ", ") != checked.joined(separator: ", ") then panic("the step is chosen by {chosenBy.joined(separator: ", ")}")
 end 'a change of a checked document calls for the samples of that document'
 
-// The programs of tools/scripts/ are built by their own step, which no other path runs.
-test 'a change of a script or of its programs builds them'
-	expectChosenBy(suites.scriptProgramsStep, choosing: "tools/scripts/multicore-stress/lib.sh tools/scripts/multicore-stress/steal-torture.maxon tools/scripts/script-programs.sh", notChoosing: "examples/wc.maxon tools/gate/suites/examples.maxon maxon-bin/check/access.maxon docs/COMPILER.md")
-end 'a change of a script or of its programs builds them'
+// The programs of tools/stress/ are built by their own step, as tools/probes/ holds which they are and with what.
+test 'a change of a stress program or of the probes builds the stress programs'
+	expectChosenBy(suites.stressProgramsStep, choosing: "tools/stress/steal-torture.maxon tools/stress/harness.maxon tools/probes/programs.maxon tools/probes/README.md", notChoosing: "examples/wc.maxon tools/gate/suites/examples.maxon tools/benchrun/main.maxon maxon-bin/check/access.maxon docs/COMPILER.md")
+end 'a change of a stress program or of the probes builds the stress programs'
 
 // A path that is no case selects none, a file of a project of tests of its own that is no case among them; a file of tests is a case of
 // its own, and a path of a project of the corpus selects the project.
@@ -443,14 +443,14 @@ test 'a change of what ci workflows reads or is built from holds the workflows t
 end 'a change of what ci workflows reads or is built from holds the workflows to their rule'
 
 // Neither `check` nor `build` runs the lint rules, so a tree that a step compiles has a lint step of its own: a change below the tree
-// calls for it, and one of another tree does not. The library's lint judges it against the tests of the library too, and the scripts'
-// lint reads the programs below them.
+// calls for it, and one of another tree does not. The library's lint judges it against the tests of the library too, and the stress
+// programs are linted as tools/probes/ stages them.
 test 'a change of a tree lints that tree'
 	for source in suites.trees() 'sources'
 		let path = "{source.root}/a-file.maxon"
 		let got = chosen(path)
 		for tree in suites.trees() 'trees'
-			let wanted = tree.root == source.root
+			let wanted = tree.root == source.root or (tree.root == suites.stressSource and source.root == programs.probesSource)
 			if got.contains(tree.lintStep()) != wanted then panic("{path} {"chose" if not wanted else "chose no"} {tree.lintStep()}")
 		end 'trees'
 	end 'sources'
@@ -458,7 +458,7 @@ test 'a change of a tree lints that tree'
 	for tree in suites.trees() 'trees'
 		if document.contains(tree.lintStep()) then panic("a document chose {tree.lintStep()}")
 	end 'trees'
-	expectChosenBy("lint tools/scripts", choosing: "tools/scripts/multicore-stress/lib.sh tools/scripts/multicore-stress/steal-torture.maxon tools/scripts/script-programs.sh", notChoosing: "tests/library/a-nameserver-is-asked-over-udp-first.maxon examples/wc.maxon tools/gate/suites/examples.maxon docs/COMPILER.md")
+	expectChosenBy("lint tools/stress", choosing: "tools/stress/steal-torture.maxon tools/probes/programs.maxon", notChoosing: "tests/library/a-nameserver-is-asked-over-udp-first.maxon examples/wc.maxon tools/gate/suites/examples.maxon docs/COMPILER.md")
 	expectChosenBy(suites.lintDriverFilesStep, choosing: "maxon.maxtasks tools/gate/gate.maxproj tools/gen/gen.maxproj", notChoosing: "tests/modules/a-project/app.maxproj tools/gate.sh docs/COMPILER.md maxon-bin/check/references.maxon")
 	expectChosenBy(suites.lintSupportFilesStep, choosing: "tests/support/with_directive.maxon tests/support/runtime/ends.maxon", notChoosing: "tests/runtime/green-timers.maxon tests/support/note.txt tests/servers/harness/OrderedRuns.maxon docs/COMPILER.md")
 end 'a change of a tree lints that tree'
@@ -492,7 +492,7 @@ end 'a change of what a slow step tests leaves the step to CI'
 
 // oneLineSources is a source in each of many directories of the compiler, its runtime, its library and the tools, none of them a test.
 function oneLineSources() returns StringArray
-	return suites.words("maxon-bin/ast/aliases.maxon maxon-bin/backend/align.maxon maxon-bin/cells/cells.maxon maxon-bin/check/access.maxon maxon-bin/checkout/checkout.maxon maxon-bin/commandline/commandline.maxon maxon-bin/debugger/bytes.maxon maxon-bin/diag/describe.maxon maxon-bin/driver/buildcase.maxon maxon-bin/fuzz/awaited.maxon maxon-bin/interp/characters.maxon maxon-bin/ir/access.maxon maxon-bin/lsp/actions.maxon maxon-bin/opt/analyses.maxon maxon-bin/resolve/resolve.maxon maxon-bin/syntax/callables.maxon stdlib/collections/map/Map.maxon stdlib/core/Array.maxon stdlib/crypto/sha2/Hkdf.maxon stdlib/net/tls/RootCertificates.maxon stdlib/system/process/InterruptAlarm.maxon stdlib/text/json/Json.maxon runtime/Process.maxon tools/gate/check/cases.maxon tools/gate/land/clock.maxon tools/gate/suites/changedfiles.maxon tools/gate/sys/files.maxon tools/gate/programs/programs.maxon tools/gate/selftime/instructions.maxon tools/gen/main.maxon tools/convert/builders.maxon tools/benchrun/batch.maxon tools/scripts/multicore-stress/alloc-torture.maxon")
+	return suites.words("maxon-bin/ast/aliases.maxon maxon-bin/backend/align.maxon maxon-bin/cells/cells.maxon maxon-bin/check/access.maxon maxon-bin/checkout/checkout.maxon maxon-bin/commandline/commandline.maxon maxon-bin/debugger/bytes.maxon maxon-bin/diag/describe.maxon maxon-bin/driver/buildcase.maxon maxon-bin/fuzz/awaited.maxon maxon-bin/interp/characters.maxon maxon-bin/ir/access.maxon maxon-bin/lsp/actions.maxon maxon-bin/opt/analyses.maxon maxon-bin/resolve/resolve.maxon maxon-bin/syntax/callables.maxon stdlib/collections/map/Map.maxon stdlib/core/Array.maxon stdlib/crypto/sha2/Hkdf.maxon stdlib/net/tls/RootCertificates.maxon stdlib/system/process/InterruptAlarm.maxon stdlib/text/json/Json.maxon runtime/Process.maxon tools/gate/check/cases.maxon tools/gate/land/clock.maxon tools/gate/suites/changedfiles.maxon tools/gate/sys/files.maxon tools/gate/programs/programs.maxon tools/gate/selftime/instructions.maxon tools/gen/main.maxon tools/convert/builders.maxon tools/benchrun/batch.maxon tools/stress/alloc-torture.maxon")
 end 'oneLineSources'
 
 test 'a change of one line in thirty directories with no test changed runs no test'

@@ -1,0 +1,82 @@
+// probes runs the programs of tools/stress/ against a compiler and judges what the scheduler and the allocator did with them.
+// The first word of its command line names a verb; each verb is a file of its own, with its usage and its flags.
+
+// Verb is the closed set of the verbs.
+enum Verb
+	compile = "compile"
+	multicore = "multicore"
+	awaitany = "awaitany"
+	debugstream = "debugstream"
+	peak = "peak"
+
+	// usage are the verb's lines of the usage text.
+	function usage() returns StringArray
+		return match self 'verb'
+			compile gives compileUsage()
+			multicore gives multicoreUsage()
+			awaitany gives awaitanyUsage()
+			debugstream gives debugstreamUsage()
+			peak gives peakUsage()
+		end 'verb'
+	end 'usage'
+
+	function run(words StringArray) returns ExitCode throws Failure
+		return match self 'verb'
+			compile gives try compileCommand(words)
+			multicore gives try multicoreCommand(words)
+			awaitany gives try awaitanyCommand(words)
+			debugstream gives try debugstreamCommand(words)
+			peak gives try peakCommand(words)
+		end 'verb'
+	end 'run'
+end 'Verb'
+
+function usageText() returns String
+	var lines = ["usage: probes <verb> [flags]"]
+	for verb in Verb.allCases 'verbs'
+		lines.append(verb.usage())
+	end 'verbs'
+	lines.push("")
+	lines.push("Every verb but {Verb.peak.rawValue} takes --{rootFlag}={defaultRoot}, the checkout, and --{compilerFlag}=<file>, the compiler under test (default <root>/{defaultCompilerName}).")
+	lines.push("Exit status: {exitPassed} every check passed, {exitFailed} a check failed or the verb could not go on, {exitUsage} a command line that the tool does not take.")
+	return lines.joined(separator: "\n")
+end 'usageText'
+
+// exitOf runs a verb on its words, and is the one place that tells why one could not go on.
+function exitOf(verb Verb, words StringArray) returns ExitCode
+	return try verb.run(words) otherwise (e) 'stopped'
+		return stoppedBy(e)
+	end 'stopped'
+end 'exitOf'
+
+// stoppedBy tells why a verb could not go on, and gives its exit code.
+function stoppedBy(failure Failure) returns ExitCode
+	return match failure 'failure'
+		usage(message) gives refusedLine(message)
+		failed(message) gives failedWith(message)
+	end 'failure'
+end 'stoppedBy'
+
+function refusedLine(message String) returns ExitCode
+	printError("probes: {message}\n{usageText()}\n")
+	return exitUsage
+end 'refusedLine'
+
+function failedWith(message String) returns ExitCode
+	printError("probes: {message}\n")
+	return exitFailed
+end 'failedWith'
+
+let helpWords = ["help", "-h", "-help", "--help"]
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	// The first argument is the tool's own name.
+	let command = try args.get(1) otherwise return stoppedBy(refuse("no verb is given"))
+	if helpWords.contains(command) 'help'
+		print("{usageText()}\n")
+		return exitPassed
+	end 'help'
+	let verb = try Verb.fromRawValue(command) otherwise return stoppedBy(refuse("there is no verb {command}"))
+	return exitOf(verb, words: (try args.slice(2, endIndex: args.count()) otherwise panic("main: a command line of a verb has two words")).toArray())
+end 'main'

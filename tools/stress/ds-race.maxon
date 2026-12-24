@@ -1,0 +1,213 @@
+// DebugStream commit-bit stress — a SELF-VERIFYING concurrent producer.
+//
+// WHY THIS EXISTS. `dsReserve` publishes an entry (header written, `write_cursor` advanced, ring
+// lock released) and the CALLER writes the PAYLOAD afterwards. Between those two moments the
+// monitor — a separate process, polling — can see the entry and copy a payload that has not been
+// written yet: stale ring bytes, decoded and printed as if they were events. The commit bit closes
+// that window; this program is the test that says so, and it FAILS without it, with torn LOG_TEXT
+// tails.
+//
+// TWO STREAMS, and both are load-bearing.
+//
+//   LOG_EVENT — the COUNTED stream. Its payload is a checksum of itself, so a decoded event can be
+//   checked against its own contents alone. It proves nothing is LOST or DUPLICATED. It will NOT
+//   catch the race on its own: its payload is a few stores, so its unpublished window is nanoseconds
+//   wide, and a polling reader does not land that precisely.
+//
+//   LOG_TEXT — the TEARING stream, and the one with teeth. Its payload ends in a BYTE-COPY LOOP
+//   over a long UTF-8 tail, so the window between "entry visible to the monitor" and "entry
+//   actually written" is MICROSECONDS long. That is a window a polling reader can land in.
+//
+// THE OPERATING POINT, which is the subtle part. The monitor copies its pending region from the
+// BOTTOM up, and sleeps only when the ring is EMPTY. So BOTH extremes hide the bug:
+//
+//   * Producer too FAST => the monitor is permanently backlogged, its pending region grows to
+//     megabytes, and its memcpy reaches an in-flight entry only after copying everything below it
+//     — by which time the producer has long finished. A flat-out producer does not tear, not even a
+//     single one.
+//   * Producer too SLOW => the ring keeps going empty, the monitor sleeps between polls, and it
+//     simply never looks during the microseconds an entry is in flight.
+//
+// The event stream keeps the ring NEVER EMPTY (so the monitor polls continuously, at its decode
+// rate — microseconds, not milliseconds) but SHALLOW (so its copy reaches an in-flight entry at
+// once). `spin` is what puts it there, and its right value is MACHINE-DEPENDENT, which is why it
+// comes in on the COMMAND LINE and `probes debugstream` sweeps a band of it rather than betting on
+// one number.
+//
+// HOW A TEAR IS CAUGHT. Whatever bytes a torn read happens to catch, it is one of two things:
+//   * fresh ring memory (all zeros) => cat/lvl are 0, gt is null, arg0 is out of range (it is never
+//     0 by construction), the checksum fails, and a text tail is not the message it claims to be.
+//   * a PREVIOUS generation's payload at the same ring offset => self-consistent, but its (unit,
+//     seq) was already consumed => a DUPLICATE.
+// `probes debugstream` checks for both, in both streams, plus exact counts and zero drops.
+//
+// Each producer is a service, whose green thread a worker M can take, so producers genuinely
+// interleave; an `async` task would be a coroutine of `main` and never leave its strand.
+
+typealias Integer = int(i64.min to i64.max)
+
+typealias ProducerOwnerArray = Array with Producer.owner
+
+typealias TraceName = int(0 to 65535)
+
+typealias DoublingCount = int(0 to 32)
+
+let threadCount = 12
+
+let textsPerThread = 600
+
+// One LOG_TEXT every `eventsPerText` LOG_EVENTs. The event count is DERIVED from these two, so the
+// three can never disagree.
+let eventsPerText = 25
+
+let eventsPerThread = eventsPerText * textsPerThread
+
+// The tail length, as doublings of a single character. This IS the window — every byte of it is one
+// iteration of the runtime's byte-copy loop, running AFTER `write_cursor` already made the entry
+// visible to the monitor.
+let padDoublings = 14
+
+// The pacer's default, in iterations of a cheap arithmetic loop between LOG_EVENTs. See the
+// operating-point note above: this is the knob that decides whether the bug is reachable at all.
+// Overridable as argv[1], because the right value depends on how fast this machine is relative to
+// the monitor.
+let defaultSpin = 120000
+
+// arg0 = 1 + idx * seqBase + seq. seqBase exceeds eventsPerThread by a wide margin, so idx and seq
+// can be recovered from arg0 by division without ambiguity.
+let seqBase = 1000000
+
+// The self-checking relation arg1 = arg0 * checkMul + checkAdd. checkAdd is non-zero so that a
+// zeroed payload (arg0 = 0) fails it: 0 * checkMul + checkAdd != 0.
+let checkMul = 3
+
+let checkAdd = 11
+
+// Fixed, non-zero category/level. A torn read of the packed fields word reports 0 for both.
+let logCategory = 7
+
+let logLevel = 5
+
+let asciiZero = 48
+
+let asciiNine = 57
+
+let decimalRadix = 10
+
+// The pacer arrives as text on the command line; argv[0] is the program itself.
+let spinArgIndex = 1
+
+function parseDecimal(text String, fallback Integer) returns Integer
+	if text.isEmpty() then return fallback
+	var value = 0 as Integer
+	var i = 0 as BytePos
+	let n = text.byteLength()
+	// One view for the whole scan: `String.addressableBytes()` is stdlib-internal, so code out here
+	// reaches the bytes through an independent `toByteArray()`.
+	let bytes = text.toByteArray()
+	while i < n 'digits'
+		let b = try bytes.get(i) otherwise panic("parseDecimal: get OOB — i < byteLength invariant")
+		let digit = (b as Integer) - asciiZero
+		if digit < 0 or digit > asciiNine - asciiZero then return fallback
+		value = try value * decimalRadix + digit otherwise panic("out of range")
+		i = i + 1
+	end 'digits'
+	return value
+end 'parseDecimal'
+
+// The shared tail every LOG_TEXT message ends in. Built ONCE, in main, and handed to each producer:
+// building it per message would spend the emit loop on building rather than on emitting.
+function buildTextPad() returns String
+	var pad = "A"
+	var i = 0 as DoublingCount
+	// Doubling, not appending: growing the tail one character at a time is quadratic in copies.
+	while i < padDoublings 'grow'
+		pad = "{pad}{pad}"
+		i = i + 1
+	end 'grow'
+	return pad
+end 'buildTextPad'
+
+// The pacer. Returns its accumulator so the call has a live result and cannot be dropped as dead by
+// purity analysis — a pacer that gets optimised away is not a pacer.
+function burnCycles(n Integer) returns Integer
+	var acc = 0 as Integer
+	var i = 0 as Integer
+	while i < n 'burn'
+		acc = try acc + i otherwise panic("out of range")
+		i = i + 1
+	end 'burn'
+	return acc
+end 'burnCycles'
+
+function emitBurst(idx Integer, events Integer, texts Integer, pad String, spin Integer)
+	// Interned at COMPILE time into the MXDS_STRS blob, so the loop below builds no name and the
+	// only thing racing on the ring is the event write itself.
+	let name = __DebugStream.nameId("stress") as TraceName
+	let unit = try idx + 1 otherwise panic("out of range")
+	var seq = 0 as Integer
+	var textSeq = 0 as Integer
+	var sinceText = 0 as Integer
+	var sink = 0 as Integer
+	while seq < events 'emit'
+		let a0 = try 1 + idx * seqBase + seq otherwise panic("out of range")
+		let a1 = try a0 * checkMul + checkAdd otherwise panic("out of range")
+		__DebugStream.event(name, logCategory, logLevel, unit, a0, a1)
+		sinceText = try sinceText + 1 otherwise panic("out of range")
+		// Every `eventsPerText`th event, a long one. The message names the thread and its own
+		// sequence, so a torn tail cannot masquerade as another thread's message, and a stale tail
+		// from a previous ring generation shows up as a duplicate.
+		if sinceText == eventsPerText and textSeq < texts 'text'
+			let msg = "t{idx}s{textSeq}-{pad}"
+			__DebugStream.text(logCategory, logLevel, unit, msg)
+			textSeq = textSeq + 1
+			sinceText = 0
+		end 'text'
+		sink = try sink + burnCycles(spin) otherwise panic("out of range")
+		seq = seq + 1
+	end 'emit'
+	// Consume the pacer's accumulator so it stays live. It is a sum of triangular numbers, so it is
+	// never negative and this branch never runs — but the compiler cannot fold that away.
+	if sink < 0 then panic("ds-race: the pacer's sum of triangular numbers went negative")
+end 'emitBurst'
+
+service Producer has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function burst(idx Integer, events Integer, texts Integer, pad String, spin Integer)
+		emitBurst(idx, events: events, texts: texts, pad: pad, spin: spin)
+	end 'burst'
+end 'Producer'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	var spin = defaultSpin as Integer
+	if args.count() > spinArgIndex 'pacer'
+		let raw = args.get(spinArgIndex)
+		spin = parseDecimal(raw, fallback: defaultSpin)
+	end 'pacer'
+	let pad = buildTextPad()
+	var producers = ProducerOwnerArray.create(0)
+	// Send every burst before ending any producer, so the scheduler spins up worker Ms to service the
+	// backlog — that is what puts more than one producer on the ring at once.
+	for i in 0 upto threadCount 'spawn'
+		producers.push(spawn Producer.create())
+		let producer = try producers.get(i) otherwise panic("ds-race: the producer was pushed just above")
+		try producer.burst(i, events: eventsPerThread, texts: textsPerThread, pad: pad.clone(), spin: spin) otherwise panic("ds-race: a fresh producer takes its message")
+	end 'spawn'
+	// A `Drain` service runs the messages already queued before it ends, so every burst has finished
+	// once its producer's stop returns.
+	for producer in producers.drain() 'end'
+		producer.stop()
+	end 'end'
+	// The counts the verifier holds the trace to. Printed AFTER every producer has finished, so they
+	// are the exact numbers of events that went into the ring.
+	print("emitted={threadCount * eventsPerThread}\n")
+	print("emittedTexts={threadCount * textsPerThread}\n")
+	// The processors it ran at: with one, no two producers are ever on the ring at once.
+	print("procs={Scheduler.processorCount()}\n")
+	// Fixed, deterministic, and never 99, the leak check's exit.
+	return 42
+end 'main'

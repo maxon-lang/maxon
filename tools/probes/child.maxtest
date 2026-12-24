@@ -1,0 +1,94 @@
+// A program that says what it was told about its processors, and hangs where it is given a word.
+let childSource = "function main() returns ExitCode\n\tif CommandLine.args().count() > 1 'hang'\n\t\twhile true 'forever'\n\t\t\tsleep(1000)\n\t\tend 'forever'\n\tend 'hang'\n\tlet told = try Process.environmentVariable(\"MAXON_MAX_PROCS\") otherwise \"nothing\"\n\tprint(told)\n\treturn 0\nend 'main'\n"
+
+let childDeadlineMs = 60000 as WaitDeadlineMs
+
+let hangDeadlineMs = 300 as WaitDeadlineMs
+
+function toldTo(exe FilePath, processors Processors) returns String throws Failure
+	var launch = Launch.make(Executable.path(exe.clone()), arguments: StringArray.create(0), deadline: childDeadlineMs)
+	launch.processors = processors.clone()
+	return match try launch.run() 'ended'
+		finished(output) gives output.stdout.clone()
+		unfinished(reason, _, _) gives reason.clone()
+	end 'ended'
+end 'toldTo'
+
+function hangEnding(exe FilePath) returns String throws Failure
+	let launch = Launch.make(Executable.path(exe.clone()), arguments: ["hang"], deadline: hangDeadlineMs)
+	return match try launch.run() 'ended'
+		finished(output) gives "finished with {endingOf(output.status)}"
+		unfinished(reason, _, _) gives reason.clone()
+	end 'ended'
+end 'hangEnding'
+
+// toldWhileFollowed is what a child that is followed while it runs was told.
+function toldWhileFollowed(exe FilePath, processors Processors) returns String throws Failure
+	var launch = Launch.make(Executable.path(exe.clone()), arguments: StringArray.create(0), deadline: childDeadlineMs)
+	launch.processors = processors.clone()
+	var child = try launch.start()
+	var output = try child.takeStdout() otherwise throw fail("the child's output cannot be taken")
+	let told = try output.readToEnd() otherwise throw fail("the child's output cannot be read")
+	let ended = try child.wait(WaitDeadline.within(childDeadlineMs)) otherwise 'hung'
+		child.release()
+		throw fail("the child did not end")
+	end 'hung'
+	child.release()
+	if ended != 0 then throw fail("the followed child ended with {ended}")
+	return String.from(told)
+end 'toldWhileFollowed'
+
+function requireBuilt(output MxCollectedOutput) throws Failure
+	if not output.succeeded() then throw fail("the child did not build: {output.stderr}")
+end 'requireBuilt'
+
+// builtProgram is the executable of the source, built by the compiler that runs the tests.
+function builtProgram(dir FilePath, name String, source String) returns FilePath throws Failure
+	let compiler = try TestCompiler.path() otherwise throw fail("the test runs under no maxon test")
+	let file = dir.join("{name}.maxon")
+	let exe = dir.join("{name}{executableSuffix()}")
+	try writeText(file, text: source)
+	let build = Launch.make(Executable.path(compiler.clone()), arguments: ["build", file.path.clone(), "--output={exe.path}"], deadline: childDeadlineMs)
+	match try build.run() 'built'
+		finished(output) then try requireBuilt(output)
+		unfinished(reason, _, _) throws fail("{name} did not build: {reason}")
+	end 'built'
+	return exe
+end 'builtProgram'
+
+function checkChildren(dir FilePath) throws Failure
+	let exe = try builtProgram(dir, name: "child", source: childSource)
+	let outer = try Process.environmentVariable(processorsVariable) otherwise "nothing"
+	try Process.setEnvironmentVariable(processorsVariable, value: "5") otherwise throw fail("cannot set {processorsVariable}")
+	let inherited = try toldTo(exe, processors: Processors.inherited)
+	let unset = try toldTo(exe, processors: Processors.unset)
+	let clamped = try toldTo(exe, processors: Processors.atMost(3))
+	let followed = try toldWhileFollowed(exe, processors: Processors.unset)
+	if outer == "nothing" 'restored'
+		try Process.removeEnvironmentVariable(processorsVariable) otherwise throw fail("cannot remove {processorsVariable}")
+	end 'restored' else 'reset'
+		try Process.setEnvironmentVariable(processorsVariable, value: outer) otherwise throw fail("cannot set {processorsVariable}")
+	end 'reset'
+	if inherited != "5" or unset != "nothing" or clamped != "3" or followed != "nothing" then throw fail("the child was told {inherited}, {unset}, {clamped} and, followed, {followed}")
+	let hung = try hangEnding(exe)
+	if hung != "did not finish within {hangDeadlineMs} ms" then throw fail("a hanging child ended as: {hung}")
+end 'checkChildren'
+
+test 'a child has the processors it is told, and one past its deadline is ended and said to be'
+	let dir = try Directory.createTemporary("maxon-probes-test-*") otherwise panic("no directory")
+	try checkChildren(dir) otherwise (e) 'failed'
+		removeTree(dir)
+		panic("{e.text()}")
+	end 'failed'
+	removeTree(dir)
+end 'a child has the processors it is told, and one past its deadline is ended and said to be'
+
+test 'a run s command is what a person would type to repeat it'
+	let program = try FilePath.from("p") otherwise panic("not a path")
+	var launch = Launch.make(Executable.path(program), arguments: ["x"], deadline: childDeadlineMs)
+	if launch.commandText() != "p x" then panic("{launch.commandText()}")
+	launch.processors = Processors.atMost(2)
+	if launch.commandText() != "MAXON_MAX_PROCS=2 p x" then panic("{launch.commandText()}")
+	launch.processors = Processors.unset
+	if launch.commandText() != "env -u MAXON_MAX_PROCS p x" then panic("{launch.commandText()}")
+end 'a run s command is what a person would type to repeat it'

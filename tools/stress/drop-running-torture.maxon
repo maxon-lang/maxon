@@ -1,0 +1,95 @@
+// Dropped promises: each round starts several coroutines, spins while it holds their promises, and drops them all by
+// returning. `leaked=` is how far the scheduler's carved thread records run past the most that a runtime which reclaims
+// every one carves, so it must be 0 at every processor count. The measured rounds are enough that one record lost in
+// each would carry the count to twice the bound.
+//
+// The coroutines are on main's strand, which main does not yield between their start and their drop, so each is dropped
+// before it has run.
+
+typealias TaskPromise = Promise with Integer
+
+typealias HeldTasks = Array with TaskPromise
+
+typealias RoundTally = int(0 to u64.max)
+
+// The fewest spawn-delay-drop rounds that are MEASURED, and how many run before them.
+let measuredRounds = 40
+
+let warmRounds = 10
+
+// A round's promises are pushed into an array that `spawnDelayDrop` holds across its spin: `_ = async
+// f()` renounces its promise at its own statement, and a binding inside the spawning loop
+// at that loop's scope exit — both before the spin, which is the shape this program
+// exists not to measure.
+let spawnsPerRound = 8
+
+// Each dropped task's spin, three times `mainDelayWork`, so that a task which had started would still be running at
+// the drop.
+let dropWork = 900000
+
+// How long main spins between starting the tasks and dropping them. It spins rather than yields, since a yield would
+// run them.
+let mainDelayWork = 300000
+
+// The rounds of work that one `drain` awaits after the drops.
+let settleRounds = 10
+
+let settleWork = 500000
+
+// Live at once: `main`, one round's drops, and `drain`'s settle.
+let peakLive = spawnsPerRound + 2
+
+// A processor's free list holds fewer than 64 records.
+let listSlack = 63
+
+function dropped(idx Integer) returns Integer
+	return mixedSum(dropWork, seed: idx)
+end 'dropped'
+
+function settle(work Integer) returns Integer
+	return mixedSum(work, seed: 0)
+end 'settle'
+
+// One round: start `spawnsPerRound` tasks, spin for `mainDelayWork` while holding every
+// promise, and drop them all at the return.
+function spawnDelayDrop(round Integer) returns Integer
+	var held = HeldTasks.create(0)
+	var k = 0 as Integer
+	while k < spawnsPerRound 'spawnEach'
+		held.push(async dropped(try round + k otherwise panic("out of range")))
+		k = k + 1
+	end 'spawnEach'
+	return mixedSum(mainDelayWork, seed: round)
+end 'spawnDelayDrop'
+
+function drain() returns Integer
+	var acc = 0 as Integer
+	var round = 0 as Integer
+	while round < settleRounds 'settlePhase'
+		acc = try acc + await async settle(settleWork) otherwise panic("out of range")
+		round = round + 1
+	end 'settlePhase'
+	return acc
+end 'drain'
+
+function main() returns ExitCode
+	var sink = 0 as Integer
+	var w = 0 as Integer
+	while w < warmRounds 'warm'
+		sink = try sink + spawnDelayDrop(w) otherwise panic("out of range")
+		w = w + 1
+	end 'warm'
+	sink = try sink + drain() otherwise panic("out of range")
+	let bound = try peakLive + listSlack * ((Scheduler.processorCount() as SchedulerEventCount) - 1) otherwise panic("out of range")
+	var i = 0 as RoundTally
+	while i < measuredRounds or i < (try 2 * (bound as RoundTally) otherwise panic("out of range")) 'measured'
+		sink = try sink + spawnDelayDrop(try i as Integer otherwise panic("out of range")) otherwise panic("out of range")
+		i = try i + 1 otherwise panic("out of range")
+	end 'measured'
+	sink = try sink + drain() otherwise panic("out of range")
+	// `probes multicore` reads these. `leaked` is the assertion.
+	print("rounds={i} sink={sink}\n")
+	printLeakReadings(bound)
+	// Fixed success ExitCode, never 99, the leak check's exit.
+	return 42
+end 'main'

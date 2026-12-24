@@ -1,0 +1,269 @@
+// `awaitany`: the latency of a select that a reply from another machine has to break, at each processor count. The program
+// prints nothing, since a print moves the window it measures, so its exit status is its whole report.
+
+let gatedProcsFlag = "gated-procs"
+
+let lateMsFlag = "late-ms"
+
+let defaultAwaitProcessorList = "1,4,16"
+
+// defaultGatedProcessorList holds the counts whose runs decide the verdict: with few machines the window the program is
+// about hardly opens, so a clean row there shows nothing.
+let defaultGatedProcessorList = "16"
+
+let defaultAwaitRepeat = 50 as RepeatCount
+
+let awaitProgramName = "awaitany-index-torture"
+
+// The exit statuses of awaitany-index-torture.maxon, which a test holds to its text: the worst latency of a run on top of
+// latencyExitBase, one status for a wrong index and one for a reply that decoded wrong.
+let latencyExitBase = 150 as ExitInt
+
+let latencyCapMs = 99 as ExitInt
+
+let wrongIndexExit = 250 as ExitInt
+
+let decodeFailureExit = 60 as ExitInt
+
+// LateMs is a threshold below the cap, past which no run could be late.
+typealias LateMs = int(0 to 98)
+
+let defaultLateMs = 10 as LateMs
+
+typealias LatencyMs = int(0 to 99)
+
+// AwaitRun is what one run's exit status says.
+union AwaitRun
+	clean(worstMs LatencyMs)
+	late(worstMs LatencyMs)
+	wrongIndex
+	other(what String)
+end 'AwaitRun'
+
+function awaitRunOf(status TerminationStatus, lateMs LateMs, leakExit ExitInt) returns AwaitRun
+	return match status 'status'
+		exited(code) gives awaitRunAt(code, lateMs: lateMs, leakExit: leakExit)
+		signalled(signal) gives AwaitRun.other("ended by signal {signal}")
+	end 'status'
+end 'awaitRunOf'
+
+function awaitRunAt(code ExitInt, lateMs LateMs, leakExit ExitInt) returns AwaitRun
+	if code == wrongIndexExit then return AwaitRun.wrongIndex
+	if code >= latencyExitBase and code < wrongIndexExit then return latencyRun(code, lateMs: lateMs)
+	if code == decodeFailureExit then return AwaitRun.other("exit status {code}: a reply decoded wrong")
+	if code == leakExit then return AwaitRun.other("exit status {code}, the leak check's: something was still live")
+	return AwaitRun.other("exit status {code}")
+end 'awaitRunAt'
+
+function latencyRun(code ExitInt, lateMs LateMs) returns AwaitRun
+	let past = code - latencyExitBase
+	let worstMs = latencyCapMs if past > latencyCapMs else past
+	let worst = try worstMs as LatencyMs otherwise panic("latencyRun: the cap is a latency")
+	if worst as ExitInt > lateMs as ExitInt then return AwaitRun.late(worst)
+	return AwaitRun.clean(worst)
+end 'latencyRun'
+
+// AwaitTally is what the runs at one processor count gave.
+type AwaitTally
+	var clean as Count
+	var late as Count
+	var wrong as Count
+	var others as Count
+	// otherKinds are the distinct things the other runs did.
+	var otherKinds as StringArray
+	var worstMs as Option with LatencyMs
+	// detail is what the first failing run leaves to look at.
+	var detail as String
+
+	static function create() returns Self
+		return Self{clean: 0, late: 0, wrong: 0, others: 0, otherKinds: StringArray.create(0), worstMs: Option.none, detail: ""}
+	end 'create'
+
+	function add(mutates self, run AwaitRun)
+		match run 'run'
+			clean(ms) then self.onTime(ms)
+			late(ms) then self.tooLate(ms)
+			wrongIndex then wrong = try wrong + 1 otherwise panic("AwaitTally: more runs than a count holds")
+			other(what) then self.unexpected(what)
+		end 'run'
+	end 'add'
+
+	function onTime(mutates self, ms LatencyMs)
+		clean = try clean + 1 otherwise panic("AwaitTally: more runs than a count holds")
+		self.waited(ms)
+	end 'onTime'
+
+	function tooLate(mutates self, ms LatencyMs)
+		late = try late + 1 otherwise panic("AwaitTally: more runs than a count holds")
+		self.waited(ms)
+	end 'tooLate'
+
+	function unexpected(mutates self, what String)
+		others = try others + 1 otherwise panic("AwaitTally: more runs than a count holds")
+		if not otherKinds.contains(what) then otherKinds.push(what.clone())
+	end 'unexpected'
+
+	function waited(mutates self, ms LatencyMs)
+		let worst = worstMs.clone()
+		if worst.isSome() 'seen'
+			if ms <= worst.unwrap() then return
+		end 'seen'
+		worstMs = Option.some(ms)
+	end 'waited'
+
+	function runs() returns Count
+		return try clean + late + wrong + others otherwise panic("AwaitTally: more runs than a count holds")
+	end 'runs'
+
+	function bad() returns Count
+		return try late + wrong + others otherwise panic("AwaitTally: more runs than a count holds")
+	end 'bad'
+
+	function worstText() returns String
+		return match worstMs 'worst'
+			some(ms) gives "{ms}"
+			none gives absentFigure.clone()
+		end 'worst'
+	end 'worstText'
+end 'AwaitTally'
+
+function awaitHeader() returns String
+	return row("program", processors: "procs", columns: ["runs", "clean", "late", "wrongindex", "worstMs", "other", "gate"])
+end 'awaitHeader'
+
+function awaitRow(processors Processors, tally AwaitTally, gated bool) returns String
+	let gate = "gated" if gated else absentFigure
+	return row(awaitProgramName, processors: processors.label(), columns: ["{tally.runs()}", "{tally.clean}", "{tally.late}", "{tally.wrong}", tally.worstText(), "{tally.others}", gate])
+end 'awaitRow'
+
+function labelsIn(processors ProcessorList) returns StringArray
+	var labels = StringArray.create(0)
+	for count in processors 'counts'
+		labels.push(count.label())
+	end 'counts'
+	return labels
+end 'labelsIn'
+
+// requireGated refuses a gate on a count that is not run, which would pass having judged nothing.
+function requireGated(gated StringArray, run StringArray) throws Failure
+	for label in gated 'gated'
+		if not run.contains(label) then throw refuse("--{gatedProcsFlag} names {label}, which --{procsFlag}={run.joined(separator: ",")} does not run")
+	end 'gated'
+end 'requireGated'
+
+function awaitanyUsage() returns StringArray
+	return ["  probes awaitany [--{procsFlag}={defaultAwaitProcessorList}] [--{gatedProcsFlag}={defaultGatedProcessorList}] [--{repeatFlag}={defaultAwaitRepeat}] [--{lateMsFlag}={defaultLateMs}]", "      Run {awaitProgramName} --{repeatFlag} times at each processor count of --{procsFlag}, and print a row for each. A count of", "      --{gatedProcsFlag} passes only where every run answered the reply that finished first within --{lateMsFlag} ms."]
+end 'awaitanyUsage'
+
+type Latencies implements Probing
+	var checkout as Checkout
+	var leakExit as ExitInt
+	var repeat as RepeatCount
+	var lateMs as LateMs
+	var counts as ProcessorList
+	// gated are the labels of the counts whose runs decide the verdict.
+	var gated as StringArray
+	var verdicts as StringArray
+	var failures as StringArray
+
+	static function make(consumes checkout Checkout, leakExit ExitInt, repeat RepeatCount, lateMs LateMs, consumes counts ProcessorList, consumes gated StringArray) returns Self
+		return Self{checkout: checkout, leakExit: leakExit, repeat: repeat, lateMs: lateMs, counts: counts, gated: gated, verdicts: StringArray.create(0), failures: StringArray.create(0)}
+	end 'make'
+
+	function probe(mutates self, mutates work Work) throws Failure
+		let built = try builds(programNamed(awaitProgramName), checkout: checkout, work: work, name: awaitProgramName)
+		if not built then return
+		print("{awaitHeader()}\n")
+		for count in counts.clone() 'counts'
+			try self.runAt(count, work: work) otherwise (e) 'unrun'
+				failures.push("{awaitProgramName} at procs={count.label()}: {e.text()}")
+			end 'unrun'
+		end 'counts'
+		self.tell(work.report)
+	end 'probe'
+
+	// runAt runs the program at the processor count and prints its row. A run that does not finish fails whatever the
+	// gate, and ends the count's runs, since each further one could take as long.
+	function runAt(mutates self, count Processors, work Work) throws Failure
+		let isGated = gated.contains(count.label())
+		let launch = work.programRun(awaitProgramName, count: count)
+		let command = launch.commandText()
+		let name = "{awaitProgramName} at procs={count.label()}"
+		var tally = AwaitTally.create()
+		var run = 1 as Count
+		while run <= repeat as Count 'runs'
+			let runName = "{awaitProgramName}.{count.label()}.{run}"
+			let goesOn = match try launch.run() 'ended'
+				finished(output) gives try self.judgeRun(runName, command: command, output: output, work: work, tally: tally)
+				unfinished(reason, stdout, stderr) gives try self.stopped("{name}: run {run} {reason}", kept: try work.keepStreams(runName, command: command, stdout: stdout, stderr: stderr))
+			end 'ended'
+			if not goesOn then break 'runs'
+			run = try run + 1 otherwise panic("runAt: more runs than a count holds")
+		end 'runs'
+		print("{awaitRow(count, tally: tally, gated: isGated)}\n")
+		if tally.otherKinds.count() > 0 then print("  other: {tally.otherKinds.joined(separator: "; ")}\n")
+		if isGated then self.judge(name, tally: tally)
+	end 'runAt'
+
+	// judgeRun records a run that gave a status, and says that the runs go on.
+	function judgeRun(runName String, command String, output MxCollectedOutput, work Work, mutates tally AwaitTally) returns bool throws Failure
+		let seen = awaitRunOf(output.status, lateMs: lateMs, leakExit: leakExit)
+		if tally.detail == "" and isBad(seen) then tally.detail = try work.keepStreams(runName, command: command, stdout: output.stdout, stderr: output.stderr)
+		tally.add(seen)
+		return true
+	end 'judgeRun'
+
+	// stopped records a run that gave no status, and says that the runs stop.
+	function stopped(mutates self, what String, kept String) returns bool
+		failures.push("{what}\n{kept}")
+		return false
+	end 'stopped'
+
+	// judge is the verdict of a gated count. One whose runs stopped short has failed already, and its clean runs pass nothing.
+	function judge(mutates self, name String, tally AwaitTally)
+		if tally.runs() < repeat as Count then return
+		if tally.bad() == 0 'clean'
+			verdicts.push("{name}: {tally.runs()} runs, each answered the first reply within {lateMs} ms, the worst in {tally.worstText()} ms")
+			return
+		end 'clean'
+		failures.push("{name}: {tally.bad()} of {tally.runs()} runs failed, {tally.wrong} with the wrong index, {tally.late} later than {lateMs} ms and {tally.others} otherwise\n{tally.detail}")
+	end 'judge'
+
+	// tell prints the verdicts once every row of the table is out.
+	function tell(mutates report Report)
+		print("\n")
+		for check in verdicts 'passed'
+			report.pass(check)
+		end 'passed'
+		for check in failures 'failed'
+			report.fail(check)
+		end 'failed'
+	end 'tell'
+end 'Latencies'
+
+function isBad(run AwaitRun) returns bool
+	return match run 'run'
+		clean gives false
+		late or
+		wrongIndex or
+		other gives true
+	end 'run'
+end 'isBad'
+
+function lateThreshold(flags Flags) returns LateMs throws Failure
+	let text = flags.value(lateMsFlag, fallback: "{defaultLateMs}")
+	return try LateMs.fromDigits(text) otherwise throw refuse("--{lateMsFlag} takes a number of milliseconds below {latencyCapMs}, not {text:q}")
+end 'lateThreshold'
+
+function awaitanyCommand(words StringArray) returns ExitCode throws Failure
+	let flags = try verbFlags(words, own: [procsFlag, gatedProcsFlag, repeatFlag, lateMsFlag])
+	let counts = try processorList(procsFlag, text: flags.value(procsFlag, fallback: defaultAwaitProcessorList))
+	let gated = labelsIn(try processorList(gatedProcsFlag, text: flags.value(gatedProcsFlag, fallback: defaultGatedProcessorList)))
+	try requireGated(gated, run: labelsIn(counts))
+	let repeat = try repeatCount(flags, fallback: defaultAwaitRepeat)
+	let lateMs = try lateThreshold(flags)
+	let checkout = try checkoutOf(flags)
+	let leakExit = try checkout.leakExit()
+	var latencies = Latencies.make(checkout, leakExit: leakExit, repeat: repeat, lateMs: lateMs, counts: counts, gated: gated)
+	return try probed(latencies)
+end 'awaitanyCommand'
