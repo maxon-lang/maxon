@@ -1,0 +1,28 @@
+// The check of the runtime's code against what the table of the runtime's entries says of the arrays an entry grows
+// (checkRuntimeGrowth), on tests of the runtime whose functions bear entries' names.
+
+// growsText is how a refusal of the function name, the entry of the symbol, starts where it can grow the argument at and the
+// table says nothing of it.
+function growsText(name String, symbol String, at Count) returns String
+	return "'{name}' can grow argument {at}, and the grows column of {symbol} in maxon-bin/ir/runtime_entries.tsv says no argument"
+end 'growsText'
+
+test 'an entry that can grow an argument its row says nothing of is refused, through whatever calls bring it there'
+	let itself = "function bytesSet(array Count, index Count, value Byte)\n\tbytesInsert(array, index: index, value: value)\nend 'bytesSet'\n\n"
+	let behind = "function grownBehind(length Count, box Count) returns Count\n\tfor i in 0 upto length 'each'\n\t\tarrayReserve(box, count: i)\n\tend 'each'\n\treturn length\nend 'grownBehind'\n\nfunction arrayShrink(array Count, length Count)\n\tvar one = array\n\tif length > 5 then one = length\n\t_ = grownBehind(3, box: one)\nend 'arrayShrink'\n\n"
+	requireRefusals("unsaid-growth", source: "{itself}{behind}{mainText}", starts: [growsText("bytesSet", symbol: "rt.bytes.set", at: 0), "'arrayShrink' can grow argument 0 and 1, and the grows column of rt.array.shrink in maxon-bin/ir/runtime_entries.tsv says no argument"], code: diag.errEntryGrowsUnsaid)
+end 'an entry that can grow an argument its row says nothing of is refused, through whatever calls bring it there'
+
+test 'a function of the runtime that grows the shared empty array is refused, and one that owns it first is not'
+	let shared = "function emptyOne() returns Count\n\treturn __Raw.emptyArrayAddress()\nend 'emptyOne'\n\n"
+	let direct = "function textOf(n Count) returns Count\n\tlet bytes = emptyOne()\n\tbytesInsert(bytes, index: 0, value: 65)\n\treturn try bytes + n otherwise 0\nend 'textOf'\n\n"
+	let owned = "function ownedText(n Count) returns Count\n\tlet bytes = bytesOwn(emptyOne())\n\tbytesInsert(bytes, index: 0, value: 65)\n\treturn try bytes + n otherwise 0\nend 'ownedText'\n\n"
+	let used = "function main() returns ExitCode\n\tif textOf(1) == ownedText(2) then return 1\n\treturn 0\nend 'main'\n"
+	requireRefusals("shared-growth", source: "{shared}{direct}{owned}{used}", starts: ["'textOf' grows an empty array that arrayNew or bytesNew gave it"], code: diag.errEntryGrowsUnsaid)
+end 'a function of the runtime that grows the shared empty array is refused, and one that owns it first is not'
+
+test 'an entry that grows what its row says, and one that grows nothing, are accepted'
+	let says = "function bytesAppend(array Count, other Count)\n\tbytesReserve(array, count: bytesLength(other))\nend 'bytesAppend'\n\n"
+	let none = "function arrayCapacity(array Count) returns Count\n\treturn __Raw.loadWord(array, offset: 8)\nend 'arrayCapacity'\n\n"
+	requireRefusals("said-growth", source: "{says}{none}{mainText}", starts: StringArray.create(0), code: diag.errEntryGrowsUnsaid)
+end 'an entry that grows what its row says, and one that grows nothing, are accepted'

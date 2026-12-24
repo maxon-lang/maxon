@@ -176,7 +176,7 @@ test 'a parameter cell is read with its convention, label and default'
 	end 'refusals'
 end 'a parameter cell is read with its convention, label and default'
 
-let smallEntries = "unit\tRuntime\tthe runtime unit\nentry\tAlloc\trt.alloc\tRuntime\tinternal\tchange\tother\tfresh\t-\t-\t-\t(bytes) -> a box\nentry\tWrite\trt.write\tRuntime\tcall\tread\tpure\t-\t-\t-\t-\t(handle, byte)\nentry\tTable\tg.table\tRuntime\tglobal\tread\tother\t-\t-\t-\t-\ta global\nfunction\tAlloc\talloc(bytes Byte) Byte\nfunction\tWrite\twrite(handle Byte, consumes b Byte)\n"
+let smallEntries = "unit\tRuntime\tthe runtime unit\nentry\tAlloc\trt.alloc\tRuntime\tinternal\tchange\t-\tother\tfresh\t-\t-\t-\t(bytes) -> a box\nentry\tWrite\trt.write\tRuntime\tcall\tread\t-\tpure\t-\t-\t-\t-\t(handle, byte)\nentry\tTable\tg.table\tRuntime\tglobal\tread\t-\tother\t-\t-\t-\t-\ta global\nfunction\tAlloc\talloc(bytes Byte) Byte\nfunction\tWrite\twrite(handle Byte, consumes b Byte)\n"
 
 // entriesTypes is the small table of types with the result of a runtime function that gives nothing.
 function entriesTypes() returns String
@@ -244,7 +244,7 @@ end 'the runtime entries are read with their functions in the order of the entri
 
 test 'a runtime entry or function the table cannot hold is refused'
 	expectEntriesProblem("unit\tRuntime", new: "units\tRuntime", want: "{entriesPath}:1: \"units\" is none of its column's words: write unit, entry, function, readable, fixed, starts, reason, family, parameter, interp, wipes or unwiped")
-	expectEntriesProblem("\t(handle, byte)", new: "", want: "{entriesPath}:3: an entry row has 12 tab-separated columns, found 11")
+	expectEntriesProblem("\t(handle, byte)", new: "", want: "{entriesPath}:3: an entry row has 13 tab-separated columns, found 12")
 	expectEntriesProblem("rt.alloc\tRuntime", new: "rt.alloc\tRuntimes", want: "entry Alloc is in unit Runtimes, which the table does not have")
 	expectEntriesProblem("\tcall\t", new: "\tcalled\t", want: "entry Write has the role \"called\"")
 	expectEntriesProblem("\tcall\tread", new: "\tcall\treads", want: "entry Write says \"reads\" of the arrays it is given, which is none of [read write change]")
@@ -269,7 +269,7 @@ function expectNamesOnly(kind String, accepted String, refused String, reason St
 end 'expectNamesOnly'
 
 // wipeEntry is a row of the entry StackWipe, missing on wasi.
-let wipeEntry = "entry\tStackWipe\trt.stackWipe\tRuntime\tinternal\tchange\tother\t-\t-\t-\twasi\tthe wipe\n"
+let wipeEntry = "entry\tStackWipe\trt.stackWipe\tRuntime\tinternal\tchange\t-\tother\t-\t-\t-\twasi\tthe wipe\n"
 
 // keyed is smallEntries with rows after it and Write missing on the systems of missing.
 function keyed(rows String, missing String = "wasi") returns String
@@ -403,6 +403,31 @@ function ownsQuery(result String, owns String) returns String
 	return ownershipText(acceptedEntries(ownsOf(result, owns: owns), what: owns).table)
 end 'ownsQuery'
 
+// writeGrows is the arrays and grows columns of Write in smallEntries.
+let writeGrows = "\tcall\tread\t-\tpure"
+
+// grownQuery is the query of what an entry grows that smallEntries generates where Write may change an array and its grows cell is
+// cell.
+function grownQuery(cell String) returns String
+	return growsText(acceptedEntries(smallEntries.replaceFirst(writeGrows, with: "\tcall\tchange\t{cell}\tpure"), what: cell).table)
+end 'grownQuery'
+
+test 'a grows column is the query of the array a call of its entry may grow'
+	Expect.contains(grownQuery("1"), needle: "\tif symbol == Rt.rtWrite then return Option.some(EntryGrowth.make(1, array: GrownArray.wide))\n\treturn Option.none\n", message: "an array of words, of Write alone")
+	Expect.contains(grownQuery("0 bytes"), needle: "EntryGrowth.make(0, array: GrownArray.packed)", message: "a byte array")
+	Expect.contains(grownQuery("0 size=1"), needle: "EntryGrowth.make(0, array: GrownArray.sized(1))", message: "either")
+end 'a grows column is the query of the array a call of its entry may grow'
+
+test 'a grows column names arguments of an entry that the IR calls and that may change an array'
+	for cell in ["first", "0 words", "0 size=", "0 size=x", "0 bytes size=1"] 'cells'
+		Expect.contains(entriesProblem(smallEntries.replaceFirst(writeGrows, with: "\tcall\tchange\t{cell}\tpure")), needle: "entry Write says {output.quoted(cell)} of the array it grows", message: cell)
+	end 'cells'
+	let role = "has a grows column, and only an entry the IR calls that may change an array it is given has one"
+	expectEntriesProblem(writeGrows, new: "\tcall\tread\t0\tpure", want: "entry Write {role}")
+	expectEntriesProblem("\tinternal\tchange\t-", new: "\tinternal\tchange\t0", want: "entry Alloc {role}")
+	expectEntriesProblem(writeGrows, new: "\tcall\tchange\t0 size=2\tpure", want: "the grows column of Write names argument 2, and its runtime function takes 2")
+end 'a grows column names arguments of an entry that the IR calls and that may change an array'
+
 test 'an owns column is the places a call of its entry takes and who owns the result'
 	let taken = ownsQuery("lent", owns: "1")
 	Expect.contains(taken, needle: "\tif symbol == Rt.rtWrite then return 2 as table.ArgSet\n\treturn table.noArgs\n", message: "one place taken")
@@ -437,7 +462,7 @@ end 'an entry leaves an error where the last parameter of its runtime function i
 
 // interpEntries is a small table of the runtime's entries whose call entries the interpreter runs each in another way: by a
 // family of an answer, of a flag, of nothing and of a halt, as another entry, and by a function of its own.
-let interpEntries = "unit\tRuntime\tthe runtime unit\nreason\tdebugger\tdrives a debuggee\nentry\tWrite\trt.write\tRuntime\tcall\tread\tpure\t-\t-\t-\t-\t(handle, byte)\nentry\tFlagged\trt.flagged\tRuntime\tcall\tread\tpure\t-\t-\t-\t-\t() -> bool\nentry\tCounted\trt.counted\tRuntime\tcall\tread\tpure\t-\t-\t-\t-\t() -> count\nentry\tHalted\trt.halted\tRuntime\tcall\tread\taborts\t-\t-\t-\t-\t()\nentry\tStopped\trt.stopped\tRuntime\tcall\tread\taborts\t-\t-\t-\t-\t()\nentry\tCopied\trt.copied\tRuntime\tcall\tread\tpure\t-\t-\t-\t-\t() -> count\nentry\tOwn\trt.own\tRuntime\tcall\tread\tpure\t-\t-\t-\t-\t() -> count\nentry\tTable\tg.table\tRuntime\tglobal\tread\tother\t-\t-\t-\t-\ta global\nfunction\tWrite\twrite(handle Byte, consumes b Byte)\nfunction\tFlagged\tflagged() Bool\nfunction\tCounted\tcounted() Byte\nfunction\tCopied\tcopied() Byte\nfunction\tOwn\town() Byte\nfamily\tAnswer\tgiveNum\tvalue\t-\nparameter\tn\tByte\tzero=0 one=1\nfamily\tFlag\tgiveFlag\tbool\t-\nparameter\tb\tbool\tno=false\nfamily\tIdle\t-\tnone\t-\nfamily\tHalt\thaltRow\tany\t-\nfamily\tStopped\t-\tany\tdebugger\ninterp\tCounted\trun=Answer n=one\ninterp\tFlagged\trun=Flag b=no\ninterp\tWrite\trun=Idle\ninterp\tHalted\trun=Halt\ninterp\tStopped\trun=Stopped\ninterp\tCopied\tsame=Own\n"
+let interpEntries = "unit\tRuntime\tthe runtime unit\nreason\tdebugger\tdrives a debuggee\nentry\tWrite\trt.write\tRuntime\tcall\tread\t-\tpure\t-\t-\t-\t-\t(handle, byte)\nentry\tFlagged\trt.flagged\tRuntime\tcall\tread\t-\tpure\t-\t-\t-\t-\t() -> bool\nentry\tCounted\trt.counted\tRuntime\tcall\tread\t-\tpure\t-\t-\t-\t-\t() -> count\nentry\tHalted\trt.halted\tRuntime\tcall\tread\t-\taborts\t-\t-\t-\t-\t()\nentry\tStopped\trt.stopped\tRuntime\tcall\tread\t-\taborts\t-\t-\t-\t-\t()\nentry\tCopied\trt.copied\tRuntime\tcall\tread\t-\tpure\t-\t-\t-\t-\t() -> count\nentry\tOwn\trt.own\tRuntime\tcall\tread\t-\tpure\t-\t-\t-\t-\t() -> count\nentry\tTable\tg.table\tRuntime\tglobal\tread\t-\tother\t-\t-\t-\t-\ta global\nfunction\tWrite\twrite(handle Byte, consumes b Byte)\nfunction\tFlagged\tflagged() Bool\nfunction\tCounted\tcounted() Byte\nfunction\tCopied\tcopied() Byte\nfunction\tOwn\town() Byte\nfamily\tAnswer\tgiveNum\tvalue\t-\nparameter\tn\tByte\tzero=0 one=1\nfamily\tFlag\tgiveFlag\tbool\t-\nparameter\tb\tbool\tno=false\nfamily\tIdle\t-\tnone\t-\nfamily\tHalt\thaltRow\tany\t-\nfamily\tStopped\t-\tany\tdebugger\ninterp\tCounted\trun=Answer n=one\ninterp\tFlagged\trun=Flag b=no\ninterp\tWrite\trun=Idle\ninterp\tHalted\trun=Halt\ninterp\tStopped\trun=Stopped\ninterp\tCopied\tsame=Own\n"
 
 // interpTypes is the small table of types with the results of the runtime functions of interpEntries.
 function interpTypes() returns String

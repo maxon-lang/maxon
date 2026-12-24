@@ -181,7 +181,7 @@ case's `text()` writes the `path:line: what` that `main` prints (`CodeError`, `M
 
 - **The runtime's entries** are `maxon-bin/ir/runtime_entries.tsv`, beside the `Rt` they become, of the kinds `unit`, `entry` and
   `function` (its header describes each): the units of the backend's runtime, the symbols the runtime defines with their unit,
-  role and effect on arrays, and the function of `runtime/` that defines an entry, its signature a cell in Maxon's syntax
+  role, effect on arrays and the array a call of it may grow (`builtin/grows.maxon`), and the function of `runtime/` that defines an entry, its signature a cell in Maxon's syntax
   (`alloc(bytes Count) Count`). `builtin/entries.maxon` reads and checks it (a unit, role and effect of the table's, at most
   one function an entry and none for a global, a signature of words and no place, a native drop's entry internal). Its `reason`
   rows are the reasons the interpreter halts a run for, which become `HaltReason` in `maxon-bin/interp/builtins_gen.maxon`, and a

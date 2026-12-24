@@ -1,0 +1,123 @@
+// An empty array grows where a strand holds it: in the state of a service, in a message's argument, in a local held over a wait of a
+// message or of a coroutine, and in the elements that the parts of a parallel loop are lent. Every other empty array stays empty.
+// unsupported-targets: wasm32-wasi
+//> 1 100 | 0 0 0
+//> 2 3 4 | 0 2 4
+//> 2 6 7 | 0 2 4
+//> 2 4 5
+//> 1 9 | 0 2 4
+//> 3 0 1 2, 2 0 1, 22 | 0
+//> 3 0 1 2
+//> 3 0 1 2
+//> 3 0 1 2
+typealias Counts = Array with Count
+
+typealias Rows = Array with Counts
+
+typealias Texts = Array with String
+
+service Keeper has stopPolicy Drain
+	var items as Counts
+	var still as Counts
+	var texts as Texts
+	var bytes as ByteArray
+
+	static function create(consumes first Counts) returns Self
+		var mine = first
+		mine.push(100)
+		return Self{items: mine, still: Counts.create(0), texts: Texts.create(0), bytes: ByteArray.create(0)}
+	end 'create'
+
+	export function clear(mutates self)
+		items = Counts.create(0)
+	end 'clear'
+
+	export function add(mutates self, n Count)
+		items.push(n)
+		self.texts.push("text {n}")
+		self.bytes.appendWord16(0x0101)
+	end 'add'
+
+	export function take(mutates self, consumes xs Counts)
+		self.items.append(xs)
+	end 'take'
+
+	export function grown(mutates self, consumes xs Counts) returns Counts
+		var mine = xs
+		mine.push(5)
+		sleep(1)
+		mine.insert(0, value: 4)
+		items = Counts.create(0)
+		sleep(1)
+		items.reserve(4)
+		items.push(9)
+		return mine
+	end 'grown'
+
+	export function shown() returns String
+		return "{showCounts(items)} | {still.count()} {texts.count()} {bytes.count()}"
+	end 'shown'
+end 'Keeper'
+
+function showCounts(xs Counts) returns String
+	var out = "{xs.count()}"
+	for x in xs 'each'
+		out = "{out} {x}"
+	end 'each'
+	return out
+end 'showCounts'
+
+function filled(consumes xs Counts, n Count) returns Counts
+	var mine = xs
+	for i in 0 upto n 'each'
+		sleep(1)
+		mine.push(i)
+	end 'each'
+	return mine
+end 'filled'
+
+function waited(n Count) returns Count
+	var a = Counts.create(0)
+	var b = Counts.create(0)
+	sleep(1)
+	a.push(n)
+	sleep(1)
+	b.append([n, n] as Counts)
+	sleep(1)
+	a.push(n)
+	return try a.count() * 10 + b.count() otherwise 0
+end 'waited'
+
+function main() returns ExitCode
+	let still = Counts.create(0)
+	let k = spawn Keeper.create(Counts.create(0))
+	print("{try await k.shown() otherwise "gone"}\n")
+	try k.clear() otherwise panic("sent")
+	try k.add(3) otherwise panic("sent")
+	try k.add(4) otherwise panic("sent")
+	print("{try await k.shown() otherwise "gone"}\n")
+	try k.clear() otherwise panic("sent")
+	try k.take(Counts.create(0)) otherwise panic("sent")
+	try k.take([6, 7] as Counts) otherwise panic("sent")
+	print("{try await k.shown() otherwise "gone"}\n")
+	print("{showCounts(try await k.grown(Counts.create(0)) otherwise Counts.create(0))}\n")
+	print("{try await k.shown() otherwise "gone"}\n")
+	k.stop()
+	let p = async filled(Counts.create(0), n: 3)
+	let q = async filled(Counts.create(0), n: 2)
+	let w = async waited(2)
+	print("{showCounts(await p)}, {showCounts(await q)}, {await w} | {still.count()}\n")
+	var rows = Rows.create(0)
+	for _ in 0 upto 3 'rows'
+		rows.push(Counts.create(0))
+	end 'rows'
+	parallel (_, row) in rows.enumerated() 'each'
+		for i in 0 upto 3 'fill'
+			row.push(i)
+		end 'fill'
+	end 'each'
+	for row in rows 'shown'
+		print("{showCounts(row)}\n")
+	end 'shown'
+	return 0
+end 'main'

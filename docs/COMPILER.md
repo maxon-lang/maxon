@@ -3525,7 +3525,7 @@ or changes a record without naming the store's layout. None of the four makes a 
   tree, resolution or type, since nothing after the runtime's compile reads them, but where the anchors of its spans start, which
   its unit holds (`CodeUnit.shellAnchors`). The files are read and hashed on every build,
   never keyed by their size or time: what decides which code is linked is the hash of its bytes. An entry exists only for a
-  compile of the same compiler whose `program` stage (`checkRuntimeFunctions`, `checkRuntimeWipes`) passed, so a hit has nothing to check. On a miss
+  compile of the same compiler whose `program` stage (`checkRuntimeFunctions`, `checkRuntimeCode`) passed, so a hit has nothing to check. On a miss
   the runtime is compiled whole, as it is for `--emit-ir`, `--verify-ir` and `--verify-cache` (which compiles it
   to hold its unit to the entry), and its entry is written. The sidecar of a build that linked the shell's unit, or the unit of a
   runtime that a runner shares, places the runtime's rows in its files read again (`ShellSources`, `project.readAgain`). A file
@@ -5799,10 +5799,23 @@ place that holds it. The IR has one operation for it in three forms, which only 
 | `%r = ownslot s2, %v` | the same of the array `%v` that slot `s2` holds, which goes on holding it: a new box is stored in the slot |
 | `%r = ownat %a+8, %v` | the same of the array `%v` that the place at `%a` plus 8 holds: a field, or, at 0, a place that a parameter lends |
 
-The length, the capacity and the elements of `%r` are those of `%v`, so a length read before serves after. Lowering writes one
-right before the entry that grows (`ir.ownArray`), by what read the array: a slot, a field or an address; an array that the
-code made itself or was given by value has no place, and gets none. It is written before a push, an insert, an append of a word
-and a reservation of room. `%r` names the array from there on, never `%v`, which may be the shared one.
+The length, the capacity and the elements of `%r` are those of `%v`, so a length read before serves after. One place writes them:
+lowering makes every call of a runtime entry through `ir.runtimeCall`, and an argument that the entry's `grows` column in
+`maxon-bin/ir/runtime_entries.tsv` names is given as `ir.ownArray` gives it, by what read the array: a slot, a field or an
+address. An array that lowering has just made with the room it fills (`ir.makesRoom`) is given as it is. Code that grows one
+array several times, a loop of pushes, calls `ownArray` before the first. `%r` names the array from there on, never `%v`, which
+may be the shared one.
+
+- *Every place.* The checker lets only a place be changed (`E2013`), so what a growing entry is given was read from one: a
+  variable, a parameter's place or a capture's, a field, a tuple's member, an element or a place that a method lends. The slot
+  of a variable that is lent a place (a `for mutates`, a payload that a `match` binds with `mutates`) borrows what the place
+  holds, so the new box goes into the place and the slot is given it (`ownLent`): into the element, the field of the union's box,
+  or the place of a union held as its payload; the payload of a tagged word is moved out, owned, and a word made of it again. A
+  `mutates self` method of an array reads `self` from its caller's place (`ir.takesSelfByAddress`), and the body of an async call
+  of a built-in is given the array's place (`growsSubject`).
+- *Checks.* The verifier refuses, in code as lowering leaves it (`ir.grownFaults`), an entry that may grow an array no own
+  gave, a read of what an own read past it, a later turn of its loop included, and an `ownslot` of a slot that borrows. The
+  driver holds the runtime's own code to the `grows` column ("What an entry grows").
 
 - *Ownership.* An `own` takes its operand and gives a value to own; an `ownslot` and an `ownat` leave the owner as it is, the
   slot or the place, and give a borrow of what it holds. The one box replaced is the shared one, which owns nothing and is
@@ -5932,7 +5945,7 @@ value in it. A frozen value only lent to a `let` parameter is boxed in the frame
 A call of a requirement that is `mutates` passes, last, where another call passes the word of a String the box holds, the
 address of the box's value word: the box is a cell that holds the value, so nothing is allocated for it. A method that
 takes `self` by address (`ir.takesSelfByAddress`: a `mutates self` method of a union held as its payload's value or as a
-tagged word, or of a String) is entered through a routine of its table (`receiver <n> <table>`) that puts that last
+tagged word, of a String, or of an array but one whose type states its count) is entered through a routine of its table (`receiver <n> <table>`) that puts that last
 argument in the place of the first and jumps to the method, as the `let` method of a String is entered through one that
 moves the String's word up beside its bytes; every other method ignores it. A widening stub passes such a receiver on as
 the address it is, and the interpreter passes the address of the box's cell to a callee that takes `self` so.
@@ -6028,8 +6041,8 @@ form (`ast.UnionForm`):
 A union that is a byte of a byte array is changed in a slot that is stored back. A payload held in place is replaced by
 copying its words into the box it lies in.
 
-`self` is such a subject, so a `mutates self` method of a union held as its value or as a tagged word, or of a String,
-takes `self` at the address of the caller's place (`ir.takesSelfByAddress`), by its declaration alone, and a mutating
+`self` is such a subject, so a `mutates self` method of a union held as its value or as a tagged word, of a String, or of an
+array but one whose type states its count, takes `self` at the address of the caller's place (`ir.takesSelfByAddress`), by its declaration alone, and a mutating
 closure in it captures that address (see "Interface values in the IR" for a call through a table). A `for` over a cursor
 that is such a union walks it where it lies; a cursor that is a temporary or a constant is put in a slot of the loop's
 own, which the loop drops.
@@ -8244,7 +8257,8 @@ coincides, not against a forged record. A `build` or `execute` first loads the r
 `maxon-bin/driver/compile.maxon`) and takes it through resolve, check, lowering and emit alone, and the program's modules are
 added after it; no module is its parent, so no program names it. The compile holds it to the table
 (`checkRuntimeFunctions` in `maxon-bin/driver/runtime.maxon`, also run by `check runtime`) and, where it makes the runtime's code,
-to what the table says of keys (`checkRuntimeWipes`, "The entries that wipe"), and the linker keeps of it only what the
+to what the table says of keys (`checkRuntimeWipes`, "The entries that wipe") and of the arrays an entry grows
+(`checkRuntimeGrowth`, "What an entry grows"), and the linker keeps of it only what the
 entry reaches. A test run does this once and links every program with that code (`SharedRuntime`).
 
 **The intrinsics.** The runtime is written on `__Raw`, maxon's name for the closed set of raw machine and OS operations,
@@ -9013,6 +9027,22 @@ The table's generator refuses a row of the two kinds that names an unknown entry
 row of an entry, a row that says nothing, and a `wipes` entry that is not missing on every system `StackWipe` is missing on.
 `wasm32-wasi` defines no `rt.stackWipe`, and no entry that wipes is there. A compile that takes the runtime's unit from the
 build cache has nothing to check, since only a compile that passed wrote it.
+
+**What an entry grows.** The one box that every empty array may be, `rt.array.empty`, has no room to give and is never written, so
+`collectionMove`, which every growth of the runtime comes through, stops the program at it. Compiled code gives an array a box of
+its own before a call that may grow it, which the `grows` column says ("Arrays of their own"): the argument, by place, with
+`bytes` for a byte array, or `size=` and the argument that is the bytes of an element where it may be either. Where the driver
+holds the runtime's code to the table, `checkRuntimeGrowth` (`maxon-bin/driver/runtimegrowth.maxon`) follows each function's
+parameters through registers, slots, block parameters and calls to that stop, which it knows by its form, a comparison with the
+box whose way for the box ends the program. It refuses with `E5902`:
+
+- an entry's function that can bring an argument to the stop, where the entry's `grows` column does not name the argument;
+- a function of the runtime that brings the shared box itself there, as `arrayNew` or `bytesNew` gave it, or another function that
+  gives what they do: an array that the runtime fills is made by `arrayWithOwnBox` or `bytesWithOwnBox`. The box is seen where those
+  two give it, which `sharesEmptyArrays` (`runtime/arrays.maxon`) decides.
+
+An array that is read out of memory is not followed. A row may name an argument that the function grows on another system alone, and
+the check stops the compile where it does not see `collectionMove`'s own stop.
 
 **Stack traces.** A program that ends through the fatal door writes `stack trace, build <id>` and its calls as offsets from
 `rt.codeStart` (the text is described under "Stack traces" in CLI_REFERENCE.md). `runtime/trace.maxon` is the one writer of

@@ -1,20 +1,55 @@
-// ownArray is the array arr, which a built-in is about to grow, as one that may be written: the place that arr was read from
-// is given a new empty array where it holds the one box that every empty array may be (Own). An array that no place of the
-// function's code holds, one that it made or was given by value, is arr itself. The caller names what this gives from here on,
-// never arr, and asks for a length it needs before, which is the same and may already be in a register. packed is whether
-// it is an array of bytes.
+// runtimeCall is the call of the runtime entry symbol, by which lowering makes every one. An array that the entry may grow
+// (rtGrows) is given as one that may be written (ownArray), so no code that grows an array says so itself.
+function runtimeCall(mutates l Lowerer, dst Reg, symbol Rt, args RegList, routine ast.FuncID, proven bool, lends bool = false) returns Instr
+	return match consumes rtGrows(symbol) 'grows'
+		some(growth) gives growingCall(l, growth: growth, dst: dst, symbol: symbol, args: args, routine: routine, proven: proven, lends: lends)
+		none gives l.b.callRuntime(dst, symbol: symbol, args: args, routine: routine, proven: proven, lends: lends)
+	end 'grows'
+end 'runtimeCall'
+
+function growingCall(mutates l Lowerer, growth EntryGrowth, dst Reg, symbol Rt, args RegList, routine ast.FuncID, proven bool, lends bool) returns Instr
+	let packed = match growth.array 'array'
+		wide gives false
+		packed gives true
+		sized(at) gives constantAt(l, r: argAt(args, index: at)) == 1
+	end 'array'
+	let owned = ownArray(l, arr: argAt(args, index: growth.place), packed: packed)
+	var given = args.clone()
+	try given.set(growth.place, value: owned) otherwise panic("ir: an entry grows an argument that its call does not pass")
+	return l.b.callRuntime(dst, symbol: symbol, args: given, routine: routine, proven: proven, lends: lends)
+end 'growingCall'
+
+// constantAt is the constant that r is.
+function constantAt(l Lowerer, r Reg) returns Word
+	let at = definedAt(l, r: r)
+	if at == l.b.f.instrs.count() or l.b.f.instrAt(at).op != Opcode.opConst then panic("ir: the bytes of an element of an array that an entry grows are no constant")
+	return constValue(l.b.f.instrAt(at))
+end 'constantAt'
+
+// ownArray is the array arr, which something is about to grow, as one that may be written: the place that arr was read from
+// is given a new empty array where it holds the one box that every empty array may be (Own). One that this made already, or
+// that lowering has just made with the room it fills, is arr itself. runtimeCall calls it for every entry that grows an
+// array; code that grows one array more than once, in a loop or by several entries, calls it before the first and names
+// what it gives from there on, since arr may be the shared box still. The verifier holds lowered code to both
+// (Verifier.checkGrown). A length that is needed is asked of arr before, where it may already be in a register. packed is
+// whether it is an array of bytes.
 function ownArray(mutates l Lowerer, arr Reg, packed bool) returns Reg
 	let at = definedAt(l, r: arr)
-	if at == l.b.f.instrs.count() then return arr
+	if at == l.b.f.instrs.count() then panic("ir: an array grows that no instruction gave")
 	let read = l.b.f.instrAt(at).clone()
-	if read.op == Opcode.opLoadSlot and not isLentSlot(l, slot: loadSlotSlot(read)) 'slot'
+	if makesOwned(read) or makesRoom(read) then return arr
+	if read.op == Opcode.opLoadSlot 'slot'
+		match lentPlaceOf(l, slot: loadSlotSlot(read)) 'lent'
+			some(place) then return ownLent(l, at: place, arr: arr, packed: packed)
+			none then break
+		end 'lent'
 		let d = newReg(l, kind: IrKind.kindManaged)
 		emit(l, i: newOwnSlot(d, slot: loadSlotSlot(read), src: arr, packed: packed))
 		return d
 	end 'slot'
 	if read.op == Opcode.opLoadField then return ownArrayAt(l, base: loadFieldObj(read), offset: loadFieldOffset(read), arr: arr, packed: packed)
 	if read.op == Opcode.opLoadAt then return ownArrayAt(l, base: loadAtAddr(read), offset: 0, arr: arr, packed: packed)
-	return arr
+	panic("ir: an array grows that a {read.op.name} gave, which is no read of a place that holds one")
 end 'ownArray'
 
 function ownArrayAt(mutates l Lowerer, base Reg, offset Count, arr Reg, packed bool) returns Reg
@@ -22,6 +57,59 @@ function ownArrayAt(mutates l Lowerer, base Reg, offset Count, arr Reg, packed b
 	emit(l, i: newOwnAt(d, base: base, offset: offset, src: arr, packed: packed))
 	return d
 end 'ownArrayAt'
+
+// ownLent is ownArray of arr, read from the slot of the variable that the lent place at at is lent to: the place itself is
+// given the new array, and the slot, which borrows what the place holds, that array too.
+function ownLent(mutates l Lowerer, at Count, arr Reg, packed bool) returns Reg
+	let place = l.lentPlaceAt(at).clone()
+	let owned = match place.source 'source'
+		element(held, index, _) gives ownElement(l, held: held, index: index, arr: arr, packed: packed)
+		payload(subject, _, _, form) gives ownPayload(l, subject: subject, form: form, arr: arr, packed: packed)
+	end 'source'
+	emit(l, i: newStoreSlot(place.slot, src: owned, borrow: true))
+	return owned
+end 'ownLent'
+
+// ownElement is ownLent of the element of the array that the slot held holds, at the index that the slot index holds: a word
+// of an array of words, since it is an array.
+function ownElement(mutates l Lowerer, held Count, index Count, arr Reg, packed bool) returns Reg
+	let of = load(l, slot: held)
+	let at = load(l, slot: index)
+	let place = newReg(l, kind: IrKind.kindScalar)
+	let call = runtimeCall(l, dst: place, symbol: Rt.rtArrayElem, args: argsOf2(of, b: at), routine: ast.noFunc, proven: true)
+	emit(l, i: call)
+	return ownArrayAt(l, base: place, offset: 0, arr: arr, packed: packed)
+end 'ownElement'
+
+// ownPayload is ownLent of a payload of the subject. That of a tagged word has no place of its own: it is moved out of the
+// word, and a word made of what it then is.
+function ownPayload(mutates l Lowerer, subject SubjectPlace, form PayloadForm, arr Reg, packed bool) returns Reg
+	let outer = load(l, slot: subject.at)
+	return match form 'form'
+		inBox(offset) gives ownArrayAt(l, base: outer, offset: offset, arr: arr, packed: packed)
+		whole gives ownArrayAt(l, base: outer, offset: 0, arr: arr, packed: packed)
+		inWord(caseIndex) gives ownTagged(l, address: outer, caseIndex: caseIndex, packed: packed)
+		scalar panic("ir: an array grows that is the payload of a union held as a scalar")
+	end 'form'
+end 'ownPayload'
+
+function ownTagged(mutates l Lowerer, address Reg, caseIndex Count, packed bool) returns Reg
+	let word = newReg(l, kind: IrKind.kindTagged)
+	emit(l, i: newMoveAt(word, addr: address))
+	let payload = untaggedPayload(l, word: word, caseIndex: caseIndex)
+	let owned = newReg(l, kind: IrKind.kindManaged)
+	emit(l, i: newOwn(owned, src: payload, packed: packed))
+	let given = taggedWord(l, payload: owned, key: ast.taggedKeyOf(caseIndex))
+	emit(l, i: newStoreAt(address, src: given))
+	return owned
+end 'ownTagged'
+
+// makesRoom is whether x makes an array with room for what lowering then puts in it, which never grows it: of no elements it
+// may be the shared box, and nothing is put in it.
+function makesRoom(x Instr) returns bool
+	if x.op != Opcode.opCallRuntime then return false
+	return callRuntimeSymbol(x) == Rt.rtArrayNewWith or callRuntimeSymbol(x) == Rt.rtBytesNewWith
+end 'makesRoom'
 
 // definedAt is the instruction that gives r, or the count of the instructions where none does.
 function definedAt(l Lowerer, r Reg) returns Count
@@ -33,10 +121,12 @@ function definedAt(l Lowerer, r Reg) returns Count
 	return l.b.f.instrs.count()
 end 'definedAt'
 
-// isLentSlot is whether the slot is that of a variable lent a place to change, which holds a borrow of what the place holds.
-function isLentSlot(l Lowerer, slot Count) returns bool
-	for i in 0 upto l.lentPlaces.count() 'places'
-		if l.lentPlaceAt(i).slot == slot then return true
+// lentPlaceOf is the place among the lent places whose variable has the slot, or none for the slot of any other variable.
+function lentPlaceOf(l Lowerer, slot Count) returns Option with Count
+	var i = l.lentPlaces.count()
+	while i > 0 'places'
+		i = i - 1
+		if l.lentPlaceAt(i).slot == slot then return Option.some(i)
 	end 'places'
-	return false
-end 'isLentSlot'
+	return Option.none
+end 'lentPlaceOf'

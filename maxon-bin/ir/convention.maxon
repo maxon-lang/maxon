@@ -121,8 +121,9 @@ function funcSignatureIn(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft
 end 'funcSignatureIn'
 
 // takesSelfByAddress is whether the method f takes its receiver at the address of the caller's place rather than its value:
-// a 'mutates self' method of a union held as its payload's value or as a tagged word, or of a String, whose change through
-// the value alone would not reach the caller. The declaration alone decides, since a call through a table, which knows no
+// a 'mutates self' method of a union held as its payload's value or as a tagged word, of a String, or of an array that may
+// grow, whose change through the value alone would not reach the caller: an empty array may be the box that every empty array
+// is, and a growth then puts another in the place (ownArray). The declaration alone decides, since a call through a table, which knows no
 // method's body, gives the place of the value its box holds for every requirement that is 'mutates'.
 export function takesSelfByAddress(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
 	return takesSelfByAddressOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
@@ -133,8 +134,13 @@ export function takesSelfByAddressOf(tt ast.TypeSlot, reads ast.TypeTable, ft as
 	let entry = ast.funcEntry(ft, funcReads: funcReads, f: f)
 	if not entry.hasReceiver or entry.selfConv != ast.Convention.convMutates or entry.intrinsic != ast.Intrinsic.intrNone then return false
 	let owner = entry.ownerTy
-	return ast.heldAsPayload(tt, reads: reads, t: owner) or ast.heldAsTagged(tt, reads: reads, t: owner) or ast.heldAsString(tt, reads: reads, t: owner)
+	return mayGrow(tt, reads: reads, t: owner) or ast.heldAsPayload(tt, reads: reads, t: owner) or ast.heldAsTagged(tt, reads: reads, t: owner) or ast.heldAsString(tt, reads: reads, t: owner)
 end 'takesSelfByAddressOf'
+
+// mayGrow is whether t is an array but one whose type states its count.
+function mayGrow(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+	return ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.builtinArray and not ast.statesCount(tt, reads: reads, t: t)
+end 'mayGrow'
 
 // lendsByAddressOf is ast.lendsByAddress for code made after every module's check, whose typings are the project's.
 function lendsByAddressOf(p ast.Project, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID) returns bool

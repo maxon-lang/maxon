@@ -33,7 +33,7 @@ function lentContents(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let place = l.lentPlaceAt(at).clone()
 	return match place.source 'source'
 		element(held, index, box) gives elementContents(l, p: p, ms: ms, box: box, held: held, index: index)
-		payload(subject, caseIndex, index) gives payloadContents(l, p: p, ms: ms, subject: subject, caseIndex: caseIndex, index: index, t: place.ty)
+		payload(subject, caseIndex, index, _) gives payloadContents(l, p: p, ms: ms, subject: subject, caseIndex: caseIndex, index: index, t: place.ty)
 	end 'source'
 end 'lentContents'
 
@@ -82,10 +82,22 @@ end 'subjectValue'
 // caseIndex of the subject.
 function lendPayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, subject SubjectPlace, caseIndex Count, index Count)
 	let entry = localEntry(p, module: l.fnModule, id: local)
-	let source = LentSource.payload(subject.clone(), caseIndex: caseIndex, index: index)
+	let source = LentSource.payload(subject.clone(), caseIndex: caseIndex, index: index, form: payloadForm(p, ms: ms, t: subject.ty, caseIndex: caseIndex, index: index))
 	l.lentPlaces.push(LentPlace.make(local, slot: slotOf(l, e: entry), ty: entry.ty, source: source))
 	lend(l, p: p, ms: ms, at: table.predecessor(l.lentPlaces.count()))
 end 'lendPayload'
+
+// payloadForm is where the payload at index of the case caseIndex lies in a value of the union t.
+function payloadForm(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, index Count) returns PayloadForm
+	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
+		unionBoxed gives PayloadForm.inBox(payloadOffset(ms.types, reads: p.types, owner: t, caseIndex: caseIndex, index: index))
+		unionNiche gives PayloadForm.scalar
+		unionNull or
+		unionString gives PayloadForm.whole
+		unionTagged gives PayloadForm.inWord(caseIndex)
+		unionCases gives panic("ir: a payload of a union whose cases carry none")
+	end 'form'
+end 'payloadForm'
 
 // assignLent lowers an assignment of v to a variable that is lent a place: v replaces what the place holds, which is
 // dropped, and the variable is lent the new value. It is false for any other variable.
@@ -96,7 +108,7 @@ function assignLent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let place = l.lentPlaceAt(at).clone()
 	match place.source 'source'
 		element(held, index, box) then storeElementLent(l, p: p, ms: ms, box: box, held: held, index: index, v: v, t: place.ty)
-		payload(subject, caseIndex, index) then storePayload(l, p: p, ms: ms, at: at, subject: subject, caseIndex: caseIndex, index: index, v: v)
+		payload(subject, caseIndex, index, _) then storePayload(l, p: p, ms: ms, at: at, subject: subject, caseIndex: caseIndex, index: index, v: v)
 	end 'source'
 	lend(l, p: p, ms: ms, at: at)
 	return true
@@ -174,7 +186,7 @@ function lentAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let place = l.lentPlaceAt(at).clone()
 	let addr = match place.source 'source'
 		element(held, index, box) gives elementAddress(l, p: p, ms: ms, box: box, held: held, index: index)
-		payload(subject, caseIndex, index) gives payloadAddress(l, p: p, ms: ms, subject: subject, caseIndex: caseIndex, index: index)
+		payload(subject, caseIndex, index, _) gives payloadAddress(l, p: p, ms: ms, subject: subject, caseIndex: caseIndex, index: index)
 	end 'source'
 	l.writeBacks.push(WriteBack.relend(at))
 	return addr

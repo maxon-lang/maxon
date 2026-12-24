@@ -400,12 +400,29 @@ function crossSubject(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		let copied = ownWords(l, p: p, ms: ms, e: subject, v: whole)
 		return Crossing.word(words.add(copied, ty: applied, access: ParamAccess.reads))
 	end 'copied'
+	if growsSubject(l, p: p, ms: ms, c: c) 'place'
+		let at = address(l, p: p, ms: ms, e: subject)
+		return Crossing.word(words.add(at, ty: applied, access: ParamAccess.changes))
+	end 'place'
 	let read = receiverOf(l, p: p, ms: ms, c: c) if c.receiver != 0 else lowerRead(l, p: p, ms: ms, e: subject)
 	let content = ast.contentType(ms.types, reads: p.types, t: applied)
 	// The coroutine reads a view after the statement has ended what it was read from, as an argument's (crossArgument).
 	let v = ownWords(l, p: p, ms: ms, e: subject, v: read)
 	return Crossing.word(words.add(v, ty: content, access: conventionAccess(ast.subjectConv(ms.types, reads: p.types, info: c.info(p), t: applied))))
 end 'crossSubject'
+
+// growsSubject is whether the call c runs a built-in that changes its receiver, an array that may grow, by its name or by a bound
+// that the built-in meets: the body is given the place
+// of the array, where a new box goes (ownArray), and reads the array from it.
+function growsSubject(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns bool
+	let isBound = c.info(p).kind == ast.CallKind.callBound
+	if c.receiver == 0 or c.info(p).selfConv != ast.Convention.convMutates or not (isBound or c.info(p).kind.runsItsFunction()) then return false
+	if witnessInterface(p, ms: ms, module: l.module, receiver: c.receiver, info: c.info(p), bindParams: l.bindParams, bindArgs: l.bindArgs) != ast.noType then return false
+	let target = callee(l, p: p, ms: ms, node: c.node, info: c.info(p), receiver: c.receiver) if isBound else c.info(p).fn
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic == ast.Intrinsic.intrNone then return false
+	let t = appliedTypeOf(l, p: p, ms: ms, node: c.receiver)
+	return mayGrow(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t))
+end 'growsSubject'
 
 // crossKept gives the body the value of e, which the call only borrows, to own: one that the statement makes, or a copy of the words
 // of one held in place, which lies in the frame or in what the statement makes.
@@ -614,8 +631,13 @@ function receiveCrossings(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 end 'receiveCrossings'
 
 // receiveSubject is the receiver or the function value of the call c, as its lowering takes it: for a method that takes its
-// receiver by address (takesSelfByAddress), the address of the slot that keeps it.
+// receiver by address (takesSelfByAddress), the address of the slot that keeps it, and for a built-in that may grow it, the array
+// read from the place that crossed.
 function receiveSubject(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, subject Crossing) returns Reg
+	if growsSubject(l, p: p, ms: ms, c: c) 'grows'
+		let place = keptPlace(l, p: p, ms: ms, crossing: subject) if subject.isKept() else receive(l, p: p, ms: ms, crossing: subject)
+		return lentWordAt(l, addr: place, kind: IrKind.kindManaged)
+	end 'grows'
 	if not subject.isKept() then return receive(l, p: p, ms: ms, crossing: subject)
 	if receiverByAddress(l, p: p, ms: ms, c: c) then return keptPlace(l, p: p, ms: ms, crossing: subject)
 	let v = receive(l, p: p, ms: ms, crossing: subject)

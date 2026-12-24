@@ -1746,6 +1746,10 @@ The compiler reports it as:
 
 - `'{name}' holds a 256-bit vector, which arm64 has no register for: write the routine under '#if arch(x64)' and give arm64 the 128-bit one, or none`
 
+### E5902 — `entryGrowsUnsaid`
+
+The runtime's code grows an array that may have no box of its own: the function of an entry can give an argument a buffer and maxon-bin/ir/runtime\_entries.tsv does not say in the entry's grows column that it does, or a function of the runtime grows an empty array that arrayNew or bytesNew gave it, which may be the one box that every empty array is. Only the runtime's source, or a test of the runtime, meets it: give the entry its grows cell, or make the array with arrayWithOwnBox or bytesWithOwnBox.
+
 ## Output (E6xxx)
 
 ### E6002 — `binaryOutputNotReplaceable`

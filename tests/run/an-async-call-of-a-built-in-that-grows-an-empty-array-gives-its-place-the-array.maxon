@@ -1,0 +1,90 @@
+// An async call of a built-in that grows its receiver is given the receiver's place, so an empty array of a local, a field, a
+// parameter's place or a payload is the grown one once the await is over, also where a type parameter's bound names the built-in,
+// and every other empty array stays empty.
+// unsupported-targets: wasm32-wasi
+//> 1 2
+//> 2 3 4 3 1 1 1 1 | 0
+typealias Counts = Array with Count
+
+typealias Texts = Array with String
+
+interface Pushes uses Item
+	function push(mutates self, consumes value Item)
+	function clear(mutates self)
+	function count() returns Count
+end 'Pushes'
+
+extension Array implements Pushes with Element where Element implements Droppable
+end 'Array'
+
+function bound(mutates g T) uses T where T implements Pushes with Count
+	g.push(1)
+	g.clear()
+	g.push(2)
+end 'bound'
+
+function first(mutates g T) uses T where T implements Pushes with Count
+	await async g.push(8)
+	g.push(3)
+end 'first'
+
+type Bag
+	var items as Counts
+	var texts as Texts
+
+	static function new() returns Self
+		return Self{items: Counts.create(0), texts: Texts.create(0)}
+	end 'new'
+
+	function fill(mutates self)
+		await async self.items.push(1)
+		await async items.reserve(7)
+		await async self.texts.push("a")
+	end 'fill'
+end 'Bag'
+
+union Tagged
+	first(a Counts)
+	second(b Counts)
+	none
+end 'Tagged'
+
+function through(mutates xs Counts)
+	await async xs.insert(0, value: 9)
+end 'through'
+
+function main() returns ExitCode
+	let still = Counts.create(0)
+	var a = Counts.create(0)
+	let p = async a.push(4)
+	await p
+	await async a.push(5)
+	var c = Counts.create(0)
+	await async c.resize(3)
+	var d = ByteArray.create(0)
+	await async d.appendWord32(7)
+	var e = Texts.create(0)
+	await async e.growFilled(3, value: "x")
+	var g = Counts.create(0)
+	through(g)
+	var bag = Bag.new()
+	bag.fill()
+	var t = Tagged.second(Counts.create(0))
+	match t 't'
+		first(_) then break
+		second(mutates xs) then await async xs.push(3)
+		none then break
+	end 't'
+	let n = match t 'n'
+		first(_) gives 90 as Count
+		second(xs) gives xs.count()
+		none gives 91 as Count
+	end 'n'
+	var h = Counts.create(0)
+	bound(h)
+	var k = Counts.create(0)
+	first(k)
+	print("{h.count()} {k.count()}\n")
+	print("{a.count()} {c.count()} {d.count()} {e.count()} {g.count()} {bag.items.count()} {bag.texts.count()} {n} | {still.count()}\n")
+	return 0
+end 'main'

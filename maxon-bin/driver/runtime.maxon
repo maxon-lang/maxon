@@ -91,45 +91,64 @@ end 'HeldEntry'
 
 typealias HeldEntries = Array with HeldEntry
 
-// checkRuntimeWipes holds the code of the runtime's tier, as it is after every pass, to what the entries' table says of the
-// keys an entry handles (ir.rtKeyMaterial). The function of an entry's name is the entry's, in the runtime and in a test of
+// HeldCode is the code of the runtime's tier with the entries among it: held are the entries' functions, and runtimeNodes, by
+// the ordinal of an entry, the node of the runtime's function that a call of the entry runs.
+type HeldCode
+	var code as TierCode
+	var held as HeldEntries
+	var runtimeNodes as table.IntMap with Count
+
+	static function of(p ast.Project, consumes code TierCode, system ast.TargetSystem) returns HeldCode
+		let ms = ast.ModuleState.ofProject()
+		var runtimeNodes = table.IntMap.new() as table.IntMap with Count
+		var held = HeldEntries.create(0)
+		let wants = ir.rtFunctions(p.builtins)
+		for m in code.modules 'modules'
+			for i in 0 upto wants.count() 'each'
+				if ir.entryMissingOn(wants.get(i).entry, system: system) then continue 'each'
+				let ord = p.moduleAt(m).names.getOr(wants.get(i).name, fallback: noDeclaration)
+				let fid = runtimeFunctionID(p, ms: ms, module: p.moduleAt(m).id, ord: ord)
+				if fid == ast.noFunc then continue 'each'
+				var node as Count
+				if not code.byDecl.find(fid as Count, slot: node) 'uncoded'
+					panic("driver: the runtime's code holds no function '{wants.get(i).name}', which the check of its code reads")
+				end 'uncoded'
+				let at = code.byDecl.valueAt(node)
+				if p.moduleAt(m).tier.isRuntimeSource() then runtimeNodes.insert(wants.get(i).entry.ordinal, value: at)
+				held.push(HeldEntry.make(wants.get(i).clone(), module: m, ord: ord, node: at))
+			end 'each'
+		end 'modules'
+		return HeldCode{code: code, held: held, runtimeNodes: runtimeNodes}
+	end 'of'
+end 'HeldCode'
+
+// checkRuntimeCode holds the code of the runtime's tier, as it is after every pass, to what the entries' table says of keys
+// (checkRuntimeWipes) and of the arrays an entry grows (checkRuntimeGrowth). lowered is by slot of compiled.
+function checkRuntimeCode(p ast.Project, compiled ast.CompiledSet, lowered opt.LoweredLists, system ast.TargetSystem, mutates errs diag.ErrorList)
+	let code = TierCode.of(p, compiled: compiled, lowered: lowered)
+	if code.functions.count() == 0 then return
+	let held = HeldCode.of(p, code: code, system: system)
+	checkRuntimeWipes(p, held: held, lowered: lowered, errs: errs)
+	checkRuntimeGrowth(p, held: held, lowered: lowered, errs: errs)
+end 'checkRuntimeCode'
+
+// checkRuntimeWipes holds the code of the runtime's tier to what the entries' table says of the keys an entry handles (ir.rtKeyMaterial). The function of an entry's name is the entry's, in the runtime and in a test of
 // it that declares one. A wipes entry's function ends every way back to its caller with the stack wipe of its own depth and
 // floor, and keeps nothing in its own frame, which the wipe does not reach: it holds no vector, and its own code computes in
 // registers, calls functions and wipes. An entry's function that reaches one of the processor's cipher or hash instructions,
-// or the crypto routines' refusal of a wrong size, has a row of one of the two kinds. lowered is by slot of compiled.
-function checkRuntimeWipes(p ast.Project, compiled ast.CompiledSet, lowered opt.LoweredLists, system ast.TargetSystem, mutates errs diag.ErrorList)
-	let code = TierCode.of(p, compiled: compiled, lowered: lowered)
-	if code.functions.count() == 0 then return
+// or the crypto routines' refusal of a wrong size, has a row of one of the two kinds.
+function checkRuntimeWipes(p ast.Project, held HeldCode, lowered opt.LoweredLists, mutates errs diag.ErrorList)
 	let ms = ast.ModuleState.ofProject()
 	let floor = ast.functionNamed(p, ms: ms, module: ast.runtimeSourceModule(p), name: stackFloorName)
 	if floor == ast.noFunc then panic("driver: the runtime declares no function '{stackFloorName}', which the check of its wipes reads")
 	let refusal = sizeRefusalText(p, ms: ms)
-	// runtimeNodes are, by the ordinal of an entry, the node of the runtime's function that a call of the entry runs.
-	var runtimeNodes = table.IntMap.new() as table.IntMap with Count
-	var held = HeldEntries.create(0)
-	let wants = ir.rtFunctions(p.builtins)
-	for m in code.modules 'modules'
-		for i in 0 upto wants.count() 'each'
-			if ir.entryMissingOn(wants.get(i).entry, system: system) then continue 'each'
-			let ord = p.moduleAt(m).names.getOr(wants.get(i).name, fallback: noDeclaration)
-			let fid = runtimeFunctionID(p, ms: ms, module: p.moduleAt(m).id, ord: ord)
-			if fid == ast.noFunc then continue 'each'
-			var node as Count
-			if not code.byDecl.find(fid as Count, slot: node) 'uncoded'
-				panic("driver: the runtime's code holds no function '{wants.get(i).name}', which the check of its wipe reads")
-			end 'uncoded'
-			let at = code.byDecl.valueAt(node)
-			if p.moduleAt(m).tier.isRuntimeSource() then runtimeNodes.insert(wants.get(i).entry.ordinal, value: at)
-			held.push(HeldEntry.make(wants.get(i).clone(), module: m, ord: ord, node: at))
-		end 'each'
-	end 'modules'
-	let toward = keyPaths(code, lowered: lowered, runtimeNodes: runtimeNodes, refusal: refusal)
-	for entry in held 'entries'
+	let toward = keyPaths(held.code, lowered: lowered, runtimeNodes: held.runtimeNodes, refusal: refusal)
+	for entry in held.held 'entries'
 		let at = declOffset(p, module: entry.module, ord: entry.ord)
 		let module = p.moduleAt(entry.module).id
 		match ir.rtKeyMaterial(entry.want.entry) 'says'
-			wipes then holdWipe(entry, f: tierFunction(code, lowered: lowered, node: entry.node), floor: floor, module: module, at: at, errs: errs)
-			unsaid then holdRow(p, entry: entry, code: code, lowered: lowered, toward: toward, module: module, at: at, errs: errs)
+			wipes then holdWipe(entry, f: tierFunction(held.code, lowered: lowered, node: entry.node), floor: floor, module: module, at: at, errs: errs)
+			unsaid then holdRow(p, entry: entry, code: held.code, lowered: lowered, toward: toward, module: module, at: at, errs: errs)
 			unwiped then continue 'entries'
 		end 'says'
 	end 'entries'

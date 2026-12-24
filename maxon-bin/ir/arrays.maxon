@@ -183,13 +183,6 @@ function arrayPush(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box Arr
 	arrayInsert(l, p: p, ms: ms, box: box, arr: arr, index: n, v: v)
 end 'arrayPush'
 
-// arrayPushOwned is arrayPush of an array that a place may hold (ownArray).
-function arrayPushOwned(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, v Reg)
-	let n = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
-	let owned = ownArray(l, arr: arr, packed: arrayPacked(p, ms: ms, box: box))
-	arrayInsert(l, p: p, ms: ms, box: box, arr: owned, index: n, v: v)
-end 'arrayPushOwned'
-
 // arrayRemove moves the element at index out, which the caller checked is inside the array or the checker proved is (not
 // checked): then the entries it calls are proven, which the interpreter reports where the index is outside.
 function arrayRemove(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
@@ -624,7 +617,7 @@ end 'arrayWrite'
 // carries a try's panic where one waits (takeFailure).
 function byteWrite(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, v Reg)
 	noteEntry(l, site: box.site, symbol: Rt.rtBytesSet)
-	let instr = l.b.callRuntime(noReg, symbol: Rt.rtBytesSet, args: argsOf3(arr, b: index, c: v), routine: ast.noFunc, proven: false)
+	let instr = runtimeCall(l, dst: noReg, symbol: Rt.rtBytesSet, args: argsOf3(arr, b: index, c: v), routine: ast.noFunc, proven: false)
 	takeFailure(l, call: instr)
 	emit(l, i: instr)
 end 'byteWrite'
@@ -744,12 +737,13 @@ function appendSpan(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	end 'plain'
 	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
 	let total = wrappingBin(l, op: BinOp.binAdd, a: length, b: span, unsigned: true)
-	arrayReserve(l, p: p, ms: ms, box: box, arr: arr, count: total)
+	let owned = ownArray(l, arr: arr, packed: arrayPacked(p, ms: ms, box: box))
+	arrayReserve(l, p: p, ms: ms, box: box, arr: owned, count: total)
 	let loop = countedLoopBegin(l, limit: span)
 	let offset = countedLoopIndex(l, loop: loop)
 	let index = wrappingBin(l, op: BinOp.binAdd, a: start, b: offset, unsigned: true)
 	let element = arrayLoadProven(l, p: p, ms: ms, box: box, arr: other, index: index)
-	pushCopy(l, p: p, ms: ms, box: box, arr: arr, v: element)
+	pushCopy(l, p: p, ms: ms, box: box, arr: owned, v: element)
 	countedLoopEnd(l, loop: loop)
 end 'appendSpan'
 
@@ -996,8 +990,9 @@ function arrayPushCopies(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		arrayFill(l, p: p, ms: ms, box: box, arr: arr, count: n, v: value)
 		return
 	end 'scalar'
+	let owned = ownArray(l, arr: arr, packed: arrayPacked(p, ms: ms, box: box))
 	let loop = countedLoopBegin(l, limit: n)
-	pushCopy(l, p: p, ms: ms, box: box, arr: arr, v: value)
+	pushCopy(l, p: p, ms: ms, box: box, arr: owned, v: value)
 	countedLoopEnd(l, loop: loop)
 end 'arrayPushCopies'
 
@@ -1028,8 +1023,9 @@ function arrayPushMoving(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let isEmpty = compareWith(l, op: CmpOp.cmpEq, a: n, value: 0 as Word, unsigned: false)
 	branch(l, cond: isEmpty, ifTrue: none, ifFalse: filling, next: filling)
 	let copies = binConst(l, op: BinOp.binSub, a: n, value: 1 as Word, unsigned: true)
-	arrayPushCopies(l, p: p, ms: ms, box: box, arr: arr, n: copies, value: value)
-	arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: value)
+	let owned = ownArray(l, arr: arr, packed: arrayPacked(p, ms: ms, box: box))
+	arrayPushCopies(l, p: p, ms: ms, box: box, arr: owned, n: copies, value: value)
+	arrayPush(l, p: p, ms: ms, box: box, arr: owned, v: value)
 	goTo(l, target: done)
 	l.cur = none
 	dropValue(l, p: p, ms: ms, v: value, t: arrayElem(p, ms: ms, box: box))

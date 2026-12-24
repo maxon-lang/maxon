@@ -1,0 +1,79 @@
+// The verifier's rules of the arrays that lowered code grows (grownFaults).
+
+// Grown is how a function of the tests grows the array of its slot.
+enum Grown
+	ownedFirst
+	unowned
+	readAfter
+	intoABorrow
+	ownedInALoop
+	readBeforeTheLoop
+end 'Grown'
+
+// pushes writes to the block body a push of item to array, read from slot, as way says.
+function pushes(mutates b BpFn, body BlockID, array Reg, slot Count, item Reg, way Grown)
+	var given = array
+	if way != Grown.unowned 'owned'
+		given = b.b.f.newReg(IrKind.kindManaged)
+		b.b.emit(body, i: newOwnSlot(given, slot: slot, src: array, packed: false))
+	end 'owned'
+	let push = b.b.callRuntime(noReg, symbol: Rt.rtArrayInsert, args: argsOf3(given, b: item, c: item), routine: ast.noFunc, proven: false)
+	b.b.emit(body, i: push)
+	if way != Grown.readAfter then return
+	let length = b.b.f.newReg(IrKind.kindScalar)
+	let read = b.b.callRuntime(length, symbol: Rt.rtArrayLen, args: argsOf1(array), routine: ast.noFunc, proven: false)
+	b.b.emit(body, i: read)
+end 'pushes'
+
+// growing is a function that pushes to the array of its slot as way says: ownedInALoop reads the array in each turn, and
+// readBeforeTheLoop once before the first.
+function growing(mutates p ast.Project, way Grown) returns IrFunction
+	var b = BpFn.new(p)
+	let slot = b.b.f.newSlot(IrKind.kindManaged)
+	let start = b.block()
+	let item = b.konst(start, value: 7)
+	let empty = b.emptyManaged(start)
+	b.b.emit(start, i: newStoreSlot(slot, src: empty, borrow: way == Grown.intoABorrow))
+	var body = start
+	if way == Grown.ownedInALoop then body = b.block()
+	let array = b.b.f.newReg(IrKind.kindManaged)
+	b.b.emit(body, i: newLoadSlot(array, slot: slot))
+	if way == Grown.readBeforeTheLoop then body = b.block()
+	pushes(b, body: body, array: array, slot: slot, item: item, way: way)
+	if body == start 'once'
+		b.returnsConstant(start, value: 0)
+		return b.b.finish()
+	end 'once'
+	let done = b.block()
+	b.b.terminate(start, t: newJump(body))
+	b.b.terminate(body, t: newBranch(item, ifTrue: body, ifFalse: done))
+	b.returnsConstant(done, value: 0)
+	return b.b.finish()
+end 'growing'
+
+// growsRefused requires the verifier to refuse the function that grows as way says, as lowered, for the reason fragment names.
+function growsRefused(way Grown, fragment String)
+	var p = irProject()
+	let f = growing(p, way: way)
+	let problems = problemsOf(p, f: f, optimized: false)
+	if problems.count() == 0 then panic("{way.name}: the verifier accepts code that grows an array so")
+	if not table.contains(problems.get(0), fragment: fragment) then panic("{way.name}: the verifier says\n{problems.get(0)}\nand not '{fragment}'")
+end 'growsRefused'
+
+test 'an array that code grows is one that an own gave, each time it is read'
+	for way in [Grown.ownedFirst, Grown.ownedInALoop] 'kept'
+		var p = irProject()
+		let f = growing(p, way: way)
+		expectVerified(way.name, p: p, f: f, optimized: false)
+	end 'kept'
+	growsRefused(Grown.unowned, fragment: "calls rt.array.insert, which may grow the array %2, and no own gave it")
+end 'an array that code grows is one that an own gave, each time it is read'
+
+test 'what an own read is read by nothing past it, a later turn of its loop included'
+	growsRefused(Grown.readAfter, fragment: "makes the array %2 its own, and what it read is read past it")
+	growsRefused(Grown.readBeforeTheLoop, fragment: "makes the array %2 its own, and what it read is read past it")
+end 'what an own read is read by nothing past it, a later turn of its loop included'
+
+test 'an own stores its box in no slot that borrows'
+	growsRefused(Grown.intoABorrow, fragment: "makes the array of slot 0 its own, and the slot borrows what another place holds")
+end 'an own stores its box in no slot that borrows'

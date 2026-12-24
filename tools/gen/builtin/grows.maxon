@@ -1,0 +1,83 @@
+// The grows column of the table of the runtime's entries (its header says what a cell holds), and maxon-bin/ir's query of it.
+
+// grownBytesWord says the array an entry grows is a byte array.
+let grownBytesWord = "bytes"
+
+// grownSizeFact says which argument is the size of an element, by which the array is one of bytes or not.
+let grownSizeFact = "size"
+
+// GrownArray is what the array is that an entry grows: one of words, Strings or records, a byte array, or either, which the
+// argument at says by the bytes of an element.
+union GrownArray
+	wide
+	packed
+	sized(at Count)
+end 'GrownArray'
+
+// GrowsCell is a grows cell read: the argument, by place, of the array that a call may grow, and what that array is.
+type GrowsCell
+	export var place as Count
+	export var array as GrownArray
+
+	static function make(place Count, consumes array GrownArray) returns GrowsCell
+		return GrowsCell{place: place, array: array}
+	end 'make'
+
+	// last is the last argument the cell names.
+	function last() returns Count
+		return match array 'array'
+			wide gives place
+			packed gives place
+			sized(at) gives at if at > place else place
+		end 'array'
+	end 'last'
+
+	// queryText is the EntryGrowth of maxon-bin/ir that the cell is.
+	function queryText() returns String
+		let arrayText = match array 'array'
+			wide gives "GrownArray.wide"
+			packed gives "GrownArray.packed"
+			sized(at) gives "GrownArray.sized({at})"
+		end 'array'
+		return "EntryGrowth.make({place}, array: {arrayText})"
+	end 'queryText'
+end 'GrowsCell'
+
+// growsCellOf reads the grows cell of the entry name: none for -, or the argument, and then what its array is where it is no
+// array of words.
+function growsCellOf(name String, cell String, line Count) returns Option with GrowsCell throws EntriesError
+	if cell == tsv.noneCell then return Option.none
+	let words = tsv.words(cell)
+	if words.count() == 0 or words.count() > 2 then throw EntriesError.grows(name.clone(), cell: cell.clone())
+	let place = try growsArgument(name, cell: cell, word: words.get(0), line: line)
+	if words.count() == 1 then return Option.some(GrowsCell.make(place, array: GrownArray.wide))
+	if words.get(1) == grownBytesWord then return Option.some(GrowsCell.make(place, array: GrownArray.packed))
+	let fact = Cut.of(words.get(1), separator: factSeparator)
+	if fact.before != grownSizeFact or not filled(fact.after) then throw EntriesError.grows(name.clone(), cell: cell.clone())
+	let at = try growsArgument(name, cell: cell, word: fact.rest(), line: line)
+	return Option.some(GrowsCell.make(place, array: GrownArray.sized(at)))
+end 'growsCellOf'
+
+function growsArgument(name String, cell String, word String, line Count) returns Count throws EntriesError
+	return try tsv.unsigned(word, line: line) otherwise throw EntriesError.grows(name.clone(), cell: cell.clone())
+end 'growsArgument'
+
+// growsText is maxon-bin/ir's GrownArray, EntryGrowth and rtGrows, the grows column of every entry, and internalEntry, the
+// entries that have none because no CallRuntimeInstr names them.
+function growsText(runtime RuntimeTable) returns String
+	var sb = "\n// GrownArray is what the array is that an entry grows (the grows column of the table): one of words, Strings or records, a\n// byte array, or either, which the argument at says by the bytes of an element.\nunion GrownArray\n\twide\n\tpacked\n\tsized(at Count)\nend 'GrownArray'\n"
+	sb = "{sb}\n// EntryGrowth is the argument, by place, of the array that a call of an entry may grow, and what that array is.\ntype EntryGrowth\n\texport var place as Count\n\tvar array as GrownArray\n\n\tstatic function make(place Count, consumes array GrownArray) returns EntryGrowth\n\t\treturn EntryGrowth\{place: place, array: array\}\n\tend 'make'\nend 'EntryGrowth'\n"
+	sb = "{sb}\n// rtGrows is what a call of the entry symbol may grow, none for an entry that grows no array it is given.\nfunction rtGrows(symbol Rt) returns Option with EntryGrowth\n"
+	for e in runtime.entries 'entries'
+		match e.grows 'grows'
+			some(cell) then sb = "{sb}\tif symbol == Rt.rt{e.name} then return Option.some({cell.queryText()})\n"
+			none then continue 'entries'
+		end 'grows'
+	end 'entries'
+	var internal = StringArray.create(0)
+	for e in runtime.entries 'internal'
+		if e.role == internalRole then internal.push(entryTerm(e.name))
+	end 'internal'
+	let apart = entryPredicateText("internalEntry", what: "the entry symbol is one that only the backend's own code calls (the role column of the table)", terms: internal)
+	return "{sb}\treturn Option.none\nend 'rtGrows'\n{apart}"
+end 'growsText'

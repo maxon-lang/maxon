@@ -1,0 +1,234 @@
+// checkRuntimeGrowth holds the code of the runtime's tier to what the entries' table says of the arrays an entry grows
+// (ir.rtGrows). An empty array may be the one box that every empty array is, and code that the table says nothing to would give
+// it to an entry that grows it, which ends the program at the stop that collectionMove makes. So the check follows that stop
+// through the runtime's calls: an entry's function that can bring an argument there has a row that says so. A row may say it of
+// a function that brings none there on the system compiled for. It follows the shared box itself too, which arrayNew and bytesNew give a program: no function
+// of the runtime brings one there that such a call gave it. What it follows is the word that a register, a slot, a block's
+// parameter or an argument holds; an array read out of memory has a place of its own, whose owner the runtime is.
+
+// GrownWords are the words of a function that reach the stop: its parameters, by their place, and the shared box.
+typealias GrownWords = bits(64)
+
+// sharedWord is the shared box among the words, past every parameter that is followed.
+let sharedWord = 0x8000000000000000 as GrownWords
+
+let followedParams = 63 as Count
+
+typealias GrownWordsList = Array with GrownWords
+
+// growthStopName is the runtime's function that every growth comes through, which stops at the shared box.
+let growthStopName = "collectionMove"
+
+// GrowthCheck is what the check has found so far of each node of the code: grows are the words it brings to the stop, and
+// shares whether it gives its caller the shared box.
+type GrowthCheck
+	var grows as GrownWordsList
+	var shares as Array with bool
+
+	static function of(functions Count) returns GrowthCheck
+		return GrowthCheck{grows: GrownWordsList.create(functions), shares: Array.create(functions)}
+	end 'of'
+end 'GrowthCheck'
+
+function checkRuntimeGrowth(p ast.Project, held HeldCode, lowered opt.LoweredLists, mutates errs diag.ErrorList)
+	let found = foundGrowth(held, lowered: lowered)
+	let ms = ast.ModuleState.ofProject()
+	let stop = held.code.byDecl.getOr(ast.functionNamed(p, ms: ms, module: ast.runtimeSourceModule(p), name: growthStopName) as Count, fallback: noNode)
+	if stop != noNode and table.itemAt(found.grows, at: stop) != paramWord(0) then panic("driver: the check of the arrays that the runtime grows does not see the stop of '{growthStopName}'")
+	for entry in held.held 'entries'
+		// The backend's own calls of an internal entry give it a box: rt.array.push owns the array itself.
+		if ir.internalEntry(entry.want.entry) then continue 'entries'
+		holdGrowth(p, entry: entry, grows: table.itemAt(found.grows, at: entry.node), errs: errs)
+	end 'entries'
+	for node in 0 upto held.code.functions.count() 'shared'
+		if (table.itemAt(found.grows, at: node) and sharedWord) == 0 then continue 'shared'
+		let f = tierFunction(held.code, lowered: lowered, node: node)
+		let entry = ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f.decl).clone()
+		diag.pushSiteError(errs, code: diag.errEntryGrowsUnsaid, message: "'{entry.name}' grows an empty array that arrayNew or bytesNew gave it, which may be the one box that every empty array is: make the array with arrayWithOwnBox or bytesWithOwnBox", module: entry.module, offset: declOffset(p, module: ast.modIndex(entry.module), ord: entry.decl.ordinal))
+	end 'shared'
+end 'checkRuntimeGrowth'
+
+// holdGrowth holds the row of the entry to the arguments, as grows, that its function brings to the stop.
+function holdGrowth(p ast.Project, entry HeldEntry, grows GrownWords, mutates errs diag.ErrorList)
+	let said = match consumes ir.rtGrows(entry.want.entry) 'said'
+		some(growth) gives paramWord(growth.place)
+		none gives 0 as GrownWords
+	end 'said'
+	let brought = grows and (sharedWord - 1)
+	if (brought and not said) == 0 then return
+	let at = declOffset(p, module: entry.module, ord: entry.ord)
+	let what = "the grows column of {ir.rtText(entry.want.entry)} in {entriesTable} says {placesText(said)}"
+	diag.pushSiteError(errs, code: diag.errEntryGrowsUnsaid, message: "'{entry.want.name}' can grow {placesText(brought)}, and {what}: an array that an entry grows is given a box of its own before the call, which that column asks for", module: p.moduleAt(entry.module).id, offset: at)
+end 'holdGrowth'
+
+// placesText is the arguments, by place, that words holds.
+function placesText(words GrownWords) returns String
+	var places = ast.StringList.create(0)
+	for i in 0 upto followedParams 'params'
+		if (words and paramWord(i)) != 0 then places.push("{i}")
+	end 'params'
+	if places.isEmpty() then return "no argument"
+	return "argument {places.joined(separator: " and ")}"
+end 'placesText'
+
+// paramWord is the parameter at place among the words, or none for one past those that are followed.
+function paramWord(place Count) returns GrownWords
+	return (1 as GrownWords) shl place if place < followedParams else 0
+end 'paramWord'
+
+// foundGrowth goes from the functions that hold the stop or name the shared box to the functions that call them, until no
+// function brings a word more there.
+function foundGrowth(held HeldCode, lowered opt.LoweredLists) returns GrowthCheck
+	let count = held.code.functions.count()
+	var found = GrowthCheck.of(count)
+	var callers as Array with project.CountList
+	callers = Array.create(0)
+	var due = project.CountList.create(0)
+	for node in 0 upto count 'nodes'
+		callers.push(project.CountList.create(0))
+		due.push(node)
+	end 'nodes'
+	for node in 0 upto count 'calls'
+		let f = tierFunction(held.code, lowered: lowered, node: node)
+		for k in 0 upto f.instrs.count() 'instrs'
+			let callee = calledNode(held, f: f, x: f.instrAt(k))
+			if callee != noNode then (try callers.get(callee) otherwise panic("driver: a callee past the runtime's code")).push(node)
+		end 'instrs'
+	end 'calls'
+	while due.count() > 0 'due'
+		let node = due.pop()
+		let f = tierFunction(held.code, lowered: lowered, node: node)
+		if not concerns(held, found: found, f: f) then continue 'due'
+		let grows = table.itemAt(found.grows, at: node)
+		let gave = table.itemAt(found.shares, at: node)
+		follow(held, found: found, node: node, f: f)
+		if table.itemAt(found.grows, at: node) == grows and table.itemAt(found.shares, at: node) == gave then continue 'due'
+		for caller in try callers.get(node) otherwise panic("driver: a node past the runtime's callers") 'callers'
+			due.push(caller)
+		end 'callers'
+	end 'due'
+	return found
+end 'foundGrowth'
+
+// noNode is no function of the runtime's code.
+let noNode = 0xffffffffffffffff as Count
+
+// calledNode is the function of the runtime's code that x calls, by its name or as an entry, or noNode.
+function calledNode(held HeldCode, f ir.IrFunction, x ir.Instr) returns Count
+	if x.op == ir.Opcode.opCall then return held.code.byDecl.getOr(ir.callCallee(f, x: x) as Count, fallback: noNode)
+	if x.op == ir.Opcode.opCallRuntime then return held.runtimeNodes.getOr(ir.callRuntimeSymbol(x).ordinal, fallback: noNode)
+	return noNode
+end 'calledNode'
+
+// concerns is whether f names the shared box or calls a function that brings a word to the stop or gives the box: any other
+// function has nothing to follow.
+function concerns(held HeldCode, found GrowthCheck, f ir.IrFunction) returns bool
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		if namesShared(x) then return true
+		let callee = calledNode(held, f: f, x: x)
+		if callee != noNode and (table.itemAt(found.grows, at: callee) != 0 or table.itemAt(found.shares, at: callee)) then return true
+	end 'instrs'
+	return false
+end 'concerns'
+
+function namesShared(x ir.Instr) returns bool
+	return x.op == ir.Opcode.opGlobalAddr and ir.globalAddrSymbol(x) == ir.Rt.rtArrayEmpty
+end 'namesShared'
+
+// follow notes what f, the code of node, brings to the stop, and whether it gives the shared box.
+function follow(held HeldCode, mutates found GrowthCheck, node Count, f ir.IrFunction)
+	let words = heldWords(held, found: found, f: f)
+	var grows = table.itemAt(found.grows, at: node)
+	for k in 0 upto f.instrs.count() 'calls'
+		let x = f.instrAt(k)
+		let callee = calledNode(held, f: f, x: x)
+		if callee == noNode then continue 'calls'
+		let isCall = x.op == ir.Opcode.opCall
+		let start = ir.callArgsStart(x) if isCall else ir.callRuntimeArgsStart(x)
+		for i in 0 upto (ir.callArgsCount(x) if isCall else ir.callRuntimeArgsCount(x)) 'args'
+			if (table.itemAt(found.grows, at: callee) and paramWord(i)) == 0 then continue 'args'
+			grows = grows or wordsOf(words, r: f.argAt(try start + i otherwise panic("driver: an argument past the pool")))
+		end 'args'
+	end 'calls'
+	var lends = false
+	for b in 0 upto f.blocks.count() 'blocks'
+		let term = f.blockAt(b).term.clone()
+		if term.kind == ir.TermKind.termBranch then grows = grows or stoppedWord(f, term: term, words: words)
+		if term.kind == ir.TermKind.termRet and ir.retValue(term) != ir.noReg then lends = lends or (wordsOf(words, r: ir.retValue(term)) and sharedWord) != 0
+	end 'blocks'
+	try found.grows.set(node, value: grows) otherwise panic("driver: a node past the runtime's code")
+	try found.shares.set(node, value: lends) otherwise panic("driver: a node past the runtime's code")
+end 'follow'
+
+// stoppedWord is the words of what the branch term compares with the shared box, where the way of one that is the box ends the
+// program: the stop. A free of the box, or an own of it, goes on.
+function stoppedWord(f ir.IrFunction, term ir.Term, words GrownWordsList) returns GrownWords
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		if x.dst != ir.branchCond(term) then continue 'instrs'
+		if x.op != ir.Opcode.opCmp then return 0
+		let equal = ir.cmpOp(x) == ir.CmpOp.cmpEq
+		if not equal and ir.cmpOp(x) != ir.CmpOp.cmpNe then return 0
+		let stop = ir.branchIfTrue(term) if equal else ir.branchIfFalse(term)
+		if f.blockAt(ir.blockIndex(stop)).term.kind != ir.TermKind.termTrap then return 0
+		let left = isSharedAddress(f, r: ir.cmpLeft(x))
+		if not left and not isSharedAddress(f, r: ir.cmpRight(x)) then return 0
+		return wordsOf(words, r: ir.cmpRight(x) if left else ir.cmpLeft(x))
+	end 'instrs'
+	return 0
+end 'stoppedWord'
+
+function isSharedAddress(f ir.IrFunction, r ir.Reg) returns bool
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrAt(k).dst == r then return namesShared(f.instrAt(k))
+	end 'instrs'
+	return false
+end 'isSharedAddress'
+
+function wordsOf(words GrownWordsList, r ir.Reg) returns GrownWords
+	return try words.get(ir.regIndex(r)) otherwise panic("driver: a register past the function's")
+end 'wordsOf'
+
+// heldWords is, for each register of f, the words it may hold: a parameter, or the shared box that f names or a call gave it,
+// as it is or through a slot or a block's parameter.
+function heldWords(held HeldCode, found GrowthCheck, f ir.IrFunction) returns GrownWordsList
+	var words = GrownWordsList.create(f.regs.count())
+	var slots = GrownWordsList.create(f.slots.count())
+	var edges = ir.SuccessorVisitor.new()
+	var changed = true
+	while changed 'fixpoint'
+		changed = false
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k)
+			if x.op == ir.Opcode.opStoreSlot then changed = joinWords(slots, at: ir.storeSlotSlot(x), words: wordsOf(words, r: ir.storeSlotSrc(x))) or changed
+			if x.dst == ir.noReg then continue 'instrs'
+			var given = 0 as GrownWords
+			if x.op == ir.Opcode.opLoadParam then given = paramWord(ir.loadParamParam(x))
+			if x.op == ir.Opcode.opLoadSlot then given = table.itemAt(slots, at: ir.loadSlotSlot(x))
+			if namesShared(x) then given = sharedWord
+			let callee = calledNode(held, f: f, x: x)
+			if callee != noNode and table.itemAt(found.shares, at: callee) then given = sharedWord
+			changed = joinWords(words, at: ir.regIndex(x.dst), words: given) or changed
+		end 'instrs'
+		for b in 0 upto f.blocks.count() 'blocks'
+			ir.visitBlock(edges, f: f, b: b)
+			for e in 0 upto edges.out.count() 'edges'
+				let target = ir.blockIndex(edges.outAt(e))
+				for i in 0 upto f.blockAt(target).paramCount 'params'
+					changed = joinWords(words, at: ir.regIndex(f.blockParam(target, i: i)), words: wordsOf(words, r: edges.argAt(f, e: e, j: i))) or changed
+				end 'params'
+			end 'edges'
+		end 'blocks'
+	end 'fixpoint'
+	return words
+end 'heldWords'
+
+// joinWords adds words to those at at of list, and gives whether that adds any.
+function joinWords(mutates list GrownWordsList, at Count, words GrownWords) returns bool
+	let held = table.itemAt(list, at: at)
+	let joined = held or words
+	if joined == held then return false
+	try list.set(at, value: joined) otherwise panic("driver: a register past the function's")
+	return true
+end 'joinWords'

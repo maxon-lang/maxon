@@ -1,0 +1,94 @@
+// The verifier's rules of the arrays that lowered code grows. An empty array may be the one box that every empty array is
+// (rt.array.empty), which cannot grow, so each array that a call of an entry may grow is one that Own, OwnSlot or OwnAt gave
+// (ownArray) or that lowering made with its room (makesRoom). What an own read may be the shared box still, or no longer be
+// what the place holds, so nothing reads it past the own. And the box that an OwnSlot makes goes into the slot alone, so no
+// slot of one ever borrows. The optimizer keeps these where it moves or renames what they name, but not their form.
+
+// grownFaults adds to problems what f breaks of them.
+function grownFaults(f IrFunction, mutates problems ast.StringList)
+	var defs = definitionsOf(f)
+	for b in 0 upto f.blocks.count() 'blocks'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			let x = f.instrAt(k)
+			if x.op == Opcode.opCallRuntime 'call'
+				match rtGrows(callRuntimeSymbol(x)) 'grows'
+					some(growth) then holdGrownArgument(f, k: k, r: callRuntimeArg(f, x: x, i: growth.place), defs: defs, problems: problems)
+					none then break
+				end 'grows'
+			end 'call'
+			if not makesOwned(x) then continue 'instrs'
+			if readPast(f, r: ownedArray(x), b: b, k: k, defs: defs) then problems.push("instruction {k} of b{b} makes the array %{ownedArray(x)} its own, and what it read is read past it")
+			if x.op == Opcode.opOwnSlot and borrowsInto(f, slot: ownSlotSlot(x)) then problems.push("instruction {k} of b{b} makes the array of slot {ownSlotSlot(x)} its own, and the slot borrows what another place holds")
+		end 'instrs'
+	end 'blocks'
+end 'grownFaults'
+
+// undefinedAt is where a register is defined that no instruction gives.
+let undefinedAt = 0 as Count
+
+// definitionsOf is, for each register of f, one past the instruction that gives it, or undefinedAt.
+function definitionsOf(f IrFunction) returns Array with Count
+	var defs = Array.create(f.regs.count()) as Array with Count
+	for k in 0 upto f.instrs.count() 'instrs'
+		let r = f.instrAt(k).dst
+		if r != noReg then try defs.set(regIndex(r), value: table.successor(k)) otherwise panic("ir: a register past the function's")
+	end 'instrs'
+	return defs
+end 'definitionsOf'
+
+function holdGrownArgument(f IrFunction, k Count, r Reg, defs Array with Count, mutates problems ast.StringList)
+	let at = table.itemAt(defs, at: regIndex(r))
+	if at != undefinedAt and (makesOwned(f.instrAt(table.predecessor(at))) or makesRoom(f.instrAt(table.predecessor(at)))) then return
+	problems.push("instruction {k} calls {rtText(callRuntimeSymbol(f.instrAt(k)))}, which may grow the array %{r}, and no own gave it: an empty array may be the box that every empty array is")
+end 'holdGrownArgument'
+
+// readPast is whether some way on from the instruction k of the block b reads r before it is given again.
+function readPast(f IrFunction, r Reg, b Count, k Count, defs Array with Count) returns bool
+	let given = table.itemAt(defs, at: regIndex(r))
+	var reads = RegList.create(0)
+	if readIn(f, r: r, b: b, first: table.successor(k), reads: reads) then return true
+	var ways = BlockIDList.create(0)
+	leaveBlock(f, b: b, first: table.successor(k), ways: ways)
+	var at = 0 as Count
+	while at < ways.count() 'walk'
+		let to = blockIndex(ways.get(at))
+		at = table.successor(at)
+		let givenHere = given != undefinedAt and table.predecessor(given) >= f.blockAt(to).first and table.predecessor(given) < f.blockAt(to).endAt
+		if givenHere then continue 'walk'
+		if readIn(f, r: r, b: to, first: f.blockAt(to).first, reads: reads) then return true
+		leaveBlock(f, b: to, first: f.blockAt(to).first, ways: ways)
+	end 'walk'
+	return false
+end 'readPast'
+
+// leaveBlock adds to ways each block, once, that the block b goes on to by an instruction from first on that fails or by its
+// terminator.
+function leaveBlock(f IrFunction, b Count, first Count, mutates ways BlockIDList)
+	var edges = SuccessorVisitor.new()
+	visitBlock(edges, f: f, b: b)
+	for k in first upto f.blockAt(b).endAt 'instrs'
+		let target = failTarget(f.instrAt(k))
+		if target != noBlock then edges.out.push(target)
+	end 'instrs'
+	for target in edges.out 'edges'
+		if not ways.contains(target) then ways.push(target)
+	end 'edges'
+end 'leaveBlock'
+
+// readIn is whether an instruction of the block b from first on, or its terminator, reads r; reads is room for what each does.
+function readIn(f IrFunction, r Reg, b Count, first Count, mutates reads RegList) returns bool
+	reads.clear()
+	for k in first upto f.blockAt(b).endAt 'instrs'
+		instrReads(f, x: f.instrAt(k), out: reads)
+	end 'instrs'
+	termReads(f, t: f.blockAt(b).term, out: reads)
+	return reads.contains(r)
+end 'readIn'
+
+function borrowsInto(f IrFunction, slot Count) returns bool
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		if x.op == Opcode.opStoreSlot and storeSlotSlot(x) == slot and storeSlotBorrow(x) then return true
+	end 'instrs'
+	return false
+end 'borrowsInto'
