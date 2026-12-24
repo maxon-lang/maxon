@@ -1,0 +1,62 @@
+	public static function sized(entries Count) returns Self
+		var map = Self{}
+		if entries <= groupSlots then return map
+		map.seed = __Builtins.hashSeed() as MapHash
+		let perTable = __TABLE__.maxGrowth(maxTableCapacity) as Count
+		if entries <= perTable 'one'
+			var capacity = (groupSlots * 2) as Count
+			while (__TABLE__.maxGrowth(try capacity as TableCount otherwise panic("sized: a capacity past a table's")) as Count) < entries 'double'
+				capacity = try capacity * 2 otherwise panic("sized: a capacity past memory")
+			end 'double'
+			map.tables.push(__TABLE__.create(try capacity as TableCount otherwise panic("sized: a capacity past a table's"), localDepth: 0, firstEntry: 0))
+			map.tableDirectory.push(0)
+			return map
+		end 'one'
+		var count = 1 as Count
+		var depth = 0 as Count
+		while (try count * perTable otherwise panic("sized: entries past memory")) < entries 'deeper'
+			count = try count * 2 otherwise panic("sized: tables past memory")
+			depth = try depth + 1 otherwise panic("sized: a depth past memory")
+		end 'deeper'
+		let localDepth = try depth as Depth otherwise panic("sized: a directory past the hash's bits")
+		for i in 0 upto count 'tables'
+			map.tables.push(__TABLE__.create(maxTableCapacity, localDepth: localDepth, firstEntry: i))
+			map.tableDirectory.push(i)
+		end 'tables'
+		map.globalDepth = localDepth
+		return map
+	end 'sized'
+
+	public function sumOf(keys Array with __KEY__, passes Count) returns Count
+		var sum = 0 as Count
+		for _ in 0 upto passes 'eachPass'
+			for key in keys 'eachKey'
+				let hash = hashOf(key)
+				let t = tableOf(hash)
+				let wanted = controlOf(hash)
+				let mask = (try tables.get(t) otherwise panic("tables: index out of range")).mask
+				var group = firstGroup(hash, mask: mask)
+				var step = 0 as GroupIndex
+				var found = false
+				while not found 'probe'
+					let word = (try tables.get(t) otherwise panic("tables: index out of range")).control(group)
+					var hits = matchControl(word, control: wanted)
+					while hits != 0 'candidates'
+						let slot = slotAt(group, index: firstMatch(hits))
+						if (try tables.get(t) otherwise panic("tables: index out of range")).groups.first(slot) == key 'hit'
+							sum = try sum + (try tables.get(t) otherwise panic("tables: index out of range")).groups.second(slot) otherwise panic("out of range")
+							found = true
+							break 'candidates'
+						end 'hit'
+						hits = withoutFirst(hits)
+					end 'candidates'
+					if not found 'next'
+						if matchEmpty(word) != 0 or step >= mask then panic("sumOf: a key was not found")
+						step = step + 1
+						group = nextGroup(group, step: step, mask: mask)
+					end 'next'
+				end 'probe'
+			end 'eachKey'
+		end 'eachPass'
+		return sum
+	end 'sumOf'

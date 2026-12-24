@@ -1,0 +1,422 @@
+// `maparms`: the library's Map against hand-specialised copies of it and Go's map on this host, each arm a process of its own
+// (bench/maparms/README.md). A specialised copy stores its groups in `__GroupMemory`, which only a source file of the library
+// may name (E3185), so its arms are built by a copy of the compiler staged beside a library that holds the copy.
+
+let maparmsFlags = ["rounds", "repeats", "tier", "arms", "base", "out-dir", "json", "root"]
+
+let maparmsOutDir = "bench/maparms/out"
+
+let maparmsDefaultRounds = "5"
+
+let maparmsDefaultRepeats = "5"
+
+let maparmsDefaultBase = "origin/main"
+
+let maparmsDirectory = "bench/maparms"
+
+let maparmsGoDirectory = "bench/maparms/go"
+
+let maparmsGoArm = "go"
+
+let mapSource = "stdlib/collections/map/Map.maxon"
+
+// The trees that a staged compiler finds beside it.
+let stagedLibraries = ["stdlib", "runtime"]
+
+// Where a staged library holds the copies.
+let stagedModules = "stdlib/maparms"
+
+let extendedMembersSource = "bench/maparms/extended-members.txt"
+
+let walkClearedSource = "bench/maparms/walk-cleared.txt"
+
+// Every row of both programs and of Go is this many operations, over a table of any size.
+let rowsPerProcess = 1000000 as Count
+
+let presizedMark = "-presized"
+
+let copiesMark = "-copies"
+
+let cloneMark = "-clone"
+
+let rowColumnWidth = 30 as Count
+
+let armCellWidth = 12 as Count
+
+let nanosPerRowOperation = 1000000.0
+
+function maparmsUsage() returns StringArray
+	return ["  benchrun maparms [--rounds=5] [--repeats=5] [--tier=aes] [--arms=G2,S2,...] [--base=origin/main] [--out-dir=bench/maparms/out]", "      [--json=<file>] [--root=.]", "      Time the library's Map against hand-specialised copies of it and Go's map on this host."]
+end 'maparmsUsage'
+
+// MapSession is what the command line says of a session.
+type MapSession
+	var rounds as Count
+	var repeats as Count
+	var tier as HashTier
+	var arms as MapArms
+	var base as String
+	var outDir as FilePath
+	var json as Option with FilePath
+
+	static function of(flags Flags, outDir FilePath, consumes json Option with FilePath) returns Self throws harness.Failure
+		let rounds = try harness.countFrom(flags.value("rounds", fallback: maparmsDefaultRounds), flag: "rounds", least: 1)
+		let repeats = try harness.countFrom(flags.value("repeats", fallback: maparmsDefaultRepeats), flag: "repeats", least: 1)
+		let named = flags.value("tier", fallback: HashTier.aes.rawValue)
+		let tier = try HashTier.fromRawValue(named) otherwise throw harness.Failure.usage("--tier is one of aes, software, not {named:q}")
+		let arms = try parseMapArms(flags.value("arms", fallback: ""))
+		return Self{rounds: rounds, repeats: repeats, tier: tier, arms: arms, base: flags.value("base", fallback: maparmsDefaultBase), outDir: outDir.clone(), json: json}
+	end 'of'
+end 'MapSession'
+
+// parseMapArms are the kinds of arm that --arms lists, every one where it lists none.
+function parseMapArms(text String) returns MapArms throws harness.Failure
+	var arms = MapArms.create(0)
+	var known = StringArray.create(0)
+	for arm in MapArm.allCases 'known'
+		known.push(arm.rawValue.clone())
+		if text == "" then arms.push(arm)
+	end 'known'
+	if text == "" then return arms
+	var unknown = StringArray.create(0)
+	for name in text.split(",") 'names'
+		let arm = try MapArm.fromRawValue(name) otherwise 'other'
+			unknown.push(name.clone())
+			continue 'names'
+		end 'other'
+		arms.push(arm)
+	end 'names'
+	if unknown.count() > 0 then throw harness.Failure.usage("--arms names {unknown.joined(separator: ", ")}; the arms are {known.joined(separator: ", ")}")
+	return arms
+end 'parseMapArms'
+
+function maparmsCommand(flags Flags, stop Stop) returns ExitCode throws Failure
+	try flags.requireOnly(maparmsFlags)
+	try flags.requireNoArguments()
+	let (checkout, outDir) = try harnessPlaces(flags, ownOutDir: maparmsOutDir, stop: stop)
+	let json = match flags.given("json") 'file'
+		some(path) gives Option.some(try absolute(path))
+		none gives Option.none
+	end 'file'
+	return try benchMaparms(flags, checkout: checkout, outDir: outDir, json: json) otherwise (reason) 'refused'
+		throw Failure.benched(reason)
+	end 'refused'
+end 'maparmsCommand'
+
+function benchMaparms(flags Flags, checkout harness.Checkout, outDir FilePath, consumes json Option with FilePath) returns ExitCode throws harness.Failure
+	let session = try MapSession.of(flags, outDir: outDir, json: json)
+	let slot = harness.slotCompiler(checkout)
+	if not File.exists(FilePath.init(slot)) then throw harness.Failure.build("no compiler at {slot}; build it with the gate's build")
+	var skipped = Skipped.create()
+	let go = try peerGo("", leftOut: "the Go arm was not run", skipped: skipped)
+	var held = try harness.openOutputRoot(checkout, outDir: outDir, keepRefs: try harness.keepRefsFrom(Option.none), plan: harness.Plan.create(0))
+	try measureMaparms(checkout, session: session, slot: slot, go: go) otherwise (reason) 'unmeasured'
+		held.close()
+		throw reason
+	end 'unmeasured'
+	held.close()
+	skipped.printLast()
+	return exitDone
+end 'benchMaparms'
+
+// MapSide is whose program an arm runs, which says the rows that it has none of.
+union MapSide
+	maxon(program MapProgram)
+	peer
+
+	// lacks is whether the arm's program has no such row: a Maxon arm has its own program's rows and none of Go's variants,
+	// and Go has no row for the clone of a key, since its map stores the caller's string.
+	function lacks(row String) returns bool
+		return match self 'side'
+			maxon(program) gives not row.startsWith(program.rowPrefix()) or row.contains(presizedMark) or row.contains(copiesMark)
+			peer gives row.contains(cloneMark)
+		end 'side'
+	end 'lacks'
+end 'MapSide'
+
+// MapArmRuns is what an arm's processes printed.
+type MapArmRuns
+	var arm as String
+	var side as MapSide
+	var outputs as harness.ArmOutputs
+
+	static function make(arm String, consumes side MapSide) returns Self
+		return Self{arm: arm.clone(), side: side, outputs: harness.ArmOutputs.create(0)}
+	end 'make'
+end 'MapArmRuns'
+
+typealias MapArmRunsArray = Array with MapArmRuns
+
+typealias MapTimes = Map with String, Count
+
+typealias OperationNanos = float(f64.min to f64.max)
+
+// MapFigures are each arm's best time of each row, once the runs were verified against one another.
+type MapFigures
+	var arms as StringArray
+	// rows are in the order they were first printed, arm by arm.
+	var rows as StringArray
+	var best as MapTimes
+
+	static function create() returns Self
+		return Self{arms: StringArray.create(0), rows: StringArray.create(0), best: MapTimes.create()}
+	end 'create'
+
+	function take(mutates self, arm String, row String, nanos Count)
+		if not rows.contains(row) then rows.push(row.clone())
+		let key = "{row}\t{arm}"
+		let earlier = try best.get(key) otherwise nanos
+		best.upsert(key.clone(), value: nanos if nanos < earlier else earlier)
+	end 'take'
+
+	// perOperation is the arm's best time of one operation of the row, in nanoseconds, none where it has no such row.
+	function perOperation(row String, arm String) returns Option with OperationNanos
+		let nanos = try best.get("{row}\t{arm}") otherwise return Option.none
+		return Option.some(((nanos as OperationNanos) / nanosPerRowOperation) as OperationNanos)
+	end 'perOperation'
+end 'MapFigures'
+
+// comparedRow is the row whose answer a row must give: Go's variants of a row answer as the row does.
+function comparedRow(row String) returns String
+	return row.replace(presizedMark, with: "").replace(copiesMark, with: "")
+end 'comparedRow'
+
+// judgeMaparms verifies every run of every arm, and the arms against one another, and takes each row's best time.
+function judgeMaparms(arms MapArmRunsArray) returns MapFigures throws harness.Failure
+	var figures = MapFigures.create()
+	var digests = harness.Shapes.create(0)
+	for runs in arms 'arms'
+		figures.arms.push(runs.arm.clone())
+		for output in runs.outputs 'outputs'
+			if output.clocks.count() != 1 then throw harness.Failure.verification("{runs.arm} printed {output.clocks.count()} 'clock resolutionNanos' lines, not one")
+			let resolution = output.clocks.get(0)
+			let floor = try harness.resolvableTicks * resolution otherwise throw harness.Failure.verification("{runs.arm} states a clock resolution past any time: {resolution} ns")
+			for row in output.rows 'rows'
+				if row.iterations != rowsPerProcess then throw harness.Failure.verification("{runs.arm} ran {row.workload} for {row.iterations} operations")
+				if row.nanos < floor then throw harness.Failure.verification("{runs.arm} timed {row.workload} under its clock's resolution")
+				figures.take(runs.arm, row: row.workload, nanos: row.nanos)
+				harness.addShape(digests, workload: comparedRow(row.workload), shape: row.digest, arm: runs.arm)
+			end 'rows'
+		end 'outputs'
+	end 'arms'
+	try requireOneDigest(digests)
+	try requireEveryRow(arms, rows: figures.rows)
+	return figures
+end 'judgeMaparms'
+
+function requireOneDigest(digests harness.Shapes) throws harness.Failure
+	for first in digests 'rows'
+		var printed = StringArray.create(0)
+		for held in digests 'digests'
+			if held.workload == first.workload then printed.push("{held.arms.joined(separator: ", ")} printed {held.shape}")
+		end 'digests'
+		if printed.count() != 1 then throw harness.Failure.verification("the arms disagree on {first.workload}: {printed.joined(separator: "; ")}")
+	end 'rows'
+end 'requireOneDigest'
+
+// requireEveryRow requires each run of each arm to print every row that any arm printed, but those its program has none of.
+function requireEveryRow(arms MapArmRunsArray, rows StringArray) throws harness.Failure
+	for row in rows 'rows'
+		var missing = StringArray.create(0)
+		for runs in arms 'arms'
+			if runs.side.lacks(row) then continue 'arms'
+			for output in runs.outputs 'outputs'
+				if output.rows.containsWhere(function(held harness.Row) gives held.workload == row) then continue 'outputs'
+				missing.push(runs.arm.clone())
+				break 'outputs'
+			end 'outputs'
+		end 'arms'
+		if missing.count() > 0 then throw harness.Failure.verification("{missing.joined(separator: ", ")} printed no {row} line")
+	end 'rows'
+end 'requireEveryRow'
+
+// mapTable is the time of an operation of each row in each arm, `-` where the arm has no such row.
+function mapTable(figures MapFigures) returns String
+	var header = "  {harness.padRight("row", width: rowColumnWidth)}"
+	for arm in figures.arms 'headers'
+		header = "{header}{harness.padLeft(arm, width: armCellWidth)}"
+	end 'headers'
+	var lines = [header]
+	for row in figures.rows 'rows'
+		var line = "  {harness.padRight(row, width: rowColumnWidth)}"
+		for arm in figures.arms 'cells'
+			let cell = match figures.perOperation(row, arm: arm) 'held'
+				some(nanos) gives "{nanos:.2}"
+				none gives "-"
+			end 'held'
+			line = "{line}{harness.padLeft(cell, width: armCellWidth)}"
+		end 'cells'
+		lines.push(line)
+	end 'rows'
+	return "{lines.joined(separator: "\n")}\n"
+end 'mapTable'
+
+// mapJson is the session and its ns per operation by arm and row, as --json writes it.
+function mapJson(session MapSession, figures MapFigures, cpu String, go Option with String) returns String
+	var doc = JsonDoc.create()
+	var armNodes = JsonNodeIdArray.create(0)
+	for arm in figures.arms 'arms'
+		var rows = StringArray.create(0)
+		var times = JsonNodeIdArray.create(0)
+		for row in figures.rows 'rows'
+			let held = figures.perOperation(row, arm: arm)
+			if not held.isSome() then continue 'rows'
+			rows.push(row.clone())
+			times.push(doc.add(JsonNode.numberNode(held.unwrap() as JsonFloat)))
+		end 'rows'
+		armNodes.push(doc.add(JsonNode.objectNode(rows, children: times)))
+	end 'arms'
+	let goNode = match go 'toolchain'
+		some(version) gives JsonNode.stringNode(version.clone())
+		none gives JsonNode.nullNode()
+	end 'toolchain'
+	var values = JsonNodeIdArray.create(0)
+	values.push(doc.add(JsonNode.stringNode(cpu.clone())))
+	values.push(doc.add(goNode))
+	values.push(doc.add(JsonNode.stringNode(session.tier.rawValue.clone())))
+	values.push(doc.add(JsonNode.numberNode(session.rounds as JsonFloat)))
+	values.push(doc.add(JsonNode.numberNode(session.repeats as JsonFloat)))
+	values.push(doc.add(JsonNode.objectNode(figures.arms.clone(), children: armNodes)))
+	let top = doc.add(JsonNode.objectNode(["cpu", "go", "tier", "rounds", "repeats", "nanos_per_op"], children: values))
+	doc.root = top
+	return "{Json.stringifyPrettyNode(doc, root: doc.root)}\n"
+end 'mapJson'
+
+// stagedText is a text of the checkout or of a stage, with its lines ending as the substitutions expect.
+function stagedText(path FilePath) returns String throws harness.Failure
+	let text = try File.readText(path) otherwise throw harness.Failure.build("cannot read {path.path}")
+	return unixLines(text)
+end 'stagedText'
+
+function makeParentOf(path FilePath) throws harness.Failure
+	let parent = try path.parent() otherwise panic("makeParentOf: a staged file with no directory")
+	try Directory.createAll(parent) otherwise throw harness.Failure.build("cannot create {parent.path}")
+end 'makeParentOf'
+
+function writeWithParents(path FilePath, text String) throws harness.Failure
+	try makeParentOf(path)
+	try File.writeText(path, content: text) otherwise throw harness.Failure.build("cannot write {path.path}")
+end 'writeWithParents'
+
+// mapAtBase is Map.maxon as the base revision holds it.
+function mapAtBase(checkout harness.Checkout, base String) returns String throws harness.Failure
+	let show = checkout.command("git", arguments: ["-C", checkout.root.path.clone(), "show", "{base}:{mapSource}"])
+	let shown = try show.run() otherwise (error) 'unrun'
+		throw harness.Failure.build("--base {base}: git show of Map.maxon did not run: {error.displayReason()}")
+	end 'unrun'
+	if not shown.succeeded() then throw harness.Failure.build("--base {base}: git show of Map.maxon failed:\n{shown.stderr}")
+	return unixLines(shown.stdout)
+end 'mapAtBase'
+
+// stageMapCompiler stages the compiler beside copies of stdlib/ and runtime/, with each program's copy of Map.maxon, the
+// tree's or the base revision's, as a module of that stdlib/, and gives the staged compiler.
+function stageMapCompiler(checkout harness.Checkout, copy MapCopy, session MapSession, slot String) returns String throws harness.Failure
+	let root = session.outDir.join("stage-{copy.rawValue}")
+	removeTree(root)
+	// A file left of an earlier stage would be compiled into this one.
+	if Directory.exists(root) then throw harness.Failure.build("cannot remove {root.path}, the stage of an earlier run")
+	for library in stagedLibraries 'libraries'
+		try harness.copyTree(checkout.root.joinPath(FilePath.init(library)), to: root.join(library))
+	end 'libraries'
+	let compiler = root.joinPath(FilePath.init(defaultCompiler()))
+	try makeParentOf(compiler)
+	try harness.copyProgram(FilePath.init(slot), to: compiler)
+	var text = ""
+	if copy == MapCopy.base 'revision'
+		text = try mapAtBase(checkout, base: session.base)
+	end 'revision' else 'tree'
+		text = try stagedText(root.joinPath(FilePath.init(mapSource)))
+	end 'tree'
+	var walkCleared = ""
+	if copy == MapCopy.walkTwice then walkCleared = try stagedText(checkout.root.joinPath(FilePath.init(walkClearedSource)))
+	var members = Option.none as Option with String
+	if copy == MapCopy.extended then members = Option.some(try stagedText(checkout.root.joinPath(FilePath.init(extendedMembersSource))))
+	let varied = try variedMap(text, copy: copy, walkCleared: walkCleared)
+	for program in MapProgram.allCases 'programs'
+		let module = root.joinPath(FilePath.init("{stagedModules}/{program.moduleName()}/{program.alias()}.maxon"))
+		try writeWithParents(module, text: try specialisedMap(varied, program: program, members: members.clone()))
+	end 'programs'
+	return compiler.path.clone()
+end 'stageMapCompiler'
+
+typealias MapStages = Map with String, String
+
+// buildMapArms writes each arm's program and builds it, with the slot compiler or the stage that holds its copy.
+function buildMapArms(checkout harness.Checkout, session MapSession, slot String, mutates runnables harness.Runnables, mutates arms MapArmRunsArray) throws harness.Failure
+	var stages = MapStages.create()
+	let armsDir = session.outDir.join("arms")
+	var companions = harness.Paths.create(0)
+	companions.push(checkout.root.joinPath(FilePath.init(harness.commonMaxonSource)))
+	for planned in plannedMapArms(session.arms) 'planned'
+		let name = planned.name()
+		let program = checkout.root.joinPath(FilePath.init("{maparmsDirectory}/{planned.program.rawValue}.maxon"))
+		let source = session.outDir.join("sources").join("{name}.maxon")
+		try writeWithParents(source, text: try mapArmSource(try stagedText(program), planned: planned))
+		var compiler = slot.clone()
+		let copied = planned.arm.copy()
+		if copied.isSome() 'staged'
+			let copy = copied.unwrap()
+			compiler = try stages.get(copy.rawValue).clone() otherwise ""
+			if compiler == "" 'first'
+				compiler = try stageMapCompiler(checkout, copy: copy, session: session, slot: slot)
+				stages.upsert(copy.rawValue.clone(), value: compiler.clone())
+			end 'first'
+		end 'staged'
+		let exe = try harness.compileInArm(checkout, compiler: compiler, label: name, armDir: armsDir, source: source, stem: name, buildArgs: [harness.hashEnvFlag], exeSuffix: executableSuffix(), companions: companions)
+		var command = checkout.command(exe.path, arguments: ["{session.repeats}"])
+		command.directory = armsDir.path.clone()
+		command.environment.upsert(hashTierVariable, value: session.tier.rawValue.clone())
+		runnables.push(harness.Runnable.make(name, kind: harness.ArmKind.maxon, command: command))
+		arms.push(MapArmRuns.make(name, side: MapSide.maxon(planned.program)))
+	end 'planned'
+end 'buildMapArms'
+
+function buildMapGo(checkout harness.Checkout, go String, outDir FilePath) returns harness.GoBuild throws harness.Failure
+	var spec = harness.GoSpec.create(checkout.root.joinPath(FilePath.init(maparmsGoDirectory)), outDir: outDir.join("go"))
+	spec.dependencies.push(checkout.root.joinPath(FilePath.init(harness.commonGoDirectory)))
+	spec.variants.push(harness.GoVariant.make("default", tags: StringArray.create(0)))
+	return try harness.buildGoVariants(checkout, go: go, spec: spec)
+end 'buildMapGo'
+
+function measureMaparms(checkout harness.Checkout, session MapSession, slot String, go Option with String) throws harness.Failure
+	var built = Option.none as Option with harness.GoBuild
+	match go 'toolchain'
+		some(path) then built = Option.some(try buildMapGo(checkout, go: path, outDir: session.outDir))
+		none then break
+	end 'toolchain'
+	var runnables = harness.Runnables.create(0)
+	var arms = MapArmRunsArray.create(0)
+	try buildMapArms(checkout, session: session, slot: slot, runnables: runnables, arms: arms)
+	var goVersion = Option.none as Option with String
+	if built.isSome() 'peer'
+		let program = built.clone().unwrap()
+		let exe = program.executable("default")
+		let beside = try FilePath.init(exe).parent() otherwise panic("maparms: a Go program with no directory")
+		var command = checkout.command(exe, arguments: ["{session.repeats}"])
+		command.directory = beside.path.clone()
+		runnables.push(harness.Runnable.make(maparmsGoArm, kind: harness.ArmKind.peer, command: command))
+		arms.push(MapArmRuns.make(maparmsGoArm, side: MapSide.peer))
+		goVersion = Option.some(program.version.clone())
+	end 'peer'
+	let cpu = match harness.cpuName() 'processor'
+		some(name) gives name.clone()
+		none gives "an unnamed processor"
+	end 'processor'
+	let toolchain = match goVersion 'named'
+		some(version) gives version.clone()
+		none gives "no Go"
+	end 'named'
+	print("bench-maparms: {cpu}, {toolchain}, tier {session.tier.rawValue}, {session.rounds} rounds of {session.repeats} repeats\n")
+	let leak = try checkout.leakExitCode()
+	for turn in harness.interleaved(runnables.count(), warmup: 0, runs: session.rounds) 'turns'
+		let runnable = try runnables.get(turn.at) otherwise panic("measureMaparms: a turn past the arms")
+		let output = try harness.runOnce(runnable, leak: leak)
+		(try arms.get(turn.at) otherwise panic("measureMaparms: a turn past the arms")).outputs.push(output)
+	end 'turns'
+	let figures = try judgeMaparms(arms)
+	print(mapTable(figures))
+	match session.json 'json'
+		some(path) then try writeWithParents(path, text: mapJson(session, figures: figures, cpu: cpu, go: goVersion))
+		none then break
+	end 'json'
+end 'measureMaparms'
