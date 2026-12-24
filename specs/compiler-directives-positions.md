@@ -829,7 +829,7 @@ error E2004: specs/compiler-directives-positions/error.branch-syntax-error-befor
 ```
 
 <!-- test: error.syntax-error-after-a-nested-branch -->
-The error stands in the outer branch, above the `#if` in it that leaves a block open.
+A syntax error in the outer branch says nothing about the blocks of the `#if` in it, so both are reported.
 ```maxon
 #if not os(Plan9)
 	function two()
@@ -842,6 +842,101 @@ The error stands in the outer branch, above the `#if` in it that leaves a block 
 ```
 ```maxoncstderr
 error E2004: specs/compiler-directives-positions/error.syntax-error-after-a-nested-branch.maxon:4:11: Expected expression but got '='
+error E2010: specs/compiler-directives-positions/error.syntax-error-after-a-nested-branch.maxon:6:4: Expected an 'end' in the #if branch that opens this block but got 'while'
+```
+
+<!-- test: error.syntax-error-outside-the-branch-keeps-the-open-block -->
+Only a syntax error inside the branch can be why its blocks do not balance.
+```maxon
+function one()
+	let x = = 1
+end 'one'
+
+#if os(Plan9)
+	function two()
+		print("a")
+#endif
+```
+```maxoncstderr
+error E2004: specs/compiler-directives-positions/error.syntax-error-outside-the-branch-keeps-the-open-block.maxon:3:10: Expected expression but got '='
+error E2010: specs/compiler-directives-positions/error.syntax-error-outside-the-branch-keeps-the-open-block.maxon:7:2: Expected an 'end' in the #if branch that opens this block but got 'function'
+```
+
+<!-- test: error.branch-syntax-error-beside-one-outside-it -->
+An error before the `#if` does not take the place of the one in the branch.
+```maxon
+function one()
+	let x = = 1
+end 'one'
+
+#if os(Plan9)
+	function two()
+		if try x != 1 then print("b")
+	end 'two'
+#endif
+```
+```maxoncstderr
+error E2004: specs/compiler-directives-positions/error.branch-syntax-error-beside-one-outside-it.maxon:3:10: Expected expression but got '='
+error E2010: specs/compiler-directives-positions/error.branch-syntax-error-beside-one-outside-it.maxon:8:17: Expected a label but got 'then'
+```
+
+<!-- test: error.lexical-error-in-a-sibling-branch-keeps-the-open-block -->
+```maxon
+function two()
+	#if os(Plan9)
+		$print("a")
+	#else
+		while true 'forever'
+	#endif
+end 'two'
+```
+```maxoncstderr
+error E1010: specs/compiler-directives-positions/error.lexical-error-in-a-sibling-branch-keeps-the-open-block.maxon:4:3: unexpected character '$'; remove it, or move it into a string literal or a comment
+error E2010: specs/compiler-directives-positions/error.lexical-error-in-a-sibling-branch-keeps-the-open-block.maxon:6:3: Expected an 'end' in the #else branch that opens this block but got 'while'
+```
+
+<!-- test: error.lexical-error-around-a-nested-branch-keeps-the-open-block -->
+```maxon
+#if os(Plan9)
+	function two()
+		$print("a")
+		#if arch(x64)
+			while true 'forever'
+		#endif
+	end 'two'
+#endif
+```
+```maxoncstderr
+error E1010: specs/compiler-directives-positions/error.lexical-error-around-a-nested-branch-keeps-the-open-block.maxon:4:3: unexpected character '$'; remove it, or move it into a string literal or a comment
+error E2010: specs/compiler-directives-positions/error.lexical-error-around-a-nested-branch-keeps-the-open-block.maxon:6:4: Expected an 'end' in the #if branch that opens this block but got 'while'
+```
+
+<!-- test: error.unread-condition-is-not-why-a-block-is-open -->
+The condition of an `#if` in a branch that the target leaves out is not read, so it is no fault of that branch.
+```maxon
+#if os(Plan9)
+	function two()
+		#if wibble(nonsense)
+		#endif
+		print("a")
+#endif
+```
+```maxoncstderr
+error E2010: specs/compiler-directives-positions/error.unread-condition-is-not-why-a-block-is-open.maxon:3:2: Expected an 'end' in the #if branch that opens this block but got 'function'
+```
+
+<!-- test: error.branch-syntax-error-after-an-unread-condition -->
+```maxon
+#if os(Plan9)
+	function two()
+		#if os(Windows) this is not a condition
+		#endif
+		if try x != 1 then print("b")
+	end 'two'
+#endif
+```
+```maxoncstderr
+error E2010: specs/compiler-directives-positions/error.branch-syntax-error-after-an-unread-condition.maxon:6:17: Expected a label but got 'then'
 ```
 
 <!-- test: error.branch-lexical-error-is-the-only-error -->
