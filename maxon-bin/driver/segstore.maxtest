@@ -99,14 +99,6 @@ test 'an index cut inside a record keeps the whole records before the cut'
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
 end 'an index cut inside a record keeps the whole records before the cut'
 
-// endedStem is the stem of the files in dir of a writer of this pid space whose process, pid, has ended.
-function endedStem(dir String, pid Pid) returns String
-	let own = SegmentWriter.own(dir.clone())
-	let pidDigits = 10 as Count
-	let tagBytes = try own.stem.byteLength() - pidDigits otherwise panic("segstore test: the stem {own.stem} holds no id")
-	return "{own.stem.sliceBytes(0, endPos: tagBytes)}{pid:010}"
-end 'endedStem'
-
 // endedChildPid is the id of a child that has ended.
 function endedChildPid() returns Pid
 	let sleeper = Executable.name("ping") if table.onWindows() else Executable.path(try FilePath.from("/bin/sleep") otherwise panic("/bin/sleep is not a path"))
@@ -297,7 +289,7 @@ function endedWriters(dir String, pid Pid, first Count, count Count) returns Sto
 	var made = StoreLocators.create(0)
 	let past = try first + count otherwise panic("segstore test: the writers past memory")
 	for n in first upto past 'writers'
-		var writer = SegmentWriter.named(dir.clone(), stem: endedStem(dir, pid: pid), seq: n)
+		var writer = SegmentWriter.named(dir.clone(), stem: entryNameOf(storePrefix, pid: pid), seq: n)
 		made.push(putText(writer, text: "ended {n}"))
 	end 'writers'
 	return made
@@ -352,7 +344,7 @@ function racedCopies(dir String, pid Pid, copies Count) returns Count
 		let bytes = try File.readBinary(at.clone()) otherwise panic("segstore test: {path} cannot be read")
 		try File.delete(at) otherwise panic("segstore test: {path} cannot be deleted")
 		for _ in 0 upto copies 'copies'
-			let copy = FilePath.joinedSpelling(dir, name: "{endedStem(dir, pid: pid)}{seqSeparator}{mergedTail}{next}{segmentIndexExtension}")
+			let copy = FilePath.joinedSpelling(dir, name: "{entryNameOf(storePrefix, pid: pid)}{seqSeparator}{mergedTail}{next}{segmentIndexExtension}")
 			try File.writeBinary(try FilePath.from(copy) otherwise panic("segstore test: {copy} is not a path"), content: bytes.clone()) otherwise panic("segstore test: {copy} cannot be written")
 			next = try next + 1 otherwise panic("segstore test: the copies past memory")
 		end 'copies'

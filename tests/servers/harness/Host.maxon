@@ -46,32 +46,27 @@ public function testedCompilerPath() returns FilePath
 	return try TestCompiler.path() otherwise panic("the gate could not run — {TestCompiler.variable} names no compiler: run these tests with `maxon test`, which names itself there")
 end 'testedCompilerPath'
 
-// processTag is `pid` as the compiler spells it in the name of a directory or file it makes for that process of this pid space,
-// which every compiler a test starts shares (processTagIn).
-public function processTag(pid Pid) returns String
-	return processTagIn(ownSpaceTag(), pid: pid)
-end 'processTag'
-
-// processTagIn is `pid` of the pid space tagged space as the library's door spells it (ownEntryAfterSweep): the space's tag,
-// then the id zero-filled to ten digits, the largest 32-bit id's.
-public function processTagIn(space String, pid Pid) returns String
-	return "{space}-{pid:010}"
-end 'processTagIn'
+// foreignEntryNameOf is entryNameOf for a pid space that is no host's (ForeignSpaceTag): a name that no maker on this host
+// makes, so no door of the library spells it.
+function foreignEntryNameOf(prefix String, pid Pid) returns String
+	return "{prefix}{ForeignSpaceTag}-{Process.idForName(pid)}"
+end 'foreignEntryNameOf'
 
 // temporaryEntryOf is the file a compiler of the temporary area area would make for the process with id pid of this pid space,
-// named for prefix, then pid, then tail: the compiler keeps its temporary files in a folder of its own there.
+// which every compiler a test starts shares, named for prefix, then pid, then tail: the compiler keeps its temporary files in a
+// folder of its own there.
 public function temporaryEntryOf(area FilePath, prefix String, pid Pid, tail String) returns FilePath
-	return temporaryEntryNamed(area, prefix: prefix, owner: processTag(pid), tail: tail)
+	return temporaryEntryNamed(area, name: "{entryNameOf(prefix, pid: pid)}{tail}")
 end 'temporaryEntryOf'
 
 // foreignTemporaryEntryOf is temporaryEntryOf for the process with id pid of a pid space that is no host's (ForeignSpaceTag).
 public function foreignTemporaryEntryOf(area FilePath, prefix String, pid Pid, tail String) returns FilePath
-	return temporaryEntryNamed(area, prefix: prefix, owner: processTagIn(ForeignSpaceTag, pid: pid), tail: tail)
+	return temporaryEntryNamed(area, name: "{foreignEntryNameOf(prefix, pid: pid)}{tail}")
 end 'foreignTemporaryEntryOf'
 
-function temporaryEntryNamed(area FilePath, prefix String, owner String, tail String) returns FilePath
+function temporaryEntryNamed(area FilePath, name String) returns FilePath
 	let folder = stagingDir("{area.join(CompilerTemporaryFolderName).path}")
-	return folder.join("{prefix}{owner}{tail}")
+	return folder.join(name)
 end 'temporaryEntryNamed'
 
 let PlantedEntryContent = "left by a process that has since ended or runs on"
@@ -84,7 +79,7 @@ public type PlantedEntries
 	let foreign as FilePath
 	let what as String
 
-	// plant makes the three files in area, named for prefix, the process's tag and tail; what names the kind of file.
+	// plant makes the three files in area, each named for prefix, its process's space and id, and tail; what names the kind of file.
 	public static function plant(area FilePath, prefix String, tail String, what String) returns PlantedEntries
 		let gone = plantedFile(temporaryEntryOf(area, prefix: prefix, pid: EndedProcessId, tail: tail))
 		let running = plantedFile(temporaryEntryOf(area, prefix: prefix, pid: Process.id(), tail: tail))
@@ -123,24 +118,6 @@ end 'emptyCompilerEntries'
 
 // CompilerTemporaryFolderName is the compiler's own folder of the temporary area (ast.temporaryFolderPath).
 let CompilerTemporaryFolderName = "maxon-tmp"
-
-let SpaceTagDigits = 12 as Count
-
-// ownSpaceTag is the tag of this process's pid space: the leading digits of the SHA-256 of the host's system, as `#if os(...)`
-// names it, and Process.namespace, a line apart.
-function ownSpaceTag() returns String
-	var system = ""
-	#if os(Windows)
-		system = "Windows"
-	#endif
-	#if os(Linux)
-		system = "Linux"
-	#endif
-	#if os(macOS)
-		system = "macOS"
-	#endif
-	return Hex.encode(sha256("{system}\n{Process.namespace()}".toByteArray())).sliceBytes(0, endPos: SpaceTagDigits).clone()
-end 'ownSpaceTag'
 
 // ForeignSpaceTag tags a pid space other than this host's: twelve zeros, which a digest leads with once in 2^48.
 public let ForeignSpaceTag = "000000000000"

@@ -2,20 +2,15 @@
 // process id, maxon-test-<space>-<pid> in the system's temporary area and scratch-<space>-<pid> in the project's .maxon/test: it
 // removes those of its own space whose run has ended as it starts, never a live run's, and its own as it ends, so two runs of
 // one directory at once never empty each other's staged tree. The held run is a second `maxon test` whose test holds it until a
-// connection this test keeps, so the overlap is the connection's, never a sleep's. The compiler spells the id in a name in ten digits,
-// zero-filled, and judges only a name that spells it so, so this test finds a run's directory by the number its digits read as
-// and plants the ended run's under the id spelled so. The space is spelled as the compiler tags it: this host's system and
-// Process.namespace, digested.
+// connection this test keeps, so the overlap is the connection's, never a sleep's. This test and the runs it starts share a pid
+// space, so it finds a run's directory, and plants the ended run's, by the name the library gives an entry of that process
+// (entryNameOf).
 // Every run it starts is waited for before it fails, so a failure leaves no process running: a check that does not hold is
 // recorded, and the test panics once the runs have ended.
 
 let RunScratchPrefix = "maxon-test-"
 
 let ProjectScratchPrefix = "scratch-"
-
-let SpaceTagDigits = 12 as Count
-
-let OwnerSeparator = "-"
 
 let ProductsPath = ".maxon/test"
 
@@ -144,38 +139,12 @@ function closed(consumes connection TcpClient, mutates problems StringArray)
 	end 'unclosed'
 end 'closed'
 
-// ownSpaceTag is the tag of this process's pid space as the compiler makes it: the leading digits of the SHA-256 of the host's
-// system, as `#if os(...)` names it, and Process.namespace, a line apart. The processes this test starts share the space.
-function ownSpaceTag() returns String
-	var system = ""
-	#if os(Windows)
-		system = "Windows"
-	#endif
-	#if os(Linux)
-		system = "Linux"
-	#endif
-	#if os(macOS)
-		system = "macOS"
-	#endif
-	return Hex.encode(sha256("{system}\n{Process.namespace()}".toByteArray())).sliceBytes(0, endPos: SpaceTagDigits).clone()
-end 'ownSpaceTag'
-
-// spacedPrefix is what a name of prefix carries before the id of a process of this pid space.
-function spacedPrefix(prefix String) returns String
-	return "{prefix}{ownSpaceTag()}{OwnerSeparator}"
-end 'spacedPrefix'
-
-// scratchOf is the directory of parent named for the process owner of this pid space under prefix, found as the compiler's sweep
-// reads an owner: the digits after the space's tag, read as a number.
+// scratchOf is the directory of parent named for the process owner of this pid space under prefix.
 function scratchOf(parent FilePath, prefix String, owner Pid) returns Option with FilePath throws DirectoryListError
 	let entries = try Directory.list(parent)
-	let owned = spacedPrefix(prefix)
+	let named = entryNameOf(prefix, pid: owner)
 	for entry in entries 'entries'
-		let name = entry.filename()
-		let digits = try name.cutPrefix(owned) otherwise continue 'entries'
-		let number = try int.fromString(digits) otherwise continue 'entries'
-		if number < 1 or number > i32.max then continue 'entries'
-		if (number as Pid) == owner then return Option.some(entry.clone())
+		if entry.filename() == named then return Option.some(entry.clone())
 	end 'entries'
 	return Option.none
 end 'scratchOf'
@@ -191,7 +160,7 @@ function scratchHeld(parent FilePath, prefix String, owner Pid, mutates problems
 end 'scratchHeld'
 
 function requireScratch(parent FilePath, prefix String, owner Pid, present bool, why String, mutates problems StringArray)
-	if scratchHeld(parent, prefix: prefix, owner: owner, problems: problems) != present then problems.push("the {spacedPrefix(prefix)}{owner} directory of {parent.path} is {"there" if not present else "gone"}: {why}")
+	if scratchHeld(parent, prefix: prefix, owner: owner, problems: problems) != present then problems.push("the {entryNameOf(prefix, pid: owner)} directory of {parent.path} is {"there" if not present else "gone"}: {why}")
 end 'requireScratch'
 
 function requireDirectory(dir FilePath, present bool, why String, mutates problems StringArray)
@@ -211,14 +180,14 @@ function requireStaged(products FilePath, owner Pid, why String, mutates problem
 	end 'unlisted'
 	match found 'staging'
 		some(dir) then requireDirectory(dir.join(StagedName), present: true, why: why, problems: problems)
-		none then problems.push("no {spacedPrefix(ProjectScratchPrefix)} directory of {products.path} is named for {owner}: {why}")
+		none then problems.push("{products.path} holds no directory {entryNameOf(ProjectScratchPrefix, pid: owner)}: {why}")
 	end 'staging'
 end 'requireStaged'
 
 // plantedScratch is a scratch directory named for the ended process of this pid space in parent, holding a file, as a killed run
 // leaves one.
 function plantedScratch(parent FilePath, prefix String, ended Pid) returns FilePath
-	let dir = parent.join("{spacedPrefix(prefix)}{ended:010}")
+	let dir = parent.join(entryNameOf(prefix, pid: ended))
 	try Directory.createAll(dir.join(LeftDirName)) otherwise panic("cannot create {dir.path}")
 	try File.writeText(dir.join(LeftDirName).join(LeftFileName), content: "left by an ended run\n") otherwise panic("cannot write into {dir.path}")
 	return dir
