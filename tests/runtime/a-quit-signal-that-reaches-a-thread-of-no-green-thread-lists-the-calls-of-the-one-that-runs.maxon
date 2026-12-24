@@ -1,0 +1,59 @@
+// The system gives a process's SIGQUIT to any thread of it, one that runs no green thread among them, whose handler then has no stack of
+// its own to list. The calls of the green thread that runs elsewhere are what the person who asked wants, and the freeze's ask has it stop
+// as its call of the runtime returns. main sends the signal to such a thread and calls the runtime again and again.
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// expect-exit: 2
+// expect-stderr: maxon: SIGQUIT: runtime state
+// expect-stderr: id 1: 0x
+// expect-stderr: maxon: SIGQUIT: end of runtime state
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	testHoldsChange(scheduler, clear: 0, add: testHoldFreeze)
+	let started = alloc(wordBytes)
+	__Raw.storeWord(started, offset: 0, value: 0)
+	let g = greenSpawn(__Raw.codeAddress("testStarted"))
+	greenSetArgument(g, index: 0, value: started)
+	greenReady(g)
+	awaitCount(started, offset: 0, count: 1)
+	testQuit(testBareThread(scheduler))
+	while true 'dumped'
+		freezeWait()
+	end 'dumped'
+	panic("the program outlived its dump")
+end 'main'
+
+// testStarted has the scheduler start a thread beside main's, which runs no green thread once this one has ended.
+function testStarted(g Count) returns Count
+	countTold(greenArgument(g, index: 0), offset: 0)
+	return 0
+end 'testStarted'
+
+// testBareThread is the id of a thread that runs no green thread.
+function testBareThread(scheduler Count) returns Count
+	while true 'looks'
+		var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+		while thread != noThread 'threads'
+			let id = __Raw.loadAcquire(thread, offset: contextThreadOffset)
+			if id != 0 and __Raw.loadAcquire(thread, offset: contextGreenOffset) == noGreen then return id
+			thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
+		end 'threads'
+		freezeWait()
+	end 'looks'
+	panic("a look without an end ended")
+end 'testBareThread'
+
+function testQuit(thread Count)
+	#if os(Linux)
+		let sent = __Raw.syscall3(linuxSysTgkill, arg1: __Raw.syscall0(linuxSysGetpid), arg2: thread, arg3: dumpSignal)
+	#endif
+	#if os(macOS)
+		let sent = __Raw.callImport2("pthread_kill", arg1: thread, arg2: dumpSignal)
+	#endif
+	#if os(Windows) or os(Wasi)
+		let sent = thread
+	#endif
+	if failed(sent) then panic("the signal could not be sent to the thread")
+end 'testQuit'
