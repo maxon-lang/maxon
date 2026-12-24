@@ -5816,7 +5816,8 @@ may be the shared one.
   holds, so the new box goes into the place and the slot is given it (`ownLent`): into the element, the field of the union's box,
   or the place of a union held as its payload; the payload of a tagged word is moved out, owned, and a word made of it again. A
   `mutates self` method of an array reads `self` from its caller's place (`ir.takesSelfByAddress`), and the body of an async call
-  of a built-in is given the array's place (`growsSubject`).
+  of a built-in that changes an array, its receiver or an argument, is given the array's place and reads the array from it
+  (`ir.givesPlaceOfArray`), since a built-in takes the array itself where a compiled function takes the place.
 - *Checks.* The verifier refuses, in code as lowering leaves it (`ir.grownFaults`), an entry that may grow an array no own
   gave, a read of what an own read past it, a later turn of its loop included, and an `ownslot` of a slot that borrows. The
   driver holds the runtime's own code to the `grows` column ("What an entry grows").

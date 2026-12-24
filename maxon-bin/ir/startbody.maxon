@@ -400,7 +400,7 @@ function crossSubject(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		let copied = ownWords(l, p: p, ms: ms, e: subject, v: whole)
 		return Crossing.word(words.add(copied, ty: applied, access: ParamAccess.reads))
 	end 'copied'
-	if growsSubject(l, p: p, ms: ms, c: c) 'place'
+	if givesPlaceOfArray(l, p: p, ms: ms, c: c, given: c.receiver, conv: c.info(p).selfConv) 'place'
 		let at = address(l, p: p, ms: ms, e: subject)
 		return Crossing.word(words.add(at, ty: applied, access: ParamAccess.changes))
 	end 'place'
@@ -411,18 +411,31 @@ function crossSubject(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	return Crossing.word(words.add(v, ty: content, access: conventionAccess(ast.subjectConv(ms.types, reads: p.types, info: c.info(p), t: applied))))
 end 'crossSubject'
 
-// growsSubject is whether the call c runs a built-in that changes its receiver, an array that may grow, by its name or by a bound
-// that the built-in meets: the body is given the place
-// of the array, where a new box goes (ownArray), and reads the array from it.
-function growsSubject(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns bool
+// givesPlaceOfArray is whether given, the receiver of the call c or one of its arguments, taken under conv, is an array that a
+// built-in changes. A compiled function takes the place of what it changes, where a built-in takes the array itself and its code
+// finds the place in the read of it: the start body is given the place, where a growth puts a box of the array's own
+// (ownArray), and reads the array from it (arrayAt).
+function givesPlaceOfArray(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, given ast.NodeID, conv ast.Convention) returns bool
 	let isBound = c.info(p).kind == ast.CallKind.callBound
-	if c.receiver == 0 or c.info(p).selfConv != ast.Convention.convMutates or not (isBound or c.info(p).kind.runsItsFunction()) then return false
-	if witnessInterface(p, ms: ms, module: l.module, receiver: c.receiver, info: c.info(p), bindParams: l.bindParams, bindArgs: l.bindArgs) != ast.noType then return false
+	if given == 0 or not ast.isByAddress(conv) or not (isBound or c.info(p).kind.runsItsFunction()) then return false
+	if c.receiver != 0 and witnessInterface(p, ms: ms, module: l.module, receiver: c.receiver, info: c.info(p), bindParams: l.bindParams, bindArgs: l.bindArgs) != ast.noType then return false
 	let target = callee(l, p: p, ms: ms, node: c.node, info: c.info(p), receiver: c.receiver) if isBound else c.info(p).fn
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic == ast.Intrinsic.intrNone then return false
-	let t = appliedTypeOf(l, p: p, ms: ms, node: c.receiver)
-	return mayGrow(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t))
-end 'growsSubject'
+	let t = appliedTypeOf(l, p: p, ms: ms, node: given)
+	return ast.typeKind(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t)) == ast.TypeKind.builtinArray
+end 'givesPlaceOfArray'
+
+// givesArgumentPlace is givesPlaceOfArray of the argument at index, which a built-in that takes it as a place (OperandForm.place,
+// as exchange does) is given as it crossed.
+function givesArgumentPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count) returns bool
+	if takerOf(l, p: p, ms: ms, c: c).formAt(index) != OperandForm.value then return false
+	return givesPlaceOfArray(l, p: p, ms: ms, c: c, given: c.info(p).orderedAt(index), conv: c.info(p).paramSpecAt(index).conv)
+end 'givesArgumentPlace'
+
+// arrayAt is the array that the place whose address crossed holds.
+function arrayAt(mutates l Lowerer, place Reg) returns Reg
+	return lentWordAt(l, addr: place, kind: IrKind.kindManaged)
+end 'arrayAt'
 
 // crossKept gives the body the value of e, which the call only borrows, to own: one that the statement makes, or a copy of the words
 // of one held in place, which lies in the frame or in what the statement makes.
@@ -619,7 +632,8 @@ function receiveCrossings(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let received = receiveSubject(l, p: p, ms: ms, c: c, subject: subject)
 	l.given.subject = received
 	for (i, crossing) in crossings.enumerated() 'args'
-		let v = receive(l, p: p, ms: ms, crossing: crossing)
+		let received = receive(l, p: p, ms: ms, crossing: crossing)
+		let v = arrayAt(l, place: received) if givesArgumentPlace(l, p: p, ms: ms, c: c, index: i as Count) else received
 		// A default crosses as what its parameter takes.
 		let given = convertedArgument(l, p: p, ms: ms, c: c, index: i as Count, v: v) if crossing.converts() and c.info(p).orderedAt(i as Count) != 0 else v
 		l.given.args.push(given)
@@ -631,13 +645,13 @@ function receiveCrossings(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 end 'receiveCrossings'
 
 // receiveSubject is the receiver or the function value of the call c, as its lowering takes it: for a method that takes its
-// receiver by address (takesSelfByAddress), the address of the slot that keeps it, and for a built-in that may grow it, the array
-// read from the place that crossed.
+// receiver by address (takesSelfByAddress), the address of the slot that keeps it, and for a built-in that changes an array, the
+// array read from the place that crossed.
 function receiveSubject(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, subject Crossing) returns Reg
-	if growsSubject(l, p: p, ms: ms, c: c) 'grows'
+	if givesPlaceOfArray(l, p: p, ms: ms, c: c, given: c.receiver, conv: c.info(p).selfConv) 'array'
 		let place = keptPlace(l, p: p, ms: ms, crossing: subject) if subject.isKept() else receive(l, p: p, ms: ms, crossing: subject)
-		return lentWordAt(l, addr: place, kind: IrKind.kindManaged)
-	end 'grows'
+		return arrayAt(l, place: place)
+	end 'array'
 	if not subject.isKept() then return receive(l, p: p, ms: ms, crossing: subject)
 	if receiverByAddress(l, p: p, ms: ms, c: c) then return keptPlace(l, p: p, ms: ms, crossing: subject)
 	let v = receive(l, p: p, ms: ms, crossing: subject)
