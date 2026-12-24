@@ -1503,6 +1503,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 13:43:29 | de066cef | Two spec cases of the program lookup and the own path say what Windows answers | 423696 | 8108 | 8221 | 8175 | 19888740 | 1627.2 | 1716.7 | eric-pc x64-windows | C2 +11.0% since 3148dadd, Cached +33.1% since cf5def37, Lint +11.7% since f6d02133 | 5691 | 96300 | 1.7 | 1.2 | 0.9 | 20241 | — | 200119105051 (index 94.418496, 845d3c8b) |
 | 2026-12-24 13:57:14 | 60676693 | The branches of an if, a match and an otherwise join all at once, as the elements of a literal do | 426536 | 8195 | 8604 | 8235 | 20085092 | 1638.7 | 1727.8 | eric-pc x64-windows | C2 +11.2% since 3148dadd, Cached +33.3% since cf5def37, Lint +12.3% since f6d02133 | 5730 | 96300 | 0.7 | 0.4 | 0.9 | 20464 | — | 202201613593 (index 94.575082, de066cef) |
 | 2026-12-24 14:22:15 | acda1587 | A panicking program looks for its sidecar where the system says it was, whatever lies there now | 426536 | 8226 | 8349 | 8251 | 20085092 | 1638.2 | 1729.1 | eric-pc x64-windows | C2 +11.4% since 3148dadd, Cached +33.2% since cf5def37, Lint +12.4% since f6d02133 | 5729 | 96304 | 0.5 | 1.1 | 1.1 | 20485 | — | 202450553158 (index 94.595823, 60676693) |
+| 2026-12-24 14:43:08 | 40fe54e8 | The profile's sampler on Linux gives a held thread's thread pointer, so a walk inside a switch of stacks keeps to one stack | 426537 | 8390 | 8678 | 8212 | 20085284 | 1635.4 | 1727.2 | eric-pc x64-windows | C2 +10.9% since 3148dadd, Cached +33.8% since cf5def37, Lint +13.4% since f6d02133 | 5752 | 96307 | 1.0 | 0.4 | 0.3 | 20655 | — | 202172787736 (index 94.476158, acda1587) |
 
 ## Accepted rises
 
@@ -2165,6 +2166,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 13:43:29 | de066cef | eric-pc x64-windows | 6 | 77028218 | 11064.8 | 13281 | 1096.6 | 1.999 | 2.13 | 1.84 | — | 53587502 | 2.000 |
 | 2026-12-24 13:57:14 | 60676693 | eric-pc x64-windows | 6 | 77453542 | 11084.8 | 13531 | 1095.2 | 1.999 | 2.13 | 1.83 | — | 53985062 | 2.000 |
 | 2026-12-24 14:22:15 | acda1587 | eric-pc x64-windows | 6 | 77453557 | 11084.8 | 13750 | 1097.7 | 1.999 | 2.14 | 1.86 | — | 53985062 | 2.000 |
+| 2026-12-24 14:43:08 | 40fe54e8 | eric-pc x64-windows | 6 | 77453557 | 11084.8 | 13578 | 1092.3 | 1.999 | 2.11 | 1.83 | — | 53985062 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
