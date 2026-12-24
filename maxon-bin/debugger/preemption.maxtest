@@ -11,7 +11,7 @@
 		panic("no function named {name}")
 	end 'deliveryTarget'
 
-	function deliveryStop(mutates engine DebugEngine with PtraceHost, offset Count) returns Option with String
+	function deliveryStop(mutates engine DebugEngine with H, offset Count) uses H returns Option with String where H implements DebugHost
 		if engine.resume().isSome() then return Option.some("could not resume to {offset}")
 		var settled as DebugReply
 		match consumes engine.advance(deliveryBudgetMs) 'stop'
@@ -25,15 +25,26 @@
 		return Option.none
 	end 'deliveryStop'
 
-	function pauseInHandler(mutates engine DebugEngine with PtraceHost, entry Count, spin Count, handler Count) returns Option with String
+	// stopOnceAt runs to offset, the code of name, and leaves no breakpoint there.
+	function stopOnceAt(mutates engine DebugEngine with H, offset Count, name String) uses H returns Option with String where H implements DebugHost
+		if not engine.armBreakpoint(offset, owner: BreakOwner.console, condition: Option.none, hides: 0) then return Option.some("cannot hold {name}")
+		let reached = deliveryStop(engine, offset: offset)
+		if reached.isSome() then return reached
+		engine.clearBreakpoint(offset, owner: BreakOwner.console)
+		return Option.none
+	end 'stopOnceAt'
+
+	function reachSpin(mutates engine DebugEngine with H, entry Count, spin Count) uses H returns Option with String where H implements DebugHost
 		match consumes engine.waitLoader(entry) 'loader'
 			parked then break
 			refused(reason) then return Option.some(reason)
 		end 'loader'
-		if not engine.armBreakpoint(spin, owner: BreakOwner.console, condition: Option.none, hides: 0) then return Option.some("cannot hold spin")
-		let reached = deliveryStop(engine, offset: spin)
+		return stopOnceAt(engine, offset: spin, name: "spin")
+	end 'reachSpin'
+
+	function pauseInHandler(mutates engine DebugEngine with PtraceHost, entry Count, spin Count, handler Count) returns Option with String
+		let reached = reachSpin(engine, entry: entry, spin: spin)
 		if reached.isSome() then return reached
-		engine.clearBreakpoint(spin, owner: BreakOwner.console)
 		let thread = engine.thread
 		// Queue delivery to the stopped thread so its first resumed instruction enters the handler with spin below it.
 		if not engine.armBreakpoint(handler, owner: BreakOwner.console, condition: Option.none, hides: 0) then return Option.some("cannot hold the preemption handler")
@@ -69,28 +80,86 @@
 		return result
 	end 'traceDelivery'
 
-	test 'a Linux pause at the first instruction of the preemption handler shows spin and its caller'
-		if ast.Target.host().system != ast.TargetSystem.linux then return
+	function checkSuspension(mutates engine DebugEngine with WindowsHost, entry Count, spin Count, finding Count) returns Option with String
+		let reached = reachSpin(engine, entry: entry, spin: spin)
+		if reached.isSome() then return reached
+		let worker = engine.thread
+		// At stopFinding the monitor has saved the suspended worker's flags and may write them back before it resumes it.
+		let suspended = stopOnceAt(engine, offset: finding, name: "stopFinding")
+		if suspended.isSome() then return suspended
+		let monitor = engine.thread
+		if worker == monitor then return Option.some("spin stopped itself")
+		// The event keeps both stopped while resume tells us which threads the debug port itself held.
+		let owner = engine.host.handleOf(monitor).unwrap()
+		let targetThread = engine.host.handleOf(worker).unwrap()
+		engine.host.holdThreads(Option.some(worker))
+		let blocked = engine.host.port.resume(owner) or engine.host.port.resume(targetThread)
+		engine.host.letHeldGo()
+		if blocked then return Option.some("stepping spin held it or the monitor that must resume it")
+		engine.host.holdThreads(Option.some(monitor))
+		let held = engine.host.port.resume(targetThread)
+		engine.host.letHeldGo()
+		if not held then return Option.some("stepping the monitor left spin free")
+		engine.host.holdThreads(Option.none)
+		let both = engine.host.port.resume(owner) and engine.host.port.resume(targetThread)
+		engine.host.letHeldGo()
+		if not both then return Option.some("detach did not hold both threads")
+		engine.beginStep(worker)
+		let event = engine.host.wait(deliveryBudgetMs)
+		let outcome = engine.classify(event)
+		engine.landStep()
+		if not outcomeStoppedFor(outcome, why: StopReason.step) then return Option.some("the step did not land after the monitor redirected spin")
+		if outcomeThread(outcome) != worker then return Option.some("another thread took the step")
+		return Option.none
+	end 'checkSuspension'
+
+	function traceSuspension(program ProgramLaunch, consumes reader mxdbg.MxdbgReader) returns Option with String
+		let text = FrameWalk.textRvaOf(reader)
+		let entry = codeEntryOf(program.executable, textRva: text).unwrap()
+		let spin = deliveryTarget(reader, name: "export::spin")
+		let finding = deliveryTarget(reader, name: "runtime::stopFinding")
+		var engine as DebugEngine with WindowsHost
+		match consumes WindowsHost.launch(program, output: ProgramOutput.events, ring: Option.none, reader: reader) 'launch'
+			refused(reason) then return Option.some(reason)
+			launched(host) then engine = DebugEngine.make(host, reader: reader, textRva: text, budgetMs: deliveryBudgetMs)
+		end 'launch'
+		let result = checkSuspension(engine, entry: entry, spin: spin, finding: finding)
+		engine.terminate()
+		return result
+	end 'traceSuspension'
+
+	function tracePreemption()
 		let scratch = try TestScratch.outsideCheckout() otherwise panic("no scratch for signal delivery")
 		let dir = scratch.join("signal-delivery")
 		try Directory.createAll(dir.clone()) otherwise panic("cannot create {dir.path}")
 		let source = dir.join("motion.maxon")
-		let exe = dir.join("motion")
+		let system = ast.Target.host().system
+		let name = "motion{ast.executableSuffix(system)}"
+		let exe = dir.join(name.clone())
 		try File.writeText(source.clone(), content: deliverySource.clone()) otherwise panic("cannot write {source.path}")
 		let compiler = try TestCompiler.path() otherwise panic("no compiler for signal delivery")
 		let built = try Subprocess.run(Executable.path(compiler), arguments: ["build", source.path.clone(), "--output={exe.path}"], deadline: buildDeadlineMs) otherwise panic("cannot run the compiler")
 		if built.exitCode() != 0 then panic("cannot build spin: {built.stderr}")
-		let sidecar = try File.readText(dir.join("motion.mxdbg")) otherwise panic("cannot read the sidecar")
+		let sidecar = try File.readText(dir.join("{name}.mxdbg")) otherwise panic("cannot read the sidecar")
 		let reader = match consumes mxdbg.MxdbgReader.parse(sidecar.toByteArray()) 'parsed'
 			read(parsed) gives parsed
 			refused(reason) gives panic("{reason}")
 		end 'parsed'
-		let program = ProgramLaunch.make(exe.path.clone(), arguments: StringArray.create(0))
-		if not Scheduler.pinToMachine() then panic("no machine for ptrace")
-		let result = traceDelivery(program, reader: reader)
+		var program = ProgramLaunch.make(exe.path.clone(), arguments: StringArray.create(0))
+		if system == ast.TargetSystem.windows and program.assign("MAXON_PREEMPT=on").isSome() then panic("cannot enable preemption")
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		let result = traceSuspension(program, reader: reader) if system == ast.TargetSystem.windows else traceDelivery(program, reader: reader)
 		Scheduler.unpinFromMachine()
 		let stuck = Directory.removeTree(dir)
 		if result.isSome() then panic("{result.unwrap()}")
 		if stuck.count() > 0 then panic("cannot clean the signal delivery directory")
+	end 'tracePreemption'
+
+	test 'a Windows step leaves the monitor free to resume the suspended thread'
+		if ast.Target.host().system == ast.TargetSystem.windows then tracePreemption()
+	end 'a Windows step leaves the monitor free to resume the suspended thread'
+
+	test 'a Linux pause at the first instruction of the preemption handler shows spin and its caller'
+		if ast.Target.host().system == ast.TargetSystem.linux then tracePreemption()
 	end 'a Linux pause at the first instruction of the preemption handler shows spin and its caller'
 #endif

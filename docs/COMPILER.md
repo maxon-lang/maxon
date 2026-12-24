@@ -4258,8 +4258,12 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     is skipped with no new prompt. When the input ends, or after `quit` (which prints nothing itself), it prints a newline, clears every breakpoint and lets the program run to its
     end (64 stops at most, maxon's), printing what it still answers (`the program exited with code 0`), and exits as a batch
     does.
-  - **Traps.** A breakpoint is int3 written over the code; resuming from one restores the byte, steps the thread with every
-    other thread suspended and writes it again, and a stop of another thread at a trap meanwhile is put back on it for later.
+  - **Traps.** A breakpoint is int3 written over the code. Resuming from one restores the byte, steps the thread and writes
+    the trap again. The debugger holds the other threads for the step, with one exception on Windows. From before
+    `SuspendThread` through `ResumeThread` the runtime records the suspending thread's context in the thread it preempts
+    (`contextSuspenderOffset`). A step of that thread lets its suspender run too, so it can resume the thread the debugger
+    is waiting for. The debugger changes the trap flag in the saved flags too (`contextSavedFlagsOffset`), since a
+    preemption can restore them before the step runs. A stop of another thread at a trap meanwhile is put back on it for later.
     A call that a step runs over goes to a trap at its return address that holds only for the frame that returns there: the
     stack pointer the return leaves, so a recursive call, or another green thread through the same code, runs on; the green
     thread may return on another thread, which the step then follows.

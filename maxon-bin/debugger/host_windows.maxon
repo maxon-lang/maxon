@@ -43,6 +43,9 @@ type WindowsHost implements DebugHost
 	var loadedAt as Count
 	// threads are in the order the host was told of them.
 	var threads as ThreadEntries
+	var route as Option with ContextRoute
+	var suspenderOffset as Option with Count
+	var savedFlagsOffset as Option with Count
 	var pendingUnhandled as bool
 	var pending as bool
 	var sawLoader as bool
@@ -58,7 +61,7 @@ type WindowsHost implements DebugHost
 
 	// launch starts the launch's executable as the debugger's traced child, in its environment and working directory, with the
 	// debug stream on where a ring is given, and takes the events up to its creation.
-	static function launch(program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing) returns WindowsLaunch
+	static function launch(program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, reader mxdbg.MxdbgReader) returns WindowsLaunch
 		var child as ProgramChild
 		match consumes ProgramChild.startProgram(program, output: output, ring: ring, traced: true) 'start'
 			started(c) then child = c
@@ -70,7 +73,7 @@ type WindowsHost implements DebugHost
 			return WindowsLaunch.refused("the debug port has no pages of its own")
 		end 'unready'
 		let id = child.processId()
-		var host = WindowsHost{processId: id, port: port, process: Option.none, loadedAt: 0, threads: ThreadEntries.create(0), pendingUnhandled: false, pending: false, sawLoader: false, child: child, imageBytes: 0, breakInFrom: Option.none, breaker: Option.none}
+		var host = WindowsHost{processId: id, port: port, process: Option.none, loadedAt: 0, threads: ThreadEntries.create(0), route: ContextRoute.of(reader), suspenderOffset: reader.figureCountNamed(mxdbg.ContextSuspenderOffsetFigureName), savedFlagsOffset: reader.figureCountNamed(mxdbg.ContextSavedFlagsOffsetFigureName), pendingUnhandled: false, pending: false, sawLoader: false, child: child, imageBytes: 0, breakInFrom: Option.none, breaker: Option.none}
 		let started = Clock.nowMs()
 		while not host.process.isSome() 'created'
 			let event = host.waitEvent(started, budgetMs: sessionEventWaitMs)
@@ -318,18 +321,45 @@ type WindowsHost implements DebugHost
 		let raised = (try context.flags() otherwise panic("{contextRefusal}")) or trapFlag
 		let flags = raised if armed else raised xor trapFlag
 		let changed = try context.withFlags(flags) otherwise panic("{contextRefusal}")
+		// A preemption that has already read the registers may write its copy of EFlags back over this change.
+		let address = self.contextWord(thread, offset: savedFlagsOffset)
+		if address != 0 'saved'
+			let readFlags = self.readMemory(address, count: dwordBytes)
+			if not readFlags.isSome() then return false
+			var bytes = readFlags.unwrap()
+			let raisedFlags = word(bytes, at: 0, width: dwordBytes) or (trapFlag as Count)
+			putDword(bytes, at: 0, value: raisedFlags if armed else raisedFlags xor (trapFlag as Count))
+			if not self.writeMemory(address, bytes: bytes) then return false
+		end 'saved'
 		return self.setContext(thread, context: changed)
 	end 'setTrapFlag'
 
-	// holdThreads suspends every thread but the one it spares, as a step of that one or a detach of the program needs;
-	// letHeldGo resumes every thread the port holds.
-	function holdThreads(mutates self, spared Option with Count)
+	function contextWord(thread Count, offset Option with Count) returns Count
+		if not offset.isSome() or not route.isSome() then return 0
+		let context = route.clone().unwrap().contextAt(self, base: self.threadBase(thread), imageBase: loadedAt)
+		if context == 0 then return 0
+		return self.knownWord(plus(context, by: offset.clone().unwrap()))
+	end 'contextWord'
+
+	// The debug event can catch the runtime between SuspendThread and ResumeThread. Holding the suspender then would
+	// keep the stepping thread from executing the instruction whose trap releases the holds.
+	function suspenderOf(spared Option with Count) returns Option with Count
+		if not spared.isSome() then return Option.none
+		let owner = self.contextWord(spared.clone().unwrap(), offset: suspenderOffset)
+		if owner == 0 then return Option.none
+		let r = route.clone().unwrap()
 		for entry in threads 'threads'
-			let kept = match spared 'spared'
-				some(s) gives entry.id == s
-				none gives false
-			end 'spared'
-			if not kept then _ = port.suspend(entry.handle)
+			if r.contextAt(self, base: Option.some(entry.block), imageBase: loadedAt) == owner 'found'
+				return Option.some(entry.id)
+			end 'found'
+		end 'threads'
+		return Option.none
+	end 'suspenderOf'
+
+	function holdThreads(mutates self, spared Option with Count)
+		let suspender = self.suspenderOf(spared)
+		for entry in threads 'threads'
+			if not spared.holds(entry.id) and not suspender.holds(entry.id) then _ = port.suspend(entry.handle)
 		end 'threads'
 	end 'holdThreads'
 

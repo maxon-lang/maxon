@@ -463,12 +463,16 @@ end 'exitClaimant'
 		// Go's preemptM takes suspendLock with a blocking lock. This tries the lock's door alone: an exit holds the claim for good
 		// and its hooks still need the monitor, which a blocking lock would put to sleep for good. The thread that holds the claim
 		// for good, the fatal door's as it freezes the world, suspends under it, since it alone ends the process.
-		let claimed = __Raw.loadAcquire(scheduler, offset: schedExitingOffset) == exitClaimant(__Raw.threadContext())
+		let suspender = __Raw.threadContext()
+		let claimed = __Raw.loadAcquire(scheduler, offset: schedExitingOffset) == exitClaimant(suspender)
 		if not claimed and not tryLock(scheduler, offset: schedExitClaimOffset) then return
 		let counted = preemptCounts(scheduler) != 0
 		var start = 0 as Count
 		if counted then start = nanotime(monitor)
 		var registersRefused = false
+		// A debug stop can catch SuspendThread itself. The debugger must let the suspender run through ResumeThread
+		// or the thread it wants to single-step cannot run.
+		__Raw.storeWord(context, offset: contextSuspenderOffset, value: suspender)
 		if dword(__Raw.callImport1("SuspendThread", arg1: handle)) != suspendFailed 'suspended'
 			stepCount(scheduler, offset: schedPreemptStopsOffset)
 			countPreempt(scheduler, offset: preemptCountSignalsOffset, value: 1)
@@ -476,6 +480,8 @@ end 'exitClaimant'
 			let buffer = __Raw.loadWord(scheduler, offset: schedRegistersOffset)
 			let registers = __Raw.wrappingAdd(buffer, right: __Raw.wrappingSub(windowsContextAlignment, right: buffer mod windowsContextAlignment))
 			__Raw.storeWord32(registers, offset: windowsContextFlagsOffset, value: windowsContextControl or windowsContextExceptionRequest)
+			// SetThreadContext restores EFlags too. A debugger arming a step after the read must set TF in this copy as well.
+			__Raw.storeWord(context, offset: contextSavedFlagsOffset, value: __Raw.wrappingAdd(registers, right: windowsContextEFlagsOffset))
 			if dword(__Raw.callImport2("GetThreadContext", arg1: handle, arg2: registers)) != 0 'read'
 				let reported = dword(__Raw.loadWord32(registers, offset: windowsContextFlagsOffset))
 				__Raw.storeWord32(registers, offset: windowsContextFlagsOffset, value: windowsContextControl)
@@ -489,10 +495,12 @@ end 'exitClaimant'
 					registersRefused = dword(__Raw.callImport2("SetThreadContext", arg1: handle, arg2: registers)) == 0
 				end 'stop'
 			end 'read'
+			__Raw.storeWord(context, offset: contextSavedFlagsOffset, value: 0)
 			__Raw.storeWord(context, offset: contextSignalPendingOffset, value: threadCycles(handle))
 			_ = __Raw.callImport1("ResumeThread", arg1: handle)
 			if counted then countStop(scheduler, finding: finding, start: start, now: nanotime(monitor))
 		end 'suspended'
+		__Raw.storeWord(context, offset: contextSuspenderOffset, value: noThread)
 		if not claimed then unlock(scheduler, offset: schedExitClaimOffset)
 		// After the resume and the claim's release: the panic's exit takes the claim, and ExitProcess may need a lock that the suspended
 		// thread holds.
