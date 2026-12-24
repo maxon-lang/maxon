@@ -1411,6 +1411,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 00:26:51 | f5c59e06 | Judge discarded calls beside a refused body without lowering its broken dependencies | 410097 | 7192 | 8499 | 8355 | 19110116 | 1625.4 | 1704.2 | eric-pc x64-windows | C2 +17.1% since 6bdddc27, Cached +41.2% since cf5def37, Lint +13.7% since f6d02133 | 5847 | 93413 | 4.6 | 0.5 | 0.2 | 19953 | — | 206383460130 (index 100.102742, db9fe06d) |
 | 2026-12-24 00:45:05 | d91d76c8 | A state made on another basis is a misprediction in a compile that speculates | 410101 | 7296 | 8675 | 8270 | 19110308 | 1625.0 | 1704.9 | eric-pc x64-windows | C2 +16.0% since 6bdddc27, Cached +37.2% since cf5def37, Lint +15.0% since f6d02133 | 5681 | 93413 | 1.5 | 1.7 | 0.2 | 20184 | — | 206251861451 (index 100.083082, f5c59e06) |
 | 2026-12-24 00:57:36 | 93c825b0 | A borrowed view that a function takes over may be returned as borrowed | 410372 | 7133 | 8314 | 8183 | 19125028 | 1624.1 | 1703.3 | eric-pc x64-windows | C2 +14.7% since 6bdddc27, Cached +37.8% since cf5def37, Lint +15.2% since f6d02133 | 5710 | 93413 | 1.7 | 0.7 | 0.3 | 20224 | — | 206389529914 (index 100.102563, d91d76c8) |
+| 2026-12-24 01:07:30 | bf4b8151 | lint --fix deletes a statement only where it does nothing, at every type argument | 410861 | 7198 | 8477 | 8335 | 19142372 | 1624.7 | 1706.4 | eric-pc x64-windows | C2 +16.7% since 6bdddc27, Cached +38.0% since cf5def37, Lint +16.0% since f6d02133 | 5724 | 93413 | 1.2 | 0.3 | 0.4 | 20385 | — | 206678814587 (index 100.130066, 93c825b0) |
 
 ## Accepted rises
 
@@ -1981,6 +1982,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 00:26:51 | f5c59e06 | eric-pc x64-windows | 6 | 88537641 | 11477.3 | 14218 | 1209.9 | 2.020 | 2.06 | 1.80 | — | 64455314 | 2.025 |
 | 2026-12-24 00:45:05 | d91d76c8 | eric-pc x64-windows | 6 | 88537641 | 11477.3 | 14234 | 1209.9 | 2.020 | 1.99 | 1.79 | — | 64455314 | 2.025 |
 | 2026-12-24 00:57:36 | 93c825b0 | eric-pc x64-windows | 6 | 88539104 | 11477.5 | 13687 | 1210.6 | 2.020 | 2.06 | 1.81 | — | 64456777 | 2.025 |
+| 2026-12-24 01:07:30 | bf4b8151 | eric-pc x64-windows | 6 | 88590491 | 11478.6 | 14140 | 1217.4 | 2.020 | 2.20 | 1.83 | — | 64478511 | 2.025 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
