@@ -110,26 +110,59 @@
 		return 0
 	end 'streamOf'
 
-	// readStream gives a new byte array of at most most of the bytes of a stream that were read and not given yet, reading the pipe
-	// where there are none (streamPulled), parked until some arrive, the pipe ends, or the run ends (settleOutputs: a deadline, a RunEnd,
-	// the caller's end of the tree, the release), at which the bytes the pipe held come first (drainChunk) and then what ended the
-	// stream, which its state says. The child's exit ends no read: a process it started may hold the pipe, and let it go later.
-	// The array is empty once the stream has ended. Reads of one stream follow each other, and the settle's (streamClaimOffset).
+	// claimFilled claims a stream (streamClaimOffset), which the caller gives back, once it holds bytes that were read and not given
+	// yet, reading the pipe where there are none (streamPulled), parked until some arrive, the pipe ends, the run ends (settleOutputs:
+	// a deadline, a RunEnd, the caller's end of the tree, the release), at which the bytes the pipe held come first (drainChunk) and
+	// then what ended the stream, which its state says, or the running green thread is cancelled. The child's exit ends no read: a
+	// process it started may hold the pipe, and let it go later. Reads of one stream follow each other, and the settle's and a look's.
+	// A look (readHeld) ends the park: the read lets the claim go, waits for the look to be over and parks again, so no look waits
+	// for the child. Go's os.File.Read parks on the netpoller and is ended by a deadline that has passed, as net/http's
+	// connReader.backgroundRead is by abortPendingRead.
+	function claimFilled(stream Count)
+		readerClaim(stream)
+		while streamUnread(stream) == 0 'fill'
+			if streamPulled(stream) != 0 then continue 'fill'
+			if not lookCut(stream) then return
+			mutexUnlock(stream, offset: streamClaimOffset)
+			lookAwaited(stream)
+			mutexLock(stream, offset: streamClaimOffset)
+		end 'fill'
+	end 'claimFilled'
+
+	// lookCut is whether a look ended the park of a read of a stream that is still open and not cancelled, which the claim's holder
+	// sees before the look clears the deadline, since the look clears it once it has the claim (readHeld).
+	function lookCut(stream Count) returns bool
+		if wordAt(stream, offset: streamStateOffset) != streamOpen or isCancelled(greenCurrent()) then return false
+		let entry = entryOfWord(stream, offset: endKeyOffset)
+		return entry != noEntry and eventReadExpired(entry)
+	end 'lookCut'
+
+	// lookAwaited waits until the look of a stream that is under way is over.
+	function lookAwaited(stream Count)
+		mutexLock(stream, offset: streamLookOffset)
+		mutexUnlock(stream, offset: streamLookOffset)
+	end 'lookAwaited'
+
+	// readStream gives a new byte array of at most most of the bytes of a stream that were read and not given yet, parked where there
+	// are none until there are (claimFilled). The array is empty once the stream has ended.
 	function readStream(stream Count, most Count) returns Count
 		let bytes = bytesWithOwnBox()
-		readerClaim(stream)
-		while not streamGiven(stream, bytes: bytes, most: most) 'fill'
-			if streamPulled(stream) == 0 then break 'fill'
-		end 'fill'
+		claimFilled(stream)
+		_ = streamGiven(stream, bytes: bytes, most: most)
 		mutexUnlock(stream, offset: streamClaimOffset)
 		return bytes
 	end 'readStream'
+
+	// streamUnread is how many of the bytes of a stream that were read are not given yet, which the claim's holder reads.
+	function streamUnread(stream Count) returns Count
+		return __Raw.wrappingSub(wordAt(stream, offset: streamLengthOffset), right: wordAt(stream, offset: streamReadOffset))
+	end 'streamUnread'
 
 	// streamGiven gives bytes at most most of the bytes of a stream, which the caller holds (streamClaimOffset), that were read and not
 	// given yet, and says whether there were any.
 	function streamGiven(stream Count, bytes Count, most Count) returns bool
 		let cursor = wordAt(stream, offset: streamReadOffset)
-		let available = __Raw.wrappingSub(wordAt(stream, offset: streamLengthOffset), right: cursor)
+		let available = streamUnread(stream)
 		if available == 0 then return false
 		let taken = available if available < most else most
 		appendBytesOf(bytes, address: __Raw.wrappingAdd(wordAt(stream, offset: streamTextOffset), right: cursor), length: taken)
@@ -146,11 +179,17 @@
 	// looks at it (pipeProbe), and waits for none: only a stream's reader takes bytes from its pipe, so a pull of one that held some
 	// finds them, and what is written after the look is the next call's, so a child that writes without pause does not hold the call. It
 	// asks the pipe and not the event queue, whose word that the pipe can be read may still be on its way. A read that is parked on the
-	// pipe holds the claim, so a stream that is read here is read by no other green thread. Go's os.File has no such
-	// read: its Read parks on the netpoller or, at a deadline that has passed, reads nothing.
+	// pipe holds the claim, so the look first ends its park (eventReadDeadlinePassed), which gives it up (claimFilled), and the
+	// deadline is cleared once the look has the claim, so that its own pulls are not ended. Go's net/http does the same to the read
+	// that it parks in the background (server.go connReader.abortPendingRead: a read deadline in the past, the wait for the read,
+	// the deadline cleared).
 	function readHeld(stream Count) returns Count
 		let bytes = bytesWithOwnBox()
+		mutexLock(stream, offset: streamLookOffset)
+		let key = __Raw.loadAcquire(stream, offset: endKeyOffset)
+		eventReadDeadlinePassed(key, passed: true)
 		mutexLock(stream, offset: streamClaimOffset)
+		eventReadDeadlinePassed(key, passed: false)
 		let entry = entryOfWord(stream, offset: endKeyOffset)
 		if wordAt(stream, offset: streamStateOffset) == streamOpen and entry != noEntry 'open'
 			let found = pipeProbe(__Raw.loadWord(entry, offset: entryHandleOffset))
@@ -164,8 +203,24 @@
 		end 'open'
 		_ = streamGiven(stream, bytes: bytes, most: readMostLimit)
 		mutexUnlock(stream, offset: streamClaimOffset)
+		mutexUnlock(stream, offset: streamLookOffset)
 		return bytes
 	end 'readHeld'
+
+	// subprocessAwaitReadable parks the calling green thread until the child's output (stream 0) or its error (1) holds bytes that
+	// were not given yet, or has ended, or the coroutine is cancelled (claimFilled), and gives none of them: they stay in the stream's
+	// own record for a later read or look, so no byte is lost or out of order. It returns at once for a stream that is neither and for
+	// a word that names no live streaming child, since there is nothing left to wait for.
+	function subprocessAwaitReadable(handle Count, stream Count)
+		let child = streamingHold(handle)
+		if child == 0 then return
+		let record = streamOf(child, which: stream)
+		if record != 0 'piped'
+			claimFilled(record)
+			mutexUnlock(record, offset: streamClaimOffset)
+		end 'piped'
+		childDrop(child)
+	end 'subprocessAwaitReadable'
 
 	// subprocessReadAvailable is a new byte array of at most most bytes of what the child wrote to its output (stream 0) or its error
 	// (1) that were not given yet, parking where there are none until some arrive or the stream ends. It is empty at the end of the
@@ -186,8 +241,9 @@
 	end 'subprocessReadAvailable'
 
 	// subprocessReadHeld is a new byte array of every byte the child had written to its output (stream 0) or its error (1) by the call
-	// and that was not given yet (readHeld), which never waits for the child where no other read of the stream is under way. It is empty where there was none, and wherever
-	// subprocessReadAvailable's is; the stream's state (subprocessStdoutState) says which, open for the first.
+	// and that was not given yet (readHeld), which never waits for the child, though a read or a wait of the stream is parked on its
+	// pipe. It is empty where there was none, and wherever subprocessReadAvailable's is; the stream's state (subprocessStdoutState)
+	// says which, open for the first.
 	function subprocessReadHeld(handle Count, stream Count) returns Count
 		let child = streamingHold(handle)
 		if child == 0 then return bytesNew()

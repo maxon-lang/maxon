@@ -1,0 +1,72 @@
+// A look at a stream (readHeld) whose read is parked on the empty pipe holding the stream's claim ends that park, takes the claim
+// and gives what the pipe holds, at once; the read then parks again. A second read that waited for the claim is ended the same way
+// and parks no sooner than the look is over. What is written later goes to a read or to a look, each byte once.
+// model-gap: files
+// with: runtime/watches
+// with: runtime/pipes
+//> looked 100 times beside a parked read and a waiting one: 0 bytes, the stream open: true
+//> written, looked, closed: the look and the reads took 5 bytes between them, the stream ended: true
+
+let looks = 100 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let wait = pipelessWait()
+	let output = fieldAt(wait, offset: waitOutputOffset)
+	let ends = heldPipe(output, wait: wait)
+	let first = startedRead(output)
+	awaitStreamRead(output)
+	let second = startedRead(output)
+	watchUntil(__Raw.codeAddress("claimAwaited"), argument: output)
+	var looked = 0 as Count
+	for _ in 0 upto looks 'looking'
+		looked = added(looked, amount: lookedBytes(output))
+		awaitStreamRead(output)
+	end 'looking'
+	let open = wordAt(output, offset: streamStateOffset) == streamOpen
+	write(standardOutputStream, text: "looked {looks} times beside a parked read and a waiting one: {looked} bytes, the stream open: {open}\n")
+	let writer = endOf(ends, writeEnd: true)
+	let payload = allocUncounted(5)
+	let slot = __Raw.frameBuffer(slotBytes)
+	initSlot(slot, handle: writer)
+	_ = writeSlotBlocking(slot, data: payload, length: 5)
+	var taken = lookedBytes(output)
+	closeSystemHandle(writer)
+	taken = added(taken, amount: greenAwait(first))
+	taken = added(taken, amount: greenAwait(second))
+	let ended = wordAt(output, offset: streamStateOffset) == streamAtEof
+	write(standardOutputStream, text: "written, looked, closed: the look and the reads took {taken} bytes between them, the stream ended: {ended}\n")
+	freeStream(output)
+	freeUncounted(payload)
+	freeUncounted(ends)
+	freeUncounted(wait)
+	return 0
+end 'main'
+
+function startedRead(stream Count) returns Count
+	let read = greenSpawn(__Raw.codeAddress("streamingReadMain"))
+	greenSetArgument(read, index: 0, value: stream)
+	greenReady(read)
+	return read
+end 'startedRead'
+
+// claimAwaited is whether a read waits for the stream's claim, a watch's condition.
+function claimAwaited(stream Count) returns Count
+	return set if (__Raw.loadAcquire(stream, offset: streamClaimOffset) shr mutexWaiterShift) != 0 else unset
+end 'claimAwaited'
+
+// lookedBytes looks at the stream once and gives how many bytes it took.
+function lookedBytes(stream Count) returns Count
+	let got = readHeld(stream)
+	let count = bytesLength(got)
+	let data = collectionData(got)
+	if data != noBox and not heldInBox(got, buffer: data) then free(data)
+	free(got)
+	return count
+end 'lookedBytes'
+
+function added(total Count, amount Count) returns Count
+	return try total + amount otherwise panic("more bytes than the test writes")
+end 'added'
+
+// unsupported-targets: wasm32-wasi

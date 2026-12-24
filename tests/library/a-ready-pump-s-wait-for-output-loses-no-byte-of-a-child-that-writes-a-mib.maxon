@@ -1,0 +1,240 @@
+// A `__ReadyPump`'s wait for its child's output (`readable`) completes once a stream holds bytes or has ended, takes none of
+// them, and the looks then give every byte in order. A wait that another member of an `awaitAny` beats stays armed through a
+// look and completes once the child writes; one that is cancelled while bytes are coming loses none. The child writes about
+// a MiB in halves, each once the test says, then a line on its error, and ends once the test says. A wait takes only what a
+// read of the pipe brought, so a child that writes more than a pipe holds stays blocked while nothing looks.
+// native-only: streams
+// unsupported-targets: wasm32-wasi
+//> lost: both streams waited 2 times: true; still armed after a look that found nothing: true
+//> first half: in order to line 8192: true; the error said nothing: true
+//> lost again: still armed after a look mid-stream: true
+//> second half: in order to line 16384: true; the error said: [done]
+//> ended: nothing left to wait for
+//> flood: one wait left the child blocked: true; in order to line 16384: true
+//> no child: the wait returned
+
+let Lines = 16384
+
+let HalfLines = 8192
+
+let HalvesMode = "halves"
+
+let FloodMode = "flood"
+
+let Filler = "0123456789012345678901234567890123456789012345678901234567"
+
+enum Woke
+	output
+	other
+end 'Woke'
+
+typealias Wakes = Array with Promise with Woke
+
+typealias LineNumber = int(0 to 100000)
+
+type InOrder implements ChildLineSink
+	var next as LineNumber
+	var inOrder as bool
+	var errors as String
+
+	static function none() returns Self
+		return Self{next: 0, inOrder: true, errors: ""}
+	end 'none'
+
+	function heard(mutates self, stream StdioStream, text String)
+		if stream == StdioStream.stderr 'errored'
+			self.errors = "{self.errors}[{text}]"
+			return
+		end 'errored'
+		if text != lineText(self.next) then self.inOrder = false
+		self.next = try self.next + 1 otherwise panic("more lines than any child writes")
+	end 'heard'
+
+	function broken(mutates self, stream StdioStream, reason String)
+		panic("a read of the child's {stream.name} broke: {reason}")
+	end 'broken'
+
+	function held(mutates self, stream StdioStream)
+		panic("a process other than the child held its {stream.name}")
+	end 'held'
+end 'InOrder'
+
+function lineText(number LineNumber) returns String
+	return "{number} {Filler}"
+end 'lineText'
+
+function writeLines(from LineNumber, upTo LineNumber)
+	for number in from upto upTo 'lines'
+		print("{lineText(number)}\n")
+	end 'lines'
+end 'writeLines'
+
+function awaitGo()
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise panic("the test's word did not come")
+end 'awaitGo'
+
+function writeAsChild(mode String) returns ExitCode
+	if mode == FloodMode 'flood'
+		writeLines(0, upTo: Lines)
+		return 0
+	end 'flood'
+	awaitGo()
+	writeLines(0, upTo: HalfLines)
+	awaitGo()
+	writeLines(HalfLines, upTo: Lines)
+	printError("done\n")
+	awaitGo()
+	return 0
+end 'writeAsChild'
+
+function outputWoke(consumes watch __ReadyWatch) returns Woke
+	watch.untilReadable()
+	return Woke.output
+end 'outputWoke'
+
+function otherWoke() returns Woke
+	return Woke.other
+end 'otherWoke'
+
+function armed(pump __ReadyPump) returns Promise with Woke
+	match consumes pump.readable() 'waited'
+		some(watch) then return async outputWoke(watch)
+		none then panic("the pump has nothing left to wait for while the child writes")
+	end 'waited'
+end 'armed'
+
+// lookedAt takes what has come into the sink.
+function lookedAt(mutates pump __ReadyPump, mutates lines InOrder)
+	pump.look()
+	while pump.handOut(lines) 'lines'
+		continue 'lines'
+	end 'lines'
+end 'lookedAt'
+
+// lostWake has the wait lose an `awaitAny` to a coroutine that waits for nothing, and leaves it in the array.
+function lostWake(mutates waits Wakes)
+	waits.push(async otherWoke())
+	let ready = waits.awaitAny()
+	if ready != 1 then panic("the wait for output completed while the child had written nothing")
+	let other = try waits.remove(ready) otherwise panic("the other wake is gone")
+	_ = await other
+end 'lostWake'
+
+function stillArmed(waits Wakes) returns bool
+	return not (try waits.get(0) otherwise panic("the wait for output is gone")).isComplete()
+end 'stillArmed'
+
+function takeWake(mutates waits Wakes)
+	_ = waits.awaitAny()
+	let woke = try waits.remove(0) otherwise panic("the wait for output is gone")
+	_ = await woke
+end 'takeWake'
+
+function spawned(mode String) returns StreamingSubprocess
+	let own = try Process.executablePath() otherwise panic("this program's path is unknown")
+	return try StreamingSubprocess.spawn(Executable.path(own), arguments: [mode.clone()]) otherwise (e) 'unstarted'
+		panic("the child did not start: {e.displayReason()}")
+	end 'unstarted'
+end 'spawned'
+
+function tell(mutates child StreamingSubprocess)
+	try child.writeStdinLine("go") otherwise panic("the child cannot be told to go on")
+end 'tell'
+
+function pumpOf(mutates child StreamingSubprocess) returns __ReadyPump
+	return try __ReadyPump.of(child) otherwise panic("the child's output cannot be taken")
+end 'pumpOf'
+
+function endChild(consumes child StreamingSubprocess)
+	var ended = child
+	_ = try ended.wait() otherwise panic("the child cannot be waited for")
+	ended.release()
+end 'endChild'
+
+// rearmed gives up the wait that is armed, whatever has become of it, and arms a new one.
+function rearmed(mutates pump __ReadyPump, mutates waits Wakes)
+	let given = try waits.remove(0) otherwise panic("the wait for output is gone")
+	given.cancel()
+	waits.push(armed(pump))
+end 'rearmed'
+
+// drain takes the child's output, each time the wait says more came, up to a line and, where one is due, the error's words. Each
+// round looks again once the wait it armed has had its turn, so the look meets a wait that is parked while the child writes.
+// Where the wait is given up, it is cancelled then, while bytes may be coming. A wait that is armed is left, new.
+function drain(mutates pump __ReadyPump, mutates lines InOrder, mutates waits Wakes, upTo LineNumber, errorDue bool, givingUp bool)
+	while lines.next < upTo or (errorDue and lines.errors.isEmpty()) 'round'
+		takeWake(waits)
+		lookedAt(pump, lines: lines)
+		waits.push(armed(pump))
+		Scheduler.yield()
+		if givingUp then rearmed(pump, waits: waits)
+		lookedAt(pump, lines: lines)
+	end 'round'
+	rearmed(pump, waits: waits)
+end 'drain'
+
+function halves()
+	var child = spawned(HalvesMode)
+	var pump = pumpOf(child)
+	var lines = InOrder.none()
+	var waits = Wakes.create(0)
+	let parkedBefore = Scheduler.counters().netpollBlocks
+	waits.push(armed(pump))
+	lostWake(waits)
+	let parked = try Scheduler.counters().netpollBlocks - parkedBefore otherwise 0
+	let bothParked = parked >= 2
+	lookedAt(pump, lines: lines)
+	print("lost: both streams waited 2 times: {bothParked}; still armed after a look that found nothing: {stillArmed(waits)}\n")
+	tell(child)
+	drain(pump, lines: lines, waits: waits, upTo: HalfLines, errorDue: false, givingUp: false)
+	print("first half: in order to line {lines.next}: {lines.inOrder}; the error said nothing: {lines.errors.isEmpty()}\n")
+	lostWake(waits)
+	lookedAt(pump, lines: lines)
+	print("lost again: still armed after a look mid-stream: {stillArmed(waits)}\n")
+	tell(child)
+	drain(pump, lines: lines, waits: waits, upTo: Lines, errorDue: true, givingUp: true)
+	print("second half: in order to line {lines.next}: {lines.inOrder}; the error said: {lines.errors}\n")
+	tell(child)
+	while true 'ending'
+		takeWake(waits)
+		lookedAt(pump, lines: lines)
+		match consumes pump.readable() 'left'
+			some(watch) then waits.push(async outputWoke(watch))
+			none then break 'ending'
+		end 'left'
+	end 'ending'
+	print("ended: nothing left to wait for\n")
+	endChild(child)
+end 'halves'
+
+function flood()
+	var child = spawned(FloodMode)
+	var pump = pumpOf(child)
+	var lines = InOrder.none()
+	var waits = Wakes.create(0)
+	waits.push(armed(pump))
+	takeWake(waits)
+	let blocked = not (try child.hasEnded() otherwise panic("the child cannot be asked for its end"))
+	lookedAt(pump, lines: lines)
+	while true 'draining'
+		match consumes pump.readable() 'left'
+			some(watch) then waits.push(async outputWoke(watch))
+			none then break 'draining'
+		end 'left'
+		takeWake(waits)
+		lookedAt(pump, lines: lines)
+	end 'draining'
+	print("flood: one wait left the child blocked: {blocked}; in order to line {lines.next}: {lines.inOrder}\n")
+	endChild(child)
+end 'flood'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return writeAsChild(args.get(1))
+	halves()
+	flood()
+	__Builtins.subprocessAwaitReadable(0, 0)
+	print("no child: the wait returned\n")
+	return 0
+end 'main'

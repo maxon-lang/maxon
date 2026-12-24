@@ -1,0 +1,32 @@
+// What a coroutine waits on for a `__ReadyPump`'s output: a value of its own, which names the child's streams, so that the
+// pump may be looked at while the wait is parked. The type is the library tiers' (E3185), as the pump is.
+
+typealias PullPromises = Array with Promise with StdioStream
+
+/// The wait for a `__ReadyPump`'s output, which shares nothing with the pump, so the pump may be looked at while a coroutine is
+/// parked in it.
+public type __ReadyWatch
+	var outputs as WatchedOutputs
+
+	static function over(consumes outputs WatchedOutputs) returns __ReadyWatch
+		return Self{outputs: outputs}
+	end 'over'
+
+	/// Parks until a stream holds bytes that no look has taken, or has ended, or the coroutine is cancelled. The bytes it waits for
+	/// stay the next look's. A wait that another member of an `awaitAny` beat stays armed for the next: keep its promise and await
+	/// it again, and cancel it only to give it up, which loses nothing.
+	public function untilReadable()
+		var pulls = PullPromises.create(0)
+		for output in self.outputs 'streams'
+			let watched = ChildOutput.over(output.handle, which: output.which)
+			pulls.push(async pulledFrom(watched))
+		end 'streams'
+		_ = pulls.awaitAny()
+	end 'untilReadable'
+end '__ReadyWatch'
+
+// One stream's share of `untilReadable`; the coroutines of the other streams are cancelled as the promises are dropped.
+function pulledFrom(consumes output ChildOutput) returns StdioStream
+	output.awaitReadable()
+	return output.which
+end 'pulledFrom'

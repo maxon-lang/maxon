@@ -16,7 +16,8 @@ public type __ReadyPump
 	end 'of'
 
 	/// Takes everything the child has written by now, however long before, and waits for nothing. What it writes after the call began
-	/// may be the next look's, so a child that writes without pause does not hold it.
+	/// may be the next look's, so a child that writes without pause does not hold it. A wait of `readable` that is parked beside
+	/// the pump goes on after the look.
 	public function look(mutates self)
 		for mutates each in self.streams 'streams'
 			each.look()
@@ -35,4 +36,18 @@ public type __ReadyPump
 		end 'streams'
 		return false
 	end 'handOut'
+
+	/// What a coroutine waits on for more of the child's output beside the pump (`async`), of the streams whose end has not been
+	/// handed out; `none` once every one has, when there is nothing to wait for. An owner whose queue of the output is full takes
+	/// none: the child then fills its pipe and waits, as it does while nothing reads it.
+	public function readable() returns core.Option with __ReadyWatch
+		var outputs = WatchedOutputs.create(0)
+		for each in self.streams 'streams'
+			if not each.over then outputs.push(ChildOutput.over(each.handle, which: each.which))
+		end 'streams'
+		if outputs.isEmpty() then return core.Option.none
+		return core.Option.some(__ReadyWatch.over(outputs))
+	end 'readable'
 end '__ReadyPump'
+
+typealias WatchedOutputs = Array with ChildOutput

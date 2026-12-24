@@ -349,7 +349,7 @@
 	// (streamOpen, or what ended it: streamAtEof, streamReadFailed or streamHeld) and the mutex of its reads (streamClaimOffset, the
 	// runtime's mutex of green threads), which one green thread at a time holds: the reader, or the end of the run (settleOutput). A
 	// reader holds it while it is parked on the pipe, so another waits for it parked, never spinning, as a goroutine waits on a
-	// sync.Mutex.
+	// sync.Mutex. A look (readHeld) ends a read's park to take the claim from it (streamLookOffset).
 	let streamReadOffset = 48
 
 	let streamStateOffset = 56
@@ -367,7 +367,11 @@
 	// A stream that a refused read ended (streamReadFailed) holds the system's error of it.
 	let streamErrorOffset = (streamEndOffset + wordBytes) as Count
 
-	let streamBytes = (streamErrorOffset + wordBytes) as Count
+	// The mutex that a look of a stream holds from before it ends the read's park to after it gives the claim back, so that a read
+	// that it ended waits for it parked, and takes the claim again only after the look.
+	let streamLookOffset = (streamErrorOffset + wordBytes) as Count
+
+	let streamBytes = (streamLookOffset + mutexWords * wordBytes) as Count
 
 	// Which end ended a stream (streamEndOffset), the first one that came: none yet; an end that answers no held stream (the stream's
 	// own read at the end of its pipe or with a failure, a deadline before the child's exit, a RunEnd, the caller's end of the tree, the
@@ -734,6 +738,7 @@
 		__Raw.storeWord(stream, offset: streamDrainLeftOffset, value: 0)
 		__Raw.storeWord(stream, offset: streamEndOffset, value: streamNotEnded)
 		__Raw.storeWord(stream, offset: streamErrorOffset, value: 0)
+		mutexInit(stream, offset: streamLookOffset)
 	end 'startStream'
 
 	// streamRoom makes room for a read past a stream's text, which grows by doubling, and gives how much there is.

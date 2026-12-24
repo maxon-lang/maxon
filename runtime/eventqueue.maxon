@@ -38,7 +38,8 @@
 //
 // An event that comes while no green thread waits is kept in the state word (eventQueued), and the next wait takes it
 // at once. A wait (eventWait) ends with a status: eventReady, or, its wake claimed in the state word before an event's,
-// eventExpired at its deadline (a timer of the scheduler's heap, so a wait allocates nothing), eventClosed once the
+// eventExpired at its deadline (a timer of the scheduler's heap, so a wait allocates nothing), or a wait to read while another
+// party has the entry's read deadline passed (eventReadDeadlinePassed), eventClosed once the
 // entry is evicted (eventEvict, which eventForget does first), or eventCancelled once its coroutine is cancelled (as
 // its sleeps end). A wait that took an event ends eventReady however it was claimed or cancelled, and on Windows, where the
 // event is the completion of an operation, so that the operation's result is the caller's; on Linux and macOS, where the event
@@ -186,6 +187,26 @@ function eventEvict(entry Count)
 	claimWaiter(context, slot: __Raw.wrappingAdd(entry, right: eventRead), claim: eventClaimedByClose)
 	claimWaiter(context, slot: __Raw.wrappingAdd(entry, right: eventWrite), claim: eventClaimedByClose)
 end 'eventEvict'
+
+// eventReadExpired is whether another party has the deadline of an entry's waits to read passed (eventReadDeadlinePassed).
+function eventReadExpired(entry Count) returns bool
+	return __Raw.loadAcquire(entry, offset: entryReadExpiredOffset) == set
+end 'eventReadExpired'
+
+// eventReadDeadlinePassed has the deadline of the waits to read of the entry a key names passed, or not, and does nothing to an
+// entry that has moved past the key (eventKeyed): Go's SetReadDeadline of a time in the past and of the zero time (poll's
+// fd_poll_runtime.go SetReadDeadline, netpoll.go poll_runtime_pollSetDeadline). While it has passed, a wait to read ends with
+// eventExpired instead of parking (netpollcheckerr), and the one that is parked ends so (netpollunblock); a wait whose event came
+// is eventReady all the same (eventTaken), and on Windows one whose operation completed before its cancel (cancelPending). The wait
+// for a cancelled operation's completion is not ended.
+function eventReadDeadlinePassed(key Count, passed bool)
+	if key == noEntry then return
+	let entry = deliveryEntered(key)
+	if entry == noEntry then return
+	_ = __Raw.atomicExchange(entry, offset: entryReadExpiredOffset, value: set if passed else unset)
+	if passed then claimWaiter(__Raw.threadContext(), slot: __Raw.wrappingAdd(entry, right: eventRead), claim: eventClaimedByDeadline)
+	deliveryDone(schedulerOf(__Raw.threadContext()), entry: entry, giving: false)
+end 'eventReadDeadlinePassed'
 
 // eventDeadline is the deadline of a wait a number of nanoseconds from now.
 function eventDeadline(nanoseconds Count) returns Count
@@ -497,6 +518,7 @@ function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadli
 	var context = __Raw.threadContext()
 	if closes and __Raw.loadAcquire(entry, offset: entryClosingOffset) == set then return eventClosed
 	if cancels and isCancelled(g) then return eventCancelled
+	if closes and mode == eventRead and eventReadExpired(entry) then return eventExpired
 	// Go's netpollcheckerr: after a closing and a deadline that has passed, before any event is taken; only a read fails, a write's
 	// call gives the more specific error.
 	if mode == eventRead and __Raw.loadAcquire(entry, offset: entryEventErrOffset) == set 'errored'
@@ -531,7 +553,7 @@ function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadli
 			claim = eventClaimedByClose
 		end 'closed' else if cancels and isCancelled(g) 'cancelled'
 			claim = eventClaimedByCancel
-		end 'cancelled' else if deadline != eventNoDeadline and deadline <= nanotime(context) 'expired'
+		end 'cancelled' else if (deadline != eventNoDeadline and deadline <= nanotime(context)) or (closes and mode == eventRead and eventReadExpired(entry)) 'expired'
 			claim = eventClaimedByDeadline
 		end 'expired'
 		if claim != eventNobody 'late'
@@ -846,6 +868,7 @@ function entryTake(scheduler Count, kind Count, handle Count) returns Count
 	__Raw.storeWord(entry, offset: entryLinkOffset, value: noEntry)
 	__Raw.storeWord(entry, offset: entryOrphanOffset, value: 0)
 	__Raw.storeWord(entry, offset: entryEventErrOffset, value: 0)
+	__Raw.storeWord(entry, offset: entryReadExpiredOffset, value: unset)
 	__Raw.storeRelease(entry, offset: entryKindOffset, value: kind)
 	return entry
 end 'entryTake'

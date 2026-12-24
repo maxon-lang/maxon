@@ -19,7 +19,7 @@ that drive the public surface compile as an ordinary program.
 | Family | Intrinsics |
 |---|---|
 | the ATTACHED run | `subprocessSpawn` / `subprocessDetach` (sixteen arguments), `subprocessGetPid`, `subprocessQueueStdin`, `subprocessWaitCollect`, `subprocessResultStatusKind` / `StatusCode` / `Stdout` / `Stderr` / `DurationMs` / `Release`, `subprocessReleaseHandle` |
-| the STREAMING child | `subprocessSpawnStreaming`, `subprocessWriteStdinAll` / `subprocessWriteStdinBytes`, `subprocessReadAvailable`, `subprocessReadHeld` (what the pipe holds, with no wait), `subprocessStdoutState` / `subprocessStderrState`, `subprocessCloseStdin`, `subprocessWaitExit`, and `subprocessPollExit`, which asks rather than commits |
+| the STREAMING child | `subprocessSpawnStreaming`, `subprocessWriteStdinAll` / `subprocessWriteStdinBytes`, `subprocessReadAvailable`, `subprocessReadHeld` (what the pipe holds, with no wait), `subprocessAwaitReadable` (the wait until there is something to read, which reads nothing), `subprocessStdoutState` / `subprocessStderrState`, `subprocessCloseStdin`, `subprocessWaitExit`, and `subprocessPollExit`, which asks rather than commits |
 | the helpers | `subprocessResolveOnPath`, `subprocessLastErrorMessage`, and `managedIsNull` (a `__ManagedMemory` predicate whose only corpus caller is the executable lookup) |
 
 `subprocessKill` and `subprocessSendSignal` are deliberately NOT surfaced, because no corpus file calls
