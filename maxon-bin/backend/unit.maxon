@@ -509,8 +509,9 @@ export type DataSection
 		end 'pad'
 	end 'align8'
 
-	export function reserve(mutates self, size Count) returns Count
-		let at = self.startPiece(false)
+	// reserve is size bytes of zeros in a piece of their own, read-only where constant.
+	export function reserve(mutates self, size Count, constant bool) returns Count
+		let at = self.startPiece(constant)
 		for _ in 0 upto size 'zeros'
 			bytes.push(0)
 		end 'zeros'
@@ -971,8 +972,13 @@ export type CodeUnit
 	end 'lastSection'
 
 	export function defineData(mutates self, symbol String, size Count)
-		dataSymbols.push(SymbolDef.make(symbol.clone(), offset: data.reserve(size), instance: false))
+		dataSymbols.push(SymbolDef.make(symbol.clone(), offset: data.reserve(size, constant: false), instance: false))
 	end 'defineData'
+
+	// defineConstantZeros defines a symbol at size bytes of zeros that nothing writes, which the image holds read-only.
+	export function defineConstantZeros(mutates self, symbol String, size Count)
+		dataSymbols.push(SymbolDef.make(symbol.clone(), offset: data.reserve(size, constant: true), instance: false))
+	end 'defineConstantZeros'
 
 	// defineDataAt defines a symbol at an offset of the data the unit laid out already, which starts no piece: the link keeps
 	// the piece that holds it whole, as it keeps it for any symbol of it.
@@ -996,7 +1002,7 @@ export type CodeUnit
 		if p.switches.sanitizes 'text'
 			offset = layOutText(data, text: ast.typeName(ms.types, reads: p.types, t: t))
 		end 'text' else 'word'
-			offset = data.reserve(wordBytes)
+			offset = data.reserve(wordBytes, constant: false)
 		end 'word'
 		var def = SymbolDef.make(symbol.clone(), offset: offset, instance: true)
 		def.identity = ast.typeIdentityIn(p, tt: ms.types, reads: p.types, t: t)

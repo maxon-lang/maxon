@@ -9,16 +9,31 @@
 // a small buffer. Such a buffer is never freed, nor grown or handed to the heap as a block: when the array outgrows it,
 // its elements move to a buffer of the heap's and the bytes stay in the box unused. The box of an array made empty is
 // alone, and its first push gives it a buffer of the heap's.
+//
+// The shared empty array (__Raw.emptyArrayAddress) is one box of zeros in the executable's read-only data, for every strand
+// to read: nothing stores into it or frees it, and it has no box of its own to grow (collectionMove).
 
-// arrayNew is a new empty array: no buffer yet.
+// sharesEmptyArrays is whether the empty array that a program is given, which arrayNew, bytesNew and arrayRoom of no
+// elements make, is the shared one rather than a new box.
+let sharesEmptyArrays = false
+
+// arrayNew is an empty array of the program's: no buffer.
 function arrayNew() returns Count
+	if sharesEmptyArrays then return __Raw.emptyArrayAddress()
+	return arrayWithOwnBox()
+end 'arrayNew'
+
+// arrayWithOwnBox is a new empty array with a box of its own and no buffer yet, which the runtime's code that fills an
+// array it has just made takes: the shared empty array cannot grow.
+function arrayWithOwnBox() returns Count
 	let box = alloc(arrayHeaderBytes)
 	sanitizeKind(box, kind: arrayBoxKind)
 	return box
-end 'arrayNew'
+end 'arrayWithOwnBox'
 
 // arrayNewWith is a new empty array with room for count elements of elementBytes bytes each (arrayRoom).
 function arrayNewWith(count Count, elementBytes Count) returns Count
+	if count == 0 then return arrayNew()
 	let box = arrayRoom(count, elementBytes: elementBytes)
 	__Raw.storeWord(box, offset: arrayLengthOffset, value: 0)
 	return box
@@ -26,7 +41,7 @@ end 'arrayNewWith'
 
 // arrayRoom is a new array whose length and capacity are both length elements of elementBytes bytes each, for a caller
 // that writes every element before anything reads it: a copy, or a fill. Its room is not zeroed: one allocation of the box
-// and the room where the room is at most arrayInlineBytes, and else a box and a buffer of the heap's; a box alone for none.
+// and the room where the room is at most arrayInlineBytes, and else a box and a buffer of the heap's; for none, arrayNew.
 function arrayRoom(length Count, elementBytes Count) returns Count
 	let bytes = collectionBytes(length, elementBytes: elementBytes)
 	if bytes == 0 then return arrayNew()
@@ -183,9 +198,14 @@ function recordsShrink(array Count, length Count, bytes Count)
 end 'recordsShrink'
 
 // arrayShrink makes an array or a byte array a length that is not above its own, and keeps the buffer. The elements
-// above the length are the caller's to have moved out or dropped already, or need no drop.
+// above the length are the caller's to have moved out or dropped already, or need no drop. A shrink to the length the
+// array has stores nothing: the array may be the shared empty one.
 function arrayShrink(array Count, length Count)
-	if length > collectionLength(array) then panicIndex()
+	let current = collectionLength(array)
+	if length >= current 'unshrunk'
+		if length > current then panicIndex()
+		return
+	end 'unshrunk'
 	__Raw.storeWord(array, offset: arrayLengthOffset, value: length)
 end 'arrayShrink'
 
@@ -231,8 +251,10 @@ function spareRoom(box Count) returns Count
 	return __Raw.wrappingAdd(collectionData(box), right: collectionLength(box))
 end 'spareRoom'
 
-// grownBy adds the bytes a read appended to a byte array's length, and gives their count.
+// grownBy adds the bytes a read appended to a byte array's length, and gives their count. A read of none stores nothing:
+// the array may be the shared empty one.
 function grownBy(box Count, count Count) returns Count
+	if count == 0 then return 0
 	__Raw.storeWord(box, offset: arrayLengthOffset, value: __Raw.wrappingAdd(collectionLength(box), right: count))
 	return count
 end 'grownBy'
@@ -264,8 +286,10 @@ end 'collectionReserve'
 // writes each slot it adds: in place where the heap can grow it, and else by moving the elements into a new buffer
 // (grownBox) and freeing the one it leaves: the elements moved to the new one, so only the buffer goes. A buffer the box
 // holds itself (heldInBox) is left where it is, unused, for a new one of the heap's. An array that is the runtime's, whose box a mark
-// says so of, grows through the uncounted doors (growScaffold).
+// says so of, grows through the uncounted doors (growScaffold). Every growth comes through here, so one that reaches the
+// shared empty array stops here, before the header word ahead of the box is read or a word of the box is stored.
 function collectionMove(box Count, capacity Count, elementBytes Count)
+	if box == __Raw.emptyArrayAddress() then panic("a growth reached the shared empty array, with no box of its own")
 	let old = __Raw.loadWord(box, offset: arrayDataOffset)
 	if isScaffold(box) 'scaffold'
 		growScaffold(box, kept: collectionBytes(collectionLength(box), elementBytes: elementBytes), bytes: collectionBytes(capacity, elementBytes: elementBytes))
@@ -299,8 +323,9 @@ function spanWithin(at Count, count Count, bound Count) returns bool
 end 'spanWithin'
 
 // freeCollection frees the box of an array that was made empty, so that its buffer is no room of its box, and whose elements own
-// nothing, and its buffer where it has one.
+// nothing, and its buffer where it has one. The shared empty array is left as it is.
 function freeCollection(box Count)
+	if box == __Raw.emptyArrayAddress() then return
 	let data = collectionData(box)
 	if data != noBox then free(data)
 	free(box)
