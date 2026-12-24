@@ -648,10 +648,10 @@ end 'Recent'
 typealias RecentSink = __LogSink with lib.Recent
 
 function main() returns ExitCode
-	let sink = RecentSink.open(lib.Recent.create())
-	RecentSink.write(sink, bytes: "one|".toByteArray())
-	RecentSink.write(sink, bytes: "two|".toByteArray())
-	let back = RecentSink.take(sink)
+	let sink = __ManagedLogSink.holding(RecentSink.open(lib.Recent.create()))
+	RecentSink.write(sink.id(), bytes: "one|".toByteArray())
+	RecentSink.write(sink.id(), bytes: "two|".toByteArray())
+	let back = RecentSink.take(sink.id())
 	print("kept: {String.from(back.kept)}\n")
 	return 0
 end 'main'

@@ -3,7 +3,8 @@
 
 typealias LogRanks = Array with LogRank
 
-typealias LogSinkIds = Array with Count
+/// The holds of the runtime's sinks, shared by a root and every level table made of it.
+typealias LogSinkIds = Array with frozen with __ManagedLogSink
 
 typealias LogSinkKinds = Array with LogSinkKind
 
@@ -43,8 +44,8 @@ public type LogLevelTable
 	/// Whether the table's sinks begin with those of an earlier one: the same root, which may have added sinks since.
 	function extends(earlier LogLevelTable) returns bool
 		if self.ids.count() < earlier.ids.count() then return false
-		for (at, id) in earlier.ids.enumerated() 'each'
-			if (try self.ids.get(at) otherwise panic("LogLevelTable: a sink past its ids")) != id then return false
+		for (at, held) in earlier.ids.enumerated() 'each'
+			if (try self.ids.get(at) otherwise panic("LogLevelTable: a sink past its ids")).id() != held.id() then return false
 		end 'each'
 		return true
 	end 'extends'
@@ -150,7 +151,7 @@ public type Logger
 		let id = try __Builtins.logOpenFile(path.path.addressableBytes()) otherwise (e) 'unopened'
 			throw file.writeFailureOf(e)
 		end 'unopened'
-		return simpleLogger(id, kind: LogSinkKind.file, level: level, format: LogFormat.of(format, options: options))
+		return simpleLogger(__ManagedLogSink.holding(id), kind: LogSinkKind.file, level: level, format: LogFormat.of(format, options: options))
 	end 'file'
 
 	static function make(floor LogRank, group Count, consumes levels frozen with LogLevelTable, consumes shape frozen with LogShape) returns Logger
@@ -238,8 +239,8 @@ public type Logger
 	/// writer made to its own sink.
 	public function droppedRecords() returns Count
 		var total = 0 as Count
-		for id in self.levels.ids 'each'
-			total = try total + __Builtins.logDropped(id) otherwise total
+		for held in self.levels.ids 'each'
+			total = try total + __Builtins.logDropped(held.id()) otherwise total
 		end 'each'
 		return total
 	end 'droppedRecords'
@@ -254,7 +255,8 @@ public type Logger
 			if level.rank < self.levels.floorOf(self.group, sink: sink as Count) then continue 'sinks'
 			out.clear()
 			formatRecord(shaped, time: time, level: level, message: message, attrs: attrs, file: file, line: line, into: out)
-			let id = try self.levels.ids.get(sink) otherwise panic("Logger: a sink past its table")
+			// self holds the table, and so the sink, until the write returns.
+			let id = (try self.levels.ids.get(sink) otherwise panic("Logger: a sink past its table")).id()
 			let kind = try self.levels.kinds.get(sink) otherwise panic("Logger: a sink past its table")
 			match kind 'kind'
 				custom then LogCustomSink.write(id, bytes: out)
@@ -273,18 +275,18 @@ function clampedFloor(rank LogRank, least LogRank) returns LogRank
 	return least if rank < least else rank
 end 'clampedFloor'
 
-/// The id of the runtime's sink of a standard stream.
-function streamSink(stream LogStream) returns Count
-	return match stream 'stream'
+/// The runtime's sink of a standard stream.
+function streamSink(stream LogStream) returns __ManagedLogSink
+	return __ManagedLogSink.holding(match stream 'stream'
 		standardOutput gives __Builtins.logStream(0)
 		standardError gives __Builtins.logStream(1)
-	end 'stream'
+	end 'stream')
 end 'streamSink'
 
 /// A logger of one sink that admits everything, its own floor the only filter: Logger.console's and Logger.file's.
-function simpleLogger(id Count, kind LogSinkKind, level LogLevel, format LogFormat) returns Logger
+function simpleLogger(consumes sink __ManagedLogSink, kind LogSinkKind, level LogLevel, format LogFormat) returns Logger
 	var ids = LogSinkIds.create(0)
-	ids.push(id)
+	ids.push(freeze(sink))
 	var kinds = LogSinkKinds.create(0)
 	kinds.push(kind)
 	var rows = LogRanks.create(0)

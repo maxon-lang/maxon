@@ -54,7 +54,7 @@ public type LogRoot
 	/// A sink on standard output (or error). Lines of every sink and logger of one stream, and print to it, never interleave.
 	public function addConsole(mutates self, name String, stream LogStream = LogStream.standardOutput, level LogLevel = LogLevel.info, format LogFormat = LogFormat.text(LogOptions.standard())) throws LogError
 		try self.refuseDuplicate(name)
-		self.addSink(name, kind: LogSinkKind.stream, id: streamSink(stream), level: level, format: format)
+		self.addSink(name, kind: LogSinkKind.stream, sink: streamSink(stream), level: level, format: format)
 	end 'addConsole'
 
 	/// A sink that appends to a file, made where it is not there, which `end` closes.
@@ -63,14 +63,14 @@ public type LogRoot
 		let id = try __Builtins.logOpenRootFile(path.path.addressableBytes()) otherwise (e) 'unopened'
 			throw LogError.openFailed(name.clone(), cause: file.writeFailureOf(e))
 		end 'unopened'
-		self.addSink(name, kind: LogSinkKind.file, id: id, level: level, format: format)
+		self.addSink(name, kind: LogSinkKind.file, sink: __ManagedLogSink.holding(id), level: level, format: format)
 	end 'addFile'
 
 	/// A sink of the program's own writer, which the sink owns and calls under its lock until `end` gives it back.
 	public function addWriter(mutates self, name String, consumes writer LogWriter, level LogLevel = LogLevel.info, format LogFormat = LogFormat.text(LogOptions.standard())) throws LogError
 		try self.refuseDuplicate(name)
 		let id = LogCustomSink.open(LogCustomWriter.make(writer))
-		self.addSink(name, kind: LogSinkKind.custom, id: id, level: level, format: format)
+		self.addSink(name, kind: LogSinkKind.custom, sink: __ManagedLogSink.holding(id), level: level, format: format)
 	end 'addWriter'
 
 	/// A logger of the level group (the root's own where it is empty), whose floor is the least of its sinks' floors for the
@@ -109,7 +109,7 @@ public type LogRoot
 	/// logger of it, and drops only what the system refuses.
 	public function dropped(sink String) returns Count throws LogError
 		let at = try self.sinkNamed(sink)
-		return __Builtins.logDropped(try self.ids.get(at) otherwise panic("LogRoot: a sink past its ids"))
+		return __Builtins.logDropped((try self.ids.get(at) otherwise panic("LogRoot: a sink past its ids")).id())
 	end 'dropped'
 
 	/// Ends the root: closes each file sink and gives each custom writer back to its `finish`, and gives how many sinks it
@@ -118,10 +118,10 @@ public type LogRoot
 	public function end(destructs self) returns Count throws LogEndError
 		var ended = 0 as Count
 		var failed = ""
-		for (at, id) in self.ids.enumerated() 'sinks'
+		for (at, held) in self.ids.enumerated() 'sinks'
 			let kind = try self.kinds.get(at) otherwise panic("LogRoot: a sink past its kinds")
 			if kind == LogSinkKind.stream then continue 'sinks'
-			if not endSink(id, kind: kind) and failed.isEmpty() then failed = (try self.names.get(at) otherwise panic("LogRoot: a sink past its names")).clone()
+			if not endSink(held, kind: kind) and failed.isEmpty() then failed = (try self.names.get(at) otherwise panic("LogRoot: a sink past its names")).clone()
 			ended = try ended + 1 otherwise ended
 		end 'sinks'
 		if not failed.isEmpty() then throw LogEndError.closeFailed(failed)
@@ -153,10 +153,10 @@ public type LogRoot
 		return try self.groups.count() - 1 otherwise panic("LogRoot: a group pushed and not there")
 	end 'groupNamed'
 
-	function addSink(mutates self, name String, kind LogSinkKind, id Count, level LogLevel, format LogFormat)
+	function addSink(mutates self, name String, kind LogSinkKind, consumes sink __ManagedLogSink, level LogLevel, format LogFormat)
 		self.names.push(name.clone())
 		self.kinds.push(kind)
-		self.ids.push(id)
+		self.ids.push(freeze(sink))
 		self.levels.push(LogLevels.minimum(level))
 		self.formats.push(format.clone())
 		var sinks = LogSinkShapes.create(0)
@@ -200,11 +200,11 @@ end 'LogRoot'
 let noRank = 2147483647 as LogRank
 
 /// Ends a root's file or custom sink, and says whether its close went without an error.
-function endSink(id Count, kind LogSinkKind) returns bool
+function endSink(sink __ManagedLogSink, kind LogSinkKind) returns bool
 	if kind == LogSinkKind.custom 'custom'
-		LogCustomSink.take(id).finish()
+		LogCustomSink.take(sink.id()).finish()
 		return true
 	end 'custom'
-	try __Builtins.logEnd(id) otherwise return false
+	try __Builtins.logEnd(sink.id()) otherwise return false
 	return true
 end 'endSink'

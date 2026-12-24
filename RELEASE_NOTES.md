@@ -865,6 +865,9 @@ release's version as its heading when the release is cut.
 - A value that a `var` bound to a borrowed result was given in a loop (`x = try rows.get(9) otherwise lent()`, where `lent`
   lends its own default) leaked where a later pass left by a `return`, a `throw`, a `break` or a `continue` written above
   that statement.
+- A program that opened more than about a million log sinks in its life, by `LogRoot.addFile` and `addWriter`, ended with
+  `fatal error: more log sinks than the table of log sinks holds`, though it had ended them, and each took memory until the
+  program ended. A sink's memory is now freed with the last logger that writes to it.
 - `maxon interp` stopped a program with a memory-model violation where a function lent a part of a tuple that another call
   lent out of a temporary: `print("{pairItems(lentPair(made(4), d: 7)).count()}")`.
 - On Linux and macOS a time of `File.info` could hold a second or more of nanoseconds, past what `NanosOfSecond` says, where

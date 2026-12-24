@@ -1,0 +1,101 @@
+// The record of a log sink that has ended is freed by the drop of its last holder (logDrop), and no other holder touches it after. A
+// scheduler harness of `fuzz --scheduler`.
+//
+// Each holder writes to the sink while it holds it, as a logger does, waits for the sink's lock where another is in it, and lets its
+// hold go once its last write has returned, as the drop of a frozen value does: whoever takes the count to 0 drops the sink. The sink's
+// owner ends it meanwhile and lets go too, round after round, so the end, the last writes and the drop meet in every order. A write that
+// the end drops is counted in the record, which the last holder reads before it goes. First, with nothing beside it, a drop
+// gives its record to the sink made next.
+// with: runtime/lots
+//> a sink made after a drop took the record that the drop freed
+//> each write was made or counted, and each record went with its last holder
+// model-harness: processors 1 2 3 4, steps 601179
+
+let sinkRounds = 24 as Count
+
+let sinkHolders = 3 as Count
+
+let holderWrites = 3 as Count
+
+// What the holders of a round share: the sink's id, first, as the box of a __ManagedLogSink holds it, how many hold it, and what its last
+// holder read of its drops.
+let heldSinkOffset = 0 as Count
+
+let heldCountOffset = 8 as Count
+
+let heldDroppedOffset = 16 as Count
+
+let heldBytes = 24 as Count
+
+// The box of a sink's writer: how many writes were made, counted under the sink's lock alone.
+let writerMadeOffset = 0 as Count
+
+let writerBytes = 16 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let held = alloc(heldBytes)
+	let first = testOpen(held, holders: 1)
+	_ = testEnd(held)
+	let second = testOpen(held, holders: 1)
+	_ = testEnd(held)
+	if first != second then panic("a sink made after a drop took {second}, not the record {first} that the drop freed")
+	write(standardOutputStream, text: "a sink made after a drop took the record that the drop freed\n")
+	for round in 0 upto sinkRounds 'rounds'
+		_ = testOpen(held, holders: sinkHolders + 1)
+		let lot = lotStarted(__Raw.codeAddress("testHolder"), argument: held, count: sinkHolders)
+		if round mod 2 == 0 then greenYield()
+		let made = testEnd(held)
+		_ = lotAwaited(lot, count: sinkHolders)
+		let dropped = __Raw.loadAcquire(held, offset: heldDroppedOffset)
+		if __Raw.wrappingAdd(made, right: dropped) != sinkHolders * holderWrites then panic("{made} writes were made and {dropped} dropped in round {round}")
+	end 'rounds'
+	free(held)
+	write(standardOutputStream, text: "each write was made or counted, and each record went with its last holder\n")
+	return 0
+end 'testCoordinator'
+
+// testOpen opens a sink of a new writer for a number of holders, and is its id.
+function testOpen(held Count, holders Count) returns Count
+	let sink = logOpen(alloc(writerBytes))
+	__Raw.storeWord(held, offset: heldSinkOffset, value: sink)
+	__Raw.storeWord(held, offset: heldCountOffset, value: holders)
+	return sink
+end 'testOpen'
+
+// testEnd ends the sink and lets go of its owner's hold, and is how many writes its writer saw.
+function testEnd(held Count) returns Count
+	let writer = logTake(__Raw.loadWord(held, offset: heldSinkOffset))
+	let made = __Raw.loadWord(writer, offset: writerMadeOffset)
+	free(writer)
+	testLetGo(held)
+	return made
+end 'testEnd'
+
+function testHolder(g Count) returns Count
+	let held = greenArgument(g, index: lotArgument)
+	let sink = __Raw.loadWord(held, offset: heldSinkOffset)
+	for _ in 0 upto holderWrites 'writes'
+		let writer = logEnter(sink)
+		if writer == noBox then continue 'writes'
+		__Raw.storeWord(writer, offset: writerMadeOffset, value: __Raw.wrappingAdd(__Raw.loadWord(writer, offset: writerMadeOffset), right: 1))
+		logLeave(sink)
+	end 'writes'
+	testLetGo(held)
+	return 0
+end 'testHolder'
+
+// testLetGo lets one hold of the sink go, and the last one reads its drops and drops it.
+function testLetGo(held Count)
+	if __Raw.atomicAdd(held, offset: heldCountOffset, value: stepDown) != 1 then return
+	__Raw.storeWord(held, offset: heldDroppedOffset, value: logDropped(__Raw.loadWord(held, offset: heldSinkOffset)))
+	logDrop(held)
+end 'testLetGo'
+
+// unsupported-targets: wasm32-wasi

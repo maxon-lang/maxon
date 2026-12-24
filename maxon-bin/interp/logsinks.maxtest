@@ -103,3 +103,43 @@ test 'a writer that waits for a thread that waits for its sink is a deadlock'
 	let main = b.idle()
 	expectDeadlock("a writer that parks for good", out: runWith(p, main: main, others: twoFunctions(holderFn, b: blocked), seed: 0, wantFrees: false), chain: "main awaits holder\nholder awaits B\nB waits for the lock of a log sink\n")
 end 'a writer that waits for a thread that waits for its sink is a deadlock'
+
+// holdOf is the hold of a sink, as the library's __ManagedLogSink is: a record of the sink's id whose drop is the runtime's.
+function holdOf(mutates b Fn, sink ir.Reg) returns ir.Reg
+	var drop = 1 as Count
+	while ir.nativeDropEntryOf(drop) != ir.Rt.rtLogDrop 'codes'
+		drop = table.successor(drop)
+	end 'codes'
+	let hold = b.reg(ir.IrKind.kindManaged)
+	let made = b.b.alloc(hold, bytes: 8, ty: ast.noType, drop: drop)
+	b.emit(made)
+	b.storeField(hold, src: sink)
+	return hold
+end 'holdOf'
+
+// The hold of a sink that has ended keeps its count, and the drop of its last holder gives the sink back.
+test 'a use of a custom sink after its last holder dropped it is a use after free'
+	for used in [ir.Rt.rtLogEnter, ir.Rt.rtLogDropped] 'uses'
+		var p = ir.irProject()
+		var b = Fn.main(p)
+		let sink = openSink(b)
+		let hold = holdOf(b, sink: sink)
+		takeSink(b, sink: sink)
+		let entered = enterSink(b, sink: sink)
+		b.writeAnswer(entered)
+		b.drop(hold)
+		_ = b.runtime(used, kind: ir.IrKind.kindScalar, args: ir.regs1(sink))
+		let out = runMain(p, main: b.idle())
+		expectViolation("{ir.rtSymbol(used)} of a dropped sink", out: out, kind: "use after free", fragments: says("log sink 3 is used after its last holder's drop", b: "", c: "", d: ""))
+	end 'uses'
+end 'a use of a custom sink after its last holder dropped it is a use after free'
+
+test 'a custom sink that is dropped before its end is a fatal error'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let sink = openSink(b)
+	let hold = holdOf(b, sink: sink)
+	b.drop(hold)
+	let out = runMain(p, main: b.idle())
+	if not out.stderr.contains("fatal error: a log sink dropped before its end") then panic("stderr {out.stderr}")
+end 'a custom sink that is dropped before its end is a fatal error'

@@ -1,0 +1,112 @@
+// Services write through loggers of a root while it ends and while its level changes replace their tables. Each record is written or
+// dropped and counted, none is lost, and whichever party lets go last, the root or any of the loggers, frees the sinks: in every
+// other round only the services keep a logger, so the last drop is one of theirs.
+//> every record was written or counted: 8 rounds
+// schedules: 10
+// unsupported-targets: wasm32-wasi
+let rounds = 8 as Count
+
+let talkers = 3 as Count
+
+let talksEach = 2 as Count
+
+let linesEach = 4 as Count
+
+let sinksOfRoot = 2 as Count
+
+service Tally has stopPolicy Drain
+	var lines as Count
+
+	static function create() returns Self
+		return Self{lines: 0}
+	end 'create'
+
+	export function add(mutates self, more Count) has backlogPolicy Keep
+		self.lines = try self.lines + more otherwise panic("more lines than a count")
+	end 'add'
+
+	export function take(mutates self) returns Count
+		return exchange(self.lines, value: 0)
+	end 'take'
+end 'Tally'
+
+type Counting implements LogWriter
+	let tally as Tally.handle
+	var lines as Count
+
+	static function create(tally Tally.handle) returns Self
+		return Self{tally: tally.clone(), lines: 0}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		self.lines = try self.lines + 1 otherwise panic("more lines than a count")
+	end 'write'
+
+	function finish(consumes self)
+		try self.tally.add(self.lines) otherwise panic("the tally stopped")
+	end 'finish'
+end 'Counting'
+
+service Talker implements LogLevelListener has stopPolicy Drain
+	var log as Logger
+
+	static function create(consumes log Logger) returns Self
+		return Self{log: log}
+	end 'create'
+
+	export function setLogLevels(mutates self, levels frozen with LogLevelTable)
+		self.log.applyLevels(levels)
+	end 'setLogLevels'
+
+	export function talk() returns Count
+		for _ in 0 upto linesEach 'lines'
+			self.log.warn("line")
+		end 'lines'
+		return linesEach
+	end 'talk'
+end 'Talker'
+
+typealias Talkers = Array with Talker.owner
+
+typealias Said = Array with Promise with Count
+
+function race(tally Tally.handle, keeps bool)
+	var root = LogRoot.create()
+	try root.addWriter("first", writer: Counting.create(tally)) otherwise panic("the first sink was not added")
+	try root.addWriter("second", writer: Counting.create(tally)) otherwise panic("the second sink was not added")
+	let kept = root.logger() if keeps else Logger.console()
+	var owners = Talkers.create(0)
+	var said = Said.create(0)
+	for _ in 0 upto talkers 'talkers'
+		let talker = spawn Talker.create(root.logger())
+		root.subscribe(talker)
+		for _ in 0 upto talksEach 'talks'
+			said.push(try talker.talk() otherwise panic("a talker stopped"))
+		end 'talks'
+		owners.push(talker)
+	end 'talkers'
+	// One answer is here, so the others are anywhere in their writes as the tables change and the root ends.
+	_ = await (try said.remove(0) otherwise panic("nobody talks"))
+	try root.setLevel("first", level: LogLevel.debug) otherwise panic("the level was not set")
+	_ = try root.end() otherwise panic("the root did not end")
+	for one in said.drain() 'answers'
+		_ = await one
+	end 'answers'
+	for owner in owners.drain() 'owners'
+		owner.stop()
+	end 'owners'
+	let written = try await tally.take() otherwise panic("the tally stopped")
+	let sent = talkers * talksEach * linesEach * sinksOfRoot
+	let missed = try sent - written otherwise panic("{written} written of {sent}")
+	if keeps and kept.droppedRecords() != missed then panic("{written} written and {kept.droppedRecords()} dropped of {sent}")
+end 'race'
+
+function main() returns ExitCode
+	let tally = spawn Tally.create()
+	for round in 0 upto rounds 'rounds'
+		race(tally, keeps: round mod 2 == 0)
+	end 'rounds'
+	tally.stop()
+	print("every record was written or counted: {rounds} rounds\n")
+	return 0
+end 'main'

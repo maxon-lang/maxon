@@ -1,0 +1,71 @@
+// The record of a sink lives as long as a logger that names it and no longer: a program makes and ends as many roots as it likes, the
+// leak check finding none of their records at its end, while a logger of the first root, which a service keeps, goes on answering with
+// the count of its own sink.
+//> kept: 1 dropped before, 2 after
+//> file sinks ended: 1000
+// native-only: steps
+// unsupported-targets: wasm32-wasi
+let writerRoots = 100000 as Count
+
+let fileRoots = 1000 as Count
+
+type Quiet implements LogWriter
+	var seen as Count
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		self.seen = try self.seen + 1 otherwise self.seen
+	end 'write'
+	function finish(consumes self)
+	end 'finish'
+end 'Quiet'
+
+service Keeper has stopPolicy Drain
+	let log as Logger
+
+	static function create(consumes log Logger) returns Self
+		return Self{log: log}
+	end 'create'
+
+	export function say() returns Count
+		self.log.info("late")
+		return self.log.droppedRecords()
+	end 'say'
+end 'Keeper'
+
+function rootOf(writer Quiet) returns LogRoot
+	var root = LogRoot.create()
+	try root.addWriter("w", writer: writer.clone()) otherwise panic("a writer's sink was not added")
+	return root
+end 'rootOf'
+
+function main() returns ExitCode
+	var first = rootOf(Quiet.create())
+	let keeper = spawn Keeper.create(first.logger())
+	_ = try first.end() otherwise panic("the first root did not end")
+	let before = try await keeper.say() otherwise panic("the keeper stopped")
+	for _ in 0 upto writerRoots 'writers'
+		var root = rootOf(Quiet.create())
+		let log = root.logger()
+		log.info("in time")
+		_ = try root.end() otherwise panic("a root did not end")
+		log.info("late")
+		if log.droppedRecords() != 1 then panic("a logger counts {log.droppedRecords()} drops for its one")
+	end 'writers'
+	let after = try await keeper.say() otherwise panic("the keeper stopped")
+	keeper.stop()
+	print("kept: {before} dropped before, {after} after\n")
+	let path = try FilePath.from("maxon_logroots_{Process.id()}.log") otherwise panic("no path")
+	var ended = 0 as Count
+	for _ in 0 upto fileRoots 'files'
+		var root = LogRoot.create()
+		try root.addFile("f", path: path) otherwise panic("a file's sink was not added")
+		ended = try ended + (try root.end() otherwise panic("a file did not close")) otherwise ended
+	end 'files'
+	try File.delete(path) otherwise panic("the file was not deleted")
+	print("file sinks ended: {ended}\n")
+	return 0
+end 'main'

@@ -5863,7 +5863,7 @@ interpreter and native code free exactly there.
 | `%r = takeat %a, %v` | owns, in `%r`, the value `%v` that was read from the place at address `%a`, and leaves in the place a word that nobody may read: where `moveat` reads the place and empties it, this one touches no memory, and is a register copy in machine code. The next store to the place overwrites the word with no drop. From the take to that store no path may read, lend, move, drop or free the place, copy what holds it, call what may reach it, or leave the function, a failing check's path included, and every path reaches exactly one such store: the ownership engine (`maxon-bin/opt/takenplaces.maxon`) reports a take that breaks this, and the interpreter ends the run with a use of a moved value. Copy elision makes it |
 | `%r = copy %s T` | a deep copy of the owned value in `%s`, which stays where it is: a new box for each record, union and array inside it, a new string for each String that owns its bytes or is a view, the same two words for any other (a literal, a String held in its words), and another owner of the same box for a frozen value |
 
-The box of a record whose type the library declares with a native drop (`__ManagedPages`, `__ManagedHandle`, `__ManagedExceptionClaim`, `__ManagedHeldThreads`:
+The box of a record whose type the library declares with a native drop (`__ManagedPages`, `__ManagedHandle`, `__ManagedExceptionClaim`, `__ManagedHeldThreads`, `__ManagedSegment`, `__ManagedLogSink`:
 `ast.libraryNativeDrop`) is made by an `alloc` that names that drop (`alloc 16 __ManagedPages drop 1`, `ir.nativeDropEntryOf`): native code
 ignores the number, since the type's drop routine calls the runtime's release before it frees the box (`dropNativeRecord`),
 and the interpreter runs the same release when it frees the box.
@@ -8702,10 +8702,16 @@ across a preemption, a blocking call handed off, timers and a completion of the 
 
 **Log sinks.** The library's log writes through the runtime's sinks (`runtime/logsinks.maxon`, the rows `__Builtins.logStream`,
 `logOpenFile`, `logOpenRootFile`, `logWrite`, `logDropped` and `logEnd`, library tier only): a record of the runtime's for each sink,
-with a green threads' mutex (`runtime/mutex.maxon`) under which each write is made whole, named by an id that is its index and
-its generation, as a service handle is, so an id whose sink has ended is refused. The table is made with the first sink, so a
-program that never logs pays nothing, and a record is never freed: it counts what its sink drops for the life of the process. A
-write is dropped and counted where the sink has ended, where the green thread that holds its lock writes to it again, or where the
+with a green threads' mutex (`runtime/mutex.maxon`) under which each write is made whole, named by an id that is the record's
+address. The library keeps an id in a hold alone, a `__ManagedLogSink` (`stdlib/system/log/managedLogSink.maxon`, noncopyable, with a
+native drop), which a root and every level table made of it share frozen. The last holder's drop (`rt.log.drop`) frees the record of a
+root's file or of a custom writer, which has ended by then since a root is linear, so a record lives, and counts what its sink
+drops, exactly as long as a logger that can read it, and no id ever names another sink. The table of what never ends, the standard
+streams' records and the list of `Logger.file`'s, is made with the first sink, so a program that never logs pays nothing. Every
+entry that takes an id is called under a borrow of a holder, which nothing in the IR says and three facts keep: the drop of a value
+stands where its scope ends, after the call; no pass moves a drop up; and copy elision reads another holder in a copy's place only
+where nothing between the copy and its drop drops or changes that holder. Under `--sanitize` an entry given the id of a freed
+record reports it (`rt.logRecord`), as the interpreter does. A write is dropped and counted where the sink has ended, where the green thread that holds its lock writes to it again, or where the
 system refuses it. The sinks of standard output and error are there from the start and never end; once a logger has joined one
 (`logStream`), `print`, `printError` and `writeStandard` to that stream take its lock too, so they never split a record, and until
 then `print` pays the load of its thread's scheduler, a test of it (a program without the scheduler has none and has joined no
@@ -8729,7 +8735,7 @@ whose parameter is no record is refused where it is made): a requirement by name
 enter and the leave have no row of their own, so only that lowering calls them; a write by the writer to its own sink is the
 lock's holder writing again, dropped and counted, and a panic inside a writer ends the process with the lock held. Generic code
 names the sink by a typealias of its type (`typealias Sink = __LogSink with W`), since a call cannot write the instance itself. The interpreter models the sinks as rows of a table
-(`maxon-bin/interp/logsinks.maxon`), its standard streams captures, and shares a sink of `Logger.file` among the paths that name one file. A custom writer's sink has
+(`maxon-bin/interp/logsinks.maxon`), none of which is used again, so the use of one that its last holder's drop gave back is a use after free, its standard streams captures, and shares a sink of `Logger.file` among the paths that name one file. A custom writer's sink has
 the native sink's lock: a thread that enters it while another holds it (a write that parks inside its writer, or a `take` in progress) parks
 until the holder leaves, then every thread parked on it runs its call again and the seed's schedule picks the one that takes it, and a
 park that nothing can end is the run's deadlock. A `take` of a sink waits for the write in progress too.

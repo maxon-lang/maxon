@@ -1,0 +1,101 @@
+// Nothing holds a sink of an ended root but its loggers, and a call on the last of them holds it until the call is done, wherever the
+// logger's hold ends: a temporary, a last use, an argument that is consumed, a variable or a field given another logger, and a clone
+// that another green thread writes through meanwhile. Each root here has two sinks, so each write is two drops.
+//> temporary: 0
+//> last use: 4
+//> consumed: 2
+//> given another: 2
+//> field: 4 and 2
+//> clones: 40
+type Quiet implements LogWriter
+	var seen as Count
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		self.seen = try self.seen + 1 otherwise self.seen
+	end 'write'
+	function finish(consumes self)
+	end 'finish'
+end 'Quiet'
+
+// orphan is a logger of an ended root, its sinks' last holder.
+function orphan() returns Logger
+	var root = LogRoot.create()
+	try root.addWriter("first", writer: Quiet.create()) otherwise panic("the first sink was not added")
+	try root.addWriter("second", writer: Quiet.create()) otherwise panic("the second sink was not added")
+	let log = root.logger()
+	_ = try root.end() otherwise panic("the root did not end")
+	return log
+end 'orphan'
+
+function droppedBy(consumes log Logger) returns Count
+	log.info("given up")
+	return log.droppedRecords()
+end 'droppedBy'
+
+type Holder
+	var log as Logger
+
+	static function create() returns Self
+		return Self{log: orphan()}
+	end 'create'
+
+	// swap keeps what the field held past the store of another logger to it.
+	function swap(mutates self) returns Count
+		let next = orphan()
+		self.log.info("in the field")
+		let old = self.log.clone()
+		self.log = next
+		old.info("out of the field")
+		return old.droppedRecords()
+	end 'swap'
+end 'Holder'
+
+function talk(consumes log Logger) returns Count
+	log.info("one")
+	log.withGroup("g").info("two")
+	return log.droppedRecords()
+end 'talk'
+
+function main() returns ExitCode
+	orphan().info("dropped with the statement")
+	orphan().withAttrs([LogAttr.count("n", value: 1)]).withGroup("g").error("so is what the chain made")
+	print("temporary: {orphan().droppedRecords()}\n")
+	let last = orphan()
+	last.info("one")
+	last.info("two")
+	print("last use: {last.droppedRecords()}\n")
+	print("consumed: {droppedBy(orphan())}\n")
+	var turned = orphan()
+	for turn in 0 upto 3 'turns'
+		turned.info("turn {turn}")
+		turned = orphan()
+	end 'turns'
+	turned.info("the last one's")
+	print("given another: {turned.droppedRecords()}\n")
+	var holder = Holder.create()
+	let old = holder.swap()
+	holder.log.info("the new one's")
+	print("field: {old} and {holder.log.droppedRecords()}\n")
+	var most = 0 as Count
+	var shared = orphan()
+	for _ in 0 upto 5 'rounds'
+		let first = async talk(shared.clone())
+		let second = async talk(shared.clone())
+		shared = orphan()
+		let one = await first
+		let two = await second
+		most = try most + maxOf(one, b: two) otherwise panic("more drops than a count")
+	end 'rounds'
+	print("clones: {most}\n")
+	return 0
+end 'main'
+
+function maxOf(a Count, b Count) returns Count
+	return a if a > b else b
+end 'maxOf'
+
+// unsupported-targets: wasm32-wasi

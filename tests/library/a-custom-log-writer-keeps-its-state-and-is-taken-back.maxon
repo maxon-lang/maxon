@@ -1,6 +1,7 @@
 // A log sink of a custom writer (__LogSink with W) keeps the writer the program moves into it and calls the writer's own write
 // under the sink's lock, so the writer keeps its state with no lock of its own; take ends the sink and gives the writer back with
-// what its writes left. A write through the sink's id after the take is dropped and counted. A writer whose write writes to its
+// what its writes left. The hold of the sink (__ManagedLogSink) keeps its record, whose drop frees it, so a write through the
+// sink's id after the take is dropped and counted while it is held. A writer whose write writes to its
 // own sink again is the lock's holder there, so that write is dropped and counted, never waited for.
 //> kept: one|two|, writes: 2
 //> dropped after the take: 1
@@ -39,18 +40,18 @@ end 'Echo'
 typealias EchoSink = __LogSink with Echo
 
 function main() returns ExitCode
-	let sink = RecentSink.open(Recent.create())
-	RecentSink.write(sink, bytes: "one|".toByteArray())
-	RecentSink.write(sink, bytes: "two|".toByteArray())
-	let back = RecentSink.take(sink)
+	let sink = __ManagedLogSink.holding(RecentSink.open(Recent.create()))
+	RecentSink.write(sink.id(), bytes: "one|".toByteArray())
+	RecentSink.write(sink.id(), bytes: "two|".toByteArray())
+	let back = RecentSink.take(sink.id())
 	print("kept: {String.from(back.kept)}, writes: {back.writes}\n")
-	RecentSink.write(sink, bytes: "three|".toByteArray())
-	print("dropped after the take: {__Builtins.logDropped(sink)}\n")
-	let echo = EchoSink.open(Echo.create())
+	RecentSink.write(sink.id(), bytes: "three|".toByteArray())
+	print("dropped after the take: {__Builtins.logDropped(sink.id())}\n")
+	let echo = __ManagedLogSink.holding(EchoSink.open(Echo.create()))
 	var id = ByteArray.create(0)
-	id.appendWord64(echo as Word64)
-	EchoSink.write(echo, bytes: id)
-	let echoed = EchoSink.take(echo)
-	print("echo: dropped {__Builtins.logDropped(echo)}, kept {echoed.kept} bytes\n")
+	id.appendWord64(echo.id() as Word64)
+	EchoSink.write(echo.id(), bytes: id)
+	let echoed = EchoSink.take(echo.id())
+	print("echo: dropped {__Builtins.logDropped(echo.id())}, kept {echoed.kept} bytes\n")
 	return 0
 end 'main'

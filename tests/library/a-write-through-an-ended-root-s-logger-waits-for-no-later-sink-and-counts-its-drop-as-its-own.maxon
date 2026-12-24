@@ -1,0 +1,62 @@
+// A logger that outlives its root names its own ended sink for good, never a sink made later: what it writes is dropped and counted
+// there, and waits for nobody. Here the writer of a second root's sink, inside its own write and so holding its sink's lock, logs
+// through a logger of the first root, itself and on another green thread, which it awaits.
+//> the first writer saw 1
+//> stale 3, live 0
+//> the second writer saw 1
+// unsupported-targets: wasm32-wasi
+type Relaying implements LogWriter
+	let stale as Logger
+	var seen as Count
+
+	static function create(stale Logger) returns Self
+		return Self{stale: stale.clone(), seen: 0}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		self.stale.info("late")
+		let apart = async say(self.stale)
+		await apart
+		self.seen = try self.seen + 1 otherwise self.seen
+	end 'write'
+
+	function finish(consumes self)
+		print("the second writer saw {self.seen}\n")
+	end 'finish'
+end 'Relaying'
+
+type Counting implements LogWriter
+	var seen as Count
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		self.seen = try self.seen + 1 otherwise self.seen
+	end 'write'
+
+	function finish(consumes self)
+		print("the first writer saw {self.seen}\n")
+	end 'finish'
+end 'Counting'
+
+function say(log Logger)
+	log.info("later")
+end 'say'
+
+function main() returns ExitCode
+	var first = LogRoot.create()
+	try first.addWriter("w", writer: Counting.create()) otherwise panic("the first sink was not added")
+	let stale = first.logger()
+	stale.info("in time")
+	_ = try first.end() otherwise panic("the first root did not end")
+	stale.info("late")
+	var second = LogRoot.create()
+	try second.addWriter("w", writer: Relaying.create(stale)) otherwise panic("the second sink was not added")
+	let live = second.logger()
+	live.info("x")
+	print("stale {stale.droppedRecords()}, live {live.droppedRecords()}\n")
+	_ = try second.end() otherwise panic("the second root did not end")
+	return 0
+end 'main'
