@@ -397,6 +397,15 @@ release's version as its heading when the release is cut.
   `o.stop()`. A service that was stopped both ways takes one end: with `Discard`, `await` a reply before the
   stop whose queued messages must run. With `Drain`, an await's error no longer has the `serviceStopped` that `StopsNow`
   added: remove that arm.
+- A send that a statement makes as a branch of a conditional, an arm of a match or a `try` inside its `try` is `E3190`, as
+  the send alone is: `try (a.save() if primary else b.save()) otherwise ignore` no longer compiles, where 0.7.0 dropped the
+  reply and its error without a word.
+  Fix: await each send in a statement of its own, `if primary then try await a.save() otherwise ignore`, keep the reply,
+  `let p = try ...`, and await it, or drop it on purpose with `_ = try (...)` under no `otherwise` or one that leaves.
+- A `try` with `otherwise ignore`, or with a handler block that runs off its end, over an expression that gives the owner of
+  a service is `E3919`, as `try spawn W.f() otherwise ignore` is: 0.7.0 dropped the owner a conditional, a match, a `try`
+  inside or a call gave, and never stopped its service.
+  Fix: bind the owner, `let worker = try ... otherwise return`, and end it with `stop()`.
 - A service's method named `stop`, and a message named `requestStop`, are `E3973`, since the owner and every handle have a
   method of the name.
   Fix: rename the method, and the interface requirement it meets.

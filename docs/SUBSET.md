@@ -29,7 +29,7 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
 - `extension` blocks (see "Extensions"): methods, static functions, static lets and conformances added to a type, an enum, a
   union, `Array`, `Map`, `String`, `bool`, `int`, `float` or a built-in record from outside its body.
 - `let`, `var` (with a value, or `var x as T` without one), assignment to a variable, a field or an element,
-  `_ = call()` (a discard of a value that already exists is `E3067`), `if`/`else if`/`else`, the single-line if (`if count == 0 then return`, see below), `if let x = try call()` and `if try call()` with an `else`, `while`, `for i in a to|upto b`, `for x in xs` over an array (and `for mutates x in xs`, which lends an array's elements to change: see "Where it differs from Maxon" in DIFFERENCES.md), a `List`, the grapheme clusters of a `String`, a range value, or any value
+  `_ = call()` (a discard of a value that already exists is `E3067`), `if`/`else if`/`else`, the single-line if (`if count == 0 then return`, see below), `if let x = try call()` and `if try call()` with an `else` (the `try` of an expression that can fail), `while`, `for i in a to|upto b`, `for x in xs` over an array (and `for mutates x in xs`, which lends an array's elements to change: see "Where it differs from Maxon" in DIFFERENCES.md), a `List`, the grapheme clusters of a `String`, a range value, or any value
   whose type has maxon's iteration protocol (a type of the program, a type parameter through its bounds, an interface
   value through what its interface requires), `for (i, x) in xs.enumerated()` over any of these with the index of each element, `for (k, v) in m` over the library's `Map`, whose iterator lends each entry, and `for c in E.allCases` (see "Primitives"), `parallel` over a range, an `Array` or its `enumerated()` (see "The parallel loop"), `match` as a statement or expression
   (case, literal, range, float and string patterns, a range open at one end as maxon's `min to x`, `min upto x` and `x to max`, whose open end is the subject type's own bound where the subject is an integer and compares nothing on that side where it is a float or a Character, `or` alternatives, `default`, `panic` arms, `default throws E`, and `stmt and fallthrough`), `break`/`continue`
@@ -387,7 +387,9 @@ function forms(text String) throws AppError
 end 'forms'
 ```
 
-- A call of a function that throws, and of an interface's method that does, is covered by a `try` (`E3057`). A `try`
+- A call of a function that throws, and of an interface's method that does, is covered by a `try` (`E3057`). What stands
+  after a `try` is any expression in which something can fail, in every form of it, and one in which nothing can is
+  `E3944`; only a statement written without `try` is held to being a call (`E2001`, `E2015`). A `try`
   covers its whole expression, and a `try` block its whole body, except what a `try` inside covers with an `otherwise`
   of its own. A `throw` needs no `try`: it goes to the handler of the `try` block around it, or out of the function.
 - **Calls that never come back.** A function diverges when it states no `throws`, writes no `return` or `throw` anywhere (a
@@ -451,14 +453,15 @@ end 'forms'
   `try` block's handler without a name catches every error; a `try` expression and an `if try` cover one error type
   whatever their handler (see "Errors of the program").
 - A conditional try, `if let x = try call() 'label'` (`if var x` for a binding that may be assigned), `if let _ = try call() 'label'`
-  (`if var _`) for a result that is dropped where the block starts, as `_ =` drops it, and `if try call() 'label'` for a
-  call that returns nothing, runs its block only when the call succeeds, with the result bound there. An `else (e) 'label'`
-  block, whose `(e)` is optional, runs when it fails, and `e` has the one error the call fails with, which need not be
-  matched; with no `else` the failure is dropped, and the enclosing function need not throw. `if try` over a call that returns
-  a value is `E3124`, and `if let _ = try` over a call that returns nothing is `E3059`, as the bound form is. The call is covered by the statement as by a `try ... otherwise`, but the blocks are not. Its `else` may be
+  (`if var _`) for a result that is dropped where the block starts, as `_ =` drops it, and `if try call() 'label'` for
+  what gives no value, runs its block only when what it tests succeeds, with the value bound there. What is tested is any
+  expression in which something can fail, the `call()` of these forms standing for it. An `else (e) 'label'`
+  block, whose `(e)` is optional, runs when it fails, and `e` has the one error it fails with, which need not be
+  matched; with no `else` the failure is dropped, and the enclosing function need not throw. `if try` over what gives
+  a value is `E3124`, and `if let _ = try` over what gives none is `E3059`, as the bound form is. What is tested is covered by the statement as by a `try ... otherwise`, but the blocks are not. Its `else` may be
   another `if` instead of a block, a conditional try or a plain one (`end 'a' else if let b = try other() 'b'`), which names no
-  error, and a plain `if`'s `else` may be a conditional try too, as in maxon. What is tested may be an await of a promise as well as a call (`if let x = try await p 'ok'`), as in
-  maxon: the promise's failure goes to the `else`.
+  error, and a plain `if`'s `else` may be a conditional try too, as in maxon. An await of a promise is one such
+  expression (`if let x = try await p 'ok'`): the promise's failure goes to the `else`.
 - A block handler, `otherwise (e) 'label'` or `otherwise 'label'` with the block on the lines after it, ends with `end
   'label'` and stands as a statement, as the value of a `let` or a `var`, on the right of an assignment, and after a
   `return`. The `e` it binds has the one error the `try` covers (a second error type is `E3991`), and need not be matched. A handler that leaves (a `return`, `throw`, `break`, `continue` or `panic`
@@ -4736,8 +4739,9 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `type` among them, is `E3222`, since only an export or public instance method of a `service` is a message.
 - A handler that returns or throws **replies**: the send gives `Promise with R` (or `Promise with (R, E)`), which the
   sender awaits as an async call's promise (`try await h.total() otherwise 0`, or `let p = try h.total()` and `await p`);
-  `_ = try h.total() ...` drops the reply on the service, and a reply sent as a statement is `E3190`. A reply's promise is
-  never tied: nothing is lent to a service.
+  `_ = try h.total() ...` drops the reply on the service, and a reply sent as a statement is `E3190`, at each send whose value
+  the statement may give: the statement's own, a branch of a conditional, an arm of a match, or what a `try` inside covers
+  or falls back on. A reply's promise is never tied: nothing is lent to a service.
 - **Interface handles** (`maxon-bin/check/handles.maxon`, `maxon-bin/ir/handles.maxon`), maxon's (`specs/service-registry.md`):
   `I.handle`, for an interface `I`, is the handle of a service known only by an interface its type implements, so code sends
   to any service that implements `Logger`. A `T.handle` becomes an `I.handle` wherever one is expected (a binding, an

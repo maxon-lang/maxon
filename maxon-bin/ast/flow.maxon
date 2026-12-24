@@ -325,6 +325,27 @@ export function leafValues(t Tree, e NodeID) returns NodeIDList
 	return out
 end 'leafValues'
 
+// givenCalls are the calls whose value e may give, in the order of the source: e itself where it is a call, and where it
+// gives the value of another expression, those of each branch of a conditional, of each arm of a match that gives a value,
+// and of what a try covers and, where fallbacks, of its fallback. What a statement does with its value it does with the
+// value of each.
+export function givenCalls(t Tree, e NodeID, fallbacks bool) returns NodeIDList
+	let kind = t.kindOf(e)
+	var out = NodeIDList.create(0)
+	if kind == NodeKind.callExpr 'call'
+		out.push(e)
+	end 'call' else if kind == NodeKind.condExpr or kind == NodeKind.matchExpr 'branching'
+		for branch in branchValues(t, e: e) 'branches'
+			out.append(givenCalls(t, e: branch, fallbacks: fallbacks))
+		end 'branches'
+	end 'branching' else if kind == NodeKind.tryExpr 'try'
+		out.append(givenCalls(t, e: tryExprE(t, id: e), fallbacks: fallbacks))
+		let fallback = tryFallback(t, e: e)
+		if fallbacks and fallback != 0 then out.append(givenCalls(t, e: fallback, fallbacks: fallbacks))
+	end 'try'
+	return out
+end 'givenCalls'
+
 // comes is whether the expression e can give a value: any can but a panic, and a conditional or a match none of whose
 // values does.
 export function comes(t Tree, e NodeID) returns bool

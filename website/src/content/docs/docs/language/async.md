@@ -789,8 +789,9 @@ in a coroutine or a parallel loop of one, so where one of them never ends, neith
   capacity: a send never fails because the service is busy, though backpressure may slow it (below).
 - **Replies.** A message that returns or throws replies. `try await h.total() otherwise 0` sends and awaits; `let p =
   try h.total()` sends and keeps the reply as a promise (`Promise with T`, or `Promise with (T, E)` for a message that
-  throws), awaited later. A reply's promise is never tied. A replying message sent as a statement is **E3190**: await
-  it, keep it, or drop it on purpose with `_ = try h.total() ...`.
+  throws), awaited later. A reply's promise is never tied. A replying message sent as a statement is **E3190**, as a
+  branch of a conditional, an arm of a match or a `try` inside the statement's as much as alone: await it, keep it, or
+  drop it on purpose with `_ = try h.total() ...`.
 - **The error of an await.** An await fails with what the message's handler throws, unless the reply may fail with more:
   a message whose policy sheds it fails `busy`, and one of a service whose stop policy is `Discard` fails
   `serviceStopped`.

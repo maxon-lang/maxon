@@ -1,0 +1,145 @@
+// A conditional, a match or a nested try under 'try' gives an owned value: a String, a record that holds one, the owner
+// of a service or the reply of a send. Each is ended once, where the try succeeds and where it fails.
+typealias Num = int(0 to 1000)
+
+enum Fault implements Error
+	refused
+end 'Fault'
+
+type Parcel
+	export var label as String
+
+	static function create(consumes label String) returns Self
+		return Self{label: label}
+	end 'create'
+end 'Parcel'
+
+service Keeper has stopPolicy Drain
+	var n as Num
+
+	static function create(ok bool, n Num) returns Self throws Fault
+		if not ok then throw Fault.refused
+		return Self{n: n}
+	end 'create'
+
+	export function name() returns String
+		return "keeper number {self.n}, long enough to be on the heap"
+	end 'name'
+
+	export function risky() returns String throws Fault
+		if self.n == 1 then throw Fault.refused
+		return "answer number {self.n}, long enough to be on the heap"
+	end 'risky'
+end 'Keeper'
+
+function text(ok bool, tag Num) returns String throws Fault
+	if not ok then throw Fault.refused
+	return "text number {tag}, long enough to be on the heap"
+end 'text'
+
+function parcel(ok bool, tag Num) returns Parcel throws Fault
+	if not ok then throw Fault.refused
+	return Parcel.create("parcel number {tag}, long enough to be on the heap")
+end 'parcel'
+
+function statements(c bool, ok bool)
+	try (text(ok, tag: 1) if c else text(ok, tag: 2)) otherwise ignore
+	try (parcel(ok, tag: 3) if c else parcel(ok, tag: 4)) otherwise 'failed'
+		print("parcel failed\n")
+	end 'failed'
+	try (match c 'm'
+		true gives text(ok, tag: 5)
+		false gives text(ok, tag: 6)
+	end 'm') otherwise return
+	try (try text(ok, tag: 7) otherwise text(ok, tag: 8)) otherwise return
+	try parcel(ok, tag: 9).label otherwise return
+	print("statements through\n")
+end 'statements'
+
+function bindings(c bool, ok bool)
+	if let t = try (text(ok, tag: 10) if c else text(ok, tag: 11)) 'got'
+		print("{t}\n")
+	end 'got' else 'none'
+		print("no text\n")
+	end 'none'
+	if var p = try (match c 'm'
+		true gives parcel(ok, tag: 12)
+		false gives parcel(ok, tag: 13)
+	end 'm') 'got'
+		p.label = "relabelled, long enough to be on the heap"
+		print("{p.label}\n")
+	end 'got' else (e) 'none'
+		print("no parcel: {e.name}\n")
+	end 'none'
+	if let t = try (try text(ok, tag: 14) otherwise text(ok, tag: 15)) 'got'
+		print("{t}\n")
+	end 'got'
+	if let _ = try (parcel(ok, tag: 16) if c else parcel(ok, tag: 17)) 'got'
+		print("discarded\n")
+	end 'got'
+end 'bindings'
+
+function owners(c bool, ok bool)
+	if let h = try ((spawn Keeper.create(ok, n: 1)) if c else (spawn Keeper.create(ok, n: 2))) 'spawned'
+		_ = try (h.name() if c else h.name()) otherwise panic("a kept service is stopped")
+		let said = try await (h.risky() if c else h.name()) otherwise "it refused, and this is long enough to be on the heap"
+		print("{said}\n")
+		h.stop()
+	end 'spawned' else 'refused'
+		print("not spawned\n")
+	end 'refused'
+end 'owners'
+
+function awaited(c bool, ok bool)
+	let p = async text(ok, tag: 18)
+	if let t = try (await p if c else await p) 'first'
+		print("{t}\n")
+	end 'first'
+	try await (async text(ok, tag: 19) if c else async text(ok, tag: 20)) otherwise 'failed'
+		print("await failed\n")
+	end 'failed'
+	if let t = try await (async text(ok, tag: 21) if c else async text(ok, tag: 22)) 'second'
+		print("{t}\n")
+	end 'second'
+end 'awaited'
+
+function main() returns ExitCode
+	for c in 0 upto 2 'condition'
+		for o in 0 upto 2 'outcome'
+			statements(c == 0, ok: o == 0)
+			bindings(c == 0, ok: o == 0)
+			owners(c == 0, ok: o == 0)
+			awaited(c == 0, ok: o == 0)
+		end 'outcome'
+	end 'condition'
+	return 0
+end 'main'
+
+//> statements through
+//> text number 10, long enough to be on the heap
+//> relabelled, long enough to be on the heap
+//> text number 14, long enough to be on the heap
+//> discarded
+//> it refused, and this is long enough to be on the heap
+//> text number 18, long enough to be on the heap
+//> text number 21, long enough to be on the heap
+//> parcel failed
+//> no text
+//> no parcel: refused
+//> not spawned
+//> await failed
+//> statements through
+//> text number 11, long enough to be on the heap
+//> relabelled, long enough to be on the heap
+//> text number 14, long enough to be on the heap
+//> discarded
+//> keeper number 2, long enough to be on the heap
+//> text number 18, long enough to be on the heap
+//> text number 22, long enough to be on the heap
+//> parcel failed
+//> no text
+//> no parcel: refused
+//> not spawned
+//> await failed
+
+// unsupported-targets: wasm32-wasi

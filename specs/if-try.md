@@ -11,7 +11,8 @@ category: error-handling
 
 ### Conditional Error Handling
 
-The `if try` construct provides conditional execution based on whether a throwing expression succeeds or fails.
+The `if try` construct provides conditional execution based on whether a throwing expression succeeds or fails. What stands after `try`
+is any expression in which something can fail, as in every form of `try`: a call, a conditional, a match, an operation.
 
 #### Bare Form
 
@@ -1226,4 +1227,91 @@ end 'main'
 ```
 ```maxoncstderr
 error E3059: specs/if-try/error.if-try-discards-a-void-result.maxon:14:13: type mismatch: ''runStep' does not return a value'
+```
+
+<!-- test: error.a-discard-is-judged-at-each-call-a-branch-gives -->
+What `_ =` and `if let _ = try` discard under a `try` is judged of every call that a conditional, a match or a `try` inside
+may give, a fallback aside, which is written for the value the `try` must have: a pure one is E3064, at the `_` where it is
+what stands there, and at the call where it is one of several.
+
+```maxon
+typealias Whole = int(0 to 1000)
+
+enum MyError implements Error
+	failed
+end 'MyError'
+
+function half(x Whole) returns Whole throws MyError
+	if x > 500 'large'
+		throw MyError.failed
+	end 'large'
+	return x / 2
+end 'half'
+
+function main() returns ExitCode
+	for i in 0 upto 2 'each'
+		if let _=try half(i) 'one'
+			print("one\n")
+		end 'one'
+		if let _ = try (half(i) if i == 0 else half(7)) 'two'
+			print("two\n")
+		end 'two'
+		_ = try (try half(i) otherwise half(7)) otherwise panic("large")
+	end 'each'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3064: <fragment>:17:10: result of pure function 'half' must be used
+error E3064: <fragment>:20:19: result of pure function 'half' must be used
+error E3064: <fragment>:20:42: result of pure function 'half' must be used
+error E3064: <fragment>:23:16: result of pure function 'half' must be used
+```
+
+<!-- test: error.a-conditional-try-is-reported-at-its-try-however-it-is-spaced -->
+The errors of a conditional try stand at its `try`, whatever stands between it and what it tests.
+
+```maxon
+enum MyError implements Error
+	failed
+end 'MyError'
+
+typealias Whole = int(0 to 1000)
+
+function give(ok bool) returns Whole throws MyError
+	if not ok 'refused'
+		throw MyError.failed
+	end 'refused'
+	return 7
+end 'give'
+
+function spaced(ok bool)
+	if try    give(ok) 'one'
+		print("one")
+	end 'one'
+end 'spaced'
+
+function tight(ok bool)
+	if try(give(ok)) 'two'
+		print("two")
+	end 'two'
+end 'tight'
+
+function commented(ok bool)
+	if try /* try */ ((give(ok))) 'three'
+		print("three")
+	end 'three'
+end 'commented'
+
+function main() returns ExitCode
+	spaced(true)
+	tight(true)
+	commented(true)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3124: <fragment>:16:5: 'if try' discards the result of 'give': only a call that returns nothing may be tested bare — bind the result with 'if let name = try ...', or discard it with 'if let _ = try ...'
+error E3124: <fragment>:22:5: 'if try' discards the result of 'give': only a call that returns nothing may be tested bare — bind the result with 'if let name = try ...', or discard it with 'if let _ = try ...'
+error E3124: <fragment>:28:5: 'if try' discards the result of 'give': only a call that returns nothing may be tested bare — bind the result with 'if let name = try ...', or discard it with 'if let _ = try ...'
 ```

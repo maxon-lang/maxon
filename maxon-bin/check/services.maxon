@@ -133,7 +133,7 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	end 'deferred'
 	let thrown = ast.replyErrorOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method))
 	let replies = reply != p.builtins.voidTy or thrown != ast.noType
-	info.replyKept = replies and c.discardedSend != call
+	info.replyKept = replies and not c.discardedSends.contains(call)
 	let kept = info.replyKept
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
 	let awaited = ast.substituteType(ms.types, reads: p.types, t: ast.awaitErrorOf(entry), params: ast.cloneTypeArgs(entry.generics), args: info.typeArgs)
@@ -974,24 +974,17 @@ function verifyHoldersOf(mutates c Checker, p ast.Project, mutates ms ast.Module
 	end 'methods'
 end 'verifyHoldersOf'
 
-// requireReplyHandled refuses a send whose reply is neither awaited, kept nor dropped on purpose: maxon's E3190, for the
-// call that a statement makes.
-function requireReplyHandled(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList)
-	if ms.tree().kindOf(call) != ast.NodeKind.callExpr then return
-	// A call with no record is unresolved, which is no send.
-	var infoSlot as Count
-	if not c.typing.calls.find(call as Count, slot: infoSlot) then return
-	let info = c.typing.calls.valueAt(infoSlot)
-	if info.kind == ast.CallKind.callSend and info.replyKept 'replies'
-		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).name.clone()
-		failAt(c, p: p, ms: ms, node: call, code: diag.errReplyDropped, msg: "the message '{name}' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'", errs: errs)
-	end 'replies'
+// requireReplyHandled refuses a send whose reply is neither awaited, kept nor dropped on purpose: maxon's E3190, at each send
+// whose value the expression e of a statement may give (ast.givenCalls).
+function requireReplyHandled(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList)
+	for call in ast.givenCalls(ms.tree(), e: e, fallbacks: true) 'calls'
+		// A call with no record is unresolved, which is no send.
+		var infoSlot as Count
+		if not c.typing.calls.find(call as Count, slot: infoSlot) then continue 'calls'
+		let info = c.typing.calls.valueAt(infoSlot)
+		if info.kind == ast.CallKind.callSend and info.replyKept 'replies'
+			let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).name.clone()
+			failAt(c, p: p, ms: ms, node: call, code: diag.errReplyDropped, msg: "the message '{name}' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'", errs: errs)
+		end 'replies'
+	end 'calls'
 end 'requireReplyHandled'
-
-// discardedCall is the call whose value a discard drops, through the try around it, or none.
-function discardedCall(tree ast.Tree, value ast.NodeID) returns ast.NodeID
-	var e = value
-	if tree.kindOf(e) == ast.NodeKind.tryExpr then e = ast.tryExprE(tree, id: e)
-	if tree.kindOf(e) == ast.NodeKind.callExpr then return e
-	return 0 as ast.NodeID
-end 'discardedCall'

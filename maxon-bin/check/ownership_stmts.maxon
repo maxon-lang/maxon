@@ -103,7 +103,10 @@ function visitStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		return cur
 	end 'expansion'
 	if k == ast.NodeKind.discardStmt 'discard'
-		return discarded(o, p: p, ms: ms, e: ast.discardStmtValue(ms.tree(), id: st), site: ms.tree().startOf(st), s: s)
+		let value = ast.discardStmtValue(ms.tree(), id: st)
+		// The one-shot's own stop ends the owner of a spawn discarded itself.
+		if ms.tree().kindOf(value) == ast.NodeKind.spawnExpr then return eval(o, p: p, ms: ms, e: value, s: s)
+		return discarded(o, p: p, ms: ms, e: value, site: ms.tree().startOf(st), s: s)
 	end 'discard'
 	if k == ast.NodeKind.exprStmt 'expr'
 		let e = ast.exprStmtE(ms.tree(), id: st)
@@ -970,17 +973,30 @@ end 'tryExprOwn'
 
 // ignoredTryOwn is a try that ignores a failure, which goes on after it with the state where its expression failed.
 function ignoredTryOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, added bool, consumes s OwnState) returns OwnState
-	let after = eval(o, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e), s: s)
+	let after = triedOperandOwn(o, p: p, ms: ms, e: e, drops: true, s: s)
 	let caught = leaveTryCaught(o, added: added)
 	return join(o, p: p, ms: ms, a: after, b: caught.entry.clone())
 end 'ignoredTryOwn'
 
+// triedOperandOwn walks what the try e covers. Where the try hands nothing on (drops), one with 'ignore' or with a handler
+// block that runs off its end, what it covers gives is dropped there, and an owner of a service among it is refused (E3919),
+// but for that of a tried spawn, which is spawnStatement's to judge.
+function triedOperandOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, drops bool, consumes s OwnState) returns OwnState
+	let operand = ast.tryExprE(ms.tree(), id: e)
+	let after = eval(o, p: p, ms: ms, e: operand, s: s)
+	if drops and ms.tree().kindOf(operand) != ast.NodeKind.spawnExpr and ast.holdsOwner(ms.types, reads: p.types, t: ownType(o, node: operand)) 'owner'
+		requireTemporaryDroppable(o, p: p, ms: ms, e: operand, site: offsetOfOwn(o, p: p, ms: ms, node: operand), s: after, kind: OwnDropKind.dropTemporary)
+	end 'owner'
+	return after
+end 'triedOperandOwn'
+
 // coveredTryOwn is a try whose expression is only read and whose failure goes where failure says (handled): a transparent
 // try's value is its expression's, and one whose handler block runs off its end joins the handler's state.
 function coveredTryOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, failure ast.TryFailure, mark Count, added bool, consumes s OwnState) returns OwnState
-	let after = eval(o, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e), s: s)
+	let transparent = failure.transparent(ms.tree())
+	let after = triedOperandOwn(o, p: p, ms: ms, e: e, drops: not transparent, s: s)
 	let failed = failedTryOwn(o, p: p, ms: ms, e: e, failure: failure, mark: mark, added: added)
-	if failure.transparent(ms.tree()) then return after
+	if transparent then return after
 	return join(o, p: p, ms: ms, a: after, b: failed)
 end 'coveredTryOwn'
 

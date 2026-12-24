@@ -516,7 +516,8 @@ it. Two names for one record that only exist at run time are beyond what the com
 ## Discarded Results
 
 A call on its own line is a statement and its result is dropped. `_ = expr` discards a value that something made
-(a call's result); a bare name or other expression that is not a call cannot stand alone as a statement (**E2001**).
+(a call's result); without a `try`, a bare name or other expression that is not a call cannot stand alone as a statement
+(**E2001**).
 The purity and unused-result rules (`E3064`, `E3065`) are lint rules, which `maxon lint` checks and `build` and `check` leave out.
 
 In generic code a discarded call is judged only where it does the same at every type argument. A call that runs something of a

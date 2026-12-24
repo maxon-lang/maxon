@@ -185,6 +185,7 @@ function formedProgram(source String, m ast.ParsedModule, cases OwnershipCases) 
 	var calls = FormCalls.create(0)
 	var meetings = FormMeetings.create(0)
 	for one in formableCalls(source, m: m, cases: cases) 'calls'
+		if writtenName(m.tree, call: one.node).isIn(messages) then continue 'calls'
 		let unit = caseNumbered(cases, number: one.number)
 		let difference = differenceOf(m.tree, call: one.node, callees: callees, nodes: one.within.nodes)
 		if difference.isSome() 'differs'
@@ -616,6 +617,9 @@ let cancelledPercent = 25 as Count
 // program reads later, so a run that never makes it still holds what the case says.
 let cancellable = ["mustRead", "mustBeWorth", "overwrite", "swallowTags", "digestTags", "digestText"]
 
+// messages are the calls of the cases that send a message, which no 'async' starts: the awaited forms leave them as written.
+let messages = ["reckon"]
+
 // callsOfCase is more calls than a case has, so that a case's number times it, plus the call's place in the case, numbers the
 // call in the program.
 let callsOfCase = 100000 as Count
@@ -626,16 +630,14 @@ let caseSeeds = 64 as Count
 // ChoicePlace is how a call stands, which decides what it can be written as: a match takes lines of its own, and '.cancel()'
 // gives no value.
 enum ChoicePlace
-	// statement is the whole of a statement, tried what the 'try' of a whole statement takes, and discarded what a '_ ='
-	// discards.
+	// statement is the whole of a statement, and discarded what a '_ =' discards.
 	statement
-	tried
 	discarded
-	// bound is the whole value of a binding, an assignment or a return.
-	bound
-	// part is inside an expression or a header, and tested what an 'if try' tests.
+	// whole is the whole value of a binding, an assignment or a return, what the 'try' of a whole statement takes and what
+	// an 'if try' tests.
+	whole
+	// part is inside an expression or a header.
 	part
-	tested
 end 'ChoicePlace'
 
 // ChoiceLevel is one conditional or match of a branched call: what its condition gives as the program runs, which puts what
@@ -652,8 +654,8 @@ end 'ChoiceLevel'
 typealias ChoiceLevels = Array with ChoiceLevel
 
 // BranchedCall is a call to write branched: where its text is, the text of its calmed twin, which is the value of each choice
-// that does not run, its levels from the innermost, whether '.cancel()' stands over it, and where a '_ =' goes for a whole
-// statement, whose value is discarded.
+// that does not run, its levels from the innermost, whether '.cancel()' stands over it, and whether a '_ =' goes before it,
+// a whole statement whose value is discarded.
 type BranchedCall
 	var id as Count
 	var start as Count
@@ -662,10 +664,9 @@ type BranchedCall
 	var levels as ChoiceLevels
 	var cancels as bool
 	var discards as bool
-	var discardAt as Count
 
-	static function make(id Count, start Count, close Count, consumes twin String, consumes levels ChoiceLevels, cancels bool, discards bool, discardAt Count) returns BranchedCall
-		return BranchedCall{id: id, start: start, close: close, twin: twin, levels: levels, cancels: cancels, discards: discards, discardAt: discardAt}
+	static function make(id Count, start Count, close Count, consumes twin String, consumes levels ChoiceLevels, cancels bool, discards bool) returns BranchedCall
+		return BranchedCall{id: id, start: start, close: close, twin: twin, levels: levels, cancels: cancels, discards: discards}
 	end 'make'
 end 'BranchedCall'
 
@@ -730,7 +731,7 @@ end 'BranchedProgram'
 // every case calmed, and with awaits in the awaited form. The calls numbered in unformed stay as written. Both forms draw the
 // same choices, from the seed and the case.
 function branchedProgram(source String, calmedSource String, cases OwnershipCases, seed Count, unformed project.CountList, awaits bool) returns BranchedProgram
-	let calls = branchedCalls(source, calmedSource: calmedSource, cases: cases, seed: seed, unformed: unformed)
+	let calls = branchedCalls(source, calmedSource: calmedSource, cases: cases, seed: seed, unformed: unformed, awaits: awaits)
 	var writer = BranchWriter.make(source.clone(), calls: calls, awaits: awaits)
 	var shifts = LineShifts.create(0)
 	let written = writer.written(0, to: source.byteLength(), first: 0, shifts: shifts)
@@ -775,7 +776,7 @@ end 'movedCases'
 
 // branchedCalls are the calls to write branched, the outer of two that start together first. A call that meets a
 // FormDifference stays as written: the awaited form holds those.
-function branchedCalls(source String, calmedSource String, cases OwnershipCases, seed Count, unformed project.CountList) returns BranchedCalls
+function branchedCalls(source String, calmedSource String, cases OwnershipCases, seed Count, unformed project.CountList, awaits bool) returns BranchedCalls
 	let m = generatedModule(source)
 	let twins = callTwins(calmedSource)
 	let callees = formCallees(source, m: m)
@@ -794,23 +795,14 @@ function branchedCalls(source String, calmedSource String, cases OwnershipCases,
 		nth = table.successor(nth)
 		if not rng.chance(branchedPercent) then continue 'calls'
 		let place = choicePlace(m.tree, call: one.node, nodes: one.within.nodes)
-		// The plain conditional stands under no 'if try', which the await of one does.
-		if place == ChoicePlace.tested then continue 'calls'
 		let levels = drawLevels(rng, lined: takesLines(source, place: place, at: one.start))
 		let discardable = place == ChoicePlace.statement or place == ChoicePlace.discarded
 		let cancels = discardable and cancellable.contains(writtenName(m.tree, call: one.node).qualified) and rng.chance(cancelledPercent)
 		let twin = twinText(m.tree, call: one, source: source, twins: twins)
-		var discards = place == ChoicePlace.statement
-		var discardAt = one.start
-		if place == ChoicePlace.tried 'tried'
-			// A conditional stands alone as a statement under a 'try' only where the handler may run off its end.
-			discards = not handlerRunsOff(source, at: one.close)
-			discardAt = tryStart(m.tree, call: one.node, nodes: one.within.nodes)
-		end 'tried'
 		let id = try one.number * callsOfCase + nth otherwise panic("fuzz: a call numbered past memory")
 		// The draws are made first, so that leaving a call as written changes no other.
-		if unformed.contains(id) then continue 'calls'
-		insertByStart(out, call: BranchedCall.make(id, start: one.start, close: one.close, twin: twin, levels: levels, cancels: cancels, discards: discards, discardAt: discardAt))
+		if unformed.contains(id) or (awaits and writtenName(m.tree, call: one.node).isIn(messages)) then continue 'calls'
+		insertByStart(out, call: BranchedCall.make(id, start: one.start, close: one.close, twin: twin, levels: levels, cancels: cancels, discards: place == ChoicePlace.statement))
 	end 'calls'
 	return out
 end 'branchedCalls'
@@ -839,23 +831,6 @@ function takesLines(source String, place ChoicePlace, at Count) returns bool
 	let before = lineBefore(source, at: at)
 	return not containsText(before, needle: "\"") and not containsText(before, needle: "{kwGives} ")
 end 'takesLines'
-
-// handlerRunsOff is whether the 'otherwise' on the line after at is 'ignore' or a block, which may run off its end.
-function handlerRunsOff(source String, at Count) returns bool
-	var until = at
-	while until < source.byteLength() and source.byteAt(until) != newline 'line'
-		until = table.successor(until)
-	end 'line'
-	let rest = source.sliceBytes(at, endPos: until).clone()
-	return containsText(rest, needle: "{kwOtherwise} {kwIgnore}") or containsText(rest, needle: "{kwOtherwise} '") or containsText(rest, needle: "{kwOtherwise} (")
-end 'handlerRunsOff'
-
-function tryStart(tree ast.Tree, call ast.NodeID, nodes ast.NodeIDList) returns Count
-	for node in nodes 'nodes'
-		if tree.kindOf(node) == ast.NodeKind.tryExpr and ast.tryExprE(tree, id: node) == call then return tree.startOf(node) as Count
-	end 'nodes'
-	panic("fuzz: a call that no 'try' takes")
-end 'tryStart'
 
 function insertByStart(mutates calls BranchedCalls, consumes call BranchedCall)
 	var at = 0 as Count
@@ -957,16 +932,16 @@ end 'twinText'
 function choicePlace(tree ast.Tree, call ast.NodeID, nodes ast.NodeIDList) returns ChoicePlace
 	for node in nodes 'nodes'
 		let kind = tree.kindOf(node)
-		if kind == ast.NodeKind.ifTryStmt and ast.ifTryStmtCall(tree, id: node) == call then return ChoicePlace.tested
+		if kind == ast.NodeKind.ifTryStmt and ast.ifTryStmtCall(tree, id: node) == call then return ChoicePlace.whole
 		if kind == ast.NodeKind.exprStmt 'whole'
 			let e = ast.exprStmtE(tree, id: node)
 			if e == call then return ChoicePlace.statement
-			if tree.kindOf(e) == ast.NodeKind.tryExpr and ast.tryExprE(tree, id: e) == call then return ChoicePlace.tried
+			if tree.kindOf(e) == ast.NodeKind.tryExpr and ast.tryExprE(tree, id: e) == call then return ChoicePlace.whole
 		end 'whole'
 		if kind == ast.NodeKind.discardStmt and ast.discardStmtValue(tree, id: node) == call then return ChoicePlace.discarded
-		if kind == ast.NodeKind.letStmt and ast.letStmtInit(tree, id: node) == call then return ChoicePlace.bound
-		if kind == ast.NodeKind.assignStmt and ast.assignStmtValue(tree, id: node) == call then return ChoicePlace.bound
-		if kind == ast.NodeKind.returnStmt and ast.returnStmtValue(tree, id: node) == call then return ChoicePlace.bound
+		if kind == ast.NodeKind.letStmt and ast.letStmtInit(tree, id: node) == call then return ChoicePlace.whole
+		if kind == ast.NodeKind.assignStmt and ast.assignStmtValue(tree, id: node) == call then return ChoicePlace.whole
+		if kind == ast.NodeKind.returnStmt and ast.returnStmtValue(tree, id: node) == call then return ChoicePlace.whole
 	end 'nodes'
 	return ChoicePlace.part
 end 'choicePlace'
@@ -992,10 +967,8 @@ type BranchWriter
 			let start = (try self.calls.get(at) otherwise panic("fuzz: a branched call past the last")).start
 			let close = (try self.calls.get(at) otherwise panic("fuzz: a branched call past the last")).close
 			if start < done or close > to then continue 'calls'
-			let discardAt = (try self.calls.get(at) otherwise panic("fuzz: a branched call past the last")).discardAt
-			parts.push(self.source.sliceBytes(done, endPos: discardAt).clone())
+			parts.push(self.source.sliceBytes(done, endPos: start).clone())
 			if (try self.calls.get(at) otherwise panic("fuzz: a branched call past the last")).discards then parts.push("_ = ")
-			parts.push(self.source.sliceBytes(discardAt, endPos: start).clone())
 			let text = self.choice(at)
 			let span = lineBreaks(text)
 			let gained = try span - lineBreaks(self.source.sliceBytes(start, endPos: close)) otherwise panic("fuzz: a branched call of fewer lines than the call")

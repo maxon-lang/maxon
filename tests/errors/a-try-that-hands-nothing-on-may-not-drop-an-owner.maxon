@@ -1,0 +1,70 @@
+// What a try covers is dropped where its handler gives no value, and the owner of a service is never dropped: not one
+// that a branch, an arm, a try inside or a call gives, and not one that 'if let _ = try' discards.
+typealias Num = int(0 to 1000)
+
+enum Fault implements Error
+	refused
+end 'Fault'
+
+service Keeper has stopPolicy Drain
+	var n as Num
+
+	static function create(ok bool) returns Self throws Fault
+		if not ok then throw Fault.refused
+		return Self{n: 1}
+	end 'create'
+end 'Keeper'
+
+function keeper(ok bool) returns Keeper.owner throws Fault
+	return try spawn Keeper.create(ok)
+end 'keeper'
+
+function called(ok bool)
+	try keeper(ok) otherwise ignore
+end 'called'
+
+function handled(ok bool)
+	try keeper(ok) otherwise 'failed'
+		print("failed")
+	end 'failed'
+end 'handled'
+
+function conditional(c bool, ok bool)
+	try ((spawn Keeper.create(ok)) if c else (spawn Keeper.create(true))) otherwise ignore
+end 'conditional'
+
+function matched(c bool, ok bool)
+	try (match c 'm'
+		true gives spawn Keeper.create(ok)
+		false gives spawn Keeper.create(true)
+	end 'm') otherwise ignore
+end 'matched'
+
+function nested(ok bool)
+	try (try spawn Keeper.create(ok) otherwise spawn Keeper.create(true)) otherwise ignore
+end 'nested'
+
+function discarded(ok bool)
+	if let _ = try spawn Keeper.create(ok) 'spawned'
+		print("spawned")
+	end 'spawned'
+end 'discarded'
+
+function main() returns ExitCode
+	called(true)
+	handled(true)
+	conditional(true, ok: true)
+	matched(true, ok: true)
+	nested(true)
+	discarded(true)
+	return 0
+end 'main'
+
+// expect-error: E3919 at 23:6 containing this value is dropped when the statement ends, because nothing takes it, but 'Keeper.owner' cannot be dropped ('Keeper.owner' is the owner of a service, the one value that ends it)
+// expect-error: E3919 at 27:6 containing this value is dropped when the statement ends, because nothing takes it, but 'Keeper.owner' cannot be dropped ('Keeper.owner' is the owner of a service, the one value that ends it)
+// expect-error: E3919 at 33:33 containing this value is dropped when the statement ends, because nothing takes it, but 'Keeper.owner' cannot be dropped ('Keeper.owner' is the owner of a service, the one value that ends it)
+// expect-error: E3919 at 37:7 containing this value is dropped when the statement ends, because nothing takes it, but 'Keeper.owner' cannot be dropped ('Keeper.owner' is the owner of a service, the one value that ends it)
+// expect-error: E3919 at 44:7 containing this value is dropped when the statement ends, because nothing takes it, but 'Keeper.owner' cannot be dropped ('Keeper.owner' is the owner of a service, the one value that ends it)
+// expect-error: E3919 at 48:17 containing this value is dropped by the discard, but 'Keeper.owner' cannot be dropped ('Keeper.owner' is the owner of a service, the one value that ends it)
+
+// unsupported-targets: wasm32-wasi

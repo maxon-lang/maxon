@@ -1,0 +1,213 @@
+// What stands after 'try' is any expression in which something can fail: a conditional, a match, a try inside it,
+// arithmetic, a division, a cast and a field. Each form takes such an operand, and runs once where it succeeds and once
+// where it fails.
+typealias Num = int(0 to 1000)
+
+typealias Sum = int(0 to 4000)
+
+typealias Small = int(0 to 5)
+
+enum Fault implements Error
+	refused
+	other
+end 'Fault'
+
+type Box
+	var n as Num
+
+	static function create(n Num) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Box'
+
+function a(ok bool) returns Num throws Fault
+	print("a ")
+	if not ok then throw Fault.refused
+	return 7
+end 'a'
+
+function b(ok bool) returns Num throws Fault
+	print("b ")
+	if not ok then throw Fault.refused
+	return 8
+end 'b'
+
+function box(ok bool) returns Box throws Fault
+	print("box ")
+	if not ok then throw Fault.refused
+	return Box.create(9)
+end 'box'
+
+function plain() returns Num
+	print("plain ")
+	return 3
+end 'plain'
+
+function quiet(ok bool) throws Fault
+	print("quiet ")
+	if not ok then throw Fault.refused
+end 'quiet'
+
+function hush(ok bool) throws Fault
+	print("hush ")
+	if not ok then throw Fault.refused
+end 'hush'
+
+function showNum(v Num)
+	print("n={v} ")
+end 'showNum'
+
+function show(v Sum)
+	print("v={v} ")
+end 'show'
+
+function conditionalStatements(c bool, ok bool)
+	try (a(ok) if c else b(ok)) otherwise ignore
+	try a(ok) if c else plain() otherwise ignore
+	try (quiet(ok) if c else hush(ok)) otherwise 'failed'
+		print("failed ")
+	end 'failed'
+	try (match c 'm'
+		true gives a(ok)
+		false gives b(ok)
+	end 'm') otherwise (e) 'named'
+		print("{e.name} ")
+	end 'named'
+	try (try a(ok) otherwise b(ok)) otherwise return
+	try a(ok) + 1 otherwise return
+	try 1 + b(ok) otherwise return
+	try box(ok).n otherwise return
+	print("through ")
+end 'conditionalStatements'
+
+function leaving(c bool, ok bool) throws Fault
+	try (a(ok) if c else b(ok)) otherwise throw Fault.other
+	try (match c 'm'
+		true gives quiet(ok)
+		false gives hush(ok)
+	end 'm')
+	print("through ")
+end 'leaving'
+
+function looping(ok bool)
+	for i in 0 upto 2 'broken'
+		try (a(ok) if i == 0 else b(ok)) otherwise break
+		print("kept{i} ")
+	end 'broken'
+	for i in 0 upto 2 'continued'
+		try (quiet(ok) if i == 0 else hush(ok)) otherwise continue
+		print("kept{i} ")
+	end 'continued'
+end 'looping'
+
+function covering(c bool, ok bool)
+	try (a(true) if c else b(true)) otherwise panic("unreached")
+	let small = (3 if ok else 100) as Num
+	try small as Small otherwise ignore
+	let divisor = (10 if ok else 0) as Num
+	try 100 / divisor otherwise 'divided'
+		print("by zero ")
+	end 'divided'
+	try (100 / divisor) + 1 otherwise ignore
+	print("through ")
+end 'covering'
+
+function bound(c bool, ok bool) returns Sum
+	let n = try (a(ok) if c else b(ok)) otherwise 0
+	showNum(try box(ok).n otherwise 0)
+	_ = try (a(ok) if c else b(ok)) otherwise 0
+	var spins = 0 as Num
+	while spins < 1 and (try (a(ok) if c else b(ok)) otherwise 0) > 0 'spin'
+		spins = spins + 1
+		print("spun ")
+	end 'spin'
+	return try (n + b(ok)) as Sum otherwise 0
+end 'bound'
+
+function tested(c bool, ok bool)
+	if try (quiet(ok) if c else hush(ok)) 'did'
+		print("did ")
+	end 'did' else (e) 'not'
+		print("{e.name} ")
+	end 'not'
+	if let n = try (a(ok) if c else b(ok)) 'got'
+		print("got{n} ")
+	end 'got' else 'missed'
+		print("missed ")
+	end 'missed'
+	if var n = try (try a(ok) otherwise b(ok)) 'again'
+		n = 2
+		print("var{n} ")
+	end 'again'
+	if let n = try (a(ok) + 1) 'sum'
+		print("sum{n} ")
+	end 'sum' else 'two'
+		print("none ")
+	end 'two'
+	if let n = try box(ok).n 'field'
+		print("field{n} ")
+	end 'field'
+	if let _ = try (match c 'm'
+		true gives a(ok)
+		false gives b(ok)
+	end 'm') 'matched'
+		print("matched ")
+	end 'matched'
+	if c and not ok 'never'
+		print("first ")
+	end 'never' else if let n = try (100 / ((10 if ok else 0) as Num)) 'divided'
+		print("divided{n} ")
+	end 'divided' else 'undivided'
+		print("undivided ")
+	end 'undivided'
+end 'tested'
+
+function main() returns ExitCode
+	for c in 0 upto 2 'condition'
+		for o in 0 upto 2 'outcome'
+			let first = c == 0
+			let ok = o == 0
+			print("[{first} {ok}] ")
+			conditionalStatements(first, ok: ok)
+			print("|\n")
+			try leaving(first, ok: ok) otherwise (e) 'left'
+				print("left {e.name} ")
+			end 'left'
+			print("|\n")
+			looping(ok)
+			print("|\n")
+			covering(first, ok: ok)
+			print("|\n")
+			show(bound(first, ok: ok))
+			print("|\n")
+			tested(first, ok: ok)
+			print("|\n")
+		end 'outcome'
+	end 'condition'
+	return 0
+end 'main'
+
+//> [true true] a a quiet a a a b box through |
+//> a quiet through |
+//> a kept0 b kept1 quiet kept0 hush kept1 |
+//> a through |
+//> a box n=9 a a spun b v=15 |
+//> quiet did a got7 a var2 a sum8 box field9 a matched divided10 |
+//> [true false] a a quiet failed a refused a b |
+//> a left other |
+//> a quiet hush |
+//> a by zero through |
+//> a box n=0 a a b v=0 |
+//> quiet refused a missed a b a none box a first |
+//> [false true] b plain hush b a a b box through |
+//> b hush through |
+//> a kept0 b kept1 quiet kept0 hush kept1 |
+//> b through |
+//> b box n=9 b b spun b v=16 |
+//> hush did b got8 a var2 a sum8 box field9 b matched divided10 |
+//> [false false] b plain hush failed b refused a b |
+//> b left other |
+//> a quiet hush |
+//> b by zero through |
+//> b box n=0 b b b v=0 |
+//> hush refused b missed a b a none box b undivided |

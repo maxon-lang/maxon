@@ -135,8 +135,12 @@ try (total / count) otherwise (e) 'handle'
 end 'handle'
 ```
 
-- **`try` covers the whole expression it is written on.** `try 10 + a / b otherwise 0` covers the division and
-  the addition, which both fail with `ArithmeticError`, so one handler answers both.
+- **`try` covers the whole expression it is written on**, and what may stand after it is any expression in which
+  something can fail: a call, an operation, a cast, a field of what a call gives, a conditional, a match or a `try`
+  inside it. That holds in every form of `try`: a statement with any `otherwise` or none, a `let`, a `return`, an
+  argument, `_ =`, and [the conditional forms](/docs/language/error-handling/#conditional-try-if-let---try). One in which nothing can fail is **E3944**.
+  `try 10 + a / b otherwise 0` covers the division and the addition, which both fail with `ArithmeticError`, so one
+  handler answers both. Only a statement written without `try` is held to being a call.
 - **Float division** never fails: it follows IEEE 754, so `1.0 / 0.0` is `inf` and `0.0 / 0.0` is `nan`, and
   a `try` on it is **E3944**. There is no float `mod`.
 - `i64.min mod -1` is `0` on every target. `i64.min / -1` has no representable quotient: it fails with

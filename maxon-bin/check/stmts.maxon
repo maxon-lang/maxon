@@ -134,11 +134,10 @@ function checkDiscard(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let inArm = c.armAction == s
 	let sole = c.soleStatement
 	let value = ast.discardStmtValue(ms.tree(), id: s)
-	let outer = c.discardedSend
-	c.discardedSend = discardedCall(ms.tree(), value: value)
+	let outer = exchange(c.discardedSends, value: ast.givenCalls(ms.tree(), e: value, fallbacks: true))
 	let mark = errs.count()
 	let t = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
-	c.discardedSend = outer
+	c.discardedSends = outer
 	if t != ast.noType and not failedSince(errs, mark: mark) and ms.tree().kindOf(value) != ast.NodeKind.spawnExpr and not ast.isStorage(ms.tree(), typing: c.typing, node: value) and ast.holdsOwner(ms.types, reads: p.types, t: t) 'owner'
 		let oneShot = "" if isTriedSpawn(ms.tree(), e: value) else "a one-shot discards the spawn itself, '_ = spawn W.f()', which stops the service as soon as it is made: "
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: s), code: diag.errNotDroppable, msg: "'_ =' would drop this '{nameOfType(p, ms: ms, t: t)}', which is or holds the owner of a service, and an owner ends its service and is never dropped; {oneShot}bind the value and end the owner with 'stop()'", errs: errs)
@@ -159,16 +158,24 @@ function checkDiscard(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: s), code: diag.errDiscardOfExistingValue, msg: discardText(), fix: fix, errs: errs)
 end 'checkDiscard'
 
-// noteDiscard records, where the check records them (Checker.lints), the call value whose result the statement
-// takes none of through door, its finding standing at offset; a value under a try is its call. A value that is no call of a
-// function is not recorded, nor a call of one that returns nothing or of a chainable method, its receiver in and the
-// receiver's type out, whose result is never refused.
+// noteDiscard records, where the check records them (Checker.lints), each call whose result the statement takes none of
+// through door: those whose value the expression value may give (ast.givenCalls), but for those of a 'try''s fallback,
+// which is written for the value the 'try' must have. The finding on the one call that value is,
+// or that a try of value covers, stands at offset, and that on any other at the call. A conditional or a match that a discard
+// drops with no 'try' over it is judged by none of its calls. A call that is of no function is not recorded, nor a call of
+// one that returns nothing or of a chainable method, its receiver in and the receiver's type out, whose result is never
+// refused.
 function noteDiscard(mutates c Checker, p ast.Project, ms ast.ModuleState, statement ast.NodeID, value ast.NodeID, door ast.DiscardDoor, offset diag.U32)
 	if not c.lints then return
-	let call = calledNode(ms.tree(), value: value)
-	let callee = recordedCallee(c, t: ms.tree(), call: call)
-	if callee == ast.noFunc or keepsNoResult(p, ms: ms, f: callee) then return
-	c.typing.discards.push(discardSite(ms.tree(), statement: statement, value: value, call: call, callee: callee, door: door, offset: offset, subject: funcTitle(p, ms: ms, f: callee), firstLocal: c.firstStmtLocal))
+	let written = calledNode(ms.tree(), value: value)
+	let bare = door == ast.DiscardDoor.explicit and ms.tree().kindOf(statement) != ast.NodeKind.ifTryStmt and ms.tree().kindOf(value) != ast.NodeKind.tryExpr
+	if bare and ms.tree().kindOf(value) != ast.NodeKind.callExpr then return
+	for call in ast.givenCalls(ms.tree(), e: value, fallbacks: false) 'calls'
+		let callee = recordedCallee(c, t: ms.tree(), call: call)
+		if callee == ast.noFunc or keepsNoResult(p, ms: ms, f: callee) then continue 'calls'
+		let at = offset if call == written else offsetOf(c, p: p, ms: ms, node: call)
+		c.typing.discards.push(discardSite(ms.tree(), statement: statement, value: value, call: call, callee: callee, door: door, offset: at, subject: funcTitle(p, ms: ms, f: callee), firstLocal: c.firstStmtLocal))
+	end 'calls'
 end 'noteDiscard'
 
 // noteBinding records, where the check records them (Checker.lints), the value that the `let` or `var` s binds: a site through
@@ -295,6 +302,22 @@ function fieldReadOffName(tree ast.Tree, e ast.NodeID, s ast.NodeID) returns boo
 	return tree.kindOf(root) == ast.NodeKind.nameExpr and ast.innerStart(tree, e: root) == tree.startOf(s) as Count
 end 'fieldReadOffName'
 
+// requireCallStatement refuses the expression e of the statement s, written alone, where it is nothing that may stand so.
+function requireCallStatement(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, e ast.NodeID, mutates errs diag.ErrorList) returns bool
+	if fieldReadOffName(ms.tree(), e: e, s: s) 'name'
+		// maxon refuses a field read of a name standing alone as a statement of a kind it does not have, where a bare
+		// name or a read through brackets is a token it does not expect (E2001).
+		failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: identifier statement: only a call can stand alone as a statement; bind the value with 'let', or discard it with '_ ='", errs: errs)
+		return false
+	end 'name'
+	let k = ms.tree().kindOf(e)
+	if k != ast.NodeKind.callExpr and k != ast.NodeKind.panicExpr and k != ast.NodeKind.awaitExpr and k != ast.NodeKind.spawnExpr 'notCall'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "only a call can stand alone as a statement; bind the value with 'let', or discard it with '_ ='", errs: errs)
+		return false
+	end 'notCall'
+	return true
+end 'requireCallStatement'
+
 function checkExprStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
 	let whole = ast.exprStmtE(ms.tree(), id: s)
 	var e = whole
@@ -313,18 +336,11 @@ function checkExprStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 			throws gives false
 		end 'failure'
 		e = ast.tryExprE(ms.tree(), id: e)
-	end 'try'
-	let k = ms.tree().kindOf(e)
-	if not catches and fieldReadOffName(ms.tree(), e: e, s: s) 'name'
-		// maxon refuses a field read of a name standing alone as a statement of a kind it does not have, where a bare
-		// name or a read through brackets is a token it does not expect (E2001).
-		failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: identifier statement: only a call can stand alone as a statement; bind the value with 'let', or discard it with '_ ='", errs: errs)
-		return
-	end 'name'
-	if not catches and k != ast.NodeKind.callExpr and k != ast.NodeKind.panicExpr and k != ast.NodeKind.awaitExpr and k != ast.NodeKind.spawnExpr 'notCall'
-		failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "only a call can stand alone as a statement; bind the value with 'let', or discard it with '_ ='", errs: errs)
-		return
-	end 'notCall'
+	end 'try' else 'bare'
+		// What stands after a try is any expression, and one in which nothing can fail is the range analysis's to refuse
+		// (E3944): only a statement with no try is held to being a call.
+		if not requireCallStatement(c, p: p, ms: ms, s: s, e: e, errs: errs) then return
+	end 'bare'
 	var slot as Count
 	let inferred = c.divergingCalls.find(s as Count, slot: slot) and c.divergingCalls.valueAt(slot)
 	let outerCall = c.statementCall
@@ -332,7 +348,7 @@ function checkExprStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let checked = checkExpr(c, p: p, ms: ms, e: whole, errs: errs)
 	c.statementCall = outerCall
 	if checked != ast.noType 'typed'
-		requireReplyHandled(c, p: p, ms: ms, call: e, errs: errs)
+		requireReplyHandled(c, p: p, ms: ms, e: whole, errs: errs)
 		let never = neverComesBack(c, p: p, ms: ms, whole: whole)
 		// inferDiverging marked the statement by the function the callee's name is bound to, which the typed call must be.
 		if inferred and not never then panic("check: a call that inferDiverging found never comes back calls a function that does")
@@ -389,58 +405,58 @@ function checkIf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s
 	end 'else'
 end 'checkIf'
 
-// The word 'try' and the space after it, which come right before the call of a conditional try.
-let tryKeywordWidth = 4 as Count
+// ifTryWordOffset is where the conditional try s writes word before what it tests: its 'try', which its errors are
+// reported at, or the `_` of `if let _ = try`, which the verdict on the call it discards is reported at.
+function ifTryWordOffset(tree ast.Tree, s ast.NodeID, word String) returns diag.U32
+	let tested = ast.exprStart(tree, e: ast.ifTryStmtCall(tree, id: s))
+	return ast.textOffset(ast.lastTokenBetween(tree, word: word, from: tree.startOf(s) as Count, until: tested))
+end 'ifTryWordOffset'
 
-// ifTryKeywordOffset is where the 'try' of a conditional try is, which its errors are reported at.
-function ifTryKeywordOffset(tree ast.Tree, call ast.NodeID) returns diag.U32
-	return try (ast.exprStart(tree, e: call) - tryKeywordWidth) as diag.U32 otherwise panic("a conditional try starts before its 'try'")
-end 'ifTryKeywordOffset'
-
-// discardBinderWidth is the width of the `_ = ` before the 'try' of `if let _ = try`.
-let discardBinderWidth = 4 as Count
-
-// ifTryDiscardOffset is where the `_` of `if let _ = try` is, which the verdict on the call it discards is reported at.
-function ifTryDiscardOffset(tree ast.Tree, call ast.NodeID) returns diag.U32
-	return try (ast.exprStart(tree, e: call) - tryKeywordWidth - discardBinderWidth) as diag.U32 otherwise panic("a conditional try starts before its '_'")
-end 'ifTryDiscardOffset'
-
-// failVoidTry refuses a 	ry of a call that returns nothing where a value is needed, and tells whether e was one.
+// failVoidTry refuses a try of a call that returns nothing where a value is needed, and tells whether e was one. A try of an
+// expression that may give several calls is named by its first.
 function failVoidTry(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns bool
 	if ms.tree().kindOf(e) != ast.NodeKind.tryExpr then return false
-	let call = ast.tryExprE(ms.tree(), id: e)
-	if ms.tree().kindOf(call) != ast.NodeKind.callExpr then return false
-	if failVoidSend(c, p: p, ms: ms, call: call, errs: errs) then return true
+	let tried = ast.tryExprE(ms.tree(), id: e)
+	let calls = ast.givenCalls(ms.tree(), e: tried, fallbacks: true)
+	if calls.isEmpty() then return false
+	if failVoidSend(c, p: p, ms: ms, e: tried, errs: errs) then return true
+	let call = calls.first()
 	failAt(c, p: p, ms: ms, node: e, code: diag.errErrorTypeMismatch, msg: diag.callReturnsNoValue(voidCalleeText(c, p: p, ms: ms, call: call)), errs: errs)
 	return true
 end 'failVoidTry'
 
 // failVoidSend refuses, as maxon does (E2015), the value of a send of a message that returns and throws nothing, which has no
-// reply slot, and of `requestStop`, a method of every handle, which is no message, and tells whether call was one.
-function failVoidSend(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns bool
-	let found = ast.memberCallee(ms.tree(), call: call)
-	if not found.isSome() then return false
-	let callee = found.unwrap()
-	var slot as Count
-	if not c.typing.calls.find(call as Count, slot: slot) then return false
-	let member = ast.memberExprName(ms.tree(), id: callee)
-	let receiver = c.typing.calls.valueAt(slot).receiverTy
-	if c.typing.calls.valueAt(slot).kind == ast.CallKind.callSend and not ast.isInterfaceHandle(ms.types, reads: p.types, t: receiver) 'send'
-		let state = declaredNameOfType(p, ms: ms, t: ast.serviceState(ms.types, reads: p.types, t: receiver))
-		failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.sendHasNoValue("{state}.{member}", member: member), errs: errs)
-		return true
-	end 'send'
-	let fn = c.typing.calls.valueAt(slot).fn
-	let op = c.typing.calls.valueAt(slot).intrinsic
-	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).intrinsic if fn != ast.noFunc else ast.Intrinsic.intrNone
-	if op != ast.Intrinsic.intrServiceRequestStop and declared != ast.Intrinsic.intrServiceRequestStop then return false
-	let handle = ast.contentType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: ast.memberExprObj(ms.tree(), id: callee)))
-	if handle == ast.noType then return false
-	let kind = ast.typeKind(ms.types, reads: p.types, t: handle)
-	if kind != ast.TypeKind.builtinService and kind != ast.TypeKind.builtinOwner then return false
-	let state = declaredNameOfType(p, ms: ms, t: ast.serviceState(ms.types, reads: p.types, t: handle))
-	failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.requestStopHasNoValue(state), errs: errs)
-	return true
+// reply slot, and of `requestStop`, a method of every handle, which is no message, at each such call whose value e may give,
+// and tells whether there was one.
+function failVoidSend(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns bool
+	var refused = false
+	for call in ast.givenCalls(ms.tree(), e: e, fallbacks: true) 'calls'
+		let found = ast.memberCallee(ms.tree(), call: call)
+		if not found.isSome() then continue 'calls'
+		let callee = found.unwrap()
+		var slot as Count
+		if not c.typing.calls.find(call as Count, slot: slot) then continue 'calls'
+		let member = ast.memberExprName(ms.tree(), id: callee)
+		let receiver = c.typing.calls.valueAt(slot).receiverTy
+		if c.typing.calls.valueAt(slot).kind == ast.CallKind.callSend and not ast.isInterfaceHandle(ms.types, reads: p.types, t: receiver) 'send'
+			let state = declaredNameOfType(p, ms: ms, t: ast.serviceState(ms.types, reads: p.types, t: receiver))
+			failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.sendHasNoValue("{state}.{member}", member: member), errs: errs)
+			refused = true
+			continue 'calls'
+		end 'send'
+		let fn = c.typing.calls.valueAt(slot).fn
+		let op = c.typing.calls.valueAt(slot).intrinsic
+		let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).intrinsic if fn != ast.noFunc else ast.Intrinsic.intrNone
+		if op != ast.Intrinsic.intrServiceRequestStop and declared != ast.Intrinsic.intrServiceRequestStop then continue 'calls'
+		let handle = ast.contentType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: ast.memberExprObj(ms.tree(), id: callee)))
+		if handle == ast.noType then continue 'calls'
+		let kind = ast.typeKind(ms.types, reads: p.types, t: handle)
+		if kind != ast.TypeKind.builtinService and kind != ast.TypeKind.builtinOwner then continue 'calls'
+		let state = declaredNameOfType(p, ms: ms, t: ast.serviceState(ms.types, reads: p.types, t: handle))
+		failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.requestStopHasNoValue(state), errs: errs)
+		refused = true
+	end 'calls'
+	return refused
 end 'failVoidSend'
 
 // voidCalleeText is the callee of a call that returns nothing, as maxon names it: a method of a declared type with its type's name,\n// a method of a built-in type by its own name alone.
@@ -460,24 +476,20 @@ function calleeText(tree ast.Tree, call ast.NodeID) returns String
 	return placeText(tree, e: ast.callExprCallee(tree, id: call))
 end 'calleeText'
 
-// checkIfTryStmt types a conditional try: its call can fail, and what it gives is bound for the block that runs when it does
-// not, or dropped by `_`, which binds nothing and discards the result as '_ =' does. The else block runs on a failure, and
-// names the error when it asks. The error binding is keyed by the call, the binding of the result by the statement, which
-// declares both.
+// checkIfTryStmt types a conditional try: what it tests can fail, and what that gives is bound for the block that runs when
+// it does not, or dropped by `_`, which binds nothing and discards the result as '_ =' does. The else block runs on a
+// failure, and names the error when it asks. The error binding is keyed by the expression tested, the binding of the result
+// by the statement, which declares both.
 function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
 	let call = ast.ifTryStmtCall(ms.tree(), id: s)
 	let binds = ast.ifTryStmtBinds(ms.tree(), id: s)
 	let discards = ast.ifTryStmtDiscards(ms.tree(), id: s)
-	if ms.tree().kindOf(call) != ast.NodeKind.callExpr and ms.tree().kindOf(call) != ast.NodeKind.awaitExpr 'notCall'
-		checkFail(c.modID, off: ifTryKeywordOffset(ms.tree(), call: call), code: diag.errExpressionError, msg: "'if try' tests a call that can fail: write the call after 'try'", errs: errs)
-		return
-	end 'notCall'
 	beginCatching(c, names: ast.ifTryStmtErrName(ms.tree(), id: s) != "")
 	let t = checkExpr(c, p: p, ms: ms, e: call, errs: errs)
 	let caught = endCatching(c, p: p, ms: ms)
 	if t == ast.noType then return
 	let hasValue = t != p.builtins.voidTy and t != p.builtins.neverTy
-	let at = ifTryKeywordOffset(ms.tree(), call: call)
+	let at = ifTryWordOffset(ms.tree(), s: s, word: tryWord)
 	if not binds and not discards and hasValue 'bare'
 		checkFail(c.modID, off: at, code: diag.errIfTryDiscardsResult, msg: diag.ifTryDiscardsResult(ifTryText(c, p: p, ms: ms, target: call, givesValue: true)), errs: errs)
 		return
@@ -488,9 +500,12 @@ function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'noValue'
 	pushScope(c)
 	if binds 'bind'
-		bindLet(c, p: p, ms: ms, s: s, name: ast.ifTryStmtName(ms.tree(), id: s).clone(), t: t, isVar: ast.ifTryStmtIsVar(ms.tree(), id: s), off: offsetOf(c, p: p, ms: ms, node: s), errs: errs)
+		let isVar = ast.ifTryStmtIsVar(ms.tree(), id: s)
+		var held = varAlias(c, p: p, ms: ms, isVar: isVar, initNode: call, t: t, errs: errs)
+		if isVar and refusesVarStart(c, p: p, ms: ms, initNode: call, t: held, errs: errs) then held = ast.noType
+		bindLet(c, p: p, ms: ms, s: s, name: ast.ifTryStmtName(ms.tree(), id: s).clone(), t: held, isVar: isVar, off: offsetOf(c, p: p, ms: ms, node: s), errs: errs)
 	end 'bind'
-	if discards then noteDiscard(c, p: p, ms: ms, statement: s, value: call, door: ast.DiscardDoor.explicit, offset: ifTryDiscardOffset(ms.tree(), call: call))
+	if discards then noteDiscard(c, p: p, ms: ms, statement: s, value: call, door: ast.DiscardDoor.explicit, offset: ifTryWordOffset(ms.tree(), s: s, word: ast.discardName))
 	checkStmts(c, p: p, ms: ms, body: ast.ifTryStmtThenRef(ms.tree(), id: s), errs: errs)
 	popScope(c)
 	let failed = ast.ifTryStmtErrName(ms.tree(), id: s).clone()
@@ -502,10 +517,12 @@ end 'checkIfTryStmt'
 
 // ifTryText names what a conditional try tests, as maxon's tryTargetNoun: the callee as the call writes it, where the call
 // gives a value (givesValue), or as maxon names one that gives none, or the type of the promise that an await gives the
-// result of.
+// result of. Anything else is named as it is written.
 function ifTryText(c Checker, p ast.Project, ms ast.ModuleState, target ast.NodeID, givesValue bool) returns String
 	let tested = leadingWritten(ms.tree(), e: target)
-	if ms.tree().kindOf(tested) == ast.NodeKind.awaitExpr then return awaitedText(c, p: p, ms: ms, target: tested)
+	let kind = ms.tree().kindOf(tested)
+	if kind == ast.NodeKind.awaitExpr then return awaitedText(c, p: p, ms: ms, target: tested)
+	if kind != ast.NodeKind.callExpr then return writtenText(ms.tree(), e: tested)
 	return calleeText(ms.tree(), call: tested) if givesValue else voidCalleeText(c, p: p, ms: ms, call: tested)
 end 'ifTryText'
 
@@ -1396,15 +1413,7 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
 		return
 	end 'noValue'
-	var refusal = Option.none as Option with String
-	if isVar then refusal = varStartRefusal(p, ms: ms, t: t)
-	if refusal.isSome() 'bareNumber'
-		var fix = diag.Fix.none()
-		let alias = sharedAlias(c, p: p, ms: ms, e: initNode)
-		if typeIsAnonInt(ms.types, reads: p.types, t: t) and alias != ast.noType 'named'
-			fix = integerReturnFix(c.typing, p: p, ms: ms, fn: c.rootFn, e: initNode, target: alias, proven: ast.NodeBoolMap.new())
-		end 'named'
-		checkFailFixed(c.modID, off: exprOffset(c, p: p, ms: ms, node: initNode), code: diag.errExpressionError, msg: refusal.unwrap(), fix: fix, errs: errs)
+	if isVar and refusesVarStart(c, p: p, ms: ms, initNode: initNode, t: t, errs: errs) 'bareNumber'
 		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
 		return
 	end 'bareNumber'
@@ -1416,6 +1425,20 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).projected = true
 	end 'lent'
 end 'checkLet'
+
+// refusesVarStart refuses (E2004) a var that starts from the value of initNode, of type t, where that is a number or a
+// collection of numbers that no alias names, and is whether it did.
+function refusesVarStart(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, initNode ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns bool
+	let refusal = varStartRefusal(p, ms: ms, t: t)
+	if not refusal.isSome() then return false
+	var fix = diag.Fix.none()
+	let alias = sharedAlias(c, p: p, ms: ms, e: initNode)
+	if typeIsAnonInt(ms.types, reads: p.types, t: t) and alias != ast.noType 'named'
+		fix = integerReturnFix(c.typing, p: p, ms: ms, fn: c.rootFn, e: initNode, target: alias, proven: ast.NodeBoolMap.new())
+	end 'named'
+	checkFailFixed(c.modID, off: exprOffset(c, p: p, ms: ms, node: initNode), code: diag.errExpressionError, msg: refusal.unwrap(), fix: fix, errs: errs)
+	return true
+end 'refusesVarStart'
 
 // A WideLet is a let bound to an integer literal above i64.max, which needs a use that admits it, as maxon's literal needs a
 // context whose alias admits it: one that fits it into an integer type that holds it, or casts it.

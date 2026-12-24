@@ -356,7 +356,7 @@ end 'main'
 
 ## Conditional Try (`if let … = try`)
 
-`if let` runs a block only when a throwing call succeeds, binding its result:
+`if let` runs a block only when what stands after its `try`, an expression that can fail, succeeds, binding its value:
 
 ```maxon fragment
 if let value = try parseDigit(text) 'parsed'
@@ -371,11 +371,13 @@ end 'failed'
 
 - `if var value = try …` makes the binding reassignable inside the block.
 - The `else` block is optional, and so is its `(e)` binding.
-- `if let _ = try call() 'label'` (or `if var _`) runs the block when the call succeeds and binds nothing: the call's
-  result is dropped where the block starts, as `_ = call()` drops it. A call that returns nothing has no result to take
+- What is tested is any expression in which something can fail, as after any [`try`](/docs/language/expressions/#arithmetic-operators):
+  `if let n = try (a() if c else b()) 'got'`. One in which nothing can fail is **E3944**.
+- `if let _ = try call() 'label'` (or `if var _`) runs the block when the try succeeds and binds nothing: the
+  value is dropped where the block starts, as `_ =` drops it. What gives no value has nothing to take
   (**E3059**), and a call of a function with no effect is **E3064**, as under `_ =`.
-- `if try call() 'label'`, with no binding, is only for a call that returns nothing; testing a call that
-  returns a value that way discards the value and is **E3124**: bind it with `if let name = try …`, or discard it with
+- `if try call() 'label'`, with no binding, is only for what gives no value; testing a value
+  that way discards it and is **E3124**: bind it with `if let name = try …`, or discard it with
   `if let _ = try …`.
 
 ## Errors in Other Positions

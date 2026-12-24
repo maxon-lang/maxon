@@ -1021,6 +1021,8 @@
   arguments to the handler of the enclosing `try` block. When `inner` and `outer` throw different errors, or the expression
   also holds a cast or an operation that fails with another error type, it is refused with `E3991`, which maxon never
   raises, since its `try` covers one call.
+  What stands after a `try` is therefore any expression in which something can fail, in a statement and a conditional try
+  as in a `let`, and need not be a call; only a statement written without `try` must be one.
 - **An assignment drops what a union variable holds by its type.** `var m = Maybe.nothing` then `m = Maybe.some(r)`, where
   a case of `Maybe` carries a value that cannot be dropped (a linear value), is `E3919`, whichever case `m` holds: the old
   value is judged by the type of the variable, where maxon tracks which case it holds and lets a case with no such payload

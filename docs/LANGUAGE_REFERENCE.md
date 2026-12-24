@@ -4292,7 +4292,8 @@ it. Two names for one record that only exist at run time are beyond what the com
 ### Discarded Results
 
 A call on its own line is a statement and its result is dropped. `_ = expr` discards a value that something made
-(a call's result); a bare name or other expression that is not a call cannot stand alone as a statement (**E2001**).
+(a call's result); without a `try`, a bare name or other expression that is not a call cannot stand alone as a statement
+(**E2001**).
 The purity and unused-result rules (`E3064`, `E3065`) are lint rules, which `maxon lint` checks and `build` and `check` leave out.
 
 In generic code a discarded call is judged only where it does the same at every type argument. A call that runs something of a
@@ -4446,8 +4447,12 @@ try (total / count) otherwise (e) 'handle'
 end 'handle'
 ```
 
-- **`try` covers the whole expression it is written on.** `try 10 + a / b otherwise 0` covers the division and
-  the addition, which both fail with `ArithmeticError`, so one handler answers both.
+- **`try` covers the whole expression it is written on**, and what may stand after it is any expression in which
+  something can fail: a call, an operation, a cast, a field of what a call gives, a conditional, a match or a `try`
+  inside it. That holds in every form of `try`: a statement with any `otherwise` or none, a `let`, a `return`, an
+  argument, `_ =`, and [the conditional forms](#conditional-try-if-let---try). One in which nothing can fail is **E3944**.
+  `try 10 + a / b otherwise 0` covers the division and the addition, which both fail with `ArithmeticError`, so one
+  handler answers both. Only a statement written without `try` is held to being a call.
 - **Float division** never fails: it follows IEEE 754, so `1.0 / 0.0` is `inf` and `0.0 / 0.0` is `nan`, and
   a `try` on it is **E3944**. There is no float `mod`.
 - `i64.min mod -1` is `0` on every target. `i64.min / -1` has no representable quotient: it fails with
@@ -5852,7 +5857,7 @@ end 'main'
 
 ### Conditional Try (`if let … = try`)
 
-`if let` runs a block only when a throwing call succeeds, binding its result:
+`if let` runs a block only when what stands after its `try`, an expression that can fail, succeeds, binding its value:
 
 <!-- within:
 enum ParseError implements Error
@@ -5885,11 +5890,13 @@ end 'failed'
 
 - `if var value = try …` makes the binding reassignable inside the block.
 - The `else` block is optional, and so is its `(e)` binding.
-- `if let _ = try call() 'label'` (or `if var _`) runs the block when the call succeeds and binds nothing: the call's
-  result is dropped where the block starts, as `_ = call()` drops it. A call that returns nothing has no result to take
+- What is tested is any expression in which something can fail, as after any [`try`](#arithmetic-operators):
+  `if let n = try (a() if c else b()) 'got'`. One in which nothing can fail is **E3944**.
+- `if let _ = try call() 'label'` (or `if var _`) runs the block when the try succeeds and binds nothing: the
+  value is dropped where the block starts, as `_ =` drops it. What gives no value has nothing to take
   (**E3059**), and a call of a function with no effect is **E3064**, as under `_ =`.
-- `if try call() 'label'`, with no binding, is only for a call that returns nothing; testing a call that
-  returns a value that way discards the value and is **E3124**: bind it with `if let name = try …`, or discard it with
+- `if try call() 'label'`, with no binding, is only for what gives no value; testing a value
+  that way discards it and is **E3124**: bind it with `if let name = try …`, or discard it with
   `if let _ = try …`.
 
 ### Errors in Other Positions
@@ -7305,8 +7312,9 @@ in a coroutine or a parallel loop of one, so where one of them never ends, neith
   capacity: a send never fails because the service is busy, though backpressure may slow it (below).
 - **Replies.** A message that returns or throws replies. `try await h.total() otherwise 0` sends and awaits; `let p =
   try h.total()` sends and keeps the reply as a promise (`Promise with T`, or `Promise with (T, E)` for a message that
-  throws), awaited later. A reply's promise is never tied. A replying message sent as a statement is **E3190**: await
-  it, keep it, or drop it on purpose with `_ = try h.total() ...`.
+  throws), awaited later. A reply's promise is never tied. A replying message sent as a statement is **E3190**, as a
+  branch of a conditional, an arm of a match or a `try` inside the statement's as much as alone: await it, keep it, or
+  drop it on purpose with `_ = try h.total() ...`.
 - **The error of an await.** An await fails with what the message's handler throws, unless the reply may fail with more:
   a message whose policy sheds it fails `busy`, and one of a service whose stop policy is `Discard` fails
   `serviceStopped`.

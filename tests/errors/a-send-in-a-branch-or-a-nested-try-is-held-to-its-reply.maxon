@@ -1,0 +1,73 @@
+// A statement that sends a message keeps none of its reply whether the send is the statement's own, a branch of a
+// conditional, an arm of a match, or what a try inside it covers or falls back on: E3190, at each send.
+typealias Num = int(0 to 1000)
+
+enum Fault implements Error
+	refused
+end 'Fault'
+
+service Counter has stopPolicy Drain
+	var n as Num
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function total() returns Num
+		return self.n
+	end 'total'
+
+	export function poke() throws Fault
+		if self.n == 1 then throw Fault.refused
+	end 'poke'
+end 'Counter'
+
+function ignoredConditional(h Counter.handle, c bool)
+	try (h.total() if c else h.total()) otherwise ignore
+end 'ignoredConditional'
+
+function panickingConditional(h Counter.handle, c bool)
+	try h.poke() if c else h.poke() otherwise panic("never caught")
+end 'panickingConditional'
+
+function handledMatch(h Counter.handle, c bool)
+	try (match c 'm'
+		true gives h.total()
+		false gives h.total()
+	end 'm') otherwise 'failed'
+		print("failed")
+	end 'failed'
+end 'handledMatch'
+
+function nestedTry(h Counter.handle)
+	try (try h.total() otherwise h.total()) otherwise return
+end 'nestedTry'
+
+function nestedConditional(h Counter.handle, c bool)
+	try (h.total() if c else (h.total() if c else h.total())) otherwise ignore
+end 'nestedConditional'
+
+function main() returns ExitCode
+	let h = spawn Counter.create()
+	ignoredConditional(h.handle.clone(), c: true)
+	panickingConditional(h.handle.clone(), c: true)
+	handledMatch(h.handle.clone(), c: true)
+	nestedTry(h.handle.clone())
+	nestedConditional(h.handle.clone(), c: true)
+	h.stop()
+	return 0
+end 'main'
+
+// expect-error: E3190 at 26:9 containing the message 'total' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+// expect-error: E3190 at 26:29 containing the message 'total' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+// expect-error: E3190 at 30:8 containing the message 'poke' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+// expect-error: E3190 at 30:27 containing the message 'poke' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+// expect-error: E3190 at 35:16 containing the message 'total' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+// expect-error: E3190 at 36:17 containing the message 'total' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+// expect-error: E3190 at 43:13 containing the message 'total' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+// expect-error: E3190 at 43:33 containing the message 'total' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+// expect-error: E3190 at 47:9 containing the message 'total' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+// expect-error: E3190 at 47:30 containing the message 'total' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+// expect-error: E3190 at 47:50 containing the message 'total' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+
+// unsupported-targets: wasm32-wasi

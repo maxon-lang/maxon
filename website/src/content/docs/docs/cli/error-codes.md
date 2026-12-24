@@ -1034,7 +1034,7 @@ A call through a value of a bare interface, or a send through the handle of one,
 
 ### E3124 — `ifTryDiscardsResult`
 
-A bare 'if try' tests a call that returns a value, which it would discard: bind the result with 'if let name = try ...', or write 'if let \_ = try ...' to discard it.
+A bare 'if try' tests what gives a value, which it would discard: bind the result with 'if let name = try ...', or write 'if let \_ = try ...' to discard it.
 
 The compiler reports it as:
 
@@ -1244,7 +1244,7 @@ The compiler reports it as:
 
 ### E3190 — `semanticServiceReplyDropped`
 
-A message that replies is sent as a statement, so its reply is neither awaited, kept nor dropped on purpose.
+A message that replies is sent as a statement, or as a branch, an arm or a try inside of what a statement tries, so its reply is neither awaited, kept nor dropped on purpose.
 
 ### E3193 — `semanticInstanceMethodCalledWithoutReceiver`
 

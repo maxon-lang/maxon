@@ -118,6 +118,7 @@ enum OwnershipDoor
 	droppedDefault
 	partsOrdered
 	sortedBoxes
+	replyDropped
 end 'OwnershipDoor'
 
 typealias OwnershipDoors = Array with OwnershipDoor
@@ -217,6 +218,7 @@ function ownershipDoorName(door OwnershipDoor) returns String
 		droppedDefault gives "a default that makes a value that cannot be dropped"
 		partsOrdered gives "parts computed as they are written"
 		sortedBoxes gives "an array of boxed records sorted"
+		replyDropped gives "a message whose reply a statement drops"
 	end 'door'
 end 'ownershipDoorName'
 
@@ -302,6 +304,7 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		droppedDefault gives "An implicit drop needs Droppable ...: the default of a parameter that only reads it is one, as the argument would be"
 		partsOrdered gives "The parts that a call, a literal or an assignment writes are computed as they are written, and then the defaults of those left out ...: a use of a place that an earlier part moved is E3102"
 		sortedBoxes gives "An `Array with T` owns its elements."
+		replyDropped gives "`_ = try h.total() ...` drops the reply on the service, and a reply sent as a statement is `E3190`"
 	end 'door'
 end 'ownershipDoorRule'
 
@@ -392,7 +395,8 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		startedCall or
 		nestedDefault or
 		droppedDefault or
-		partsOrdered gives false
+		partsOrdered or
+		replyDropped gives false
 	end 'door'
 end 'ownershipDoorSeen'
 
@@ -480,7 +484,8 @@ function takesCondition(door OwnershipDoor) returns bool
 		nestedDefault or
 		droppedDefault or
 		partsOrdered or
-		sortedBoxes gives false
+		sortedBoxes or
+		replyDropped gives false
 	end 'door'
 end 'takesCondition'
 
@@ -1237,7 +1242,8 @@ function heldOnward(door OwnershipDoor, sliced String) returns StringList
 		nestedDefault or
 		droppedDefault or
 		partsOrdered or
-		sortedBoxes gives panic("fuzz: {ownershipDoorName(door)} does not give a view onward")
+		sortedBoxes or
+		replyDropped gives panic("fuzz: {ownershipDoorName(door)} does not give a view onward")
 	end 'door'
 end 'heldOnward'
 
@@ -1327,6 +1333,19 @@ function scalarBesideMutatesCase(d CaseDraw, calm bool) returns CaseText
 	out.judged(d.same, broken: false, code: diag.errExclusivity, shown: overlapKinds())
 	return out
 end 'scalarBesideMutatesCase'
+
+// replyDroppedCase sends a message that replies as a statement of its own, under a 'try' that takes a send that failed: E3190,
+// which breaks nothing that runs, a dropped reply being silent. Calmed, '_ =' drops it.
+function replyDroppedCase(d CaseDraw, calm bool) returns CaseText
+	let send = "depot.reckon(pick)"
+	let ignores = d.same and not calm
+	var statement = tried(send, fallback: panicking("refused"))
+	if ignores then statement = "{kwTry} {send} {kwOtherwise} {kwIgnore}"
+	if calm then statement = "_ = {statement}"
+	var out = CaseText.make(["{kwLet} depot = {kwSpawn} Depot.create()", statement, "depot.stop()"], facts: "under 'ignore'" if d.same else "under a panic")
+	out.judged(true, broken: false, code: diag.errReplyDropped, shown: project.CountList.create(0))
+	return out
+end 'replyDroppedCase'
 
 // destructsCase ends a Txn with its destructor, then destructs it again or reads it: E3102, which breaks. Calmed, the
 // variable is given a new Txn first, which the case ends too.
@@ -1584,7 +1603,8 @@ function heldShapesOf(door OwnershipDoor) returns HeldShapes
 		nestedDefault or
 		droppedDefault or
 		partsOrdered or
-		sortedBoxes gives panic("fuzz: {ownershipDoorName(door)} holds no place that an operand changes")
+		sortedBoxes or
+		replyDropped gives panic("fuzz: {ownershipDoorName(door)} holds no place that an operand changes")
 	end 'door'
 end 'heldShapesOf'
 
@@ -1892,6 +1912,7 @@ function caseText(d CaseDraw, number Count, calm bool) returns CaseText
 		droppedDefault gives droppedDefaultCase(d, helper: helper, calm: calm)
 		partsOrdered gives orderedCase(d, helper: helper, calm: calm)
 		sortedBoxes gives sortedCase(d, helper: helper)
+		replyDropped gives replyDroppedCase(d, calm: calm)
 	end 'door'
 end 'caseText'
 
