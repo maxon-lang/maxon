@@ -1508,6 +1508,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 15:13:25 | 3b12d84c | rt.stackWipe leaves its return address on the stack on x64, so a walk of a thread stopped in it finds its caller | 426555 | 8802 | 8239 | 8294 | 20086756 | 1634.8 | 1726.7 | eric-pc x64-windows | C2 +12.0% since 3148dadd, Cached +34.2% since cf5def37, Lint +15.4% since f6d02133 | 5773 | 96308 | 0.6 | 1.3 | 0.4 | 21015 | — | 202255316857 (index 94.492742, beaac9b4) |
 | 2026-12-24 15:18:33 | e9db23c0 | The refusal of a bare literal names the 'from' that writes it | 426742 | 8248 | 8460 | 8349 | 20095588 | 1634.1 | 1727.3 | eric-pc x64-windows | C2 +12.7% since 3148dadd, Cached +37.2% since cf5def37, Lint +14.3% since f6d02133 | 5901 | 96308 | 1.6 | 2.6 | 0.2 | 20822 | — | 202345251930 (index 94.464696, 3b12d84c) |
 | 2026-12-24 15:37:41 | 2e9175c0 | How a child ended is an exit code or a signal, at every door that says it | 426382 | 8352 | 8329 | 8275 | 20080740 | 1642.0 | 1727.8 | eric-pc x64-windows | C2 +11.8% since 3148dadd, Cached +33.8% since cf5def37, Lint +14.4% since f6d02133 | 5750 | 96223 | 1.4 | 2.0 | 0.8 | 20831 | — | 202149448151 (index 94.453644, per 1000 lines) |
+| 2026-12-24 15:38:11 | 313701c3 | The tests that count pages or waits hold the monitor, whose trim gives pages back by the clock | 426382 | 8417 | 8508 | 8406 | 20080740 | 1635.6 | 1726.8 | eric-pc x64-windows | C2 +13.6% since 3148dadd, Cached +34.6% since cf5def37, Lint +13.7% since f6d02133 | 5784 | 96223 | 3.8 | 2.9 | 0.0 | 20698 | — | 202146831862 (index 94.489391, 2e9175c0) |
 
 ## Accepted rises
 
@@ -2175,6 +2176,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 15:13:25 | 3b12d84c | eric-pc x64-windows | 6 | 77453557 | 11084.8 | 13531 | 1091.6 | 1.999 | 2.10 | 1.81 | — | 53985062 | 2.000 |
 | 2026-12-24 15:18:33 | e9db23c0 | eric-pc x64-windows | 6 | 77453568 | 11084.8 | 13531 | 1099.9 | 1.999 | 2.01 | 1.78 | — | 53985073 | 2.000 |
 | 2026-12-24 15:37:41 | 2e9175c0 | eric-pc x64-windows | 6 | 77427436 | 11082.9 | 13359 | 1095.9 | 1.999 | 2.31 | 1.85 | — | 53984982 | 2.000 |
+| 2026-12-24 15:38:11 | 313701c3 | eric-pc x64-windows | 6 | 77427436 | 11082.9 | 13281 | 1090.3 | 1.999 | 2.21 | 1.82 | — | 53984982 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
