@@ -1,63 +1,151 @@
 // What the tests of a process that only its tracer has yet to collect share: this program started as a traced child of more than
-// one thread, which signals itself and is left at that stop while its tracer waits for nothing, and the reports of its trace.
+// one thread, which is signalled and left at that stop while its tracer waits for nothing, and the reports of its trace.
 // A test that names it names traced_execs too.
 // with: traced_execs
 
 let childSleepMs = 600000 as Milliseconds
 
-let sigstop = 19 as DebuggeeSignal
-
 let sigusr1 = 10 as DebuggeeSignal
+
+// What a shell adds to the number of the signal that ended a program for its status.
+let shellSignalBase = 128
+
+// UnsignalledArgument has the child leave its signal to the tracer (HeldThread.made).
+let UnsignalledArgument = "unsignalled"
+
+// HeldThread is which thread of the child is left at the stop for its signal: any of them, as the kernel gives the signal that the
+// child sends itself, or the first one the child made, whose maker is kept from the signal that the tracer sends.
+enum HeldThread
+	any
+	made
+end 'HeldThread'
+
+// signalled sends a process the signal at whose stop the child is held. It is the process's, so any thread of it may take it.
+function signalled(pid Pid)
+	var handle = try Process.open(pid) otherwise panic("the child {pid} cannot be opened")
+	try handle.signal(Signal.user1) otherwise panic("the child {pid} cannot be signalled")
+	handle.close()
+end 'signalled'
 
 // heldChildMain is what the program does as the traced child.
 export function heldChildMain() returns ExitCode
-	var itself = try Process.open(Process.id()) otherwise panic("the child cannot open itself")
-	try itself.signal(Signal.user1) otherwise panic("the child cannot signal itself")
-	itself.close()
+	if CommandLine.args().contains(UnsignalledArgument) 'unsignalled'
+		sleep(childSleepMs)
+		return 0
+	end 'unsignalled'
+	signalled(Process.id())
 	sleep(childSleepMs)
 	return 0
 end 'heldChildMain'
 
-enum ChildStop
-	ownSignal
-	clone
-	other
+union ChildStop
+	ownSignal(thread DebuggeeThreadId)
+	clone(maker DebuggeeThreadId)
+	other(thread DebuggeeThreadId, signal DebuggeeSignal)
+
+	function madeThread() returns bool
+		return match self 'stop'
+			clone gives true
+			ownSignal or
+			other gives false
+		end 'stop'
+	end 'madeThread'
+
+	function stoppedThread() returns DebuggeeThreadId
+		return match self 'stop'
+			clone(maker) gives maker
+			ownSignal(thread) gives thread
+			other(thread, _) gives thread
+		end 'stop'
+	end 'stoppedThread'
 end 'ChildStop'
 
-// answered lets a stopped thread run on, unless its stop is for the signal the child sends itself, and says what stop it was.
-function answered(trace ProcessTrace, thread DebuggeeThreadId, signal DebuggeeSignal, event TraceEvent) returns ChildStop
-	if event == TraceEvent.signalStop and signal == sigusr1 then return ChildStop.ownSignal
-	_ = trace.resume(thread, signal: signal if event == TraceEvent.signalStop and signal != sigstop else 0, stepping: false)
-	return ChildStop.clone if event == TraceEvent.cloneEvent else ChildStop.other
-end 'answered'
+// stopOf says what stop of the child it was, and which signal a resume from it hands back, none from an event's stop.
+function stopOf(thread DebuggeeThreadId, signal DebuggeeSignal, event TraceEvent) returns ChildStop
+	if event == TraceEvent.cloneEvent then return ChildStop.clone(thread)
+	if event != TraceEvent.signalStop then return ChildStop.other(thread, signal: 0)
+	return ChildStop.ownSignal(thread) if signal == sigusr1 else ChildStop.other(thread, signal: signal)
+end 'stopOf'
 
-// heldAtItsSignal answers every stop of the child until a thread stops for the signal the child sends itself, leaves that thread
-// there, and says whether the child had made a thread by then.
-function heldAtItsSignal(trace ProcessTrace, process DebuggeeProcessId) returns bool
+// nextStop is the next stop of the child, which it is not to end before.
+function nextStop(trace ProcessTrace, target TraceWaitTarget) returns ChildStop
+	return match trace.wait(reportBudgetMs, target: target) 'report'
+		nothing gives panic("the traced child did not stop for its signal within {reportBudgetMs} ms")
+		exited(thread, _) gives panic("the thread {thread} of the traced child ended before the child's signal")
+		killed(thread, _) gives panic("the thread {thread} of the traced child was killed before the child's signal")
+		stopped(thread, signal, event) gives stopOf(thread, signal: signal, event: event)
+	end 'report'
+end 'nextStop'
+
+// heldAtItsSignal answers every stop of the child until a thread stops for the child's signal, leaves that thread there, and gives
+// whether the child had made a thread by then, and the thread that is held.
+function heldAtItsSignal(trace ProcessTrace, pid Pid, held HeldThread) returns (bool, DebuggeeThreadId)
 	var threaded = false
-	var stop = ChildStop.other
-	while stop != ChildStop.ownSignal 'stops'
-		match trace.wait(reportBudgetMs, target: TraceWaitTarget.process(process)) 'report'
-			nothing then panic("the traced child did not stop for its own signal within {reportBudgetMs} ms")
-			exited or
-			killed then continue 'stops'
-			stopped(thread, signal, event) then stop = answered(trace, thread: thread, signal: signal, event: event)
-		end 'report'
-		if stop == ChildStop.clone then threaded = true
+	while true 'stops'
+		let stop = nextStop(trace, target: TraceWaitTarget.process(pid as DebuggeeProcessId))
+		if stop.madeThread() then threaded = true
+		if stop.madeThread() and held == HeldThread.made then return (threaded, madeHeld(trace, pid: pid, maker: stop.stoppedThread()))
+		match stop 'stop'
+			ownSignal(thread) then return (threaded, thread)
+			clone(maker) then resumedHeld(trace, pid: pid, thread: maker, signal: 0)
+			other(thread, signal) then resumedHeld(trace, pid: pid, thread: thread, signal: signal)
+		end 'stop'
 	end 'stops'
-	return threaded
+	panic("the stops of the child left the loop that only the stop for its signal leaves")
 end 'heldAtItsSignal'
 
-// heldChild starts the program at own as the child, with the argument `child`, prints whether it is held with more than one thread
-// traced, and gives it, its trace and its id.
-export function heldChild(own FilePath) returns (StreamingSubprocess, ProcessTrace, Pid)
-	var (streaming, trace, pid, atExec) = tracedAtExec(Executable.path(own.clone()), arguments: ["child"])
+// madeHeld signals the child while the thread that has made another stands at the event of its clone, gives the made one, which is then
+// the only thread that can take the signal, once it stands at the stop for it, and lets the maker run on.
+function madeHeld(trace ProcessTrace, pid Pid, maker DebuggeeThreadId) returns DebuggeeThreadId
+	let made = try trace.cloneChild(maker) otherwise panic("the thread that {maker} made is not told")
+	let target = TraceWaitTarget.thread(made)
+	_ = nextStop(trace, target: target)
+	signalled(pid)
+	resumedHeld(trace, pid: pid, thread: made, signal: 0)
+	match nextStop(trace, target: target) 'stop'
+		ownSignal then resumedHeld(trace, pid: pid, thread: maker, signal: 0)
+		clone or
+		other then panic("the thread {made} stopped for another reason than the child's signal")
+	end 'stop'
+	return made
+end 'madeHeld'
+
+function heldBy(own FilePath, arguments StringArray, held HeldThread) returns (StreamingSubprocess, ProcessTrace, Pid, DebuggeeThreadId)
+	var (streaming, trace, pid, atExec) = tracedAtExec(Executable.path(own.clone()), arguments: arguments)
 	let process = pid as DebuggeeProcessId
 	if not atExec or not trace.configure(process) then panic("the child is not held at its execve with its threads traced")
-	_ = trace.resume(process as DebuggeeThreadId, signal: 0, stepping: false)
-	print("held with more than one thread traced {heldAtItsSignal(trace, process: process)}\n")
-	return (streaming, trace, pid)
+	resumedHeld(trace, pid: pid, thread: process as DebuggeeThreadId, signal: 0)
+	let (threaded, thread) = heldAtItsSignal(trace, pid: pid, held: held)
+	print("held with more than one thread traced {threaded}\n")
+	return (streaming, trace, pid, thread)
+end 'heldBy'
+
+// heldChild starts the program at own as the child, with the argument `child`, prints whether it is held with more than one thread
+// traced, and gives it, its trace, its id and the thread that is held, the only one that a resume lets run on. That is not always the
+// first: the signal is the process's, and the kernel gives it to any thread that takes signals.
+export function heldChild(own FilePath) returns (StreamingSubprocess, ProcessTrace, Pid, DebuggeeThreadId)
+	return heldBy(own, arguments: ["child"], held: HeldThread.any)
 end 'heldChild'
+
+// heldChildAtMadeThread is heldChild whose held thread is one that the child made, never its first.
+export function heldChildAtMadeThread(own FilePath) returns (StreamingSubprocess, ProcessTrace, Pid, DebuggeeThreadId)
+	return heldBy(own, arguments: ["child", UnsignalledArgument], held: HeldThread.made)
+end 'heldChildAtMadeThread'
+
+// resumedHeld lets a thread held at a stop run on with a signal, 0 for none.
+export function resumedHeld(trace ProcessTrace, pid Pid, thread DebuggeeThreadId, signal DebuggeeSignal)
+	if trace.resume(thread, signal: signal, stepping: false) then return
+	panic("the thread {thread} of the child {pid} was not resumed with the signal {signal}: its state is {stateCode(trace.threadState(pid as DebuggeeProcessId, thread: thread))}")
+end 'resumedHeld'
+
+// stateCode is the letter that /proc gives for a thread's state, `t` for one at a stop of its trace: a resume of any other is refused
+// with ESRCH.
+function stateCode(state TraceThreadState) returns String
+	return match state 'state'
+		absent gives "none, as it has left"
+		present(code) gives (try code.split(" ").first() otherwise panic("the state of a thread is empty")).clone()
+	end 'state'
+end 'stateCode'
 
 // printEndsReported takes the trace's reports up to the end of the first thread, and prints whether another thread's end came
 // before it and whether it came.
@@ -97,13 +185,16 @@ export function waitSaid(found ProcessWait) returns String
 	end 'found'
 end 'waitSaid'
 
-// runsWait is what a `wait` of a run answers: its exit code, or the error it throws. Run it on a green thread, which runs on a thread
+// runsWait is what a `wait` of a run answers: how the child ended, a signal as a shell gives it, or the error it throws. Run it on a green thread, which runs on a thread
 // that is not the tracer's: a look from the tracer's takes the ends that its trace is owed.
 export function runsWait(mutates streaming StreamingSubprocess, deadline WaitDeadline) returns String
 	let code = try streaming.wait(deadline) otherwise (e) 'thrown'
 		return e.name.clone()
 	end 'thrown'
-	return "{code.exitCode().unwrap()}"
+	return match code 'code'
+		exited(status) gives "exited {status}"
+		signalled(signal) gives "{shellSignalBase + signal}"
+	end 'code'
 end 'runsWait'
 
 // runsStatus is what a `waitExit` of a run finds, on a green thread as runsWait.

@@ -24,9 +24,9 @@ let heldWaitMs = 100 as WaitDeadlineMs
 let unwaitedGraceMs = 600000 as WaitDeadlineMs
 
 // letRunOn lets a stopped thread run on, with sigterm where the stop is for the signal that asks for the dump, which it says.
-function letRunOn(trace ProcessTrace, thread DebuggeeThreadId, signal DebuggeeSignal, event TraceEvent) returns bool
+function letRunOn(trace ProcessTrace, pid Pid, thread DebuggeeThreadId, signal DebuggeeSignal, event TraceEvent) returns bool
 	let asks = signal == sigquit and event == TraceEvent.signalStop
-	if not trace.resume(thread, signal: sigterm if asks else 0, stepping: false) then panic("the child was not resumed")
+	resumedHeld(trace, pid: pid, thread: thread, signal: sigterm if asks else 0)
 	return asks
 end 'letRunOn'
 
@@ -40,7 +40,7 @@ function askIsAnswered(trace ProcessTrace, pid Pid)
 			nothing or
 			exited or
 			killed then continue 'stops'
-			stopped(thread, signal, event) then asked = letRunOn(trace, thread: thread, signal: signal, event: event)
+			stopped(thread, signal, event) then asked = letRunOn(trace, pid: pid, thread: thread, signal: signal, event: event)
 		end 'report'
 	end 'stops'
 end 'askIsAnswered'
@@ -48,11 +48,11 @@ end 'askIsAnswered'
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 then return heldChildMain()
 	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
-	var (child, trace, pid) = heldChild(own.clone())
+	var (child, trace, pid, held) = heldChild(own.clone())
 	let process = pid as DebuggeeProcessId
 	child.setDumpGrace(WaitDeadline.within(unwaitedGraceMs))
 	let waited = async runsWait(child, deadline: WaitDeadline.within(heldWaitMs))
-	_ = letRunOn(trace, thread: process as DebuggeeThreadId, signal: 0, event: TraceEvent.signalStop)
+	_ = letRunOn(trace, pid: pid, thread: held, signal: 0, event: TraceEvent.signalStop)
 	askIsAnswered(trace, pid: pid)
 	print("its run's wait: {await waited}\n")
 	printEndsReported(trace, process: process)

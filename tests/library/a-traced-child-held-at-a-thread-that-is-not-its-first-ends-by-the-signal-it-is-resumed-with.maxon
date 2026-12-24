@@ -1,0 +1,30 @@
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 30000
+// with: traced_execs
+// with: traced_holds
+// A signal of a process stops whichever of its threads takes it, and only a resume of that one lets it be delivered. Here it is one that
+// the child made: the first stands at the event of its clone as the signal comes. A resume of the held thread with SIGTERM ends the
+// whole child, whose first thread runs meanwhile.
+//> held with more than one thread traced true
+//> the held thread is the first: false
+//> the trace then reports the end of its other threads true
+//> and of its first thread true
+//> a wait after them: 143
+
+let sigterm = 15 as DebuggeeSignal
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return heldChildMain()
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var (child, trace, pid, held) = heldChildAtMadeThread(own.clone())
+	let process = pid as DebuggeeProcessId
+	print("the held thread is the first: {held == process as DebuggeeThreadId}\n")
+	resumedHeld(trace, pid: pid, thread: held, signal: sigterm)
+	printEndsReported(trace, process: process)
+	let after = async runsWait(child, deadline: WaitDeadline.none)
+	print("a wait after them: {await after}\n")
+	trace.close()
+	child.release()
+	return 0
+end 'main'
