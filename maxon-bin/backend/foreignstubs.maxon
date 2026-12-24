@@ -6,10 +6,12 @@
 // passes an argument of its C type, calls, writes GetLastError and errno into the record before anything else runs, and
 // widens the result by its C type. A function with no result gives 0.
 //
-// Every stub begins `push rbp; mov rbp, rsp`, leaves rbp so through C's call, and saves any register below it. The worker
-// registers one unwind entry for the whole image that describes that frame (the caller's rbp at rbp, the return address a
-// word above): without it Windows cannot walk the frames above C, and a fault in C ends the worker with another code than
-// the fault's.
+// C runs on the stack of the worker thread, as every call of the system's code does (rt.hostCall).
+//
+// Every stub begins `push rbp; mov rbp, rsp`, leaves rbp so through its calls, and saves any register below it, and rt.hostCall gives
+// rbp such a frame on the stack that C runs on. The worker registers one unwind entry for the whole image that describes that frame
+// (the caller's rbp at rbp, the return address a word above): without it Windows cannot walk the frames above C, and a fault in C ends
+// the worker with another code than the fault's.
 
 // foreignStubTableSymbol names the table of the stubs of a program's foreign functions. Entry i, foreignStubEntryBytes
 // times i past the symbol, takes what a stub takes and runs the stub of function i: a word of the data cannot hold the
@@ -126,7 +128,7 @@ function emitForeignStub(mutates u CodeUnit, signature ast.ForeignSignature, pla
 	let stackWords = try words - inRegisters otherwise panic("backend: more arguments in registers than a call has")
 	x64EnterFrame(u, start: u.asm.pos(), below: 0)
 	u.asm.andImm(rsp, imm: -x64StackAlignment)
-	let outgoing = try x64WindowsHostShadowBytes + stackWords * wordBytes otherwise panic("backend: more arguments than memory")
+	let outgoing = try stackWords * wordBytes otherwise panic("backend: more arguments than memory")
 	let frame = target.alignUp(addCounts(stubLocalBytes, b: outgoing), alignment: x64StackAlignment)
 	x64ReserveStack(u.asm.code, bytes: frame, probes: frame > machinePageSize)
 	u.asm.store(rbp, disp: stubRecordSlot, src: argWord())
@@ -134,7 +136,6 @@ function emitForeignStub(mutates u CodeUnit, signature ast.ForeignSignature, pla
 	u.asm.load(rax, base: r10, disp: foreignCallErrnoPlaceOffset)
 	u.asm.bitXor(rcx, src: rcx)
 	u.asm.storeWord32(rax, disp: 0, src: rcx)
-	u.asm.load(r11, base: r10, disp: foreignCallFunctionOffset)
 	// The stack arguments go first, since they pass through rax and xmm0, and xmm0 holds the first argument of a float.
 	for (i, t) in signature.args.enumerated() 'stack'
 		if i >= inRegisters then stubPassOnStack(u, t: t, index: i as Count, stackPlace: i - inRegisters)
@@ -142,7 +143,9 @@ function emitForeignStub(mutates u CodeUnit, signature ast.ForeignSignature, pla
 	for (i, t) in signature.args.enumerated() 'registers'
 		if i < inRegisters then stubPassInRegister(u, t: t, index: i as Count)
 	end 'registers'
-	u.asm.callRegister(r11)
+	u.asm.load(x64HostCallCode, base: r10, disp: foreignCallFunctionOffset)
+	u.asm.movImm(x64HostCallStackWords, imm: imm32Of(stackWords) as FullRangeInt)
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtHostCall))
 	stubKeepResult(u, result: signature.result)
 	stubKeepErrors(u)
 	stubGiveResult(u, result: signature.result)
@@ -168,7 +171,7 @@ function stubPassInRegister(mutates u CodeUnit, t ast.CType, index Count)
 	if t == ast.CType.float32 then u.asm.narrowFloat(into, src: into)
 end 'stubPassInRegister'
 
-// stubPassOnStack stores the argument index above the shadow space, stackPlace words up: the low half of the word of a
+// stubPassOnStack stores the argument index stackPlace words from the stack pointer up, where rt.hostCall takes it: the low half of the word of a
 // 32-bit float holds the float.
 function stubPassOnStack(mutates u CodeUnit, t ast.CType, index Count, stackPlace Count)
 	let disp = stubArgumentDisp(index)
@@ -180,7 +183,7 @@ function stubPassOnStack(mutates u CodeUnit, t ast.CType, index Count, stackPlac
 	end 'narrowed' else 'word'
 		u.asm.load(rax, base: r10, disp: disp)
 	end 'word'
-	let at = try x64WindowsHostShadowBytes + stackPlace * wordBytes otherwise panic("backend: more arguments than memory")
+	let at = try stackPlace * wordBytes otherwise panic("backend: more arguments than memory")
 	u.asm.store(rsp, disp: imm32Of(at), src: rax)
 end 'stubPassOnStack'
 
@@ -198,9 +201,9 @@ function stubHoldResult(mutates u CodeUnit, t ast.CType)
 end 'stubHoldResult'
 
 // stubKeepErrors writes GetLastError and then errno of the call into the record: GetLastError first, since nothing may run
-// between the C function and it.
+// between the C function and it but the code of rt.hostCall, which calls nothing of the system's.
 function stubKeepErrors(mutates u CodeUnit)
-	u.asm.callImport(ast.HostImport.getLastError)
+	callHostImport(u, host: ast.HostImport.getLastError, stackWords: 0)
 	// GetLastError gives 32 bits, and errno is an int.
 	stubExtend(u, reg: rax, bits: cIntBits, signed: false)
 	u.asm.load(rcx, base: rbp, disp: stubRecordSlot)

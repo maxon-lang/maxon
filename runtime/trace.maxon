@@ -151,7 +151,8 @@ function stackHolds(live Count, guard Count, top Count, sets low Count, sets hig
 	#endif
 end 'stackHolds'
 
-// RunningStack is which of the running thread's stacks holds an address.
+// RunningStack is which of the running thread's stacks holds an address: its green thread's, with what a call of the green thread uses
+// of the thread's own (rt.hostCall, rt.onWorkerStack), or its own.
 enum RunningStack
 	green
 	thread
@@ -160,14 +161,49 @@ end 'RunningStack'
 
 // runningStack is threadStack of either stack of the running thread, its green thread's or its own. The bounds of the green thread's are
 // its switch record's (switchedStackTop), since the running thread may be off that stack.
+//
+// While a call has left the green thread's stack (leftGreenStack), what runs on the thread's own is the call's, below the frame record that
+// it makes there (workerFrame), which is then the bound above: a walk that comes to it goes on in the green thread's stack
+// (nextFrameRecord). On x64 the stack pointer is above that record from its load to the push that starts the record, and nothing lies
+// between the two bounds.
 function runningStack(live Count, sets low Count, sets high Count) returns RunningStack
-	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+	let context = __Raw.threadContext()
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
 	if g != noGreen 'green'
 		let top = switchedStackTop(g)
 		if stackHolds(live, guard: pooledStackLow(top), top: top, low: low, high: high) then return RunningStack.green
 	end 'green'
-	return RunningStack.thread if threadStack(live, low: low, high: high) else RunningStack.neither
+	if not threadStack(live, low: low, high: high) then return RunningStack.neither
+	if g == noGreen or not leftGreenStack(context, g: g) then return RunningStack.thread
+	high = workerFrame(context)
+	return RunningStack.green
 end 'runningStack'
+
+// recordedCall is whether the thread of a context has a system record: it is in the system's code, or in a function that runs on the
+// worker's stack.
+function recordedCall(context Count) returns bool
+	return __Raw.loadAcquire(context, offset: contextSystemRecordOffset + systemRecordPcOffset) != noReturn
+end 'recordedCall'
+
+// leftGreenStack is whether the call that the record of a context's thread is of was made on the stack of a green thread. The scheduler's
+// own calls are not, though the thread still names the green thread that it has just switched from (stopFinding).
+function leftGreenStack(context Count, g Count) returns bool
+	if not recordedCall(context) then return false
+	let left = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
+	let top = switchedStackTop(g)
+	return left >= switchedStackFloor(top) and left <= top
+end 'leftGreenStack'
+
+// workerFrame is the address of the frame record that a call which leaves the running green thread's stack runs with on the thread's
+// own, below the stack pointer that the switch to the green thread kept.
+function workerFrame(context Count) returns Count
+	#if arch(arm64)
+		let below = workerFrameBelowArm64
+	#else
+		let below = workerFrameBelowX64
+	#endif
+	return __Raw.wrappingSub(__Raw.loadWord(threadBlockSwitch(context), offset: switchSpOffset), right: below)
+end 'workerFrame'
 
 // failingStart is where the list of a failing stack starts, its first call's place and fp, and gives the lowest address of the stack
 // that is live. A fault's list starts at the code that registers say was stopped, whose stack pointer that address is. Any other's
@@ -297,7 +333,9 @@ function traceFrames(line Count, at Count, g Count, first Count, registers Count
 	var calls = 1 as Count
 	var frame = fp
 	var least = low
-	while nextFrameRecord(frame, low: least, high: high) 'counted'
+	var most = high
+	var slot = 0 as Count
+	while nextFrameRecord(g, frame: frame, low: least, high: most, slot: slot) 'counted'
 		calls = __Raw.wrappingAdd(calls, right: 1)
 	end 'counted'
 	let leftOut = __Raw.wrappingSub(calls, right: 2 * traceEndCalls) if calls > 2 * traceEndCalls else 0
@@ -311,6 +349,7 @@ function traceFrames(line Count, at Count, g Count, first Count, registers Count
 		var pastHead = __Raw.wrappingSub(0, right: traceEndCalls)
 		frame = fp
 		least = low
+		most = high
 		past = at
 		while __Raw.loadWord(line, offset: traceStateOffset) != tracesStopped 'calls'
 			if past >= traceLineMost 'full'
@@ -329,9 +368,8 @@ function traceFrames(line Count, at Count, g Count, first Count, registers Count
 				past = __Raw.wrappingAdd(past, right: leftOutEndBytes)
 			end 'cut'
 			pastHead = __Raw.wrappingAdd(pastHead, right: 1)
-			let record = frame
-			if not nextFrameRecord(frame, low: least, high: high) then break 'calls'
-			place = placeOfCall(returnHeld(g, slot: __Raw.wrappingAdd(record, right: frameReturnOffset)), callee: place)
+			if not nextFrameRecord(g, frame: frame, low: least, high: most, slot: slot) then break 'calls'
+			place = placeOfCall(returnHeld(g, slot: slot), callee: place)
 		end 'calls'
 		if __Raw.loadWord(line, offset: traceSeenOffset) != unset or __Raw.loadWord(line, offset: traceStateOffset) != mxdbgOriginRuntime then break 'walks'
 		__Raw.storeWord(line, offset: traceStateOffset, value: allShown)
@@ -352,10 +390,12 @@ function traceLikely(line Count, at Count, g Count, first Count, registers Count
 	var past = high
 	var frame = fp
 	var least = low
+	var most = high
+	var slot = 0 as Count
 	var listed = noReturn
-	if nextFrameRecord(frame, low: least, high: high) 'framed'
-		past = fp
-		listed = returnHeld(g, slot: __Raw.wrappingAdd(fp, right: frameReturnOffset))
+	if nextFrameRecord(g, frame: frame, low: least, high: most, slot: slot) 'framed'
+		if most == high then past = fp
+		listed = returnHeld(g, slot: slot)
 	end 'framed'
 	var returned = listed
 	#if arch(arm64)
@@ -510,14 +550,30 @@ function frameWordsBytes(words Count) returns Count
 	return shiftedUp(words, bits: wordBytesShift)
 end 'frameWordsBytes'
 
-// nextFrameRecord is the one step of every walk of a stack: whether a frame record lies at frame, whole inside the stack between low
-// and high and word-aligned, and where one does, frame and low move on to its caller's: the record it leaves is where the return
-// address is read. A chain ends at a caller outside the stack, unaligned or not above, as the 0 of the deepest frame is (emitDeepestFrame).
-// A high below one record's room, as the 0 of a stack whose bound nothing wrote, holds none.
-function nextFrameRecord(mutates frame Count, mutates low Count, high Count) returns bool
+// nextFrameRecord is the one step of every walk of the stack of a green thread, or of a thread's own for noGreen: whether a frame record
+// lies at frame, whole inside the stack between low and high and word-aligned, and where one does, frame and low move on to its
+// caller's, and slot is where the return address is read (returnHeld). A chain ends at a caller outside the stack, unaligned or not
+// above, as the 0 of the deepest frame is (emitDeepestFrame). A high below one record's room, as the 0 of a stack whose bound nothing
+// wrote, holds none.
+//
+// Where the chain ends on the running thread's own stack, below the frame record of the call that left the green thread's (runningStack),
+// the walk goes on where the call left it, by the thread's system record, wherever the chain ended, since the system's code keeps in the
+// frame pointer what it likes: Go's unwinder, which goes from systemstack to the M's curg.
+function nextFrameRecord(g Count, mutates frame Count, mutates low Count, mutates high Count, mutates slot Count) returns bool
 	let record = frame
 	let past = __Raw.wrappingAdd(record, right: frameRecordBytes)
-	if record < low or record >= high or (record and wordAlignMask) != 0 or past > high then return false
+	if record < low or record >= high or (record and wordAlignMask) != 0 or past > high 'ended'
+		slot = 0
+		let context = __Raw.threadContext()
+		if g == noGreen or context == noThread or not leftGreenStack(context, g: g) or high != workerFrame(context) then return false
+		let left = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
+		slot = __Raw.wrappingAdd(left, right: systemRecordPcOffset)
+		frame = __Raw.loadWord(left, offset: systemRecordFpOffset)
+		low = __Raw.loadWord(left, offset: systemRecordSpOffset)
+		high = switchedStackTop(g)
+		return true
+	end 'ended'
+	slot = __Raw.wrappingAdd(record, right: frameReturnOffset)
 	frame = __Raw.loadWord(record, offset: 0)
 	low = past
 	return true
@@ -534,10 +590,10 @@ function runningFrames(fp Count, into Count, most Count) returns Count
 	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
 	var frame = fp
 	var found = 0 as Count
+	var slot = 0 as Count
 	while found <= most 'frames'
-		let record = frame
-		if not nextFrameRecord(frame, low: low, high: high) then break 'frames'
-		if found < most then __Raw.storeWord(into, offset: frameWordsBytes(found), value: returnHeld(g, slot: __Raw.wrappingAdd(record, right: frameReturnOffset)))
+		if not nextFrameRecord(g, frame: frame, low: low, high: high, slot: slot) then break 'frames'
+		if found < most then __Raw.storeWord(into, offset: frameWordsBytes(found), value: returnHeld(g, slot: slot))
 		found = __Raw.wrappingAdd(found, right: 1)
 	end 'frames'
 	if found == 0 then runtimeFatal("a frame record outside the running thread's stacks")

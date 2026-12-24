@@ -12,8 +12,7 @@ function stubUnit(signature ast.ForeignSignature) returns CodeUnit
 	return u
 end 'stubUnit'
 
-// goldenPrefix is the start of every stub: the frame, with rbp held, then errno cleared and the C function fetched from
-// the record that the stub was given.
+// goldenPrefix is the start of every stub: the frame, with rbp held, then errno cleared.
 function goldenPrefix(mutates code ByteArray, frame String)
 	emitHex(code, hex: "55") // push rbp
 	emitHex(code, hex: "48 89 e5") // mov rbp, rsp
@@ -24,12 +23,20 @@ function goldenPrefix(mutates code ByteArray, frame String)
 	emitHex(code, hex: "49 8b 42 08") // mov rax, [r10+8]
 	emitHex(code, hex: "48 31 c9") // xor rcx, rcx
 	emitHex(code, hex: "89 08") // mov dword ptr [rax], ecx
-	emitHex(code, hex: "4d 8b 1a") // mov r11, [r10]
 end 'goldenPrefix'
+
+// goldenCall is the call of the C function that the record names, with a count of words on the stack, through rt.hostCall.
+function goldenCall(mutates code ByteArray, stackWords String)
+	emitHex(code, hex: "49 8b 02") // mov rax, [r10]
+	emitHex(code, hex: "41 bb {stackWords} 00 00 00") // mov r11d, stackWords
+	emitHex(code, hex: "e8 00 00 00 00") // call rt.hostCall
+end 'goldenCall'
 
 // goldenErrors is GetLastError, then errno, written into the record.
 function goldenErrors(mutates code ByteArray)
-	emitHex(code, hex: "ff 15 00 00 00 00") // call [rip + __imp_GetLastError]
+	emitHex(code, hex: "48 8b 05 00 00 00 00") // mov rax, [rip + __imp_GetLastError]
+	emitHex(code, hex: "41 bb 00 00 00 00") // mov r11d, 0
+	emitHex(code, hex: "e8 00 00 00 00") // call rt.hostCall
 	emitHex(code, hex: "48 c1 e0 20") // shl rax, 32
 	emitHex(code, hex: "48 c1 e8 20") // shr rax, 32
 	emitHex(code, hex: "48 8b 4d f8") // mov rcx, [rbp-8]
@@ -99,8 +106,8 @@ end 'expectStubCode'
 test 'a stub of no arguments widens every result type after GetLastError and errno'
 	for case in resultCases() 'results'
 		var golden = ByteArray.create(0)
-		goldenPrefix(golden, frame: "48 83 ec 30")
-		emitHex(golden, hex: "41 ff d3") // call r11
+		goldenPrefix(golden, frame: "48 83 ec 10")
+		goldenCall(golden, stackWords: "00")
 		if case.keep != "" then emitHex(golden, hex: case.keep)
 		goldenErrors(golden)
 		if case.result.isSome() 'loaded'
@@ -125,40 +132,40 @@ function alternateSignature() returns ast.ForeignSignature
 	return stubSignature([ast.CType.int64, ast.CType.float32, ast.CType.uint16, ast.CType.float64], result: Option.some(ast.CType.int32))
 end 'alternateSignature'
 
-test 'a stub passes words and floats by their position, and those past the fourth above the shadow space'
+test 'a stub passes words and floats by their position, and those past the fourth from its stack pointer up'
 	var golden = ByteArray.create(0)
-	goldenPrefix(golden, frame: "48 83 ec 50")
+	goldenPrefix(golden, frame: "48 83 ec 30")
 	emitHex(golden, hex: "49 8b 42 40") // mov rax, [r10+64]
-	emitHex(golden, hex: "48 89 44 24 20") // mov [rsp+32], rax
+	emitHex(golden, hex: "48 89 04 24") // mov [rsp], rax
 	emitHex(golden, hex: "f2 41 0f 10 42 48") // movsd xmm0, [r10+72]
 	emitHex(golden, hex: "f2 0f 5a c0") // cvtsd2ss xmm0, xmm0
 	emitHex(golden, hex: "66 48 0f 7e c0") // movq rax, xmm0
-	emitHex(golden, hex: "48 89 44 24 28") // mov [rsp+40], rax
+	emitHex(golden, hex: "48 89 44 24 08") // mov [rsp+8], rax
 	emitHex(golden, hex: "49 8b 42 50") // mov rax, [r10+80]
-	emitHex(golden, hex: "48 89 44 24 30") // mov [rsp+48], rax
+	emitHex(golden, hex: "48 89 44 24 10") // mov [rsp+16], rax
 	emitHex(golden, hex: "f2 41 0f 10 42 20") // movsd xmm0, [r10+32]
 	emitHex(golden, hex: "49 8b 52 28") // mov rdx, [r10+40]
 	emitHex(golden, hex: "f2 41 0f 10 52 30") // movsd xmm2, [r10+48]
 	emitHex(golden, hex: "f2 0f 5a d2") // cvtsd2ss xmm2, xmm2
 	emitHex(golden, hex: "4d 8b 4a 38") // mov r9, [r10+56]
-	emitHex(golden, hex: "41 ff d3") // call r11
+	goldenCall(golden, stackWords: "03")
 	emitHex(golden, hex: keepFloat)
 	goldenErrors(golden)
 	emitHex(golden, hex: "4c 8b 45 f0") // mov r8, [rbp-16]
 	emitHex(golden, hex: "66 49 0f 6e c0 f3 0f 5a c0 66 49 0f 7e c0") // widen the 32-bit float
 	goldenEpilogue(golden)
 	expectStubCode(mixedSignature(), golden: golden)
-end 'a stub passes words and floats by their position, and those past the fourth above the shadow space'
+end 'a stub passes words and floats by their position, and those past the fourth from its stack pointer up'
 
 test 'a stub passes the float registers of the odd positions and the word registers of the even ones'
 	var golden = ByteArray.create(0)
-	goldenPrefix(golden, frame: "48 83 ec 30")
+	goldenPrefix(golden, frame: "48 83 ec 10")
 	emitHex(golden, hex: "49 8b 4a 20") // mov rcx, [r10+32]
 	emitHex(golden, hex: "f2 41 0f 10 4a 28") // movsd xmm1, [r10+40]
 	emitHex(golden, hex: "f2 0f 5a c9") // cvtsd2ss xmm1, xmm1
 	emitHex(golden, hex: "4d 8b 42 30") // mov r8, [r10+48]
 	emitHex(golden, hex: "f2 41 0f 10 5a 38") // movsd xmm3, [r10+56]
-	emitHex(golden, hex: "41 ff d3") // call r11
+	goldenCall(golden, stackWords: "00")
 	emitHex(golden, hex: keepWord)
 	goldenErrors(golden)
 	emitHex(golden, hex: "4c 8b 45 f0") // mov r8, [rbp-16]
@@ -305,6 +312,22 @@ let secondFloat = "test.secondFloat"
 
 let lastOfMany = "test.lastOfMany"
 
+// runsOnWorker gives 1 on the worker's stack that the program makes, and 0 on any other.
+let runsOnWorker = "test.runsOnWorker"
+
+// The record of a green thread whose stack is the one that the program starts on, and of the worker's stack that it makes: the lowest
+// address of that, and its switch record.
+let greenRecord = "test.green"
+
+let workerLow = "test.workerLow"
+
+let workerRecord = "test.worker"
+
+let workerStackBytes = 0x100000
+
+// workerTopBytes is what the worker's stack holds above the stack pointer that its switch kept: the return of the switch, and room.
+let workerTopBytes = 0x100
+
 function beginOwn(mutates u CodeUnit, symbol String)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineFunction(symbol, instance: false)
@@ -346,6 +369,13 @@ function emitOwnFunctions(mutates u CodeUnit)
 	u.asm.moveFromVector(rax, src: x64VectorOfNumber(x64WindowsHostFloatArg(1)))
 	u.asm.moveToVector(x64VectorOfNumber(x64WindowsHostFloatResult), src: rax)
 	u.asm.ret()
+	beginOwn(u, symbol: runsOnWorker)
+	u.asm.loadSymbol(r10, symbol: workerLow)
+	u.asm.mov(rax, src: rsp)
+	u.asm.sub(rax, src: r10)
+	u.asm.cmpImm(rax, imm: workerStackBytes)
+	u.asm.setccByte(MCond.below, reg: rax)
+	u.asm.ret()
 	beginOwn(u, symbol: lastOfMany)
 	// The last argument of manyArguments lies past the return address by that many words.
 	u.asm.load(rax, base: rsp, disp: imm32Of(manyArguments * wordBytes))
@@ -371,7 +401,8 @@ function ordinalComparison(ignoreCase FullRangeInt, expected FullRangeInt) retur
 	return libraryCall(kernelSlot, name: "CompareStringOrdinal\0", args: [p, i, p, i, i], result: i, values: [StubArg.text("A\0b\0\0\0"), StubArg.word(-1), StubArg.text("a\0b\0\0\0"), StubArg.word(-1), StubArg.word(ignoreCase)], expected: expected)
 end 'ordinalComparison'
 
-function runChecks() returns RunChecks
+// runChecks are the checks of a run on the thread's own stack, or of one that leaves it for the worker's.
+function runChecks(leaves bool) returns RunChecks
 	let d = ast.CType.float64
 	let f = ast.CType.float32
 	let i = ast.CType.int32
@@ -416,6 +447,7 @@ function runChecks() returns RunChecks
 	checks.push(ownCall(sixthDouble, args: [w, w, w, w, w, d], result: d, values: wordArgs([1, 2, 3, 4, 5, twoAndAHalfBits]), expected: twoAndAHalfBits))
 	checks.push(ownCall(secondFloat, args: [d, f], result: f, values: wordArgs([oneBits, twoAndAHalfBits]), expected: twoAndAHalfBits))
 	checks.push(manyArgumentsCall())
+	checks.push(ownCall(runsOnWorker, args: none, result: w, values: nothing, expected: 1 if leaves else 0))
 	return checks
 end 'runChecks'
 
@@ -493,13 +525,48 @@ function exitWith(mutates u CodeUnit, code FullRangeInt)
 	u.asm.callImport(ast.HostImport.exitProcess)
 end 'exitWith'
 
-// runProgramUnit is a program that makes every check and exits with 0, or with the number, from 1, of the first that
-// fails.
-function runProgramUnit(checks RunChecks) returns CodeUnit
+// emitWorkerStack makes a worker's stack and has the main thread's context name a green thread that runs on the stack that the program
+// started on, so that a call through rt.hostCall leaves it for the one made here, as a switch back to the worker would.
+function emitWorkerStack(mutates u CodeUnit)
+	u.defineData(greenRecord, size: addCounts(greenSwitchOffset, b: switchBytes))
+	u.defineData(workerRecord, size: switchBytes)
+	u.asm.movImm(rcx, imm: 0)
+	u.asm.movImm(rdx, imm: workerStackBytes)
+	u.asm.movImm(r8, imm: commitReserve)
+	u.asm.movImm(r9, imm: readWrite)
+	u.asm.callImport(ast.HostImport.virtualAlloc)
+	u.asm.storeSymbol(workerLow, src: rax)
+	u.asm.leaSymbol(rcx, symbol: workerRecord)
+	u.asm.store(rcx, disp: imm32Of(switchStackLowOffset), src: rax)
+	u.asm.store(rcx, disp: imm32Of(switchStackLimitOffset), src: rax)
+	u.asm.lea(rdx, base: rax, disp: workerStackBytes)
+	u.asm.store(rcx, disp: imm32Of(switchStackBaseOffset), src: rdx)
+	u.asm.lea(rdx, base: rax, disp: workerStackBytes - workerTopBytes)
+	u.asm.store(rcx, disp: imm32Of(switchSpOffset), src: rdx)
+	u.asm.leaSymbol(r9, symbol: greenRecord)
+	emitWindowsStackBounds(u, record: r9, at: greenSwitchOffset, zero: rdx, scratch: r10, saves: true)
+	u.asm.leaSymbol(r8, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.store(r8, disp: imm32Of(contextSchedSwitchOffset), src: rcx)
+	u.asm.store(r8, disp: imm32Of(contextGreenOffset), src: r9)
+end 'emitWorkerStack'
+
+// commitReserve is MEM_COMMIT | MEM_RESERVE, and readWrite PAGE_READWRITE.
+let commitReserve = 0x3000
+
+let readWrite = 4
+
+// runProgramUnit is a program that makes every check, then all of them again from a green thread, and exits with 0, or with the number,
+// from 1, of the first that fails.
+function runProgramUnit() returns CodeUnit
 	var u = CodeUnit.new()
 	u.beginSection(SectionKind.intrinsic)
 	u.defineFunction(ir.rtSymbol(ir.Rt.rtEntry), instance: false)
 	asmPrologue(u)
+	u.defineData(ir.rtSymbol(ir.Rt.rtTlsOffset), size: wordBytes)
+	u.defineData(ir.rtSymbol(ir.Rt.rtMainContext), size: contextBytes)
+	u.defineData(workerLow, size: wordBytes)
+	let pastTheTeb = u.asm.newLabel()
+	emitTlsSetup(u, pastTheTeb: pastTheTeb)
 	loadLibrary(u, name: "ucrtbase.dll\0", slot: ucrtSlot)
 	loadLibrary(u, name: "kernel32.dll\0", slot: kernelSlot)
 	// _errno() gives the address of this thread's errno.
@@ -508,13 +575,19 @@ function runProgramUnit(checks RunChecks) returns CodeUnit
 	u.asm.callRegister(rax)
 	u.asm.storeSymbol(errnoSlot, src: rax)
 	u.defineData(recordSlot, size: foreignCallArgumentsOffset + manyArguments * wordBytes)
+	var checks = runChecks(false)
+	let staying = checks.count()
+	checks.append(runChecks(true))
 	var failures = FailLabels.create(0)
 	for (index, check) in checks.enumerated() 'checks'
+		if index == staying then emitWorkerStack(u)
 		let fail = u.asm.newLabel()
 		failures.push(fail)
 		emitRunCheck(u, check: check, index: index as Count, fail: fail)
 	end 'checks'
 	exitWith(u, code: 0)
+	u.asm.bind(pastTheTeb)
+	exitWith(u, code: -1)
 	for (index, fail) in failures.enumerated() 'failures'
 		u.asm.bind(fail)
 		exitWith(u, code: try (index as FullRangeInt) + 1 otherwise panic("a check past memory"))
@@ -525,13 +598,14 @@ function runProgramUnit(checks RunChecks) returns CodeUnit
 		signatures.push(check.signature.clone())
 	end 'signatures'
 	emitForeignStubTable(u, signatures: signatures, platform: ast.Target.windowsX64())
+	emitX64HostCall(u, system: ast.TargetSystem.windows)
 	return u
 end 'runProgramUnit'
 
-test 'stubs call functions of ucrtbase.dll and kernel32.dll, and of C functions of each kind of result'
+test 'stubs call functions of ucrtbase.dll and kernel32.dll, and C functions of each kind of result, on the stack of the worker'
 	var own = UnitList.create(0)
-	own.push(runProgramUnit(runChecks()))
+	own.push(runProgramUnit())
 	var ready = UnitList.create(0)
 	let linked = link(LinkUnits.make(freeze(ready), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false), platform: ast.Target.windowsX64(), stamp: ImageStamp.unnamed(), mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
 	runWherePeLoads(linked.image, name: "maxon_foreign_stubs.exe", expectedCode: 0, expectedOutput: "")
-end 'stubs call functions of ucrtbase.dll and kernel32.dll, and of C functions of each kind of result'
+end 'stubs call functions of ucrtbase.dll and kernel32.dll, and C functions of each kind of result, on the stack of the worker'

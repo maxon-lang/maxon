@@ -90,7 +90,7 @@ function walkOfSymbol(u CodeUnit, symbol String) returns String
 	panic("the unit does not define {symbol}")
 end 'walkOfSymbol'
 
-test 'the code of the entry stub is opaque, its routines without a frame are leaves and its others keep a frame record'
+test 'the code of the entry stub is opaque but its doors to the worker stack, its routines without a frame are leaves and its others keep a frame record'
 	for machine in nativeTargets 'targets'
 		let u = startUnitOf(machine, coverage: Option.none, heapProfile: Option.none)
 		for entry in [ir.Rt.rtStackSwitch, ir.Rt.rtGreenStart, ir.Rt.rtAsyncPreempt, ir.Rt.rtReturnPreempt, ir.Rt.rtStackWipe, ir.Rt.rtEntry] as ir.RtList 'opaque'
@@ -99,14 +99,22 @@ test 'the code of the entry stub is opaque, its routines without a frame are lea
 		for leaf in [ir.rtSymbol(ir.Rt.rtCopyBytes), ir.unpinAloneSymbol, ir.setExitCodeAloneSymbol] 'leaves'
 			table.assertEqStr(walkOfSymbol(u, symbol: leaf), expected: "leaf 0 0", label: "{machine.name()}: {leaf}")
 		end 'leaves'
+		let doors = [ir.rtSymbol(ir.Rt.rtOnWorkerStack), ir.rtSymbol(ir.Rt.rtHostCall)]
+		for door in doors 'doors'
+			table.assertEqStr(walkOfSymbol(u, symbol: door), expected: "framed", label: "{machine.name()}: {door}")
+		end 'doors'
 		for framed in [ir.rtSymbol(ir.Rt.rtMainGreen), runMainSymbol] 'framed'
 			table.assertEqStr(walkOfSymbol(u, symbol: framed), expected: "framed", label: "{machine.name()}: {framed}")
 		end 'framed'
+		var framedStubs = 0 as Count
 		for section in u.sections 'sections'
-			if section.kind == SectionKind.intrinsic and walkText(section.walk) != "opaque" then panic("{machine.name()}: intrinsic code at {section.code} is {walkText(section.walk)}")
+			if section.kind != SectionKind.intrinsic or walkText(section.walk) == "opaque" then continue 'sections'
+			if walkText(section.walk) != "framed" then panic("{machine.name()}: intrinsic code at {section.code} is {walkText(section.walk)}")
+			framedStubs = table.successor(framedStubs)
 		end 'sections'
+		if framedStubs != doors.count() then panic("{machine.name()}: {framedStubs} sections of intrinsic code keep a frame record, and the doors are {doors.count()}")
 	end 'targets'
-end 'the code of the entry stub is opaque, its routines without a frame are leaves and its others keep a frame record'
+end 'the code of the entry stub is opaque but its doors to the worker stack, its routines without a frame are leaves and its others keep a frame record'
 
 // mapOf is the map of a link that keeps every section of the unit.
 function mapOf(u CodeUnit, arch ast.TargetArch) returns CodeMap

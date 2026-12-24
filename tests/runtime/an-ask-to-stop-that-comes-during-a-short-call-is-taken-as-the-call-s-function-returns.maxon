@@ -1,0 +1,161 @@
+// A thread in a call into the system, or in a function on the worker's stack, has a stack pointer in no part of its green thread's stack.
+// The monitor's ask judges it by its system record: it is not stopped there, and the function of the runtime that made the call returns
+// into the stop, however short the call was. Inside the call no stop is taken, though the code there looks for an ask, and a call into
+// the system that may block keeps its processor. A green thread that does nothing but short calls is stopped so for another to run.
+// runs: alone
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> found in a function of the runtime's: armed
+//> taken inside it: no, as it returned: yes
+//> found in a call into the system: armed
+//> taken inside it: no, as it returned: yes
+//> a blocking call inside keeps its processor: yes
+//> a green thread of short calls let another run: yes
+
+let testFindingOffset = 0 as Count
+
+let testInsideOffset = 8 as Count
+
+let testBlockingOffset = 16 as Count
+
+let testRoomBytes = 24 as Count
+
+function main() returns ExitCode
+	sleepMs(0)
+	let scheduler = schedulerOfThread()
+	enterBlocking()
+	holdMonitor(scheduler)
+	exitBlocking()
+	let room = keep(testRoomBytes)
+	testAsked("a function of the runtime's", room: room, call: __Raw.codeAddress("testAskedInside"))
+	testAsked("a call into the system", room: room, call: __Raw.codeAddress("testAskedInSystem"))
+	print("a blocking call inside keeps its processor: {testYesNo(__Raw.loadWord(room, offset: testBlockingOffset) == 1)}\n")
+	releaseMonitor(scheduler)
+	print("a green thread of short calls let another run: {testYesNo(testShared())}\n")
+	return 0
+end 'main'
+
+// testAsked asks main's green thread to stop from inside a call and says what became of the ask.
+function testAsked(name String, room Count, call Count)
+	let before = testTaken()
+	_ = __Raw.callCode1(call, arg1: room)
+	let after = testTaken()
+	let finding = __Raw.loadWord(room, offset: testFindingOffset)
+	let said = "armed" if finding == preemptCountArmedOffset else "not armed"
+	print("found in {name}: {said}\n")
+	print("taken inside it: {testYesNo(__Raw.loadWord(room, offset: testInsideOffset) != before)}, as it returned: {testYesNo(after == __Raw.wrappingAdd(before, right: 1))}\n")
+end 'testAsked'
+
+// testAskedInside and testAskedInSystem each make one call from code of the program, whose own return the ask changes: they are called by
+// their addresses, so that they are functions of their own with one.
+function testAskedInside(room Count) returns Count
+	testCall(__Raw.codeAddress("testInside"), word: room, system: false)
+	return 0
+end 'testAskedInside'
+
+function testAskedInSystem(room Count) returns Count
+	testCall(__Raw.codeAddress("testInside"), word: room, system: true)
+	return 0
+end 'testAskedInSystem'
+
+function testCall(code Count, word Count, system bool)
+	#if os(Windows) or os(macOS)
+		if system 'system'
+			_ = __Raw.callHost1(code, arg1: word)
+			return
+		end 'system'
+	#endif
+	_ = __Raw.onWorkerStack(code, arg1: word)
+end 'testCall'
+
+// testTaken is how many asks have been taken, by all processors: a stopped green thread may go on on another.
+function testTaken() returns Count
+	let scheduler = schedulerOfThread()
+	var taken = 0 as Count
+	for i in 0 upto madeProcs(scheduler) 'procs'
+		taken = __Raw.wrappingAdd(taken, right: __Raw.loadAcquire(procAt(scheduler, index: i), offset: procPreemptsOffset))
+	end 'procs'
+	return taken
+end 'testTaken'
+
+// testInside asks its own green thread to stop, as the monitor does of a thread that it finds here, with the registers of this place.
+function testInside(room Count) returns Count
+	let context = __Raw.threadContext()
+	let g = greenCurrent()
+	__Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
+	let own = __Raw.framePointer()
+	let code = __Raw.codeAddress("testInside")
+	let finding = stopFinding(context, g: g, instruction: code, stackPointer: own)
+	__Raw.storeWord(room, offset: testFindingOffset, value: finding)
+	if finding == preemptCountArmedOffset and not stopAtReturn(context, g: g, instruction: code, stackPointer: own, framePointer: own, link: own) then __Raw.storeWord(room, offset: testFindingOffset, value: preemptCountUnsafeOffset)
+	// The reads and calls below would take the ask on the green thread's own stack.
+	preemptionPoint()
+	let proc = __Raw.loadWord(context, offset: contextProcOffset)
+	enterBlocking()
+	let kept = __Raw.loadWord(proc, offset: procStatusOffset) == procRunning and __Raw.loadWord(context, offset: contextSyscallOffset) == unset
+	exitBlocking()
+	__Raw.storeWord(room, offset: testBlockingOffset, value: 1 if kept else 0)
+	__Raw.storeWord(room, offset: testInsideOffset, value: testTaken())
+	return 0
+end 'testInside'
+
+// What the callers share: whether the last green thread has run, how many callers run, and that green thread.
+let testDoneOffset = 0 as Count
+
+let testStartedOffset = 8 as Count
+
+let testLastOffset = 16 as Count
+
+let testSharedBytes = 24 as Count
+
+// testShared is whether green threads that do nothing but short calls, one on each processor, let one more run to its end. The one that
+// starts last readies it, so that it has no processor until a stop gives it one.
+function testShared() returns bool
+	let shared = keep(testSharedBytes)
+	let callers = procCount(schedulerOfThread())
+	let list = keep(frameWordsBytes(callers))
+	let last = greenSpawn(__Raw.codeAddress("testLast"))
+	greenSetArgument(last, index: 0, value: shared)
+	__Raw.storeWord(shared, offset: testLastOffset, value: last)
+	for i in 0 upto callers 'callers'
+		let caller = greenSpawn(__Raw.codeAddress("testCaller"))
+		greenSetArgument(caller, index: 0, value: shared)
+		__Raw.storeWord(list, offset: frameWordsBytes(i), value: caller)
+		greenReady(caller)
+	end 'callers'
+	_ = greenAwait(last)
+	for i in 0 upto callers 'await'
+		_ = greenAwait(__Raw.loadWord(list, offset: frameWordsBytes(i)))
+	end 'await'
+	return __Raw.loadAcquire(shared, offset: testDoneOffset) == 1
+end 'testShared'
+
+function testLast(g Count) returns Count
+	__Raw.storeRelease(greenArgument(g, index: 0), offset: testDoneOffset, value: 1)
+	return 0
+end 'testLast'
+
+function testCaller(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	let started = __Raw.wrappingAdd(__Raw.atomicAdd(shared, offset: testStartedOffset, value: 1), right: 1)
+	if started == procCount(schedulerOfThread()) then greenReady(__Raw.loadWord(shared, offset: testLastOffset))
+	_ = __Raw.callCode1(__Raw.codeAddress("testCalls"), arg1: shared)
+	return 0
+end 'testCaller'
+
+// testCalls makes calls until the last green thread has run. Its loop is the program's code, and all but a few instructions of a round
+// are of the call.
+function testCalls(shared Count) returns Count
+	while __Raw.loadAcquire(shared, offset: testDoneOffset) == 0 'calls'
+		testCall(__Raw.codeAddress("testShort"), word: shared, system: true)
+	end 'calls'
+	return 0
+end 'testCalls'
+
+function testShort(word Count) returns Count
+	return word
+end 'testShort'
+
+function testYesNo(yes bool) returns String
+	return "yes" if yes else "no"
+end 'testYesNo'
