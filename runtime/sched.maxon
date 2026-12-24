@@ -384,8 +384,12 @@ function findRunnable(context Count) returns Count
 			unlock(scheduler, offset: schedLockOffset)
 			if global != noGreen then return global
 		end 'global'
-		if eventsToTake(scheduler) 'take'
+		// Go's sched.pollingNet: one thread makes this take at a time, so that many do not contend for the event queue at once. A
+		// thread refused it goes on to steal, and claims the event queue as it idles while something is still pending. The takes of a
+		// party with a hand (takeInHand) are refused nothing, since the drain's end is decided by them.
+		if eventsToTake(scheduler) and __Raw.atomicExchange(scheduler, offset: schedPollingNetOffset, value: set) == unset 'take'
 			let list = takeEventsHeld(context, scheduler: scheduler) if scheduleHeld(scheduler) else takeEventsAtOnce(context, scheduler: scheduler)
+			__Raw.storeRelease(scheduler, offset: schedPollingNetOffset, value: unset)
 			let readied = eventsReadied(scheduler, proc: proc, list: list)
 			if readied != noGreen then return readied
 		end 'take'
@@ -394,12 +398,15 @@ function findRunnable(context Count) returns Count
 			if stolen != noGreen then return stolen
 		end 'steal'
 		sweepForQuiet(scheduler)
+		let wasSpinning = __Raw.loadWord(context, offset: contextSpinningOffset) == set
 		let idled = idleProc(context, scheduler: scheduler)
 		if idled == Idled.lookAgain then continue 'top'
 		if idled == Idled.mayWait and eventsPending(scheduler) and lateMayClaim(context, scheduler: scheduler) 'pending'
 			if __Raw.atomicExchange(scheduler, offset: schedLastTakeOffset, value: 0) != 0 'wait'
 				readied = waitInEventQueue(context, scheduler: scheduler)
 				if __Raw.loadWord(context, offset: contextProcOffset) != noProc 'took'
+					// Go's findRunnable spins again after a wait that readied nothing where it spun before it, and searches as a spinner.
+					if wasSpinning and readied == noGreen then markSpinning(context, scheduler: scheduler)
 					taken = true
 					continue 'top'
 				end 'took'
