@@ -149,6 +149,59 @@ test 'the reason of an accepted rise is read, and an empty one or one of more th
 	end 'bad'
 end 'the reason of an accepted rise is read, and an empty one or one of more than a line is refused'
 
+test 'land takes --continued alone'
+	let o = try Options.parse(["--continued"]) otherwise panic("--continued is refused")
+	if not o.continued or o.gated then panic("--continued is misread")
+	let plain = try Options.parse(StringArray.create(0)) otherwise panic("no arguments refused")
+	if plain.continued then panic("a landing with no flag goes on with another")
+	for other in ["--continued --dry-run", "--dry-run --continued", "--continued --continued"] 'with'
+		if parses(other.splitOn()) then panic("{other} is taken")
+	end 'with'
+end 'land takes --continued alone'
+
+// writtenState is the state of a landing with a path that holds a space and one that holds a newline.
+function writtenState(acceptRise Option with String) returns Continuation
+	let moved = MovedGate.of(["maxon-bin/é b.maxon", "docs/two\nlines.md"], over: ["tools/gate/x.maxon"], resolved: StringArray.create(0))
+	var steps = suites.StepTimeList.create(0)
+	steps.push(suites.StepTime.of("corpus cases", lane: "", phase: "checks", span: 1234567890))
+	steps.push(suites.StepTime.of("layout", lane: "a lane", phase: "", span: 0))
+	return Continuation.make("0123456789abcdef", moved: moved, round: 3, opts: Options.carried(7, dryRun: true, acceptRise: acceptRise), compared: true, tier: Tier.rebased, waited: 5, wall: 9000000000, steps: steps)
+end 'writtenState'
+
+function expectRefusedState(text String, saying String)
+	_ = try Continuation.parse(text) otherwise (error) 'refused'
+		if not error.text().contains(saying) then panic("the state is refused otherwise: {error.text()}")
+		return
+	end 'refused'
+	panic("the state is read: {text}")
+end 'expectRefusedState'
+
+test 'the continuation of a landing reads back what it was written with'
+	var none as Option with String
+	none = Option.none
+	for acceptRise in [Option.some("the new pass: it costs this"), none.clone()] 'rise'
+		let written = writtenState(acceptRise)
+		let text = written.text()
+		let read = try Continuation.parse(text) otherwise (error) 'refused'
+			panic("the state is refused: {error.text()}")
+		end 'refused'
+		if read.head != "0123456789abcdef" or read.round != 3 or not read.compared or read.tier != Tier.rebased then panic("the landing's place is misread")
+		if read.opts.rounds != 7 or not read.opts.dryRun or read.opts.gated or not read.opts.continued then panic("the options are misread")
+		if read.opts.acceptRise.isSome() != acceptRise.isSome() then panic("the accepted rise is misread")
+		if read.waited != 5 or read.wall != 9000000000 then panic("the clock is misread")
+		if read.moved.own.joined(separator: "|") != "maxon-bin/é b.maxon|docs/two\nlines.md" then panic("the branch's paths are misread")
+		if read.moved.over.joined(separator: "|") != "tools/gate/x.maxon" or read.moved.resolved.count() != 0 then panic("main's paths are misread")
+		if read.steps.count() != 2 then panic("the steps are {read.steps.count()}")
+		if read.text() != text then panic("the state is not written back as it was")
+	end 'rise'
+	let text = writtenState(none).text()
+	expectRefusedState("", saying: "not ended")
+	expectRefusedState("another\0", saying: "does not start with")
+	expectRefusedState("{text}more\0", saying: "goes on past")
+	expectRefusedState(text.sliceBytes(0, endPos: try text.byteLength() - 1 otherwise 0).clone(), saying: "not ended")
+	expectRefusedState(text.sliceBytes(0, endPos: try text.byteLength() - 2 otherwise 0).clone(), saying: "ends early")
+end 'the continuation of a landing reads back what it was written with'
+
 test 'a replay is made with git 2.38 or newer, as each system says its version'
 	for said in ["git version 2.43.0", "git version 2.39.5 (Apple Git-154)", "git version 2.47.1.windows.1", "git version 2.38.0", "git version 3.0.0"] 'new'
 		if not canReplay(said) then panic("{said} is taken for too old")

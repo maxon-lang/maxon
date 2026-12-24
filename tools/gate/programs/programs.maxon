@@ -23,6 +23,10 @@ export let gateSource = "tools/gate"
 
 let stampSuffix = ".stamp"
 
+// seedBuildFlagsSource holds the flags of every build by the seed, one to a word: the launchers and
+// tools/scripts/build-from-seed.sh read it for their builds of the gate.
+let seedBuildFlagsSource = "tools/gate/seed-build-flags"
+
 // wslLauncherSource is WSL's launcher. It does nothing of its own, so one serves every program, and its main is reached only by a
 // start that is no launch.
 export let wslLauncherSource = "tools/wsllauncher"
@@ -74,19 +78,33 @@ end 'key'
 // program is the program of the source directory of the repository at root built by a compiler of the tree, in bin/ beside it under the
 // directory's name, built when the stamp beside it is not of its inputs as they are.
 export function program(root String, compiler String, source String) returns String throws sys.Failure
-	return try builtProgram(root, compiler: compiler, source: source, name: binaryName(source), env: sys.noEnvironment(), flags: StringArray.create(0))
+	return try builtProgram(root, compiler: compiler, source: source, name: binaryName(source), env: sys.noEnvironment(), flags: [hosts.noDebugInfoFlag])
 end 'program'
 
-// seedProgram is program built by the seed, uncached and given compilers.bootstrapFlag.
-function seedProgram(root String, seed String, source String) returns String throws sys.Failure
-	return try builtProgram(root, compiler: seed, source: source, name: binaryName(source), env: compilers.cacheOffEnvironment(), flags: [compilers.bootstrapFlag])
+function seedBuildFlags(root String) returns StringArray throws sys.Failure
+	let text = try sys.readText(sys.inRoot(root, path: seedBuildFlagsSource))
+	return text.splitOn()
+end 'seedBuildFlags'
+
+// seedProgram is program built by the seed, uncached and given the seed's flags.
+function seedProgram(root String, seed String, source String, name String) returns String throws sys.Failure
+	return try builtProgram(root, compiler: seed, source: source, name: name, env: compilers.cacheOffEnvironment(), flags: try seedBuildFlags(root))
 end 'seedProgram'
+
+// landingGateName is the name in bin/ of the gate that a landing goes on with. It is not the running gate's: on Windows a running
+// executable cannot be written over.
+export let landingGateName = "gate-landing"
+
+// landingGate builds that gate from the tree's sources, as a launcher builds the running one, and gives the program.
+export function landingGate(root String, table hosts.Targets) returns String throws sys.Failure
+	return try seedProgram(root, seed: try compilers.librarySeed(root, table: table), source: gateSource, name: landingGateName)
+end 'landingGate'
 
 // wslLauncher is WSL's launcher, built for x64 Linux by a compiler of the tree: the program under which the gate starts, on
 // Windows, a Linux program that such a compiler built. A program serves a launch only where its code reaches Wsl.serveLaunch, so
 // the programs the gate runs are not their own launchers.
 export function wslLauncher(root String, compiler String) returns String throws sys.Failure
-	return try builtProgram(root, compiler: compiler, source: wslLauncherSource, name: binaryName(wslLauncherSource), env: sys.noEnvironment(), flags: [wslLauncherTargetFlag])
+	return try builtProgram(root, compiler: compiler, source: wslLauncherSource, name: binaryName(wslLauncherSource), env: sys.noEnvironment(), flags: [hosts.noDebugInfoFlag, wslLauncherTargetFlag])
 end 'wslLauncher'
 
 // builtProgram is the program of the source, a directory or a file, built by the compiler with the flags, in env, under the name in
@@ -100,7 +118,6 @@ function builtProgram(root String, compiler String, source String, name String, 
 	sys.remove(sys.inRoot(root, path: stampPath))
 	var sourceArgs = StringArray.create(0)
 	sourceArgs.push(source.clone())
-	sourceArgs.push(hosts.noDebugInfoFlag.clone())
 	sourceArgs.append(flags.clone())
 	let compilerExe = try sys.absolute(root, path: compiler)
 	let args = try compilers.buildArgs(root, compiler: compilerExe, path: exe, args: sourceArgs)
@@ -118,7 +135,7 @@ end 'builtProgram'
 // the generators ran.
 export function generate(root String, table hosts.Targets) throws sys.Failure
 	let seed = try compilers.librarySeed(root, table: table)
-	let gen = try seedProgram(root, seed: seed, source: generatorsSource)
+	let gen = try seedProgram(root, seed: seed, source: generatorsSource, name: binaryName(generatorsSource))
 	let out = try sys.ran(root, env: sys.noEnvironment(), name: gen, args: StringArray.create(0))
 	if not out.succeeded then throw sys.fail("{out.output}{gen}: {out.ending}")
 end 'generate'

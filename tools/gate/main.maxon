@@ -103,6 +103,7 @@ function commandForms() returns StringArray
 	forms.push("{checkCommand} [--host-only] [--part=<parts>] [--cap-minutes=<n>] [corpus args]")
 	forms.push("{checkCommand} --focused [--since=<rev>]")
 	forms.push("{landCommand} [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>] [--accept-rise=<reason>]")
+	forms.push("{landCommand} {land.continuedFlag}")
 	return forms
 end 'commandForms'
 
@@ -206,9 +207,6 @@ end 'lockFor'
 // lockedSeparator ends the words of gate locked and starts the program it runs.
 let lockedSeparator = "--"
 
-// signalExitBase is what a shell adds to the number of the signal that ended a program for the exit code it reports.
-let signalExitBase = 128 as ExitInt
-
 // locked runs a program under the machine's lock and gives its exit code, so that a heavy command run by hand takes its turn as every gate
 // command does. The program names the gate as the lock's holder, and a gate it starts takes none.
 function locked(args StringArray) returns ExitCode
@@ -237,25 +235,12 @@ end 'wordsFrom'
 // lockedRan runs the program in the directory the gate was started from, which is the repository's root when nothing started it from elsewhere.
 function lockedRan(program String, args StringArray) returns ExitCode
 	let launch = try Process.environmentVariable(launchDirectoryVariable) otherwise ""
-	let status = try sys.ranInheriting(launch if launch != "" else runRoot, env: sys.noEnvironment(), name: program, args: args) otherwise (error) 'unstarted'
+	let status = try sys.ranInheriting(launch if launch != "" else runRoot, env: sys.noEnvironment(), name: program, args: args, deadline: sys.stepDeadlineMs) otherwise (error) 'unstarted'
 		printError("{error.text()}\n")
 		return exitFailed
 	end 'unstarted'
-	return exitOf(status)
+	return sys.exitOf(status)
 end 'lockedRan'
-
-// exitOf is the exit code of a program that ended with the status: its own, or the signal's number after signalExitBase.
-function exitOf(status TerminationStatus) returns ExitCode
-	return match status 'status'
-		exited(code) gives exitCodeOf(code as Count)
-		signalled(signal) gives exitCodeOf((signalExitBase + signal) as Count)
-	end 'status'
-end 'exitOf'
-
-// exitCodeOf is the exit code of the status: the system keeps a program's status within its exit codes, so one past them is no status to hand on.
-function exitCodeOf(status Count) returns ExitCode
-	return try status as ExitCode otherwise panic("gate: the exit status {status} is past the exit codes of the system")
-end 'exitCodeOf'
 
 // rootMarks are the directories that the repository's root holds, where the gate runs.
 function rootMarks() returns StringArray

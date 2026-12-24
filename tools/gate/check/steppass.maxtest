@@ -1,0 +1,208 @@
+// The record of the steps that passed under a stamp, and the stamp of the step `test files`.
+
+// FakeStep is a step whose stamp and verdict the test states, and which counts its runs.
+type FakeStep implements stamp.Stamped
+	export var stated as Option with String
+	// restates is the stamp the work states once it has run, where a run changes what it follows.
+	export var restates as Option with String
+	export var fails as bool
+	export var runs as Count
+	// record is a file that a run reads into left: what a run that is killed there leaves on record.
+	export var record as Option with String
+	export var left as String
+
+	static function under(text String) returns FakeStep
+		return FakeStep{stated: Option.some(text.clone()), restates: Option.none, fails: false, runs: 0, record: Option.none, left: ""}
+	end 'under'
+
+	function stamp() returns Option with String throws sys.Failure
+		return stated.clone()
+	end 'stamp'
+
+	function run(mutates self) throws sys.Failure
+		self.runs = try self.runs + 1 otherwise panic("more runs than a count")
+		match record.clone() 'watched'
+			some(path) then self.left = try sys.readText(path)
+			none then break
+		end 'watched'
+		if restates.isSome() then self.stated = restates.clone()
+		if fails then throw sys.fail("the step fails")
+	end 'run'
+end 'FakeStep'
+
+let stepName = "a step"
+
+// repository is a repository of its own, whose git directory holds the record.
+function repository() returns String
+	let root = try sys.temporaryDirectory("maxon-steppass-") otherwise panic("no directory")
+	_ = try sys.gitOutput(root, args: ["init", "--quiet"]) otherwise panic("no repository")
+	return root
+end 'repository'
+
+function passesOf(root String, reuses bool) returns StepPasses
+	var passes = StepPasses.make(root)
+	passes.reuses = reuses
+	return passes
+end 'passesOf'
+
+// ran has the step pass or fail under the record, and gives how many times it has run.
+function ran(root String, reuses bool, mutates step FakeStep) returns Count
+	try passing(passesOf(root, reuses: reuses), name: stepName, work: step) otherwise (error) 'failed'
+		if not step.fails then panic("{error.text()}")
+	end 'failed'
+	return step.runs
+end 'ran'
+
+// stands is whether a pass under the stamp stands in a landing that goes on with a moved gate.
+function stands(root String, stamp String) returns bool
+	var step = FakeStep.under(stamp)
+	return ran(root, reuses: true, step: step) == 0
+end 'stands'
+
+test 'a step passed under a stamp stands only in a landing that goes on with a moved gate'
+	let root = repository()
+	var step = FakeStep.under("one")
+	Expect.equal(ran(root, reuses: false, step: step), expected: 1, message: "the first run")
+	Expect.equal(ran(root, reuses: false, step: step), expected: 2, message: "a gate that reuses nothing")
+	Expect.equal(ran(root, reuses: true, step: step), expected: 2, message: "a gate that goes on, under the same stamp")
+	if stands(root, stamp: "two") then panic("another stamp has a pass")
+	if not stands(root, stamp: "one") then panic("the first stamp no longer stands")
+	sys.removeTree(root)
+end 'a step passed under a stamp stands only in a landing that goes on with a moved gate'
+
+test 'a pass is recorded only when the step passed and its stamp is the same after the runs'
+	let root = repository()
+	var failing = FakeStep.under("fails")
+	failing.fails = true
+	_ = ran(root, reuses: false, step: failing)
+	if stands(root, stamp: "fails") then panic("a failed run is a pass")
+	var changing = FakeStep.under("before")
+	changing.restates = Option.some("after")
+	_ = ran(root, reuses: false, step: changing)
+	if stands(root, stamp: "before") then panic("the stamp before a run that changed it has a pass")
+	if stands(root, stamp: "after") then panic("the stamp after a run that changed it has a pass")
+	var unstated = FakeStep.under("none")
+	unstated.stated = Option.none
+	_ = ran(root, reuses: false, step: unstated)
+	Expect.equal(ran(root, reuses: true, step: unstated), expected: 2, message: "a step that states no stamp always runs")
+	var passed = FakeStep.under("then fails")
+	_ = ran(root, reuses: false, step: passed)
+	passed.fails = true
+	_ = ran(root, reuses: false, step: passed)
+	if stands(root, stamp: "then fails") then panic("a failure left the pass")
+	sys.removeTree(root)
+end 'a pass is recorded only when the step passed and its stamp is the same after the runs'
+
+test 'a run that never ends leaves no pass of its stamp on record'
+	let root = repository()
+	var step = FakeStep.under("one")
+	_ = ran(root, reuses: false, step: step)
+	step.record = Option.some(try sys.gateRecordPath(root, file: passesFile) otherwise panic("no path of the record"))
+	_ = ran(root, reuses: false, step: step)
+	if step.left.contains(stamp.digestOf("one")) then panic("the earlier pass stands while the step runs: {step.left}")
+	if not stands(root, stamp: "one") then panic("the run that ended and passed left no pass")
+	sys.removeTree(root)
+end 'a run that never ends leaves no pass of its stamp on record'
+
+let compilerTest = "maxon-bin/diag/a.maxtest"
+
+let gateTest = "tools/gate/land/b.maxtest"
+
+// madeOfSources is the stamp of a compiler of the sources with the digest, built at the commit.
+function madeOfSources(sources String, commit String) returns String
+	return "built c1\nsources {sources}\ndefines --define=commandline.compilerCommit={commit}\nlibrary L"
+end 'madeOfSources'
+
+function writeIn(root String, path String, text String)
+	let at = FilePath.joinedSpelling(root, name: path)
+	try sys.makeDirectories(try sys.directoryOf(at)) otherwise panic("cannot make the directory of {path}")
+	try sys.writeText(at, text: text) otherwise panic("cannot write {path}")
+end 'writeIn'
+
+// tree is a tree with a compiler that says what it was made of, a test of the compiler and one of a project of its own.
+function tree() returns String
+	let root = try sys.temporaryDirectory("maxon-stepstamp-") otherwise panic("no directory")
+	writeIn(root, path: compilers.compilerStampPath(), text: madeOfSources("S", commit: "one"))
+	for path in [compilerTest, "maxon-bin/table/map.maxon", "runtime/rt.maxon", "stdlib/lib.maxon", "tools/gate/gate.maxproj", gateTest, "tools/gate/sys/sys.maxon", "docs/x.md"] 'files'
+		writeIn(root, path: path, text: "a")
+	end 'files'
+	return root
+end 'tree'
+
+function testsOf(root String, file String, env EnvMap, target String) returns suites.NamedTests
+	let compiler = try sys.absolute(root, path: compilers.compilerPath()) otherwise panic("no compiler")
+	var files = StringArray.create(0)
+	files.push(file.clone())
+	return try suites.NamedTests.of(root, compiler: compiler, env: env, target: target, files: files, declaring: files) otherwise panic("no runs of {file}")
+end 'testsOf'
+
+function statedBy(tests suites.NamedTests) returns String
+	let stated = try tests.stamp() otherwise (error) 'unstated'
+		panic("{error.text()}")
+	end 'unstated'
+	return match stated 'stated'
+		some(text) gives text.clone()
+		none gives ""
+	end 'stated'
+end 'statedBy'
+
+function stampIn(root String, file String) returns String
+	return statedBy(testsOf(root, file: file, env: sys.noEnvironment(), target: hosts.target()))
+end 'stampIn'
+
+// expectAfterChange writes the file and holds the stamp of each of the two tests to having changed or not.
+function expectAfterChange(root String, path String, compilerChanges bool, gateChanges bool)
+	let compilerBefore = stampIn(root, file: compilerTest)
+	let gateBefore = stampIn(root, file: gateTest)
+	writeIn(root, path: path, text: "changed {path}")
+	if (stampIn(root, file: compilerTest) != compilerBefore) != compilerChanges then panic("a change of {path} and the stamp of {compilerTest}: want it {"changed" if compilerChanges else "the same"}")
+	if (stampIn(root, file: gateTest) != gateBefore) != gateChanges then panic("a change of {path} and the stamp of {gateTest}: want it {"changed" if gateChanges else "the same"}")
+end 'expectAfterChange'
+
+test 'the stamp of test files is the same over a change outside the project, the runtime and the library, and differs over one inside'
+	let root = tree()
+	expectAfterChange(root, path: "docs/x.md", compilerChanges: false, gateChanges: false)
+	expectAfterChange(root, path: "tools/gate/sys/sys.maxon", compilerChanges: false, gateChanges: true)
+	expectAfterChange(root, path: "tools/gate/.maxon/test/staged.maxon", compilerChanges: false, gateChanges: false)
+	expectAfterChange(root, path: "maxon-bin/table/map.maxon", compilerChanges: true, gateChanges: false)
+	expectAfterChange(root, path: "maxon-bin/.maxon/other", compilerChanges: false, gateChanges: false)
+	expectAfterChange(root, path: "runtime/rt.maxon", compilerChanges: true, gateChanges: true)
+	expectAfterChange(root, path: "stdlib/lib.maxon", compilerChanges: true, gateChanges: true)
+	sys.removeTree(root)
+end 'the stamp of test files is the same over a change outside the project, the runtime and the library, and differs over one inside'
+
+let followed = "MAXON_MAX_PROCS"
+
+function setFollowed(value String)
+	if value == "" 'unset'
+		try Process.removeEnvironmentVariable(followed) otherwise panic("{followed} was not removed")
+		return
+	end 'unset'
+	try Process.setEnvironmentVariable(followed, value: value) otherwise panic("{followed} was not set")
+end 'setFollowed'
+
+test 'the stamp of test files differs where the runs, a followed variable, the target or the compiler\'s sources differ, and not where only its defines do'
+	let root = tree()
+	let base = stampIn(root, file: compilerTest)
+	if base == "" then panic("a tree with a stamped compiler states a stamp")
+	Expect.equal(stampIn(root, file: compilerTest), expected: base, message: "the stamp of an unchanged tree")
+	writeIn(root, path: "maxon-bin/diag/b.manual.maxtest", text: "a")
+	if stampIn(root, file: "maxon-bin/diag/b.manual.maxtest") == stampIn(root, file: compilerTest) then panic("other runs have the same stamp")
+	let settled = stampIn(root, file: compilerTest)
+	var env = sys.noEnvironment()
+	env.upsert("ADDED", value: "1")
+	if statedBy(testsOf(root, file: compilerTest, env: env, target: hosts.target())) == settled then panic("a variable the step adds left the stamp as it was")
+	if statedBy(testsOf(root, file: compilerTest, env: sys.noEnvironment(), target: "another-target")) == settled then panic("another target left the stamp as it was")
+	let kept = try Process.environmentVariable(followed) otherwise ""
+	setFollowed("{kept}7")
+	let under = stampIn(root, file: compilerTest)
+	setFollowed(kept)
+	if under == settled then panic("a followed variable left the stamp as it was")
+	writeIn(root, path: compilers.compilerStampPath(), text: madeOfSources("S", commit: "two"))
+	Expect.equal(stampIn(root, file: compilerTest), expected: settled, message: "a compiler of the same sources with other defines")
+	writeIn(root, path: compilers.compilerStampPath(), text: madeOfSources("T", commit: "two"))
+	if stampIn(root, file: compilerTest) == settled then panic("a compiler of other sources left the stamp as it was")
+	sys.remove(FilePath.joinedSpelling(root, name: compilers.compilerStampPath()))
+	Expect.equal(stampIn(root, file: compilerTest), expected: "", message: "a compiler that says nothing of what it was made of")
+	sys.removeTree(root)
+end 'the stamp of test files differs where the runs, a followed variable, the target or the compiler\'s sources differ, and not where only its defines do'

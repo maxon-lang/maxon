@@ -38,6 +38,7 @@ stage_repo() {
 	local root="$1" tag="$2"
 	mkdir -p "$root/tools/scripts" "$root/tools/gate"
 	cp tools/gate.sh "$root/tools/"
+	cp tools/gate/seed-build-flags "$root/tools/gate/"
 	cp tools/scripts/fetch-seed.sh tools/scripts/build-from-seed.sh "$root/tools/scripts/"
 	cp -R tools/scripts/lib tools/scripts/targets "$root/tools/scripts/"
 	printf '%s\n' "$tag" > "$root/tools/scripts/seed-tag"
@@ -62,8 +63,7 @@ check_launcher() {
 		if output="$(PATH="$mock:$PATH" TEST_CPU="$cpu" MAXON_DOWNLOAD_BASE="$(mirror_base "$mirror")" sh "$root/tools/gate.sh" build 2>&1)"; then
 			[ "$cpu" != unknown ] || fail "an unsupported Linux host started the gate"
 			assert_contains "$output" "lib-$tag-arm64-linux/maxon cache=off" "$cpu staged builder"
-			assert_contains "$output" "build tools/gate" "$cpu built gate"
-			assert_contains "$output" "--bootstrap" "$cpu seed flags"
+			assert_contains "$output" "build tools/gate $(cat tools/gate/seed-build-flags) --output=bin/gate" "$cpu built gate with the words of tools/gate/seed-build-flags"
 			assert_eq "${output##*$'\n'}" "dispatched build" "$cpu dispatched build"
 			assert_eq "$(seed_read_record "$root/.bootstrap/maxon")" "$tag arm64-linux" "$cpu slot"
 		else

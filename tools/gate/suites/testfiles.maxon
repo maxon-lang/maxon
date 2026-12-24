@@ -103,6 +103,85 @@ function testFileNames(root String, dir String) returns StringArray throws sys.F
 	return names
 end 'testFileNames'
 
+// projectRootOf is the root of what `maxon test` of the directory of the repository at root compiles: the tree of the compiler
+// that holds it, or the nearest directory at or above it that holds a project file, and else the repository's root.
+function projectRootOf(root String, dir String) returns String
+	for tree in compilers.compilerTrees() 'trees'
+		if dir == tree or dir.startsWith("{tree}{pathSeparator}") then return tree.clone()
+	end 'trees'
+	var at = dir.clone()
+	while at != workingDirectory 'up'
+		if holdsProjectFile(root, dir: at) then return at
+		at = directoryOfFile(at)
+	end 'up'
+	return workingDirectory
+end 'projectRootOf'
+
+// NamedTests are the runs of named files of tests that a step makes (testFileRuns) with the compiler and its environment. Their
+// stamp is built from what the runs are made of.
+export type NamedTests implements stamp.Stamped
+	var root as String
+	var compiler as String
+	var env as EnvMap
+	var target as String
+	// files are the named files that declare a test, which are all that the runs hold.
+	var files as StringArray
+	var runs as TestRuns
+
+	export static function of(root String, compiler String, env EnvMap, target String, files StringArray, declaring StringArray) returns NamedTests throws sys.Failure
+		var held = StringArray.create(0)
+		for file in files 'files'
+			if declaring.contains(file) then held.push(file.clone())
+		end 'files'
+		return NamedTests{root: root.clone(), compiler: compiler.clone(), env: env.clone(), target: target.clone(), files: held, runs: try testFileRuns(root, files: files, declaring: declaring)}
+	end 'of'
+
+	export function run(mutates self) throws sys.Failure
+		for args in runs 'runs'
+			_ = try compilers.checked(root, env: env, name: compiler, args: args)
+		end 'runs'
+	end 'run'
+
+	// stamp is what the runs' verdict follows: what the compiler was made of, the target, each run's arguments and deadline, the
+	// environment the step adds and the variables a test inherits, and the content of the projects the runs compile with the
+	// runtime and the library. None for a compiler that says nothing of what it was made of.
+	export function stamp() returns Option with String throws sys.Failure
+		var made as String
+		match try compilers.madeOf(root, compiler: compiler) 'made'
+			none then return Option.none
+			some(text) then made = text.clone()
+		end 'made'
+		var lines = StringArray.create(0)
+		lines.push("target {target}")
+		lines.push("deadline {sys.stepDeadlineMs}")
+		lines.push("compiler\n{made}")
+		var added = StringArray.create(0)
+		for (name, value) in env 'env'
+			added.push("env {name}={value}")
+		end 'env'
+		added.sort()
+		lines.append(added)
+		lines.append(stamp.inheritedValues())
+		for args in runs 'runs'
+			lines.push("run {args.joined(separator: "\0")}")
+		end 'runs'
+		lines.push("inputs {try stamp.pathsDigest(root, paths: try self.inputs(), omit: stamp.Omitted.none())}")
+		return Option.some(lines.joined(separator: "\n"))
+	end 'stamp'
+
+	// inputs are the paths that the runs read: the root of each run's project, and the runtime and the library; every file that git
+	// lists where a project is the repository.
+	function inputs() returns StringArray throws sys.Failure
+		var roots = compilers.libraryTrees()
+		for file in files 'files'
+			let project = projectRootOf(root, dir: runDirectoryOf(root, file: file))
+			if not roots.contains(project) then roots.push(project)
+		end 'files'
+		if roots.contains(workingDirectory) then return try sys.gitListed(root)
+		return roots
+	end 'inputs'
+end 'NamedTests'
+
 // declaringTests are the named files that declare a test in any branch of their directives, as the compiler's `test <file>
 // --list --json` lists them, whether or not the host builds it: a test that `#if` leaves out on one target runs on another.
 function declaringTests(root String, compiler String, env EnvMap, files StringArray) returns StringArray throws sys.Failure

@@ -50,7 +50,7 @@ function ranInheritingShell(script String) returns TerminationStatus
 		let program = "sh"
 		args.append(["-c", script.clone()])
 	#endif
-	return try ranInheriting(repositoryRoot, env: noEnvironment(), name: program, args: args) otherwise (error) 'unstarted'
+	return try ranInheriting(repositoryRoot, env: noEnvironment(), name: program, args: args, deadline: stepDeadlineMs) otherwise (error) 'unstarted'
 		panic("{error.text()}")
 	end 'unstarted'
 end 'ranInheritingShell'
@@ -70,16 +70,42 @@ test 'a program run with the gate streams gives the code it exited with'
 	end 'codes'
 end 'a program run with the gate streams gives the code it exited with'
 
-test 'a program run with the gate streams is named this process as the holder of the machine lock'
-	let pid = Process.id()
+// setHolderNamed sets this process's own heavyOwnerVariable, or removes it for "".
+function setHolderNamed(named String)
+	if named == "" 'unset'
+		try Process.removeEnvironmentVariable(heavyOwnerVariable) otherwise panic("{heavyOwnerVariable} was not removed")
+		return
+	end 'unset'
+	try Process.setEnvironmentVariable(heavyOwnerVariable, value: named) otherwise panic("{heavyOwnerVariable} was not set")
+end 'setHolderNamed'
+
+// expectHolderNamed fails unless a program run with the gate streams finds heavyOwnerVariable naming the process given, or
+// naming none for "".
+function expectHolderNamed(named String, when String)
 	#if os(Windows)
-		let script = "exit (8 - [int]($env:{heavyOwnerVariable} -eq '{pid}'))"
+		let script = "exit (8 - [int]([string]$env:{heavyOwnerVariable} -eq '{named}'))"
 	#else
-		let script = "if [ \"${heavyOwnerVariable}\" = \"{pid}\" ]; then exit 7; fi; exit 8"
+		let script = "if [ \"${heavyOwnerVariable}\" = \"{named}\" ]; then exit 7; fi; exit 8"
 	#endif
 	let ended = endedAs(ranInheritingShell(script))
-	if ended != "exit status 7" then panic("{heavyOwnerVariable} did not name this process, {pid}: {ended}")
-end 'a program run with the gate streams is named this process as the holder of the machine lock'
+	if ended != "exit status 7" then panic("{when}, a program was not told the holder \"{named}\": {ended}")
+end 'expectHolderNamed'
+
+test 'a program is told that this process holds the machine lock only while it does, or else of the holder above'
+	let above = try Process.environmentVariable(heavyOwnerVariable) otherwise ""
+	setHolderNamed("")
+	expectHolderNamed("", when: "with no lock held here or above")
+	let dir = try sys.temporaryDirectory("maxon-holdname-") otherwise panic("no directory for the lock")
+	let path = try FilePath.from(FilePath.joinedSpelling(dir, name: "a.lock")) otherwise panic("the lock is not a path")
+	var held = scriptedHold(path, command: otherCommand, since: sys.now())
+	expectHolderNamed("{Process.id()}", when: "while the lock is held")
+	held.release()
+	expectHolderNamed("", when: "once the lock is given up")
+	setHolderNamed("{Process.id()}0")
+	expectHolderNamed("{Process.id()}0", when: "under a holder above")
+	sys.removeTree(dir)
+	setHolderNamed(above)
+end 'a program is told that this process holds the machine lock only while it does, or else of the holder above'
 
 // lockNow takes the lock of the file, which no other may hold.
 function lockNow(path FilePath) returns FileLock
@@ -395,7 +421,7 @@ end 'a command under a holder of the lock gives nothing up between its runs'
 
 test 'a program that cannot start is a failure that names it'
 	let missing = "no-such-program-for-the-gate"
-	let status = try ranInheriting(repositoryRoot, env: noEnvironment(), name: missing, args: StringArray.create(0)) otherwise (error) 'unstarted'
+	let status = try ranInheriting(repositoryRoot, env: noEnvironment(), name: missing, args: StringArray.create(0), deadline: stepDeadlineMs) otherwise (error) 'unstarted'
 		if not error.text().contains(missing) then panic("the failure does not name the program: {error.text()}")
 		return
 	end 'unstarted'

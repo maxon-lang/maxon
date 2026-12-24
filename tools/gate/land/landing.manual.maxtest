@@ -234,6 +234,13 @@ function gatedLanding(repo Repo, rounds Count, failing String) returns Landing
 	return Landing.make(repo, opts: o, checks: scriptedChecks(failing))
 end 'gatedLanding'
 
+// roundsLanding is an ungated landing of the checkout in the rounds, which fails no check.
+function roundsLanding(repo Repo, rounds Count) returns Landing
+	var o = options(false)
+	o.rounds = rounds
+	return Landing.make(repo, opts: o, checks: scriptedChecks(""))
+end 'roundsLanding'
+
 // branch is the repositories of a test with a commit on the work checkout's branch that main lacks.
 function branch() returns Repos
 	let r = Repos.make()
@@ -443,18 +450,20 @@ test 'a file whose name has a space and a letter outside ASCII is one file by th
 	conflicted.remove()
 end 'a file whose name has a space and a letter outside ASCII is one file by that name, merged or in conflict'
 
-test 'a branch behind main is gated once, on the rebased tip, and lands'
-	let r = behindMain("maxon-bin/y.maxon", text: "y\n")
+// expectLandsBehind fails unless a branch behind a main that wrote the file lands, ungated, with the checks that are named.
+function expectLandsBehind(path String, text String, ran String)
+	let r = behindMain(path, text: text)
 	var l = landing(r, gated: false, failing: "")
-	expectLands(r, l: l, ran: "focused")
+	expectLands(r, l: l, ran: ran)
 	r.remove()
+end 'expectLandsBehind'
+
+test 'a branch behind main is gated once, on the rebased tip, and lands'
+	expectLandsBehind("maxon-bin/y.maxon", text: "y\n", ran: "focused")
 end 'a branch behind main is gated once, on the rebased tip, and lands'
 
 test 'a branch behind main in an input of a generator writes the generated files again before its one gate'
-	let r = behindMain("maxon-bin/diag/codes.tsv", text: "a code\n")
-	var l = landing(r, gated: false, failing: "")
-	expectLands(r, l: l, ran: "regenerate, focused")
-	r.remove()
+	expectLandsBehind("maxon-bin/diag/codes.tsv", text: "a code\n", ran: "regenerate, focused")
 end 'a branch behind main in an input of a generator writes the generated files again before its one gate'
 
 // generatedInConflict is the repositories of a test whose branch and main each wrote a generated file its own way, the branch with
@@ -468,16 +477,17 @@ function generatedInConflict() returns Repos
 	return r
 end 'generatedInConflict'
 
-test 'a landing again after one that stopped at the gate\'s sources writes the generated files that its rebase left as main has them'
+test 'a landing again after one that stopped where the gate moved again writes the generated files of the branch'
 	let r = generatedInConflict()
-	r.pushOther("tools/gate/x.maxon", text: "x\n")
+	r.moveMainAtPush("tools/gate/x.maxon", text: "x\n", every: true)
 	var stopped = landing(r, gated: false, failing: "")
-	expectStops(r, l: stopped, saying: "the gate's sources moved")
-	if stopped.ran.count() != 0 then panic("the checks ran {stopped.ran.joined(separator: ", ")}")
+	let said = stoppedSaying(stopped, ran: "regenerate, focused, regenerate, moved gate, focused")
+	if not said.startsWith("landing stopped: the gate's sources moved again at ") then panic("the landing said {said}")
+	sys.remove(r.prePushHook())
 	var again = landing(r, gated: false, failing: "")
 	expectLands(r, l: again, ran: "regenerate, focused")
 	r.remove()
-end 'a landing again after one that stopped at the gate\'s sources writes the generated files that its rebase left as main has them'
+end 'a landing again after one that stopped where the gate moved again writes the generated files of the branch'
 
 test 'a branch whose changes main already holds stops after its rebase, before any step, gated or not'
 	for gated in [false, true] 'gated'
@@ -514,40 +524,173 @@ function expectSaid(said String, want String)
 	if said != want then panic("the landing said \"{said}\", want \"{want}\"")
 end 'expectSaid'
 
-// expectGateMoved runs the landing, and fails unless it stops because its rebase moved the gate's sources, having run the checks
-// named, with the branch rebased onto main and nothing of it pushed.
-function expectGateMoved(r Repos, mutates l Landing, ran String)
-	let said = stoppedSaying(l, ran: ran)
-	let main = says(r.work, command: "rev-parse --short=8 origin/main")
-	expectSaid(said, want: "landing stopped: the gate's sources moved at {main}, which the branch is rebased onto: land again, without --gated, so that the gate built from them gates the rebased tip")
+// gateSourcePath is a source of the gate, which main changes under a landing.
+let gateSourcePath = "tools/gate/x.maxon"
+
+function expectLandedLine(line String)
+	if not line.startsWith("Landed: the landing at ") then panic("the landing said {line}")
+end 'expectLandedLine'
+
+// expectLandsOnce is expectLands of a landing that says one Landed line.
+function expectLandsOnce(r Repos, mutates l Landing, ran String)
+	expectLands(r, l: l, ran: ran)
+	match l.landedText 'landed'
+		some(line) then expectLandedLine(line)
+		none then panic("the landing said no Landed line")
+	end 'landed'
+end 'expectLandsOnce'
+
+// expectRebasedNotLanded fails unless the branch is rebased onto main and nothing of it is pushed.
+function expectRebasedNotLanded(r Repos)
 	if r.subjectsOfMain().contains("the landing") then panic("the landing is on main")
 	if not (try r.work.isAncestor("origin/main", of: "HEAD") otherwise panic("no history")) then panic("the branch is not rebased onto main")
-end 'expectGateMoved'
+end 'expectRebasedNotLanded'
 
-test 'a rebase onto a main that moved the gate\'s sources stops the landing before any step, with the branch rebased'
-	let first = behindMain("tools/gate/x.maxon", text: "x\n")
+// fetchedMainName is main as the landing last fetched it, as a stop names it.
+function fetchedMainName(r Repos) returns String
+	return says(r.work, command: "rev-parse --short=8 origin/main")
+end 'fetchedMainName'
+
+function movedAgain(r Repos) returns String
+	return "landing stopped: the gate's sources moved again at {fetchedMainName(r)}, after the landing went on once with the gate built from them: land again, without --gated, so that the gate built from them gates the rebased tip"
+end 'movedAgain'
+
+test 'a rebase onto a main that moved the gate\'s sources goes on with the gate built from them, before any step, in a round and gated'
+	let first = behindMain(gateSourcePath, text: "x\n")
 	var ungated = landing(first, gated: false, failing: "")
-	expectGateMoved(first, l: ungated, ran: "")
+	expectLandsOnce(first, l: ungated, ran: "moved gate, focused")
 	first.remove()
 	let second = branch()
-	second.moveMainAtPush("tools/gate/x.maxon", text: "x\n", every: false)
+	second.moveMainAtPush(gateSourcePath, text: "x\n", every: false)
 	var inRound = landing(second, gated: false, failing: "")
-	expectGateMoved(second, l: inRound, ran: "focused")
+	expectLandsOnce(second, l: inRound, ran: "focused, moved gate, focused")
+	if inRound.tier != Tier.rebased then panic("the tier of the round whose rebase moved the gate is {inRound.tier.name()}")
 	second.expectMainMoved(1)
 	second.remove()
 	let recorded = branch()
 	recordPassed(recorded)
-	recorded.pushOther("tools/gate/x.maxon", text: "x\n")
+	recorded.pushOther(gateSourcePath, text: "x\n")
 	var gatedOne = landing(recorded, gated: true, failing: "")
-	expectGateMoved(recorded, l: gatedOne, ran: "")
+	expectLandsOnce(recorded, l: gatedOne, ran: "moved gate, focused")
 	recorded.remove()
-end 'a rebase onto a main that moved the gate\'s sources stops the landing before any step, with the branch rebased'
+end 'a rebase onto a main that moved the gate\'s sources goes on with the gate built from them, before any step, in a round and gated'
+
+// expectRound fails unless the landing printed the line of the round of five with the tier and the ending.
+function expectRound(l Landing, round Count, tier String, ended String)
+	let starts = "Round {round} of 5: tier {tier}; recheck "
+	for line in l.roundLines 'lines'
+		if line.startsWith(starts) and line.endsWith("; {ended}") then return
+	end 'lines'
+	panic("no round says {starts}...; {ended}: {l.roundLines.joined(separator: "\n")}")
+end 'expectRound'
+
+test 'a landing that goes on with a moved gate stops where the gate moves again'
+	let r = branch()
+	r.moveMainAtPush(gateSourcePath, text: "x\n", every: true)
+	var l = landing(r, gated: false, failing: "")
+	expectSaid(stoppedSaying(l, ran: "focused, moved gate, focused"), want: movedAgain(r))
+	expectRound(l, round: 3, tier: "rebased (disjoint)", ended: "stopped")
+	r.expectMainMoved(2)
+	expectRebasedNotLanded(r)
+	r.remove()
+end 'a landing that goes on with a moved gate stops where the gate moves again'
+
+test 'a round whose recheck fails says the tier of the rebase it made'
+	let r = branch()
+	r.moveMainAtPush("maxon-bin/y.maxon", text: "y\n", every: false)
+	var l = landing(r, gated: false, failing: "rebased (disjoint)")
+	_ = stoppedSaying(l, ran: "focused, rebased (disjoint)")
+	expectRound(l, round: 2, tier: "rebased (disjoint)", ended: "stopped")
+	r.remove()
+end 'a round whose recheck fails says the tier of the rebase it made'
+
+test 'a moved gate that does not build stops the landing with its error, the branch rebased and nothing pushed'
+	let r = generatedInConflict()
+	r.pushOther(gateSourcePath, text: "x\n")
+	var l = landing(r, gated: false, failing: "moved gate")
+	let said = stoppedSaying(l, ran: "regenerate, moved gate")
+	expectSaid(said, want: "landing stopped: the gate's sources moved at {fetchedMainName(r)}, which the branch is rebased onto, and the gate built from them does not build: moved gate failed, as the script says")
+	expectRebasedNotLanded(r)
+	if (try r.work.trackedChanges() otherwise panic("no status")) != "" then panic("the regeneration is not committed")
+	r.remove()
+end 'a moved gate that does not build stops the landing with its error, the branch rebased and nothing pushed'
+
+// squashedDryRun are the options of a dry run that squashes the branch under the message and accepts a rise for the reason.
+function squashedDryRun(r Repos, message String, reason String) returns Options
+	let messageFile = FilePath.joinedSpelling(r.dir, name: "message.txt")
+	try sys.writeText(messageFile, text: message) otherwise panic("cannot write the message")
+	var o = accepting(reason)
+	o.squash = true
+	o.messageFile = messageFile.clone()
+	o.dryRun = true
+	return o
+end 'squashedDryRun'
+
+function expectDryRun(mutates l Landing)
+	try l.run() otherwise (error) 'failed'
+		panic("the dry run failed: {error.text()}")
+	end 'failed'
+end 'expectDryRun'
+
+// The first landing squashes, rebases before its gate and is a dry run, so the gate it goes on with compares the self compile
+// time; the second compares before its first round and leaves the built gate the second of its two rounds.
+test 'a landing that goes on with a moved gate squashes once, keeps its rounds and its dry run, and compares the self compile time once'
+	let r = branch()
+	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x again\n", message: "the landing again")
+	let main = timedMainAfter(r, path: gateSourcePath)
+	let o = squashedDryRun(r, message: "the one commit\n", reason: "the cost")
+	var l = risingLanding(r, o: o)
+	expectDryRun(l)
+	if l.ran.joined(separator: ", ") != "moved gate, focused" then panic("the checks ran {l.ran.joined(separator: ", ")}")
+	expectLines(l, want: [risenLine(main), heldLine(main), acceptedLine("the cost")])
+	if (try r.work.commitsAheadOfMain() otherwise panic("no history")) != 1 then panic("the branch is not one commit")
+	if says(r.work, command: tipMessage) != "the one commit\n\n{riseTrailer("the cost")}" then panic("the message is {says(r.work, command: tipMessage)}")
+	if r.subjectsOfMain().contains("the one commit") then panic("a dry run pushed")
+	r.remove()
+	let compared = timedBranch(6000, tip: 7140)
+	let mergeBase = shortOf(compared, revision: "origin/main")
+	compared.moveMainAtPush(gateSourcePath, text: "x\n", every: true)
+	var twoRounds = roundsLanding(compared.work, rounds: 2)
+	expectSaid(stoppedSaying(twoRounds, ran: "focused, moved gate, focused"), want: "landing stopped: main moved before the push in each of 2 rounds: land again")
+	expectLines(twoRounds, want: [withinLine(mergeBase)])
+	compared.remove()
+end 'a landing that goes on with a moved gate squashes once, keeps its rounds and its dry run, and compares the self compile time once'
+
+test 'a landing that goes on with the moved gate writes first the generated files that its rebase left as main has them'
+	let r = generatedInConflict()
+	r.pushOther(gateSourcePath, text: "x\n")
+	var l = landing(r, gated: false, failing: "")
+	expectLands(r, l: l, ran: "regenerate, moved gate, focused")
+	r.remove()
+end 'a landing that goes on with the moved gate writes first the generated files that its rebase left as main has them'
+
+// expectNotContinued fails unless no landing goes on from the checkout's state, saying so.
+function expectNotContinued(r Repos, saying String)
+	_ = try Landing.continuing(r.work, checks: scriptedChecks("")) otherwise (error) 'refused'
+		if not error.text().contains(saying) then panic("the state is refused otherwise: {error.text()}")
+		return
+	end 'refused'
+	panic("a landing goes on, where it should be refused saying {saying}")
+end 'expectNotContinued'
+
+test 'a landing goes on only with the state written for its HEAD'
+	let r = branch()
+	expectNotContinued(r, saying: "which is not there")
+	let elsewhere = says(r.work, command: "rev-parse HEAD~1")
+	let moved = MovedGate.of(StringArray.create(0), over: StringArray.create(0), resolved: StringArray.create(0))
+	let state = Continuation.make(elsewhere, moved: moved, round: 1, opts: options(false), compared: false, tier: Tier.none, waited: 0, wall: 0, steps: suites.StepTimeList.create(0))
+	try state.write(r.work) otherwise panic("the state is not written")
+	expectNotContinued(r, saying: "holds the state of a landing at {check.shortRevision(elsewhere)}")
+	expectNotContinued(r, saying: "which is not there")
+	let path = try Continuation.path(r.work) otherwise panic("no path of the state")
+	try sys.writeText(path, text: "another gate's state") otherwise panic("cannot write {path}")
+	expectNotContinued(r, saying: "is not one this gate reads")
+	expectNotContinued(r, saying: "which is not there")
+	r.remove()
+end 'a landing goes on only with the state written for its HEAD'
 
 test 'a gate test edit on main before the landing leaves the one focused gate on the rebased tip'
-	let r = behindMain(gateTestPath, text: "let a = 2\n")
-	var l = landing(r, gated: false, failing: "")
-	expectLands(r, l: l, ran: "focused")
-	r.remove()
+	expectLandsBehind(gateTestPath, text: "let a = 2\n", ran: "focused")
 end 'a gate test edit on main before the landing leaves the one focused gate on the rebased tip'
 
 test 'a gate test edit on main before the push calls for the ordinary recheck'
@@ -563,12 +706,9 @@ test 'a gate test edit on main calls for the ordinary recheck under --gated'
 	expectLandsOverMain(gateTestPath, text: "let a = 2\n", ran: "rebased (disjoint)", tier: Tier.rebased)
 end 'a gate test edit on main calls for the ordinary recheck under --gated'
 
-test 'a new gate test directory on main stops the landing before any step'
-	let r = behindMain("tools/gate/new/a.maxtest", text: "let a = 1\n")
-	var l = landing(r, gated: false, failing: "")
-	expectGateMoved(r, l: l, ran: "")
-	r.remove()
-end 'a new gate test directory on main stops the landing before any step'
+test 'a new gate test directory on main goes on with the gate built from it'
+	expectLandsBehind("tools/gate/new/a.maxtest", text: "let a = 1\n", ran: "moved gate, focused")
+end 'a new gate test directory on main goes on with the gate built from it'
 
 test 'a gated landing with no passing focused gate recorded for its tip is refused, and nothing is pushed'
 	let r = branch()
@@ -1331,6 +1471,20 @@ function timedLanding(r Repos, o Options, figures compilers.Remeasure, writes St
 	return Landing.make(r.work, opts: o, checks: Checks.scripted(Script.make("", figures: figures, writes: writes)))
 end 'timedLanding'
 
+// timedMainAfter has main gain the file, gives that main a figure, and gives its short name.
+function timedMainAfter(r Repos, path String) returns String
+	r.pushOther(path, text: "moved\n")
+	recordFigure(r, repo: r.other, revision: "HEAD", millis: 6000)
+	return says(r.other, command: "rev-parse --short=8 HEAD")
+end 'timedMainAfter'
+
+// risingLanding is a landing whose tip's figure is a rise over that of such a main, which holds when measured again.
+function risingLanding(r Repos, o Options) returns Landing
+	var script = Script.make("", figures: heldAgain(), writes: StringArray.create(0))
+	script.tipFigure = Option.some(selfcompile.Sample.make(7500))
+	return Landing.make(r.work, opts: o, checks: Checks.scripted(script))
+end 'risingLanding'
+
 function accepting(reason String) returns Options
 	var o = options(false)
 	o.acceptRise = Option.some(reason.clone())
@@ -1455,17 +1609,10 @@ test 'a squashed landing has the trailer among its message\'s own, and a second 
 	let r = timedBranch(6000, tip: 7500)
 	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x again\n", message: "the landing again")
 	recordFigure(r, repo: r.work, revision: "HEAD", millis: 7500)
-	let messageFile = FilePath.joinedSpelling(r.dir, name: "message.txt")
 	let message = "the one commit\n\nwhy it is made\n\nCo-Authored-By: a test <land@test.invalid>"
-	try sys.writeText(messageFile, text: "{message}\n") otherwise panic("cannot write the message")
-	var first = accepting("first")
-	first.squash = true
-	first.messageFile = messageFile.clone()
-	first.dryRun = true
+	let first = squashedDryRun(r, message: "{message}\n", reason: "first")
 	var dry = timedLanding(r, o: first, figures: heldAgain(), writes: StringArray.create(0))
-	try dry.run() otherwise (error) 'failed'
-		panic("the dry run failed: {error.text()}")
-	end 'failed'
+	expectDryRun(dry)
 	var l = timedLanding(r, o: accepting("second"), figures: heldAgain(), writes: StringArray.create(0))
 	expectLands(r, l: l, ran: "focused")
 	let said = says(r.work, command: tipMessage)
@@ -1495,12 +1642,8 @@ end 'a change that calls for no build of the compiler by itself is not compared,
 test 'the comparison\'s base is the main the branch was rebased onto'
 	let r = branch()
 	recordFigure(r, repo: r.work, revision: "origin/main", millis: 1000)
-	r.pushOther("maxon-bin/y.maxon", text: "y\n")
-	recordFigure(r, repo: r.other, revision: "HEAD", millis: 6000)
-	let main = says(r.other, command: "rev-parse --short=8 HEAD")
-	var script = Script.make("", figures: heldAgain(), writes: StringArray.create(0))
-	script.tipFigure = Option.some(selfcompile.Sample.make(7500))
-	var l = Landing.make(r.work, opts: accepting("the cost"), checks: Checks.scripted(script))
+	let main = timedMainAfter(r, path: "maxon-bin/y.maxon")
+	var l = risingLanding(r, o: accepting("the cost"))
 	expectLands(r, l: l, ran: "focused")
 	expectLines(l, want: [risenLine(main), heldLine(main), acceptedLine("the cost")])
 	r.remove()

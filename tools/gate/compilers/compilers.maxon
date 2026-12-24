@@ -24,6 +24,9 @@ let localStampLine = "built local"
 // libraryStampPrefix begins the stamp's line of the digest of the runtime/ and stdlib/ that the compiler was built against.
 let libraryStampPrefix = "library "
 
+// definesStampPrefix begins the stamp's line of the version's defines.
+let definesStampPrefix = "defines "
+
 // compilerStampPath is where the stamp of the compiler is.
 export function compilerStampPath() returns String
 	return FilePath.joinedSpelling(compilerDirectory, name: stampName)
@@ -344,9 +347,23 @@ export function compilerTrees() returns StringArray
 end 'compilerTrees'
 
 // libraryTrees are the runtime and the library, which every program a compiler builds is compiled with.
-function libraryTrees() returns StringArray
+export function libraryTrees() returns StringArray
 	return ["runtime", "stdlib"]
 end 'libraryTrees'
+
+// madeOf is what the compiler at the path, which is absolute, was made of, where it is the tree's own of the repository at root and
+// stamped: its stamp but for the line of the version's defines, which name HEAD's commit and date. None for another compiler or one
+// with no stamp.
+export function madeOf(root String, compiler String) returns Option with String throws sys.Failure
+	if compiler != try sys.absolute(root, path: compilerPath()) then return Option.none
+	let stampPath = sys.inRoot(root, path: compilerStampPath())
+	if not File.exists(try sys.pathOf(stampPath)) then return Option.none
+	var kept = StringArray.create(0)
+	for line in (try sys.readText(stampPath)).split("\n") 'lines'
+		if not line.startsWith(definesStampPrefix) then kept.push(line.clone())
+	end 'lines'
+	return Option.some(kept.joined(separator: "\n"))
+end 'madeOf'
 
 // stampedLibrary is the digest of the library that the stamp's compiler was built against, or none in a stamp that names none.
 function stampedLibrary(stamp String) returns Option with String
@@ -435,7 +452,7 @@ export type Builder
 	// compilerStamp is the stamp of a compiler of the sources as they are, producer the line that says who built it.
 	function compilerStamp(table hosts.Targets, producer String) returns String throws sys.Failure
 		let sources = try sourcesDigest(root, table: table)
-		return "{producer}\nsources {sources}\ndefines {defines.joined(separator: " ")}\n{libraryStampPrefix}{try self.libraryDigest()}"
+		return "{producer}\nsources {sources}\n{definesStampPrefix}{defines.joined(separator: " ")}\n{libraryStampPrefix}{try self.libraryDigest()}"
 	end 'compilerStamp'
 
 	function libraryDigest() returns String throws sys.Failure

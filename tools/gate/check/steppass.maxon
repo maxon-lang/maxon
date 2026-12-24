@@ -1,0 +1,62 @@
+// The record of the steps that passed under a stamp (stamp.Stamped), by which a landing that goes on with a moved gate
+// (tools/gate/land) leaves out a step shown to be the same. It is the checkout's own, in its git directory. Every focused gate
+// writes it, and only a gate that reuses passes reads it.
+
+let passesFile = "steps-passed.txt"
+
+// keptPasses is how many passes the file keeps, the newest.
+let keptPasses = 64
+
+let passSeparator = "\t"
+
+// StepPasses are the recorded passes of the checkout at root, and whether the run takes them.
+export type StepPasses
+	var root as String
+	export var reuses as bool
+
+	static function make(root String) returns StepPasses
+		return StepPasses{root: root.clone(), reuses: false}
+	end 'make'
+end 'StepPasses'
+
+// passLine is the line of the record for a pass of the step under its stamp as the work states it now; none where it states none.
+function passLine(name String, work W) uses W returns Option with String throws sys.Failure where W implements stamp.Stamped
+	return match try work.stamp() 'stated'
+		some(text) gives Option.some("{name}{passSeparator}{stamp.digestOf(text)}")
+		none gives Option.none
+	end 'stated'
+end 'passLine'
+
+// passing runs the step, or leaves it out where the run reuses passes and one is recorded for the step under its stamp. A pass is
+// recorded only where the stamp after the runs is the one before them.
+function passing(passes StepPasses, name String, mutates work W) uses W throws sys.Failure where W implements stamp.Stamped
+	match try passLine(name, work: work) 'stated'
+		none then try work.run()
+		some(line) then try passingUnder(passes, name: name, line: line, work: work)
+	end 'stated'
+end 'passing'
+
+// passingUnder is passing for a step whose stamp before its runs gives the line.
+function passingUnder(passes StepPasses, name String, line String, mutates work W) uses W throws sys.Failure where W implements stamp.Stamped
+	let path = try sys.gateRecordPath(passes.root, file: passesFile)
+	var others = StringArray.create(0)
+	var passedBefore = false
+	for recorded in try recordedLines(path) 'lines'
+		if recorded == line 'same'
+			passedBefore = true
+		end 'same' else 'other'
+			others.push(recorded.clone())
+		end 'other'
+	end 'lines'
+	if passes.reuses and passedBefore 'reused'
+		print("{name}: not run again: it passed under the same stamp\n")
+		return
+	end 'reused'
+	// Off the record before the runs, so that a run that fails or is killed leaves no earlier pass standing.
+	if passedBefore then try sys.writeNewestLines(path, lines: others, kept: keptPasses)
+	try work.run()
+	let after = try passLine(name, work: work)
+	if not after.holds(line) then return
+	others.push(line.clone())
+	try sys.writeNewestLines(path, lines: others, kept: keptPasses)
+end 'passingUnder'

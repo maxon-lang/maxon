@@ -1,0 +1,190 @@
+// The state that a landing writes for the gate it built from the tree it rebased onto, which goes on with it (`gate land
+// --continued`, docs/COMPILER.md "Tests"): what the landing has done and has still to do. The reader is built from main's sources,
+// which may differ from the writer's, so it refuses a state that it cannot read whole.
+
+// continuedFlag is the argument of `gate land` under which the built gate goes on with a landing.
+export let continuedFlag = "--continued"
+
+// stateFile is the state's name in the checkout's own records.
+let stateFile = "landing-continued.txt"
+
+// stateFormat starts a state and names what its fields are: a change of them changes it.
+let stateFormat = "maxon gate landing state 1"
+
+// fieldEnd ends each field of a state: no argument and no path holds it, and either may hold a newline.
+let fieldEnd = "\0"
+
+let noReason = "0"
+
+let oneReason = "1"
+
+// MovedGate is a rebase that moved the running gate's sources: the files that the branch and main each changed since their merge
+// base, and those whose conflicts a tool resolved.
+type MovedGate
+	var own as StringArray
+	var over as StringArray
+	var resolved as StringArray
+
+	static function of(own StringArray, over StringArray, resolved StringArray) returns MovedGate
+		return MovedGate{own: own.clone(), over: over.clone(), resolved: resolved.clone()}
+	end 'of'
+
+	// paths are what a check of the rebased tip runs over, by the rules of the gate that asks.
+	function paths(root String) returns check.Rebased
+		return check.rebasedPaths(root, own: own, over: over, resolved: resolved)
+	end 'paths'
+end 'MovedGate'
+
+// Fields reads the fields of a state in the order they were written.
+type Fields
+	var all as StringArray
+	var at as Count
+
+	static function of(all StringArray) returns Fields
+		return Fields{all: all.clone(), at: 0}
+	end 'of'
+
+	function word(mutates self) returns String throws sys.Failure
+		let field = try all.get(at) otherwise throw sys.fail("it ends early")
+		at = try at + 1 otherwise panic("land: the fields of a state past the counts")
+		return field.clone()
+	end 'word'
+
+	function count(mutates self) returns Count throws sys.Failure
+		let word = try self.word()
+		return try Count.fromString(word) otherwise throw sys.fail("\"{word}\" is no count")
+	end 'count'
+
+	function span(mutates self) returns sys.Nanos throws sys.Failure
+		let word = try self.word()
+		return try sys.Nanos.fromString(word) otherwise throw sys.fail("\"{word}\" is no time")
+	end 'span'
+
+	function flag(mutates self) returns bool throws sys.Failure
+		let word = try self.word()
+		if word == "{true}" then return true
+		if word == "{false}" then return false
+		throw sys.fail("\"{word}\" is neither {true} nor {false}")
+	end 'flag'
+
+	function words(mutates self) returns StringArray throws sys.Failure
+		let count = try self.count()
+		var words = StringArray.create(0)
+		while words.count() < count 'read'
+			words.push(try self.word())
+		end 'read'
+		return words
+	end 'words'
+
+	function tier(mutates self) returns Tier throws sys.Failure
+		let word = try self.word()
+		if word == Tier.none.name() then return Tier.none
+		if word == Tier.rebased.name() then return Tier.rebased
+		throw sys.fail("\"{word}\" is no tier")
+	end 'tier'
+
+	// requireAllRead fails unless the fields that were read are all there are.
+	function requireAllRead() throws sys.Failure
+		if at != all.count() then throw sys.fail("it goes on past what this gate reads")
+	end 'requireAllRead'
+end 'Fields'
+
+// Continuation is the state of a landing that another gate goes on with.
+type Continuation
+	// head is the commit that the state was written for.
+	var head as String
+	var moved as MovedGate
+	// round is the first round still to make.
+	var round as Count
+	var opts as Options
+	// compared is whether the self compile time was compared.
+	var compared as bool
+	var tier as Tier
+	var waited as sys.Nanos
+	var wall as sys.Nanos
+	var steps as suites.StepTimeList
+
+	static function make(head String, moved MovedGate, round Count, opts Options, compared bool, tier Tier, waited sys.Nanos, wall sys.Nanos, steps suites.StepTimeList) returns Continuation
+		return Continuation{head: head.clone(), moved: moved.clone(), round: round, opts: opts.clone(), compared: compared, tier: tier, waited: waited, wall: wall, steps: steps.clone()}
+	end 'make'
+
+	function text() returns String
+		var fields = StringArray.create(0)
+		fields.append([stateFormat.clone(), head.clone(), "{round}", "{opts.rounds}", "{opts.dryRun}", "{compared}", tier.name(), "{waited}", "{wall}"])
+		match opts.acceptRise 'rise'
+			some(reason) then fields.append([oneReason.clone(), reason.clone()])
+			none then fields.push(noReason.clone())
+		end 'rise'
+		fields.push("{steps.count()}")
+		for step in steps 'steps'
+			fields.append([step.name.clone(), step.lane.clone(), step.phase.clone(), "{step.span}"])
+		end 'steps'
+		for paths in [moved.own.clone(), moved.over.clone(), moved.resolved.clone()] 'lists'
+			fields.push("{paths.count()}")
+			fields.append(paths.clone())
+		end 'lists'
+		return "{fields.joined(separator: fieldEnd)}{fieldEnd}"
+	end 'text'
+
+	static function parse(text String) returns Continuation throws sys.Failure
+		if not text.endsWith(fieldEnd) then throw sys.fail("its last field is not ended")
+		var all = text.split(fieldEnd)
+		_ = try all.pop() otherwise panic("land: a split gives at least one field")
+		var fields = Fields.of(all)
+		if (try fields.word()) != stateFormat then throw sys.fail("it does not start with \"{stateFormat}\"")
+		let head = try fields.word()
+		let round = try fields.count()
+		let rounds = try fields.count()
+		let dryRun = try fields.flag()
+		let compared = try fields.flag()
+		let tier = try fields.tier()
+		let waited = try fields.span()
+		let wall = try fields.span()
+		var acceptRise as Option with String
+		let reasons = try fields.word()
+		if reasons == oneReason 'reason'
+			acceptRise = Option.some(try fields.word())
+		end 'reason' else if reasons != noReason 'unknown'
+			throw sys.fail("\"{reasons}\" is no count of reasons")
+		end 'unknown' else 'none'
+			acceptRise = Option.none
+		end 'none'
+		let count = try fields.count()
+		var steps = suites.StepTimeList.create(0)
+		while steps.count() < count 'steps'
+			let name = try fields.word()
+			let lane = try fields.word()
+			let phase = try fields.word()
+			steps.push(suites.StepTime.of(name, lane: lane, phase: phase, span: try fields.span()))
+		end 'steps'
+		let own = try fields.words()
+		let over = try fields.words()
+		let moved = MovedGate.of(own, over: over, resolved: try fields.words())
+		try fields.requireAllRead()
+		return Continuation.make(head, moved: moved, round: round, opts: Options.carried(rounds, dryRun: dryRun, acceptRise: acceptRise), compared: compared, tier: tier, waited: waited, wall: wall, steps: steps)
+	end 'parse'
+
+	static function path(repo Repo) returns String throws sys.Failure
+		return try sys.gateRecordPath(repo.dir, file: stateFile)
+	end 'path'
+
+	function write(repo Repo) throws sys.Failure
+		let path = try Continuation.path(repo)
+		try sys.makeDirectories(try sys.directoryOf(path))
+		try sys.writeText(path, text: self.text())
+	end 'write'
+
+	// take reads the state written for the checkout's HEAD and removes it first, so that no later landing goes on from it.
+	static function take(repo Repo) returns Continuation throws sys.Failure
+		let path = try Continuation.path(repo)
+		if not File.exists(try sys.pathOf(path)) then throw sys.fail("land: {continuedFlag} goes on with a landing from {path}, which is not there: land again")
+		let text = try sys.readText(path)
+		sys.remove(path)
+		let state = try Continuation.parse(text) otherwise (error) 'unread'
+			throw sys.fail("land: the state that the gate which built this one wrote is not one this gate reads ({path}: {error.text()}): land again")
+		end 'unread'
+		let head = try repo.headCommit()
+		if state.head != head then throw sys.fail("land: {path} holds the state of a landing at {check.shortRevision(state.head)}, and HEAD is {check.shortRevision(head)}: land again")
+		return state
+	end 'take'
+end 'Continuation'

@@ -354,6 +354,8 @@ export type Focused
 	// skip is the step that the command line leaves out of the run, which the run proves nothing of: a run that skips one is no pass
 	// that `gate land --gated` may stand on (failureRecorded).
 	export var skip as Option with String
+	// passes are the recorded passes of steps, which only a landing that goes on with a moved gate reuses.
+	export var passes as StepPasses
 
 	// make is the run for the paths, changed since the revision, the cases they select, the generator change and the documentation
 	// of a rebase. The other targets'
@@ -377,7 +379,7 @@ export type Focused
 		suite.checkedFiles = suites.CheckedFiles.only(present)
 		suite.libraryModules = suites.LibraryModules.only(testedLibraryModules(root, paths: changed))
 		suite.change = Option.some(dupes.Change.of(changed, base: since))
-		return Focused{gate: Gate.make(root, host: host), suite: suite, changed: changed, selection: selection.clone(), generatorPaths: generatorPaths.clone(), documentPaths: documentPaths.clone(), root: root.clone(), skip: Option.none}
+		return Focused{gate: Gate.make(root, host: host), suite: suite, changed: changed, selection: selection.clone(), generatorPaths: generatorPaths.clone(), documentPaths: documentPaths.clone(), root: root.clone(), skip: Option.none, passes: StepPasses.make(root)}
 	end 'make'
 
 	// candidates are every step of the gate, in the order the focused gate runs them: the steps of `gate check` before the
@@ -443,7 +445,7 @@ export type Focused
 		return match c.doing 'doing'
 			gate(work) gives gate.failureOfStep(Step.make(c.name, work: work.clone()))
 			suite(s) gives suite.failureOfStep(s)
-			cases(step) gives step.failure(suite, selection: selection)
+			cases(step) gives step.failure(suite, selection: selection, passes: passes)
 		end 'doing'
 	end 'failureOf'
 
@@ -537,10 +539,15 @@ function runFocused(root String, args StringArray, table hosts.Targets) returns 
 end 'runFocused'
 
 // changedRun is the focused gate of the paths changed since the revision (the merge base with origin/main for "", which since is set
-// to).
-export function changedRun(root String, mutates since String, table hosts.Targets) returns Focused throws sys.Failure
+// to), with the generator paths of a rebase too, none for a branch's own gate: a gate that a landing built from a rebased tree so
+// runs no less than the branch's gate or a round's recheck would.
+export function changedRun(root String, rebased StringArray, mutates since String, table hosts.Targets) returns Focused throws sys.Failure
 	let changed = try changedPaths(root, since: since)
-	let generators = generatorChange().matching(root, changed: changed)
+	var generators = generatorChange().matching(root, changed: changed)
+	for path in rebased 'rebased'
+		once(generators, path: path)
+	end 'rebased'
+	generators.sort()
 	return try pathsRun(root, paths: changed, since: since, generatorPaths: generators, documentPaths: StringArray.create(0), table: table)
 end 'changedRun'
 
@@ -652,7 +659,7 @@ function focusedFailure(root String, args StringArray, table hosts.Targets) retu
 	let started = sys.now()
 	let o = try FocusedOptions.parse(args)
 	var since = o.since.clone()
-	var run = try changedRun(root, since: since, table: table)
+	var run = try changedRun(root, rebased: StringArray.create(0), since: since, table: table)
 	run.skip = o.skip.clone()
 	let before = try cleanKey(root, since: since)
 	let steps = try planned(run, since: since)

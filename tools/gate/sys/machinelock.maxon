@@ -1,7 +1,7 @@
 // The machine's lock of the heavy commands: one gate or build runs on a machine at a time, in whatever checkout, because each
 // takes every core and a second one makes the timeouts of the tests fail and the machine unusable. It is the lock of a file in
 // the system's directory of temporary files, which every checkout on the machine shares; the system gives it up when its holder ends however it ends. A process started under the holder, which
-// names itself in heavyOwnerVariable, does not take it. A command waits for it in the system's queue (holdMachineLock), but a
+// names itself in heavyOwnerVariable while it holds it, does not take it. A command waits for it in the system's queue (holdMachineLock), but a
 // timing, which holds it for minutes, gives way to every other (holdMachineLockGivingWay), and lets others in between two of
 // its runs (MachineHold.letOthersIn). A command that waits says at first and then once a minute who holds the lock (holder).
 
@@ -31,8 +31,9 @@ let quietPolls = 15 as Count
 // pause lets the woken process run, on a loaded machine too.
 let handOffMs = 100
 
-// heldAbove is whether a process that started this one holds the lock, or runs under its holder.
-function heldAbove() returns bool
+// heldAlready is whether the process that heavyOwnerVariable names runs: the holder that this one was started under, or this one,
+// which holds the lock and has nothing to take.
+function heldAlready() returns bool
 	let named = try Process.environmentVariable(heavyOwnerVariable) otherwise ""
 	let owner = try Count.fromString(named) otherwise 0
 	if owner == 0 then return false
@@ -42,7 +43,7 @@ function heldAbove() returns bool
 	let ended = try handle.hasEnded() otherwise false
 	handle.close()
 	return not ended
-end 'heldAbove'
+end 'heldAlready'
 
 // machineLockPath is the lock's file.
 export function machineLockPath() returns FilePath throws Failure
@@ -175,20 +176,27 @@ function waitInQueue(path FilePath) returns FileLock throws Failure
 	return lock
 end 'waitInQueue'
 
-// Taken is the lock while this process holds it, with the record that says so.
+// Taken is the lock while this process holds it, with the record that says so. For as long, this process names itself in its own
+// heavyOwnerVariable, which the programs it starts inherit: a process that holds no lock names them no holder but the one it was
+// started under, so none of them runs beside other work unlocked.
 type Taken
 	export var path as FilePath
 	export var command as String
 	export var since as Nanos
 	var lock as FileLock
 	var claim as Option with Claim
+	// above is what heavyOwnerVariable held before this hold.
+	var above as String
 
 	static function make(consumes path FilePath, consumes command String, since Nanos, consumes lock FileLock) returns Taken
 		let claim = Claim.make(path.path, command: command, since: since)
-		return Taken{path: path, command: command, since: since, lock: lock, claim: claim}
+		let above = try Process.environmentVariable(heavyOwnerVariable) otherwise ""
+		nameHolder("{Process.id()}")
+		return Taken{path: path, command: command, since: since, lock: lock, claim: claim, above: above.clone()}
 	end 'make'
 
 	function giveUp(destructs self)
+		nameHolder(above)
 		match consumes claim 'claim'
 			some(made) then made.withdraw(path.path)
 			none then break
@@ -196,6 +204,10 @@ type Taken
 		releaseLock(lock)
 	end 'giveUp'
 end 'Taken'
+
+function nameHolder(named String)
+	try Process.setEnvironmentVariable(heavyOwnerVariable, value: named) otherwise panic("gate: {heavyOwnerVariable} was not set")
+end 'nameHolder'
 
 // releaseLock gives the lock up; the system gives it up besides when the process ends, so an error is only said.
 function releaseLock(consumes lock FileLock)
@@ -280,10 +292,10 @@ export type MachineHold
 	end 'release'
 end 'MachineHold'
 
-// holdMachineLock takes the machine's lock, saying so and waiting when another process holds it, unless a process that started
-// this one holds it already: then there is nothing to hold.
+// holdMachineLock takes the machine's lock, saying so and waiting when another process holds it, unless it is held already
+// (heldAlready): then there is nothing to hold.
 export function holdMachineLock() returns MachineHold throws Failure
-	if heldAbove() then return MachineHold.none()
+	if heldAlready() then return MachineHold.none()
 	return try holdQueued(try machineLockPath(), command: gateCommand())
 end 'holdMachineLock'
 
@@ -336,7 +348,7 @@ end 'QuietLooks'
 // tries takes it from none of them.
 export function holdMachineLockGivingWay() returns MachineHold throws Failure
 	var poll = SystemPoll.make()
-	return try holdGivingWay(try machineLockPath(), command: gateCommand(), above: heldAbove(), poll: poll)
+	return try holdGivingWay(try machineLockPath(), command: gateCommand(), above: heldAlready(), poll: poll)
 end 'holdMachineLockGivingWay'
 
 // holdGivingWay is holdMachineLockGivingWay of the lock of the file, for the command, under a holder of it where above is set.
@@ -392,12 +404,6 @@ export function noteStep(step Option with String)
 	let path = try machineLockPath() otherwise return
 	noteStepIn(path.path, step: step)
 end 'noteStep'
-
-// underThisProcess is what the programs the gate starts are given: this process as the lock's holder, since it holds the lock or
-// runs under its holder for as long as they run.
-function underThisProcess(mutates env EnvMap)
-	env.upsert(heavyOwnerVariable.clone(), value: "{Process.id()}")
-end 'underThisProcess'
 
 // entryMarkName is the file of a directory of bin/ whose lock says that a running command holds the directory.
 let entryMarkName = ".held"

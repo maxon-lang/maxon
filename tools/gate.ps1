@@ -102,10 +102,11 @@ function Update-GateBinary {
 	}
 	[IO.File]::Delete($previous)
 	if (-not $state.Built -or $state.Content -ne $content) {
+		$seedFlags = @(-split (Get-Content -Raw -LiteralPath (Join-Path $root 'tools/gate/seed-build-flags')))
 		# The seed runs with the build cache off, for this run alone: a frozen compiler never reads or writes one (docs/COMPILER.md, "Build cache").
 		$cacheRoot = $env:MAXON_RUN_CACHE_ROOT
 		$env:MAXON_RUN_CACHE_ROOT = 'off'
-		try { $build = Invoke-Native (Join-Path $root $seed) @('build', 'tools/gate', '--no-debug-info', '--bootstrap', "--output=$gate") -Capture } finally { $env:MAXON_RUN_CACHE_ROOT = $cacheRoot }
+		try { $build = Invoke-Native (Join-Path $root $seed) (@('build', 'tools/gate') + $seedFlags + "--output=$gate") -Capture } finally { $env:MAXON_RUN_CACHE_ROOT = $cacheRoot }
 		if ($build.ExitCode -ne 0) {
 			foreach ($line in $build.Output) { "$line" }
 			$seedTag = "$(& "$PSScriptRoot\scripts\fetch-seed.ps1" -PrintRecord -Output $seed)".Trim()

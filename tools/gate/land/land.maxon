@@ -37,9 +37,21 @@ type Options
 	export var dryRun as bool
 	// acceptRise is the reason that lands a rise of the self compile time that held.
 	export var acceptRise as Option with String
+	// continued is the argument of the gate that a landing built to go on with it, whose other options are in the state it wrote.
+	export var continued as bool
+
+	// carried are the options that a landing hands to the gate that goes on with it.
+	static function carried(rounds Count, dryRun bool, acceptRise Option with String) returns Options
+		return Options{rounds: rounds, gated: false, squash: false, messageFile: "", dryRun: dryRun, acceptRise: acceptRise.clone(), continued: true}
+	end 'carried'
 
 	export static function parse(args StringArray) returns Options throws sys.Failure
-		var o = Options{rounds: defaultRounds, gated: false, squash: false, messageFile: "", dryRun: false, acceptRise: Option.none}
+		var o = Options{rounds: defaultRounds, gated: false, squash: false, messageFile: "", dryRun: false, acceptRise: Option.none, continued: false}
+		if args.contains(continuedFlag) 'continued'
+			if args.count() != 1 then throw sys.fail("land: {continuedFlag} takes no other argument: the gate that a landing builds is given it alone, and reads the rest from the state that the landing wrote")
+			o.continued = true
+			return o
+		end 'continued'
 		for a in args 'args'
 			if a.startsWith(roundsFlag) 'rounds'
 				o.rounds = try Count.fromString(try a.cutPrefix(roundsFlag) otherwise panic("the argument starts with its flag")) otherwise 0
@@ -110,6 +122,19 @@ type Gain
 	end 'make'
 end 'Gain'
 
+// Onward is what a part of a landing came to, unless a rebase of it moved the running gate's sources, which hands the rest of the
+// landing to the gate built from them.
+union Onward uses T
+	done(value T)
+	gateMoved(moved MovedGate)
+end 'Onward'
+
+// movedRoundEnd ends the line of a round whose rebase moved the gate's sources.
+let movedRoundEnd = "the gate's sources moved: the gate built from them makes this round again"
+
+// movedGateCheck is the check that a scripted landing notes the build of the moved gate as.
+let movedGateCheck = "moved gate"
+
 // Round is what one round of the landing did, for the line that reports it.
 type Round
 	var number as Count
@@ -153,17 +178,52 @@ type Landing
 	export var landedText as Option with String
 	// selfCompileLines are the lines that the landing printed of the self compile time.
 	export var selfCompileLines as StringArray
+	// roundLines are the lines of the rounds.
+	export var roundLines as StringArray
+	// roundRebase is what the rebase of the round being made called for, none until it makes one.
+	var roundRebase as Rechecked
 	var watch as MainWatch
+	// carried is the rebase that moved the gate's sources under the landing that this one goes on with, none for a landing that
+	// no gate goes on with. A landing goes on once.
+	var carried as Option with MovedGate
+	// firstRound is the first round to make.
+	var firstRound as Count
+	// compared is whether the self compile time was compared.
+	var compared as bool
+	// handedOn is the exit code of the built gate that the landing was handed to.
+	export var handedOn as Option with ExitCode
 
 	static function make(repo Repo, opts Options, consumes checks Checks) returns Landing
 		let clock = WorkClock.start()
 		let began = clock.mark()
-		return Landing{repo: repo.clone(), opts: opts.clone(), checks: checks, branch: "", push: MainPush.of(repo, what: "landing"), built: "", tier: Tier.none, clock: clock, began: began, times: suites.Times.create(), gated: Option.none, ran: StringArray.create(0), landedText: Option.none, selfCompileLines: StringArray.create(0), watch: MainWatch.make()}
+		return Landing{repo: repo.clone(), opts: opts.clone(), checks: checks, branch: "", push: MainPush.of(repo, what: "landing"), built: "", tier: Tier.none, clock: clock, began: began, times: suites.Times.create(), gated: Option.none, ran: StringArray.create(0), landedText: Option.none, selfCompileLines: StringArray.create(0), roundLines: StringArray.create(0), roundRebase: Rechecked.none, watch: MainWatch.make(), carried: Option.none, firstRound: 1, compared: false, handedOn: Option.none}
 	end 'make'
+
+	// continuing is the landing that the gate built from a rebased tree goes on with, from the state written for the checkout's
+	// HEAD.
+	static function continuing(repo Repo, consumes checks Checks) returns Landing throws sys.Failure
+		let state = try Continuation.take(repo)
+		var landing = Landing.make(repo, opts: state.opts, checks: checks)
+		landing.resume(state)
+		return landing
+	end 'continuing'
+
+	function resume(mutates self, state Continuation)
+		clock = WorkClock.resumed(state.waited)
+		began = clock.markBefore(state.wall)
+		for step in state.steps 'steps'
+			times.addStepTime(step)
+		end 'steps'
+		tier = state.tier
+		compared = state.compared
+		firstRound = state.round
+		carried = Option.some(state.moved.clone())
+	end 'resume'
 
 	// run lands the branch, and fails saying why it did not.
 	export function run(mutates self) throws sys.Failure
-		began = clock.mark()
+		// A landing that another gate goes on with keeps the start it was given.
+		if not carried.isSome() then began = clock.mark()
 		// Before the fetch and every check: the branch of a checkout that git is in the middle of may hold a part of its commits.
 		match try repo.unsettled() 'found'
 			some(state) then throw sys.fail("landing stopped: {state.text()}, then land again")
@@ -175,15 +235,48 @@ type Landing
 		branch = try repo.currentBranch()
 		if branch == "" then branch = "detached"
 		try push.fetch()
+		match carried.clone() 'carried'
+			some(moved) then try self.gateAndRounds(GateOver.moved(moved.paths(repo.dir)))
+			none then try self.landBranch()
+		end 'carried'
+	end 'run'
+
+	// landBranch is a landing from its start: the branch is squashed where that is asked for, rebased and gated.
+	function landBranch(mutates self) throws sys.Failure
 		if opts.squash then try self.squash()
 		try self.requireAhead()
-		if not opts.gated 'ungated'
-			match try self.mainGain() 'main'
-				some(gain) then try self.regenerateFor(try self.rebaseOnto(gain), over: GateOver.branch)
-				// A landing that stopped at the gate's sources left main's copy of the generated files whose conflicts it resolved.
-				none then try self.regenerateFor(check.rebasedPaths(repo.dir, own: try repo.changedPaths(try repo.mergeBase(), to: head), over: StringArray.create(0), resolved: StringArray.create(0)), over: GateOver.branch)
-			end 'main'
-		end 'ungated'
+		if opts.gated 'gated'
+			try self.gateAndRounds(GateOver.branch)
+			return
+		end 'gated'
+		match try self.rebaseBeforeGate() 'rebase'
+			some(moved) then try self.goOn(moved, over: GateOver.branch, round: 1)
+			none then try self.gateAndRounds(GateOver.branch)
+		end 'rebase'
+	end 'landBranch'
+
+	// rebaseBeforeGate rebases the branch onto main before the landing's gate and writes the generated files again where that
+	// calls for it. It gives the rebase that moved the gate's sources, which leaves the rest to the gate built from them.
+	function rebaseBeforeGate(mutates self) returns Option with MovedGate throws sys.Failure
+		match try self.mainGain() 'main'
+			some(gain) then return try self.rebaseOver(gain)
+			// A landing that stopped at the gate's sources left main's copy of the generated files whose conflicts it resolved.
+			none then try self.regenerateFor(check.rebasedPaths(repo.dir, own: try repo.changedPaths(try repo.mergeBase(), to: head), over: StringArray.create(0), resolved: StringArray.create(0)), over: GateOver.branch)
+		end 'main'
+		return Option.none
+	end 'rebaseBeforeGate'
+
+	// rebaseOver is rebaseBeforeGate of a branch that lacks the gain.
+	function rebaseOver(mutates self, gain Gain) returns Option with MovedGate throws sys.Failure
+		match try self.rebaseOnto(gain) 'onto'
+			done(rebased) then try self.regenerateFor(rebased, over: GateOver.branch)
+			gateMoved(moved) then return Option.some(moved.clone())
+		end 'onto'
+		return Option.none
+	end 'rebaseOver'
+
+	// gateAndRounds is the landing from its gate of the rebased branch on.
+	function gateAndRounds(mutates self, over GateOver) throws sys.Failure
 		let tip = try repo.tip()
 		let tipName = (try tip.get(0) otherwise panic("land: git log says no tip")).clone()
 		let subject = (try tip.get(1) otherwise panic("land: git log says no tip")).clone()
@@ -193,7 +286,7 @@ type Landing
 			try self.requireGated()
 		end 'gated' else 'gate'
 			print("Running the focused gate on {tipName}\n")
-			try self.focused(GateOver.branch) otherwise (error) 'failed'
+			try self.focused(over) otherwise (error) 'failed'
 				throw sys.fail("landing stopped at the focused gate on the branch: {error.text()}")
 			end 'failed'
 			// The gate writes files again, which go into the tip's commit as they do in a round; a tracked file that no generator
@@ -201,16 +294,17 @@ type Landing
 			try self.commitRegenerated("the focused gate")
 			try self.markGated()
 		end 'gate'
-		try self.compareSelfCompile(proved)
+		if not compared then try self.compareSelfCompile(proved)
 		let pushed = try self.inRounds(subject)
 		if pushed then self.finish(subject)
-	end 'run'
+	end 'gateAndRounds'
 
 	// compareSelfCompile is the landing's one comparison of the self compile time, made before the first round, so that what a round
 	// rebases over changes none of its figures.
 	function compareSelfCompile(mutates self, proved String) throws sys.Failure
 		let accepted = try self.acceptedRise(proved)
 		if not accepted and opts.acceptRise.isSome() then self.say("self compile: {selfcompile.acceptRiseFlag} is not used, as no rise held")
+		compared = true
 	end 'compareSelfCompile'
 
 	// acceptedRise compares the figure of the proved tree with the one under the branch's merge base, for a change whose gate builds
@@ -317,12 +411,16 @@ type Landing
 		return try check.GateKey.ofHead(repo.dir, since: try repo.mergeBase())
 	end 'headKey'
 
-	// inRounds makes rounds, at most --rounds of them, and gives whether one pushed: false for a dry run. It is the one place that decides
-	// what a push that main refused because it moved leads to: another round while one is left, and else the failure, with nothing
-	// pushed.
+	// inRounds makes rounds, at most --rounds of them, and gives whether one of this landing's pushed: false for a dry run and for
+	// a landing that was handed on. It is the one place that decides what a push that main refused because it moved leads to:
+	// another round while one is left, and else the failure, with nothing pushed.
 	function inRounds(mutates self, subject String) returns bool throws sys.Failure
-		for n in 1 to opts.rounds 'rounds'
-			let outcome = try self.landingRound(n, subject: subject)
+		for n in firstRound to opts.rounds 'rounds'
+			var outcome as PushOutcome
+			match try self.landingRound(n, subject: subject) 'round'
+				some(o) then outcome = o
+				none then return false
+			end 'round'
 			match outcome 'outcome'
 				pushed then return true
 				dryRun then return false
@@ -343,36 +441,50 @@ type Landing
 	end 'outOfRounds'
 
 	// landingRound is a round of the landing: the rebase and the checks that what main gained calls for, then the push, and the line
-	// that reports it.
-	function landingRound(mutates self, n Count, subject String) returns PushOutcome throws sys.Failure
+	// that reports it. It gives none for a round whose rebase moved the gate's sources, which hands the landing on.
+	function landingRound(mutates self, n Count, subject String) returns Option with PushOutcome throws sys.Failure
 		var r = Round.make(n, total: opts.rounds)
-		let outcome = try self.landingRoundSteps(r, subject: subject) otherwise (error) 'failed'
-			r.ended = "stopped"
-			print("{r.line()}\n")
+		roundRebase = Rechecked.none
+		let reached = try self.landingRoundSteps(r, subject: subject) otherwise (error) 'failed'
+			self.endRound(r, ended: "stopped")
 			throw error
 		end 'failed'
-		r.ended = outcome.roundEnd(r.last())
-		print("{r.line()}\n")
-		return outcome
+		match reached 'ended'
+			done(outcome) then self.endRound(r, ended: outcome.roundEnd(r.last()))
+			gateMoved(_) then self.endRound(r, ended: movedRoundEnd)
+		end 'ended'
+		match reached 'reached'
+			done(outcome) then return Option.some(outcome)
+			gateMoved(moved) then try self.goOn(moved, over: GateOver.rebase(moved.paths(repo.dir)), round: n)
+		end 'reached'
+		return Option.none
 	end 'landingRound'
 
-	function landingRoundSteps(mutates self, mutates r Round, subject String) returns PushOutcome throws sys.Failure
+	function landingRoundSteps(mutates self, mutates r Round, subject String) returns Onward with PushOutcome throws sys.Failure
 		let start = clock.mark()
-		let done = try self.rebaseAndCheck() otherwise (error) 'failed'
-			self.noteRecheck(r, start: start, done: Rechecked.none)
+		let moved = try self.rebaseAndCheck() otherwise (error) 'failed'
+			r.recheck = clock.working(start)
 			throw error
 		end 'failed'
-		self.noteRecheck(r, start: start, done: done)
+		r.recheck = clock.working(start)
+		match moved 'handedOn'
+			some(gate) then return Onward.gateMoved(gate.clone())
+			none then break
+		end 'handedOn'
 		let dry = try self.readyToPush(subject)
-		if dry then return PushOutcome.dryRun
-		return try push.push()
+		if dry then return Onward.done(PushOutcome.dryRun)
+		return Onward.done(try push.push())
 	end 'landingRoundSteps'
 
-	function noteRecheck(mutates self, mutates r Round, start WorkMark, done Rechecked)
-		r.recheck = clock.working(start)
-		r.rechecked = done.clone()
-		tier = higher(tier, b: done.tier())
-	end 'noteRecheck'
+	// endRound says the line of a round, however it ended, and raises the landing's tier to the round's.
+	function endRound(mutates self, mutates r Round, ended String)
+		r.rechecked = roundRebase.clone()
+		r.ended = ended.clone()
+		tier = higher(tier, b: r.rechecked.tier())
+		let line = r.line()
+		print("{line}\n")
+		roundLines.push(line.clone())
+	end 'endRound'
 
 	// finish says that the commits are on main: a landing that is pushed always prints its Landed line, and nothing after the push ends
 	// the command before it, as a caller would take the landing for one that did not happen.
@@ -453,9 +565,9 @@ type Landing
 		return Option.some(Gain.make(own, over: over, called: called))
 	end 'mainGain'
 
-	// rebaseOnto rebases the branch onto the fetched main, stops where that moved the running gate's sources, and gives what a check
-	// of the rebased tip runs over.
-	function rebaseOnto(mutates self, gain Gain) returns check.Rebased throws sys.Failure
+	// rebaseOnto rebases the branch onto the fetched main and gives what a check of the rebased tip runs over, unless that moved
+	// the running gate's sources.
+	function rebaseOnto(mutates self, gain Gain) returns Onward with check.Rebased throws sys.Failure
 		// Before the rebase, which would write the checkout's files to find the same.
 		match watch.ofFetched(repo) 'main'
 			some(conflict) then throw sys.fail(push.stopped(": {conflict}", fix: ""))
@@ -463,18 +575,99 @@ type Landing
 		end 'main'
 		var pause = TimedPause.make()
 		let resolved = try push.rebase(conflictFix, pause: pause)
+		let rebased = check.rebasedPaths(repo.dir, own: gain.own, over: gain.over, resolved: resolved)
+		// Noted before anything that can stop the landing here, so that the round's line says it.
+		match gain.called.tier 'called'
+			none then roundRebase = Rechecked.none
+			rebased then roundRebase = Rechecked.rebased(rebased.clone())
+		end 'called'
 		print("Rebased onto {mainName}, over {gain.over.count()} changed files of main\n")
 		sayResolved(resolved)
 		// The rebase drops the commits whose changes main holds under other names.
 		try self.requireAhead()
 		// The running gate would hold the tree to rules that are not the tree's own.
-		match try repo.gateChange(built) 'gate'
+		match try repo.gateChange(built, revision: head) 'gate'
 			unchanged then break
 			testEdits then self.sayGateTestEdits()
-			sources then throw sys.fail("landing stopped: the gate's sources moved at {try repo.abbreviated(fetchedMain)}, which the branch is rebased onto: land again, without {gatedFlag}, so that the gate built from them gates the rebased tip")
+			sources then return try self.movedUnder(gain, resolved: resolved)
 		end 'gate'
-		return check.rebasedPaths(repo.dir, own: gain.own, over: gain.over, resolved: resolved)
+		return Onward.done(rebased)
 	end 'rebaseOnto'
+
+	// movedUnder is a rebase that moved the running gate's sources, which a landing goes on from once.
+	function movedUnder(gain Gain, resolved StringArray) returns Onward with check.Rebased throws sys.Failure
+		if carried.isSome() then throw sys.fail("landing stopped: the gate's sources moved again at {try repo.abbreviated(fetchedMain)}, after the landing went on once with the gate built from them: land again, without {gatedFlag}, so that the gate built from them gates the rebased tip")
+		return Onward.gateMoved(MovedGate.of(gain.own, over: gain.over, resolved: resolved))
+	end 'movedUnder'
+
+	// goOn hands the landing, whose rebase moved the gate's sources, to the gate built from the rebased tree, which makes the
+	// rounds from round on: it writes the generated files again where the rebase calls for it, builds that gate, writes the state
+	// that it goes on from and runs it. over is what the generators' needs are planned over.
+	function goOn(mutates self, moved MovedGate, over GateOver, round Count) throws sys.Failure
+		try self.regenerateFor(moved.paths(repo.dir), over: over)
+		let at = try repo.abbreviated(fetchedMain)
+		let start = clock.mark()
+		try self.buildMovedGate() otherwise (error) 'unbuilt'
+			throw sys.fail("landing stopped: the gate's sources moved at {at}, which the branch is rebased onto, and the gate built from them does not build: {error.text()}")
+		end 'unbuilt'
+		print("The gate's sources moved at {at}, which the branch is rebased onto: the landing goes on with the gate built from them ({compilers.named(programs.landingGateName)}, built in {rounded(clock.working(start))})\n")
+		let state = Continuation.make(try repo.headCommit(), moved: moved, round: round, opts: opts, compared: compared, tier: tier, waited: clock.waitedSince(began), wall: sys.since(began.at), steps: times.stepTimes())
+		try state.write(repo)
+		try self.enterMovedGate()
+	end 'goOn'
+
+	function buildMovedGate(mutates self) throws sys.Failure
+		let chosen = checks.clone()
+		match chosen 'checks'
+			scripted(script) then try self.scripted(movedGateCheck, failing: script.failing)
+			gate(table) then try self.buildLandingGate(table)
+		end 'checks'
+	end 'buildMovedGate'
+
+	function buildLandingGate(mutates self, table hosts.Targets) throws sys.Failure
+		let held = try self.underMachine()
+		_ = try programs.landingGate(repo.dir, table: table) otherwise (error) 'failed'
+			held.release()
+			throw error
+		end 'failed'
+		held.release()
+	end 'buildLandingGate'
+
+	function enterMovedGate(mutates self) throws sys.Failure
+		let chosen = checks.clone()
+		match chosen 'checks'
+			scripted(script) then try self.runScripted(script)
+			gate(_) then try self.runBuiltGate()
+		end 'checks'
+	end 'enterMovedGate'
+
+	// runBuiltGate runs the built gate with this gate's own streams, and keeps its exit code, which ends the landing. It holds
+	// no lock while it does: each of the built gate's steps takes its own.
+	function runBuiltGate(mutates self) throws sys.Failure
+		let program = try sys.absolute(repo.dir, path: compilers.named(programs.landingGateName))
+		var args = StringArray.create(0)
+		args.append([command.clone(), continuedFlag.clone()])
+		let status = try sys.ranInheriting(repo.dir, env: sys.noEnvironment(), name: program, args: args, deadline: sys.unboundedMs)
+		handedOn = Option.some(sys.exitOf(status))
+	end 'runBuiltGate'
+
+	// runScripted goes on with a scripted landing as the built gate does: a landing made from the state runs here with the same
+	// script, and this one takes its record of what ran and was said.
+	function runScripted(mutates self, script Script) throws sys.Failure
+		var next = try Landing.continuing(repo, checks: Checks.scripted(script.clone()))
+		try next.run() otherwise (error) 'failed'
+			self.adopt(next)
+			throw error
+		end 'failed'
+		self.adopt(next)
+	end 'runScripted'
+
+	function adopt(mutates self, next Landing)
+		ran.append(next.ran.clone())
+		landedText = next.landedText.clone()
+		selfCompileLines.append(next.selfCompileLines.clone())
+		roundLines.append(next.roundLines.clone())
+	end 'adopt'
 
 	function sayGateTestEdits()
 		let next = "keeping the prior pass for the ordinary recheck" if gated.isSome() else "running the focused gate on the rebased tip"
@@ -491,44 +684,49 @@ type Landing
 	end 'regenerateFor'
 
 	// rebaseAndCheck fetches main and, where the branch lacks a part of it, rebases onto it and runs what that calls for
-	// (recheckGain), and gives what it ran.
-	function rebaseAndCheck(mutates self) returns Rechecked throws sys.Failure
+	// (recheckGain). It gives the rebase that moved the gate's sources, none where the round goes on.
+	function rebaseAndCheck(mutates self) returns Option with MovedGate throws sys.Failure
 		try push.fetch()
 		match try self.mainGain() 'main'
 			some(gain) then return try self.recheckGain(gain)
 			none then break
 		end 'main'
 		print("Main has not moved since the tip was gated: no rebase, tier {Tier.none.name()}\n")
-		return Rechecked.none
+		return Option.none
 	end 'rebaseAndCheck'
 
 	// recheckGain rebases onto the main of a round that gained and, when it gained more than rows of the self compile times, runs the
 	// focused gate on the rebased tip.
-	function recheckGain(mutates self, gain Gain) returns Rechecked throws sys.Failure
-		let called = gain.called.tier
+	function recheckGain(mutates self, gain Gain) returns Option with MovedGate throws sys.Failure
 		// A tier that calls for no check takes the rebased tip as gated because the tip under it is.
-		if called == Tier.none then try self.requireGated()
-		let rebased = try self.rebaseOnto(gain)
-		print("The rebase calls for tier {called.name()}: {gain.called.why}\n")
-		var done = Rechecked.none
-		match called 'tier'
-			none then try self.requireClean("the rebase")
-			rebased then done = Rechecked.rebased(try self.recheckRebased(rebased))
-		end 'tier'
-		try self.markGated()
-		return done
+		if gain.called.tier == Tier.none then try self.requireGated()
+		match try self.rebaseOnto(gain) 'onto'
+			done(rebased) then try self.recheckOnto(gain, rebased: rebased)
+			gateMoved(moved) then return Option.some(moved.clone())
+		end 'onto'
+		return Option.none
 	end 'recheckGain'
 
+	// recheckOnto runs what the rebased tip's tier calls for and takes the tip as gated.
+	function recheckOnto(mutates self, gain Gain, rebased check.Rebased) throws sys.Failure
+		let called = gain.called.tier
+		print("The rebase calls for tier {called.name()}: {gain.called.why}\n")
+		match called 'tier'
+			none then try self.requireClean("the rebase")
+			rebased then try self.recheckRebased(rebased)
+		end 'tier'
+		try self.markGated()
+	end 'recheckOnto'
+
 	// recheckRebased writes the generated files again where the rebase calls for it, then runs the focused gate on the rebased tip
-	// over the paths the rebase calls for, puts what that wrote again into the tip too, and gives those paths.
-	function recheckRebased(mutates self, rebased check.Rebased) returns check.Rebased throws sys.Failure
+	// over the paths the rebase calls for, and puts what that wrote again into the tip too.
+	function recheckRebased(mutates self, rebased check.Rebased) throws sys.Failure
 		let over = GateOver.rebase(rebased.clone())
 		try self.regenerateFor(rebased, over: over)
 		try self.focused(over) otherwise (error) 'failed'
 			throw sys.fail("landing stopped at the focused gate on the rebased tip: {error.text()}")
 		end 'failed'
 		try self.commitRegenerated("the focused gate on the rebased tip")
-		return rebased.clone()
 	end 'recheckRebased'
 
 	// underMachine takes the machine's lock of the heavy commands for a check, counting the time it waits for it as a wait of the
@@ -558,6 +756,8 @@ type Landing
 			held.release()
 			throw error
 		end 'unchanged'
+		// The gate built from moved sources runs again only the steps whose inputs it cannot show the same.
+		run.passes.reuses = carried.isSome()
 		let before = try check.cleanKey(repo.dir, since: since) otherwise (error) 'unkeyed'
 			held.release()
 			throw error
@@ -632,6 +832,7 @@ type Landing
 		end 'writes'
 		let onBranch = match over 'over'
 			branch gives true
+			moved(_) gives true
 			rebase(_) gives false
 		end 'over'
 		if onBranch 'branch'
@@ -652,16 +853,19 @@ type Landing
 	end 'scripted'
 end 'Landing'
 
-// GateOver is what a landing's focused gate runs over: the paths that the branch changed since its merge base with origin/main, or,
-// in a round that rebased, the paths that its rebase calls for.
+// GateOver is what a landing's focused gate runs over: the paths that the branch changed since its merge base with origin/main,
+// the same under a gate built from the rebased tree, with what that rebase calls for too, or, in a round that rebased, the paths
+// that its rebase calls for.
 union GateOver
 	branch
+	moved(paths check.Rebased)
 	rebase(paths check.Rebased)
 
 	// named is the check that a scripted landing notes the gate as.
 	function named() returns String
 		return match self 'over'
 			branch gives "focused"
+			moved(_) gives "focused"
 			rebase(paths) gives Rechecked.rebased(paths.clone()).text()
 		end 'over'
 	end 'named'
@@ -669,7 +873,8 @@ union GateOver
 	// run is the focused gate over the paths, since the revision: the landing's merge base with main.
 	function run(root String, mutates since String, table hosts.Targets) returns check.Focused throws sys.Failure
 		return match self 'over'
-			branch gives try check.changedRun(root, since: since, table: table)
+			branch gives try check.changedRun(root, rebased: StringArray.create(0), since: since, table: table)
+			moved(paths) gives try check.changedRun(root, rebased: paths.generatorPaths, since: since, table: table)
 			rebase(paths) gives try check.rebasedRun(root, r: paths, since: since, table: table)
 		end 'over'
 	end 'run'
@@ -692,15 +897,24 @@ end 'settled'
 
 // run is `gate land`.
 export function run(root String, args StringArray, table hosts.Targets) returns ExitCode
-	try runLanding(root, args: args, table: table) otherwise (error) 'failed'
+	return try runLanding(root, args: args, table: table) otherwise (error) 'failed'
 		print("{error.text()}\n")
 		return 1
 	end 'failed'
-	return 0
 end 'run'
 
-function runLanding(root String, args StringArray, table hosts.Targets) throws sys.Failure
+// runLanding lands, and gives the exit code: a landing that was handed to the gate it built ends as that gate did.
+function runLanding(root String, args StringArray, table hosts.Targets) returns ExitCode throws sys.Failure
 	let o = try Options.parse(args)
-	var landing = Landing.make(Repo.at(root), opts: o, checks: Checks.gate(table.clone()))
+	var landing as Landing
+	if o.continued 'entered'
+		landing = try Landing.continuing(Repo.at(root), checks: Checks.gate(table.clone()))
+	end 'entered' else 'fresh'
+		landing = Landing.make(Repo.at(root), opts: o, checks: Checks.gate(table.clone()))
+	end 'fresh'
 	try landing.run()
+	return match landing.handedOn 'handed'
+		some(code) gives code
+		none gives 0
+	end 'handed'
 end 'runLanding'

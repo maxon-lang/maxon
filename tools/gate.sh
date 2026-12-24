@@ -80,7 +80,9 @@ prepare_gate() {
 		if [ ! -x "$gate" ] || [ "$kept_content" != "$built" ]; then
 			rm -f "$stamp"
 			build_status=0
-			MAXON_RUN_CACHE_ROOT=off "$builder" build tools/gate --no-debug-info --bootstrap --output="$gate" || build_status=$?
+			seed_flags=$(cat tools/gate/seed-build-flags)
+			# Unquoted: the file holds one flag to a word.
+			MAXON_RUN_CACHE_ROOT=off "$builder" build tools/gate $seed_flags --output="$gate" || build_status=$?
 			if [ "$build_status" -ne 0 ]; then
 				seed_tag=$(bash tools/scripts/fetch-seed.sh --print-record --output="$builder" 2>/dev/null) || seed_tag=none
 				[ -n "$seed_tag" ] || seed_tag=none

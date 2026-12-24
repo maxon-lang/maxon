@@ -34,8 +34,10 @@ mkdir -p bin "$(dirname "$built")"
 # The seed runs with the build cache off: a frozen compiler never reads or writes one (docs/COMPILER.md, "Build cache").
 gate="bin/gate-from-seed$MAXON_EXE_EXT"
 c1="bin/c1$MAXON_EXE_EXT"
-# A build by the seed is given --bootstrap, and no other build is (docs/COMPILER.md, "Use").
-MAXON_RUN_CACHE_ROOT=off "$library_seed" build tools/gate --no-debug-info --bootstrap --output="$gate"
+# A build by the seed is given --bootstrap, and no other build is (docs/COMPILER.md, "Use"). The gate's flags are unquoted: the
+# file holds one flag to a word.
+seed_flags="$(cat tools/gate/seed-build-flags)"
+MAXON_RUN_CACHE_ROOT=off "$library_seed" build tools/gate $seed_flags --output="$gate"
 
 build_with() {
 	local compiler="$1" output="$2"

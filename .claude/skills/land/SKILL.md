@@ -123,16 +123,20 @@ nothing is pushed and the branch is as it was, so rebase, resolve and land again
 fetch or a replay that fails stops nothing and is said once as a `NOTE:` line. The replay needs **git 2.38**: with an older one a
 landing says so in a `NOTE:` at its start, and finds a conflict only by the rebase before the gate and in each round.
 
-**If either rebase changes the seed pin or `tools/gate/`**, the landing stops with the branch rebased, before regeneration,
-checks or a push. Run `gate land` again without `--gated` to rebuild the gate and check the rebased tip.
-The landing continues when the only changes under `tools/gate/` are edits to the contents of existing regular `.maxtest`
-files that leave the gate's build inputs unchanged and the seed pin stays the same. A round still rechecks a test file
-both sides edited.
+**If either rebase changes the seed pin or `tools/gate/`**, the landing goes on by itself, once: it writes the generated
+files again where the rebase calls for it, builds the gate of the rebased tip into `bin/gate-landing` and runs that gate to
+the end, which gates the rebased tip itself, makes the rounds that are left and prints `Landed:`. Do nothing and let it
+finish. That gate leaves out a step it can show to be the same as one already passed, saying `not run again: it passed under
+the same stamp`. Where the gate does not build, or moves again while the built gate makes its rounds, the landing stops with
+the branch rebased and nothing pushed: fix what the message names, and land again without `--gated`. Edits to the contents of
+existing regular `.maxtest` files under `tools/gate/` are no move; a round still rechecks a test file both sides edited.
+Never pass `--continued` yourself: it is the built gate's own form.
 
 Each round prints a line, `Round <n> of <rounds>: tier <x>; recheck <t>; <pushed | dry run | main moved before the push, another
-round | stopped>`, where `<x>` is `none`, `rebased (disjoint)` or `rebased (overlap: <paths>)` (`a generator change: <paths>` after the
-shared paths, or in their place when the sides share none), and just before the `Landed:` line `Landing time: <work> working, <wait> waiting for this machine's lock,
-from start to push <wall>`. **Every time a landing prints counts only the time it
+round | stopped>`, (or, for a round that hands the landing to the gate built from moved sources,
+`the gate's sources moved: the gate built from them makes this round again`), where `<x>` is `none`, `rebased (disjoint)` or `rebased (overlap: <paths>)` (`a generator change: <paths>` after the
+shared paths, or in their place when the sides share none). A round that stops after its rebase says that rebase's tier too. Just
+before the `Landed:` line comes `Landing time: <work> working, <wait> waiting for this machine's lock, from start to push <wall>`. **Every time a landing prints counts only the time it
 worked** (the Landing time line, the rechecks of the round lines, the step times, `gate time: total`, the gate time of the `Landed:`
 line): one clock stops while the landing waits for this machine's lock of the heavy commands, so a
 landing that sat behind another gate does not read as a slow one, and the 15% gate-time watch compares work with work. The machine's lock holds every `gate`, `selftime` and `selfab` run and heavy script

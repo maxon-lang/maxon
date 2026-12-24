@@ -679,16 +679,20 @@ export type Suite
 		return off
 	end 'cacheOffEnvironment'
 
-	// runTestFiles runs the named files of tests (testFileRuns), each that declares a test in any branch filtered to its own, as
-	// the compiler lists them, and names each that declares none, which runs nothing.
-	export function runTestFiles(files StringArray) throws sys.Failure
+	// namedTests are the runs of the named files of tests, each that declares a test in any branch filtered to its own, as the
+	// compiler lists them. It names each that declares none, which runs nothing.
+	export function namedTests(files StringArray) returns NamedTests throws sys.Failure
 		let declaring = try declaringTests(root, compiler: compiler, env: env, files: files)
 		for file in files 'files'
 			if not declaring.contains(file) then print("{file} declares no test, so it runs nothing\n")
 		end 'files'
-		for args in try testFileRuns(root, files: files, declaring: declaring) 'runs'
-			try self.compile(args)
-		end 'runs'
+		return try NamedTests.of(root, compiler: compiler, env: env, target: host.target, files: files, declaring: declaring)
+	end 'namedTests'
+
+	// runTestFiles runs the named files of tests (namedTests).
+	export function runTestFiles(files StringArray) throws sys.Failure
+		var tests = try self.namedTests(files)
+		try tests.run()
 	end 'runTestFiles'
 
 	// compileTree does the work of the tree's own step.
@@ -1357,6 +1361,41 @@ type Tally
 	end 'add'
 end 'Tally'
 
+// StepTime is the time of one step, with its lane and phase.
+export type StepTime
+	export var name as String
+	export var lane as String
+	export var phase as String
+	export var span as sys.Nanos
+
+	export static function of(name String, lane String, phase String, span sys.Nanos) returns StepTime
+		return StepTime{name: name.clone(), lane: lane.clone(), phase: phase.clone(), span: span}
+	end 'of'
+end 'StepTime'
+
+export typealias StepTimeList = Array with StepTime
+
+// wallTexts are the names, each once with the minutes of its spans summed, the longest first.
+function wallTexts(names StringArray, spans Spans) returns StringArray
+	var each = StringArray.create(0)
+	for name in names 'names'
+		if not each.contains(name) then each.push(name.clone())
+	end 'names'
+	var walls = Spans.create(0)
+	for wanted in each 'each'
+		var wall = 0 as sys.Nanos
+		for (i, name) in names.enumerated() 'spans'
+			if name == wanted then wall = try wall + (try spans.get(i as Count) otherwise 0) otherwise panic("gate: the steps' times past i64.max nanoseconds")
+		end 'spans'
+		walls.push(wall)
+	end 'each'
+	var texts = StringArray.create(0)
+	for i in longestFirst(walls) 'order'
+		texts.push("{try each.get(i) otherwise ""} {minutesText(try walls.get(i) otherwise 0)} min")
+	end 'order'
+	return texts
+end 'wallTexts'
+
 // Times are the times of the steps run so far, which a run ends with, the longest first: one table for a whole run. Each step is kept
 // with its lane and phase, the places that a concurrent run would give it, and with the machine's busy time across it.
 export type Times
@@ -1407,6 +1446,21 @@ export type Times
 		end 'steps'
 	end 'addAll'
 
+	// stepTimes are the times of the steps kept so far, in the order they ran, as a landing hands them to the gate that goes on
+	// with it.
+	export function stepTimes() returns StepTimeList
+		var all = StepTimeList.create(0)
+		for (i, name) in names.enumerated() 'steps'
+			all.push(StepTime.of(name, lane: try lanes.get(i as Count) otherwise "", phase: try phases.get(i as Count) otherwise "", span: try spans.get(i as Count) otherwise 0))
+		end 'steps'
+		return all
+	end 'stepTimes'
+
+	// addStepTime keeps a time that another process measured, whose processor use is not known here.
+	export function addStepTime(mutates self, step StepTime)
+		self.add(step.name, lane: step.lane, phase: step.phase, elapsed: step.span, busy: quiet.CpuReading.none)
+	end 'addStepTime'
+
 	// landingText is the total of the steps and the two slowest, as the line of a landing gives them.
 	export function landingText() returns String
 		if names.count() == 0 then return "run before the landing, not repeated"
@@ -1417,12 +1471,12 @@ export type Times
 		return "{minutesText(total)} min, slowest {self.slowestText(" and ")}"
 	end 'landingText'
 
-	// slowestText names the slowest steps with their minutes.
+	// slowestText names the slowest steps with their minutes, a step that ran more than once by all its runs.
 	function slowestText(separator String) returns String
 		var slowest = StringArray.create(0)
-		for i in longestFirst(spans) 'slowest'
+		for step in wallTexts(names, spans: spans) 'slowest'
 			if slowest.count() == summarySlowest then break 'slowest'
-			slowest.push("{try names.get(i) otherwise ""} {minutesText(try spans.get(i) otherwise 0)} min")
+			slowest.push(step.clone())
 		end 'slowest'
 		return slowest.joined(separator: separator)
 	end 'slowestText'
@@ -1498,23 +1552,7 @@ export type Times
 
 	// laneWalls are the lanes with their wall time over every phase, the longest first.
 	function laneWalls() returns String
-		var each = StringArray.create(0)
-		for lane in lanes 'lanes'
-			if not each.contains(lane) then each.push(lane.clone())
-		end 'lanes'
-		var walls = Spans.create(0)
-		for lane in each 'each'
-			var wall = 0 as sys.Nanos
-			for (i, name) in lanes.enumerated() 'steps'
-				if name == lane then wall = try wall + (try spans.get(i as Count) otherwise 0) otherwise panic("gate: the steps' times past i64.max nanoseconds")
-			end 'steps'
-			walls.push(wall)
-		end 'each'
-		var named = StringArray.create(0)
-		for i in longestFirst(walls) 'order'
-			named.push("{try each.get(i) otherwise ""} {minutesText(try walls.get(i) otherwise 0)} min")
-		end 'order'
-		return named.joined(separator: ", ")
+		return wallTexts(lanes, spans: spans).joined(separator: ", ")
 	end 'laneWalls'
 
 	// shareText is the busy time over the processors as secondsText writes it, or n/a.

@@ -765,6 +765,11 @@ type Repo
 		_ = try self.git("commit --quiet --all --amend --no-edit")
 	end 'commitRegenerated'
 
+	// headCommit is the hash of the tip.
+	export function headCommit() returns String throws sys.Failure
+		return try self.git("rev-parse {head}")
+	end 'headCommit'
+
 	// headTree is the tree of the tip.
 	export function headTree() returns String throws sys.Failure
 		return try self.git("rev-parse {head}^\{tree\}")
@@ -777,19 +782,12 @@ type Repo
 		_ = try self.out(args)
 	end 'addTrailer'
 
-	function gateListing(consumes command StringArray) returns String throws sys.Failure
-		var args = command
+	// gateChange is what the revision changed of the tree that the running gate was built from: its sources and the pin of the seed
+	// that supplies its library.
+	export function gateChange(built String, revision String) returns GateChange throws sys.Failure
+		var args = "diff --raw --no-renames --ignore-submodules=none {built} {revision}".splitOn()
 		args.append(["--", programs.gateSource.clone(), compilers.seedPinFile.clone()])
-		return try self.outRaw(args)
-	end 'gateListing'
-
-	// The follow compares the whole gate tree and the pin of the seed that supplies its library.
-	export function gateSource(revision String) returns String throws sys.Failure
-		return (try self.gateListing(words("ls-tree", then: revision))).trim().clone()
-	end 'gateSource'
-
-	export function gateChange(built String) returns GateChange throws sys.Failure
-		let changed = try self.gateListing("diff --raw --no-renames --ignore-submodules=none {built} {head}".splitOn())
+		let changed = try self.outRaw(args)
 		if changed == "" then return GateChange.unchanged
 		for line in changed.lines() 'changes'
 			if not gateTestEdit(line) then return GateChange.sources
