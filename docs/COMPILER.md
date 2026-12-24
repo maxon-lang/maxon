@@ -680,7 +680,7 @@ host runs them: the runner leaves out a case that lists `wasm32-wasi` in its
 lacks, and CI's `wasm` part compiles the whole corpus (`corpus compiles for wasm32-wasi`). `spec cases` is
 `spec-test specs --only=<file.md>... --require-passed --record-passed --sanitize --no-shared-library`, and on Windows the record of
 the tests that another host'"'"'s pass leaves for `x64-linux` runs under WSL with the same `--only=` set ("Tests", scoped rows); `test files` is one
-`test <directory> --filter=<file>...` for each directory that holds a case (`tools/gate/suites/testfiles.maxon`), with `--manual`
+`test <directory> --filter=<file>...` for each directory that holds a case (`tools/gate/suites/testfiles.maxon`), with `--manual --timeout=600000`
 when one is a `.manual.maxtest`, since a file of tests may call the helpers of the other files of tests of its module, which
 `test <file>` does not compile; a file of a project of tests of its own is run as that project (`test tests/servers
 --filter=<file>...`), since it may name the project's other modules, which a run of its directory does not compile. A filter is the file's path from the root, which no sibling's path holds (`golden.maxtest`'s selects
