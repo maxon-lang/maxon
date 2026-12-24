@@ -105,6 +105,33 @@ function requireUnreadable(errs diag.ErrorList, name String)
 	if unreadable != 1 then panic("expected one E1904 for {name}, got {errs.count()} errors")
 end 'requireUnreadable'
 
+// readAgainOf is what a second read of the file at path answers against first, with the text where it is the same.
+function readAgainOf(path FilePath, first FirstReading) returns String
+	return match consumes readAgain(path.path, first: first) 'again'
+		same(text) gives "same: {text}"
+		changed gives "changed"
+		gone gives "gone"
+	end 'again'
+end 'readAgainOf'
+
+test 'a file read again is the one read first, another, or gone, against the digest of its first read and against its text'
+	let base = linkScratch("read-again")
+	let file = base.join("Read.maxon")
+	let first = "let first = 1\n"
+	try File.writeText(file, content: first) otherwise panic("{file.path} cannot be written")
+	let digest = FirstReading.digest(contentDigest(first))
+	let text = FirstReading.text(first.clone())
+	table.assertEqStr(readAgainOf(file, first: digest), expected: "same: {first}", label: "an unchanged file, by digest")
+	table.assertEqStr(readAgainOf(file, first: text), expected: "same: {first}", label: "an unchanged file, by text")
+	try File.writeText(file, content: "let first = 2\n") otherwise panic("{file.path} cannot be edited")
+	table.assertEqStr(readAgainOf(file, first: digest), expected: "changed", label: "an edited file, by digest")
+	table.assertEqStr(readAgainOf(file, first: text), expected: "changed", label: "an edited file, by text")
+	try File.delete(file) otherwise panic("{file.path} cannot be removed")
+	table.assertEqStr(readAgainOf(file, first: digest), expected: "gone", label: "a removed file, by digest")
+	table.assertEqStr(readAgainOf(file, first: text), expected: "gone", label: "a removed file, by text")
+	_ = Directory.removeTree(base)
+end 'a file read again is the one read first, another, or gone, against the digest of its first read and against its text'
+
 test 'a path that names no file or directory is refused as a source that cannot be read'
 	var errs = diag.ErrorList.create(0)
 	let missing = FilePath.joinedSpelling("..", name: "no-such-input.maxon")
@@ -160,7 +187,7 @@ test 'a record of the library that its table binds to the green thread is bound 
 	p.moduleToChange(0).tier.isLibrary = true
 	let module = p.moduleAt(0).id
 	var ms = ast.lendModule(p, module: module, lent: ast.Lent.source, phase: ast.Phase.parse, inputs: ast.Inputs.new())
-	_ = parseModule(ms, p: p, memory: SourceFiles.whole(files.clone()), digests: false, errs: errs)
+	parseModule(ms, p: p, memory: SourceFiles.whole(files.clone()), digests: false, errs: errs)
 	let declared = ast.declType(p, ms: ms, ref: ast.DeclRef.make(module, ordinal: 0))
 	if not declared.isSome() then panic("the record has no type")
 	let bound = ast.typeEntry(ms.types, reads: p.types, t: declared.unwrap()).threadBound

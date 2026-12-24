@@ -1466,6 +1466,35 @@ export type SourceFiles
 	end 'isDirectory'
 end 'SourceFiles'
 
+// FirstReading is what the first read of a file left its reader, by which a later read tells whether it reads the same.
+export union FirstReading
+	digest(digest table.Digest)
+	text(text String)
+end 'FirstReading'
+
+// ReadAgain is a file read a second time in one run.
+export union ReadAgain
+	same(text String)
+	changed
+	gone
+end 'ReadAgain'
+
+// readAgain reads from disk the file at path, which the run has read before. Every second read of a source whose lines or
+// offsets the run holds comes here, since they place nothing in another text.
+export function readAgain(path String, first FirstReading) returns ReadAgain
+	var text as String
+	match consumes readTextFile(path) 'read'
+		some(found) then text = found
+		none then return ReadAgain.gone
+	end 'read'
+	let unchanged = match first 'first'
+		digest(digest) gives contentDigest(text).equals(digest)
+		text(held) gives text == held
+	end 'first'
+	if not unchanged then return ReadAgain.changed
+	return ReadAgain.same(text)
+end 'readAgain'
+
 // pathBelow is what of path lies below the directory dir, its names apart by the native separator: empty where path is dir
 // itself, none where it lies outside, by spelling alone (Places decides by place). Every such test comes here: both are made
 // absolute, so that no spelling of either (`.`, a relative path, either separator, a trailing one) decides it, and they are
@@ -2277,7 +2306,7 @@ function declaredByBody(m ast.ParsedModule, owner String, ord ast.DeclOrdinal) r
 	return ast.givesMember(m.declAt(typeOrd as Count), member: m.declAt(ord as Count))
 end 'declaredByBody'
 
-function parseSingleModule(mutates ms ast.ModuleState, p ast.Project, memory SourceFiles, digests bool, mutates errs diag.ErrorList) returns Digests
+function parseSingleModule(mutates ms ast.ModuleState, p ast.Project, memory SourceFiles, digests bool, mutates errs diag.ErrorList)
 	let mPath = ms.source.path.clone()
 	var fPaths = ast.StringList.create(0)
 	var fTexts = ast.StringList.create(0)
@@ -2288,8 +2317,8 @@ function parseSingleModule(mutates ms ast.ModuleState, p ast.Project, memory Sou
 		fPaths.push(fp.clone())
 		readFileText(fp, memory: memory, walk: walk, fTexts: fTexts, errs: errs)
 	end 'readF'
-	var fileDigests = Digests.create(0)
-	if fTexts.count() != fPaths.count() then return fileDigests
+	if fTexts.count() != fPaths.count() then return
+	var fileDigests = ast.Digests.create(0)
 	var digest = table.Digest.none()
 	if digests 'digests'
 		fileDigests = textDigests(fTexts)
@@ -2299,20 +2328,21 @@ function parseSingleModule(mutates ms ast.ModuleState, p ast.Project, memory Sou
 	var unrecorded = ast.TargetReads.none()
 	let res = syntax.parseModuleFiles(modID, path: mPath, filePaths: fPaths, fileTexts: fTexts, conditions: syntax.BuildConditions.make(p.targetReadBy(unrecorded), debugStream: p.debugStream, bootstrap: p.bootstrap), order: p.sourceOrder, libraryTier: ms.source.tier.inLibraryTier(), recovers: true, minted: p.minted)
 	match consumes res 'pr'
-		ok(parsedMod) then copyParsedIntoModule(ms, p: p, parsedMod: parsedMod, digest: digest)
-		err(unparsed, found) then keepFound(ms, p: p, parsedMod: unparsed, digest: digest, found: found, recovered: false, errs: errs)
-		recovered(parsedMod, found) then keepFound(ms, p: p, parsedMod: parsedMod, digest: digest, found: found, recovered: true, errs: errs)
+		ok(parsedMod) then ms.parsed = parsedMod
+		err(unparsed, found) then keepFound(ms, parsedMod: unparsed, found: found, recovered: false, errs: errs)
+		recovered(parsedMod, found) then keepFound(ms, parsedMod: parsedMod, found: found, recovered: true, errs: errs)
 	end 'pr'
-	return fileDigests
+	ms.parsed.sourceDigest = digest
+	ms.parsed.fileDigests = fileDigests
 end 'parseSingleModule'
 
 // keepFound keeps what a parse that found the syntax errors made of the module, its text and files at least, so that a reader
 // of the check places them in the text it read, and adds them, sited in the module, and marked recovered where the parse went on
 // past them. A parse that did not go on past them read none of the module's names.
-function keepFound(mutates ms ast.ModuleState, p ast.Project, consumes parsedMod ast.ParsedModule, consumes digest table.Digest, found diag.ErrorList, recovered bool, mutates errs diag.ErrorList)
+function keepFound(mutates ms ast.ModuleState, consumes parsedMod ast.ParsedModule, found diag.ErrorList, recovered bool, mutates errs diag.ErrorList)
 	var kept = parsedMod
 	if not recovered then kept.lostNames = true
-	copyParsedIntoModule(ms, p: p, parsedMod: kept, digest: digest)
+	ms.parsed = kept
 	for e in found 'each'
 		var error = e.clone()
 		error.site.module = ms.source.id
@@ -2335,10 +2365,10 @@ export function pushUnreadableSource(mutates errs diag.ErrorList, path String)
 	diag.pushLocatedError(errs, code: diag.errSourceUnreadable, message: diag.sourceUnreadable(path), file: path.clone(), line: 1 as Count, col: 1 as Count)
 end 'pushUnreadableSource'
 
-function copyParsedIntoModule(mutates ms ast.ModuleState, p ast.Project, consumes parsedMod ast.ParsedModule, consumes digest table.Digest)
-	ms.parsed = parsedMod
-	ms.parsed.sourceDigest = digest
-end 'copyParsedIntoModule'
+// pushChangedSource reports the file at path, which the run read and which a second read (readAgain) found changed or gone.
+export function pushChangedSource(mutates errs diag.ErrorList, path String)
+	diag.pushLocatedError(errs, code: diag.errSourceChanged, message: diag.sourceChanged(path), file: path.clone(), line: 1 as Count, col: 1 as Count)
+end 'pushChangedSource'
 
 // moduleSourceDigest is the digest of the source of the module m, as its parse reads it with memory, which it would make, or
 // none where a file cannot be read: each file's digest is read through walk's view, which a recorded one whose stamp agrees
@@ -2352,8 +2382,8 @@ end 'moduleSourceDigest'
 
 // moduleFileDigests are the digests of the files of the module m in order (contentDigest), read as moduleSourceDigest reads
 // them, or none where a file cannot be read.
-export function moduleFileDigests(m ast.Module, memory SourceFiles, mutates walk Walk) returns Option with Digests
-	var digests = Digests.create(0)
+export function moduleFileDigests(m ast.Module, memory SourceFiles, mutates walk Walk) returns Option with ast.Digests
+	var digests = ast.Digests.create(0)
 	for path in m.filePaths 'files'
 		match consumes memory.digestOf(path, walk: walk) 'read'
 			some(digest) then digests.push(digest)
@@ -2366,7 +2396,7 @@ end 'moduleFileDigests'
 // sourceDigest is the digest of a module's source: its path, and each file's name and digest (contentDigest), in order. The
 // parse makes it of the files it read, the language server's store and a compile that finds the module's code in the build cache
 // of the files' digests alone, so that the key of the code is the same whether or not the module is parsed.
-export function sourceDigest(path String, filePaths ast.StringList, fileDigests Digests) returns table.Digest
+export function sourceDigest(path String, filePaths ast.StringList, fileDigests ast.Digests) returns table.Digest
 	var h = table.Hasher.new()
 	h.addText(path)
 	for i in 0 upto fileDigests.count() 'files'
@@ -2376,8 +2406,8 @@ export function sourceDigest(path String, filePaths ast.StringList, fileDigests 
 	return h.digest()
 end 'sourceDigest'
 
-function textDigests(texts ast.StringList) returns Digests
-	var digests = Digests.create(0)
+function textDigests(texts ast.StringList) returns ast.Digests
+	var digests = ast.Digests.create(0)
 	for text in texts 'texts'
 		digests.push(contentDigest(text))
 	end 'texts'
@@ -2578,21 +2608,20 @@ export function parseModules(mutates p ast.Project, first Count, memory SourceFi
 	for i in first upto p.moduleCount() 'each'
 		let module = p.moduleAt(i).id
 		var ms = ast.lendModule(p, module: module, lent: ast.Lent.source, phase: ast.Phase.parse, inputs: ast.Inputs.new())
-		_ = parseModule(ms, p: p, memory: memory, digests: false, errs: errs)
+		parseModule(ms, p: p, memory: memory, digests: false, errs: errs)
 		ast.giveBack(p, ms: ms)
 	end 'each'
 end 'parseModules'
 
 // parseModule reads a module's files, from memory when they are held there and from disk otherwise, parses them into the
 // module's tree and declarations, and gives the declarations their names and each type declaration its shell type. It makes the
-// digest of the module's source when digests is set, and gives the digest of each file it read, in order, which are none where
-// digests is not set. A syntax error abandons only what it is in, and the errors it adds are marked recovered
-// (diag.CompileError.recovered), for every compile, `fix`'s too, so that its check reaches what a compile reports beside the error.
-export function parseModule(mutates ms ast.ModuleState, p ast.Project, memory SourceFiles, digests bool, mutates errs diag.ErrorList) returns Digests
-	let fileDigests = parseSingleModule(ms, p: p, memory: memory, digests: digests, errs: errs)
+// digests of the module's source and of each of its files when digests is set. A syntax error abandons only what it is in, and
+// the errors it adds are marked recovered (diag.CompileError.recovered), for every compile, `fix`'s too, so that its check
+// reaches what a compile reports beside the error.
+export function parseModule(mutates ms ast.ModuleState, p ast.Project, memory SourceFiles, digests bool, mutates errs diag.ErrorList)
+	parseSingleModule(ms, p: p, memory: memory, digests: digests, errs: errs)
 	let module = ms.module
 	buildModuleTable(ms, p: p, modID: module, errs: errs)
-	return fileDigests
 end 'parseModule'
 
 // discoverRuntime is addRuntime short of parsing: the runtime's module, whose files parseModule reads from disk, its directory

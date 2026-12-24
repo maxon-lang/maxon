@@ -137,6 +137,14 @@ The compiler reports it as:
 
 - `'{name}' names no support file: write the path of a '.maxon' file below 'tests/support/', without the extension`
 
+### E1913 — `sourceChanged`
+
+A file that the command had read was changed or removed before the command read it a second time, so the lines and the places that the first read found no longer describe it, and the command refuses it rather than use them on other text. A build links nothing then: the executable of the build before and its debug info stay as they were. Run the command again once nothing else is writing the file.
+
+The compiler reports it as:
+
+- `'{path}' was changed or removed while the command ran: run the command again`
+
 ## Parser (E2xxx)
 
 ### E2001 — `parserUnexpectedToken`

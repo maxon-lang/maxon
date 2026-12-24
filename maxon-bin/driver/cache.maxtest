@@ -1877,3 +1877,72 @@ test 'a build over the build cache gives a reader of an enum the range that an e
 	made.ended()
 	if lowered != 1 then panic("the build after a touch of top lowered {lowered} modules, not top alone: base's code was not taken from the cache")
 end 'a build over the build cache gives a reader of an enum the range that an edit widened its raw values to'
+
+// LinkedRuntime is where the runtime that a compile links with came from: the build cache's unit, or the one a runner shares,
+// with the cache or without. Its module holds the digests of its source and none of the text, so the debug info reads its
+// files again.
+enum LinkedRuntime
+	cached
+	shared
+	uncached
+end 'LinkedRuntime'
+
+// RuntimeFate is what becomes of a file of the runtime between the runtime's preparation and the program's link.
+enum RuntimeFate
+	edited
+	removed
+end 'RuntimeFate'
+
+// deliveryOf is the names in the directory of the program's executable, with the bytes of the executable and of its sidecar.
+function deliveryOf(program LayeredProgram) returns (ast.StringList, ByteArray, ByteArray)
+	let dir = project.parentDir(program.exe)
+	return (cachedNames(dir), fileBytes(program.exe), fileBytes(mxdbg.sidecarPathOf(program.exe)))
+end 'deliveryOf'
+
+// faultOfRuntimeFate is how a build that links a runtime of which a file met fate after its preparation differs from one that
+// is refused with E1913 at the file and leaves what the build before it delivered. It is "" for none.
+function faultOfRuntimeFate(held LinkedRuntime, fate RuntimeFate) returns String
+	var made = TestDirectory.make("cache-reread", of: "layered")
+	var options = linkOnlyOptions(made, name: "cache")
+	if held == LinkedRuntime.uncached 'uncached'
+		var without = made.process.options(stagedHome(made), cache: TestCache.cold)
+		without.answersErrors = true
+		without.home.runtime = options.home.runtime.clone()
+		options = without
+	end 'uncached'
+	options.debugInfo = true
+	let program = LayeredProgram.make(made)
+	let runtimeFile = made.root.join(project.runtimeDirName).join("cache.maxon")
+	// Prepared on an empty cache, the runtime is compiled and its text dropped; after a build, the cache holds its unit.
+	var runtime = compiledRuntime(options)
+	let first = buildCacheEdit(program, runtime: runtime, options: options)
+	if not first.errors.isEmpty() then panic("the build before the runtime's file is {fate.name} reports {joinErrors(first.errors)}")
+	if held == LinkedRuntime.cached then runtime = compiledRuntime(options)
+	let (names, executable, sidecar) = deliveryOf(program)
+	program.touch("top", mark: 1)
+	if fate == RuntimeFate.edited 'edited'
+		let source = try File.readText(runtimeFile) otherwise panic("the cache test runtime cannot be read")
+		try File.writeText(runtimeFile, content: "{source}// saved during the build\n") otherwise panic("the cache test runtime cannot be edited")
+	end 'edited' else 'removed'
+		try File.delete(runtimeFile) otherwise panic("the cache test runtime cannot be removed")
+	end 'removed'
+	let built = buildCacheEdit(program, runtime: runtime, options: options)
+	let (namesAfter, executableAfter, sidecarAfter) = deliveryOf(program)
+	made.ended()
+	let what = "the {held.name} runtime, a file of which is {fate.name}"
+	if built.errors.count() != 1 then return "{what}: the build reports {built.errors.count()} errors: {joinErrors(built.errors)}"
+	let refusal = built.errors.get(0)
+	if refusal.code != "E1913" or not refusal.format().contains(runtimeFile.path) then return "{what}: the build reports {refusal.format()}"
+	if namesAfter != names then return "{what}: beside the executable are {namesAfter.joined(separator: " ")}, where there were {names.joined(separator: " ")}"
+	if executableAfter != executable then return "{what}: the executable of the build before was replaced"
+	if sidecarAfter != sidecar then return "{what}: the sidecar of the build before was replaced"
+	return ""
+end 'faultOfRuntimeFate'
+
+test 'a file of a runtime edited or removed between its preparation and the link refuses the build and leaves the last one'
+	for held in [LinkedRuntime.cached, LinkedRuntime.shared, LinkedRuntime.uncached] 'held'
+		for fate in [RuntimeFate.edited, RuntimeFate.removed] 'fates'
+			table.assertEqStr(faultOfRuntimeFate(held, fate: fate), expected: "", label: "{held.name} {fate.name}")
+		end 'fates'
+	end 'held'
+end 'a file of a runtime edited or removed between its preparation and the link refuses the build and leaves the last one'

@@ -3438,10 +3438,12 @@ or changes a record without naming the store's layout. None of the four makes a 
   never keyed by their size or time: what decides which code is linked is the hash of its bytes. An entry exists only for a
   compile of the same compiler whose `program` stage (`checkRuntimeFunctions`, `checkRuntimeWipes`) passed, so a hit has nothing to check. On a miss
   the runtime is compiled whole, as it is for `--emit-ir`, `--verify-ir` and `--verify-cache` (which compiles it
-  to hold its unit to the entry), and its entry is written. The sidecar of a build that linked the shell's unit places the
-  runtime's rows in its files read again, which must still make the digest the shell holds (`ShellSources`). `tools/gate/cachetest`,
-  the gate's cache step, holds a warm build's `--timings` to report no compile of the runtime and no lowering of a module, and the
-  executable and the sidecar of every cached build to the uncached build's.
+  to hold its unit to the entry), and its entry is written. The sidecar of a build that linked the shell's unit, or the unit of a
+  runtime that a runner shares, places the runtime's rows in its files read again (`ShellSources`, `project.readAgain`). A file
+  that is no longer as it was first read, or is gone, fails the build with `E1913` naming it, before anything is linked: the
+  executable of the build before and its sidecar stay as they were. `tools/gate/cachetest`, the gate's cache step, holds a warm
+  build's `--timings` to report no compile of the runtime and no lowering of a module, and the executable and the sidecar of
+  every cached build to the uncached build's.
 - **The compiler's identity** (`compilerIdentity`) is its build ID, Go's: the link writes into every image that holds the
   build ID's field (the text `maxon build id ` and 32 zeros, which only the compiler's source declares) the digest of the image
   as it is with the zeros, before Mach-O signs it (`backend.stampBuildId`): the first 16 bytes of its SHA-256, so `sha256sum` of

@@ -875,12 +875,13 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, reader Strin
 		return giveTask(work, ms: ms, stage: Stage.parse)
 	end 'unreached'
 	if ofLibrary then addQualifiedModules(c, known: known, work: work)
-	var fileDigests as project.Digests
+	// The runtime a run shares drops its text (ast.dropBody) and is held to its files' digests from then on, cache or none.
+	let digests = holdsToPublished(c) or view.moduleAt(m).tier.isRuntime
 	if ofLibrary and work.texts.count() > 0 'scanned'
 		let read = project.SourceFiles.overDisk(exchange(work.texts, value: project.SourceFileList.create(0)))
-		fileDigests = project.parseModule(ms, p: view, memory: read, digests: holdsToPublished(c), errs: errs)
+		project.parseModule(ms, p: view, memory: read, digests: digests, errs: errs)
 	end 'scanned' else 'files'
-		fileDigests = project.parseModule(ms, p: view, memory: memory, digests: holdsToPublished(c), errs: errs)
+		project.parseModule(ms, p: view, memory: memory, digests: digests, errs: errs)
 	end 'files'
 	noteEarlySites(work, errs: errs)
 	if keysShown(c) 'keyed'
@@ -905,7 +906,7 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, reader Strin
 	end 'published'
 	if c.cache.enabled() 'digests'
 		work.digests.place = cachePlaceOf(view, dir: view.moduleAt(m).dir, keeping: c.cache.keeping)
-		work.digests.files = sourceReadsOf(ms.source.filePaths, digests: fileDigests)
+		work.digests.files = sourceReadsOf(ms.source.filePaths, digests: ms.parsed.fileDigests)
 	end 'digests'
 	ast.returnHome(work.home, ms: ms)
 	work.home.setParsedFor(c.options.target)
@@ -2206,10 +2207,10 @@ end 'debugStreamNamesOf'
 
 // linkUnits links the modules' units with the ready ones into the executable at the compile's output, with the files its
 // delivery names beside it (ast.Delivery, made here once from the options and the output), sets delivered to that delivery,
-// and gives what the link found of it, with the files to place (backend.LinkFacts, placeLinked); an output the system cannot name
-// is an error of errs. It reads the project whole, which holds the modules' homes. A compile that is done
-// again (doneAgain) links nothing, and only the compile that is not writes the executable, so one that then fails leaves the
-// last one where it was.
+// and gives what the link found of it, with the files to place (backend.LinkFacts, placeLinked); an output the system cannot
+// name, and a source the debug info finds no longer as it was read, are errors of errs. It reads the project whole, which
+// holds the modules' homes. A compile that is done again (doneAgain) links nothing, and only the compile that is not writes
+// the executable, so one that then fails leaves the last one where it was.
 function linkUnits(c Compile, mutates p ast.Project, consumes units backend.UnitList, ready frozen with backend.UnitList, known Known, sets delivered Option with ast.Delivery, mutates errs diag.ErrorList) returns backend.LinkFacts
 	delivered = Option.none
 	if c.goal != Goal.executable then panic("driver: a compile whose goal is {c.goal} links no executable")
@@ -2224,6 +2225,9 @@ function linkUnits(c Compile, mutates p ast.Project, consumes units backend.Unit
 	for refused in facts.refused 'refused'
 		diag.pushUnplacedError(errs, code: diag.errTargetUnsupported, message: refused.clone())
 	end 'refused'
+	for path in facts.changedSources 'changed'
+		project.pushChangedSource(errs, path: path)
+	end 'changed'
 	return facts
 end 'linkUnits'
 

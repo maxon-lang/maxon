@@ -6,10 +6,9 @@
 // compilerStamp is the compiler a sidecar says wrote it.
 let compilerStamp = "maxon"
 
-// sidecarBytes is the sidecar of the executable whose code lines describes.
-function sidecarBytes(p ast.Project, lines CodeLines) returns ByteArray
+// sidecarBytes is the sidecar of the executable whose code lines describes, the files of whose shells shells holds.
+function sidecarBytes(p ast.Project, shells ShellSources, lines CodeLines) returns ByteArray
 	var w = mxdbg.MxdbgWriter.create()
-	let shells = ShellSources.of(p)
 	let places = sourcePlacesOf(p)
 	var firstFile = project.CountList.create(0)
 	for m in 0 upto p.moduleCount() 'modules'
@@ -191,38 +190,46 @@ type SourcePlace
 	end 'inText'
 end 'SourcePlace'
 
-// ShellSources are the line tables of the modules of p that are shells, with their files' names and the digest of their source and
-// none of its text: the runtime whose unit the build cache held (loadedRuntime) or that a runner shares (ast.dropBody). Each is
-// read again from its files, as its parse would join them, which must still be the source its unit was made from.
+// ShellSources are the line tables of the modules of p that are shells, with their files' names and the digests of their
+// source and none of its text: the runtime whose unit the build cache held (loadedRuntime) or that a runner shares
+// (ast.dropBody). Each is read again from its files, as its parse would join them, each of which must still be the file its
+// unit was made from.
 type ShellSources
 	var modules as project.CountList
 	var lines as Array with ast.LineTable
 	var files as Array with ast.FileSpanList
 
-	static function of(p ast.Project) returns ShellSources
-		var shells = ShellSources{modules: project.CountList.create(0), lines: Array.create(0), files: Array.create(0)}
+	static function none() returns ShellSources
+		return ShellSources{modules: project.CountList.create(0), lines: Array.create(0), files: Array.create(0)}
+	end 'none'
+
+	static function of(p ast.Project) returns ShellsRead
+		var shells = ShellSources.none()
+		var changed = ast.StringList.create(0)
 		for m in 0 upto p.moduleCount() 'modules'
-			if isShell(p.moduleAt(m)) then shells.read(p.moduleAt(m), m: m, order: p.sourceOrder)
+			if isShell(p.moduleAt(m)) then shells.read(p.moduleAt(m), m: m, order: p.sourceOrder, changed: changed)
 		end 'modules'
-		return shells
+		if not changed.isEmpty() then return ShellsRead.stale(changed)
+		return ShellsRead.current(shells)
 	end 'of'
 
-	// read adds the lines of the shell module, of index m, read from its files.
-	function read(mutates self, module ast.Module, m Count, order ast.SourceOrder)
-		var walk = project.Walk.new()
+	// read adds the lines of the shell module, of index m, read from its files, or adds to changed the files of it that are
+	// no longer as they were read, and then none of its lines.
+	function read(mutates self, module ast.Module, m Count, order ast.SourceOrder, mutates changed ast.StringList)
+		if module.fileDigests.count() != module.filePaths.count() then panic("backend: module {module.path} holds no digest of each of its files")
+		if not project.sourceDigest(module.path, filePaths: module.filePaths, fileDigests: module.fileDigests).equals(module.sourceDigest) 'apart'
+			panic("backend: the source digest of module {module.path} is not of its files' digests")
+		end 'apart'
 		var read = ast.StringList.create(0)
-		var digests = project.Digests.create(0)
-		for path in module.filePaths 'files'
-			let text = match consumes project.SourceFiles.disk().readText(path, walk: walk) 'file'
-				some(found) gives found
-				none panic("backend: the file {path} of module {module.path}, whose unit the debug info describes, cannot be read")
-			end 'file'
-			digests.push(project.contentDigest(text))
-			read.push(text)
+		for (i, path) in module.filePaths.enumerated() 'files'
+			let digest = try module.fileDigests.get(i as Count) otherwise panic("backend: a file without its digest")
+			match consumes project.readAgain(path, first: project.FirstReading.digest(digest.clone())) 'again'
+				same(text) then read.push(text)
+				changed or
+				gone then changed.push(path.clone())
+			end 'again'
 		end 'files'
-		if not project.sourceDigest(module.path, filePaths: module.filePaths, fileDigests: digests).equals(module.sourceDigest) 'changed'
-			panic("backend: the source of module {module.path} changed after its unit was made, so the debug info cannot place its code")
-		end 'changed'
+		if read.count() != module.filePaths.count() then return
 		var joined = ast.JoinedFiles.of(module.filePaths, texts: read, order: order)
 		modules.push(m)
 		lines.push(ast.LineTable.of(joined.text, files: joined.files))
@@ -244,6 +251,12 @@ type ShellSources
 		return try files.get(slot) otherwise panic("ShellSources.files: an index past the end")
 	end 'filesAt'
 end 'ShellSources'
+
+// ShellsRead are the sources of the shells of a project, read again, or the files of them that are no longer as they were.
+union ShellsRead
+	current(shells ShellSources)
+	stale(paths ast.StringList)
+end 'ShellsRead'
 
 // isShell is whether the module holds no text of a source it was compiled from, whose digest it holds.
 function isShell(module ast.Module) returns bool

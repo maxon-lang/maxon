@@ -53,8 +53,17 @@ end 'linkStamped'
 // compileProgram makes the executable that linkProgram makes of the modules' units, stamped with version and the name of the
 // delivery's executable, with the files beside it that the delivery names: the map of its code's symbols and its debug info
 // (sidecarBytes). It places nothing: it gives what the link found of it, whether it runs the scheduler, and the files to place
-// (place). An executable of tests starts in the __maxon_test_main of its staged tree (driver/testrun.maxon).
+// (place), and none where a source the debug info reads again is not as it was (ShellSources). An executable of tests starts
+// in the __maxon_test_main of its staged tree (driver/testrun.maxon).
 export function compileProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, delivery ast.Delivery, version project.CountList) returns LinkFacts
+	// Read before the link, so that a source changed since it was read leaves nothing linked.
+	var shells = ShellSources.none()
+	if delivery.sidecar.isSome() 'described'
+		match consumes ShellSources.of(p) 'shells'
+			current(found) then shells = found
+			stale(paths) then return LinkFacts.stale(paths)
+		end 'shells'
+	end 'described'
 	var coverage = Option.none as Option with CoverageImage
 	if p.coverage then coverage = Option.some(CoverageImage.of(p, out: delivery.executable))
 	var heapProfile = Option.none as Option with String
@@ -63,7 +72,7 @@ export function compileProgram(mutates p ast.Project, consumes modules UnitList,
 	if linked.refused.count() > 0 then return LinkFacts.refusing(exchange(linked.refused, value: ast.StringList.create(0)), copies: exchange(linked.copies, value: InstanceCopies.make(false)))
 	stampBuildId(linked.image.file)
 	var sidecar = Option.none as Option with ByteArray
-	if delivery.sidecar.isSome() then sidecar = Option.some(sidecarBytes(p, lines: linked.lines))
+	if delivery.sidecar.isSome() then sidecar = Option.some(sidecarBytes(p, shells: shells, lines: linked.lines))
 	var symbolMap = Option.none as Option with ByteArray
 	if delivery.symbolMap.isSome() then symbolMap = Option.some(linked.symbolMap.toByteArray())
 	let contents = deliveredBytesOf(linked.image, delivery: delivery, attachable: options.attachable, sidecar: sidecar, symbolMap: symbolMap)
@@ -104,16 +113,25 @@ export type LinkFacts
 	// refused is what the link found that the runtime of the target cannot give the program (Linked.refused), which the compile
 	// reports as errors: no file is made then.
 	export var refused as ast.StringList
+	// changedSources are the files that the debug info found no longer as they were read (ShellSources), which the compile
+	// reports as errors: no file is made then.
+	export var changedSources as ast.StringList
 
 	export static function make(consumes buildId ByteArray, codeBytes Count, scheduled bool, startsHostProcess bool, consumes copies InstanceCopies, consumes pending Option with PendingDelivery) returns LinkFacts
-		return LinkFacts{buildId: buildId, codeBytes: codeBytes, scheduled: scheduled, startsHostProcess: startsHostProcess, copies: copies, pending: pending, refused: ast.StringList.create(0)}
+		return LinkFacts{buildId: buildId, codeBytes: codeBytes, scheduled: scheduled, startsHostProcess: startsHostProcess, copies: copies, pending: pending, refused: ast.StringList.create(0), changedSources: ast.StringList.create(0)}
 	end 'make'
 
 	export static function none() returns LinkFacts
-		return LinkFacts{buildId: ByteArray.create(0), codeBytes: 0, scheduled: false, startsHostProcess: false, copies: InstanceCopies.make(false), pending: Option.none, refused: ast.StringList.create(0)}
+		return LinkFacts{buildId: ByteArray.create(0), codeBytes: 0, scheduled: false, startsHostProcess: false, copies: InstanceCopies.make(false), pending: Option.none, refused: ast.StringList.create(0), changedSources: ast.StringList.create(0)}
 	end 'none'
 
 	export static function refusing(consumes refused ast.StringList, consumes copies InstanceCopies) returns LinkFacts
-		return LinkFacts{buildId: ByteArray.create(0), codeBytes: 0, scheduled: false, startsHostProcess: false, copies: copies, pending: Option.none, refused: refused}
+		return LinkFacts{buildId: ByteArray.create(0), codeBytes: 0, scheduled: false, startsHostProcess: false, copies: copies, pending: Option.none, refused: refused, changedSources: ast.StringList.create(0)}
 	end 'refusing'
+
+	static function stale(consumes paths ast.StringList) returns LinkFacts
+		var facts = LinkFacts.none()
+		facts.changedSources = paths
+		return facts
+	end 'stale'
 end 'LinkFacts'

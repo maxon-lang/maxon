@@ -689,6 +689,8 @@ function isSameTarget(target MadeFor, other MadeFor) returns bool
 	end 'target'
 end 'isSameTarget'
 
+export typealias Digests = Array with table.Digest
+
 // Module is a module of the project: where it is and the modules under it, and the products of its parse (its files,
 // declarations, their names and the typealiases and static lets its types nest) and of its resolve or its bodies (its tree), frozen when the
 // stage that made them ended, so that a task that waited on the stage shares them.
@@ -698,8 +700,12 @@ export type Module
 	export var dir as String
 	export var tier as ModuleTier
 	// sourceDigest is the digest of the module's source (project.sourceDigest), which its parse made when the compile used the
-	// build cache, and none otherwise. A project that dropped the module's body (dropBody) still holds it.
+	// build cache or the module is the runtime's, and none otherwise. A project that dropped the module's body (dropBody)
+	// still holds it.
 	export var sourceDigest as table.Digest
+	// fileDigests are the digests of the files of filePaths, in order, which sourceDigest is made of: what each file is held
+	// to where it is read again (project.readAgain).
+	export var fileDigests as frozen with Digests
 	// lostNames is whether a syntax error left names that the module declares unread (ParsedModule.lostNames).
 	export var lostNames as bool
 	// targetReads are what the module's stages read whose answer another target may give otherwise (TargetRead), which the
@@ -747,7 +753,7 @@ export type Module
 	export var surface as frozen with Surface
 
 	export static function new(id diag.ModuleID, consumes path String, consumes files FileSpanList) returns Module
-		return Module{id: id, path: path, dir: "", tier: ModuleTier.new(), sourceDigest: table.Digest.none(), lostNames: false, targetReads: TargetReads.none(), testsMet: TestsMet.nothing, placesNamed: PlacesNamed.none(), declaredReads: TargetReads.none(), parsedFor: MadeFor.none, madeFor: MadeFor.none, namedFor: freeze(VersionList.create(0)), filePaths: StringList.create(0), childNames: StringList.create(0), childIDs: Array.create(0), leaves: LibraryLeaves.new(), files: freeze(files), tree: freeze(Tree.new(id, text: "", lineTable: LineTable.empty())), decls: freeze(DeclList.create(0)), names: freeze(DeclIndex.new()), nestedAliases: freeze(NestedMemberList.create(0)), nestedStatics: freeze(NestedMemberList.create(0)), fileScopeMembers: freeze(DeclIndex.new()), tables: ModuleTables.new(), points: freeze(PointTable.empty()), anchors: freeze(AnchorTable.empty()), surface: freeze(Surface.whole())}
+		return Module{id: id, path: path, dir: "", tier: ModuleTier.new(), sourceDigest: table.Digest.none(), fileDigests: freeze(Digests.create(0)), lostNames: false, targetReads: TargetReads.none(), testsMet: TestsMet.nothing, placesNamed: PlacesNamed.none(), declaredReads: TargetReads.none(), parsedFor: MadeFor.none, madeFor: MadeFor.none, namedFor: freeze(VersionList.create(0)), filePaths: StringList.create(0), childNames: StringList.create(0), childIDs: Array.create(0), leaves: LibraryLeaves.new(), files: freeze(files), tree: freeze(Tree.new(id, text: "", lineTable: LineTable.empty())), decls: freeze(DeclList.create(0)), names: freeze(DeclIndex.new()), nestedAliases: freeze(NestedMemberList.create(0)), nestedStatics: freeze(NestedMemberList.create(0)), fileScopeMembers: freeze(DeclIndex.new()), tables: ModuleTables.new(), points: freeze(PointTable.empty()), anchors: freeze(AnchorTable.empty()), surface: freeze(Surface.whole())}
 	end 'new'
 
 	// readsOfTarget is what the module's stages read whose answer another target gives otherwise: its stages' targetReads, and
@@ -787,7 +793,7 @@ export type Module
 	// viewOf is the module as a task sees it that waited on the stages that made tree and, where parsed, on its parse: where it
 	// is, and those products, shared, with tables, a view of its tables.
 	export function viewOf(consumes viewTree frozen with Tree, parsed bool, consumes viewTables ModuleTables) returns Module
-		var view = Module{id: id, path: path.clone(), targetReads: targetReads.clone(), testsMet: testsMet, placesNamed: placesNamed.clone(), declaredReads: declaredReads.clone(), parsedFor: parsedFor.clone(), madeFor: madeFor.clone(), namedFor: share(namedFor), dir: dir.clone(), tier: tier.clone(), sourceDigest: sourceDigest.clone(), lostNames: lostNames, filePaths: filePaths.clone(), childNames: childNames.clone(), childIDs: childIDs.clone(), leaves: leaves.clone(), files: share(files), tree: viewTree, decls: share(decls), names: share(names), nestedAliases: share(nestedAliases), nestedStatics: share(nestedStatics), fileScopeMembers: share(fileScopeMembers), tables: viewTables, points: share(points), anchors: share(anchors), surface: share(surface)}
+		var view = Module{id: id, path: path.clone(), targetReads: targetReads.clone(), testsMet: testsMet, placesNamed: placesNamed.clone(), declaredReads: declaredReads.clone(), parsedFor: parsedFor.clone(), madeFor: madeFor.clone(), namedFor: share(namedFor), dir: dir.clone(), tier: tier.clone(), sourceDigest: sourceDigest.clone(), fileDigests: share(fileDigests), lostNames: lostNames, filePaths: filePaths.clone(), childNames: childNames.clone(), childIDs: childIDs.clone(), leaves: leaves.clone(), files: share(files), tree: viewTree, decls: share(decls), names: share(names), nestedAliases: share(nestedAliases), nestedStatics: share(nestedStatics), fileScopeMembers: share(fileScopeMembers), tables: viewTables, points: share(points), anchors: share(anchors), surface: share(surface)}
 		if not parsed 'unparsed'
 			view.files = freeze(FileSpanList.create(0))
 			view.decls = freeze(DeclList.create(0))
@@ -811,6 +817,7 @@ export type Module
 		fileScopeMembers = freeze(exchange(made.fileScopeMembers, value: DeclIndex.new()))
 		if tier.isCounted() then points = freeze(mintPoints(tree, decls: decls))
 		sourceDigest = made.sourceDigest.clone()
+		fileDigests = freeze(exchange(made.fileDigests, value: Digests.create(0)))
 		lostNames = made.lostNames
 		anchors = freeze(exchange(made.anchors, value: AnchorTable.empty()))
 	end 'takeParsed'
@@ -868,6 +875,8 @@ export type ParsedModule
 	export var fileScopeMembers as DeclIndex
 	// sourceDigest is the digest of the module's source (project.sourceDigest) when the parse was asked for it, and none otherwise.
 	export var sourceDigest as table.Digest
+	// fileDigests are the digests of the files sourceDigest is made of, and none where it is.
+	export var fileDigests as Digests
 	// leftOut is the text of the module that the build compiles none of, in the order of the text: its directives and the branches
 	// the build leaves out, which its surface is made without (SurfaceDraft).
 	export var leftOut as Extents
@@ -878,7 +887,7 @@ export type ParsedModule
 	export var anchors as AnchorTable
 
 	export static function new(id diag.ModuleID, consumes files FileSpanList) returns ParsedModule
-		return ParsedModule{files: files, tree: Tree.new(id, text: "", lineTable: LineTable.empty()), decls: DeclList.create(0), names: DeclIndex.new(), nestedAliases: NestedMemberList.create(0), nestedStatics: NestedMemberList.create(0), fileScopeMembers: DeclIndex.new(), sourceDigest: table.Digest.none(), leftOut: Extents.create(0), lostNames: false, anchors: AnchorTable.empty()}
+		return ParsedModule{files: files, tree: Tree.new(id, text: "", lineTable: LineTable.empty()), decls: DeclList.create(0), names: DeclIndex.new(), nestedAliases: NestedMemberList.create(0), nestedStatics: NestedMemberList.create(0), fileScopeMembers: DeclIndex.new(), sourceDigest: table.Digest.none(), fileDigests: Digests.create(0), leftOut: Extents.create(0), lostNames: false, anchors: AnchorTable.empty()}
 	end 'new'
 
 	export function appendRawDecl(mutates self, consumes d Decl)
