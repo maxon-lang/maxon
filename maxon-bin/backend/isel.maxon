@@ -279,6 +279,8 @@ export type Selector
 	// carryChained is whether the instruction being selected, a sum or a difference, takes for its carry or borrow in the
 	// one out of the pair right before it: with only what a pairing passes over between (passedOver), which leaves the
 	// carry alone, the instruction before it defines that word and pairs with the one before that, so the flags still hold it.
+	// The two pairs both add or both subtract: arm64's flag after a subtract is set where no borrow was, so there the flag an
+	// add left is no borrow in, and the one a subtract left no carry in.
 	function carryChained(mutates self, f ir.IrFunction) returns bool
 		let out = self.beforePassed(f, at: irAt)
 		if out == noInstrBefore then return false
@@ -286,7 +288,9 @@ export type Selector
 		let d = try defs.get(ir.regIndex(carryIn)) otherwise panic("defs: index out of range")
 		if d == noDefAt or (d as Count) != out then return false
 		let word = self.beforePassed(f, at: out)
-		return word != noInstrBefore and f.instrAt(word).op == ir.Opcode.opCarry and pairs.partnerOf(f, defs: defs, b: irBlock, at: word).holds(out)
+		if word == noInstrBefore or f.instrAt(word).op != ir.Opcode.opCarry then return false
+		if carryAdds(ir.carryOp(f.instrAt(word))) != carryAdds(ir.carryOp(f.instrAt(irAt))) then return false
+		return pairs.partnerOf(f, defs: defs, b: irBlock, at: word).holds(out)
 	end 'carryChained'
 
 	// beforePassed is the instruction of the block being selected before at with only what a pairing passes over between

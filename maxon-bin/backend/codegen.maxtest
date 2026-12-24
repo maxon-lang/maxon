@@ -1649,3 +1649,43 @@ function testTarget(p ast.Project) returns ast.Target
 	var unrecorded = ast.TargetReads.none()
 	return p.targetReadBy(unrecorded).clone()
 end 'testTarget'
+
+// carryChain takes the carry or the borrow out of the pair that first and out make of two words into next, of the same
+// words, which stands right after it.
+function carryChain(decl ast.FuncID, first ir.CarryOp, out ir.CarryOp, next ir.CarryOp) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "chain", paramCount: 2)
+	let x = loadedParam(b, param: 0)
+	let y = loadedParam(b, param: 1)
+	let zero = b.constant(0)
+	let word = carryOf(b, op: first, left: x, right: y, carry: zero)
+	let carried = carryOf(b, op: out, left: x, right: y, carry: zero)
+	let taken = carryOf(b, op: next, left: x, right: y, carry: carried)
+	let total = b.add(word, right: taken)
+	b.finish(ir.newRet(total))
+	return b.f
+end 'carryChain'
+
+// arm64ComparesInChain is how many compares with a constant the arm64 code of a carryChain holds: none where next takes its
+// carry or borrow in from the flag that the pair left.
+function arm64ComparesInChain(first ir.CarryOp, out ir.CarryOp, next ir.CarryOp) returns Count
+	var p = ir.irProject(target: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux))
+	let chain = addFunction(p, name: "chain", errTy: ast.noType)
+	let code = unitOf(p, f: carryChain(chain, first: first, out: out, next: next)).asm.code.clone()
+	return arm64InstructionsOf(code, mask: arm64CompareConstantMask, bits: arm64CompareConstant)
+end 'arm64ComparesInChain'
+
+// arm64's cmp of a register with a constant is the subs into the zero register, which these bits name.
+let arm64CompareConstantMask = 0xFF80001F as Count
+
+let arm64CompareConstant = 0xF100001F as Count
+
+// arm64's flag after a subtract is set where no borrow was, the opposite of the flag of an add after a carry, so a chain
+// that turns from one to the other puts the word of the carry or the borrow in the flag again.
+test 'arm64 takes a carry or a borrow from the flag only in a chain of one direction'
+	let sums = arm64ComparesInChain(ir.CarryOp.carrySum, out: ir.CarryOp.carryCarryOut, next: ir.CarryOp.carrySum)
+	let differences = arm64ComparesInChain(ir.CarryOp.carryDifference, out: ir.CarryOp.carryBorrowOut, next: ir.CarryOp.carryDifference)
+	if sums != 0 or differences != 0 then panic("a chain of one direction compares: {sums} times in sums, {differences} in differences")
+	let borrowsCarry = arm64ComparesInChain(ir.CarryOp.carrySum, out: ir.CarryOp.carryCarryOut, next: ir.CarryOp.carryDifference)
+	let carriesBorrow = arm64ComparesInChain(ir.CarryOp.carryDifference, out: ir.CarryOp.carryBorrowOut, next: ir.CarryOp.carrySum)
+	if borrowsCarry == 0 or carriesBorrow == 0 then panic("a chain that turns takes the flag: {borrowsCarry} compares where a carry is a borrow in, {carriesBorrow} where a borrow is a carry in")
+end 'arm64 takes a carry or a borrow from the flag only in a chain of one direction'

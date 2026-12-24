@@ -1,8 +1,8 @@
 // The WebAssembly emitter: a module's functions, from their IR, into a unit whose code is complete wasm function bodies. It is a
 // sibling of instruction selection and not a pass of it: a wasm function has as many locals as it wants, so each register of the
-// IR is a local (a String's two words, two), nothing is allocated or spilled, and the machine IR is never made. It reads the same
-// facts the machine model reads of each operation (model/machine.maxon) and the same descriptions of the calls that
-// instruction selection makes (lowered.maxon), so the meaning of an operation is stated once.
+// IR is a local for each word of its value (wasmKindWords), nothing is allocated or spilled, and the machine IR is never made.
+// It reads the same facts the machine model reads of each operation (model/machine.maxon) and the same descriptions of the calls
+// that instruction selection makes (lowered.maxon), so the meaning of an operation is stated once.
 //
 // Every word is an i64 and a float is its bits, so a function's type is how many words it takes and whether it throws
 // (WasmSignature). A function gives two words, the third being the error of one that throws, so that every call says its callee's
@@ -81,6 +81,8 @@ type WasmFn
 	var pcLocal as Count
 	var fpLocal as Count
 	var frameBytes as Count
+	// slotBytes is how much of the frame each slot takes.
+	var slotBytes as Count
 	var boxesAt as Count
 	var tempA as Count
 	var tempB as Count
@@ -90,7 +92,7 @@ type WasmFn
 	var block as Count
 
 	static function make(throwing bool) returns WasmFn
-		return WasmFn{body: WasmBody.make(), symbolRefs: SymbolFixupList.create(0), dataRefs: DataFixupList.create(0), indirects: WasmIndirectList.create(0), localTypes: WasmTypeList.create(0), paramWords: 0, throwing: throwing, regLocal: WasmCounts.create(0), paramAt: WasmCounts.create(0), pcLocal: 0, fpLocal: 0, frameBytes: 0, boxesAt: 0, tempA: 0, tempB: 0, tempC: 0, tempFloat: 0, blockCount: 1, block: 0}
+		return WasmFn{body: WasmBody.make(), symbolRefs: SymbolFixupList.create(0), dataRefs: DataFixupList.create(0), indirects: WasmIndirectList.create(0), localTypes: WasmTypeList.create(0), paramWords: 0, throwing: throwing, regLocal: WasmCounts.create(0), paramAt: WasmCounts.create(0), pcLocal: 0, fpLocal: 0, frameBytes: 0, slotBytes: 0, boxesAt: 0, tempA: 0, tempB: 0, tempC: 0, tempFloat: 0, blockCount: 1, block: 0}
 	end 'make'
 
 	// newLocal is a new local of a type, past those it has.
@@ -131,7 +133,7 @@ type WasmFn
 		self.set(r)
 	end 'setOrDrop'
 
-	// getWordOf and setWordOf push and pop word w of a register, a String's first or second.
+	// getWordOf and setWordOf push and pop word w of a register's value, the first of which is word 0.
 	function getWordOf(mutates self, r ir.Reg, word Count)
 		self.body.localGet(target.sum(self.localOf(r), b: word))
 	end 'getWordOf'
@@ -228,8 +230,8 @@ type WasmFn
 	end 'frameAddress'
 end 'WasmFn'
 
-// kindWords is how many words a value of a kind takes in memory and in locals: a vector is its words, which the few vector
-// operations of wasm_ops.maxon act on one by one.
+// kindWords is how many words a value of a kind takes in memory, in locals and on the stack: a vector is its words, which the few
+// vector operations of wasm_ops.maxon act on one by one. Whatever moves a value takes this many.
 function wasmKindWords(k ir.IrKind) returns Count
 	return match k 'k'
 		kindScalar or
@@ -240,6 +242,17 @@ function wasmKindWords(k ir.IrKind) returns Count
 		kindVector256 gives 4
 	end 'k'
 end 'wasmKindWords'
+
+// wasmValueResultWords is how many words every function gives for its value, before the error of one that throws.
+let wasmValueResultWords = 2 as Count
+
+// wasmResultKindWords is how many words the value of r takes of a function's results, which no wider value is among: a function
+// that gives a vector is copied into each of its calls.
+function wasmResultKindWords(f ir.IrFunction, r ir.Reg) returns Count
+	let words = wasmKindWords(f.kindAt(r))
+	if words > wasmValueResultWords then panic("backend: a function gives no value of {words} words")
+	return words
+end 'wasmResultKindWords'
 
 // wasmRawAccess is the load of a width, which zero-extends, and the store of it, which writes the low bytes.
 function wasmLoadOf(width ir.RawWidth) returns WasmMemOp
@@ -269,8 +282,15 @@ function wasmStoreOfBytes(bytes Count) returns WasmMemOp
 	panic("backend: a word of {bytes} bytes")
 end 'wasmStoreOfBytes'
 
-// wasmSlotBytes is how much of a frame a slot takes: the two words of a String, the most a value takes.
-let wasmSlotBytes = 16 as Count
+// wasmSlotBytesOf is how much of f's frame each of its slots takes: the most words that a value of one of them takes, and the two
+// of a String at least, which a drop of a slot by its type takes whatever the slot's kind is.
+function wasmSlotBytesOf(f ir.IrFunction) returns Count
+	var words = wasmKindWords(ir.IrKind.kindString)
+	for i in 0 upto f.slots.count() 'slots'
+		words = maxOf(words, b: wasmKindWords(f.slots.get(i)))
+	end 'slots'
+	return try words * wordBytes otherwise panic("backend: a slot past memory")
+end 'wasmSlotBytesOf'
 
 // WasmModule is what the functions of a module share while they are written: the tables of interface values and the constants the
 // unit defines already, and the tables that the function written last names and that are written after it.
@@ -337,16 +357,14 @@ function wasmPrologue(mutates e WasmFn)
 	e.body.memoryFill()
 end 'wasmPrologue'
 
-// wasmRet returns the value, a String's two words, and 0 for the error of a function that throws.
+// wasmRet returns the words of the value, zeros for the result words past them, and 0 for the error of a function that throws.
 function wasmRet(mutates e WasmFn, f ir.IrFunction, t ir.Term)
 	let value = ir.retValue(t)
 	wasmEpilogue(e)
-	e.get(value)
-	if f.kindAt(value) == ir.IrKind.kindString 'string'
-		e.getSecond(value)
-	end 'string' else 'word'
+	wasmPushValue(e, f: f, r: value)
+	for _ in wasmResultKindWords(f, r: value) upto wasmValueResultWords 'rest'
 		e.word(0)
-	end 'word'
+	end 'rest'
 	if e.throwing then e.word(0)
 	e.body.returnOp()
 end 'wasmRet'
@@ -407,7 +425,7 @@ function wasmFunction(mutates u CodeUnit, mutates m WasmModule, p ast.Project, m
 	var word = 0 as Count
 	for k in 0 upto f.paramCount 'params'
 		e.paramAt.push(word)
-		word = target.sum(word, b: 2 if table.hasArg(f.stringParams, place: k, wide: f.wideArgs) else 1)
+		word = target.sum(word, b: wasmKindWords(ir.IrKind.kindString if table.hasArg(f.stringParams, place: k, wide: f.wideArgs) else ir.IrKind.kindScalar))
 	end 'params'
 	e.paramWords = word
 	for r in 0 upto f.regs.count() 'registers'
@@ -427,7 +445,8 @@ function wasmFunction(mutates u CodeUnit, mutates m WasmModule, p ast.Project, m
 	e.tempB = tempB
 	e.tempC = tempC
 	e.tempFloat = tempFloat
-	e.boxesAt = try f.slots.count() * wasmSlotBytes otherwise panic("backend: a frame past memory")
+	e.slotBytes = wasmSlotBytesOf(f)
+	e.boxesAt = try f.slots.count() * e.slotBytes otherwise panic("backend: a frame past memory")
 	e.frameBytes = try e.boxesAt + f.frameBoxes * ifaceBoxBytes otherwise panic("backend: a frame past memory")
 	if e.frameBytes > 0 'framed'
 		let fp = e.newLocal(WasmValType.i32)

@@ -37,16 +37,12 @@ end 'wasmBlockIndex'
 function wasmMoves(mutates e WasmFn, f ir.IrFunction, block ir.BlockID, start Count, count Count)
 	if count != f.blockAt(wasmBlockIndex(block)).paramCount then panic("backend: an edge passes {count} arguments to b{block}, which has {f.blockAt(wasmBlockIndex(block)).paramCount} parameters")
 	for i in 0 upto count 'arguments'
-		let r = f.argAt(target.sum(start, b: i))
-		e.get(r)
-		if f.kindAt(r) == ir.IrKind.kindString then e.getSecond(r)
+		wasmPushValue(e, f: f, r: f.argAt(target.sum(start, b: i)))
 	end 'arguments'
 	var i = count
 	while i > 0 'parameters'
 		i = i - 1
-		let r = f.blockParam(wasmBlockIndex(block), i: i)
-		if f.kindAt(r) == ir.IrKind.kindString then e.setSecond(r)
-		e.set(r)
+		wasmPopValue(e, f: f, r: f.blockParam(wasmBlockIndex(block), i: i))
 	end 'parameters'
 end 'wasmMoves'
 
@@ -56,11 +52,20 @@ function wasmEdge(mutates e WasmFn, f ir.IrFunction, block ir.BlockID, start Cou
 	wasmJump(e, block: block, extra: extra)
 end 'wasmEdge'
 
-// wasmPushValue pushes the words of a register: a String's two.
+// wasmPushValue pushes the words of a register, its first word deepest, and wasmPopValue pops them into one.
 function wasmPushValue(mutates e WasmFn, f ir.IrFunction, r ir.Reg)
-	e.get(r)
-	if f.kindAt(r) == ir.IrKind.kindString then e.getSecond(r)
+	for word in 0 upto wasmKindWords(f.kindAt(r)) 'words'
+		e.getWordOf(r, word: word)
+	end 'words'
 end 'wasmPushValue'
+
+function wasmPopValue(mutates e WasmFn, f ir.IrFunction, r ir.Reg)
+	var word = wasmKindWords(f.kindAt(r))
+	while word > 0 'words'
+		word = word - 1
+		e.setWordOf(r, word: word)
+	end 'words'
+end 'wasmPopValue'
 
 // wasmPushArgs pushes the words of the registers of the pool, count of them from start, and gives how many words that is.
 function wasmPushArgs(mutates e WasmFn, f ir.IrFunction, start Count, count Count, from Count) returns Count
@@ -68,7 +73,7 @@ function wasmPushArgs(mutates e WasmFn, f ir.IrFunction, start Count, count Coun
 	for i in from upto count 'arguments'
 		let r = f.argAt(target.sum(start, b: i))
 		wasmPushValue(e, f: f, r: r)
-		words = target.sum(words, b: 2 if f.kindAt(r) == ir.IrKind.kindString else 1)
+		words = target.sum(words, b: wasmKindWords(f.kindAt(r)))
 	end 'arguments'
 	return words
 end 'wasmPushArgs'
@@ -82,16 +87,20 @@ function wasmPadWords(mutates e WasmFn, pushed Count)
 	end 'pad'
 end 'wasmPadWords'
 
-// wasmTakeResults takes what a call gave, two words and the error of one that throws, off the stack: into dst, a String's
-// second word too, and into the error register err. A result nothing keeps is dropped.
+// wasmTakeResults takes what a call gave, its result words and the error of one that throws, off the stack: the words of the
+// value into dst, and the error into the register err. A word nothing keeps is dropped.
 function wasmTakeResults(mutates e WasmFn, f ir.IrFunction, dst ir.Reg, throwing bool, err ir.Reg)
 	if throwing then e.setOrDrop(err)
-	if dst != ir.noReg and f.kindAt(dst) == ir.IrKind.kindString 'string'
-		e.setSecond(dst)
-	end 'string' else 'word'
-		e.body.drop()
-	end 'word'
-	e.setOrDrop(dst)
+	let kept = 0 as Count if dst == ir.noReg else wasmResultKindWords(f, r: dst)
+	var word = wasmValueResultWords
+	while word > 0 'results'
+		word = word - 1
+		if word < kept 'kept'
+			e.setWordOf(dst, word: word)
+		end 'kept' else 'dropped'
+			e.body.drop()
+		end 'dropped'
+	end 'results'
 end 'wasmTakeResults'
 
 // wasmTakeWord takes the word of a call's two results into dst and drops the other.
@@ -204,7 +213,7 @@ function wasmStoreValue(mutates e WasmFn, f ir.IrFunction, src ir.Reg, address C
 	wasmValueWords(e, f: f, reg: src, address: address, disp: disp, stores: true)
 end 'wasmStoreValue'
 
-// wasmZeroValue empties the place of a value of a register at the address in a local: the word, and a String's second.
+// wasmZeroValue empties the place of a value of a kind at the address in a local, each of its words.
 function wasmZeroValue(mutates e WasmFn, f ir.IrFunction, kind ir.IrKind, address Count)
 	for w in 0 upto wasmKindWords(kind) 'words'
 		let at = e.pushAddressOf(address, disp: wasmWordDisp(0, word: w))
@@ -215,7 +224,7 @@ end 'wasmZeroValue'
 
 // wasmAddressOfSlot puts the address of a slot of the frame in the local.
 function wasmAddressOfSlot(mutates e WasmFn, slot Count, into Count)
-	e.frameAddress(try slot * wasmSlotBytes otherwise panic("backend: a slot past memory"))
+	e.frameAddress(try slot * e.slotBytes otherwise panic("backend: a slot past memory"))
 	e.body.localSet(into)
 end 'wasmAddressOfSlot'
 
@@ -645,11 +654,11 @@ end 'wasmAddressTemp'
 function wasmConst(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	e.word(x.imm as FullRangeInt)
 	e.set(x.dst)
-	if f.kindAt(x.dst) == ir.IrKind.kindString 'string'
-		if ir.constValue(x) != 0 then panic("backend: a String register given the constant {ir.constValue(x)}")
+	for word in 1 upto wasmKindWords(f.kindAt(x.dst)) 'rest'
+		if ir.constValue(x) != 0 then panic("backend: a {f.kindAt(x.dst).name} register given the constant {ir.constValue(x)}")
 		e.word(0)
-		e.setSecond(x.dst)
-	end 'string'
+		e.setWordOf(x.dst, word: word)
+	end 'rest'
 end 'wasmConst'
 
 function wasmStr(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.Instr)
@@ -688,19 +697,16 @@ end 'wasmMoveAt'
 
 function wasmTakeAt(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	wasmPushValue(e, f: f, r: ir.takeAtSrc(x))
-	if f.kindAt(x.dst) == ir.IrKind.kindString then e.setSecond(x.dst)
-	e.set(x.dst)
+	wasmPopValue(e, f: f, r: x.dst)
 end 'wasmTakeAt'
 
 // wasmLoadParam copies the words of a parameter, which are the function's own locals, into the register.
 function wasmLoadParam(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	let first = try e.paramAt.get(ir.loadParamParam(x)) otherwise panic("backend: a parameter the function does not have")
-	e.body.localGet(first)
-	e.set(x.dst)
-	if f.kindAt(x.dst) == ir.IrKind.kindString 'string'
-		e.body.localGet(target.sum(first, b: 1))
-		e.setSecond(x.dst)
-	end 'string'
+	for word in 0 upto wasmKindWords(f.kindAt(x.dst)) 'words'
+		e.body.localGet(target.sum(first, b: word))
+		e.setWordOf(x.dst, word: word)
+	end 'words'
 end 'wasmLoadParam'
 
 function wasmLoadField(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
@@ -1015,17 +1021,25 @@ function wasmCarry(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	e.set(x.dst)
 end 'wasmCarry'
 
+// wasmCarryIn pushes the carry or the borrow that the word of cin is, 1 where it is not 0 (ir.evalCarry).
+function wasmCarryIn(mutates e WasmFn, cin ir.Reg)
+	e.get(cin)
+	e.word(0)
+	e.body.i64Ne()
+	e.body.i64ExtendI32U()
+end 'wasmCarryIn'
+
 function wasmCarrySum(mutates e WasmFn, l ir.Reg, r ir.Reg, cin ir.Reg, adds bool)
 	e.get(l)
 	e.get(r)
 	if adds 'adds'
 		e.body.i64Add()
-		e.get(cin)
+		wasmCarryIn(e, cin: cin)
 		e.body.i64Add()
 		return
 	end 'adds'
 	e.body.i64Sub()
-	e.get(cin)
+	wasmCarryIn(e, cin: cin)
 	e.body.i64Sub()
 end 'wasmCarrySum'
 
@@ -1037,7 +1051,7 @@ function wasmCarryOut(mutates e WasmFn, l ir.Reg, r ir.Reg, cin ir.Reg)
 	e.get(l)
 	e.body.i64LtU()
 	e.body.localGet(e.tempA)
-	e.get(cin)
+	wasmCarryIn(e, cin: cin)
 	e.body.i64Add()
 	e.body.localGet(e.tempA)
 	e.body.i64LtU()
@@ -1052,7 +1066,7 @@ function wasmBorrowOut(mutates e WasmFn, l ir.Reg, r ir.Reg, cin ir.Reg)
 	e.get(l)
 	e.get(r)
 	e.body.i64Sub()
-	e.get(cin)
+	wasmCarryIn(e, cin: cin)
 	e.body.i64LtU()
 	e.body.i32Or()
 	e.body.i64ExtendI32U()
@@ -1180,19 +1194,17 @@ function isWideVector(f ir.IrFunction, r ir.Reg) returns bool
 	return f.kindAt(r) == ir.IrKind.kindVector256
 end 'isWideVector'
 
-// The vectors a WebAssembly program has are the two words of a 128-bit one, in two locals, and only the operations the runtime
-// reaches on every machine are written: the zero, the words, the loads and stores, the exclusive or, and, or and the sums of
-// lanes, and the comparison of bytes and the mask of it, which the search of bytes reads. The others (the shuffles, the shifts,
-// the cipher steps, and every operation on a 256-bit vector) have no form (wasmNoForm).
+// A vector of a WebAssembly program is a local for each of its words, and only the operations the runtime reaches on every
+// machine are written: the zero, the words, the loads and stores, the exclusive or, and, or and the sums of lanes, and the
+// comparison of bytes and the mask of it, which the search of bytes reads. The others (the shuffles, the shifts, the cipher
+// steps, and every operation on a 256-bit vector) have no form (wasmNoForm).
 function wasmVecLoad(mutates e WasmFn, p ast.Project, f ir.IrFunction, x ir.Instr)
 	if isWideVector(f, r: x.dst) 'wide'
 		wasmNoForm(e, p: p, x: x)
 		return
 	end 'wide'
-	e.loadFrom(ir.vecLoadAddr(x), disp: 0, access: WasmMemOp.i64Load)
-	e.loadFrom(ir.vecLoadAddr(x), disp: 8, access: WasmMemOp.i64Load)
-	e.setSecond(x.dst)
-	e.set(x.dst)
+	wasmAddressTemp(e, base: ir.vecLoadAddr(x))
+	wasmLoadValue(e, f: f, dst: x.dst, address: e.tempC, disp: 0)
 end 'wasmVecLoad'
 
 function wasmVecStore(mutates e WasmFn, p ast.Project, f ir.IrFunction, x ir.Instr)
@@ -1200,19 +1212,15 @@ function wasmVecStore(mutates e WasmFn, p ast.Project, f ir.IrFunction, x ir.Ins
 		wasmNoForm(e, p: p, x: x)
 		return
 	end 'wide'
-	let low = e.pushAddress(ir.vecStoreAddr(x), disp: 0)
-	e.get(ir.vecStoreSrc(x))
-	e.body.memory(WasmMemOp.i64Store, offset: low)
-	let high = e.pushAddress(ir.vecStoreAddr(x), disp: 8)
-	e.getSecond(ir.vecStoreSrc(x))
-	e.body.memory(WasmMemOp.i64Store, offset: high)
+	wasmAddressTemp(e, base: ir.vecStoreAddr(x))
+	wasmStoreValue(e, f: f, src: ir.vecStoreSrc(x), address: e.tempC, disp: 0)
 end 'wasmVecStore'
 
-function wasmVecZero(mutates e WasmFn, x ir.Instr)
-	e.word(0)
-	e.set(x.dst)
-	e.word(0)
-	e.setSecond(x.dst)
+function wasmVecZero(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
+	for word in 0 upto wasmKindWords(f.kindAt(x.dst)) 'words'
+		e.word(0)
+		e.setWordOf(x.dst, word: word)
+	end 'words'
 end 'wasmVecZero'
 
 function wasmVecFromWords(mutates e WasmFn, x ir.Instr)
@@ -1230,18 +1238,9 @@ function wasmVecConst(mutates e WasmFn, x ir.Instr)
 end 'wasmVecConst'
 
 function wasmVecWord(mutates e WasmFn, x ir.Instr)
-	wasmVecLane(e, r: ir.vecWordSrc(x), high: ir.vecWordLane(x) == 1)
+	e.getWordOf(ir.vecWordSrc(x), word: ir.vecWordLane(x))
 	e.set(x.dst)
 end 'wasmVecWord'
-
-// wasmVecLane pushes a word of a vector, the low one or the high one.
-function wasmVecLane(mutates e WasmFn, r ir.Reg, high bool)
-	if high 'high'
-		e.getSecond(r)
-		return
-	end 'high'
-	e.get(r)
-end 'wasmVecLane'
 
 // wasmByteMask pushes the bits of a mask repeated in each byte.
 function wasmByteMask(mutates e WasmFn, byte Count)
@@ -1289,7 +1288,7 @@ function wasmAddLanes32(mutates e WasmFn)
 	e.body.i64Xor()
 end 'wasmAddLanes32'
 
-// wasmVecBinWord is the operation on the two words of a lane that are on the stack.
+// wasmVecBinWord is the operation on the two words that are on the stack, one of each vector.
 function wasmVecBinWord(mutates e WasmFn, op ir.VecBinOp)
 	match op 'op'
 		vecXor then e.body.i64Xor()
@@ -1313,13 +1312,12 @@ function wasmVecBin(mutates e WasmFn, p ast.Project, f ir.IrFunction, x ir.Instr
 		wasmNoForm(e, p: p, x: x)
 		return
 	end 'noForm'
-	for lane in 0 upto 2 'lanes'
-		wasmVecLane(e, r: ir.vecBinLeft(x), high: lane == 1)
-		wasmVecLane(e, r: ir.vecBinRight(x), high: lane == 1)
+	for word in 0 upto wasmKindWords(f.kindAt(x.dst)) 'words'
+		e.getWordOf(ir.vecBinLeft(x), word: word)
+		e.getWordOf(ir.vecBinRight(x), word: word)
 		wasmVecBinWord(e, op: op)
-	end 'lanes'
-	e.setSecond(x.dst)
-	e.set(x.dst)
+	end 'words'
+	wasmPopValue(e, f: f, r: x.dst)
 end 'wasmVecBin'
 
 // wasmMatchBits gives the eight bits of the bytes of the word of the stack, which are 0 or 255, one to a byte, the lowest byte at
@@ -1338,13 +1336,17 @@ function wasmVecMatchMask(mutates e WasmFn, p ast.Project, f ir.IrFunction, x ir
 		wasmNoForm(e, p: p, x: x)
 		return
 	end 'noForm'
-	e.get(ir.vecMatchMaskSrc(x))
-	wasmMatchBits(e)
-	e.getSecond(ir.vecMatchMaskSrc(x))
-	wasmMatchBits(e)
-	e.body.i64Const(8)
-	e.body.i64Shl()
-	e.body.i64Or()
+	let src = ir.vecMatchMaskSrc(x)
+	for word in 0 upto wasmKindWords(f.kindAt(src)) 'words'
+		e.getWordOf(src, word: word)
+		wasmMatchBits(e)
+		if word > 0 'above'
+			// A word gives a bit for each of its bytes, so those of word w lie above the bytes of the words before it.
+			e.word(fullOf(try word * wordBytes otherwise panic("backend: a mask past a word")))
+			e.body.i64Shl()
+			e.body.i64Or()
+		end 'above'
+	end 'words'
 	e.set(x.dst)
 end 'wasmVecMatchMask'
 
@@ -2005,7 +2007,7 @@ function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates 
 		opLoadWord then wasmLoadWordOf(e, x: x)
 		opVecLoad then wasmVecLoad(e, p: p, f: f, x: x)
 		opVecStore then wasmVecStore(e, p: p, f: f, x: x)
-		opVecZero then wasmVecZero(e, x: x)
+		opVecZero then wasmVecZero(e, f: f, x: x)
 		opVecFromWords then wasmVecFromWords(e, x: x)
 		opVecWord then wasmVecWord(e, x: x)
 		opVecMatchMask then wasmVecMatchMask(e, p: p, f: f, x: x)
