@@ -6,6 +6,7 @@
 // with: runtime/watches
 // with: runtime/threads
 // with: runtime/returns
+// with: runtime/stops
 // unsupported-targets: wasm32-wasi
 //> the walk is the one before the change
 //> the failing stack starts at the caller's call
@@ -48,17 +49,17 @@ function testWalked()
 	if testFirst(noRegisters, own: own) != __Raw.wrappingSub(returned, right: 1) then panic("a failing stack starts elsewhere")
 	print("the failing stack starts at the caller's call\n")
 	for into in 0 upto 2 'instructions'
-		if testFirst(testStoppedAt(__Raw.wrappingAdd(stub, right: into * inAFrame), stackPointer: own), own: own) != returned then panic("a stop in rt.returnPreempt is not at the return")
+		if testFirst(stoppedWith(__Raw.wrappingAdd(stub, right: into * inAFrame), stackPointer: own, framePointer: 0, link: 0), own: own) != returned then panic("a stop in rt.returnPreempt is not at the return")
 	end 'instructions'
 	print("a stop in rt.returnPreempt is one at the return\n")
 	#if not os(Windows)
 		let slots = __Raw.frameBuffer(wordBytes + wordBytes)
 		__Raw.storeWord(slots, offset: 0, value: returned)
-		if testFirst(testStoppedAt(__Raw.asyncPreemptAddress(), stackPointer: __Raw.wrappingAdd(slots, right: wordBytes)), own: own) != returned then panic("a stop at rt.asyncPreempt's first instruction is not at the address it resumes")
+		if testFirst(stoppedWith(__Raw.asyncPreemptAddress(), stackPointer: __Raw.wrappingAdd(slots, right: wordBytes), framePointer: 0, link: 0), own: own) != returned then panic("a stop at rt.asyncPreempt's first instruction is not at the address it resumes")
 	#endif
 	print("a stop at rt.asyncPreempt's first instruction is one at the address it resumes\n")
 	let below = __Raw.wrappingSub(stub, right: 1)
-	if testFirst(testStoppedAt(below, stackPointer: own), own: own) != below then panic("a stop before rt.returnPreempt is taken for one in it")
+	if testFirst(stoppedWith(below, stackPointer: own, framePointer: 0, link: 0), own: own) != below then panic("a stop before rt.returnPreempt is taken for one in it")
 	if returnHeld(g, slot: own) != __Raw.loadWord(own, offset: 0) then panic("a word that is no changed return is not itself")
 	print("an address elsewhere is itself\n")
 end 'testWalked'
@@ -70,21 +71,3 @@ function testFirst(registers Count, own Count) returns Count
 	_ = failingStart(registers, own: own, first: first, fp: fp)
 	return first
 end 'testFirst'
-
-let testRegistersBytes = 4096 as Count
-
-// testStoppedAt is a room of registers of code stopped at an instruction with a stack pointer, which the process keeps.
-function testStoppedAt(instruction Count, stackPointer Count) returns Count
-	let registers = keep(testRegistersBytes)
-	#if os(Windows)
-		__Raw.storeWord(registers, offset: windowsContextRipOffset, value: instruction)
-		__Raw.storeWord(registers, offset: windowsContextRspOffset, value: stackPointer)
-	#else
-		#if os(macOS)
-			__Raw.storeWord(registers, offset: macosUcontextMcontextOffset, value: __Raw.wrappingAdd(registers, right: testRegistersBytes / 2))
-		#endif
-		__Raw.storeWord(signalRegisterAddress(registers, register: SignalRegister.pc), offset: 0, value: instruction)
-		__Raw.storeWord(signalRegisterAddress(registers, register: SignalRegister.sp), offset: 0, value: stackPointer)
-	#endif
-	return registers
-end 'testStoppedAt'

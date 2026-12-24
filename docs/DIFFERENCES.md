@@ -1652,8 +1652,8 @@
   event and `1` where it did not (for example a process that leads no group or has no console of this program's), and the runtime
   checks neither condition. Linux and macOS never call it. **SIGQUIT dumps the runtime's state**, as Go's runtime does on Linux
   and macOS: `makeScheduler` starts the monitor and then makes the emitted `rt.dumpHandler` SIGQUIT's action (with the preemption
-  signal's flags, the signal let through to the main thread; the preemption signal's action holds SIGQUIT off until its handler
-  ends), which reaches the scheduler through `rt.mainContext` and calls the
+  signal's flags, the signal let through to the main thread; the actions of the preemption signal and of a watched signal hold SIGQUIT off
+  until their handlers end), which reaches the scheduler through `rt.mainContext` and calls the
   runtime's `dumpSignalled` (its address in `schedDumpCodeOffset`, which `initDump` stores first) with the signal's context and
   the scheduler, as Go's `sighandler` writes the dump itself: the first SIGQUIT claims the scheduler's word of the dump
   (`schedDumpOffset`, Go's `freezing`), which then names its writer (a bit beside the writing thread's context); one on another

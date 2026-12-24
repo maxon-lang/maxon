@@ -385,7 +385,7 @@ goroutine's is. Where it differs from Go, and why:
   (`linuxUnwatchableSignals`, `macosUnwatchableSignals`) and `maxon-bin/target`'s `signalTable`. The entry makes the fault handler,
   which is the compiler's code and not the runtime's, the action of each row that throws or panics, as Go's `initsig` does, so
   the runtime installs only the actions of the signals it watches: the preemption signal (`initPreemption`, whose handler holds SIGQUIT off to its
-  end), SIGQUIT's dump (`initDump`) and the interrupts' (`interrupts.maxon`), and SIGPIPE's ignore (`reaperAtStart`). A fault ends through the
+  end), SIGQUIT's dump (`initDump`) and the interrupts' (`interrupts.maxon`, whose handler holds SIGQUIT off too), and SIGPIPE's ignore (`reaperAtStart`). A fault ends through the
   fatal door (`fatalEnd`), which writes a stack trace, as a panic does.
 - **A hand-off answers an ask for a spinning thread.** `handOffProc` reads the ask (Go's `sched.needspinning`) in the hold of the
   lock that would idle the processor, as the search for work does, and starts a spinning thread on it. Go's handoffp reads only the

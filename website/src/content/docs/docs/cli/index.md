@@ -979,7 +979,10 @@ colon (Go's `waitsince`: the park copies the scheduler's clock, which the monito
 monitor's longest sleep, 10 ms, more than the wait). A green thread that runs on another thread and has not stopped has, in
 place of its calls, `running on another thread, in a call into the system, its stack unavailable` where it is in a blocking
 call, and `running on another thread, which did not stop in time, its stack unavailable` otherwise; one that has not started has
-`not started`. A program that has its sidecar
+`not started`. A green thread that the signal's own thread was switching to or from has its calls listed, whichever of the two
+stacks the signal found the thread on. Just before and just after a switch a green thread may be marked running while no thread
+has it, and its line says `changing threads, its stack unavailable`. A signal that finds its thread in another signal's handler may leave that
+thread's green thread with `in a signal's handler, its stack unavailable`. A program that has its sidecar
 also [names the calls](#names) of each thread, between the last list and the footer, so the `timed out` report of a test of
 `maxon test` names them. A word that holds none of the values a name
 stands for is written `illegal 0x<word>`. The words are read without a lock, so a line is a snapshot of a program whose stopped
@@ -1088,7 +1091,8 @@ green thread 0x7f2942c5e000 waiting, id 1, parked 12632944 ns ago or less:
 
 A green thread that runs on another thread, and was not stopped to be listed, has `running on another thread, which did not
 stop in time, its stack unavailable` in place of its list (`in a call into the system` for `which did not stop in time` where
-it is in a blocking call), and one that has not started `not started`. A failure on a thread's own stack, outside any green thread, writes those calls
+it is in a blocking call), one that no thread has yet, or has no more, `changing threads, its stack unavailable`, and one that
+has not started `not started`. A failure on a thread's own stack, outside any green thread, writes those calls
 first, as `runtime stack:`. A deadlock has no such line. The handler of a service shows its own calls, not its sender's. A
 chunk of a `parallel` loop shows the loop's caller only where the caller ran the chunk; otherwise the caller has a line of
 its own.

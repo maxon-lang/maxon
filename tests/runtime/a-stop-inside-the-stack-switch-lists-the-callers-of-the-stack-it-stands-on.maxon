@@ -1,0 +1,259 @@
+// A thread stopped in rt.stackSwitch has the stack pointer of the stack it goes on before that stack's frame pointer and, on arm64, its
+// return address. Its trace lists the callers of the stack that the stack pointer is on, whichever of the others are loaded. The green
+// thread that the listing's own thread names, but whose stack it is off, is listed from its switch record. One that has no list says
+// which thread has it, if any does. A stack that has not run returns to the first instruction of rt.greenStart, which is listed as itself.
+//
+// The registers are made by the test, over the real records and stacks: a stop at one instruction of the switch is no signal's to time.
+// Each case makes its state and reads what the trace makes of it with no park between, which would write the context's pair and the
+// green thread's record; the next switch writes both again before it reads them, so no case puts them back.
+// with: runtime/watches
+// with: runtime/stops
+// unsupported-targets: wasm32-wasi
+//> onto a green thread, the stack pointer loaded: yes
+//> onto a green thread, the frame pointer loaded: yes
+//> onto the thread's own stack, the stack pointer loaded: yes
+//> before the stack pointer is loaded: yes
+//> past the pop of the return: yes
+//> onto a stack that has not run: yes
+//> outside the switch: yes
+//> with no record to go on: yes
+//> the green thread that the thread is off: yes
+//> the green thread that has not run: yes
+//> the green thread under a signal's stack: yes
+//> the green thread that no thread names: yes
+//> the green thread that another thread names: yes
+//> a dump leaves out the thread's own stack: yes
+// expect-stderr: runtime stack: 0x
+
+// testInAFrame is how far into a function an address in it is that a call may return to.
+let testInAFrame = 4 as Count
+
+// testPairBytes is what arm64's switch pops with the return address.
+let testPairBytes = 16 as Count
+
+let testSlotsBytes = 32 as Count
+
+// testNowhere is an address above every stack.
+let testNowhere = 0xFFFFFFFFFFFFFFF0 as Count
+
+// testUnlisted is what a line's first byte is before a list is made in it.
+let testUnlisted = 0x23 as Byte
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	enterBlocking()
+	holdMonitor(scheduler)
+	exitBlocking()
+	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+	report("onto a green thread, the stack pointer loaded", ok: testOntoGreen(false))
+	report("onto a green thread, the frame pointer loaded", ok: testOntoGreen(true))
+	report("onto the thread's own stack, the stack pointer loaded", ok: testOntoThread())
+	report("before the stack pointer is loaded", ok: testUnswitched(testSwitchCode(), onto: threadBlockSwitch(__Raw.threadContext())))
+	report("past the pop of the return", ok: testPopped())
+	report("onto a stack that has not run", ok: testOntoUnrun())
+	report("outside the switch", ok: testUnswitched(testCallee(), onto: testOwnRecord()))
+	report("with no record to go on", ok: testUnswitched(testSwitchCode(), onto: 0))
+	report("the green thread that the thread is off", ok: testOff(testResumed(), place: __Raw.wrappingSub(testResumed(), right: 1)))
+	report("the green thread that has not run", ok: testOff(__Raw.greenStartAddress(), place: __Raw.greenStartAddress()))
+	report("the green thread under a signal's stack", ok: testUnderSignal())
+	report("the green thread that no thread names", ok: testUnnamed(" changing threads, its stack unavailable"))
+	report("the green thread that another thread names", ok: testElsewhere(scheduler))
+	report("a dump leaves out the thread's own stack", ok: testDumped(scheduler))
+	// Every other thread stops for good at the freeze of that dump, so the program ends without them.
+	flushStandardSlots()
+	__Raw.exitProcess(0)
+end 'main'
+
+function report(name String, ok bool)
+	print("{name}: {"yes" if ok else "no"}\n")
+end 'report'
+
+function testSwitchCode() returns Count
+	return __Raw.wrappingAdd(__Raw.stackSwitchAddress(), right: testInAFrame)
+end 'testSwitchCode'
+
+function testCallee() returns Count
+	return __Raw.wrappingAdd(__Raw.codeAddress("testListed"), right: testInAFrame)
+end 'testCallee'
+
+// testResumed and testLeft are the returns of the stack gone on and of the one gone off.
+function testResumed() returns Count
+	return __Raw.wrappingAdd(__Raw.codeAddress("parallelRunUpTo"), right: testInAFrame)
+end 'testResumed'
+
+function testLeft() returns Count
+	return __Raw.wrappingAdd(__Raw.codeAddress("alloc"), right: testInAFrame)
+end 'testLeft'
+
+function testOwnRecord() returns Count
+	return __Raw.wrappingAdd(greenCurrent(), right: greenSwitchOffset)
+end 'testOwnRecord'
+
+// testSeed has the running green thread's record go on at slots, with a return there and a frame pointer, as a switch onto it would.
+function testSeed(slots Count, returned Count, fp Count)
+	let record = testOwnRecord()
+	__Raw.storeWord(slots, offset: 0, value: returned)
+	__Raw.storeWord(record, offset: switchSpOffset, value: slots)
+	__Raw.storeWord(record, offset: switchRbpOffset, value: fp)
+end 'testSeed'
+
+function testGoesOn(record Count)
+	__Raw.storeWord(__Raw.threadContext(), offset: contextSwitchToOffset, value: record)
+end 'testGoesOn'
+
+function testThreadWord(offset Count) returns Count
+	return __Raw.loadWord(threadBlockSwitch(__Raw.threadContext()), offset: offset)
+end 'testThreadWord'
+
+// The frame record that each case below goes on with is its caller's, which lies above the slots of its own frame on every target.
+
+function testOntoGreen(framed bool) returns bool
+	let slots = __Raw.frameBuffer(testSlotsBytes)
+	let fp = __Raw.loadWord(__Raw.framePointer(), offset: 0)
+	testSeed(slots, returned: testResumed(), fp: fp)
+	testGoesOn(testOwnRecord())
+	let held = fp if framed else testThreadWord(switchRbpOffset)
+	return testListed(stoppedWith(testSwitchCode(), stackPointer: slots, framePointer: held, link: testLeft()), fp: fp, place: __Raw.wrappingSub(testResumed(), right: 1))
+end 'testOntoGreen'
+
+function testOntoThread() returns bool
+	testGoesOn(threadBlockSwitch(__Raw.threadContext()))
+	let sp = testThreadWord(switchSpOffset)
+	let registers = stoppedWith(testSwitchCode(), stackPointer: sp, framePointer: __Raw.framePointer(), link: testLeft())
+	return testListed(registers, fp: testThreadWord(switchRbpOffset), place: __Raw.wrappingSub(__Raw.loadWord(sp, offset: 0), right: 1))
+end 'testOntoThread'
+
+// testUnswitched stops code whose registers are all of the running stack, which are listed as they are.
+function testUnswitched(instruction Count, onto Count) returns bool
+	let slots = __Raw.frameBuffer(testSlotsBytes)
+	let fp = __Raw.loadWord(__Raw.framePointer(), offset: 0)
+	testSeed(slots, returned: testLeft(), fp: testThreadWord(switchRbpOffset))
+	testGoesOn(onto)
+	return testListed(stoppedWith(instruction, stackPointer: slots, framePointer: fp, link: testLeft()), fp: fp, place: __Raw.wrappingSub(testLeft(), right: 1))
+end 'testUnswitched'
+
+// testPopped is arm64's stop at the ret, with the stack pointer above the return; x64's ret pops it, so its last stop is that of a loaded
+// frame pointer.
+function testPopped() returns bool
+	#if arch(arm64)
+		let slots = __Raw.frameBuffer(testSlotsBytes)
+		let fp = __Raw.loadWord(__Raw.framePointer(), offset: 0)
+		testSeed(slots, returned: testLeft(), fp: fp)
+		testGoesOn(testOwnRecord())
+		return testListed(stoppedWith(testSwitchCode(), stackPointer: __Raw.wrappingAdd(slots, right: testPairBytes), framePointer: fp, link: testResumed()), fp: fp, place: __Raw.wrappingSub(testResumed(), right: 1))
+	#else
+		return testOntoGreen(true)
+	#endif
+end 'testPopped'
+
+function testOntoUnrun() returns bool
+	let slots = __Raw.frameBuffer(testSlotsBytes)
+	testSeed(slots, returned: __Raw.greenStartAddress(), fp: 0)
+	testGoesOn(testOwnRecord())
+	return testListed(stoppedWith(testSwitchCode(), stackPointer: slots, framePointer: testThreadWord(switchRbpOffset), link: testLeft()), fp: 0, place: __Raw.greenStartAddress())
+end 'testOntoUnrun'
+
+// testListed is whether the trace of stopped code starts at its instruction, goes on by the chain of fp, which holds a record but where
+// fp is 0, and has the call at place as its likely caller.
+function testListed(registers Count, fp Count, place Count) returns bool
+	var first as Count
+	var walked as Count
+	var low as Count
+	var high as Count
+	let live = failingStart(registers, own: stoppedRegister(registers, register: SignalRegister.sp), first: first, fp: walked)
+	_ = runningStack(live, low: low, high: high)
+	if first != stoppedRegister(registers, register: SignalRegister.pc) or walked != fp then return false
+	if (testRecords(walked, low: low, high: high) == 0) != (fp == 0) then return false
+	let line = traceLine(__Raw.frameBuffer(traceListBytes))
+	let past = traceLikely(line, at: 0, g: greenCurrent(), first: first, registers: registers, fp: walked, low: low, high: high)
+	let wanted = traceLine(__Raw.frameBuffer(traceListBytes))
+	let marked = traceCall(wanted, at: 0, place: place)
+	__Raw.storeByte(wanted, offset: marked, value: likelyMark)
+	return past == __Raw.wrappingAdd(marked, right: 1) and testSame(line, wanted: wanted, count: past)
+end 'testListed'
+
+function testRecords(fp Count, low Count, high Count) returns Count
+	var frame = fp
+	var least = low
+	var records = 0 as Count
+	while nextFrameRecord(frame, low: least, high: high) 'records'
+		records = __Raw.wrappingAdd(records, right: 1)
+	end 'records'
+	return records
+end 'testRecords'
+
+function testSame(line Count, wanted Count, count Count) returns bool
+	for i in 0 upto count 'bytes'
+		if __Raw.loadByte(line, offset: i) != __Raw.loadByte(wanted, offset: i) then return false
+	end 'bytes'
+	return true
+end 'testSame'
+
+// testOffStack lists every thread as for the running thread stopped in the switch with a stack pointer, and gives the line, which is left
+// with the last list: main's, whose record is the oldest.
+function testOffStack(line Count, stackPointer Count)
+	testGoesOn(threadBlockSwitch(__Raw.threadContext()))
+	let registers = stoppedWith(testSwitchCode(), stackPointer: stackPointer, framePointer: testThreadWord(switchRbpOffset), link: testLeft())
+	dumpThreads(line, scheduler: schedulerOfThread(), registers: registers, own: stackPointer, now: monotonicNanos())
+end 'testOffStack'
+
+// testOff is whether the running green thread, its record going on at returned, is listed from place by a thread that has gone off it.
+function testOff(returned Count, place Count) returns bool
+	let slots = __Raw.frameBuffer(testSlotsBytes)
+	testSeed(slots, returned: returned, fp: __Raw.loadWord(__Raw.framePointer(), offset: 0))
+	let line = traceLine(__Raw.frameBuffer(traceListBytes))
+	testOffStack(line, stackPointer: testThreadWord(switchSpOffset))
+	let wanted = traceLine(__Raw.frameBuffer(traceListBytes))
+	let head = dumpGreenHead(wanted, g: greenCurrent(), now: monotonicNanos())
+	return testSame(line, wanted: wanted, count: traceCall(wanted, at: head, place: place))
+end 'testOff'
+
+// testUnderSignal is whether the running green thread is not listed from its record by a thread stopped on neither of its stacks, as one
+// that SIGQUIT finds in another signal's handler is: the handler's signal stopped the green thread, whose record is of an earlier switch.
+function testUnderSignal() returns bool
+	let line = traceLine(__Raw.frameBuffer(traceListBytes))
+	testOffStack(line, stackPointer: testNowhere)
+	return testSays(line, g: greenCurrent(), text: " in a signal's handler, its stack unavailable")
+end 'testUnderSignal'
+
+// testSays is whether a line is the running green thread's, with a text in place of its calls.
+function testSays(line Count, g Count, text String) returns bool
+	let wanted = traceLine(__Raw.frameBuffer(traceListBytes))
+	return testSame(line, wanted: wanted, count: dumpText(wanted, at: dumpGreenHead(wanted, g: g, now: monotonicNanos()), text: text))
+end 'testSays'
+
+// testUnnamed is whether the running green thread has a text in place of its calls where the listing's own thread does not name it, as
+// between the word of its status and that of the thread's in execute.
+function testUnnamed(text String) returns bool
+	let context = __Raw.threadContext()
+	let g = greenCurrent()
+	let line = traceLine(__Raw.frameBuffer(traceListBytes))
+	__Raw.storeRelease(context, offset: contextGreenOffset, value: noGreen)
+	testOffStack(line, stackPointer: testThreadWord(switchSpOffset))
+	__Raw.storeRelease(context, offset: contextGreenOffset, value: g)
+	return testSays(line, g: g, text: text)
+end 'testUnnamed'
+
+// testElsewhere is testUnnamed where another thread names the green thread: a record on the list of threads that no thread runs by.
+function testElsewhere(scheduler Count) returns bool
+	let threads = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+	let other = keep(contextBytes)
+	__Raw.storeWord(other, offset: contextAllNextOffset, value: threads)
+	__Raw.storeWord(other, offset: contextGreenOffset, value: greenCurrent())
+	__Raw.storeRelease(scheduler, offset: schedAllThreadsOffset, value: other)
+	let said = testUnnamed(" running on another thread, which did not stop in time, its stack unavailable")
+	__Raw.storeRelease(scheduler, offset: schedAllThreadsOffset, value: threads)
+	return said
+end 'testElsewhere'
+
+// testDumped is whether the thread that writes the dump lists nothing of its own stack, the green thread passed over as one that has ended.
+function testDumped(scheduler Count) returns bool
+	let g = greenCurrent()
+	let line = traceLine(__Raw.frameBuffer(traceListBytes))
+	__Raw.storeByte(line, offset: 0, value: testUnlisted)
+	__Raw.storeRelease(scheduler, offset: schedDumpOffset, value: __Raw.threadContext() or set)
+	__Raw.storeRelease(g, offset: greenStatusOffset, value: greenDead)
+	testOffStack(line, stackPointer: testThreadWord(switchSpOffset))
+	__Raw.storeRelease(g, offset: greenStatusOffset, value: greenRunning)
+	return __Raw.loadByte(line, offset: 0) == testUnlisted
+end 'testDumped'

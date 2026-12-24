@@ -45,6 +45,12 @@ let likelyMark = 0x3F as Byte
 // noReturn stands for a return address where there is none: no return address is 0.
 let noReturn = 0 as Count
 
+// noCallee is the callee of a return that no code made to resume in rt.asyncPreempt leads to (placeOfCall): no code is at 0.
+let noCallee = 0 as Count
+
+// noSwitch stands for a switch record where there is none, in the context's word before the thread's first switch too.
+let noSwitch = 0 as Count
+
 // noStackTop is the top of a stack that does not hold the address asked of, above which nothing lies.
 let noStackTop = 0 as Count
 
@@ -170,18 +176,33 @@ end 'runningStack'
 function failingStart(registers Count, own Count, sets first Count, sets fp Count) returns Count
 	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
 	if registers == noRegisters 'called'
-		first = __Raw.wrappingSub(returnHeld(g, slot: __Raw.wrappingAdd(own, right: frameReturnOffset)), right: 1)
+		first = placeOfCall(returnHeld(g, slot: __Raw.wrappingAdd(own, right: frameReturnOffset)), callee: noCallee)
 		fp = __Raw.loadWord(own, offset: 0)
 		return own
 	end 'called'
 	first = stoppedPlace(g, registers: registers)
-	fp = stoppedRegister(registers, register: SignalRegister.fp)
+	let onto = switchedOnto(registers)
+	fp = stoppedRegister(registers, register: SignalRegister.fp) if onto == noSwitch else __Raw.loadWord(onto, offset: switchRbpOffset)
 	let sp = stoppedRegister(registers, register: SignalRegister.sp)
 	#if os(Windows)
 		if sp < own then return own
 	#endif
 	return sp
 end 'failingStart'
+
+// switchedOnto is the switch record whose stack the stopped code stands on where its other registers may still be those of the stack it
+// left, or noSwitch. rt.stackSwitch loads the stack pointer before the frame pointer and, on arm64, before the return, which it pops from
+// that stack last: from the load up to that pop the record's frame pointer and the word at the stack pointer are the whole of the new
+// stack's, and at any other instruction the registers are of one stack. Go's unwinder stops at a routine that writes the stack pointer
+// (FuncFlagSPWrite); here the record that the switch loads is at hand, as the one is that its traceback.go goes on from at systemstack.
+// Every call of the runtime's passes the context's pair, which only the stopped thread writes, and no other thread runs on the record's
+// stack or gives the record back, so what is read here holds still.
+function switchedOnto(registers Count) returns Count
+	if not inStub(stoppedRegister(registers, register: SignalRegister.pc), start: traceFactsSwitchStartOffset, past: traceFactsSwitchEndOffset) then return noSwitch
+	let onto = __Raw.loadWord(__Raw.threadContext(), offset: contextSwitchToOffset)
+	if onto == noSwitch or __Raw.loadWord(onto, offset: switchSpOffset) != stoppedRegister(registers, register: SignalRegister.sp) then return noSwitch
+	return onto
+end 'switchedOnto'
 
 // stoppedPlace is the place in the code that registers say was stopped on a green thread, or on a thread's own stack for noGreen: the
 // program counter, but for the two of the entry stub's routines that go on at another. rt.returnPreempt goes on at the return that was
@@ -190,10 +211,9 @@ end 'failingStart'
 function stoppedPlace(g Count, registers Count) returns Count
 	let stopped = stoppedRegister(registers, register: SignalRegister.pc)
 	if g == noGreen then return stopped
-	if inReturnPreempt(stopped) then return __Raw.loadWord(g, offset: greenReturnToOffset)
+	if inStub(stopped, start: traceFactsReturnStartOffset, past: traceFactsReturnEndOffset) then return __Raw.loadWord(g, offset: greenReturnToOffset)
 	#if os(Linux) or os(macOS)
-		let facts = __Raw.traceFactsAddress()
-		if __Raw.wrappingSub(facts, right: stopped) == __Raw.loadWord(facts, offset: traceFactsPreemptStartOffset) then return __Raw.loadWord(resumeSlot(stoppedRegister(registers, register: SignalRegister.sp)), offset: 0)
+		if isStubStart(stopped, start: traceFactsPreemptStartOffset) then return __Raw.loadWord(resumeSlot(stoppedRegister(registers, register: SignalRegister.sp)), offset: 0)
 	#endif
 	return stopped
 end 'stoppedPlace'
@@ -243,19 +263,26 @@ end 'traceBuild'
 // of a return address off a stack goes through here.
 function returnHeld(g Count, slot Count) returns Count
 	let held = __Raw.loadAcquire(slot, offset: 0)
-	if g == noGreen or not inReturnPreempt(held) then return held
+	if g == noGreen or not inStub(held, start: traceFactsReturnStartOffset, past: traceFactsReturnEndOffset) then return held
 	let changed = __Raw.loadAcquire(g, offset: greenReturnToOffset)
 	let again = __Raw.loadAcquire(slot, offset: 0)
 	return changed if again == held else again
 end 'returnHeld'
 
-// inReturnPreempt is whether an address is in rt.returnPreempt, by the trace facts: the address of the stub itself would put it, and the
-// scheduler with it, in every program that can write a trace.
-function inReturnPreempt(address Count) returns bool
+// inStub is whether an address is in a routine of the entry stub's, by the words of the trace facts that say where it starts and where it
+// is past: the address of the routine itself would put it, and the scheduler with it, in every program that can write a trace.
+function inStub(address Count, start Count, past Count) returns bool
 	let facts = __Raw.traceFactsAddress()
 	let below = __Raw.wrappingSub(facts, right: address)
-	return below <= __Raw.loadWord(facts, offset: traceFactsReturnStartOffset) and below > __Raw.loadWord(facts, offset: traceFactsReturnEndOffset)
-end 'inReturnPreempt'
+	return below <= __Raw.loadWord(facts, offset: start) and below > __Raw.loadWord(facts, offset: past)
+end 'inStub'
+
+// isStubStart is whether an address is the first instruction of a routine of the entry stub's, by the word of the trace facts that says
+// where it starts.
+function isStubStart(address Count, start Count) returns bool
+	let facts = __Raw.traceFactsAddress()
+	return __Raw.wrappingSub(facts, right: address) == __Raw.loadWord(facts, offset: start)
+end 'isStubStart'
 
 // traceFrames ends the line begun up to at with the calls of the stack of a green thread, or of a thread's own for noGreen: the one at first, then, where registers say where a fault or a
 // signal stopped the code there, the likely caller of a leaf, marked and not counted, then the call of each frame record from fp up,
@@ -312,14 +339,14 @@ end 'traceFrames'
 
 // traceLikely puts in a line, marked, where a leaf that has made no frame returns to, which no record of its chain holds, as far as
 // the registers of the stopped code tell, and gives the place that the line goes on at. That is on arm64 the link register,
-// Go's unwinder taking lr for a frameless function, and on x64 the first address of the code among the words at the stack pointer that
-// lie below the first frame record, at fp, or below the stack's top, high, where fp holds no record. A function that has its frame
+// Go's unwinder taking lr for a frameless function, or the word at the stack pointer where the switch has not popped it yet
+// (switchedOnto), and on x64 the first address of the code among the words at the stack pointer that lie below the first frame record, at fp, or below the stack's top, high, where fp holds no record. A function that has its frame
 // may give one that it does not return to, which by name is left out where the sidecar says so (nameFramed); the one the first record
 // holds is listed already. A stack pointer below low, as an overflow leaves it, is not read from, and one in neither stack, high being
 // noStackTop, leaves the stopped code alone listed. So does code stopped in rt.returnPreempt, which goes on in a function that has made a
 // call, and so a frame.
 function traceLikely(line Count, at Count, g Count, first Count, registers Count, fp Count, low Count, high Count) returns Count
-	if registers == noRegisters or high == noStackTop or inReturnPreempt(stoppedRegister(registers, register: SignalRegister.pc)) then return at
+	if registers == noRegisters or high == noStackTop or inStub(stoppedRegister(registers, register: SignalRegister.pc), start: traceFactsReturnStartOffset, past: traceFactsReturnEndOffset) then return at
 	var past = high
 	var frame = fp
 	var least = low
@@ -330,15 +357,15 @@ function traceLikely(line Count, at Count, g Count, first Count, registers Count
 	end 'framed'
 	var returned = listed
 	#if arch(arm64)
-		let link = returnHeld(g, slot: signalLinkAddress(registers))
-		if inCode(__Raw.wrappingSub(link, right: 1)) then returned = link
+		let link = returnHeld(g, slot: signalLinkAddress(registers) if switchedOnto(registers) == noSwitch else stoppedRegister(registers, register: SignalRegister.sp))
+		if inCode(placeOfCall(link, callee: noCallee)) then returned = link
 	#else
 		var word = stoppedRegister(registers, register: SignalRegister.sp)
 		let reach = __Raw.wrappingAdd(word, right: frameWordsBytes(x64LeafReturnWords))
 		if reach < past then past = reach
 		while word >= low and word < past 'words'
 			let held = returnHeld(g, slot: word)
-			if inCode(__Raw.wrappingSub(held, right: 1)) 'found'
+			if inCode(placeOfCall(held, callee: noCallee)) 'found'
 				returned = held
 				break 'words'
 			end 'found'
@@ -347,7 +374,7 @@ function traceLikely(line Count, at Count, g Count, first Count, registers Count
 	#endif
 	if returned == listed or (__Raw.loadWord(line, offset: traceStateOffset) != tracesOffsets and nameFramed(line, place: first)) then return at
 	let seen = __Raw.loadWord(line, offset: traceSeenOffset)
-	let marked = traceCall(line, at: at, place: __Raw.wrappingSub(returned, right: 1))
+	let marked = traceCall(line, at: at, place: placeOfCall(returned, callee: noCallee))
 	if __Raw.loadWord(line, offset: traceSeenOffset) == seen and __Raw.loadWord(line, offset: traceStateOffset) != tracesOffsets then return marked
 	__Raw.storeByte(line, offset: marked, value: likelyMark)
 	return __Raw.wrappingAdd(marked, right: 1)
@@ -356,7 +383,7 @@ end 'traceLikely'
 // traceStored ends the line begun up to at with the calls of a stack kept earlier, count return addresses at frames (runningFrames).
 function traceStored(line Count, at Count, frames Count, count Count)
 	var past = at
-	var place = 0 as Count
+	var place = noCallee
 	for i in 0 upto count 'frames'
 		if past >= traceLineMost then past = traceText(line, at: past, text: "")
 		place = placeOfCall(__Raw.loadWord(frames, offset: frameWordsBytes(i)), callee: place)
@@ -366,16 +393,11 @@ function traceStored(line Count, at Count, frames Count, count Count)
 end 'traceStored'
 
 // placeOfCall is where the call that returns to an address is: the byte before it, since the call may be its function's last
-// instruction. A return into code that a stop made resume in rt.asyncPreempt, which callee then lies in, is no call's, and names the
-// stopped instruction itself, as in Go's unwinder (symPC).
+// instruction. Two returns are no call's, and name the instruction itself, as in Go's unwinder (symPC): one into code that a stop made
+// resume in rt.asyncPreempt, which callee then lies in, and the one to rt.greenStart that a stack starts with (giveStack), before which
+// lies another function. Every return address that is listed goes through here.
 function placeOfCall(returned Count, callee Count) returns Count
-	let facts = __Raw.traceFactsAddress()
-	let past = __Raw.loadWord(facts, offset: traceFactsPreemptEndOffset)
-	let length = __Raw.wrappingSub(__Raw.loadWord(facts, offset: traceFactsPreemptStartOffset), right: past)
-	// How far callee lies before the routine's last byte: one past either end of the routine is not below its length, the one past
-	// its last byte having wrapped.
-	let beforeLast = __Raw.wrappingSub(__Raw.wrappingSub(facts, right: callee), right: __Raw.wrappingAdd(past, right: 1))
-	if beforeLast < length then return returned
+	if inStub(callee, start: traceFactsPreemptStartOffset, past: traceFactsPreemptEndOffset) or isStubStart(returned, start: traceFactsGreenStartOffset) then return returned
 	return __Raw.wrappingSub(returned, right: 1)
 end 'placeOfCall'
 

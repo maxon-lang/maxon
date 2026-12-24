@@ -32,7 +32,9 @@
 //   stack trace, build <id>
 //   green thread <green>, id N[, parked N ns ago or less]: <call>... | not started |
 //     running on another thread, in a call into the system, its stack unavailable |
-//     running on another thread, which did not stop in time, its stack unavailable | stack pointer out of its stack 0x<address>
+//     running on another thread, which did not stop in time, its stack unavailable |
+//     changing threads, its stack unavailable | in a signal's handler, its stack unavailable |
+//     stack pointer out of its stack 0x<address>
 //   maxon: SIGQUIT: end of runtime state
 // with a line of each made processor, of each thread that runs green threads, newest first, and of each event entry in use,
 // each page's newest first, and under an entry the line of each mode that holds an armed record and of the service that record
@@ -329,7 +331,7 @@ function dumpAndExit(scheduler Count, writer Count, signalContext Count)
 		thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
 	end 'threads'
 	dumpEntries(line, scheduler: scheduler)
-	let stopped = writer != noThread and signalContext != noSignalContext and stoppedOnGreen(signalContext)
+	let stopped = writer != noThread and signalContext != noSignalContext
 	dumpTraces(line, scheduler: scheduler, registers: signalContext if stopped else noFailingStack, own: __Raw.framePointer(), now: now)
 	dumpLine(line, length: dumpText(line, at: 0, text: dumpFooter))
 	// Without the exit claim, which a thread that ends the program may hold for good while it is stuck, as the dump then says. ExitProcess
@@ -338,20 +340,13 @@ function dumpAndExit(scheduler Count, writer Count, signalContext Count)
 	__Raw.exitProcess(dumpExitCode)
 end 'dumpAndExit'
 
-// stoppedOnGreen is whether the code that a signal stopped ran on its green thread's stack, and not the scheduler on the thread's own.
-function stoppedOnGreen(registers Count) returns bool
-	var low as Count
-	var high as Count
-	return runningStack(stoppedRegister(registers, register: SignalRegister.sp), low: low, high: high) == RunningStack.green
-end 'stoppedOnGreen'
-
 let runtimeStackLabel = "runtime stack:"
 
 // dumpTraces writes the trace of a program that has the scheduler (Go's traceback of the failing goroutine, or of the thread's own
 // stack, its runtime stack, then tracebackothers, which reads allgs without its lock while the world is frozen): first the stack that
 // registers and own say failed (failingStart), then each green thread that has not finished, from the list of every record carved,
-// newest first. The threads are gone through once for the offsets of every one, then again by name where a sidecar names the calls
-// (namesLine).
+// newest first. The dump leaves out a stack that is no green thread's, such as the scheduler's own. The threads are gone through once for
+// the offsets of every one, then again by name where a sidecar names the calls (namesLine).
 function dumpTraces(header Count, scheduler Count, registers Count, own Count, now Count)
 	traceHeader(header)
 	var line = header
@@ -361,22 +356,33 @@ function dumpTraces(header Count, scheduler Count, registers Count, own Count, n
 	end 'lists'
 end 'dumpTraces'
 
+// dumpThreads is one round of dumpTraces. Where the listing's own thread stands on its own stack and yet names a green thread, it is in
+// the switch or beside it (execute), and that green thread's switch record holds the whole of it: rt.stackSwitch saves it before it leaves
+// the stack and only reads it as it comes back. So it is listed from the record, as Go's tracebacksomeothers lists the M's curg. A thread
+// on neither stack is in the handler of a signal, which may have stopped the green thread on its stack: the record is then an old one.
 function dumpThreads(line Count, scheduler Count, registers Count, own Count, now Count)
 	var here = noGreen
+	var switched = noGreen
 	if registers != noFailingStack 'failing'
 		var first as Count
 		var fp as Count
 		var low as Count
 		var high as Count
 		let live = failingStart(registers, own: own, first: first, fp: fp)
-		if runningStack(live, low: low, high: high) == RunningStack.green then here = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
-		let at = dumpText(line, at: 0, text: runtimeStackLabel) if here == noGreen else dumpGreenHead(line, g: here, now: now)
-		traceFrames(line, at: at, g: here, first: first, registers: registers, fp: fp, low: low, high: high)
+		let context = __Raw.threadContext()
+		let g = __Raw.loadWord(context, offset: contextGreenOffset)
+		let stands = runningStack(live, low: low, high: high)
+		if stands == RunningStack.green then here = g
+		if stands == RunningStack.thread then switched = g
+		if here != noGreen or not writesDump(scheduler, context: context) 'listed'
+			let at = dumpText(line, at: 0, text: runtimeStackLabel) if here == noGreen else dumpGreenHead(line, g: here, now: now)
+			traceFrames(line, at: at, g: here, first: first, registers: registers, fp: fp, low: low, high: high)
+		end 'listed'
 	end 'failing'
 	var g = __Raw.loadAcquire(scheduler, offset: schedAllGreensOffset)
 	while g != noGreen 'greens'
 		let status = __Raw.loadAcquire(g, offset: greenStatusOffset)
-		if g != here and status != greenIdle and status != greenDead then dumpGreenStack(line, scheduler: scheduler, g: g, now: now)
+		if g != here and status != greenIdle and status != greenDead then dumpGreenStack(line, scheduler: scheduler, g: g, switched: g == switched, now: now)
 		g = __Raw.loadWord(g, offset: greenAllNextOffset)
 	end 'greens'
 end 'dumpThreads'
@@ -408,8 +414,10 @@ end 'threadRunning'
 
 // dumpGreenStack writes the line of a green thread that is not the failing one: one that runs on another thread as running, as Go's
 // tracebackothers does, with why the freeze did not stop it, and one that does not run from its switch record. One that a ready made
-// greenNotified runs or waits on a queue (markReady), which only the threads tell.
-function dumpGreenStack(line Count, scheduler Count, g Count, now Count)
+// greenNotified runs or waits on a queue (markReady), which only the threads tell. One that is switched is off its stack, whatever its
+// status and the listing's own thread say (dumpThreads). The status and the thread's word are not written at once (execute), so a green
+// thread may run by its status while no thread has it.
+function dumpGreenStack(line Count, scheduler Count, g Count, switched bool, now Count)
 	let at = dumpGreenHead(line, g: g, now: now)
 	let stack = __Raw.loadAcquire(g, offset: greenStackOffset)
 	if stack == noStack 'unstarted'
@@ -418,17 +426,20 @@ function dumpGreenStack(line Count, scheduler Count, g Count, now Count)
 	end 'unstarted'
 	let status = __Raw.loadAcquire(g, offset: greenStatusOffset)
 	let thread = threadRunning(scheduler, g: g) if status == greenRunning or status == greenNotified else noThread
-	if status == greenRunning or thread != noThread 'elsewhere'
-		let called = thread != noThread and __Raw.loadAcquire(thread, offset: contextSyscallOffset) != unset
-		var said = dumpText(line, at: at, text: " running on another thread,")
-		if called 'why'
-			said = dumpText(line, at: said, text: " in a call into the system")
-		end 'why' else 'late'
-			said = dumpText(line, at: said, text: " which did not stop in time")
+	if not switched and (status == greenRunning or thread != noThread) 'running'
+		var said as Count
+		if thread == noThread 'unnamed'
+			said = dumpText(line, at: at, text: " changing threads")
+		end 'unnamed' else if thread == __Raw.threadContext() 'own'
+			said = dumpText(line, at: at, text: " in a signal's handler")
+		end 'own' else if __Raw.loadAcquire(thread, offset: contextSyscallOffset) != unset 'called'
+			said = dumpText(line, at: at, text: " running on another thread, in a call into the system")
+		end 'called' else 'late'
+			said = dumpText(line, at: at, text: " running on another thread, which did not stop in time")
 		end 'late'
 		dumpUnlisted(line, length: dumpText(line, at: said, text: ", its stack unavailable"))
 		return
-	end 'elsewhere'
+	end 'running'
 	let record = __Raw.wrappingAdd(g, right: greenSwitchOffset)
 	let sp = __Raw.loadWord(record, offset: switchSpOffset)
 	let high = __Raw.loadWord(stack, offset: pooledStackHighOffset)
@@ -436,7 +447,7 @@ function dumpGreenStack(line Count, scheduler Count, g Count, now Count)
 		dumpUnlisted(line, length: dumpHex(line, at: dumpText(line, at: at, text: " stack pointer out of its stack "), n: sp))
 		return
 	end 'lost'
-	traceFrames(line, at: at, g: g, first: __Raw.wrappingSub(returnHeld(g, slot: sp), right: 1), registers: noRegisters, fp: __Raw.loadWord(record, offset: switchRbpOffset), low: sp, high: high)
+	traceFrames(line, at: at, g: g, first: placeOfCall(returnHeld(g, slot: sp), callee: noCallee), registers: noRegisters, fp: __Raw.loadWord(record, offset: switchRbpOffset), low: sp, high: high)
 end 'dumpGreenStack'
 
 // stackReadLow is the lowest address of a green thread's stack that a read may touch: on Linux and macOS the reserve's first byte

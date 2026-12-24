@@ -1,0 +1,29 @@
+// The registers of code that a fault or a signal stopped, made by a test, which so stops code at an instruction that no signal is sure
+// to land on.
+
+// wasm32-wasi has neither faults nor signals: what follows is compiled for the other systems alone, as the runtime's own files are.
+#if os(Windows) or os(Linux) or os(macOS)
+	let stopRegistersBytes = 4096 as Count
+
+	// stoppedWith is a room of the registers of code stopped at an instruction with a stack pointer, a frame pointer and, on arm64, a link
+	// register, which the process keeps.
+	export function stoppedWith(instruction Count, stackPointer Count, framePointer Count, link Count) returns Count
+		let registers = keep(stopRegistersBytes)
+		#if os(Windows)
+			__Raw.storeWord(registers, offset: windowsContextRipOffset, value: instruction)
+			__Raw.storeWord(registers, offset: windowsContextRspOffset, value: stackPointer)
+			__Raw.storeWord(registers, offset: windowsContextRbpOffset, value: framePointer)
+		#else
+			#if os(macOS)
+				__Raw.storeWord(registers, offset: macosUcontextMcontextOffset, value: __Raw.wrappingAdd(registers, right: stopRegistersBytes / 2))
+			#endif
+			__Raw.storeWord(signalRegisterAddress(registers, register: SignalRegister.pc), offset: 0, value: instruction)
+			__Raw.storeWord(signalRegisterAddress(registers, register: SignalRegister.sp), offset: 0, value: stackPointer)
+			__Raw.storeWord(signalRegisterAddress(registers, register: SignalRegister.fp), offset: 0, value: framePointer)
+			#if arch(arm64)
+				__Raw.storeWord(signalLinkAddress(registers), offset: 0, value: link)
+			#endif
+		#endif
+		return registers
+	end 'stoppedWith'
+#endif

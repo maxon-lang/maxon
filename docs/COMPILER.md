@@ -4274,9 +4274,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     word below it, which the stop wrote. Past that prologue
     the frame below arm64's stub carries the stopped code's link register, which the stub saved `asyncPreemptArm64LinkBelowRecordBytes`
     below its frame record, so that a stopped leaf, which keeps its return in it, is walked to its caller. A thread stopped in
-    `rt.stackSwitch` may hold the stack pointer of the stack it goes on and the frame pointer, or arm64's link register, of the
-    one it leaves: where its stack pointer is the one of the record it switches to (the context's `contextSwitchToOffset`), the
-    walk takes the frame pointer and the return address from that record's stack (`onOneStack`). A return address at the first
+    `rt.stackSwitch` is walked by the rule that the runtime's trace shares ("Stack traces"; `onOneStack`). A return address at the first
     instruction of `rt.greenStart`, which the runtime placed on a stack that has not run, is a top frame there (`resumedAt`). A
     frame in the signal
     trampoline `rt.sigreturn` has its own range even where it shares a section with `rt.fault`. The model and the sidecar
@@ -8207,7 +8205,7 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
   kernel32 imports). Every target's stub has
   `rt.interruptHandler`, the handler of a watched interrupt (`maxon-bin/backend/interrupt.maxon`, `runtime/interrupts.maxon`), whose address
   the entry keeps in the main thread's context (`contextInterruptHandlerOffset`, a word the main thread has no other use for) for the
-  runtime to install.
+  runtime to install; SIGQUIT waits for its end on Linux and macOS too.
 - `rt.returnPreempt` is where a return into the program's code goes that was changed to it (`greenReturnSlotOffset`, `greenReturnToOffset` of
   the green thread's record): it writes the address the return had into the word below the stack pointer, says in the record that no
   return is changed, and goes on in `rt.asyncPreempt`, which finds the registers, the flags and the stack that a stop at that address
@@ -8753,15 +8751,30 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
 
 - **What the link tells it.** Where live code names `g.traceFacts`, the link writes it into the read-only data: how far below
   it the listing is, the build ID (the first eight bytes of the SHA-256 of the code, the sidecar's word), and how far below it
-  `rt.asyncPreempt` and `rt.returnPreempt` start and end (0 and 0 in a link without them). The door calls the listing through this record, not by
+  `rt.asyncPreempt`, `rt.returnPreempt` and `rt.stackSwitch` start and end and `rt.greenStart` starts (0 in a link without
+  them). A word of it makes no routine live, so the trace asks the record, never a routine's address: `rt.stackSwitch` is the
+  link's witness that a program runs the scheduler. The door calls the listing through this record, not by
   name, so the stack depths that the link counts (`__Raw.calleeStackDepth`) hold nothing behind it, and the link reaches the
   listing the record stands for. `rt.fatalTraceback` is a row of `schedulerSwaps` (`maxon-bin/ir/linkswaps.maxon`), so a
   program without the scheduler links none of the scheduler through it.
 - **What a walk trusts.** A frame record is aligned, inside the stack and above the last one, or the list ends there. The lowest
   address read is the lister's own frame record; for a fault it is the higher of the faulting stack pointer and the stack's
   floor (on Windows the handler's own frame record), since the stack pointer of a stack overflow is in the guard.
-- **What is written.** A return address less one. Where a return address lies inside `rt.asyncPreempt`, the next one is where
-  the monitor stopped the thread and is written as it is. A return address that the runtime changed ("A stop at a return")
+- **A stop inside the stack switch.** `rt.stackSwitch` loads the stack pointer of the stack it goes on before that stack's frame
+  pointer and, on arm64, before its return address. Where the stopped code is in it and its stack pointer is the one of the
+  switch record it goes on from (the context's `contextSwitchToOffset`), a walk takes that record's frame pointer, and the word at
+  the stack pointer as the return address. Everywhere else in it the registers are of one stack. Two walkers apply the rule, from
+  the same rows of `abi.tsv`: the runtime's (`switchedOnto`, `runtime/trace.maxon`) and the debugger's (`onOneStack`,
+  `maxon-bin/debugger/walk.maxon`).
+- **The green thread that the listing's own thread is off.** A thread that names a green thread while it stands on its own stack is
+  in the switch or beside it, so that green thread is listed from its switch record, as a parked one is (`dumpThreads`). Where the
+  thread stands on neither stack, in another signal's handler (the fault handler's, since the runtime's others hold SIGQUIT off),
+  the record may be an old one and the line says `in a signal's handler, its stack unavailable`. The scheduler does not write a green
+  thread's status and the thread's word of it at once, so one that is running by its status while no thread names it has no list
+  either: `changing threads, its stack unavailable`.
+- **What is written.** A return address less one (`placeOfCall`), but for two that no call made, which are written as they are:
+  where a return address lies inside `rt.asyncPreempt`, the next one is where the monitor stopped the thread, and the first
+  instruction of `rt.greenStart` is where a stack that has not run returns to. A return address that the runtime changed ("A stop at a return")
   is written as the one it had: every read of one off a stack goes through `returnHeld`. A thread that a signal stops in
   `rt.returnPreempt`, or SIGQUIT at the first instruction of `rt.asyncPreempt`, is listed at the address it goes on at
   (`stoppedPlace`). More than 100 calls are written as the innermost 50,
