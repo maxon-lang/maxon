@@ -294,6 +294,7 @@ enum Arm64Form
 	branchLinkRegister
 	ret
 	storePairPreIndex
+	loadFrameRecord
 	subStack
 	addStack
 	addToFramePointer
@@ -306,14 +307,15 @@ function arm64Mask(form Arm64Form) returns Count
 		branchLinkRegister or
 		ret or
 		addToFramePointer gives 0xFFFFFC1F
-		storePairPreIndex gives 0xFFC07FFF
+		storePairPreIndex or
+		loadFrameRecord gives 0xFFC07FFF
 		subStack or
 		addStack gives 0xFF8003FF
 		movToFramePointer gives 0xFFE0FFFF
 	end 'form'
 end 'arm64Mask'
 
-// arm64Bits are the fixed bits of each form: bl, blr of any register, ret of any register, `stp x29, x30, [sp, #-n]!`, a sub
+// arm64Bits are the fixed bits of each form: bl, blr of any register, ret of any register, `stp x29, x30, [sp, #-n]!`, `ldp x29, x30, [sp], #n`, a sub
 // or an add of an immediate to sp into sp, `add x29, xn, #0` and `mov x29, xm` (an orr with xzr), each of the frame pointer
 // set in a prologue.
 function arm64Bits(form Arm64Form) returns Count
@@ -322,6 +324,7 @@ function arm64Bits(form Arm64Form) returns Count
 		branchLinkRegister gives 0xD63F0000
 		ret gives 0xD65F0000
 		storePairPreIndex gives 0xA9807BFD
+		loadFrameRecord gives 0xA8C07BFD
 		subStack gives 0xD10003FF
 		addStack gives 0x910003FF
 		addToFramePointer gives 0x9100001D
@@ -367,6 +370,13 @@ function arm64StackFall(instruction Count) returns Count
 	return (arm64Imm7Span - imm7) * wordBytes
 end 'arm64StackFall'
 
+// arm64RecordRise is how far the load of a frame record raises the stack pointer, none for another instruction. The record is at the
+// stack pointer there, where a routine whose frame lies below its record has given the frame back already.
+function arm64RecordRise(instruction Count) returns Option with Count
+	if not arm64Is(instruction, form: Arm64Form.loadFrameRecord) then return Option.none
+	return Option.some(((instruction shr arm64Imm7Shift) and arm64Imm7Mask) * wordBytes)
+end 'arm64RecordRise'
+
 function arm64SetsFramePointer(instruction Count) returns bool
 	return (arm64Is(instruction, form: Arm64Form.addToFramePointer) and arm64Imm12(instruction) == 0) or arm64Is(instruction, form: Arm64Form.movToFramePointer)
 end 'arm64SetsFramePointer'
@@ -378,7 +388,8 @@ end 'arm64InstructionAt'
 // arm64TopReturn: a call leaves the return address in the link register, which a frame's prologue stores in its frame record
 // and its epilogue loads back. A leaf with no frame (a frame of no bytes) keeps it there; so does a frame in its prologue, whose
 // stack pointer has fallen by what the prologue's instructions before it moved it, and a frame at its epilogue's last
-// instructions, the frame record loaded back, whose stack pointer is still to rise by what they add. Anywhere else the frame
+// instructions, the frame record loaded back, whose stack pointer is still to rise by what they add. At the load of the record the
+// stack pointer is at it, and rises by what the load adds. Anywhere else the frame
 // pointer is set and the frame record holds the return.
 function arm64TopReturn(memory M, frame PhysicalFrame, code ByteArray, at Count, prologue Count, frameSize Count) uses M returns Option with Return where M implements ProgramMemory
 	if plus(at, by: arm64InstructionBytes) > code.count() then return Option.none
@@ -403,6 +414,8 @@ function arm64TopReturn(memory M, frame PhysicalFrame, code ByteArray, at Count,
 		end 'saved'
 		return Option.some(Return.make(link, sp: plus(frame.sp, by: fell), fp: fp))
 	end 'prologue'
+	let loads = arm64RecordRise(arm64InstructionAt(code, at: at))
+	if loads.isSome() then return callerReturn(memory, fp: frame.sp, sp: plus(frame.sp, by: loads.unwrap()))
 	var rise = 0 as Count
 	var i = at
 	while plus(i, by: arm64InstructionBytes) <= code.count() 'epilogue'

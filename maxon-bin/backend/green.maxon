@@ -160,10 +160,8 @@ export let greenStartWord = target.X64Register.rbx
 
 export let greenStartCode = target.X64Register.r12
 
-// The registers of rt.stackWipe, which the internal convention lets a call change apart from its arguments: its return
-// address, the lowest address it zeroes, the one it zeroes next, and 0.
-let wipeReturn = target.X64Register.r11
-
+// The registers of rt.stackWipe, which the internal convention lets a call change apart from its arguments: the lowest address it
+// zeroes, the one it zeroes next, and 0.
 let wipeLow = target.X64Register.rax
 
 let wipeCursor = target.X64Register.r10
@@ -175,10 +173,11 @@ let wipeZero = target.X64Register.r8
 // at a time, as the system grows a thread's stack through its guard page.
 export let wipeBlockBytes = 64 as Count
 
-// emitStackWipe writes rt.stackWipe: given a count of bytes and a floor, it takes its return address off the stack, zeroes
-// the xmm and general registers the internal convention lets a call change, then the words below the stack pointer from the
-// top down to the higher of the floor and the stack pointer less the bytes, the return address's word among them, and
-// returns with the general registers it used itself zeroed too. Every system needs the general registers zeroed, since an
+// emitStackWipe writes rt.stackWipe: given a count of bytes and a floor, it zeroes the xmm and general registers the
+// internal convention lets a call change, then the words below its caller's stack pointer down to the higher of the floor and that
+// pointer less the bytes, and returns with the general registers it used itself zeroed too. Its return address, which its call wrote over
+// the first of those words, stays at the stack pointer, where a walk of a thread stopped here reads it, as Go's secretEraseRegisters
+// leaves its own (runtime/secret_amd64.s). Every system needs the general registers zeroed, since an
 // exception on Windows writes them onto the thread's stack as a signal writes them onto the signal stack.
 //
 // Where the system has signals it then zeroes, if a signal's handler has run on the thread since the last wipe
@@ -192,17 +191,16 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtStackWipe))
 	let floorWord = x64InternalArg(1)
-	if argWord() == wipeReturn or argWord() == wipeLow or argWord() == wipeCursor or argWord() == wipeZero or floorWord == wipeReturn or floorWord == wipeLow or floorWord == wipeCursor or floorWord == wipeZero 'scratch'
+	if argWord() == wipeLow or argWord() == wipeCursor or argWord() == wipeZero or floorWord == wipeLow or floorWord == wipeCursor or floorWord == wipeZero 'scratch'
 		panic("backend: the wipe's scratch registers hold its arguments")
 	end 'scratch'
-	u.asm.pop(wipeReturn)
 	let changed = changedVectors(ast.TargetArch.x64)
 	for n in changed 'vectors'
 		encodePxorRegReg(u.asm.code, dest: target.x64RegisterOf(n), src: target.x64RegisterOf(n))
 	end 'vectors'
 	for n in changedGenerals(ast.TargetArch.x64) 'generals'
 		let r = target.x64RegisterOf(n)
-		if r == argWord() or r == floorWord or r == wipeReturn or r == wipeLow or r == wipeCursor or r == wipeZero then continue 'generals'
+		if r == argWord() or r == floorWord or r == wipeLow or r == wipeCursor or r == wipeZero then continue 'generals'
 		u.asm.bitXor(r, src: r)
 	end 'generals'
 	let zeroed = target.x64RegisterOf(try changed.get(0) otherwise panic("backend: no changed vector register to wipe with"))
@@ -212,12 +210,15 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	let loop = u.asm.newLabel()
 	let done = u.asm.newLabel()
 	u.asm.mov(wipeCursor, src: target.X64Register.rsp)
-	u.asm.mov(wipeLow, src: wipeCursor)
+	u.asm.lea(wipeLow, base: wipeCursor, disp: imm32Of(wordBytes))
 	u.asm.sub(wipeLow, src: argWord())
 	u.asm.cmp(wipeLow, right: floorWord)
 	u.asm.jcc(MCond.aboveEqual, label: floorReady)
 	u.asm.mov(wipeLow, src: floorWord)
 	u.asm.bind(floorReady)
+	// One word first: the return address leaves the stack pointer 8 bytes off the alignment that keeps a block in one cache line.
+	u.asm.bitXor(wipeZero, src: wipeZero)
+	emitWipeWord(u, wiped: blocks)
 	u.asm.bind(blocks)
 	u.asm.subImm(wipeCursor, imm: imm32Of(wipeBlockBytes))
 	u.asm.cmp(wipeCursor, right: wipeLow)
@@ -230,10 +231,7 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.addImm(wipeCursor, imm: imm32Of(wipeBlockBytes))
 	u.asm.bitXor(wipeZero, src: wipeZero)
 	u.asm.bind(loop)
-	u.asm.cmp(wipeCursor, right: wipeLow)
-	u.asm.jcc(MCond.belowEqual, label: done)
-	u.asm.subImm(wipeCursor, imm: imm32Of(wordBytes))
-	u.asm.store(wipeCursor, disp: 0, src: wipeZero)
+	emitWipeWord(u, wiped: done)
 	u.asm.jmp(loop)
 	u.asm.bind(done)
 	if hasSignals(system) 'signalled'
@@ -248,8 +246,6 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 		u.asm.jmp(blocks)
 		u.asm.bind(clean)
 	end 'signalled'
-	u.asm.push(wipeReturn)
-	// After the push, since wipeReturn is one of these.
 	for n in changedGenerals(ast.TargetArch.x64) 'used'
 		let r = target.x64RegisterOf(n)
 		u.asm.bitXor(r, src: r)
@@ -257,6 +253,14 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.ret()
 	u.setSectionStack(wordBytes)
 end 'emitStackWipe'
+
+// emitWipeWord zeroes the next word of a wipe, and goes to a label where none is left.
+function emitWipeWord(mutates u CodeUnit, wiped LabelID)
+	u.asm.cmp(wipeCursor, right: wipeLow)
+	u.asm.jcc(MCond.belowEqual, label: wiped)
+	u.asm.subImm(wipeCursor, imm: imm32Of(wordBytes))
+	u.asm.store(wipeCursor, disp: 0, src: wipeZero)
+end 'emitWipeWord'
 
 // emitVectorRegistersStore writes rt.vectorRegistersStore: given an address, it stores the xmm registers the internal
 // convention lets a call change there, sixteen bytes each in the order of their numbers, and gives how many it stored.

@@ -333,19 +333,22 @@ function faultActions(mutates m Machine)
 	m.thread.regs.setSp(ir.wrapAdd(record, b: linuxSigactionBytes))
 end 'faultActions'
 
-// stackWipe is rt.stackWipe: given a count of bytes and a floor, it takes its return address off the stack, zeroes the vector
-// registers a call may change, then the words below the stack pointer down to the higher of the floor and the stack pointer
-// less the bytes, a block of wipeBlockBytes at a time from the top and then a word at a time; then the whole signal stack, for as
+// stackWipe is rt.stackWipe: given a count of bytes and a floor, it zeroes the vector registers a call may change, then the words
+// below its return address down to the higher of the floor and its caller's stack pointer less the bytes, the first word, then a block of
+// wipeBlockBytes at a time and then a word at a time; then the whole signal stack, for as
 // long as the thread's context says that a signal came, whose word it clears first; and returns with the general registers a
 // call may change zeroed.
 function stackWipe(mutates m Machine)
 	let bytes = m.thread.regs.word(backend.internalArg(x64, index: 0) as Count)
 	let floor = m.thread.regs.word(backend.internalArg(x64, index: 1) as Count)
-	let returnAddress = m.pop()
 	zeroChangedVectors(m)
-	let top = m.thread.regs.sp()
-	var low = ir.wrapSub(top, b: bytes)
+	var top = m.thread.regs.sp()
+	var low = ir.wrapSub(ir.wrapAdd(top, b: ir.wordBytes), b: bytes)
 	if low < floor then low = floor
+	if top > low 'first'
+		top = ir.wrapSub(top, b: ir.wordBytes)
+		m.storeWord(top, value: 0)
+	end 'first'
 	wipeSpan(m, low: low, top: top)
 	let context = m.threadContext()
 	let signalled = ir.wrapAdd(context, b: contextSignalledOffset)
@@ -357,7 +360,6 @@ function stackWipe(mutates m Machine)
 	for n in backend.changedGenerals(x64) 'generals'
 		m.thread.regs.setWord(n as Count, value: 0)
 	end 'generals'
-	m.push(returnAddress)
 	m.returnFrom()
 end 'stackWipe'
 

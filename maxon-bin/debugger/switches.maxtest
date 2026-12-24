@@ -127,14 +127,18 @@
 		return StackWalk.of(reader, frames: walked.physical, textBase: textBase)
 	end 'sampledWalk'
 
+	function singleProcessor(built BuiltProgram) returns ProgramLaunch
+		var program = ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0))
+		if program.assign(oneProcessor).isSome() then panic("cannot set {oneProcessor}")
+		return program
+	end 'singleProcessor'
+
 	// sampledSwitch samples a program at one instruction of its nth switch, in a run of its own, and is the place, none past the switch.
 	// A walk that differs from the debugger's joins wrong.
 	function sampledSwitch(built BuiltProgram, caller Count, nth Count, steps Count, mutates wrong StringArray) returns Option with SwitchPlace
 		let reader = built.reader()
 		let textRva = FrameWalk.textRvaOf(reader)
-		var program = ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0))
-		if program.assign(oneProcessor).isSome() then panic("cannot set {oneProcessor}")
-		var engine = launchedEngine(program, reader: reader)
+		var engine = launchedEngine(singleProcessor(built), reader: reader)
 		let stood = switchPlace(engine, entry: codeEntryOf(built.exe.path, textRva: textRva).unwrap(), caller: caller, nth: nth, steps: steps)
 		if stood.isSome() 'stood'
 			let place = stood.clone().unwrap()
@@ -185,6 +189,124 @@
 	test 'the sampler walks a thread at every instruction of a switch of stacks to the start of the stack it stands on'
 		if ast.Target.host().system == ast.TargetSystem.linux then sampleEverySwitch()
 	end 'the sampler walks a thread at every instruction of a switch of stacks to the start of the stack it stands on'
+
+	// stubbedSource runs routines of the stub: a wipe after a cipher, a long copy, the start of a thread, and a spin that the monitor
+	// stops. It watches SIGINT, whose handler it has only then.
+	let stubbedSource = "function spin(depth Count) returns Count\n\tif depth > 0 then return spin(depth - 1)\n\tvar n = 1 as Count\n\twhile n mod 2 == 1 'turns'\n\t\tn = (try n + 2 otherwise 0) mod 65536\n\tend 'turns'\n\treturn n\nend 'spin'\n\nfunction sealed(key ByteArray, nonce ByteArray, data ByteArray) returns Count\n\tlet out = try ChaCha20.xorKeyStream(key, nonce: nonce, counter: 1, data: data) otherwise panic(\"chacha\")\n\treturn out.count()\nend 'sealed'\n\nfunction zeros(count Count) returns ByteArray\n\tvar bytes = ByteArray.create(0)\n\tfor _ in 0 upto count 'bytes'\n\t\tbytes.push(0)\n\tend 'bytes'\n\treturn bytes\nend 'zeros'\n\nfunction main() returns ExitCode\n\tvar watch = try InterruptWatch.watch([Signal.interrupt]) otherwise panic(\"watch\")\n\tlet text = \"a text that is longer than the copy of a short one, by enough bytes that a call copies it whole \{CommandLine.args().count()\}\"\n\tprint(\"\{sealed(zeros(32), nonce: zeros(12), data: zeros(300))\} \{text.byteLength()\}\\n\")\n\tsleep(1)\n\tprint(\"\{spin(0)\}\\n\")\n\t_ = watch.cancel()\n\treturn 0\nend 'main'\n"
+
+	typealias CodePlaces = table.IntMap with bool
+
+	typealias StubStops = Array with StubStop
+
+	let spinName = "export::spin"
+
+	// The bound of a routine's walk, which a wipe takes a few thousand steps of.
+	let mostStubSteps = 100000 as Count
+
+	// StubStop is where a routine of the stub is walked: where the program first gets to it, or where a signal that the test has the
+	// kernel deliver in the spin enters it. comesBack is whether it has code after its calls: rt.fault's end the program.
+	type StubStop
+		var name as String
+		var signal as Option with String
+		var comesBack as bool
+
+		static function reached(entry ir.Rt) returns StubStop
+			return StubStop{name: ir.rtSymbol(entry), signal: Option.none, comesBack: true}
+		end 'reached'
+
+		static function delivered(name String, signal String, comesBack bool) returns StubStop
+			return StubStop{name: name.clone(), signal: Option.some(signal.clone()), comesBack: comesBack}
+		end 'delivered'
+	end 'StubStop'
+
+	// stubStops are the routines of the stub that a program's stacks have callers above. The starts of a stack, rt.entry, rt.greenStart and
+	// a new thread's side of rt.threadStart, have none.
+	function stubStops() returns StubStops
+		return [StubStop.reached(ir.Rt.rtStackWipe), StubStop.reached(ir.Rt.rtCopyBytes), StubStop.reached(ir.Rt.rtThreadStart), StubStop.reached(ir.Rt.rtAsyncPreempt), StubStop.delivered(ir.rtSymbol(ir.Rt.rtPreemptHandler), signal: "SIGURG", comesBack: true), StubStop.delivered(ir.rtSymbol(ir.Rt.rtInterruptHandler), signal: "SIGINT", comesBack: true), StubStop.delivered(ir.rtSymbol(ir.Rt.rtDumpHandler), signal: "SIGQUIT", comesBack: true), StubStop.delivered(ir.faultSymbol, signal: "SIGSEGV", comesBack: false)]
+	end 'stubStops'
+
+	// enterStub takes the program to the first instruction of a routine.
+	function enterStub(mutates engine DebugEngine with PtraceHost, entry Count, stop StubStop)
+		let at = deliveryTarget(engine.reader, name: stop.name)
+		match stop.signal 'signal'
+			none then requireReached(reachFrom(engine, entry: entry, offset: at, name: stop.name))
+			some(signal) then deliverInSpin(engine, entry: entry, signal: signal)
+		end 'signal'
+		let pc = engine.programCounter(engine.thread)
+		if minus(pc, by: engine.frameWalk.textBase) != at then panic("the thread stands at {hexWord(pc)}, not at the start of {stop.name}")
+	end 'enterStub'
+
+	function requireReached(missed Option with String)
+		if missed.isSome() then panic("{missed.clone().unwrap()}")
+	end 'requireReached'
+
+	// A step that delivers a signal ends at the first instruction of its handler.
+	function deliverInSpin(mutates engine DebugEngine with PtraceHost, entry Count, signal String)
+		requireReached(reachFrom(engine, entry: entry, offset: deliveryTarget(engine.reader, name: spinName), name: spinName))
+		let thread = engine.thread as DebuggeeThreadId
+		if not engine.host.trace.resume(thread, signal: signalOf(signal), stepping: true) then panic("the spin takes no {signal}")
+		if stopSignalAfterStep(engine.host.trace, thread: thread) != signalOf(trapSignalName) then panic("{signal} entered no handler")
+	end 'deliverInSpin'
+
+	// passCall has the call that the thread has just made return at once: the code it calls may wait for a lock that a thread stopped with
+	// the program holds.
+	function passCall(engine DebugEngine with PtraceHost)
+		let back = table.itemAt(engine.stoppedFrames(), at: 1).clone()
+		let thread = engine.thread as DebuggeeThreadId
+		let general = try engine.host.trace.registers(thread) otherwise panic("a stopped thread's registers cannot be read")
+		let raised = try general.with(TraceStackPointerOffset as RegisterOffset, word: registerWordOf(back.sp)) otherwise panic("a thread's registers without its stack pointer")
+		let returned = try raised.with(TraceProgramCounterOffset as RegisterOffset, word: registerWordOf(back.pc)) otherwise panic("a thread's registers without its pc")
+		try engine.host.trace.setRegisters(thread, block: returned) otherwise panic("a stopped thread's registers cannot be written")
+	end 'passCall'
+
+	// walkStub takes the thread through the routine it stands at the start of, and holds the walk at each instruction that runs to the
+	// callers it had at the first, on the stack it had them on. A walk that differs joins wrong. It gives how many instructions ran.
+	function walkStub(mutates engine DebugEngine with PtraceHost, stop StubStop, mutates wrong StringArray) returns Count
+		let thread = engine.thread
+		let textBase = engine.frameWalk.textBase
+		let first = StackWalk.of(engine.reader, frames: engine.stoppedFrames(), textBase: textBase)
+		if not first.names.startsWith("{stop.name} ") then panic("{stop.name} is entered with the walk {first.text()}")
+		let entered = engine.host.registers(thread).unwrap().stackPointer()
+		var seen = CodePlaces.new()
+		for _ in 0 upto mostStubSteps 'steps'
+			let registers = engine.host.registers(thread).unwrap()
+			let inside = functionNameAt(engine.reader, offset: minus(registers.pc, by: textBase)) == stop.name
+			let sp = registers.stackPointer()
+			if not inside and (sp >= entered or not stop.comesBack) then return seen.count()
+			if not inside 'called'
+				passCall(engine)
+				continue 'steps'
+			end 'called'
+			if not seen.has(registers.pc) 'new'
+				seen.insert(registers.pc, value: true)
+				let found = StackWalk.of(engine.reader, frames: engine.stoppedFrames(), textBase: textBase)
+				if found.names != first.names or found.identity != first.identity then wrong.push("{hexWord(registers.pc)} in {stop.name}: {found.text()}, not {first.text()}")
+			end 'new'
+			stepOne(engine.host.trace, thread: thread as DebuggeeThreadId)
+		end 'steps'
+		panic("{stop.name} did not return")
+	end 'walkStub'
+
+	function walkEveryStub()
+		let built = BuiltProgram.build("stubs", source: stubbedSource, options: StringArray.create(0))
+		let entry = codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(built.code.reader)).unwrap()
+		var wrong = StringArray.create(0)
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		for stop in stubStops() 'stubs'
+			var engine = launchedEngine(singleProcessor(built), reader: built.reader())
+			enterStub(engine, entry: entry, stop: stop)
+			let ran = walkStub(engine, stop: stop, wrong: wrong)
+			engine.terminate()
+			if ran < 2 then panic("the walk of {stop.name} saw {ran} of its instructions")
+		end 'stubs'
+		Scheduler.unpinFromMachine()
+		built.discard()
+		if not wrong.isEmpty() then panic("{wrong.count()} walks lose the callers of a routine of the stub:\n{wrong.joined(separator: "\n")}")
+	end 'walkEveryStub'
+
+	test 'a thread at every instruction of the routines of the entry stub that have a caller is walked to the callers it had at the first'
+		if ast.Target.host().system == ast.TargetSystem.linux then walkEveryStub()
+	end 'a thread at every instruction of the routines of the entry stub that have a caller is walked to the callers it had at the first'
 
 	// The memory of the arm64 case, among the words of placeWalkWord: the two switch records, and the words that the two stacks go on at.
 	let threadRecordAt = 0x2200 as Count
