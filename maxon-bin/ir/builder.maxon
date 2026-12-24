@@ -7,16 +7,6 @@ export function regIndex(r Reg) returns Count
 	return try r as Count otherwise panic("ir: a register that does not exist is used")
 end 'regIndex'
 
-function blockIndexes(blocks BlockIDList) returns Array with Count
-	var out as Array with Count
-	out = Array.create(0)
-	out.reserve(blocks.count())
-	for i in 0 upto blocks.count() 'each'
-		out.push(blockIndex(blocks.get(i)))
-	end 'each'
-	return out
-end 'blockIndexes'
-
 // SuccessorVisitor collects the edges of a terminator, in the order of its operands: the block each goes to, in out, and
 // the arguments it passes, args[argsStart[i]] on, argsCount[i] of them.
 export type SuccessorVisitor implements TermVisitor
@@ -116,23 +106,25 @@ end 'addBlockEdges'
 // RenumberVisitor makes a terminator with the blocks it names in its record, not in the cases pool, renumbered.
 type RenumberVisitor implements TermVisitor
 	var newID as BlockIDList
-	var out as Term
+	// target and other are those of the terminator being renumbered.
+	var target as BlockID
+	var other as BlockID
 
 	static function new(consumes newID BlockIDList) returns RenumberVisitor
-		return RenumberVisitor{newID: newID, out: Term.make(TermKind.termNone)}
+		return RenumberVisitor{newID: newID, target: noBlock, other: noBlock}
 	end 'new'
 
 	function visitJump(mutates self, f IrFunction, t Term)
-		out.target = try newID.get(blockIndex(t.target)) otherwise panic("newID: index out of range")
+		target = try newID.get(blockIndex(t.target)) otherwise panic("newID: index out of range")
 	end 'visitJump'
 
 	function visitBranch(mutates self, f IrFunction, t Term)
-		out.target = try newID.get(blockIndex(t.target)) otherwise panic("newID: index out of range")
-		out.other = try newID.get(blockIndex(t.other)) otherwise panic("newID: index out of range")
+		target = try newID.get(blockIndex(t.target)) otherwise panic("newID: index out of range")
+		other = try newID.get(blockIndex(t.other)) otherwise panic("newID: index out of range")
 	end 'visitBranch'
 
 	function visitSwitch(mutates self, f IrFunction, t Term)
-		out.target = try newID.get(blockIndex(t.target)) otherwise panic("newID: index out of range")
+		target = try newID.get(blockIndex(t.target)) otherwise panic("newID: index out of range")
 	end 'visitSwitch'
 	function visitRet(mutates self, f IrFunction, t Term)
 	end 'visitRet'
@@ -145,9 +137,13 @@ end 'RenumberVisitor'
 // renumberedTerm is t with the blocks it names in its record renumbered. One visitor serves every block of a function: its
 // newID has an entry per block, and a visitor made per block would copy it once per block.
 function renumberedTerm(mutates renumber RenumberVisitor, f IrFunction, t Term) returns Term
-	renumber.out = t.clone()
+	renumber.target = t.target
+	renumber.other = t.other
 	visitTerm(renumber, f: f, t: t)
-	return renumber.out.clone()
+	var out = t.clone()
+	out.target = renumber.target
+	out.other = renumber.other
+	return out
 end 'renumberedTerm'
 
 // failTarget is the block an instruction goes to when its check fails, or noBlock for one that has no check.
@@ -173,12 +169,12 @@ export type Builder
 	// f is the function under construction: its slots and registers are made as it goes, and the rest is filled in by
 	// finish.
 	export var f as IrFunction
-	export var instrs as InstrList
-	export var instrBlock as BlockIDList
+	// instrBlock is the block of each of f's instructions, which lie in the order they were emitted until finish.
+	var instrBlock as Array with Count
 	export var terms as TermList
 	// paramRegs are the parameters of the blocks, in the order they were made, and paramBlock the block of each.
 	export var paramRegs as RegList
-	export var paramBlock as BlockIDList
+	var paramBlock as Array with Count
 	// keepsSpans is whether the functions it makes keep their instructions' spans: then pos is the span of what is being
 	// lowered, which emit gives each instruction, in spans.
 	export var keepsSpans as bool
@@ -186,30 +182,29 @@ export type Builder
 	var spans as SpanList
 	// blockSizes are, when it keeps spans, how many instructions each block has so far: the offset of an anchor made now.
 	var blockSizes as Array with Count
+	// started is whether start has begun the one function that a builder makes.
+	var started as bool
 
 	export static function new() returns Builder
-		return Builder{f: IrFunction.new(ast.noFunc, name: "", paramCount: 0 as Count), instrs: InstrList.create(0), instrBlock: BlockIDList.create(0), terms: TermList.create(0), paramRegs: RegList.create(0), paramBlock: BlockIDList.create(0), keepsSpans: false, pos: noSpan, spans: SpanList.create(0), blockSizes: Array.create(0)}
+		return Builder{f: IrFunction.new(ast.noFunc, name: "", paramCount: 0 as Count), instrBlock: Array.create(0), terms: TermList.create(0), paramRegs: RegList.create(0), paramBlock: Array.create(0), keepsSpans: false, pos: noSpan, spans: SpanList.create(0), blockSizes: Array.create(0), started: false}
 	end 'new'
 
-	// start begins a function, forgetting the one before it.
+	// start begins the builder's function in the unused one that new leaves in f.
 	export function start(mutates self, decl ast.FuncID, consumes name String, paramCount Count)
-		f = IrFunction.new(decl, name: name, paramCount: paramCount)
-		instrs = InstrList.create(0)
-		instrBlock = BlockIDList.create(0)
-		terms = TermList.create(0)
-		paramRegs = RegList.create(0)
-		paramBlock = BlockIDList.create(0)
+		if started then panic("ir: a builder starts a second function")
+		started = true
+		f.decl = decl
+		f.name = name
+		f.paramCount = paramCount
 		f.keepsSpans = keepsSpans
 		pos = noSpan
-		if keepsSpans then spans = SpanList.create(0)
-		blockSizes.clear()
 	end 'start'
 
 	// blockParam adds a parameter to the end of a block's parameters, a register that each edge into the block sets.
 	export function blockParam(mutates self, block BlockID, kind IrKind) returns Reg
 		let r = f.newReg(kind)
 		paramRegs.push(r)
-		paramBlock.push(block)
+		paramBlock.push(blockIndex(block))
 		return r
 	end 'blockParam'
 
@@ -229,11 +224,11 @@ export type Builder
 
 	// emit adds an instruction to the end of a block.
 	export function emit(mutates self, block BlockID, consumes i Instr)
-		instrs.push(i)
-		instrBlock.push(block)
+		f.instrs.push(i)
+		let b = blockIndex(block)
+		instrBlock.push(b)
 		if keepsSpans 'spans'
 			spans.push(pos)
-			let b = blockIndex(block)
 			table.setItemAt(blockSizes, at: b, value: table.successor(table.itemAt(blockSizes, at: b)))
 		end 'spans'
 	end 'emit'
@@ -576,10 +571,10 @@ export type Builder
 		failFrom = Array.create(0)
 		var failTo as Array with Count
 		failTo = Array.create(0)
-		for i in 0 upto instrs.count() 'fails'
-			let target = failTarget(instrs.get(i))
+		for i in 0 upto f.instrs.count() 'fails'
+			let target = failTarget(f.instrAt(i))
 			if target != noBlock 'edge'
-				failFrom.push(blockIndex(try instrBlock.get(i) otherwise panic("instrBlock: index out of range")))
+				failFrom.push(try instrBlock.get(i) otherwise panic("instrBlock: index out of range"))
 				failTo.push(blockIndex(target))
 			end 'edge'
 		end 'fails'
@@ -626,10 +621,10 @@ export type Builder
 				end 'edges'
 			end 'live'
 		end 'blocks'
-		for i in 0 upto instrs.count() 'fails'
-			let target = failTarget(instrs.get(i))
+		for i in 0 upto f.instrs.count() 'fails'
+			let target = failTarget(f.instrAt(i))
 			if target != noBlock 'jumps'
-				if (try reached.get(blockIndex(try instrBlock.get(i) otherwise panic("instrBlock: index out of range"))) otherwise panic("reached: index out of range")) 'live'
+				if (try reached.get(try instrBlock.get(i) otherwise panic("instrBlock: index out of range")) otherwise panic("reached: index out of range")) 'live'
 					let at = blockIndex(target)
 					table.countUp(into, at: at)
 				end 'live'
@@ -641,18 +636,16 @@ export type Builder
 	// splitSharedFailures gives each failure edge into a block that another edge also enters a block of its own that jumps
 	// there, since the block an instruction's failure goes to has that edge as its only one in (see verify.maxon), and
 	// gives which blocks are reached, the new ones too.
-	function splitSharedFailures(mutates self, reached Array with bool) returns Array with bool
+	function splitSharedFailures(mutates self, consumes reached Array with bool) returns Array with bool
 		let into = self.edgesInto(reached)
-		var live = reached.clone()
-		for i in 0 upto instrs.count() 'each'
-			let target = failTarget(try instrs.get(i) otherwise panic("instrs: index out of range"))
+		var live = reached
+		for i in 0 upto f.instrs.count() 'each'
+			let target = failTarget(f.instrAt(i))
 			if target != noBlock 'fails'
-				if (try reached.get(blockIndex(try instrBlock.get(i) otherwise panic("instrBlock: index out of range"))) otherwise panic("reached: index out of range")) and (try into.get(blockIndex(target)) otherwise panic("into: index out of range")) > 1 'shared'
+				if (try live.get(try instrBlock.get(i) otherwise panic("instrBlock: index out of range")) otherwise panic("reached: index out of range")) and (try into.get(blockIndex(target)) otherwise panic("into: index out of range")) > 1 'shared'
 					let own = self.newBlock()
 					self.fallInto(own, target: target)
-					var x = (try instrs.get(i) otherwise panic("instrs: index out of range")).clone()
-					setFail(x, fail: own)
-					try instrs.set(i, value: x) otherwise panic("instrs: index out of range")
+					setFail(try f.instrs.get(i) otherwise panic("instrs: index out of range"), fail: own)
 					live.push(true)
 				end 'shared'
 			end 'fails'
@@ -662,32 +655,29 @@ export type Builder
 
 	// finish ends the function: the blocks that nothing reaches are dropped, a failure edge into a block that another
 	// edge enters gets a block of its own (splitSharedFailures), and the blocks keep their order and are
-	// numbered from 0. The builder can start another function.
+	// numbered from 0.
 	export function finish(mutates self) returns IrFunction
 		let found = self.markReachable()
 		let reached = self.splitSharedFailures(found)
 		let n = terms.count()
 		var byBlock = table.Csr.new()
-		byBlock.buildIndexes(blockIndexes(instrBlock), nodes: n)
+		byBlock.buildIndexes(instrBlock, nodes: n)
 		var paramsByBlock = table.Csr.new()
-		paramsByBlock.buildIndexes(blockIndexes(paramBlock), nodes: n)
-		let newID = keptNumbers(reached)
-		var renumber = RenumberVisitor.new(newID.clone())
+		paramsByBlock.buildIndexes(paramBlock, nodes: n)
+		var renumber = RenumberVisitor.new(keptNumbers(reached))
 		var order as Array with Count
 		order = Array.create(0)
-		var blockParams = RegList.create(0)
-		var blocks = BlockList.create(0)
 		for blk in 0 upto n 'blocks'
 			if (try reached.get(blk) otherwise panic("reached: index out of range")) 'live'
 				let term = renumberedTerm(renumber, f: f, t: terms.get(blk))
 				let first = order.count()
 				byBlock.pushRow(blk, out: order)
-				let params = blockParams.count()
+				let params = f.blockParams.count()
 				for at in paramsByBlock.rowStart(blk) upto paramsByBlock.rowEnd(blk) 'params'
-					blockParams.push(try paramRegs.get(paramsByBlock.entryAt(at)) otherwise panic("paramRegs: index out of range"))
+					f.blockParams.push(try paramRegs.get(paramsByBlock.entryAt(at)) otherwise panic("paramRegs: index out of range"))
 				end 'params'
-				let paramCount = blockParams.count() - params
-				blocks.push(Block.make(first, endAt: order.count(), params: params, paramCount: paramCount, term: term, origin: originUnmarked))
+				let paramCount = f.blockParams.count() - params
+				f.blocks.push(Block.make(first, endAt: order.count(), params: params, paramCount: paramCount, term: term, origin: originUnmarked))
 			end 'live'
 		end 'blocks'
 		let total = order.count()
@@ -699,25 +689,19 @@ export type Builder
 		end 'spans'
 		var listed as Array with bool
 		listed = Array.create(0)
-		table.arrange(instrs, source: order, taken: listed)
-		var spare = Instr.make(Opcode.opNone)
+		table.arrange(done.instrs, source: order, taken: listed)
 		for k in 0 upto total 'renumber'
-			var x = exchange(try instrs.get(k) otherwise panic("instrs: index out of range"), value: spare)
-			let target = failTarget(x)
-			if target != noBlock then setFail(x, fail: try newID.get(blockIndex(target)) otherwise panic("newID: index out of range"))
-			spare = exchange(try instrs.get(k) otherwise panic("instrs: index out of range"), value: x)
+			let target = failTarget(done.instrAt(k))
+			if target != noBlock then setFail(try done.instrs.get(k) otherwise panic("instrs: index out of range"), fail: try renumber.newID.get(blockIndex(target)) otherwise panic("newID: index out of range"))
 		end 'renumber'
-		done.instrs = exchange(instrs, value: InstrList.create(0))
-		done.blocks = blocks
-		done.blockParams = blockParams
-		renumberCases(done, newID: newID)
-		if keepsSpans then renumberAnchors(done, newID: newID)
+		renumberCases(done, newID: renumber.newID)
+		if keepsSpans then renumberAnchors(done, newID: renumber.newID)
 		for r in 0 upto done.lazyRegions.count() 'regions'
 			var region = done.lazyRegions.get(r).clone()
-			region.entry = try newID.get(blockIndex(region.entry)) otherwise panic("newID: index out of range")
-			region.exit = (try newID.get(blockIndex(region.exit)) otherwise panic("newID: index out of range")) if (try reached.get(blockIndex(region.exit)) otherwise panic("reached: index out of range")) else noBlock
-			region.release = try newID.get(blockIndex(region.release)) otherwise panic("newID: index out of range")
-			region.releaseExit = (try newID.get(blockIndex(region.releaseExit)) otherwise panic("newID: index out of range")) if (try reached.get(blockIndex(region.releaseExit)) otherwise panic("reached: index out of range")) else noBlock
+			region.entry = try renumber.newID.get(blockIndex(region.entry)) otherwise panic("newID: index out of range")
+			region.exit = (try renumber.newID.get(blockIndex(region.exit)) otherwise panic("newID: index out of range")) if (try reached.get(blockIndex(region.exit)) otherwise panic("reached: index out of range")) else noBlock
+			region.release = try renumber.newID.get(blockIndex(region.release)) otherwise panic("newID: index out of range")
+			region.releaseExit = (try renumber.newID.get(blockIndex(region.releaseExit)) otherwise panic("newID: index out of range")) if (try reached.get(blockIndex(region.releaseExit)) otherwise panic("reached: index out of range")) else noBlock
 			done.lazyRegions.set(r, value: region)
 		end 'regions'
 		return done
@@ -770,8 +754,7 @@ export function dropUnreached(mutates f IrFunction)
 		end 'visit'
 	end 'walk'
 	if not reached.contains(false) then return
-	let newID = keptNumbers(reached)
-	var renumber = RenumberVisitor.new(newID.clone())
+	var renumber = RenumberVisitor.new(keptNumbers(reached))
 	var instrs = InstrList.create(0)
 	var spans = SpanList.create(0)
 	var blocks = BlockList.create(0)
@@ -784,7 +767,7 @@ export function dropUnreached(mutates f IrFunction)
 			if f.keepsSpans then moves.reachAt(b, k: k, block: blocks.count(), to: instrs.count() - first)
 			var x = f.instrAt(k).clone()
 			let target = failTarget(x)
-			if target != noBlock then setFail(x, fail: try newID.get(blockIndex(target)) otherwise panic("newID: index out of range"))
+			if target != noBlock then setFail(x, fail: try renumber.newID.get(blockIndex(target)) otherwise panic("newID: index out of range"))
 			instrs.push(x)
 			if f.keepsSpans then spans.push(f.spanAt(k))
 		end 'instrs'
@@ -796,7 +779,7 @@ export function dropUnreached(mutates f IrFunction)
 	f.instrs = instrs
 	if f.keepsSpans then f.spans = spans
 	f.blocks = blocks
-	renumberCases(f, newID: newID)
+	renumberCases(f, newID: renumber.newID)
 end 'dropUnreached'
 
 // markRoot makes root a block the walk of the reached blocks starts from as well.
@@ -809,13 +792,12 @@ end 'markRoot'
 // renumberCases numbers the targets of the cases that the kept switches use.
 function renumberCases(mutates f IrFunction, newID BlockIDList)
 	for blk in 0 upto f.blocks.count() 'each'
-		let t = f.blocks.get(blk).term.clone()
-		if t.kind == TermKind.termSwitch 'switch'
-			let start = switchCasesStart(t)
-			for i in 0 upto switchCasesCount(t) 'cases'
-				let at = try start + i otherwise panic("ir: a case list is out of range")
-				f.caseAt(at).target = try newID.get(blockIndex(f.caseAt(at).target)) otherwise panic("newID: index out of range")
-			end 'cases'
-		end 'switch'
+		if f.blocks.get(blk).term.kind != TermKind.termSwitch then continue 'each'
+		let start = switchCasesStart(f.blocks.get(blk).term)
+		let count = switchCasesCount(f.blocks.get(blk).term)
+		for i in 0 upto count 'cases'
+			let at = try start + i otherwise panic("ir: a case list is out of range")
+			f.caseAt(at).target = try newID.get(blockIndex(f.caseAt(at).target)) otherwise panic("newID: index out of range")
+		end 'cases'
 	end 'each'
 end 'renumberCases'

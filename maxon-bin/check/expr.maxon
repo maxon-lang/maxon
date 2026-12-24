@@ -299,11 +299,6 @@ let stringableBound = "Stringable"
 
 let formattedStringableBound = "FormattedStringable"
 
-// constantOf is the constant that a name written as an expression stands for, if it is one.
-function constantOf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns Option with ast.ConstValue
-	return ast.declConst(p, ms: ms, ref: ref)
-end 'constantOf'
-
 // isQualifiedName is whether the resolver made a name of a name written with its module or its type, `mod.name`, or the bodies
 // one of a static let that an extension adds, `Type.name`: it stands for that declaration, never for a local, a field or a
 // method of the enclosing type, which a bare name outranks.
@@ -480,10 +475,15 @@ function checkDeclaredName(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		failUnlessDeclRefused(c, p: p, ms: ms, ref: ref, off: off, code: diag.errExpressionError, msg: "'{name}' is a type, not a value", errs: errs)
 		return ast.noType
 	end 'type'
-	match consumes constantOf(p, ms: ms, ref: ref) 'const'
-		some(value) then return typeOfConstant(c, p: p, ms: ms, e: e, ref: ref, value: value, errs: errs)
-		none then break
-	end 'const'
+	let constant = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return checkUnvaluedName(c, p: p, ms: ms, e: e, ref: ref, name: name, off: off, errs: errs)
+	let ty = constant.ty
+	let instanceOf = constant.instanceOf
+	return typeOfConstant(c, p: p, ms: ms, e: e, ref: ref, ty: ty, instanceOf: instanceOf, errs: errs)
+end 'checkDeclaredName'
+
+// checkUnvaluedName types a read at off of the declared name of no constant that has a value: of a constant without one, or
+// of a function.
+function checkUnvaluedName(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes ref ast.DeclRef, name String, off diag.U32, mutates errs diag.ErrorList) returns ast.TypeID
 	if ast.declIsConst(p, ref: ref) 'unvalued'
 		if not ast.declRefused(p, ms: ms, ref: ref) then ast.readBeforeDeclared(ms, what: "value", name: name, declaring: "constants")
 		// The constant's declaration was refused, which its own error reported.
@@ -491,20 +491,20 @@ function checkDeclaredName(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		return ast.noType
 	end 'unvalued'
 	return functionValue(c, p: p, ms: ms, e: e, ref: ref, name: name, errs: errs)
-end 'checkDeclaredName'
+end 'checkUnvaluedName'
 
-// typeOfConstant types a read of the constant ref. A constant whose value runs code is built where it is read, so the read
-// runs it (noteStoredReads).
-function typeOfConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes ref ast.DeclRef, consumes value ast.ConstValue, mutates errs diag.ErrorList) returns ast.TypeID
-	if value.instanceOf != ast.noType 'perInstance'
+// typeOfConstant types a read of the constant ref, whose value has the type ty and is one for each instance of instanceOf,
+// or of none. A constant whose value runs code is built where it is read, so the read runs it (noteStoredReads).
+function typeOfConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes ref ast.DeclRef, ty ast.TypeID, instanceOf ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if instanceOf != ast.noType 'perInstance'
 		var instanceSlot as Count
 		if c.typing.staticInstances.find(e as Count, slot: instanceSlot) 'foundInstance'
 			let instance = c.typing.staticInstances.valueAt(instanceSlot)
 			noteConstantType(c, p: p, ms: ms, t: instance)
-			return typeOfInstanceConstant(c, p: p, ms: ms, e: e, ref: ref, value: value, instance: instance)
+			return typeOfInstanceConstant(c, p: p, ms: ms, e: e, ref: ref, ty: ty, instanceOf: instanceOf, instance: instance)
 		end 'foundInstance'
-		if ast.originOf(ms.types, reads: p.types, t: c.owner) != value.instanceOf 'bare'
-			failBareInstanceStatic(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), qualified: ast.declName(p, ref: ref), origin: value.instanceOf, errs: errs)
+		if ast.originOf(ms.types, reads: p.types, t: c.owner) != instanceOf 'bare'
+			failBareInstanceStatic(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), qualified: ast.declName(p, ref: ref), origin: instanceOf, errs: errs)
 			return ast.noType
 		end 'bare'
 		// A static let whose value reads one that is one for each instance is one for each instance too.
@@ -512,17 +512,17 @@ function typeOfConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'perInstance'
 	c.typing.names.insert(e as Count, value: ast.NameInfo.constName(ref))
 	noteStoredReads(c, p: p, ms: ms, site: e)
-	return messagesHere(c, p: p, ms: ms, t: value.ty)
+	return messagesHere(c, p: p, ms: ms, t: ty)
 end 'typeOfConstant'
 
 // typeOfInstanceConstant types a read of a static let that is one for each instance of its generic type, read through the
 // instance: its type with the type's parameters bound to the instance's arguments, as its value is built at the read.
-function typeOfInstanceConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes ref ast.DeclRef, consumes value ast.ConstValue, instance ast.TypeID) returns ast.TypeID
+function typeOfInstanceConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes ref ast.DeclRef, ty ast.TypeID, instanceOf ast.TypeID, instance ast.TypeID) returns ast.TypeID
 	c.typing.names.insert(e as Count, value: ast.NameInfo.constName(ref))
 	noteStoredReads(c, p: p, ms: ms, site: e)
-	let params = ast.typeEntry(ms.types, reads: p.types, t: value.instanceOf).typeParams.clone()
+	let params = ast.typeEntry(ms.types, reads: p.types, t: instanceOf).typeParams.clone()
 	let args = ast.typeEntry(ms.types, reads: p.types, t: instance).typeArgs.clone()
-	return ast.substituteType(ms.types, reads: p.types, t: value.ty, params: params, args: args)
+	return ast.substituteType(ms.types, reads: p.types, t: ty, params: params, args: args)
 end 'typeOfInstanceConstant'
 
 function checkSelfExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID

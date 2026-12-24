@@ -34,20 +34,27 @@ function behaviourBodyName(l Lowerer, p ast.Project, ms ast.ModuleState) returns
 	return "{irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: l.b.f)}$when{l.b.f.bodies.count()}"
 end 'behaviourBodyName'
 
+// innerLowerer is a new lowerer for a body inside the function l lowers, with its type bindings, which holds l's instances
+// until adoptBody hands them back.
+function innerLowerer(mutates l Lowerer) returns Lowerer
+	var inner = Lowerer.new(exchange(l.instances, value: LoweringSet.none), bindParams: ast.cloneTypeArgs(l.bindParams), bindArgs: ast.cloneTypeArgs(l.bindArgs), bindWitnesses: l.bindWitnesses.clone())
+	inner.inStored = l.inStored
+	return inner
+end 'innerLowerer'
+
 // nestedLowerer is the lowerer of the body fn, a function named by name inside the function being lowered: it has a builder
 // of its own and the type arguments of the function around it, and takes over the instances the code around it has asked for.
 function nestedLowerer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, consumes name String) returns Lowerer
-	var inner = Lowerer.new(exchange(l.instances, value: LoweringSet.none))
+	var inner = innerLowerer(l)
 	inner.enclosingSelfByAddress = l.selfByAddress
-	inner.inStored = l.inStored
-	begin(inner, p: p, ms: ms, fn: fn, bindParams: ast.cloneTypeArgs(l.bindParams), bindArgs: ast.cloneTypeArgs(l.bindArgs), bindWitnesses: l.bindWitnesses.clone(), name: name)
+	begin(inner, p: p, ms: ms, fn: fn, name: name)
 	return inner
 end 'nestedLowerer'
 
 // bodyLowerer is the lowerer of a body named name that is a part of the function being lowered, of the same function and instance,
 // whose code is the program's around it (IrFunction.declIsEnclosing) and which takes paramCount words of its own.
 function bodyLowerer(mutates l Lowerer, consumes name String, paramCount Count) returns Lowerer
-	var c = Lowerer.new(exchange(l.instances, value: LoweringSet.none))
+	var c = innerLowerer(l)
 	c.module = l.module
 	c.mi = l.mi
 	c.fnModule = l.fnModule
@@ -55,10 +62,6 @@ function bodyLowerer(mutates l Lowerer, consumes name String, paramCount Count) 
 	c.slotBase = l.slotBase
 	c.fn = l.fn
 	c.origin = l.origin
-	c.bindParams = ast.cloneTypeArgs(l.bindParams)
-	c.bindArgs = ast.cloneTypeArgs(l.bindArgs)
-	c.bindWitnesses = l.bindWitnesses.clone()
-	c.inStored = l.inStored
 	c.b.keepsSpans = l.b.keepsSpans
 	c.b.start(l.fn, name: name, paramCount: paramCount)
 	c.b.f.declIsEnclosing = true

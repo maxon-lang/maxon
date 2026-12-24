@@ -21,11 +21,15 @@ function lendsConstant(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeI
 	if ast.boxedTo(c.typing, node: e) != ast.noType or ast.boxedTo(c.typing, node: n) != ast.noType then return false
 	let name = nameInfoOf(c.typing, node: n)
 	if name.kind != ast.NameKind.nameConst or name.refit != 0 then return false
-	match consumes ast.declConst(p, ms: ms, ref: name.decl) 'value'
-		some(value) then return value.instanceOf == ast.noType and (value.form == ast.ConstForm.box or value.form == ast.ConstForm.assumed)
-		none then return false
-	end 'value'
+	return readsLaidOut(p, ms: ms, ref: name.decl)
 end 'lendsConstant'
+
+// readsLaidOut is whether a read of the constant ref finds a box that is laid out in the data, or assumed to be: a static
+// let that is one for each instance of its type is built at each read.
+function readsLaidOut(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns bool
+	let value = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return false
+	return value.instanceOf == ast.noType and (value.form == ast.ConstForm.box or value.form == ast.ConstForm.assumed)
+end 'readsLaidOut'
 
 // builtAtRead is whether e, of type t, names a constant whose value owns heap and may be built where it is read, no datum of
 // the executable: each read is then a value of its own, which the statement that reads it makes and drops. An assumed box
@@ -39,10 +43,8 @@ function builtAtRead(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID,
 	let name = nameInfoOf(c.typing, node: n)
 	if name.refit != 0 then return true
 	if name.kind != ast.NameKind.nameConst then return false
-	let form = match consumes ast.declConst(p, ms: ms, ref: name.decl) 'value'
-		some(value) gives ast.ConstForm.built if value.instanceOf != ast.noType else value.form
-		none panic("check: a constant read before it has a value")
-	end 'value'
+	let value = try ast.lentDeclConst(p, ms: ms, ref: name.decl) otherwise panic("check: a constant read before it has a value")
+	let form = ast.ConstForm.built if value.instanceOf != ast.noType else value.form
 	if form == ast.ConstForm.assumed and judging then return ast.isMadeWhereRead(p, ms: ms, typing: c.typing, tree: ms.tree(), ref: name.decl)
 	return form == ast.ConstForm.built or form == ast.ConstForm.assumed
 end 'builtAtRead'

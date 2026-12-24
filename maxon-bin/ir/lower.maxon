@@ -1,9 +1,9 @@
-// begin starts the IR of a function, forgetting the one before it. bindParams and bindArgs give the type parameters their
-// arguments, and bindWitnesses the conformances for their bounds; they are the function's own when it is an instance of a
-// generic function, and the ones of the function around it for the body of a behaviour.
-function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, consumes name String)
+// begin starts the IR of the function fn in l, which Lowerer.new made and which has lowered nothing: a lowerer lowers one
+// function, and what begin does not set is as new, or the lowerer around it (innerLowerer), left it.
+function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, consumes name String)
+	if l.fn != ast.noFunc then panic("lower: a lowerer begins a second function")
 	let result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).result
-	let given = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy, params: bindParams, args: bindArgs)
+	let given = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy, params: l.bindParams, args: l.bindArgs)
 	let paramCount = paramWords(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn, retTy: given)
 	l.b.keepsSpans = p.keepsSpans
 	l.b.start(fn, name: name, paramCount: paramCount)
@@ -27,39 +27,8 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	end 'declared' else if l.b.keepsSpans 'made'
 		l.b.pos = ownSpan(l.b.f.origins, module: l.module, anchor: ast.moduleTextAnchor, delta: 0)
 	end 'made'
-	l.bindParams = bindParams.clone()
-	l.bindArgs = bindArgs.clone()
-	l.bindWitnesses = bindWitnesses.clone()
 	let owned = declaredOwned(l, p: p, ms: ms, fn: fn, places: paramCount)
 	l.b.f.ownedParams = owned
-	l.jumps = JumpFrameList.create(0)
-	l.scopes = ScopeList.create(0)
-	l.ownerSlots = OwnerSlotList.create(0)
-	l.args = RegList.create(0)
-	l.handlers = HandlerList.create(0)
-	l.pending = PendingList.create(0)
-	l.around = 0 as Count
-	l.writeBacks = WriteBackList.create(0)
-	l.lentPlaces = LentPlaceList.create(0)
-	l.slotWords = Array.create(0)
-	l.slotLent = Array.create(0)
-	l.settledLent = noReg
-	l.elementLend = noReg
-	l.elementSlots = table.IntMap.new()
-	l.slotAreas = Array.create(0)
-	l.slotScopes = table.IntMap.new()
-	l.keepScope = Option.none
-	l.keptSites = KeptSites.create(0)
-	l.keptGroups = KeptGroups.create(0)
-	l.keeping = DefaultKeeping.none()
-	l.wipes = WipeList.create(0)
-	l.retSlot = noSlot
-	l.errSlot = noSlot
-	l.retTerms = BlockIDList.create(0)
-	l.throwTerms = BlockIDList.create(0)
-	l.exitsEmitted = 0 as Count
-	l.mergeConds = Array.create(0)
-	l.selfOwner = noSlot
 	l.selfByAddress = l.enclosingSelfByAddress or takesSelfByAddress(p, ms: ms, f: fn)
 	let locals = functionLocals(l, p: p, ms: ms)
 	declareSlots(l, p: p, ms: ms, ids: locals)
@@ -1577,7 +1546,6 @@ export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.
 	end 'adapter'
 	let holds = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).holds.clone()
 	if not holds.isSome() then ast.enterBody(p, ms: ms, f: fn)
-	var l = Lowerer.new(exchange(instances, value: LoweringSet.none))
 	var bindParams = ast.TypeIDList.create(0)
 	var bindArgs = ast.TypeIDList.create(0)
 	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).genericOrigin
@@ -1588,7 +1556,8 @@ export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.
 		bindParams = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).heldParams)
 		bindArgs = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).typeArgs)
 	end 'value'
-	begin(l, p: p, ms: ms, fn: fn, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).witnesses.clone(), name: "")
+	var l = Lowerer.new(exchange(instances, value: LoweringSet.none), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).witnesses.clone())
+	begin(l, p: p, ms: ms, fn: fn, name: "")
 	var f = lowerHeldValue(l, p: p, ms: ms, node: ast.heldMember(p, ft: ms.funcs, held: holds).node) if holds.isSome() else lowerBody(l, p: p, ms: ms)
 	let sig = funcSignature(p, ms: ms, fid: fn, wide: f.wideArgs)
 	f.takeSignature(sig)
