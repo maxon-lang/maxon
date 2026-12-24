@@ -107,6 +107,19 @@ test 'a program is told that this process holds the machine lock only while it d
 	setHolderNamed(above)
 end 'a program is told that this process holds the machine lock only while it does, or else of the holder above'
 
+// An owner that is no process id, as text that is not a number or one past the largest id is, holds nothing: a launcher or a stale
+// environment may name anything.
+test 'the machine lock is held only by a named process that runs, and an owner that is no process id holds nothing'
+	let above = try Process.environmentVariable(heavyOwnerVariable) otherwise ""
+	for named in ["", "owner", "-1", "0", "2147483648", "4294967295", "18446744073709551615", "18446744073709551616"] 'noOwners'
+		setHolderNamed(named)
+		if heldAlready() then panic("the lock is taken to be held by \"{named}\", which is no process id")
+	end 'noOwners'
+	setHolderNamed("{Process.id()}")
+	if not heldAlready() then panic("the lock is not held by this process, which runs")
+	setHolderNamed(above)
+end 'the machine lock is held only by a named process that runs, and an owner that is no process id holds nothing'
+
 // lockNow takes the lock of the file, which no other may hold.
 function lockNow(path FilePath) returns FileLock
 	let attempt = try FileLock.tryAcquire(path, kind: FileLockKind.exclusive) otherwise panic("cannot try the lock {path.path}")
@@ -365,7 +378,7 @@ test 'the step of the record moves with the runs that the holder begins, and onl
 	noteStepIn(path.path, step: Option.none)
 	if holderNow(path).contains(", in ") then panic("a step that ended is still said: \"{holderNow(path)}\"")
 	held.release()
-	let another = Holder.make(try (Process.id() as Count) + 1 otherwise panic("no other id"), claim: "claim", command: "gate check", since: 0, step: Option.none).text()
+	let another = Holder.make((Process.id() as Count) + 1, claim: "claim", command: "gate check", since: 0, step: Option.none).text()
 	try writeText(recordPath(path.path), text: another) otherwise panic("no record written")
 	noteStepIn(path.path, step: Option.some("a step"))
 	if (try readText(recordPath(path.path)) otherwise panic("no record")) != another then panic("a process wrote into another's record")

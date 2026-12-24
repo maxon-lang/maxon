@@ -14,7 +14,7 @@ The interpreter runs the process's own handle and the signals the program sends 
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `Process.list()` | `ProcessEntryArray` | `ProcessError.failed` | Every process the host lists, as it was at the moment of the call. One buffer holds the whole listing and every entry reads its figures from it, so a listing of hundreds of processes copies no name. |
+| `Process.list()` | `ProcessEntryArray` | `ProcessError.failed` | Every process the host lists under a process id, as it was at the moment of the call. An entry whose id is no `Pid` is left out, as the one the host lists for the system itself under id 0 is: the kernel's on macOS, the System Idle Process on Windows. One buffer holds the whole listing and every entry reads its figures from it, so a listing of hundreds of processes copies no name. |
 | `Process.entry(pid)` | `ProcessEntry` | `ProcessError.notFound`, `.failed` | The process of a listing taken now that has the id `pid`. |
 
 `ProcessEntryArray` is `Array with ProcessEntry`:
@@ -27,7 +27,8 @@ The interpreter runs the process's own handle and the signals the program sends 
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `pid`, `parent` | `Pid` | — | The process's id and its parent's. |
+| `pid` | `Pid` | — | The process's id. |
+| `parent` | `Option with Pid` | — | Its parent's id, `none` for a process that the host gives no parent. |
 | `name()` | `borrowed String` | — | The name the host gives the executable. It views the listing's buffer and is valid while the entry lives; `.clone()` keeps it longer. |
 | `startTime()` | `Reading with Timestamp` | — | When the process started, in UTC. |
 | `cpu()` | `Reading with CpuTime` | — | The processor time the process has used. |

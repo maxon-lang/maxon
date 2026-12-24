@@ -12,7 +12,7 @@ category: system
 | Function | Meaning |
 |---|---|
 | `Process.id() returns Pid` | the OS-assigned id of the RUNNING process |
-| `Process.idForName(pid Pid) returns String` | the text of an id in a name: ten digits, zero-filled; panics outside 1 to 2147483647 |
+| `Process.idForName(pid Pid) returns String` | the text of an id in a name: ten digits, zero-filled |
 | `Process.idFromName(field String) returns Pid` | the id that field holds; throws `ParseError.invalidFormat` or `outOfRange` |
 
 `Process.id()` takes no arguments and cannot fail. It lowers to the runtime entry `rt.os.processId`, as the
@@ -183,23 +183,18 @@ end 'main'
 ```
 
 <!-- test: process-id.an-id-that-opens-no-process-is-not-spelled -->
-0 opens no process, so it has no spelling in a name: `Process.idForName` panics, as it does past 2147483647.
+0 opens no process and is no `Pid`, nor is anything past 2147483647, so `Process.idForName` is given neither: a constant of one
+is refused where the program writes it.
 ```maxon
 function main() returns ExitCode
-	print(Process.idForName(0 as Pid))
+	print(Process.idForName(0))
+	print(Process.idForName(2147483648))
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stdout
-```
-```stderr
-panic at Process.maxon:220: Process.idForName: 0 is no process's id, which is 1 to 2147483647
-Stack trace:
-  in stdlib.system.process::extension stdlib::Process.idForName
-  in export::main
+```maxoncstderr
+error E3005: specs/process-id/process-id.an-id-that-opens-no-process-is-not-spelled.maxon:3:16: Value 0 is outside the range of 'Pid' (int(1 to 2147483647))
+error E3005: specs/process-id/process-id.an-id-that-opens-no-process-is-not-spelled.maxon:4:16: Value 2147483648 is outside the range of 'Pid' (int(1 to 2147483647))
 ```
 
 <!-- test: process-id.arity-checked -->

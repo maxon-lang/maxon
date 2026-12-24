@@ -1,11 +1,14 @@
 // The library lists the processes the host runs (`Process.list`) and finds one by its id (`Process.entry`), each as a `ProcessEntry`: its
 // id, its parent's, its name, and its start, its processor time and its resident memory as readings that say why they are absent. This
 // program finds its own entry, with a name, a start between a few minutes ago and now, its processor time and a resident memory;
-// finds itself in the list whole; runs itself as a child, which finds its parent to be this process or, on Linux, its run's reaper
-// (`maxon-reaper`) whose parent is this process; and is told `notFound` for an id no host hands out.
+// finds itself in the list whole; finds every entry of the list to have a process id, the entry that a system lists with the id 0 being
+// left out, and the system's first process to have no parent; runs itself as a child, which finds its parent to be this process or, on
+// Linux, its run's reaper (`maxon-reaper`) whose parent is this process; and is told `notFound` for an id no host hands out.
 // native-only: hostProcesses
 //> own entry: pid=true name=true start=true cpu=true resident=true
 //> the list holds this process once, and more: true
+//> every entry of the list has a process id, and a parent that is none or one: true
+//> the system's first process has no parent: true
 //> an entry outlives its list: true
 //> a listing allocates little: true
 //> the child's parent is this process or, on Linux, its run's reaper whose parent is this process: true
@@ -56,6 +59,41 @@ function residentIsKnown(resident Reading with ByteCount) returns bool
 	end 'resident'
 end 'residentIsKnown'
 
+// The largest id a process has, on every host.
+let largestProcessNumber = 2147483647 as Count
+
+// The system's first process, which no process started: init or launchd, and on Windows the System process.
+#if os(Windows)
+	let firstProcess = 4 as Pid
+#else
+	let firstProcess = 1 as Pid
+#endif
+
+function isProcessNumber(id Count) returns bool
+	return id != 0 and id <= largestProcessNumber
+end 'isProcessNumber'
+
+// everyEntryIsAProcess says whether each entry of the listing has the id of a process, and a parent that is absent or one.
+function everyEntryIsAProcess() returns bool
+	let all = try Process.list() otherwise return false
+	for entry in all 'each'
+		if not isProcessNumber(entry.pid as Count) or not isProcessParent(entry.parent) then return false
+	end 'each'
+	return true
+end 'everyEntryIsAProcess'
+
+function isProcessParent(parent Option with Pid) returns bool
+	return match parent 'parent'
+		some(id) gives isProcessNumber(id as Count)
+		none gives true
+	end 'parent'
+end 'isProcessParent'
+
+function theFirstProcessHasNoParent() returns bool
+	let first = try Process.entry(firstProcess) otherwise return false
+	return not first.parent.isSome()
+end 'theFirstProcessHasNoParent'
+
 // What a listing may allocate besides one record for each process: its buffers, the one shared box and the array.
 let allocationsBesideTheEntries = 16
 
@@ -95,15 +133,23 @@ let parentIsTheProgramsReaper = "the program's reaper"
 
 let parentIsAnother = "another process"
 
-// whoseChild says what the parent of this process is to the program with the id: the program, its run's reaper (a process named
-// `maxon-reaper` whose parent is the program), or another. It reads the parent while this process runs, since a reaper is there
-// only as long as the child it stands for.
+// whoseParent says what the process of the id is to the program with the id: the program, its run's reaper (a process named
+// `maxon-reaper` whose parent is the program), or another.
+function whoseParent(parentId Pid, program Pid) returns String
+	if parentId == program then return parentIsTheProgram
+	let parent = try Process.entry(parentId) otherwise return parentIsAnother
+	if parent.name() == reaperName and parent.parent.holds(program) then return parentIsTheProgramsReaper
+	return parentIsAnother
+end 'whoseParent'
+
+// whoseChild says what the parent of this process is to the program with the id (whoseParent). It reads the parent while this
+// process runs, since a reaper is there only as long as the child it stands for.
 function whoseChild(program Pid) returns String
 	let own = try Process.entry(Process.id()) otherwise return parentIsAnother
-	if own.parent == program then return parentIsTheProgram
-	let parent = try Process.entry(own.parent) otherwise return parentIsAnother
-	if parent.name() == reaperName and parent.parent == program then return parentIsTheProgramsReaper
-	return parentIsAnother
+	return match own.parent 'parent'
+		some(parentId) gives whoseParent(parentId, program: program)
+		none gives parentIsAnother
+	end 'parent'
 end 'whoseChild'
 
 // child says whose child it is to the program with the id it is given.
@@ -140,8 +186,8 @@ function isNotFound(pid Pid) returns bool
 	return false
 end 'isNotFound'
 
-// noHostHandsOut is an id above every host's: Windows' and Linux's are below 2^32 and macOS's below 100000.
-let noHostHandsOut = 0xFFFFFFFFFFFF as Pid
+// noHostHandsOut is an id that no host hands out, the largest: Linux's and macOS's are far below it, and Windows' are multiples of 4.
+let noHostHandsOut = 2147483647 as Pid
 
 function main() returns ExitCode
 	let args = CommandLine.args()
@@ -154,6 +200,8 @@ function main() returns ExitCode
 		if entry.pid == Process.id() then mine = try mine + 1 otherwise return 5
 	end 'each'
 	print("the list holds this process once, and more: {mine == 1 and all.count() > 1}\n")
+	print("every entry of the list has a process id, and a parent that is none or one: {everyEntryIsAProcess()}\n")
+	print("the system's first process has no parent: {theFirstProcessHasNoParent()}\n")
 	print("an entry outlives its list: {theEntryOutlivesItsList()}\n")
 	print("a listing allocates little: {aListingAllocatesLittle()}\n")
 	print("the child's parent is this process or, on Linux, its run's reaper whose parent is this process: {childFindsItsParent()}\n")

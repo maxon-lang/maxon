@@ -752,11 +752,7 @@ let sleeperMs = 30000
 let graceMs = 2000
 
 function grandchildIdFrom(line String) returns Pid throws ParseError
-	let parsed = try int.fromString(line.trim())
-	if parsed < 0 'negative'
-		throw ParseError.invalidFormat
-	end 'negative'
-	return parsed
+	return try Pid.fromString(line.trim())
 end 'grandchildIdFrom'
 
 function endsWithinGrace(handle ProcessHandle) returns bool
@@ -1694,14 +1690,14 @@ function startSleeper(me Executable) returns ExitCode
 	return 0
 end 'startSleeper'
 
-function holds(left DescendantProcessArray, pid Pid) returns bool
+function holds(left DescendantProcessArray, pid Option with Pid) returns bool
 	for entry in left 'entries'
-		if entry.pid == pid then return true
+		if pid.holds(entry.pid) then return true
 	end 'entries'
 	return false
 end 'holds'
 
-function endText(found ExitTreeEnd, pid Pid) returns String
+function endText(found ExitTreeEnd, pid Option with Pid) returns String
 	return match found 'found'
 		notAsked gives "not asked"
 		ended(left) gives "ended {left.count()}, the sleeper among them {holds(left, pid: pid)}"
@@ -1750,7 +1746,7 @@ function atExit(me Executable) returns String throws MxSubprocessError
 	let code = try child.wait()
 	let found = try child.exitTreeEnd()
 	child.release()
-	return "exit: code {code}, {endText(found, pid: sleeper.pid)}, the sleeper has ended {endedOrLeft(sleeper)}"
+	return "exit: code {code}, {endText(found, pid: Option.some(sleeper.pid))}, the sleeper has ended {endedOrLeft(sleeper)}"
 end 'atExit'
 
 function afterDeadline(me Executable) returns String throws MxSubprocessError
@@ -1761,7 +1757,7 @@ function afterDeadline(me Executable) returns String throws MxSubprocessError
 	end 'expired'
 	let found = try child.exitTreeEnd()
 	child.release()
-	return "deadline: timed out {timedOut}, {endText(found, pid: 0)}"
+	return "deadline: timed out {timedOut}, {endText(found, pid: Option.none)}"
 end 'afterDeadline'
 
 function afterEndTree(me Executable) returns String throws MxSubprocessError
@@ -1770,7 +1766,7 @@ function afterEndTree(me Executable) returns String throws MxSubprocessError
 	let gone = exited(child.pollExit())
 	let found = try child.exitTreeEnd()
 	child.release()
-	return "end: exited {gone}, {endText(found, pid: 0)}"
+	return "end: exited {gone}, {endText(found, pid: Option.none)}"
 end 'afterEndTree'
 
 function unflagged(me Executable) returns String throws MxSubprocessError
@@ -1778,7 +1774,7 @@ function unflagged(me Executable) returns String throws MxSubprocessError
 	let code = try child.wait()
 	let found = try child.exitTreeEnd()
 	child.release()
-	return "unflagged: code {code}, {endText(found, pid: 0)}"
+	return "unflagged: code {code}, {endText(found, pid: Option.none)}"
 end 'unflagged'
 
 function main() returns ExitCode

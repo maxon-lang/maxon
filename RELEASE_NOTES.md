@@ -477,6 +477,18 @@ release's version as its heading when the release is cut.
 - A program's `extension Process` cannot add a member named `idForName` or `idFromName`, which the library now has (`E3942`
   where the name is used).
   Fix: delete your member and call the library's, or give yours another name.
+- `Pid` is `int(1 to 2147483647)`, where it was `int(0 to u64.max)`. A constant outside that range is `E3005`, so a `0 as
+  Pid` kept for no process no longer compiles, nor does `Process.open(0)`. A cast of a wider number to a `Pid` can fail
+  (`E3057`), a `try` that only the old range could fail is `E3944`, and `Pid.fromString` and `Pid.fromDigits` throw
+  `outOfRange` for such a number.
+  Fix: hold no process as an `Option with Pid`; narrow a number from outside where it arrives, with
+  `try n as Pid otherwise ...`; remove a needless `try` and its handler, or run `maxon fix`.
+- `ProcessEntry.parent` is an `Option with Pid`, `none` for a process that has no parent, where it was a `Pid` that was 0
+  for one.
+  Fix: `match` it, or compare it with `entry.parent.holds(id)`.
+- `Process.list()` leaves out the entry the host lists for the system itself under id 0, the kernel's on macOS and the
+  System Idle Process on Windows, which no program can open, wait for or stop.
+  Fix: drop the code that looks for that entry, or that skips it.
 
 #### Files
 

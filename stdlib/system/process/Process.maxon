@@ -69,18 +69,15 @@ end 'rawPriorityOf'
 
 let priorityLevels = [ProcessPriority.idle, ProcessPriority.background, ProcessPriority.normal, ProcessPriority.high]
 
-// The largest id a name carries, the largest the runtime takes for a process (isProcessId).
-let LargestProcessId = 2147483647 as Pid
-
-// The bytes of an id in a name, the digits of LargestProcessId and the width in idForName. Every id takes them all, so that a name
+// The bytes of an id in a name, the digits of the largest Pid and the width in idForName. Every id takes them all, so that a name
 // has one length whatever the id: a compile's allocations, which gate scale holds two builds of one program to, would otherwise
 // differ between a process whose id has four digits and one whose id has five.
 let ProcessIdNameBytes = 10 as Count
 
-// namesOneProcess is whether pid is an id a name carries.
-function namesOneProcess(pid Pid) returns bool
-	return pid != 0 and pid <= LargestProcessId
-end 'namesOneProcess'
+// reportedProcessId is the id of a process that a report of the runtime names, which names processes alone.
+export function reportedProcessId(word Count) returns Pid
+	return try word as Pid otherwise panic("a report of the runtime names {word}, which is no process's id")
+end 'reportedProcessId'
 
 let DescendantReportBytes = 65536
 
@@ -162,20 +159,20 @@ export function descendantsInReport(report ByteArray, from ElementIndex, to Elem
 end 'descendantsInReport'
 
 function descendantOf(report ByteArray, from ElementIndex, to ElementIndex) returns DescendantProcess
-	var pid = 0 as Pid
+	var number = 0 as Count
 	var at = from
 	while at < to 'digits'
 		let byte = try report.get(at) otherwise panic("Process.endDescendants: byte {at} of a report line is inside the buffer")
 		at = at + 1
 		if byte == DescendantSpace then break
-		pid = try pid * DescendantDecimalBase + (byte as Pid) - DescendantDigitZero otherwise panic("out of range")
+		number = try number * DescendantDecimalBase + (byte as Count) - DescendantDigitZero otherwise panic("out of range")
 	end 'digits'
 	var name = ByteArray.create(0)
 	while at < to 'name'
 		name.push(try report.get(at) otherwise panic("Process.endDescendants: byte {at} of a report line is inside the buffer"))
 		at = at + 1
 	end 'name'
-	return DescendantProcess.create(pid, name: String.from(name))
+	return DescendantProcess.create(reportedProcessId(number), name: String.from(name))
 end 'descendantOf'
 
 /// Information about the currently-running process.
@@ -211,24 +208,16 @@ extension Process
 	end 'namespace'
 
 	/// The text of a process id as a name carries it, ten decimal digits, zero-filled, which `idFromName` reads back. It takes the id
-	/// of any process, this one's, a child's or an ended one's, from 1 to 2147483647, and panics on any other value. Every process a
-	/// program can open has such an id: an id of Linux or macOS is a positive signed 32-bit number, and a Windows id, 32 bits, passes
-	/// 2147483647 only in theory. A host does give 0, which opens no process: `Process.list` answers it as the parent of a process
-	/// that has none, and as the id of the system's idle or kernel process where the host lists one.
+	/// of any process, this one's, a child's or an ended one's.
 	public static function idForName(pid Pid) returns String
-		if not namesOneProcess(pid) 'refused'
-			panic("Process.idForName: {pid} is no process's id, which is 1 to {LargestProcessId}")
-		end 'refused'
 		return "{pid:010}"
 	end 'idForName'
 
 	/// The process id that `field` holds as `idForName` writes it: the caller has cut the field from the name. Throws
-	/// `invalidFormat` for text that is not ten ASCII digits, and `outOfRange` for ten digits that are no id, 0 and past 2147483647.
+	/// `invalidFormat` for text that is not ten ASCII digits, and `outOfRange` for ten digits that are no `Pid`.
 	public static function idFromName(field String) returns Pid throws parsable.ParseError
 		if field.byteLength() != ProcessIdNameBytes then throw parsable.ParseError.invalidFormat
-		let pid = try Pid.fromDigits(field)
-		if not namesOneProcess(pid) then throw parsable.ParseError.outOfRange
-		return pid
+		return try Pid.fromDigits(field)
 	end 'idFromName'
 
 	/// The name of the machine, as Go's `os.Hostname` gives it, in UTF-8: `uname`'s nodename on Linux, or the first read of
@@ -272,7 +261,7 @@ extension Process
 		if needed == DescendantsEndUnfinished then throw DescendantsEndError.unfinished
 		if needed == DescendantsEndSurvived 'survived'
 			let word = try report.readWord64(DescendantsSurvivorOffset) otherwise panic("Process.endDescendants: the report's buffer holds the survivor's word")
-			throw DescendantsEndError.survived(word as Pid)
+			throw DescendantsEndError.survived(reportedProcessId(word as Count))
 		end 'survived'
 		if needed < 0 then panic("Process.endDescendants: the end answered {needed}, which is no failure it gives")
 		if needed > DescendantReportBytes 'truncated'

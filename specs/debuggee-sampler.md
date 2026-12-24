@@ -331,11 +331,11 @@ timed out
 
 <!-- test: a-sampled-process-that-does-not-exist-throws-no-such-process -->
 <!-- unsupported-targets: wasm32-wasi -->
-There is no process 4000000000, so opening it throws.
+No process has the largest id, 2147483647, so opening it throws.
 
 ```maxon
 function main() returns ExitCode
-	try SampledProcess.open(4000000000) otherwise (e) 'refused'
+	try SampledProcess.open(2147483647) otherwise (e) 'refused'
 		print("{e.name}\n")
 		return 0
 	end 'refused'
@@ -888,12 +888,12 @@ end 'main'
 function seizeAndDrop(pid Pid) returns ExitCode
 	let pin = MachinePin.acquire()
 	let trace = ProcessTrace.create()
-	let seized = __ManagedHeldThreads.open(try pid as RegisterWord otherwise panic("a process id is a register word"), pin: try pin.surrender() as RegisterWord otherwise panic("a pin token is a register word"))
+	let seized = __ManagedHeldThreads.open(pid as RegisterWord, pin: try pin.surrender() as RegisterWord otherwise panic("a pin token is a register word"))
 	let thread = pid as DebuggeeThreadId
 	if not trace.seize(thread) 'refused'
 		return 5
 	end 'refused'
-	if not seized.add(try thread as RegisterWord otherwise panic("a thread id is a register word")) 'full'
+	if not seized.add(thread as RegisterWord) 'full'
 		return 6
 	end 'full'
 	print("traced while held {isTraced(pid)}\n")
@@ -970,8 +970,8 @@ function holdAndDrop(pid Pid)
 	let pin = MachinePin.acquire()
 	let seizing = async seizedElsewhere(pid)
 	if not (await seizing) then panic("the target was not seized")
-	let seized = __ManagedHeldThreads.open(try pid as RegisterWord otherwise panic("a process id is a register word"), pin: try pin.surrender() as RegisterWord otherwise panic("a pin token is a register word"))
-	_ = seized.add(try pid as RegisterWord otherwise panic("a thread id is a register word"))
+	let seized = __ManagedHeldThreads.open(pid as RegisterWord, pin: try pin.surrender() as RegisterWord otherwise panic("a pin token is a register word"))
+	_ = seized.add(pid as RegisterWord)
 end 'holdAndDrop'
 
 function seizedElsewhere(pid Pid) returns bool
@@ -1018,8 +1018,8 @@ end 'main'
 
 function holdAndDrop(pid Pid)
 	let pin = MachinePin.acquire()
-	let seized = __ManagedHeldThreads.open(try pid as RegisterWord otherwise panic("a process id is a register word"), pin: try pin.surrender() as RegisterWord otherwise panic("a pin token is a register word"))
-	_ = seized.add(try pid as RegisterWord otherwise panic("a thread id is a register word"))
+	let seized = __ManagedHeldThreads.open(pid as RegisterWord, pin: try pin.surrender() as RegisterWord otherwise panic("a pin token is a register word"))
+	_ = seized.add(pid as RegisterWord)
 end 'holdAndDrop'
 ```
 ```stdout

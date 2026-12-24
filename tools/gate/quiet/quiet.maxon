@@ -56,13 +56,13 @@ let idleProcess = 0 as Count
 // moment, "" where the system gives none) and the processor time it had used, cpuKnown false where the system keeps that from us.
 type Seen
 	export var pid as Count
-	export var parent as Count
+	export var parent as Option with Count
 	export var name as String
 	export var start as String
 	export var cpu as sys.Nanos
 	export var cpuKnown as bool
 
-	export static function make(pid Count, parent Count, name String, start String, cpu sys.Nanos, cpuKnown bool) returns Seen
+	export static function make(pid Count, consumes parent Option with Count, name String, start String, cpu sys.Nanos, cpuKnown bool) returns Seen
 		return Seen{pid: pid, parent: parent, name: name.clone(), start: start.clone(), cpu: cpu, cpuKnown: cpuKnown}
 	end 'make'
 
@@ -105,7 +105,10 @@ typealias Uses = Array with Use
 function foreignUse(before Snapshot, after Snapshot, own Count) returns Uses
 	var parents = Parents.create()
 	for p in after 'parents'
-		parents.upsert(p.pid, value: p.parent)
+		match p.parent 'of'
+			some(parent) then parents.upsert(p.pid, value: parent)
+			none then continue 'parents'
+		end 'of'
 	end 'parents'
 	var found = Uses.create(0)
 	for p in after 'procs'
@@ -128,7 +131,7 @@ function descendsFrom(pid Count, ancestor Count, parents Parents) returns bool
 	while true 'walk'
 		if not parents.contains(at) then return false
 		let parent = try parents.get(at) otherwise return false
-		if parent == 0 or seen.contains(parent) then return false
+		if seen.contains(parent) then return false
 		if parent == ancestor then return true
 		seen.upsert(parent, value: 0)
 		at = parent
@@ -430,6 +433,22 @@ export type Bracket
 	end 'verdict'
 end 'Bracket'
 
+#if bootstrap(true)
+	// parentOf is the parent of a listed process. The seed's library lists a process that has no parent with the parent 0.
+	function parentOf(entry ProcessEntry) returns Option with Count
+		let parent = entry.parent as Count
+		return Option.none if parent == 0 else Option.some(parent)
+	end 'parentOf'
+#else
+	// parentOf is the parent of a listed process.
+	function parentOf(entry ProcessEntry) returns Option with Count
+		return match entry.parent 'parent'
+			some(id) gives Option.some(id as Count)
+			none gives Option.none
+		end 'parent'
+	end 'parentOf'
+#endif
+
 // snapshot lists the machine's processes with the processor time each has used.
 function snapshot() returns Snapshot throws sys.Failure
 	let listed = try Process.list() otherwise (e) 'unlisted'
@@ -445,7 +464,7 @@ function snapshot() returns Snapshot throws sys.Failure
 		end 'start'
 		let cpu = cpuNanos(entry.cpu())
 		let known = cpu.isSome()
-		procs.push(Seen.make(entry.pid as Count, parent: entry.parent as Count, name: entry.name(), start: start, cpu: cpu.unwrap() if known else 0, cpuKnown: known))
+		procs.push(Seen.make(entry.pid as Count, parent: parentOf(entry), name: entry.name(), start: start, cpu: cpu.unwrap() if known else 0, cpuKnown: known))
 	end 'entries'
 	return procs
 end 'snapshot'

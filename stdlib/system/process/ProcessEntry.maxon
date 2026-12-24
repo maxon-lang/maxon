@@ -19,18 +19,19 @@ end 'ProcessError'
 /// after the call that gave it returns. It holds a share of the one buffer the whole listing was read from (a frozen value that
 /// every entry of the listing, and every copy of an entry, owns), so a listing of hundreds of processes copies no name and builds
 /// no figure until it is asked for: `name`, `startTime`, `cpu` and `resident` read the buffer. The identity of a process is its id
-/// with its start time, since an id is used again once its process has ended. A figure the host did not give is absent with the
-/// reason, never 0: `unsupported` where the host gives it for no process (a Windows system process has no start), and `denied` for
-/// the processor times and the resident memory of a process the host keeps from this user.
+/// with its start time, since an id is used again once its process has ended. `parent` is none for a process that has no parent.
+/// A figure the host did not give is absent with the reason, never 0: `unsupported` where the host gives it for no process (a
+/// Windows system process has no start), and `denied` for the processor times and the resident memory of a process the host keeps
+/// from this user.
 /// @category System
 public type ProcessEntry
 	public let pid as Pid
-	public let parent as Pid
+	public let parent as core.Option with Pid
 	// The listing this entry is a record of, and where the record begins in it.
 	let listing as frozen with ProcessListing
 	let at as Count
 
-	static function create(pid Pid, parent Pid, consumes listing frozen with ProcessListing, at Count) returns ProcessEntry
+	static function create(pid Pid, consumes parent core.Option with Pid, consumes listing frozen with ProcessListing, at Count) returns ProcessEntry
 		return ProcessEntry{pid: pid, parent: parent, listing: listing, at: at}
 	end 'create'
 
@@ -237,6 +238,12 @@ function residentOf(known Count, bytes Count) returns core.Reading with ByteCoun
 	return core.Reading.unsupported
 end 'residentOf'
 
+// parentOf is the parent that a record names: its word is 0 where the process has none.
+function parentOf(word Count) returns core.Option with Pid
+	let parent = try word as Pid otherwise return core.Option.none
+	return core.Option.some(parent)
+end 'parentOf'
+
 // A ProcessListing is the processes the host listed, read from the buffer of the runtime's row.
 type ProcessListing
 	let bytes as ByteArray
@@ -337,14 +344,14 @@ type ProcessListing
 	static function entryAt(held frozen with ProcessListing, at Count) returns ProcessEntry throws ProcessError
 		let pid = try held.field(at, offset: RecordPidOffset)
 		let parent = try held.field(at, offset: RecordParentOffset)
-		return ProcessEntry.create(pid as Pid, parent: parent as Pid, listing: share(held), at: at)
+		return ProcessEntry.create(reportedProcessId(pid), parent: parentOf(parent), listing: share(held), at: at)
 	end 'entryAt'
 end 'ProcessListing'
 
 /// The processes of the host and what it says of each, and the one process that has an id.
 extension Process
-	/// Every process the host lists, one `ProcessEntry` each, as the host gave them at this moment: from one buffer that the runtime
-	/// fills, which the entries share and read their names and figures from, so that a listing of hundreds of processes allocates one
+	/// Every process the host lists that has a process id (the system's own process, listed with the id 0 by Windows and macOS, is
+	/// left out), one `ProcessEntry` each, as the host gave them at this moment: from one buffer that the runtime fills, which the entries share and read their names and figures from, so that a listing of hundreds of processes allocates one
 	/// small record for each process and nothing else. It is an addition beyond maxon, which cannot list the processes. Throws `failed`
 	/// where the host cannot list them.
 	public static function list() returns ProcessEntryArray throws ProcessError

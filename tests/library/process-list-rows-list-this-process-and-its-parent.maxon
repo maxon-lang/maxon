@@ -5,11 +5,13 @@
 // program lists the processes and finds itself, with a name, a start time, CPU times, resident memory and threads, all known and
 // in range (Linux's resident memory in the listing is the global part of the kernel's per-processor page counters, which read 0 for
 // this process in 1 of 300 runs, so it is held to being known and no more); it runs itself as a child, which lists them and finds its parent to be this process or, on Linux, its run's reaper (`maxon-reaper`) whose parent is this process; and a buffer that is too small is
-// answered with the bytes the listing needs, which the next buffer holds.
+// answered with the bytes the listing needs, which the next buffer holds. Every record is of a process id, and its parent's word is a
+// process id or 0, which says that there is no parent.
 // native-only: hostProcesses
 //> own record: found=true name=true start=true times=true resident=true threads=true
 //> own start is positive and so is a tick: true
 //> a small buffer is told what the listing needs: true
+//> every record is of a process id, its parent's a process id or none: true
 //> the child's parent is this process or, on Linux, its run's reaper whose parent is this process: true
 
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
@@ -27,12 +29,6 @@ let parentOffset = 8 as Count
 let startOffset = 16 as Count
 
 let knownOffset = 24 as Count
-
-let userOffset = 32 as Count
-
-let systemOffset = 40 as Count
-
-let residentOffset = 48 as Count
 
 let threadsOffset = 56 as Count
 
@@ -82,17 +78,34 @@ function listing() returns ByteArray
 	return ByteArray.create(0)
 end 'listing'
 
+// nextRecord is where the record after the one at an offset begins: its name is zero-padded to a whole word.
+function nextRecord(bytes ByteArray, at Count) returns Count
+	let nameLength = fieldAt(bytes, record: at, field: nameLengthOffset)
+	let padded = try (nameLength + wordBytes - 1) / wordBytes * wordBytes otherwise panic("a name of the listing fits")
+	return try at + fixedBytes + padded otherwise panic("the listing fits")
+end 'nextRecord'
+
 // recordOf is the offset of the record of a process in a listing, or 0 where it lists none: the first record is after the header.
 function recordOf(bytes ByteArray, pid Count) returns Count
 	var at = headerBytes
 	for i in 0 upto wordAt(bytes, offset: 0) 'processes'
 		if fieldAt(bytes, record: at, field: pidOffset) == pid then return at
-		let nameLength = fieldAt(bytes, record: at, field: nameLengthOffset)
-		let padded = try (nameLength + wordBytes - 1) / wordBytes * wordBytes otherwise panic("a name of the listing fits")
-		at = try at + fixedBytes + padded otherwise panic("the listing fits")
+		at = nextRecord(bytes, at: at)
 	end 'processes'
 	return 0
 end 'recordOf'
+
+// everyRecordIsOfAProcess says whether each record's id is a process id, and its parent's word a process id or 0.
+function everyRecordIsOfAProcess(bytes ByteArray) returns bool
+	var at = headerBytes
+	for i in 0 upto wordAt(bytes, offset: 0) 'processes'
+		_ = try fieldAt(bytes, record: at, field: pidOffset) as Pid otherwise return false
+		let parent = fieldAt(bytes, record: at, field: parentOffset)
+		if parent != 0 then _ = try parent as Pid otherwise return false
+		at = nextRecord(bytes, at: at)
+	end 'processes'
+	return true
+end 'everyRecordIsOfAProcess'
 
 // ownRecord is the offset of this process's record in a listing.
 function ownRecord(bytes ByteArray) returns Count
@@ -111,10 +124,10 @@ let parentIsAnother = "another process"
 // named `maxon-reaper` whose parent is the program), or another. The child reads it while it runs, since a reaper is there only as
 // long as the child it stands for.
 function whoseChild(bytes ByteArray, record Count, program Pid) returns String
-	let parentId = fieldAt(bytes, record: record, field: parentOffset) as Pid
+	let parentId = try fieldAt(bytes, record: record, field: parentOffset) as Pid otherwise return parentIsAnother
 	if parentId == program then return parentIsTheProgram
 	let parent = try Process.entry(parentId) otherwise return parentIsAnother
-	if parent.name() == reaperName and parent.parent == program then return parentIsTheProgramsReaper
+	if parent.name() == reaperName and parent.parent.holds(program) then return parentIsTheProgramsReaper
 	return parentIsAnother
 end 'whoseChild'
 
@@ -163,6 +176,7 @@ function main() returns ExitCode
 	var small = ByteArray.create(tooSmall as ElementIndex)
 	let told = __Builtins.processList(small.managed, tooSmall)
 	print("a small buffer is told what the listing needs: {told > (tooSmall as FullRangeInt)}\n")
+	print("every record is of a process id, its parent's a process id or none: {everyRecordIsOfAProcess(bytes)}\n")
 	print("the child's parent is this process or, on Linux, its run's reaper whose parent is this process: {childFindsItsParent()}\n")
 	return 0
 end 'main'
