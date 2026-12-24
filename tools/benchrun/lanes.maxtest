@@ -1,0 +1,177 @@
+// A probe stands for the programs that a benchmark's lanes run: the file it starts from is a lane that ends badly, a server
+// or a load generator, as its first argument and its name say.
+function laneProbeSource() returns String
+	var lines = StringArray.create(0)
+	lines.push("function beside(file String) returns FilePath")
+	lines.push("\tlet own = try Process.executablePath() otherwise panic(\"no path\")")
+	lines.push("\tlet dir = try own.parent() otherwise panic(\"no directory\")")
+	lines.push("\treturn dir.join(file)")
+	lines.push("end 'beside'")
+	lines.push("")
+	lines.push("function serve(printed String) returns ExitCode")
+	lines.push("\ttry File.writeText(beside(\"server.pid\"), content: \"\{Process.id()\}\") otherwise panic(\"cannot write\")")
+	lines.push("\tprint(printed)")
+	lines.push("\tsleep(600000)")
+	lines.push("\treturn 0")
+	lines.push("end 'serve'")
+	lines.push("")
+	lines.push("function load() returns ExitCode")
+	lines.push("\tlet own = try Process.executablePath() otherwise return 1")
+	lines.push("\tif own.filename().startsWith(\"signals\") 'signals'")
+	lines.push("\t\tlet test = try Process.open(@PID@) otherwise panic(\"no test process\")")
+	lines.push("\t\ttry test.signal(Signal.terminate) otherwise panic(\"the test cannot be signalled\")")
+	lines.push("\t\ttest.close()")
+	lines.push("\t\tsleep(600000)")
+	lines.push("\tend 'signals'")
+	lines.push("\tprint(\"result probe conns=1 rps=10 cpu=50% errors=0\\n\")")
+	lines.push("\treturn 3 if own.filename().startsWith(\"failing\") else 0")
+	lines.push("end 'load'")
+	lines.push("")
+	lines.push("function main() returns ExitCode")
+	lines.push("\tlet args = CommandLine.args()")
+	lines.push("\tlet mode = try args.get(1) otherwise return 1")
+	lines.push("\tif mode == \"listen\" then return serve(\"listening 4321\\n\")")
+	lines.push("\tif mode == \"mute\" then return serve(\"warming up\\n\")")
+	lines.push("\treturn load()")
+	lines.push("end 'main'")
+	return "{lines.joined(separator: "\n")}\n"
+end 'laneProbeSource'
+
+// LaneProbes is the probe, built, under the names that say what it does as a load generator.
+type LaneProbes
+	var dir as FilePath
+	var probe as String
+	var failing as String
+	var signalling as String
+
+	static function build(stop Stop) returns Self throws Failure
+		let dir = try Directory.createTemporary("maxon-bench-lanes-*") otherwise throw fail("no probe directory")
+		let compiler = try TestCompiler.path() otherwise throw fail("missing test compiler")
+		let source = dir.join("probe.maxon")
+		let probe = dir.join("probe{executableSuffix()}").path.clone()
+		let failing = dir.join("failing{executableSuffix()}").path.clone()
+		let signalling = dir.join("signals{executableSuffix()}").path.clone()
+		try writeText(source, text: laneProbeSource().replace("@PID@", with: "{Process.id()}"))
+		try runCommand("", env: EnvMap.create(), name: compiler.path, args: ["build", source.path.clone(), "--no-debug-info", "--output={probe}"], stop: stop)
+		try copied(probe, to: failing, mode: FilePermission.executable)
+		try copied(probe, to: signalling, mode: FilePermission.executable)
+		return Self{dir: dir.clone(), probe: probe, failing: failing, signalling: signalling}
+	end 'build'
+
+	function server(mode String) returns RpsServer
+		return RpsServer.make("probe", program: probe, arguments: [mode.clone()], environment: EnvMap.create())
+	end 'server'
+
+	// requireServerGone refuses a server that the lanes left running.
+	function requireServerGone() throws Failure
+		let written = try readText(dir.join("server.pid"))
+		let id = try Count.fromString(written) otherwise throw fail("the server wrote no id")
+		let pid = try id as Pid otherwise throw fail("{id} is no process id")
+		let server = try Process.open(pid) otherwise return
+		let ended = try server.hasEnded() otherwise true
+		server.close()
+		if not ended then throw fail("the server is still running")
+	end 'requireServerGone'
+end 'LaneProbes'
+
+function oneLanePlan() returns RpsPlan throws Failure
+	return try RpsPlan.of(try parseFlags(["--conns=1", "--chunked-conns=1", "--close-conns=1"]))
+end 'oneLanePlan'
+
+function expectRoundRefused(probes LaneProbes, server String, generator String, reason String, stop Stop) throws Failure
+	var medians = Medians.create()
+	try loadRound(probes.server(server), generator: generator, plan: try oneLanePlan(), medians: medians, stop: stop, within: 500) otherwise (error) 'refused'
+		if not error.text().contains(reason) then throw fail("expected {reason:q}, got {error.text():q}")
+		try probes.requireServerGone()
+		return
+	end 'refused'
+	throw fail("the round of {generator} passed despite {reason:q}")
+end 'expectRoundRefused'
+
+function checkRounds(probes LaneProbes, stop Stop) throws Failure
+	var medians = Medians.create()
+	try loadRound(probes.server("listen"), generator: probes.probe, plan: try oneLanePlan(), medians: medians, stop: stop)
+	try probes.requireServerGone()
+	let told = (try medians.lines()).joined(separator: "|")
+	if told != "median probe conns=1 rps=10 cpu=50% errors=0,0,0" then throw fail("the medians were {told}")
+	try expectRoundRefused(probes, server: "listen", generator: probes.failing, reason: "exited with 3", stop: stop)
+	try expectRoundRefused(probes, server: "mute", generator: probes.probe, reason: "printed no `listening <port>` line", stop: stop)
+end 'checkRounds'
+
+// Windows gives no process a signal of another, so there is none to send.
+function checkSignalled(probes LaneProbes, stop Stop) throws Failure
+	#if not os(Windows)
+		var medians = Medians.create()
+		try loadRound(probes.server("listen"), generator: probes.signalling, plan: try oneLanePlan(), medians: medians, stop: stop) otherwise (error) 'stopped'
+			try requireTerminated(error)
+			try probes.requireServerGone()
+			return
+		end 'stopped'
+		throw fail("the lanes went on past a signal")
+	#endif
+end 'checkSignalled'
+
+function checkFailedLane(probes LaneProbes, stop Stop) throws Failure
+	let passed = try runLane(probes.probe, args: ["load"], env: EnvMap.create(), stop: stop, collected: true)
+	if not passed.startsWith("result probe") then throw fail("a lane printed {passed:q}")
+	_ = try runLane(probes.failing, args: ["load"], env: EnvMap.create(), stop: stop, collected: true) otherwise (error) 'failed'
+		if not error.text().contains("exited with 3") then throw fail("a lane failed as {error.text():q}")
+		return
+	end 'failed'
+	throw fail("a lane that exited with 3 passed")
+end 'checkFailedLane'
+
+enum LaneCheck
+	rounds
+	signalled
+	failedLane
+end 'LaneCheck'
+
+function laneCheckOf(check LaneCheck, probes LaneProbes, stop Stop) throws Failure
+	match check 'check'
+		rounds then try checkRounds(probes, stop: stop)
+		signalled then try checkSignalled(probes, stop: stop)
+		failedLane then try checkFailedLane(probes, stop: stop)
+	end 'check'
+end 'laneCheckOf'
+
+function withLaneProbes(check LaneCheck)
+	let stop = Stop.watching()
+	let probes = try LaneProbes.build(stop) otherwise (error) 'unbuilt'
+		panic("{error.text()}")
+	end 'unbuilt'
+	try laneCheckOf(check, probes: probes, stop: stop) otherwise (error) 'failed'
+		removeTree(probes.dir)
+		panic("{error.text()}")
+	end 'failed'
+	removeTree(probes.dir)
+	stop.end()
+end 'withLaneProbes'
+
+test 'a lane that fails fails the run'
+	withLaneProbes(LaneCheck.failedLane)
+end 'a lane that fails fails the run'
+
+test 'a server is ended with its lanes, and when a lane fails or it never names its port'
+	withLaneProbes(LaneCheck.rounds)
+end 'a server is ended with its lanes, and when a lane fails or it never names its port'
+
+test 'a signal ends the server and its lanes'
+	withLaneProbes(LaneCheck.signalled)
+end 'a signal ends the server and its lanes'
+
+test 'a count flag takes counts from its least, apart by commas where it takes several'
+	let flags = try parseFlags(["--n=0", "--counts=4,2"]) otherwise panic("flags refused")
+	let none = try countFlag(flags, name: "n", fallback: 7, least: 0) otherwise panic("0 refused")
+	let unset = try countFlag(flags, name: "m", fallback: 7) otherwise panic("default refused")
+	let two = try countsFlag(flags, name: "counts", fallback: "1") otherwise panic("counts refused")
+	if none != 0 or unset != 7 or two.count() != 2 then panic("read {none}, {unset} and {two.count()} counts")
+	for words in [["--n=0"], ["--n=x"], ["--n=1,2"], ["--n="]] 'refusals'
+		let refused = try parseFlags(words) otherwise panic("flags refused")
+		let count = try countFlag(refused, name: "n", fallback: 7) otherwise (error) 'said'
+			if not error.text().startsWith("--n takes counts") then panic("refused as {error.text()}")
+			continue 'refusals'
+		end 'said'
+		panic("took {count} from {words.joined(separator: " ")}")
+	end 'refusals'
+end 'a count flag takes counts from its least, apart by commas where it takes several'

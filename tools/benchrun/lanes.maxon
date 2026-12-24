@@ -1,0 +1,105 @@
+// The benchmarks of bench/: each verb builds its programs into bin/ and runs them as lanes, whose figures it passes on.
+
+let benchTreeDir = "bench"
+
+let benchOutputDir = "bin"
+
+let benchTreeFlags = ["compiler", "root"]
+
+// The usage of the flags of benchTreeFlags.
+let benchTreeUsage = "[--compiler=<file>] [--root=.]"
+
+// BenchTree is the checkout whose bench/ is built, and the compiler that builds its Maxon programs.
+type BenchTree
+	var root as String
+	var compiler as String
+
+	static function of(flags Flags) returns Self throws Failure
+		let root = (try absolute(flags.value("root", fallback: "."))).path.clone()
+		let compiler = match flags.given("compiler") 'compiler'
+			some(given) gives (try absolute(given)).path.clone()
+			none gives FilePath.joinedSpelling(root, name: defaultCompiler())
+		end 'compiler'
+		try makeDirectories(try pathOf(FilePath.joinedSpelling(root, name: benchOutputDir)))
+		return Self{root: root, compiler: compiler}
+	end 'of'
+
+	// output is where the program of that name is built.
+	function output(name String) returns String
+		return FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: benchOutputDir), name: "{name}{executableSuffix()}")
+	end 'output'
+
+	// buildMaxon builds the source, relative to the checkout, and gives the program.
+	function buildMaxon(source String, name String, stop Stop) returns String throws Failure
+		let program = self.output(name)
+		try runCommand(root, env: EnvMap.create(), name: compiler, args: ["build", source.clone(), "--no-debug-info", "--output={program}"], stop: stop)
+		return program
+	end 'buildMaxon'
+
+	// buildGo builds the package, relative to the Go module of bench/, and gives the program.
+	function buildGo(go String, package String, name String, stop Stop) returns String throws Failure
+		let program = self.output(name)
+		try runCommand(FilePath.joinedSpelling(root, name: benchTreeDir), env: EnvMap.create(), name: go, args: ["build", "-o", program.clone(), package.clone()], stop: stop)
+		return program
+	end 'buildGo'
+end 'BenchTree'
+
+// prebuilt is the program that the flag of that name gives in place of one to build, where it gives one.
+function prebuilt(flags Flags, name String) returns Option with String throws Failure
+	match flags.given(name) 'flag'
+		some(path) then return Option.some((try absolute(path)).path.clone())
+		none then return Option.none
+	end 'flag'
+end 'prebuilt'
+
+// runLane runs a lane's program. Its standard output is shown as it is written, or, where it is collected, is given to the
+// caller to show. A lane that does not end in success fails the run, after what was collected of it is shown, and ends
+// whatever it left running.
+function runLane(program String, args StringArray, env EnvMap, stop Stop, collected bool = false) returns String throws Failure
+	var config = try configured("", env: env, name: program, args: args)
+	if not collected then config.standardOutput = OutputDestination.inherit
+	config.standardError = OutputDestination.inherit
+	config.runEnd = Option.some(stop.runEnd())
+	config.endsTreeAtExit = true
+	let out = try config.run() otherwise (e) 'unfinished'
+		try stop.requireNone()
+		throw fail("{commandText(program, args: args)}: {e.displayReason()}")
+	end 'unfinished'
+	try stop.requireNone()
+	if not out.status.isSuccess() 'failed'
+		print(out.stdout)
+		throw fail("{commandText(program, args: args)}: {out.status.description()}")
+	end 'failed'
+	return out.stdout.clone()
+end 'runLane'
+
+function oneVariable(name String, value String) returns EnvMap
+	var variables = EnvMap.create()
+	variables.upsert(name.clone(), value: value.clone())
+	return variables
+end 'oneVariable'
+
+typealias FlagCounts = Array with Count
+
+// countIn is the count that the text of a flag spells.
+function countIn(text String, name String, least Count) returns Count throws Failure
+	let count = try Count.fromString(text) otherwise throw fail("--{name} takes counts of at least {least}, not {text:q}")
+	if count < least then throw fail("--{name} takes counts of at least {least}, not {text:q}")
+	return count
+end 'countIn'
+
+function countFlag(flags Flags, name String, fallback Count, least Count = 1) returns Count throws Failure
+	match flags.given(name) 'flag'
+		some(text) then return try countIn(text, name: name, least: least)
+		none then return fallback
+	end 'flag'
+end 'countFlag'
+
+// countsFlag is the counts, apart by commas, of the flag of that name.
+function countsFlag(flags Flags, name String, fallback String) returns FlagCounts throws Failure
+	var counts = FlagCounts.create(0)
+	for word in flags.value(name, fallback: fallback).split(",") 'words'
+		counts.push(try countIn(word, name: name, least: 1))
+	end 'words'
+	return counts
+end 'countsFlag'
