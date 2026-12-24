@@ -2631,6 +2631,9 @@ end 'stackTaken'
 export interface SourceForms
 	// sourceOf is the source form of the function at place at of the module's functions fns.
 	function sourceOf(mutates self, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count) returns SourceForm
+	// uncheckedOf is the function at place at as the optimizer left it, where the code the emit compiles has checks of
+	// --sanitize written into it, and none where that code is the optimizer's own.
+	function uncheckedOf(at Count) returns Option with ir.IrFunction
 end 'SourceForms'
 
 // SourceForm is what a function's source form is to the emit.
@@ -2652,6 +2655,10 @@ type AsWritten implements SourceForms
 	function sourceOf(mutates self, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count) returns SourceForm
 		return SourceForm.compiled
 	end 'sourceOf'
+
+	function uncheckedOf(at Count) returns Option with ir.IrFunction
+		return Option.none
+	end 'uncheckedOf'
 end 'AsWritten'
 
 // Source is what the emit of a function of the module knows of its source form, which is the same for the function and
@@ -2677,7 +2684,8 @@ end 'Source'
 // same body of it refuses a loop whose own code f was over in (HotLoops.test), that is E5001, reported at the function;
 // otherwise f is written with its loops spilled as any other code, which --timings counts. So a program that compiles
 // without the optimizations compiles with them, a function compiles only as optimized, and a loop is not refused for what
-// another loop needs (docs/COMPILER.md, "E5001 and the optimizations").
+// another loop needs, nor for the registers that the checks of --sanitize take, which the optimized form is judged without
+// (SourceForms.uncheckedOf; docs/COMPILER.md, "E5001 and the optimizations").
 function selectOrRefuse(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count, f ir.IrFunction, path project.CountList, mutates source Source, mutates forms F, symbol String, instance bool, closure bool, mutates errs diag.ErrorList) uses F where F implements SourceForms
 	var unrecorded = ast.TargetReads.none()
 	if p.targetReadBy(unrecorded).arch == ast.TargetArch.arm64 and holdsWideVector(f) 'wideVector'
@@ -2697,7 +2705,7 @@ function selectOrRefuse(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	var written = PressureRefusalList.create(0)
 	match source.found 'found'
 		compiled then written = optimized.refusals.clone()
-		lowered(form) then written = refusalsAsWritten(sel, p: p, ms: ms, f: f, form: form, path: path, optimized: optimized.refusals.count(), symbol: symbol, instance: instance, closure: closure)
+		lowered(form) then written = refusalsAsWritten(sel, p: p, ms: ms, f: f, unchecked: forms.uncheckedOf(at), form: form, path: path, optimized: optimized.refusals.count(), symbol: symbol, instance: instance, closure: closure)
 		straight then break
 	end 'found'
 	if written.count() > 0 'refused'
@@ -2709,25 +2717,29 @@ function selectOrRefuse(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 end 'selectOrRefuse'
 
 // refusalsAsWritten gives the hot loops of the source form that E5001 refuses, of the body f of the function that was over in
-// optimized loops: f is selected once more to find where the code over its pools was written, and the same body of form is
-// then tested for the loops that hold that code.
-function refusalsAsWritten(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, form ir.IrFunction, path project.CountList, optimized Count, symbol String, instance bool, closure bool) returns PressureRefusalList
-	var bare = f.clone()
+// optimized loops: the optimized body, without the checks of --sanitize where unchecked gives the function so, is selected
+// once more to find where the code over its pools was written, and the same body of form is then tested for the loops that
+// hold that code. Where the unchecked body fits, there is none.
+function refusalsAsWritten(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, consumes unchecked Option with ir.IrFunction, form ir.IrFunction, path project.CountList, optimized Count, symbol String, instance bool, closure bool) returns PressureRefusalList
+	let checked = unchecked.isSome()
+	var bare as ir.IrFunction
+	bare = match consumes unchecked 'unchecked'
+		some(whole) gives bodyAt(whole, path: path, depth: 0)
+		none gives f.clone()
+	end 'unchecked'
 	bare.keepsSpans = false
 	let traced = selectFunction(sel, p: p, ms: ms, f: bare, symbol: symbol, instance: instance, closure: closure, rule: HotLoops.trace)
-	if traced.refusals.count() != optimized then panic("backend: the selection of {symbol} that traces refuses {traced.refusals.count()} loops, not {optimized}")
-	return selectBodyAt(sel, p: p, ms: ms, f: form, path: path, depth: 0, symbol: symbol, instance: instance, closure: closure, over: traced.over)
+	if not checked and traced.refusals.count() != optimized then panic("backend: the selection of {symbol} that traces refuses {traced.refusals.count()} loops, not {optimized}")
+	if traced.refusals.isEmpty() then return traced.refusals.clone()
+	let tested = selectFunction(sel, p: p, ms: ms, f: bodyAt(form, path: path, depth: 0), symbol: symbol, instance: instance, closure: closure, rule: HotLoops.test(traced.over.clone()))
+	return tested.refusals.clone()
 end 'refusalsAsWritten'
 
-// selectBodyAt gives the hot loops refused in the body of f that path names from depth on, f itself past its end, writing
-// nothing: of those whose code the optimized body was over in, over.
-function selectBodyAt(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, path project.CountList, depth Count, symbol String, instance bool, closure bool, over OverOrigins) returns PressureRefusalList
-	if depth == path.count() 'here'
-		let written = selectFunction(sel, p: p, ms: ms, f: f, symbol: symbol, instance: instance, closure: closure, rule: HotLoops.test(over.clone()))
-		return written.refusals.clone()
-	end 'here'
-	return selectBodyAt(sel, p: p, ms: ms, f: f.bodyAt(try path.get(depth) otherwise panic("path: index out of range")), path: path, depth: table.successor(depth), symbol: symbol, instance: instance, closure: closure, over: over)
-end 'selectBodyAt'
+// bodyAt is the body of f that path names from depth on, f itself past its end.
+function bodyAt(f ir.IrFunction, path project.CountList, depth Count) returns ir.IrFunction
+	if depth == path.count() then return f.clone()
+	return bodyAt(f.bodyAt(try path.get(depth) otherwise panic("path: index out of range")), path: path, depth: table.successor(depth))
+end 'bodyAt'
 
 // reportRefusals reports each hot loop of f that E5001 refuses, at the function's declaration, since the IR keeps no
 // place of a loop: an instance's at its generic's.

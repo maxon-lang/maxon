@@ -402,6 +402,16 @@ r:(bin.mul.unsigned.checked x y [f]) => (MulRegReg r x y) (UmulhRegReg h x y) (C
 (branch c:(isStrNiche _) [_] [_]) && sel.fuses(fn, r: c) => (emitBranchOnStrNiche)
 (branch c:(cmp.eq n:(isStrNiche _) (const [0])) [_] [_]) && sel.fuses(fn, r: c) and sel.fusesInto(fn, r: n, reader: c) => (emitBranchOnStrNiche)
 (branch c:(cmp.ne n:(isStrNiche _) (const [0])) [_] [_]) && sel.fuses(fn, r: c) and sel.fusesInto(fn, r: n, reader: c) => (emitBranchOnStrNiche)
+// The bits of a word that another keeps, compared with 0, are tested by tst, which gives them no register: a hot loop is
+// not over its registers by a scratch that holds no value of the program past the test.
+(branch c:(cmp n:(bin.and x (const [m])) (const [0])) [yes] [no]) && arm64IsLogicalImmediate(m as FullRangeInt) and arm64MaskHolds(condOf(sel, fn: fn, r: c)) and sel.fuses(fn, r: c) and sel.fusesInto(fn, r: n, reader: c)
+	=> (TstRegMask x [m]) (BCond [negated(arm64MaskCondition(condOf(sel, fn: fn, r: c)))] [no]) (B [yes])
+(branch c:(cmp n:(bin.and x y) (const [0])) [yes] [no]) && arm64MaskHolds(condOf(sel, fn: fn, r: c)) and sel.fuses(fn, r: c) and sel.fusesInto(fn, r: n, reader: c)
+	=> (TstRegReg x y) (BCond [negated(arm64MaskCondition(condOf(sel, fn: fn, r: c)))] [no]) (B [yes])
+(branch c:(cmp (const [0]) n:(bin.and x (const [m]))) [yes] [no]) && arm64IsLogicalImmediate(m as FullRangeInt) and arm64MaskHolds(swapped(condOf(sel, fn: fn, r: c))) and sel.fuses(fn, r: c) and sel.fusesInto(fn, r: n, reader: c)
+	=> (TstRegMask x [m]) (BCond [negated(arm64MaskCondition(swapped(condOf(sel, fn: fn, r: c))))] [no]) (B [yes])
+(branch c:(cmp (const [0]) n:(bin.and x y)) [yes] [no]) && arm64MaskHolds(swapped(condOf(sel, fn: fn, r: c))) and sel.fuses(fn, r: c) and sel.fusesInto(fn, r: n, reader: c)
+	=> (TstRegReg x y) (BCond [negated(arm64MaskCondition(swapped(condOf(sel, fn: fn, r: c))))] [no]) (B [yes])
 (branch c:(cmp x (const [0])) [yes] [no]) && sel.fuses(fn, r: c) and arm64HoldsAtZero(condOf(sel, fn: fn, r: c)) => (Cbnz x [no]) (B [yes])
 (branch c:(cmp x (const [0])) [yes] [no]) && sel.fuses(fn, r: c) and arm64HoldsOffZero(condOf(sel, fn: fn, r: c)) => (Cbz x [no]) (B [yes])
 (branch c:(cmp (const [0]) x) [yes] [no]) && sel.fuses(fn, r: c) and arm64HoldsAtZero(swapped(condOf(sel, fn: fn, r: c))) => (Cbnz x [no]) (B [yes])

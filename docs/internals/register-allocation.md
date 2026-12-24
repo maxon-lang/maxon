@@ -79,7 +79,8 @@ arm64, and Linux syscall conventions (`rax` on x64, `x8` on arm64) for kernel ca
   "Liveness, spilling and E5001" in `docs/COMPILER.md`). Where a hot loop of the optimized IR is over, `selectOrRefuse`
   (`isel.maxon`) selects it once more with each instruction's origin (`HotLoops.trace`) and tests the source form, giving it the source
   blocks of the code that was over (`HotLoops.test`), so that it judges the loops that hold that code and no other;
-  where it refuses none, the optimized function is spilled as any other code.
+  where it refuses none, the optimized function is spilled as any other code. A function with the checks of `--sanitize` is
+  traced without them (`SourceForms.uncheckedOf`), so the registers they take refuse nothing.
   A value that only waits to be stored as a stacked argument is not part of the working set: at a point of a hot
   block over its pool, `Relief.stacked` splits each value defined inside the loop whose every hot use still ahead,
   one that a path from the point reaches with no edge back, puts it in an argument that the call's convention

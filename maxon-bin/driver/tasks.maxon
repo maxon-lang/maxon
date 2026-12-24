@@ -1744,7 +1744,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 			return Option.some(giveTask(work, ms: ms, stage: Stage.emit))
 		end 'hit'
 	end 'probe'
-	var forms = Relowering.new(work.copies.clone(), inRuntime: ast.isRuntimeModule(view, modID: ms.module))
+	var forms = Relowering.new(work.copies.clone(), inRuntime: ast.isRuntimeModule(view, modID: ms.module), unchecked: share(work.inlineSource), sanitized: ast.sanitizesModule(view, m: work.home.module))
 	work.unit = backend.emitModule(view, ms: ms, fns: work.code, forms: forms, verifies: c.options.verifyIr, clock: timing.emit, errs: errs)
 	backend.carryRoutines(view, ms: ms, u: work.unit)
 	backend.closeUnitTypes(view, ms: ms, u: work.unit)
@@ -1801,10 +1801,18 @@ type Relowering implements backend.SourceForms
 	var copies as ir.IrFunctionList
 	// inRuntime is whether the module is the runtime's, which each function is lowered again knowing (ir.lowerFunction).
 	var inRuntime as bool
+	// unchecked are the functions without the checks that opt.sanitizedCode wrote into the code of a sanitized module.
+	var unchecked as frozen with ir.IrFunctionList
+	var sanitized as bool
 
-	static function new(consumes copies ir.IrFunctionList, inRuntime bool) returns Relowering
-		return Relowering{copies: copies, inRuntime: inRuntime}
+	static function new(consumes copies ir.IrFunctionList, inRuntime bool, consumes unchecked frozen with ir.IrFunctionList, sanitized bool) returns Relowering
+		return Relowering{copies: copies, inRuntime: inRuntime, unchecked: unchecked, sanitized: sanitized}
 	end 'new'
+
+	function uncheckedOf(at Count) returns Option with ir.IrFunction
+		if not sanitized then return Option.none
+		return Option.some((try unchecked.get(at) otherwise panic("unchecked: index out of range")).clone())
+	end 'uncheckedOf'
 
 	function sourceOf(mutates self, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count) returns backend.SourceForm
 		match consumes opt.sourceOf(p, ms: ms, fns: fns, at: at, copies: copies, inRuntime: inRuntime) 'source'

@@ -2340,9 +2340,9 @@ a line that starts with `&&` or `=>` goes on with the rule before it, and `//` s
   copies to and from them. The rules of a target must match every IR operation with every case of its enum and every
   value of its flags: for each, some rule with no condition matches any operands. The instructions a selection pattern
   matched below the root are selected at their own place all the same; a rule that makes one's value itself, as a branch
-  does a comparison it alone reads right before it (`sel.fuses`), leaves that one's code with no reader, which the machine
+  does a comparison it alone reads right before it (`sel.fuses`, and `sel.fusesInto` for what that comparison alone reads), leaves that one's code with no reader, which the machine
   IR's dead code removal takes out (see "The machine IR"). So `x64.rules` fuses a comparison into the branch on it (`cmp`
-  and `jcc`, `test` against 0, a constant as an immediate), takes a constant as an immediate where a form has one (`add`,
+  and `jcc`, `test` against 0, a constant as an immediate, and `test` of a word with a mask, arm64's `tst`, where the bits that the mask keeps are compared with 0, so that they take no register and count for no hot loop), takes a constant as an immediate where a form has one (`add`,
   `sub`, `and`, `or`, `xor`, `cmp`, the three-address `imul`, the shifts), makes an address that a load or a store alone
   reads, a base plus a constant or plus a register, the access's own `[base + disp]` or `[base + index + disp]`, an element of a word at a constant index (an `elemat`, or an access of an `elemaddrat`) the displacement of the access with no register for the constant, an element access at an index that is a register plus or less a constant (`generic.rules` made the constant the access's displacement, in elements) the access's own displacement beside the index on x64, as `a[i - 3]` is `[base + 8*i - 24]` (arm64's register-offset access takes no displacement beside the index, so arm64 adds or subtracts the constant from the index first, one instruction, as before the constant moved into the access), and
   `emitBounds` compares an index with the length in the box where the check alone reads it.
@@ -5252,6 +5252,11 @@ what a later pass such as reference counting or an optimization changes.
     innermost loop it is has its origin among them, and no other. Where that refuses a loop, the refusal is the E5001
     reported, which counts the program's own variables; where it refuses none, the optimized function is compiled with its
     loops spilled as any other code (`HotLoops.spill`), which `--timings` counts as a function with hot loops spilled.
+  - **The checks of `--sanitize` are not counted.** They are in the code that a sanitized module's emit compiles and not in the
+    source form, and each takes registers: the fill that a read is compared with, and the address that its cold block reports.
+    So where a sanitized function is over, it is the function without them (`SourceForms.uncheckedOf`, the module's inline
+    source) that is selected with its origins and gives the code that was over. Where that fits, the loop does, and the
+    sanitized function is spilled as any other code: a sanitized build refuses no program that a plain one compiles.
   - **Origins** (`ir.BlockOrigin`). Each instruction (`ir.Instr.origin`, held beside `sub`) and each block's terminator
     (`ir.Block.origin`, and after selection `MBlock.origin`) has the block of the source form that wrote it. The end of
     `optimizeFunction`, where the source form is finished, gives each block of the function and of its bodies, and each
