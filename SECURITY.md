@@ -13,7 +13,7 @@ and no guaranteed response window, and saying so is better than implying one tha
 Maxon is a compiler, so the interesting cases are about what it *emits* and what it *accepts*:
 
 - The compiler emitting code that violates a safety property the language states — a bounds check
-  elided where the language promises one, a use-after-free the borrow checker should have refused.
+  elided where the language promises one, a use-after-free the ownership rules should have refused.
 - A crafted source file crashing the compiler in a way that is exploitable rather than merely a crash.
 - The standard library mishandling untrusted input.
 

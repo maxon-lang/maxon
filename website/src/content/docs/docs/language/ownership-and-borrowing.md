@@ -13,6 +13,9 @@ function, at compile time; a correct program pays nothing at run time, and ordin
 
 Scalars (integers, floats, `bool`, payload-free enums) own nothing: they are copied wherever they go and never move.
 
+This model owes much to [Hylo](https://hylo-lang.org): its mutable value semantics, and its ways of passing a parameter,
+which are `let`, `inout`, `sink` and `set` there and none, `mutates`, `consumes` and `sets` here.
+
 ## Moves
 
 Binding a place to another name (`let b = a`), assigning it, returning it, storing it in a field, an element or a
