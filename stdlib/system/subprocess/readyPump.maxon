@@ -1,0 +1,38 @@
+// The pump of an owner that looks at its child between waits of its own and must know, as it looks, all the child has written: a
+// debugger's, which reports what a program wrote before the stop that follows it. `ChildPump` cannot say so, since its reads are
+// coroutines that the event queue wakes some time after the bytes came. The type is the library tiers' (E3185), which the compiler's
+// own source is in: a program has `ChildPump`. No such pump is in maxon.
+
+public type __ReadyPump
+	var streams as ReadyStreams
+	var lineCap as stream.LineCap
+
+	public static function of(mutates child StreamingSubprocess, lineCap stream.LineCap = stream.StreamMessageCap) returns __ReadyPump throws MxSubprocessError
+		var streams = ReadyStreams.create(0)
+		for which in [StdioStream.stdout, StdioStream.stderr] 'piped'
+			if child.hasPipe(which) then streams.push(ReadyStream.reading(try child.takeOutput(which)))
+		end 'piped'
+		return Self{streams: streams, lineCap: lineCap}
+	end 'of'
+
+	/// Takes everything the child has written by now, however long before, and waits for nothing. What it writes after the call began
+	/// may be the next look's, so a child that writes without pause does not hold it.
+	public function look(mutates self)
+		for mutates each in self.streams 'streams'
+			each.look()
+		end 'streams'
+	end 'look'
+
+	/// Hands the sink the next line of what the looks took, the output's before the error's, or how a stream ended, and answers
+	/// false once nothing is left of them: the start of a line whose end has not come is kept for a later look.
+	public function handOut(mutates self, mutates into Sink) uses Sink returns bool where Sink implements ChildLineSink
+		let cap = self.lineCap
+		for mutates each in self.streams 'streams'
+			let event = each.next(cap)
+			if event.isSilent() then continue 'streams'
+			event.deliverTo(into)
+			return true
+		end 'streams'
+		return false
+	end 'handOut'
+end '__ReadyPump'

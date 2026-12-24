@@ -2623,7 +2623,8 @@
   `subprocessWriteStdinAll` and `subprocessWriteStdinBytes` write (parking while it is full: 0, 1 for a child that no longer reads it,
   2 while a payload is queued, 3 for an input that is closed, by `subprocessCloseStdin` or at the child's exit) and whose output and error are pipes that `subprocessReadAvailable`
   reads when the caller chooses: at most the count asked of what was read and not given yet, parking only while there is none
-  and the run has not ended (the child's exit alone ends no read, as Go's copying goroutines wait for the pipe's end), empty at the end of the stream, for a count of 0 or less and for a handle that names nothing, which `subprocessStdoutState`
+  and the run has not ended (the child's exit alone ends no read, as Go's copying goroutines wait for the pipe's end), empty at the end of the stream, for a count of 0 or less and for a handle that names nothing (`subprocessReadHeld`, an
+  addition beyond maxon, gives all that was read and all the pipe holds at the call, and waits for none), which `subprocessStdoutState`
   and `subprocessStderrState` tell apart (`__SubprocessStreamState`: `open`, `atEof` and `readFailed` as the reads latched them,
   `noSuchChild`, and `held` for a pipe that a process other than the exited child held when `subprocessEndAtDeadline` ended the
   run after the exit: the runtime settles both pipes there, taking what they hold, and drops what a holder writes after, an
@@ -2705,6 +2706,7 @@
   `streamCapture.maxon` of `stdlib/system/subprocess`; not converted, so not in `stdlib/files.txt`): `ChildPump` (`of`, `next`,
   `nextWithin`, `poll`, `stop`, `release`, `drainAndRelease`) with `PumpEvent`, `ChildLineSink` and `DefaultPumpWaitMs`; `StdinFeed` (`never`, `afterLine`, `offer`), which queues
   its line on the anchor and pushes it as the pipe takes it, the pump watching the child's stdin while a push is blocked;
+  `__ReadyPump` (`of`, `look`, `handOut`), an addition beyond maxon that only the library tiers name (`E3185`), for an owner that must know, as it looks, all the child had written, as the debugger must at a stop;
   `StreamCapture` with `OutputHealth`; and `awaitChildEnd`, `concludeChild` and `runChildFedAfterLine` with
   `WaitRefusal`, `ChildEnd`, `ChildRunReport` and `FedChildOutcome`, with maxon's names, behaviour and edge cases (next bullet
   for how the pump differs). A run's output is read to its end or to the run's deadline: the pump delivers every byte read and says

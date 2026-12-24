@@ -1,0 +1,72 @@
+// A read of what a stream's pipe holds (readHeld) gives every byte written before it while no thread has the pipe's event from the
+// event queue: the thread that waits there is held before its take (testHoldEventWait), as one the system has not run yet is. It
+// gives nothing, at once, of an open pipe that holds none, and of one whose writer has closed it, whose stream then has ended; and
+// after the run's end what the end drained. A write of no bytes, which on Windows ends a read with none, ends no stream. The bytes are
+// more than one read takes.
+// model-gap: files
+// with: runtime/members
+// with: runtime/pipes
+//> written: 9900 bytes, open
+//> read again: 0 bytes, open
+//> written after a write of nothing, then closed: 5 bytes, open
+//> read again: 0 bytes, ended
+//> written, then the run ended: 9900 bytes, ended
+
+let payloadBytes = 9900 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let payload = allocUncounted(payloadBytes)
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldEventWait)
+	let wait = pipelessWait()
+	let output = fieldAt(wait, offset: waitOutputOffset)
+	let ends = heldPipe(output, wait: wait)
+	let writer = endOf(ends, writeEnd: true)
+	writeTo(writer, address: payload, length: payloadBytes)
+	say("written", stream: output)
+	say("read again", stream: output)
+	writeNothing(writer)
+	writeTo(writer, address: payload, length: 5)
+	closeSystemHandle(writer)
+	say("written after a write of nothing, then closed", stream: output)
+	say("read again", stream: output)
+	freeStream(output)
+	freeUncounted(ends)
+	let ended = heldPipe(output, wait: wait)
+	writeTo(endOf(ended, writeEnd: true), address: payload, length: payloadBytes)
+	closeRunEnds(wait)
+	say("written, then the run ended", stream: output)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	closeSystemHandle(endOf(ended, writeEnd: true))
+	freeStream(output)
+	freeUncounted(ended)
+	freeUncounted(wait)
+	freeUncounted(payload)
+	return 0
+end 'main'
+
+function say(when String, stream Count)
+	let bytes = readHeld(stream)
+	let state = "open" if wordAt(stream, offset: streamStateOffset) == streamOpen else "ended"
+	write(standardOutputStream, text: "{when}: {bytesLength(bytes)} bytes, {state}\n")
+	let data = collectionData(bytes)
+	if data != noBox and not heldInBox(bytes, buffer: data) then free(data)
+	free(bytes)
+end 'say'
+
+function writeNothing(handle Count)
+	#if os(Windows)
+		var written = 0 as Count
+		if dword(__Raw.callImport5("WriteFile", arg1: handle, arg2: __Raw.addressOf(written), arg3: 0, arg4: __Raw.addressOf(written), arg5: 0)) == 0 then panic("the pipe takes no write of no bytes")
+	#else
+		if failed(transferSystemCall(handle, mode: eventWrite, buffer: noBox, length: 0)) then panic("the pipe takes no write of no bytes")
+	#endif
+end 'writeNothing'
+
+function writeTo(handle Count, address Count, length Count)
+	let slot = __Raw.frameBuffer(slotBytes)
+	initSlot(slot, handle: handle)
+	_ = writeSlotBlocking(slot, data: address, length: length)
+end 'writeTo'
+
+// unsupported-targets: wasm32-wasi

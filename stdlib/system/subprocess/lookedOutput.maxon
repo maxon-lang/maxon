@@ -1,0 +1,53 @@
+// The streams of a `__ReadyPump`.
+
+// What the looks at a child's output took, as a source that reads no further than they did: a read past them gives up its wait
+// (`timedOut`) while the stream is open.
+type LookedOutput implements stream.ByteSource
+	let output as ChildOutput
+	var taken as stream.ByteBacklog
+
+	static function over(consumes output ChildOutput) returns Self
+		return Self{output: output, taken: stream.ByteBacklog.create()}
+	end 'over'
+
+	function look(mutates self)
+		self.taken.append(self.output.readHeld())
+	end 'look'
+
+	function readSome(mutates self, most stream.ReadCapacity) returns ByteArray throws stream.StreamError
+		if self.taken.unread() == 0 then try self.output.requireEnded(stream.StreamError.timedOut)
+		return self.taken.takeAtMost(most as BytePos)
+	end 'readSome'
+end 'LookedOutput'
+
+type ReadyStream
+	let which as StdioStream
+	var reader as stream.StreamReader with LookedOutput
+	var carried as ByteArray
+	var over as bool
+
+	static function reading(consumes output ChildOutput) returns Self
+		let which = output.which
+		return Self{which: which, reader: stream.StreamReader.over(LookedOutput.over(output)), carried: ByteArray.create(0), over: false}
+	end 'reading'
+
+	function look(mutates self)
+		if not self.over then self.reader.source.look()
+	end 'look'
+
+	function next(mutates self, lineCap stream.LineCap) returns PumpEvent
+		if self.over then return PumpEvent.silent
+		let event = lineEvent(self.reader, which: self.which, lineCap: lineCap, carried: self.carried)
+		self.over = match event 'event'
+			closed or
+			broke or
+			held gives true
+			said or
+			silent or
+			exhausted gives false
+		end 'event'
+		return event
+	end 'next'
+end 'ReadyStream'
+
+typealias ReadyStreams = Array with ReadyStream

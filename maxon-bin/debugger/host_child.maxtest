@@ -3,14 +3,52 @@ function heldOutputProgram() returns ProgramLaunch
 	return ProgramLaunch.make("/bin/sh", arguments: ["-c", "sleep 60 & exit 0"])
 end 'heldOutputProgram'
 
+function startedChild(launch ProgramLaunch) returns ProgramChild
+	return match consumes ProgramChild.startProgram(launch, output: ProgramOutput.events, ring: Option.none, traced: false) 'start'
+		started(program) gives program
+		refused(why) gives panic("host child test: the program is refused: {why}")
+	end 'start'
+end 'startedChild'
+
 test 'a program that ends by itself and leaves a process holding its output is finished at its exit'
 	if table.onWindows() then return
-	var child as ProgramChild
-	match consumes ProgramChild.startProgram(heldOutputProgram(), output: ProgramOutput.events, ring: Option.none, traced: false) 'start'
-		started(program) then child = program
-		refused(why) then panic("host child test: the program is refused: {why}")
-	end 'start'
+	var child = startedChild(heldOutputProgram())
 	let ended = endedWithin(child, label: "host child test")
 	if ended.code != 0 then panic("host child test: the program ended with {ended.code}")
 	if not child.ended then panic("host child test: the program's end did not finish the child")
 end 'a program that ends by itself and leaves a process holding its output is finished at its exit'
+
+// wroteWithoutYielding waits for the end of a program that writes one line, on a thread that lets no coroutine of its strand run
+// meanwhile, so whatever reads the program's output beside the caller has read nothing when it returns.
+function wroteWithoutYielding(child ProgramChild)
+	let started = Clock.nowMs()
+	while not (try child.child.hasEnded() otherwise (e) 'unasked'
+		panic("host child test: the program cannot be asked for its end: {e.name}")
+	end 'unasked') 'running'
+		if Clock.remainingMs(started, deadlineMs: childWaitMs as DurationMs) == 0 then panic("host child test: the program did not end in {childWaitMs} ms")
+	end 'running'
+end 'wroteWithoutYielding'
+
+test 'a take of the output gives what the program had written by then, though no reader has run'
+	var launch = ProgramLaunch.make("/bin/echo", arguments: ["one line"])
+	if table.onWindows() then launch = ProgramLaunch.make("C:\\Windows\\System32\\hostname.exe", arguments: StringArray.create(0))
+	for bounded in [true, false] 'takes'
+		var child = startedChild(launch)
+		wroteWithoutYielding(child)
+		let lines = (child.takeOutputBefore(u64.max) if bounded else child.takeOutput())
+		if lines.count() != 1 then panic("host child test: a take, bounded {bounded}, gave {lines.count()} of the line written before it")
+		child.finish()
+	end 'takes'
+end 'a take of the output gives what the program had written by then, though no reader has run'
+
+test 'a take of the output of a program that writes blank lines without pause ends'
+	if table.onWindows() then return
+	var child = startedChild(ProgramLaunch.make("/bin/sh", arguments: ["-c", "yes ''"]))
+	let started = Clock.nowMs()
+	var lines = 0 as Count
+	while lines == 0 'untilItWrites'
+		if Clock.remainingMs(started, deadlineMs: childWaitMs as DurationMs) == 0 then panic("host child test: the program wrote nothing in {childWaitMs} ms")
+		lines = child.takeOutput().count()
+	end 'untilItWrites'
+	child.finish()
+end 'a take of the output of a program that writes blank lines without pause ends'

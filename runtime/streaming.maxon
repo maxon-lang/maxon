@@ -102,26 +102,54 @@
 	function readStream(stream Count, most Count) returns Count
 		let bytes = bytesNew()
 		readerClaim(stream)
-		while true 'fill'
-			let length = wordAt(stream, offset: streamLengthOffset)
-			let cursor = wordAt(stream, offset: streamReadOffset)
-			let available = __Raw.wrappingSub(length, right: cursor)
-			if available != 0 'buffered'
-				let taken = available if available < most else most
-				appendBytesOf(bytes, address: __Raw.wrappingAdd(wordAt(stream, offset: streamTextOffset), right: cursor), length: taken)
-				if taken == available 'drained'
-					__Raw.storeWord(stream, offset: streamLengthOffset, value: 0)
-					__Raw.storeWord(stream, offset: streamReadOffset, value: 0)
-				end 'drained' else 'kept'
-					__Raw.storeWord(stream, offset: streamReadOffset, value: __Raw.wrappingAdd(cursor, right: taken))
-				end 'kept'
-				break 'fill'
-			end 'buffered'
-			if not streamPulled(stream) then break 'fill'
+		while not streamGiven(stream, bytes: bytes, most: most) 'fill'
+			if streamPulled(stream) == 0 then break 'fill'
 		end 'fill'
 		mutexUnlock(stream, offset: streamClaimOffset)
 		return bytes
 	end 'readStream'
+
+	// streamGiven gives bytes at most most of the bytes of a stream, which the caller holds (streamClaimOffset), that were read and not
+	// given yet, and says whether there were any.
+	function streamGiven(stream Count, bytes Count, most Count) returns bool
+		let cursor = wordAt(stream, offset: streamReadOffset)
+		let available = __Raw.wrappingSub(wordAt(stream, offset: streamLengthOffset), right: cursor)
+		if available == 0 then return false
+		let taken = available if available < most else most
+		appendBytesOf(bytes, address: __Raw.wrappingAdd(wordAt(stream, offset: streamTextOffset), right: cursor), length: taken)
+		if taken == available 'drained'
+			__Raw.storeWord(stream, offset: streamLengthOffset, value: 0)
+			__Raw.storeWord(stream, offset: streamReadOffset, value: 0)
+		end 'drained' else 'kept'
+			__Raw.storeWord(stream, offset: streamReadOffset, value: __Raw.wrappingAdd(cursor, right: taken))
+		end 'kept'
+		return true
+	end 'streamGiven'
+
+	// readHeld gives a new byte array of every byte of a stream that was read and not given yet and of all its pipe holds as the call
+	// looks at it (pipeProbe), and waits for none: only a stream's reader takes bytes from its pipe, so a pull of one that held some
+	// finds them, and what is written after the look is the next call's, so a child that writes without pause does not hold the call. It
+	// asks the pipe and not the event queue, whose word that the pipe can be read may still be on its way. A read that is parked on the
+	// pipe holds the claim, so a stream that is read here is read by no other green thread. Go's os.File has no such
+	// read: its Read parks on the netpoller or, at a deadline that has passed, reads nothing.
+	function readHeld(stream Count) returns Count
+		let bytes = bytesNew()
+		mutexLock(stream, offset: streamClaimOffset)
+		let entry = entryOfWord(stream, offset: endKeyOffset)
+		if wordAt(stream, offset: streamStateOffset) == streamOpen and entry != noEntry 'open'
+			let found = pipeProbe(__Raw.loadWord(entry, offset: entryHandleOffset))
+			if found == pipeEnded then _ = streamPulled(stream)
+			var left = 0 if found == pipeEnded or found == pipeHeld else found
+			while left != 0 'held'
+				let took = streamPulled(stream)
+				if took == 0 then break 'held'
+				left = __Raw.wrappingSub(left, right: took) if took < left else 0
+			end 'held'
+		end 'open'
+		_ = streamGiven(stream, bytes: bytes, most: readMostLimit)
+		mutexUnlock(stream, offset: streamClaimOffset)
+		return bytes
+	end 'readHeld'
 
 	// subprocessReadAvailable is a new byte array of at most most bytes of what the child wrote to its output (stream 0) or its error
 	// (1) that were not given yet, parking where there are none until some arrive or the stream ends. It is empty at the end of the
@@ -140,6 +168,18 @@
 		childDrop(child)
 		return bytes
 	end 'subprocessReadAvailable'
+
+	// subprocessReadHeld is a new byte array of every byte the child had written to its output (stream 0) or its error (1) by the call
+	// and that was not given yet (readHeld), which never waits for the child where no other read of the stream is under way. It is empty where there was none, and wherever
+	// subprocessReadAvailable's is; the stream's state (subprocessStdoutState) says which, open for the first.
+	function subprocessReadHeld(handle Count, stream Count) returns Count
+		let child = streamingHold(handle)
+		if child == 0 then return bytesNew()
+		let record = streamOf(child, which: stream)
+		let bytes = bytesNew() if record == 0 else readHeld(record)
+		childDrop(child)
+		return bytes
+	end 'subprocessReadHeld'
 
 	// streamStateOf is what a read of a stream of a child would answer next (a __SubprocessStreamState's ordinal), noSuchChild for a
 	// word that names no live streaming child: open while bytes that were read are not given yet, which the end of the run reads before

@@ -3,43 +3,45 @@
 
 let eventSliceMs = 5 as Count
 
-let pumpReadWaitMs = 1 as DurationMs
-
-let pumpTurnBytes = 65536 as Count
-
 let outputLineCap = 65536 as LineCap
 
 #if bootstrap(true)
-	let tailSilenceMs = 1000 as DurationMs
+	let pumpReadWaitMs = 1 as DurationMs
 
-	let tailCapMs = 10000 as DurationMs
+	let pumpLookLines = 4096 as Count
+
+	// __ReadyPump stands for the library's, which the seed's library has not, in the compiler that the seed builds and that builds no
+	// more than the next one: it gives what a coroutine has read within a wait, which may be less than the program had written.
+	type __ReadyPump
+		var pump as ChildPump
+		var left as Count
+
+		static function of(mutates child StreamingSubprocess, lineCap LineCap) returns __ReadyPump throws MxSubprocessError
+			return __ReadyPump{pump: try ChildPump.of(child, lineCap: lineCap), left: 0}
+		end 'of'
+
+		function look(mutates self)
+			left = pumpLookLines
+		end 'look'
+
+		function handOut(mutates self, mutates into OutputSink) returns bool
+			if left == 0 then return false
+			left = minus(left, by: 1)
+			let event = pump.next(pumpReadWaitMs)
+			let more = match event 'event'
+				said or
+				broke or
+				closed gives true
+				silent or
+				exhausted gives false
+			end 'event'
+			event.deliverTo(into)
+			return more
+		end 'handOut'
+	end '__ReadyPump'
 #endif
 
-typealias PumpCell = Cell with ChildPump
-
 typealias TraceCell = Cell with TraceRing
-
-// PumpPace is how a turn of the pump waits for the program's output. A debugger turns it between slices of its own wait, so
-// each read may wait. A profile turns it once a tick, before the tick's deadline: its first read waits for nothing, so a quiet
-// program costs a tick one look, and a read after a line follows it, as the next line of a burst is on its way.
-union PumpPace
-	waiting
-	before(deadlineNanos Count)
-
-	function waitMs(followed bool) returns DurationMs
-		return match self 'pace'
-			waiting gives pumpReadWaitMs
-			before gives pumpReadWaitMs if followed else 0 as DurationMs
-		end 'pace'
-	end 'waitMs'
-
-	function passed() returns bool
-		return match self 'pace'
-			waiting gives false
-			before(deadlineNanos) gives (Clock.nowNanos() as Count) >= deadlineNanos
-		end 'pace'
-	end 'passed'
-end 'PumpPace'
 
 // ChildStart is the program started as the debugger's traced child, or why it was not.
 union ChildStart
@@ -53,9 +55,8 @@ function notAPath(spelling String) returns String
 end 'notAPath'
 
 type ProgramChild
-	// The child owns the process, its pipe and its tree; the pump's cell is empty once the child is released.
 	var child as StreamingSubprocess
-	var pump as PumpCell
+	var pump as __ReadyPump
 	var output as OutputSink
 	// The debug stream of a session started with --trace, drained where the output is pumped; empty for one started without.
 	var trace as TraceCell
@@ -86,13 +87,11 @@ type ProgramChild
 		var child = try StreamingSubprocess.spawnTraceable(Executable.path(executable.clone()), arguments: program.arguments, workingDirectory: directory, environment: environment, traced: traced, standardInput: output.input(), standardOutput: output.standardOutput(), standardError: output.standardError()) otherwise (e) 'spawn'
 			return ChildStart.refused("the program cannot be started: {e.displayReason()}")
 		end 'spawn'
-		let made = try ChildPump.of(child, lineCap: outputLineCap) otherwise (e) 'pumped'
+		let pump = try __ReadyPump.of(child, lineCap: outputLineCap) otherwise (e) 'pumped'
 			_ = child.endTree()
 			child.release()
 			return ChildStart.refused("the program's output cannot be read: {e.name}")
 		end 'pumped'
-		var pump = PumpCell.create("the program's output pump")
-		pump.fill(made)
 		return ChildStart.started(ProgramChild{child: child, pump: pump, output: OutputSink.new(), trace: trace, ended: false, billed: Option.none})
 	end 'start'
 
@@ -112,37 +111,52 @@ type ProgramChild
 		return true
 	end 'signalled'
 
-	// takeOutput is what the program wrote since the last take, after a turn of the pump.
+	// takeOutput is what the program had written by the call that no take has given. A stop's front end takes it before it says the
+	// stop, and what a stopped program wrote is in its pipe, so the program's lines come before the stop that followed them.
 	function takeOutput(mutates self) returns StringArray
-		return self.takenAt(PumpPace.waiting)
+		return self.takenBefore(Option.none)
 	end 'takeOutput'
 
-	// takeOutputBefore is what the program wrote since the last take, after a turn of the pump that ends at the deadline.
+	// takeOutputBefore is takeOutput, which stops at the deadline and leaves the rest to the next take.
 	function takeOutputBefore(mutates self, deadlineNanos Count) returns StringArray
-		return self.takenAt(PumpPace.before(deadlineNanos))
+		return self.takenBefore(Option.some(deadlineNanos))
 	end 'takeOutputBefore'
 
-	function takenAt(mutates self, pace PumpPace) returns StringArray
-		self.pumpOutput(true, pace: pace)
+	// The queue's cap holds nothing back here: the take empties the queue, and a stop would come before what a full one left.
+	function takenBefore(mutates self, deadlineNanos Option with Count) returns StringArray
+		self.pumpOutput(false, deadlineNanos: deadlineNanos)
 		output.queuedBytes = 0
 		return exchange(output.lines, value: StringArray.create(0))
-	end 'takenAt'
+	end 'takenBefore'
 
 	function outputFailure() returns Option with String
 		return output.brokenBy.clone()
 	end 'outputFailure'
 
-	// pumpOutput queues what the program has written since the last turn, at most a turn's bytes, so a program that floods its
-	// output cannot hold the debugger out of its event wait, and none past the queue's cap where capped; and keeps what a traced
+	// pumpOutput queues what the program has written, without a wait for more: nothing where capped and the queue is at its cap, and up
+	// to the deadline where one is given, which leaves the lines past it to the next turn. A turn looks at the pipe once, after the lines
+	// an earlier one left, so a program that floods its output neither holds the debugger nor grows what is left. It keeps what a traced
 	// one wrote to its debug stream: drained only at `trace`, a running program would fill the ring, and its producer drops the
 	// newest events of a full one.
-	function pumpOutput(mutates self, capped bool, pace PumpPace)
+	function pumpOutput(mutates self, capped bool, deadlineNanos Option with Count)
 		self.drainStream()
-		if pump.isEmpty() or (capped and output.isFull()) then return
-		let turning = pump.take()
-		let turned = self.turned(turning, pace: pace)
-		pump.fill(turned)
+		if child.released or (capped and output.isFull()) then return
+		if not self.handedOut(deadlineNanos) then return
+		pump.look()
+		_ = self.handedOut(deadlineNanos)
 	end 'pumpOutput'
+
+	// handedOut queues the lines of the pump's last look, and says whether it came to their end before the deadline.
+	function handedOut(mutates self, deadlineNanos Option with Count) returns bool
+		while pump.handOut(output) 'lines'
+			let passed = match deadlineNanos 'deadline'
+				some(nanos) gives (Clock.nowNanos() as Count) >= nanos
+				none gives false
+			end 'deadline'
+			if passed then return false
+		end 'lines'
+		return true
+	end 'handedOut'
 
 	function drainStream(mutates self)
 		if trace.isEmpty() then return
@@ -159,85 +173,20 @@ type ProgramChild
 		return Option.some(trace.held().answer(count))
 	end 'traceAnswer'
 
-	#if bootstrap(true)
-		function turned(mutates self, consumes turning ChildPump, pace PumpPace) returns ChildPump
-			var pumping = turning
-			var taken = 0 as Count
-			var followed = false
-			while taken < pumpTurnBytes 'turn'
-				if followed and pace.passed() then return pumping
-				let event = pumping.next(pace.waitMs(followed))
-				followed = match event 'line'
-					said gives true
-					broke or
-					closed or
-					silent or
-					exhausted gives false
-				end 'line'
-				match event 'event'
-					said(stream, text) then taken = taken + text.byteLength()
-					broke or
-					closed then break
-					silent or
-					exhausted then return pumping
-				end 'event'
-				event.deliverTo(output)
-			end 'turn'
-			return pumping
-		end 'turned'
-	#else
-		function turned(mutates self, consumes turning ChildPump, pace PumpPace) returns ChildPump
-			var pumping = turning
-			var taken = 0 as Count
-			var followed = false
-			while taken < pumpTurnBytes 'turn'
-				if followed and pace.passed() then return pumping
-				let event = pumping.next(pace.waitMs(followed))
-				followed = match event 'line'
-					said gives true
-					broke or
-					closed or
-					held or
-					silent or
-					exhausted gives false
-				end 'line'
-				match event 'event'
-					said(stream, text) then taken = taken + text.byteLength()
-					broke or
-					closed or
-					held then break
-					silent or
-					exhausted then return pumping
-				end 'event'
-				event.deliverTo(output)
-			end 'turn'
-			return pumping
-		end 'turned'
-	#endif
-
 	// finish is the end of the program, its tree ended first: what it left in its pipe and its debug stream is delivered and the
-	// child released. The tree ends even where the program ended by itself, since a process it left holding its output would
-	// keep the drain parked, and with it a session whose front end has no wait to end it by; the end of the tree is the run's end,
-	// which every read of the program's output returns at.
+	// child released. The tree ends even where the program ended by itself, since the end of the tree is what ends the streams of a
+	// program that left a process holding its output, whose last line may have no line feed.
 	function finish(mutates self)
 		ended = true
 		_ = child.endTree()
-		self.drainStream()
-		if pump.isFull() then self.drainAndRelease(pump.take())
+		self.pumpOutput(false, deadlineNanos: Option.none)
+		child.release()
 	end 'finish'
-
-	function drainAndRelease(mutates self, consumes draining ChildPump)
-		#if bootstrap(true)
-			_ = PumpTail.begin(tailSilenceMs, capMs: tailCapMs).drainAndRelease(draining, child: child, into: output)
-		#else
-			draining.drainAndRelease(child, into: output)
-		#endif
-	end 'drainAndRelease'
 
 	// quietSlice is what a host's sliced wait makes of a slice that brought no event: a turn of the pump and, where polled, a look at
 	// the program's exit: the program's end where it exited, timedOut once the wait's budget has passed, and none to wait on.
 	function quietSlice(mutates self, polled bool, started InstantMs, budgetMs Count) returns Option with HostEvent
-		self.pumpOutput(true, pace: PumpPace.waiting)
+		self.pumpOutput(true, deadlineNanos: Option.none)
 		if polled 'poll'
 			let code = self.exitPolled()
 			if code.isSome() then return Option.some(HostEvent.exited(code.unwrap()))
@@ -273,7 +222,7 @@ type ProgramChild
 	function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
 		let started = Clock.nowMs()
 		while true 'waiting'
-			self.pumpOutput(false, pace: PumpPace.waiting)
+			self.pumpOutput(false, deadlineNanos: Option.none)
 			let code = self.exitPolled()
 			if code.isSome() then return code
 			if Clock.remainingMs(started, deadlineMs: boundMs as DurationMs) == 0 'past'
@@ -289,13 +238,10 @@ type ProgramChild
 		_ = child.endTree()
 	end 'endTree'
 
-	// abandon ends what is left of a program whose exit never arrived, and releases the child exactly once.
+	// abandon ends what is left of a program whose exit never arrived, and releases the child, once however often it is asked.
 	function abandon(mutates self)
-		if pump.isFull() then self.endAndRelease(pump.take())
-	end 'abandon'
-
-	function endAndRelease(mutates self, consumes stopping ChildPump)
+		if child.released then return
 		_ = child.endTree()
-		stopping.release(child)
-	end 'endAndRelease'
+		child.release()
+	end 'abandon'
 end 'ProgramChild'

@@ -1444,14 +1444,19 @@ public type ChildOutput implements stream.ByteSource
 
 	public function readSome(mutates self, most stream.ReadCapacity) returns ByteArray throws stream.StreamError
 		let raw = __Builtins.subprocessReadAvailable(try handle as FullRangeInt otherwise panic("out of range"), try which.rawValue as FullRangeInt otherwise panic("out of range"), most as FullRangeInt)
-		if raw.length() == 0 then try requireEnded()
+		if raw.length() == 0 then try requireEnded(stream.StreamError.failed("a read on the child's {streamName(which)} answered nothing with the stream still open"))
 		return ByteArray.init(raw)
 	end 'readSome'
 
-	function requireEnded() throws stream.StreamError
+	// Every byte the child had written by the call that no read has given, without a wait for more.
+	function readHeld() returns ByteArray
+		return ByteArray.init(__Builtins.subprocessReadHeld(try handle as FullRangeInt otherwise panic("out of range"), try which.rawValue as FullRangeInt otherwise panic("out of range")))
+	end 'readHeld'
+
+	function requireEnded(consumes stillOpen stream.StreamError) throws stream.StreamError
 		match streamState(handle, which: which) 'state'
 			atEof then return
-			open then throw stream.StreamError.failed("a read on the child's {streamName(which)} answered nothing with the stream still open")
+			open then throw stillOpen
 			readFailed then throw stream.StreamError.failed("a read on the child's {streamName(which)} failed")
 			noSuchChild then throw stream.StreamError.closed
 			held then throw stream.StreamError.outputHeld(HeldStreams.ofStream(which).heldReason())
@@ -1641,14 +1646,18 @@ public type StreamingSubprocess is noncopyable
 	end 'takeStderr'
 
 	export function takeStream(mutates self, which StdioStream) returns ChildOutputReader throws MxSubprocessError
+		return stream.StreamReader.over(try self.takeOutput(which))
+	end 'takeStream'
+
+	function takeOutput(mutates self, which StdioStream) returns ChildOutput throws MxSubprocessError
 		try requireUntaken(which)
 		if not self.hasPipe(which) then throw MxSubprocessError.ioFailed(self.unpipedReason(which))
 		match which 'which'
 			stdout then self.stdoutTaken = true
 			stderr then self.stderrTaken = true
 		end 'which'
-		return stream.StreamReader.over(ChildOutput.over(self.handle, which: which))
-	end 'takeStream'
+		return ChildOutput.over(self.handle, which: which)
+	end 'takeOutput'
 
 	export function hasPipe(which StdioStream) returns bool
 		return match which 'which'

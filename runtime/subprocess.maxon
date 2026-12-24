@@ -1179,7 +1179,7 @@
 		mutexLock(stream, offset: streamClaimOffset)
 		var reading = true
 		while reading 'drain'
-			reading = streamPulled(stream)
+			reading = streamPulled(stream) != 0
 		end 'drain'
 		mutexUnlock(stream, offset: streamClaimOffset)
 	end 'settleOutput'
@@ -1193,21 +1193,21 @@
 	end 'readerClaim'
 
 	// streamPulled reads a stream's pipe once into its text (readChunk) where the stream is open, which the caller holds
-	// (streamClaimOffset), latches what ended it, and says whether a read may go on: one that took bytes. The end of a stream that ended
+	// (streamClaimOffset), latches what ended it, and gives how many bytes it took, 0 where no read may go on. The end of a stream that ended
 	// is let go (releaseStreamEnd), and a wait for the run's output is woken (runProgressed). A read whose green thread was cancelled
 	// leaves the stream open.
-	function streamPulled(stream Count) returns bool
+	function streamPulled(stream Count) returns Count
 		let entry = entryOfWord(stream, offset: endKeyOffset)
-		if wordAt(stream, offset: streamStateOffset) != streamOpen or entry == noEntry then return false
+		if wordAt(stream, offset: streamStateOffset) != streamOpen or entry == noEntry then return 0
 		let got = readChunk(stream, entry: entry, deadline: eventNoDeadline)
 		if got == 0 then __Raw.storeWord(stream, offset: streamStateOffset, value: streamAtEof)
 		if got == transferFailed then __Raw.storeWord(stream, offset: streamStateOffset, value: streamReadFailed)
 		if wordAt(stream, offset: streamStateOffset) != streamOpen 'ended'
 			releaseStreamEnd(stream)
 			runProgressed(wordAt(stream, offset: streamWaitOffset))
-			return false
+			return 0
 		end 'ended'
-		return got <= readMostBytes
+		return got if got <= readMostBytes else 0
 	end 'streamPulled'
 
 	// releaseStreamEnd closes the run's end of a stream's pipe where the stream's own read ends it before the run's end comes, which it
@@ -1341,7 +1341,7 @@
 		var reading = true
 		while reading 'read'
 			readerClaim(stream)
-			reading = streamPulled(stream)
+			reading = streamPulled(stream) != 0
 			if not reading then releaseStreamEnd(stream)
 			mutexUnlock(stream, offset: streamClaimOffset)
 		end 'read'
@@ -1357,11 +1357,26 @@
 		let asked = room if room < readMostBytes else readMostBytes
 		let length = wordAt(stream, offset: streamLengthOffset)
 		let buffer = __Raw.wrappingAdd(wordAt(stream, offset: streamTextOffset), right: length)
-		var got = eventTransfer(entry, mode: eventRead, buffer: buffer, length: asked, deadline: deadline)
+		var got = transferClosed if evicted(entry) else pipeRead(entry, buffer: buffer, length: asked, deadline: deadline)
 		if got == transferClosed then got = drainChunk(stream, entry: entry, buffer: buffer, asked: asked)
 		if got <= asked then __Raw.storeWord(stream, offset: streamLengthOffset, value: __Raw.wrappingAdd(length, right: keptOf(stream, length: length, got: got)))
 		return got
 	end 'readChunk'
+
+	// pipeRead is transferThrough's read of a pipe that a child writes, 0 only at the pipe's end: on Windows a write of no bytes ends a
+	// read with none, as ReadFile says, which the pipe itself tells from its end (pipeProbe). Go's internal/poll takes such a read for
+	// the end (eofError), and what the child writes after it is lost.
+	function pipeRead(entry Count, buffer Count, length Count, deadline Count) returns Count
+		#if os(Windows)
+			while true 'read'
+				let got = transferThrough(entry, mode: eventRead, buffer: buffer, length: length, deadline: deadline)
+				if got != 0 or pipeProbe(__Raw.loadWord(entry, offset: entryHandleOffset)) == pipeEnded then return got
+			end 'read'
+			panic("pipeRead's loop left without a return")
+		#else
+			return transferThrough(entry, mode: eventRead, buffer: buffer, length: length, deadline: deadline)
+		#endif
+	end 'pipeRead'
 
 	// drainChunk is a read of up to asked bytes into buffer of a stream's entry that the end of the run has evicted (settleOutput). Its
 	// first read looks at the pipe (pipeProbe): the bytes it holds then are taken, every one the child wrote among them once the child
@@ -1386,7 +1401,7 @@
 			return transferClosed
 		end 'taken'
 		let wanted = left if left < asked else asked
-		let got = transferThrough(entry, mode: eventRead, buffer: buffer, length: wanted, deadline: eventNoDeadline)
+		let got = pipeRead(entry, buffer: buffer, length: wanted, deadline: eventNoDeadline)
 		if got == 0 or got > wanted 'ended'
 			__Raw.storeWord(stream, offset: streamDrainLeftOffset, value: 0)
 			return got

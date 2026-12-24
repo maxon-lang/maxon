@@ -793,6 +793,79 @@ end 'main'
 0
 ```
 
+<!-- test: a-look-of-the-ready-pump-takes-what-the-child-had-written-and-waits-for-none -->
+<!-- tier: stdlib/system/subprocess -->
+A `__ReadyPump` hands out nothing before its first `look()`, however much its child has written. A look takes every byte
+written by then, on the caller's own thread: the owner here waits for the child's end without a yield, so no reader could
+have run beside it, and the one look after it still gives every line. Lines and pieces past the cap are a `ChildPump`'s. The
+last text has no line feed, so it waits for the look that finds the end of the stream, and a look after that finds nothing.
+```maxon
+type HeardLines implements ChildLineSink
+	var said as String
+
+	static function none() returns Self
+		return Self{said: ""}
+	end 'none'
+
+	function heard(mutates self, stream StdioStream, text String)
+		self.said = "{self.said}[{stream.name}:{text}]"
+	end 'heard'
+
+	function broken(mutates self, stream StdioStream, reason String)
+		panic("a read of the child's {stream.name} broke: {reason}")
+	end 'broken'
+
+	function held(mutates self, stream StdioStream)
+		panic("a process other than the child held its {stream.name}")
+	end 'held'
+end 'HeardLines'
+
+function handedOut(mutates pump __ReadyPump) returns String
+	var lines = HeardLines.none()
+	while pump.handOut(lines) 'lines'
+		continue 'lines'
+	end 'lines'
+	return "{lines.said}."
+end 'handedOut'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'childMode'
+		print("one\n\nabcdefgé12\nlast")
+		printError("error\n")
+		return 0
+	end 'childMode'
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
+	var argv = StringArray.create(0)
+	argv.push("emit")
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
+	child.closeStdin()
+	var pump = try __ReadyPump.of(child, lineCap: 8) otherwise return 4
+	while not (try child.hasEnded() otherwise return 5) 'running'
+		continue 'running'
+	end 'running'
+	let unlooked = handedOut(pump)
+	pump.look()
+	let first = handedOut(pump)
+	pump.look()
+	let second = handedOut(pump)
+	pump.look()
+	let third = handedOut(pump)
+	_ = try child.wait() otherwise panic("the child has ended")
+	child.release()
+	print("{unlooked}\n{first}\n{second}\n{third}\n")
+	return 0
+end 'main'
+```
+```stdout
+.
+[stdout:one][stdout:][stdout:abcdefg][stdout:é12][stderr:error].
+[stdout:last].
+.
+```
+```exitcode
+0
+```
+
 <!-- test: a-tcp-connection-is-read-by-line-and-by-declared-length -->
 <!-- procs: 1 -->
 A reader over a `TcpClient` reads a header by line, the body it declares by count and the rest by line again, with no byte lost between them, and answers `ended` once the peer closes. The client sends its request through `reader.source`, so the source still sends while the reader buffers its reads, and the peer reads that request through a reader of its own.
