@@ -111,11 +111,14 @@ gh_unavailable="$(check_gh_reason)"
 # ⚠ NOT EVERY COMMIT HAS A VERDICT, AND THAT IS NOT ONE. `ci.yml` publishes it (the status ci/main-verdict) at the end
 # of each run on `main` and `release/*`, and its path filter skips a commit that changes only the self compile
 # times — so a commit with no finished run legitimately has none, and the honest answer is "unknown". The tag's
-# `ci-green.sh` waits for it.
+# `ci green` waits for it. tools/ci reads GitHub with GH_TOKEN alone, so gh's own token is handed to it where none is set.
 if [ -n "$gh_unavailable" ]; then
 	check_skip ci-green "$gh_unavailable"
-elif ! ci_verdict="$(bash tools/scripts/ci-verdict.sh status '{owner}/{repo}' "$head_commit" 2>"$work/ci.err")"; then
-	check_skip ci-green "gh could not read $CiWorkflow's verdict on this commit"
+elif ! ./tools/gate.sh program tools/ci > "$work/ci-tool.out" 2>&1; then
+	check_skip ci-green "tools/ci, which reads $CiWorkflow's verdict, could not be built"
+	check_detail "$work/ci-tool.out"
+elif ! ci_verdict="$(GH_TOKEN="${GH_TOKEN:-$(gh auth token)}" "$(tail -n 1 "$work/ci-tool.out")" verdict status "$Repo" "$head_commit" 2>"$work/ci.err")"; then
+	check_skip ci-green "$CiWorkflow's verdict on this commit could not be read from GitHub"
 	check_detail "$work/ci.err"
 elif [ -z "$ci_verdict" ]; then
 	check_skip ci-green "no $CiWorkflow verdict at this commit yet — a run of it on main or release/* publishes one when it ends"

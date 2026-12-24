@@ -4,13 +4,17 @@ Work here is compiler work.
 
 ## The table of targets
 
-- `targets/targets.tsv` is read through `targets/matrix.sh` alone: a script, a workflow or `tools/gate` that
-  needs a target, a runner or a role asks `matrix.sh list COLUMN [selector...]` or `matrix.sh json`, and parses no row
-  itself. No workflow spells a target or a runner but `runs-on:` followed by the `services` row's runner (the
-  repository-fact test in `tests/servers/cli`).
-- `matrix.sh`'s options (`--columns`, `--with`, `--each`) and selectors are held by `test-matrix.sh`, which
-  CI's job `scripts` runs with the other once-only script tests (`test-seed-slot.sh`, `test-ci-verdict.sh`,
-  `test-workflows.sh`). A new option or selector gets a case there.
+- `targets/targets.tsv` has one reader in Maxon, `tools/gen/targets`, which `gate generate` copies into
+  `tools/gate/hosts` and `tools/ci`: the gate reads the table in-process, and a workflow that needs a target, a
+  runner or a role asks `bin/ci targets list COLUMN [selector...]` or `bin/ci targets json`. No workflow spells a
+  target or a runner but `runs-on:` followed by the `services` row's runner (the repository-fact test in
+  `tests/servers/cli`).
+- `lib/host-binaries.sh` reads it too, in awk, for the shell that runs before a compiler can be fetched (the host's
+  target of the seed fetch, `gate.sh` and `lib/seed.sh`), until maxon-lang/maxon#785 rewrites them. A script that
+  sources it asks its functions and parses no row itself.
+- The options and selectors of `ci targets` are held by the tests of `tools/ci` (`matrix.maxtest`), and the reader's
+  by those of `tools/gen/targets`. A new option or selector gets a case there.
+- What CI's workflows run is the program `tools/ci`, not a script here (docs/COMPILER.md, "Continuous integration").
 
 ## Shell scripts
 

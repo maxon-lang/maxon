@@ -11,7 +11,7 @@
 # x64-windows) and, beside it, the `runtime/` and `stdlib/` of the commit it was built from
 # (`stage_library`), laid out as a release archive is. `fetch-seed.sh` puts the binary alone into the seed's
 # slot and stages the archive's library apart, with a second copy of the binary that every build by the seed runs:
-# C1, `tools/gate/`, `tools/gen/` and `tools/sitesync/` are built against the library the seed was frozen with, and only C1 and the
+# C1, `tools/gate/`, `tools/gen/`, `tools/sitesync/` and `tools/ci/` are built against the library the seed was frozen with, and only C1 and the
 # compilers after it compile the tree's own `runtime/` and `stdlib/`.
 #
 # ⛔ THE COMPILER THAT RUNS THIS MUST BE BUILT FROM THE COMMIT IT FREEZES: the gate's compiler at

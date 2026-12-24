@@ -79,9 +79,9 @@ local build starts `built local`, which every other command takes for not curren
 recorded of it. The code of a compiler built so is made by the code generator before it: after a change that made the compiler itself
 wrong, `gate build` starts again from the seed.
 
-The seed compiles against its own release's library, never the tree's: `tools/gate.ps1` and `tools/gate.sh` build `tools/gate/`, `gate generate` builds `tools/gen/`, `gate site` and the step `site pages` build `tools/sitesync/`, and every build of `maxon-bin/` by the seed (the C1 of `gate build`, which the gate's compiler step runs, the chain's C1, `selfab`'s and `selftime`'s C1, and that of `tools/scripts/build-from-seed.sh`, which `tools/scripts/cross-target-gate.sh` runs) runs the copy of the seed staged in `.bootstrap/lib-<tag>-<target>/`, which finds the `runtime/` and `stdlib/` of that release beside it (`compilers.librarySeed`, `compilers.seedFor`; a program's stamp holds the library its compiler finds, `programs.key`). C1 builds C2, and every compiler after it, against the tree's `runtime/` and `stdlib/`, as Go's `cmd/dist` builds toolchain1 with the bootstrap toolchain from the bootstrap's own standard library. So the tree's `runtime/` and `stdlib/` are compiled by the tree's compiler alone, and may use a new row, intrinsic or language form in the commit that adds it: a move of a declaration from a built-in to the library is an ordinary landing, and a table can gain a row that the tree's `runtime/` reads in the same commit as the row. `maxon-bin/`, `tools/gate/`, `tools/gen/` and `tools/sitesync/` may use only what the seed and its release's library have: a new library API reaches them at the next seed renewal, where the seed's library and the tree's differ in something they use, the code writes both spellings, the seed's under `#if bootstrap(true)` and the tree's under `#else` (a build by a seed is given `--bootstrap`, as Go's `cmd/dist` builds toolchain1 with `-tags=compiler_bootstrap`), and the commit of the new pin deletes the `bootstrap(true)` branches, since a build by the renewed seed compiles them against a library that no longer has the spelling they name; the build's own error names what is missing. A seed whose release staged no library (its staging is its record alone) makes every build by the seed fail, naming the renewal, `.\tools\seed.ps1` (`./tools/seed.sh`); nothing falls back to the tree's library.
+The seed compiles against its own release's library, never the tree's: `tools/gate.ps1` and `tools/gate.sh` build `tools/gate/`, `gate generate` builds `tools/gen/`, `gate site` and the step `site pages` build `tools/sitesync/`, the gate's steps `CI tool's tests` and `CI workflows` build `tools/ci/`, and every build of `maxon-bin/` by the seed (the C1 of `gate build`, which the gate's compiler step runs, the chain's C1, `selfab`'s and `selftime`'s C1, and that of `tools/scripts/build-from-seed.sh`, which `tools/scripts/cross-target-gate.sh` runs) runs the copy of the seed staged in `.bootstrap/lib-<tag>-<target>/`, which finds the `runtime/` and `stdlib/` of that release beside it (`compilers.librarySeed`, `compilers.seedFor`; a program's stamp holds the library its compiler finds, `programs.key`). C1 builds C2, and every compiler after it, against the tree's `runtime/` and `stdlib/`, as Go's `cmd/dist` builds toolchain1 with the bootstrap toolchain from the bootstrap's own standard library. So the tree's `runtime/` and `stdlib/` are compiled by the tree's compiler alone, and may use a new row, intrinsic or language form in the commit that adds it: a move of a declaration from a built-in to the library is an ordinary landing, and a table can gain a row that the tree's `runtime/` reads in the same commit as the row. `maxon-bin/`, `tools/gate/`, `tools/gen/`, `tools/sitesync/` and `tools/ci/` may use only what the seed and its release's library have: a new library API reaches them at the next seed renewal, where the seed's library and the tree's differ in something they use, the code writes both spellings, the seed's under `#if bootstrap(true)` and the tree's under `#else` (a build by a seed is given `--bootstrap`, as Go's `cmd/dist` builds toolchain1 with `-tags=compiler_bootstrap`), and the commit of the new pin deletes the `bootstrap(true)` branches, since a build by the renewed seed compiles them against a library that no longer has the spelling they name; the build's own error names what is missing. A seed whose release staged no library (its staging is its record alone) makes every build by the seed fail, naming the renewal, `.\tools\seed.ps1` (`./tools/seed.sh`); nothing falls back to the tree's library.
 
-Every build the gate runs with the seed (`gen/`, `sitesync/`, the C1 of the compiler, the proof that the seed reproduces itself, `selfab`'s C1), and every build of the scripts with it (`tools/gate.ps1`'s and `tools/gate.sh`'s build of `tools/gate/`, `tools/scripts/build-from-seed.sh`, which `tools/scripts/cross-target-gate.sh` runs), has the build cache off (`MAXON_RUN_CACHE_ROOT=off`, see "Build cache"); a compiler built from the tree keeps it. A tree other than the repository the gate runs in (`selfab`'s worktree of the base revision, `selftime --tree`) is built by the staged copy of the seed in that tree's own `.bootstrap/`, which finds its release's `runtime/` and `stdlib/` by walking up from its own executable: `tools/gate/compilers`' `seedFor` copies the repository's seed, its record and its library's staging there when the tree's `tools/scripts/seed-tag` pins the same release, and otherwise fetches the release the tree pins into it with the tree's own `tools/scripts/fetch-seed.sh`, so a base from before a seed bump is built by its own seed and never against the repository's library.
+Every build the gate runs with the seed (`gen/`, `sitesync/`, `ci/`, the C1 of the compiler, the proof that the seed reproduces itself, `selfab`'s C1), and every build of the scripts and of CI's jobs with it (`tools/gate.ps1`'s and `tools/gate.sh`'s build of `tools/gate/`, `tools/scripts/build-from-seed.sh`, which `tools/scripts/cross-target-gate.sh` runs, and the action `.github/actions/seed-tool`), has the build cache off (`MAXON_RUN_CACHE_ROOT=off`, see "Build cache"); a compiler built from the tree keeps it. A tree other than the repository the gate runs in (`selfab`'s worktree of the base revision, `selftime --tree`) is built by the staged copy of the seed in that tree's own `.bootstrap/`, which finds its release's `runtime/` and `stdlib/` by walking up from its own executable: `tools/gate/compilers`' `seedFor` copies the repository's seed, its record and its library's staging there when the tree's `tools/scripts/seed-tag` pins the same release, and otherwise fetches the release the tree pins into it with the tree's own `tools/scripts/fetch-seed.sh`, so a base from before a seed bump is built by its own seed and never against the repository's library.
 
 ```powershell
 .\maxon-bin\.maxon\maxon.exe execute tests/run/arithmetic.maxon
@@ -196,16 +196,26 @@ jobs `lanes`, `scripts`, `gate-main`, `gate-parts`, `cross-digests`, `fresh-clon
 waiting, so a run covers every commit since the last decided one (below) and its summary names them (as does the issue a red run opens); on any other
 branch a newer push replaces the older run.
 
+**What the workflows run is a program, `tools/ci`**, a command for each thing: `targets` (the matrices and lists of the table of
+targets), `verdict` (below), `green <sha> [owner/repo]` (wait for CI's verdict on a commit) and `workflows [<dir>|--fresh-clone]` (the
+rule every workflow holds, below). A job that runs one builds the program first with the pinned seed, by the composite action
+`.github/actions/seed-tool` (`source: tools/ci`, giving `bin/ci`), which fetches the seed (`tools/scripts/fetch-seed.sh --if-stale`) and
+builds with the flags of `tools/gate/seed-build-flags` and the cache off, so it needs no compiler of the commit it judges. Such a job's
+checkout holds `tools/ci/`, the action, `tools/scripts/fetch-seed.sh`, `tools/scripts/lib/`, `tools/scripts/seed-tag`,
+`tools/scripts/targets/targets.tsv` and `tools/gate/seed-build-flags`, and what its command reads. A command that asks GitHub reads the
+token from `GH_TOKEN`. The gate builds the program with the seed too, so a change the seed cannot build is refused before a job of CI
+meets it.
+
 **The table decides every lane.** Which target a lane runs, on which runner, in which jobs of the gate and with which flags is its row of
 `tools/scripts/targets/targets.tsv` (the columns and the roles are in `docs/RELEASING.md`, "Targets are rows of `targets.tsv`"), and no workflow spells a target or a runner except
 `runs-on:` followed by the runner of the row with the role `services`, the one runner a workflow may spell, since no job can read the table before a runner takes it. The repository-fact test
 `targets-table-no-workflow-or-installer-spells-a-target-or-runner` in `tests/servers/cli` holds the workflows to that, and holds every role a workflow names to a row that has it and every role a row has to a reader.
-The job `lanes` (on the services runner) reads the table through `tools/scripts/targets/matrix.sh` and emits two matrices of the rows with the role `gate`:
-`matrix.sh json --columns target,runner,roles --each part=gate-main native roles=gate`, one entry for each lane, and the same with `--each part=gate-parts`, one entry for each item of a lane's `gate-parts` cell.
-It also emits one list of parts (`crossbuilt`) for the `cross-built-compiler` row and a `fresh-clone` matrix of all native rows.
+The job `lanes` (on the services runner) reads the table with `bin/ci targets` and emits two matrices of the rows with the role `gate`:
+`bin/ci targets json --columns target,runner,roles --each part=gate-main native roles=gate`, one entry for each lane, and the same with `--each part=gate-parts`, one entry for each item of a lane's `gate-parts` cell.
+It also emits one matrix (`crossbuilt`, `--each part=gate-main,gate-parts`) for the `cross-built-compiler` row and a `fresh-clone` matrix of all native rows.
 A job that is no target's lane (`lanes`, `scripts`, `cross-digests`, `cross-built-compiler`, `verdict`) runs on the services runner, and a job that is one has `runs-on: ${{ matrix.runner }}`; a step that depends on a role tests it with
 `contains(format(',{0},', matrix.roles), ',<role>,')`, never by a runner's name. A lane's name in a run is its job's key followed by the matrix's values in parentheses.
-`tools/gate` reads the same table through `matrix.sh`, which it runs once for each gate process (`hosts.bashProgram()`): the native rows have seeds, and the `cross-built-compiler` role selects the target whose CI suites run a cross-built compiler.
+`tools/gate` reads the same table in-process, with the same reader (`tools/gen/targets`, which `gate generate` copies into `tools/gate/hosts` and `tools/ci`): the native rows have seeds, and the `cross-built-compiler` role selects the target whose CI suites run a cross-built compiler.
 
 The gate of each `gate` row is split in jobs that run at once, each a part of the gate (`--part=` of `gate check` and of `gate suites`, `partFlag` in `tools/gate/suites`). A command that runs several parts
 joins them with `+`, as `--part=fuzz+cross`, and a comma is refused. The parts together are the whole gate, each lane in exactly one, and a test of `tools/gate/suites` holds that, for every row with the role `gate` or `cross-built-compiler`, its `gate-main` cell and the items of its `gate-parts` cell cover every part that every lane runs (`everyLaneParts`) once; the part `wasm` is run by the jobs of one row alone, which a second test holds.
@@ -261,7 +271,7 @@ The proof of the seed, in which the seed builds C1, C1 builds C2 and C2 a C3 tha
 its platform. CI runs this proof in the part `main` of `gate check` on each row with the role `gate`.
 
 **The cross-built compiler.** The row with the role `cross-built-compiler` is `arm64-linux`. The job `cross-built-compiler`, the workflow `.github/workflows/cross-built-compiler.yml` (which `nightly-fuzz.yml` calls too), runs on the
-services runner, builds the compiler through C1 (`./tools/gate.sh build`), has it build itself for that row's target, and keeps that executable as the artifact `cross-built-compiler` (`matrix.sh list target native roles=cross-built-compiler` must name exactly one target);
+services runner, builds the compiler through C1 (`./tools/gate.sh build`), has it build itself for that row's target, and keeps that executable as the artifact `cross-built-compiler` (`bin/ci targets list target native roles=cross-built-compiler` must name exactly one target);
 it does not wait for the gate, since the workflow fails if the gate does. The job `cross-built-lanes` (one for each part of the row, on the row's runner, GitHub's native arm64 Linux runner) starts when it has ended, and runs that compiler natively, downloaded as `bin/maxon`, with
 `./tools/gate.sh suites bin/maxon --part=<part> --cap-minutes=<n>`, which builds `tools/gate/` with the staged arm64 Linux seed.
 `suites` runs the downloaded compiler through `crossBuiltLanes` (`checks`, `servers`, `fuzz`, `library` (the steps `stdlib compiles for <target>`: `check stdlib --tests --codegen` for every target), `debug-info`, `specs`, `native` and `native-behaviours`: the compiler's own suites and fuzz, the debug info, every spec test
@@ -273,12 +283,12 @@ compiler finds `runtime/` and `stdlib/` by walking up from its executable, which
 
 **The two hosts' builds are compared.** The step `cross digests` of the part `cross`, on `arm64-macos` and `x64-linux`, has the run's compiler build `maxon-bin` and a fixed sample of programs for each target foreign to the Mac, a few spec tests among them for `x64-windows`, each with the same arguments, spelled from the repository's root (the gate's module `digests`), and writes `bin/digests-<host>.txt`, a line for each executable with its SHA-256. Each of those cross jobs uploads its list as the artifact `cross-digests-<target>`, and the job `cross-digests`, which needs `gate-parts`, downloads them and runs `./tools/gate.sh compare-digests --lists=<dir>`. The command fails naming each output whose bytes differ between the two hosts, and each host whose list is not there. The job is skipped when a job of `gate-parts` failed or was never placed, by which the verdict is red or undecided already, and a re-run of an undecided attempt runs it.
 
-The job `scripts` runs the tests of the scripts that run once, whatever the lanes: `test-seed-slot.sh`, `test-install-scripts.sh` (`install.sh` on this Ubuntu job; `install.ps1` runs it on the Windows lane's job `gate-main`, under Windows PowerShell and PowerShell 7), `test-ci-verdict.sh`, `test-workflows.sh`, `test-matrix.sh` (the selection and the options of `matrix.sh`: `--columns`, `--with` and `--each`) and the bench helper's.
+The job `scripts` runs what runs once, whatever the lanes: `bin/ci workflows`, and the tests of the scripts, `test-seed-slot.sh`, `test-install-scripts.sh` (`install.sh` on this Ubuntu job; `install.ps1` runs it on the Windows lane's job `gate-main`, under Windows PowerShell and PowerShell 7) and the bench helper's.
 A job fails on the step that fails, with the gate's own output.
 
 A run's verdict is not GitHub's conclusion of it. Every workflow but `ci-rerun.yml` (below) ends in the job `verdict`, the same
 lines in each: it runs last whatever ran before it (`if: always()`, `needs:` every other job, on the services runner), reads the record
-of each job of the attempt (`tools/scripts/ci-verdict.sh report`) and writes the verdict as one annotation on the run. The verdict is:
+of each job of the attempt (`bin/ci verdict report`) and writes the verdict as one annotation on the run. The verdict is:
 
 - **red** (`failure`) when a lane failed, timed out, or was cancelled after a runner took it: the annotation `Red` names those lanes;
 - **undecided** when the only gaps are lanes GitHub never gave a runner: a job cancelled with no runner and no step. Its arm64
@@ -288,7 +298,7 @@ of each job of the attempt (`tools/scripts/ci-verdict.sh report`) and writes the
 
 The job `verdict` exits 0 whatever the verdict, since the lanes' own conclusions already make the run red. While it runs it is no
 lane of its own attempt; once it has ended it is one like any other, so a run whose job `verdict` GitHub never placed is undecided.
-In `ci.yml` the job also publishes the verdict as the commit status `ci/main-verdict` on the run's commit (`publish`, which is
+In `ci.yml` the job also publishes the verdict as the commit status `ci/main-verdict` on the run's commit (`bin/ci verdict publish`, which is
 `report` and the status), but not for a pull request's run, which tests a merge rather than the commit; that status and the issue
 of a red main (below) are `ci.yml`'s alone. A workflow that only another calls (`cross-built-compiler.yml`, `on: workflow_call`) runs
 inside its caller's run, and has neither the job nor a place in `ci-rerun.yml`'s list.
@@ -302,11 +312,11 @@ to no single job gets an error annotation naming it. Neither changes the verdict
 On `main`, `ci.yml`'s job opens the issue "A CI lane is near its time limit" when a lane is over that share and no such issue is
 open, naming the lanes, their times and limits and the commits the run covers. A scheduled run of `nightly-fuzz.yml` keeps one
 issue for each job over that share, "The job <job> of nightly-fuzz is near its time limit": it opens the issue with the job's
-lanes, or comments on the open one, once for the lanes of a run (`ci-verdict.sh near-limit-issues`). Nothing closes either automatically: the commit that
+lanes, or comments on the open one, once for the lanes of a run (`bin/ci verdict near-limit-issues`). Nothing closes either automatically: the commit that
 restores the margin does.
 
-`tools/scripts/test-workflows.sh`, in the job `scripts`, holds every workflow to this. It reads them through
-`tools/scripts/lib/workflow-facts.sh`, the reader the job `verdict` weighs the lanes by, and fails when a workflow lacks the job
+`bin/ci workflows`, in the job `scripts` and as the gate's step `CI workflows`, holds every workflow to this. It reads them with
+the reader the job `verdict` weighs the lanes by (`tools/ci/workflow.maxon`), and fails when a workflow lacks the job
 `verdict` or has another shape of it, when one is missing from `ci-rerun.yml`'s list, when a second `workflow_run` workflow
 appears, when an action is pinned at two versions (every workflow pins `actions/checkout@v5`, `actions/upload-artifact@v6` and
 `actions/download-artifact@v7`, the Node 24 releases), when an `upload-artifact` step does not overwrite, as a re-run of its job
@@ -321,18 +331,18 @@ schedule, `workflow_dispatch`, a release, a pull request from a branch of this r
 times, so the fourth attempt is final; and never while a newer run of the branch or a newer attempt exists, since a re-run joins
 the branch's concurrency group and would replace that run. A scheduled night that a newer night follows is therefore reported as
 never placed, not re-run. `ci-rerun.yml` has no job `verdict`: nothing re-runs it, and its own failure is the red signal. It
-decides by the same script as the verdict, so a `pending` verdict is one a re-run follows; a newer run that appears between the
-two leaves `ci/main-verdict` `pending`, and `ci-green.sh` asks the script again once the run has ended. An attempt cancelled
+decides by the same code as the verdict, so a `pending` verdict is one a re-run follows; a newer run that appears between the
+two leaves `ci/main-verdict` `pending`, and `ci green` judges the attempt again once the run has ended. An attempt cancelled
 before GitHub created any of its jobs is **unstarted**: it is a run that its concurrency group replaced while it waited, on
 `main` a run that a newer push replaced, or a re-run replaced the same way, which ran nothing, the job `verdict` included, so it
 reports nothing. It gives no verdict and has nothing to re-run: `ci-rerun.yml` ends without a
-re-run, and the script reads its state as `error`, since the run that replaced it decides. An attempt with no lane that was
+re-run, and `bin/ci verdict state` reads its state as `error`, since the run that replaced it decides. An attempt with no lane that was
 not cancelled is refused, and fails the workflow that asked.
 
 Undecided is never green and never red. Every reader of the verdict maps `success` to green, `failure` to red and any other state
-to undecided: the focused gate's note of main's CI, the release's `tools/scripts/ci-green.sh` and `release-preflight.sh`, and
+to undecided: the focused gate's note of main's CI, the release's `bin/ci green` and `release-preflight.sh`, and
 the issue of a red main, which a red verdict on `main` opens and a green one closes. A reader that
-looks for main's last decided verdict passes over an undecided commit, and the next decided run covers its commits. `ci-green.sh`
+looks for main's last decided verdict passes over an undecided commit, and the next decided run covers its commits. `ci green`
 waits on `pending` and fails at once on `error`, which re-running the failed jobs or pushing again settles.
 
 `.github/workflows/nightly-fuzz.yml` has a job for each lane of `maxon fuzz` that the table of fuzz lanes,
@@ -354,12 +364,12 @@ Windows), with the compiler's path as the host names it (`maxon-bin/.maxon/maxon
 `tools/scripts/lib/host-binaries.sh`. A lane that runs its seeds on every processor it is given sets `MAXON_MAX_PROCS=1`, since
 `fuzzshards` already starts a shard for each, and a lane that takes no seed runs in one process without `fuzzshards`. A Windows
 job sets git to keep line endings and to take long paths before its checkout, as `ci.yml`'s do. The lanes are jobs of their own,
-since each has a bound of its own and a job's name and `timeout-minutes` are fixed text (`tools/scripts/test-workflows.sh`), with
+since each has a bound of its own and a job's name and `timeout-minutes` are fixed text (`bin/ci workflows`), with
 a bound on its fuzz step 15 minutes under the job's, so that a night that runs long ends the step as a failure and its artifact
-is still uploaded, where the job's bound would cancel the upload; `tools/scripts/test-workflows.sh` fails when a fuzz step has no
-such bound or its job uploads less than all that its shards wrote.
+is still uploaded, where the job's bound would cancel the upload; the generator (`gate generate`) refuses a fuzz step with no
+such bound and a job that uploads less than all that its shards wrote.
 `tools/fuzzshards/times.tsv` holds the minutes that a job takes on a target, the longest of its usual nights rounded up, for each
-job that a night has measured. `tools/scripts/test-workflows.sh` fails when a row is over three quarters of its job's
+job that a night has measured. The generator refuses a row that is over three quarters of its job's
 `timeout-minutes`. A job over that share must have its seeds split over more jobs, none dropped; those of `arm64-macos`, whose
 runners the gate of `main` waits for too, must then run one after another. A night that takes a job over that share
 opens the job's issue (above). The program splits the range into one
@@ -589,7 +599,7 @@ missing declaration, at its file and line, and every stale entry, at the referen
 ledger. Run `gate dupes` for that step alone. The compiler being checked runs
 `dupescan --json maxon-bin runtime stdlib tools` in the repository's root, and each group it
 finds goes to an area: `convert` (`tools/convert/`), `scripts` (`tools/scripts/`, `tools/benchrun/`,
-`tools/fuzzshards/`, `tools/sitesync/`, `tools/wsllauncher/`), `backend-opt` (`maxon-bin/backend/`, `maxon-bin/opt/`), `ir-interp` (`maxon-bin/ir/`,
+`tools/ci/`, `tools/fuzzshards/`, `tools/sitesync/`, `tools/wsllauncher/`), `backend-opt` (`maxon-bin/backend/`, `maxon-bin/opt/`), `ir-interp` (`maxon-bin/ir/`,
 `maxon-bin/interp/`), `check` (`maxon-bin/check/`), `maxon-bin` (the rest of `maxon-bin/`), `stdlib`, `gen` (`tools/gen/`),
 `runtime` and `gate` (`tools/gate/`), the first whose directory holds the place (`areaTable` in `tools/gate/dupes/dupes.maxon`). A
 group whose places are all in one area is that area's; one spanning areas of `maxon-bin/` is `cross-maxon-bin`'s, and any other
@@ -697,7 +707,7 @@ test in any branch of its `#if`s (as `test <file> --list --json` lists them, the
 case. A case step with no case prints `ran no case` and why. A missing case kind fails the gate's build, as a `match` over `PathKind` and `CaseStep` names every member.
 
 The first-party trees that the gate compiles are the rows of one table, `trees()` in `tools/gate/suites/trees.maxon`: each row names a
-directory, how its own step compiles it (`check`, `check` for each target, a build, `maxon test`, or the scripts of `tools/scripts/`), whether
+directory, how its own step compiles it (`check`, `check` for each target, a build, `maxon test`, a build by the seed and then `maxon test`, or the scripts of `tools/scripts/`), whether
 its lint reads its files of tests, and the paths besides its own whose change calls for its lint (`tests/library/` and `tests/support/` for the library). A row
 makes both its steps, the one that compiles the tree and `lint <tree>`, which `maxon lint` runs: `check`, `build` and `test` leave the lint
 tier out ("The lint tier"), so a tree that only a compile step held would never meet a discarded result, an unused export or an unused
@@ -717,10 +727,11 @@ the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` 
 | a `.maxtest` file but a manual one, a deleted one too, of a module of `stdlib/` whose directory holds files of tests | `stdlib's tests`, `test stdlib/<module>` for each such module, the library's base (`core`, `_helpers`) as any other; a module whose files declare no test (helpers that its spec tests compile with, as `stdlib/net/tls/`'s) is named and runs none |
 | `stdlib/` | `stdlib compiles for <target>` for every target (`check stdlib --tests --codegen --verify-ir --target=<target>`, a few seconds in all), which meets a branch that only another target compiles |
 | `stdlib/`, or `maxon-bin/driver/testrun.maxon`, which generates the entry of an executable of tests | `stdlib's tests compile` (`test stdlib --compile-only`): every module's tests built as one program and none run, so a cycle that the entry, which calls them all, makes among the modules (`E2012`) is met, where no program of one module's tests shows it (CI's `stdlib's tests` builds that program to run it) |
-| a tree of the table of trees (`tools/gate/suites/trees.maxon`: `runtime/`, `stdlib/`, `maxon-bin/`, `tools/convert/`, `tools/fuzzshards/`, `tools/wsllauncher/`, `tools/benchrun/`, `tools/gen/`, `tools/sitesync/`, `tools/gate/`, `tests/servers/`, `tests/coverage/`, `tools/scripts/`) | that tree's `lint <tree>` (`maxon lint`, with `--tests` for a tree that holds files of tests, which no check, build or test runs) |
+| a tree of the table of trees (`tools/gate/suites/trees.maxon`: `runtime/`, `stdlib/`, `maxon-bin/`, `tools/convert/`, `tools/fuzzshards/`, `tools/wsllauncher/`, `tools/benchrun/`, `tools/gen/`, `tools/sitesync/`, `tools/ci/`, `tools/gate/`, `tests/servers/`, `tests/coverage/`, `tools/scripts/`) | that tree's `lint <tree>` (`maxon lint`, with `--tests` for a tree that holds files of tests, which no check, build or test runs) |
 | `tests/library/`, `tests/support/` | `lint stdlib`, since its lint judges the library whole against its uses, the tests of the library staged in its modules, with the support files they name, among them (about ten seconds; `maxon lint` in CLI_REFERENCE.md) |
 | a driver file the repository ships (a `.maxproj` or `.maxtasks` file outside `tests/`) | `lint driver files` |
 | `tools/scripts/` | `script programs` |
+| `.github/workflows/`, `.github/actions/`, `tools/ci/`, `tools/scripts/targets/targets.tsv`, a `.sh` file under `tools/`, the seed pin `tools/scripts/seed-tag` or `tools/gate/seed-build-flags` | `CI workflows`: `tools/ci/` built by the seed, then `bin/ci workflows` |
 | `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `specs/`, `tests/`, `vscode-extension/`, `RELEASE_NOTES.md` (the sources of the site's generated reference pages, the pages, and the trees whose paths the documents cite) | `site pages`: `gate site --check` (`tools/sitesync/`, built by the seed), which fails on a page that differs from what its source generates, printing the page and its source, and on a link of any page of the docs that leads to no page or to no heading of its page, printing the file, the line and the link |
 | `vscode-extension/` | `extension types`: `node node_modules/typescript/bin/tsc --noEmit` there (what `npx tsc --noEmit` and the extension's `npm run check-types` run), which fails on any type error of the extension's TypeScript, its tests' included, and prints it |
 | a support file of the corpus (a `.maxon` file below `tests/support/`) | `lint support files`, of the changed ones alone |
@@ -747,7 +758,7 @@ Left to CI and named in one line: `selftest`, the gate's tests, `server tests` a
 runs through `test files`), `real git tests` (likewise), the corpus but the cases the change touches, the spec step under the interpreter
 and the unshared spec step and every spec file the change does not touch, the behaviours, `benchmarks compile`, the debug info for any
 other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `stdlib's tests` of every module whose files of
-tests the change does not touch, the generators' tests but for a generator change, the converter, the driver files, `driver tasks`,
+tests the change does not touch, the generators' tests but for a generator change, `CI tool's tests`, the converter, the driver files, `driver tasks`,
 `examples and benchmarks`, `lint support files` but for the changed ones, `compile grows linearly`, the fuzz steps (`fuzz scheduler` among them), the fuzz, bench
 and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, `memcheck of a preempted program`, the cache and
 `cache after a rerun`, `stdlib compiles for <target>` and the chain for a change outside what calls for them, and every

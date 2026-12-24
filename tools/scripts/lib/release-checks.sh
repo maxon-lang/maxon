@@ -15,6 +15,9 @@
 #
 # It also holds the facts about a release that more than one script or workflow reads.
 
+# shellcheck disable=SC2034 # read by the scripts that source this file
+Repo="maxon-lang/maxon"
+
 # ⛔ **ONE LIST OF THE WORKFLOWS A PUBLISHED RELEASE STARTS.** `release.yml`'s `publish` job dispatches
 #    each of these at the tag and `release-postflight.sh` fails a release on which one did not run, so a
 #    second copy of the list is a workflow started and never checked, or checked and never started.
