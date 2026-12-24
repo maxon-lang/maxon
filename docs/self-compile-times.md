@@ -1564,6 +1564,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 22:52:59 | 31ab5277 | The checker and lowering make no container and no text only to drop it | 432404 | 8312 | 8369 | 8378 | 20521380 | 1680.3 | 1777.6 | eric-pc x64-windows | C2 +11.2% since 3148dadd, Cached +36.1% since cf5def37, Lint +13.5% since f6d02133 | 5951 | 99404 | 0.5 | 0.6 | 0.5 | 21027 | — | 206374936727 (index 94.152125, 116fe3d4) |
 | 2026-12-24 22:53:28 | e99eb39e | The check of the arrays that the runtime grows gives a test of the runtime one verdict, with the build cache and without | 432473 | 8373 | 8496 | 8514 | 20526308 | 1682.1 | 1775.4 | eric-pc x64-windows | C2 +13.0% since 3148dadd, Cached +35.4% since cf5def37, Lint +15.7% since f6d02133 | 5924 | 99404 | 1.2 | 0.6 | 1.3 | 21448 | — | 206676359650 (index 94.137574, 31ab5277) |
 | 2026-12-24 23:00:01 | d1c60ed0 | The public text of a module holds the body of a generic function of a literal factory's shape | 432473 | 8289 | 8457 | 8565 | 20526564 | 1668.1 | 1760.3 | eric-pc x64-windows | C2 +13.7% since 3148dadd, Cached +36.3% since cf5def37, Lint +13.4% since f6d02133 | 5963 | 99404 | 1.3 | 1.8 | 1.2 | 21008 | — | 206381627753 (index 93.977652, e99eb39e) |
+| 2026-12-24 23:01:38 | 66509feb | The build cache store orders a process's segments by number, asks a refused stat again, and says a write it is refused | 432752 | 8384 | 8566 | 8489 | 20538084 | 1676.8 | 1775.4 | eric-pc x64-windows | C2 +12.6% since 3148dadd, Cached +34.6% since cf5def37, Lint +13.1% since f6d02133 | 5890 | 99448 | 1.5 | 1.1 | 0.9 | 20971 | — | 206507840739 (index 93.965139, d1c60ed0) |
 
 ## Accepted rises
 
@@ -2287,6 +2288,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 22:52:59 | 31ab5277 | eric-pc x64-windows | 6 | 71367542 | 10937.1 | 13265 | 1102.9 | 1.999 | 2.12 | 1.79 | — | 50827411 | 2.000 |
 | 2026-12-24 22:53:28 | e99eb39e | eric-pc x64-windows | 6 | 71370948 | 10937.4 | 13218 | 1105.1 | 1.999 | 2.04 | 1.80 | — | 50827411 | 2.000 |
 | 2026-12-24 23:00:01 | d1c60ed0 | eric-pc x64-windows | 6 | 71370948 | 10937.4 | 13562 | 1104.1 | 1.999 | 1.99 | 1.79 | — | 50827411 | 2.000 |
+| 2026-12-24 23:01:38 | 66509feb | eric-pc x64-windows | 6 | 71370952 | 10937.4 | 13390 | 1099.9 | 1.999 | 1.96 | 1.79 | — | 50827415 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
