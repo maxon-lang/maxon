@@ -18,6 +18,7 @@ four decisions around it that the canonical corpus has no case for.
 init(value String)`. The compiler cannot decide that where the construction is parsed (the `implements` clause is
 recorded when the type's OWN file is parsed, and the compiler orders files only by source path), so the parser
 records the site and `ConformanceCheck.checkLiteralInitConformance` reports it.
+A bare literal refused where such a type is wanted names the `<Type> from …` that writes it, and none that would not.
 
 **2. An UNDECLARED name keeps its `Undefined variable`.** The parser arm claims the
 `<identifier> from <string literal>` shape only when the identifier names a declared `type`. That bound
@@ -71,6 +72,136 @@ end 'main'
 ```
 ```maxoncstderr
 error E3005: <fragment>:11:10: Type 'Wrapper' does not conform to InitableFromStringLiteral
+```
+
+<!-- test: error.a-refused-literal-names-no-from-that-would-not-write-it -->
+```maxon
+typealias Count = int(0 to 100)
+
+typealias Digit = int(0 to 9)
+
+typealias DigitArray = Array with Digit
+
+typealias Three = FixedArray with 3 Digit
+
+type Name implements InitableFromStringLiteral
+	export let text as String
+
+	static function init(consumes text String) returns Self
+		return Self{text: text}
+	end 'init'
+end 'Name'
+
+type Plain
+	export let text as String
+
+	static function init(consumes text String) returns Self
+		return Self{text: text}
+	end 'init'
+end 'Plain'
+
+type Digits implements InitableFromArrayLiteral with Digit
+	export var count as Count
+
+	static function init(digits DigitArray) returns Self
+		return Self{count: try digits.count() as Count otherwise panic("too many")}
+	end 'init'
+end 'Digits'
+
+interface Shown
+	function shown() returns String
+end 'Shown'
+
+function name(n Name)
+	print(n.text)
+end 'name'
+
+function plain(n Plain)
+	print(n.text)
+end 'plain'
+
+function digits(d Digits)
+	print("{d.count}")
+end 'digits'
+
+function shown(s Shown)
+	print(s.shown())
+end 'shown'
+
+function three(a Three)
+	print("{a.count()}")
+end 'three'
+
+function unnamed(s Set with String)
+	print("{s.count()}")
+end 'unnamed'
+
+function character()
+	name('c')
+end 'character'
+
+function interpolated(k Count)
+	name("x{k}")
+end 'interpolated'
+
+function boundName()
+	let x = "x"
+	name(x)
+end 'boundName'
+
+function noConformance()
+	plain("x")
+end 'noConformance'
+
+function elementOutOfRange()
+	digits([1, 20])
+end 'elementOutOfRange'
+
+function elementOfAnotherKind()
+	digits(["a"])
+end 'elementOfAnotherKind'
+
+function otherShape()
+	digits("x")
+end 'otherShape'
+
+function mapLiteral()
+	digits([1: 2])
+end 'mapLiteral'
+
+function emptyLiteral()
+	digits([])
+end 'emptyLiteral'
+
+function interfaceWanted()
+	shown("x")
+end 'interfaceWanted'
+
+function otherCount()
+	three([1, 2])
+end 'otherCount'
+
+function noTypealias()
+	unnamed(["a"])
+end 'noTypealias'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/init-from-literal-rules/error.a-refused-literal-names-no-from-that-would-not-write-it.maxon:63:2: argument type mismatch for 'n': expected 'Name', got 'Character'
+error E3005: specs/init-from-literal-rules/error.a-refused-literal-names-no-from-that-would-not-write-it.maxon:67:2: argument type mismatch for 'n': expected 'Name', got 'String'
+error E3005: specs/init-from-literal-rules/error.a-refused-literal-names-no-from-that-would-not-write-it.maxon:72:2: argument type mismatch for 'n': expected 'Name', got 'String'
+error E3005: specs/init-from-literal-rules/error.a-refused-literal-names-no-from-that-would-not-write-it.maxon:76:2: argument type mismatch for 'n': expected 'Plain', got 'String'
+error E3005: specs/init-from-literal-rules/error.a-refused-literal-names-no-from-that-would-not-write-it.maxon:80:2: argument type mismatch for 'd': expected 'Digits', got 'Array with int(1 to 20)'
+error E3005: specs/init-from-literal-rules/error.a-refused-literal-names-no-from-that-would-not-write-it.maxon:84:2: argument type mismatch for 'd': expected 'Digits', got 'Array with String'
+error E3005: specs/init-from-literal-rules/error.a-refused-literal-names-no-from-that-would-not-write-it.maxon:88:2: argument type mismatch for 'd': expected 'Digits', got 'String'
+error E3005: specs/init-from-literal-rules/error.a-refused-literal-names-no-from-that-would-not-write-it.maxon:92:2: argument type mismatch for 'd': expected 'Digits', got 'Map with (int(1 to 1), int(2 to 2))'
+error E2015: specs/init-from-literal-rules/error.a-refused-literal-names-no-from-that-would-not-write-it.maxon:96:9: Unsupported: an empty array literal `[]` — its element type cannot be inferred; use `Array with T` + `.create()` for an empty typed array
+error E3005: specs/init-from-literal-rules/error.a-refused-literal-names-no-from-that-would-not-write-it.maxon:100:2: argument type mismatch for 's': type 'String' does not implement interface 'Shown'
+error E3005: specs/init-from-literal-rules/error.a-refused-literal-names-no-from-that-would-not-write-it.maxon:104:2: argument type mismatch for 'a': expected 'Three', got 'Array with int(1 to 2)'
+error E3005: specs/init-from-literal-rules/error.a-refused-literal-names-no-from-that-would-not-write-it.maxon:108:2: argument type mismatch for 's': expected 'Set with String', got 'Array with String'
 ```
 
 <!-- test: error.from-literal-on-an-undeclared-name -->

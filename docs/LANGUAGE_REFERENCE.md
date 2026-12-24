@@ -1963,7 +1963,9 @@ declaration or in an extension that the module sees, and either may declare the 
 |-----------|---------|-------------|
 | `InitableFromStringLiteral` | `T from "text"` | `static function init(value String) returns Self` |
 
-`from` takes a string literal (`Type from 'c'` is **E3005**) with nothing interpolated (**E3971**).
+`from` takes a string literal (`Type from 'c'` is **E3005**) with nothing interpolated (**E3971**). Where a type written
+with `from` is wanted, a bare literal is refused with a message that ends in the spelling that writes it, as
+`write 'Wrapper from "hello"'`.
 
 ```maxon
 type Wrapper implements InitableFromStringLiteral

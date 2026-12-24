@@ -326,7 +326,7 @@ function refuseJoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'parts'
 	let (first, second) = clashingPair(p, ms: ms, parts: parts, over: refused.over, outer: outer, targetReads: c.reads)
 	let (earlier, later) = asWritten(c, p: p, ms: ms, a: table.itemAt(clashing, at: first), b: table.itemAt(clashing, at: second))
-	tellUnjoined(c, p: p, ms: ms, earlier: earlier, later: later, isAliases: join.apart.isSome(), site: place.siteOf(earlier.node, b: later.node, nodes: nodes), errs: errs)
+	tellUnjoined(c, p: p, ms: ms, earlier: earlier, later: later, nodes: nodes, isAliases: join.apart.isSome(), site: place.siteOf(earlier.node, b: later.node, nodes: nodes), errs: errs)
 end 'refuseJoined'
 
 // clashingValues are the values of met that have a part at the place at, where their join was refused, in the order of the
@@ -400,9 +400,9 @@ function namedFirst(p ast.Project, ms ast.ModuleState, best Option with MetValue
 	return Option.some(value.clone()) if name.compare(other) == Ordering.lessThan else best.clone()
 end 'namedFirst'
 
-// tellUnjoined refuses at site the values earlier and later, which join at nothing. isAliases says that what does not join in
-// them is numbers of aliases, which a cast moves into one.
-function tellUnjoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, earlier MetValue, later MetValue, isAliases bool, site JoinSite, mutates errs diag.ErrorList)
+// tellUnjoined refuses at site the values earlier and later of nodes, those of the place, which join at nothing. isAliases
+// says that what does not join in them is numbers of aliases, which a cast moves into one.
+function tellUnjoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, earlier MetValue, later MetValue, nodes ast.NodeIDList, isAliases bool, site JoinSite, mutates errs diag.ErrorList)
 	let a = earlier.own
 	let b = later.own
 	let instances = messagesApart(p, ms: ms, a: a, b: b, how: Apart.twoInstances, targetReads: c.reads)
@@ -414,9 +414,14 @@ function tellUnjoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		end 'site'
 		return
 	end 'instances'
+	var types = ast.TypeIDList.create(0)
+	for node in nodes 'given'
+		types.push(ast.nodeType(c.typing, node: node))
+	end 'given'
+	let advice = joinAdvice(c, p: p, ms: ms, nodes: nodes, types: types, a: a, b: b)
 	match site 'site'
-		elements(noun) then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: later.node), code: diag.errTypeMismatch, msg: noElementTypeText(p, ms: ms, noun: noun, a: a, b: b, isAliases: isAliases), errs: errs)
-		branches(clash, off) then failJoin(c, p: p, ms: ms, off: off, clash: clash, a: a, b: b, errs: errs)
+		elements(noun) then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: later.node), code: diag.errTypeMismatch, msg: "{noElementTypeText(p, ms: ms, noun: noun, a: a, b: b, isAliases: isAliases)}{advice}", errs: errs)
+		branches(clash, off) then failJoin(c, p: p, ms: ms, off: off, clash: clash, a: a, b: b, errs: errs, advice: advice)
 	end 'site'
 end 'tellUnjoined'
 
@@ -574,16 +579,26 @@ function unmadeOf(parts JoinedParts) returns UnmadeValues
 	return unmade
 end 'unmadeOf'
 
-// firstUnmade is the one of unmade that is told: the one whose type's name sorts first, and of those the first written.
+// firstUnmade is the one of unmade that is told: the one whose type's name sorts first, of those the one whose refusal does,
+// and of those the first written.
 function firstUnmade(c Checker, p ast.Project, ms ast.ModuleState, unmade UnmadeValues) returns Count
 	var first = 0 as Count
 	for (i, value) in unmade.enumerated() 'best'
 		let best = table.itemAt(unmade, at: first)
 		let order = joinedValueName(p, ms: ms, t: value.ty).compare(joinedValueName(p, ms: ms, t: best.ty))
-		if order == Ordering.lessThan or order == Ordering.equalTo and exprOffset(c, p: p, ms: ms, node: value.node) < exprOffset(c, p: p, ms: ms, node: best.node) then first = i as Count
+		if order == Ordering.lessThan or order == Ordering.equalTo and toldBefore(c, p: p, ms: ms, a: value, b: best) then first = i as Count
 	end 'best'
 	return first
 end 'firstUnmade'
+
+// toldBefore is whether the refusal of a, a value of the name of b's type, is told rather than b's.
+function toldBefore(c Checker, p ast.Project, ms ast.ModuleState, a UnmadeValue, b UnmadeValue) returns bool
+	let first = try a.told.get(0) otherwise panic("check: a value that is not made with nothing told")
+	let second = try b.told.get(0) otherwise panic("check: a value that is not made with nothing told")
+	let order = first.message.compare(second.message)
+	if order != Ordering.equalTo then return order == Ordering.lessThan
+	return exprOffset(c, p: p, ms: ms, node: a.node) < exprOffset(c, p: p, ms: ms, node: b.node)
+end 'toldBefore'
 
 // isUnmade is whether node is one of unmade.
 function isUnmade(unmade UnmadeValues, node ast.NodeID) returns bool
@@ -600,7 +615,7 @@ let unbuiltJoinAdvice = "; only a literal, or a let bound to one, is built as th
 // told. types are those of the values of column as they were given, and among all the values of the place. It names the
 // value beside the one of those that are made that whose type is another and has the name that sorts first, in the order
 // written, or beside the type that they joined at, and says of a collection that it cannot be built as that.
-function tellUnmade(mutates c Checker, p ast.Project, ms ast.ModuleState, column ClosedColumn, types ast.TypeIDList, unmade UnmadeValues, first Count, among ast.NodeIDList, place JoinPlace, mutates errs diag.ErrorList)
+function tellUnmade(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, column ClosedColumn, types ast.TypeIDList, unmade UnmadeValues, first Count, among ast.NodeIDList, place JoinPlace, mutates errs diag.ErrorList)
 	let value = table.itemAt(unmade, at: first)
 	let t = value.ty
 	var beside = column.at
@@ -614,7 +629,9 @@ function tellUnmade(mutates c Checker, p ast.Project, ms ast.ModuleState, column
 	end 'others'
 	let isLater = exprOffset(c, p: p, ms: ms, node: other) >= exprOffset(c, p: p, ms: ms, node: value.node)
 	let (clash, off) = branchSite(place.site.clone() if other == value.node else place.siteOf(value.node, b: other, nodes: among))
-	failJoin(c, p: p, ms: ms, off: off, clash: clash, a: t if isLater else beside, b: beside if isLater else t, errs: errs, advice: unbuiltJoinAdvice if isNumberCollection(p, ms: ms, t: t) else "")
+	let unbuilt = unbuiltJoinAdvice if isNumberCollection(p, ms: ms, t: t) else ""
+	let written = joinAdvice(c, p: p, ms: ms, nodes: column.nodes, types: types, a: beside, b: t)
+	failJoin(c, p: p, ms: ms, off: off, clash: clash, a: t if isLater else beside, b: beside if isLater else t, errs: errs, advice: "{unbuilt}{written}")
 end 'tellUnmade'
 
 // BranchedValues are the values of a branching expression, a conditional, a match or a try beside its 'otherwise' value,

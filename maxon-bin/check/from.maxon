@@ -222,7 +222,7 @@ function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.
 		made = instanceOfBareHead(c, p: p, ms: ms, e: e, ty: ty, init: init, args: args, errs: errs)
 		if made == ast.noType then return ast.noType
 	end 'bare'
-	let given = ast.substituteSpecs(ms.types, reads: p.types, specs: specs, params: generics, args: args)
+	let given = initParams(p, ms: ms, init: init, args: args)
 	let conformance = literalBinding(c, p: p, ms: ms, head: head, made: made, declared: declared, errs: errs)
 	if conformance == ast.noType then return ast.noType
 	let want = withElementsOf(c, p: p, ms: ms, node: e, orig: p.builtins.arrayOrigin, like: conformance, errs: errs)
@@ -259,13 +259,18 @@ function refitsChosen(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	return readAgain(c, p: p, ms: ms, reading: reading, want: want, errs: errs) != ast.noType
 end 'refitsChosen'
 
+// settledLiteralBinding is what this module sees the type t implement the literal interface declared at.
+function settledLiteralBinding(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, declared ast.TypeID) returns ast.ConformanceLookup
+	return ast.settledBinding(ast.seenBindings(p, ms: ms, from: c.modID, t: t, origin: ast.originOf(ms.types, reads: p.types, t: declared)))
+end 'settledLiteralBinding'
+
 // literalBinding is the instance of the literal interface declared that the type made, written at head, implements where this
 // module sees it, or none, with an error: an extension's conformance holds only where its conditions do, and two modules'
 // extensions may bind the interface at two types.
 function literalBinding(c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, made ast.TypeID, declared ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let origin = ast.originOf(ms.types, reads: p.types, t: declared)
 	let names = clashTypes(p, ms: ms, a: made, b: origin)
-	match consumes ast.settledBinding(ast.seenBindings(p, ms: ms, from: c.modID, t: made, origin: origin)) 'binding'
+	match consumes settledLiteralBinding(c, p: p, ms: ms, t: made, declared: declared) 'binding'
 		found(only) then return only.reached
 		absent then failAtUnlessRefused(c, p: p, ms: ms, t: made, wanted: ast.Wanted.conformance(nameOfType(p, ms: ms, t: origin)), node: head, code: diag.errTypeMismatch, msg: diag.typeDoesNotConform(names.first, interfaceName: names.second), errs: errs)
 		ambiguous(first, second) then failAmbiguousConformance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: head), subject: names.first, ifaceName: names.second, first: first, second: second, what: "'{names.first} from'", fix: "remove one of the two", errs: errs)
@@ -281,6 +286,12 @@ function instanceOfBareHead(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	return instantiateExpected(c, p: p, ms: ms, node: e, orig: ty, callee: callee, params: generics, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).retTy, args: args, errs: errs)
 end 'instanceOfBareHead'
 
+// initParams are the parameters of the function init at the type arguments args of its generics.
+function initParams(p ast.Project, mutates ms ast.ModuleState, init ast.FuncID, args ast.TypeIDList) returns ast.ParamSpecList
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).generics)
+	return ast.substituteSpecs(ms.types, reads: p.types, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params, params: generics, args: args)
+end 'initParams'
+
 // headArgs are the type arguments that the type ty, written before 'from', gives those of its init, generics: its own, or all of
 // them open where it is the bare name of a generic type.
 function headArgs(p ast.Project, ms ast.ModuleState, ty ast.TypeID, generics ast.TypeIDList) returns ast.TypeIDList
@@ -288,20 +299,27 @@ function headArgs(p ast.Project, ms ast.ModuleState, ty ast.TypeID, generics ast
 	return ast.typeArgsOf(ms.types, reads: p.types, t: ty)
 end 'headArgs'
 
-// literalInit is the init that `Type from literal` calls, written at e, for the type ty, which implements the literal interface
-// declared: the static function of one parameter that the module stating the conformance finds, whose result is a value of its
-// own. It is none, with an error, where ty has no such function.
-function literalInit(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID, declared ast.TypeID, mutates errs diag.ErrorList) returns ast.FuncID
-	let name = nameOfType(p, ms: ms, t: ty)
+// declaredLiteralInit is the static function of one parameter that the module stating the conformance of ty to the literal
+// interface declared finds as its `init`, or noFunc.
+function declaredLiteralInit(c Checker, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, declared ast.TypeID) returns ast.FuncID
 	// A conformance with a condition holds of no bare generic type yet, and only an extension that this module sees states one.
-	let from = match consumes ast.settledBinding(ast.seenBindings(p, ms: ms, from: c.modID, t: ty, origin: ast.originOf(ms.types, reads: p.types, t: declared))) 'source'
+	let from = match consumes settledLiteralBinding(c, p: p, ms: ms, t: ty, declared: declared) 'source'
 		found(only) gives only.module
 		absent gives c.modID
 		ambiguous(first, _) gives first.module
 	end 'source'
-	if refusedHook(c, p: p, ms: ms, node: e, t: ty, name: LanguageMember.literalInit.written(), errs: errs) then return ast.noFunc
 	let init = languageMethod(p, ms: ms, t: ty, member: LanguageMember.literalInit, from: from)
-	if init == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.count() != 1 'missing'
+	if init == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.count() != 1 then return ast.noFunc
+	return init
+end 'declaredLiteralInit'
+
+// literalInit is the init that `Type from literal` calls, written at e, for the type ty, which implements the literal interface
+// declared (declaredLiteralInit), whose result is a value of its own. It is none, with an error, where ty has no such function.
+function literalInit(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID, declared ast.TypeID, mutates errs diag.ErrorList) returns ast.FuncID
+	let name = nameOfType(p, ms: ms, t: ty)
+	if refusedHook(c, p: p, ms: ms, node: e, t: ty, name: LanguageMember.literalInit.written(), errs: errs) then return ast.noFunc
+	let init = declaredLiteralInit(c, p: p, ms: ms, ty: ty, declared: declared)
+	if init == ast.noFunc 'missing'
 		failAtUnlessRefused(c, p: p, ms: ms, t: ty, wanted: ast.Wanted.member(LanguageMember.literalInit.written()), node: e, code: diag.errUnknownFunction, msg: diag.undefinedFunction("{name}.{LanguageMember.literalInit.written()}"), errs: errs)
 		return ast.noFunc
 	end 'missing'
@@ -377,7 +395,151 @@ function checkFromString(mutates c Checker, p ast.Project, mutates ms ast.Module
 		if made == ast.noType then return ast.noType
 	end 'bare'
 	if literalBinding(c, p: p, ms: ms, head: head, made: made, declared: declared, errs: errs) == ast.noType then return ast.noType
-	let specs = ast.substituteSpecs(ms.types, reads: p.types, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params, params: generics, args: args)
+	let specs = initParams(p, ms: ms, init: init, args: args)
 	if not recordInitCall(c, p: p, ms: ms, e: e, init: init, args: args, specs: specs, value: value, errs: errs) then return ast.noType
 	return made
 end 'checkFromString'
+
+// literalAdvice ends a refusal of the value of node, where a value of the type wanted and the brand brand is needed, with
+// the `from` that writes one of the literal that node is. It is empty where there is none: node writes no literal, `from`
+// refuses it for wanted, or the module has no name for wanted.
+function literalAdvice(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, brand ast.Brand) returns String
+	let value = ast.through(ms.tree(), e: node)
+	if wanted == ast.noType or not writesLiteral(ms, value: value) then return ""
+	if not writtenFrom(c, p: p, ms: ms, ty: wanted, value: value, brand: brand) then return ""
+	match consumes headBeforeFrom(c, p: p, ms: ms, ty: wanted, brand: brand) 'head'
+		some(head) then return "; write '{head} from {writtenText(ms.tree(), e: value)}'"
+		none then return ""
+	end 'head'
+end 'literalAdvice'
+
+// writesLiteral is whether value is a literal that a type is written from: a string literal with nothing interpolated, or
+// an array literal with an element, since `from` types no empty one.
+function writesLiteral(ms ast.ModuleState, value ast.NodeID) returns bool
+	let kind = ms.tree().kindOf(value)
+	if kind == ast.NodeKind.strLit then return ms.tree().strIsPlain(ast.strLitPartsRef(ms.tree(), id: value))
+	if kind != ast.NodeKind.collectionLitExpr then return false
+	return ms.tree().listLen(ast.collectionLitExprElemsRef(ms.tree(), id: value)) > 0 and ms.tree().listLen(ast.collectionLitExprValuesRef(ms.tree(), id: value)) == 0
+end 'writesLiteral'
+
+// writtenFrom is whether `Type from value` of the literal value (writesLiteral) passes, for the type ty of the brand brand,
+// what checkFromExpr holds it to.
+function writtenFrom(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, value ast.NodeID, brand ast.Brand) returns bool
+	// Neither has a value of its own to write, whatever it says it implements.
+	if typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.interfaceTy) or typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.typeParam) then return false
+	let isArray = ms.tree().kindOf(value) == ast.NodeKind.collectionLitExpr
+	if ast.isLiteralCollection(ms.types, reads: p.types, t: ty) then return isArray and collectionFits(c, p: p, ms: ms, value: value, ty: ty, brand: brand)
+	let declared = conformedNamed(c, p: p, ms: ms, t: ty, name: arrayLiteralInterface if isArray else stringLiteralInterface)
+	if declared == ast.noType then return false
+	let init = declaredLiteralInit(c, p: p, ms: ms, ty: ty, declared: declared)
+	if init == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).result != ast.ResultConv.resultOwned then return false
+	var conformance = ast.noType
+	match consumes settledLiteralBinding(c, p: p, ms: ms, t: ty, declared: declared) 'binding'
+		found(only) then conformance = only.reached
+		absent or
+		ambiguous then return false
+	end 'binding'
+	if not isArray then return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).paramTypeAt(0) == p.builtins.stringTy
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).generics)
+	let given = initParams(p, ms: ms, init: init, args: headArgs(p, ms: ms, ty: ty, generics: generics))
+	let taken = (try given.get(0) otherwise panic("given: index out of range")).ty
+	let element = ast.typeArgAt(ms.types, reads: p.types, t: conformance, index: 0)
+	if ast.originOf(ms.types, reads: p.types, t: taken) != p.builtins.arrayOrigin or ast.typeArgAt(ms.types, reads: p.types, t: taken, index: 0) != element then return false
+	let declaredTaken = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).paramAt(0).clone()
+	let elementBrand = takenElemBrand(p, ms: ms, taken: declaredTaken, through: Through.typealiased(brand))
+	return elementsFit(c, p: p, ms: ms, value: value, element: element, brand: elementBrand)
+end 'writtenFrom'
+
+// collectionFits is whether the array literal value writes the array ty of the brand brand, as checkFromCollection holds it.
+function collectionFits(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, ty ast.TypeID, brand ast.Brand) returns bool
+	let written = ms.tree().listLen(ast.collectionLitExprElemsRef(ms.tree(), id: value)) as Count
+	if ast.statesCount(ms.types, reads: p.types, t: ty) and written != ast.statedCount(ms.types, reads: p.types, t: ty) then return false
+	let elementBrand = elemBrandOf(p, ms: ms, through: Through.make(brand, ty: ty))
+	return elementsFit(c, p: p, ms: ms, value: value, element: ast.typeArgAt(ms.types, reads: p.types, t: ty, index: 0), brand: elementBrand)
+end 'collectionFits'
+
+// elementsFit is whether each element of the array literal value, which was read, goes into a collection of elements of the
+// type element and the brand brand.
+function elementsFit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, element ast.TypeID, brand ast.Brand) returns bool
+	let elems = ast.collectionLitExprElemsRef(ms.tree(), id: value)
+	for i in 0 upto ms.tree().listLen(elems) 'each'
+		if not elementFits(c, p: p, ms: ms, node: ms.tree().listAt(elems, index: i) as ast.NodeID, target: element, brand: brand) then return false
+	end 'each'
+	return true
+end 'elementsFit'
+
+// elementFits is elementsFit of the one element node: an array or a tuple literal there is built of the type it is given,
+// so its own elements are judged.
+function elementFits(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, target ast.TypeID, brand ast.Brand) returns bool
+	let value = ast.through(ms.tree(), e: node)
+	let kind = ms.tree().kindOf(value)
+	if kind == ast.NodeKind.collectionLitExpr and writesLiteral(ms, value: value) and ast.isLiteralCollection(ms.types, reads: p.types, t: target) then return collectionFits(c, p: p, ms: ms, value: value, ty: target, brand: brand)
+	if kind == ast.NodeKind.tupleExpr and ast.isTupleType(ms.types, reads: p.types, t: target) 'tuple'
+		let items = ast.tupleExprElemsRef(ms.tree(), id: value)
+		if ms.tree().listLen(items) != partTypeCount(p, ms: ms, t: target) then return false
+		for i in 0 upto ms.tree().listLen(items) 'items'
+			if not elementFits(c, p: p, ms: ms, node: ms.tree().listAt(items, index: i) as ast.NodeID, target: partType(p, ms: ms, t: target, index: i), brand: ast.noBrand) then return false
+		end 'items'
+		return true
+	end 'tuple'
+	let t = ast.nodeType(c.typing, node: node)
+	if t == ast.noType or not goesInto(p, ms: ms, t: t, target: target, outer: Goings.create(0), targetReads: c.reads) then return false
+	let got = brandAtPlace(c, p: p, ms: ms, e: node, place: target)
+	return not brandsConflict(c, p: p, ms: ms, expected: brand, got: got)
+end 'elementFits'
+
+// headBeforeFrom is how the code of the module being checked names the type ty, of the brand brand, before 'from', or none where
+// it cannot: an instance that no typealias names, a type that no declaration made, and one that the module does not see.
+function headBeforeFrom(c Checker, p ast.Project, ms ast.ModuleState, ty ast.TypeID, brand ast.Brand) returns Option with String
+	var ref as ast.DeclRef
+	if ast.isDeclBrand(brand) 'alias'
+		ref = ast.brandDecl(brand)
+	end 'alias' else 'nominal'
+		if partTypeCount(p, ms: ms, t: ty) > 0 then return Option.none
+		match consumes ast.originDecl(p, ms: ms, t: ty) 'declared'
+			some(declared) then ref = declared
+			none then return Option.none
+		end 'declared'
+	end 'nominal'
+	if not ast.declVisibleFrom(p, ref: ref, from: c.modID) then return Option.none
+	let name = ast.declName(p, ref: ref)
+	let prefix = modulePrefixHere(c, p: p, module: ref.module)
+	if prefix != "" then return Option.some("{prefix}{name}")
+	return Option.some(ast.spellingBesideOwn(p, ms: ms, modIdx: ast.modIndex(c.modID), declarer: ref.module, name: name.clone()))
+end 'headBeforeFrom'
+
+// joinAdvice is literalAdvice of the values nodes of one place, of the types types, for a refusal between its types a and b:
+// a literal of the one beside a value of the other. Of several spellings it is the one that sorts first, so that no order
+// of the values chooses.
+function joinAdvice(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nodes ast.NodeIDList, types ast.TypeIDList, a ast.TypeID, b ast.TypeID) returns String
+	let first = adviceBeside(c, p: p, ms: ms, nodes: nodes, types: types, wanted: a, written: b)
+	let second = adviceBeside(c, p: p, ms: ms, nodes: nodes, types: types, wanted: b, written: a)
+	return firstSpelled(first, b: second)
+end 'joinAdvice'
+
+// adviceBeside is joinAdvice for the values of the type written that are literals, where the type wanted is needed.
+function adviceBeside(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nodes ast.NodeIDList, types ast.TypeIDList, wanted ast.TypeID, written ast.TypeID) returns String
+	var brands = ast.BrandColumn.create(0)
+	for (i, node) in nodes.enumerated() 'brands'
+		if table.itemAt(types, at: i as Count) != wanted then continue 'brands'
+		let brand = brandOf(c, p: p, ms: ms, e: node)
+		if not brands.contains(brand) then brands.push(brand)
+	end 'brands'
+	// The type that the values joined at, which none of them has, is named by its declaration.
+	if brands.isEmpty() then brands.push(ast.noBrand)
+	var best = ""
+	for (i, node) in nodes.enumerated() 'literals'
+		if table.itemAt(types, at: i as Count) != written then continue 'literals'
+		for brand in brands 'as'
+			best = firstSpelled(best, b: literalAdvice(c, p: p, ms: ms, node: node, wanted: wanted, brand: brand))
+		end 'as'
+	end 'literals'
+	return best
+end 'adviceBeside'
+
+// firstSpelled is the one of the advices a and b that sorts first, of those that say something.
+function firstSpelled(a String, b String) returns String
+	if a == "" then return b.clone()
+	if b == "" or a.compare(b) == Ordering.lessThan then return a.clone()
+	return b.clone()
+end 'firstSpelled'

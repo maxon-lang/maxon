@@ -2817,6 +2817,14 @@ and its literal is the only door to what `init` makes without throwing (`HttpFie
 program's `HttpFieldName.init(text)` is a call of an undefined function, `E3004`). As in maxon, a module-level `let` may be written from a literal whatever its `init`
 runs (`let path = FilePath from "a/b"`). The literal has no interpolated part (`E3971`, see "Where it differs from Maxon" in DIFFERENCES.md).
 
+A refusal of a string literal with nothing interpolated, or of an array literal, where a type that `from` writes of it is
+wanted (an argument, a return, a field, an assignment, a default, an element, a branch, an arm, an `otherwise` value, a
+comparison or a cast) ends with `write 'Name from "x"'`: the type by its typealias, with its module where another declares
+it, and the literal as the source writes it, on one line. Of several literals that meet at one place the spelling that sorts
+first is named, whatever their order. None is named where `from` would refuse the literal (an empty one, an element that
+does not fit, a type without the conformance), where an interface or a type parameter is wanted, or where the module has no
+name for the type (an instance that no typealias names, a type it does not see).
+
 `create` and `filled` are static functions, called through a typealias of the instance (`Counts.create(0)`) or where
 the type is known (`Shelf{items: Array.create(0)}`). An operation that changes the primitive takes `mutates self`, and one that adds an element takes it `consumes`.
 `dropEmpty()` takes `consumes self`, ends the collection and traps if an element is left: it is how a collection of values with destructors, which cannot be
