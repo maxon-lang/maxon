@@ -1,0 +1,37 @@
+let FailsAloneCaseDirName = "cli-test-fails-a-test-that-fails-run-alone-though-no-test-leaks-alone"
+
+let ThrowingAloneTestName = "a balance that an opening entry funds"
+
+let KeepingTestName = "a closing entry keeps its clerk once the ledger is marked"
+
+let UnfundedError = "enum Unfunded implements Error\n\tbalance\nend 'Unfunded'\n"
+
+// ThrewLine is the line of the throw in the staged ledger.
+let ThrewLine = 10
+
+// stagedUnfunded is the ledger whose balance throws run alone and leaks nothing there, while its closing entry leaks only
+// beside the test that marks the ledger.
+function stagedUnfunded() returns harness.CommandCase
+	let balance = ledgerTest(ThrowingAloneTestName, statements: ["if not ledgerIsMarked() then throw Unfunded.balance"])
+	let closing = ledgerTest(KeepingTestName, statements: ["if ledgerIsMarked() then keepsAClerk()"])
+	return stagedMarkedLedger(FailsAloneCaseDirName, tests: [UnfundedError, balance, closing])
+end 'stagedUnfunded'
+
+test 'test fails a test that fails run alone though no test leaks alone, saying so above the error, and passes the others'
+	let staged = stagedUnfunded()
+	let report = try failedLedgerRun(staged, words: StringArray.create(0))
+	try expectLedgerParts(report, parts: ["{MarkedLedgerFile}:\n  ✓ {MarkingTestName}\n  ✗ {ThrowingAloneTestName}\n  ✓ {KeepingTestName}\n\n", "FAIL  {MarkedLedgerFile} > {ThrowingAloneTestName}\n  {noteAfter(LeakedFault)}\n  threw Unfunded.balance\n  at {MarkedLedgerFile}:{ThrewLine}\n", " 2 pass\n 1 fail\n"])
+	staged.discard()
+end 'test fails a test that fails run alone though no test leaks alone, saying so above the error, and passes the others'
+
+test 'test --json gives the error of a test run alone and its note, and passes the others though no test leaks alone'
+	let staged = stagedUnfunded()
+	let doc = try ledgerResults(staged)
+	try expectVerdict(doc, name: MarkingTestName, state: "passed")
+	try expectVerdict(doc, name: KeepingTestName, state: "passed")
+	let result = resultNamed(doc, name: ThrowingAloneTestName)
+	try Expect.equal(try doc.getString(result, key: StateKey) otherwise "", expected: "failed", message: "the state of the test run alone")
+	try Expect.equal(try doc.getString(result, key: NoteKey) otherwise "", expected: noteAfter(LeakedFault), message: "the note of the test run alone")
+	try Expect.isTrue(doc.hasChild(result, key: "threw"), message: "the result of the test run alone names the error it threw")
+	staged.discard()
+end 'test --json gives the error of a test run alone and its note, and passes the others though no test leaks alone'

@@ -9,11 +9,6 @@ let LeakBeforeAFailureCaseDirName = "cli-test-reports-leaked-for-a-passing-test-
 
 let StillRunningCaseDirName = "cli-test-fails-a-test-whose-coroutine-or-parallel-loop-still-runs"
 
-// LeakingClerk's clerk is a run of the compiler under test that is waited for and never released, so the process ends with the
-// runtime's records of the run live: a leak. The wait is what lets its test pass: a child still running as a test ends is ended
-// by the test's process, which fails the test.
-let LeakingClerk = "function keepsAClerk()\n\tlet compiler = try TestCompiler.path() otherwise panic(\"the case runs under no maxon test\")\n\tvar clerk = try StreamingSubprocess.spawn(Executable.path(compiler), arguments: [\"version\"]) otherwise panic(\"the clerk did not start\")\n\t_ = try clerk.wait(WaitDeadline.within(60000)) otherwise panic(\"the clerk did not end\")\nend 'keepsAClerk'\n"
-
 let LeakBeforeAFailureTests = "test 'a ledger whose clerk is never released'\n\tkeepsAClerk()\nend 'a ledger whose clerk is never released'\n\ntest 'an overdraft after it'\n\tExpect.equal(1 + 1, expected: 3)\nend 'an overdraft after it'\n"
 
 // StillRunningTests fails each of its tests but the last while a coroutine or the iterations of a parallel loop still run.
@@ -89,10 +84,10 @@ test 'the executable of tests stops at its first failed test'
 end 'the executable of tests stops at its first failed test'
 
 test 'test reports LEAKED for a passing test that leaks before one that fails'
-	let files = [harness.TreeFile.make("clerk.maxon", content: LeakingClerk), harness.TreeFile.make("ledger.maxtest", content: LeakBeforeAFailureTests)]
+	let files = [harness.TreeFile.make(MarkedClerkFile, content: LeakingClerk), harness.TreeFile.make("ledger.maxtest", content: LeakBeforeAFailureTests)]
 	let staged = harness.CommandCase.stagedIn(LeakBeforeAFailureCaseDirName, files: files)
 	var report = "ledger.maxtest:\n  ✗ a ledger whose clerk is never released           LEAKED\n  ✗ an overdraft after it\n\n"
-	report = "{report}LEAKED  ledger.maxtest > a ledger whose clerk is never released\n{LeakedLead}\n{ThrewTrailer}\n"
+	report = "{report}LEAKED  ledger.maxtest > a ledger whose clerk is never released\n  {noteAfter(LeakedFault)}\n{LeakedLead}\n{ThrewTrailer}\n"
 	report = "{report}FAIL  ledger.maxtest > an overdraft after it\n  FAIL ledger.maxtest:6: Expect.equal\n    expected: 3\n    received: 2\n{ThrewTrailer}\n"
 	report = "{report} 0 pass\n 2 fail\n\n 2 tests across 1 file.\n{rerunLine(StringArray.create(0))}"
 	let ran = staged.runWithEnvironment(testRunArguments(StringArray.create(0)), overrides: harness.pinnedHashOverrides())

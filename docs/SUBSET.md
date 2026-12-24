@@ -5478,12 +5478,18 @@ of tests writes one record more, the last act of the exit door at an end that `m
 (`runtime/output.maxon`, `testEndWrite`; every other build calls an empty hook in its place, copied as nothing, `ir.testEndSwaps`), with the token of its
 launch, which no process that a test starts is given: a process without it died, by a panic, a fault or a signal, whatever its
 exit code. Where its last test had ended, that test is CRASHED, or keeps its own failure, with how the process ended and what
-it wrote of its end (`withProcessEnd`). The record comes after the exit claim, so a panic that begins as `main` ends either
+it wrote of its end (`withProcessEnd`); a test that was running when the process died and has nothing else to show says how
+the process ended too. The record comes after the exit claim, so a panic that begins as `main` ends either
 ends the process, and there is no record, or writes nothing. The executable of tests counts its allocations (`--count-allocations`), so a process that ends with a box live
 exits with the runtime's leak code, 99 (maxon's runtime has 101); a leak names no test, so as maxon's `TestExecutor` does, the
-only test of such a process is LEAKED, and with more each test that passed is run again alone and is LEAKED when it leaks
-alone, and its report is what the process wrote outside any test, which says what leaked; a test that failed keeps its verdict, and when no test leaks alone and every one passed, every one is LEAKED, with
-maxon's report that names the tests of the process, then that text. Each launch is given a token (`--descendant-token=`, the runner's process id,
+only test of such a process is LEAKED, and with more each test that passed is run again in a process of its own
+(`resultRunAlone`), and a run alone that does not pass is that test's result, whatever stopped it: a failure of its own is
+FAIL, a leak LEAKED, with what the process wrote outside any test, which says what leaked, and a death, a deadline or a
+failed start CRASHED, TIMED OUT or DID NOT RUN. Such a result has a line that says the test passed beside the other tests
+of its process and what that process then did (`note` in `--json`). A test that passes alone keeps its result, as does one
+that had failed already, and only where each of several tests passed both times is every one LEAKED, with
+maxon's report that names the tests of the process, then what the process wrote outside any test.
+Each launch is given a token (`--descendant-token=`, the runner's process id,
 a dash and the time), and on macOS `MAXON_TRACK_DESCENDANTS=A<token>`, which arms the runtime's end of the process groups the
 process holds once it ends (`runtime/Process.maxon`); after each test the dispatcher ends what the test left running
 (`Process.endDescendants`; a wasm32-wasi program starts no process, so its dispatcher ends none) and writes a frame of each,

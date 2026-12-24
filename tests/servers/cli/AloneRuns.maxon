@@ -1,0 +1,91 @@
+// The files of a ledger whose tests find out whether they run beside the others: the first test marks the ledger for its own
+// process, so a test of the same process sees the mark and one run alone does not.
+let MarkedClerkFile = "clerk.maxon"
+
+let MarkedLedgerFile = "ledger.maxtest"
+
+let MarkingTestName = "an opening entry marks the ledger"
+
+let UnmarkedTestName = "a closing balance"
+
+// LeakingClerk's clerk is a run of the compiler under test that is waited for and never released, so the process ends with the
+// runtime's records of the run live: a leak. The wait is what lets its test pass: a child still running as a test ends is ended
+// by the test's process, which fails the test.
+let LeakingClerk = "function keepsAClerk()\n\tlet compiler = try TestCompiler.path() otherwise panic(\"the case runs under no maxon test\")\n\tvar clerk = try StreamingSubprocess.spawn(Executable.path(compiler), arguments: [\"version\"]) otherwise panic(\"the clerk did not start\")\n\t_ = try clerk.wait(WaitDeadline.within(60000)) otherwise panic(\"the clerk did not end\")\nend 'keepsAClerk'\n"
+
+// MarkedLedger are marksTheLedger, which marks the ledger for this process alone, and ledgerIsMarked.
+let MarkedLedger = "function ledgerMark() returns FilePath\n\treturn try FilePath.from(\"ledger-\{Process.id()\}.mark\") otherwise panic(\"the mark has no path\")\nend 'ledgerMark'\n\nfunction marksTheLedger()\n\ttry File.writeText(ledgerMark(), content: \"open\\n\") otherwise panic(\"the ledger cannot be marked\")\nend 'marksTheLedger'\n\nfunction ledgerIsMarked() returns bool\n\treturn File.exists(ledgerMark())\nend 'ledgerIsMarked'\n"
+
+// ledgerTest is the test of that name, whose body is the statements, a line each.
+function ledgerTest(name String, statements StringArray) returns String
+	return "test '{name}'\n\t{harness.joined(statements, separator: "\n\t")}\nend '{name}'\n"
+end 'ledgerTest'
+
+// stagedMarkedLedger is the case of a ledger whose file of tests holds the test that marks it and then tests.
+function stagedMarkedLedger(caseDirName String, tests StringArray) returns harness.CommandCase
+	var ledger = ledgerTest(MarkingTestName, statements: ["marksTheLedger()"])
+	for test in tests 'tests'
+		ledger = "{ledger}\n{test}"
+	end 'tests'
+	return harness.CommandCase.stagedIn(caseDirName, files: [harness.TreeFile.make(MarkedClerkFile, content: "{MarkedLedger}\n{LeakingClerk}"), harness.TreeFile.make(MarkedLedgerFile, content: ledger)])
+end 'stagedMarkedLedger'
+
+// unmarkedTest is a test that passes wherever it runs.
+function unmarkedTest() returns String
+	return ledgerTest(UnmarkedTestName, statements: ["Expect.equal(3 + 3, expected: 6)"])
+end 'unmarkedTest'
+
+// failedLedgerRun is what `maxon test` with words writes of the staged ledger, in which a test fails.
+function failedLedgerRun(staged harness.CommandCase, words StringArray) returns String throws TestFailure
+	let ran = staged.runWithEnvironment(testRunArguments(words), overrides: harness.pinnedHashOverrides())
+	try Expect.isTrue(ran.status.exitCode().holds(1), message: "a run with a failing test fails. It wrote {ran.stdout}{ran.stderr}")
+	try Expect.equal(ran.stderr, expected: "", message: "`maxon test` writes nothing to standard error")
+	return harness.withoutCarriageReturns(ran.stdout)
+end 'failedLedgerRun'
+
+// expectLedgerParts holds the report of the staged ledger to each of parts.
+function expectLedgerParts(report String, parts StringArray) throws TestFailure
+	for part in parts 'parts'
+		try Expect.contains(report, needle: part, message: "the report of the ledger. It said:\n{report}")
+	end 'parts'
+end 'expectLedgerParts'
+
+// noteAfter is the line by which a report says that a result is that of a run of the test alone, after the fault that the
+// process of every test showed.
+function noteAfter(fault String) returns String
+	return "passed beside the other tests of its process, which then {fault}; run alone to find the cause, it gave this result"
+end 'noteAfter'
+
+let LeakedFault = "reported a memory leak"
+
+let LeftEntriesFault = "left entries in its scratch directories"
+
+let LeftProcessesFault = "left processes running"
+
+let StateKey = "state"
+
+let NoteKey = "note"
+
+let ReportedOutputKey = "output"
+
+// ledgerResults is the JSON report of the staged ledger.
+function ledgerResults(staged harness.CommandCase) returns JsonDoc throws TestFailure
+	let report = try failedLedgerRun(staged, words: [JsonFlag])
+	return try Json.parse(report) otherwise panic("the run wrote no JSON document: {report}")
+end 'ledgerResults'
+
+// expectVerdict holds the result of the test of that name to the state and to having no note.
+function expectVerdict(doc JsonDoc, name String, state String) throws TestFailure
+	let result = resultNamed(doc, name: name)
+	try Expect.equal(try doc.getString(result, key: StateKey) otherwise "", expected: state, message: "the state of '{name}'")
+	try Expect.isFalse(doc.hasChild(result, key: NoteKey), message: "the result of '{name}' is not that of a run alone")
+end 'expectVerdict'
+
+// expectLoneVerdict holds the result of the test of that name to the state, to the note of the fault and to an output that
+// holds said.
+function expectLoneVerdict(doc JsonDoc, name String, state String, fault String, said String) throws TestFailure
+	let result = resultNamed(doc, name: name)
+	try Expect.equal(try doc.getString(result, key: StateKey) otherwise "", expected: state, message: "the state of '{name}'")
+	try Expect.equal(try doc.getString(result, key: NoteKey) otherwise "", expected: noteAfter(fault), message: "the note of '{name}'")
+	try Expect.contains(try doc.getString(result, key: ReportedOutputKey) otherwise "", needle: said, message: "the output of '{name}'")
+end 'expectLoneVerdict'

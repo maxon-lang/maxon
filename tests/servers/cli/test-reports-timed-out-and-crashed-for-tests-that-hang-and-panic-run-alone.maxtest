@@ -1,0 +1,39 @@
+let HangsAloneCaseDirName = "cli-test-reports-timed-out-and-crashed-for-tests-that-hang-and-panic-run-alone"
+
+let HangingAloneTestName = "a payment that waits for an opening entry"
+
+let PanickingAloneTestName = "a transfer that an opening entry funds"
+
+let KeepingAtTheEndTestName = "a closing entry keeps its clerk once the ledger is marked"
+
+let PanicSaid = "no entry funds the transfer"
+
+// AloneHangDeadline bounds each process, so the test that hangs alone is killed.
+let AloneHangDeadline = "--timeout=5000"
+
+// stagedHangingAndPanicking is the ledger whose payment never ends run alone, whose transfer panics run alone, and whose
+// closing entry leaks beside the test that marks the ledger.
+function stagedHangingAndPanicking() returns harness.CommandCase
+	let payment = ledgerTest(HangingAloneTestName, statements: ["if ledgerIsMarked() then return", "while true 'forever'", "\tsleep(1000)", "end 'forever'"])
+	let transfer = ledgerTest(PanickingAloneTestName, statements: ["if not ledgerIsMarked() then panic(\"{PanicSaid}\")"])
+	let closing = ledgerTest(KeepingAtTheEndTestName, statements: ["if ledgerIsMarked() then keepsAClerk()"])
+	return stagedMarkedLedger(HangsAloneCaseDirName, tests: [payment, transfer, closing])
+end 'stagedHangingAndPanicking'
+
+test 'test reports TIMED OUT and CRASHED for tests that hang and panic run alone, and passes the others'
+	let staged = stagedHangingAndPanicking()
+	let report = try failedLedgerRun(staged, words: [AloneHangDeadline])
+	try expectLedgerParts(report, parts: ["TIMED OUT\n", "CRASHED\n", "  ✓ {KeepingAtTheEndTestName}\n\n", "TIMED OUT  {MarkedLedgerFile} > {HangingAloneTestName}\n  {noteAfter(LeakedFault)}\n", "still running when the process hit its deadline, and was killed", "CRASHED  {MarkedLedgerFile} > {PanickingAloneTestName}\n  {noteAfter(LeakedFault)}\n", PanicSaid, " 2 pass\n 2 fail\n"])
+	staged.discard()
+end 'test reports TIMED OUT and CRASHED for tests that hang and panic run alone, and passes the others'
+
+test 'test --json reports the states of tests that hang and panic run alone, each with its note'
+	let staged = stagedHangingAndPanicking()
+	let report = try failedLedgerRun(staged, words: [JsonFlag, AloneHangDeadline])
+	let doc = try Json.parse(report) otherwise panic("the run wrote no JSON document: {report}")
+	try expectVerdict(doc, name: MarkingTestName, state: "passed")
+	try expectLoneVerdict(doc, name: HangingAloneTestName, state: "timedOut", fault: LeakedFault, said: "still running when the process hit its deadline, and was killed")
+	try expectLoneVerdict(doc, name: PanickingAloneTestName, state: "crashed", fault: LeakedFault, said: PanicSaid)
+	try expectVerdict(doc, name: KeepingAtTheEndTestName, state: "passed")
+	staged.discard()
+end 'test --json reports the states of tests that hang and panic run alone, each with its note'

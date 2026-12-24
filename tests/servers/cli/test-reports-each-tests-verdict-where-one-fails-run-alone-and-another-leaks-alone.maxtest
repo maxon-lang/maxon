@@ -1,0 +1,30 @@
+let BothAloneCaseDirName = "cli-test-reports-each-tests-verdict-where-one-fails-run-alone-and-another-leaks-alone"
+
+let UnfundedTestName = "a balance that an opening entry funds"
+
+let ClerkTestName = "a ledger whose clerk is never released"
+
+let BothSaid = "no entry funds the balance"
+
+// stagedFailingAndLeaking is the ledger whose balance fails run alone and whose clerk's test leaks wherever it runs.
+function stagedFailingAndLeaking() returns harness.CommandCase
+	let balance = ledgerTest(UnfundedTestName, statements: ["Expect.isTrue(ledgerIsMarked(), message: \"{BothSaid}\")"])
+	let clerk = ledgerTest(ClerkTestName, statements: ["keepsAClerk()"])
+	return stagedMarkedLedger(BothAloneCaseDirName, tests: [balance, clerk])
+end 'stagedFailingAndLeaking'
+
+test 'test reports FAIL for a test that fails run alone and LEAKED for the one that leaks alone, each with its note'
+	let staged = stagedFailingAndLeaking()
+	let report = try failedLedgerRun(staged, words: StringArray.create(0))
+	try expectLedgerParts(report, parts: ["  ✓ {MarkingTestName}\n  ✗ {UnfundedTestName}\n  ✗ {ClerkTestName}", "FAIL  {MarkedLedgerFile} > {UnfundedTestName}\n  {noteAfter(LeakedFault)}\n", BothSaid, "LEAKED  {MarkedLedgerFile} > {ClerkTestName}\n  {noteAfter(LeakedFault)}\n  leaked allocations: ", " 1 pass\n 2 fail\n"])
+	staged.discard()
+end 'test reports FAIL for a test that fails run alone and LEAKED for the one that leaks alone, each with its note'
+
+test 'test --json reports the state of the test that fails run alone and of the one that leaks alone, each with its note'
+	let staged = stagedFailingAndLeaking()
+	let doc = try ledgerResults(staged)
+	try expectVerdict(doc, name: MarkingTestName, state: "passed")
+	try expectLoneVerdict(doc, name: UnfundedTestName, state: "failed", fault: LeakedFault, said: BothSaid)
+	try expectLoneVerdict(doc, name: ClerkTestName, state: "leaked", fault: LeakedFault, said: "leaked allocations: ")
+	staged.discard()
+end 'test --json reports the state of the test that fails run alone and of the one that leaks alone, each with its note'

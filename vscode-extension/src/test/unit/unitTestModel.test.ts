@@ -184,6 +184,10 @@ suite('parseTestRunDocument', () => {
 		assert.throws(() => parseTestRunDocument(`{"root":${JSON.stringify(ONE)},"results":[{"file":"a","name":"b","line":1,"state":"exploded"}]}`), /unknown state 'exploded'/);
 	});
 
+	test('refuses a note that is not text', () => {
+		assert.throws(() => parseTestRunDocument(`{"root":${JSON.stringify(ONE)},"results":[{"file":"a","name":"b","line":1,"state":"failed","note":1}]}`), /"note"/);
+	});
+
 	test('refuses a document without results or without its root', () => {
 		assert.throws(() => parseTestRunDocument(`{"root":${JSON.stringify(ONE)},"total":0}`), /"results"/);
 		assert.throws(() => parseTestRunDocument('{"results":[]}'), /"root"/);
@@ -247,6 +251,13 @@ suite('verdictFor', () => {
 	test('a failure without failedAt has no location of its own, so it is shown at the test', () => {
 		const verdict = verdictFor(result({ state: 'failed', output: 'the program said this' }), ONE);
 		assert.deepStrictEqual(verdict, { kind: 'failed', message: 'the program said this', durationMs: undefined, location: undefined });
+	});
+
+	test('the note of a result run alone is read, and said above what the test threw and printed', () => {
+		const note = 'passed beside the other tests of its process, which then reported a memory leak; run alone to find the cause, it gave this result';
+		const document = parseTestRunDocument(`{"root":${JSON.stringify(ONE)},"results":[{"file":"a","name":"b","line":1,"state":"failed","note":${JSON.stringify(note)},"output":"boom"}]}`);
+		const verdict = verdictFor(document.results[0], ONE);
+		assert.strictEqual(verdict.kind === 'passed' ? '' : verdict.message, `${note}\nboom`);
 	});
 
 	test('each state that is not a pass says what happened', () => {

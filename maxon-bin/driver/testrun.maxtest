@@ -142,6 +142,46 @@ test 'a death fails the last test that ended, and a test that failed keeps its o
 	if failed.outcome != UnitOutcome.failed or failed.output != "own words\ndied" then panic("testrun: a failed test whose process died is {outcomeLabel(failed.outcome)}: {failed.output}")
 end 'a death fails the last test that ended, and a test that failed keeps its own words'
 
+// The note is its own field: in the output it would stand for the words of a failed test, and a silent failure would then say
+// nothing.
+test 'a test that fails run alone takes that result under a note that says what its process showed, for each fault'
+	let passing = asSourceText("{testRecords(0, output: "")}{endRecordOf("\{token\}")}")
+	let failing = asSourceText("{testRecords(1, output: "", outcome: protocolFail)}{endRecordOf("\{token\}")}")
+	let chooses = "\tlet token = try CommandLine.getOptionValue(\"{descendantTokenOption}\") otherwise panic(\"no token\")\n\tlet selection = try CommandLine.getOptionValue(\"{testSelectOption}\") otherwise panic(\"no selection\")\n\tif selection == \"{testSelectBracket}0{testSelectBracket}\" 'first'\n\t\tprintError(\"{passing}\")\n\t\treturn 0\n\tend 'first'\n\tprintError(\"{failing}\")\n\treturn {someSelectedTestFailedExit}\n"
+	var standIn = StandIn.make("a stand-in that fails a test run alone")
+	let exe = standIn.built(chooses)
+	let plan = standIn.plan(exe)
+	expectLoneNote(plan, group: standIn.group, fault: ProcessFault.leaked(""), showed: "reported a memory leak")
+	var leftovers = ast.StringList.create(0)
+	leftovers.push("left a-file")
+	expectLoneNote(plan, group: standIn.group, fault: ProcessFault.leftEntries(leftovers), showed: "left entries in its scratch directories")
+	var running = ast.StringList.create(0)
+	running.push("7 sleep")
+	expectLoneNote(plan, group: standIn.group, fault: ProcessFault.leftProcesses(running), showed: "left processes running")
+	standIn.ended()
+end 'a test that fails run alone takes that result under a note that says what its process showed, for each fault'
+
+test 'a test that cannot be started alone did not run, with the reason, and no test fails with the others'
+	var standIn = StandIn.make("an executable of tests that is not there")
+	let plan = standIn.plan(FilePath.joinedSpelling(standIn.made.path, name: "absent"))
+	let results = withProcessFaultAttribution(plan, group: standIn.group, results: passedResults(standIn.group), fault: ProcessFault.leaked(""))
+	for result in results 'results'
+		if result.outcome != UnitOutcome.didNotRun or not result.output.contains(couldNotLaunchPrefix) then panic("testrun: a test that could not be started alone is {outcomeLabel(result.outcome)}: {result.output}")
+	end 'results'
+	let report = textReport(oneFile(results))
+	if not report.contains("DID NOT RUN  a.maxtest > a ledger\n  passed beside the other tests of its process, which then reported a memory leak; run alone to find the cause, it gave this result\n  {couldNotLaunchPrefix}") then panic("testrun: the report of tests that could not be started alone is\n{report}")
+	standIn.ended()
+end 'a test that cannot be started alone did not run, with the reason, and no test fails with the others'
+
+// A process that is killed writes nothing of its end, so the report of the test it was running is all that says how it ended.
+test 'a test whose process is killed while it runs, saying nothing, reports how the process ended'
+	let began = asSourceText("{ir.testProtocolWrapper}{protocolBeganTag}{ir.testProtocolSeparator}0{ir.testProtocolWrapper}\n")
+	let report = textReport(standInRunning([0], body: "\tprintError(\"{began}\")\n{killsItself("the stand-in outlived its kill")}"))
+	for part in ["CRASHED  a.maxtest > a ledger\n  {diedInItText} (the process ", "); {diedAdvice}\n  MAXON_HASH_SEED"] 'parts'
+		if not report.contains(part) then panic("testrun: the report of a test whose process was killed while it ran is\n{report}\nand not of\n{part}")
+	end 'parts'
+end 'a test whose process is killed while it runs, saying nothing, reports how the process ended'
+
 test 'a process that panics after every test has passed fails the last of them, with the text of the panic said once'
 	let panicked = "the stand-in panics after its tests"
 	let files = standInRun([0, 1], ending: "\tpanic(\"{panicked}\")\n")
@@ -158,7 +198,7 @@ end 'a process that panics after every test has passed fails the last of them, w
 
 test 'a process that is killed after every test has passed fails the last of them, and says how the process ended'
 	let outlived = "the stand-in outlived its kill"
-	let killed = "\tlet own = try Process.open(Process.id()) otherwise panic(\"the stand-in cannot open itself\")\n\ttry own.kill() otherwise panic(\"the stand-in cannot kill itself\")\n\tlet asked = Clock.nowNanos()\n\twhile Clock.elapsedNanos(asked) < 10000000000 'untilKilled'\n\t\tScheduler.yield()\n\tend 'untilKilled'\n\town.close()\n\tpanic(\"{outlived}\")\n"
+	let killed = killsItself(outlived)
 	let report = textReport(standInRun([0], ending: killed))
 	for part in ["CRASHED  a.maxtest > a ledger\n  {diedAfterItsEndText} (the process ", " 0 pass\n 1 fail\n"] 'parts'
 		if not report.contains(part) then panic("testrun: the report of a process that was killed after its test is\n{report}\nand not of\n{part}")
@@ -195,11 +235,11 @@ function endRecordOf(token String) returns String
 	return "{ir.testProtocolWrapper}{ir.testProtocolCompletedTag}{token}{ir.testProtocolWrapper}\n"
 end 'endRecordOf'
 
-// testRecords are what a test of the index that passes writes, output among it.
-function testRecords(index Count, output String) returns String
+// testRecords are what a test of the index that ends with the outcome writes, output among it.
+function testRecords(index Count, output String, outcome String = protocolPass) returns String
 	let apart = ir.testProtocolSeparator
 	let began = "{ir.testProtocolWrapper}{protocolBeganTag}{apart}{index}{ir.testProtocolWrapper}\n"
-	return "{began}{output}{ir.testProtocolWrapper}{protocolEndedTag}{apart}{index}{apart}{protocolPass}{apart}0{apart}0{ir.testProtocolWrapper}\n"
+	return "{began}{output}{ir.testProtocolWrapper}{protocolEndedTag}{apart}{index}{apart}{outcome}{apart}0{apart}0{ir.testProtocolWrapper}\n"
 end 'testRecords'
 
 function endedLaunch(stderr String, status TerminationStatus) returns Launch
@@ -218,34 +258,106 @@ function twoTests(file String = "/projects/tested/a.maxon") returns TestGroup
 	return group
 end 'twoTests'
 
-// standInRun is what the runner makes of a launch of a stand-in for the executable of tests, which writes the record of each
-// test at indices as passed, no record of its own end, and then ends as the statements of ending do.
+// asSourceText is records as a string literal of a program spells them.
+function asSourceText(records String) returns String
+	return records.replace(ir.testProtocolSeparator, with: "\\u001f").replace("\n", with: "\\n")
+end 'asSourceText'
+
+// killsItself are the statements of a main that has the system kill its process, which panics with outlived where it lives on.
+function killsItself(outlived String) returns String
+	return "\tlet own = try Process.open(Process.id()) otherwise panic(\"the stand-in cannot open itself\")\n\ttry own.kill() otherwise panic(\"the stand-in cannot kill itself\")\n\tlet asked = Clock.nowNanos()\n\twhile Clock.elapsedNanos(asked) < 10000000000 'untilKilled'\n\t\tScheduler.yield()\n\tend 'untilKilled'\n\town.close()\n\tpanic(\"{outlived}\")\n"
+end 'killsItself'
+
+// StandIn is what a launch of a stand-in for the executable of tests needs, in a directory of its own, until ended.
+type StandIn
+	var made as TestDirectory
+	var board as TestBoard.owner
+	var scratch as RunScratch
+	var group as TestGroup
+
+	static function make(of String) returns StandIn
+		let made = TestDirectory.make("testrun", of: of)
+		let board = spawn TestBoard.create(ReportEntries.create(0), shardGroup: Indices.create(0), flags: TestFlags.new(commandline.testCommandName), color: false)
+		let scratch = RunScratch.prepare(made.process.scratches(), buildDirectory: made.path)
+		let group = twoTests(FilePath.joinedSpelling(made.path, name: "a.maxtest"))
+		return StandIn{made: made, board: board, scratch: scratch, group: group}
+	end 'make'
+
+	// built is an executable whose main is the statements of body.
+	function built(mutates self, body String) returns String
+		let source = FilePath.joinedSpelling(made.path, name: "standin.maxon")
+		writeTestFile(source, text: "function main() returns ExitCode\n{body}end 'main'\n")
+		let exe = stagedExecutable(made.path, name: "standin", target: hostTarget())
+		var options = made.process.options(checkoutHome())
+		options.answersErrors = true
+		let built = settledBuild(source, output: exe, options: options)
+		if built.errors.count() > 0 then panic("testrun: the stand-in does not compile: {joinErrors(built.errors)}")
+		return exe
+	end 'built'
+
+	function plan(exe String) returns LaunchPlan
+		let compiler = try TestCompiler.path() otherwise panic("testrun: the test runs under no maxon test")
+		return LaunchPlan.make(exe.clone(), compiler: compiler.path.clone(), timeoutMs: testRunDeadlineMs, pins: HashPins.forRun(), board: board.handle.clone(), scratch: scratch.clone())
+	end 'plan'
+
+	function ended(destructs self)
+		scratch.end()
+		board.stop()
+		made.ended()
+	end 'ended'
+end 'StandIn'
+
+// standInRunning is what the runner makes of a launch of a stand-in whose main is the statements of body, for the tests at
+// indices of twoTests.
+function standInRunning(indices Indices, body String) returns UnitResultFiles
+	var standIn = StandIn.make("a stand-in for the executable of tests")
+	let exe = standIn.built(body)
+	let results = executeShard(standIn.plan(exe), group: standIn.group, indices: indices)
+	standIn.ended()
+	return oneFile(results)
+end 'standInRunning'
+
+// standInRun is standInRunning of a stand-in that writes the record of each test at indices as passed, no record of its own
+// end, and then ends as the statements of ending do.
 function standInRun(indices Indices, ending String) returns UnitResultFiles
 	var records = ""
 	for index in indices 'each'
 		records = "{records}{testRecords(index, output: "")}"
 	end 'each'
-	let written = records.replace(ir.testProtocolSeparator, with: "\\u001f").replace("\n", with: "\\n")
-	var made = TestDirectory.make("testrun", of: "a stand-in for the executable of tests")
-	let source = FilePath.joinedSpelling(made.path, name: "standin.maxon")
-	writeTestFile(source, text: "function main() returns ExitCode\n\tprintError(\"{written}\")\n{ending}end 'main'\n")
-	let exe = stagedExecutable(made.path, name: "standin", target: hostTarget())
-	var options = made.process.options(checkoutHome())
-	options.answersErrors = true
-	let built = settledBuild(source, output: exe, options: options)
-	if built.errors.count() > 0 then panic("testrun: the stand-in does not compile: {joinErrors(built.errors)}")
-	let board = spawn TestBoard.create(ReportEntries.create(0), shardGroup: Indices.create(0), flags: TestFlags.new(commandline.testCommandName), color: false)
-	let scratch = RunScratch.prepare(made.process.scratches(), buildDirectory: made.path)
-	let compiler = try TestCompiler.path() otherwise panic("testrun: the test runs under no maxon test")
-	let plan = LaunchPlan.make(exe.clone(), compiler: compiler.path.clone(), timeoutMs: testRunDeadlineMs, pins: HashPins.forRun(), board: board.handle.clone(), scratch: scratch.clone())
-	let results = executeShard(plan, group: twoTests(FilePath.joinedSpelling(made.path, name: "a.maxtest")), indices: indices)
-	scratch.end()
-	board.stop()
-	made.ended()
+	return standInRunning(indices, body: "\tprintError(\"{asSourceText(records)}\")\n{ending}")
+end 'standInRun'
+
+function oneFile(consumes results UnitResults) returns UnitResultFiles
 	var files = UnitResultFiles.create(0)
 	files.push(UnitResultFile.make("a.maxtest", results: results))
 	return files
-end 'standInRun'
+end 'oneFile'
+
+// passedResults are the results of a process whose tests of group each passed.
+function passedResults(group TestGroup) returns UnitResults
+	var results = UnitResults.create(0)
+	for test in group.tests 'tests'
+		results.push(unitResultOf(group, index: test.index, outcome: UnitOutcome.passed, nanos: 0, output: ""))
+	end 'tests'
+	return results
+end 'passedResults'
+
+// expectLoneNote attributes the fault to the two tests of the stand-in, of which the second fails run alone and writes
+// nothing, and holds both reports to its note: under the heading, above the words of a failure that has none, and in no
+// result of the test that passed.
+function expectLoneNote(plan LaunchPlan, group TestGroup, fault ProcessFault, showed String)
+	let note = "passed beside the other tests of its process, which then {showed}; run alone to find the cause, it gave this result"
+	let files = oneFile(withProcessFaultAttribution(plan, group: group, results: passedResults(group), fault: fault))
+	let report = textReport(files)
+	for part in ["  ✓ a ledger\n  ✗ a journal", "FAIL  a.maxtest > a journal\n  {note}\n  {noAssertionMessageText}\n", " 1 pass\n 1 fail\n"] 'parts'
+		if not report.contains(part) then panic("testrun: the report of a test that failed alone is\n{report}\nand not of\n{part}")
+	end 'parts'
+	let document = jsonReport(files)
+	for part in ["\"name\":\"a ledger\",\"symbol\":\"__test_a_ledger\",\"line\":1,\"state\":\"passed\",\"nanos\":0\}", "\"state\":\"failed\",\"nanos\":0,\"note\":\"{note}\","] 'fields'
+		if not document.contains(part) then panic("testrun: the JSON report of a test that failed alone is\n{document}\nand not of\n{part}")
+	end 'fields'
+	if document.split("\"note\":").count() != 2 then panic("testrun: the note is not on the one result of a run alone:\n{document}")
+end 'expectLoneNote'
 
 // textReport is what a run of the one file of files prints: its block, then the summary.
 function textReport(files UnitResultFiles) returns String

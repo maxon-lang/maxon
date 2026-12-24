@@ -1,0 +1,27 @@
+let LeaksAloneCaseDirName = "cli-test-fails-a-test-that-passes-beside-others-and-fails-and-leaks-run-alone"
+
+let FundedTestName = "a balance that an opening entry funds"
+
+let FundedSaid = "no entry funds the balance"
+
+// stagedFunded is the ledger of a balance that leaks wherever it runs, and fails only where no entry funds it: alone.
+function stagedFunded() returns harness.CommandCase
+	let funded = ledgerTest(FundedTestName, statements: ["keepsAClerk()", "Expect.isTrue(ledgerIsMarked(), message: \"{FundedSaid}\")"])
+	return stagedMarkedLedger(LeaksAloneCaseDirName, tests: [funded, unmarkedTest()])
+end 'stagedFunded'
+
+test 'test fails a test that passes beside others and fails and leaks run alone, says so, and passes the others'
+	let staged = stagedFunded()
+	let report = try failedLedgerRun(staged, words: StringArray.create(0))
+	try expectLedgerParts(report, parts: ["{MarkedLedgerFile}:\n  ✓ {MarkingTestName}\n  ✗ {FundedTestName}\n  ✓ {UnmarkedTestName}\n\n", "FAIL  {MarkedLedgerFile} > {FundedTestName}\n  {noteAfter(LeakedFault)}\n", FundedSaid, " 2 pass\n 1 fail\n\n 3 tests across 1 file.\n"])
+	staged.discard()
+end 'test fails a test that passes beside others and fails and leaks run alone, says so, and passes the others'
+
+test 'test --json gives the failure of a test run alone and its note, and passes the others'
+	let staged = stagedFunded()
+	let doc = try ledgerResults(staged)
+	try expectVerdict(doc, name: MarkingTestName, state: "passed")
+	try expectLoneVerdict(doc, name: FundedTestName, state: "failed", fault: LeakedFault, said: FundedSaid)
+	try expectVerdict(doc, name: UnmarkedTestName, state: "passed")
+	staged.discard()
+end 'test --json gives the failure of a test run alone and its note, and passes the others'

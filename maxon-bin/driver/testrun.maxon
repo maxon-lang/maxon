@@ -121,7 +121,7 @@ let endFailureLocal = "ended"
 
 let diedAfterItsEndText = "the test had ended when its process died"
 
-let diedInItText = "run alone, the test took its process down"
+let diedInItText = "the test took its process down"
 
 let diedAdvice = "end what a test starts, and wait for its end, before the test ends"
 
@@ -1275,6 +1275,8 @@ end 'outcomeState'
 // UnitResult is one test's verdict, maxon's UnitTestResult: threwType is empty when no error was reported thrown.
 type UnitResult
 	var index as Count
+	// note is the line that says where the verdict is from, where it is not that of the process the test first ran in.
+	var note as Option with String
 	var name as String
 	var symbol as String
 	var line as Count
@@ -1290,7 +1292,7 @@ type UnitResult
 	var output as String
 
 	static function make(index Count, test DiscoveredTest, outcome UnitOutcome, nanos Count, consumes output String) returns UnitResult
-		return UnitResult{index: index, name: test.name.clone(), symbol: test.symbol.clone(), line: test.line, outcome: outcome, nanos: nanos, threwType: "", threwCase: "", threwFile: "", threwLine: 0, failedAt: Option.none, output: output}
+		return UnitResult{index: index, note: Option.none, name: test.name.clone(), symbol: test.symbol.clone(), line: test.line, outcome: outcome, nanos: nanos, threwType: "", threwCase: "", threwFile: "", threwLine: 0, failedAt: Option.none, output: output}
 	end 'make'
 
 	function isFailure() returns bool
@@ -1430,7 +1432,9 @@ end 'endedItself'
 
 function deathText(status TerminationStatus, walk StreamWalk) returns String
 	let lead = diedInItText if walk.lastUnended() else diedAfterItsEndText
-	let report = joinedBy("{lead} (the process {target.endWords(status)}); {diedAdvice}:", separator: "\n", second: walk.endText())
+	let ended = "{lead} (the process {target.endWords(status)}); {diedAdvice}"
+	let wrote = walk.endText()
+	let report = ended if wrote == "" else "{ended}:\n{wrote}"
 	if walk.leftAtExit.count() == 0 then return report
 	return "{report}\n{leftRunningReport(testReportSubject, entries: walk.leftAtExit)}"
 end 'deathText'
@@ -1840,12 +1844,18 @@ function resultsPastTheDeadline(plan LaunchPlan, group TestGroup, remaining Indi
 	end 'alone'
 	printError("{commandline.testCommandName}: {group.display}: the process of {remaining.count()} tests hit its deadline of {plan.timeoutMs} ms, so each is run again in a process of its own\n")
 	for index in remaining 'eachTest'
-		var one = Indices.create(0)
-		one.push(index)
-		results.append(executeShard(plan, group: group, indices: one))
+		results.push(resultRunAlone(plan, group: group, index: index))
 	end 'eachTest'
 	return results
 end 'resultsPastTheDeadline'
+
+// resultRunAlone is the result of the test at index in a process of its own.
+function resultRunAlone(plan LaunchPlan, group TestGroup, index Count) returns UnitResult
+	var one = Indices.create(0)
+	one.push(index)
+	let results = executeShard(plan, group: group, indices: one)
+	return (try results.get(0) otherwise panic("test: a run of one test of {group.file} gave no result")).clone()
+end 'resultRunAlone'
 
 // timedOutResult is the result of the one test of a process that hit its deadline: the error that had failed it, since a failed
 // test may hang as it ends what it started, what it had written by then, and the dump that the deadline asked for. The dump
@@ -1870,14 +1880,17 @@ end 'timedOutResult'
 
 // withProcessEnd are the results of the tests that a process reached, with what the process showed at its end: a death once
 // the last of them had ended fails that one, since no other can be named and a run of each alone need not repeat it, while one in
-// a test that never ended is that test's crash already (resultFor); a process that came to its end may show faults that name no
-// test, what it left behind only where it reached every test and each passed.
+// a test that never ended is that test's crash already (resultFor), which is told of the death only where it has no output to
+// show for it; a process that came to its end may show faults that name no test, what it left behind only where it reached every
+// test and each passed.
 function withProcessEnd(plan LaunchPlan, group TestGroup, consumes results UnitResults, launch Launch, walk StreamWalk, reachedAll bool) returns UnitResults
 	var settled = results
 	let death = launch.deathReport(walk)
 	if death.isSome() 'died'
-		if not walk.lastUnended() and walk.observed.count() > 0 then settled = withDeathOf(settled, index: walk.observed.get(walk.observed.count() - 1).index, report: death.unwrap())
-		return settled
+		if walk.observed.count() == 0 then return settled
+		let last = walk.observed.get(walk.observed.count() - 1).index
+		if walk.lastUnended() and hasOutput(settled, index: last) then return settled
+		return withDeathOf(settled, index: last, report: death.unwrap())
 	end 'died'
 	let leak = launch.leakFault(walk)
 	if leak.isSome() then settled = withProcessFaultAttribution(plan, group: group, results: settled, fault: leak.unwrap())
@@ -1889,6 +1902,13 @@ function withProcessEnd(plan LaunchPlan, group TestGroup, consumes results UnitR
 	end 'leftAtExit'
 	return settled
 end 'withProcessEnd'
+
+function hasOutput(results UnitResults, index Count) returns bool
+	for result in results 'results'
+		if result.index == index then return result.output != ""
+	end 'results'
+	panic("test: run index {index} has no result")
+end 'hasOutput'
 
 function withDeathOf(results UnitResults, index Count, report String) returns UnitResults
 	var updated = UnitResults.create(0)
@@ -1967,11 +1987,11 @@ end 'ProcessFault'
 
 // withProcessFaultAttribution traces a fault that the process showed to its test, maxon's: a test that failed keeps its
 // verdict, the only test of the process has the fault, and with more each test that passed is run again alone, the only way to
-// turn a fault of the process into one of a test. When no test shows it alone and every one passed, they fail together, but for
-// one whose process died, which has failed by that: the fault is real, so passing them all would hide it.
+// turn a fault of the process into one of a test. A test that does not pass there, whatever stops it, takes the result of that
+// run, so that its failure is said. Where each of several tests passed both times they fail together: the fault is real, so
+// passing them all would hide it.
 function withProcessFaultAttribution(plan LaunchPlan, group TestGroup, results UnitResults, fault ProcessFault) returns UnitResults
 	let onlyCandidate = results.count() == 1
-	var reproducedAlone = false
 	var updated = UnitResults.create(0)
 	for result in results 'results'
 		if result.outcome != UnitOutcome.passed 'keepsItsVerdict'
@@ -1982,13 +2002,15 @@ function withProcessFaultAttribution(plan LaunchPlan, group TestGroup, results U
 			updated.push(withFault(result, fault: fault))
 			continue 'results'
 		end 'theOnlyTest'
-		match consumes shownWhenRunAlone(plan, group: group, index: result.index, fault: fault) 'alone'
-			faulted(shown) then reproducedAlone = attributedAlone(updated, result: result, fault: shown)
-			died(report) then updated.push(withDeath(result, report: report))
-			clean then updated.push(result.clone())
-		end 'alone'
+		var alone = resultRunAlone(plan, group: group, index: result.index)
+		if not alone.isFailure() 'passedAlone'
+			updated.push(result.clone())
+			continue 'results'
+		end 'passedAlone'
+		alone.note = Option.some(runAloneNote(fault))
+		updated.push(alone)
 	end 'results'
-	if reproducedAlone or results.count() <= 1 or not everyResultPassed(results) then return updated
+	if results.count() <= 1 or not everyResultPassed(updated) then return updated
 	var names = ast.StringList.create(0)
 	for result in results 'names'
 		names.push(result.name.clone())
@@ -1997,20 +2019,22 @@ function withProcessFaultAttribution(plan LaunchPlan, group TestGroup, results U
 	var failed = UnitResults.create(0)
 	for result in updated 'together'
 		var together = result.clone()
-		if not result.isFailure() 'passed'
-			together.outcome = togetherOutcome(fault)
-			together.output = report.clone()
-		end 'passed'
+		together.outcome = togetherOutcome(fault)
+		together.output = report.clone()
 		failed.push(together)
 	end 'together'
 	return failed
 end 'withProcessFaultAttribution'
 
-// attributedAlone records the fault that the test showed alone, and is true: the fault was traced to a test.
-function attributedAlone(mutates updated UnitResults, result UnitResult, fault ProcessFault) returns bool
-	updated.push(withFault(result, fault: fault))
-	return true
-end 'attributedAlone'
+// runAloneNote is the line of a result that a run of the test alone gave, after the process of its tests showed the fault.
+function runAloneNote(fault ProcessFault) returns String
+	let showed = match fault 'which'
+		leaked gives "reported a memory leak"
+		leftEntries gives "left entries in its scratch directories"
+		leftProcesses gives "left processes running"
+	end 'which'
+	return "passed beside the other tests of its process, which then {showed}; run alone to find the cause, it gave this result"
+end 'runAloneNote'
 
 function togetherOutcome(fault ProcessFault) returns UnitOutcome
 	return match fault 'which'
@@ -2040,53 +2064,6 @@ function withFault(result UnitResult, fault ProcessFault) returns UnitResult
 	end 'which'
 	return faulted
 end 'withFault'
-
-// ShownAlone is what a test showed in a process of its own: no fault, the fault that its file's process showed, or a death of the
-// process, with its report.
-union ShownAlone
-	clean
-	faulted(fault ProcessFault)
-	died(report String)
-end 'ShownAlone'
-
-// shownWhenRunAlone is what the test at index shows of the fault in a process of its own: a test that hangs or cannot start alone
-// showed nothing, and keeps the verdict its file's process gave it; processes left running count only when the test passed.
-function shownWhenRunAlone(plan LaunchPlan, group TestGroup, index Count, fault ProcessFault) returns ShownAlone
-	var one = Indices.create(0)
-	one.push(index)
-	let launch = launchTests(plan, group: group, indices: one)
-	let walk = walkStream(launch)
-	let death = launch.deathReport(walk)
-	if death.isSome() then return ShownAlone.died(death.unwrap())
-	let shown = match fault 'which'
-		leaked gives launch.leakFault(walk)
-		leftEntries gives entriesLeftAlone(launch, walk: walk)
-		leftProcesses gives leftWhenRunAlone(launch, walk: walk)
-	end 'which'
-	return ShownAlone.faulted(shown.unwrap()) if shown.isSome() else ShownAlone.clean
-end 'shownWhenRunAlone'
-
-function passedAlone(launch Launch, walk StreamWalk) returns bool
-	return match launch.verdict(walk) 'verdict'
-		some(verdict) gives verdict == TestVerdict.passed
-		none gives false
-	end 'verdict'
-end 'passedAlone'
-
-function entriesLeftAlone(launch Launch, walk StreamWalk) returns Option with ProcessFault
-	if not passedAlone(launch, walk: walk) or launch.leftovers.count() == 0 then return Option.none
-	return Option.some(ProcessFault.leftEntries(launch.leftovers.clone()))
-end 'entriesLeftAlone'
-
-function leftWhenRunAlone(launch Launch, walk StreamWalk) returns Option with ProcessFault
-	if not passedAlone(launch, walk: walk) then return Option.none
-	var frames = framesTakenOut(launch.stderr).left.clone()
-	for entry in launch.exitLeft 'exitLeft'
-		frames.push(entry.clone())
-	end 'exitLeft'
-	if frames.count() == 0 then return Option.none
-	return Option.some(ProcessFault.leftProcesses(frames))
-end 'leftWhenRunAlone'
 
 // Shard is the tests of one launch: the index of their file among the groups and their indices in the run.
 type Shard
@@ -2384,6 +2361,7 @@ end 'countFailing'
 
 function failureDetail(display String, result UnitResult, color bool, pins HashPins) returns String
 	var detail = "\n{painted(outcomeLabel(result.outcome), code: sgrRed, color: color)}  {display} > {result.name}\n"
+	if result.note.isSome() then detail = "{detail}{reportIndent}{result.note.clone().unwrap()}\n"
 	if result.threwType != "" then detail = "{detail}{reportIndent}threw {result.threwType}.{result.threwCase}\n{reportIndent}at {result.threwFile}:{result.threwLine}\n"
 	if result.output != "" 'wrote'
 		for line in result.output.split("\n") 'lines'
@@ -2424,6 +2402,7 @@ function runJson(files UnitResultFiles, root String, flags TestFlags, reason Str
 			row.number(doc, key: "line", value: result.line)
 			row.text(doc, key: "state", value: outcomeState(result.outcome))
 			if flags.showTiming and measuredItsOwnDuration(result.outcome) then row.number(doc, key: "nanos", value: result.nanos)
+			if result.note.isSome() then row.text(doc, key: "note", value: result.note.clone().unwrap())
 			if result.threwType != "" 'threw'
 				var threw = JsonFields.new()
 				threw.text(doc, key: "errorType", value: result.threwType)

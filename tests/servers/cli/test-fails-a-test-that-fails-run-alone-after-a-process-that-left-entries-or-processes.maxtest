@@ -1,0 +1,84 @@
+let LeftEntriesCaseDirName = "cli-test-fails-a-test-that-fails-run-alone-after-a-process-that-left-entries"
+
+let LeftProcessesCaseDirName = "cli-test-fails-a-test-that-fails-run-alone-after-a-process-that-left-processes"
+
+let StrayEntryName = "stray-entry.txt"
+
+let DepositTestName = "a deposit that an opening entry funds"
+
+let SleeperTestName = "a closing entry leaves a process once the ledger is marked"
+
+let DepositSaid = "no entry funds the deposit"
+
+// SleeperTestIndex is the run index of the third test of the staged ledger, which its record of its own end names.
+let SleeperTestIndex = 2
+
+function fundedStatement() returns String
+	return "Expect.isTrue(ledgerIsMarked(), message: \"{DepositSaid}\")"
+end 'fundedStatement'
+
+// stagedLeavingEntries is the ledger whose deposit writes a file into its scratch directory and fails run alone, which
+// leaves it there too: a failed test's leftovers count for nothing.
+function stagedLeavingEntries() returns harness.CommandCase
+	let area = "let area = try TestScratch.outsideCheckout() otherwise panic(\"the test has no scratch directory\")"
+	let stray = "try File.writeText(area.join(\"{StrayEntryName}\"), content: \"left\\n\") otherwise panic(\"cannot write the stray file\")"
+	let deposit = ledgerTest(DepositTestName, statements: [area, stray, fundedStatement()])
+	return stagedMarkedLedger(LeftEntriesCaseDirName, tests: [deposit, unmarkedTest()])
+end 'stagedLeavingEntries'
+
+// stagedLeavingProcesses is the ledger whose deposit fails run alone, and whose last test, beside the test that marks the
+// ledger, leaves a process running after the last test ended. A test cannot: it ends its owners, and the dispatcher ends what
+// else it started as it ends. So the last test writes the record of its own end and then starts the sleeper, which the
+// dispatcher's end of what the test left then names outside any test.
+function stagedLeavingProcesses() returns harness.CommandCase
+	let ownEnd = "printError(\"{ProtocolWrapper}<\\u001f{SleeperTestIndex}\\u001fpass\\u001f0\\u001f0{ProtocolWrapper}\\n\")"
+	var statements = ["if not ledgerIsMarked() then return", ownEnd]
+	for statement in harness.startedSleeperStatements(harness.SleeperLife.lasting) 'sleeper'
+		if statement.startsWith("let sleeper") then continue 'sleeper'
+		statements.push(statement.clone())
+	end 'sleeper'
+	statements.push("let sleeper = try config.runDetached() otherwise panic(\"the sleeper did not start\")")
+	statements.push("sleeper.close()")
+	let sleeping = ledgerTest(SleeperTestName, statements: statements)
+	let deposit = ledgerTest(DepositTestName, statements: [fundedStatement()])
+	return stagedMarkedLedger(LeftProcessesCaseDirName, tests: [deposit, sleeping])
+end 'stagedLeavingProcesses'
+
+// expectDepositFails holds the text report of a ledger whose deposit fails run alone after its process showed fault, and
+// whose other tests pass.
+function expectDepositFails(staged harness.CommandCase, fault String, last String) throws TestFailure
+	let report = try failedLedgerRun(staged, words: StringArray.create(0))
+	try expectLedgerParts(report, parts: ["  ✓ {MarkingTestName}\n  ✗ {DepositTestName}\n  ✓ {last}\n\n", "FAIL  {MarkedLedgerFile} > {DepositTestName}\n  {noteAfter(fault)}\n", DepositSaid, " 2 pass\n 1 fail\n"])
+end 'expectDepositFails'
+
+// expectDepositFailsInJson is expectDepositFails of the JSON report.
+function expectDepositFailsInJson(staged harness.CommandCase, fault String, last String) throws TestFailure
+	let doc = try ledgerResults(staged)
+	try expectVerdict(doc, name: MarkingTestName, state: "passed")
+	try expectLoneVerdict(doc, name: DepositTestName, state: "failed", fault: fault, said: DepositSaid)
+	try expectVerdict(doc, name: last, state: "passed")
+end 'expectDepositFailsInJson'
+
+test 'test fails a test that fails run alone after a process that left entries, and passes the others'
+	let staged = stagedLeavingEntries()
+	try expectDepositFails(staged, fault: LeftEntriesFault, last: UnmarkedTestName)
+	staged.discard()
+end 'test fails a test that fails run alone after a process that left entries, and passes the others'
+
+test 'test --json gives a failure run alone after a process that left entries, with its note'
+	let staged = stagedLeavingEntries()
+	try expectDepositFailsInJson(staged, fault: LeftEntriesFault, last: UnmarkedTestName)
+	staged.discard()
+end 'test --json gives a failure run alone after a process that left entries, with its note'
+
+test 'test fails a test that fails run alone after a process that left processes running, and passes the others'
+	let staged = stagedLeavingProcesses()
+	try expectDepositFails(staged, fault: LeftProcessesFault, last: SleeperTestName)
+	staged.discard()
+end 'test fails a test that fails run alone after a process that left processes running, and passes the others'
+
+test 'test --json gives a failure run alone after a process that left processes running, with its note'
+	let staged = stagedLeavingProcesses()
+	try expectDepositFailsInJson(staged, fault: LeftProcessesFault, last: SleeperTestName)
+	staged.discard()
+end 'test --json gives a failure run alone after a process that left processes running, with its note'

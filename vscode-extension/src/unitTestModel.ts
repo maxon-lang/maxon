@@ -149,6 +149,8 @@ export interface TestResult {
 	state: TestState;
 	nanos?: number;
 	output?: string;
+	/** Where the verdict is from, where it is not that of the process the test first ran in. */
+	note?: string;
 	threw?: ThrownError;
 	failedAt?: FailedAt;
 }
@@ -183,6 +185,9 @@ export function parseTestRunDocument(stdout: string): TestRunDocument {
 		if (!KNOWN_STATES.has(result.state)) {
 			throw new Error(`${RunCommand} reported the unknown state '${result.state}' for '${result.name}'`);
 		}
+		if (result.note !== undefined && typeof result.note !== 'string') {
+			throw new Error(`${RunCommand} printed a "note" that is not text: ${JSON.stringify(result.note)}`);
+		}
 		if (result.threw !== undefined && !isThrownError(result.threw)) {
 			throw new Error(`${RunCommand} reported a thrown error without its type, case, file and line: ${JSON.stringify(result.threw)}`);
 		}
@@ -197,6 +202,7 @@ export function parseTestRunDocument(stdout: string): TestRunDocument {
 			state: result.state as TestState,
 			nanos: typeof result.nanos === 'number' ? result.nanos : undefined,
 			output: typeof result.output === 'string' ? result.output : undefined,
+			note: result.note,
 			threw: result.threw,
 			failedAt: result.failedAt
 		};
@@ -246,6 +252,7 @@ export function verdictFor(result: TestResult, runDirectory: string): TestVerdic
 
 	const details: string[] = [];
 	if (result.state !== 'failed') details.push(STATE_PREAMBLE[result.state]);
+	if (result.note) details.push(result.note);
 	if (result.threw) {
 		details.push(`Threw ${result.threw.errorType}.${result.threw.errorCase} at ${result.threw.file}:${result.threw.line}`);
 	}

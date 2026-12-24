@@ -273,7 +273,8 @@ A failure is shown where the report's `failedAt` puts it: the operation of the t
 ended the test, such as the body's call of a helper whose assertion failed, or the call that threw an
 error other than `TestFailure`. A failure without `failedAt` (a crash, a timeout, a panic) is shown at
 the test's declaration. A test that threw an error nothing caught names the error. Anything a test
-printed goes to the run's output.
+printed goes to the run's output. A test that passed beside the other tests of its process, and whose verdict
+is that of a run of it alone, says so above the failure: the report's `note`.
 
 When `maxon test` exits with a code other than 0 or 1 it printed no report — a compile error, most
 often — and every test of that root is errored with what it printed. A report whose root is not the
