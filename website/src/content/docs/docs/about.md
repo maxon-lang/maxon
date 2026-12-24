@@ -62,6 +62,9 @@ the language itself was still taking shape.
 
 ## Open source
 
+The languages, projects and papers that Maxon took ideas from are named in
+[Inspirations and credits](/docs/inspirations/).
+
 The project is open source under MIT and Apache-2.0, and contributions are
 [welcome](/docs/contributing/). The source is on [GitHub](https://github.com/maxon-lang/maxon).
 You can reach the author at [github.com/Stormalong](https://github.com/Stormalong), or email Eric at
