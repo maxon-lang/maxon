@@ -321,13 +321,17 @@ export type RawFold
 	export var kind as RawKind
 	export var cases as FoldedValueList
 	export var runs as bool
+	// span is the range of the cases' value, which means something where there is a case and kind is integer.
+	var span as IntBounds
 
 	export static function make(kind RawKind, consumes cases FoldedValueList) returns RawFold
 		var runs = false
-		for case in cases 'cases'
-			if case.runs != 0 then runs = true
+		var span = IntBounds.make(I128.zero(), hi: I128.zero())
+		for i in 0 upto cases.count() 'cases'
+			if cases.get(i).runs != 0 then runs = true
+			span.cover(cases.get(i).value, first: i == 0)
 		end 'cases'
-		return RawFold{kind: kind, cases: cases, runs: runs}
+		return RawFold{kind: kind, cases: cases, runs: runs, span: span}
 	end 'make'
 end 'RawFold'
 
@@ -765,6 +769,9 @@ export type TypeEntry
 	export var paramPlace as Count
 	export var fields as FieldInfoList
 	export var cases as CaseInfoList
+	// rawSpan is the range of the cases' rawValue, which addCase widens so that no question walks the cases; it means
+	// something where there is a case and rawKind is integer.
+	var rawSpan as IntBounds
 	// rawValued is whether a case of the enum or union writes a raw value that is no literal, so that the constants stage decides
 	// what its raw values are (ast.rawKindOf, hasExplicitRaw and caseRaw read them there): rawKind, hasExplicitRaw and the
 	// cases' rawValue and rawText hold the raw values of a type whose cases write literals alone.
@@ -833,7 +840,7 @@ export type TypeEntry
 
 	export static function make(kind TypeKind, consumes name String) returns TypeEntry
 		let z = I128.zero()
-		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, systemBounds: BoundsBySystem.create(0), bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, discards: false, requestTy: noType, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), rawValued: false, hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, instanceMemberOf: noType, sharedArg: noType, takesOpen: false, mayBorrow: false, family: noType, refusedParts: RefusedParts.none(), refused: false, nestsByPromise: false, nestingGives: TypeIDList.create(0), threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
+		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, systemBounds: BoundsBySystem.create(0), bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, discards: false, requestTy: noType, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), rawSpan: IntBounds.make(I128.zero(), hi: I128.zero()), rawValued: false, hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, instanceMemberOf: noType, sharedArg: noType, takesOpen: false, mayBorrow: false, family: noType, refusedParts: RefusedParts.none(), refused: false, nestsByPromise: false, nestingGives: TypeIDList.create(0), threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
 	end 'make'
 
 	export function setRange(mutates self, range TargetRange)
@@ -933,6 +940,7 @@ export type TypeEntry
 	end 'dropFieldsFrom'
 
 	export function addCase(mutates self, consumes c CaseInfo)
+		rawSpan.cover(c.rawValue, first: cases.isEmpty())
 		caseRoster.push(c.name)
 		cases.push(c)
 	end 'addCase'

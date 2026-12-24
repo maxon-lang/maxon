@@ -462,13 +462,23 @@ export type ModuleTables
 		end 'part'
 	end 'rawFoldKind'
 
-	export function rawFoldCase(t TypeID, index Count) returns FoldedValue
+	// rawFoldOf is the fold of the raw values of t, which the constants stage has made.
+	function rawFoldOf(t TypeID) returns borrowed RawFold
 		var slot as Count
 		match rawFoldPart(t, slot: slot) 'part'
-			some(k) then return (try part(k).rawFolds.valueAt(slot).cases.get(index) otherwise panic("RawFold.cases: an index past the end")).clone()
+			some(k) then return part(k).rawFolds.valueAt(slot)
 			none then panic("the raw values of a type are read before the constants stage folded them")
 		end 'part'
+	end 'rawFoldOf'
+
+	export function rawFoldCase(t TypeID, index Count) returns FoldedValue
+		return (try rawFoldOf(t).cases.get(index) otherwise panic("RawFold.cases: an index past the end")).clone()
 	end 'rawFoldCase'
+
+	// rawFoldSpan is RawFold.span of the type t.
+	export function rawFoldSpan(t TypeID) returns IntBounds
+		return rawFoldOf(t).span.clone()
+	end 'rawFoldSpan'
 
 	// rawFoldRuns is RawFold.runs of the type t, false for one with no fold.
 	export function rawFoldRuns(t TypeID) returns bool
@@ -1242,15 +1252,10 @@ end 'caseRaw'
 // rawIntegerSpan is the least and the greatest of the integers that the cases of the enum or union t, an origin, have for raw
 // values, or none where it has no case or its raw values are no integers.
 export function rawIntegerSpan(p Project, ms ModuleState, t TypeID) returns Option with IntBounds
-	let cases = typeEntry(ms.types, reads: p.types, t: t).cases.count()
-	if cases == 0 or rawKindOf(p, ms: ms, t: t) != RawKind.integer then return Option.none
-	let first = caseRaw(p, ms: ms, t: t, index: 0).value.clone()
-	var span = IntBounds.make(first.clone(), hi: first)
-	for i in 1 upto cases 'cases'
-		let value = caseRaw(p, ms: ms, t: t, index: i).value.clone()
-		span = span.hull(IntBounds.make(value.clone(), hi: value))
-	end 'cases'
-	return Option.some(span)
+	let entry = typeEntry(ms.types, reads: p.types, t: t)
+	if entry.cases.isEmpty() or rawKindOf(p, ms: ms, t: t) != RawKind.integer then return Option.none
+	if entry.rawValued then return Option.some(rawTablesOf(p, ms: ms, t: t).rawFoldSpan(t))
+	return Option.some(entry.rawSpan.clone())
 end 'rawIntegerSpan'
 
 // rawIntegersUnsigned is isUnsignedInt of the raw values of the enum or union t, an origin whose cases have integers.

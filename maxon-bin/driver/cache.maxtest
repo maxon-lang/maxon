@@ -1851,3 +1851,31 @@ test 'a conformance that an instance of a module carries is read by that module 
 	let main = "function main() returns ExitCode\n\tprint(\"\{top.made().text()\}\\n\")\n\tif top.two() == 1 then return 0\n\treturn 1\nend 'main'\n"
 	expectEdits("cache-carried", base: base, top: top, main: main, edits: [BaseEdit.make("the body of the method of the conformance", before: "return \"meter \{n\}\"", after: "return \"own \{n\}\"", remakesTop: true), BaseEdit.make("the conformance in an extension, which main does not see", before: "export type Meter implements Namer", after: "extension Meter implements Namer\nend 'Meter'\n\nexport type Meter", remakesTop: true), BaseEdit.make("no conformance", before: "export type Meter implements Namer", after: "export type Meter", remakesTop: true), BaseEdit.make("the conformance to another interface", before: "export type Meter implements Namer", after: "export type Meter implements Other", remakesTop: true), BaseEdit.make("another condition of the conformance that carries it", before: "Labeled where Item implements Namer", after: "Labeled where Item implements Namer and Item implements Other", remakesTop: true), BaseEdit.make("no bound of the generic type", before: "uses Item where Item implements Namer", after: "uses Item", remakesTop: true)])
 end 'a conformance that an instance of a module carries is read by that module and by those that call the instance'
+
+// answeredBuild builds program with options, holds what it prints and exits with to answer and is the count of the modules the
+// build lowered.
+function answeredBuild(program LayeredProgram, options Options, what String, answer String) returns Count
+	let built = settledBuild(program.root.path, output: program.exe, options: program.measured(options))
+	let lowered = loweredIn(program.metrics)
+	table.assertEqStr(program.answerOf(built), expected: answer, label: what)
+	return lowered
+end 'answeredBuild'
+
+test 'a build over the build cache gives a reader of an enum the range that an edit widened its raw values to'
+	let base = "export let first = 1\n\nexport let under = -2\n\nexport enum Written\n\tone = 1\nend 'Written'\n\nexport enum Named\n\tone = first\nend 'Named'\n"
+	let top = "export function two() returns Count\n\tfor each in base.Written.allCases 'written'\n\t\tprint(\"\{each.rawValue\}\\n\")\n\tend 'written'\n\tfor each in base.Named.allCases 'named'\n\t\tprint(\"\{each.rawValue\}\\n\")\n\tend 'named'\n\treturn 1\nend 'two'\n"
+	let widened = "exit 0: 1\n-1\n1\n-2\n"
+	var made = TestDirectory.make("cache-raws", of: "layered")
+	let options = cachedOptions(made, name: "cache")
+	let program = LayeredProgram.make(made)
+	program.write("base", text: base)
+	program.write("top", text: top)
+	_ = answeredBuild(program, options: options, what: "cold build", answer: "exit 0: 1\n1\n")
+	program.edit("base", before: "one = 1\n", after: "one = 1\n\tnegative = -1\n")
+	program.edit("base", before: "one = first\n", after: "one = first\n\tnegative = under\n")
+	_ = answeredBuild(program, options: options, what: "build after an edit that widens both enums", answer: widened)
+	program.touch("top", mark: 1)
+	let lowered = answeredBuild(program, options: options, what: "build that checks top again beside the code of base that the cache holds", answer: widened)
+	made.ended()
+	if lowered != 1 then panic("the build after a touch of top lowered {lowered} modules, not top alone: base's code was not taken from the cache")
+end 'a build over the build cache gives a reader of an enum the range that an edit widened its raw values to'
