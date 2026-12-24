@@ -2,10 +2,8 @@ let RecordsCaseDirName = "cli-cache-records-lists-each-record-a-build-kept"
 
 let RecordsBuiltOutput = "main"
 
-let StoredKinds = ["entry", "checked", "summary", "index"]
-
 // KeptKinds are the kinds every cold build keeps: the entries of its modules, their checked states and the library's names index.
-let KeptKinds = ["entry", "checked", "index"]
+let KeptKinds = [harness.EntryKind, harness.CheckedKind, harness.NamesIndexKind]
 
 let SegmentEnding = ".seg"
 
@@ -37,12 +35,12 @@ function placedLines(records harness.CacheRecordArray) returns String
 	return harness.joined(lines, separator: harness.LineFeed)
 end 'placedLines'
 
-// expectRecordLine holds record to the form of a line of `maxon cache records`: a store of the cache root root, a kind of the
-// store's, a key and a digest in hex, and contents that lie in a segment of its identity's directory.
-function expectRecordLine(record harness.CacheRecord, root FilePath, what String) throws TestFailure
+// expectRecordLine holds record to the form of a line of `maxon cache records`: a store of the cache root root, one of
+// storedKinds, a key and a digest in hex, and contents that lie in a segment of its identity's directory.
+function expectRecordLine(record harness.CacheRecord, root FilePath, storedKinds StringArray, what String) throws TestFailure
 	let line = placed(record)
 	try Expect.isTrue(record.identity.byteLength() == IdentityDigits and isLowerHex(record.identity), message: "{what} named no identity: {line}")
-	try Expect.isTrue(StoredKinds.contains(record.kind), message: "{what} named a kind the store does not keep: {line}")
+	try Expect.isTrue(storedKinds.contains(record.kind), message: "{what} named a kind that {harness.CliReferencePath} does not name: {line}")
 	try Expect.isTrue(isLowerHex(record.key), message: "{what} named a key that is not hex: {line}")
 	try Expect.isTrue(isLowerHex(record.digest), message: "{what} named a digest that is not hex: {line}")
 	try Expect.isTrue(record.length > 0, message: "{what} named a record with no contents: {line}")
@@ -100,8 +98,9 @@ test 'cache records lists each record a build kept in one sorted line of its ide
 	try Expect.equal(harness.joined(lines, separator: harness.LineFeed), expected: harness.joined(sorted, separator: harness.LineFeed), message: "{what} listed its records out of sorted order. {said}")
 	let records = try harness.cacheRecords(staged.cacheRoot, what: built)
 	try Expect.equal(records.count(), expected: lines.count(), message: "{what} wrote lines that are no records. {said}")
+	let storedKinds = harness.recordKinds()
 	for record in records 'records'
-		try expectRecordLine(record, root: staged.cacheRoot, what: what)
+		try expectRecordLine(record, root: staged.cacheRoot, storedKinds: storedKinds, what: what)
 	end 'records'
 	for kind in KeptKinds 'kinds'
 		try Expect.isTrue(harness.recordsOfKind(records, kind: kind).count() > 0, message: "{what} listed no record of kind {kind}. {said}")
