@@ -1412,10 +1412,11 @@ let speculationFormat = 2 as Count
 
 // readSpeculation is the summary that the module m made, kept under key, or nothing where none is kept or where the text of a
 // declaration whose code another module may copy is not what it was: the module then makes another summary, and a compile that took
-// this one would be done again.
+// this one would be done again. It copies nothing forward: the lower of a module whose summary was looked for puts its own
+// (writeSpeculation), which is the use, and the index read before would not show the copy to that put.
 function readSpeculation(setup CacheSetup, key table.Digest, m ast.Module, keepsSpans bool) returns Option with table.Digest
 	var file as SealedFile
-	match consumes setup.get(SealedKind.summary, key: key, check: ContentsCheck.onRead) 'read'
+	match consumes storeGet(setup.index, store: Option.none, kind: SealedKind.summary, key: key, now: setup.now, check: ContentsCheck.onRead) 'read'
 		some(found) then file = found
 		none then return Option.none
 	end 'read'
@@ -2471,16 +2472,14 @@ end 'addPublished'
 
 let unpublishedMark = "unpublished"
 
-// CheckedFile is the places of the records of the checked state that the order found under a module's checked key, which the
-// module's bodies read and load, on the module's own core; FoundChecked is it, or none.
+// CheckedFile is the checked state that the order found under a module's checked key, which the module's bodies load on the
+// module's own core: the places of its records, which they read, or, where the order read it to copy it forward, the record it
+// read. FoundChecked is it, or none.
 typealias FoundChecked = Option with CheckedFile
 
-type CheckedFile
-	var at as StoreLocators
-
-	static function make(consumes at StoreLocators) returns CheckedFile
-		return CheckedFile{at: at}
-	end 'make'
+union CheckedFile
+	unread(at StoreLocators)
+	held(file SealedFile)
 end 'CheckedFile'
 
 // readChecked is the checked state that the cache holds under name, or none.
@@ -2488,15 +2487,19 @@ function readChecked(setup CacheSetup, name CacheName) returns Option with Seale
 	return setup.get(SealedKind.checked, key: name.key, check: ContentsCheck.onRead)
 end 'readChecked'
 
-// findChecked is the places of the checked state that the cache holds under name, or none, for the bodies of the module to read
-// and load (restoreChecked): the order, which every module waits on, reads none of the states' bytes but where a copy forward is
-// due (staleCopies), which it makes here, so that no trim of another compile can take the state before the bodies read it.
+// findChecked is the checked state that the cache holds under name, or none, for the bodies of the module to load
+// (restoreChecked): the order, which every module waits on, reads none of the states' bytes but where a copy forward is due
+// (staleCopies). It makes that copy and holds what it read for the bodies: the places it read at are of segments no copy
+// freshens, which a trim of another compile can delete before the bodies run.
 function findChecked(setup CacheSetup, name CacheName) returns FoundChecked
 	if name.isNone() then return FoundChecked.none
 	let at = setup.index.locatorsOf(SealedKind.checked, key: name.key)
 	if at.isEmpty() then return FoundChecked.none
-	if staleCopies(at, now: setup.now) then _ = readChecked(setup, name: name)
-	return FoundChecked.some(CheckedFile.make(at))
+	if not staleCopies(at, now: setup.now) then return FoundChecked.some(CheckedFile.unread(at))
+	return match consumes readChecked(setup, name: name) 'read'
+		some(file) gives FoundChecked.some(CheckedFile.held(file))
+		none gives FoundChecked.none
+	end 'read'
 end 'findChecked'
 
 // writeChecked keeps the checked state payload under name.
@@ -2578,22 +2581,28 @@ type Restored
 	end 'make'
 end 'Restored'
 
+// takeChecked is the record of the checked state under key that the order found, or none where it is a miss.
+function takeChecked(consumes found FoundChecked, key table.Digest) returns Option with SealedFile
+	let state = match consumes found 'f'
+		some(checked) gives checked
+		none panic("driver: the checked state of a module that the cache holds none of")
+	end 'f'
+	return match consumes state 'state'
+		unread(at) gives wholeRecord(at, kind: SealedKind.checked, key: key, check: ContentsCheck.onRead)
+		held(file) gives Option.some(file)
+	end 'state'
+end 'takeChecked'
+
 // restoreChecked makes the checked state that the file the order found holds the module's, and is whether it did: its home's
 // parts at once, and what its verify and its lower give in work.restored. A record whose segment is gone or cannot be read, or
-// that is no whole state under its key or not the bytes it was written with (wholeRecord), is a miss, which the module's own stages make again
+// that is no whole state under its key or not the bytes it was written with (takeChecked), is a miss, which the module's own stages make again
 // (moduleTask); its digest is checked before any of its values is read, so a miss changes nothing, and every value is checked
 // against its type as it is read, a value that is not being a fault of the compiler that wrote or reads it, since the digest
 // held. A state made on another basis is a miss too in a compile that speculates, which it has done again: the module's key was made
 // from a summary that a module it reaches may not make, and that one's facts are in the basis. In one that does not, it is a fault of the key.
 function restoreChecked(c Compile, mutates work ModuleWork) returns bool
-	var found = exchange(work.checkedFound, value: FoundChecked.none)
-	let at = match consumes found 'f'
-		some(file) gives file.at
-		none panic("driver: the checked state of a module that the cache holds none of")
-	end 'f'
-	var record as ByteArray
 	var file as SealedFile
-	match consumes wholeRecord(at, kind: SealedKind.checked, key: work.checkedName.key, check: ContentsCheck.onRead, record: record) 'read'
+	match consumes takeChecked(exchange(work.checkedFound, value: FoundChecked.none), key: work.checkedName.key) 'read'
 		some(read) then file = read
 		none then return false
 	end 'read'

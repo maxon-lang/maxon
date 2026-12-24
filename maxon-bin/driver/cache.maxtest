@@ -204,6 +204,129 @@ test 'a use is written down at most once an hour'
 	if needsRefresh(now + hour, now: now) then panic("a file ahead of the clock is written again")
 end 'a use is written down at most once an hour'
 
+// An age past which a get of a record copies it forward.
+let copiedAge = 2 * hour
+
+// makeOld sets the time of the segment at path to age seconds before the file system's now of the cache at dir.
+function makeOld(path String, dir String, age Count)
+	let now = match fileSystemNow(dir) 'now'
+		some(t) gives t
+		none gives panic("the file system of {dir} gives no time")
+	end 'now'
+	setWritten(path, seconds: try now - age otherwise panic("{path} cannot be written {age} seconds before {now}"))
+end 'makeOld'
+
+// leftByEndedProcess gives every segment of the store at dir, with its index, a name that no writer of this process appends to,
+// and ages it. A process that appends a copy forward to the segment it copies from makes that segment fresh, and no later
+// record of it is then due a copy.
+function leftByEndedProcess(dir String, round Count, age Count)
+	var segments = ast.StringList.create(0)
+	for record in StoreIndex.load(dir).records 'records'
+		if not segments.contains(record.at.segment) then segments.push(record.at.segment.clone())
+	end 'records'
+	for (n, segment) in segments.enumerated() 'segments'
+		let renamed = FilePath.joinedSpelling(dir, name: "ended{round}-{n}{segmentExtension}")
+		try File.rename(FilePath.init(segment), to: FilePath.init(renamed)) otherwise panic("{segment} cannot be renamed")
+		try File.rename(FilePath.init(indexOfSegment(segment)), to: FilePath.init(indexOfSegment(renamed))) otherwise panic("the index of {segment} cannot be renamed")
+		makeOld(renamed, dir: dir, age: age)
+	end 'segments'
+end 'leftByEndedProcess'
+
+// HeldState is a store that holds one checked state, in a segment written age seconds ago, and the process whose compile looks
+// it up.
+type HeldState
+	let dir as String
+	let name as CacheName
+	let segment as String
+	var process as TestProcess
+
+	static function make(use String, writtenAgo Count) returns HeldState
+		let dir = storeDir(use)
+		let name = CacheName.make(keyOf(use))
+		var writer = SegmentWriter.own(dir.clone())
+		let at = try writer.put(SealedKind.checked, key: name.key, unchecked: project.CountList.create(0), contents: contentsOf(use)) otherwise panic("the state of {use} could not be written")
+		makeOld(at.segment, dir: dir, age: writtenAgo)
+		return HeldState{dir: dir, name: name, segment: at.segment.clone(), process: TestProcess.start()}
+	end 'make'
+
+	// found is what the order of a compile that begins now finds under the state's name.
+	function found() returns FoundChecked
+		return findChecked(CacheSetup.make(dir.clone(), base: table.Digest.none(), modules: backend.UnitModules.none(), verifies: false, speculates: false, now: fileSystemNow(dir), store: process.writer()), name: name)
+	end 'found'
+
+	// copies is how many records the store holds of the state, once every record put is written.
+	function copies() returns Count
+		settledStore(process.writer())
+		return StoreIndex.load(dir).locatorsOf(SealedKind.checked, key: name.key).count()
+	end 'copies'
+
+	function deleteSegment()
+		try File.delete(FilePath.init(segment)) otherwise panic("{segment} cannot be deleted")
+	end 'deleteSegment'
+
+	function discard(destructs self)
+		process.ended()
+		_ = Directory.removeTree(FilePath.init(dir))
+	end 'discard'
+end 'HeldState'
+
+test 'a checked state that the order reads to copy it forward is loaded as it was read, with no second read of its segment'
+	let state = HeldState.make("state-held", writtenAgo: copiedAge)
+	let found = state.found()
+	let copies = state.copies()
+	if copies != 2 then panic("the store holds {copies} records of the state the order found, not the one and its copy forward")
+	state.deleteSegment()
+	match consumes takeChecked(found, key: state.name.key) 'read'
+		some(file) then expectContents(file, text: "state-held", what: "the state the order read")
+		none then panic("the state the order read to copy it forward is read again, and missed once its segment is gone")
+	end 'read'
+	state.discard()
+end 'a checked state that the order reads to copy it forward is loaded as it was read, with no second read of its segment'
+
+// The order, which every module waits on, reads the bytes of no state that no copy forward is due of.
+test 'a checked state written within the hour is not read by the order, and is read as it is loaded'
+	let state = HeldState.make("state-unread", writtenAgo: 0)
+	let found = state.found()
+	let copies = state.copies()
+	if copies != 1 then panic("the store holds {copies} records of a state written within the hour, not one")
+	state.deleteSegment()
+	if takeChecked(found, key: state.name.key).isSome() then panic("the order read a state that it had no copy forward to make")
+	state.discard()
+end 'a checked state written within the hour is not read by the order, and is read as it is loaded'
+
+// copiesBeyondFirst is how many records of kind the store at dir holds beyond the first under each key.
+function copiesBeyondFirst(dir String, kind SealedKind) returns Count
+	var records = 0 as Count
+	for record in StoreIndex.load(dir).records 'records'
+		if record.kind == kind then records = table.successor(records)
+	end 'records'
+	let keys = StoredRecords.of(dir, kinds: SealedKinds from [kind]).count(kind)
+	return try records - keys otherwise panic("{dir} holds fewer records of {kind.magic()} than keys of them")
+end 'copiesBeyondFirst'
+
+test 'a build over a build cache older than an hour restores what it copies forward, and misses a damaged state'
+	var built = ColdLayered.make("cache-aged")
+	let dir = built.options.cacheDir.clone()
+	leftByEndedProcess(dir, round: 1, age: copiedAge)
+	built.program.touch("top", mark: 1)
+	let restored = built.lowered("build over an aged cache after a touch of top")
+	if restored != 1 then panic("the build over an aged cache after a touch of top lowered {restored} modules, not top alone: a state was not restored")
+	let copied = copiesBeyondFirst(dir, kind: SealedKind.checked)
+	if copied == 0 then panic("the build over an aged cache copied no checked state forward")
+	let summaries = copiesBeyondFirst(dir, kind: SealedKind.summary)
+	if summaries != 1 then panic("the build over an aged cache added {summaries} records of top's summary again, not the one that its lower of top puts")
+	changeStoredRecords(dir, kinds: SealedKinds from [SealedKind.checked], change: CacheChange.lastByte)
+	leftByEndedProcess(dir, round: 2, age: copiedAge)
+	built.program.touch("top", mark: 2)
+	let missed = built.lowered("build over aged damaged states")
+	if missed != copied + 1 then panic("the build over aged damaged states lowered {missed} modules, not top and the {copied} whose states are damaged: a damaged state is a miss")
+	if not built.wroteCold() then panic("the build over aged damaged states wrote another executable than the cold build")
+	built.program.touch("top", mark: 3)
+	let after = built.lowered("build after the one over aged damaged states")
+	if after != 1 then panic("the build after the one over aged damaged states lowered {after} modules, not top alone: a damaged state was not replaced")
+	built.ended()
+end 'a build over a build cache older than an hour restores what it copies forward, and misses a damaged state'
+
 // KeyCase is a module's inputs that differ from those of keyedTier and keyedOrder in the one field what names.
 type KeyCase
 	var what as String
@@ -1129,6 +1252,38 @@ function changeStoredRecords(dir String, kinds SealedKinds, change CacheChange)
 	end 'records'
 end 'changeStoredRecords'
 
+// ColdLayered is the layered program built cold below a directory of its own, on a build cache of its own, and the executable
+// that build wrote.
+type ColdLayered
+	var made as TestDirectory
+	let options as Options
+	var program as LayeredProgram
+	let cold as ByteArray
+
+	static function make(dirName String) returns ColdLayered
+		var made = TestDirectory.make(dirName, of: "layered")
+		let options = linkOnlyOptions(made, name: "cache")
+		var program = LayeredProgram.make(made)
+		_ = program.lowered(options, what: "cold build")
+		let cold = fileBytes(program.exe)
+		return ColdLayered{made: made, options: options, program: program, cold: cold}
+	end 'make'
+
+	// lowered builds the program on its build cache (LayeredProgram.lowered).
+	function lowered(what String) returns Count
+		return program.lowered(options, what: what)
+	end 'lowered'
+
+	// wroteCold is whether the last build left the executable that the cold one wrote.
+	function wroteCold() returns bool
+		return fileBytes(program.exe).equals(cold)
+	end 'wroteCold'
+
+	function ended(destructs self)
+		made.ended()
+	end 'ended'
+end 'ColdLayered'
+
 // ChangedCacheRun is what the builds of the layered program over a build cache whose records a test changed found: the faults
 // of the build over the changed cache (a kind of record the cold build wrote none of, an executable other than the cold
 // build's, a key whose get does not read what the cold build wrote), and the modules that the warm build before the change, the
@@ -1142,23 +1297,19 @@ type ChangedCacheRun
 	// of builds the layered program in a directory called dirName cold and then warm, changes as change says each record of a
 	// kind among kinds in its build cache, and builds it twice more.
 	static function of(dirName String, kinds SealedKinds, change CacheChange) returns ChangedCacheRun
-		var made = TestDirectory.make(dirName, of: "layered")
-		let options = linkOnlyOptions(made, name: "cache")
-		var program = LayeredProgram.make(made)
-		_ = program.lowered(options, what: "cold build")
-		let cold = fileBytes(program.exe)
-		let warm = program.lowered(options, what: "warm build")
-		let held = StoredRecords.of(options.cacheDir, kinds: kinds)
-		changeStoredRecords(options.cacheDir, kinds: kinds, change: change)
+		var built = ColdLayered.make(dirName)
+		let warm = built.lowered("warm build")
+		let held = StoredRecords.of(built.options.cacheDir, kinds: kinds)
+		changeStoredRecords(built.options.cacheDir, kinds: kinds, change: change)
 		let what = "the build over the changed cache"
-		let changed = program.lowered(options, what: what)
-		var faults = held.unlike(options.cacheDir, what: what)
+		let changed = built.lowered(what)
+		var faults = held.unlike(built.options.cacheDir, what: what)
 		for kind in kinds 'kinds'
 			if held.count(kind) == 0 then faults.push("the cold build wrote no record of {kind.magic()}")
 		end 'kinds'
-		if not fileBytes(program.exe).equals(cold) then faults.push("{what} wrote another executable than the cold build")
-		let after = program.lowered(options, what: "build after the one over the changed cache")
-		made.ended()
+		if not built.wroteCold() then faults.push("{what} wrote another executable than the cold build")
+		let after = built.lowered("build after the one over the changed cache")
+		built.ended()
 		return ChangedCacheRun{faults: faults, warm: warm, changed: changed, after: after}
 	end 'of'
 end 'ChangedCacheRun'

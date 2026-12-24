@@ -3523,7 +3523,8 @@ or changes a record without naming the store's layout. None of the four makes a 
   builds with other targets or options put under keys of their own.
 - **Eviction** is Go's, of whole segments: a segment's time on the file system says when a compile last wrote it. A get that
   hits a record whose every copy lies in segments written more than an hour ago copies it into the process's own segment
-  (`staleCopies`), so a use costs no write most of the time and at most one an hour; a build record and a lineage, which lie
+  (`staleCopies`), so a use costs no write most of the time and at most one an hour; the get of a summary copies nothing, since
+  the lower of its module puts one again (Speculation, below); a build record and a lineage, which lie
   outside the store, are written again whole instead (`markUsed`). The end of a compile that used the cache, when `trim.txt` is
   a day old, writes `trim.txt` first and then deletes every file of the cache root unused for five days, segments, indexes,
   build records and whatever else lies there, and each directory it empties (`trimWhenDue`, which only a compile whose build
@@ -3584,10 +3585,13 @@ or changes a record without naming the store's layout. None of the four makes a 
   state belongs to its key, so its key leaves out something the module's declarations are made from. In a compile that speculates
   (below) it is a misprediction instead: the key was made from the summary that a module below was taken to make, while the basis
   holds what the declarations read of that module as it is (whether a function of it comes back, say). The module is compiled
-  anew and the compile is done again, where a fault of the key still stops it. The order only finds the
-  record's places (`findChecked`, which makes the copy forward a get would, so that no trim takes the state first), and a
-  restored module's bodies read and load it on the module's own core (`restoreChecked`: through the store's get at those
-  places (`CheckedFile`), a record of another key or one that fails it being a miss, and each value against its type), its verify gives what its check
+  anew and the compile is done again, where a fault of the key still stops it. The order finds the
+  record's places and reads none of its bytes (`findChecked`), and a restored module's bodies read it there and load it on
+  the module's own core (`restoreChecked`: a record of another key or one that fails its digest being a miss, and each value
+  against its type). Where a copy forward is due (`staleCopies`), the order reads the state as a get does, makes the copy and
+  holds what it read for the bodies (`CheckedFile`), which read and digest it no second time: the places it was read at are
+  of segments no copy freshens, which a trim of another compile could delete in between. The order then holds every such
+  state until the bodies of its module load it. A restored module's verify gives what its check
   ended with and its lower its leaves, and none of them, nor its inline, checks or lowers anything. Every module a compile
   lowers keeps it beside its entry (`keepsChecked`), one compiled anew included, a compile with an empty cache keeping every
   module's, so the next compile in which a module that names it changes restores it rather than checking and lowering it again.

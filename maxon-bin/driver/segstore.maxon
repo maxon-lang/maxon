@@ -408,22 +408,19 @@ function staleCopies(locators StoreLocators, now Option with Count) returns bool
 	return true
 end 'staleCopies'
 
-// wholeRecord is the first record at locators that is of kind under key and whole, its digest held as check says, with its
-// bytes in record; or none.
-function wholeRecord(locators StoreLocators, kind SealedKind, key table.Digest, check ContentsCheck, sets record ByteArray) returns Option with SealedFile
+// wholeRecord is the first record at locators that is of kind under key and whole, its digest held as check says, or none.
+function wholeRecord(locators StoreLocators, kind SealedKind, key table.Digest, check ContentsCheck) returns Option with SealedFile
 	for at in locators 'places'
 		var text = ""
 		match consumes readRecordText(at) 'read'
 			some(t) then text = t
 			none then continue 'places'
 		end 'read'
-		record = text.toByteArray()
 		match consumes openRecord(text, segment: at.segment, kind: kind, key: key, check: check) 'open'
 			some(file) then return Option.some(file)
 			none then continue 'places'
 		end 'open'
 	end 'places'
-	record = ByteArray.create(0)
 	return Option.none
 end 'wholeRecord'
 
@@ -432,10 +429,13 @@ end 'wholeRecord'
 // writer's segment, so that a trim of whole segments keeps what is used, at most once an hour.
 function storeGet(index StoreIndex, store Option with SegmentStore.handle, kind SealedKind, key table.Digest, now Option with Count, check ContentsCheck) returns Option with SealedFile
 	let locators = index.locatorsOf(kind, key: key)
-	var record as ByteArray
-	let found = wholeRecord(locators, kind: kind, key: key, check: check, record: record)
-	if found.isSome() and store.isSome() and staleCopies(locators, now: now) then storeAppend(store, dir: index.dir, kind: kind, key: key, record: record)
-	return found
+	var file as SealedFile
+	match consumes wholeRecord(locators, kind: kind, key: key, check: check) 'whole'
+		some(found) then file = found
+		none then return Option.none
+	end 'whole'
+	if store.isSome() and staleCopies(locators, now: now) then storeAppend(store, dir: index.dir, kind: kind, key: key, record: file.text.toByteArray())
+	return Option.some(file)
 end 'storeGet'
 
 // recordHeld is whether the newest copy that index names under key, of kind, is in a segment written within usedRefreshSeconds
