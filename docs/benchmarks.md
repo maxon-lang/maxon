@@ -123,7 +123,7 @@ then exit with 3, after writing the whole results file and the report. `report` 
 ## The harnesses
 
 A harness is a verb of benchrun that times the programs of one area on this host, one Maxon compiler against another
-and against Go. Run it from the repository's root (`--root=<dir>` names another).
+and against a peer in Go or C. Run it from the repository's root (`--root=<dir>` names another).
 
 | Verb | What it times | Described in |
 |---|---|---|

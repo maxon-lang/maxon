@@ -1,7 +1,7 @@
 # WHAT A BOOTSTRAP SEED IS CALLED AND WHERE ITS PIECES LIVE — written ONCE, for every script that
 # freezes, proves, publishes, pins or fetches one, so no two of them disagree about a tag or a path.
 
-# Sourced here, not left to the caller: `mac-host.sh` and `bench_common.py` source this file alone.
+# Sourced here, not left to the caller: `mac-host.sh` and benchrun's harnesses source this file alone.
 . tools/scripts/lib/host-binaries.sh
 . tools/scripts/lib/checksums.sh
 . tools/scripts/lib/system-temp.sh
