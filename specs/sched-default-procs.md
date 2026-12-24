@@ -10,7 +10,7 @@ category: system
 ## Documentation
 
 ⚖ **THE DEFAULT PROCESSOR COUNT IS `osCpuCount`.** A Maxon program that sets no `MAXON_MAX_PROCS` runs
-on every processor the machine reports, so every multi-processor property the scheduler has — the ring's
+on every processor that the process may use (its affinity mask, and on Linux no more than its CPU quota), so every multi-processor property the scheduler has — the ring's
 head CAS under contention, the Dekker fence on its publish, the four stealing rounds, the handoff of a P
 off a blocked M — runs under the ordinary program, not only under a probe that sets the variable
 (`probes multicore`).
@@ -56,7 +56,7 @@ behind a wholly green `spec-test` run.
 
 ⭐ **THE CASE THAT ASSERTS THE DEFAULT ITSELF — `the-default-is-every-processor` — IS THE FIRST ONE
 BELOW.** Its whole subject is the ABSENCE of a marker: it sets no count and asserts that the scheduler
-resolved the machine's own.
+resolved no more than the machine's own.
 
 ⇒ **`the-procs-marker-pins-one-processor` IS THE GATE THAT THE OVERRIDE HAPPENS.** The harness refuses a
 comment line no directive reads, but a `procs:` marker that is READ and then not applied would still run the
@@ -124,28 +124,11 @@ there with E3104 too, as a query about a scheduler that lane does not have.
 ## Tests
 
 <!-- test: the-default-is-every-processor -->
-⭐⭐ **THE FLIP ITSELF, AND ITS SUBJECT IS THE ABSENCE OF A MARKER.** Every other case in this file names a
-count; this one names none, so it reads whatever `emitResolveMaxProcs` resolves with `MAXON_MAX_PROCS`
-absent — and asserts that this is the machine's own processor count. It is the one case that goes red if
-the default ever quietly returns to a constant.
-
-⚠ **IT ASSERTS AN AGREEMENT AND NOT A NUMBER, FOR ITS SIBLINGS' REASON.** `every=1` is
-`Scheduler.processorCount() == Scheduler.machineCpuCount()`, two independent readings — a `.data` word `__sched_init_procs`
-settled, and an OS call — so it holds on a 2-core CI box exactly as it holds on this 16-way one. A bare
-`procs=16` would have been a claim about one machine, and would have made every other box's green run a
-lie about this one.
-
-⚠ **AND IT IS NOT VACUOUS ON A ONE-PROCESSOR HOST, WHICH IS WHERE ITS SIBLING'S GATE GOES DARK.**
-`the-procs-marker-raises-the-processor-count` cannot see an inert marker where no count can be raised; this
-case has no marker to be inert, so `1 == 1` there is still the true reading of the true default.
-
-⛔⛔ **THE ONE THING THAT REDDENS IT IS AN OVERRIDE IN THE HARNESS'S OWN ENVIRONMENT — WHICH IS THE CASE
-WORKING, NOT A FRAGILITY.** Its subject is *"no marker, no override"*, so running the WHOLE suite under
-`MAXON_MAX_PROCS=1` overrides the very thing it asserts and it must move: **this case, and only this
-case**, reads `every=0` against `every=1`. ⭐ **`aggregate=479997` does not move in that run**, which is the other
-half worth having: the answer is processor-count-independent at one processor exactly as at sixteen, and
-what moved was the count claim alone. ⇒ a reader who sets the variable globally and sees one red case here
-is looking at the case doing its job; a reader who sees any OTHER case move is looking at a defect.
+Every other case in this file names a count; this one names none, so the scheduler resolves the default: the
+processors that the process may use, its affinity mask and on Linux the CPU quota of its control group. A program
+cannot read the quota, so the case holds that the default is no more than the machine's count, and that the answer
+does not depend on it. That the default is exactly what the process may use, and no constant, is held by
+`tests/runtime` (`the-default-count-of-processors-is-what-the-process-may-use`).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -198,13 +181,7 @@ function main() returns ExitCode
 		aggregate = try aggregate + (try await h.total() otherwise 0) otherwise panic("out of range")
 		n = n + 1
 	end 'collect'
-	// ⭐ The default's contract, as a comparison this program can make on any machine: with no
-	// `MAXON_MAX_PROCS` in the environment, the scheduler built one P per processor the OS reports.
-	var every = 0 as Integer
-	if Scheduler.processorCount() == Scheduler.machineCpuCount() 'agrees'
-		every = 1
-	end 'agrees'
-	print("every={every}\n")
+	print("within={Scheduler.processorCount() <= Scheduler.machineCpuCount()}\n")
 	print("aggregate={aggregate}\n")
 	for adder2 in hs.drain() 'hsDrained'
 		adder2.stop()
@@ -213,7 +190,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-every=1
+within=true
 aggregate=479997
 ```
 ```exitcode

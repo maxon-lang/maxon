@@ -10,11 +10,12 @@ category: concurrency
 ## Documentation
 
 `Scheduler.processorCount()` answers the number of processors the green-thread scheduler runs services on:
-the machine's logical processor count, or the count `MAXON_MAX_PROCS` sets. Like Go's `GOMAXPROCS`, a set
-count is taken exactly whether it is below the machine's count or above it. A value that is not a decimal
-fitting a positive 32-bit signed integer — `0`, a non-number, or a number above 2147483647 — is ignored, and
-the machine's count applies, as Go's `schedinit` ignores a `GOMAXPROCS` it cannot parse as a positive
-`int32`. It is the number a program sizes a pool of services by.
+the processors available to the process (its affinity mask, and on Linux no more than the CPU quota of its
+control group), or the count `MAXON_MAX_PROCS` sets. Like Go's `GOMAXPROCS`, a set count is taken exactly
+whether it is below the machine's count or above it. A value that is not a decimal fitting a positive 32-bit
+signed integer — `0`, a non-number, or a number above 2147483647 — is ignored, and the default applies, as
+Go's `schedinit` ignores a `GOMAXPROCS` it cannot parse as a positive `int32`. It is the number a program
+sizes a pool of services by.
 
 ### The answer never depends on what the program has already started
 
@@ -30,13 +31,15 @@ It is a scheduler query, and `wasm32-wasi` has no green-thread scheduler, so the
 ## Tests
 
 <!-- test: scheduler-processor-count.the-machine-count-by-default -->
-With no `MAXON_MAX_PROCS` in the environment the scheduler builds one processor per logical CPU, and a
-program that spawns nothing is told exactly that.
+With no `MAXON_MAX_PROCS` in the environment the scheduler builds one processor for each that the process may
+use, and a program that spawns nothing is told that. A CPU quota, which a program cannot read, may make them fewer
+than the machine's, so the case holds the bound; `tests/runtime` holds the exact count
+(`the-default-count-of-processors-is-what-the-process-may-use`).
 ```maxon
 function main() returns ExitCode
-	if Scheduler.processorCount() == Scheduler.machineCpuCount() 'everyProcessor'
+	if Scheduler.processorCount() <= Scheduler.machineCpuCount() 'withinMachine'
 		return 3
-	end 'everyProcessor'
+	end 'withinMachine'
 	return 1
 end 'main'
 ```
@@ -75,17 +78,16 @@ procs=64
 
 <!-- test: scheduler-processor-count.a-request-beyond-32-bits-is-ignored -->
 `18446744073709551621` is `2^64 + 5`: a decimal walk that wraps in 64 bits reads it as 5, and a count is only
-a count when it fits a positive 32-bit signed integer, so the value is ignored and the machine's count
-applies. The `procs:` marker takes only a count the harness can read as one, so the program re-executes
-itself with that text as `MAXON_MAX_PROCS` in the child's environment and prints what the child reports.
-The child compares against `Scheduler.machineCpuCount()`, which keeps the answer the same on every host. Not on
+a count when it fits a positive 32-bit signed integer, so the value is ignored and the default applies. The
+`procs:` marker takes only a count the harness can read as one, so the program re-executes itself with that
+text as `MAXON_MAX_PROCS` in the child's environment. The default is what the program itself has, which
+runs without the variable, so the answer is the same on every host, one with a CPU quota included. Not on
 `wasm32-wasi`, where the subprocess band is refused at compile time (`subprocess-unsupported.md`).
 ```maxon
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 function child() returns ExitCode
-	let machine = Scheduler.processorCount() == Scheduler.machineCpuCount()
-	print("machine={machine}\n")
+	print("procs={Scheduler.processorCount()}\n")
 	return 0
 end 'child'
 
@@ -100,13 +102,13 @@ function main() returns ExitCode
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "18446744073709551621"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
-	print("child {run.stdout}")
+	print("ignored={run.stdout == "procs={Scheduler.processorCount()}\n"}\n")
 	print("child exit={run.status.exitCode().unwrap()}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-child machine=true
+ignored=true
 child exit=0
 ```
 ```exitcode
@@ -115,14 +117,13 @@ child exit=0
 
 <!-- test: scheduler-processor-count.a-count-with-trailing-text-is-ignored -->
 `12abc` starts with a count and is not one: the whole value must be a decimal, so a trailing suffix makes it
-ignored rather than read as 12, and the machine's count applies. The same re-execution as its sibling
-above, with this text as `MAXON_MAX_PROCS`.
+ignored rather than read as 12, and the default applies. The same re-execution as its sibling above, with
+this text as `MAXON_MAX_PROCS`.
 ```maxon
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 function child() returns ExitCode
-	let machine = Scheduler.processorCount() == Scheduler.machineCpuCount()
-	print("machine={machine}\n")
+	print("procs={Scheduler.processorCount()}\n")
 	return 0
 end 'child'
 
@@ -137,13 +138,13 @@ function main() returns ExitCode
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "12abc"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
-	print("child {run.stdout}")
+	print("ignored={run.stdout == "procs={Scheduler.processorCount()}\n"}\n")
 	print("child exit={run.status.exitCode().unwrap()}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-child machine=true
+ignored=true
 child exit=0
 ```
 ```exitcode
@@ -256,6 +257,22 @@ end 'main'
 ```
 ```exitcode
 4
+```
+
+<!-- test: scheduler-processor-count.a-later-change-of-the-variable-is-not-taken -->
+A program that sets `MAXON_MAX_PROCS` for itself changes what its children inherit, and not the processors its own
+scheduler has.
+```maxon
+function main() returns ExitCode
+	let before = Scheduler.processorCount()
+	let another = try before + 1 otherwise panic("a count of processors past a word")
+	try Process.setEnvironmentVariable("MAXON_MAX_PROCS", value: "{another}") otherwise return 2
+	print("kept={Scheduler.processorCount() == before}\n")
+	return 0
+end 'main'
+```
+```stdout
+kept=true
 ```
 
 <!-- test: scheduler-processor-count.rejected-on-wasm -->

@@ -19,18 +19,22 @@
 
 	let filterJumpEqual = 0x15 as Count
 
+	let filterJumpAtLeast = 0x35 as Count
+
 	let filterJumpElseOffset = 3 as Count
 
 	let filterConstantOffset = 4 as Count
 
 	let filterInstructionBytes = 8 as Count
 
-	let filterMostInstructions = 6 as Count
+	let filterInstructions = 7 as Count
 
-	// What a filter reads, struct seccomp_data: the call's number and the low half of its first argument.
+	// What a filter reads, struct seccomp_data: the call's number and the low halves of its first two arguments.
 	let seccompNumberOffset = 0 as Count
 
 	let seccompFirstArgumentOffset = 16 as Count
+
+	let seccompSecondArgumentOffset = 24 as Count
 
 	let seccompAllow = 0x7FFF0000 as Count
 
@@ -38,28 +42,22 @@
 
 	// callRefused has every later call of a number fail with an errno on this OS thread.
 	export function callRefused(number Count, errno Count)
-		let program = alloc(filterInstructionBytes * filterMostInstructions)
-		filterInstruction(program, index: 0, code: filterLoad, constant: seccompNumberOffset)
-		filterInstruction(program, index: 1, code: filterJumpEqual, constant: number, passesOver: 1)
-		filterInstruction(program, index: 2, code: filterReturn, constant: seccompErrno or errno)
-		filterInstruction(program, index: 3, code: filterReturn, constant: seccompAllow)
-		filtered(program, length: 4)
+		// Every argument is at least 0.
+		filteredByArgument(number, argument: seccompFirstArgumentOffset, test: filterJumpAtLeast, constant: 0, held: seccompErrno or errno, unheld: seccompAllow)
 	end 'callRefused'
 
 	// callRefusedOf is callRefused of the calls whose first argument is one value.
 	export function callRefusedOf(number Count, firstArgument Count, errno Count)
-		let program = alloc(filterInstructionBytes * filterMostInstructions)
-		filterInstruction(program, index: 0, code: filterLoad, constant: seccompNumberOffset)
-		filterInstruction(program, index: 1, code: filterJumpEqual, constant: number, passesOver: 3)
-		filterInstruction(program, index: 2, code: filterLoad, constant: seccompFirstArgumentOffset)
-		filterInstruction(program, index: 3, code: filterJumpEqual, constant: firstArgument, passesOver: 1)
-		filterInstruction(program, index: 4, code: filterReturn, constant: seccompErrno or errno)
-		filterInstruction(program, index: 5, code: filterReturn, constant: seccompAllow)
-		filtered(program, length: 6)
+		filteredByArgument(number, argument: seccompFirstArgumentOffset, test: filterJumpEqual, constant: firstArgument, held: seccompErrno or errno, unheld: seccompAllow)
 	end 'callRefusedOf'
 
-	// filterInstruction writes an instruction of a filter: a jump goes on where what was loaded is the constant, and else passes over
-	// some.
+	// callRefusedBelow is callRefused of the calls whose second argument is below a value.
+	export function callRefusedBelow(number Count, secondArgument Count, errno Count)
+		filteredByArgument(number, argument: seccompSecondArgumentOffset, test: filterJumpAtLeast, constant: secondArgument, held: seccompAllow, unheld: seccompErrno or errno)
+	end 'callRefusedBelow'
+
+	// filterInstruction writes an instruction of a filter: a jump goes on where what was loaded passes its test against the
+	// constant, and else passes over some.
 	function filterInstruction(program Count, index Count, code Count, constant Count, passesOver Count = 0)
 		let instruction = fieldAt(program, offset: entriesBytes(index, each: filterInstructionBytes))
 		__Raw.storeWord(instruction, offset: 0, value: code)
@@ -67,16 +65,25 @@
 		__Raw.storeWord32(instruction, offset: filterConstantOffset, value: constant)
 	end 'filterInstruction'
 
-	// filtered puts a filter, which it frees, on this OS thread.
-	function filtered(program Count, length Count)
+	// filteredByArgument puts a filter of one call on this OS thread: a call of the number is answered with held where the argument
+	// at the offset passes the jump's test against the constant and with unheld where it fails it, and every other call is allowed.
+	function filteredByArgument(number Count, argument Count, test Count, constant Count, held Count, unheld Count)
+		let program = alloc(filterInstructionBytes * filterInstructions)
+		filterInstruction(program, index: 0, code: filterLoad, constant: seccompNumberOffset)
+		filterInstruction(program, index: 1, code: filterJumpEqual, constant: number, passesOver: 4)
+		filterInstruction(program, index: 2, code: filterLoad, constant: argument)
+		filterInstruction(program, index: 3, code: test, constant: constant, passesOver: 1)
+		filterInstruction(program, index: 4, code: filterReturn, constant: held)
+		filterInstruction(program, index: 5, code: filterReturn, constant: unheld)
+		filterInstruction(program, index: 6, code: filterReturn, constant: seccompAllow)
 		let header = __Raw.frameBuffer(2 * wordBytes)
-		__Raw.storeWord(header, offset: 0, value: length)
+		__Raw.storeWord(header, offset: 0, value: filterInstructions)
 		__Raw.storeWord(header, offset: wordBytes, value: program)
 		if failed(__Raw.syscall5(linuxSysPrctl, arg1: prSetNoNewPrivileges, arg2: 1, arg3: 0, arg4: 0, arg5: 0)) then panic("the system refused to take the privileges to come from this thread")
 		let answered = __Raw.syscall5(linuxSysPrctl, arg1: prSetSeccomp, arg2: seccompFilter, arg3: header, arg4: 0, arg5: 0)
 		free(program)
 		if failed(answered) then panic("the system refused a filter of this thread's calls: {errnoOf(answered)}")
-	end 'filtered'
+	end 'filteredByArgument'
 
 	// descriptorsRefused has the system give this process no new descriptor, whatever it opens, until descriptorsGiven is handed the
 	// limit that it gives.

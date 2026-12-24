@@ -35,7 +35,10 @@
   as Go's default GOMAXPROCS does (`availableProcessors`): the bits of the process's affinity mask (`GetProcessAffinityMask` on
   Windows, where a job object's own affinity is in the mask; `sched_getaffinity` on Linux), and on Linux no more than the CPU quota of
   its control group, `ceil(quota / period)` and at least 2 (`cgroup.maxon`: cgroup v2's `cpu.max`, or v1's `cpu.cfs_quota_us` over
-  `cpu.cfs_period_us`), which is read only for a mask of more than one processor. maxon counts the machine's active processors on
+  `cpu.cfs_period_us`), which is read only for a mask of more than one processor. Two points differ from Go: a row of
+  `/proc/self/mountinfo` for a file system other than a control group's is passed over whatever its root is, since the kernel gives
+  a bind-mounted namespace the root `net:[...]` and Go's `parseCPUMount` refuses the whole list for it, and the affinity mask is
+  read into 4096 bytes, the most a frame area holds, where Go's `getCPUCount` reads 8192. maxon counts the machine's active processors on
   Windows (`GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)`), so a process under an affinity mask ran more workers than it had
   processors there. `Scheduler.machineCpuCount()` is unchanged: the machine's.
 - **A fault beside the stack pointer is a stack overflow only at the end of a known stack.** maxon's POSIX fault handler

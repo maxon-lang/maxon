@@ -8611,7 +8611,8 @@ the process may use (`availableProcessors`, as Go's default GOMAXPROCS counts th
 a job object's own affinity is in, and on Linux no more than its cgroup's CPU quota, read only for a mask of more than one
 processor; macOS's online processors) or as `MAXON_MAX_PROCS` asks (a decimal count from 1
 to 2^31 - 1 with an optional `+`, as maxon reads it; any other value is ignored); `Scheduler.processorCount()` is that count
-(`osProcessorCount`), the same before the first behaviour as after it. `MAXON_AFFINITY`, a testing aid, pins the process
+(`osProcessorCount`), read from the scheduler's record, so a later change of the mask, the quota or the variable leaves it
+as it was. `MAXON_AFFINITY`, a testing aid, pins the process
 to the one logical processor it names before the scheduler makes a thread (`affinityAtStart`, `runtime/affinity.maxon`: the
 process's mask on Windows, the main thread's on Linux, which every later thread inherits), and is refused on macOS, which
 has no affinity. A processor's record (2 KB, most of it its run queue)
@@ -8807,8 +8808,9 @@ whether a program runs the scheduler (`SchedulerChoice`): it marks the live code
 thread, with each of the scheduler's routines that code outside it names linked to its single-thread form, and the
 program uses the scheduler when that code reaches `rt.stackSwitch`. Running a green thread and leaving one are the only
 switches of a stack, so a send, an `async` call, an `await`, `sleep`, `Scheduler.yield()`, a run of a child process (its pipes and its exit are waited for on green threads) and whatever comes to start
-or park a green thread reach it, in whichever function or module they are, and nothing else does: printing, files,
-the environment, allocation, `Process.setExitCode`, `Scheduler.processorCount()`, panics and the leak count
+or park a green thread reach it, in whichever function or module they are, as does `Scheduler.processorCount()`, which reads the
+count from the scheduler's record and so makes the record, whose monitor hands processors to threads. Printing, files,
+the environment, allocation, `Process.setExitCode`, panics and the leak count
 do not. `Scheduler.counters()` is a witness of its own (`rt.schedCounter`): asking for the scheduler's counts installs it,
 as maxon's does, so a program that only prints and asks counts its print's bracket. The single-thread forms (the substitutes) are the blocking call's bracket (`enterBlocking`, `exitBlocking`), the preemption point (`preemptionPoint`), the
 exit claim (`takeExitClaim`), each a routine that does nothing (`rt.unbracketed`) since no other thread can take a
