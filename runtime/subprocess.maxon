@@ -1002,11 +1002,15 @@
 	end 'exitLooked'
 
 	// childOver is whether the child of a wait has ended, its status to be had (endedNow) or, on Linux, held by its tracer
-	// (endedUncollected), as processOver is of an open process.
+	// (endedUncollected, tracedProcess). An untraced child that is a zombie is not over yet: its reaper is about to relay the STATUS,
+	// and whoever waited for the end reads it next. The tracer is looked for after the end, since one that collected the child between
+	// the two looks holds nothing. Go's Process.pidWait (os/exec_unix.go) likewise goes on from the exit it sees (blockUntilWaitable)
+	// to the wait4 that gives the status; it has no counterpart for a tracer's hold.
 	function childOver(wait Count) returns bool
 		if endedNow(wait) then return true
 		#if os(Linux)
-			return endedUncollected(wordAt(wait, offset: waitPidOffset))
+			let pid = wordAt(wait, offset: waitPidOffset)
+			return endedUncollected(pid) and tracedProcess(pid)
 		#else
 			return false
 		#endif
