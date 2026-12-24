@@ -26,19 +26,19 @@ let backslashByte = 92 as Byte
 // orderReadBytes is the most of standard input that the watch of the order reads at once: the input carries nothing but its end.
 let orderReadBytes = 4096 as BytePos
 
-// ChildWait is what the parent's wait for the child's exit gave: the child's exit code, or its wait's failure, whose deadline
+// ChildWait is what the parent's wait for the child's exit gave: how the child ended, or its wait's failure, whose deadline
 // already ended the child's tree.
 union ChildWait
-	exited(code ExitInt)
+	ended(status TerminationStatus)
 	timedOut
 	treeNotEnded(reason String)
 	lost(reason String)
 end 'ChildWait'
 
-// ChildEnd is how a child's end went: it exited with code, its exit was lost while its tree ended, or its tree could not be
+// ChildEnd is how a child's end went: it ended with status, its exit was lost while its tree ended, or its tree could not be
 // ended, for the reason given.
 export union ChildEnd
-	exited(code ExitInt)
+	ended(status TerminationStatus)
 	lost(reason String)
 	notEnded(reason String)
 end 'ChildEnd'
@@ -48,7 +48,7 @@ function endOf(wait ChildWait, tree TreeEnd) returns ChildEnd
 	match wait 'wait'
 		timedOut then return ChildEnd.notEnded("it did not exit within {endBoundMs()} ms of the close of its input")
 		treeNotEnded(reason) then return ChildEnd.notEnded(reason.clone())
-		exited or
+		ended or
 		lost then break
 	end 'wait'
 	match tree 'tree'
@@ -57,17 +57,19 @@ function endOf(wait ChildWait, tree TreeEnd) returns ChildEnd
 		unconfirmed then return ChildEnd.notEnded(tree.displayReason())
 	end 'tree'
 	return match wait 'answered'
-		exited(code) gives exitedOrNotEnded(code)
+		ended(status) gives endedOrNotEnded(status)
 		lost(reason) gives ChildEnd.lost(reason.clone())
 		timedOut or
 		treeNotEnded panic("toolchild.endOf: a wait that ended the tree itself was answered above")
 	end 'answered'
 end 'endOf'
 
-function exitedOrNotEnded(code ExitInt) returns ChildEnd
-	if code == commandline.treeNotEndedExitCode as ExitInt then return ChildEnd.notEnded("it could not end every program it ran")
-	return ChildEnd.exited(code)
-end 'exitedOrNotEnded'
+function endedOrNotEnded(status TerminationStatus) returns ChildEnd
+	return match status 'status'
+		exited(code) gives ChildEnd.notEnded("it could not end every program it ran") if code == commandline.treeNotEndedExitCode as ExitInt else ChildEnd.ended(status.clone())
+		signalled gives ChildEnd.ended(status.clone())
+	end 'status'
+end 'endedOrNotEnded'
 
 // endBoundMs is the one bound a parent waits for a child's exit by after closing its input.
 function endBoundMs() returns WaitDeadlineMs
@@ -77,7 +79,7 @@ end 'endBoundMs'
 // waitOf is what a wait for the child's exit within deadlineMs gave.
 function waitOf(mutates process StreamingSubprocess, deadlineMs WaitDeadlineMs) returns ChildWait
 	let limit = WaitDeadline.within(deadlineMs)
-	let code = try process.wait(limit) otherwise (failure) 'unwaited'
+	let status = try target.waitForEnd(process, limit: limit) otherwise (failure) 'unwaited'
 		return match failure 'failure'
 			timeout gives ChildWait.timedOut
 			treeNotEnded gives ChildWait.treeNotEnded(failure.displayReason())
@@ -94,7 +96,7 @@ function waitOf(mutates process StreamingSubprocess, deadlineMs WaitDeadlineMs) 
 			outputHeld panic("toolchild.waitOf: a wait failed as only a collected run fails: {failure.displayReason()}")
 		end 'failure'
 	end 'unwaited'
-	return ChildWait.exited(code)
+	return ChildWait.ended(status)
 end 'waitOf'
 
 // orderedWords is a child's words: the order's flag ahead of its command, since every word after `execute` is the program's.
@@ -159,7 +161,7 @@ export type ToolChild
 		match wait 'left'
 			timedOut or
 			treeNotEnded then scratch.removeEndedScratches()
-			exited or
+			ended or
 			lost then break
 		end 'left'
 		return endOf(wait, tree: tree)

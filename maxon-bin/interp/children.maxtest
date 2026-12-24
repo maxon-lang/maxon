@@ -652,7 +652,6 @@ test 'a working directory that is no directory fails a start in the step of the 
 	expectFailureWord("windows denied", failure: directoryFailure(windows, refusal: Refusal.denied), wanted: recordedFailure(SpawnStep.workingDirectory.number(), code: codeAccessDenied))
 	expectFailureWord("posix absent", failure: directoryFailure(posix, refusal: Refusal.noEntry), wanted: missingDirectoryWordPosix())
 	expectFailureWord("posix file", failure: directoryFailure(posix, refusal: Refusal.notDirectory), wanted: recordedFailure(SpawnStep.workingDirectory.number(), code: codePathNotFound))
-	if directoryFailure(windows, refusal: Refusal.noEntry).runWord() != caseWord(ast.errorSpawnFailed) then panic("a run in a missing directory on Windows is not a failed spawn")
 end 'a working directory that is no directory fails a start in the step of the program on a Windows machine and in the step of the directory on POSIX'
 
 // expectFileRefused fails unless a start in a directory that is a file of a system's image is the failure with the word.
@@ -1141,70 +1140,6 @@ end 'a tree is the same under the same seed, and the processes of it draw from s
 function programDirectory(system ast.TargetSystem) returns String
 	return "C:\\maxon" if system == ast.TargetSystem.windows else "/maxon"
 end 'programDirectory'
-
-// runs is a call of rt.os.run of the machine's program with no argument, under ms milliseconds (0 for none), which writes the code
-// it answers and the error word, and where stores says the run ends, the output and the error it stored.
-function runsProgram(mutates net Net, system ast.TargetSystem, ms ir.Word, stores bool)
-	let executable = net.b.text(programOf(system))
-	let arguments = net.b.newArray()
-	let deadline = net.b.konst(ms)
-	let output = net.b.slot(ir.IrKind.kindManaged)
-	let errors = net.b.slot(ir.IrKind.kindManaged)
-	let outputAddress = net.b.addr(output)
-	let errorsAddress = net.b.addr(errors)
-	var args = ir.regs2(executable, b: arguments)
-	args.push(deadline)
-	args.push(outputAddress)
-	args.push(errorsAddress)
-	let code = net.entry(ir.Rt.rtOsRun, args: args, kind: ir.IrKind.kindScalar)
-	net.b.writeAnswer(code)
-	net.reportError()
-	if stores 'stored'
-		let produced = net.b.load(output)
-		net.b.writeTo(ir.standardOutputStream as ir.Word, text: produced)
-		net.b.write("|")
-		let failures = net.b.load(errors)
-		net.b.writeTo(ir.standardOutputStream as ir.Word, text: failures)
-		net.b.write("| ")
-	end 'stored'
-	net.b.drop(arguments)
-	if stores then net.b.dropSlot(output)
-	if stores then net.b.dropSlot(errors)
-end 'runsProgram'
-
-// runningProgram is a tree whose root runs the program by rt.os.run (runsProgram), its child begun.
-function runningProgram(ms ir.Word, stores bool) returns Tree
-	var tree = Tree.begin(ir.irProject())
-	runsProgram(tree.parts.net, system: targetOf(tree.project).system, ms: ms, stores: stores)
-	tree.child()
-	return tree
-end 'runningProgram'
-
-test 'rt.os.run runs the machine s program to its end and answers its code and what it wrote'
-	var tree = runningProgram(0, stores: true)
-	tree.says("out")
-	tree.complains("err")
-	tree.ends("run", code: 5, stdout: "5 0 out|err| ")
-end 'rt.os.run runs the machine s program to its end and answers its code and what it wrote'
-
-test 'rt.os.run cuts a child at its deadline and fails with the timeout case'
-	var tree = runningProgram(10, stores: false)
-	tree.says("x")
-	tree.sleeps(100)
-	tree.says("y")
-	let out = tree.outcome(0, stdin: "")
-	expectEnded("run cut", out: out)
-	if not out.stdout.contains("0 ") or out.stdout.contains("x") or out.stdout.contains("y") then panic("run cut: stdout {out.stdout}")
-end 'rt.os.run cuts a child at its deadline and fails with the timeout case'
-
-test 'rt.os.run fails with the I/O case where a cancel of its coroutine ends its wait'
-	var p = ir.irProject()
-	let system = targetOf(p).system
-	var net = Net.over(Fn.new(p, name: "running", convs: ir.convs0()))
-	runsProgram(net, system: system, ms: 0, stores: false)
-	let out = cancelledAt1Ms(p, collecting: net.b.idle())
-	expectBegins("run cancelled", out: out, text: "0 {ast.errorSubprocessIoFailed + 1} ")
-end 'rt.os.run fails with the I/O case where a cancel of its coroutine ends its wait'
 
 test 'a child with a dump grace that is cut ends the run, naming the collect'
 	var tree = Tree.begin(ir.irProject())

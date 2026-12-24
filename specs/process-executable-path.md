@@ -209,7 +209,7 @@ end 'whereabouts'
 function shell(script String, first String, second String)
 	let arguments = ["-c", script.clone(), "sh", first.clone(), second.clone()]
 	let result = try MxSubprocess.run(Executable.name("/bin/sh"), arguments: arguments, deadline: childRunDeadlineMs) otherwise panic("the shell did not run")
-	if result.exitCode() != 0 then panic("{script}: {result.stderr}")
+	if not result.succeeded() then panic("{script}: {result.stderr}")
 end 'shell'
 
 function copied(root FilePath, change String, name String) returns FilePath
@@ -236,7 +236,7 @@ function scenario(root FilePath, change String, name String)
 		return
 	end 'failed'
 	print(result.stdout)
-	if result.exitCode() != 0 then print("{change}: exit {result.exitCode()}\n")
+	if not result.succeeded() then print("{change}: exit {result.status.exitCode().unwrap()}\n")
 end 'scenario'
 
 function main() returns ExitCode

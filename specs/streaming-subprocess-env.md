@@ -55,9 +55,9 @@ function main() returns ExitCode
 		line(text) gives text.clone()
 		ended gives "ended"
 	end 'read'
-	let code = try child.wait() otherwise return 6
+	let status = try child.wait() otherwise return 6
 	child.release()
-	print("line={echoed} childCode={code}\n")
+	print("line={echoed} childCode={status.exitCode().unwrap()}\n")
 	return try echoed.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```

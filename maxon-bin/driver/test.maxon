@@ -1894,10 +1894,10 @@ let programReportSubject = "program"
 let scheduleSeeds = 20 as Count
 
 // interpretedExitCode is the exit code of a run under the interpreter as the process it models would have, a signal that ended
-// it the code that target.exitCodeOf gives a child that one ended.
+// it the code that target.shellExitCodeOf gives a child that one ended.
 function interpretedExitCode(out interp.Outcome) returns ExitCode
 	return match out.signalled 'signalled'
-		some(signal) gives target.signalExitCode(signal)
+		some(signal) gives target.shellExitCodeOfSignal(signal)
 		none gives interp.exitStatus(out.exitCode)
 	end 'signalled'
 end 'interpretedExitCode'
@@ -1995,7 +1995,7 @@ let sanitizerReportStart = "sanitizer: "
 // which a program may exit with by itself, and its line starts with sanitizerReportStart after whatever the program wrote to
 // its standard error before it.
 function sanitizerReportOf(out ProgramOutput) returns Option with String
-	if target.exitCodeOf(out.status) != backend.sanitizerExitCode then return Option.none
+	if target.shellExitCodeOf(out.status) != backend.sanitizerExitCode then return Option.none
 	let lines = out.stderr.split(newlineText)
 	for line in lines 'lines'
 		if line.startsWith(sanitizerReportStart) then return Option.some(line.clone())
@@ -2075,7 +2075,7 @@ function sanitizedOutput(out ProgramOutput, hold SanitizedHold) returns TestResu
 	end 'reported'
 	// A sanitized build reports every leak before the end check could exit with the leak's code, so a run that ends with that
 	// code and no report is a program that returned it.
-	if hold.leaks and target.exitCodeOf(out.status) != backend.leakExitCode then return TestResult.failedIn(FailedRun.sanitized, detail: "the plain build ends with the leak exit, and the build with {commandline.sanitizeFlag} reports no leak and ends with exit {target.exitCodeOf(out.status)}")
+	if hold.leaks and target.shellExitCodeOf(out.status) != backend.leakExitCode then return TestResult.failedIn(FailedRun.sanitized, detail: "the plain build ends with the leak exit, and the build with {commandline.sanitizeFlag} reports no leak and ends with exit {target.shellExitCodeOf(out.status)}")
 	return freeLogResult(out, hold: hold)
 end 'sanitizedOutput'
 
@@ -2147,7 +2147,7 @@ end 'checkNativeOutput'
 
 // checkNativeExit is whether a program exited with the code the test expects.
 function checkNativeExit(out ProgramOutput, expect Expectation) returns TestResult
-	let code = target.exitCodeOf(out.status)
+	let code = target.shellExitCodeOf(out.status)
 	if code != expect.exit 'exit'
 		return TestResult.failed("exit {target.exitCodeText(code as Count)}, expected {target.exitCodeText(expect.exit as Count)}{streamsNote(out.stdout, stderr: out.stderr)}")
 	end 'exit'

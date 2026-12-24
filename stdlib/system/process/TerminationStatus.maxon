@@ -1,0 +1,43 @@
+/// A process's exit code as the host gives it: on Windows the whole `DWORD`, where an abnormal end is an NTSTATUS such as
+/// `0xC0000005`, and on Linux and macOS 0 to 255.
+public typealias ExitInt = int(0 to u32.max)
+
+/// How a process ended: with an exit code, or by a signal. A Windows process always `exited`: one that ended abnormally with its
+/// NTSTATUS for its code, one that `Signal.kill` ended with 1.
+/// @category System
+public union TerminationStatus
+	exited(code ExitInt)
+	signalled(signal SignalNumber)
+
+	/// Whether the process exited with 0.
+	public function isSuccess() returns bool
+		return match self 'status'
+			exited(code) gives code == 0
+			signalled gives false
+		end 'status'
+	end 'isSuccess'
+
+	/// The code the process exited with, `none` for one that a signal ended.
+	public function exitCode() returns core.Option with ExitInt
+		return match self 'status'
+			exited(code) gives core.Option.some(code)
+			signalled gives core.Option.none
+		end 'status'
+	end 'exitCode'
+
+	/// The end in words: `exited with 3`, or `ended by signal 9 (SIGKILL)`, with the signal's name where the host has one for its
+	/// number.
+	public function description() returns String
+		return match self 'status'
+			exited(code) gives "exited with {code}"
+			signalled(signal) gives signalledText(signal)
+		end 'status'
+	end 'description'
+end 'TerminationStatus'
+
+function signalledText(signal SignalNumber) returns String
+	return match hostSignalName(signal) 'named'
+		some(name) gives "ended by signal {signal} ({name})"
+		none gives "ended by signal {signal}"
+	end 'named'
+end 'signalledText'

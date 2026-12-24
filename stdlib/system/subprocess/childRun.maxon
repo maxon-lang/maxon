@@ -14,7 +14,7 @@ public union WaitRefusal
 end 'WaitRefusal'
 
 public union ChildEnd
-	exited(code ExitInt)
+	ended(status process.TerminationStatus)
 	reapedElsewhere
 	deadline(tree process.TreeEnd)
 	waitFailed(refusal WaitRefusal)
@@ -47,7 +47,7 @@ function deadlineReached(child StreamingSubprocess) returns ChildEnd
 		unconfirmed gives false
 	end 'tree'
 	return match exit 'exit'
-		exited(code) gives ChildEnd.exited(code) if treeEnded else ChildEnd.deadline(tree)
+		ended(status) gives ChildEnd.ended(status.clone()) if treeEnded else ChildEnd.deadline(tree)
 		running or
 		reapedElsewhere gives ChildEnd.deadline(tree)
 	end 'exit'
@@ -69,7 +69,7 @@ function exitAwaited(child StreamingSubprocess, remainingMs clock.DurationMs) re
 		return endAfterFailedWait(e, child: child)
 	end 'notExited'
 	match waited 'waited'
-		exited(code) then return ChildEnd.exited(code)
+		ended(status) then return ChildEnd.ended(status.clone())
 		cancelled then throw MxSubprocessError.ioFailed(runCancelledReason)
 	end 'waited'
 end 'exitAwaited'
@@ -93,11 +93,11 @@ function endAfterFailedWait(failure MxSubprocessError, child StreamingSubprocess
 end 'endAfterFailedWait'
 
 // A wait that failed ends the tree before the drain, which ends the run's streams; every other ending has its streams ended
-// already, at their pipes' end (exited) or by the deadline's end of the run.
+// already, at their pipes' end (ended) or by the deadline's end of the run.
 function concludeChild(consumes pump ChildPump, mutates child StreamingSubprocess, mutates into Sink, ending ChildEnd) uses Sink where Sink implements ChildLineSink
 	match ending 'ending'
 		waitFailed then _ = child.endTree()
-		exited or
+		ended or
 		reapedElsewhere or
 		deadline then break
 	end 'ending'
@@ -168,7 +168,7 @@ end 'fedOutcomeOf'
 
 function heldOutcomeOf(consumes report ChildRunReport, consumes held core.Option with HeldStreams) returns FedChildOutcome
 	let exited = match report.ending 'ending'
-		exited gives true
+		ended gives true
 		reapedElsewhere or
 		deadline or
 		waitFailed gives false

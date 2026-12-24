@@ -364,22 +364,16 @@ type RelayChild
 		end 'found'
 		return true
 	end 'takeSwallowed'
-
-	// endedFromOutside is the child's status where its end (ending) found that it exited and something else ended it
-	// (target.endedBy).
-	function endedFromOutside(mutates self, ending toolchild.ChildEnd) returns Option with TerminationStatus
-		match ending 'ending'
-			exited then break
-			lost or
-			notEnded then return Option.none
-		end 'ending'
-		let status = target.waitedStatus(self.tool.process)
-		return match target.endedBy(status) 'whose'
-			outside gives Option.some(status)
-			program gives Option.none
-		end 'whose'
-	end 'endedFromOutside'
 end 'RelayChild'
+
+// endedFromOutside is a child's status where its end (ending) found that it ended and something else ended it.
+function endedFromOutside(ending toolchild.ChildEnd) returns Option with TerminationStatus
+	return match ending 'ending'
+		ended(status) gives Option.some(status.clone()) if target.endedBy(status) == target.EndedBy.outside else Option.none
+		lost or
+		notEnded gives Option.none
+	end 'ending'
+end 'endedFromOutside'
 
 type Relay
 	let input as jsonrpc.ClientInput.handle
@@ -900,7 +894,7 @@ type Relay
 	end 'retire'
 
 	// endChild ends the child of generation by the order (toolchild.ToolChild.end), saying so where it could not be ended, and is its
-	// status where something else ended it (RelayChild.endedFromOutside). The relay ends one child at a time: a retired one as its
+	// status where something else ended it (endedFromOutside). The relay ends one child at a time: a retired one as its
 	// successor attaches, and the current one at its own end.
 	function endChild(mutates self, generation Generation) returns Option with TerminationStatus
 		var ending = Option.none as Option with toolchild.ChildEnd
@@ -908,7 +902,7 @@ type Relay
 		for mutates child in self.children 'eachChild'
 			if child.generation == generation 'found'
 				let given = child.tool.end()
-				outside = child.endedFromOutside(given)
+				outside = endedFromOutside(given)
 				ending = Option.some(given)
 				break 'eachChild'
 			end 'found'
@@ -923,7 +917,7 @@ type Relay
 	function reportUnended(ending toolchild.ChildEnd)
 		match ending 'ending'
 			notEnded(reason) then self.report("the compiler at {self.slot.path} could not be ended: {reason}")
-			exited or
+			ended or
 			lost then return
 		end 'ending'
 	end 'reportUnended'
@@ -1045,7 +1039,7 @@ type Relay
 	function startEndedFromOutside(mutates self, status TerminationStatus)
 		self.restartDue = true
 		let started = self.attached.clone()
-		if self.startRefused(started, servedLong: self.servedPastThePause()) then self.report("the compiler at {self.slot.path} was ended from outside ({target.outsideWords(status)}); it is started again.")
+		if self.startRefused(started, servedLong: self.servedPastThePause()) then self.report("the compiler at {self.slot.path} was ended from outside ({target.endWords(status)}); it is started again.")
 	end 'startEndedFromOutside'
 
 	function closeOutput(mutates self, generation Generation)

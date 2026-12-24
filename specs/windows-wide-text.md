@@ -81,7 +81,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -145,7 +145,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -196,7 +196,7 @@ function main() returns ExitCode
 	argv.push("'日本'")
 	let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) otherwise return 2
 	printLines(result.stdout)
-	return result.exitCode() as ExitCode
+	return try result.status.exitCode().unwrap() as ExitCode otherwise panic("an exit past an exit code")
 end 'main'
 ```
 ```stdout
@@ -235,7 +235,7 @@ function main() returns ExitCode
 	config.environment = Environment.inheritUpdating(["MAXON_WIDE_TEXT": "日本"])
 	let result = try config.run() otherwise return 2
 	printLines(result.stdout)
-	return result.exitCode() as ExitCode
+	return try result.status.exitCode().unwrap() as ExitCode otherwise panic("an exit past an exit code")
 end 'main'
 ```
 ```stdout
@@ -270,7 +270,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -328,7 +328,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -405,7 +405,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -488,7 +488,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -560,7 +560,7 @@ function powershell(script String, workingDirectory FilePath) returns String
 	if let result = try config.run() 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -623,7 +623,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -688,7 +688,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -748,7 +748,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -811,7 +811,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -909,7 +909,7 @@ function outcomeOf(config Configuration) returns String
 	if let result = try config.run() 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -983,7 +983,7 @@ function outcomeOf(config Configuration) returns String
 	if let result = try config.run() 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -1049,7 +1049,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"

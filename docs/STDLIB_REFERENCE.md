@@ -117,7 +117,7 @@ alias reaches a `FullRangeFloat` or `JsonFloat` parameter through `as`; a float 
 | `HttpByteCap` | `int(0 to 1099511627776)` | HttpServer |
 | `Pid` | `int(1 to 2147483647)` — a process id | Subprocess |
 | `ByteLimit` | `int(0 to u64.max)` | Subprocess |
-| `ExitInt` | `int(0 to u32.max)` | Subprocess |
+| `ExitInt` | `int(0 to u32.max)` | TerminationStatus |
 | `WaitDeadlineMs` | `int(1 to u64.max)` — the milliseconds a `WaitDeadline.within` allows, and the finite deadline of every run that collects a child's output | Subprocess |
 | `OsErrorCode` | `int(0 to u32.max)` — the Windows error code a `SubprocessError` case carries: `GetLastError` on Windows; on Linux and macOS the errno mapped onto its Windows equivalent, 31 when it has none | Subprocess |
 | `EnvSourceValue` | `int(0 to 1)` | Subprocess |
@@ -3145,7 +3145,7 @@ opened it, since a `try` that leaves the scope while the handle is live is itsel
 | `identity()` | `ProcessIdentity` | — | The process's id and the start that the open kept, never read again, so it names this process whatever has become of its id. Its text is what a program prints for another to open the process by. |
 | `details()` | `ProcessDetails` | `ProcessError` | A fresh read each call, never refreshed afterwards: `startTime`, `cpu`, `resident`, `peakResident`, `virtualSize`, `peakCommit`, `owner` (`uid(id)` on Linux and macOS, `sid(text)` on Windows) and `path`, each a `Reading`. |
 | `hasEnded()` | `bool` | `ProcessError` | True once the process has ended, whether or not its parent has waited for it, and for an id that another process has taken since the open. Once ended, the process has let go of every handle, file descriptor and lock it held and of its working directory, but those another process shares; its executable file may still be held (on Windows by its image section, or by an antivirus scan). On Linux a process that a tracer holds (a debuggee) has ended once every thread of it is a zombie, before the tracer has collected them. |
-| `waitExit(deadline)` | `ProcessWait` | `ProcessError` | Parks the calling green thread until the process has ended (`ended(code)`) or the deadline has passed (`stillRunning`). The deadline is a `WaitDeadline` (`none` or `within(ms)`) and ends nothing. |
+| `waitExit(deadline)` | `ProcessWait` | `ProcessError` | Parks the calling green thread until the process has ended (`ended(status)`) or the deadline has passed (`stillRunning`). The deadline is a `WaitDeadline` (`none` or `within(ms)`) and ends nothing. |
 | `notifyExit(message)` | `ExitWatch` | `ProcessError` | Arms a `services.PostedMessage` that the runtime posts to its service once, when the process has ended (at once where it had). |
 | `kill()` | — | `ProcessError` | `signal(Signal.kill)`: `TerminateProcess` with the exit code 1 on Windows, SIGKILL on Linux and macOS. |
 | `signal(signal)` | — | `ProcessError` | Sends the signal to that process alone, never to another that took its id. A request: the process may handle or ignore it, and `waitExit` confirms an end. |
@@ -3174,7 +3174,7 @@ opens only while another process still holds one, as the ended child and never a
 function waitFor(handle ProcessHandle) returns ExitCode
 	let found = try handle.waitExit(WaitDeadline.within(5000)) otherwise return 2
 	return match found 'found'
-		ended(code) gives 0
+		ended(status) gives 0
 		stillRunning gives 3
 	end 'found'
 end 'waitFor'
@@ -3258,7 +3258,7 @@ microseconds since 1970. Two identities are equal when the id and the start are.
 | `equals(other)` | `bool` | — | Whether the two identities name the same process: the same id and the same start. |
 | `open()` | `ProcessHandle` | `ProcessError` | Opens the process only if the process that has the id now started at this identity's start. `notFound` means that this process has ended (and been reaped; an ended process that is not reaped yet opens, and its handle answers that it has ended). |
 | `hasEnded()` | `bool` | `ProcessError` | Whether the process has ended: true where it opens and its handle says so, and where it no longer opens. |
-| `waitExit(deadline)` | `ProcessWait` | `ProcessError` | Waits as `ProcessHandle.waitExit` does, through a handle it opens and closes; `ended` with an `unsupported` code where the process no longer opens. |
+| `waitExit(deadline)` | `ProcessWait` | `ProcessError` | Waits as `ProcessHandle.waitExit` does, through a handle it opens and closes; `ended` with an `unsupported` status where the process no longer opens. |
 
 ```maxon
 // A child prints the identity of a process it holds; its parent asks about that process without holding it.
@@ -3313,16 +3313,13 @@ end 'ProcessOwner'
 
 ```maxon
 union ProcessWait
-	ended(code Reading with ProcessExitCode)
+	ended(status Reading with TerminationStatus)
 	stillRunning
 end 'ProcessWait'
 ```
 
-`ended` carries the exit code where the host gives one; `stillRunning` is a deadline that passed first.
-
-| Type | Definition |
-|------|------------|
-| `ProcessExitCode` | `int(0 to u32.max)` — a Windows process's whole `DWORD`; an abnormal end is an NTSTATUS such as `0xC0000005` |
+`ended` carries how the process ended ([TerminationStatus](#terminationstatus)) where the host gives it; `stillRunning` is a
+deadline that passed first.
 
 ### TreeEnd
 
@@ -3376,9 +3373,9 @@ end 'Signal'
 
 ### Differences between hosts
 
-- **Exit code.** `waitExit` gives the process's exit code as a `Reading with ProcessExitCode` on Windows only, for any process. On Linux and macOS
-  it is `unsupported` for every process, a child of this program included: a child's status belongs to the wait that reaps it, and a spawned
-  child's code is its `StreamingSubprocess.waitExit`'s.
+- **How it ended.** `waitExit` gives how the process ended, as a `Reading with TerminationStatus`, on Windows only, for any process. On Linux and macOS
+  it is `unsupported` for every process, a child of this program included: a child's status belongs to the wait that reaps it, and how a spawned
+  child ended is what its `StreamingSubprocess.waitExit` gives.
 - **`killTree`.** On Linux and macOS, success means that every process FOUND was ended, not that no descendant remains. On Linux the
   tree is the root and what descends from it by parent. A process whose parent has exited descends from it no longer: where the
   root is the child of a run of a Maxon program, the run's reaper keeps such a process, which is of the tree if it is of the
@@ -3580,10 +3577,9 @@ a debugger) is no collecting run: `StreamingSubprocess` holds it as a process ha
 unless `wait` is given one, and `runDetached` starts it outside the program's tree. `maxon run` and `maxon monitor` run the
 program they are given as such a handle, with no deadline.
 
-The library's three types of this page that the compiler also builds in carry the prefix `Mx` (`MxSubprocess`,
-`MxCollectedOutput` and `MxSubprocessError`), because the compiler builds in types of its own named `Subprocess`,
-`CollectedOutput` and `SubprocessError`, which take no `Configuration` or `workingDirectory:`. A program that runs a child names
-the `Mx` types, except where a call takes a built-in. `WaitDeadline` is the built-in's alone (`none` or `within(timeoutMs)`),
+`MxSubprocess`, `MxCollectedOutput` and `MxSubprocessError` carry the prefix `Mx` because the compiler builds in types of its
+own named `Subprocess` and `SubprocessError`, which take no `Configuration` or `workingDirectory:`. A program that runs a child
+names the `Mx` types, except where a call takes a built-in. `WaitDeadline` is the built-in's alone (`none` or `within(timeoutMs)`),
 which `StreamingSubprocess.wait`, `ProcessHandle.waitExit`, `Directory.removeTree` and `Directory.removeContents` take.
 [Executable](#executable) is the library's alone, and the built-in `Subprocess.run` and `runInDirectory` take it too.
 
@@ -3595,15 +3591,15 @@ function main() returns ExitCode
 		print("could not run git: {e.displayReason()}\n")
 		return 1
 	end 'failed'
-	print("{result.succeeded()} {result.exitCode()} {result.stdout.startsWith("git version")}\n")
+	print("{result.succeeded()} {result.status.description()} {result.stdout.startsWith("git version")}\n")
 	return 0
 end 'main'
 ```
 
-With `git` on `PATH`, it prints `true 0 true`.
+With `git` on `PATH`, it prints `true exited with 0 true`.
 
-The built-in `Subprocess` runs a child with no `Configuration`, collects what it writes to standard output and error into the
-built-in `CollectedOutput`, and throws the built-in `SubprocessError`. Its case `outputHeld` (which carries nothing, as `timeout`
+The built-in `Subprocess` runs a child with no `Configuration`, collects what it writes to standard output and error into an
+[`MxCollectedOutput`](#mxcollectedoutput), and throws the built-in `SubprocessError`. Its case `outputHeld` (which carries nothing, as `timeout`
 carries nothing there) is a run whose deadline came after its child had exited, while a process other than it still held its standard
 output or error: after the exit the run waits for its output's end until its deadline, as Go's `exec.Cmd.Wait` does; the fix is
 to wait for that process before the child exits, or to redirect the output of a process that is meant to outlive it
@@ -3611,8 +3607,8 @@ to wait for that process before the child exits, or to redirect the output of a 
 
 | Method | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `Subprocess.run(executable Executable, arguments StringArray, deadline WaitDeadlineMs)` | `CollectedOutput` | `SubprocessError` | Run `executable arguments...` in this process's working directory, and wait for it, terminating a child still running when `deadline` passes and then throwing `timeout`, at once where the child's status cannot be had, the child then left to its reaper ([`wait`](#streamingsubprocess)). A cancel of the coroutine that runs it ends the wait with `ioFailed` and leaves the child running. |
-| `Subprocess.runInDirectory(executable Executable, arguments StringArray, directory FilePath, deadline WaitDeadlineMs)` | `CollectedOutput` | `SubprocessError` | `run`, with the child started in `directory`, relative to this process's working directory. |
+| `Subprocess.run(executable Executable, arguments StringArray, deadline WaitDeadlineMs)` | `MxCollectedOutput` | `SubprocessError` | Run `executable arguments...` in this process's working directory, and wait for it, terminating a child still running when `deadline` passes and then throwing `timeout`, at once where the child's status cannot be had, the child then left to its reaper ([`wait`](#streamingsubprocess)). A cancel of the coroutine that runs it ends the wait with `ioFailed` and leaves the child running. |
+| `Subprocess.runInDirectory(executable Executable, arguments StringArray, directory FilePath, deadline WaitDeadlineMs)` | `MxCollectedOutput` | `SubprocessError` | `run`, with the child started in `directory`, relative to this process's working directory. |
 
 ### The terminal
 
@@ -3756,8 +3752,8 @@ names, and starts in the Windows working directory as WSL translates it.
 | `Wsl.serveLaunch()` | — | Makes this program one that `maxonRun` can be given as its launcher. A process that `maxonRun`'s line or route started as a launcher serves there before `main` runs and ends there; in every process that reaches this call it returns at once. Only a program whose code reaches a call of it holds the launcher's code: any other, started as a launcher, exits 127 with a message that names the reserved argument. Only Linux has a launcher. |
 | `Wsl.leftRunning(stderr, token:)` | `WslLeftRunning` | Extracts the launcher's reports from standard error. The [result](#wslleftrunning) holds the program's output, the processes left running and any signal, timeout or start failure. A frame runs from the last `@@maxon-spec@@!` on a line to a tab and the token at the end of that line. It may follow output on the same line. A frame with another token or no token stays in `stderr`. |
 | `Wsl.distributionProgram(program, arguments:)` | `StringArray` | The arguments that run one of the distribution's own programs (`/bin/sh`, `cat`), found as its shell finds it, with `arguments`. Such a program runs under no launcher, so it is `Relay`'s child, and its last output can be lost when an orphan of its tree ends at the same time. |
-| `Wsl.readiness()` | `WslReadiness` | Whether this host runs Linux programs through WSL: it starts `/bin/true` in the default distribution, waits up to 60 s for it to exit, ends the probe's process tree (`wsl.exe` leaves `wslhost.exe` running in it) and judges the exit code with `readinessOf`. `unstarted(error)` when `wsl.exe` does not start or does not exit within the wait. |
-| `Wsl.readinessOf(exitCode)` | `WslReadiness` | What a probe's exit code says: `ready` for 0, and `noDistribution(exitCode)` for any other, as `wsl.exe` exits on a host with no distribution installed. |
+| `Wsl.readiness()` | `WslReadiness` | Whether this host runs Linux programs through WSL: it starts `/bin/true` in the default distribution, waits up to 60 s for it to exit, ends the probe's process tree (`wsl.exe` leaves `wslhost.exe` running in it) and judges how it ended with `readinessOf`. `unstarted(error)` when `wsl.exe` does not start or does not exit within the wait. |
+| `Wsl.readinessOf(status)` | `WslReadiness` | What a probe's end says: `ready` for an exit with 0, and `noDistribution(status)` for any other end, as `wsl.exe` exits on a host with no distribution installed. |
 | `WslReadiness.problem()` | `Option with String` | Why WSL runs no program, with the fix (`wsl --install`, or `wsl --install -d Ubuntu` and starting it once), or none for `ready`. |
 | `Wsl.path(windowsPath)` | `String` | The path in WSL of a Windows path with a drive: `C:\dir\file` becomes `/mnt/c/dir/file`, with the drive letter in lower case and each `\` a `/`. Throws `WslError.noDrive` when the path does not start with a drive letter and a colon. |
 
@@ -3866,13 +3862,13 @@ exits 126 or 127 itself is a program that ran.
 union WslReadiness
 	ready
 	unstarted(error MxSubprocessError)
-	noDistribution(exitCode ExitInt)
+	noDistribution(status TerminationStatus)
 end 'WslReadiness'
 ```
 
 What `Wsl.readiness` found: whether WSL's default distribution runs a Linux program. `ready` is a probe that exited 0;
 `unstarted(error)` is a probe that did not run to its end, because `wsl.exe` did not start (WSL is not installed) or ran past the
-probe's deadline; `noDistribution(exitCode)` is a probe `wsl.exe` ran and that exited with another code, as on a host with no
+probe's deadline; `noDistribution(status)` is a probe `wsl.exe` ran and that did not exit with 0, as on a host with no
 distribution installed. `WslReadiness.problem()` ([Wsl](#wsl)) gives the fix.
 
 ### WorkingDirectory
@@ -4078,24 +4074,28 @@ What a run that collected its output gives. It has public fields and a factory.
 | `usage` | `ProcessUse` | What the child used, as the reap that took it measured it: its processor time and its peak resident memory, each `unsupported` where the system gave none |
 | `exitTreeEnd` | `ExitTreeEnd` | What the end of the tree at the child's exit did (`Configuration.endsTreeAtExit`, or the wait for the tree of a run with a `launcherRoute`: [LauncherRoute](#launcherroute)) |
 | `succeeded()` | `bool` | Exited with code 0 |
-| `exitCode()` | `ExitInt` | The raw code |
 
 ### TerminationStatus
 
 ```maxon
 union TerminationStatus
 	exited(code ExitInt)
-	signalled(code ExitInt)
+	signalled(signal SignalNumber)
 end 'TerminationStatus'
 ```
 
-How the child ended. On Linux and macOS a child that a signal killed is `signalled(signal)`, carrying the signal number; every
-other end is `exited(code)`. A Windows child that ended abnormally is `exited` with its NTSTATUS code.
+How a process ended, at every member that reports an end. On Linux and macOS a process that a signal ended is `signalled` with the
+signal's number, which [`Signal.fromNumber`](#signal) names where it is one of the cases of `Signal`; every other end is `exited`
+with the code. A Windows process is always `exited`: one that ended abnormally with its NTSTATUS for its code, and one that
+`Signal.kill` ended with 1.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `isSuccess()` | `bool` | True for `exited(0)`. |
-| `code()` | `ExitInt` | The number either way. |
+| `exitCode()` | `Option with ExitInt` | The code the process exited with, `none` for one that a signal ended. |
+| `description()` | `String` | `exited with 3`, or `ended by signal 9 (SIGKILL)`, with the signal's name where the host has one for its number. |
+
+An interpolation of a status writes the name of its case alone, since it writes a union itself.
 
 ### ExitTreeEnd
 
@@ -4364,25 +4364,24 @@ cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 | `writeStdin(text String)` | — | `MxSubprocessError` | Write `text` exactly as given, NUL bytes included, for a framed protocol. Throws as `writeStdinLine`. |
 | `takeStdout()` | `ChildOutputReader` | `MxSubprocessError` | Take the child's stdout out as a [`StreamReader`](#stream), once: a second take throws `ioFailed`, and so does a take once the handle is released and a take of a stdout that is not a pipe (`the child's stdout is inherited`). The reader shares no data with the child, so a coroutine or a service can read it beside the child's owner. |
 | `takeStderr()` | `ChildOutputReader` | `MxSubprocessError` | As `takeStdout()`, for the child's stderr, which throws `ioFailed` as well when it is not a pipe (`the child's stderr goes onto its stdout`, or `the child's stderr is inherited`). Reading stderr beside stdout keeps a child that writes a lot of it from blocking on a full pipe. |
-| `pollExit()` | `ExitPoll` | — | Whether the child has exited, without blocking or killing it: `running`, `exited(code)`, or `reapedElsewhere` when another process has taken its exit status, so this process cannot tell whether it still runs. A poll that sees the exit takes the status and reaps the child, as `wait` does. Whether a status is available depends on whether the child finished dying before the process holding it, such as a debugger's stub, let it go. A released handle answers `running`. On Linux and macOS a child a signal killed reports `exited(128 + signal)`. |
-| `pollTermination()` | `TerminationPoll` | — | As `pollExit()`, answering how the child ended: `signalled(signal)` for a child a signal killed on Linux and macOS, `exited(code)` otherwise. |
+| `pollExit()` | `ExitPoll` | — | Whether the child has ended, without blocking or killing it: `running`, `ended(status)`, or `reapedElsewhere` when another process has taken its exit status, so this process cannot tell whether it still runs. A poll that sees the end takes the status and reaps the child, as `wait` does. Whether a status is available depends on whether the child finished dying before the process holding it, such as a debugger's stub, let it go. A released handle answers `running`. |
 | `streamHasEnded(stream StdioStream)` | `bool` | — | Whether a read of the child's `stdout` or `stderr` has found the end of that stream, answering at once. A read latches the end, so reading the stream through its reader moves this to `true`; a stream nothing reads stays `false`. A read that failed, a stream held at the run's deadline and a released handle answer `true`. |
 | `outputHasEnded()` | `bool` | — | Whether reads have found the end of both `stdout` and `stderr`: `streamHasEnded` for each. |
 | `closeStdin()` | — | — | Close the child's stdin so it sees end of input. Idempotent. |
-| `wait(deadline WaitDeadline = WaitDeadline.none)` | exit code | `MxSubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([WaitDeadline](#waitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended. A deadline is held even where the child's status cannot be had: once the deadline has ended the tree, the wait takes the status if it is there and otherwise throws `timeout` (or `treeNotEnded`) at once. On Linux this is the case of a child whose tracer, such as a debugger standing at a stop, has not collected its end, for which `hasEnded()` is true; on macOS of one whose exit has begun and does not finish, such as one whose terminal holds output that nobody reads, for which `hasEnded()` is false. Such a wait takes no status and does not let go of the child: `waitExit` answers `stillRunning` at its deadline, `details()` and `openProcess()` still answer, and a later `wait` gives the child's exit code once it can be had, then lets go of the child. `release()` lets go of it at any time, and the child's reaper reaps it when its status comes. A run with a deadline (`Subprocess.run`, `MxSubprocess.run`) throws `timeout` the same way and leaves the child to its reaper. A `RunEnd` that could not end the whole tree ends a wait beside it with `treeNotEnded`, and a later `wait` throws it too; `pollExit()` gives the exit code once it can be had. `endAtDeadline()` ends a wait beside it as the wait's own deadline would. The wait that takes the child's status lets go of the child, as Go's `Process.Wait` does, on every host: once it returns `details()` and `openProcess()` throw `notFound`, `hasEnded()` is true, `waitExit` and another `wait` give its exit again, and the run holds no handle of the child and has left no status of it untaken. On Linux and macOS the child is reaped, so `Process.open` of its id finds no process. On Windows every handle the run held to it is closed, and the process goes when the last handle any process holds to it closes, so `Process.open` of its id may still open the ended child for a while, and never another process: an id is not reused while a handle to it is open, and an `openProcess()` taken before the wait keeps the id the child's. The end of its tree after the wait still reaches every process the tree holds. A child whose exit status went to another process throws `statusLost`, and a failed wait `ioFailed`, as does one whose coroutine is cancelled while it waits: the child runs on, and may be waited for again. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
+| `wait(deadline WaitDeadline = WaitDeadline.none)` | `TerminationStatus` | `MxSubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([WaitDeadline](#waitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended. A deadline is held even where the child's status cannot be had: once the deadline has ended the tree, the wait takes the status if it is there and otherwise throws `timeout` (or `treeNotEnded`) at once. On Linux this is the case of a child whose tracer, such as a debugger standing at a stop, has not collected its end, for which `hasEnded()` is true; on macOS of one whose exit has begun and does not finish, such as one whose terminal holds output that nobody reads, for which `hasEnded()` is false. Such a wait takes no status and does not let go of the child: `waitExit` answers `stillRunning` at its deadline, `details()` and `openProcess()` still answer, and a later `wait` gives how the child ended once it can be had, then lets go of the child. `release()` lets go of it at any time, and the child's reaper reaps it when its status comes. A run with a deadline (`Subprocess.run`, `MxSubprocess.run`) throws `timeout` the same way and leaves the child to its reaper. A `RunEnd` that could not end the whole tree ends a wait beside it with `treeNotEnded`, and a later `wait` throws it too; `pollExit()` gives the status once it can be had. `endAtDeadline()` ends a wait beside it as the wait's own deadline would. The wait that takes the child's status lets go of the child, as Go's `Process.Wait` does, on every host: once it returns `details()` and `openProcess()` throw `notFound`, `hasEnded()` is true, `waitExit` and another `wait` give its end again, and the run holds no handle of the child and has left no status of it untaken. On Linux and macOS the child is reaped, so `Process.open` of its id finds no process. On Windows every handle the run held to it is closed, and the process goes when the last handle any process holds to it closes, so `Process.open` of its id may still open the ended child for a while, and never another process: an id is not reused while a handle to it is open, and an `openProcess()` taken before the wait keeps the id the child's. The end of its tree after the wait still reaches every process the tree holds. A child whose exit status went to another process throws `statusLost`, and a failed wait `ioFailed`, as does one whose coroutine is cancelled while it waits: the child runs on, and may be waited for again. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
 | `exitTreeEnd()` | `ExitTreeEnd` | `MxSubprocessError` | What the end of the child's tree at its exit did (`spawnTraceable`'s `endsTreeAtExit`, or the wait for the tree of a child given a launcher route: [LauncherRoute](#launcherroute); [ExitTreeEnd](#exittreeend)), once a `wait` or a `poll` has seen the exit: `notAsked` before then, for a child that did not ask for it, and where a deadline, `endTree()` or `RunEnd` ended the tree first. |
 | `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree: on Windows and Linux every process the child started and theirs at any depth, whatever became of their parents, and on macOS the process groups the run holds, as [MxSubprocessError](#mxsubprocesserror) states for each host. The answer is `ended` when the tree is gone, `survived(osError)` when the child is gone but part of its tree could not be ended or had not ended within those five seconds (its code as `treeNotEnded`'s, [MxSubprocessError](#mxsubprocesserror)), and `unconfirmed(reason)` when the kill was refused and no wait saw the child end within those five seconds, or the handle is released. |
 | `endAtDeadline()` | `TreeEnd` | — | Ends the child's run as a deadline the caller keeps ends it: the whole tree, as `endTree()` ends it, and each output stream with what its pipe holds, so a read parked on it returns. Where the child had exited by then, a stream whose pipe a process other than the child still held is held: its read gives what the pipe held and then throws `StreamError.outputHeld`; otherwise every stream reads to its end. Answers what `endTree()` answers. A read parks until its pipe ends or its run does, which this, `endTree()`, a `RunEnd`, a `wait` deadline and `release()` make; the child's exit alone ends no read. |
 | `setDumpGrace(grace WaitDeadline)` | — | — | Give the child the dump grace of `Configuration.dumpGrace`: from then on a `wait` deadline and `endTree()` first ask the child for the dump of its runtime's state and wait up to the grace for it to exit, so its dump reaches the standard error the caller reads. `none` asks for no dump. Nothing after `release()`. |
 | `setLauncherRoute(route Option with LauncherRoute)` | — | `MxSubprocessError` | Give the child the launcher route of `Configuration.launcherRoute`: from then on a `wait` deadline and `endTree()` reach the child's program through it, the dump asked within the grace and the tree below the program's launcher ended before the child's own process. Throws what starting the route's command would. Nothing after `release()`. |
 | `setRunEnd(runEnd Option with RunEnd.handle)` | — | `MxSubprocessError` | Make the child's run one that the [`RunEnd`](#runend) of `runEnd`, where there is one, ends: its `end()` ends the child's tree as a `wait` deadline would, whether or not a `wait` is parked, at once where it was asked for already, and a `wait` that gives the child's exit after it throws what that deadline throws. Nothing after `release()`. Throws `ioFailed` where a task's coroutine is cancelled and a `RunEnd` is behind on its messages: the child runs on, and the `RunEnd` of `runEnd` does not end it; the one the child had may hold it still. |
-| `usage()` | `ProcessUse` | — | What the child used, as the reap that took it measured it: its processor time, its peak resident memory and, on Windows, the most memory it had committed. It is known once `wait`, `pollExit` or `pollTermination` has taken the child's status; every figure is `unsupported` before that, after `release()`, where the system gives none, and for a child whose status nothing takes. |
+| `usage()` | `ProcessUse` | — | What the child used, as the reap that took it measured it: its processor time, its peak resident memory and, on Windows, the most memory it had committed. It is known once `wait` or `pollExit` has taken the child's status; every figure is `unsupported` before that, after `release()`, where the system gives none, and for a child whose status nothing takes. |
 | `details()` | `ProcessDetails` | `ProcessError` | What the host says of the child now, as `ProcessHandle.details` does of any process. Throws `notFound` once the child is released, and once a `wait` or a poll has taken its status, which lets go of it (`wait`). |
 | `hasEnded()` | `bool` | `ProcessError` | Whether the child has ended, as `ProcessHandle.hasEnded` answers for any process: true once it has, whether or not it has been waited for. It reaps nothing and kills nothing. Throws `notFound` once the child is released. |
-| `waitExit(deadline WaitDeadline = WaitDeadline.none)` | `ProcessWait` | `ProcessError` | Parks the calling green thread until the child has ended or `deadline` has passed, as `ProcessHandle.waitExit` does of any process, with these differences: the exit code of an ended child is the child's own on every host as `wait` reports it (`unsupported` only where its status went to another process), the child is reaped, and a deadline kills nothing and is at least 1 ms. Throws `notFound` once the child is released. A traced child's status is its tracer's to free: until the tracer has taken the ends of its threads, a wait from a thread that is not the tracer's answers `stillRunning` at its deadline although `hasEnded()` is true, and `pollExit` sees no exit; a `wait` sees no exit until then, and its deadline throws `timeout` (see `wait`). |
+| `waitExit(deadline WaitDeadline = WaitDeadline.none)` | `ProcessWait` | `ProcessError` | Parks the calling green thread until the child has ended or `deadline` has passed, as `ProcessHandle.waitExit` does of any process, with these differences: the status of an ended child is had on every host, the one `wait` gives (`unsupported` only where it went to another process), the child is reaped, and a deadline kills nothing and is at least 1 ms. Throws `notFound` once the child is released. A traced child's status is its tracer's to free: until the tracer has taken the ends of its threads, a wait from a thread that is not the tracer's answers `stillRunning` at its deadline although `hasEnded()` is true, and `pollExit` sees no exit; a `wait` sees no exit until then, and its deadline throws `timeout` (see `wait`). |
 | `notifyExit(message PostedMessage)` | `ExitWatch` | `ProcessError` | Arms `message` to be posted to its service once the child has ended, as `ProcessHandle.notifyExit` does of any process, which it shares the cost and the watch of (one parked green thread of the runtime for each armed watch). The child is left for `wait` or `pollExit` to reap, and a watch armed after either has taken its status is posted at once. `release()` drops a watch that is armed while the child runs, its message never handled. Throws `notFound` once the child is released; the message is dropped then. |
 | `kill()` | — | `ProcessError` | Ends the child alone, as `ProcessHandle.kill` ends any process; `endTree()` ends its whole tree. The child is left for `wait` or `pollExit` to reap. Throws `notFound` once the child is released, and for a child that has ended, waited for or not. |
-| `signal(signal Signal)` | — | `ProcessError` | Sends a signal to the child, as `ProcessHandle.signal` sends one to any process: a signal that ends a POSIX child makes its `wait` give 128 plus the number and `pollTermination` name it (`TerminationStatus.signalled`). Throws `notFound` once the child is released. |
+| `signal(signal Signal)` | — | `ProcessError` | Sends a signal to the child, as `ProcessHandle.signal` sends one to any process: a signal that ends a POSIX child makes its status `signalled` with the signal's number ([TerminationStatus](#terminationstatus)). Throws `notFound` once the child is released. |
 | `release()` | — | — | Free the OS handle. Idempotent. Forgetting it leaks the handle and a process slot. A reader taken from the child throws `StreamError.closed` afterwards. |
 | `released` | field | — | Whether the handle has been released. |
 
@@ -4400,22 +4399,22 @@ function main() returns ExitCode
 		line(text) gives text.clone()
 		ended gives ""
 	end 'read'
-	let code = try child.wait() otherwise (e) 'wait'
+	let status = try child.wait() otherwise (e) 'wait'
 		print("{e.displayReason()}\n")
 		return 1
 	end 'wait'
 	let state = match child.pollExit() 'poll'
 		running gives "running"
 		reapedElsewhere gives "reaped elsewhere"
-		exited(c) gives "exited {c}"
+		ended(again) gives again.description()
 	end 'poll'
 	child.release()
-	print("{line.startsWith("git version")} {code} {state}\n")
+	print("{line.startsWith("git version")} {status.isSuccess()} {state}\n")
 	return 0
 end 'main'
 ```
 
-With `git` on `PATH`, it prints `true 0 exited 0`. `TreeEnd.displayReason()` renders what `endTree()` answers as one line for a
+With `git` on `PATH`, it prints `true true exited with 0`. `TreeEnd.displayReason()` renders what `endTree()` answers as one line for a
 diagnostic ([TreeEnd](#treeend)).
 
 What a streaming child's standard streams are is chosen by the last three parameters of `spawnTraceable`, each defaulting to `pipe`:
@@ -4439,27 +4438,16 @@ ends its streams and the reads parked on them.
 union ExitPoll
 	running
 	reapedElsewhere
-	exited(code ExitInt)
+	ended(status TerminationStatus)
 end 'ExitPoll'
 ```
 
-What `StreamingSubprocess.pollExit()` found. A child a signal killed on Linux or macOS is `exited(128 + signal)`.
+What `StreamingSubprocess.pollExit()` found: the child is still running, its status went to another process, or how it ended
+([TerminationStatus](#terminationstatus)).
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `childIsKnownGone()` | `bool` | True for `exited` alone: a `reapedElsewhere` child may still be running. |
-
-### TerminationPoll
-
-```maxon
-union TerminationPoll
-	running
-	reapedElsewhere
-	ended(status TerminationStatus)
-end 'TerminationPoll'
-```
-
-What `StreamingSubprocess.pollTermination()` found: the child is still running, or how it ended ([TerminationStatus](#terminationstatus)).
+| `childIsKnownGone()` | `bool` | True for `ended` alone: a `reapedElsewhere` child may still be running. |
 
 ### StdioStream
 
@@ -4595,14 +4583,14 @@ Why a wait on the child failed: its process tree could not be fully ended (`os e
 
 ```maxon
 union ChildEnd
-	exited(code ExitInt)
+	ended(status TerminationStatus)
 	reapedElsewhere
 	deadline(tree TreeEnd)
 	waitFailed(refusal WaitRefusal)
 end 'ChildEnd'
 ```
 
-How a fed run's child ended: with its exit code, with its status taken by another process, at the run's deadline (also where a
+How a fed run's child ended: with its [status](#terminationstatus), with its status taken by another process, at the run's deadline (also where a
 `RunEnd` ended the run), with `tree` the answer of the end of the child's tree that ended it, or with a wait that failed.
 
 ### ChildRunReport

@@ -883,7 +883,7 @@ While the program runs:
 - The command then ends as the program did: with its exit code, or, where SIGINT, SIGTERM or SIGHUP ended it, by that
   signal, saying nothing, so a shell script stops where Ctrl-C ended the program and goes on where the program took the
   Ctrl-C and exited. Where another signal ended the program, the command says so on standard error
-  (`... was killed by signal 9 (kill)`) and exits 1.
+  (`... ended by signal 9 (SIGKILL)`) and exits 1.
 
 A signal that comes as the program ends, too late for the program to get it, is as one that comes while no program runs: `run`
 and a build end by it and go no further, while `execute`, which has nothing left to do, ends as its program did. A SIGTERM is
@@ -1370,11 +1370,11 @@ The program runs, and exits, before the build it describes starts. The driver na
 compiler that is about to build, for example which commit its `maxon version` reports.
 
 A target whose program ends without describing a build is refused, with the program's own exit code (1 for an exit of 0) and
-`error: <file> exited <code> and described no build`. A crash is named: `exited -1073741819 (0xc0000005 access violation)` on
-Windows, `was killed by signal 11 (segmentation violation)` elsewhere. A program that something else ended (on Windows an exit of
+`error: <file> exited with <code> and described no build`. A crash is named: `exited with -1073741819 (0xc0000005 access violation)` on
+Windows, `ended by signal 11 (SIGSEGV)` elsewhere. A program that something else ended (on Windows an exit of
 `0xc0000142` or `0xc000013a`, which the system gives a program whose console went away or that Ctrl-C ended; elsewhere a kill by
 SIGKILL, SIGTERM, SIGHUP or SIGINT) did nothing wrong and is refused as `error: <file> was ended from outside before it described a
-build: exit code -1073741502 (0xc0000142 DLL initialization failed)` or `signal 9 (kill)`, with exit code 1. A task keeps its own exit
+build: exited with -1073741502 (0xc0000142 DLL initialization failed)` or `... ended by signal 9 (SIGKILL)`, with exit code 1. A task keeps its own exit
 code in both cases. Where a task's or a target's program has the command's standard input and SIGINT, SIGTERM or SIGHUP ends it, the
 command ends by that signal in place of either ([A program that a command runs](#a-program-that-a-command-runs)).
 
@@ -1744,7 +1744,7 @@ the few calls that arm64's kernel lacks (`mkdir`, `unlink`, `rename`, `epoll_wai
 directory or with a signal mask in an `#if arch(arm64)` at their place. `maxon corpus --target=x64-linux` on Windows
 compiles each test for Linux and runs its executable through WSL as the library's `Wsl.maxonRun` does (`wsl.exe --exec /bin/sh -c "exec '<launcher under /mnt/>' \"$(printf '\001maxon-launch-deadline')\" '<token>' <deadline ms> <dump grace ms> '<path under /mnt/>' '<argument>'..."`
 in the default distribution, each argument in POSIX single quotes so that an empty one, which `wsl.exe` refuses, reaches
-the executable, and `exec` leaving no shell in its process tree). WSL counts as that runner only once a probe has run a program in its default distribution (`Wsl.readiness`, asked once by a run that starts executables and never by `--compile-only`): a host whose `wsl.exe` starts and runs nothing, as one with no distribution installed, has no runner for `x64-linux`, and the run is refused as for any target with no runner, naming why and the fix (`test: no runner on x64-windows starts the executables of x64-linux: WSL's default distribution did not run a program (wsl.exe exited <code>): install one (wsl --install -d Ubuntu) and start it once`). And `--target=arm64-linux` on a host that is not arm64 Linux refuses, as a target with no runner does
+the executable, and `exec` leaving no shell in its process tree). WSL counts as that runner only once a probe has run a program in its default distribution (`Wsl.readiness`, asked once by a run that starts executables and never by `--compile-only`): a host whose `wsl.exe` starts and runs nothing, as one with no distribution installed, has no runner for `x64-linux`, and the run is refused as for any target with no runner, naming why and the fix (`test: no runner on x64-windows starts the executables of x64-linux: WSL's default distribution did not run a program (wsl.exe exited with <code>): install one (wsl --install -d Ubuntu) and start it once`). And `--target=arm64-linux` on a host that is not arm64 Linux refuses, as a target with no runner does
 (its executables run only on an arm64 Linux host).
 
 `test` and `selftest` run module tests only on the host target. For another target, pass `--compile-only`

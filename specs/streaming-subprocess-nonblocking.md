@@ -13,7 +13,7 @@ category: system
 bytes or the end of the stream arrive. A parent that must stay RESPONSIVE — doing other work while the
 child still runs, and deciding for itself when to give up — gets its answers two ways:
 
-- `pollExit()` returns `ExitPoll.running`, `ExitPoll.exited(code)`, or `ExitPoll.reapedElsewhere` when
+- `pollExit()` returns `ExitPoll.running`, `ExitPoll.ended(status)`, or `ExitPoll.reapedElsewhere` when
   another process has taken the child's exit status. It does not block and it does not terminate.
 - `streamHasEnded(stream)` answers `false` until a read of that stream has met its end, and `true` after.
 - A read that may wait runs in a service of its own, one per stream: the reader `takeStdout()` or
@@ -51,7 +51,7 @@ output and the asserted text would no longer be the text the case names.
 
 <!-- test: streaming-subprocess-nonblocking.poll-exit-running-then-exited -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-`pollExit()` answers `running` for a live child and `exited(code)` once it is gone, carrying the child's
+`pollExit()` answers `running` for a live child and `ended(status)` once it is gone, carrying the child's
 REAL code. The child waits for a line on its standard input and then exits **42**, so the poll that follows
 the spawn lands while it is unambiguously alive, whatever the host is doing: nothing but the parent's own
 line can end it. The poll after `wait()` sees a signalled process handle and reports the code. 42 is
@@ -62,7 +62,7 @@ function describePoll(poll ExitPoll) returns String
 	return match poll 'seen'
 		running gives "running"
 		reapedElsewhere gives "reapedElsewhere"
-		exited(code) gives "exited {code}"
+		ended(status) gives "exited {status.exitCode().unwrap()}"
 	end 'seen'
 end 'describePoll'
 
@@ -82,11 +82,11 @@ function main() returns ExitCode
 	var child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: gatedChildArguments()) otherwise return 3
 	let before = describePoll(child.pollExit())
 	try child.writeStdinLine("go") otherwise return 5
-	let code = try child.wait() otherwise return 4
+	let status = try child.wait() otherwise return 4
 	let after = describePoll(child.pollExit())
 	child.release()
 	print("before={before} after={after}\n")
-	return code as ExitCode
+	return try status.exitCode().unwrap() as ExitCode otherwise panic("an exit past an exit code")
 end 'main'
 ```
 ```stdout
@@ -136,15 +136,15 @@ function main() returns ExitCode
 		match child.pollExit() 'answer'
 			running then runningSeen = try runningSeen + 1 otherwise panic("out of range")
 			reapedElsewhere then return 6
-			exited(code) then exitedSeen = code as SeenCode
+			ended(status) then exitedSeen = status.exitCode().unwrap() as SeenCode
 		end 'answer'
 		polls = polls + 1
 	end 'poll'
 	try child.writeStdinLine("go") otherwise return 5
-	let code = try child.wait() otherwise return 4
+	let status = try child.wait() otherwise return 4
 	child.release()
 	print("runningSeen={runningSeen} exitedSeen={exitedSeen}\n")
-	return code as ExitCode
+	return try status.exitCode().unwrap() as ExitCode otherwise panic("an exit past an exit code")
 end 'main'
 ```
 ```stdout
@@ -227,9 +227,9 @@ function main() returns ExitCode
 	let first = firstOf(arrivals)
 	try child.writeStdinLine("go") otherwise panic("the child reads its standard input before it exits")
 	let line = firstOf(arrivals)
-	let code = try child.wait() otherwise panic("the child ends once it has echoed its line")
+	let status = try child.wait() otherwise panic("the child ends once it has echoed its line")
 	child.release()
-	print("first={first} line={line} code={code}\n")
+	print("first={first} line={line} code={status.exitCode().unwrap()}\n")
 	lines.stop()
 	return try line.byteLength() as ExitCode otherwise panic("a line of a few bytes fits an exit code")
 end 'main'
@@ -323,9 +323,9 @@ function main() returns ExitCode
 	let first = firstOf(arrivals)
 	try child.writeStdinLine("go") otherwise panic("the child reads its standard input before it exits")
 	let line = firstOf(arrivals)
-	let code = try child.wait() otherwise panic("the child ends once it has echoed its line")
+	let status = try child.wait() otherwise panic("the child ends once it has echoed its line")
 	child.release()
-	print("first={first} line={line} code={code}\n")
+	print("first={first} line={line} code={status.exitCode().unwrap()}\n")
 	lines.stop()
 	return try line.byteLength() as ExitCode otherwise panic("a line of a few bytes fits an exit code")
 end 'main'
@@ -369,9 +369,9 @@ function main() returns ExitCode
 	let outLine = shown(try out.readLine() otherwise return 6)
 	let errLine = shown(try err.readLine() otherwise return 7)
 	let extra = shown(try out.readLine() otherwise return 8)
-	let code = try child.wait() otherwise return 9
+	let status = try child.wait() otherwise return 9
 	child.release()
-	print("out={outLine} err={errLine} extra={extra} code={code}\n")
+	print("out={outLine} err={errLine} extra={extra} code={status.exitCode().unwrap()}\n")
 	return try (outLine.byteLength() * 10 + errLine.byteLength()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -396,7 +396,7 @@ function describeExit(poll ExitPoll) returns String
 	return match poll 'seen'
 		running gives "running"
 		reapedElsewhere gives "reapedElsewhere"
-		exited(code) gives "exited {code}"
+		ended(status) gives "exited {status.exitCode().unwrap()}"
 	end 'seen'
 end 'describeExit'
 
@@ -427,12 +427,12 @@ function main() returns ExitCode
 	var out = try child.takeStdout() otherwise return 4
 	var err = try child.takeStderr() otherwise return 5
 	let line = shown(try out.readLine() otherwise return 6)
-	let code = try child.wait() otherwise return 7
+	let status = try child.wait() otherwise return 7
 	child.release()
 	let afterPoll = describeExit(child.pollExit())
 	let afterOut = afterRelease(out)
 	let afterErr = afterRelease(err)
-	print("line={line} code={code} afterPoll={afterPoll} afterOut={afterOut} afterErr={afterErr}\n")
+	print("line={line} code={status.exitCode().unwrap()} afterPoll={afterPoll} afterOut={afterOut} afterErr={afterErr}\n")
 	return try line.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -482,9 +482,9 @@ function main() returns ExitCode
 	let blank = shown(try reader.readLine() otherwise return 6)
 	let last = shown(try reader.readLine() otherwise return 7)
 	let atEnd = shown(try reader.readLine() otherwise return 8)
-	let code = try child.wait() otherwise return 9
+	let status = try child.wait() otherwise return 9
 	child.release()
-	print("{first} {blank} {last} {atEnd} code={code}\n")
+	print("{first} {blank} {last} {atEnd} code={status.exitCode().unwrap()}\n")
 	return try (first.byteLength() + blank.byteLength() + last.byteLength()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```

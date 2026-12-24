@@ -505,7 +505,7 @@ function main() returns ExitCode
 	let first = spawnChild(me)
 	let second = spawnChild(me)
 	let third = spawnChild(me)
-	print("children exit={first.exitCode()} {second.exitCode()} {third.exitCode()}\n")
+	print("children exit={first.status.exitCode().unwrap()} {second.status.exitCode().unwrap()} {third.status.exitCode().unwrap()}\n")
 	print("children printed a hash: {first.stdout.count() > 1 and second.stdout.count() > 1 and third.stdout.count() > 1}\n")
 	print("not all equal: {not (first.stdout == second.stdout and second.stdout == third.stdout)}\n")
 	return 0

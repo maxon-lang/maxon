@@ -70,12 +70,12 @@ function main() returns ExitCode
 	try conn.close() otherwise ignore
 	let ended = await reader
 	child.closeStdin()
-	let code = try child.wait() otherwise 'listenerEnded'
+	let status = try child.wait() otherwise 'listenerEnded'
 		try listener.close() otherwise ignore
 		return 6
 	end 'listenerEnded'
 	child.release()
-	print("ended={ended} child={code}\n")
+	print("ended={ended} child={status.exitCode().unwrap()}\n")
 	try listener.close() otherwise ignore
 	return 0
 end 'main'
@@ -150,13 +150,13 @@ function main() returns ExitCode
 	let ended = readsItsEnd(conn)
 	let signalled = await closer
 	child.closeStdin()
-	let code = try child.wait() otherwise 'listenerEnded'
+	let status = try child.wait() otherwise 'listenerEnded'
 		try listener.close() otherwise ignore
 		try conn.close() otherwise ignore
 		return 7
 	end 'listenerEnded'
 	child.release()
-	print("signalled={signalled} ended={ended} child={code}\n")
+	print("signalled={signalled} ended={ended} child={status.exitCode().unwrap()}\n")
 	try listener.close() otherwise ignore
 	try conn.close() otherwise ignore
 	return 0

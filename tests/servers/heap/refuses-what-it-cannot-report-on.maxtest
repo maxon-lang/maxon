@@ -30,7 +30,7 @@ end 'expectRefused'
 // ranProfile is the bytes of the profile a run of the program staged writes at rate 1.
 function ranProfile(staged FilePath) returns ByteArray
 	let ran = runHeap(staged, verb: HeapRunVerb, options: [EveryBoxRateFlag])
-	if ran.exitCode() != CompletedExitCode then panic("heap tests: the gate could not run — the population fixture's run answered {ran.exitCode()}: {ran.stderr}")
+	if not ran.status.exitCode().holds(CompletedExitCode) then panic("heap tests: the gate could not run — the population fixture's run answered {ran.status.description()}: {ran.stderr}")
 	return harness.fileBytes(besideExecutable(staged, suffix: HeapProfileSuffix))
 end 'ranProfile'
 
@@ -76,7 +76,7 @@ test 'heap report refuses a profile another build wrote'
 	let staged = profiledFixture("heap-refuses-other-build", fixture: PopulationFixtureName)
 	let other = profiledFixture("heap-refuses-other-build-panics", fixture: PanicsFixtureName)
 	let otherRun = runHeap(other, verb: HeapRunVerb, options: [EveryBoxRateFlag])
-	if otherRun.exitCode() != RefusedExitCode then panic("heap tests: the gate could not run — the panicking fixture's run answered {otherRun.exitCode()}: {otherRun.stderr}")
+	if not otherRun.status.exitCode().holds(RefusedExitCode) then panic("heap tests: the gate could not run — the panicking fixture's run answered {otherRun.status.description()}: {otherRun.stderr}")
 	let otherProfile = besideExecutable(other, suffix: HeapProfileSuffix)
 	try expectRefused(runHeap(staged, verb: HeapReportVerb, options: ["{DataFlagPrefix}{otherProfile.path}"]), reason: OtherBuildReason, subject: "the profile of another build")
 	harness.discardStagedDir(other)
@@ -95,7 +95,7 @@ test 'a profiled program given an unreadable rate ends before main with 1, namin
 	let staged = profiledFixture("heap-refuses-variable", fixture: PopulationFixtureName)
 	let environment = Environment.inheritUpdating([HeapProfileRateVariable: UnreadableRate])
 	let ran = harness.spawnIn(Executable.path(harness.builtExecutable(staged)), arguments: StringArray.create(0), staged: staged, what: "the profiled program given {HeapProfileRateVariable}={UnreadableRate}", environment: environment)
-	try Expect.equal(ran.exitCode(), expected: RefusedExitCode, message: "the profiled program given {HeapProfileRateVariable}={UnreadableRate} answered {ran.exitCode()}. It printed:{harness.LineFeed}{ran.stdout}{harness.LineFeed}— and wrote to stderr: {ran.stderr}")
+	try Expect.isTrue(ran.status.exitCode().holds(RefusedExitCode), message: "the profiled program given {HeapProfileRateVariable}={UnreadableRate} answered {ran.status.description()}. It printed:{harness.LineFeed}{ran.stdout}{harness.LineFeed}— and wrote to stderr: {ran.stderr}")
 	try Expect.isEmpty(ran.stdout, message: "the profiled program given {HeapProfileRateVariable}={UnreadableRate} ran its main: it printed {ran.stdout}")
 	try Expect.startsWith(ran.stderr, needle: "{HeapProfileRateVariable}={UnreadableRate} ", message: "the profiled program given {HeapProfileRateVariable}={UnreadableRate} did not name the variable and its value. It wrote to stderr: {ran.stderr}")
 	harness.discardStagedDir(staged)

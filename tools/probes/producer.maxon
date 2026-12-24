@@ -145,7 +145,7 @@ function producerOf(monitor StreamingSubprocess, image FilePath) returns Process
 		match monitor.pollExit() 'monitor'
 			running then sleep(producerLookMs)
 			reapedElsewhere or
-			exited then throw fail("the monitor ended and no child of it that runs {image.filename()} was seen")
+			ended then throw fail("the monitor ended and no child of it that runs {image.filename()} was seen")
 		end 'monitor'
 	end 'looking'
 	throw fail("no child of the monitor that runs {image.filename()} was seen within {producerSeenWithinMs} ms")
@@ -208,19 +208,19 @@ function killedProducerCheck(launch Launch, image FilePath) returns String throw
 		let left = endedTrace(monitor, reading: reading)
 		throw fail("{e.text()}{unendedNote(left)}")
 	end 'untested'
-	let exit = try monitor.wait(WaitDeadline.within(monitorEndsWithinMs)) otherwise (e) 'hung'
+	let status = try monitor.wait(WaitDeadline.within(monitorEndsWithinMs)) otherwise (e) 'hung'
 		let left = endedTrace(monitor, reading: reading)
 		if e.deadlineFired() then throw fail("the monitor still ran {monitorEndsWithinMs} ms after its producer was killed: it hung{unendedNote(left)}")
 		throw fail("the monitor's end could not be had ({e.displayReason()}){unendedNote(left)}")
 	end 'hung'
-	return try judgeKilled(exit, trace: endedTrace(monitor, reading: reading))
+	return try judgeKilled(status, trace: endedTrace(monitor, reading: reading))
 end 'killedProducerCheck'
 
 // judgeKilled holds a monitor that ended to have read what its producer left. Whether the kill fell inside an entry is a
 // race, so the summary may name an abandoned one or none.
-function judgeKilled(exit ExitInt, trace KilledTrace) returns String throws Failure
+function judgeKilled(status TerminationStatus, trace KilledTrace) returns String throws Failure
 	match trace.unended 'unended'
-		some(why) throws fail("the monitor, with exit status {exit}, left processes that could not be ended: {why}")
+		some(why) throws fail("the monitor, with {endingOf(status)}, left processes that could not be ended: {why}")
 		none then break
 	end 'unended'
 	match trace.unread 'unread'
@@ -229,7 +229,7 @@ function judgeKilled(exit ExitInt, trace KilledTrace) returns String throws Fail
 	end 'unread'
 	if trace.counted then throw fail("the producer printed its counts, so it was not killed while it emitted")
 	return match trace.summary 'summary'
-		some(summary) gives "the monitor ended, with exit status {exit}, after its producer was killed, and reported {summary.abandoned} abandoned entries: {summary.line}"
-		none throws fail("the monitor ended, with exit status {exit}, without its summary")
+		some(summary) gives "the monitor ended, with {endingOf(status)}, after its producer was killed, and reported {summary.abandoned} abandoned entries: {summary.line}"
+		none throws fail("the monitor ended, with {endingOf(status)}, without its summary")
 	end 'summary'
 end 'judgeKilled'

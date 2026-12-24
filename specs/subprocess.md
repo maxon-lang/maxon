@@ -13,7 +13,7 @@ category: stdlib
 
 `Subprocess` is the synchronous child-process API. The hot path is
 `Subprocess.run(.name("git"), arguments: ["status"])`, which captures
-stdout/stderr into a `CollectedOutput`. For more control, build a
+stdout/stderr into an `MxCollectedOutput`. For more control, build a
 `Configuration` and call `.run()`.
 
 ### What this file owns, and what it does not
@@ -24,7 +24,7 @@ INTRINSIC floor — `__Builtins.subprocessSpawn`, `subprocessWaitCollect`,
 drives the layer ABOVE it, `stdlib/Subprocess.maxon`'s public surface:
 `Subprocess.run` and its defaulted `workingDirectory:` / `deadline:` parameters,
 `Executable.name` / `Executable.path`, `Configuration` with `InputSource`,
-`CollectedOutput` and `match TerminationStatus`, the `SubprocessError` arms,
+`MxCollectedOutput` and `match TerminationStatus`, the `SubprocessError` arms,
 and `StreamingSubprocess`. A spawn that works at the intrinsic and fails here
 is a stdlib-layer defect, which is a distinction the intrinsic cases cannot
 draw.
@@ -86,14 +86,14 @@ function main() returns ExitCode
 	if not result.stdout.contains("hello") 'check-stdout'
 		return 4
 	end 'check-stdout'
-	if result.exitCode() != 0 'check-exit'
+	if not result.succeeded() 'check-exit'
 		return 5
 	end 'check-exit'
-	let statusCode = match result.status 'status'
-		exited(c) gives c
-		signalled(c) gives c
+	let exitedCleanly = match result.status 'status'
+		exited(c) gives c == 0
+		signalled gives false
 	end 'status'
-	if statusCode != 0 'check-status'
+	if not exitedCleanly 'check-status'
 		return 6
 	end 'check-status'
 	return 0
@@ -785,7 +785,7 @@ function exited(poll ExitPoll) returns bool
 	return match poll 'seen'
 		running gives false
 		reapedElsewhere or
-		exited gives true
+		ended gives true
 	end 'seen'
 end 'exited'
 
@@ -1738,7 +1738,7 @@ function exited(poll ExitPoll) returns bool
 	return match poll 'seen'
 		running gives false
 		reapedElsewhere or
-		exited gives true
+		ended gives true
 	end 'seen'
 end 'exited'
 
@@ -1747,10 +1747,10 @@ function atExit(me Executable) returns String throws MxSubprocessError
 	var reader = try child.takeStdout()
 	let line = textOf(try reader.readLine() otherwise panic("the child's stdout is readable"))
 	let sleeper = try ProcessIdentity.fromString(line.trim()) otherwise panic("the child printed no sleeper's identity: {line}")
-	let code = try child.wait()
+	let status = try child.wait()
 	let found = try child.exitTreeEnd()
 	child.release()
-	return "exit: code {code}, {endText(found, pid: Option.some(sleeper.pid))}, the sleeper has ended {endedOrLeft(sleeper)}"
+	return "exit: code {status.exitCode().unwrap()}, {endText(found, pid: Option.some(sleeper.pid))}, the sleeper has ended {endedOrLeft(sleeper)}"
 end 'atExit'
 
 function afterDeadline(me Executable) returns String throws MxSubprocessError
@@ -1775,10 +1775,10 @@ end 'afterEndTree'
 
 function unflagged(me Executable) returns String throws MxSubprocessError
 	var child = try spawned(me, mode: quickMode, endsTreeAtExit: false)
-	let code = try child.wait()
+	let status = try child.wait()
 	let found = try child.exitTreeEnd()
 	child.release()
-	return "unflagged: code {code}, {endText(found, pid: Option.none)}"
+	return "unflagged: code {status.exitCode().unwrap()}, {endText(found, pid: Option.none)}"
 end 'unflagged'
 
 function main() returns ExitCode
@@ -1943,7 +1943,7 @@ function hangup(shell Executable, path String) returns String throws MxSubproces
 	let grandchild = identityAt(identities, index: 0)
 	let sleeper = identityAt(identities, index: 1)
 	try launcher.signal(Signal.hangup) otherwise panic("the launcher takes a hangup")
-	_ = try launcher.wait() otherwise 0
+	try launcher.wait() otherwise ignore
 	launcher.release()
 	return "hangup: ended {endedOrLeft(grandchild)} {endedOrLeft(sleeper)}"
 end 'hangup'
@@ -2121,7 +2121,7 @@ function main() returns ExitCode
 		argv.push("exit 7")
 	#endif
 	let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise return 2
-	return try result.exitCode() as ExitCode otherwise panic("result.exitCode() is not an exit code")
+	return try result.status.exitCode().unwrap() as ExitCode otherwise panic("an exit past an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2216,7 +2216,7 @@ function ranAs(executable Executable, workingDirectory WorkingDirectory) returns
 	configuration.workingDirectory = workingDirectory.clone()
 	var said = ""
 	if let result = try configuration.run() 'ran'
-		said = "exit {result.exitCode()}"
+		said = "exit {result.status.exitCode().unwrap()}"
 	end 'ran' else (e) 'failed'
 		said = refusalOf(e)
 	end 'failed'
@@ -2262,7 +2262,7 @@ function builtIn(name String) returns String
 			outputHeld gives "another error"
 		end 'kind'
 	end 'failed'
-	return "exit {result.exitCode()}"
+	return "exit {result.status.exitCode().unwrap()}"
 end 'builtIn'
 
 function searched(path String)
@@ -2466,7 +2466,7 @@ let childRunDeadlineMs = 60000 as WaitDeadlineMs
 function outcomeOf(name String) returns String
 	var outcome = ""
 	if let result = try MxSubprocess.run(Executable.name(name.clone()), arguments: StringArray.create(0), deadline: childRunDeadlineMs) 'ran'
-		outcome = "exit {result.exitCode()}"
+		outcome = "exit {result.status.exitCode().unwrap()}"
 	end 'ran' else (e) 'failed'
 		outcome = e.displayReason()
 	end 'failed'
@@ -2501,7 +2501,7 @@ function main() returns ExitCode
 	try File.delete(extended) otherwise return 6
 	try Directory.delete(shimDir) otherwise return 6
 	print(result.stdout)
-	return result.exitCode() as ExitCode
+	return try result.status.exitCode().unwrap() as ExitCode otherwise panic("an exit past an exit code")
 end 'main'
 ```
 ```stdout
@@ -2578,7 +2578,7 @@ function exitOf(name String, workingDirectory WorkingDirectory) returns String
 	config.workingDirectory = workingDirectory.clone()
 	var outcome = ""
 	if let result = try config.run() 'ran'
-		outcome = "exit {result.exitCode()}"
+		outcome = "exit {result.status.exitCode().unwrap()}"
 	end 'ran' else (e) 'failed'
 		outcome = refusalOf(e)
 	end 'failed'
@@ -2669,7 +2669,7 @@ function main() returns ExitCode
 		try Directory.delete(dir) otherwise return 6
 	end 'unmake'
 	print(result.stdout)
-	return result.exitCode() as ExitCode
+	return try result.status.exitCode().unwrap() as ExitCode otherwise panic("an exit past an exit code")
 end 'main'
 ```
 ```stdout
@@ -3060,17 +3060,17 @@ function main() returns ExitCode
 		argv.push("exit 42")
 	#endif
 	let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise return 2
-	if result.exitCode() != 42 'check-exit'
+	if not result.status.exitCode().holds(42) 'check-exit'
 		return 3
 	end 'check-exit'
 	if result.succeeded() 'check-success'
 		return 4
 	end 'check-success'
-	let statusCode = match result.status 'status'
-		exited(c) gives c
-		signalled(c) gives c
+	let exitedAsAsked = match result.status 'status'
+		exited(c) gives c == 42
+		signalled gives false
 	end 'status'
-	if statusCode != 42 'check-status'
+	if not exitedAsAsked 'check-status'
 		return 5
 	end 'check-status'
 	return 0
@@ -3109,10 +3109,9 @@ signalled 9
 0
 ```
 
-<!-- test: subprocess-streaming-poll-termination-reports-how-the-child-ended -->
-`pollTermination()` answers how a streaming child ended once it has: on Windows the child exits 42 and is
-`exited 42`; on a POSIX host the shell kills itself with SIGKILL and is `signalled 9`, where `pollExit()`
-can only say `exited 137`.
+<!-- test: subprocess-streaming-poll-exit-reports-how-the-child-ended -->
+`pollExit()` answers how a streaming child ended once it has: on Windows the child exits 42 and is
+`exited 42`; on a POSIX host the shell kills itself with SIGKILL and is `signalled 9`.
 ```maxon
 function describeStatus(status TerminationStatus) returns String
 	return match status 'status'
@@ -3121,7 +3120,7 @@ function describeStatus(status TerminationStatus) returns String
 	end 'status'
 end 'describeStatus'
 
-function describePoll(poll TerminationPoll) returns String
+function describePoll(poll ExitPoll) returns String
 	return match poll 'poll'
 		running gives "running"
 		reapedElsewhere gives "reapedElsewhere"
@@ -3145,7 +3144,7 @@ function main() returns ExitCode
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
 	_ = try child.wait() otherwise return 4
-	let seen = describePoll(child.pollTermination())
+	let seen = describePoll(child.pollExit())
 	child.release()
 	if seen != expected 'unexpected'
 		print("{seen}\n")
@@ -3310,7 +3309,7 @@ function main() returns ExitCode
 	if not result.stdout.contains("hello") 'check-stdout'
 		return 4
 	end 'check-stdout'
-	if result.exitCode() != 0 'check-exit'
+	if not result.succeeded() 'check-exit'
 		return 5
 	end 'check-exit'
 	return 0
@@ -3349,7 +3348,7 @@ function checked(consumes p SubP, index ChildCount) returns ExitCode
 	if not r.stdout.contains("child-{index}") 'check-stdout'
 		return 4
 	end 'check-stdout'
-	if r.exitCode() != 0 'check-exit'
+	if not r.succeeded() 'check-exit'
 		return 5
 	end 'check-exit'
 	return 0
@@ -4034,7 +4033,7 @@ function main() returns ExitCode
 	argv.push(me.path)
 	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv, deadline: childRunDeadlineMs) otherwise return 4
 	print(result.stdout)
-	print("child exit {result.exitCode()}\n")
+	print("child exit {result.status.exitCode().unwrap()}\n")
 	return 0
 end 'main'
 ```
@@ -4081,7 +4080,7 @@ function main() returns ExitCode
 	fed.arguments = argv
 	fed.standardInput = InputSource.bytes("x")
 	if let result = try fed.run() 'ran'
-		print("fed: ran with exit {result.exitCode()}\n")
+		print("fed: ran with exit {result.status.exitCode().unwrap()}\n")
 	end 'ran' else (e) 'refused'
 		print("fed: refused {e.displayReason()}\n")
 	end 'refused'
@@ -4124,7 +4123,7 @@ function spawnWithStdinClosed(exe Executable)
 	var inherited = Configuration.create(Executable.path(try FilePath.from("/bin/cat") otherwise panic("/bin/cat is a valid path")), deadline: childRunDeadlineMs)
 	inherited.standardInput = InputSource.inherit
 	if let result = try inherited.run() 'catRan'
-		print("inherited: cat exit {result.exitCode()} stdout {result.stdout.byteLength()} bytes stderr {result.stderr.byteLength()} bytes\n")
+		print("inherited: cat exit {result.status.exitCode().unwrap()} stdout {result.stdout.byteLength()} bytes stderr {result.stderr.byteLength()} bytes\n")
 	end 'catRan' else (e) 'catRefused'
 		print("inherited: refused {e.displayReason()}\n")
 	end 'catRefused'
@@ -4153,7 +4152,7 @@ function main() returns ExitCode
 	argv.push(me.path)
 	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv, deadline: childRunDeadlineMs) otherwise return 4
 	print(result.stdout)
-	print("child exit {result.exitCode()}\n")
+	print("child exit {result.status.exitCode().unwrap()}\n")
 	return 0
 end 'main'
 ```
@@ -4226,7 +4225,7 @@ function main() returns ExitCode
 	config.standardInput = InputSource.bytes(payload)
 	config.deadline = deadlineMs
 	if let result = try config.run() 'ran'
-		print("exit {result.exitCode()}\nstdout {result.stdout.byteLength()} bytes\n{result.stderr}")
+		print("exit {result.status.exitCode().unwrap()}\nstdout {result.stdout.byteLength()} bytes\n{result.stderr}")
 	end 'ran' else (e) 'refused'
 		print("refused {e.displayReason()}\n")
 	end 'refused'
@@ -5033,7 +5032,7 @@ function main() returns ExitCode
 	config.arguments = argv
 	config.standardOutput = OutputDestination.file(target.clone())
 	if let result = try config.run() 'ran'
-		print("exit {result.exitCode()}\n")
+		print("exit {result.status.exitCode().unwrap()}\n")
 	end 'ran' else (e) 'refused'
 		print("refused {e.name}\n")
 		return 4
@@ -5149,7 +5148,7 @@ function main() returns ExitCode
 	config.standardInput = InputSource.bytes(payload)
 	config.deadline = deadlineMs
 	if let result = try config.run() 'ran'
-		print("child exit {result.exitCode()}\n")
+		print("child exit {result.status.exitCode().unwrap()}\n")
 	end 'ran' else (e) 'refused'
 		print("refused {e.displayReason()}\n")
 	end 'refused'
@@ -5198,7 +5197,7 @@ function main() returns ExitCode
 	config.standardInput = InputSource.bytes(payload)
 	config.deadline = deadlineMs
 	if let result = try config.run() 'ran'
-		print("child exit {result.exitCode()}\n")
+		print("child exit {result.status.exitCode().unwrap()}\n")
 	end 'ran' else (e) 'refused'
 		print("refused {e.displayReason()}\n")
 	end 'refused'
@@ -5232,7 +5231,7 @@ function main() returns ExitCode
 	config.arguments = argv
 	config.standardInput = InputSource.bytes("hello\n")
 	if let result = try config.run() 'ran'
-		print("child exit {result.exitCode()}\n")
+		print("child exit {result.status.exitCode().unwrap()}\n")
 	end 'ran' else (e) 'refused'
 		print("refused {e.displayReason()}\n")
 	end 'refused'
@@ -5280,7 +5279,7 @@ function main() returns ExitCode
 	config.standardInput = InputSource.bytes(payload)
 	config.deadline = deadlineMs
 	if let result = try config.run() 'ran'
-		print("child exit {result.exitCode()} stdout {result.stdout}")
+		print("child exit {result.status.exitCode().unwrap()} stdout {result.stdout}")
 	end 'ran' else (e) 'refused'
 		print("refused {e.displayReason()}\n")
 	end 'refused'
@@ -5307,11 +5306,11 @@ function main() returns ExitCode
 		let argv = StringArray from ["-c", "exit 7"]
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
-	let code = try child.wait() otherwise return 4
+	let status = try child.wait() otherwise return 4
 	try child.writeStdin("late\n") otherwise (e) 'refused'
 		print("refused {e.name}\n")
 	end 'refused'
-	print("child exit {code}\n")
+	print("child exit {status.exitCode().unwrap()}\n")
 	child.release()
 	return 0
 end 'main'
@@ -5352,11 +5351,11 @@ function main() returns ExitCode
 		payload = "{payload}{chunk}"
 	end 'fill'
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
-	let code = try child.wait() otherwise return 4
+	let status = try child.wait() otherwise return 4
 	try child.writeStdin(payload) otherwise (e) 'refused'
 		print("refused {e.name}\n")
 	end 'refused'
-	print("child exit {code}\n")
+	print("child exit {status.exitCode().unwrap()}\n")
 	child.release()
 	return 0
 end 'main'
@@ -5389,10 +5388,10 @@ function main() returns ExitCode
 		let argv = StringArray from ["-c", "exit 7"]
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
-	let code = try child.wait() otherwise return 4
+	let status = try child.wait() otherwise return 4
 	let first = refusalOf(child, line: "one")
 	let second = refusalOf(child, line: "two")
-	print("first {first} second {second} child exit {code}\n")
+	print("first {first} second {second} child exit {status.exitCode().unwrap()}\n")
 	child.release()
 	return 0
 end 'main'
@@ -5422,8 +5421,8 @@ function main() returns ExitCode
 	try child.writeStdin("late\n") otherwise (e) 'refused'
 		print("{announced} refused {e.name}\n")
 	end 'refused'
-	let code = try child.wait() otherwise return 6
-	print("child exit {code}\n")
+	let status = try child.wait() otherwise return 6
+	print("child exit {status.exitCode().unwrap()}\n")
 	child.release()
 	return 0
 end 'main'
@@ -5452,11 +5451,11 @@ function main() returns ExitCode
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
 	var pump = try ChildPump.of(child) otherwise return 4
 	var feed = StdinFeed.afterLine("anchor", line: "late")
-	let code = try child.wait() otherwise return 5
+	let status = try child.wait() otherwise return 5
 	feed.offer(PumpEvent.said(StdioStream.stdout, text: "anchor"), child: child, pump: pump)
 	pump.stop()
 	child.release()
-	print("feed settled, child exit {code}\n")
+	print("feed settled, child exit {status.exitCode().unwrap()}\n")
 	return 0
 end 'main'
 ```
@@ -5488,11 +5487,11 @@ function main() returns ExitCode
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
 	var pump = try ChildPump.of(child) otherwise return 4
 	var feed = StdinFeed.afterLine("anchor", line: builder)
-	let code = try child.wait() otherwise return 5
+	let status = try child.wait() otherwise return 5
 	feed.offer(PumpEvent.said(StdioStream.stdout, text: "anchor"), child: child, pump: pump)
 	pump.stop()
 	child.release()
-	print("feed settled, child exit {code}\n")
+	print("feed settled, child exit {status.exitCode().unwrap()}\n")
 	return 0
 end 'main'
 ```

@@ -28,7 +28,7 @@ non-blocking and park it on the DESCRIPTOR — and that difference is a measured
 - `writeStdinLine(line)` writes the line and a line break to the child's stdin, synchronously, and throws when the pipe is
   broken.
 - `closeStdin()` closes the parent's write end of stdin, so the child sees the end of its input.
-- `wait()` blocks until the child exits and returns its exit code.
+- `wait()` blocks until the child exits and returns how it ended, a `TerminationStatus`.
 - `release()` closes every operating-system handle the child owns and marks the table slot free for reuse. The slot's reusable
   line buffers persist across spawn and release cycles, so a spawn, read and release loop is memory-bounded rather than leaking
   a fresh buffer per iteration.
@@ -384,15 +384,15 @@ function main() returns ExitCode
 	var childA = try StreamingSubprocess.spawn(shell, arguments: shellArguments(firstScript)) otherwise return 3
 	var outA = try childA.takeStdout() otherwise return 4
 	let firstLine = describe(try outA.readLine() otherwise return 5)
-	let firstCode = try childA.wait() otherwise return 6
+	let firstStatus = try childA.wait() otherwise return 6
 	childA.release()
 	var childB = try StreamingSubprocess.spawn(shell, arguments: shellArguments(secondScript)) otherwise return 7
 	var outB = try childB.takeStdout() otherwise return 8
 	let staleRead = attempt(outA)
 	let freshLine = describe(try outB.readLine() otherwise return 9)
-	let freshCode = try childB.wait() otherwise return 10
+	let freshStatus = try childB.wait() otherwise return 10
 	childB.release()
-	print("first={firstCode} {firstLine} stale={staleRead} fresh={freshCode} {freshLine}\n")
+	print("first={firstStatus.exitCode().unwrap()} {firstLine} stale={staleRead} fresh={freshStatus.exitCode().unwrap()} {freshLine}\n")
 	return 0
 end 'main'
 ```

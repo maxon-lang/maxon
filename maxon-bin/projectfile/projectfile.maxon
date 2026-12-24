@@ -752,7 +752,7 @@ end 'stepAfterRun'
 // exited 0 exits from with refusedExitCode.
 function describedNothingBy(request RunRequest, status TerminationStatus, consumes retained String) returns Step
 	let file = ast.lastComponent(request.manifest)
-	let code = target.exitCodeOf(status)
+	let code = target.shellExitCodeOf(status)
 	if request.kind == RunKind.task 'task'
 		return match status 'status'
 			exited(_) gives Step.ended(code)
@@ -835,7 +835,7 @@ end 'afterRunnerExit'
 // described no build, and a task is its own end whoever ended it.
 function endedBeforeDescribing(status TerminationStatus, consumes retained String, file String, kind RunKind) returns ProgramRun
 	if kind != RunKind.task and target.endedBy(status) == target.EndedBy.outside 'outside'
-		return ProgramRun.notRun(Refusal.make("error: {file} was ended from outside before it described a build: {target.outsideWords(status)}\n", listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: retained))
+		return ProgramRun.notRun(Refusal.make("error: {file} was ended from outside before it described a build: {target.endWords(status)}\n", listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: retained))
 	end 'outside'
 	return ProgramRun.describedNothing(status.clone(), retained: retained)
 end 'endedBeforeDescribing'
@@ -959,12 +959,12 @@ function forwardedRun(program FilePath, path String, arguments StringArray, cons
 		return ProgramExit.refused(unrunnable(path, reason: e.displayReason(), speaker: speaker))
 	end 'unspawnable'
 	input.programRuns(child)
-	_ = try child.wait() otherwise (e) 'unwaited'
+	let status = try target.waitForEnd(child, limit: WaitDeadline.none) otherwise (e) 'unwaited'
 		child.release()
 		input.programLost()
 		return ProgramExit.refused(Refusal.saying("{speaker}: {path} could not be waited for ({e.displayReason()})\n"))
 	end 'unwaited'
-	let status = takeEnd(child)
+	child.release()
 	input.programWaited()
 	input.programEnded(signalOf(status))
 	return ProgramExit.ended(status, retained: "")
@@ -977,13 +977,6 @@ function signalOf(status TerminationStatus) returns Option with SignalNumber
 		exited(_) gives Option.none
 	end 'status'
 end 'signalOf'
-
-// takeEnd is how a child that was waited for ended, which both a forwarded and a captured run read before they let go of it.
-function takeEnd(mutates child StreamingSubprocess) returns TerminationStatus
-	let status = target.waitedStatus(child)
-	child.release()
-	return status
-end 'takeEnd'
 
 // ProgramPlace is whether the command goes on after a program that it runs, or ends as that program did.
 export enum ProgramPlace
@@ -1115,12 +1108,12 @@ function capturedRun(program FilePath, path String, arguments StringArray, consu
 			stopped then state.stopEnded(treeEndedBy(child.endTree(), path: path, speaker: speaker))
 		end 'arrival'
 	end 'running'
-	_ = try child.wait() otherwise (e) 'unwaited'
+	let ended = try target.waitForEnd(child, limit: WaitDeadline.none) otherwise (e) 'unwaited'
 		child.release()
 		own.stop()
 		return ProgramExit.refused(unwaitedRefusal(e, path: path, speaker: speaker, state: state))
 	end 'unwaited'
-	let ended = takeEnd(child)
+	child.release()
 	// The run's own RunEnd ends before the arrivals are dropped: their drop waits for the watch's coroutine, which only that end
 	// finishes where the program ended first. The child is released by then, so that end does not reach it.
 	own.stop()

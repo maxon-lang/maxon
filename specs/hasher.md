@@ -385,7 +385,7 @@ function main() returns ExitCode
 	let first = spawnChild(me)
 	let second = spawnChild(me)
 	let third = spawnChild(me)
-	print("children exit={first.exitCode()} {second.exitCode()} {third.exitCode()}\n")
+	print("children exit={first.status.exitCode().unwrap()} {second.status.exitCode().unwrap()} {third.status.exitCode().unwrap()}\n")
 	print("children printed a hash: {first.stdout.count() > 1 and second.stdout.count() > 1 and third.stdout.count() > 1}\n")
 	print("not all equal: {not (first.stdout == second.stdout and second.stdout == third.stdout)}\n")
 	return 0
@@ -478,9 +478,9 @@ end 'runUnder'
 
 function answeredAsTheHostAllows(run MxCollectedOutput, tier String) returns bool
 	if hostRuns(tier) 'runs'
-		return run.exitCode() == 0 and run.stderr == "" and run.stdout.count() > 1
+		return run.succeeded() and run.stderr == "" and run.stdout.count() > 1
 	end 'runs'
-	return run.exitCode() == 1 and run.stdout == "" and run.stderr == "MAXON_HASH_TIER={tier} is not available on this host: its best hash tier is {bestTier()}\n"
+	return run.status.exitCode().holds(1) and run.stdout == "" and run.stderr == "MAXON_HASH_TIER={tier} is not available on this host: its best hash tier is {bestTier()}\n"
 end 'answeredAsTheHostAllows'
 
 function main() returns ExitCode
@@ -511,7 +511,7 @@ function main() returns ExitCode
 	print("the tiers give different digests: {distinct}\n")
 	let unset = runUnder(me, tier: "", seedHex: seedHex)
 	let best = runUnder(me, tier: bestTier(), seedHex: seedHex)
-	print("an empty tier is the best tier: {unset.exitCode() == 0 and unset.stdout == best.stdout}\n")
+	print("an empty tier is the best tier: {unset.succeeded() and unset.stdout == best.stdout}\n")
 	return 0
 end 'main'
 ```
@@ -552,7 +552,7 @@ function main() returns ExitCode
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child stdout=[{run.stdout}]\n")
 	print("child stderr=[{run.stderr}]\n")
-	print("child exit={run.exitCode()}\n")
+	print("child exit={run.status.exitCode().unwrap()}\n")
 	return 0
 end 'main'
 ```
@@ -603,7 +603,7 @@ function main() returns ExitCode
 	let upper = spawnPinned(me, seed: "0123456789ABCDEF")
 	let lower = spawnPinned(me, seed: "0123456789abcdef")
 	let other = spawnPinned(me, seed: "fedcba9876543210")
-	print("children exit={upper.exitCode()} {lower.exitCode()} {other.exitCode()}\n")
+	print("children exit={upper.status.exitCode().unwrap()} {lower.status.exitCode().unwrap()} {other.status.exitCode().unwrap()}\n")
 	print("children stderr=[{upper.stderr}] [{lower.stderr}] [{other.stderr}]\n")
 	print("a hash was printed: {upper.stdout.count() > 1}\n")
 	print("the child's fold is its string hash: {upper.stdout.endsWith("\ntrue\n")}\n")
@@ -649,7 +649,7 @@ function main() returns ExitCode
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child stdout=[{run.stdout}]\n")
 	print("child stderr=[{run.stderr}]\n")
-	print("child exit={run.exitCode()}\n")
+	print("child exit={run.status.exitCode().unwrap()}\n")
 	return 0
 end 'main'
 ```
@@ -1141,9 +1141,9 @@ function main() returns ExitCode
 			continue
 		end 'absent'
 		let run = runUnder(me, tier: tier)
-		if run.exitCode() != 0 or run.stdout != intactReport() 'forgot'
+		if not run.succeeded() or run.stdout != intactReport() 'forgot'
 			kept = false
-			print("tier={tier} exit={run.exitCode()}\n{run.stdout}{run.stderr}")
+			print("tier={tier} exit={run.status.exitCode().unwrap()}\n{run.stdout}{run.stderr}")
 		end 'forgot'
 	end 'eachTier'
 	print("all tiers keep the state: {kept}\n")
@@ -1239,7 +1239,7 @@ function main() returns ExitCode
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_TIER": "software"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
-	print("child exit={run.exitCode()} stderr=[{run.stderr}]\n{run.stdout}")
+	print("child exit={run.status.exitCode().unwrap()} stderr=[{run.stderr}]\n{run.stdout}")
 	return 0
 end 'main'
 ```
@@ -1509,7 +1509,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let first = spawnPinned(me)
 	let second = spawnPinned(me)
-	print("children exit={first.exitCode()} {second.exitCode()}\n")
+	print("children exit={first.status.exitCode().unwrap()} {second.status.exitCode().unwrap()}\n")
 	print("each child printed four seeds: {first.stdout.count() == DrawsPerChild * SpelledSeedLength and second.stdout.count() == DrawsPerChild * SpelledSeedLength}\n")
 	print("the two runs drew one sequence: {first.stdout == second.stdout}\n")
 	return 0
@@ -1569,7 +1569,7 @@ function runUnder(me FilePath, tier String) returns MxCollectedOutput
 end 'runUnder'
 
 function drewFourSeeds(run MxCollectedOutput) returns bool
-	return run.exitCode() == 0 and run.stderr == "" and run.stdout.count() == DrawsPerChild * SpelledSeedLength
+	return run.succeeded() and run.stderr == "" and run.stdout.count() == DrawsPerChild * SpelledSeedLength
 end 'drewFourSeeds'
 
 function main() returns ExitCode
@@ -1579,7 +1579,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let aes = runUnder(me, tier: "aes")
 	let software = runUnder(me, tier: "software")
-	let aesAsTheHostAllows = drewFourSeeds(aes) if hostRunsAes() else aes.exitCode() == 1 and aes.stdout == "" and aes.stderr == "MAXON_HASH_TIER=aes is not available on this host: its best hash tier is software\n"
+	let aesAsTheHostAllows = drewFourSeeds(aes) if hostRunsAes() else aes.status.exitCode().holds(1) and aes.stdout == "" and aes.stderr == "MAXON_HASH_TIER=aes is not available on this host: its best hash tier is software\n"
 	print("aes answers as the host allows: {aesAsTheHostAllows}\n")
 	print("software drew four seeds: {drewFourSeeds(software)}\n")
 	print("the tiers drew one sequence: {not hostRunsAes() or aes.stdout == software.stdout}\n")
@@ -1642,7 +1642,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let one = spawnPinned(me, seed: "0123456789abcdef")
 	let other = spawnPinned(me, seed: "fedcba9876543210")
-	print("children exit={one.exitCode()} {other.exitCode()}\n")
+	print("children exit={one.status.exitCode().unwrap()} {other.status.exitCode().unwrap()}\n")
 	print("each child printed four seeds: {one.stdout.count() == DrawsPerChild * SpelledSeedLength and other.stdout.count() == DrawsPerChild * SpelledSeedLength}\n")
 	print("the first draws differ: {firstDraw(one) != firstDraw(other)}\n")
 	print("the sequences differ: {one.stdout != other.stdout}\n")
@@ -1728,7 +1728,7 @@ function main() returns ExitCode
 	let pinned = spawnUnder(me, mode: "every", seed: "0123456789abcdef")
 	let discarding = spawnUnder(me, mode: "discarding", seed: "0123456789abcdef")
 	let unpinned = spawnUnder(me, mode: "every", seed: "")
-	print("children exit={pinned.exitCode()} {discarding.exitCode()} {unpinned.exitCode()}\n")
+	print("children exit={pinned.status.exitCode().unwrap()} {discarding.status.exitCode().unwrap()} {unpinned.status.exitCode().unwrap()}\n")
 	print("pinned, every draw differs: {drawsDiffer(pinned)}\n")
 	print("unpinned, every draw differs: {drawsDiffer(unpinned)}\n")
 	print("the discarded draw advanced the sequence: {line(discarding, at: 0) == line(pinned, at: 0) and line(discarding, at: 1) == line(pinned, at: 2)}\n")

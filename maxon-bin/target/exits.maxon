@@ -3,8 +3,8 @@ let signBit = 2147483648 as Count
 
 let exitCodeRange = 4294967296 as Count
 
-// signalExitBase is what a child that a signal ended exits with below its signal's number, as a POSIX shell reports it.
-let signalExitBase = 128 as ExitCode
+// shellSignalExitBase is what a POSIX shell adds to a signal's number to report a child that it ended.
+let shellSignalExitBase = 128 as ExitCode
 
 // STATUS_DLL_INIT_FAILED, which a process that cannot connect to its console as it starts ends with (its console's host ended), and
 // STATUS_CONTROL_C_EXIT, which Ctrl-C at its console ends a process that has no handler with. Something else ends a process with
@@ -29,15 +29,28 @@ export function endedBy(status TerminationStatus) returns EndedBy
 	end 'status'
 end 'endedBy'
 
-// waitedStatus is how a child whose wait gave its exit ended: the wait gives only an exit number, and the status says whether a
-// signal ended it.
-export function waitedStatus(mutates child StreamingSubprocess) returns TerminationStatus
-	return match child.pollTermination() 'termination'
-		ended(status) gives status.clone()
-		running or
-		reapedElsewhere panic("target.waitedStatus: a child whose wait gave its exit has not ended")
-	end 'termination'
-end 'waitedStatus'
+// waitForEnd waits within limit for child's exit and answers how it ended.
+export function waitForEnd(mutates child StreamingSubprocess, limit WaitDeadline) returns TerminationStatus throws MxSubprocessError
+	#if bootstrap(true)
+		_ = try child.wait(limit)
+		return match child.pollTermination() 'termination'
+			ended(status) gives status.clone()
+			running or
+			reapedElsewhere panic("target.waitForEnd: a child whose wait gave its exit has not ended")
+		end 'termination'
+	#else
+		return try child.wait(limit)
+	#endif
+end 'waitForEnd'
+
+// signalledBy is the end of a program that the signal of number ended.
+export function signalledBy(number Count) returns TerminationStatus
+	#if bootstrap(true)
+		return TerminationStatus.signalled(try number as ExitInt otherwise panic("target: {number} is no signal"))
+	#else
+		return TerminationStatus.signalled(try number as SignalNumber otherwise panic("target: {number} is no signal"))
+	#endif
+end 'signalledBy'
 
 function sentToEnd(number Count) returns bool
 	return match signalNumbered(number, linuxSystem: linuxNumbers()) 'signal'
@@ -52,42 +65,32 @@ function linuxNumbers() returns bool
 	return host.system() != host.System.macos
 end 'linuxNumbers'
 
-// endWords is how a status says the program ended, for a sentence that goes on after the program's name.
+// endWords is how a status says the program ended, for a sentence that goes on after the program's name: the library's text,
+// with a Windows exception's exit code named.
 export function endWords(status TerminationStatus) returns String
 	return match status 'status'
-		exited(code) gives "exited {exitCodeText(code as Count)}"
-		signalled(number) gives "was killed by {signalText(number as Count)}"
+		exited(code) gives "exited with {exitCodeText(code as Count)}"
+		#if bootstrap(true)
+			signalled(number) gives "ended by signal {number}"
+		#else
+			signalled gives status.description()
+		#endif
 	end 'status'
 end 'endWords'
 
-// outsideWords is the status of a program that was ended from outside, as the system gave it: the exit code on Windows, the signal
-// elsewhere.
-export function outsideWords(status TerminationStatus) returns String
-	return match status 'status'
-		exited(code) gives "exit code {exitCodeText(code as Count)}"
-		signalled(number) gives signalText(number as Count)
-	end 'status'
-end 'outsideWords'
-
-function signalText(number Count) returns String
-	return match signalNumbered(number, linuxSystem: linuxNumbers()) 'signal'
-		some(signal) gives "signal {number} ({signal.words})"
-		none gives "signal {number}"
-	end 'signal'
-end 'signalText'
-
-// exitCodeOf is the exit code of a program's end, a signal's the one a POSIX shell reports for it.
-export function exitCodeOf(status TerminationStatus) returns ExitCode
+// shellExitCodeOf is the exit code that the compiler exits with, and prints as a number, for a child's end: the child's own, and
+// for one that a signal ended what a POSIX shell reports.
+export function shellExitCodeOf(status TerminationStatus) returns ExitCode
 	return match status 'status'
 		exited(code) gives ast.exitCodeOf(code as Count)
-		signalled(number) gives signalExitCode(number as Count)
+		signalled(number) gives shellExitCodeOfSignal(number as Count)
 	end 'status'
-end 'exitCodeOf'
+end 'shellExitCodeOf'
 
-// signalExitCode is the exit code of a child that the signal of a number ended.
-export function signalExitCode(signal Count) returns ExitCode
-	return try signalExitBase + (signal as ExitCode) otherwise panic("target: a signal past an exit code's range")
-end 'signalExitCode'
+// shellExitCodeOfSignal is shellExitCodeOf for an end by the signal of a number.
+export function shellExitCodeOfSignal(signal Count) returns ExitCode
+	return try shellSignalExitBase + (signal as ExitCode) otherwise panic("target: a signal past an exit code's range")
+end 'shellExitCodeOfSignal'
 
 // isException is whether an exit code is a Windows exception's, which only a process that died of one exits with.
 export function isException(code Count) returns bool

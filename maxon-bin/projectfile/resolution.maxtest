@@ -223,7 +223,7 @@ end 'each project file and each level of a delegation is run from a runner of it
 test 'a captured run whose runner fails is refused with what the runner wrote on standard error'
 	let refused = refusedOf(capturedStep(scriptRequest(["echo oops 1>&2", "exit /b 3"], posixScript: ["echo oops >&2", "exit 3"])))
 	if not refused.refusal.retained.contains("oops") then panic("the refusal does not carry the runner's standard error: '{refused.refusal.retained}'")
-	table.assertEqStr(refused.refusal.text, expected: "error: app.maxproj exited 3 and described no build\n", label: "the refusal's sentences")
+	table.assertEqStr(refused.refusal.text, expected: "error: app.maxproj exited with 3 and described no build\n", label: "the refusal's sentences")
 	requireCode(refused.refusal, expected: failingRunnerCode)
 	requireNoDiagnostics(refused.refusal)
 	table.assertEqStr(refused.basis.projectFiles.joined(separator: listSeparator), expected: "app.maxproj", label: "the project files the refusal rested on")
@@ -398,20 +398,20 @@ end 'refusedAfterRunner'
 test 'a run whose runner something else ended is refused by the host, and said to have been ended from outside'
 	let refused = refusedAfterRunner(windowsOutsideScript, posixScript: "kill -KILL $$", ofHost: true)
 	requireCode(refused.refusal, expected: refusedExitCode)
-	let how = "exit code -1073741502 (0xc0000142 DLL initialization failed)" if hostIsWindows() else "signal 9 (kill)"
+	let how = "exited with -1073741502 (0xc0000142 DLL initialization failed)" if hostIsWindows() else "ended by signal 9 (SIGKILL)"
 	table.assertEqStr(refused.refusal.text, expected: "error: app.maxproj was ended from outside before it described a build: {how}\n", label: "the refusal's sentences")
 end 'a run whose runner something else ended is refused by the host, and said to have been ended from outside'
 
 test 'a run whose runner crashed is refused by the project, with the crash named'
 	let refused = refusedAfterRunner(windowsCrashScript, posixScript: "kill -SEGV $$", ofHost: false)
-	let how = "exited -1073741819 (0xc0000005 access violation)" if hostIsWindows() else "was killed by signal 11 (segmentation violation)"
+	let how = "exited with -1073741819 (0xc0000005 access violation)" if hostIsWindows() else "ended by signal 11 (SIGSEGV)"
 	table.assertEqStr(refused.refusal.text, expected: "error: app.maxproj {how}{describedNothingTail}", label: "the refusal's sentences")
 	requireCode(refused.refusal, expected: crashCode())
 end 'a run whose runner crashed is refused by the project, with the crash named'
 
 test 'a run whose runner exits with a signal number of its own is refused by the project, as any exit'
 	let refused = refusedAfterRunner("exit /b 137", posixScript: "exit 137", ofHost: false)
-	table.assertEqStr(refused.refusal.text, expected: "error: app.maxproj exited 137{describedNothingTail}", label: "the refusal's sentences")
+	table.assertEqStr(refused.refusal.text, expected: "error: app.maxproj exited with 137{describedNothingTail}", label: "the refusal's sentences")
 	requireCode(refused.refusal, expected: posixKilledCode)
 end 'a run whose runner exits with a signal number of its own is refused by the project, as any exit'
 
@@ -424,7 +424,7 @@ test 'a task whose runner something else ended ends with its own exit code'
 		return
 	end 'windows'
 	let refused = refusedOf(capturedStep(request))
-	table.assertEqStr(refused.refusal.text, expected: "error: app.maxproj was killed by signal 9 (kill)\n", label: "the refusal's sentences")
+	table.assertEqStr(refused.refusal.text, expected: "error: app.maxproj ended by signal 9 (SIGKILL)\n", label: "the refusal's sentences")
 	requireCode(refused.refusal, expected: posixKilledCode)
 end 'a task whose runner something else ended ends with its own exit code'
 
@@ -478,7 +478,7 @@ end 'malformed description fields are refused naming the field'
 		let linkPath = FilePath.joinedSpelling(dir, name: "link")
 		try Directory.createAll(pathOf(targetDir)) otherwise panic("{targetDir} cannot be made")
 		let linked = try Subprocess.run(Executable.name("ln"), arguments: ["-s", targetDir.clone(), linkPath.clone()], deadline: linkToolDeadlineMs) otherwise panic("ln -s failed to start")
-		if linked.exitCode() != 0 then panic("ln -s exited {linked.exitCode()}: {linked.stderr}")
+		if not linked.succeeded() then panic("ln -s {linked.status.description()}: {linked.stderr}")
 		let refused = refusedOf(resolveDescription("\{\"output\": \"\", \"sources\": [\"src\"], \"inputs\": [\"link\"]\}", request: outerRequest(dir))).refusal.clone()
 		try File.delete(pathOf(linkPath)) otherwise panic("{linkPath} cannot be deleted")
 		try Directory.delete(pathOf(targetDir)) otherwise panic("{targetDir} cannot be deleted")

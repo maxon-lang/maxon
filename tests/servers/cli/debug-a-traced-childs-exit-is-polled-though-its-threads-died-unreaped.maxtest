@@ -11,20 +11,21 @@ test 'a poll of a traced child whose threads died while their tracer was not wai
 		var tracee = startedTracee(TracedPollCaseLabel)
 		let threads = harness.listedLines(tracee.threads)
 		let started = Clock.nowMs()
-		var exitCode = Option.none as Option with ExitInt
+		var status = Option.none as Option with TerminationStatus
 		var reapedElsewhere = false
-		while not exitCode.isSome() and not reapedElsewhere and Clock.elapsedMs(started) < TracedPollDeadlineMs 'untilItIsSeen'
+		while not status.isSome() and not reapedElsewhere and Clock.elapsedMs(started) < TracedPollDeadlineMs 'untilItIsSeen'
 			match tracee.child.pollExit() 'polled'
 				running then sleep(TracedPollSliceMs)
 				reapedElsewhere then reapedElsewhere = true
-				exited(code) then exitCode = Option.some(code)
+				ended(ending) then status = Option.some(ending.clone())
 			end 'polled'
 		end 'untilItIsSeen'
 		let waitedMs = Clock.elapsedMs(started)
 		let treeEnd = tracee.release()
 		try expectTreeEnded(treeEnd)
 		try Expect.isFalse(reapedElsewhere, message: "The traced child's exit status went to another process, which nothing in this case does.")
-		try Expect.isTrue(exitCode.isSome(), message: "THE CHILD EXITED AND ITS THREADS DIED TRACED, SO LINUX HELD BACK THE LEADER'S STATUS UNTIL THEIR TRACER REAPED THEM. A poll that asks for the leader alone answers `running` for ever. After {waitedMs} ms the poll still saw no exit. The child's threads were:{threads}")
-		try Expect.isTrue(exitCode.holds(TracedPollExitCode), message: "the traced child exited with a code other than {TracedPollExitCode}")
+		try Expect.isTrue(status.isSome(), message: "THE CHILD EXITED AND ITS THREADS DIED TRACED, SO LINUX HELD BACK THE LEADER'S STATUS UNTIL THEIR TRACER REAPED THEM. A poll that asks for the leader alone answers `running` for ever. After {waitedMs} ms the poll still saw no exit. The child's threads were:{threads}")
+		let ending = status.unwrap()
+		try Expect.isTrue(ending.exitCode().holds(TracedPollExitCode), message: "the traced child {ending.description()}, not an exit with {TracedPollExitCode}")
 	#endif
 end 'a poll of a traced child whose threads died while their tracer was not waiting sees the child exit'

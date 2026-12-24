@@ -1097,7 +1097,7 @@
   and not the times, and the most committed memory (Windows' `PeakPagefileUsage`) is given only on Windows: Linux and macOS keep no
   such figure of a child that has ended, so it is `unsupported` there. `MxCollectedOutput.usage` and `StreamingSubprocess.usage()` give what the reap of the child measured (`wait4`, whose
   `ru_maxrss` is in KiB on Linux and in bytes on macOS; Linux's resident figures are approximate where the kernel counts pages per processor and gathers them lazily (measured: that `ru_maxrss` read 49.9 MiB for a child that held 50.2 MiB in 1 of 600 runs, and the resident memory of `Process.list`, which reads the `rss` of `/proc/<pid>/stat`, read 0 for the listing's own live process in 1 of 300 runs, where the details of a process read the sum that `VmRSS` of `/proc/<pid>/status` gives and never read 0 in 800 runs); `GetProcessTimes` and `PeakWorkingSetSize` on Windows), converted to
-  bytes and nanoseconds: for a streaming child it is known once `wait`, `pollExit` or `pollTermination` has taken its status, and every
+  bytes and nanoseconds: for a streaming child it is known once `wait` or `pollExit` has taken its status, and every
   figure is `unsupported` before that, after `release()`, and where the system gave none. The interpreter gives the user time of a child (its
   run less the time it waited) and no other figure.
 - **`Process.list()` and `Process.entry(pid)` are this compiler's, additions beyond the old compiler, which cannot list the processes of the host.**
@@ -1140,10 +1140,10 @@
   `signal(Signal)` and `killTree()` (below).
 - **`ProcessHandle.waitExit(deadline)` is this compiler's, an addition beyond the old compiler, which cannot wait for a process that is not its own
   child** (`stdlib/system/process/ProcessHandle.maxon`, over `__Builtins.processWait` and `processExitStatus`, below). It parks the
-  calling green thread until the process has ended or the deadline has passed and gives a `ProcessWait`: `ended(code)`, where `code`
-  is a `Reading with ProcessExitCode` (the process's exit code on Windows, which gives it for any process with
+  calling green thread until the process has ended or the deadline has passed and gives a `ProcessWait`: `ended(status)`, where `status`
+  is a `Reading with TerminationStatus` (how the process ended, on Windows, which gives it for any process with
   `GetExitCodeProcess`, and `unsupported` on Linux and macOS for every process, this program's own children included: a child's
-  status belongs to the wait that reaps it, and a spawned child's code is its `StreamingSubprocess.waitExit`'s) or
+  status belongs to the wait that reaps it, and how a spawned child ended is its `StreamingSubprocess.waitExit`'s) or
   `stillRunning` where the deadline passed first. The deadline is the built-in `WaitDeadline` (`none` or
   `within(ms)`), and it ends nothing: where `StreamingSubprocess.wait`'s deadline kills the child, this one only gives up the wait.
   `within(0)` waits 1 ms, since the row's 0 means no deadline. A process that has ended answers `ended` at once, on a handle opened
@@ -1171,12 +1171,12 @@
   process's, whose close marks it ended so that a wait parked on it answers from the mark and asks the system nothing; the process
   goes when the last handle any process holds to it closes, so `Process.open` of its id may still open the ended child, never another
   process, since an id is not reused while a handle to it is open; an `openProcess()` taken before the wait keeps the id. `details()`,
-  `hasEnded()` and `waitExit(deadline)` read and wait through it, with `WaitDeadline` as the deadline, and `waitExit` gives the
-  child's own exit code on every host (the one `wait` reports, 128 plus the signal for a child that a signal ended), after the process
+  `hasEnded()` and `waitExit(deadline)` read and wait through it, with `WaitDeadline` as the deadline, and `waitExit` gives how the
+  child ended on every host (as `wait` reports it), after the process
   has ended, from the child's own `wait()`, which takes its status. Once that status is taken `details()` and `openProcess()` throw
-  `ProcessError.notFound`, `hasEnded()` is true and `waitExit` gives the recorded code; once the child is released all three throw
+  `ProcessError.notFound`, `hasEnded()` is true and `waitExit` gives the recorded status; once the child is released all three throw
   `notFound`, and a second `release()` is as safe as it was. A child that cannot be opened ends the spawn (`spawnFailed`) through `release()` after `endTree()`.
-  `wait`, `pollExit`, `pollTermination`, `endTree`, `usage` and `release` are as they were. The child holds the open process as a
+  `wait`, `pollExit`, `endTree`, `usage` and `release` are as they were. The child holds the open process as a
   word, as it holds its runtime handle (`handle`, the word of the runtime's table for the child, its pipes and its process), both ended
   by the one `release()`, and not as a linear `ProcessHandle`: a linear field would make the type undroppable, which every function
   that takes a child `mutates` and releases it would refuse (`E3919`), so no caller changes. `ProcessError` gains `unsupported`, which a `match` over it names.
@@ -1212,9 +1212,8 @@
   above). `Signal` is one enum (`interrupt hangup terminate quit kill stop resume user1 user2 windowChange`), the host's number
   of each being `number()`, a `Reading with SignalNumber` that `#if os()` picks as `Process.setPriority`'s levels are: Linux
   2 1 15 3 9 19 18 10 12 28, macOS 2 1 15 3 9 17 19 30 31 28, and on Windows `value(9)` for `kill` and `unsupported` for the rest;
-  `Signal.fromNumber(raw)` is the inverse (`unsupported` for a number none of these has), and names the code of a
-  `TerminationStatus.signalled`, which keeps its raw code (the code is an `ExitInt` and the number a `SignalNumber`, so it is cast:
-  `Signal.fromNumber(status.code() as SignalNumber)`). `kill()` is `signal(Signal.kill)`: `TerminateProcess` with the exit code 1 on
+  `Signal.fromNumber(raw)` is the inverse (`unsupported` for a number none of these has), and names the number that a
+  `TerminationStatus.signalled` carries. `kill()` is `signal(Signal.kill)`: `TerminateProcess` with the exit code 1 on
   Windows, SIGKILL on Linux and macOS. `signal` throws `notFound` for a process that has ended (whether or not it has been waited
   for) or whose id another process took, which **is a real answer here and no broken invariant** as `waitExit`'s closed word is:
   an open handle can still name a process that has ended, so the row's -1 is `notFound`, not a panic; `notPermitted` for the
@@ -1439,7 +1438,7 @@
   for a process that a tracer holds parks for slices too, from 10 ms, since the pidfd tells of no end before the tracer has collected
   it. The first wait to see an end marks the record (and the other open records of the same process,
   those opened after too) and wakes the waits that are parked on it, and every reader of a marked record, the details and so
-  `hasEnded` as the waits, answers ended. A `StreamingSubprocess`'s `pollExit` and `pollTermination` read the reaping wait of the
+  `hasEnded` as the waits, answers ended. A `StreamingSubprocess`'s `pollExit` reads the reaping wait of the
   subprocess rows, which can take a child from the moment it is a zombie; only a child that a tracer holds can have ended for a wait
   and still be `running` for them, until its tracer has collected it. The details of a process whose exit is under way on macOS say so
   by a bit of their own (`processDetailExiting`, from `PROC_PIDT_SHORTBSDINFO`), since it has no figures left to read: `details`
@@ -2000,7 +1999,7 @@
   stdlib code: `FilePath`'s built-in `from` does not resolve a `file://` URL (one is taken as a path);
   `Directory.exists`, `removeTree` and `removeContents` are maxon's (`stdlib/system/directory` extends the built-in with the last two), and
   `Directory.list` lists in the order the system gives; `Process` has `environmentVariable`, `executablePath`, `id`, `setExitCode` and `exit` built in, and the library's environment functions (see "The OS" in SUBSET.md); `Subprocess.run`
-  takes no `workingDirectory:` (`runInDirectory` takes a directory) and requires a finite `deadline:`, and `CollectedOutput` has no `status`, `pid` or `durationMs`;
+  takes no `workingDirectory:` (`runInDirectory` takes a directory) and requires a finite `deadline:`, and each gives the library's `MxCollectedOutput`;
   `SubprocessError` is an enum without maxon's payloads (the name, the reason, the output).
 - The runtime's source (see "The runtime" in COMPILER.md) is written on a `__Raw` of this compiler's own: the old compiler's `loadByte`, `loadWord`,
   `storeByte` and `storeWord` with the 2- and 4-byte widths beside them, unchecked arithmetic, the addresses of the
@@ -2680,7 +2679,7 @@
   addition beyond maxon; it is Go's `ErrWaitDelay`). Its flags also carry the stream bits of `SpawnFlag` (`inputNone`, `inputInherit`, `outputInherit`,
   `errorsOntoOutput`, `errorsInherit`: this compiler's, an addition beyond the old compiler), each choosing a stream that is no pipe, which
   then reads as at its end; a stream's two bits together are refused. `subprocessWaitExit` parks until the child has exited (-2 or -3 for a deadline that ended the tree, as the
-  collect's, and -8 where a cancel of the coroutine ended the wait alone), `subprocessPollExit` and `subprocessExitSignal` ask without waiting, `subprocessCloseStdin` closes the input, and
+  collect's, and -8 where a cancel of the coroutine ended the wait alone), `subprocessPollExit` asks without waiting (each gives the word of the child's end: its exit code, or `0x100000000` plus the number of the signal that ended it), `subprocessCloseStdin` closes the input, and
   `subprocessQueueStdin` copies one payload (a second answers 2), `subprocessPushStdin` writes what the pipe takes in one write that
   never waits (EAGAIN is blocked on Linux and macOS; Windows keeps one overlapped write in flight) and gives how many bytes are not
   written, closing the input once all are, and `subprocessAwaitStdinWritable` waits for the input entry's write readiness where a
@@ -2706,8 +2705,8 @@
   `Environment` (`inherit`, `inheritUpdating`, `custom`), `InputSource`, `OutputDestination`,
   `PlatformOptions`, `MxCollectedOutput` with its `TerminationStatus` (`exited` or `signalled`, the signal's number), `Pid` and the
   `MxSubprocessError` union that carries the output and the codes, as maxon's does. `Executable` is the library's alone, and the
-  built-in `Subprocess.run` and `runInDirectory` and `Debuggee.launch` take it. The three types that the compiler
-  also builds in (`Subprocess`, `CollectedOutput`, `SubprocessError`) are written with the prefix `Mx` where the
+  built-in `Subprocess.run` and `runInDirectory` and `Debuggee.launch` take it. The types of maxon's `Subprocess.maxon` that the compiler
+  also builds in (`Subprocess`, `SubprocessError`), and `CollectedOutput`, are written with the prefix `Mx` where the
   library declares them (and where the spec conversion names them: `libraryBesideBuiltins` of the converter), so that a program and the compiler's own source go on using
   the built-ins until they are retired; the built-ins take no `Configuration` or `workingDirectory:` of maxon's, and
   throw an enum. `WaitDeadline` is the built-in's alone, as maxon declares it (`none` or `within(timeoutMs)`, with a
@@ -2715,9 +2714,7 @@
   `deadline` of that type (`MxSubprocess.run`, `Configuration.create`, the built-in `Subprocess.run` and `runInDirectory`,
   `runChildFedAfterLine`), where maxon's default is `none`, an addition beyond maxon; a child meant to live long is a
   `StreamingSubprocess` or a `runDetached`, which take none. A spec test whose program runs a child (it names `Subprocess`, `Configuration` or another type only the library
-  has) names the library's types (`MxSubprocess`, `MxCollectedOutput`, and so on), unless it calls a built-in that takes the built-in
-  `Subprocess` or `CollectedOutput`, and then the arguments of that call alone keep the built-in, and the library's own
-  calls beside it name the library's types.
+  has) names the library's types (`MxSubprocess`, `MxCollectedOutput`, and so on).
   `__Builtins.runProcess` is maxon's: a whole command line, which Windows hands to `CreateProcessW` as it stands, with no shell (a line
   that names no program is the start that fails, `spawnFailed`, and `cmd /c exit 3` runs the shell by naming it; Windows reads the
   line's program itself, so a program path over 260 characters fails there, and a longer program is run with `Subprocess.run`), and the other systems
@@ -2729,8 +2726,8 @@
   provided: a streaming child is `StreamingSubprocess`. It also gives `runDetached` (`SubprocessError.detachRefused` when the job refuses the breakaway),
   `InputSource.hold`, and the streaming child: `StreamingSubprocess` (`spawn`, `spawnWithCwd`, `spawnWithEnvironment`,
   `writeStdin`, `writeStdinLine`, `takeStdout` and `takeStderr` as a `ChildOutputReader`, `closeStdin`, `wait`, `endTree`,
-  `processId`, `pollExit`, `pollTermination`, `streamHasEnded`, `outputHasEnded`, `usage`, `details`, `hasEnded`, `waitExit`, `notifyExit`, `kill`, `signal`, `release`), `ChildOutput`, `ExitPoll`,
-  `TerminationPoll` and `StdioStream`, over the rows and the hand-written `stream` module (`stdlib/system/subprocess/childOutputReader.maxon`
+  `processId`, `pollExit`, `streamHasEnded`, `outputHasEnded`, `usage`, `details`, `hasEnded`, `waitExit`, `notifyExit`, `kill`, `signal`, `release`), `ChildOutput`, `ExitPoll`
+  and `StdioStream`, over the rows and the hand-written `stream` module (`stdlib/system/subprocess/childOutputReader.maxon`
   declares `ChildOutputReader` here, since maxon's Stream.maxon declares it over `ChildOutput` and the stream module is below
   this one). `MxCollectedOutput.usage` and `StreamingSubprocess.usage()` are this compiler's, an addition beyond the old compiler (see "Where it
   differs from Maxon"): the `ProcessUse` of the child, over `subprocessResultUsage` and `subprocessChildUsage` (`childUsage.maxon`).

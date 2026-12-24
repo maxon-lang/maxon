@@ -302,8 +302,8 @@ function hostRefusesListing(directory FilePath) returns bool
 	if result.succeeded() 'listable'
 		return false
 	end 'listable'
-	if result.exitCode() != listerRefusedExit 'unanswered'
-		panic("the host's lister answered {result.exitCode()}, neither listing nor refusing")
+	if not result.status.exitCode().holds(listerRefusedExit) 'unanswered'
+		panic("the host's lister answered {result.status.exitCode().unwrap()}, neither listing nor refusing")
 	end 'unanswered'
 	return true
 end 'hostRefusesListing'
@@ -653,8 +653,8 @@ function hostFindsAnEntryAt(path FilePath) returns bool
 	if result.succeeded() 'found'
 		return true
 	end 'found'
-	if result.exitCode() != 1 'neither'
-		panic("the host's existence test answered {result.exitCode()}, neither found nor absent")
+	if not result.status.exitCode().holds(1) 'neither'
+		panic("the host's existence test answered {result.status.exitCode().unwrap()}, neither found nor absent")
 	end 'neither'
 	return false
 end 'hostFindsAnEntryAt'
@@ -947,8 +947,8 @@ function hostRefusesListing(directory FilePath) returns bool
 	if result.succeeded() 'listable'
 		return false
 	end 'listable'
-	if result.exitCode() != listerRefusedExit 'unanswered'
-		panic("the host's lister answered {result.exitCode()}, neither listing nor refusing")
+	if not result.status.exitCode().holds(listerRefusedExit) 'unanswered'
+		panic("the host's lister answered {result.status.exitCode().unwrap()}, neither listing nor refusing")
 	end 'unanswered'
 	return true
 end 'hostRefusesListing'
@@ -1096,8 +1096,8 @@ function hostRefusesListing(directory FilePath) returns bool
 	if result.succeeded() 'listable'
 		return false
 	end 'listable'
-	if result.exitCode() != listerRefusedExit 'unanswered'
-		panic("the host's lister answered {result.exitCode()}, neither listing nor refusing")
+	if not result.status.exitCode().holds(listerRefusedExit) 'unanswered'
+		panic("the host's lister answered {result.status.exitCode().unwrap()}, neither listing nor refusing")
 	end 'unanswered'
 	return true
 end 'hostRefusesListing'
@@ -1255,7 +1255,7 @@ end 'heldAnnounced'
 
 function endedCleanly(holder StreamingSubprocess) returns bool
 	let status = try holder.wait(deadline: WaitDeadline.within(holderEndMs)) otherwise return false
-	return status == 0
+	return status.isSuccess()
 end 'endedCleanly'
 
 function answersOnly(unremoved FilePathArray, file FilePath) returns bool
@@ -1352,7 +1352,7 @@ end 'heldAnnounced'
 
 function endedCleanly(holder StreamingSubprocess) returns bool
 	let status = try holder.wait(deadline: WaitDeadline.within(holderEndMs)) otherwise return false
-	return status == 0
+	return status.isSuccess()
 end 'endedCleanly'
 
 function answersOnly(unremoved FilePathArray, file FilePath) returns bool
@@ -1445,7 +1445,7 @@ end 'heldAnnounced'
 
 function endedCleanly(holder StreamingSubprocess) returns bool
 	let status = try holder.wait(deadline: WaitDeadline.within(holderEndMs)) otherwise return false
-	return status == 0
+	return status.isSuccess()
 end 'endedCleanly'
 
 function deleteOutcome(directory FilePath) returns String
@@ -1547,7 +1547,7 @@ end 'heldAnnounced'
 
 function endedCleanly(holder StreamingSubprocess) returns bool
 	let status = try holder.wait(deadline: WaitDeadline.within(holderEndMs)) otherwise return false
-	return status == 0
+	return status.isSuccess()
 end 'endedCleanly'
 
 function deleteOutcome(directory FilePath) returns String
@@ -1644,8 +1644,8 @@ function hostRefusesWriting(directory FilePath) returns bool
 	if result.succeeded() 'writable'
 		return false
 	end 'writable'
-	if result.exitCode() != 1 'unanswered'
-		panic("the host's access test answered {result.exitCode()}, neither writable nor refusing")
+	if not result.status.exitCode().holds(1) 'unanswered'
+		panic("the host's access test answered {result.status.exitCode().unwrap()}, neither writable nor refusing")
 	end 'unanswered'
 	return true
 end 'hostRefusesWriting'

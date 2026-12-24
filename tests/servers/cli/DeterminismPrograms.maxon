@@ -27,10 +27,10 @@ public let MachineWorkers = ""
 let TraceFileName = "trace.json"
 
 // tracedUnderOrder is a traced build of the staged program, as keepTraced's is, given the order's flag (harness.tracedUnderOrder)
-// and held at hold, and is its exit code and its trace.
+// and held at hold, and is how it ended and its trace.
 public function tracedUnderOrder(staged harness.TreeCase, hold String, what String) returns OrderedTrace throws TestFailure
-	let code = try harness.tracedUnderOrder(staged.root, arguments: [harness.BuildCommandName, staged.tree.path.clone(), "--output={staged.root.join("ordered.exe").path}", traceFlag(staged)].clone(), hold: hold, what: what)
-	return OrderedTrace.make(code, trace: try harness.Trace.read(staged.root.join(TraceFileName), what: what))
+	let status = try harness.tracedUnderOrder(staged.root, arguments: [harness.BuildCommandName, staged.tree.path.clone(), "--output={staged.root.join("ordered.exe").path}", traceFlag(staged)].clone(), hold: hold, what: what)
+	return OrderedTrace.make(status, trace: try harness.Trace.read(staged.root.join(TraceFileName), what: what))
 end 'tracedUnderOrder'
 
 // OrderedSpans is what the trace of a build that the order ended holds: no span of a task, or one of a task of stage.
@@ -44,7 +44,7 @@ end 'OrderedSpans'
 public function expectOrderEndedTrace(caseDirName String, hold String, spans OrderedSpans, what String) throws TestFailure
 	let staged = harness.TreeCase.staged(caseDirName, files: modulesProgramFiles())
 	let ordered = try tracedUnderOrder(staged, hold: hold, what: what)
-	try Expect.equal(ordered.code, expected: harness.OrderEndedExitCode, message: "{what} exited {ordered.code}")
+	try Expect.isTrue(ordered.status.exitCode().holds(harness.OrderEndedExitCode), message: "{what} {ordered.status.description()}")
 	match spans 'spans'
 		noTask then try ordered.trace.expectNoTask(what)
 		ofStage(stage) then try ordered.trace.expectStage(stage, what: what)
@@ -53,11 +53,11 @@ public function expectOrderEndedTrace(caseDirName String, hold String, spans Ord
 end 'expectOrderEndedTrace'
 
 public type OrderedTrace
-	public let code as ExitInt
+	public let status as TerminationStatus
 	public let trace as harness.Trace
 
-	static function make(code ExitInt, consumes trace harness.Trace) returns OrderedTrace
-		return OrderedTrace{code: code, trace: trace}
+	static function make(status TerminationStatus, consumes trace harness.Trace) returns OrderedTrace
+		return OrderedTrace{status: status.clone(), trace: trace}
 	end 'make'
 end 'OrderedTrace'
 
@@ -91,7 +91,7 @@ end 'modulesProgramFiles'
 // expectModulesProgramRuns runs the executable that a build of modulesProgramFiles wrote, and holds it to its line.
 public function expectModulesProgramRuns(executable FilePath, staged FilePath, what String) throws TestFailure
 	let ran = harness.spawnIn(Executable.path(executable.clone()), arguments: StringArray.create(0), staged: staged, what: what)
-	try Expect.equal(ran.exitCode(), expected: 0, message: "{what} exited {ran.exitCode()}. It wrote to stderr: {ran.stderr}")
+	try Expect.isTrue(ran.succeeded(), message: "{what} {ran.status.description()}. It wrote to stderr: {ran.stderr}")
 	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: ModulesProgramOutput, message: "{what} wrote to stdout: {ran.stdout}")
 end 'expectModulesProgramRuns'
 
@@ -104,7 +104,7 @@ end 'pinnedHash'
 // seeds a case builds under are read by the compiler, and not ignored by it.
 public function expectTheCompilerReadsTheHashSeed(builds harness.SameOutputBuilds, program String) throws TestFailure
 	let refused = builds.spawn(harness.BuildRun.of("malformed seed", workingDir: builds.caseDir, program: program, overrides: pinnedHash(MalformedHashSeed)))
-	try Expect.equal(refused.exitCode(), expected: 1, message: "a build under {harness.HashSeedVariable}={MalformedHashSeed} exited {refused.exitCode()}, so the compiler did not read the seed. It wrote to stderr: {refused.stderr}")
+	try Expect.isTrue(refused.status.exitCode().holds(1), message: "a build under {harness.HashSeedVariable}={MalformedHashSeed} {refused.status.description()}, so the compiler did not read the seed. It wrote to stderr: {refused.stderr}")
 	try Expect.equal(harness.withoutCarriageReturns(refused.stderr), expected: MalformedSeedRefusal, message: "a build under {harness.HashSeedVariable}={MalformedHashSeed} was not refused naming the seed")
 end 'expectTheCompilerReadsTheHashSeed'
 

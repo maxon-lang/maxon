@@ -30,8 +30,6 @@
 // Shared integer types
 // =============================================================================
 
-public typealias ExitInt = int(0 to u32.max)
-
 // A cap on how many bytes of a child's output are collected. Every capped read materialises a
 // `String`, so the backing `__ManagedMemory`'s signed machine-word length bounds it.
 public typealias ByteLimit = int(0 to u64.max)
@@ -344,41 +342,6 @@ public union OutputDestination
 end 'OutputDestination'
 
 // =============================================================================
-// Termination status
-// =============================================================================
-
-/// How the child terminated.
-///
-/// - `exited(code)` — the child called `exit(code)` (or its main returned
-///   `code`). On Windows this includes any value `GetExitCodeProcess` returned
-///   that isn't an NTSTATUS-class abnormal exit.
-/// - `signalled(code)` — Linux and macOS: the child was killed by signal `code`.
-///
-/// A Windows child that terminated abnormally is `exited` with its NTSTATUS code
-/// (e.g. `0xC0000005` for an access violation).
-public union TerminationStatus
-	exited(code ExitInt)
-	signalled(code ExitInt)
-
-	/// True iff the child exited cleanly with code 0.
-	public function isSuccess() returns bool
-		return match self 's'
-			exited(c) gives c == 0
-			signalled gives false
-		end 's'
-	end 'isSuccess'
-
-	/// The raw integer code, regardless of how the child terminated. Useful
-	/// for logging; for control flow prefer matching on the union directly.
-	public function code() returns ExitInt
-		return match self 'c'
-			exited(c) gives c
-			signalled(c) gives c
-		end 'c'
-	end 'code'
-end 'TerminationStatus'
-
-// =============================================================================
 // Errors
 // =============================================================================
 
@@ -440,7 +403,7 @@ public union MxSubprocessError implements Error
 	detachRefused(osError process.OsErrorCode)
 	inputTooLarge
 	statusLost(stdout String, stderr String)
-	outputHeld(streams HeldStreams, status TerminationStatus, stdout String, stderr String, exitTreeEnd ExitTreeEnd)
+	outputHeld(streams HeldStreams, status process.TerminationStatus, stdout String, stderr String, exitTreeEnd ExitTreeEnd)
 
 	/// Human-readable rendering for diagnostics. Centralises the wording so
 	/// every callsite produces the same single-line description of a spawn /
@@ -628,7 +591,7 @@ end 'leftIn'
 
 /// Result of a synchronous (or awaited-async) run that captured its output.
 public type MxCollectedOutput
-	public var status as TerminationStatus
+	public var status as process.TerminationStatus
 	public var stdout as String
 	public var stderr as String
 	public var pid as Pid
@@ -640,7 +603,7 @@ public type MxCollectedOutput
 	/// for it.
 	public var exitTreeEnd as ExitTreeEnd
 
-	public static function create(status TerminationStatus, stdout String, stderr String, pid Pid, durationMs clock.DurationMs, consumes usage process.ProcessUse, consumes exitTreeEnd ExitTreeEnd) returns MxCollectedOutput
+	public static function create(status process.TerminationStatus, stdout String, stderr String, pid Pid, durationMs clock.DurationMs, consumes usage process.ProcessUse, consumes exitTreeEnd ExitTreeEnd) returns MxCollectedOutput
 		return MxCollectedOutput{status: status.clone(), stdout: stdout.clone(), stderr: stderr.clone(), pid: pid, durationMs: durationMs, usage: usage, exitTreeEnd: exitTreeEnd}
 	end 'create'
 
@@ -648,11 +611,6 @@ public type MxCollectedOutput
 	public function succeeded() returns bool
 		return status.isSuccess()
 	end 'succeeded'
-
-	/// Convenience for callers that only care about a raw integer.
-	public function exitCode() returns ExitInt
-		return status.code()
-	end 'exitCode'
 end 'MxCollectedOutput'
 
 // =============================================================================
@@ -987,7 +945,7 @@ public type MxSubprocess
 		__Builtins.subprocessResultRelease(result)
 		__Builtins.subprocessReleaseHandle(handle)
 		let statusKind = try ResultStatusKind.fromRawValue(statusKindRaw) otherwise panic("MxSubprocess.runConfiguration: runtime returned unexpected statusKind raw={statusKindRaw}")
-		let status = try terminationStatusFromKind(statusKind, statusCode: try statusCode as ExitInt otherwise panic("out of range"), durationMs: durationMs, stdout: stdout, stderr: stderr, osError: osError)
+		let status = try terminationStatusFromKind(statusKind, statusCode: try statusCode as process.ExitInt otherwise panic("out of range"), durationMs: durationMs, stdout: stdout, stderr: stderr, osError: osError)
 		match held 'held'
 			some(streams) then throw MxSubprocessError.outputHeld(streams, status: status, stdout: stdout, stderr: stderr, exitTreeEnd: exitTreeEnd)
 			none then return MxCollectedOutput.create(status, stdout: stdout, stderr: stderr, pid: try pid as Pid otherwise panic("out of range"), durationMs: durationMs, usage: usage, exitTreeEnd: exitTreeEnd)
@@ -1017,22 +975,53 @@ public type MxSubprocess
 	end 'runDetachedConfiguration'
 end 'MxSubprocess'
 
-/// The built-in record's runs: each collects what the child writes to standard output and error, and throws the
-/// `SubprocessError` enum.
+/// The runs that throw the `SubprocessError` enum: each takes this process's standard input and collects the whole of what the
+/// child writes to standard output and to standard error.
 extension Subprocess
 	/// Run `executable arguments...` in this process's working directory, and wait for it, terminating a child still running when
 	/// `deadline` passes and then throwing `timeout`, at once where the child's status cannot be had, the child then left to its
 	/// reaper (`StreamingSubprocess.wait`). A cancel of the coroutine that runs it ends the wait with `ioFailed` and leaves the child
 	/// running.
-	public static function run(executable Executable, arguments StringArray, deadline WaitDeadlineMs) returns CollectedOutput throws SubprocessError
-		return try __Builtins.subprocessRun(executable.lookupName(), arguments, deadline)
+	public static function run(executable Executable, arguments StringArray, deadline WaitDeadlineMs) returns MxCollectedOutput throws SubprocessError
+		return try runWhole(executable, arguments: arguments, workingDirectory: WorkingDirectory.inherit, deadline: deadline)
 	end 'run'
 
-	/// `run`, with the child started in `directory`, relative to this process's working directory.
-	public static function runInDirectory(executable Executable, arguments StringArray, directory filepath.FilePath, deadline WaitDeadlineMs) returns CollectedOutput throws SubprocessError
-		return try __Builtins.subprocessRunInDirectory(executable.lookupName(), arguments, directory.path, deadline)
+	/// `run`, with the child started in `directory`, relative to this process's working directory, which the empty path names.
+	public static function runInDirectory(executable Executable, arguments StringArray, directory filepath.FilePath, deadline WaitDeadlineMs) returns MxCollectedOutput throws SubprocessError
+		let start = WorkingDirectory.inherit if directory.path.byteLength() == 0 else WorkingDirectory.at(directory.clone())
+		return try runWhole(executable, arguments: arguments, workingDirectory: start, deadline: deadline)
 	end 'runInDirectory'
 end 'Subprocess'
+
+// The limit of a collected stream that keeps all it reads, as the runtime's is.
+let KeepAllLimit = 0 as ByteLimit
+
+function runWhole(executable Executable, arguments StringArray, workingDirectory WorkingDirectory, deadline WaitDeadlineMs) returns MxCollectedOutput throws SubprocessError
+	var config = Configuration.create(executable, deadline: deadline, workingDirectory: workingDirectory)
+	config.arguments = arguments.clone()
+	config.standardInput = InputSource.inherit
+	config.standardOutput = OutputDestination.collect(KeepAllLimit)
+	config.standardError = OutputDestination.collect(KeepAllLimit)
+	return try config.run() otherwise (failure) 'failed'
+		throw subprocessErrorOf(failure)
+	end 'failed'
+end 'runWhole'
+
+function subprocessErrorOf(failure MxSubprocessError) returns SubprocessError
+	return match failure 'failure'
+		executableNotFound gives SubprocessError.executableNotFound
+		foundRelativeToWorkingDirectory gives SubprocessError.foundRelativeToWorkingDirectory
+		spawnFailed gives SubprocessError.spawnFailed
+		busy gives SubprocessError.busy
+		ioFailed gives SubprocessError.ioFailed
+		timeout gives SubprocessError.timeout
+		treeNotEnded gives SubprocessError.treeNotEnded
+		detachRefused gives SubprocessError.detachRefused
+		inputTooLarge gives SubprocessError.inputTooLarge
+		statusLost gives SubprocessError.statusLost
+		outputHeld gives SubprocessError.outputHeld
+	end 'failure'
+end 'subprocessErrorOf'
 
 // =============================================================================
 // Internal helpers — argv blob, executable resolution, runtime triple plumbing
@@ -1311,14 +1300,14 @@ end 'appendBytesOf'
 let runCancelledReason = "the coroutine that waited for the run was cancelled, which ended the wait and no process"
 
 /// Convert a runtime-reported `ResultStatusKind` + payload into the
-/// user-facing TerminationStatus, or throw `MxSubprocessError.timeout` or
+/// user-facing `process.TerminationStatus`, or throw `MxSubprocessError.timeout` or
 /// `treeNotEnded` for a deadline. The collected output is threaded in so those
 /// arms can carry it: a killed child's `MxCollectedOutput` is never returned, so the
 /// throw is the only thing that can hand back what it had written.
-function terminationStatusFromKind(statusKind ResultStatusKind, statusCode ExitInt, durationMs clock.DurationMs, stdout String, stderr String, osError process.OsErrorCode) returns TerminationStatus throws MxSubprocessError
+function terminationStatusFromKind(statusKind ResultStatusKind, statusCode process.ExitInt, durationMs clock.DurationMs, stdout String, stderr String, osError process.OsErrorCode) returns process.TerminationStatus throws MxSubprocessError
 	match statusKind 's'
-		exited then return TerminationStatus.exited(statusCode)
-		signalled then return TerminationStatus.signalled(statusCode)
+		exited then return process.TerminationStatus.exited(statusCode)
+		signalled then return process.TerminationStatus.signalled(statusCode as process.SignalNumber)
 		timedOut then throw MxSubprocessError.timeout(durationMs, stdout: stdout.clone(), stderr: stderr.clone())
 		treeNotEnded then throw MxSubprocessError.treeNotEnded(TreeEndCause.deadline(durationMs), stdout: stdout.clone(), stderr: stderr.clone(), osError: osError)
 		reapedElsewhere then throw MxSubprocessError.statusLost(stdout.clone(), stderr: stderr.clone())
@@ -1703,7 +1692,7 @@ public type StreamingSubprocess is noncopyable
 	end 'closeStdin'
 
 	/// Park the calling green thread until the child exits or `deadline` elapses; other green threads,
-	/// `async` coroutines of the same strand included, keep running meanwhile. Returns the exit code on
+	/// `async` coroutines of the same strand included, keep running meanwhile. Returns how the child ended on
 	/// success; throws `MxSubprocessError.timeout` if the deadline fires (the runtime forcibly terminates
 	/// the child's whole process tree in that case), `MxSubprocessError.treeNotEnded` if the kill could not
 	/// fully end that tree, `MxSubprocessError.statusLost` for a child whose exit status went to another
@@ -1729,9 +1718,9 @@ public type StreamingSubprocess is noncopyable
 	/// run held to it is closed, and the process goes when the last handle any process holds to it closes, so `Process.open` of its id
 	/// may still open the ended child, and never another process: an id is not reused while a handle to it is open, and an
 	/// `openProcess()` taken before the wait keeps the id the child's.
-	public function wait(deadline WaitDeadline = WaitDeadline.none) returns ExitInt throws MxSubprocessError
+	public function wait(deadline WaitDeadline = WaitDeadline.none) returns process.TerminationStatus throws MxSubprocessError
 		match try self.waited(deadline) 'waited'
-			exited(code) then return code
+			ended(status) then return status.clone()
 			cancelled then throw MxSubprocessError.ioFailed(runCancelledReason)
 		end 'waited'
 	end 'wait'
@@ -1747,7 +1736,7 @@ public type StreamingSubprocess is noncopyable
 		if rc == WaitFailedAnswer then throw MxSubprocessError.ioFailed("wait failed: {lastErrorMessage()}")
 		// The poll lets go of the child where the run has its status, which a wait that a deadline or a `RunEnd` ended may not.
 		_ = self.pollExit()
-		if rc >= 0 then return StreamingWait.exited(try rc as ExitInt otherwise panic("out of range"))
+		if rc >= 0 then return StreamingWait.ended(terminationOfWord(rc))
 		if rc == WaitTimedOutAnswer 'timedOut'
 			throw MxSubprocessError.timeout(endedAfterMs(deadline, started: started), stdout: "", stderr: "")
 		end 'timedOut'
@@ -1759,7 +1748,7 @@ public type StreamingSubprocess is noncopyable
 			throw MxSubprocessError.treeNotEnded(TreeEndCause.deadline(Clock.elapsedMs(started)), stdout: "", stderr: "", osError: process.lastOsErrorCode())
 		end 'runEndSurvived'
 		if rc == ReapedElsewhereAnswer then throw MxSubprocessError.statusLost("", stderr: "")
-		panic("StreamingSubprocess.wait: the runtime answered {rc}, which is none of an exit code, {WaitFailedAnswer}, {WaitTimedOutAnswer}, {WaitTreeSurvivedAnswer}, {WaitRunEndedAnswer}, {WaitRunEndSurvivedAnswer}, {WaitCancelledAnswer} and {ReapedElsewhereAnswer}")
+		panic("StreamingSubprocess.wait: the runtime answered {rc}, which is none of a child's end, {WaitFailedAnswer}, {WaitTimedOutAnswer}, {WaitTreeSurvivedAnswer}, {WaitRunEndedAnswer}, {WaitRunEndSurvivedAnswer}, {WaitCancelledAnswer} and {ReapedElsewhereAnswer}")
 	end 'waited'
 
 	/// What the end of the child's tree at its exit did (`spawnTraceable`'s `endsTreeAtExit`, or the wait for the tree of a child
@@ -1840,9 +1829,8 @@ public type StreamingSubprocess is noncopyable
 	end 'kill'
 
 	/// Sends a signal to the child, as `ProcessHandle.signal` sends one to any process, over the open process this child holds: a
-	/// signal that ends a POSIX child makes its `wait` give 128 plus the number and `pollTermination` name it
-	/// (`TerminationStatus.signalled`). Throws `notFound` once the child is released, and what `ProcessHandle.signal` throws. It is
-	/// an addition beyond maxon.
+	/// signal that ends a POSIX child makes its `wait` give `TerminationStatus.signalled` with the number. Throws `notFound` once
+	/// the child is released, and what `ProcessHandle.signal` throws. It is an addition beyond maxon.
 	public function signal(signal process.Signal) throws process.ProcessError
 		try requireOpenProcess()
 		try opened.signal(signal)
@@ -1873,25 +1861,14 @@ public type StreamingSubprocess is noncopyable
 		match polled 'taken'
 			running then break
 			reapedElsewhere or
-			exited then opened.close()
+			ended then opened.close()
 		end 'taken'
 		return polled
 	end 'pollExit'
 
-	/// Has the child ended, and how? `pollExit`'s answer, naming the signal that killed a child on Linux or
-	/// macOS as `signalled(signal)`. Never blocks and never kills. A child that a tracer holds is `running` here until the tracer has
-	/// taken the ends of its threads, although `hasEnded` is true.
-	public function pollTermination() returns TerminationPoll
-		return match self.pollExit() 'polled'
-			running gives TerminationPoll.running
-			reapedElsewhere gives TerminationPoll.reapedElsewhere
-			exited(code) gives TerminationPoll.ended(self.terminationAfterExit(code))
-		end 'polled'
-	end 'pollTermination'
-
 	/// What the child used, as the reap that took it measured it: its processor time, its peak resident memory and, on Windows, the
 	/// most memory it had committed (`unsupported` elsewhere). An
-	/// addition beyond maxon. It is known once the child's status has been taken, by `wait`, `pollExit` or `pollTermination`;
+	/// addition beyond maxon. It is known once the child's status has been taken, by `wait` or `pollExit`;
 	/// every figure is `unsupported` before that, after `release()`, where the system gives none, and for a child whose status
 	/// nothing takes (a detached one).
 	public function usage() returns process.ProcessUse
@@ -1919,15 +1896,6 @@ public type StreamingSubprocess is noncopyable
 	public function outputHasEnded() returns bool
 		return self.streamHasEnded(StdioStream.stdout) and self.streamHasEnded(StdioStream.stderr)
 	end 'outputHasEnded'
-
-	function terminationAfterExit(code ExitInt) returns TerminationStatus
-		let signalPoll = exitPollOf(__Builtins.subprocessExitSignal(try handle as FullRangeInt otherwise panic("out of range")))
-		return match signalPoll 'signal'
-			running or
-			reapedElsewhere panic("StreamingSubprocess.pollTermination: the child answered that it had exited and then that it was {signalPoll.name}")
-			exited(signal) gives terminationWithSignal(code, signal: signal)
-		end 'signal'
-	end 'terminationAfterExit'
 
 	/// Refuse every operation that would reach the runtime with a handle `release()` has given back.
 	/// The check belongs here rather than in a runtime guard because a handle is a raw pointer to a
@@ -2007,10 +1975,9 @@ public type StreamingSubprocess is noncopyable
 	end 'requireOpenProcess'
 
 	/// Parks the calling green thread until the child has ended or `deadline` has passed, as `ProcessHandle.waitExit` does of any
-	/// process, with these differences: the exit code of an ended child is always the child's own on every host, as `wait` reports it
-	/// (a code that a signal gave, 128 plus the signal, included), `unsupported` only where the child's status went to another
-	/// process; and it reaps the child, since the code is that of the child's own `wait()`, which `waitExit` calls once the child has
-	/// ended. A deadline kills nothing, unlike `wait`'s. Throws `notFound` once the child is released, and what
+	/// process, with these differences: how an ended child ended is always the child's own on every host, as `wait` reports it,
+	/// `unsupported` only where the child's status went to another process; and it reaps the child, since the status is that of the
+	/// child's own `wait()`, which `waitExit` calls once the child has ended. A deadline kills nothing, unlike `wait`'s. Throws `notFound` once the child is released, and what
 	/// `ProcessHandle.waitExit` throws.
 	///
 	/// A traced child's status is its tracer's to free: until the tracer has taken the ends of its threads, a wait from a thread
@@ -2020,7 +1987,7 @@ public type StreamingSubprocess is noncopyable
 		try requireOpenProcess()
 		let started = Clock.nowMs()
 		let waited = try opened.waitExit(deadline) otherwise (e) 'closed'
-			if e == process.ProcessError.notFound then return process.ProcessWait.ended(try self.exitCode())
+			if e == process.ProcessError.notFound then return process.ProcessWait.ended(try self.endStatus())
 			throw e
 		end 'closed'
 		match waited 'waited'
@@ -2033,12 +2000,12 @@ public type StreamingSubprocess is noncopyable
 	// before the status can be read: a traced child's waits for its tracer to take the ends of its threads. It looks with pauses that
 	// double, since nothing but the run's own wait tells of the status, and that wait ends the child's tree at its deadline.
 	function statusBy(deadline WaitDeadline, started InstantMs) returns process.ProcessWait throws process.ProcessError
-		if process.waitMsOf(deadline) == 0 then return process.ProcessWait.ended(try self.exitCode())
+		if process.waitMsOf(deadline) == 0 then return process.ProcessWait.ended(try self.endStatus())
 		let bound = expiredAfterMs(deadline)
 		var pause = 1 as sleep.Milliseconds
 		while true 'looks'
 			match self.pollExit() 'polled'
-				exited(code) then return process.ProcessWait.ended(core.Reading.value(code as process.ProcessExitCode))
+				ended(status) then return process.ProcessWait.ended(core.Reading.value(status.clone()))
 				reapedElsewhere then return process.ProcessWait.ended(core.Reading.unsupported)
 				running then break
 			end 'polled'
@@ -2062,57 +2029,56 @@ public type StreamingSubprocess is noncopyable
 		return try opened.notifyExit(message)
 	end 'notifyExit'
 
-	// exitCode is the code that `wait` gives for a child that has ended, or `unsupported` where its status went to another process. It
+	// endStatus is what `wait` gives for a child that has ended, or `unsupported` where its status went to another process. It
 	// throws what a cancelled `waitExit` throws where a cancel ends its wait: a traced child's status waits for its tracer. A wait
 	// that throws may have the status all the same, as the one a `RunEnd` ended has, so the poll says what became of it.
-	function exitCode() returns core.Reading with process.ProcessExitCode throws process.ProcessError
+	function endStatus() returns core.Reading with process.TerminationStatus throws process.ProcessError
 		let waited = try self.waited(WaitDeadline.none) otherwise 'thrown'
 			match self.pollExit() 'polled'
-				exited(code) then return core.Reading.value(code as process.ProcessExitCode)
+				ended(status) then return core.Reading.value(status.clone())
 				reapedElsewhere then return core.Reading.unsupported
 				running then throw process.ProcessError.failed
 			end 'polled'
 		end 'thrown'
 		match waited 'waited'
-			exited(code) then return core.Reading.value(code as process.ProcessExitCode)
+			ended(status) then return core.Reading.value(status.clone())
 			cancelled then throw process.ProcessError.failed
 		end 'waited'
-	end 'exitCode'
+	end 'endStatus'
 end 'StreamingSubprocess'
 
 // What a wait for a streaming child ended with, where nothing failed and nothing ended the child's tree.
 union StreamingWait
-	exited(code ExitInt)
+	ended(status process.TerminationStatus)
 	cancelled
 end 'StreamingWait'
 
-/// What `pollExit` found. A union rather than a code-plus-sentinel because "it has not finished" is not an
-/// exit code and there is no number that could stand for it: a Windows exit code is a full DWORD. A child a
-/// signal killed on Linux or macOS is `exited(128 + signal)`; `pollTermination` names the signal.
+/// What `pollExit` found: the child is still running, its status went to another process, or how it ended.
 public union ExitPoll
 	running
 	reapedElsewhere
-	exited(code ExitInt)
+	ended(status process.TerminationStatus)
 
 	public function childIsKnownGone() returns bool
 		return match self 'poll'
-			exited gives true
+			ended gives true
 			running or
 			reapedElsewhere gives false
 		end 'poll'
 	end 'childIsKnownGone'
 end 'ExitPoll'
 
-/// What `pollTermination` found: the child is still running, or how it ended.
-public union TerminationPoll
-	running
-	reapedElsewhere
-	ended(status TerminationStatus)
-end 'TerminationPoll'
+// The word of a child's end that subprocessWaitExit and subprocessPollExit answer (the runtime's endWordOf): its exit code, or for
+// a child that a signal ended this and the signal's number.
+let SignalledWord = 0x100000000
 
-// The runtime's answer for a child no signal ended, pinned against `SubprocessRuntime.SubpNoExitSignal` by
-// `checkSubprocessAnswers` on every compile.
-let NoTerminatingSignal = 0
+function terminationOfWord(word FullRangeInt) returns process.TerminationStatus
+	if word < SignalledWord 'exited'
+		return process.TerminationStatus.exited(try word as process.ExitInt otherwise panic("terminationOfWord: {word} is no exit code"))
+	end 'exited'
+	let signal = try (word - SignalledWord) as process.SignalNumber otherwise panic("terminationOfWord: {word} holds no signal's number")
+	return process.TerminationStatus.signalled(signal)
+end 'terminationOfWord'
 
 let SpawnFailedAnswer = -1
 
@@ -2178,18 +2144,14 @@ function treeEndOf(rc FullRangeInt) returns process.TreeEnd
 end 'treeEndOf'
 
 function exitPollOf(raw FullRangeInt) returns ExitPoll
-	if raw >= 0 then return ExitPoll.exited(try raw as ExitInt otherwise panic("out of range"))
+	if raw >= 0 then return ExitPoll.ended(terminationOfWord(raw))
 	if raw == StillRunningAnswer then return ExitPoll.running
 	if raw == ReapedElsewhereAnswer then return ExitPoll.reapedElsewhere
 	if raw == NoSuchChildAnswer 'noSuchChild'
 		panic("exitPollOf: the runtime answered {NoSuchChildAnswer}, naming no live child, for a handle the stdlib had not released")
 	end 'noSuchChild'
-	panic("exitPollOf: the runtime answered {raw}, which is none of an exit code, {StillRunningAnswer}, {ReapedElsewhereAnswer} and {NoSuchChildAnswer}")
+	panic("exitPollOf: the runtime answered {raw}, which is none of a child's end, {StillRunningAnswer}, {ReapedElsewhereAnswer} and {NoSuchChildAnswer}")
 end 'exitPollOf'
-
-function terminationWithSignal(code ExitInt, signal ExitInt) returns TerminationStatus
-	return TerminationStatus.exited(code) if signal == NoTerminatingSignal else TerminationStatus.signalled(signal)
-end 'terminationWithSignal'
 
 /// One of a streaming child's two output streams.
 public enum StdioStream

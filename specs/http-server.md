@@ -1872,7 +1872,7 @@ function outcomeOf(which String) returns String
 	config.arguments = argv
 	let run = try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
 	let said = run.stderr.contains("Http{"FieldValue" if which == "value" else "FieldName"} from a literal")
-	return "exit {run.exitCode()}, stdout [{run.stdout}], names the literal's door: {said}"
+	return "exit {run.status.exitCode().unwrap()}, stdout [{run.stdout}], names the literal's door: {said}"
 end 'outcomeOf'
 
 function main() returns ExitCode

@@ -1,0 +1,230 @@
+// How a child ended is one TerminationStatus at every door that reports one. A child that the kill ends is `signalled(9)` with no
+// exit code on Linux and macOS and `exited(1)` on Windows, and a child that exits with 137 is `exited(137)` on every host, so no door
+// takes the one for the other. The children are this program run again: each waits for a line of its standard input, or its end,
+// before it ends, so the door that asks for its end holds it until then.
+// native-only: streams
+//> run: killed, exited 137
+//> runInDirectory: killed, exited 137
+//> MxSubprocess.run: killed, exited 137
+//> wait: killed, exited 137
+//> pollExit: killed, exited 137
+//> waitExit: killed, exited 137
+//> waitExit within a deadline: killed, exited 137
+//> runChildFedAfterLine: killed, exited 137
+//> kill: killed
+//> an opened process: as the host answers it
+//> made: ended by signal 9 (SIGKILL) | ended by signal 200 | exited with 3
+//> succeeded: true false false
+
+let runDeadlineMs = 60000 as WaitDeadlineMs
+
+// What a child prints before it waits for its standard input.
+let ReadyLine = "ready"
+
+let KilledMode = "killed"
+
+let ExitedMode = "exited"
+
+#if os(Windows)
+	let KilledText = "exited with 1"
+#else
+	let KilledText = "ended by signal 9 (SIGKILL)"
+#endif
+
+function childArguments(mode String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push(mode.clone())
+	return arguments
+end 'childArguments'
+
+// child waits for its standard input, then ends by the kill that it sends itself or with 137.
+function child(mode String) returns ExitCode
+	print("{ReadyLine}\n")
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise return 2
+	if mode == KilledMode 'kill'
+		let own = try Process.open(Process.id()) otherwise return 3
+		try own.signal(Signal.kill) otherwise 'refused'
+			own.close()
+			return 4
+		end 'refused'
+		own.close()
+		return 5
+	end 'kill'
+	return 137
+end 'child'
+
+// isKilled is whether a status is the host's end by the kill.
+function isKilled(status TerminationStatus) returns bool
+	return match status 'status'
+		#if os(Windows)
+			exited(code) gives code == 1
+			signalled gives false
+		#else
+			exited gives false
+			signalled(signal) gives signal == 9
+		#endif
+	end 'status'
+end 'isKilled'
+
+function codeText(code Option with ExitInt) returns String
+	return match code 'code'
+		some(given) gives "{given}"
+		none gives "none"
+	end 'code'
+end 'codeText'
+
+#if os(Windows)
+	let KilledCodeText = "1"
+#else
+	let KilledCodeText = "none"
+#endif
+
+// told is what a status says: `killed` or `exited 137` where every part of it says so, and otherwise all of its parts.
+function told(status TerminationStatus) returns String
+	let text = status.description()
+	let code = codeText(status.exitCode())
+	if isKilled(status) and text == KilledText and code == KilledCodeText and not status.isSuccess() then return "killed"
+	let is137 = match status 'status'
+		exited(given) gives given == 137
+		signalled gives false
+	end 'status'
+	if is137 and text == "exited with 137" and code == "137" and not status.isSuccess() then return "exited 137"
+	return "[{text}, code {code}, success {status.isSuccess()}]"
+end 'told'
+
+function collected(executable Executable, mode String) returns String
+	let out = try Subprocess.run(executable, arguments: childArguments(mode), deadline: runDeadlineMs) otherwise return "failed"
+	return told(out.status)
+end 'collected'
+
+function collectedInDirectory(executable Executable, mode String) returns String
+	let directory = try FilePath.from(".") otherwise panic(". is a path")
+	let out = try Subprocess.runInDirectory(executable, arguments: childArguments(mode), directory: directory, deadline: runDeadlineMs) otherwise return "failed"
+	return told(out.status)
+end 'collectedInDirectory'
+
+function collectedByMxSubprocess(executable Executable, mode String) returns String
+	let out = try MxSubprocess.run(executable, arguments: childArguments(mode), deadline: runDeadlineMs) otherwise return "failed"
+	return told(out.status)
+end 'collectedByMxSubprocess'
+
+// started is a streaming child of a mode whose standard input is closed, so that it goes on to its end.
+function started(executable Executable, mode String) returns StreamingSubprocess
+	let child = try StreamingSubprocess.spawn(executable, arguments: childArguments(mode)) otherwise panic("the child did not start")
+	child.closeStdin()
+	return child
+end 'started'
+
+function waited(executable Executable, mode String) returns String
+	var child = started(executable, mode: mode)
+	let status = try child.wait(WaitDeadline.within(runDeadlineMs)) otherwise return "failed"
+	child.release()
+	return told(status)
+end 'waited'
+
+// polled is what a poll says of a child whose wait has taken its status.
+function polled(executable Executable, mode String) returns String
+	var child = started(executable, mode: mode)
+	_ = try child.wait(WaitDeadline.within(runDeadlineMs)) otherwise return "failed"
+	let said = match child.pollExit() 'poll'
+		ended(status) gives told(status)
+		running gives "running"
+		reapedElsewhere gives "reaped elsewhere"
+	end 'poll'
+	child.release()
+	return said
+end 'polled'
+
+function endedText(ended ProcessWait) returns String
+	return match ended 'ended'
+		ended(status) gives readingText(status)
+		stillRunning gives "still running"
+	end 'ended'
+end 'endedText'
+
+function readingText(status Reading with TerminationStatus) returns String
+	return match status 'status'
+		value(given) gives told(given)
+		unsupported gives "unsupported"
+		denied gives "denied"
+		ended gives "ended"
+	end 'status'
+end 'readingText'
+
+function waitedExit(executable Executable, mode String, deadline WaitDeadline) returns String
+	var child = started(executable, mode: mode)
+	let ended = try child.waitExit(deadline) otherwise return "failed"
+	child.release()
+	return endedText(ended)
+end 'waitedExit'
+
+function fed(executable Executable, mode String) returns String
+	let outcome = try runChildFedAfterLine(executable, argv: childArguments(mode), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: runDeadlineMs, anchor: ReadyLine, feed: "go") otherwise return "failed"
+	let ending = match outcome 'outcome'
+		ran(report) gives report.ending.clone()
+		outputBroken(_, _, report) gives report.ending.clone()
+		outputHeld(_, report) gives report.ending.clone()
+	end 'outcome'
+	return match ending 'ending'
+		ended(status) gives told(status)
+		reapedElsewhere gives "reaped elsewhere"
+		deadline gives "deadline"
+		waitFailed gives "wait failed"
+	end 'ending'
+end 'fed'
+
+// signalled is what a wait says of a child that the parent's kill ends while it waits for its input.
+function signalled(executable Executable) returns String
+	var child = try StreamingSubprocess.spawn(executable, arguments: childArguments(ExitedMode)) otherwise panic("the child did not start")
+	try child.signal(Signal.kill) otherwise return "not signalled"
+	let status = try child.wait(WaitDeadline.within(runDeadlineMs)) otherwise return "failed"
+	child.release()
+	return told(status)
+end 'signalled'
+
+// openedAnswers is whether the wait of an opened process for the end of a killed child answers as the host does: Windows gives any
+// process's end, and Linux and macOS none.
+function openedAnswers(executable Executable) returns bool
+	var child = try StreamingSubprocess.spawn(executable, arguments: childArguments(KilledMode)) otherwise panic("the child did not start")
+	let opened = try child.openProcess() otherwise return false
+	child.closeStdin()
+	let ended = try opened.waitExit(WaitDeadline.within(runDeadlineMs)) otherwise 'unwaited'
+		opened.close()
+		return false
+	end 'unwaited'
+	opened.close()
+	child.release()
+	#if os(Windows)
+		return endedText(ended) == "killed"
+	#else
+		return endedText(ended) == "unsupported"
+	#endif
+end 'openedAnswers'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return child(try args.get(2) otherwise "")
+	let own = try Process.executablePath() otherwise return 1
+	let executable = Executable.path(own)
+	print("run: {collected(executable, mode: KilledMode)}, {collected(executable, mode: ExitedMode)}\n")
+	print("runInDirectory: {collectedInDirectory(executable, mode: KilledMode)}, {collectedInDirectory(executable, mode: ExitedMode)}\n")
+	print("MxSubprocess.run: {collectedByMxSubprocess(executable, mode: KilledMode)}, {collectedByMxSubprocess(executable, mode: ExitedMode)}\n")
+	print("wait: {waited(executable, mode: KilledMode)}, {waited(executable, mode: ExitedMode)}\n")
+	print("pollExit: {polled(executable, mode: KilledMode)}, {polled(executable, mode: ExitedMode)}\n")
+	print("waitExit: {waitedExit(executable, mode: KilledMode, deadline: WaitDeadline.none)}, {waitedExit(executable, mode: ExitedMode, deadline: WaitDeadline.none)}\n")
+	let bounded = WaitDeadline.within(runDeadlineMs)
+	print("waitExit within a deadline: {waitedExit(executable, mode: KilledMode, deadline: bounded)}, {waitedExit(executable, mode: ExitedMode, deadline: bounded)}\n")
+	print("runChildFedAfterLine: {fed(executable, mode: KilledMode)}, {fed(executable, mode: ExitedMode)}\n")
+	print("kill: {signalled(executable)}\n")
+	print("an opened process: {"as the host answers it" if openedAnswers(executable) else "not as the host answers it"}\n")
+	let signal9 = TerminationStatus.signalled(9)
+	let signal200 = TerminationStatus.signalled(200)
+	let exit3 = TerminationStatus.exited(3)
+	print("made: {signal9.description()} | {signal200.description()} | {exit3.description()}\n")
+	print("succeeded: {TerminationStatus.exited(0).isSuccess()} {exit3.isSuccess()} {signal9.isSuccess()}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

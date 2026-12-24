@@ -150,12 +150,12 @@ function main() returns ExitCode
 		handle.close()
 		return 7
 	end 'another'
-	let code = try child.wait() otherwise 'unwaited'
+	let status = try child.wait() otherwise 'unwaited'
 		handle.close()
 		return 6
 	end 'unwaited'
 	var answer = 3 as ExitCode
-	if code != 0 'failed'
+	if not status.isSuccess() 'failed'
 		answer = 8
 	end 'failed' else if not (try handle.hasEnded() otherwise panic("the end of the child could not be asked")) 'stillThere'
 		answer = 9
@@ -190,7 +190,7 @@ function main() returns ExitCode
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 2
 	let handle = try child.openProcess() otherwise panic("the child, which nothing has reaped, could not be opened")
-	let code = try child.wait() otherwise 'unwaited'
+	let status = try child.wait() otherwise 'unwaited'
 		handle.close()
 		return 6
 	end 'unwaited'
@@ -198,7 +198,7 @@ function main() returns ExitCode
 	let waited = try handle.waitExit(WaitDeadline.within(ChildEndsWithinMs)) otherwise panic("the wait for the end of the child failed")
 	let ended = try handle.hasEnded() otherwise panic("the end of the child could not be asked")
 	handle.close()
-	if code != 0 'failed'
+	if not status.isSuccess() 'failed'
 		return 8
 	end 'failed'
 	let waitEnded = match waited 'waited'
@@ -236,7 +236,7 @@ function main() returns ExitCode
 	let waited = try handle.waitExit(WaitDeadline.within(ChildEndsWithinMs)) otherwise panic("the wait for the end of the child failed")
 	let endedAfter = try handle.hasEnded() otherwise panic("the end of the child could not be asked")
 	handle.close()
-	_ = try child.wait() otherwise 0
+	try child.wait() otherwise ignore
 	child.release()
 	let waitEnded = match waited 'waited'
 		ended(_) gives true

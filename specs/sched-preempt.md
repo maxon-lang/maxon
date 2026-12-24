@@ -1244,7 +1244,7 @@ function main() returns ExitCode
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_PREEMPT": "maybe"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
-	print("child exit={run.exitCode()}\n")
+	print("child exit={run.status.exitCode().unwrap()}\n")
 	return 0
 end 'main'
 ```

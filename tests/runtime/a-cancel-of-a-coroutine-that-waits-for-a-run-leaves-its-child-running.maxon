@@ -1,6 +1,6 @@
 // A cancel of a coroutine that waits for a run ends the wait and not the child: the child, which the test holds, runs on after the run
 // has given its result, and is reaped once it exits. So it is for a run with a handle, whose waiter is parked for the exit at the cancel,
-// for osRun, whose failure is its I/O case, and for a coroutine cancelled before its run started, whose child starts all the same.
+// for a command line's run, whose failure says that its status was lost, and for a coroutine cancelled before its run started, whose child starts all the same.
 // model-gap: files
 // with: runtime/members
 // with: runtime/runs
@@ -9,10 +9,10 @@
 // with: runtime/cancelledruns
 // unsupported-targets: wasm32-wasi
 //> a cancel while the run waits ends it by the cancel, with the output "", and leaves the child running, and reaped once it exited
-//> a cancel of osRun fails it as an I/O failure: true, and leaves the child running, and reaped once it exited
+//> a cancel of a command line's run loses its status: true, and leaves the child running, and reaped once it exited
 //> a cancel before the run ends it by the cancel, with the output "", and leaves the child running, and reaped once it exited
 
-// The record that osRun's green thread shares with main: the port of the test as a string, and the error word of the run.
+// The record that the command line's green thread shares with main: the port of the test as a string, and the error word of the run.
 let runnerPortOffset = 0 as Count
 
 let runnerErrorOffset = 8 as Count
@@ -43,30 +43,31 @@ function cancelledWait(rendezvous Count)
 	print("a cancel while the run waits ends it by {ended}, and leaves the child {leftRunning(member, reaper: reaper)}\n")
 end 'cancelledWait'
 
-// cancelledRun cancels a green thread in osRun, whose run has no handle: the child that came says that the run has started, and the
+// cancelledRun cancels a green thread in osRunCommandLine, whose run has no handle: the child that came says that the run has started, and the
 // cancel finds the run's waiter wherever it is.
 function cancelledRun(rendezvous Count)
 	let record = alloc(runnerBytes)
 	__Raw.storeWord(record, offset: runnerPortOffset, value: socketBoundPort(rendezvous, errorAddress: fieldAt(record, offset: runnerErrorOffset)))
 	let runner = startHelper(__Raw.codeAddress("runnerMain"), argument: record)
-	let member = heldMember(rendezvous, line: "ran", step: "the child of osRun")
+	let member = heldMember(rendezvous, line: "ran", step: "the child of the command line")
 	asyncRequestCancel(runner)
 	_ = greenAwait(runner)
 	// failWith stores the case plus one.
-	let isIoFailure = __Raw.loadWord(record, offset: runnerErrorOffset) == ioFailed + 1
+	let isStatusLost = __Raw.loadWord(record, offset: runnerErrorOffset) == runProcessStatusLost + 1
 	free(record)
-	print("a cancel of osRun fails it as an I/O failure: {isIoFailure}, and leaves the child {leftRunning(member, reaper: 0)}\n")
+	print("a cancel of a command line's run loses its status: {isStatusLost}, and leaves the child {leftRunning(member, reaper: 0)}\n")
 end 'cancelledRun'
 
 function runnerMain(g Count) returns Count
 	let record = greenArgument(g, index: 0)
-	let arguments = arrayNew()
-	for text in [awaitVerb, "{__Raw.loadWord(record, offset: runnerPortOffset)}", "ran"] 'arguments'
-		pushBytes(arguments, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
-	end 'arguments'
-	// A run that fails stores nothing at the addresses of its output and its error.
-	_ = osRun(ownPath(), arguments: arguments, deadlineMs: 0, stdout: 0, stderr: 0, errorAddress: fieldAt(record, offset: runnerErrorOffset))
-	dropBytes(arguments)
+	let line = "\"{ownPath()}\" {awaitVerb} {__Raw.loadWord(record, offset: runnerPortOffset)} ran"
+	#if not os(Windows)
+		// The shell replaces itself with the program, which is then the child of the run.
+		let command = "exec {line}"
+	#else
+		let command = line
+	#endif
+	_ = osRunCommandLine(command, errorAddress: fieldAt(record, offset: runnerErrorOffset))
 	return 0
 end 'runnerMain'
 

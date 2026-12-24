@@ -108,22 +108,12 @@
 		let noStreamHandle = invalidHandle
 	#endif
 
-	// The cases of SubprocessError that the run fails with besides the ones the system's error gives.
+	// The cases of SubprocessError that a launch of a debuggee fails with (debuggee.maxon), besides the ones the system's error gives.
 	let executableNotFound = 0
 
 	let spawnFailed = 1
 
 	let spawnBusy = 2
-
-	let ioFailed = 3
-
-	let timedOut = 4
-
-	let treeNotEnded = 5
-
-	let statusLost = 8
-
-	let outputHeld = 9
 
 	let foundRelative = 10
 
@@ -717,7 +707,7 @@
 	end 'runDeadline'
 
 	// startStream makes a stream of its record, with no text. The text is the runtime's own, since how often it grows is how the pipe
-	// delivered it, so its rooms take the uncounted doors, and what the program is given of it is a copy (storeStream, resultText).
+	// delivered it, so its rooms take the uncounted doors, and what the program is given of it is a copy (resultText).
 	// One with no pipe (not collected, inherited, or a duplicate of the output) is at its end from the start: a read of it would
 	// otherwise wait for bytes no pipe brings, and a wait for the run's output for an end no read makes.
 	function startStream(stream Count, wait Count)
@@ -750,15 +740,6 @@
 		end 'grow'
 		return __Raw.wrappingSub(wordAt(stream, offset: streamCapacityOffset), right: length)
 	end 'streamRoom'
-
-	// storeStream stores the text a stream read as a string at an address, a copy that the program owns, and frees the stream's.
-	function storeStream(at Count, stream Count)
-		let length = wordAt(stream, offset: streamLengthOffset)
-		let room = __Raw.stringRoom(length)
-		if length != 0 then copyBytes(wordAt(stream, offset: streamTextOffset), target: room, count: length)
-		freeStream(stream)
-		storeOwnedString(at, offset: 0, bytes: room, length: length, ascii: false)
-	end 'storeStream'
 
 	// freeStream frees the text of a stream.
 	function freeStream(stream Count)
@@ -802,7 +783,7 @@
 
 	let verdictCancelled = 7 as Count
 
-	// runVerdict is the one answer of a run that every wait for it gives (subprocessWaitCollect, runChild, osRunCommandLine,
+	// runVerdict is the one answer of a run that every wait for it gives (subprocessWaitCollect, osRunCommandLine,
 	// subprocessWaitExit), read once the wait has come back. A deadline after the exit whose end left part of the tree running answers
 	// the tree's survival over the output it found held: a process that outlived the end is the failure the caller must act on, and the
 	// held stream is one of its effects. An end of the child's run is the answer over a cancel beside it, whose answer says that no
@@ -1635,72 +1616,6 @@
 		return __Raw.wrappingAdd(collectionData(arguments), right: collectionBytes(index, elementBytes: __Raw.stringSize()))
 	end 'argumentAt'
 
-	// holdsNul is whether the executable, an argument or the working directory of a run holds a NUL byte, which names no program and no argument: the
-	// systems' calls end their texts at it, so the spawn would run what the bytes before it name, without the arguments after.
-	// The run is refused as spawnFailed before anything starts, as maxon's is.
-	function holdsNul(executable String, arguments Count, directory String) returns bool
-		if bytesHoldNul(__Raw.stringBytes(executable), length: __Raw.stringLength(executable)) or bytesHoldNul(__Raw.stringBytes(directory), length: __Raw.stringLength(directory)) 'texts'
-			return true
-		end 'texts'
-		let count = collectionLength(arguments)
-		for i in 0 upto count 'arguments'
-			let argument = argumentAt(arguments, index: i)
-			if bytesHoldNul(__Raw.stringBytesAt(argument, offset: 0), length: __Raw.stringLengthAt(argument, offset: 0)) 'argument'
-				return true
-			end 'argument'
-		end 'arguments'
-		return false
-	end 'holdsNul'
-
-	// runChild runs the child of osRun, osRunIn and osRunInput: it makes the request of the executable and its arguments (their blob),
-	// the directory unless it is empty and the standard input, which is the caller's own, or in a run with input a pipe that holds the
-	// input and then ends, collects the output and the error whole, starts the child (startChild, each system's), waits for it
-	// (awaitChild) and gives its exit code. A failure is reported as the case of SubprocessError that it is (reportRunFailure).
-	function runChild(executable String, arguments Count, directory String, hasInput bool, input String, deadlineMs Count, stdout Count, stderr Count, errorAddress Count) returns Count
-		if holdsNul(executable, arguments: arguments, directory: directory) 'nul'
-			failWith(errorAddress, errorCase: spawnFailed)
-			return 0
-		end 'nul'
-		let blob = argvBlob(executable, arguments: arguments)
-		let inputKind = spawnStdinBytes if hasInput else spawnStdinInherit
-		let request = newRunRequest(blob, argc: __Raw.wrappingAdd(collectionLength(arguments), right: 1), inputKind: inputKind, outputKind: spawnOutputCollect, flags: 0)
-		storeText(request, offset: requestDirectoryOffset, bytes: __Raw.stringBytes(directory), length: __Raw.stringLength(directory))
-		if hasInput then storeText(request, offset: requestInputOffset, bytes: __Raw.stringBytes(input), length: __Raw.stringLength(input))
-		let run = allocUncounted(runRecordBytes)
-		let failure = runRequest(request, blob: blob, run: run, deadlineMs: deadlineMs)
-		if failure != 0 'failed'
-			reportRunFailure(errorAddress, failure: failure)
-			return 0
-		end 'failed'
-		let wait = waitOf(run)
-		let verdict = runVerdict(wait)
-		if verdict == verdictExited 'exited'
-			storeStream(stdout, stream: fieldAt(wait, offset: waitOutputOffset))
-			storeStream(stderr, stream: fieldAt(wait, offset: waitErrorOffset))
-			return runExitCode(run, errorAddress: errorAddress)
-		end 'exited'
-		runFailed(run, errorAddress: errorAddress, errorCase: runFailureOf(verdict))
-		return 0
-	end 'runChild'
-
-	// runFailureOf is the case of SubprocessError of a run that runChild waited for whose verdict is not its exit. Its run has no handle,
-	// so nothing ends it but its deadline and a cancel, which is ioFailed as the library's run throws it.
-	function runFailureOf(verdict Count) returns Count
-		if verdict == verdictTimedOut then return timedOut
-		if verdict == verdictTreeSurvived then return treeNotEnded
-		if verdict == verdictLost then return statusLost
-		if verdict == verdictHeld then return outputHeld
-		if verdict == verdictCancelled then return ioFailed
-		panic("a run with no handle answered the end of its run, or its exit as a failure")
-	end 'runFailureOf'
-
-	// runFailed fails a run that runChild waited for with a case of SubprocessError, its streams' texts and the run freed.
-	function runFailed(run Count, errorAddress Count, errorCase Count)
-		freeStreams(run)
-		freeUncounted(run)
-		failWith(errorAddress, errorCase: errorCase)
-	end 'runFailed'
-
 	// startRequest starts the child that a request describes in a run, as each system's startChild does, with the tracking of the
 	// process's descendants decided before it (process.maxon), frees the request, and gives 0 or the failure of the start. The output
 	// streams of a child that is not detached start with it, since an end of the run (closeRunEnds) may come before any wait for it.
@@ -1743,33 +1658,14 @@
 		freeStream(fieldAt(waitOf(run), offset: waitErrorOffset))
 	end 'freeStreams'
 
-	// runExitCode is the exit code of the child of a run that runRequest waited for, which it gives with the run freed and the call
-	// succeeded.
+	// runExitCode is the exit code of the child of a command line's run, as a shell reports it (shellExitCodeOf), which it gives with
+	// the run freed and the call succeeded.
 	function runExitCode(run Count, errorAddress Count) returns Count
-		let code = exitCodeOf(wordAt(waitOf(run), offset: waitStatusOffset))
+		let code = shellExitCodeOf(wordAt(waitOf(run), offset: waitStatusOffset))
 		freeUncounted(run)
 		succeed(errorAddress)
 		return code
 	end 'runExitCode'
-
-	// osRun runs an executable with arguments and gives its exit code, and stores what the child wrote to its standard output
-	// and error as strings at the two addresses. An executable that is not found fails with the first case of the error. A
-	// child still running deadlineMs milliseconds after it started, when that is not noDeadline, is ended and fails the run
-	// with the timeout case.
-	function osRun(executable String, arguments Count, deadlineMs Count, stdout Count, stderr Count, errorAddress Count) returns Count
-		return runChild(executable, arguments: arguments, directory: "", hasInput: false, input: noString(), deadlineMs: deadlineMs, stdout: stdout, stderr: stderr, errorAddress: errorAddress)
-	end 'osRun'
-
-	// osRunIn is osRun with the child started in directory, relative to the run's working directory, or in the run's own
-	// working directory when directory is empty.
-	function osRunIn(executable String, arguments Count, directory String, deadlineMs Count, stdout Count, stderr Count, errorAddress Count) returns Count
-		return runChild(executable, arguments: arguments, directory: directory, hasInput: false, input: noString(), deadlineMs: deadlineMs, stdout: stdout, stderr: stderr, errorAddress: errorAddress)
-	end 'osRunIn'
-
-	// osRunInput is osRun with the child's standard input a pipe that holds the input and then ends.
-	function osRunInput(executable String, arguments Count, input String, deadlineMs Count, stdout Count, stderr Count, errorAddress Count) returns Count
-		return runChild(executable, arguments: arguments, directory: "", hasInput: true, input: input, deadlineMs: deadlineMs, stdout: stdout, stderr: stderr, errorAddress: errorAddress)
-	end 'osRunInput'
 
 	// The words that start a command line (osRunCommandLine). Windows hands the line to CreateProcessW as it is, as maxon's runtime
 	// does, so that no shell reads it and a line that names no program is a spawn that fails; the other systems hand it to /bin/sh -c,
@@ -2406,15 +2302,10 @@
 			childLetGo(waitOf(run))
 		end 'finishRun'
 
-		// exitCodeOf is the exit code that a child's status says: on Windows the status is the exit code.
-		function exitCodeOf(status Count) returns Count
+		// shellExitCodeOf is the exit code that a shell reports for a child's status: on Windows the status is the exit code.
+		function shellExitCodeOf(status Count) returns Count
 			return status
-		end 'exitCodeOf'
-
-		// signalOf is the signal that ended a child that the status says, which on Windows is none.
-		function signalOf(status Count) returns Count
-			return 0
-		end 'signalOf'
+		end 'shellExitCodeOf'
 
 		// statusKindOf is how a child ended that the status says: a Windows child that ended abnormally is exited, with its NTSTATUS
 		// for its code.
@@ -2974,15 +2865,15 @@
 		end 'forkLockMade'
 
 		// Decoding a wait status: the low seven bits are the signal that ended the child, 0 when it exited, with its code in
-		// the eight bits after them; a child that a signal ended reports 128 plus the signal, the POSIX shell's convention, as
-		// maxon's runtime does.
+		// the eight bits after them.
 		let waitSignalMask = 0x7F
 
 		let waitExitShift = 8
 
 		let waitExitMask = 0xFF
 
-		let signalExitCodeBase = 128
+		// What a POSIX shell's status of a process that a signal ended starts from, past which is the signal's number.
+		let shellSignalStatusBase = 128
 
 		let noWaitOptions = 0
 
@@ -2993,12 +2884,19 @@
 
 		let noSignal = 0
 
-		// exitCodeOf is the exit code that a wait status says.
-		function exitCodeOf(status Count) returns Count
-			let signal = status and waitSignalMask
-			if signal != 0 then return signalExitCodeBase + signal
-			return (status shr waitExitShift) and waitExitMask
-		end 'exitCodeOf'
+		// shellStatusOfSignal is the exit status that a POSIX shell reports for a process that a signal ended, which the runtime gives
+		// where a number alone must say it: a command line's run, and an end of this process as by a signal where the signal does not
+		// end it.
+		function shellStatusOfSignal(signal Count) returns Count
+			return shellSignalStatusBase + (signal and waitSignalMask)
+		end 'shellStatusOfSignal'
+
+		// shellExitCodeOf is the exit code that a shell reports for a child's wait status.
+		function shellExitCodeOf(status Count) returns Count
+			let signal = signalOf(status)
+			if signal != noSignal then return shellStatusOfSignal(signal)
+			return statusCodeOf(status)
+		end 'shellExitCodeOf'
 
 		// signalOf is the signal that ended a child that a wait status says, 0 for a child that exited.
 		function signalOf(status Count) returns Count

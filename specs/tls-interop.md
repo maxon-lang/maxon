@@ -261,7 +261,7 @@ function drainLines(mutates lines StringArray, mutates reader ChildOutputReader)
 end 'drainLines'
 
 function finish(mutates server OpensslServer) returns String
-	let code = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise (error) 'stuck'
+	let status = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise (error) 'stuck'
 		return "wait: {error.displayReason()}"
 	end 'stuck'
 	var lines = StringArray.create(0)
@@ -282,7 +282,7 @@ function finish(mutates server OpensslServer) returns String
 			closeNotify = true
 		end 'closed'
 	end 'eachLine'
-	return "exit={code} protocol={valueAfter(lines, prefix: "Protocol version: ")} suite={valueAfter(lines, prefix: "Ciphersuite: ")} peer={valueAfter(lines, prefix: "Peer certificate: ").replace(" ", with: "")} closeNotify={closeNotify} errors={faults}"
+	return "exit={status.exitCode().unwrap()} protocol={valueAfter(lines, prefix: "Protocol version: ")} suite={valueAfter(lines, prefix: "Ciphersuite: ")} peer={valueAfter(lines, prefix: "Peer certificate: ").replace(" ", with: "")} closeNotify={closeNotify} errors={faults}"
 end 'finish'
 
 function readLine(mutates stream TlsStream) returns String throws StreamError
@@ -590,7 +590,7 @@ function drainLines(mutates lines StringArray, mutates reader ChildOutputReader)
 end 'drainLines'
 
 function finish(mutates server OpensslServer) returns String
-	let code = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise (error) 'stuck'
+	let status = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise (error) 'stuck'
 		return "wait: {error.displayReason()}"
 	end 'stuck'
 	var lines = StringArray.create(0)
@@ -611,7 +611,7 @@ function finish(mutates server OpensslServer) returns String
 			closeNotify = true
 		end 'closed'
 	end 'eachLine'
-	return "exit={code} protocol={valueAfter(lines, prefix: "Protocol version: ")} suite={valueAfter(lines, prefix: "Ciphersuite: ")} peer={valueAfter(lines, prefix: "Peer certificate: ").replace(" ", with: "")} closeNotify={closeNotify} errors={faults}"
+	return "exit={status.exitCode().unwrap()} protocol={valueAfter(lines, prefix: "Protocol version: ")} suite={valueAfter(lines, prefix: "Ciphersuite: ")} peer={valueAfter(lines, prefix: "Peer certificate: ").replace(" ", with: "")} closeNotify={closeNotify} errors={faults}"
 end 'finish'
 
 function readLine(mutates stream TlsStream) returns String throws StreamError
@@ -938,7 +938,7 @@ function drainLines(mutates lines StringArray, mutates reader ChildOutputReader)
 end 'drainLines'
 
 function finish(mutates server OpensslServer) returns String
-	let code = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise (error) 'stuck'
+	let status = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise (error) 'stuck'
 		return "wait: {error.displayReason()}"
 	end 'stuck'
 	var lines = StringArray.create(0)
@@ -959,7 +959,7 @@ function finish(mutates server OpensslServer) returns String
 			closeNotify = true
 		end 'closed'
 	end 'eachLine'
-	return "exit={code} protocol={valueAfter(lines, prefix: "Protocol version: ")} suite={valueAfter(lines, prefix: "Ciphersuite: ")} peer={valueAfter(lines, prefix: "Peer certificate: ").replace(" ", with: "")} closeNotify={closeNotify} errors={faults}"
+	return "exit={status.exitCode().unwrap()} protocol={valueAfter(lines, prefix: "Protocol version: ")} suite={valueAfter(lines, prefix: "Ciphersuite: ")} peer={valueAfter(lines, prefix: "Peer certificate: ").replace(" ", with: "")} closeNotify={closeNotify} errors={faults}"
 end 'finish'
 
 function readLine(mutates stream TlsStream) returns String throws StreamError
@@ -1267,7 +1267,7 @@ function drainLines(mutates lines StringArray, mutates reader ChildOutputReader)
 end 'drainLines'
 
 function finish(mutates server OpensslServer) returns String
-	let code = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise (error) 'stuck'
+	let status = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise (error) 'stuck'
 		return "wait: {error.displayReason()}"
 	end 'stuck'
 	var lines = StringArray.create(0)
@@ -1288,7 +1288,7 @@ function finish(mutates server OpensslServer) returns String
 			closeNotify = true
 		end 'closed'
 	end 'eachLine'
-	return "exit={code} protocol={valueAfter(lines, prefix: "Protocol version: ")} suite={valueAfter(lines, prefix: "Ciphersuite: ")} peer={valueAfter(lines, prefix: "Peer certificate: ").replace(" ", with: "")} closeNotify={closeNotify} errors={faults}"
+	return "exit={status.exitCode().unwrap()} protocol={valueAfter(lines, prefix: "Protocol version: ")} suite={valueAfter(lines, prefix: "Ciphersuite: ")} peer={valueAfter(lines, prefix: "Peer certificate: ").replace(" ", with: "")} closeNotify={closeNotify} errors={faults}"
 end 'finish'
 
 function readLine(mutates stream TlsStream) returns String throws StreamError
@@ -1649,7 +1649,7 @@ function attemptClient(directory String, port NetworkPort, options StringArray, 
 	if not heard and result.stderr.contains(abandonedInputMarker) 'abandoned'
 		return ClientOutcome.abandoned
 	end 'abandoned'
-	return ClientOutcome.observed("exit={result.exitCode()} heard={heard} verification={valueAfter(lines, prefix: "Verification: ")} negotiated={valueAfter(lines, prefix: "New, ")}")
+	return ClientOutcome.observed("exit={result.status.exitCode().unwrap()} heard={heard} verification={valueAfter(lines, prefix: "Verification: ")} negotiated={valueAfter(lines, prefix: "New, ")}")
 end 'attemptClient'
 
 function exchange(label String, directory String, serverOptions TlsServerOptions, clientOptions StringArray, timeoutMs WaitDeadlineMs) returns String
@@ -1966,7 +1966,7 @@ function attemptClient(directory String, port NetworkPort, options StringArray, 
 	if not heard and result.stderr.contains(abandonedInputMarker) 'abandoned'
 		return ClientOutcome.abandoned
 	end 'abandoned'
-	return ClientOutcome.observed("exit={result.exitCode()} heard={heard} verification={valueAfter(lines, prefix: "Verification: ")} negotiated={valueAfter(lines, prefix: "New, ")}")
+	return ClientOutcome.observed("exit={result.status.exitCode().unwrap()} heard={heard} verification={valueAfter(lines, prefix: "Verification: ")} negotiated={valueAfter(lines, prefix: "New, ")}")
 end 'attemptClient'
 
 function exchange(label String, directory String, serverOptions TlsServerOptions, clientOptions StringArray, timeoutMs WaitDeadlineMs) returns String
@@ -2296,7 +2296,7 @@ function attemptClient(directory String, port NetworkPort, options StringArray, 
 	if not heard and result.stderr.contains(abandonedInputMarker) 'abandoned'
 		return ClientOutcome.abandoned
 	end 'abandoned'
-	return ClientOutcome.observed("exit={result.exitCode()} heard={heard} verification={valueAfter(lines, prefix: "Verification: ")} negotiated={valueAfter(lines, prefix: "New, ")}")
+	return ClientOutcome.observed("exit={result.status.exitCode().unwrap()} heard={heard} verification={valueAfter(lines, prefix: "Verification: ")} negotiated={valueAfter(lines, prefix: "New, ")}")
 end 'attemptClient'
 
 function exchange(label String, directory String, serverOptions TlsServerOptions, clientOptions StringArray, timeoutMs WaitDeadlineMs) returns String
@@ -2921,7 +2921,7 @@ function attemptClient(directory String, port NetworkPort, request String, optio
 		end 'abandoned'
 		return ClientOutcome.observed("unanswered")
 	end 'unanswered'
-	return ClientOutcome.observed("exit={result.exitCode()} verification={valueAfter(lines, prefix: "Verification: ")} {status} [{answer}]")
+	return ClientOutcome.observed("exit={result.status.exitCode().unwrap()} verification={valueAfter(lines, prefix: "Verification: ")} {status} [{answer}]")
 end 'attemptClient'
 
 function runClient(directory String, port NetworkPort, request String, options StringArray) returns String

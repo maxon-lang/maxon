@@ -450,7 +450,7 @@ function hasExited(child StreamingSubprocess) returns bool
 	return match child.pollExit() 'poll'
 		running gives false
 		reapedElsewhere or
-		exited gives true
+		ended gives true
 	end 'poll'
 end 'hasExited'
 

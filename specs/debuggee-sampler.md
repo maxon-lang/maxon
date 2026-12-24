@@ -465,7 +465,7 @@ function main() returns ExitCode
 		held(stopped) then print("held {stopped.registers.programCounter != 0} {stackReads(sampled, held: stopped)}\n")
 	end 'result'
 	sampled.close()
-	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
+	try child.wait(WaitDeadline.within(1)) otherwise ignore
 	child.release()
 	return 0
 end 'main'
@@ -566,7 +566,7 @@ function main() returns ExitCode
 	_ = try readiness.readLine() otherwise return 7
 	let pid = try child.processId() otherwise return 3
 	let bytes = readAndDrop(pid)
-	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
+	try child.wait(WaitDeadline.within(1)) otherwise ignore
 	child.release()
 	if not bytes.isSome() then return 5
 	let read = bytes.unwrap()
@@ -647,8 +647,8 @@ function holdEveryThreadAndDrop(pid Pid) returns bool
 end 'holdEveryThreadAndDrop'
 
 function endedOnItsOwn(child StreamingSubprocess) returns bool
-	let code = try child.wait(WaitDeadline.within(resumeBoundMs as WaitDeadlineMs)) otherwise return false
-	return code == 0
+	let status = try child.wait(WaitDeadline.within(resumeBoundMs as WaitDeadlineMs)) otherwise return false
+	return status.isSuccess()
 end 'endedOnItsOwn'
 ```
 ```stdout
@@ -698,7 +698,7 @@ function main() returns ExitCode
 	try child.writeStdinLine("go") otherwise return 5
 	let unreadable = heldUntilGone(sampled, threads: threads)
 	sampled.close()
-	_ = try child.wait(WaitDeadline.within(GoneDeadlineMs as WaitDeadlineMs)) otherwise 0
+	try child.wait(WaitDeadline.within(GoneDeadlineMs as WaitDeadlineMs)) otherwise ignore
 	child.release()
 	print("threads {threads.count() > 0}, unreadable holds {unreadable}\n")
 	return 0
@@ -880,7 +880,7 @@ function main() returns ExitCode
 	let status = seizeAndDrop(pid)
 	print("traced after the drop {isTraced(pid)}\n")
 	print("pin depth after the drop {Scheduler.pinDepth()}\n")
-	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
+	try child.wait(WaitDeadline.within(1)) otherwise ignore
 	child.release()
 	return status
 end 'main'
@@ -959,8 +959,8 @@ function asTheSampler() returns ExitCode
 	let pid = try target.processId() otherwise return 3
 	print("{pid}\n")
 	holdAndDrop(pid)
-	let code = try target.wait() otherwise return 8
-	print("ended {code}\n")
+	let status = try target.wait() otherwise return 8
+	print("ended {status.exitCode().unwrap()}\n")
 	target.release()
 	return 0
 end 'asTheSampler'
@@ -1010,8 +1010,8 @@ function main() returns ExitCode
 	_ = try readiness.readLine() otherwise return 7
 	holdAndDrop(try child.processId() otherwise return 4)
 	child.closeStdin()
-	let code = try child.wait() otherwise return 8
-	print("ended {code}\n")
+	let status = try child.wait() otherwise return 8
+	print("ended {status.exitCode().unwrap()}\n")
 	child.release()
 	return 0
 end 'main'
@@ -1258,8 +1258,8 @@ function holdTheFirstThreadAndDrop(pid DebuggeeProcessId) returns bool
 end 'holdTheFirstThreadAndDrop'
 
 function endedOnItsOwn(child StreamingSubprocess) returns bool
-	let code = try child.wait(WaitDeadline.within(resumeBoundMs as WaitDeadlineMs)) otherwise return false
-	return code == 0
+	let status = try child.wait(WaitDeadline.within(resumeBoundMs as WaitDeadlineMs)) otherwise return false
+	return status.isSuccess()
 end 'endedOnItsOwn'
 ```
 ```stdout
@@ -1318,11 +1318,11 @@ function main() returns ExitCode
 	print("{report}\n")
 	port.close()
 	pin.release()
-	let code = try child.wait(WaitDeadline.within(ChildEndBoundMs as WaitDeadlineMs)) otherwise 'unended'
+	let status = try child.wait(WaitDeadline.within(ChildEndBoundMs as WaitDeadlineMs)) otherwise 'unended'
 		child.release()
 		return 5
 	end 'unended'
-	print("the child ended with {code}\n")
+	print("the child ended with {status.exitCode().unwrap()}\n")
 	child.release()
 	return 0
 end 'main'
@@ -1447,11 +1447,11 @@ function main() returns ExitCode
 	print("exited with {exitAfter(port)}\n")
 	port.close()
 	pin.release()
-	let code = try child.wait(WaitDeadline.within(ChildEndBoundMs as WaitDeadlineMs)) otherwise 'unended'
+	let status = try child.wait(WaitDeadline.within(ChildEndBoundMs as WaitDeadlineMs)) otherwise 'unended'
 		child.release()
 		return 5
 	end 'unended'
-	print("the child ended with {code}\n")
+	print("the child ended with {status.exitCode().unwrap()}\n")
 	child.release()
 	return 0
 end 'main'
@@ -1712,8 +1712,8 @@ function acrossTheDetach(port DebugPort, thread DebugHandle, pid DebuggeeProcess
 end 'acrossTheDetach'
 
 function endedOnItsOwn(child StreamingSubprocess) returns bool
-	let code = try child.wait(WaitDeadline.within(ResumeBoundMs as WaitDeadlineMs)) otherwise return false
-	return code == 0
+	let status = try child.wait(WaitDeadline.within(ResumeBoundMs as WaitDeadlineMs)) otherwise return false
+	return status.isSuccess()
 end 'endedOnItsOwn'
 ```
 ```stdout
@@ -1771,8 +1771,8 @@ function main() returns ExitCode
 end 'main'
 
 function endedOnItsOwn(child StreamingSubprocess) returns bool
-	let code = try child.wait(WaitDeadline.within(ResumeBoundMs as WaitDeadlineMs)) otherwise return false
-	return code == 0
+	let status = try child.wait(WaitDeadline.within(ResumeBoundMs as WaitDeadlineMs)) otherwise return false
+	return status.isSuccess()
 end 'endedOnItsOwn'
 ```
 ```stdout
@@ -1845,7 +1845,7 @@ function main() returns ExitCode
 	let pid = try child.processId() otherwise return 3
 	let status = openAndDrop(pid)
 	print("caller pin depth {Scheduler.pinDepth()}\n")
-	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
+	try child.wait(WaitDeadline.within(1)) otherwise ignore
 	child.release()
 	return status
 end 'main'
@@ -1885,7 +1885,7 @@ function main() returns ExitCode
 	_ = try readiness.readLine() otherwise return 7
 	let pid = try child.processId() otherwise return 3
 	let status = releaseAndDrop(pid)
-	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
+	try child.wait(WaitDeadline.within(1)) otherwise ignore
 	child.release()
 	return status
 end 'main'
@@ -1927,7 +1927,7 @@ function main() returns ExitCode
 	_ = try readiness.readLine() otherwise return 7
 	let pid = try child.processId() otherwise return 3
 	let status = closeAndDrop(pid)
-	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
+	try child.wait(WaitDeadline.within(1)) otherwise ignore
 	child.release()
 	return status
 end 'main'

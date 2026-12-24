@@ -33,7 +33,7 @@ function killedRun(lines StringArray) returns String
 	for line in lines 'lines'
 		trace.take(line)
 	end 'lines'
-	return try judgeKilled(137, trace: trace) otherwise (e) 'failed'
+	return try judgeKilled(TerminationStatus.exited(137), trace: trace) otherwise (e) 'failed'
 		return "failed: {e.text()}"
 	end 'failed'
 end 'killedRun'
@@ -64,12 +64,12 @@ function readPastHolder(dir FilePath) throws Failure
 	let output = try monitor.takeStdout() otherwise throw fail("the output cannot be taken")
 	let reading = async killedTrace(output)
 	let since = Clock.nowMs()
-	let exit = try monitor.wait(WaitDeadline.within(childDeadlineMs)) otherwise 'unended'
+	let status = try monitor.wait(WaitDeadline.within(childDeadlineMs)) otherwise 'unended'
 		_ = endedTrace(monitor, reading: reading)
 		throw fail("the program did not end")
 	end 'unended'
 	let trace = endedTrace(monitor, reading: reading)
-	if exit != 0 then throw fail("the program left no holder: exit status {exit}")
+	if not status.isSuccess() then throw fail("the program left no holder: {endingOf(status)}")
 	if Clock.elapsedMs(since) > holderBoundMs then throw fail("the read ended only with the holder")
 	if trace.unended.isSome() or trace.unread.isSome() then throw fail("the tree was not ended, or the output not read{unendedNote(trace)}")
 end 'readPastHolder'
@@ -86,7 +86,7 @@ end 'the read of a monitor s output ends though a process it left behind holds t
 test 'a monitor that left processes which could not be ended fails the kill check'
 	var trace = KilledTrace.make()
 	trace.unended = Option.some("os error 1")
-	let found = try judgeKilled(137, trace: trace) otherwise (e) 'failed'
+	let found = try judgeKilled(TerminationStatus.exited(137), trace: trace) otherwise (e) 'failed'
 		if not e.text().contains("could not be ended: os error 1") then panic("{e.text()}")
 		return
 	end 'failed'

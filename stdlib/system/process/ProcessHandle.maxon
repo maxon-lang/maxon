@@ -215,16 +215,12 @@ public type ProcessDetails
 	end 'of'
 end 'ProcessDetails'
 
-/// An exit code of a process, as the host gives it: a Windows process's whole `DWORD` (an abnormal end is an NTSTATUS such as
-/// `0xC0000005`).
-public typealias ProcessExitCode = int(0 to u32.max)
-
-/// What `ProcessHandle.waitExit` found: the process has ended, with its exit code where the host gives one (a `Reading`: Windows
+/// What `ProcessHandle.waitExit` found: the process has ended, with how it ended where the host gives that (a `Reading`: Windows
 /// gives it for any process, and on Linux and macOS it is `unsupported` for every process, this program's own children included),
 /// or it still runs and the deadline passed.
 /// @category System
 public union ProcessWait
-	ended(code core.Reading with ProcessExitCode)
+	ended(status core.Reading with TerminationStatus)
 	stillRunning
 end 'ProcessWait'
 
@@ -414,7 +410,7 @@ export type OpenProcess
 
 	export function waitExit(deadline WaitDeadline) returns ProcessWait throws ProcessError
 		let answer = __Builtins.processWait(word, waitMsOf(deadline))
-		if answer == WaitEnded then return ProcessWait.ended(self.exitCode())
+		if answer == WaitEnded then return ProcessWait.ended(self.endStatus())
 		if answer == WaitExpired then return ProcessWait.stillRunning
 		if answer == WaitCancelled then throw ProcessError.failed
 		if answer == WaitUnsupported then throw ProcessError.unsupported
@@ -435,12 +431,13 @@ export type OpenProcess
 		return ExitWatch.over(watch)
 	end 'notifyExit'
 
-	// exitCode is the exit code of the ended process where the host gives one for any process: Windows, and no host else.
-	function exitCode() returns core.Reading with ProcessExitCode
+	// endStatus is how the ended process ended where the host gives that for any process: Windows, whose processes all exit, and no
+	// host else.
+	function endStatus() returns core.Reading with TerminationStatus
 		let raw = __Builtins.processExitStatus(word)
-		let code = try raw as ProcessExitCode otherwise return core.Reading.unsupported
-		return core.Reading.value(code)
-	end 'exitCode'
+		let code = try raw as ExitInt otherwise return core.Reading.unsupported
+		return core.Reading.value(TerminationStatus.exited(code))
+	end 'endStatus'
 
 	// numberOf is the number that the host names a signal by, which only a host that has none for it refuses.
 	function numberOf(signal Signal) returns SignalNumber throws ProcessError
@@ -547,8 +544,8 @@ public type ProcessHandle is noncopyable
 	end 'exitHasBegun'
 
 	/// Parks the calling green thread until the process has ended or `deadline` has passed, whichever comes first, and says which:
-	/// `ended` with the exit code on Windows, which gives it for any process (on Linux and macOS the code is `unsupported` for every
-	/// process, this program's own children included: a spawned child's code is `StreamingSubprocess.waitExit`'s), or `stillRunning`
+	/// `ended` with how it ended on Windows, which gives that for any process (on Linux and macOS it is `unsupported` for every
+	/// process, this program's own children included: how a spawned child ended is `StreamingSubprocess.waitExit`'s), or `stillRunning`
 	/// where the deadline came first. Its end is the one `hasEnded` answers. A process that has ended already answers `ended` at once (on Linux and macOS a handle opens it
 	/// only while it is unreaped). A process whose exit is stuck, as on macOS one whose terminal holds output that nothing reads, has not
 	/// ended, and the wait goes on. No thread is blocked and nothing polls: the host tells the

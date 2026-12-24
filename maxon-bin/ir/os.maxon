@@ -287,63 +287,6 @@ function lowerFileInfo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: fields)
 end 'lowerFileInfo'
 
-function lowerSubprocessRun(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return runSubprocess(l, p: p, ms: ms, c: c, args: args, directory: noReg, input: noReg, deadlineMs: argAt(args, index: 2))
-end 'lowerSubprocessRun'
-
-function lowerSubprocessRunInDirectory(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return runSubprocess(l, p: p, ms: ms, c: c, args: args, directory: argAt(args, index: 2), input: noReg, deadlineMs: argAt(args, index: 3))
-end 'lowerSubprocessRunInDirectory'
-
-function lowerSubprocessRunWithInput(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return runSubprocess(l, p: p, ms: ms, c: c, args: args, directory: noReg, input: argAt(args, index: 2), deadlineMs: argAt(args, index: 3))
-end 'lowerSubprocessRunWithInput'
-
-// runSubprocess runs the child that the call's first argument, the executable's text, and second, the arguments, name, and
-// makes the CollectedOutput of what the entry stored and returned. A run in a directory, which is noReg for the caller's working
-// directory, uses rt.os.runIn; a run with input, which is noReg for none, gives the child the input as its standard input by
-// rt.os.runInput. No run has both.
-function runSubprocess(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList, directory Reg, input Reg, deadlineMs Reg) returns Reg
-	let site = siteOf(l, p: p, node: c.node)
-	let stdout = l.b.f.newSlot(IrKind.kindString)
-	let stderr = l.b.f.newSlot(IrKind.kindString)
-	let dst = newReg(l, kind: IrKind.kindScalar)
-	var all = RegList.create(0)
-	all.push(argAt(args, index: 0))
-	all.push(argAt(args, index: 1))
-	var symbol = Rt.rtOsRun
-	if directory != noReg 'directory'
-		all.push(directory)
-		symbol = Rt.rtOsRunIn
-	end 'directory'
-	if input != noReg 'input'
-		all.push(input)
-		symbol = Rt.rtOsRunInput
-	end 'input'
-	all.push(deadlineMs)
-	all.push(slotAddr(l, slot: stdout))
-	all.push(slotAddr(l, slot: stderr))
-	let code = failing(l, p: p, ms: ms, c: c, site: site, dst: dst, symbol: symbol, args: all)
-	var fields = RegList.create(0)
-	for i in 0 upto table.successor(ast.collectedOutputCodeField) 'fields'
-		fields.push(noReg)
-	end 'fields'
-	try fields.set(ast.collectedOutputStdoutField, value: fetch(l, slot: stdout)) otherwise panic("fields: index out of range")
-	try fields.set(ast.collectedOutputStderrField, value: fetch(l, slot: stderr)) otherwise panic("fields: index out of range")
-	try fields.set(ast.collectedOutputCodeField, value: code) otherwise panic("fields: index out of range")
-	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: fields)
-end 'runSubprocess'
-
-function lowerCollectedOutputExitCode(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let offset = fieldAt(l, p: p, ms: ms, owner: exprType(p, module: l.module, node: c.receiver), index: ast.collectedOutputCodeField)
-	return readField(l, obj: recv, offset: offset, kind: IrKind.kindScalar)
-end 'lowerCollectedOutputExitCode'
-
-function lowerCollectedOutputSucceeded(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let code = lowerCollectedOutputExitCode(l, p: p, ms: ms, c: c, recv: recv, args: args)
-	return compareWith(l, op: CmpOp.cmpEq, a: code, value: 0 as Word, unsigned: false)
-end 'lowerCollectedOutputSucceeded'
-
 // lowerSchedulerMaxActiveWorkers is the count of the threads that run green threads, which Scheduler.counters() reads too.
 function lowerSchedulerMaxActiveWorkers(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	return schedCount(l, p: p, site: siteOf(l, p: p, node: c.node), code: schedCounterMaxActiveWorkers)

@@ -5665,7 +5665,7 @@ runtime each implement the entries. The element is always visible in the call:
   loop carries, and a caller that tests it branches from the loop's exit.
 - A slot key is a word, never 0. An entry that returns one returns 0 for none, where the operation fails.
 - **The OS entries** (`rt.os.*`) take and give Strings and arrays, never a record or a union: lowering takes the String out of a
-  `FilePath` and makes the `FilePath`s and the `CollectedOutput` from what the entry gives, so no entry knows
+  `FilePath` and makes the `FilePath`s from what the entry gives, so no entry knows
   the layout of a record. An entry that can fail takes last the address of a word, a slot of the caller's, which it sets to the
   case plus 1 of the operation's error or to 0, and lowering branches on it as on the error of a throwing call. The runtime
   tells a failure from the system's error under it (not found, access denied, busy, already exists, or another), and each
@@ -6464,7 +6464,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   One `Machine` holds what every process of a run shares (the files, the loopback, the process-id counter and the root seed): the
   root run owns it and a child's nested run borrows it, so a file a child writes is the parent's to read. Everything else (the
   environment, the working directory, the descriptors, the threads, the clock) is a process's own. Every row that starts a child
-  (`rt.subprocess.spawn`, `rt.os.run`, `runIn`, `runInput`, and on Windows `runCommandLine`) does what the native row does before
+  (`rt.subprocess.spawn`, and on Windows `rt.os.runCommandLine`) does what the native row does before
   the child's program runs (the same refusals, in the same order, with the same last-error words) and then makes a child record; on
   Windows a working directory that exists and is 260 UTF-16 units or more (`windowsDirectoryUnits`) is refused as `CreateProcessW`
   refuses it, ERROR_DIRECTORY at the step of the directory, with the runtime's message of the limit (`directoryLimitMessage`). A
@@ -6477,7 +6477,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   search holds or a POSIX command line (which the native row hands to `/bin/sh -c`) stops the run naming the row.
   The child's program is the root's whole program run again as a separate process: a program tells its processes apart by
   `Process.id()`, which is 1000 for the root and 1001 on in the order the children were started, across every level of the tree.
-  A child's program runs whole at the first row that needs its end (`waitCollect`, or `rt.os.run*`, which are a spawn and a collect
+  A child's program runs whole at the first row that needs its end (`waitCollect`, or `rt.os.runCommandLine`, which is a spawn and a collect
   at one instant), and the row parks its caller (as a wait for any other process does) until the nested run has ended: the child
   starts its clock at the instant it was spawned, with the environment (a copy of its parent's, or exactly the block it was given),
   working directory and input it was given, and draws from a seed of its own (`Rng.stream(rootSeed, lo: childStream + pid)`), so a

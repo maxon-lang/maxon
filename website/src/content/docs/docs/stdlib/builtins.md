@@ -399,12 +399,6 @@ A colon marks an argument label. Pass arguments without a colon by position.
 
 - `consumes Reply.answer(consumes value T)` Consumes the deferred reply and delivers value to the waiting sender without blocking. Drops value if the sender discarded the reply.
 
-## CollectedOutput
-
-- `CollectedOutput.exitCode() returns ExitCode` Returns the subprocess's exit code.
-
-- `CollectedOutput.succeeded() returns bool` Returns true if the subprocess exited with code 0.
-
 ## __DebugStream
 
 - `static __DebugStream.nameId(name String) returns Count` Returns the program's ID for a string literal without interpolation. Identical names share an ID and the empty name has ID 0.

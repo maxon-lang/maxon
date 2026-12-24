@@ -547,6 +547,29 @@ release's version as its heading when the release is cut.
   its files and locks, where they could say so as the exit began. A process whose exit is stuck, such as one whose terminal
   holds output that nothing reads, has not ended, so a `waitExit()` with no deadline waits for it.
   Fix: give `waitExit` a deadline where the exit may be stuck, and read or close the terminal that the process writes to.
+- How a child ended is a `TerminationStatus`, `exited(code)` or `signalled(signal)`, everywhere the library says it. On
+  Linux and macOS a child that a signal ended was the exit code 128 plus the signal through the built-in `Subprocess` and
+  through a `StreamingSubprocess`, and is `signalled(signal)`. A Windows child always `exited`, a killed one with 1.
+  `StreamingSubprocess.wait()` returns the status where it returned an `ExitInt`, and a status written into a string is
+  the name of its case. `TerminationStatus.code()` is gone, and the number of `signalled` is a `SignalNumber`.
+  Fix: `match` the status, or ask `isSuccess()`, or `exitCode()`, an `Option with ExitInt` that is `none` for a signal;
+  where a number past 128 meant a signal, match `signalled` and name it with `Signal.fromNumber(signal)`; where the text
+  is for a person, write `status.description()`.
+- `ExitPoll.exited(code)` is `ExitPoll.ended(status)`, and `StreamingSubprocess.pollTermination()` and `TerminationPoll`
+  are gone. `ChildEnd.exited(code)` is `ChildEnd.ended(status)`.
+  Fix: match `pollExit()` for `ended(status)`; name the `ChildEnd` arm `ended(status)`.
+- `ProcessWait.ended` holds a `Reading with TerminationStatus`, where it held a `Reading` of the exit code, and
+  `ProcessExitCode` is gone.
+  Fix: match the status, or ask its `exitCode()`; write `ExitInt` for `ProcessExitCode`.
+- `Wsl.readinessOf` takes a `TerminationStatus`, and `WslReadiness.noDistribution` holds one.
+  Fix: pass `TerminationStatus.exited(code)`; write the payload with its `description()`.
+- `Subprocess.run` and `Subprocess.runInDirectory` return an `MxCollectedOutput`, and the built-in `CollectedOutput` is
+  gone. `MxCollectedOutput.exitCode()` is gone too.
+  Fix: write `MxCollectedOutput` for `CollectedOutput`; ask `succeeded()`, or read `status.exitCode()`, an `Option`.
+- `Subprocess.run` and `runInDirectory` start a child as `MxSubprocess.run` does. The child's first argument (`argv[0]`)
+  is the path of the file that was found, where it was the name as given, and a start that fails before the program is
+  launched, as where no pipe can be made, throws `spawnFailed`, where it threw `ioFailed`.
+  Fix: a child that reads its own first argument takes the file's name from it; handle such a start as `spawnFailed`.
 
 #### Files
 

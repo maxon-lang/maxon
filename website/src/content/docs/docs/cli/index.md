@@ -887,7 +887,7 @@ While the program runs:
 - The command then ends as the program did: with its exit code, or, where SIGINT, SIGTERM or SIGHUP ended it, by that
   signal, saying nothing, so a shell script stops where Ctrl-C ended the program and goes on where the program took the
   Ctrl-C and exited. Where another signal ended the program, the command says so on standard error
-  (`... was killed by signal 9 (kill)`) and exits 1.
+  (`... ended by signal 9 (SIGKILL)`) and exits 1.
 
 A signal that comes as the program ends, too late for the program to get it, is as one that comes while no program runs: `run`
 and a build end by it and go no further, while `execute`, which has nothing left to do, ends as its program did. A SIGTERM is

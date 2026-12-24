@@ -67,7 +67,7 @@ function monitorCommand(args StringArray, consumes input projectfile.ProgramInpu
 		end 'drain'
 		if drained == 0 then sleep(tracePollMs)
 	end 'running'
-	let code = try child.wait() otherwise (e) 'failed'
+	let status = try target.waitForEnd(child, limit: WaitDeadline.none) otherwise (e) 'failed'
 		child.release()
 		printError("{commandline.programName} {commandline.monitorCommandName}: could not run {exe} ({e.displayReason()})\n")
 		return monitorFailedExitCode
@@ -76,7 +76,7 @@ function monitorCommand(args StringArray, consumes input projectfile.ProgramInpu
 	if not fault.isSome() then fault = endTrace(segment, names: names, filter: filter)
 	match fault 'fault'
 		some(e) then return refusedTrace(e)
-		none then return (code as Count and 255) as ExitCode
+		none then return (target.shellExitCodeOf(status) as Count and 255) as ExitCode
 	end 'fault'
 end 'monitorCommand'
 
@@ -84,8 +84,12 @@ end 'monitorCommand'
 function hasEnded(child StreamingSubprocess) returns bool
 	return match child.pollExit() 'poll'
 		running gives false
-		reapedElsewhere or
-		exited gives true
+		reapedElsewhere gives true
+		#if bootstrap(true)
+			exited gives true
+		#else
+			ended gives true
+		#endif
 	end 'poll'
 end 'hasEnded'
 

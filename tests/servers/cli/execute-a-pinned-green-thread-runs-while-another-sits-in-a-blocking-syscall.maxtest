@@ -39,16 +39,16 @@ end 'notePinnedBlockedRun'
 
 function notePinnedBlockedReport(mutates findings StringArray, report ChildRunReport, procs Count)
 	match report.ending 'ending'
-		exited(code) then notePinnedBlockedExit(findings, stdout: report.stdout, stderr: report.stderr, code: code, procs: procs)
+		ended(status) then notePinnedBlockedExit(findings, stdout: report.stdout, stderr: report.stderr, status: status, procs: procs)
 		deadline then findings.push("at {procs} processor(s) the program was still running at the {PinnedRunDeadlineMs} ms deadline — stdout=`{report.stdout}` stderr=`{report.stderr}`")
 		reapedElsewhere then findings.push("at {procs} processor(s) the child status was lost")
 		waitFailed(refusal) then findings.push("at {procs} processor(s) waiting failed: {refusal.displayReason()}")
 	end 'ending'
 end 'notePinnedBlockedReport'
 
-function notePinnedBlockedExit(mutates findings StringArray, stdout String, stderr String, code ExitInt, procs Count)
-	if code != 0 'failed'
-		findings.push("at {procs} processor(s) the program exited {code} — stdout=`{stdout}` stderr=`{stderr}`")
+function notePinnedBlockedExit(mutates findings StringArray, stdout String, stderr String, status TerminationStatus, procs Count)
+	if not status.isSuccess() 'failed'
+		findings.push("at {procs} processor(s) the program {status.description()} — stdout=`{stdout}` stderr=`{stderr}`")
 		return
 	end 'failed'
 	if not stdout.contains(PinnedBlockedStayedLine) then findings.push("at {procs} processor(s) the program did not print `{PinnedBlockedStayedLine}` — stdout=`{stdout}`")
@@ -74,8 +74,8 @@ test 'a pinned green thread stays on its machine across a park across 1, 2, and 
 	var findings = StringArray.create(0)
 	for procs in PinnedProcCounts 'eachProcCount'
 		let ran = harness.spawnCompiler(StringArray.create(0), staged: staged, what: "the pinned-park program at {procs} proc(s)", binary: executable, environment: pinnedProcsEnvironment(procs), deadline: PinnedRunDeadlineMs)
-		if ran.exitCode() != 0 'failed'
-			findings.push("at {procs} processor(s) the program exited {ran.exitCode()} — stdout=`{ran.stdout}` stderr=`{ran.stderr}`")
+		if not ran.succeeded() 'failed'
+			findings.push("at {procs} processor(s) the program {ran.status.description()} — stdout=`{ran.stdout}` stderr=`{ran.stderr}`")
 		end 'failed' else if not ran.stdout.contains(PinnedParkStayedLine) 'moved'
 			findings.push("at {procs} processor(s) the program did not print `{PinnedParkStayedLine}` — stdout=`{ran.stdout}`")
 		end 'moved'

@@ -137,31 +137,22 @@ end 'namedAliasesOfList'
 
 // aliasSelf is the type that 'Self' names in the target of a typealias: the type whose body or extension declares it, at its own
 // parameters, or none for a typealias of the module.
-function aliasSelf(c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.AliasDecl, ref ast.DeclRef) returns ast.TypeID
+function aliasSelf(p ast.Project, mutates ms ast.ModuleState, a ast.AliasDecl, ref ast.DeclRef) returns ast.TypeID
 	if ast.isExtensionAlias(ms.tables, ordinal: ref.ordinal) 'extension'
 		return ast.selfType(ms.types, reads: p.types, declTy: ast.extendedBy(p, ms: ms, ref: ref))
 	end 'extension'
 	match consumes ast.nestedAliasOwner(a.name) 'owner'
-		some(ownerName) then return selfOfOwner(c, p: p, ms: ms, ownerName: ownerName)
+		some(ownerName) then return selfOfOwner(p, ms: ms, ownerName: ownerName)
 		none then return ast.noType
 	end 'owner'
 end 'aliasSelf'
 
-// selfOfOwner is the type that 'Self' names inside the type of the name ownerName, or none where the module declares no such
-// type (declaredOwnerType).
-function selfOfOwner(c Checker, p ast.Project, mutates ms ast.ModuleState, ownerName String) returns ast.TypeID
-	return match consumes ast.declarationNamed(p, module: c.modID, name: ownerName) 'owner'
-		some(ref) gives selfOfDecl(p, ms: ms, ref: ref)
-		none gives ast.noType
-	end 'owner'
+// selfOfOwner is the type that 'Self' names inside the type of the name ownerName, or none where declaredOwnerType has none.
+function selfOfOwner(p ast.Project, mutates ms ast.ModuleState, ownerName String) returns ast.TypeID
+	let declared = declaredOwnerType(p, ms: ms, ownerName: ownerName)
+	if declared == ast.noType then return ast.noType
+	return ast.selfType(ms.types, reads: p.types, declTy: declared)
 end 'selfOfOwner'
-
-function selfOfDecl(p ast.Project, mutates ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID
-	match consumes ast.declType(p, ms: ms, ref: ref) 'type'
-		some(tid) then return ast.selfType(ms.types, reads: p.types, declTy: tid)
-		none then panic("the declaration at ordinal {ref.ordinal} has no type")
-	end 'type'
-end 'selfOfDecl'
 
 // funcTypeRefs are the type references a function type names: its parameters' types and its result's.
 function funcTypeRefs(p ast.Project, ms ast.ModuleState, fn ast.NodeID) returns ast.NodeIDList
@@ -179,7 +170,7 @@ end 'funcTypeRefs'
 // extension that is not generic, is a brand, as in maxon: a name an author chose to tell two shapes apart. One in the body of
 // a generic type spells the signature that its instances share, and is not.
 function declareFuncAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.AliasDecl, ref ast.DeclRef, mutates errs diag.ErrorList)
-	let selfTy = aliasSelf(c, p: p, ms: ms, a: a, ref: ref)
+	let selfTy = aliasSelf(p, ms: ms, a: a, ref: ref)
 	let paramsRef = ast.funcTypeParamsRef(ms.tree(), id: a.fn)
 	var params = ast.TypeIDList.create(0)
 	var convs = ast.ConventionList.create(0)
@@ -232,7 +223,7 @@ function declareAliasType(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		refusePlainAlias(c, ms: ms, tr: a.instance, name: a.name, errs: errs)
 		return
 	end 'plain'
-	let selfTy = aliasSelf(c, p: p, ms: ms, a: a, ref: ref)
+	let selfTy = aliasSelf(p, ms: ms, a: a, ref: ref)
 	let t = resolveTypeRef(c, p: p, ms: ms, tr: a.instance, selfTy: selfTy, errs: errs)
 	if t != ast.noType 'named'
 		ast.setDeclType(ms, ref: ref, t: t)

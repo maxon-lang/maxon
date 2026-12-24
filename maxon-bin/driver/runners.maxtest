@@ -65,7 +65,7 @@ test 'the launcher of a run through WSL starts the program it is given and ends 
 			cannotStart(reason) gives panic("runners: the launcher is reported as not started: {reason}")
 			timedOut(report) gives panic("runners: the launched program outlived its deadline: {report}")
 		end 'run'
-		let code = target.exitCodeOf(out.status)
+		let code = target.shellExitCodeOf(out.status)
 		if code != launchedExit or out.stdout != "{program}\n{launchedArgument}\n" then panic("runners: the launched program ended with exit {code}, stdout {out.stdout} and stderr {out.stderr}")
 	end 'runsHere'
 	made.ended()
@@ -502,7 +502,7 @@ end 'runOnce'
 // timedOutOf is the report of a run of what that the deadline ended, which the run must be.
 function timedOutOf(consumes run ExecutableRun, what String) returns String
 	return match consumes run 'run'
-		ran(out) gives panic("runners: {what} ended by itself, exit {target.exitCodeOf(out.status)}")
+		ran(out) gives panic("runners: {what} ended by itself, exit {target.shellExitCodeOf(out.status)}")
 		leftRunning(_, running) gives panic("runners: {what} left {running.joined(separator: ", ")} running")
 		cannotStart(reason) gives panic("runners: {what} did not start: {reason}")
 		timedOut(report) gives report
@@ -580,7 +580,7 @@ end 'childWaitSource'
 
 // streamingSource waits for a streaming child, itself.
 function streamingSource() returns String
-	return "function main() returns ExitCode\n\tif CommandLine.args().count() > 1 then return 0\n\tlet own = try Process.executablePath() otherwise return 1\n\tvar child = try StreamingSubprocess.spawn(Executable.path(own), arguments: [\"child\"]) otherwise return 1\n\t_ = try child.wait() otherwise 0\n\treturn 0\nend 'main'\n"
+	return "function main() returns ExitCode\n\tif CommandLine.args().count() > 1 then return 0\n\tlet own = try Process.executablePath() otherwise return 1\n\tvar child = try StreamingSubprocess.spawn(Executable.path(own), arguments: [\"child\"]) otherwise return 1\n\t_ = try child.wait() otherwise return 1\n\treturn 0\nend 'main'\n"
 end 'streamingSource'
 
 // childWaitWords is what the dump of a program of a target says of the entry of a child that runs, which on Linux is the relay of its
@@ -707,7 +707,7 @@ end 'a fed Linux program parked at its deadline is reported through WSL with the
 // notStartedReason is why a run that must not have started did not: the run of what ended some other way is a fault of the test's.
 function notStartedReason(consumes run ExecutableRun, what String) returns String
 	return match consumes run 'run'
-		ran(out) gives panic("runners: {what} ran, exit {target.exitCodeOf(out.status)}, where its start was refused: {out.stdout}{out.stderr}")
+		ran(out) gives panic("runners: {what} ran, exit {target.shellExitCodeOf(out.status)}, where its start was refused: {out.stdout}{out.stderr}")
 		leftRunning(_, running) gives panic("runners: {what} left {running.joined(separator: ", ")} running")
 		cannotStart(reason) gives reason
 		timedOut(report) gives panic("runners: {what} outlived its deadline: {report}")
@@ -717,7 +717,7 @@ end 'notStartedReason'
 // exitCodeOfRan is the exit code of a run of what that ended by itself, which it must have.
 function exitCodeOfRan(consumes run ExecutableRun, what String) returns ExitCode
 	return match consumes run 'run'
-		ran(out) gives target.exitCodeOf(out.status)
+		ran(out) gives target.shellExitCodeOf(out.status)
 		leftRunning(_, running) gives panic("runners: {what} left {running.joined(separator: ", ")} running")
 		cannotStart(reason) gives panic("runners: {what} is reported as not started: {reason}")
 		timedOut(report) gives panic("runners: {what} outlived its deadline: {report}")
@@ -1052,7 +1052,7 @@ let leaverDeadlineMs = 10000 as Count
 function leftSleeper(consumes run ExecutableRun, what String) returns (String, String)
 	let (running, printed) = match consumes run 'run'
 		leftRunning(out, running) gives (running, out.stdout.clone())
-		ran(out) gives panic("runners: {what} is not reported as leaving its sleeper; it exited {target.exitCodeOf(out.status)}, stderr: {out.stderr}")
+		ran(out) gives panic("runners: {what} is not reported as leaving its sleeper; it exited {target.shellExitCodeOf(out.status)}, stderr: {out.stderr}")
 		cannotStart(reason) gives panic("runners: {what} did not start: {reason}")
 		timedOut(report) gives panic("runners: {what} ran to its deadline: {report}")
 	end 'run'
@@ -1150,12 +1150,8 @@ function requireWslEnd(code ExitInt, frame String, signal bool)
 		unstarted(reason) gives panic("runners: WSL refused the run: {reason}")
 		outlived gives panic("runners: WSL reported a deadline")
 	end 'run'
-	let signalled = match status 'status'
-		exited gives false
-		signalled gives true
-	end 'status'
-	let expected = (13 as ExitInt) if signal else code
-	if signalled != signal or status.code() != expected or kept != "message" then panic("runners: WSL exit {code} with frame '{frame}' gave code {status.code()}, signalled {signalled}, stderr '{kept}'")
+	let expected = TerminationStatus.signalled(13) if signal else TerminationStatus.exited(code)
+	if status.description() != expected.description() or kept != "message" then panic("runners: WSL exit {code} with frame '{frame}' gave '{status.description()}', stderr '{kept}'")
 end 'requireWslEnd'
 
 test 'WSL distinguishes SIGPIPE from a program that exits with its number or its shell status'

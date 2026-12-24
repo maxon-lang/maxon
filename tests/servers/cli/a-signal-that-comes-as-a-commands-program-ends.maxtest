@@ -18,13 +18,12 @@
 	// HeldAtEnd is how a compiler ended that was sent a signal while it held at a program's end, with what it wrote: errors is what
 	// came after the line that says it holds.
 	type HeldAtEnd
-		var code as ExitInt
 		var status as TerminationStatus
 		var output as String
 		var errors as String
 
-		static function make(code ExitInt, status TerminationStatus, consumes output String, consumes errors String) returns Self
-			return Self{code: code, status: status.clone(), output: output, errors: errors}
+		static function make(status TerminationStatus, consumes output String, consumes errors String) returns Self
+			return Self{status: status.clone(), output: output, errors: errors}
 		end 'make'
 	end 'HeldAtEnd'
 
@@ -46,19 +45,18 @@
 		try compiler.signal(signal) otherwise (e) 'unsent'
 			panic("{what} could not be sent {signal}: {e}")
 		end 'unsent'
-		let code = try compiler.wait(WaitDeadline.within(harness.OrderBoundMs)) otherwise (e) 'unended'
+		let status = try compiler.wait(WaitDeadline.within(harness.OrderBoundMs)) otherwise (e) 'unended'
 			_ = compiler.endTree()
 			compiler.release()
 			panic("{what} did not exit within {harness.OrderBoundMs} ms of its signal: {e.displayReason()}")
 		end 'unended'
-		let status = harness.statusOf(compiler, what: what)
 		let rest = match consumes kept 'kept'
 			some(reader) gives harness.textToEnd(reader, stream: "standard error of {what}")
 			none panic("{what} said where it holds, and its standard error is gone")
 		end 'kept'
 		let printed = harness.textToEnd(output, stream: "standard output of {what}")
 		compiler.release()
-		return HeldAtEnd.make(code, status: status, output: printed, errors: rest)
+		return HeldAtEnd.make(status, output: printed, errors: rest)
 	end 'signalledAtEnd'
 
 	// endsBySignal holds a command that was signalled at point to ending by that signal, with nothing done, said or left.
@@ -106,14 +104,14 @@
 			let what = "`maxon run builds`, sent SIGINT while it held at `told`,"
 			let staged = stagedDescribingTask("int-limit")
 			let held = try signalledAtEnd(staged, words: [harness.RunCommandName, "builds"], point: "told", signal: Signal.interrupt, what: what)
-			try Expect.equal(held.code, expected: 0, message: "{what} goes on to build. It wrote to stderr: {held.errors}")
+			try Expect.isTrue(held.status.isSuccess(), message: "{what} goes on to build, and it {held.status.description()}. It wrote to stderr: {held.errors}")
 			try Expect.equal(held.output, expected: "", message: "{what} says nothing")
 			try Expect.equal(held.errors, expected: "", message: "{what} says nothing on standard error")
 			try staged.expectTemporaryAreaEmpty(what)
 			let built = harness.executableIn(staged.tree, stem: harness.ProgramOutputStem)
 			try Expect.isTrue(File.exists(built), message: "{what} builds what its task described, and wrote no {built.path}")
 			let ran = staged.run(StringArray.create(0), binary: built)
-			try Expect.equal(ran.exitCode(), expected: BuiltProgramExitCode, message: "{built.path} is the program that its task described")
+			try Expect.isTrue(ran.status.exitCode().holds(BuiltProgramExitCode), message: "{built.path} is the program that its task described")
 			staged.discard()
 		end 'run takes a SIGINT sent to it alone as its task ends for the task, and builds'
 	#endif
@@ -124,7 +122,7 @@
 		let what = "`maxon execute`, sent SIGTERM while it held at `{point}`,"
 		let staged = harness.CommandCase.stagedProgram("{EndSignalCaseDirName}-execute-{point}", program: builtSource())
 		let held = try signalledAtEnd(staged, words: words, point: point, signal: Signal.terminate, what: what)
-		try Expect.equal(held.code, expected: BuiltProgramExitCode as ExitInt, message: "{what} exits with its program's code. It wrote to stderr: {held.errors}")
+		try Expect.isTrue(held.status.exitCode().holds(BuiltProgramExitCode as ExitInt), message: "{what} exits with its program's code, and it {held.status.description()}. It wrote to stderr: {held.errors}")
 		try Expect.equal(held.output, expected: "", message: "{what} says nothing")
 		try Expect.equal(held.errors, expected: "", message: "{what} says nothing on standard error")
 		try staged.expectTemporaryAreaEmpty(what)

@@ -2297,10 +2297,10 @@ function writeAfterRelease(child StreamingSubprocess) returns String
 end 'writeAfterRelease'
 
 function waitAfterRelease(child StreamingSubprocess) returns String
-	let code = try child.wait() otherwise (e) 'refused'
+	let status = try child.wait() otherwise (e) 'refused'
 		return e.displayReason()
 	end 'refused'
-	return "answered {code}"
+	return "answered {status.description()}"
 end 'waitAfterRelease'
 
 function main() returns ExitCode
@@ -2315,9 +2315,9 @@ function main() returns ExitCode
 	let line = shown(try out.readLine() otherwise return 7)
 	let tail = try out.readBytes(100) otherwise return 8
 	let atEnd = shown(try out.readLine() otherwise return 9)
-	let code = try child.wait() otherwise return 10
+	let status = try child.wait() otherwise return 10
 	child.release()
-	print("line={line} tailLen={tail.count()} atEnd={atEnd} code={code}\n")
+	print("line={line} tailLen={tail.count()} atEnd={atEnd} code={status.exitCode().unwrap()}\n")
 	print("errLine: {readLineAfterRelease(err)}\n")
 	print("take: {takeAfterRelease(child)}\n")
 	print("write: {writeAfterRelease(child)}\n")
@@ -2593,7 +2593,7 @@ function main() returns ExitCode
 	config.arguments = ["-c", "printf ok"]
 	config.workingDirectory = WorkingDirectory.inherit
 	let r = try MxSubprocess.runConfiguration(config) otherwise return 2
-	print("exit={r.exitCode()} out={r.stdout}\n")
+	print("exit={r.status.exitCode().unwrap()} out={r.stdout}\n")
 	return 0
 end 'main'
 ```
@@ -2618,7 +2618,7 @@ function main() returns ExitCode
 	config.arguments = ["/c", "echo ok"]
 	config.workingDirectory = WorkingDirectory.inherit
 	let r = try MxSubprocess.runConfiguration(config) otherwise return 2
-	print("exit={r.exitCode()} out={r.stdout.trim()}\n")
+	print("exit={r.status.exitCode().unwrap()} out={r.stdout.trim()}\n")
 	return 0
 end 'main'
 ```

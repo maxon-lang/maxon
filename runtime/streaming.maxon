@@ -50,12 +50,23 @@
 	// What a wait and a poll answer for a child whose status went to another process (-4, runStatusLost).
 	let reapedElsewhereAnswer = 0xFFFFFFFFFFFFFFFC as Count
 
-	// exitAnswer is what a wait and a poll answer for a child that has exited: what its status says (its exit code, or the signal that
-	// ended it), or reapedElsewhereAnswer where its status is lost.
-	function exitAnswer(wait Count, signal bool) returns Count
+	// Where the kind of an end starts in the word of it, past every exit code, which on Windows is a whole DWORD.
+	let endKindShift = 32
+
+	// The one bit a kind takes, resultExited or resultSignalled.
+	let endKindMask = 1
+
+	// endWordOf is the word of how a child ended that its status says: the kind of the end (resultExited, which is 0, so that the word
+	// of an exit is its code, or resultSignalled) above the code of the kind, the exit code or the signal's number.
+	function endWordOf(status Count) returns Count
+		return ((statusKindOf(status) and endKindMask) shl endKindShift) or statusCodeOf(status)
+	end 'endWordOf'
+
+	// exitAnswer is what a wait and a poll answer for a child that has exited: the word of its end (endWordOf), or
+	// reapedElsewhereAnswer where its status is lost.
+	function exitAnswer(wait Count) returns Count
 		if runStatusLost(wait) then return reapedElsewhereAnswer
-		let status = wordAt(wait, offset: waitStatusOffset)
-		return signalOf(status) if signal else exitCodeOf(status)
+		return endWordOf(wordAt(wait, offset: waitStatusOffset))
 	end 'exitAnswer'
 
 	// The streams of a read: maxon's StdioStream, 0 for the child's output and 1 for its error.
@@ -416,7 +427,7 @@
 	end 'subprocessCloseStdin'
 
 	// subprocessWaitExit parks the calling green thread until the child has exited and its run is settled (settleRun, which the child's
-	// exit watcher makes: exitWatchMain), and gives its exit code (a POSIX child that a signal ended gives 128 plus the signal), or until
+	// exit watcher makes: exitWatchMain), and gives the word of its end (endWordOf), or until
 	// ms milliseconds (0 for none) have passed, which ends the run as its deadline (deadlineEnd: the tree, and the output streams with
 	// what their pipes hold): it gives -2 then, and -3 where part of the tree still ran after the bound, which an end at a deadline that
 	// the caller keeps (subprocessEndAtDeadline) and that comes during the wait gives too, after the exit as well. Its own deadline
@@ -425,7 +436,7 @@
 	// gives -6, or -7 where part of it still ran, to this wait and every later one. A cancel of the calling coroutine ends the wait
 	// and gives -8, unless the child had exited or an end had ended its tree by then (cancelJudged). It gives -1 for a word that
 	// names no live streaming child, for a wait that another is parked in and for a child that was released while it waited. The child
-	// may be waited for again, and gives its exit code again.
+	// may be waited for again, and gives the word of its end again.
 	function subprocessWaitExit(handle Count, ms Count) returns Count
 		let child = streamingHold(handle)
 		if child == 0 'none'
@@ -482,7 +493,7 @@
 	end 'cancelJudged'
 
 	// streamingWaitAnswer is what subprocessWaitExit answers for a run's verdict (runVerdict). A stream held at a deadline after the exit
-	// is its read's to answer, so the wait gives the exit code then.
+	// is its read's to answer, so the wait gives the child's end then.
 	function streamingWaitAnswer(wait Count, verdict Count) returns Count
 		if verdict == verdictTimedOut then return waitTimedOutAnswer
 		if verdict == verdictRunEnded then return waitRunEndedAnswer
@@ -491,7 +502,7 @@
 			treeSurvivedFailure()
 			return endTreeSurvived if verdict == verdictTreeSurvived else waitRunEndSurvivedAnswer
 		end 'survived'
-		if verdict == verdictExited or verdict == verdictHeld or verdict == verdictLost then return exitAnswer(wait, signal: false)
+		if verdict == verdictExited or verdict == verdictHeld or verdict == verdictLost then return exitAnswer(wait)
 		panic("a run's verdict is none that a wait for a streaming child answers")
 	end 'streamingWaitAnswer'
 
@@ -500,28 +511,17 @@
 		return childSettled(childWait(child))
 	end 'hasExited'
 
-	// subprocessPollExit gives the child's exit code once it has exited, -1 while it runs and -5 for a word that names no live
+	// subprocessPollExit gives the word of the child's end once it has exited, -1 while it runs and -5 for a word that names no live
 	// streaming child. It never waits for the child and never ends it; one that sees the exit of a child whose run asks for it ends the
 	// tree the child left, or a transport's waits for it, and closes its input (settleRun).
 	function subprocessPollExit(handle Count) returns Count
 		let child = streamingHold(handle)
 		if child == 0 then return pollNoSuchChildAnswer
 		var answer = pollRunningAnswer
-		if hasExited(child) then answer = exitAnswer(childWait(child), signal: false)
+		if hasExited(child) then answer = exitAnswer(childWait(child))
 		childDrop(child)
 		return answer
 	end 'subprocessPollExit'
-
-	// subprocessExitSignal gives the number of the signal that ended the child once it has exited (0 for a child that exited, which a
-	// Windows child always did), -1 while it runs and -5 for a word that names no live streaming child.
-	function subprocessExitSignal(handle Count) returns Count
-		let child = streamingHold(handle)
-		if child == 0 then return pollNoSuchChildAnswer
-		var answer = pollRunningAnswer
-		if hasExited(child) then answer = exitAnswer(childWait(child), signal: true)
-		childDrop(child)
-		return answer
-	end 'subprocessExitSignal'
 
 	// subprocessChildUsage is a figure of the usage that the reap of a streaming child measured (usageFigure), which is none known until
 	// something has taken the child's exit; 0 for a word that names no live streaming child.

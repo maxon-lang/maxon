@@ -10,16 +10,16 @@ function waitingGreetingSource(greeting String) returns String
 	return "let Greeting = \"{greeting}\"\n\nfunction main() returns ExitCode\n\tprint(\"\{Greeting\}\\n\")\n\tvar input = Console.stdin()\n\t_ = try input.readLine() otherwise LineOrEnd.ended\n\treturn 0\nend 'main'\n"
 end 'waitingGreetingSource'
 
-// ended closes the standard input of held, which the program waits on, and is its exit code once it has ended.
-function ended(mutates held StreamingSubprocess, what String) returns ExitInt
+// ended closes the standard input of held, which the program waits on, and is how it ended.
+function ended(mutates held StreamingSubprocess, what String) returns TerminationStatus
 	held.closeStdin()
-	let code = try held.wait(WaitDeadline.within(HeldEndBoundMs)) otherwise (e) 'unended'
+	let status = try held.wait(WaitDeadline.within(HeldEndBoundMs)) otherwise (e) 'unended'
 		_ = held.endTree()
 		held.release()
 		panic("{what} did not end within {HeldEndBoundMs} ms of its standard input closing: {e.displayReason()}")
 	end 'unended'
 	held.release()
-	return code
+	return status
 end 'ended'
 
 test 'a build over the output of a build that still runs replaces it, and the output it wrote runs and prints the edit'
@@ -43,12 +43,12 @@ test 'a build over the output of a build that still runs replaces it, and the ou
 	harness.writeStagedFile(program.sourceFile(), content: waitingGreetingSource(SecondGreeting))
 	let second = program.build()
 	let ran = harness.spawnIn(Executable.path(program.output.clone()), arguments: StringArray.create(0), staged: program.caseDir, what: "the program {program.output.path} of the second build")
-	let heldCode = ended(held, what: heldWhat)
+	let heldStatus = ended(held, what: heldWhat)
 	try Expect.equal(heldGreeting, expected: FirstGreeting, message: "{heldWhat} did not print `{FirstGreeting}` before it waited.")
 	try program.expectReport(second, prefix: harness.CompiledReportPrefix, what: "the build of {program.programDir.path} after an edit, while the output of the first build ran")
 	let said = "It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
-	try Expect.equal(ran.exitCode(), expected: 0, message: "the program {program.output.path}, built while the first build's output ran, exited {ran.exitCode()}. {said}")
+	try Expect.isTrue(ran.succeeded(), message: "the program {program.output.path}, built while the first build's output ran, {ran.status.description()}. {said}")
 	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "{SecondGreeting}{harness.LineFeed}", message: "the program {program.output.path}, built after the edit, did not print the edited greeting `{SecondGreeting}`. {said}")
-	try Expect.equal(heldCode, expected: 0, message: "{heldWhat} exited {heldCode} when its input closed, after a build replaced its file.")
+	try Expect.isTrue(heldStatus.isSuccess(), message: "{heldWhat} {heldStatus.description()} when its input closed, after a build replaced its file.")
 	program.discard()
 end 'a build over the output of a build that still runs replaces it, and the output it wrote runs and prints the edit'

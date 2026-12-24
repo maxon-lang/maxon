@@ -1,9 +1,10 @@
-// A child process through the event queue: a run of a child (osRun) parks its green thread until the kernel reports the child's
+// A child process through the event queue: a collected run of a child parks its green thread until the kernel reports the child's
 // exit and the ends of its pipes (a pidfd on Linux, a kqueue's process filter on macOS, a wait completion packet of the child's
-// process handle on Windows),
-// so other green threads run meanwhile; a child still running at the run's deadline is ended at it, and the run fails with the
-// timeout case; and many runs on green threads at once each get their own child's output and exit code.
+// process handle on Windows), so other green threads run meanwhile; a child still running at the run's deadline is ended at it,
+// and the run ends as timed out; and many runs on green threads at once each get their own child's output and exit code.
 // model-gap: files
+// with: runtime/members
+// with: runtime/runs
 //> a child's exit readied the green thread that waited for it, which others ran beside
 //> a child still running at the run's deadline was ended at it
 //> 32 children on green threads each read their own output
@@ -33,9 +34,6 @@
 
 	let testPauseThenEcho = "sleep 0.3; echo child "
 #endif
-
-// The error word of a run that failed with the timeout case: the case plus one, as failWith stores it.
-let testTimedOutWord = 5 as Count
 
 // testSleeperSeconds is how long the child of the deadline test would run, far past its deadline, so that a child waited out
 // instead of ended is seen however loaded the machine is.
@@ -81,25 +79,20 @@ function testExit()
 	let ticker = greenSpawn(__Raw.codeAddress("testTicker"))
 	greenSetArgument(ticker, index: 0, value: ticks)
 	greenReady(ticker)
-	let out = alloc(__Raw.stringSize())
-	let err = alloc(__Raw.stringSize())
-	let failure = alloc(wordBytes)
-	let code = testRun(testShell, arguments: testShellArguments(testExitThree), deadlineMs: 0, out: out, err: err, failure: failure)
+	let result = runCollected(runStarted(testShellTokens(testExitThree), argc: testShellTokenCount, output: spawnOutputCollect, flags: 0), ms: noDeadline)
 	// The ticker stops once the word after its count is set.
 	__Raw.storeWord(ticks, offset: wordBytes, value: 1)
 	_ = greenAwait(ticker)
-	if __Raw.loadWord(failure, offset: 0) != 0 then panic("a run of a child failed")
-	if code != 3 then panic("a child's exit code was not 3")
-	if not testSlotIs(out, text: "out{testLineEnd}") or not testSlotIs(err, text: "err{testLineEnd}") 'text'
+	if subprocessResultStatusKind(result) != resultExited then panic("a run of a child failed")
+	if subprocessResultStatusCode(result) != 3 then panic("a child's exit code was not 3")
+	if takenText(subprocessResultStdout(result)) != "out{testLineEnd}" or takenText(subprocessResultStderr(result)) != "err{testLineEnd}" 'text'
 		panic("a child's output or error was not what it wrote")
 	end 'text'
+	subprocessResultRelease(result)
 	if __Raw.loadWord(ticks, offset: 0) < testTicksLeast 'starved'
 		panic("the green threads beside a run of a child did not run while it waited")
 	end 'starved'
 	free(ticks)
-	testDrop(out)
-	testDrop(err)
-	free(failure)
 	testWrite("a child's exit readied the green thread that waited for it, which others ran beside\n")
 end 'testExit'
 
@@ -113,27 +106,18 @@ function testTicker(g Count) returns Count
 	return 0
 end 'testTicker'
 
-// testDeadline runs a child that sleeps far past a deadline of 300 ms: the run fails with the timeout case at the deadline,
-// not after the child's sleep, since the child is ended.
+// testDeadline runs a child that sleeps far past a deadline of 300 ms: the run ends as timed out at the deadline, not after the
+// child's sleep, since the child is ended.
 function testDeadline()
-	let out = alloc(__Raw.stringSize())
-	let err = alloc(__Raw.stringSize())
-	let failure = alloc(wordBytes)
 	let started = osClockNanos()
-	#if os(Windows)
-		let code = testRun("ping.exe", arguments: testSleeperArguments(), deadlineMs: testDeadlineMillis, out: out, err: err, failure: failure)
-	#else
-		let code = testRun("sleep", arguments: testSleeperArguments(), deadlineMs: testDeadlineMillis, out: out, err: err, failure: failure)
-	#endif
+	let result = runCollected(runStarted(testSleeperTokens(), argc: testSleeperTokenCount, output: spawnOutputCollect, flags: 0), ms: testDeadlineMillis)
 	let elapsed = __Raw.wrappingSub(osClockNanos(), right: started)
-	if __Raw.loadWord(failure, offset: 0) != testTimedOutWord 'notTimedOut'
-		panic("a child that outlived the deadline did not fail the run with the timeout case")
+	if subprocessResultStatusKind(result) != resultTimedOut 'notTimedOut'
+		panic("a child that outlived the deadline did not end the run as timed out")
 	end 'notTimedOut'
 	if elapsed < testDeadlineMillis * nanosPerMilli then panic("a run ended before its deadline")
 	if elapsed > testDeadlineMostNanos then panic("a child that outlived the deadline was waited out, not ended")
-	free(failure)
-	testDrop(out)
-	testDrop(err)
+	subprocessResultRelease(result)
 	testWrite("a child still running at the run's deadline was ended at it\n")
 end 'testDeadline'
 
@@ -163,84 +147,49 @@ end 'testConcurrent'
 // with 0, and 1 otherwise.
 function testChild(g Count) returns Count
 	let label = greenArgument(g, index: 0)
-	let out = alloc(__Raw.stringSize())
-	let err = alloc(__Raw.stringSize())
-	let failure = alloc(wordBytes)
-	let code = testRun(testShell, arguments: testShellArguments("{testPauseThenEcho}{label}"), deadlineMs: 0, out: out, err: err, failure: failure)
-	var result = 0 as Count
-	if __Raw.loadWord(failure, offset: 0) != 0 or code != 0 or not testSlotIs(out, text: "child {label}{testLineEnd}") or __Raw.stringLengthAt(err, offset: 0) != 0 'wrong'
-		result = 1
-	end 'wrong'
-	free(failure)
-	testDrop(out)
-	testDrop(err)
-	return result
+	let result = runCollected(runStarted(testShellTokens("{testPauseThenEcho}{label}"), argc: testShellTokenCount, output: spawnOutputCollect, flags: 0), ms: noDeadline)
+	let succeeded = subprocessResultStatusKind(result) == resultExited and subprocessResultStatusCode(result) == 0
+	let out = takenText(subprocessResultStdout(result))
+	let err = takenText(subprocessResultStderr(result))
+	subprocessResultRelease(result)
+	return 0 if succeeded and out == "child {label}{testLineEnd}" and err == "" else 1
 end 'testChild'
 
-// testRun runs a program with the arguments, which it frees, and gives its exit code, the error word at failure.
-function testRun(executable String, arguments Count, deadlineMs Count, out Count, err Count, failure Count) returns Count
-	let code = osRun(executable, arguments: arguments, deadlineMs: deadlineMs, stdout: out, stderr: err, errorAddress: failure)
-	let data = __Raw.loadWord(arguments, offset: arrayDataOffset)
-	for i in 0 upto __Raw.loadWord(arguments, offset: arrayLengthOffset) 'strings'
-		let slot = __Raw.wrappingAdd(data, right: collectionBytes(i, elementBytes: __Raw.stringSize()))
-		testDropString(slot)
-	end 'strings'
-	free(data)
-	free(arguments)
-	return code
-end 'testRun'
+// testShellTokens is a new blob of the command line of the host's shell that runs a command.
+function testShellTokens(command String) returns Count
+	let argv = bytesNew()
+	token(argv, text: testShell)
+	token(argv, text: testShellRuns)
+	token(argv, text: command)
+	return argv
+end 'testShellTokens'
 
-// testShellArguments is the arguments of the host's shell that run a command.
-function testShellArguments(command String) returns Count
-	let arguments = arrayNew()
-	testPush(arguments, text: testShellRuns)
-	testPush(arguments, text: command)
-	return arguments
-end 'testShellArguments'
+let testShellTokenCount = 3 as Count
 
-// testSleeperArguments is the arguments of the host's program that waits testSleeperSeconds: ping, which waits about a second
-// for each ping past the first, on Windows, and sleep elsewhere.
-function testSleeperArguments() returns Count
-	let arguments = arrayNew()
+// testSleeperTokens is a new blob of the command line of the host's program that waits testSleeperSeconds: ping, which waits about a
+// second for each ping past the first, on Windows, and sleep elsewhere.
+function testSleeperTokens() returns Count
+	let argv = bytesNew()
 	#if os(Windows)
-		testPush(arguments, text: "-n")
-		testPush(arguments, text: "{testSleeperSeconds + 1}")
-		testPush(arguments, text: "127.0.0.1")
+		token(argv, text: "ping.exe")
+		token(argv, text: "-n")
+		token(argv, text: "{testSleeperSeconds + 1}")
+		token(argv, text: "127.0.0.1")
 	#else
-		testPush(arguments, text: "{testSleeperSeconds}")
+		token(argv, text: "sleep")
+		token(argv, text: "{testSleeperSeconds}")
 	#endif
-	return arguments
-end 'testSleeperArguments'
+	return argv
+end 'testSleeperTokens'
 
-function testPush(arguments Count, text String)
-	pushBytes(arguments, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
-end 'testPush'
-
-// testSlotIs is whether the string at an address holds the text.
-function testSlotIs(slot Count, text String) returns bool
-	let length = __Raw.stringLengthAt(slot, offset: 0)
-	if length != __Raw.stringLength(text) then return false
-	let bytes = __Raw.stringBytesAt(slot, offset: 0)
-	let wanted = __Raw.stringBytes(text)
-	for i in 0 upto length 'bytes'
-		if __Raw.loadByte(bytes, offset: i) != __Raw.loadByte(wanted, offset: i) then return false
-	end 'bytes'
-	return true
-end 'testSlotIs'
+#if os(Windows)
+	let testSleeperTokenCount = 4 as Count
+#else
+	let testSleeperTokenCount = 2 as Count
+#endif
 
 function testWrite(text String)
 	write(standardOutputStream, text: text)
 end 'testWrite'
-
-// testDropString frees the room of the string at an address, which a string too long to hold its bytes in its words owns.
-function testDropString(slot Count)
-	if __Raw.loadWord(slot, offset: wordBytes) < signBit then __Raw.freeStringRoom(__Raw.stringBytesAt(slot, offset: 0))
-end 'testDropString'
-
-// testDrop frees a string that a run stored at an address, and the address.
-function testDrop(slot Count)
-	testDropString(slot)
-	free(slot)
-end 'testDrop'
 
 // unsupported-targets: wasm32-wasi

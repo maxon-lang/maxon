@@ -76,9 +76,9 @@ function requireHeard(mutates rendezvous harness.Rendezvous, line String, who St
 	try Expect.equal(said, expected: line, message: "{who} came to the rendezvous with another line")
 end 'requireHeard'
 
-// exitWhileHeld is the monitor's exit code, waited for once the holder is held at its rendezvous with the monitor's output open and
+// exitWhileHeld is how the monitor ended, waited for once the holder is held at its rendezvous with the monitor's output open and
 // the program, held at its own until then, is let go.
-function exitWhileHeld(mutates monitor StreamingSubprocess, mutates holders harness.Rendezvous, mutates programs harness.Rendezvous) returns ExitInt throws TestFailure
+function exitWhileHeld(mutates monitor StreamingSubprocess, mutates holders harness.Rendezvous, mutates programs harness.Rendezvous) returns TerminationStatus throws TestFailure
 	try requireHeard(holders, line: MonitorHolderLine, who: "the grandchild holding the output pipe")
 	try requireHeard(programs, line: MonitorProgramLine, who: "the monitored program")
 	programs.letAllGo()
@@ -95,7 +95,7 @@ test 'monitor streams log and sched events for a debugstream and async-trace bui
 	let allRun = harness.spawnCompiler([MonitorCommandWord, "{executable.path}"], staged: staged, what: "`maxon monitor`")
 	let allStdout = harness.withoutCarriageReturns(allRun.stdout)
 	let allSaid = "stdout: {allStdout}\nstderr: {harness.withoutCarriageReturns(allRun.stderr)}"
-	try Expect.equal(allRun.exitCode(), expected: 0, message: "`maxon monitor` exited {allRun.exitCode()}. {allSaid}")
+	try Expect.isTrue(allRun.succeeded(), message: "`maxon monitor` {allRun.status.description()}. {allSaid}")
 	try Expect.contains(allStdout, needle: MonitorAnswerLine, message: "the monitored program did not print its answer. {allSaid}")
 	try Expect.contains(allStdout, needle: "log_phase_begin {MonitorPhaseName}", message: "`maxon monitor` did not stream the log phase begin event. {allSaid}")
 	try Expect.contains(allStdout, needle: "log_text ", message: "`maxon monitor` did not stream the log text event. {allSaid}")
@@ -104,12 +104,12 @@ test 'monitor streams log and sched events for a debugstream and async-trace bui
 	try Expect.contains(allStdout, needle: "GoEnd ", message: "`maxon monitor` did not stream a GoEnd scheduler event. {allSaid}")
 	let logOnly = harness.spawnCompiler([MonitorCommandWord, MonitorFilterLogFlag, "{executable.path}"], staged: staged, what: "`maxon monitor --filter=log`")
 	let logStdout = harness.withoutCarriageReturns(logOnly.stdout)
-	try Expect.equal(logOnly.exitCode(), expected: 0, message: "`maxon monitor {MonitorFilterLogFlag}` exited {logOnly.exitCode()}. stdout: {logStdout} stderr: {logOnly.stderr}")
+	try Expect.isTrue(logOnly.succeeded(), message: "`maxon monitor {MonitorFilterLogFlag}` {logOnly.status.description()}. stdout: {logStdout} stderr: {logOnly.stderr}")
 	try Expect.contains(logStdout, needle: MonitorLogMessage, message: "`maxon monitor {MonitorFilterLogFlag}` did not stream the log event. stdout: {logStdout}")
 	try Expect.isFalse(logStdout.contains("GoCreate "), message: "`maxon monitor {MonitorFilterLogFlag}` leaked a scheduler event. stdout: {logStdout}")
 	let schedOnly = harness.spawnCompiler([MonitorCommandWord, MonitorFilterSchedFlag, "{executable.path}"], staged: staged, what: "`maxon monitor --filter=sched`")
 	let schedStdout = harness.withoutCarriageReturns(schedOnly.stdout)
-	try Expect.equal(schedOnly.exitCode(), expected: 0, message: "`maxon monitor {MonitorFilterSchedFlag}` exited {schedOnly.exitCode()}. stdout: {schedStdout} stderr: {schedOnly.stderr}")
+	try Expect.isTrue(schedOnly.succeeded(), message: "`maxon monitor {MonitorFilterSchedFlag}` {schedOnly.status.description()}. stdout: {schedStdout} stderr: {schedOnly.stderr}")
 	try Expect.contains(schedStdout, needle: "GoCreate ", message: "`maxon monitor {MonitorFilterSchedFlag}` did not stream GoCreate. stdout: {schedStdout}")
 	try Expect.isFalse(schedStdout.contains(MonitorLogMessage), message: "`maxon monitor {MonitorFilterSchedFlag}` leaked a log event. stdout: {schedStdout}")
 	harness.discardStagedDir(staged)
@@ -127,7 +127,7 @@ test 'monitor exits promptly when its program exits while a grandchild still hol
 		panic("the gate could not run — could not start `maxon monitor` ({e.displayReason()})")
 	end 'spawnFailed'
 	var stdoutReader = harness.serverOutput(monitor, what: "`maxon monitor`")
-	let exitCode = try exitWhileHeld(monitor, holders: holders, programs: programs) otherwise (e) 'failed'
+	let status = try exitWhileHeld(monitor, holders: holders, programs: programs) otherwise (e) 'failed'
 		holders.close()
 		programs.close()
 		_ = monitor.endTree()
@@ -148,6 +148,6 @@ test 'monitor exits promptly when its program exits while a grandchild still hol
 	monitor.release()
 	waitForMonitorHolderExit(holderIdentity)
 	harness.discardStagedDir(staged)
-	try Expect.equal(exitCode, expected: MonitorHeldPipeExitCode, message: "`maxon monitor` exited {exitCode}, expected the monitored program's exit {MonitorHeldPipeExitCode}. stdout: {forwarded}")
+	try Expect.isTrue(status.exitCode().holds(MonitorHeldPipeExitCode), message: "`maxon monitor` {status.description()}, expected the monitored program's exit {MonitorHeldPipeExitCode}. stdout: {forwarded}")
 	try Expect.contains(forwarded, needle: MonitorHeldPipeOutputLine, message: "`maxon monitor` did not forward the program's output. stdout: {forwarded}")
 end 'monitor exits promptly when its program exits while a grandchild still holds the output pipe'

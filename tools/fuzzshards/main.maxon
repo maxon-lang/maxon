@@ -63,11 +63,8 @@ let schedulerFlag = "--scheduler"
 
 let replayMark = "; replay: "
 
-// notStarted is the code of a shard whose fuzz could not be started, a shell's for a command it cannot run.
+// notStarted is how a shard whose fuzz could not be started ended: the code of a shell for a command it cannot run.
 let notStarted = 127 as ExitInt
-
-// signalledBase is added to the signal that ended a shard, as a shell reports it.
-let signalledBase = 128
 
 // The largest output of a shard's standard error that is kept.
 let errorLimit = 16777216 as ByteLimit
@@ -103,7 +100,7 @@ end 'Shard'
 
 typealias Shards = Array with Shard
 
-typealias Ends = Promise with ExitInt
+typealias Ends = Promise with TerminationStatus
 
 typealias EndsArray = Array with Ends
 
@@ -212,13 +209,13 @@ function run(compiler String, flags StringArray, first Count, count Count, shard
 	var shareFailed = false
 	for shard in started 'reports'
 		let pending = try ends.remove(0) otherwise panic("fuzzshards: a shard with no end")
-		let code = await pending
+		let ending = await pending
 		let shardLast = try shard.first + shard.count - 1 otherwise panic("fuzzshards: a shard past the last seed")
-		print("== shard {shard.number}: seeds {shard.first} to {shardLast}, exit {code}\n")
+		print("== shard {shard.number}: seeds {shard.first} to {shardLast}, {ending.description()}\n")
 		let log = readOrEmpty(logPath(out, shard: shard.number))
 		slow.append(slowLines(log))
 		logs.push(log.clone())
-		if code == 0 'passed'
+		if ending.isSuccess() 'passed'
 			for line in reportedLines(log, scheduler: scheduler) 'tail'
 				print("   {line}\n")
 			end 'tail'
@@ -238,10 +235,10 @@ function run(compiler String, flags StringArray, first Count, count Count, shard
 		let whole = Shard.make(started.count(), first: first, count: count, hashSeed: opening.hashSeed.clone(), hashTier: tier)
 		if shareFailed or try acceptsTooFew(flags, count: count, logs: logs) 'judged'
 			print("fuzzshards: a share is judged over the whole range, which runs in one process\n")
-			let code = runShard(compiler.clone(), flags: flags.clone(), shard: whole.clone(), out: out.clone())
-			print("== shard {whole.number}, the whole range: seeds {first} to {last}, exit {code}\n")
+			let ending = runShard(compiler.clone(), flags: flags.clone(), shard: whole.clone(), out: out.clone())
+			print("== shard {whole.number}, the whole range: seeds {first} to {last}, {ending.description()}\n")
 			print("{readOrEmpty(logPath(out, shard: whole.number))}\n")
-			if code != 0 'refused'
+			if not ending.isSuccess() 'refused'
 				try reportFailures(compiler, flags: flags, lane: lane, failed: [whole], out: out, summary: summary)
 				return exitFailed
 			end 'refused'
@@ -274,11 +271,11 @@ function fuzzArguments(flags StringArray, first Count, count Count, keep String)
 	return arguments
 end 'fuzzArguments'
 
-// runShard runs fuzz over the shard's seeds, its standard output into its log and then its standard error, and gives its exit
-// code.
-function runShard(consumes compiler String, consumes flags StringArray, consumes shard Shard, consumes out String) returns ExitInt
+// runShard runs fuzz over the shard's seeds, its standard output into its log and then its standard error, and gives how it
+// ended.
+function runShard(consumes compiler String, consumes flags StringArray, consumes shard Shard, consumes out String) returns TerminationStatus
 	let log = logPath(out, shard: shard.number)
-	let logFile = try FilePath.from(log) otherwise return notStarted
+	let logFile = try FilePath.from(log) otherwise return TerminationStatus.exited(notStarted)
 	let shardDeadlineMs = try (shardSetupDeadlineMs + shard.count * shardSeedDeadlineMs) as WaitDeadlineMs otherwise panic("fuzzshards: a shard of {shard.count} seeds has no deadline")
 	var config = Configuration.create(Executable.name(compiler.clone()), deadline: shardDeadlineMs)
 	config.arguments = fuzzArguments(flags, first: shard.first, count: shard.count, keep: keepPath(out, shard: shard.number))
@@ -290,13 +287,10 @@ function runShard(consumes compiler String, consumes flags StringArray, consumes
 	config.standardError = OutputDestination.collect(errorLimit)
 	let ran = try config.run() otherwise (e) 'unstarted'
 		appendOrNot(log, text: "fuzzshards: {e.displayReason()}\n")
-		return notStarted
+		return TerminationStatus.exited(notStarted)
 	end 'unstarted'
 	appendOrNot(log, text: ran.stderr)
-	return match ran.status 'status'
-		exited(code) gives code
-		signalled(signal) gives try signal + signalledBase otherwise signal
-	end 'status'
+	return ran.status.clone()
 end 'runShard'
 
 // reportFailures names the failing seeds, the lowest and the command that reproduces it, and copies the failing programs and

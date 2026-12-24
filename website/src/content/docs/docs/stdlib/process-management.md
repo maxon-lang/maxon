@@ -129,7 +129,7 @@ opened it, since a `try` that leaves the scope while the handle is live is itsel
 | `identity()` | `ProcessIdentity` | — | The process's id and the start that the open kept, never read again, so it names this process whatever has become of its id. Its text is what a program prints for another to open the process by. |
 | `details()` | `ProcessDetails` | `ProcessError` | A fresh read each call, never refreshed afterwards: `startTime`, `cpu`, `resident`, `peakResident`, `virtualSize`, `peakCommit`, `owner` (`uid(id)` on Linux and macOS, `sid(text)` on Windows) and `path`, each a `Reading`. |
 | `hasEnded()` | `bool` | `ProcessError` | True once the process has ended, whether or not its parent has waited for it, and for an id that another process has taken since the open. Once ended, the process has let go of every handle, file descriptor and lock it held and of its working directory, but those another process shares; its executable file may still be held (on Windows by its image section, or by an antivirus scan). On Linux a process that a tracer holds (a debuggee) has ended once every thread of it is a zombie, before the tracer has collected them. |
-| `waitExit(deadline)` | `ProcessWait` | `ProcessError` | Parks the calling green thread until the process has ended (`ended(code)`) or the deadline has passed (`stillRunning`). The deadline is a `WaitDeadline` (`none` or `within(ms)`) and ends nothing. |
+| `waitExit(deadline)` | `ProcessWait` | `ProcessError` | Parks the calling green thread until the process has ended (`ended(status)`) or the deadline has passed (`stillRunning`). The deadline is a `WaitDeadline` (`none` or `within(ms)`) and ends nothing. |
 | `notifyExit(message)` | `ExitWatch` | `ProcessError` | Arms a `services.PostedMessage` that the runtime posts to its service once, when the process has ended (at once where it had). |
 | `kill()` | — | `ProcessError` | `signal(Signal.kill)`: `TerminateProcess` with the exit code 1 on Windows, SIGKILL on Linux and macOS. |
 | `signal(signal)` | — | `ProcessError` | Sends the signal to that process alone, never to another that took its id. A request: the process may handle or ignore it, and `waitExit` confirms an end. |
@@ -158,7 +158,7 @@ opens only while another process still holds one, as the ended child and never a
 function waitFor(handle ProcessHandle) returns ExitCode
 	let found = try handle.waitExit(WaitDeadline.within(5000)) otherwise return 2
 	return match found 'found'
-		ended(code) gives 0
+		ended(status) gives 0
 		stillRunning gives 3
 	end 'found'
 end 'waitFor'
@@ -242,7 +242,7 @@ microseconds since 1970. Two identities are equal when the id and the start are.
 | `equals(other)` | `bool` | — | Whether the two identities name the same process: the same id and the same start. |
 | `open()` | `ProcessHandle` | `ProcessError` | Opens the process only if the process that has the id now started at this identity's start. `notFound` means that this process has ended (and been reaped; an ended process that is not reaped yet opens, and its handle answers that it has ended). |
 | `hasEnded()` | `bool` | `ProcessError` | Whether the process has ended: true where it opens and its handle says so, and where it no longer opens. |
-| `waitExit(deadline)` | `ProcessWait` | `ProcessError` | Waits as `ProcessHandle.waitExit` does, through a handle it opens and closes; `ended` with an `unsupported` code where the process no longer opens. |
+| `waitExit(deadline)` | `ProcessWait` | `ProcessError` | Waits as `ProcessHandle.waitExit` does, through a handle it opens and closes; `ended` with an `unsupported` status where the process no longer opens. |
 
 ```maxon
 // A child prints the identity of a process it holds; its parent asks about that process without holding it.
@@ -297,16 +297,13 @@ end 'ProcessOwner'
 
 ```maxon
 union ProcessWait
-	ended(code Reading with ProcessExitCode)
+	ended(status Reading with TerminationStatus)
 	stillRunning
 end 'ProcessWait'
 ```
 
-`ended` carries the exit code where the host gives one; `stillRunning` is a deadline that passed first.
-
-| Type | Definition |
-|------|------------|
-| `ProcessExitCode` | `int(0 to u32.max)` — a Windows process's whole `DWORD`; an abnormal end is an NTSTATUS such as `0xC0000005` |
+`ended` carries how the process ended ([TerminationStatus](/docs/stdlib/io/#terminationstatus)) where the host gives it; `stillRunning` is a
+deadline that passed first.
 
 ## TreeEnd
 
@@ -360,9 +357,9 @@ end 'Signal'
 
 ## Differences between hosts
 
-- **Exit code.** `waitExit` gives the process's exit code as a `Reading with ProcessExitCode` on Windows only, for any process. On Linux and macOS
-  it is `unsupported` for every process, a child of this program included: a child's status belongs to the wait that reaps it, and a spawned
-  child's code is its `StreamingSubprocess.waitExit`'s.
+- **How it ended.** `waitExit` gives how the process ended, as a `Reading with TerminationStatus`, on Windows only, for any process. On Linux and macOS
+  it is `unsupported` for every process, a child of this program included: a child's status belongs to the wait that reaps it, and how a spawned
+  child ended is what its `StreamingSubprocess.waitExit` gives.
 - **`killTree`.** On Linux and macOS, success means that every process FOUND was ended, not that no descendant remains. On Linux the
   tree is the root and what descends from it by parent. A process whose parent has exited descends from it no longer: where the
   root is the child of a run of a Maxon program, the run's reaper keeps such a process, which is of the tree if it is of the

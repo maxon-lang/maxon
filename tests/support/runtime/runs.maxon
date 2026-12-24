@@ -14,27 +14,31 @@
 	// runOutput waits for a run that is to exit with 0 within ms, and gives what it wrote to its output. A run that ends in any other way
 	// fails the test with what it wrote to its errors, so the panic of a step in a program of the test is not lost.
 	export function runOutput(run Count, ms Count) returns String
-		let result = subprocessWaitCollect(run, ms: ms)
-		if result == noHandle then panic("a run of the test gave no result")
+		let result = runCollected(run, ms: ms)
 		let kind = subprocessResultStatusKind(result)
 		let code = subprocessResultStatusCode(result)
 		if kind == resultTimedOut then panic("a run of the test ran past its {ms} ms, and wrote: {takenText(subprocessResultStderr(result))}")
 		if kind != resultExited or code != 0 then panic("a run of the test ended with the status kind {kind} and the code {code}, and wrote: {takenText(subprocessResultStderr(result))}")
 		let text = takenText(subprocessResultStdout(result))
 		subprocessResultRelease(result)
-		subprocessReleaseHandle(run)
 		return text
 	end 'runOutput'
 
 	// runEnded waits for a run for ms, and stores at two addresses the kind of its result and the streams that its result names held.
 	export function runEnded(run Count, ms Count, kindAddress Count, heldAddress Count)
-		let result = subprocessWaitCollect(run, ms: ms)
-		if result == noHandle then panic("a run of the test gave no result")
+		let result = runCollected(run, ms: ms)
 		__Raw.storeWord(kindAddress, offset: 0, value: subprocessResultStatusKind(result))
 		__Raw.storeWord(heldAddress, offset: 0, value: subprocessResultHeld(result))
 		subprocessResultRelease(result)
-		subprocessReleaseHandle(run)
 	end 'runEnded'
+
+	// runCollected waits for a run for ms (noDeadline for none), releases its handle, and gives its result, which the caller releases.
+	export function runCollected(run Count, ms Count) returns Count
+		let result = subprocessWaitCollect(run, ms: ms)
+		if result == noHandle then panic("a run of the test gave no result")
+		subprocessReleaseHandle(run)
+		return result
+	end 'runCollected'
 
 	// runWaitOf is the wait of the run that a handle names, which stays while the handle does.
 	export function runWaitOf(handle Count) returns Count

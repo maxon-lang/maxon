@@ -65,8 +65,8 @@ function main() returns ExitCode
 	print("stopped {stopProcess(id as DebuggeeProcessId)}\n")
 	print("continued {continueProcess(id as DebuggeeProcessId)}\n")
 	child.closeStdin()
-	let code = try child.wait() otherwise panic("the child could not be waited for")
-	print("exited {code}\n")
+	let status = try child.wait() otherwise panic("the child could not be waited for")
+	print("exited {status.exitCode().unwrap()}\n")
 	child.release()
 	print("no process {stopProcess(NoProcessId)}\n")
 	return 0

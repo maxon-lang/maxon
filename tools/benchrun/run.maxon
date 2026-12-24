@@ -24,8 +24,8 @@ function batchRoute(host String, target String) returns BatchRoute
 	return BatchRoute.unavailable
 end 'batchRoute'
 
-// runLocal builds a batch and has its runner measure it, and gives the runner's exit code.
-function runLocal(o RunOptions, stop Stop) returns ExitInt throws Failure
+// runLocal builds a batch and has its runner measure it, and gives how the runner ended.
+function runLocal(o RunOptions, stop Stop) returns TerminationStatus throws Failure
 	let t = o.build.target.name.clone()
 	let route = batchRoute(nativeTarget(), target: t)
 	if route == BatchRoute.unavailable then throw fail("{t} cannot run natively on {hostName()}. Build with `benchrun build --target={t} --out=<dir>` and run the batch on {t} hardware.")
@@ -33,19 +33,19 @@ function runLocal(o RunOptions, stop Stop) returns ExitInt throws Failure
 	let dir = made.path
 	var build = o.build.clone()
 	build.out = dir.clone()
-	let code = try ranInBatch(build, route: route, rounds: o.rounds, results: o.results, stop: stop) otherwise (e) 'failed'
+	let ending = try ranInBatch(build, route: route, rounds: o.rounds, results: o.results, stop: stop) otherwise (e) 'failed'
 		removeTree(dir)
 		throw e
 	end 'failed'
 	removeTree(dir)
-	return code
+	return ending
 end 'runLocal'
 
 function measureArguments(dir String, rounds Count, results String) returns StringArray
 	return ["measure", "--dir={dir}", "--rounds={rounds}", "--results={results}"]
 end 'measureArguments'
 
-function ranInBatch(build BuildOptions, route BatchRoute, rounds Count, results String, stop Stop) returns ExitInt throws Failure
+function ranInBatch(build BuildOptions, route BatchRoute, rounds Count, results String, stop Stop) returns TerminationStatus throws Failure
 	try buildBatch(build, stop: stop)
 	let dir = try absolute(build.out)
 	let file = try absolute(results)
@@ -57,10 +57,10 @@ function ranInBatch(build BuildOptions, route BatchRoute, rounds Count, results 
 	end 'route'
 end 'ranInBatch'
 
-// runRunner runs the native runner, or the transport to it, and gives its exit code. It has no deadline of its own, since
+// runRunner runs the native runner, or the transport to it, and gives how it ended. It has no deadline of its own, since
 // each of its runs has one. A signal that asks benchrun to end is passed on to it, and it is waited for, so that it removes
 // what it made.
-function runRunner(name String, args StringArray, stop Stop, route Option with LauncherRoute = Option.none) returns ExitInt throws Failure
+function runRunner(name String, args StringArray, stop Stop, route Option with LauncherRoute = Option.none) returns TerminationStatus throws Failure
 	try stop.requireNone()
 	var child = try StreamingSubprocess.spawnTraceable(Executable.name(name.clone()), arguments: args.clone(), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise (e) 'unstarted'
 		throw fail("cannot run {name}: {e.displayReason()}{temporaryHint()}")
@@ -71,7 +71,7 @@ function runRunner(name String, args StringArray, stop Stop, route Option with L
 		throw fail("{name}: {e.displayReason()}")
 	end 'unrouted'
 	stop.relayTo(try child.processId() otherwise panic("benchrun: a child that runs has no process id"))
-	let code = try child.wait() otherwise (e) 'unwaited'
+	let ending = try child.wait() otherwise (e) 'unwaited'
 		stop.relayOver()
 		_ = child.endTree()
 		child.release()
@@ -80,10 +80,10 @@ function runRunner(name String, args StringArray, stop Stop, route Option with L
 	stop.relayOver()
 	child.release()
 	try stop.requireNone()
-	return code
+	return ending
 end 'runRunner'
 
-function runInWSL(runner String, dir String, rounds Count, results String, stop Stop) returns ExitInt throws Failure
+function runInWSL(runner String, dir String, rounds Count, results String, stop Stop) returns TerminationStatus throws Failure
 	let launch = try wslBatch(runner, dir: dir, rounds: rounds, results: results)
 	return try runRunner(Wsl.executable().displayName(), args: launch.arguments, stop: stop, route: Option.some(launch.route.clone()))
 end 'runInWSL'

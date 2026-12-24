@@ -360,7 +360,7 @@ end 'runForReport'
 function forwardedRun(out ProgramOutput) returns ReportedRun
 	printError(out.stdout)
 	printError(out.stderr)
-	return ReportedRun.ran(target.exitCodeOf(out.status))
+	return ReportedRun.ran(target.shellExitCodeOf(out.status))
 end 'forwardedRun'
 
 // StartedRun is how a program that startedRun started ended: by itself, with left the processes that the end of its tree at its
@@ -480,7 +480,11 @@ end 'streamName'
 // run's deadline, after the child's exit.
 function fedEnded(start RunStart, report ChildRunReport, held ast.StringList) returns StartedRun
 	return match report.ending 'ending'
-		exited(code) gives exitedRun(start, status: TerminationStatus.exited(code), stdout: report.stdout, stderr: report.stderr, treeEnd: report.exitTreeEnd, held: held)
+		#if bootstrap(true)
+			exited(code) gives exitedRun(start, status: TerminationStatus.exited(code), stdout: report.stdout, stderr: report.stderr, treeEnd: report.exitTreeEnd, held: held)
+		#else
+			ended(status) gives exitedRun(start, status: status, stdout: report.stdout, stderr: report.stderr, treeEnd: report.exitTreeEnd, held: held)
+		#endif
 		deadline(tree) gives endedRun(start, survivors: treeEndNote(tree), stdout: report.stdout, stderr: report.stderr)
 		reapedElsewhere gives StartedRun.unstarted(statusLostReason.clone())
 		waitFailed(refusal) gives refusedWait(start, refusal: refusal, stdout: report.stdout, stderr: report.stderr)
@@ -538,7 +542,7 @@ function exitedRun(start RunStart, status TerminationStatus, stdout String, stde
 		if launched.timedOut then return StartedRun.outlived("", stdout: stdout.clone(), stderr: launched.stderr.clone())
 		// wsl.exe can give a signal and an ordinary exit the same code. Only the launcher saw the wait status.
 		match launched.signal 'cause'
-			some(number) then ended = TerminationStatus.signalled(try number as ExitInt otherwise panic("test: WSL's signal {number} is no signal"))
+			some(number) then ended = target.signalledBy(number)
 			none then break
 		end 'cause'
 		pushProcesses(left, processes: launched.left)

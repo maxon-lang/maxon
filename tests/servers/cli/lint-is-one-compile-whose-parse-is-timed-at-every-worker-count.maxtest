@@ -34,13 +34,13 @@ end 'lintLineStarting'
 test 'a lint of a program with errors in three modules and four phases reports the same diagnostics and exit code at one worker, at two and at every processor'
 	let staged = harness.TreeCase.staged(LintCompileCaseDirName, files: errorsProgramFiles())
 	let first = lintRun(staged, workers: harness.OneWorker, extra: StringArray.create(0))
-	try Expect.equal(first.exitCode(), expected: 1, message: "the lint at one worker exited {first.exitCode()}. It wrote to stderr: {first.stderr}")
+	try Expect.isTrue(first.status.exitCode().holds(1), message: "the lint at one worker {first.status.description()}. It wrote to stderr: {first.stderr}")
 	for owed in LintOwedDiagnostics 'owed'
 		try Expect.contains(first.stderr, needle: owed, message: "the lint at one worker did not report `{owed}`, so the program no longer has errors in every module and phase. It wrote: {first.stderr}")
 	end 'owed'
 	for workers in [TwoWorkers, MachineWorkers] 'counts'
 		let other = lintRun(staged, workers: workers, extra: StringArray.create(0))
-		try Expect.equal(other.exitCode(), expected: first.exitCode(), message: "the lint at {workers} workers exited {other.exitCode()}, and the one at one worker {first.exitCode()}")
+		try Expect.equal(other.status.exitCode().unwrap(), expected: first.status.exitCode().unwrap(), message: "the lint at {workers} workers {other.status.description()}, and the one at one worker {first.status.description()}")
 		try Expect.equal(other.stderr, expected: first.stderr, message: "the lint at {workers} workers reported other diagnostics than the one at one worker")
 		try Expect.equal(other.stdout, expected: first.stdout, message: "the lint at {workers} workers wrote other output than the one at one worker")
 	end 'counts'
@@ -50,7 +50,7 @@ end 'a lint of a program with errors in three modules and four phases reports th
 test 'a lint with --timings of a clean program times its parse'
 	let staged = harness.TreeCase.staged("{LintCompileCaseDirName}-parse", files: [harness.TreeFile.make(harness.StagedProgramFileName, content: LintCleanMainSource), harness.TreeFile.make("alpha/alpha.maxon", content: LintCleanAlphaSource)])
 	let linted = lintRun(staged, workers: MachineWorkers, extra: [LintTimingsFlag])
-	try Expect.equal(linted.exitCode(), expected: 0, message: "the lint with {LintTimingsFlag} exited {linted.exitCode()}. It wrote to stderr: {linted.stderr}")
+	try Expect.isTrue(linted.succeeded(), message: "the lint with {LintTimingsFlag} {linted.status.description()}. It wrote to stderr: {linted.stderr}")
 	let row = lintLineStarting(linted.stderr, prefix: LintParseStageRowPrefix)
 	try Expect.isFalse(row.contains(" 0.0 "), message: "the lint with {LintTimingsFlag} reports a parse stage of no time, so the compile it timed did not parse the program: `{row}`")
 	staged.discard()
@@ -59,7 +59,7 @@ end 'a lint with --timings of a clean program times its parse'
 test 'a lint of a program that hands a machine pin to an async call reports E3217 as check does'
 	let staged = harness.TreeCase.staged("{LintCompileCaseDirName}-pin", files: [harness.TreeFile.make(harness.StagedProgramFileName, content: LintPinMainSource)])
 	let linted = lintRun(staged, workers: MachineWorkers, extra: StringArray.create(0))
-	try Expect.equal(linted.exitCode(), expected: 1, message: "the lint of a program that hands a pin to an async call exited {linted.exitCode()}. It wrote to stderr: {linted.stderr}")
+	try Expect.isTrue(linted.status.exitCode().holds(1), message: "the lint of a program that hands a pin to an async call {linted.status.description()}. It wrote to stderr: {linted.stderr}")
 	try Expect.contains(linted.stderr, needle: "error E3217: ", message: "the lint did not report E3217, which a check of the program does. It wrote: {linted.stderr}")
 	staged.discard()
 end 'a lint of a program that hands a machine pin to an async call reports E3217 as check does'
@@ -67,7 +67,7 @@ end 'a lint of a program that hands a machine pin to an async call reports E3217
 test 'a program linted twice at one worker with preemption off makes the same allocations'
 	let staged = harness.TreeCase.staged("{LintCompileCaseDirName}-heap", files: [harness.TreeFile.make(harness.StagedProgramFileName, content: LintCleanMainSource), harness.TreeFile.make("alpha/alpha.maxon", content: LintCleanAlphaSource)])
 	let warming = lintRun(staged, workers: harness.OneWorker, extra: [LintTimingsFlag], metered: true)
-	try Expect.equal(warming.exitCode(), expected: 0, message: "the lint that warms the caches exited {warming.exitCode()}. It wrote to stderr: {warming.stderr}")
+	try Expect.isTrue(warming.succeeded(), message: "the lint that warms the caches {warming.status.description()}. It wrote to stderr: {warming.stderr}")
 	let first = lintLineStarting(lintRun(staged, workers: harness.OneWorker, extra: [LintTimingsFlag], metered: true).stderr, prefix: LintHeapLinePrefix)
 	let second = lintLineStarting(lintRun(staged, workers: harness.OneWorker, extra: [LintTimingsFlag], metered: true).stderr, prefix: LintHeapLinePrefix)
 	try Expect.equal(second, expected: first, message: "the second lint at one worker made other allocations than the first")

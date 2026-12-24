@@ -1344,7 +1344,7 @@ function main() returns ExitCode
 		i = i + 1
 	end 'items'
 	let whole = (try inner + leftOut + outer otherwise panic("out of range")) > descentDepth
-	print("child exit={run.exitCode()} inner={inner} cuts={cuts} outer={outer} whole={whole}\n")
+	print("child exit={run.status.exitCode().unwrap()} inner={inner} cuts={cuts} outer={outer} whole={whole}\n")
 	return 0
 end 'main'
 ```

@@ -1100,7 +1100,7 @@ function orderUnder(me FilePath, pin String) returns String
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": pin.clone(), "MAXON_HASH_TIER": "software"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
-	if run.exitCode() != 0 then panic("the child failed: {run.stderr}")
+	if not run.succeeded() then panic("the child failed: {run.stderr}")
 	return run.stdout.clone()
 end 'orderUnder'
 

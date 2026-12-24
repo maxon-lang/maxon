@@ -1,7 +1,7 @@
 // A streaming child is driven by calls while it goes on: its input is written (subprocessWriteStdinBytes), its output and error
 // are read when the caller chooses (subprocessReadAvailable, which gives at most the count asked of what has been read and parks
 // only while there is none), what a read of each answers next is its state, and its exit is waited for (subprocessWaitExit, with
-// a deadline that ends its tree) or asked about (subprocessPollExit, subprocessExitSignal) without waiting. A handle that was
+// a deadline that ends its tree) or asked about (subprocessPollExit) without waiting. A handle that was
 // released, or never given, is answered as a failure. The child is this program run again.
 // native-only: streams
 //> a streaming child started: true
@@ -10,10 +10,10 @@
 //> before the end, the states are: open open
 //> a second write is echoed: [echo:world]
 //> after the input was closed, the output ends: [] atEof, the error says [bye] and ends: atEof
-//> the child exited with 7, polled 7, signal 0, and again 7
+//> the child exited with 7, polled 7, and again 7
 //> after the release: out=noSuchChild read=[] write=-1 poll=-5 wait=-1
 //> a child that runs: poll=-1, a deadline of its wait answers -2
-//> after the deadline it is gone, with a code that is not 0: true, and a signal of 0 or 9: true
+//> after the deadline it is gone, with the word of the kill: true
 //> the end of the tree of a child that runs answers 0, and it is gone: true
 
 typealias Blob = Array with Byte
@@ -25,6 +25,14 @@ let parentEnvironment = 1
 let streamOutput = 0 as FullRangeInt
 
 let streamError = 1 as FullRangeInt
+
+// The word of a child that a wait's deadline ended: Windows' job gives its processes the exit code 1, and elsewhere it is the
+// signal 9, whose words are marked above the low half.
+#if os(Windows)
+	let killedWord = 1
+#else
+	let killedWord = 4294967305
+#endif
 
 function appendToken(mutates out Blob, token String)
 	for b in token.bytes() 'each'
@@ -99,9 +107,8 @@ function main() returns ExitCode
 	print("after the input was closed, the output ends: [{atEnd}] {outState}, the error says [{bye}] and ends: {__Builtins.subprocessStderrState(h).name}\n")
 	let code = __Builtins.subprocessWaitExit(h, 0)
 	let polled = __Builtins.subprocessPollExit(h)
-	let signal = __Builtins.subprocessExitSignal(h)
 	let again = __Builtins.subprocessWaitExit(h, 0)
-	print("the child exited with {code}, polled {polled}, signal {signal}, and again {again}\n")
+	print("the child exited with {code}, polled {polled}, and again {again}\n")
 	__Builtins.subprocessReleaseHandle(h)
 	let released = __Builtins.subprocessStdoutState(h).name
 	let readAfter = readOf(h, stream: streamOutput, most: 100)
@@ -111,8 +118,7 @@ function main() returns ExitCode
 	let timedOut = __Builtins.subprocessWaitExit(sleeper, 300)
 	print("a child that runs: poll={running}, a deadline of its wait answers {timedOut}\n")
 	let afterCode = __Builtins.subprocessPollExit(sleeper)
-	let afterSignal = __Builtins.subprocessExitSignal(sleeper)
-	print("after the deadline it is gone, with a code that is not 0: {afterCode > 0}, and a signal of 0 or 9: {afterSignal == 0 or afterSignal == 9}\n")
+	print("after the deadline it is gone, with the word of the kill: {afterCode == killedWord}\n")
 	__Builtins.subprocessReleaseHandle(sleeper)
 	let second = spawnSelf("sleeper")
 	let ended = __Builtins.subprocessEndTree(second)

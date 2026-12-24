@@ -39,13 +39,13 @@ end 'writeLittleEndian32'
 
 function expectSidecarRefused(executable FilePath, staged FilePath, runsSessions bool, needles StringArray, what String) throws TestFailure
 	let refusedDump = harness.spawnCompiler([harness.DebugCommandName, DebugDumpInfoFlag, "{executable.path}", "header"], staged: staged)
-	try Expect.equal(refusedDump.exitCode(), expected: 1, message: "`debug --dump-info` accepted {what}: {refusedDump.stdout}{refusedDump.stderr}")
+	try Expect.isTrue(refusedDump.status.exitCode().holds(1), message: "`debug --dump-info` accepted {what}: {refusedDump.stdout}{refusedDump.stderr}")
 	for needle in needles 'eachDumpNeedle'
 		try Expect.contains(refusedDump.stderr, needle: needle, message: "`debug --dump-info` refusal of {what} did not mention `{needle}`: {refusedDump.stderr}")
 	end 'eachDumpNeedle'
 	if not runsSessions then return
 	let refusedSession = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=run", "{executable.path}"], staged: staged)
-	try Expect.equal(refusedSession.exitCode(), expected: 1, message: "a debug session accepted {what}: {refusedSession.stdout}{refusedSession.stderr}")
+	try Expect.isTrue(refusedSession.status.exitCode().holds(1), message: "a debug session accepted {what}: {refusedSession.stdout}{refusedSession.stderr}")
 	for needle in needles 'eachSessionNeedle'
 		try Expect.contains(refusedSession.stderr, needle: needle, message: "the session refusal of {what} did not mention `{needle}`: {refusedSession.stderr}")
 	end 'eachSessionNeedle'
@@ -60,13 +60,13 @@ test 'debug refuses an executable built for another target naming both targets b
 	let caseDir = try program.parent() otherwise panic("a staged program sits in a directory")
 	let outputStem = caseDir.join("foreign-prog")
 	let built = harness.spawnBuild(program, staged: caseDir, output: outputStem, label: "foreign target build", extraArguments: ["--target={foreign}"])
-	try Expect.equal(built.exitCode(), expected: 0, message: "cross-building for {foreign} failed: {built.stdout}{built.stderr}")
+	try Expect.isTrue(built.succeeded(), message: "cross-building for {foreign} failed: {built.stdout}{built.stderr}")
 	let foreignExe = caseDir.join("foreign-prog{harness.WindowsExecutableSuffix if foreign == "x64-windows" else ""}")
 	try Expect.isTrue(File.exists(foreignExe), message: "cross-build did not write {foreignExe.path}")
 	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=run", "{foreignExe.path}"], staged: caseDir)
 	harness.discardStagedDir(caseDir)
 	let reported = "{session.stdout}{session.stderr}"
-	try Expect.equal(session.exitCode(), expected: 1, message: "debugging a {foreign} image on {host} did not exit 1. {reported}")
+	try Expect.isTrue(session.status.exitCode().holds(1), message: "debugging a {foreign} image on {host} did not exit 1. {reported}")
 	try Expect.contains(reported, needle: foreign, message: "the foreign-target refusal does not name `{foreign}`. {reported}")
 	try Expect.contains(reported, needle: host, message: "the foreign-target refusal does not name `{host}`. {reported}")
 	try Expect.equal(eventLines(session.stdout, start: StopEventStart).count(), expected: 0, message: "the debugger stopped a foreign-target image instead of refusing it before launch. {reported}")
@@ -78,11 +78,11 @@ test 'debug refuses a sidecar whose build id belongs to another executable'
 	let subjectDir = harness.testScratchDir().join(ForeignSidecarSubjectDirName)
 	let donorDir = harness.testScratchDir().join(ForeignSidecarDonorDirName)
 	let controlDump = harness.spawnCompiler([harness.DebugCommandName, DebugDumpInfoFlag, "{subjectExe.path}", "header"], staged: subjectDir)
-	try Expect.equal(controlDump.exitCode(), expected: 0, message: "control `debug --dump-info` on the subject's own sidecar failed: {controlDump.stderr}")
+	try Expect.isTrue(controlDump.succeeded(), message: "control `debug --dump-info` on the subject's own sidecar failed: {controlDump.stderr}")
 	let runsSessions = try harness.sessionsRun()
 	if runsSessions 'controlSession'
 		let controlSession = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=run", "{subjectExe.path}"], staged: subjectDir)
-		try Expect.equal(controlSession.exitCode(), expected: 0, message: "control debug session with the subject's own sidecar failed: {controlSession.stdout}{controlSession.stderr}")
+		try Expect.isTrue(controlSession.succeeded(), message: "control debug session with the subject's own sidecar failed: {controlSession.stdout}{controlSession.stderr}")
 	end 'controlSession'
 	let donorBytes = harness.fileBytes(harness.debugInfoBeside(donorExe))
 	harness.writeStagedBytes(harness.debugInfoBeside(subjectExe), content: donorBytes)

@@ -16,7 +16,7 @@ category: system
 | `ProcessIdentity.fromString(text String) returns ProcessIdentity throws ParseError` | the identity that `<pid>@<start>` is, both decimal; `invalidFormat` for any other text, `outOfRange` for a number an id or a start cannot hold |
 | `ProcessIdentity.open() returns ProcessHandle throws ProcessError` | opens the process only if the one that has the id now started at this start; `notFound` means it has ended |
 | `ProcessIdentity.hasEnded() returns bool throws ProcessError` | `true` where the process has ended, its open's `notFound` included |
-| `ProcessIdentity.waitExit(deadline WaitDeadline) returns ProcessWait throws ProcessError` | parks until the process has ended or the deadline has passed; `ended` with an `unsupported` code where it no longer opens |
+| `ProcessIdentity.waitExit(deadline WaitDeadline) returns ProcessWait throws ProcessError` | parks until the process has ended or the deadline has passed; `ended` with an `unsupported` status where it no longer opens |
 
 An id is used again once its process is gone, so a bare id names a process only while the program holds it. An
 identity is read only from something that holds the process (a handle, a listing) and names it for good: its text
@@ -158,7 +158,7 @@ function main() returns ExitCode
 	let identity = try ProcessIdentity.fromString(child.stdout.trim()) otherwise panic("the child printed no identity: {child.stdout}")
 	let running = not (try identity.hasEnded() otherwise panic("the end of the sleeper could not be asked"))
 	let sleeper = try identity.open() otherwise (e) 'unopened'
-		print("exit={child.status.code()} running={running} opened={e}\n")
+		print("exit={child.status.exitCode().unwrap()} running={running} opened={e}\n")
 		return 0
 	end 'unopened'
 	try sleeper.kill() otherwise panic("the sleeper refused its kill")
@@ -169,7 +169,7 @@ function main() returns ExitCode
 		stillRunning gives false
 	end 'waited'
 	let ended = try identity.hasEnded() otherwise panic("the end of the sleeper could not be asked")
-	print("exit={child.status.code()} running={running} ended={waitEnded and ended}\n")
+	print("exit={child.status.exitCode().unwrap()} running={running} ended={waitEnded and ended}\n")
 	return 0
 end 'main'
 ```

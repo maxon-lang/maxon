@@ -101,7 +101,7 @@ function main() returns ExitCode
 	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "18446744073709551621"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child {run.stdout}")
-	print("child exit={run.exitCode()}\n")
+	print("child exit={run.status.exitCode().unwrap()}\n")
 	return 0
 end 'main'
 ```
@@ -138,7 +138,7 @@ function main() returns ExitCode
 	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "12abc"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child {run.stdout}")
-	print("child exit={run.exitCode()}\n")
+	print("child exit={run.status.exitCode().unwrap()}\n")
 	return 0
 end 'main'
 ```
@@ -173,7 +173,7 @@ function main() returns ExitCode
 	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "+4"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child {run.stdout}")
-	print("child exit={run.exitCode()}\n")
+	print("child exit={run.status.exitCode().unwrap()}\n")
 	return 0
 end 'main'
 ```
@@ -209,7 +209,7 @@ function main() returns ExitCode
 	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "00000000000000000000000000000000000000004"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child {run.stdout}")
-	print("child exit={run.exitCode()}\n")
+	print("child exit={run.status.exitCode().unwrap()}\n")
 	return 0
 end 'main'
 ```

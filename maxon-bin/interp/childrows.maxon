@@ -1,4 +1,4 @@
-// The rows that start a child, wait for its end and read what became of it (rt.subprocess.*, rt.os.run*). A row that starts one
+// The rows that start a child, wait for its end and read what became of it (rt.subprocess.*, rt.os.runCommandLine). A row that starts one
 // does what the runtime's does up to its program (children.maxon), the rows that ask for its end park the thread until the
 // scheduler has run it (nested.maxon), and the rest read the record of the child and its result.
 
@@ -58,8 +58,8 @@ let leftNoSuchChildAnswer = -4 as ir.Word
 
 let leftEmptyReport = 0 as ir.Word
 
-// The exit code that a POSIX status of a signalled child reads as: 128 and the signal.
-let signalledExitBase = 128 as ir.Word
+// What a POSIX shell's status of a child that a signal ended starts from, past which is the signal's number.
+let shellSignalStatusBase = 128 as ir.Word
 
 let errorMessagePrefix = "os error "
 
@@ -414,125 +414,6 @@ function entrySubprocessResolveOnPath(mutates vm Vm, f ir.IrFunction, x ir.Instr
 	giveRef(vm, x: x, o: made)
 end 'entrySubprocessResolveOnPath'
 
-// The rows that run a child and wait for it in one, which differ in where it starts and in what its input is.
-enum RunShape
-	plain
-	inDirectory
-	withInput
-
-	// deadlineArg, outputArg and errorArg are the places of the arguments after the child's own, which a directory or an input
-	// before them moves.
-	function deadlineArg() returns Count
-		return match self 'shape'
-			plain gives 2
-			inDirectory or
-			withInput gives 3
-		end 'shape'
-	end 'deadlineArg'
-
-	function outputArg() returns Count
-		return match self 'shape'
-			plain gives 3
-			inDirectory or
-			withInput gives 4
-		end 'shape'
-	end 'outputArg'
-
-	function errorArg() returns Count
-		return match self 'shape'
-			plain gives 4
-			inDirectory or
-			withInput gives 5
-		end 'shape'
-	end 'errorArg'
-end 'RunShape'
-
-let runArgumentsArg = 1 as Count
-
-let runShapeArg = 2 as Count
-
-// runSpawn is the start that a run row makes, with its program, arguments and the directory or the input that its shape gives.
-function runSpawn(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, shape RunShape) returns Spawn throws Halt
-	var argv = ast.StringList.create(0)
-	argv.push(try stringArg(vm, f: f, x: x, i: 0, what: "an executable"))
-	let collected = try collection(vm, o: argRef(vm, f: f, x: x, i: runArgumentsArg), kind: kindArray, what: "the arguments")
-	let places = readCells(vm, a: collected, start: 0, count: collectionCount(vm, o: collected))
-	for element in places 'args'
-		let textAt = try textIndex(vm, o: vm.h.refOf(element), what: "an argument")
-		argv.push(vm.h.textAt(textAt).clone())
-	end 'args'
-	var directory = ""
-	var input = ""
-	if shape == RunShape.inDirectory then directory = try stringArg(vm, f: f, x: x, i: runShapeArg, what: "a working directory")
-	if shape == RunShape.withInput then input = try stringArg(vm, f: f, x: x, i: runShapeArg, what: "an input")
-	let kind = InputKind.bytes if shape == RunShape.withInput else InputKind.inherit
-	return Spawn.running(row.clone(), argv: argv, directory: directory, input: kind, inputData: input, streams: StreamKind.collect)
-end 'runSpawn'
-
-// runRow runs the child of rt.os.run, rt.os.runIn or rt.os.runInput and waits for it, which is a start and a collect at one
-// instant: the thread parks until the child has run, and its row runs again to give what the run answers.
-function runRow(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, shape RunShape) throws Halt
-	match awaiting(vm) 'awaiting'
-		parked then return
-		finished(child) then try finishedRun(vm, f: f, x: x, row: child, shape: shape)
-		begin then try beginRun(vm, f: f, x: x, row: row, shape: shape)
-	end 'awaiting'
-end 'runRow'
-
-function beginRun(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, shape RunShape) throws Halt
-	let milliseconds = countArg(vm, f: f, x: x, i: shape.deadlineArg())
-	let spawn = try runSpawn(vm, f: f, x: x, row: row, shape: shape)
-	match try startChild(vm, spawn: spawn) 'started'
-		child(childRow) then beginCollect(vm, row: childRow, ms: milliseconds)
-		failed(failure) then try failedRun(vm, f: f, x: x, failure: failure)
-	end 'started'
-end 'beginRun'
-
-function failedRun(mutates vm Vm, f ir.IrFunction, x ir.Instr, failure SpawnFailure) throws Halt
-	failedWith(vm, word: failure.word())
-	try errorWord(vm, f: f, x: x, word: failure.runWord())
-	giveNum(vm, x: x, n: 0)
-end 'failedRun'
-
-// cutShort is whether a run's deadline or a cancel ended it before its child did, and gives the run's failure then: a timeout, or the
-// case that the run's row has for a cancel.
-function cutShort(mutates vm Vm, f ir.IrFunction, x ir.Instr, row Count, cancelledCase Count) returns bool throws Halt
-	let kind = vm.children.childAt(row).statusKind
-	if kind != resultTimedOut and kind != resultCancelled then return false
-	try errorWord(vm, f: f, x: x, word: caseWord(ast.errorTimeout if kind == resultTimedOut else cancelledCase))
-	giveNum(vm, x: x, n: 0)
-	return true
-end 'cutShort'
-
-// finishedRun gives the answer of a run whose child has ended: its exit code and what it wrote, or its failure (cutShort).
-function finishedRun(mutates vm Vm, f ir.IrFunction, x ir.Instr, row Count, shape RunShape) throws Halt
-	if (try cutShort(vm, f: f, x: x, row: row, cancelledCase: ast.errorSubprocessIoFailed)) then return
-	try errorWord(vm, f: f, x: x, word: 0)
-	try output(vm, f: f, x: x, index: shape.outputArg(), text: String.from(vm.children.childAt(row).output.kept.clone()))
-	try output(vm, f: f, x: x, index: shape.errorArg(), text: String.from(vm.children.childAt(row).errors.kept.clone()))
-	let code = childExit(vm, row: row)
-	giveNum(vm, x: x, n: code)
-end 'finishedRun'
-
-// childExit is the exit code of a run that a child's end gives: a signal that ended it is 128 and its number.
-function childExit(vm Vm, row Count) returns ir.Word
-	let code = vm.children.childAt(row).statusCode
-	if vm.children.childAt(row).statusKind == resultSignalled then return try signalledExitBase + code otherwise panic("interp: a signal past a word")
-	return code
-end 'childExit'
-
-function entryOsRun(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try runRow(vm, f: f, x: x, row: "rt.os.run", shape: RunShape.plain)
-end 'entryOsRun'
-
-function entryOsRunIn(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try runRow(vm, f: f, x: x, row: "rt.os.runIn", shape: RunShape.inDirectory)
-end 'entryOsRunIn'
-
-function entryOsRunInput(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try runRow(vm, f: f, x: x, row: "rt.os.runInput", shape: RunShape.withInput)
-end 'entryOsRunInput'
-
 // entryOsRunCommandLine runs a command line with the program's own streams. A POSIX line is handed to /bin/sh, which the machine
 // does not hold; a Windows line is the child's command line as it stands, whose first word the machine's own program may be.
 function entryOsRunCommandLine(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -544,11 +425,22 @@ function entryOsRunCommandLine(mutates vm Vm, f ir.IrFunction, x ir.Instr) throw
 end 'entryOsRunCommandLine'
 
 function finishedCommandLine(mutates vm Vm, f ir.IrFunction, x ir.Instr, row Count) throws Halt
-	if (try cutShort(vm, f: f, x: x, row: row, cancelledCase: ast.errorRunProcessStatusLost)) then return
+	if vm.children.childAt(row).statusKind == resultCancelled 'cancelled'
+		try errorWord(vm, f: f, x: x, word: caseWord(ast.errorRunProcessStatusLost))
+		giveNum(vm, x: x, n: 0)
+		return
+	end 'cancelled'
 	try errorWord(vm, f: f, x: x, word: 0)
-	let code = childExit(vm, row: row)
-	giveNum(vm, x: x, n: code)
+	giveNum(vm, x: x, n: shellExitCode(vm, row: row))
 end 'finishedCommandLine'
+
+// shellExitCode is the exit code of a command line's run as a shell reports it, which gives a signal that ended the child 128 and
+// its number.
+function shellExitCode(vm Vm, row Count) returns ir.Word
+	let code = vm.children.childAt(row).statusCode
+	if vm.children.childAt(row).statusKind == resultSignalled then return try shellSignalStatusBase + code otherwise panic("interp: a signal past a word")
+	return code
+end 'shellExitCode'
 
 function failedCommandLine(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	try errorWord(vm, f: f, x: x, word: caseWord(ast.errorRunProcessSpawnFailed))

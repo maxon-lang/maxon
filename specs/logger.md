@@ -468,8 +468,8 @@ function main() returns ExitCode
 	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 3
-	if run.exitCode() != 5 'wrongExit'
-		print("child exited {run.exitCode()}\n")
+	if not run.status.exitCode().holds(5) 'wrongExit'
+		print("child exited {run.status.exitCode().unwrap()}\n")
 		return 1
 	end 'wrongExit'
 	let expected = [" level=INFO msg=one", " level=INFO msg=two", " level=INFO msg=three", " level=ERROR msg=boom"]

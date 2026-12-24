@@ -134,7 +134,7 @@ public type Wsl
 		var probe = try StreamingSubprocess.spawn(Wsl.executable(), arguments: Wsl.distributionProgram(wslProbeProgram, arguments: StringArray.create(0))) otherwise (error) 'unstarted'
 			return WslReadiness.unstarted(error)
 		end 'unstarted'
-		let code = try probe.wait(deadline: WaitDeadline.within(wslProbeDeadlineMs)) otherwise (error) 'unanswered'
+		let status = try probe.wait(deadline: WaitDeadline.within(wslProbeDeadlineMs)) otherwise (error) 'unanswered'
 			probe.release()
 			return WslReadiness.unstarted(error)
 		end 'unanswered'
@@ -142,13 +142,13 @@ public type Wsl
 		// (a program a spec harness tracks) would report as left running.
 		_ = probe.endTree()
 		probe.release()
-		return Wsl.readinessOf(code)
+		return Wsl.readinessOf(status)
 	end 'readiness'
 
-	/// What the exit code of a probe says of WSL: `ready` for 0, `noDistribution` with the code for any other.
-	public static function readinessOf(exitCode ExitInt) returns WslReadiness
-		if exitCode == 0 then return WslReadiness.ready
-		return WslReadiness.noDistribution(exitCode)
+	/// What a probe's end says of WSL: `ready` for an exit with 0, `noDistribution` with how it ended for any other.
+	public static function readinessOf(status process.TerminationStatus) returns WslReadiness
+		if status.isSuccess() then return WslReadiness.ready
+		return WslReadiness.noDistribution(status.clone())
 	end 'readinessOf'
 
 	/// The path in WSL of a Windows path with a drive, `C:\dir\file` as `/mnt/c/dir/file`, the drive's letter in lower case and each
@@ -187,7 +187,7 @@ end 'WslLeftRunning'
 /// - `launcherRefused(errno)` — the launcher could not execute the program, with the `errno` of the system call that refused: the
 ///   program's path names nothing, or what it names cannot be executed.
 public union WslStartFailure
-	shellRefused(status ExitInt)
+	shellRefused(status process.ExitInt)
 	launcherRefused(errno process.OsErrorCode)
 end 'WslStartFailure'
 
@@ -227,18 +227,18 @@ end 'WslLauncherEnds'
 /// What `Wsl.readiness` found: whether WSL's default distribution runs a Linux program.
 /// - `ready` — it ran the probe and the probe exited 0.
 /// - `unstarted(error)` — the probe did not run to its end: `wsl.exe` did not start (WSL is not installed) or ran past the probe's deadline.
-/// - `noDistribution(exitCode)` — `wsl.exe` ran and exited with a code other than 0, as on a host with no distribution installed.
+/// - `noDistribution(status)` — `wsl.exe` ran and did not exit with 0, as on a host with no distribution installed.
 public union WslReadiness
 	ready
 	unstarted(error MxSubprocessError)
-	noDistribution(exitCode ExitInt)
+	noDistribution(status process.TerminationStatus)
 
 	/// Why WSL runs no program, with what makes it run one, or none when it is `ready`.
 	public function problem() returns core.Option with String
 		return match self 'readiness'
 			ready gives core.Option.none
 			unstarted(error) gives core.Option.some("wsl.exe did not run a program ({error.displayReason()}): install WSL (wsl --install)")
-			noDistribution(exitCode) gives core.Option.some("WSL's default distribution did not run a program (wsl.exe exited {exitCode}): install one (wsl --install -d Ubuntu) and start it once")
+			noDistribution(status) gives core.Option.some("WSL's default distribution did not run a program (wsl.exe {status.description()}): install one (wsl --install -d Ubuntu) and start it once")
 		end 'readiness'
 	end 'problem'
 end 'WslReadiness'
@@ -379,7 +379,7 @@ end 'wslShellArguments'
 function wslStartFailureOf(body String) returns core.Option with WslStartFailure
 	if body.startsWith(wslShellRefusedFrame) 'shell'
 		let status = wslFrameNumber(body.sliceBytes(wslShellRefusedFrame.byteLength(), endPos: body.byteLength()))
-		return core.Option.some(WslStartFailure.shellRefused(try status as ExitInt otherwise panic("Wsl.leftRunning: a shell's start failure holds an exit status past an exit code")))
+		return core.Option.some(WslStartFailure.shellRefused(try status as process.ExitInt otherwise panic("Wsl.leftRunning: a shell's start failure holds an exit status past an exit code")))
 	end 'shell'
 	if body.startsWith(wslLauncherRefusedFrame) 'launcher'
 		let errno = wslFrameNumber(body.sliceBytes(wslLauncherRefusedFrame.byteLength(), endPos: body.byteLength()))

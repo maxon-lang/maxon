@@ -1430,7 +1430,6 @@ end 'requireConformance'
 
 // requireDeclared refuses a nominal type argument whose declaration does not say it implements the interface.
 function requireDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList, own ast.Brand)
-	let orig = ast.originOf(ms.types, reads: p.types, t: arg)
 	let lookup = ast.conformanceSourceAsking(p, ms: ms, from: c.modID, t: arg, iface: iface, asked: asked)
 	if not lookup.isAbsent() 'seen'
 		match consumes lookup 'source'
@@ -1441,7 +1440,7 @@ function requireDeclared(mutates c Checker, p ast.Project, mutates ms ast.Module
 		return
 	end 'seen'
 	if refusalMayGive(c, p: p, ms: ms, t: arg, wanted: ast.Wanted.conformance(nameOfOrigin(p, ms: ms, t: iface))) 'refused'
-		diag.pushConsequence(errs, code: diag.errBoundNotMet, message: unseenConformanceText(c, p: p, ms: ms, arg: arg, iface: iface, param: param), module: c.modID, offset: off)
+		diag.pushConsequence(errs, code: diag.errBoundNotMet, message: undeclaredConformanceText(c, p: p, ms: ms, arg: arg, iface: iface, param: param), module: c.modID, offset: off)
 		return
 	end 'refused'
 	if ast.ends(p, tt: ms.types, reads: p.types, nt: iface) 'ends'
@@ -1459,12 +1458,7 @@ function requireDeclared(mutates c Checker, p ast.Project, mutates ms ast.Module
 		checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "'{names.arg}' must be {names.iface} for '{names.param}', but the extension that says '{extensionTargetName(p, ms: ms, t: arg)}' implements {spelled(c, p: p, ms: ms, iface: iface)} says it only where its type arguments meet its 'where', and those of '{names.arg}' do not: give it type arguments that do, or wrap it in a type of your own that implements {spelled(c, p: p, ms: ms, iface: iface, asSource: true)}", errs: errs)
 		return
 	end 'conditionUnmet'
-	if not typeIsNominal(ms.types, reads: p.types, t: arg) or (ast.typeEntry(ms.types, reads: p.types, t: orig).hasDecl and ast.typeEntry(ms.types, reads: p.types, t: orig).decl.module == diag.stdlibID) 'builtIn'
-		let declare = "" if builtInsBarExtension(c, p: p, ms: ms, t: orig, iface: iface) else "declare 'extension {extensionTargetName(p, ms: ms, t: arg)} implements {spelled(c, p: p, ms: ms, iface: iface, asSource: true)}', or "
-		checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "'{names.arg}' is built in and implements no interface, so it cannot be {names.iface} for '{names.param}'; {declare}wrap it in a type of your own that declares 'implements {spelled(c, p: p, ms: ms, iface: iface, asSource: true)}'", errs: errs)
-		return
-	end 'builtIn'
-	checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: unseenConformanceText(c, p: p, ms: ms, arg: arg, iface: iface, param: param), errs: errs)
+	checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: undeclaredConformanceText(c, p: p, ms: ms, arg: arg, iface: iface, param: param), errs: errs)
 end 'requireDeclared'
 
 // requireBoundInstance checks the type argument arg, which a declaration says implements iface under conditions, at the instance
@@ -1492,6 +1486,17 @@ function unendingBoundText(c Checker, p ast.Project, ms ast.ModuleState, arg ast
 	let only = "which only a service implements" if ast.isEnds(p, tt: ms.types, reads: p.types, t: iface) else "which extends `Ends`, so that only a service implements it"
 	return "{head}, {only}, and '{names.arg}' is no service: pass the state of a service that does, or bound '{names.param}' by an interface that '{names.arg}' can implement"
 end 'unendingBoundText'
+
+// undeclaredConformanceText is the refusal of the type argument arg for param where nothing this module sees says it implements
+// iface: of a built-in type, or an alias of one, which has no declaration to say it in, and otherwise unseenConformanceText.
+function undeclaredConformanceText(c Checker, p ast.Project, ms ast.ModuleState, arg ast.TypeID, iface ast.TypeID, param ast.TypeID) returns String
+	let orig = ast.originOf(ms.types, reads: p.types, t: arg)
+	let builtIn = not typeIsNominal(ms.types, reads: p.types, t: arg) or (ast.typeEntry(ms.types, reads: p.types, t: orig).hasDecl and ast.typeEntry(ms.types, reads: p.types, t: orig).decl.module == diag.stdlibID)
+	if not builtIn then return unseenConformanceText(c, p: p, ms: ms, arg: arg, iface: iface, param: param)
+	let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
+	let declare = "" if builtInsBarExtension(c, p: p, ms: ms, t: orig, iface: iface) else "declare 'extension {extensionTargetName(p, ms: ms, t: arg)} implements {spelled(c, p: p, ms: ms, iface: iface, asSource: true)}', or "
+	return "'{names.arg}' is built in and implements no interface, so it cannot be {names.iface} for '{names.param}'; {declare}wrap it in a type of your own that declares 'implements {spelled(c, p: p, ms: ms, iface: iface, asSource: true)}'"
+end 'undeclaredConformanceText'
 
 // unseenConformanceText is the refusal of the nominal type argument arg for param, which must implement iface, where the module
 // that decides the conformance, this one, sees no declaration that says it does. A type this module declares says it in its

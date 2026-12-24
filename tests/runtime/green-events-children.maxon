@@ -5,6 +5,8 @@
 // has started to exit (ESRCH), and reports NOTE_EXIT before waitpid can take the child.
 // runs: manual
 // model-gap: files
+// with: runtime/members
+// with: runtime/runs
 //> 48 children one after another left the descriptors as they were
 //> the children on green threads each ran and exited
 
@@ -113,32 +115,23 @@ end 'childrenWorker'
 // childrenRun runs the child once, with input where the index is odd, and gives 0 when the run succeeded and the child exited
 // with 0.
 function childrenRun(index Count) returns Count
-	let out = alloc(__Raw.stringSize())
-	let err = alloc(__Raw.stringSize())
-	let failure = alloc(wordBytes)
-	let arguments = arrayNew()
+	let argv = bytesNew()
+	token(argv, text: childrenProgram)
+	var argc = 1 as Count
 	#if os(Windows)
-		childrenPush(arguments, text: childrenFirstArgument)
-		childrenPush(arguments, text: childrenSecondArgument)
+		token(argv, text: childrenFirstArgument)
+		token(argv, text: childrenSecondArgument)
+		argc = 3
 	#endif
-	var code = 0 as Count
-	if index mod 2 == 1 'input'
-		code = osRunInput(childrenProgram, arguments: arguments, input: "input the child never reads\n", deadlineMs: 0, stdout: out, stderr: err, errorAddress: failure)
-	end 'input' else 'none'
-		code = osRun(childrenProgram, arguments: arguments, deadlineMs: 0, stdout: out, stderr: err, errorAddress: failure)
-	end 'none'
-	var result = 0 as Count
-	if __Raw.loadWord(failure, offset: 0) != 0 or code != 0 then result = 1
-	free(failure)
-	childrenDrop(out)
-	childrenDrop(err)
-	let data = __Raw.loadWord(arguments, offset: arrayDataOffset)
-	for i in 0 upto __Raw.loadWord(arguments, offset: arrayLengthOffset) 'strings'
-		childrenDropString(__Raw.wrappingAdd(data, right: collectionBytes(i, elementBytes: __Raw.stringSize())))
-	end 'strings'
-	free(data)
-	free(arguments)
-	return result
+	let input = "input the child never reads\n"
+	let fed = index mod 2 == 1
+	let run = subprocessSpawn(argv, argc: argc, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinBytes if fed else spawnStdinNone, stdinData: input, stdoutKind: spawnOutputCollect, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputCollect, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: __Raw.stringLength(input) if fed else 0)
+	dropBytes(argv)
+	if run == noHandle then return 1
+	let result = runCollected(run, ms: noDeadline)
+	let succeeded = subprocessResultStatusKind(result) == resultExited and subprocessResultStatusCode(result) == 0
+	subprocessResultRelease(result)
+	return 0 if succeeded else 1
 end 'childrenRun'
 
 // childrenDescriptors is how many descriptors the process has open: the fds below childrenMostFd that fcntl finds on Linux and
@@ -170,23 +163,8 @@ end 'childrenDescriptors'
 	end 'childrenFdOpen'
 #endif
 
-function childrenPush(arguments Count, text String)
-	pushBytes(arguments, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
-end 'childrenPush'
-
 function childrenWrite(text String)
 	write(standardOutputStream, text: text)
 end 'childrenWrite'
-
-// childrenDropString frees the room of the string at an address, which a string too long to hold its bytes in its words owns.
-function childrenDropString(slot Count)
-	if __Raw.loadWord(slot, offset: wordBytes) < signBit then __Raw.freeStringRoom(__Raw.stringBytesAt(slot, offset: 0))
-end 'childrenDropString'
-
-// childrenDrop frees a string that a run stored at an address, and the address.
-function childrenDrop(slot Count)
-	childrenDropString(slot)
-	free(slot)
-end 'childrenDrop'
 
 // unsupported-targets: wasm32-wasi

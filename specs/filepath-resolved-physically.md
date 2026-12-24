@@ -91,7 +91,7 @@ function main() returns ExitCode
 		return 4
 	end 'notRun'
 	if not made.succeeded() 'noJunction'
-		print("mklink exit {made.exitCode()}: {made.stdout}{made.stderr}\n")
+		print("mklink exit {made.status.exitCode().unwrap()}: {made.stdout}{made.stderr}\n")
 		return 5
 	end 'noJunction'
 	let root = try base.resolvedPhysically() otherwise return 6

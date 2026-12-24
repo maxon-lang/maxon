@@ -21,7 +21,6 @@ end 'CompilerEnding'
 
 // EndedCompiler is how a compiler ended while its program slept.
 public type EndedCompiler
-	public let code as ExitInt
 	public let status as TerminationStatus
 	// heldWhileRunning are the files of the case's temporary area while the program ran.
 	public let heldWhileRunning as FilePathArray
@@ -29,8 +28,8 @@ public type EndedCompiler
 	public let outlived as bool
 	public let errors as String
 
-	static function make(code ExitInt, status TerminationStatus, consumes heldWhileRunning FilePathArray, outlived bool, errors String) returns Self
-		return Self{code: code, status: status.clone(), heldWhileRunning: heldWhileRunning, outlived: outlived, errors: errors.clone()}
+	static function make(status TerminationStatus, consumes heldWhileRunning FilePathArray, outlived bool, errors String) returns Self
+		return Self{status: status.clone(), heldWhileRunning: heldWhileRunning, outlived: outlived, errors: errors.clone()}
 	end 'make'
 end 'EndedCompiler'
 
@@ -66,7 +65,7 @@ end 'expectNothingOutlived'
 
 // expectOrderTaken holds a compiler that a case ended by the order to the order's exit code, and to expectNothingOutlived.
 public function expectOrderTaken(ended EndedCompiler, staged CommandCase, what String) throws TestFailure
-	try Expect.equal(ended.code, expected: OrderEndedExitCode, message: "{what} exits with the order's code. It wrote to stderr: {ended.errors}")
+	try Expect.isTrue(ended.status.exitCode().holds(OrderEndedExitCode), message: "{what} exits with the order's code, and it {ended.status.description()}. It wrote to stderr: {ended.errors}")
 	try expectNothingOutlived(ended, staged: staged, what: what)
 end 'expectOrderTaken'
 
@@ -88,15 +87,6 @@ public function sleepingExecuteEnded(caseDirName String, what String) returns (C
 	return (staged, ended)
 end 'sleepingExecuteEnded'
 
-// statusOf is how a process that was waited for ended.
-public function statusOf(mutates process StreamingSubprocess, what String) returns TerminationStatus
-	return match process.pollTermination() 'termination'
-		ended(status) gives status.clone()
-		running or
-		reapedElsewhere gives panic("{what} was waited for, and has not ended")
-	end 'termination'
-end 'statusOf'
-
 // expectOwnEnd holds a compiler that nothing ends to exiting by itself with code and to leaving nothing in staged's temporary area. A
 // compiler that does not is ended by the wait's deadline.
 public function expectOwnEnd(mutates compiler StreamingSubprocess, staged CommandCase, code ExitInt, what String) throws TestFailure
@@ -106,7 +96,7 @@ public function expectOwnEnd(mutates compiler StreamingSubprocess, staged Comman
 	end 'unended'
 	let errors = serverErrors(compiler)
 	compiler.release()
-	try Expect.equal(ended, expected: code, message: "{what} ends with its program's code. It wrote to stderr: {errors}")
+	try Expect.isTrue(ended.exitCode().holds(code), message: "{what} ends with its program's code, and it {ended.description()}. It wrote to stderr: {errors}")
 	try staged.expectTemporaryAreaEmpty(what)
 end 'expectOwnEnd'
 
@@ -191,7 +181,7 @@ public function endedWhileItsProgramSleeps(staged CommandCase, arguments StringA
 		signalled(signal) then sendCompilerSignal(compiler, signal: signal, what: what)
 		byItself(_) then break
 	end 'end'
-	let code = try compiler.wait(WaitDeadline.within(OrderBoundMs)) otherwise (e) 'unended'
+	let status = try compiler.wait(WaitDeadline.within(OrderBoundMs)) otherwise (e) 'unended'
 		// On macOS the program leads a group of its own, which no end of this test's tree reaches.
 		_ = endedIfAlive(program, identity: identity, what: what)
 		program.close()
@@ -199,14 +189,13 @@ public function endedWhileItsProgramSleeps(staged CommandCase, arguments StringA
 		compiler.release()
 		panic("{what} did not exit within {OrderBoundMs} ms of its end: {e.displayReason()}")
 	end 'unended'
-	let status = statusOf(compiler, what: what)
 	let outlived = not (try program.hasEnded() otherwise panic("{what}: the program {identity} cannot be asked whether it has ended"))
 	if outlived then awaitEnd(program, identity: identity, what: what)
 	program.close()
 	// The program holds the compiler's standard error, so it is read once the program is gone.
 	let errors = serverErrors(compiler)
 	compiler.release()
-	return EndedCompiler.make(code, status: status, heldWhileRunning: held, outlived: outlived, errors: errors)
+	return EndedCompiler.make(status, heldWhileRunning: held, outlived: outlived, errors: errors)
 end 'endedWhileItsProgramSleeps'
 
 function typeLines(mutates compiler StreamingSubprocess, lines StringArray, what String)
