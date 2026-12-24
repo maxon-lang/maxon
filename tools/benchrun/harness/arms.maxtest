@@ -12,14 +12,24 @@ test 'a ref arm s identity is its commit s, clean, whatever checkout is above it
 	try removeWhole(dir)
 end 'a ref arm s identity is its commit s, clean, whatever checkout is above it'
 
+// committedProgram is a repository whose commit holds the program.
+function committedProgram(dir FilePath) returns TestRepo throws Failure
+	return try TestRepo.make(dir.join("repo"), paths: [program], texts: ["committed\n"])
+end 'committedProgram'
+
+// refProgram is where a ref arm's copy of the program goes.
+function refProgram(outDir FilePath, sha String) returns FilePath
+	return refEntry(outDir, sha: sha).join(refSources).joinPath(FilePath.init(program)).normalize()
+end 'refProgram'
+
 test 'a ref arm compiles what its commit holds, and leaves out a companion that the commit lacks'
 	let dir = try scratchDirectory("refsources")
-	let repo = try TestRepo.make(dir.join("repo"), paths: [program], texts: ["committed\n"])
+	let repo = try committedProgram(dir)
 	let source = repo.checkout.root.joinPath(FilePath.init(program))
 	try writeText(source, text: "edited since\n")
 	let outDir = dir.join("out")
 	let planned = PlannedArm.ofRef(repo.head)
-	let expected = refEntry(outDir, sha: repo.head).join(refSources).joinPath(FilePath.init(program)).normalize()
+	let expected = refProgram(outDir, sha: repo.head)
 	let compiled = try armSource(repo.checkout, planned: planned, outDir: outDir, source: source)
 	if compiled.path != expected.path then panic("the arm compiles {compiled.path}")
 	let held = try readText(compiled)
@@ -57,6 +67,34 @@ test 'an arm of the checkout refuses a companion that its checkout lacks, and a 
 	end 'refused'
 	panic("a companion that the checkout lacks was staged")
 end 'an arm of the checkout refuses a companion that its checkout lacks, and a source outside it is every arm s'
+
+// Windows takes a privilege to make a symbolic link, so this is held on the other systems.
+test 'a root, a source and a compiler named through a symbolic link are judged as what they are'
+	#if not os(Windows)
+		let dir = try scratchDirectory("linked")
+		let repo = try committedProgram(dir)
+		let source = repo.checkout.root.joinPath(FilePath.init(program))
+		let link = dir.join("link")
+		_ = try printedBy(Command.make("ln", arguments: ["-s", repo.checkout.root.path.clone(), link.path.clone()]))
+		let checkout = Checkout.at(link)
+		if checkout.root.path != repo.checkout.root.path then panic("the root is {checkout.root.path}")
+		let linked = link.joinPath(FilePath.init(program))
+		let outDir = dir.join("out")
+		let slot = PlannedArm.make(slotLabel, origin: ArmOrigin.compiler(slotCompiler(checkout)))
+		let own = try armSource(checkout, planned: slot, outDir: outDir, source: linked)
+		if own.path != source.path then panic("the slot compiles {own.path}")
+		let compiler = dir.join("compiler")
+		_ = try printedBy(Command.make("ln", arguments: ["-s", source.path.clone(), compiler.path.clone()]))
+		let identity = try armIdentity(checkout, planned: slot, compiler: compiler.path)
+		if not identity.tree.isSome() then panic("a link to a checkout's compiler is in no checkout")
+		if identity.tree.clone().unwrap().head != repo.head then panic("the identity is {identity.description()}")
+		// What the commit holds and the tree does not is still the checkout's.
+		try File.delete(source) otherwise panic("the program cannot be deleted")
+		let committed = try armSource(checkout, planned: PlannedArm.ofRef(repo.head), outDir: outDir, source: linked)
+		if committed.path != refProgram(outDir, sha: repo.head).path then panic("the ref arm compiles {committed.path}")
+		try removeWhole(dir)
+	#endif
+end 'a root, a source and a compiler named through a symbolic link are judged as what they are'
 
 function refusedPlan(options ArmOptions, reserved StringArray, part String) throws Failure
 	_ = try planArms(Checkout.at(try Directory.currentPath() otherwise panic("no working directory")), options: options, reserved: reserved) otherwise (failure) 'refused'

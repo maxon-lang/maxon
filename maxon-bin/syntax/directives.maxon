@@ -338,30 +338,30 @@ type DirectiveWalker
 	end 'readBlockToken'
 
 	// splitBlock refuses a branch whose blocks do not balance at pos. Blocks are counted from the words of their lines, so a
-	// syntax error can leave one open or close one too many: a line of the `#if` that the lexer refused, or else the first
-	// error the parser meets before pos, is reported in place of the imbalance.
+	// syntax error can leave one open or close one too many: a line of the branch that the lexer refused, or else the first
+	// error the parser meets in the branch, is reported in place of the imbalance. One outside the branch cannot be why.
 	function splitBlock(mutates self, at Count, opens bool) throws SyntaxError
 		if not self.branchClosed(pos) then return
 		let frame = try frames.get(table.predecessor(frames.count())) otherwise panic("no open #if")
 		let arm = self.textOf(frame.arm)
 		let expected = "an 'end' in the {arm} branch that opens this block" if opens else "a block opened in this {arm} branch"
 		cut = frame.opened.clone()
-		let outermost = try frames.get(0) otherwise panic("no open #if")
-		for i in outermost.opened.at upto pos 'lexed'
+		for i in frame.arm upto pos 'lexed'
 			if self.kindAt(i) == TokenKind.refused then throw SyntaxError.refused
 		end 'lexed'
-		match consumes self.syntaxErrorBefore(pos) 'parsed'
+		match consumes self.syntaxErrorWithin(frame.arm, until: pos) 'parsed'
 			some(error) then errors.push(error)
 			none then _ = self.refuse(diag.errExpectedToken, message: diag.expectedToken(expected, got: self.describeAt(at)), at: at)
 		end 'parsed'
 		throw SyntaxError.refused
 	end 'splitBlock'
 
-	// syntaxErrorBefore is the first syntax error of the file that stands before the token at through, in a build that takes
-	// the branches holding that token.
-	function syntaxErrorBefore(through Count) returns Option with diag.CompileError
+	// syntaxErrorWithin is the first syntax error from the token at from until the one at until, in a build that takes the
+	// branches holding them. Only the parser's count: what the walk itself would refuse, the walk of the build has refused
+	// already, unless it stands where the target reads no condition.
+	function syntaxErrorWithin(from Count, until Count) returns Option with diag.CompileError
 		var partial = DirectiveWalker.make(src, raw: raw.clone(), conditions: conditions, formatting: formatting, recovers: true)
-		partial.stop = Option.some(through)
+		partial.stop = Option.some(until)
 		partial.file = file
 		partial.pos = fileStart
 		// The parser numbers a file by the ends of the files before it.
@@ -371,14 +371,15 @@ type DirectiveWalker
 		partial.fileFirst = partial.out.count()
 		try partial.walk() otherwise panic("a directive walk that recovers refuses nothing")
 		partial.out.push((try raw.get(table.predecessor(raw.count())) otherwise panic("raw: index out of range")).clone())
-		var found = exchange(partial.errors, value: diag.ErrorList.create(0))
-		found.append(syntaxErrors(src.clone(), toks: exchange(partial.out, value: Tokens.create(0))))
-		if found.count() == 0 then return Option.none
+		var found = syntaxErrors(src.clone(), toks: exchange(partial.out, value: Tokens.create(0)))
 		diag.sortErrors(found)
-		let first = try found.get(0) otherwise panic("found: index out of range")
-		if first.site.offset >= (try raw.get(through) otherwise panic("raw: index out of range")).start then return Option.none
-		return Option.some(first.clone())
-	end 'syntaxErrorBefore'
+		let opening = (try raw.get(from) otherwise panic("raw: index out of range")).start
+		let closing = (try raw.get(until) otherwise panic("raw: index out of range")).start
+		for refusal in found 'errors'
+			if refusal.site.offset >= opening and refusal.site.offset < closing then return Option.some(refusal.clone())
+		end 'errors'
+		return Option.none
+	end 'syntaxErrorWithin'
 
 	// endAfter is the directive of the file, at or after the token at at, that closes the `#if` open there, or with armOnly
 	// ends the branch.
@@ -603,11 +604,28 @@ type DirectiveWalker
 	// where it can choose the arm; an unread one does not hold.
 	function armCondition(mutates self, canBeTaken bool) returns bool throws SyntaxError
 		if not canBeTaken or self.keepsEveryBranch() 'unread'
-			while self.kindAt(pos) != TokenKind.newline and self.kindAt(pos) != TokenKind.fileEnd and self.kindAt(pos) != TokenKind.eof 'line'
-				pos = table.successor(pos)
-			end 'line'
+			self.passLine()
 			return false
 		end 'unread'
+		var holds = false
+		try 'read'
+			holds = try self.readCondition()
+		end 'read' otherwise 'refused'
+			// A walk that stops reads conditions of branches that the target leaves out, and reads on past one that is no condition.
+			if not stop.isSome() then throw SyntaxError.refused
+			self.passLine()
+		end 'refused'
+		return holds
+	end 'armCondition'
+
+	// passLine passes over what is left of the line at pos.
+	function passLine(mutates self)
+		while self.kindAt(pos) != TokenKind.newline and self.kindAt(pos) != TokenKind.fileEnd and self.kindAt(pos) != TokenKind.eof 'line'
+			pos = table.successor(pos)
+		end 'line'
+	end 'passLine'
+
+	function readCondition(mutates self) returns bool throws SyntaxError
 		let answer = try self.condition()
 		conditionalOtherwise.merge(answer.differing())
 		if self.kindAt(pos) != TokenKind.newline 'trailing'
@@ -615,7 +633,7 @@ type DirectiveWalker
 			throw self.refuse(diag.errDirectiveMalformedCondition, message: diag.directiveTrailingText(self.textOf(cut.at)), at: here)
 		end 'trailing'
 		return answer.here
-	end 'armCondition'
+	end 'readCondition'
 
 	// continueOrClose reads the `#elseif`, `#else` or `#endif` at pos of the `#if` open last.
 	function continueOrClose(mutates self) throws SyntaxError

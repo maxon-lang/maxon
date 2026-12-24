@@ -181,8 +181,8 @@ Directives may surround top-level declarations, statements inside a function bod
 `#if`, by one tab where it opens. An `#elseif`, `#else` or `#endif` is no deeper than its `#if`. Each branch must
 end every block it opens and cannot end a block opened outside it. For example, to vary a function's body by
 target, put the function header before `#if` and its `end` after `#endif`. The compiler checks these rules in every
-branch, including those the target leaves out, and reports **E2010** for a violation. Where a syntax error is what
-leaves the blocks unbalanced, that error is reported instead, as it is outside an `#if`.
+branch, including those the target leaves out, and reports **E2010** for a violation. Where the unbalanced branch
+holds a syntax error, that error is reported instead, as it is outside an `#if`.
 
 `#if` blocks nest. An `#if` with no `#endif`, or an `#elseif`, `#else` or `#endif` with no `#if`, is **E2063**. A
 directive is the whole of its `#` word: `#ifos(Windows)` is the unknown directive `#ifos`, **E1009**.

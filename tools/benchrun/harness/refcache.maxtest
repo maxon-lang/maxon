@@ -4,9 +4,10 @@ function refRepository(dir FilePath, buildScript String) returns TestRepo throws
 	return try TestRepo.make(dir.join("repo"), paths: [seedLibrary, seedBuildScript, "stdlib/Core.maxon"], texts: [seed, buildScript.clone(), "x\n"])
 end 'refRepository'
 
-function refBuildFailure(repo TestRepo, outDir FilePath) returns String throws Failure
+// refBuildFailure is what a ref build that fails throws; what it says at once beside that is written to `said`.
+function refBuildFailure(repo TestRepo, outDir FilePath, said FilePath) returns String throws Failure
 	try makeDirectories(outDir)
-	_ = try buildCompilerFromRef(repo.checkout, sha: repo.head, outDir: outDir) otherwise (failure) 'unbuilt'
+	_ = try buildCompilerFromRef(repo.checkout, sha: repo.head, outDir: outDir, say: function(text String) gives try writeText(said, text: text) otherwise panic("cannot note what was said")) otherwise (failure) 'unbuilt'
 		requireRefusal(failure, kind: exitBuild, part: "the build of the ref failed")
 		return failure.report()
 	end 'unbuilt'
@@ -31,23 +32,100 @@ end 'a ref is built by its own script in a worktree, installed, and the worktree
 test 'a ref build that fails is reported as it is, and leaves no worktree'
 	let dir = try scratchDirectory("unbuilt")
 	let repo = try refRepository(dir, buildScript: "echo the build of the ref failed >&2\nexit 1\n")
-	let report = try refBuildFailure(repo, outDir: dir.join("out"))
-	if report.contains("removing the worktree") then panic("a removal that did not fail was reported: {report}")
+	let said = dir.join("said")
+	_ = try refBuildFailure(repo, outDir: dir.join("out"), said: said)
+	if File.exists(said) then panic("a removal that did not fail was reported: {try readText(said)}")
 	if Directory.exists(refEntry(dir.join("out"), sha: repo.head).join(refBuildTree)) then panic("the worktree is left")
 	try requireNoWorktree(repo.checkout, name: refEntryPrefix)
 	try removeWhole(dir)
 end 'a ref build that fails is reported as it is, and leaves no worktree'
 
-test 'a ref build that fails and a worktree removal that fails are both reported'
+test 'a ref build that fails and a worktree removal that fails are both reported, the removal s at once'
 	let dir = try scratchDirectory("unremoved")
 	// The script takes the repository away from its worktree, so that git cannot remove it.
 	let repo = try refRepository(dir, buildScript: "mv \"$(git rev-parse --git-common-dir)\" ../../../gone\necho the build of the ref failed >&2\nexit 1\n")
-	let report = try refBuildFailure(repo, outDir: dir.join("out"))
-	try Expect.contains(report, needle: "and removing the worktree")
-	try Expect.contains(report, needle: "then failed too")
-	try Expect.contains(report, needle: "worktree prune")
+	let said = dir.join("said")
+	_ = try refBuildFailure(repo, outDir: dir.join("out"), said: said)
+	// Said and not only thrown, which a signal's end would replace.
+	let told = try readText(said)
+	try Expect.contains(told, needle: "and removing the worktree")
+	try Expect.contains(told, needle: "then failed too")
+	try Expect.contains(told, needle: "worktree prune")
 	try removeWhole(dir)
-end 'a ref build that fails and a worktree removal that fails are both reported'
+end 'a ref build that fails and a worktree removal that fails are both reported, the removal s at once'
+
+// leftLocked is a worktree of the repository's commit in the entry, locked as a git that is ended while it adds one
+// leaves it.
+function leftLocked(repo TestRepo, entry FilePath) returns FilePath throws Failure
+	let tree = entry.join(refBuildTree)
+	_ = try repo.checkout.git(["worktree", "add", "--detach", tree.path.clone(), repo.head.clone()])
+	_ = try repo.checkout.git(["worktree", "lock", "--reason", "initializing", tree.path.clone()])
+	return tree
+end 'leftLocked'
+
+function requireBuildClears(repo TestRepo, outDir FilePath) throws Failure
+	_ = try buildCompilerFromRef(repo.checkout, sha: repo.head, outDir: outDir)
+	try requireNoWorktree(repo.checkout, name: refEntryPrefix)
+end 'requireBuildClears'
+
+test 'a build clears the locked worktree that a killed run left of its commit, whether its tree is there or not'
+	let dir = try scratchDirectory("leftover")
+	let repo = try refRepository(dir, buildScript: "mkdir -p maxon-bin/.maxon && echo built > {defaultCompiler()}\n")
+	let whole = dir.join("whole")
+	_ = try leftLocked(repo, entry: refEntry(whole, sha: repo.head))
+	try requireBuildClears(repo, outDir: whole)
+	// The whole entry is gone, and git's record of its tree is not.
+	let gone = dir.join("gone")
+	// Named through a symbolic link, where the system makes one without a privilege.
+	#if not os(Windows)
+		try makeDirectories(dir.join("linked"))
+		_ = try printedBy(Command.make("ln", arguments: ["-s", dir.join("linked").path.clone(), gone.path.clone()]))
+	#endif
+	_ = try leftLocked(repo, entry: refEntry(gone, sha: repo.head))
+	try removeWhole(refEntry(gone, sha: repo.head))
+	try requireBuildClears(repo, outDir: gone)
+	try removeWhole(dir)
+end 'a build clears the locked worktree that a killed run left of its commit, whether its tree is there or not'
+
+test 'pruning clears the worktrees that killed runs left, of the entries it deletes and of those it keeps'
+	let dir = try scratchDirectory("pruned")
+	let repo = try TestRepo.make(dir.join("repo"), paths: ["file.txt"], texts: ["x\n"])
+	let outDir = dir.join("out")
+	_ = try leftLocked(repo, entry: refEntry(outDir, sha: oldestRef))
+	let treeless = try leftLocked(repo, entry: refEntry(outDir, sha: middleRef))
+	try removeWhole(treeless)
+	// A tree that git was ended before it finished making has no `.git`, which git refuses to remove.
+	let half = try leftLocked(repo, entry: refEntry(outDir, sha: unusableRef))
+	try File.delete(half.join(gitEntryName)) otherwise panic("the tree has no .git to delete")
+	let kept = try installedRef(outDir, sha: newestRef, age: secondsApart)
+	let keptTree = try leftLocked(repo, entry: kept)
+	try pruneRefCache(repo.checkout, outDir: outDir, keepRefs: defaultKeepRefs, protected: StringArray.create(0))
+	try requireKept(outDir, shas: newestRef)
+	try requireNoWorktree(repo.checkout, name: refEntryPrefix)
+	if Directory.exists(keptTree) then panic("the kept entry still has its build tree")
+	try removeWhole(dir)
+end 'pruning clears the worktrees that killed runs left, of the entries it deletes and of those it keeps'
+
+test 'a ref build whose end has come adds its worktree all the same, and leaves neither tree nor record'
+	let dir = try scratchDirectory("ended")
+	let repo = try refRepository(dir, buildScript: "exit 0\n")
+	let ends = spawn RunEnd.create()
+	let ended = Checkout.at(repo.checkout.root, runEnd: Option.some(ends.handle))
+	ends.stop()
+	let outDir = dir.join("out")
+	_ = try buildCompilerFromRef(ended, sha: repo.head, outDir: outDir) otherwise (failure) 'stopped'
+		// The git that records the tree is not ended, so the first that is writes the tree's files. Windows asks git for its
+		// shell before either.
+		#if not os(Windows)
+			try Expect.contains(failure.report(), needle: "reset --hard")
+		#endif
+		if Directory.exists(refEntry(outDir, sha: repo.head).join(refBuildTree)) then panic("the worktree is left")
+		try requireNoWorktree(repo.checkout, name: refEntryPrefix)
+		try removeWhole(dir)
+		return
+	end 'stopped'
+	panic("a ref was built past its end")
+end 'a ref build whose end has come adds its worktree all the same, and leaves neither tree nor record'
 
 test 'an install keeps the compiler and its library directories only'
 	let dir = try scratchDirectory("installed")

@@ -133,7 +133,7 @@ and against a peer in Go or C. Run it from the repository's root (`--root=<dir>`
 | `concurrency` | coroutines and services against goroutines: wall time, CPU time and peak memory, here or in a WSL or OrbStack Linux guest | [bench/concurrency/README.md](../bench/concurrency/README.md) |
 | `fannkuch` | `examples/fannkuch-redux.maxon` against the C reference, built with clang | [bench/fannkuch/README.md](../bench/fannkuch/README.md) |
 | `binary-trees` | `examples/binary-trees.maxon`, one compiler against another | below |
-| `tidy` | nothing: `benchrun tidy <out-dir>... [--keep-refs=8]` marks output directories and prunes their ref compilers | below |
+| `tidy` | nothing: `benchrun tidy <out-dir>... [--keep-refs=8] [--root=.]` marks output directories and prunes their ref compilers | below |
 
 ### Arms
 
@@ -157,9 +157,10 @@ libraries it finds, and a later run of the same commit uses them. A ref arm comp
 ### The output directory
 
 `--out-dir=<dir>` (each harness has its own default) is marked with a `.maxonignore` and held by one run
-at a time: a second is refused, naming the first. A checkout, the repository and its parents are refused. A run keeps
-the ref compilers it uses, deletes entries with no compiler and then the least recently used past `--keep-refs`, with
-what their arms built.
+at a time: a second is refused, naming the first. A checkout, the repository and its parents are refused, and `tidy`
+refuses a `--root` that is in no checkout. A run keeps the ref compilers it uses, deletes entries with no compiler and then
+the least recently used past `--keep-refs`, with what their arms built. A run and `tidy` also remove the build worktrees
+that a killed run left, with git's records of them.
 
 ### binary-trees
 

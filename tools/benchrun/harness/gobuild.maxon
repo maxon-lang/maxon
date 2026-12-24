@@ -77,15 +77,17 @@ export function sourceDigests(files Paths, root FilePath) returns String throws 
 	var rows = StringArray.create(0)
 	for file in files 'files'
 		let below = try file.relativeTo(root) otherwise file.clone()
-		rows.push("{Json.quote(FilePath.toSlash(below.path))}:{Json.quote(try digestOf(file))}")
+		rows.push(jsonMember(FilePath.toSlash(below.path), value: Json.quote(try digestOf(file))))
 	end 'files'
 	rows.sort()
-	return "\{{rows.joined(separator: ",")}\}"
+	return jsonObject(rows)
 end 'sourceDigests'
 
 // goStamp is all that decides a Go program's bytes.
 function goStamp(sources String, version String, settings String, flags StringArray, package String) returns String
-	return "\{\"sources\":{sources},\"version\":{Json.quote(version)},\"settings\":{settings},\"env\":\{{Json.quote(toolchainVariable)}:{Json.quote(toolchainValue)},{Json.quote(flagsVariable)}:{Json.quote(flagsValue)}\},\"flags\":{jsonArray(flags)},\"package\":{Json.quote(package)}\}\n"
+	let env = jsonObject([jsonMember(toolchainVariable, value: Json.quote(toolchainValue)), jsonMember(flagsVariable, value: Json.quote(flagsValue))])
+	let members = [jsonMember("sources", value: sources), jsonMember("version", value: Json.quote(version)), jsonMember("settings", value: settings), jsonMember("env", value: env), jsonMember("flags", value: jsonArray(flags)), jsonMember("package", value: Json.quote(package))]
+	return "{jsonObject(members)}\n"
 end 'goStamp'
 
 function stampPath(exe FilePath) returns FilePath
@@ -100,8 +102,7 @@ export function buildCached(command Command, exe FilePath, stamp String, what St
 		let earlier = try readText(recorded)
 		if earlier == stamp then return true
 	end 'built'
-	let parent = try exe.parent() otherwise throw Failure.build("{exe.path} has no directory")
-	try makeDirectories(parent)
+	try makeParentOf(exe)
 	let built = try ranForBuild(command)
 	if not built.succeeded() or not File.exists(exe) then throw Failure.build("{what} failed {built.transcript()}")
 	try writeText(recorded, text: stamp)

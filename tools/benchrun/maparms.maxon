@@ -144,34 +144,15 @@ end 'MapArmRuns'
 
 typealias MapArmRunsArray = Array with MapArmRuns
 
-typealias MapTimes = Map with String, Count
-
 typealias OperationNanos = float(f64.min to f64.max)
 
-// MapFigures are each arm's best time of each row, once the runs were verified against one another.
-type MapFigures
-	var arms as StringArray
-	// rows are in the order they were first printed, arm by arm.
-	var rows as StringArray
-	var best as MapTimes
-
-	static function create() returns Self
-		return Self{arms: StringArray.create(0), rows: StringArray.create(0), best: MapTimes.create()}
-	end 'create'
-
-	function take(mutates self, arm String, row String, nanos Count)
-		if not rows.contains(row) then rows.push(row.clone())
-		let key = "{row}\t{arm}"
-		let earlier = try best.get(key) otherwise nanos
-		best.upsert(key.clone(), value: nanos if nanos < earlier else earlier)
-	end 'take'
-
-	// perOperation is the arm's best time of one operation of the row, in nanoseconds, none where it has no such row.
-	function perOperation(row String, arm String) returns Option with OperationNanos
-		let nanos = try best.get("{row}\t{arm}") otherwise return Option.none
-		return Option.some(((nanos as OperationNanos) / nanosPerRowOperation) as OperationNanos)
-	end 'perOperation'
-end 'MapFigures'
+// nanosPerOperation is the arm's best time of one operation of the row, none where it has no such row.
+function nanosPerOperation(figures harness.Collected, row String, arm String) returns Option with OperationNanos
+	return match figures.cell(row, arm: arm) 'held'
+		some(cell) gives Option.some(((cell.nanos as OperationNanos) / nanosPerRowOperation) as OperationNanos)
+		none gives Option.none
+	end 'held'
+end 'nanosPerOperation'
 
 // comparedRow is the row whose answer a row must give: Go's variants of a row answer as the row does.
 function comparedRow(row String) returns String
@@ -179,8 +160,8 @@ function comparedRow(row String) returns String
 end 'comparedRow'
 
 // judgeMaparms verifies every run of every arm, and the arms against one another, and takes each row's best time.
-function judgeMaparms(arms MapArmRunsArray) returns MapFigures throws harness.Failure
-	var figures = MapFigures.create()
+function judgeMaparms(arms MapArmRunsArray) returns harness.Collected throws harness.Failure
+	var figures = harness.Collected.create()
 	var digests = harness.Shapes.create(0)
 	for runs in arms 'arms'
 		figures.arms.push(runs.arm.clone())
@@ -191,13 +172,13 @@ function judgeMaparms(arms MapArmRunsArray) returns MapFigures throws harness.Fa
 			for row in output.rows 'rows'
 				if row.iterations != rowsPerProcess then throw harness.Failure.verification("{runs.arm} ran {row.workload} for {row.iterations} operations")
 				if row.nanos < floor then throw harness.Failure.verification("{runs.arm} timed {row.workload} under its clock's resolution")
-				figures.take(runs.arm, row: row.workload, nanos: row.nanos)
+				figures.take(row, arm: runs.arm)
 				harness.addShape(digests, workload: comparedRow(row.workload), shape: row.digest, arm: runs.arm)
 			end 'rows'
 		end 'outputs'
 	end 'arms'
 	try requireOneDigest(digests)
-	try requireEveryRow(arms, rows: figures.rows)
+	try requireEveryRow(arms, rows: figures.order)
 	return figures
 end 'judgeMaparms'
 
@@ -228,16 +209,16 @@ function requireEveryRow(arms MapArmRunsArray, rows StringArray) throws harness.
 end 'requireEveryRow'
 
 // mapTable is the time of an operation of each row in each arm, `-` where the arm has no such row.
-function mapTable(figures MapFigures) returns String
+function mapTable(figures harness.Collected) returns String
 	var header = "  {harness.padRight("row", width: rowColumnWidth)}"
 	for arm in figures.arms 'headers'
 		header = "{header}{harness.padLeft(arm, width: armCellWidth)}"
 	end 'headers'
 	var lines = [header]
-	for row in figures.rows 'rows'
+	for row in figures.order 'rows'
 		var line = "  {harness.padRight(row, width: rowColumnWidth)}"
 		for arm in figures.arms 'cells'
-			let cell = match figures.perOperation(row, arm: arm) 'held'
+			let cell = match nanosPerOperation(figures, row: row, arm: arm) 'held'
 				some(nanos) gives "{nanos:.2}"
 				none gives harness.noCell.clone()
 			end 'held'
@@ -249,13 +230,13 @@ function mapTable(figures MapFigures) returns String
 end 'mapTable'
 
 // mapJson is the session and its ns per operation by arm and row, as --json writes it.
-function mapJson(session MapSession, figures MapFigures, cpu String, go Option with String) returns String
+function mapJson(session MapSession, figures harness.Collected, cpu String, go Option with String) returns String
 	var doc = JsonDoc.create()
 	var arms = JsonMembers.create()
 	for arm in figures.arms 'arms'
 		var rows = JsonMembers.create()
-		for row in figures.rows 'rows'
-			let held = figures.perOperation(row, arm: arm)
+		for row in figures.order 'rows'
+			let held = nanosPerOperation(figures, row: row, arm: arm)
 			if not held.isSome() then continue 'rows'
 			rows.add(row, value: jsonNumber(doc, number: held.unwrap() as FullRangeFloat))
 		end 'rows'
@@ -283,10 +264,7 @@ end 'stagedText'
 
 // mapAtBase is Map.maxon as the base revision holds it.
 function mapAtBase(checkout harness.Checkout, base String) returns String throws harness.Failure
-	let show = checkout.command("git", arguments: ["-C", checkout.root.path.clone(), "show", "{base}:{mapSource}"])
-	let shown = try show.run() otherwise (error) 'unrun'
-		throw harness.Failure.build("--base {base}: git show of Map.maxon did not run: {error.displayReason()}")
-	end 'unrun'
+	let shown = try harness.ranForBuild(checkout.gitCommand(["show", "{base}:{mapSource}"]))
 	if not shown.succeeded() then throw harness.Failure.build("--base {base}: git show of Map.maxon failed:\n{shown.stderr}")
 	return unixLines(shown.stdout)
 end 'mapAtBase'
@@ -302,7 +280,7 @@ function stageMapCompiler(checkout harness.Checkout, copy MapCopy, session MapSe
 		try harness.copyTree(checkout.root.joinPath(FilePath.init(library)), to: root.join(library))
 	end 'libraries'
 	let compiler = root.joinPath(FilePath.init(defaultCompiler()))
-	try makeParentOf(compiler)
+	try harness.makeParentOf(compiler)
 	try harness.copyProgram(FilePath.init(slot), to: compiler)
 	var text = ""
 	if copy == MapCopy.base 'revision'
@@ -317,7 +295,7 @@ function stageMapCompiler(checkout harness.Checkout, copy MapCopy, session MapSe
 	let varied = try variedMap(text, copy: copy, walkCleared: walkCleared)
 	for program in MapProgram.allCases 'programs'
 		let module = root.joinPath(FilePath.init("{stagedModules}/{program.moduleName()}/{program.alias()}.maxon"))
-		try writeWithParents(module, text: try specialisedMap(varied, program: program, members: members.clone()))
+		try harness.writeWithParents(module, text: try specialisedMap(varied, program: program, members: members.clone()))
 	end 'programs'
 	return compiler.path.clone()
 end 'stageMapCompiler'
@@ -334,7 +312,7 @@ function buildMapArms(checkout harness.Checkout, session MapSession, slot String
 		let name = planned.name()
 		let program = checkout.root.joinPath(FilePath.init("{maparmsDirectory}/{planned.program.rawValue}.maxon"))
 		let source = session.outDir.join("sources").join("{name}.maxon")
-		try writeWithParents(source, text: try mapArmSource(try stagedText(program), planned: planned))
+		try harness.writeWithParents(source, text: try mapArmSource(try stagedText(program), planned: planned))
 		var compiler = slot.clone()
 		let copied = planned.arm.copy()
 		if copied.isSome() 'staged'
@@ -397,7 +375,7 @@ function measureMaparms(checkout harness.Checkout, session MapSession, slot Stri
 	let figures = try judgeMaparms(arms)
 	print(mapTable(figures))
 	match session.json 'json'
-		some(path) then try writeWithParents(path, text: mapJson(session, figures: figures, cpu: cpu, go: goVersion))
+		some(path) then try harness.writeWithParents(path, text: mapJson(session, figures: figures, cpu: cpu, go: goVersion))
 		none then break
 	end 'json'
 end 'measureMaparms'

@@ -25,3 +25,26 @@ test 'a server s port is the number of its listening line'
 		if portIn(line).isSome() then panic("took a port from {line:q}")
 	end 'others'
 end 'a server s port is the number of its listening line'
+
+test 'a server s port that is read after its time has run out is not one that was named in time'
+	let stop = Stop.watching()
+	let spent = stop.endingAfter(1)
+	// The run end ends this program once the timer has fired and not before, so its end is what says the timer is spent.
+	#if os(Windows)
+		var sleeper = Configuration.create(Executable.name("ping"), deadline: childRunDeadlineMs)
+		sleeper.arguments = ["-n", "600", "127.0.0.1"]
+	#else
+		var sleeper = Configuration.create(Executable.name("sleep"), deadline: childRunDeadlineMs)
+		sleeper.arguments = ["600"]
+	#endif
+	sleeper.runEnd = Option.some(stop.runEnd())
+	_ = try sleeper.run() otherwise (error) 'ended'
+		if stoppedInTime(spent, within: listeningWithin) then panic("a timer that had fired was stopped in time: {error.displayReason()}")
+		stop.end()
+		let other = Stop.watching()
+		if not stoppedInTime(other.endingAfter(listeningWithin), within: listeningWithin) then panic("a timer that had not fired was not stopped in time")
+		other.end()
+		return
+	end 'ended'
+	panic("the run end did not end the program")
+end 'a server s port that is read after its time has run out is not one that was named in time'

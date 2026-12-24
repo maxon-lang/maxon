@@ -34,6 +34,13 @@ function refEntry(outDir FilePath, sha String) returns FilePath
 	return outDir.join("{refEntryPrefix}{sha}")
 end 'refEntry'
 
+// Announcement takes what must be said when it happens: a signal's end replaces a failure that is only thrown.
+typealias Announcement = function(String)
+
+function onStandardError(text String)
+	printError(text)
+end 'onStandardError'
+
 function installedCompiler(entry FilePath) returns FilePath
 	return entry.joinPath(FilePath.init(defaultCompiler())).normalize()
 end 'installedCompiler'
@@ -48,36 +55,45 @@ function markRefUsed(entry FilePath) throws Failure
 end 'markRefUsed'
 
 // buildCompilerFromRef is the compiler of the commit, built unless the output directory has it.
-function buildCompilerFromRef(checkout Checkout, sha String, outDir FilePath) returns String throws Failure
+function buildCompilerFromRef(checkout Checkout, sha String, outDir FilePath, say Announcement = onStandardError) returns String throws Failure
 	let entry = refEntry(outDir, sha: sha)
 	let compiler = installedCompiler(entry)
 	if File.exists(compiler) 'cached'
 		try markRefUsed(entry)
 		return compiler.path.clone()
 	end 'cached'
-	try buildRefEntry(checkout, sha: sha, entry: entry)
+	try buildRefEntry(checkout, sha: sha, entry: entry, say: say)
 	return compiler.path.clone()
 end 'buildCompilerFromRef'
 
-function buildRefEntry(checkout Checkout, sha String, entry FilePath) throws Failure
+function buildRefEntry(checkout Checkout, sha String, entry FilePath, say Announcement) throws Failure
 	let shell = try checkout.bash()
-	if Directory.exists(entry) then try discardRefEntry(checkout, entry: entry)
-	let tree = entry.join(refBuildTree)
+	// The entry is made first: through a symbolic link git finds its record of a tree that is gone only where the tree's
+	// parent is there.
 	try makeDirectories(entry)
-	_ = try checkout.git(["worktree", "add", "--detach", tree.path.clone(), sha.clone()])
-	// The worktree is removed on either way out, and a removal that fails is reported beside the build's failure, never in
-	// its place.
+	try discardRefEntry(checkout, entry: entry)
+	let tree = entry.join(refBuildTree)
+	// The worktree is removed on every way out, and a removal that fails is said beside the build's failure, never thrown
+	// in its place.
 	try buildInWorktree(checkout, sha: sha, shell: shell, tree: tree, entry: entry) otherwise (failure) 'unbuilt'
 		try removeWorktree(checkout, tree: tree) otherwise (cleanup) 'kept'
-			throw Failure.build("{failure.message()}\n\nand removing the worktree {tree.path} then failed too:\n{cleanup.message()}")
+			say("the build failed, and removing the worktree {tree.path} then failed too; it is still there:\n{cleanup.message()}\n")
 		end 'kept'
 		throw failure
 	end 'unbuilt'
-	try removeWorktree(checkout, tree: tree)
+	try removeWorktree(checkout, tree: tree) otherwise (cleanup) 'left'
+		say("{cleanup.report()}\n")
+		throw Failure.build("the worktree {tree.path} of the built ref is still there")
+	end 'left'
 end 'buildRefEntry'
 
 function buildInWorktree(checkout Checkout, sha String, shell String, tree FilePath, entry FilePath) throws Failure
 	print("building a compiler from {sha} in {tree.path} ...\n")
+	// No end of the harness's ends the git that records the tree, which writes a few small files: ended then, it leaves the
+	// record locked. Writing the tree's files, which takes long, is a git of its own that is ended.
+	_ = try Checkout.at(checkout.root).git(["worktree", "add", "--no-checkout", "--detach", tree.path.clone(), sha.clone()])
+	// The tree is named outright: a git that looked for it from a directory with no `.git` would reset the repository above.
+	_ = try checkout.git(["--git-dir={tree.join(gitEntryName).path}", "--work-tree={tree.path}", "reset", "--hard", "--quiet"])
 	try placeRefSeed(checkout, shell: shell, tree: tree)
 	try runTreeScript(checkout, shell: shell, tree: tree, script: seedBuildScript)
 	let built = installedCompiler(tree)
@@ -140,40 +156,38 @@ function installRefCompiler(tree FilePath, entry FilePath) throws Failure
 	end 'libraries'
 	try markRefUsed(entry)
 	let compiler = installedCompiler(entry)
-	try makeDirectories(try parentOf(compiler))
+	try makeParentOf(compiler)
 	try copyProgram(installedCompiler(tree), to: compiler)
 end 'installRefCompiler'
 
-// removeWorktree removes a ref's build tree and git's record of it. It takes no end of the harness's, so that it runs when
-// the harness is stopping.
+// removeWorktree removes a ref's build tree and git's record of it, either of which may be there without the other or be
+// half made, as a killed run leaves them. It takes no end of the harness's, so that it runs when the harness is stopping.
 function removeWorktree(checkout Checkout, tree FilePath) throws Failure
 	let unstopped = Checkout.at(checkout.root)
-	let removed = try ranForBuild(unstopped.gitCommand(["worktree", "remove", "--force", tree.path.clone()]))
-	if removed.succeeded() then return
-	if Directory.exists(tree) then try removeWhole(tree)
+	// The second --force removes a locked record, which is what a git that was ended while it added a tree leaves.
+	let removed = try ranForBuild(unstopped.gitCommand(["worktree", "remove", "--force", "--force", tree.path.clone()]))
+	if removed.succeeded() or not Directory.exists(tree) then return
+	// git refuses a tree that is not whole: its files go first, then the lock on its record, then the record.
+	try removeWhole(tree)
+	_ = try ranForBuild(unstopped.gitCommand(["worktree", "unlock", tree.path.clone()]))
 	_ = try unstopped.git(["worktree", "prune"])
 end 'removeWorktree'
 
 function discardRefEntry(checkout Checkout, entry FilePath) throws Failure
-	let tree = entry.join(refBuildTree)
-	if Directory.exists(tree) then try removeWorktree(checkout, tree: tree)
+	try removeWorktree(checkout, tree: entry.join(refBuildTree))
 	try removeWhole(entry)
 end 'discardRefEntry'
 
 // writeRefSource is the file that a ref's commit holds at the path, written into the ref's entry byte for byte.
 function writeRefSource(checkout Checkout, sha String, outDir FilePath, relative String) returns FilePath throws Failure
 	let path = refEntry(outDir, sha: sha).join(refSources).joinPath(FilePath.init(relative)).normalize()
-	try makeDirectories(try parentOf(path))
+	try makeParentOf(path)
 	var shown = checkout.gitCommand(["cat-file", "blob", "{sha}:{relative}"])
 	shown.outputTo = Option.some(path.clone())
 	let done = try ranForBuild(shown)
 	if not done.succeeded() then throw Failure.build("arm {refLabel(sha)} has no {relative} in commit {sha}; a ref arm compiles its own commit's program, never this tree's\n{done.stderr}")
 	return path
 end 'writeRefSource'
-
-function parentOf(path FilePath) returns FilePath throws Failure
-	return try path.parent() otherwise throw Failure.build("{path.path} has no directory")
-end 'parentOf'
 
 function isRefSha(text String) returns bool
 	if text.byteLength() < refShaMinDigits or text.byteLength() > refShaMaxDigits then return false
@@ -238,8 +252,10 @@ function pruneRefCache(checkout Checkout, outDir FilePath, keepRefs Count, prote
 	var unusable = StringArray.create(0)
 	var usable = StringArray.create(0)
 	for sha in entries 'entries'
-		if protected.contains(sha) then continue 'entries'
 		let entry = refEntry(outDir, sha: sha)
+		// What a killed run left of a build's worktree goes, whether its entry is kept or not.
+		try removeWorktree(checkout, tree: entry.join(refBuildTree))
+		if protected.contains(sha) then continue 'entries'
 		if not File.exists(installedCompiler(entry)) 'empty'
 			unusable.push(sha.clone())
 			continue 'entries'

@@ -4,7 +4,7 @@
 
 // What the verb takes beside the arms' flags, and the flags of either that take no value. --inside and --contender are what
 // the verb gives itself in a guest.
-let concurrencyFlags = ["filter", "host", "orb-machine", "out-dir", "json", "note", "root", "inside", "contender"]
+let concurrencyFlags = ["filter", "host", wslDistributionFlag, orbMachineFlag, "out-dir", "json", "note", "root", "inside", "contender"]
 
 let concurrencySwitches = ["no-slot", "json"]
 
@@ -21,8 +21,6 @@ let concurrencyWarmup = 1 as Count
 let goContender = "go"
 
 let nativeHostWord = "native"
-
-let defaultOrbMachine = "ubuntu"
 
 // Where the programs of the Go arm and of the Maxon arms are, below the output directory of a host.
 let goProgramsDirectory = "go"
@@ -358,7 +356,7 @@ function lastRunText(context harness.SessionContext, go Option with GoPrograms, 
 end 'lastRunText'
 
 function concurrencyUsage() returns StringArray
-	return ["  benchrun concurrency [--filter=<text>]... [--host={nativeHostWord}|wsl|orb] [--orb-machine={defaultOrbMachine}] [--note=<text>] [--json]", "      [--out-dir={concurrencyOutDir}] [--root=.]", armUsageLine.clone(), "      Maxon's coroutines and services against goroutines: wall time, CPU time and peak memory, here or in a Linux guest."]
+	return ["  benchrun concurrency [--filter=<text>]... [--host={nativeHostWord}|{wslHostWord}|{orbHostWord}] [--{wslDistributionFlag}=<name>] [--{orbMachineFlag}={defaultOrbMachine}]", "      [--note=<text>] [--json] [--out-dir={concurrencyOutDir}] [--root=.]", armUsageLine.clone(), "      Maxon's coroutines and services against goroutines: wall time, CPU time and peak memory, here or in a Linux guest:", "      WSL's default distribution unless --{wslDistributionFlag} names one, or an OrbStack machine."]
 end 'concurrencyUsage'
 
 // ConcurrencySession is what a command line asks the verb to measure and where to report it.
@@ -367,19 +365,18 @@ type ConcurrencySession
 	var workloads as ConcurrencyWorkloads
 	var outDir as FilePath
 	var guest as Option with Guest
-	var orbMachine as String
 	var go as Option with String
 	var note as String
 	var json as bool
 
-	static function make(consumes options harness.ArmOptions, consumes workloads ConcurrencyWorkloads, outDir FilePath, consumes guest Option with Guest, orbMachine String, consumes go Option with String, note String, json bool) returns Self
-		return Self{options: options, workloads: workloads, outDir: outDir.clone(), guest: guest, orbMachine: orbMachine.clone(), go: go, note: note.clone(), json: json}
+	static function make(consumes options harness.ArmOptions, consumes workloads ConcurrencyWorkloads, outDir FilePath, consumes guest Option with Guest, consumes go Option with String, note String, json bool) returns Self
+		return Self{options: options, workloads: workloads, outDir: outDir.clone(), guest: guest, go: go, note: note.clone(), json: json}
 	end 'make'
 
 	// hostWord is what the log calls the host that was measured, and what its output directory is named.
 	function hostWord() returns String
 		return match guest 'guest'
-			some(it) gives it.rawValue.clone()
+			some(it) gives it.word()
 			none gives nativeLogHost()
 		end 'guest'
 	end 'hostWord'
@@ -424,14 +421,14 @@ function benchConcurrency(flags Flags, checkout harness.Checkout, outDir FilePat
 		try measureInGuest(checkout, hostDir: inside.unwrap(), contenders: flags.all("contender"), workloads: workloads, options: options)
 		return exitDone
 	end 'guest'
-	let guest = try guestNamed(flags.value("host", fallback: nativeHostWord))
+	let guest = try guestOf(flags)
 	if guest.isSome() then try requireOuterHost(guest.clone().unwrap(), system: hostName())
 	let note = flags.value("note", fallback: "")
 	if note != "" then try requireConcurrencyLog(checkout)
 	try options.check()
 	var skipped = Skipped.create()
 	let go = try peerGo(note, leftOut: "the Go arm was not run, so each output was checked for its form `<workload> <digits>` and for agreement between runs, not against Go's", skipped: skipped)
-	let session = ConcurrencySession.make(options, workloads: workloads, outDir: outDir, guest: guest, orbMachine: flags.value("orb-machine", fallback: defaultOrbMachine), go: go, note: note, json: flags.has("json"))
+	let session = ConcurrencySession.make(options, workloads: workloads, outDir: outDir, guest: guest, go: go, note: note, json: flags.has("json"))
 	let context = try harness.SessionContext.of(checkout, host: session.hostWord())
 	let plan = try harness.planArms(checkout, options: session.options, reserved: [goContender])
 	var held = try harness.openOutputRoot(checkout, outDir: outDir, keepRefs: session.options.keepRefs, plan: plan)
@@ -507,12 +504,9 @@ function buildConcurrencyGo(checkout harness.Checkout, session ConcurrencySessio
 	return GoPrograms.make(go, version: version)
 end 'buildConcurrencyGo'
 
-function sessionLines(session ConcurrencySession, context harness.SessionContext, go Option with GoPrograms, built BuiltArms) returns String
+function sessionLines(session ConcurrencySession, context harness.SessionContext, system String, go Option with GoPrograms, built BuiltArms) returns String
 	var described = context.clone()
-	described.host = match session.guest 'guest'
-		some(guest) gives "{guest.described(session.orbMachine)}, maxon built for {guest.target()}"
-		none gives "{harness.hostDescription()}, {Scheduler.machineCpuCount()} cpus"
-	end 'guest'
+	described.host = system.clone()
 	var text = harness.sessionHeader(concurrencyBenchName, context: described, details: StringArray.create(0), options: session.options)
 	match go 'go'
 		some(programs) then text = "{text}  go: {programs.command}  [{programs.version}]\n"
@@ -544,14 +538,18 @@ function runSession(checkout harness.Checkout, session ConcurrencySession, conte
 	try makeDirectories(session.hostDir()) otherwise (failure) 'unmade'
 		throw harness.Failure.build(failure.text())
 	end 'unmade'
-	if session.guest.isSome() then try requireGuest(checkout, guest: session.guest.clone().unwrap(), orbMachine: session.orbMachine)
+	var system = "{harness.hostDescription()}, {Scheduler.machineCpuCount()} cpus"
+	match session.guest 'ready'
+		some(guest) then system = "{try requireGuest(checkout, guest: guest)}, maxon built for {guest.target()}"
+		none then break
+	end 'ready'
 	let built = try buildConcurrencyArms(checkout, session: session, plan: plan)
 	var go = Option.none as Option with GoPrograms
 	if session.go.isSome() then go = Option.some(try buildConcurrencyGo(checkout, session: session, go: session.go.clone().unwrap()))
 	var names = StringArray.create(0)
 	if go.isSome() then names.push(goContender)
 	names.append(built.labels.clone())
-	print(sessionLines(session, context: context, go: go.clone(), built: built))
+	print(sessionLines(session, context: context, system: system, go: go.clone(), built: built))
 	var measurements = Measurements.create(0)
 	if session.guest.isSome() 'guested'
 		match try measureThroughGuest(checkout, session: session, guest: session.guest.clone().unwrap(), names: names) 'ended'

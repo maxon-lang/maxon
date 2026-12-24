@@ -126,6 +126,7 @@ bin/benchrun concurrency                                      # every workload, 
 bin/benchrun concurrency --runs=3 --filter=ping-pong --filter=fan-in
 bin/benchrun concurrency --ref=<pre-change-sha> --note="..."  # A/B: the control commit's compiler and programs vs slot
 bin/benchrun concurrency --host=wsl                           # the x64-linux lane, inside WSL (Windows host)
+bin/benchrun concurrency --host=wsl --wsl-distribution=Debian # the same, in that distribution, not the default one
 bin/benchrun concurrency --host=orb                           # the arm64-linux lane, inside OrbStack (macOS host)
 bin/benchrun concurrency --json                               # also out/<host>/last-run.json
 ```
@@ -198,10 +199,14 @@ On Windows the two paths are `maxon-bin\.maxon\maxon.exe` and `bin\benchrun.exe`
   included, so `P = N` runs some threads on the slower cores in both languages.
 - **`--host=wsl`** (Windows only). The Windows compiler cross-builds the Maxon programs for `x64-linux`, the
   Windows Go cross-builds the Go programs, and the checkout's compiler cross-builds `tools/benchrun`, which
-  runs inside WSL's `Ubuntu` distribution through `wsl.exe`. There it stages every program in
+  runs inside WSL through `wsl.exe`, in WSL's default distribution or the one that
+  `--wsl-distribution=<name>` names; the header's `host` line says which. There it stages every program in
   `~/.cache/maxon-bench-concurrency` (a native filesystem, not `/mnt/c`), measures, and writes what each run
   used to `out/wsl/guest-samples.tsv`; the Windows side prints the tables and appends the rows. Rows from
-  the two hosts do not compare with each other.
+  the two hosts do not compare with each other. Before building anything the harness refuses, with a build
+  failure that says which, a system with no `wsl.exe`, a WSL with no distribution, a name that
+  `wsl --list --quiet` does not list (the message lists the installed ones) and a distribution that runs no
+  program, each with what `wsl.exe` said, whether it wrote UTF-8 or UTF-16.
 - **`--host=orb`** (macOS only). The same, built for `arm64-linux`, inside the OrbStack Linux machine named
   by `--orb-machine` (default `ubuntu`), which reaches the checkout through its `/mnt/mac` mount. The harness
   refuses, before building anything, when `orb` is not on `PATH`, the machine does not exist or it is not
@@ -220,7 +225,8 @@ On Windows the two paths are `maxon-bin\.maxon\maxon.exe` and `bin\benchrun.exe`
   `docs/concurrency-benchmark-log.md`, which must exist; the file is only ever appended to, by the tool.
 - **Exit codes:** 0 a completed measurement; 1 a verification failure; 2 a build failure (a build step
   that times out included), `--note` without Go, a `MAXON_GO` that names no executable or an unusable guest;
-  3 usage (`--host=orb` away from macOS and `--host=wsl` away from Windows included).
+  3 usage (`--host=orb` away from macOS, `--host=wsl` away from Windows, `--wsl-distribution` without
+  `--host=wsl` and `--orb-machine` without `--host=orb` included).
 
 Nothing else heavy should run while it measures: the interleaving cancels drift, not contention.
 

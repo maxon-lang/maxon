@@ -2,18 +2,22 @@
 // entries with no compiler, then the least recently used past --keep-refs.
 
 function tidyUsage() returns StringArray
-	return ["  benchrun tidy <out-dir>... [--keep-refs=8]", "      Mark output directories of a harness and delete the ref compilers that they no longer need."]
+	return ["  benchrun tidy <out-dir>... [--keep-refs=8] [--root=.]", "      Mark output directories of a harness and delete the ref compilers that they no longer need."]
 end 'tidyUsage'
+
+let tidyFlags = ["keep-refs", "root"]
 
 // TidyLine is the command line: flags may stand between and after the directories.
 type TidyLine
 	var directories as StringArray
 	var keepRefs as Option with String
+	var root as Option with String
 
 	static function of(flags Flags) returns Self throws Failure
-		try flags.requireOnly(["keep-refs"])
+		try flags.requireOnly(tidyFlags)
 		var directories = StringArray.create(0)
-		var given = flags.all("keep-refs")
+		var keepRefs = flags.given("keep-refs")
+		var root = flags.given("root")
 		var words = flags.rest.clone()
 		while words.count() > 0 'words'
 			directories.push(words.get(0).clone())
@@ -22,20 +26,24 @@ type TidyLine
 				after.push(words.get(i).clone())
 			end 'after'
 			let more = try parseFlags(after)
-			try more.requireOnly(["keep-refs"])
-			given.append(more.all("keep-refs"))
+			try more.requireOnly(tidyFlags)
+			// The last of a flag that is given more than once is the one that holds.
+			if more.given("keep-refs").isSome() then keepRefs = more.given("keep-refs")
+			if more.given("root").isSome() then root = more.given("root")
 			words = more.rest.clone()
 		end 'words'
 		if directories.count() == 0 then throw refuse("tidy needs an output directory, as a harness's --out-dir names it")
-		var keepRefs = Option.none as Option with String
-		if given.count() > 0 then keepRefs = Option.some(given.last().clone())
-		return Self{directories: directories, keepRefs: keepRefs}
+		return Self{directories: directories, keepRefs: keepRefs, root: root}
 	end 'of'
 end 'TidyLine'
 
 function tidyCommand(flags Flags, stop Stop) returns ExitCode throws Failure
 	let line = try TidyLine.of(flags)
-	let checkout = harness.Checkout.at(try absolute("."), runEnd: Option.some(stop.runEnd()))
+	let root = match line.root.clone() 'root'
+		some(given) gives try absolute(given)
+		none gives try absolute(".")
+	end 'root'
+	let checkout = harness.Checkout.at(root, runEnd: Option.some(stop.runEnd()))
 	var directories = harness.Paths.create(0)
 	for directory in line.directories 'directories'
 		directories.push(try absolute(directory))
@@ -48,6 +56,8 @@ end 'tidyCommand'
 
 function tidyRoots(checkout harness.Checkout, directories harness.Paths, keepRefs Option with String) throws harness.Failure
 	let kept = try harness.keepRefsFrom(keepRefs)
+	// The repository's own root and parents are refused as output directories, which takes knowing the repository.
+	if not harness.isInCheckout(checkout.root) then throw harness.Failure.usage("{checkout.root.path} is in no git checkout; run tidy in the repository it works for, or name it with --root")
 	// Every one is checked before any is changed.
 	for directory in directories 'checked'
 		if not Directory.exists(directory) then throw harness.Failure.usage("{directory.path} is not a directory")

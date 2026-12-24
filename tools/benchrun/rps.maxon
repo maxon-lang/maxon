@@ -137,7 +137,7 @@ type Medians
 
 	// add takes a load's output, which is one result line: `result <label> conns=<c> <name>=<value>...`.
 	function add(mutates self, output String) throws Failure
-		let words = output.trim().split(" ")
+		let words = harness.wordsOf(output)
 		if words.count() <= laneWords + 1 or words.get(0) != resultWord then throw fail("the load generator printed no result line: {output:q}")
 		let label = words.get(1)
 		let connections = try words.get(2) otherwise panic("Medians: no count of connections")
@@ -173,8 +173,17 @@ function portIn(line String) returns Option with Count
 	return Option.some(port)
 end 'portIn'
 
+// stoppedInTime stops the timer, and is whether it had not fired yet.
+function stoppedInTime(consumes deadline Timer, within DurationMs) returns bool
+	var timer = deadline
+	let armed = timer.reset(within)
+	timer.cancel()
+	return armed
+end 'stoppedInTime'
+
 // listeningPort reads what a server prints as it arrives until it names its port. A server that has not by `within` is ended,
-// with whatever else holds the run end, so that the read returns.
+// with whatever else holds the run end, so that the read returns. That end is for good, so a port read as the time runs out
+// is refused with the rest.
 function listeningPort(mutates server StreamingSubprocess, label String, stop Stop, within DurationMs) returns Count throws Failure
 	var output = try server.takeStdout() otherwise (e) 'unread'
 		throw fail("the {label} server's output cannot be read: {e.displayReason()}")
@@ -190,12 +199,10 @@ function listeningPort(mutates server StreamingSubprocess, label String, stop St
 		end 'read'
 		port = portIn(said.last())
 	end 'lines'
-	deadline.cancel()
+	let inTime = stoppedInTime(deadline, within: within)
 	try stop.requireNone()
-	match port 'named'
-		some(number) then return number
-		none then throw fail("the {label} server printed no `listening <port>` line within {within} ms; it wrote {said.joined(separator: "\n"):q}")
-	end 'named'
+	if inTime and port.isSome() then return port.unwrap()
+	throw fail("the {label} server printed no `listening <port>` line within {within} ms; it wrote {said.joined(separator: "\n"):q}")
 end 'listeningPort'
 
 // loadServer runs the load generator's lanes against a server that listens, and takes each result.

@@ -5413,8 +5413,9 @@ type). The formatter lays out every branch, as it only moves whitespace: a branc
 too for `fmt`, and `fmt --check` over a program says the same on every target. A branch holds whole declarations, members or
 statements. Every block opened inside a branch must end in that same branch. A branch cannot close a block
 opened outside it. Both checks apply even when the target leaves the branch out (`E2010`). The blocks are counted from the
-words of the lines, so where they do not balance the file is parsed up to that point with the branch taken, and its first
-syntax error, or the lexer's in the `#if`, is reported in place of the imbalance.
+words of the lines, so where they do not balance the file is parsed up to that point with the branch taken, and the first
+syntax error in that branch, its nested directives included, or a lexical error there, is reported in place of the
+imbalance. An error outside the branch does not take its place.
 
 A `test 'prose name'` declaration (`end 'prose name'` repeats the name) is a function that no program calls, in a file of
 tests, whose name ends in `.maxtest`; anywhere else it is `E2058`, and an empty name is `E2059`. `test` is a word of the
