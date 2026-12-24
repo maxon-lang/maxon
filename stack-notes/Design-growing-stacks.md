@@ -200,9 +200,9 @@ Left out: Go's adaptive first size, until a figure asks for it.
 
 The chain depth is counted for x64 Linux only; the other targets are counted in P4, where the link refuses a chain too deep; P1 and arm64 need theirs before their pieces.
 
-### What is won, measured on x64 Linux
+### What is won, measured
 
-"After" is a scratch build whose stacks are small fixed slots cut from shared mappings, with the entry check and no guard. Its stacks cannot grow, so it stands in for the design and is not it. A 2 KiB slot runs the concurrency programs; the HTTP client needs 4 KiB, which in the design is one growth. System defaults, `vm.max_map_count` 65,530.
+"After" is a scratch build whose stacks are small fixed slots cut from shared mappings, with the entry check and no guard. Its stacks cannot grow, so it stands in for the design and is not it. A 2 KiB slot runs the concurrency programs; the HTTP client needs 4 KiB, which in the design is one growth. On x64 Linux, system defaults, `vm.max_map_count` 65,530:
 
 | | today | after, 2 KiB | after, 4 KiB |
 |---|---|---|---|
@@ -213,7 +213,16 @@ The chain depth is counted for x64 Linux only; the other targets are counted in 
 | `coroutine-churn`, 30,000 | 0.679 s | 0.071 s | 0.106 s |
 | `coroutine-churn`, 80,000 | panics | 0.195 s | 0.268 s |
 
-Windows is not measured yet.
+On x64 Windows 11, 16 processors, the same stand-in with slots of 16 KiB and without the entry check; median of 3 runs, lowest and highest in brackets. Every run gave the right sum.
+
+| `coroutine-churn` | today | after, 16 KiB |
+|---|---|---|
+| 10,000 | 391 ms (381-444) | 44 ms (42-48) |
+| 20,000 | 1,153 ms (1,057-1,234) | 68 ms (62-73) |
+| 40,000 | 2,951 ms (2,728-3,153) | 112 ms (108-113) |
+| 80,000 | 11,984 ms (11,226-12,348) | 229 ms (215-265) |
+
+So the time no longer grows faster than the count there, and is 52 times less at 80,000.
 
 ## 4. Blast radius
 
