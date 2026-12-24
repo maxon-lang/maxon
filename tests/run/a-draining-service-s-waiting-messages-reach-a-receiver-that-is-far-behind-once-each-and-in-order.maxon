@@ -1,0 +1,62 @@
+// A `drains` service is asked to stop with several turns' worth of messages waiting, each of which passes a parcel on to a receiver that
+// is far behind, and its `finish` sends one more. The receiver, once it catches up, has taken every parcel once, in the order they were
+// sent.
+// with: behind
+// schedules: 6
+//> the receiver took 151 parcels behind 200 fills
+
+let waiting = 150 as Number
+
+let last = 151 as Number
+
+service Passer drains implements Ends
+	let to as Behind.handle
+
+	static function create(consumes to Behind.handle) returns Self
+		return Self{to: to}
+	end 'create'
+
+	export function busy(gate Gate.handle)
+		heldAt(gate)
+	end 'busy'
+
+	export function pass(consumes parcel Parcel)
+		try self.to.take(parcel) otherwise panic("the receiver outlives its sender")
+	end 'pass'
+
+	function finish(consumes self)
+		try self.to.take(Parcel.make(last)) otherwise panic("the receiver outlives its sender")
+	end 'finish'
+end 'Passer'
+
+// Feeder sends every parcel in one message: a task would park at the first send that finds a turn's worth waiting.
+service Feeder drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function feed(passer Passer.handle) returns bool
+		for number in 1 to waiting 'parcels'
+			try passer.pass(Parcel.make(number)) otherwise panic("the passer outlives the feeder's message")
+		end 'parcels'
+		return true
+	end 'feed'
+end 'Feeder'
+
+function main() returns ExitCode
+	let far = FarBehind.filled("the passer")
+	let running = spawn Gate.create()
+	let feeder = spawn Feeder.create()
+	let passer = spawn Passer.create(far.receiver.handle)
+	try passer.busy(running.handle) otherwise panic("a running service takes the send")
+	let fed = try feeder.feed(passer.handle) otherwise panic("a running service takes the send")
+	_ = await fed
+	passer.requestStop()
+	running.stop()
+	passer.stop()
+	feeder.stop()
+	far.catchesUp()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

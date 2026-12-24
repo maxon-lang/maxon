@@ -1,0 +1,56 @@
+// A `drains` service is stopped with messages waiting whose handlers send to a receiver that is behind and stays behind until the
+// service has ended. No receiver slows a service that was asked to stop, so the messages it still runs follow one another and the stop
+// returns. The receiver still takes each parcel, in order.
+// with: behind
+// schedules: 6
+//> the draining service has ended
+//> the receiver took 3 parcels behind 200 fills
+
+service Relay drains
+	let to as Behind.handle
+
+	static function create(consumes to Behind.handle) returns Self
+		return Self{to: to}
+	end 'create'
+
+	export function busy(gate Gate.handle)
+		heldAt(gate)
+	end 'busy'
+
+	export function pass(number Number)
+		try self.to.take(Parcel.make(number)) otherwise panic("the receiver outlives its sender")
+	end 'pass'
+end 'Relay'
+
+// Feeder sends what waits in one message of a service: a task would park at a send that finds a turn's worth waiting.
+service Feeder drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function feed(to Relay.handle) returns bool
+		for number in 1 to 3 'waiting'
+			try to.pass(number) otherwise panic("a running service takes the send")
+		end 'waiting'
+		return true
+	end 'feed'
+end 'Feeder'
+
+function main() returns ExitCode
+	let far = FarBehind.filled("the draining service")
+	let running = spawn Gate.create()
+	let feeder = spawn Feeder.create()
+	let relay = spawn Relay.create(far.receiver.handle)
+	try relay.busy(running.handle) otherwise panic("a running service takes the send")
+	let fed = try feeder.feed(relay.handle) otherwise panic("a running service takes the send")
+	_ = await fed
+	relay.requestStop()
+	running.stop()
+	relay.stop()
+	print("the draining service has ended\n")
+	feeder.stop()
+	far.catchesUp()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

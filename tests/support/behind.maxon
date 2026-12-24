@@ -1,0 +1,146 @@
+// A receiver that a test keeps far behind, so that it slows every service that sends to it, and what is sent to it: numbered
+// parcels, each holding storage, which it is to receive once each and in order once it catches up.
+
+export typealias Number = int(0 to 1000000)
+
+// Several turns of the runtime's, so that the receiver is behind by the length of its queue alone.
+let fillsSent = 200 as Number
+
+// How long a receiver is behind at most. No green run comes near it, and a run that reaches it still ends within the runner's deadline.
+let guardMs = 3000
+
+export type Parcel
+	let number as Number
+	let text as String
+
+	export static function make(number Number) returns Self
+		return Self{number: number, text: textOf(number)}
+	end 'make'
+
+	export function opened(destructs self) returns Number
+		if self.text != textOf(self.number) then panic("the text of parcel {self.number} is another's")
+		return self.number
+	end 'opened'
+end 'Parcel'
+
+function textOf(number Number) returns String
+	return "parcel {number}, whose text is long enough to be held in storage of its own"
+end 'textOf'
+
+// Gate is opened by its stop, for which the message of another service looks (heldAt), since a message may await no other party. The
+// messages behind that one wait with it.
+export service Gate drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Gate'
+
+export function heldAt(gate Gate.handle)
+	while not gate.isStopRequested() 'held'
+		sleep(1)
+	end 'held'
+end 'heldAt'
+
+// Guard opens the receiver's gate where the party whose end the test waits for has not ended in time, so that a party which its
+// receiver holds at its end fails the test by what the guard prints, and does not hang it.
+service Guard drains implements Ends
+	let gate as Gate.handle
+	let party as String
+	let timer as Timer
+
+	static function create(consumes gate Gate.handle, consumes party String) returns Self
+		return Self{gate: gate, party: party, timer: Timer.notifyAfter(guardMs, message: self.handle.post(Guard.Message.due))}
+	end 'create'
+
+	export function due()
+		print("the receiver gave up: {self.party} has not ended while the receiver is behind\n")
+		self.gate.requestStop()
+	end 'due'
+
+	function finish(consumes self)
+		self.timer.cancel()
+	end 'finish'
+end 'Guard'
+
+export service Behind drains implements Ends
+	var fills as Number
+	var received as Number
+	var expected as Option with Number
+
+	static function create() returns Self
+		return Self{fills: 0, received: 0, expected: Option.none}
+	end 'create'
+
+	export function hold(gate Gate.handle)
+		heldAt(gate)
+	end 'hold'
+
+	export function fill(mutates self)
+		self.fills = try self.fills + 1 otherwise panic("more fills than were sent")
+	end 'fill'
+
+	export function take(mutates self, consumes parcel Parcel)
+		self.received = try self.received + 1 otherwise panic("more parcels than were sent")
+		let number = parcel.opened()
+		if number != self.received then print("parcel {number} came as {self.received}\n")
+	end 'take'
+
+	// expect is the last thing a sender sends whose parcels a test cannot count: how many there were.
+	export function expect(mutates self, sent Number)
+		self.expected = Option.some(sent)
+	end 'expect'
+
+	function finish(consumes self)
+		match self.expected 'expected'
+			none then print("the receiver took {self.received} parcels behind {self.fills} fills\n")
+			some(sent) then print("the receiver took {"every parcel" if sent == self.received else "{self.received} of {sent} parcels"}\n")
+		end 'expected'
+	end 'finish'
+end 'Behind'
+
+// Filler is a service, which a receiver that is behind slows only once its message has ended, so one message of it sends as many as it
+// likes. It is muted on the receiver from then on.
+service Filler drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function fill(receiver Behind.handle) returns bool
+		for _ in 0 upto fillsSent 'fills'
+			try receiver.fill() otherwise panic("the receiver outlives the filler's message")
+		end 'fills'
+		return true
+	end 'fill'
+end 'Filler'
+
+// FarBehind is a receiver held in its first message until the test has it catch up, once the party named has ended.
+export type FarBehind
+	export let receiver as Behind.owner
+	let filler as Filler.owner
+	let gate as Gate.owner
+	let guard as Guard.owner
+
+	// held is a receiver with nothing queued yet.
+	export static function held(party String) returns Self
+		let gate = spawn Gate.create()
+		let guard = spawn Guard.create(gate.handle, party: party.clone())
+		let receiver = spawn Behind.create()
+		try receiver.hold(gate.handle) otherwise panic("a running service takes the send")
+		return Self{receiver: receiver, filler: spawn Filler.create(), gate: gate, guard: guard}
+	end 'held'
+
+	// filled is a receiver with every fill queued.
+	export static function filled(party String) returns Self
+		let far = Self.held(party)
+		let fills = try far.filler.fill(far.receiver.handle) otherwise panic("a running service takes the send")
+		_ = await fills
+		return far
+	end 'filled'
+
+	export function catchesUp(consumes self)
+		self.guard.stop()
+		self.gate.stop()
+		self.filler.stop()
+		self.receiver.stop()
+	end 'catchesUp'
+end 'FarBehind'

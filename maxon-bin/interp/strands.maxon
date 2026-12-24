@@ -414,18 +414,7 @@ function sendWaitCancelled(mutates vm Vm, t Count) returns bool
 	if not vm.threadAt(t).parked or vm.threadAt(t).parkedOn != ParkKind.send then return false
 	let d = vm.h.oDataAt(vm.threadAt(t).parkSubject)
 	let entry = taskSender(t)
-	var at = 0 as Count
-	var found = false
-	for e in vm.h.sharedAt(d).senders 'senders'
-		if e == entry 'found'
-			found = true
-			break 'senders'
-		end 'found'
-		at = table.successor(at)
-	end 'senders'
-	if not found then panic("interp: a task parked at a send is not on its receiver's list")
-	_ = try vm.h.sharedAt(d).senders.remove(at) otherwise panic("interp: a sender past its list")
-	_ = try vm.h.sharedAt(d).marks.remove(at) otherwise panic("interp: a sender without its mark")
+	removeSender(vm.h.sharedAt(d), entry: entry)
 	vm.h.sharedAt(d).gate = try vm.h.sharedAt(d).gate - 1 otherwise panic("interp: a parked task without its place")
 	// The place it held is in the most the queue held, so the task is a sender to the queue bound, whether or not a message
 	// of it is ever queued.
@@ -1151,7 +1140,7 @@ end 'startMessage'
 // once they are let go (listSender); a listed service's send to the same receiver moves its mark to that send's (markAgain).
 // A start that passes the oldest marks lets those senders go, in order, unless the receiver is listed on another itself
 // (startTaken), and a service whose queue empties lets them all go. A mark counts the posted messages queued too, as the
-// runtime's does (countedAhead).
+// runtime's does (countedAhead). A closed service slows nobody and is slowed by nobody: it is neither listed nor muted.
 let muteNone = 0 as Count
 
 let muteKept = 1 as Count
@@ -1167,32 +1156,64 @@ end 'turnLimitOf'
 // An entry of a service's senders is a service, senderTag times its object, or a thread, senderTag times its id plus 1.
 let senderTag = 2 as Count
 
-// senderSlowed lists the service that the thread works for on a receiver that is behind, once, however many it sends
-// to, and never on itself; a task parks on the receiver, as the runtime's parkSender. A task whose coroutine was cancelled is
-// refused before it takes a place (entryServiceReserve), as the runtime's serviceReserve.
+// senderSlowed lists the service that the thread works for on a receiver that is behind (listService); a task parks on the
+// receiver, as the runtime's parkSender. A task whose coroutine was cancelled is refused before it takes a place
+// (entryServiceReserve), as the runtime's serviceReserve.
 function senderSlowed(mutates vm Vm, receiver Count)
 	let t = vm.cur
 	let sender = messageOf(vm, t: t)
-	let at = vm.h.oDataAt(receiver)
 	if sender != 0 'message'
-		let own = vm.h.oDataAt(sender)
-		let on = vm.h.sharedAt(own).listedOn
-		let entry = serviceSender(sender)
-		if sender == receiver then return
-		if on == receiver 'again'
-			markAgain(vm.h.sharedAt(at), entry: entry)
-			return
-		end 'again'
-		if on != 0 then return
-		listSender(vm.h.sharedAt(at), entry: entry, own: 0)
-		vm.h.sharedAt(own).listedOn = receiver
+		listService(vm, receiver: receiver, sender: sender)
+		checkClosedUnheld(vm, svc: sender)
 		return
 	end 'message'
+	let at = vm.h.oDataAt(receiver)
 	listSender(vm.h.sharedAt(at), entry: taskSender(t), own: 1)
 	// The send has its place, which its reserve, run again once the task goes on, gives (resumedSend).
 	vm.threadAt(t).sendHold = SendHold.placed
 	waitHere(vm, reason: ParkKind.send, subject: receiver)
 end 'senderSlowed'
+
+// listService lists a sender on a receiver once, however many receivers that are behind it sends to, never on itself and not
+// once it is closed, as the runtime's.
+function listService(mutates vm Vm, receiver Count, sender Count)
+	let own = vm.h.oDataAt(sender)
+	if sender == receiver or vm.h.sharedAt(own).gate >= serviceClosed then return
+	let on = vm.h.sharedAt(own).listedOn
+	let at = vm.h.oDataAt(receiver)
+	let entry = serviceSender(sender)
+	if on == receiver 'again'
+		markAgain(vm.h.sharedAt(at), entry: entry)
+		return
+	end 'again'
+	if on != 0 then return
+	listSender(vm.h.sharedAt(at), entry: entry, own: 0)
+	vm.h.sharedAt(own).listedOn = receiver
+end 'listService'
+
+// letGoOfReceiver takes a closed service off the list of the receiver that slows it and unmutes it, which releases a message of
+// it kept muted, as the runtime's letGoOfReceiver.
+function letGoOfReceiver(mutates vm Vm, svc Count) throws Halt
+	let receiver = vm.h.sharedAt(vm.h.oDataAt(svc)).listedOn
+	if receiver == 0 then return
+	let entry = serviceSender(svc)
+	removeSender(vm.h.sharedAt(vm.h.oDataAt(receiver)), entry: entry)
+	var gone = project.CountList.create(0)
+	gone.push(entry)
+	try unmuteEntries(vm, senders: gone)
+end 'letGoOfReceiver'
+
+// removeSender takes a waiting sender and its mark off a service's list.
+function removeSender(mutates d SharedData, entry Count)
+	var at = 0 as Count
+	for e in d.senders 'senders'
+		if e == entry then break 'senders'
+		at = table.successor(at)
+	end 'senders'
+	if at == d.senders.count() then panic("interp: a sender that waits on a service is not on its list")
+	_ = try d.senders.remove(at) otherwise panic("interp: a sender past its list")
+	_ = try d.marks.remove(at) otherwise panic("interp: a sender without its mark")
+end 'removeSender'
 
 // countedAhead is what a mark counts ahead of a sender slowed on a service: the places of its gate, less those of the tasks
 // parked on it, whose messages are not queued, and the posted messages queued on it.
@@ -1273,11 +1294,11 @@ function isMessageOf(vm Vm, b Count, svc Count) returns bool
 end 'isMessageOf'
 
 // mutes is whether behaviour b, a message of service that has run, is muted as its handler ends: its service is listed on
-// a receiver and does not drain on.
+// a receiver, is not closed and does not drain on.
 function mutes(vm Vm, b Count, svc Count) returns bool
 	if svc == 0 or not isMessageOf(vm, b: b, svc: svc) then return false
 	let at = vm.h.oDataAt(svc)
-	return vm.h.sharedAt(at).listedOn != 0 and not drainsOn(vm, at: at)
+	return vm.h.sharedAt(at).listedOn != 0 and vm.h.sharedAt(at).gate < serviceClosed and not drainsOn(vm, at: at)
 end 'mutes'
 
 // drainsOn is whether a listed service runs on instead of being muted: messages are queued behind the one that ran, the
@@ -1307,6 +1328,7 @@ function keepMuted(mutates vm Vm, b Count, svc Count) returns bool throws Halt
 	vm.h.sharedAt(at).kept = b
 	try vm.behaviours.mute.set(b, value: muteKept) otherwise panic("Behaviours.mute: an index past the end")
 	vm.h.sharedAt(at).running = 0
+	checkClosedUnheld(vm, svc: svc)
 	return true
 end 'keepMuted'
 
@@ -1379,14 +1401,17 @@ end 'entryServiceShutdown'
 
 // closeService closes a service's mailbox once, so every later send fails with serviceStopped, and takes the place of the
 // behaviour that ends its state, so it has not ended until that behaviour has started; it says whether it closed it. The close
-// lets go the senders the service slows, as the runtime's shutdownRecord does (letSendersGo), and slowsSenders is false of it
-// from then on.
+// lets go the senders the service slows and then the service itself (letGoOfReceiver), as the runtime's shutdownRecord does,
+// and from then on slowsSenders is false of it and it is listed nowhere.
 function closeService(mutates vm Vm, svc Count) returns bool throws Halt
 	let at = vm.h.oDataAt(svc)
 	if vm.h.sharedAt(at).gate >= serviceClosed then return false
 	vm.h.sharedAt(at).gate = try vm.h.sharedAt(at).gate + serviceClosed + 1 otherwise panic("interp: a gate past a word")
+	vm.deliveries.noteClosed(svc)
 	raceRelease(vm, kind: PointKind.stop, id: svc)
 	try caughtUp(vm, svc: svc)
+	try letGoOfReceiver(vm, svc: svc)
+	checkClosedUnheld(vm, svc: svc)
 	return true
 end 'closeService'
 
@@ -1498,7 +1523,7 @@ end 'unwatch'
 
 // Stops, as the runtime's (runtime/service.maxon, "Stops"): a service stopped at once is closed, its messages queued start
 // and are not handled, each counted delivered once as a dropped one, and the senders it slows are let go at once and never
-// slowed by it again, as at a shutdown (closeService).
+// slowed by it again, nor is it slowed itself, as at a shutdown (closeService).
 let stopStoppedWord = 1 as ir.Word
 
 let shedStoppedWord = 3 as ir.Word

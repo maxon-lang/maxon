@@ -1,0 +1,60 @@
+// A service is stopped once its send, to a receiver that is behind, has found the service not closed and before the send lists it on the
+// receiver (testHoldListing). The stop finds it on no ring, the send then lists it, and the release of its message, which offers to be
+// kept, finds the service closed and lets it go: the receiver is behind until the service has ended.
+// The held send keeps its processor, so one processor cannot hold the case.
+// with: runtime/calls
+// with: runtime/looks
+// with: runtime/heldreceivers
+//> the release let the service go, and it ended while its receiver was behind
+
+service Sender drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function sends(receiver Receiver.handle, name Count)
+		__Raw.storeRelease(name, offset: 0, value: runningService())
+		try receiver.fills() otherwise panic("a live service takes the send")
+	end 'sends'
+end 'Sender'
+
+// The threads that run once the release is over: main's and the receiver's, in its call.
+let mainAndReceiver = 2 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	if procCount(scheduler) >= 2 'held'
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+		let receiverGoes = newWord()
+		let name = newWord()
+		let held = Held.start(receiverGoes)
+		let sender = spawn Sender.create()
+		testHoldsChange(scheduler, clear: 0, add: testHoldListing)
+		try sender.sends(held.owner.handle, name: name) otherwise panic("a live service takes the send")
+		enterBlocking()
+		holdUntil(scheduler, hold: testHoldListing, bits: testEndHeld, value: testEndHeld)
+		exitBlocking()
+		let own = __Raw.loadAcquire(name, offset: 0)
+		sender.requestStop()
+		if __Raw.loadAcquire(own, offset: serviceWaitOffset) != waitNone then panic("the send listed its service before the stop")
+		testHoldsChange(scheduler, clear: testHoldListing, add: 0)
+		testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+		watchUntil(__Raw.codeAddress("isReleased"), argument: own)
+		awaitRunning(mainAndReceiver)
+		if onRing(held.record, sender: own) != 0 then panic("the release left the closed service on the ring of its receiver")
+		sender.stop()
+		letGo(receiverGoes)
+		held.ends()
+		free(receiverGoes)
+		free(name)
+	end 'held'
+	print("the release let the service go, and it ended while its receiver was behind\n")
+	return 0
+end 'main'
+
+// isReleased is whether the message of a service has ended, its release kept or the end of the service begun, a watch's condition.
+function isReleased(svc Count) returns Count
+	return set if __Raw.loadAcquire(svc, offset: serviceWaitOffset) > waitListed or endStarted(svc) else unset
+end 'isReleased'
+
+// unsupported-targets: wasm32-wasi

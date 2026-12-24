@@ -6,7 +6,8 @@
 //   stop at once of its service; a send that fails, fails only "stopped", or "busy" where its policy refuses it; and every
 //   reply a sender keeps is answered once, with what its handler gave, or busy, or serviceStopped;
 // - sender order: the messages of one sender to one service are handled in the order they were sent;
-// - progress: the run never stops with only backpressure holding it, every live service muted and every task parked at a send;
+// - progress: the run never stops with only backpressure holding it, every live service muted and every task parked at a send,
+//   and no closed service is left listed on a receiver or muted once a step is over, since nothing may slow it;
 // - queue bound: a service's queue stays within the bound the header of runtime/service.maxon states for the shape of its
 //   senders and receivers, where it states one.
 //
@@ -95,7 +96,8 @@ end 'UnsentPair'
 // Traffic is who sent to a service and whom it sent to, which its queue's bound follows from (queueBound): how many senders it
 // had, how many of them were tasks, the first of them with the pair of the two, and how many services it sent to, the first of
 // them itself or not. place orders the services by their first message. judged is whether the service has completed with a
-// queue that no bound it may come to have is below (settledQueue), so that nothing more is asked of its senders.
+// queue that no bound it may come to have is below (settledQueue), so that nothing more is asked of its senders. closed is
+// whether the service was closed, which raises the bound of its consumer where it is a relay (consumerBound).
 type Traffic
 	var senders as Count
 	var tasks as Count
@@ -105,9 +107,10 @@ type Traffic
 	var tellsItself as bool
 	var place as Count
 	var judged as bool
+	var closed as bool
 
 	static function none() returns Traffic
-		return Traffic{senders: 0, tasks: 0, feeder: 0, fedBy: 0, receivers: 0, tellsItself: false, place: 0, judged: false}
+		return Traffic{senders: 0, tasks: 0, feeder: 0, fedBy: 0, receivers: 0, tellsItself: false, place: 0, judged: false, closed: false}
 	end 'none'
 
 	// noteSender counts a sender that sent to the service for the first time.
@@ -214,6 +217,12 @@ type Deliveries
 		return traffic.expect(svc, what: "traffic of a service")
 	end 'trafficOf'
 
+	// noteClosed keeps that a service was closed, which may be before the pair of a message it took a place for is made.
+	function noteClosed(mutates self, svc Count)
+		let slot = self.trafficSlot(svc)
+		traffic.valueAt(slot).closed = true
+	end 'noteClosed'
+
 	function giveBack(mutates self, pair Count, poisoning bool)
 		_ = pairs.remove(table.pairKey(self.senderAt(pair), value: self.receiverAt(pair)))
 		pool.giveBack(pair, again: not poisoning)
@@ -299,9 +308,9 @@ end 'taskSender'
 // holds at most the larger of a turn and its tasks, plus one per task: a task let go has every message it sent before
 // started, so it holds at most its last one queued and its next one parked; a relay that one task sends to and that sends
 // to one other service, a turn and 2; and the consumer that only such a relay sends to, two turns and 4, where each handler
-// of the relay sends it one message. The header counts a service's messages from its first slowed send to its mute, which
-// is a whole handler's, so a relay whose handler sends more passes its consumer more per mute, and that shape states no
-// number.
+// of the relay sends it one message, and one more where the relay was closed. The header counts a service's messages from
+// its first slowed send to its mute, which is a whole handler's, so a relay whose handler sends more passes its consumer
+// more per mute, and that shape states no number.
 function queueBound(d Deliveries, svc Count, turn Count) returns Option with Count
 	let traffic = d.trafficOf(svc)
 	let posted = postedOutstanding()
@@ -311,13 +320,21 @@ function queueBound(d Deliveries, svc Count, turn Count) returns Option with Cou
 		return Option.some(try parked + tasks + posted otherwise panic("interp: a bound past a word"))
 	end 'leaf'
 	if traffic.isRelay() then return Option.some(try turn + 2 + posted otherwise panic("interp: a bound past a word"))
-	if traffic.fedByOne() and d.feedsOnce(svc) and d.trafficOf(traffic.feeder / senderTag).isRelay() then return Option.some(consumerBound(turn))
+	if traffic.fedByOne() and d.feedsOnce(svc) 'consumer'
+		let relay = d.trafficOf(traffic.feeder / senderTag)
+		if relay.isRelay() then return Option.some(consumerBound(turn, relayClosed: relay.closed))
+	end 'consumer'
 	return Option.none
 end 'queueBound'
 
-// consumerBound is the bound of a consumer that a relay alone sends to.
-function consumerBound(turn Count) returns Count
-	return try 2 * turn + 4 + postedOutstanding() otherwise panic("interp: a bound past a word")
+// closedRelayFinishSends is what the finish of a closed relay sends a consumer that each of its handlers sends once.
+let closedRelayFinishSends = 1 as Count
+
+// consumerBound is the bound of a consumer that a relay alone sends to. A closed relay is slowed by nothing and passes on
+// what it holds, which the header counts as two turns and 4 besides what its finish sends.
+function consumerBound(turn Count, relayClosed bool) returns Count
+	let finishes = closedRelayFinishSends if relayClosed else 0 as Count
+	return try 2 * turn + 4 + finishes + postedOutstanding() otherwise panic("interp: a bound past a word")
 end 'consumerBound'
 
 // settledQueue is whether the most messages that the service svc, which has completed, held is within every bound that it has
@@ -327,7 +344,8 @@ end 'consumerBound'
 function settledQueue(d Deliveries, svc Count, turn Count, most Count, room Count) returns bool
 	var bound = queueBound(d, svc: svc, turn: turn)
 	let traffic = d.trafficOf(svc)
-	if traffic.fedByOne() and d.feedsOnce(svc) and d.trafficOf(traffic.feeder / senderTag).senders == 0 then bound = Option.some(consumerBound(turn))
+	// A service that nothing was sent to may still become a relay, and one that is not closed.
+	if traffic.fedByOne() and d.feedsOnce(svc) and d.trafficOf(traffic.feeder / senderTag).senders == 0 then bound = Option.some(consumerBound(turn, relayClosed: false))
 	return not bound.isSome() or most <= (try bound.unwrap() + room otherwise panic("interp: a bound past a word"))
 end 'settledQueue'
 
@@ -354,6 +372,18 @@ end 'judgeQueue'
 function postedOutstanding() returns Count
 	return 0
 end 'postedOutstanding'
+
+// checkClosedUnheld checks a service that a step closed, listed or muted: once closed it waits on no receiver, so the step
+// leaves it neither listed nor muted.
+function checkClosedUnheld(mutates vm Vm, svc Count)
+	let at = vm.h.oDataAt(svc)
+	if vm.h.sharedAt(at).gate < serviceClosed then return
+	if vm.h.sharedAt(at).kept != 0 'muted'
+		oracleFails(vm, oracle: Oracle.progress, found: "{objectText(vm, o: svc)} is closed and still muted")
+	end 'muted' else if vm.h.sharedAt(at).listedOn != 0 'listed'
+		oracleFails(vm, oracle: Oracle.progress, found: "{objectText(vm, o: svc)} is closed and still listed on {objectText(vm, o: vm.h.sharedAt(at).listedOn)}")
+	end 'listed'
+end 'checkClosedUnheld'
 
 // oracleFails records that an oracle failed, with what it found.
 function oracleFails(mutates vm Vm, oracle Oracle, consumes found String)

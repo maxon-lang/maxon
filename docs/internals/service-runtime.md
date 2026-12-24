@@ -140,6 +140,11 @@ muting never stops the program; in short:
 - A slowed **service** is listed on the receiver and **muted** at the end of its handler: its behaviour's release is kept, so
   it holds its record and runs no next message, and no handler ever waits. Its unmute resumes the release
   (`behaviourResumed`). Unmutes go a turn's worth at a time onto the global run queue.
+- A **closed** service is slowed by no receiver. The stop takes it off the list of the receiver that slows it and unmutes
+  it (`letGoOfReceiver`), and a send of it lists it nowhere. A stop may also come between that send's look at the gate and
+  its listing, where the stop finds it on no list: a release therefore reads the gate once it has offered its record
+  (`keepsRelease`). The stop exchanges the gate and then reads the listing, the release exchanges the wait word and then
+  reads the gate, so one of the two sees the other.
 - A type's overload policies (`@policy`) decide what a send does while its service is behind: queue, refuse, discard, replace
   the pending message of a coalescing kind, or let a shedding policy drop queued messages as a message starts.
 
@@ -150,8 +155,12 @@ the compiled code picks the entry from the service's type. A stop of a `drains` 
 the same exchange, takes the place of the behaviour that ends the state (`stopReserved`): the messages queued before it
 still run, and the service has not ended until that behaviour has started. A stop of a `discards` service closes it the same
 way and sets `serviceStoppedNow`: each queued behaviour still runs its thunk, in order, but instead of the handler it drops
-what it holds, or runs the message's unrun body, and fails its reply's await with `serviceStopped`, and the senders the
-service slows are let go at once. A state type that implements `Ends` has its finish called in place of the state's drop.
+what it holds, or runs the message's unrun body, and fails its reply's await with `serviceStopped`. A state type that
+implements `Ends` has its finish called in place of the state's drop.
+
+Either stop lets go at once every sender the service slows (`letSendersGo`), and the service itself where a receiver slows
+it (`letGoOfReceiver`, "Slowed senders"). Nothing slows it from then on, so what it still sends is queued, once each and
+in order, and its end waits only for its own work and for the services it stopped as their owner.
 
 An owner's `stop()` is three steps. `rt.service.adopt` (`serviceAdopt`) makes the service whose code runs, if any, the
 parent of the owner's service, and says whether one did; the stop follows; and where no service took the child, in a task,

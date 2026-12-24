@@ -787,7 +787,7 @@ in a coroutine or a parallel loop of one, so where one of them never ends, neith
   handler until the receiver catches up. A send that a message, a factory or a `finish` makes in a coroutine or a parallel
   loop is its service's: it does not park. A service's sends to itself never slow it. No program chooses a number. A
   cancel of a parked coroutine ends its wait (see Cancellation and Dropped Promises), and a stop of the
-  receiver lets every sender it slowed go.
+  receiver lets every sender it slowed go. A service that has been asked to stop is slowed by no receiver.
 - **Overload policies.** A message may name what becomes of its work while its service is behind with `@policy T` on
   the line above it: `Keep` (the default: senders are slowed), `Refuse` (a message with a reply fails with `busy`),
   `DropNewest`, `DropOldest`, `Latest` (only the newest message of the kind waits), and `PerClientFair`, all from the
@@ -909,6 +909,10 @@ backpressure slowed is let go (a task waiting at its send goes on, and a sending
 next message). The message a `discards` service drops releases what it holds, or runs its
 [unrun body](#the-unrun-body), and the await of its reply fails with `serviceStopped`.
 
+No receiver slows a service that has been asked to stop: what the messages a `drains` service still runs, unrun bodies
+and `finish` send is queued, once each and in order. So its end waits only for its own work and for the services it
+stopped as their owner.
+
 **`stop()` waits for as long as the service takes.** A service whose message never returns, in a loop that does not end,
 a wait on a socket that sends nothing or a read of standard input, never ends, and `stop()` on it hangs; cancelling the
 coroutine that waits does not end the wait. A program that has to leave anyway calls `Process.exit`, which waits for
@@ -1016,9 +1020,10 @@ end 'main'
 - It follows a message's rules: it waits on no other party (**E3221**). It returns nothing (**E3005**), throws nothing
   (**E3059**) and makes no deferred reply (**E3222**). The await of the dropped message's reply fails with
   `serviceStopped` once it has run.
+- Backpressure does not hold what it sends: no receiver slows a service that has been asked to stop.
 - Only a stop runs it. A send to a service that has stopped gives the values back in its error, and a message that a
-  [policy](#messages-and-replies) sheds runs no body. A **posted message** that a stop drops runs none either: it may
-  hold only values that can be dropped (**E3968**).
+  [policy](#messages-and-replies) sheds runs no body. A **posted message** that is cancelled, or comes after its service
+  has ended, runs none either: it may take only values that can be dropped (**E3968**).
 - `maxon fix` writes a missing one where every such parameter has exactly one way to end it.
 
 ### What Crosses a Message

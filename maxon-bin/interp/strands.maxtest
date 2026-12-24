@@ -319,3 +319,20 @@ test 'a service muted for good is a deadlock'
 	expectDeadlock("muted for good", out: out, chain: "main awaits the stop of S, which rSecond holds\nrSecond awaits a reply of xMessage, which its muted behaviour holds\n")
 	if not heldWaitSays(out, fragments: says("rSecond awaits a reply of xMessage", b: "", c: "", d: "")) then panic("muted for good: {oracleFailuresText(out.oracleFailures)}")
 end 'a service muted for good is a deadlock'
+
+// The close takes a listed service off its receiver, its mark with it, and a send of a closed one lists it nowhere.
+test 'a closed service is listed on no receiver'
+	var s = Sending.start()
+	let receiver = s.service()
+	let sender = s.service()
+	listService(s.vm, receiver: receiver, sender: sender)
+	let into = s.vm.h.oDataAt(receiver)
+	if s.vm.h.sharedAt(into).senders.count() != 1 then panic("an open service that sends to one behind is not listed on it")
+	let closed = try closeService(s.vm, svc: sender) otherwise panic("a close that halts")
+	let at = s.vm.h.oDataAt(sender)
+	if not closed or s.vm.h.sharedAt(at).listedOn != 0 or s.vm.h.sharedAt(into).senders.count() != 0 or s.vm.h.sharedAt(into).marks.count() != 0 'kept'
+		panic("a closed service is left on its receiver's list")
+	end 'kept'
+	listService(s.vm, receiver: receiver, sender: sender)
+	if s.vm.h.sharedAt(at).listedOn != 0 or s.vm.h.sharedAt(into).senders.count() != 0 then panic("a send of a closed service listed it")
+end 'a closed service is listed on no receiver'

@@ -1,0 +1,52 @@
+// The `finish` of a service sends several turns' worth of parcels to a receiver that is far behind, whichever end the service declares.
+// The receiver, once it catches up, has taken every parcel once, in the order they were sent.
+// with: behind
+// schedules: 6
+//> the receiver took 150 parcels behind 200 fills
+//> the receiver took 150 parcels behind 200 fills
+
+let sent = 150 as Number
+
+service Draining drains implements Ends
+	let to as Behind.handle
+
+	static function create(consumes to Behind.handle) returns Self
+		return Self{to: to}
+	end 'create'
+
+	function finish(consumes self)
+		sendsAll(self.to)
+	end 'finish'
+end 'Draining'
+
+service Discarding discards implements Ends
+	let to as Behind.handle
+
+	static function create(consumes to Behind.handle) returns Self
+		return Self{to: to}
+	end 'create'
+
+	function finish(consumes self)
+		sendsAll(self.to)
+	end 'finish'
+end 'Discarding'
+
+function sendsAll(to Behind.handle)
+	for number in 1 to sent 'parcels'
+		try to.take(Parcel.make(number)) otherwise panic("the receiver outlives its sender")
+	end 'parcels'
+end 'sendsAll'
+
+function main() returns ExitCode
+	let first = FarBehind.filled("the draining service")
+	let draining = spawn Draining.create(first.receiver.handle)
+	draining.stop()
+	first.catchesUp()
+	let second = FarBehind.filled("the discarding service")
+	let discarding = spawn Discarding.create(second.receiver.handle)
+	discarding.stop()
+	second.catchesUp()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

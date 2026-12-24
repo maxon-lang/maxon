@@ -194,3 +194,46 @@ test 'the seeds from 0 draw each turn limit once'
 		if turnLimitOf(seedOfTest(k)) != k + 1 then panic("the seed {k} draws the turn limit {turnLimitOf(seedOfTest(k))}, not {k + 1}")
 	end 'seeds'
 end 'the seeds from 0 draw each turn limit once'
+
+// statedBound is the bound queueBound states, or 0 where it states none.
+function statedBound(d Deliveries, svc Count, turn Count) returns Count
+	let stated = queueBound(d, svc: svc, turn: turn)
+	return stated.unwrap() if stated.isSome() else 0
+end 'statedBound'
+
+// A closed relay is slowed by nothing and passes on what it holds, so its consumer holds one message more, its finish's, and
+// no other bound moves.
+test 'a closed relay leaves its consumer one message more'
+	var d = Deliveries.new()
+	let turn = 3 as Count
+	_ = d.pairOf(taskSender(1), to: 7)
+	_ = d.pairOf(serviceSender(7), to: 8)
+	let open = statedBound(d, svc: 8, turn: turn)
+	d.noteClosed(8)
+	let closedConsumer = statedBound(d, svc: 8, turn: turn)
+	d.noteClosed(7)
+	let closedRelay = statedBound(d, svc: 8, turn: turn)
+	let relay = statedBound(d, svc: 7, turn: turn)
+	if open != 2 * turn + 4 or closedConsumer != open then panic("the consumer of an open relay has no bound of two turns and 4")
+	if closedRelay != 2 * turn + 5 then panic("the consumer of a closed relay has no bound of two turns and 5")
+	if relay != turn + 2 then panic("the close of a relay moved its own bound")
+end 'a closed relay leaves its consumer one message more'
+
+// The close of the model leaves no service listed or muted, so the states the progress check refuses are made by hand.
+test 'a closed service that is listed or muted fails progress'
+	var s = Sending.start()
+	let receiver = s.service()
+	let svc = s.service()
+	let closed = try closeService(s.vm, svc: svc) otherwise panic("a close that halts")
+	if not closed or s.vm.oracleFailures.count() != 0 then panic("the close of a service that waits on none fails an oracle")
+	let at = s.vm.h.oDataAt(svc)
+	s.vm.h.sharedAt(at).listedOn = receiver
+	checkClosedUnheld(s.vm, svc: svc)
+	s.vm.h.sharedAt(at).kept = 1
+	checkClosedUnheld(s.vm, svc: svc)
+	if s.vm.oracleFailures.count() != 2 then panic("{s.vm.oracleFailures.count()} states of a closed service failed progress, not 2")
+	for (i, said) in [(0 as Count, "is closed and still listed on"), (1 as Count, "is closed and still muted")] 'states'
+		let failure = s.vm.oracleFailures.get(i)
+		if failure.oracle != Oracle.progress or not table.contains(failure.found, fragment: said) then panic("wanted progress saying '{said}':\n{failure.text()}")
+	end 'states'
+end 'a closed service that is listed or muted fails progress'

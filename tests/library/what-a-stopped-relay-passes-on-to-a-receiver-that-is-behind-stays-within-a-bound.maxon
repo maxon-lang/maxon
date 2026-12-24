@@ -1,0 +1,60 @@
+// A relay that one task alone feeds is asked to stop while its receiver, which takes no message until the relay has ended, is behind. The
+// stopped relay is no longer slowed, and passes on only what it held: the receiver's queue stays within the bound that
+// runtime/service.maxon derives for a relay that was closed, with the one message that its `finish` sends, and it takes every parcel.
+// with: behind
+// schedules: 6
+//> the receiver's queue stayed within its bound
+//> the receiver took every parcel
+
+// turn is the runtime's turnBehaviours: the interpreter's turn is shorter, so the bound holds there with room.
+let turn = 64 as Count
+
+// The bound's term besides the two turns, with the one message that the relay's finish sends.
+let besides = 5 as Count
+
+// Long enough for the relay to be muted and its feeder to park.
+let muteMs = 20
+
+let offers = 1000 as Number
+
+service Relay drains implements Ends
+	let to as Behind.handle
+	var passed as Number
+
+	static function create(consumes to Behind.handle) returns Self
+		return Self{to: to, passed: 0}
+	end 'create'
+
+	export function pass(mutates self)
+		self.passed = try self.passed + 1 otherwise panic("more messages than were offered")
+		try self.to.take(Parcel.make(self.passed)) otherwise panic("the receiver outlives its sender")
+	end 'pass'
+
+	function finish(consumes self)
+		try self.to.expect(self.passed) otherwise panic("the receiver outlives its sender")
+	end 'finish'
+end 'Relay'
+
+// feed sends to the relay until the relay refuses.
+function feed(relay Relay.handle)
+	for _ in 0 upto offers 'offers'
+		try relay.pass() otherwise return
+	end 'offers'
+	panic("the relay was never slowed")
+end 'feed'
+
+function main() returns ExitCode
+	let far = FarBehind.held("the relay")
+	let relay = spawn Relay.create(far.receiver.handle)
+	let feeding = async feed(relay.handle)
+	sleep(muteMs)
+	relay.stop()
+	await feeding
+	let most = far.receiver.mostQueued()
+	let stayed = "stayed within" if most <= turn + turn + besides else "held {most}, past"
+	print("the receiver's queue {stayed} its bound\n")
+	far.catchesUp()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

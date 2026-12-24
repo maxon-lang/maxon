@@ -1,0 +1,86 @@
+// A `discards` service is stopped with messages waiting whose unrun bodies send to a receiver that is behind and stays behind until the
+// service has ended. No receiver slows a service that was asked to stop, so each body's turn follows the one before it and the stop
+// returns: for a kind that is sent and for one that is posted. The receiver still takes each parcel, in order.
+// with: behind
+// schedules: 6
+//> the service of the sent kind has ended
+//> the receiver took 3 parcels behind 200 fills
+//> the service of the posted kind has ended
+//> the receiver took 3 parcels behind 200 fills
+
+service Kid drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Kid'
+
+service Dropper discards
+	let to as Behind.handle
+
+	static function create(consumes to Behind.handle) returns Self
+		return Self{to: to}
+	end 'create'
+
+	export function busy(gate Gate.handle)
+		heldAt(gate)
+	end 'busy'
+
+	export function sent(number Number)
+		print("sent {number} was handled\n")
+	end 'sent' unrun 'dropped'
+		try self.to.take(Parcel.make(number)) otherwise panic("the receiver outlives its sender")
+	end 'dropped'
+
+	export function posted(number Number)
+		print("posted {number} was handled\n")
+	end 'posted' unrun 'dropped'
+		try self.to.take(Parcel.make(number)) otherwise panic("the receiver outlives its sender")
+	end 'dropped'
+end 'Dropper'
+
+// Feeder sends what waits in one message of a service: a task would park at a send that finds a turn's worth waiting.
+service Feeder drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function feed(to Dropper.handle) returns bool
+		for number in 1 to 3 'waiting'
+			try to.sent(number) otherwise panic("a running service takes the send")
+		end 'waiting'
+		return true
+	end 'feed'
+end 'Feeder'
+
+function main() returns ExitCode
+	stopped("the sent kind", posts: false)
+	stopped("the posted kind", posts: true)
+	return 0
+end 'main'
+
+function stopped(kind String, posts bool)
+	let kid = spawn Kid.create()
+	let dead = kid.handle
+	kid.stop()
+	let far = FarBehind.filled("the service of {kind}")
+	let running = spawn Gate.create()
+	let feeder = spawn Feeder.create()
+	let dropper = spawn Dropper.create(far.receiver.handle)
+	try dropper.busy(running.handle) otherwise panic("a running service takes the send")
+	if posts 'post'
+		for number in 1 to 3 'waiting'
+			dead.notifyStopped(dropper.post(Dropper.Message.posted(number)))
+		end 'waiting'
+	end 'post' else 'send'
+		let fed = try feeder.feed(dropper.handle) otherwise panic("a running service takes the send")
+		_ = await fed
+	end 'send'
+	dropper.requestStop()
+	running.stop()
+	dropper.stop()
+	print("the service of {kind} has ended\n")
+	feeder.stop()
+	far.catchesUp()
+end 'stopped'
+
+// unsupported-targets: wasm32-wasi

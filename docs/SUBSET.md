@@ -3971,7 +3971,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   body, and the await of its reply fails with `serviceStopped`, a case of that await's error ("Stops"). The state ends after
   that, by its `finish` where it is `Ends`. A caller that wants the queued work of a `discards` service done first awaits a
   reply: a service starts messages in the order of the sends, so by the time it answers, it has handled what that caller sent
-  before. **A stop waits for as long as the service takes.** `stop()` hangs on a service whose message never returns, in a
+  before. **A stop waits for as long as the service takes.** The end waits only for the service's own work and for the
+  services it stopped as their owner: no receiver slows it from the stop on ("Backpressure"). `stop()` hangs on a service whose message never returns, in a
   loop that does not end or in a wait for a socket or for standard input; no cancel ends the wait, and `Process.exit` is how
   a program leaves. `await x.stopped()` of a service that nothing stops is the runtime's deadlock report once nothing else
   can run.
@@ -3989,7 +3990,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   message's `requires` conditions and states none of its own (`E3978`). It runs on the service's green thread, in the
   dropped message's turn, the dropped messages in the order they were sent, so the factory has run, the state exists and
   `finish` runs after all of them. It holds the service as a message does, so it waits on no other party (`E3221`) and its
-  sends are held to a message's rules, and a child it stops is adopted. It returns nothing (`E3005`), throws nothing
+  sends are held to a message's rules, and no receiver slows it for them ("Backpressure"), and a child it stops is adopted. It returns nothing (`E3005`), throws nothing
   (`E3059`, at a `throw` or a `try` with no `otherwise`) and makes no deferred reply (`E3222`), whatever its message
   returns, throws or defers, and the await of the dropped message's reply fails with `serviceStopped` after it has run.
   Of a generic service it is checked once, with the type parameters opaque. `maxon fix` writes a missing one
@@ -4204,7 +4205,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   finds; a service that lets its senders go unmutes them in order, 64 at a time; and a service that is muted lets its own
   senders go, which is what keeps any cycle of muted services from closing. A service that is closed by a stop (see
   "Stops") lets every sender it slows go at once, its tasks readied together as Go's `closechan`
-  readies a channel's waiters (the last one readied runs next), and slows none after. A cancel of a task's coroutine parked at a send ends its wait, taking it
+  readies a channel's waiters (the last one readied runs next), and slows none after. Nor does any receiver slow it from the moment it is asked to stop: one that had muted it lets it go then, and what it still runs (the messages of a `drains` service, unrun bodies, `finish`) sends as before, each send queued once and in order. A closed mailbox takes no more, so there is no source to slow. A cancel of a task's coroutine parked at a send ends its wait, taking it
   off the receiver's list as Go's `dequeueSudoG` takes a cancelled `select`'s waiter off a channel, and the send fails
   with `cancelled`, its place given back and its arguments with it where its kind gives them back; a send of a task's
   cancelled coroutine that would park fails so too, taking no place. A cancelled coroutine runs on to its end, and a send of it that nothing slows is queued, so it may still
@@ -4221,7 +4222,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   and watch of a stop, which are never slowed. The sent bound, whatever the speeds where one task sends: main and a slow
   consumer, 65; main, a relay and the consumer, 66 at the relay and 132 at the consumer (2 x 64 + 4: a relay that drains
   on is behind or has main parked on it, so main stays parked until its mute, and it passes on only what it held, at
-  most 66; derived as 2 x 64 + 3, for a relay that has no posted messages of its own); N tasks and a slow consumer only
+  most 66; derived as 2 x 64 + 3, for a relay that has no posted messages of its own), and, once the relay is closed, 132 at the consumer and what the relay's `finish` sends; N tasks and a slow consumer only
   they send to, max(64, N) + N, a task let go having every message it sent before started, so that it holds at most its
   last one queued and its next one parked. A message still on its way to the queue as its sender is let go (overtaken by
   posted messages) adds nothing: each bound counts a sender's one place on its way already. A message whose parallel loop
@@ -4230,17 +4231,18 @@ maxon's surface, on the records of the service table, behaviours and green threa
   service is listed on one receiver at a time, so a second receiver that is behind gets its next
   handler after each unmute by the first. `h.mostQueued()`, in the library tier, is the most messages a slowed send to
   the service found queued, exact once past 64, which tests hold the bound to. An executable run with
-  `MAXON_COUNT_SLOWED_SENDS=on` counts its slowed sends and writes `slowed sends: N` on standard error once everything has
+  `MAXON_COUNT_SLOWED_SENDS=on` counts its slowed sends (those that found their receiver behind, a closed service's among them) and writes `slowed sends: N` on standard error once everything has
   finished (a measurement aid; off, which is any other value, a slowed send reads one word more and no other send anything). The interpreter models the same rules, with
   a turn of 1 to 4 messages drawn from the seed, and a service muted with nothing left to unmute it is a deadlock while main
   waits. Its oracles of backpressure (`maxon-bin/interp/oracles.maxon`) check every run that sends: every message whose send
   succeeded is handled exactly once; each sender's messages to a service (a service's from all its handlers, a task's) are
   handled in the order sent; a run never stops with backpressure alone holding it, every waiting thread a task parked at a
-  send, with services muted or tasks so parked (progress); and the most a service held stays within the bound above for
+  send, with services muted or tasks so parked, and no closed service is left listed on a receiver or muted once a step
+  is over (progress); and the most a service held stays within the bound above for
   the shapes it is stated for, for every sender, with no posted messages, which the interpreter does not run (the posted term is 0): a
   service that sends to none and that only tasks send to (the parts of a task's parallel loop among them), the larger of the
   turn and its tasks, plus one per task; a relay of one task to one service, the turn and 2; that relay's lone consumer,
-  two turns and 4, the bound the header proves. The interpreter lets a slowed sender
+  two turns and 4, and one more where the relay was closed, for its `finish`, the bounds the header proves. The interpreter lets a slowed sender
   go by its mark as the runtime does. An oracle that fails is an internal
   error that names it, the seed of the schedule and the standard input, never a report of the program; the fuzz lanes take
   the failures as data, each with its oracle, and fail the run with them. `fuzz --services`
@@ -4394,7 +4396,9 @@ maxon's surface, on the records of the service table, behaviours and green threa
   names it, as a case of the union (`Sup.Message.childStopped(id)`) or, for a value of any other form, every case of the
   union. Only the first hop needs a policy: a send in the
   handler of a first hop's kind is a second hop and needs none, and the posted kind itself names none (the runtime
-  coalesces its posts). `E3948` and `busy` apply to a first hop's policy as to any. A function value passed to a call is
+  coalesces its posts). Neither an unrun body nor a `finish` is judged: each runs only as its service ends, an unrun body at
+  most once for each message queued ahead of the end, and a closed mailbox takes no more, so nothing feeds them without
+  end. `E3948` and `busy` apply to a first hop's policy as to any. A function value passed to a call is
   judged where it is written, as for waits (the bullet "Holders never wait"): a closure's sends are the handler's own, and
   a function named there is one the handler calls. A call through any other function value or an interface, whose target
   the check cannot see, is taken to send nothing, unless the interface requires service, whose requirements are held to
@@ -4440,7 +4444,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   lets the queued messages run, as maxon's shutdown does, so a reply always comes; of a `discards` one, the message that runs
   as it stops ends as it would, and every message queued is not handled, but drops what it holds, the box of a pending word
   among it, or runs its unrun body, and fails the await of its reply with `serviceStopped`. Either lets the service's slowed
-  senders go at once and slows none again (see "Backpressure"), and the shedding horizon of a `discards` service that has
+  senders go at once and slows none again, and from then on no receiver slows the service (see "Backpressure"); the shedding horizon of a `discards` service that has
   stopped is never read again. **A stop's end is watched or waited for**: a task that wants the end of a service that another
   party stops writes `await x.stopped()` and then `x.stop()`, since a `stop()` alone asks for the end itself.
   **A stop is asked about** with `h.isStopRequested()`, a `bool`, on a `T.handle`, an `I.handle` and an owner;

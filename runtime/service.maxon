@@ -46,7 +46,9 @@
 //   run queue, the last of each batch carrying the rest, so a fan-in is not woken all at once to overload it again
 //   (ponyc #2980). There is no operation that applies pressure by hand, whose cycles deadlocked ponyc (#3382).
 // - A service that is closed, by a shutdown or a stop at once, lets every sender it slows go and slows none after
-//   (letSendersGo), since it may never run again.
+//   (letSendersGo), since it may never run again. Nor is it slowed itself from then on (letGoOfReceiver): a closed mailbox
+//   takes no more, so there is no source to slow, and its end would wait for a receiver that may be waiting for that end.
+//   What it still runs, its messages, their unrun bodies and its finish, sends as before, and each send is queued.
 // - A send of a cancelled task fails, with SendError.cancelled, only where it would be slowed: a task whose coroutine was
 //   cancelled takes no place where its receiver slows senders (serviceReserve), and a cancel of a task parked at a send, or
 //   deciding to park, gives its place back and ends the wait (cancelSendWait, parkSender). A send that is not slowed queues
@@ -106,6 +108,14 @@
 // only what was counted on it as h0 ended, less the task's place parked: at most its T + 2. E is at most 1 + (T + 2), and
 // the count at most 2 * T + 3, with the message on its way inside it as 1 is at most T.
 //
+// Once such a relay is closed: 2 * T + 4, and what its finish sends. Nothing slows it from the close on, and it passes on
+// only what it holds. Let s be the last time before the close that it sent unlisted, so at most T counted then. Where it
+// is unlisted at the close, it sends after s for the message it runs and those it holds: at most T + 1 + (T + 2). Where
+// it is listed and was not let go since s, it sends after s for h0, for what it drained in the listing, at most T + 1
+// since the task's place is parked, and, where that drain ended in its mute, for two of the task's: the message the mute
+// let go and the next, parked until the close: at most T + 1 + (T + 1) + 2. Where it was let go since s, 1 stands for the
+// first T, as above. The closed relay refuses the task's next send.
+//
 // A chain adds a stage's bound at each stage. Each part of a parallel loop that no message runs counts as a task, and those
 // of a message's loop send as its service. A service is listed on one receiver at a time, so a second receiver that is
 // behind gets that service's next handler after each unmute by the first, and its bound counts on how often the first lets
@@ -126,7 +136,8 @@
 // sender listed on it so far (muteService), so whoever stays listed on a muted service was listed after its mute, and was
 // itself muted later still, when its handler ended. Around a cycle each mute would come after the next one's: none
 // closes, whatever the rule that made the receivers behind. Tasks wait on no one but a receiver. A muted behaviour stays
-// counted among the live ones.
+// counted among the live ones. The close of a sender takes its entry off early and adds none, so it leaves every entry the
+// argument is about where it was.
 
 // The gate's flags, above every count of messages: serviceClosed once the service is shut down, serviceBehind while a turn
 // ended at turnBehaviours with messages queued, serviceMuted while a message of the service waits, its release kept, for a
@@ -373,7 +384,7 @@ function servicePutPending(given Count, slot Count, box Count) returns Count
 					return 0
 				end 'claim'
 			end 'empty' else 'held'
-				if __Raw.loadAcquire(handle, offset: serviceGateOffset) >= serviceClosed then return box
+				if isClosed(handle) then return box
 				if __Raw.compareExchange(words, offset: offset, expected: held, desired: box) == held then return held
 			end 'held'
 		end 'open'
@@ -576,7 +587,7 @@ end 'noteQueued'
 // The acquire of either shows the caller what came before the stop.
 function serviceIsStopRequested(given Count) returns bool
 	let handle = serviceRecord(given)
-	return not serviceLive(handle, given: given) or __Raw.loadAcquire(handle, offset: serviceGateOffset) >= serviceClosed
+	return not serviceLive(handle, given: given) or isClosed(handle)
 end 'serviceIsStopRequested'
 
 function serviceMostQueued(given Count) returns Count
@@ -648,6 +659,7 @@ function shutdownRecord(handle Count) returns bool
 		let seen = __Raw.compareExchange(handle, offset: serviceGateOffset, expected: gate, desired: __Raw.wrappingAdd(gate, right: stopReserved))
 		if seen == gate 'closed'
 			letSendersGo(handle)
+			letGoOfReceiver(handle)
 			return true
 		end 'closed'
 		gate = seen
@@ -686,12 +698,17 @@ function stopNowRecord(handle Count) returns bool
 		let seen = __Raw.compareExchange(handle, offset: serviceGateOffset, expected: gate, desired: desired)
 		if seen == gate 'done'
 			letSendersGo(handle)
+			letGoOfReceiver(handle)
 			return closes
 		end 'done'
 		gate = seen
 	end 'gate'
 	return false
 end 'stopNowRecord'
+
+function isClosed(svc Count) returns bool
+	return __Raw.loadAcquire(svc, offset: serviceGateOffset) >= serviceClosed
+end 'isClosed'
 
 // stoppedAtOnce is whether a service was stopped at once, after which none of its messages is handled.
 function stoppedAtOnce(svc Count) returns bool
@@ -706,6 +723,30 @@ function letSendersGo(svc Count)
 	clearGateFlag(svc, flag: serviceBehind)
 	listedLetGo(svc, closed: true)
 end 'letSendersGo'
+
+// letGoOfReceiver takes a closed service off the ring of the receiver that slows it and unmutes it, as Go's dequeueSudoG (select.go)
+// takes one waiter off a channel's queue. Go's closechan (chan.go) frees whoever waits for the closed channel, as letSendersGo does,
+// and never the closer: a closed channel has no work left to wait with. A closed service has, its messages, their unrun bodies and
+// its finish, and a stop() that waits for it, whose caller the receiver may itself be waiting for.
+//
+// The stop closes the gate by an exchange and then reads the ring here; a release offers its record by an exchange and then reads the
+// gate (keepsRelease). So a service listed too late for the stop to see is let go by its release. Whoever takes the entry off, under
+// the receiver's lock, unmutes it, and any other party finds the service on no ring. As in cancelSendWait, the receiver's lock is
+// one to take however long ago it let the service go, and neither record is reused before this thread's next scheduling point.
+function letGoOfReceiver(svc Count)
+	let receiver = __Raw.loadAcquire(svc, offset: serviceOnOffset)
+	if receiver == noService then return
+	lock(receiver, offset: serviceMutedLockOffset)
+	if __Raw.loadWord(svc, offset: serviceOnOffset) != receiver 'taken'
+		unlock(receiver, offset: serviceMutedLockOffset)
+		return
+	end 'taken'
+	let entry = __Raw.wrappingAdd(svc, right: senderService)
+	ringUnlink(receiver, entry: entry)
+	entriesLeave(receiver, first: entry, last: entry)
+	unlock(receiver, offset: serviceMutedLockOffset)
+	unmuteFrom(entry, closed: false)
+end 'letGoOfReceiver'
 
 // listedLetGo ends a hold of a service's muted lock in which its gate changed so that none listed on it is held any more: the
 // senders listed are taken off the ring before the lock is let go, and unmuted after.
@@ -1326,8 +1367,12 @@ end 'isMessageOf'
 // one mark and one link. Whether it is on this receiver's ring is therefore read under the receiver's lock (serviceOnOffset),
 // and its place on any ring is claimed by a compare-exchange of its wait, which fails while another part joins another
 // receiver's ring or an unmute has yet to let the sender go; the send then goes on unlisted, as one to a second receiver does.
+//
+// The look at the sender's own gate only saves the work of a hold that ends at once: a stop may close the sender after it, find it
+// on no ring and leave it to the release of its message (keepsRelease).
 function listService(receiver Count, sender Count)
-	if sender == receiver then return
+	if sender == receiver or isClosed(sender) then return
+	endHold(false, hold: testHoldListing)
 	let on = __Raw.loadAcquire(sender, offset: serviceOnOffset)
 	if on != noService and on != receiver then return
 	lock(receiver, offset: serviceMutedLockOffset)
@@ -1554,13 +1599,15 @@ end 'drainsBehind'
 // keepsRelease mutes a listed service as its message's handler ends, and says whether it did: not when the service it
 // waits on caught up first. The muted behaviour stays counted among the live ones until its finish has run. The muted flag
 // is set before the record is offered, so the unmute that takes the record clears it after, and the record says before then that it
-// goes on (requestGoesOn), since the unmute queues it: its message has run.
+// goes on (requestGoesOn), since the unmute queues it: its message has run. A closed service is let go once its record is offered, and
+// not released past: a thread that has taken its entry off the ring and not unmuted it yet still reads its link.
 function keepsRelease(context Count, record Count, svc Count, finish Count) returns bool
 	__Raw.storeWord(record, offset: behaviourRunOffset, value: finish)
 	__Raw.storeWord(requestSlot(record), offset: requestOwnerOffset, value: __Raw.wrappingAdd(record, right: requestGoesOn))
 	stepLive(context, change: 1)
 	muteService(svc)
 	if __Raw.compareExchange(svc, offset: serviceWaitOffset, expected: waitListed, desired: record) == waitListed 'kept'
+		if isClosed(svc) then letGoOfReceiver(svc)
 		return true
 	end 'kept'
 	clearGateFlag(svc, flag: serviceMuted)
@@ -1597,7 +1644,7 @@ end 'markBehind'
 // releasedIdle is what the release that empties a service's queue does: it catches up, and a closed one has ended.
 function releasedIdle(svc Count)
 	caughtUpIfSlowing(svc)
-	if __Raw.loadAcquire(svc, offset: serviceGateOffset) >= serviceClosed then endedIfClosed(svc)
+	if isClosed(svc) then endedIfClosed(svc)
 end 'releasedIdle'
 
 // caughtUpIfSlowing is what the release that empties a service's queue does: the service is no longer behind, and its

@@ -1,0 +1,53 @@
+// The `finish` of a service sends to a receiver that is behind and stays behind until the service has ended. No receiver slows a service
+// that was asked to stop, so the finish is the last thing the service does and the stop returns, whichever end the service declares.
+// with: behind
+// schedules: 6
+//> the draining service has ended
+//> the receiver took 2 parcels behind 200 fills
+//> the discarding service has ended
+//> the receiver took 2 parcels behind 200 fills
+
+service Draining drains implements Ends
+	let to as Behind.handle
+
+	static function create(consumes to Behind.handle) returns Self
+		return Self{to: to}
+	end 'create'
+
+	function finish(consumes self)
+		sendsLast(self.to)
+	end 'finish'
+end 'Draining'
+
+service Discarding discards implements Ends
+	let to as Behind.handle
+
+	static function create(consumes to Behind.handle) returns Self
+		return Self{to: to}
+	end 'create'
+
+	function finish(consumes self)
+		sendsLast(self.to)
+	end 'finish'
+end 'Discarding'
+
+function sendsLast(to Behind.handle)
+	try to.take(Parcel.make(1)) otherwise panic("the receiver outlives its sender")
+	try to.take(Parcel.make(2)) otherwise panic("the receiver outlives its sender")
+end 'sendsLast'
+
+function main() returns ExitCode
+	let first = FarBehind.filled("the draining service")
+	let draining = spawn Draining.create(first.receiver.handle)
+	draining.stop()
+	print("the draining service has ended\n")
+	first.catchesUp()
+	let second = FarBehind.filled("the discarding service")
+	let discarding = spawn Discarding.create(second.receiver.handle)
+	discarding.stop()
+	print("the discarding service has ended\n")
+	second.catchesUp()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

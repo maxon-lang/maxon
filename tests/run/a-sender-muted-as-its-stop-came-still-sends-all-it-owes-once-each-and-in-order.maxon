@@ -1,0 +1,121 @@
+// A service that sent a burst of parcels to a receiver that is far behind is muted after that message, with more messages waiting, when
+// its stop comes: the stop lets it go, and its waiting messages and its `finish` send the rest. The receiver, once it catches up, has
+// taken every parcel once, in the order they were sent, for a `drains` service and for the unrun bodies of a `discards` one.
+// with: behind
+// schedules: 6
+//> the receiver took 111 parcels behind 200 fills
+//> the receiver took 111 parcels behind 200 fills
+
+let burst = 100 as Number
+
+let first = 101 as Number
+
+let waitingLast = 110 as Number
+
+let last = 111 as Number
+
+// Long enough for the burst's message to end, muted.
+let muteMs = 20
+
+service Draining drains implements Ends
+	let to as Behind.handle
+
+	static function create(consumes to Behind.handle) returns Self
+		return Self{to: to}
+	end 'create'
+
+	export function bursts()
+		sendsBurst(self.to)
+	end 'bursts'
+
+	export function pass(consumes parcel Parcel)
+		try self.to.take(parcel) otherwise panic("the receiver outlives its sender")
+	end 'pass'
+
+	function finish(consumes self)
+		try self.to.take(Parcel.make(last)) otherwise panic("the receiver outlives its sender")
+	end 'finish'
+end 'Draining'
+
+service Discarding discards implements Ends
+	let to as Behind.handle
+
+	static function create(consumes to Behind.handle) returns Self
+		return Self{to: to}
+	end 'create'
+
+	export function bursts()
+		sendsBurst(self.to)
+	end 'bursts'
+
+	export function pass(consumes parcel Parcel)
+		print("parcel {parcel.opened()} was handled\n")
+	end 'pass' unrun 'dropped'
+		try self.to.take(parcel) otherwise panic("the receiver outlives its sender")
+	end 'dropped'
+
+	function finish(consumes self)
+		try self.to.take(Parcel.make(last)) otherwise panic("the receiver outlives its sender")
+	end 'finish'
+end 'Discarding'
+
+function sendsBurst(to Behind.handle)
+	for number in 1 to burst 'parcels'
+		try to.take(Parcel.make(number)) otherwise panic("the receiver outlives its sender")
+	end 'parcels'
+end 'sendsBurst'
+
+function main() returns ExitCode
+	drained()
+	discarded()
+	return 0
+end 'main'
+
+function drained()
+	let far = FarBehind.filled("the draining sender")
+	let feeder = spawn Feeder.create()
+	let sender = spawn Draining.create(far.receiver.handle)
+	try sender.bursts() otherwise panic("a running service takes the send")
+	sleep(muteMs)
+	let fed = try feeder.feedDraining(sender.handle) otherwise panic("a running service takes the send")
+	_ = await fed
+	sender.stop()
+	feeder.stop()
+	far.catchesUp()
+end 'drained'
+
+function discarded()
+	let far = FarBehind.filled("the discarding sender")
+	let feeder = spawn Feeder.create()
+	let sender = spawn Discarding.create(far.receiver.handle)
+	try sender.bursts() otherwise panic("a running service takes the send")
+	sleep(muteMs)
+	let fed = try feeder.feedDiscarding(sender.handle) otherwise panic("a running service takes the send")
+	_ = await fed
+	sender.stop()
+	feeder.stop()
+	far.catchesUp()
+end 'discarded'
+
+// Feeder sends to the muted service in one message: a task would park at its first send.
+service Feeder drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function feedDraining(sender Draining.handle) returns bool
+		for number in first to waitingLast 'parcels'
+			try sender.pass(Parcel.make(number)) otherwise panic("the sender outlives the feeder's message")
+		end 'parcels'
+		return true
+	end 'feedDraining'
+
+	export function feedDiscarding(sender Discarding.handle) returns bool
+		for number in first to waitingLast 'parcels'
+			try sender.pass(Parcel.make(number)) otherwise panic("the sender outlives the feeder's message")
+		end 'parcels'
+		return true
+	end 'feedDiscarding'
+end 'Feeder'
+
+// unsupported-targets: wasm32-wasi

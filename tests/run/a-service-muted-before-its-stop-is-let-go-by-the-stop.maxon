@@ -1,0 +1,36 @@
+// A service that a receiver slowed before the service was asked to stop is let go by the stop: the receiver stays behind until the
+// service has ended, so nothing else lets it go.
+// with: behind
+// schedules: 6
+//> the muted service has ended
+//> the receiver took 1 parcels behind 200 fills
+
+// Long enough for the sender's message to end, muted, once it has answered.
+let muteMs = 20
+
+service Sender drains
+	let to as Behind.handle
+
+	static function create(consumes to Behind.handle) returns Self
+		return Self{to: to}
+	end 'create'
+
+	export function pass() returns bool
+		try self.to.take(Parcel.make(1)) otherwise panic("the receiver outlives its sender")
+		return true
+	end 'pass'
+end 'Sender'
+
+function main() returns ExitCode
+	let far = FarBehind.filled("the muted service")
+	let sender = spawn Sender.create(far.receiver.handle)
+	let passed = try sender.pass() otherwise panic("a running service takes the send")
+	_ = await passed
+	sleep(muteMs)
+	sender.stop()
+	print("the muted service has ended\n")
+	far.catchesUp()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

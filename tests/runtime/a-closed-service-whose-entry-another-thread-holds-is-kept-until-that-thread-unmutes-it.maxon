@@ -1,0 +1,60 @@
+// A service is stopped once its entry has left the ring of the receiver that slows it and before whoever took the entry unmutes it. That
+// party still reads the record's link, so the service, closed and on no ring, may not end yet: its release is kept, and the unmute lets
+// it go. Main takes the entry off under the lock of the receiver's list, as the receiver's progress does.
+// with: runtime/calls
+// with: runtime/looks
+// with: runtime/heldreceivers
+//> the release was kept until the unmute, and the service ended
+
+service Sender drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function sends(receiver Receiver.handle, name Count, listed Count, goes Count)
+		__Raw.storeRelease(name, offset: 0, value: runningService())
+		try receiver.fills() otherwise panic("a live service takes the send")
+		inCallUntilSet(listed, goes: goes)
+	end 'sends'
+end 'Sender'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let receiverGoes = newWord()
+	let name = newWord()
+	let listed = newWord()
+	let senderGoes = newWord()
+	let held = Held.start(receiverGoes)
+	let sender = spawn Sender.create()
+	try sender.sends(held.owner.handle, name: name, listed: listed, goes: senderGoes) otherwise panic("a live service takes the send")
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: listed)
+	let own = __Raw.loadAcquire(name, offset: 0)
+	if onRing(held.record, sender: own) != 1 then panic("the message did not list its service")
+	lock(held.record, offset: serviceMutedLockOffset)
+	let newest = __Raw.loadWord(held.record, offset: serviceMutedOffset)
+	ringTaken(held.record, newest: newest)
+	__Raw.storeRelease(held.record, offset: serviceMutedOffset, value: noSender)
+	unlock(held.record, offset: serviceMutedLockOffset)
+	sender.requestStop()
+	letGo(senderGoes)
+	watchUntil(__Raw.codeAddress("isReleased"), argument: own)
+	if __Raw.loadAcquire(own, offset: serviceWaitOffset) <= waitListed then panic("the service went on with its entry in another party's hand")
+	unmuteRing(newest, closed: false)
+	sender.stop()
+	letGo(receiverGoes)
+	held.ends()
+	free(receiverGoes)
+	free(name)
+	free(listed)
+	free(senderGoes)
+	print("the release was kept until the unmute, and the service ended\n")
+	return 0
+end 'main'
+
+// isReleased is whether the message of a service has ended, its release kept or the end of the service begun, a watch's condition.
+function isReleased(svc Count) returns Count
+	return set if __Raw.loadAcquire(svc, offset: serviceWaitOffset) > waitListed or endStarted(svc) else unset
+end 'isReleased'
+
+// unsupported-targets: wasm32-wasi

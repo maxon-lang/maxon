@@ -12,8 +12,10 @@
 // program's own that reads the walk's hops, then how the door's services are stopped, '0' by requestStop() through their own
 // handle, '1' by requestStop() through an interface handle, '2' by requestStop() in one of their own messages and '3' by their
 // owner's stop(), then when the stop is made, '0' before every send, '1' among them and '2' after all of them, then how long
-// the stop that is made among them is held back, '0' to '3', the odd ones finding the service slowed, and last which two of the
-// door's services the run knocks at, '0', '1' or '2'. main starts a walk of the graph at service 0 a few times, and a service
+// the stop that is made among them is held back, '0' to '3', the odd ones finding the service slowed, then which two of the
+// door's services the run knocks at, '0', '1' or '2', and last three digits of the end ("The end's receiver", below): what the
+// leaver's first message does, '0' to '2', how it is stopped, '0' or '1', and how many messages wait behind the first, '0' to
+// '3'. main starts a walk of the graph at service 0 a few times, and a service
 // that is handed a walk with hops left passes it on along each of its edges, so a cycle carries a walk round until its hops are
 // spent. A walk with an odd number of hops left goes through the service's handle as a Walker.handle, an interface every kind
 // of walk is a requirement of, as does every settle at the end, so the stubs of an interface handle's table are under the
@@ -29,6 +31,9 @@
 // message has no reply, from another service's message, which may not wait for one. Two instances of one generic service,
 // at a Token and at a Parcel, take values that hold theirs behind the type parameter. A token that is not made once and ended
 // once, by the message's body, by its unrun body or by the sender of a failed send, ends the run with an exit code of its own.
+//
+// Last, main keeps a receiver behind until a leaver has ended, which sends it numbered parcels before its stop and from all that
+// an ending service still runs, and then holds that each arrived once and in order.
 //
 // A run that finds something wrong prints what, and exits with the code of its Fault.
 //
@@ -92,6 +97,8 @@ enum Fault
 	barredTickRan = 12
 	unpostedTickRan = 13
 	owedTickDropped = 14
+	endHeld = 15
+	parcelsWrong = 16
 end 'Fault'
 
 function reasonOf(fault Fault) returns String
@@ -110,6 +117,8 @@ function reasonOf(fault Fault) returns String
 		barredTickRan gives "a posted message of the door ran that was cancelled or came behind the end of its service"
 		unpostedTickRan gives "a posted message of the door ran that was never posted"
 		owedTickDropped gives "a posted message of the door that was queued before the stop was made neither ran nor ran its unrun body"
+		endHeld gives "a service that was asked to stop did not end while its receiver was behind"
+		parcelsWrong gives "what an ending service sent did not arrive once each and in order"
 	end 'fault'
 end 'reasonOf'
 
@@ -2083,6 +2092,242 @@ function door(stop DoorStop, timing DoorTiming, delay Amount, pair DoorPair, ove
 	return 0 if found == Fault.sound else faulted(found)
 end 'door'
 
+// The end's receiver. Slow is held in its first message, with more fills queued behind it than any turn the run draws, so it is
+// behind until main has it catch up, which main does only once the leaver has ended. Whatever the leaver sends it from its stop
+// on is sent to a receiver that is behind: by the message the stop comes to, by the messages that wait, which a service that
+// drains runs and one that discards runs the unrun bodies of, and by its finish.
+
+// SentBy is what of the leaver sent a parcel: a message that ends before the stop, muted on the receiver, the message that the
+// stop comes to, a waiting message that runs, its unrun body, or the finish.
+enum SentBy
+	muted
+	stopped
+	drained
+	unrun
+	finish
+end 'SentBy'
+
+// FirstSend is what the leaver's first message does: it sends and ends, so that its service is muted as it is stopped, it
+// sends and runs until the stop, or it only runs until the stop.
+enum FirstSend
+	passes
+	stays
+	waits
+end 'FirstSend'
+
+enum LeaveWay
+	byHandle
+	byOwner
+end 'LeaveWay'
+
+// receiverFills is more than the largest turn the interpreter draws.
+let receiverFills = 8 as Amount
+
+// Long enough on the run's clock for a message that was sent to have started, or ended and been muted.
+let settleMs = 1
+
+// How long the receiver is behind at most, which only an end that it holds comes to.
+let guardMs = 1000
+
+service Gate drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Gate'
+
+// Guard opens the receiver's gate where the leaver has not ended in time, so that a held end is found and does not hang.
+service Guard drains implements Ends
+	let gate as Gate.handle
+	var fired as bool
+	var timer as Timer
+
+	static function create(consumes gate Gate.handle) returns Self
+		return Self{gate: gate, fired: false, timer: Timer.notifyAfter(guardMs, message: self.handle.post(Guard.Message.due))}
+	end 'create'
+
+	export function due(mutates self)
+		self.fired = true
+		self.gate.requestStop()
+	end 'due'
+
+	export function hasFired() returns bool throws ReplyStopped
+		return self.fired
+	end 'hasFired'
+
+	function finish(consumes self)
+		self.timer.cancel()
+	end 'finish'
+end 'Guard'
+
+service Slow drains
+	var fills as Amount
+	var parcels as Amount
+	var misnumbered as bool
+	var expected as Option with Amount
+	var by as Tallies
+
+	static function create() returns Self
+		return Self{fills: 0, parcels: 0, misnumbered: false, expected: Option.none, by: Tallies.create(0)}
+	end 'create'
+
+	export function hold(gate Gate.handle)
+		while not gate.isStopRequested() 'held'
+			sleep(1)
+		end 'held'
+	end 'hold'
+
+	export function fill(mutates self)
+		self.fills = try self.fills + 1 otherwise panic("services: more fills than a word")
+	end 'fill'
+
+	export function take(mutates self, number Amount, from SentBy)
+		self.parcels = try self.parcels + 1 otherwise panic("services: more parcels than a word")
+		if number != self.parcels then self.misnumbered = true
+		bumpTally(self.by, at: try from.rawValue as Amount otherwise panic("services: a sender past the tallies"))
+	end 'take'
+
+	// expect is the last thing the leaver sends: how many parcels it sent.
+	export function expect(mutates self, sent Amount)
+		self.expected = Option.some(sent)
+	end 'expect'
+
+	export function arrived() returns bool throws ReplyStopped
+		let all = match self.expected 'expected'
+			none gives false
+			some(sent) gives sent == self.parcels
+		end 'expected'
+		return all and not self.misnumbered
+	end 'arrived'
+
+	// counts gives how many parcels arrived from each sender in the leaver, by name.
+	export function counts() returns String throws ReplyStopped
+		var text = ""
+		for (at, times) in self.by.enumerated() 'each'
+			let from = try SentBy.fromRawValue(at) otherwise panic("services: a parcel of no sender")
+			if times > 0 then text = "{text} {from}={times}"
+		end 'each'
+		return text
+	end 'counts'
+end 'Slow'
+
+// Feeder sends for main, which a receiver that is behind would park: a service's message ends, muted, once it has replied.
+service Feeder drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function fills(to Slow.handle) returns bool throws ReplyStopped
+		for _ in 0 upto receiverFills 'sends'
+			try to.fill() otherwise panic("services: the receiver is stopped after the leaver")
+		end 'sends'
+		return true
+	end 'fills'
+
+	export function queues(to Leaver.handle, count Amount) returns bool throws ReplyStopped
+		for _ in 0 upto count 'messages'
+			try to.queued() otherwise panic("services: the leaver is stopped after what waits for it")
+		end 'messages'
+		return true
+	end 'queues'
+end 'Feeder'
+
+service Leaver discards implements Ends
+	let slow as Slow.handle
+	var sent as Amount
+
+	static function create(consumes slow Slow.handle) returns Self
+		return Self{slow: slow, sent: 0}
+	end 'create'
+
+	export function passes(mutates self) returns bool throws ReplyStopped
+		self.hands(SentBy.muted)
+		return true
+	end 'passes'
+
+	export function stays(mutates self)
+		self.hands(SentBy.stopped)
+		waitsForStop(self.handle)
+	end 'stays'
+
+	export function waits()
+		waitsForStop(self.handle)
+	end 'waits'
+
+	export function queued(mutates self)
+		self.hands(SentBy.drained)
+	end 'queued' unrun 'lost'
+		self.hands(SentBy.unrun)
+	end 'lost'
+
+	function finish(consumes self)
+		var number = self.sent
+		number = try number + 1 otherwise panic("services: more parcels than a word")
+		try self.slow.take(number, from: SentBy.finish) otherwise panic("services: the receiver is stopped after the leaver")
+		try self.slow.expect(number) otherwise panic("services: the receiver is stopped after the leaver")
+	end 'finish'
+
+	function hands(mutates self, from SentBy)
+		self.sent = try self.sent + 1 otherwise panic("services: more parcels than a word")
+		try self.slow.take(self.sent, from: from) otherwise panic("services: the receiver is stopped after the leaver")
+	end 'hands'
+end 'Leaver'
+
+function waitsForStop(own Leaver.handle)
+	while not own.isStopRequested() 'running'
+		sleep(1)
+	end 'running'
+end 'waitsForStop'
+
+// startsLeaver sends the leaver its first message and gives it time to do it.
+function startsLeaver(to Leaver.handle, first FirstSend)
+	match first 'first'
+		passes then passesFirst(to)
+		stays then try to.stays() otherwise panic("services: the leaver is stopped only later")
+		waits then try to.waits() otherwise panic("services: the leaver is stopped only later")
+	end 'first'
+	sleep(settleMs)
+end 'startsLeaver'
+
+function passesFirst(to Leaver.handle)
+	let passed = try to.passes() otherwise panic("services: the leaver is stopped only later")
+	_ = try await passed otherwise panic("services: the leaver is stopped only later")
+end 'passesFirst'
+
+// leaves ends a leaver while its receiver is behind, and prints who in it sent the parcels that arrived.
+function leaves(first FirstSend, way LeaveWay, waiting Amount) returns ExitCode
+	let gate = spawn Gate.create()
+	let guard = spawn Guard.create(gate.handle)
+	let slow = spawn Slow.create()
+	try slow.hold(gate.handle) otherwise panic("services: the receiver is stopped only later")
+	let filler = spawn Feeder.create()
+	let filled = try filler.fills(slow.handle) otherwise panic("services: a feeder is stopped only later")
+	_ = try await filled otherwise panic("services: a feeder is stopped only later")
+	let leaver = spawn Leaver.create(slow.handle)
+	startsLeaver(leaver.handle, first: first)
+	let feeder = spawn Feeder.create()
+	let queued = try feeder.queues(leaver.handle, count: waiting) otherwise panic("services: a feeder is stopped only later")
+	_ = try await queued otherwise panic("services: a feeder is stopped only later")
+	if way == LeaveWay.byHandle 'asked'
+		leaver.handle.requestStop()
+		await leaver.handle.stopped()
+	end 'asked'
+	leaver.stop()
+	let fired = try guard.hasFired() otherwise panic("services: the guard is stopped only later")
+	let held = try await fired otherwise panic("services: the guard is stopped only later")
+	guard.stop()
+	gate.stop()
+	let counted = try slow.counts() otherwise panic("services: the receiver is stopped only later")
+	let text = try await counted otherwise panic("services: the receiver is stopped only later")
+	print("end cases{text}\n")
+	let asked = try slow.arrived() otherwise panic("services: the receiver is stopped only later")
+	let all = try await asked otherwise panic("services: the receiver is stopped only later")
+	slow.stop()
+	filler.stop()
+	feeder.stop()
+	if held then return faulted(Fault.endHeld)
+	return 0 if all else faulted(Fault.parcelsWrong)
+end 'leaves'
+
 // digitAt is what one byte of the input after the edges says.
 function digitAt(read ByteArray, at Amount) returns Amount throws Fault
 	let byte = try read.get(at as ElementIndex) otherwise throw Fault.noSendGraph
@@ -2105,7 +2350,7 @@ end 'asksAsWalker'
 function main() returns ExitCode
 	var input = Console.stdin()
 	let read = try input.readToEnd() otherwise return faulted(Fault.unreadableInput)
-	if read.count() <= nodes * nodes + 6 'malformed'
+	if read.count() <= nodes * nodes + 9 'malformed'
 		return faulted(Fault.noSendGraph)
 	end 'malformed'
 	let edges = try read.slice(0, endIndex: nodes * nodes) otherwise return faulted(Fault.noSendGraph)
@@ -2116,9 +2361,14 @@ function main() returns ExitCode
 	let timingDigit = try digitAt(read, at: nodes * nodes + 4) otherwise return faulted(Fault.noSendGraph)
 	let delay = try digitAt(read, at: nodes * nodes + 5) otherwise return faulted(Fault.noSendGraph)
 	let pair = try digitAt(read, at: nodes * nodes + 6) otherwise return faulted(Fault.noSendGraph)
+	let firstDigit = try digitAt(read, at: nodes * nodes + 7) otherwise return faulted(Fault.noSendGraph)
+	let leaveDigit = try digitAt(read, at: nodes * nodes + 8) otherwise return faulted(Fault.noSendGraph)
+	let waiting = try digitAt(read, at: nodes * nodes + 9) otherwise return faulted(Fault.noSendGraph)
 	let doorStop = try DoorStop.fromRawValue(stopDigit) otherwise return faulted(Fault.noSendGraph)
 	let doorTiming = try DoorTiming.fromRawValue(timingDigit) otherwise return faulted(Fault.noSendGraph)
 	let doorPair = try DoorPair.fromRawValue(pair) otherwise return faulted(Fault.noSendGraph)
+	let firstSend = try FirstSend.fromRawValue(firstDigit) otherwise return faulted(Fault.noSendGraph)
+	let leaveWay = try LeaveWay.fromRawValue(leaveDigit) otherwise return faulted(Fault.noSendGraph)
 	let n0 = spawn Node.create()
 	let n1 = spawn Node.create()
 	let n2 = spawn Node.create()
@@ -2193,5 +2443,7 @@ function main() returns ExitCode
 	let late = Timer.notifyAfter(1, message: h2.post(Node.Message.settle))
 	late.cancel()
 	let doorFound = door(doorStop, timing: doorTiming, delay: delay, pair: doorPair, over: ended)
-	return doorFound if found == 0 else found
+	let leftFound = leaves(firstSend, way: leaveWay, waiting: waiting)
+	if found != 0 then return found
+	return doorFound if doorFound != 0 else leftFound
 end 'main'

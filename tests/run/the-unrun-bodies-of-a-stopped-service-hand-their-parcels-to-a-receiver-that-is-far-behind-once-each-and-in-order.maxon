@@ -1,0 +1,57 @@
+// A `discards` service is stopped with several turns' worth of messages waiting, and the unrun body of each hands the parcel its message
+// holds to a receiver that is far behind. The receiver, once it catches up, has taken every parcel once, in the order they were sent.
+// with: behind
+// schedules: 6
+//> the receiver took 150 parcels behind 200 fills
+
+let waiting = 150 as Number
+
+service Dropper discards
+	let to as Behind.handle
+
+	static function create(consumes to Behind.handle) returns Self
+		return Self{to: to}
+	end 'create'
+
+	export function busy(gate Gate.handle)
+		heldAt(gate)
+	end 'busy'
+
+	export function pass(consumes parcel Parcel)
+		print("parcel {parcel.opened()} was handled\n")
+	end 'pass' unrun 'dropped'
+		try self.to.take(parcel) otherwise panic("the receiver outlives its sender")
+	end 'dropped'
+end 'Dropper'
+
+// Feeder sends every parcel in one message: a task would park at the first send that finds a turn's worth waiting.
+service Feeder drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function feed(dropper Dropper.handle) returns bool
+		for number in 1 to waiting 'parcels'
+			try dropper.pass(Parcel.make(number)) otherwise panic("the dropper outlives the feeder's message")
+		end 'parcels'
+		return true
+	end 'feed'
+end 'Feeder'
+
+function main() returns ExitCode
+	let far = FarBehind.filled("the dropper")
+	let running = spawn Gate.create()
+	let feeder = spawn Feeder.create()
+	let dropper = spawn Dropper.create(far.receiver.handle)
+	try dropper.busy(running.handle) otherwise panic("a running service takes the send")
+	let fed = try feeder.feed(dropper.handle) otherwise panic("a running service takes the send")
+	_ = await fed
+	dropper.requestStop()
+	running.stop()
+	dropper.stop()
+	feeder.stop()
+	far.catchesUp()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
