@@ -1,0 +1,369 @@
+// `concurrency` measures the Linux target of this host in a guest: WSL on Windows, an OrbStack machine on macOS. The host
+// cross-builds every program, benchrun itself among them, has the guest's benchrun run them there and reads what it measured
+// from a file.
+
+// The operating system of every guest, as Go names it.
+let guestGoSystem = "linux"
+
+let wslDistribution = "Ubuntu"
+
+let wslDistributionFlag = "-d"
+
+let orbProgram = "orb"
+
+// An OrbStack machine sees the Mac's files below this directory.
+let orbMacMount = "/mnt/mac"
+
+let orbArchitecture = "aarch64"
+
+// The machine caches what it has seen of the Mac's files, so it forgets it after the host has written the programs.
+let orbDropCachesScript = "echo 2 > /proc/sys/vm/drop_caches"
+
+// `orb run` drops the tail of a large piped output at the guest's exit, so the guest writes files. It writes its own process
+// id too, which is how the host ends it.
+let orbRedirectScript = "out=$1; err=$2; echo \"$$\" > \"$3\"; shift 3; exec \"$@\" > \"$out\" 2> \"$err\""
+
+// What ends the guest's benchrun, which ends what it runs, as the route of a deadline and an interrupt (LauncherRoute): the
+// process of the `orb` command is only the way to it. It is given the file of the process id and then the route's verb.
+let orbEndScript = "[ \"$2\" = end ] || exit 1; [ -f \"$1\" ] || exit 0; pid=$(cat \"$1\"); kill -TERM \"$pid\" 2>/dev/null || exit 0; for i in $(seq 100); do kill -0 \"$pid\" 2>/dev/null || exit 0; sleep 0.1; done; kill -KILL \"$pid\"; exit 1"
+
+let guestRunnerName = "benchrun"
+
+let guestSamplesName = "guest-samples.tsv"
+
+// The programs run from a directory of the guest's own file system, not from the host's through its mount.
+let guestStageDirectory = ".cache/maxon-bench-concurrency"
+
+let guestKernelRelease = "/proc/sys/kernel/osrelease"
+
+// What the whole of a guest's run is allowed for each program it runs, far above an honest run: a backstop for a transport or a
+// runner that never ends. It is past the deadline of one run too, so that a program that hangs is told by the guest.
+let guestRunAllowanceMs = 60000 as Count
+
+// Guest is a system that a host runs the Linux target of its own architecture in.
+enum Guest
+	wsl = "wsl"
+	orb = "orb"
+
+	function target() returns String
+		return match self 'guest'
+			wsl gives "x64-linux"
+			orb gives "arm64-linux"
+		end 'guest'
+	end 'target'
+
+	function goArch() returns String
+		return match self 'guest'
+			wsl gives "amd64"
+			orb gives "arm64"
+		end 'guest'
+	end 'goArch'
+
+	// outerSystem is the host's system, as Go names it, and outerName what a person calls it.
+	function outerSystem() returns String
+		return match self 'guest'
+			wsl gives "windows"
+			orb gives "darwin"
+		end 'guest'
+	end 'outerSystem'
+
+	function outerName() returns String
+		return match self 'guest'
+			wsl gives "windows"
+			orb gives "macos"
+		end 'guest'
+	end 'outerName'
+
+	function described(orbMachine String) returns String
+		return match self 'guest'
+			wsl gives "wsl ({wslDistribution})"
+			orb gives "orb ({orbMachine})"
+		end 'guest'
+	end 'described'
+
+	// path is where the guest sees a file of the host.
+	function path(hostPath String) returns String throws harness.Failure
+		return match self 'guest'
+			wsl gives try wslPath(hostPath)
+			orb gives "{orbMacMount}{hostPath}"
+		end 'guest'
+	end 'path'
+end 'Guest'
+
+function wslPath(hostPath String) returns String throws harness.Failure
+	return try Wsl.path(hostPath) otherwise throw harness.Failure.build("{hostPath} is on no drive, which WSL would find it on")
+end 'wslPath'
+
+// guestNamed is the guest that --host names, none for the host itself.
+function guestNamed(host String) returns Option with Guest throws harness.Failure
+	if host == nativeHostWord then return Option.none
+	let guest = try Guest.fromRawValue(host) otherwise throw harness.Failure.usage("--host is {nativeHostWord}, wsl or orb, not {host:q}")
+	return Option.some(guest)
+end 'guestNamed'
+
+// requireOuterHost refuses a guest that this system, as Go names it, does not have.
+function requireOuterHost(guest Guest, system String) throws harness.Failure
+	if not system.startsWith("{guest.outerSystem()}/") then throw harness.Failure.usage("--host {guest.rawValue} is for a {guest.outerName()} host; run with --host={nativeHostWord} here")
+end 'requireOuterHost'
+
+function isOnPath(name String) returns bool throws harness.Failure
+	let found = try findOnPath(name, searchPath: environmentText("PATH")) otherwise (failure) 'unsearched'
+		throw harness.Failure.build(failure.text())
+	end 'unsearched'
+	return found.isSome()
+end 'isOnPath'
+
+// requireOrbMachine refuses a name that `orb list -q` does not list.
+function requireOrbMachine(listed String, machine String) throws harness.Failure
+	var machines = StringArray.create(0)
+	for word in listed.replace("\r", with: " ").replace("\n", with: " ").replace("\t", with: " ").split(" ") 'words'
+		if word != "" then machines.push(word.clone())
+	end 'words'
+	if not machines.contains(machine) then throw harness.Failure.build("OrbStack has no machine named {machine:q} (it has {machines.joined(separator: ", ")}); create one with `{orbProgram} create ubuntu {machine}` or name another with --orb-machine")
+end 'requireOrbMachine'
+
+function requireOrbArchitecture(answered bool, printed String, errors String, machine String) throws harness.Failure
+	let architecture = printed.trim().clone()
+	if answered and architecture == orbArchitecture then return
+	let said = errors.trim().clone() if architecture.isEmpty() else architecture
+	throw harness.Failure.build("OrbStack machine {machine:q} reports {said:q}, not {orbArchitecture}; --host orb measures arm64-linux, so it needs an arm64 machine")
+end 'requireOrbArchitecture'
+
+function requireGuest(checkout harness.Checkout, guest Guest, orbMachine String) throws harness.Failure
+	match guest 'guest'
+		wsl then try requireWsl()
+		orb then try requireOrb(checkout, machine: orbMachine)
+	end 'guest'
+end 'requireGuest'
+
+function requireWsl() throws harness.Failure
+	if not try isOnPath("wsl") then throw harness.Failure.build("--host wsl needs wsl.exe on PATH and the {wslDistribution} distribution installed")
+end 'requireWsl'
+
+function requireOrb(checkout harness.Checkout, machine String) throws harness.Failure
+	if not try isOnPath(orbProgram) then throw harness.Failure.build("--host orb needs the OrbStack `{orbProgram}` command on PATH")
+	let listed = try harness.ranForBuild(checkout.command(orbProgram, arguments: ["list", "-q"]))
+	if not listed.succeeded() then throw harness.Failure.build("`{orbProgram} list -q` failed (is OrbStack running?):\n{listed.stderr}")
+	try requireOrbMachine(listed.stdout, machine: machine)
+	let asked = try harness.ranForBuild(checkout.command(orbProgram, arguments: ["-m", machine.clone(), "uname", "-m"]))
+	try requireOrbArchitecture(asked.succeeded(), printed: asked.stdout, errors: asked.stderr, machine: machine)
+end 'requireOrb'
+
+// guestRunArguments are benchrun's own words for the guest, which measures the programs below hostDir there.
+function guestRunArguments(root String, hostDir String, workloads ConcurrencyWorkloads, contenders StringArray, runs Count, warmup Count) returns StringArray
+	var words = [Verb.concurrency.rawValue.clone(), "--root={root}", "--inside={hostDir}", "--runs={runs}", "--warmup={warmup}"]
+	for workload in workloads 'workloads'
+		words.push("--filter={workload.name}")
+	end 'workloads'
+	for contender in contenders 'contenders'
+		words.push("--contender={contender}")
+	end 'contenders'
+	return words
+end 'guestRunArguments'
+
+// guestDeadlineMs covers the run that fixes each workload's output and every turn at both counts of processors.
+function guestDeadlineMs(workloads Count, contenders Count, runs Count, warmup Count) returns WaitDeadlineMs
+	let longest = u64.max as WaitDeadlineMs
+	let turns = try contenders * (warmup + runs) * 2 + 1 otherwise return longest
+	let allowed = try turns * workloads * guestRunAllowanceMs + harness.runDeadlineMs as Count otherwise return longest
+	return allowed as WaitDeadlineMs
+end 'guestDeadlineMs'
+
+// GuestLaunch is the command that runs benchrun in a guest, and the command that ends it there.
+type GuestLaunch
+	var program as String
+	var arguments as StringArray
+	var route as LauncherRoute
+
+	static function make(program String, arguments StringArray, consumes route LauncherRoute) returns Self
+		return Self{program: program.clone(), arguments: arguments.clone(), route: route}
+	end 'make'
+end 'GuestLaunch'
+
+// inWslDistribution is the words of wsl.exe for the distribution that is measured in.
+function inWslDistribution(arguments StringArray) returns StringArray
+	var words = [wslDistributionFlag, wslDistribution]
+	words.append(arguments.clone())
+	return words
+end 'inWslDistribution'
+
+// wslLaunch runs the cross-built benchrun at runner, a path of this host, which is its own launcher.
+function wslLaunch(runner String, arguments StringArray, token String) returns GuestLaunch throws harness.Failure
+	let run = try Wsl.maxonRun(runner, launcher: runner, arguments: arguments, token: token, ends: WslLauncherEnds.atHangup) otherwise throw harness.Failure.build("{runner} is on no drive, which WSL would find it on")
+	let route = LauncherRoute.create(run.route.executable, arguments: inWslDistribution(run.route.arguments))
+	return GuestLaunch.make(Wsl.executable().displayName(), arguments: inWslDistribution(run.arguments), route: route)
+end 'wslLaunch'
+
+// OrbFiles are what the guest writes beside its measurements, as the guest names them.
+type OrbFiles
+	var stdout as String
+	var stderr as String
+	var pid as String
+
+	static function below(directory String) returns Self
+		return Self{stdout: "{directory}/stdout", stderr: "{directory}/stderr", pid: "{directory}/pid"}
+	end 'below'
+end 'OrbFiles'
+
+// orbLaunch runs the cross-built benchrun at runner, a path of the guest, in the machine.
+function orbLaunch(machine String, files OrbFiles, runner String, arguments StringArray) returns GuestLaunch
+	var words = ["-m", machine.clone(), "/bin/sh", "-c", orbRedirectScript, "_", files.stdout.clone(), files.stderr.clone(), files.pid.clone(), runner.clone()]
+	words.append(arguments.clone())
+	let route = LauncherRoute.create(Executable.name(orbProgram), arguments: ["-m", machine.clone(), "/bin/sh", "-c", orbEndScript, "_", files.pid.clone()])
+	return GuestLaunch.make(orbProgram, arguments: words, route: route)
+end 'orbLaunch'
+
+// endingCode is the exit code that says how a program ended: its own, or a shell's for the signal that ended it.
+function endingCode(status TerminationStatus) returns ExitCode
+	let code = match status 'ended'
+		exited(exit) gives exit as Count
+		signalled(signal) gives signalExitBase + (signal as Count)
+	end 'ended'
+	return try code as ExitCode otherwise exitError
+end 'endingCode'
+
+// ranLaunch runs the guest's benchrun with what it prints shown, ends it and what it runs at the deadline or when this process
+// is asked to stop, and gives the code it ended with.
+function ranLaunch(launch GuestLaunch, deadlineMs WaitDeadlineMs, runEnd Option with RunEnd.handle) returns ExitCode throws harness.Failure
+	var config = Configuration.create(Executable.name(launch.program.clone()), deadline: deadlineMs)
+	config.arguments = launch.arguments.clone()
+	config.standardOutput = OutputDestination.inherit
+	config.standardError = OutputDestination.inherit
+	config.launcherRoute = Option.some(launch.route.clone())
+	config.runEnd = runEnd.clone()
+	let out = try config.run() otherwise (error) 'unfinished'
+		if error.deadlineFired() then throw harness.Failure.verification("the run in the guest did not end within {deadlineMs / 1000} s and was ended")
+		throw harness.Failure.build("{launch.program}: {error.displayReason()}")
+	end 'unfinished'
+	return endingCode(out.status)
+end 'ranLaunch'
+
+// buildGuestRunner cross-builds benchrun with the checkout's compiler, which compiles this source whatever the arms are.
+function buildGuestRunner(checkout harness.Checkout, guest Guest, hostDir FilePath) returns FilePath throws harness.Failure
+	let compiler = try runnerCompiler(checkout.root.path) otherwise (failure) 'uncompiled'
+		throw harness.Failure.build(failure.text())
+	end 'uncompiled'
+	let runner = hostDir.join(guestRunnerName)
+	var building = checkout.command(compiler, arguments: ["build", runnerSource, "--target={guest.target()}", "--no-debug-info", "--output={runner.path}"])
+	building.directory = checkout.root.path.clone()
+	let built = try harness.ranForBuild(building)
+	if not built.succeeded() or not File.exists(runner) then throw harness.Failure.build("{building.text()} failed {built.transcript()}")
+	return runner
+end 'buildGuestRunner'
+
+function showWritten(path FilePath, toStandardError bool)
+	let text = try File.readText(path) otherwise return
+	if toStandardError 'errors'
+		printError(text)
+	end 'errors' else 'output'
+		print(text)
+	end 'output'
+end 'showWritten'
+
+// ranInOrb runs the launch in the machine, which writes what it prints into the capture directory, and shows that once it
+// has ended.
+function ranInOrb(checkout harness.Checkout, machine String, launch GuestLaunch, capture FilePath, deadlineMs WaitDeadlineMs) returns ExitCode throws harness.Failure
+	let dropped = try harness.ranForBuild(checkout.command(orbProgram, arguments: ["-m", machine.clone(), "-u", "root", "/bin/sh", "-c", orbDropCachesScript]))
+	if not dropped.succeeded() then throw harness.Failure.build("refreshing the OrbStack machine's view of the host files failed:\n{dropped.stderr}")
+	let code = try ranLaunch(launch, deadlineMs: deadlineMs, runEnd: checkout.runEnd) otherwise (failure) 'unrun'
+		showWritten(capture.join("stdout"), toStandardError: false)
+		showWritten(capture.join("stderr"), toStandardError: true)
+		throw failure
+	end 'unrun'
+	showWritten(capture.join("stdout"), toStandardError: false)
+	showWritten(capture.join("stderr"), toStandardError: true)
+	return code
+end 'ranInOrb'
+
+// GuestOutcome is what a guest's run gave: the measurements, or the code it ended with where it did not measure them.
+union GuestOutcome
+	measured(measurements Measurements)
+	stopped(code ExitCode)
+end 'GuestOutcome'
+
+function measureInWsl(checkout harness.Checkout, runner String, words StringArray, deadlineMs WaitDeadlineMs) returns ExitCode throws harness.Failure
+	let launch = try wslLaunch(runner, arguments: words, token: "{concurrencyBenchName}-{Process.id()}")
+	return try ranLaunch(launch, deadlineMs: deadlineMs, runEnd: checkout.runEnd)
+end 'measureInWsl'
+
+// measureInOrb runs benchrun in the machine, which writes what it prints into a directory of the run's own.
+function measureInOrb(checkout harness.Checkout, session ConcurrencySession, runner String, words StringArray, deadlineMs WaitDeadlineMs) returns ExitCode throws harness.Failure
+	let guest = Guest.orb
+	let capture = try Directory.createTemporary("guest-output-*", parent: session.outDir) otherwise throw harness.Failure.build("cannot create a directory in {session.outDir.path}")
+	let launch = orbLaunch(session.orbMachine, files: OrbFiles.below(try guest.path(capture.path)), runner: try guest.path(runner), arguments: words)
+	let code = try ranInOrb(checkout, machine: session.orbMachine, launch: launch, capture: capture, deadlineMs: deadlineMs) otherwise (failure) 'unrun'
+		removeTree(capture)
+		throw failure
+	end 'unrun'
+	removeTree(capture)
+	return code
+end 'measureInOrb'
+
+function measureThroughGuest(checkout harness.Checkout, session ConcurrencySession, guest Guest, names StringArray) returns GuestOutcome throws harness.Failure
+	let hostDir = session.hostDir()
+	let runner = try buildGuestRunner(checkout, guest: guest, hostDir: hostDir)
+	let samples = hostDir.join(guestSamplesName)
+	try File.delete(samples) otherwise ignore
+	let words = guestRunArguments(try guest.path(checkout.root.path), hostDir: try guest.path(hostDir.path), workloads: session.workloads, contenders: names, runs: session.options.runs, warmup: session.options.warmup)
+	let deadlineMs = guestDeadlineMs(session.workloads.count(), contenders: names.count(), runs: session.options.runs, warmup: session.options.warmup)
+	let code = match guest 'guest'
+		wsl gives try measureInWsl(checkout, runner: runner.path, words: words, deadlineMs: deadlineMs)
+		orb gives try measureInOrb(checkout, session: session, runner: runner.path, words: words, deadlineMs: deadlineMs)
+	end 'guest'
+	if code != exitDone then return GuestOutcome.stopped(code)
+	let text = try File.readText(samples) otherwise throw harness.Failure.build("the guest ended well and wrote no {samples.path}")
+	let measurements = try parseMeasurements(text)
+	let results = MatrixResults.make(session.workloads, arms: armNames(names), goRan: names.contains(goContender), measurements: measurements.clone())
+	try requireEveryRun(results, runs: session.options.runs)
+	return GuestOutcome.measured(measurements)
+end 'measureThroughGuest'
+
+// armNames are the contenders that are not Go's.
+function armNames(contenders StringArray) returns StringArray
+	var arms = StringArray.create(0)
+	for name in contenders 'contenders'
+		if name != goContender then arms.push(name.clone())
+	end 'contenders'
+	return arms
+end 'armNames'
+
+// stagedContender is the contender with each program copied below the stage directory, where it is not there already.
+function stagedContender(contender Contender, stage FilePath, workloads ConcurrencyWorkloads) returns Contender throws harness.Failure
+	let directory = stage.join(contender.name)
+	try makeDirectories(directory) otherwise (failure) 'unmade'
+		throw harness.Failure.build(failure.text())
+	end 'unmade'
+	var executables = StringArray.create(0)
+	for (at, workload) in workloads.enumerated() 'programs'
+		let from = FilePath.init(try contender.executables.get(at).clone() otherwise panic("stagedContender: a contender with no program"))
+		let to = directory.join(workload.name)
+		var current = false
+		if File.exists(to) then current = try harness.digestOf(to) == try harness.digestOf(from)
+		if not current then try harness.copyProgram(from, to: to)
+		executables.push(to.path.clone())
+	end 'programs'
+	return Contender.make(contender.name, kind: contender.kind, executables: executables)
+end 'stagedContender'
+
+// measureInGuest is the verb as the host runs it in a guest: it measures the programs that the host built below --inside, and
+// writes what the timed runs used beside them.
+function measureInGuest(checkout harness.Checkout, flags Flags, workloads ConcurrencyWorkloads, options harness.ArmOptions) throws harness.Failure
+	let hostDir = try directoryNamed(flags.value("inside", fallback: ""))
+	let names = flags.all("contender")
+	if names.count() == 0 then throw harness.Failure.usage("--inside needs a --contender for each arm")
+	let home = environmentText("HOME")
+	if home.isEmpty() then throw harness.Failure.build("HOME is not set in the guest, and the programs are staged below it")
+	let stage = FilePath.init(home).join(guestStageDirectory)
+	var contenders = Contenders.create(0)
+	for name in names 'contenders'
+		let built = contenderNamed(name, hostDir: hostDir, workloads: workloads, suffix: "")
+		contenders.push(try stagedContender(built, stage: stage, workloads: workloads))
+	end 'contenders'
+	let release = try File.readText(FilePath.init(guestKernelRelease)) otherwise "of an unknown release"
+	print("  guest: Linux {release.trim()}, {Scheduler.machineCpuCount()} cpus\n")
+	let matrix = Matrix.make(workloads, contenders: contenders, runs: options.runs, warmup: options.warmup)
+	let measurements = try measureMatrix(checkout, matrix: matrix, directory: stage)
+	try writeText(hostDir.join(guestSamplesName), text: measurementsText(measurements)) otherwise (failure) 'unwritten'
+		throw harness.Failure.build(failure.text())
+	end 'unwritten'
+end 'measureInGuest'

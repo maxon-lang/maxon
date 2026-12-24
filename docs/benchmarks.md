@@ -128,6 +128,7 @@ and against Go. Run it from the repository's root (`--root=<dir>` names another)
 | Verb | What it times | Described in |
 |---|---|---|
 | `hash` | the stdlib's seeded hash and SHA-256, each Maxon arm once for each hash tier | [bench/hash/README.md](../bench/hash/README.md) |
+| `concurrency` | coroutines and services against goroutines: wall time, CPU time and peak memory, here or in a WSL or OrbStack Linux guest | [bench/concurrency/README.md](../bench/concurrency/README.md) |
 | `tidy` | nothing: `benchrun tidy <out-dir>... [--keep-refs=8]` marks output directories and prunes their ref compilers | below |
 
 ### Arms
