@@ -116,7 +116,7 @@ By a text scan [derived]: of the spec cases that contain `async`, 171 in 35 file
 ### Q6. Foreign code and the runtime's own functions
 
 - **Foreign calls.** Every host call of a green thread runs on the worker's stack (Windows, macOS), in one place for each architecture (`maxon-bin/backend/isel_x64.maxon:438-461` and its arm64 twin). The system record keeps the green sp and fp, where the walks start. `stopFinding` (`runtime/green.maxon:1316-1325`) must judge a thread with a system record by the record, or an ask during a short DLL call is lost. The TEB bounds then stay the worker's. Linux makes only raw system calls and stays as it is. That every library function accepts the worker's stack is [A].
-- **Runtime functions** are checked like any other unless they stay. These must stay or run on the worker's stack: the sites of `__Raw.framePointer()`; readers of a stack's bounds; code under `rt.asyncPreempt`; `cloneExec`; and the slow paths of the page heap and central lists.
+- **Runtime functions** are checked like any other unless they stay. These must stay or run on the worker's stack: the sites of `__Raw.framePointer()`; readers of a stack's bounds; code under `rt.asyncPreempt`; `cloneExec`; and the slow paths of the page heap and central lists. By the counted depths (Q5), 800 bytes do not hold the fatal traces, the dumps, the heap profile's sample and the lock holders, so these go to the worker's stack; the wipes in sha256 and AES-GCM first make room, as below.
 - **A growth allocates.** The page heap and central lists take `pagesLock` and `pagesCentralLock`, so their slow paths run on the worker's stack, and `rt.moreStack` ends the program with a named fatal if its thread holds one of those locks. Other locks may be held, as in Go (`runtime/sched.maxon:1879-1906`).
 - **Wipes.** No copy may happen while secrets are on the stack. A wipe's wrapper first makes room for its callees' stack and areas, so no callee grows or links a block, and at the end wipes below sp and above the area top. `stackFloor` goes.
 
@@ -192,13 +192,13 @@ Left out: Go's adaptive first size, until a figure asks for it.
 | area take and give, text size | size | +648,960 bytes; check and areas +7.9% as measured, about +5.4% with the rule of 3.3 |
 | share of functions and of calls that take an area | the same | 5,099 of 32,354 compiled functions (15.8%). Of all function entries: self compile 6.6%, concurrency programs 3 to 5%, fib, binary trees, map and sort 0.1% or less |
 | stack depth at a park, areas not split out | 2 KiB or 4 KiB (M3) | at most 576 bytes in five concurrency programs and in `main` of an HTTP server; coroutines in `HttpClient.send` a median of 1,400, at most 1,464 |
-| depth of the chains that stay, and which recurse | whether 800 bytes hold; what must move to the worker's stack | not yet measured |
+| depth of the chains that stay, and which recurse | whether 800 bytes hold; what must move to the worker's stack | counted on x64 Linux: none recurses. Past 800 bytes: the fatal traces (1,168 to 1,776), the dumps (816 to 1,680), `heapProfileSample` (880), `capturedStack` (1,264, its panics counted), the holders of the page heap's and the central lists' locks (864 to 1,248, panics counted), `sha256KeyedBlocks` (824) and the AES-GCM ranges (888, panics counted) |
 | doubling up to 256 MiB, time and peak memory | nothing now: M2 is settled without it | not measured |
 | a call at a block's edge | worst case of areas | not yet measured |
 | clock read and 1-byte write on each stack | P1 on the hottest host calls | not yet measured |
 | x28 reserved: spills, text, self compile on arm64 | the arm64 limit word | not yet measured |
 
-The chain depth is owed before P4 starts; P1 and arm64 need theirs before their pieces.
+The chain depth is counted for x64 Linux only; the other targets are counted in P4, where the link refuses a chain too deep; P1 and arm64 need theirs before their pieces.
 
 ### What is won, measured on x64 Linux
 
