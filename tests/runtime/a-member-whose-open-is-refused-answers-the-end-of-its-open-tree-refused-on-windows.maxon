@@ -1,0 +1,60 @@
+// On Windows a member of an open process's tree whose open the system refuses runs on, and the end of the tree answers that the system
+// refused, with the system's error, where it answered that the tree survived. A test of the runtime has every kill refused
+// (testRefuseKill), which on Windows refuses each member below the root the access to end it and ends none. The child of this test
+// starts the member, and both run until the refusal is taken away.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// model-gap: files
+// with: runtime/members
+// deadline-ms: 60000
+//> a tree end: the system refused the signal that would end the process tree: os error 5
+//> the process has ended: false
+//> a tree end after it: the process tree ended
+
+let parentWord = "parent"
+
+let memberLine = "member"
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let args = CommandLine.args()
+	let word = try args.get(1) otherwise ""
+	if word == parentWord then return parentMain(try args.get(2) otherwise panic("the parent has no port"))
+	let rendezvous = rendezvousOpen()
+	var argv = StringArray.create(0)
+	argv.push(parentWord)
+	argv.push(portOfRendezvous(rendezvous))
+	var child = try StreamingSubprocess.spawn(Executable.path(ownProgram()), arguments: argv) otherwise panic("the child did not start")
+	let member = heldMember(rendezvous, line: memberLine, step: "the member below the child")
+	let handle = try child.openProcess() otherwise panic("the child did not open")
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testShortTreeEnd)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testRefuseKill)
+	let refused = try handle.killTree() otherwise panic("the tree end failed")
+	print("a tree end: {refused.displayReason()}\n")
+	let ended = try handle.hasEnded() otherwise panic("the child could not be asked")
+	print("the process has ended: {ended}\n")
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	let again = try handle.killTree() otherwise panic("the second tree end failed")
+	print("a tree end after it: {again.displayReason()}\n")
+	handle.close()
+	memberLetGo(member)
+	_ = try child.wait() otherwise panic("the child was not waited for")
+	child.release()
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'
+
+function ownProgram() returns FilePath
+	return try FilePath.from(ownPath()) otherwise panic("this program's path is none")
+end 'ownProgram'
+
+// parentMain starts the member and waits for it, so that it is below this process in the tree.
+function parentMain(port String) returns ExitCode
+	var argv = StringArray.create(0)
+	argv.push(awaitVerb.clone())
+	argv.push(port.clone())
+	argv.push(memberLine.clone())
+	var member = try StreamingSubprocess.spawn(Executable.path(ownProgram()), arguments: argv) otherwise panic("the member did not start")
+	_ = try member.wait() otherwise panic("the member was not waited for")
+	member.release()
+	return 0
+end 'parentMain'

@@ -161,7 +161,7 @@
 	// relayed the child's status (noEntry until then: the status is lost, runStatusLost), what an end of the child's run left
 	// (runEndedTree), what the end of the tree at the child's exit left (exitEnd: the room and the length of its report, its verdict and
 	// the id of a process it did not end), the launcher route of the child (subprocessLauncherRoute: a record of its program and
-	// arguments, 0 for none) and whether the end it made was incomplete (routeEnded), the key of the user entry that a wait for the run
+	// arguments, 0 for none) and what the end it made came to (routeEnded), the key of the user entry that a wait for the run
 	// parks on (waitForRun), kicked once the run is settled and once each output stream has ended (noEntry where no such wait can come),
 	// the mutexes that the settle is made under (settleRun), that a look at the child is made under (waitLookLockOffset) and that the
 	// end of the child's tree is held by (endClaim), what the reap that took the child's status measured of it (a usage), and a record
@@ -206,7 +206,7 @@
 
 	let waitRouteOffset = 152
 
-	let waitRouteIncompleteOffset = 160
+	let waitRouteEndOffset = 160
 
 	let waitProgressKeyOffset = 168
 
@@ -233,7 +233,8 @@
 
 	let waitInputOffset = waitErrorOffset + streamBytes
 
-	// Why the system refused a signal of the last end of a Linux run's tree, 0 where it refused none (treeNotEnded).
+	// Why the system refused a signal of a process that the last end of the run's tree left running, on Windows the access to end it,
+	// 0 for none (treeNotEnded).
 	let waitRefusedOffset = waitInputOffset + inputRecordBytes
 
 	let waitBytes = (waitRefusedOffset + wordBytes) as Count
@@ -973,7 +974,7 @@
 	// tree is ended; the run stays one that the deadline ended. A child that has ended is not asked, since its id may be another's by
 	// then, and one that cannot be asked, a Windows process that runs no Maxon scheduler, is given no grace. The wait for the exit parks
 	// the green thread (exitParked) and then looks, so the run's streams go on reading what the child writes of its dump. A child with a
-	// launcher route is asked through it (routeAnswered), the grace starting once the route's program has exited: the child's own process
+	// launcher route is asked through it (routeAsked), the grace starting once the route's program has exited: the child's own process
 	// is no Maxon scheduler, and its program runs where the child's id names nothing.
 	function askedForDump(wait Count)
 		let grace = wordAt(wait, offset: waitDumpGraceOffset)
@@ -982,7 +983,7 @@
 		if wordAt(wait, offset: waitRouteOffset) == noRoute 'direct'
 			asked = askDump(wordAt(wait, offset: waitPidOffset))
 		end 'direct' else 'routed'
-			asked = routeAnswered(wait, verb: routeDumpVerb)
+			asked = routeAsked(wait, verb: routeDumpVerb) == routeDone
 		end 'routed'
 		if not asked then return
 		let deadline = runDeadline(grace)
@@ -1047,6 +1048,17 @@
 
 	let routeEndVerb = "end"
 
+	// The exit of a route's program that says its end was not complete because the system refused it a signal.
+	let askSignalRefusedExitCode = 6 as Count
+
+	// What a run of a route came to (routeAsked): its verb done, not done, or an end that the system refused a signal of. routeDone is
+	// what a wait holds where no end was asked of a route.
+	let routeDone = 0 as Count
+
+	let routeNotDone = 1 as Count
+
+	let routeRefused = 2 as Count
+
 	// A route's record (subprocessLauncherRoute): how many tokens its arguments are, the length of their bytes, the length of its
 	// program, then the program's bytes and the tokens', each token ended by a NUL.
 	let routeArgcOffset = 0 as Count
@@ -1061,9 +1073,10 @@
 	// comes before the walk of an end, which lasts treeEndMostMs at most, and the dump grace begins only once the run has exited.
 	let routeBoundMs = (treeEndMostMs + treeEndBoundMs) as Count
 
-	// routeAnswered runs the launcher route of a wait's child with a verb added, as a run of its own that discards its streams, and says
-	// whether its program exited 0 within routeBoundMs: a program that could not start, was ended at the bound or exited with another code (no
-	// launcher found to dump, or an end that was not complete) has not answered. No launcher found to end is an end that is complete, as
+	// routeAsked runs the launcher route of a wait's child with a verb added, as a run of its own that discards its streams, and gives
+	// routeDone where its program exited 0 within routeBoundMs, and routeRefused where it exited askSignalRefusedExitCode: a program that
+	// could not start, was ended at the bound or exited with another code (no launcher found to dump, or an end that was not complete) has
+	// given routeNotDone. No launcher found to end is an end that is complete, as
 	// the asker decides (serveLaunchAsk): its program has exited and the launcher with it, or it has not started, and WSL's hangup at the
 	// end of wsl.exe ends it once it does. The route is the one door to a child whose own
 	// process is only the transport to where its program runs, as Go's misc/go_android_exec runMain runs a second command over the
@@ -1071,7 +1084,7 @@
 	// by its name, which is inexact. The run is made and waited for on the green thread of the end that asks, and its program is a
 	// transport too, whose tree its exit waits for (transportAwaited), so that no process of the route outlives its answer. No cancel ends
 	// its wait: a cancelled coroutine still ends the trees it asks to end.
-	function routeAnswered(wait Count, verb String) returns bool
+	function routeAsked(wait Count, verb String) returns Count
 		let route = wordAt(wait, offset: waitRouteOffset)
 		let length = wordAt(route, offset: routeLengthOffset)
 		let verbLength = __Raw.stringLength(verb)
@@ -1083,32 +1096,44 @@
 		let request = newRunRequest(fieldAt(route, offset: routeBytesOffset), programLength: programLength, blob: blob, argc: __Raw.wrappingAdd(wordAt(route, offset: routeArgcOffset), right: 1), inputKind: spawnStdinNone, outputKind: spawnOutputDiscard, flags: 0)
 		let handle = spawnAnswer(request, held: 0, mode: childAttached)
 		freeUncounted(blob)
-		if handle == noHandle or handle == detachRefused or handle == startTreeNotEnded then return false
+		if handle == noHandle or handle == detachRefused or handle == startTreeNotEnded then return routeNotDone
 		let child = childHold(handle)
 		transportAwaited(waitOf(wordAt(child, offset: childRunOffset)))
 		childDrop(child)
 		let result = waitCollected(handle, ms: routeBoundMs, cancelledWith: noGreen)
-		var answered = false
+		var answer = routeNotDone
 		if result != noHandle 'collected'
-			answered = subprocessResultStatusKind(result) == resultExited and subprocessResultStatusCode(result) == 0
+			if subprocessResultStatusKind(result) == resultExited 'exited'
+				let code = subprocessResultStatusCode(result)
+				if code == 0 then answer = routeDone
+				if code == askSignalRefusedExitCode then answer = routeRefused
+			end 'exited'
 			subprocessResultRelease(result)
 		end 'collected'
 		subprocessReleaseHandle(handle)
-		return answered
-	end 'routeAnswered'
+		return answer
+	end 'routeAsked'
 
 	// routeEnded ends the tree below the launcher of a child that has a route, before the end of the child's own process: the end that
-	// the route's program makes is bounded and says in the wait whether it was complete (endComplete).
+	// the route's program makes is bounded and says in the wait what it came to (endComplete, endRefusalOf).
 	function routeEnded(wait Count)
 		if wordAt(wait, offset: waitRouteOffset) == noRoute then return
-		if not routeAnswered(wait, verb: routeEndVerb) then __Raw.storeWord(wait, offset: waitRouteIncompleteOffset, value: set)
+		__Raw.storeWord(wait, offset: waitRouteEndOffset, value: routeAsked(wait, verb: routeEndVerb))
 	end 'routeEnded'
 
 	// endComplete is whether the end of a child's tree left nothing running: the system's own tree (treeEnded) and, where the child has a
 	// route, the tree below its launcher.
 	function endComplete(wait Count) returns bool
-		return treeEnded(wait) and wordAt(wait, offset: waitRouteIncompleteOffset) == unset
+		return treeEnded(wait) and wordAt(wait, offset: waitRouteEndOffset) == routeDone
 	end 'endComplete'
+
+	// endRefusalOf is why the system refused what the last end of a run left running, 0 for none (treeNotEnded): of the tree here, or else
+	// of the tree below the launcher, whose route says that a signal was refused and not why, which is access denied.
+	function endRefusalOf(wait Count) returns Count
+		let here = wordAt(wait, offset: waitRefusedOffset)
+		if here != 0 then return here
+		return codeAccessDenied if wordAt(wait, offset: waitRouteEndOffset) == routeRefused else 0
+	end 'endRefusalOf'
 
 	// freeRoute frees the route that a child's wait kept, once the run is let go.
 	function freeRoute(wait Count)
@@ -2068,13 +2093,15 @@
 		// (treeEnded). One that names keeps the members its first round held in the wait (noteLeft).
 		function endTree(wait Count, names bool) returns Count
 			var refused = 0 as Count
+			var memberRefusal = 0 as Count
 			var cause = leftEnded
 			var unended = 0 as Count
 			var found = foundNew(osProcessId(), record: noMember)
 			let foundAddress = __Raw.addressOf(found) if names else noFoundList
 			var killedBy = 0 as Count
-			let survived = jobMembersEnded(outerTree(wait), tracking: trackOff, terminates: true, foundAddress: foundAddress, refusedAddress: __Raw.addressOf(refused), deadline: treeEndDeadline(), killedByAddress: __Raw.addressOf(killedBy), greenThread: greenWalk(), causeAddress: __Raw.addressOf(cause), unendedAddress: __Raw.addressOf(unended))
+			let survived = jobMembersEnded(outerTree(wait), tracking: trackOff, terminates: true, foundAddress: foundAddress, refusedAddress: __Raw.addressOf(refused), memberRefusalAddress: __Raw.addressOf(memberRefusal), deadline: treeEndDeadline(), killedByAddress: __Raw.addressOf(killedBy), greenThread: greenWalk(), causeAddress: __Raw.addressOf(cause), unendedAddress: __Raw.addressOf(unended))
 			__Raw.storeWord(wait, offset: waitSweptOffset, value: survived)
+			__Raw.storeWord(wait, offset: waitRefusedOffset, value: memberRefusal)
 			// A job whose end the system refused may hold a process that no member's handle reached, which the end could not list.
 			if refused != 0 then noteCause(__Raw.addressOf(cause), cause: leftUnlisted)
 			if names then noteLeft(wait, found: found, verdict: endVerdict(cause, unended: unended), unended: unended)
@@ -2219,7 +2246,7 @@
 			var cause = leftEnded
 			var unended = 0 as Count
 			var killedBy = 0 as Count
-			return jobMembersEnded(outerTree(wait), tracking: trackOff, terminates: false, foundAddress: noFoundList, refusedAddress: noJobEnd, deadline: treeEndDeadline(), killedByAddress: __Raw.addressOf(killedBy), greenThread: greenWalk(), causeAddress: __Raw.addressOf(cause), unendedAddress: __Raw.addressOf(unended)) == 0
+			return jobMembersEnded(outerTree(wait), tracking: trackOff, terminates: false, foundAddress: noFoundList, refusedAddress: noJobEnd, memberRefusalAddress: noMemberRefusal, deadline: treeEndDeadline(), killedByAddress: __Raw.addressOf(killedBy), greenThread: greenWalk(), causeAddress: __Raw.addressOf(cause), unendedAddress: __Raw.addressOf(unended)) == 0
 		end 'treeAwaited'
 
 		// treeEnded waits until every member of the outer job of the child has ended (treeAwaited), and says whether it came to and the
@@ -2512,7 +2539,9 @@
 			var command as Count
 			if (flags and spawnFlagRawLine) == 0 'program'
 				var relative as bool
-				let found = resolveProgram(wordAt(request, offset: requestProgramOffset), length: wordAt(request, offset: requestProgramLengthOffset), directory: wordAt(request, offset: requestDirectoryOffset), directoryLength: wordAt(request, offset: requestDirectoryLengthOffset), relative: relative)
+				var unanchored as Count
+				let found = resolveProgram(wordAt(request, offset: requestProgramOffset), length: wordAt(request, offset: requestProgramLengthOffset), directory: wordAt(request, offset: requestDirectoryOffset), directoryLength: wordAt(request, offset: requestDirectoryLengthOffset), relative: relative, failure: unanchored)
+				if unanchored != 0 then return systemFailure(failureStepDirectory, code: unanchored)
 				if relative 'relative'
 					freeUncounted(found)
 					return systemFailure(failureStepRelative, code: codeFileNotFound)
@@ -2863,13 +2892,20 @@
 		// pathInDirectory is a new zero-terminated copy of a name that carries its path, read against the child's directory as Go's
 		// joinExeDirAndFName reads it (exec_windows.go): a share or a full path stands; a drive-relative one is under the directory
 		// where the directory is on that drive and otherwise stands, for that drive's current directory; a rooted one takes the
-		// directory's drive; any other is under the directory.
-		function pathInDirectory(name Count, length Count, directory Count, directoryLength Count) returns Count
+		// directory's drive, and is refused for a directory on a share, which has none; any other is under the directory. It gives
+		// 0 where it refuses or where Windows gives the directory no full path, and stores the error.
+		function pathInDirectory(name Count, length Count, directory Count, directoryLength Count, sets failure Count) returns Count
+			failure = 0
 			if directoryLength == 0 or isAbsolutePath(name, length: length) then return cStringOfBytes(name, length: length)
 			let wide = wideOfBytes(directory, length: directoryLength)
 			let whole = fullPathOf(wide)
+			if whole == 0 then failure = win32Error()
 			freeUncounted(wide)
-			if whole == 0 then return cStringOfBytes(name, length: length)
+			if holdStands(testRefuseAnchor) then failure = codeAccessDenied
+			if failure != 0 'unanchored'
+				freeUncounted(whole)
+				return 0
+			end 'unanchored'
 			let wholeLength = terminatedLength(whole)
 			var joined = 0 as Count
 			if startsWithDrive(name, length: length, at: 0) 'drive'
@@ -2880,6 +2916,11 @@
 					joined = cStringOfBytes(name, length: length)
 				end 'other'
 			end 'drive' else if isPathSeparator(__Raw.loadByte(name, offset: 0) as Count) 'rooted'
+				if not startsWithDrive(whole, length: wholeLength, at: 0) 'shared'
+					failure = codeBadPathname
+					freeUncounted(whole)
+					return 0
+				end 'shared'
 				joined = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(drivePrefixBytes, right: length), right: 1))
 				storeJoined(joined, directory: whole, directoryLength: drivePrefixBytes, name: name, nameLength: length, separate: false)
 				__Raw.storeByte(joined, offset: __Raw.wrappingAdd(drivePrefixBytes, right: length), value: 0)
@@ -2894,8 +2935,8 @@
 		// new zero-terminated UTF-8 full path, or 0 when there is none. A name that carries a path (a separator, or a drive's colon)
 		// is read against the child's directory and tried in that one place, where one that finds no file is the directory it names,
 		// if it names one. Any other is looked for in the working directory, unless NoDefaultCurrentDirectoryInExePath is set, and
-		// in the directories of PATH.
-		function resolveProgram(name Count, length Count, directory Count, directoryLength Count, sets relative bool) returns Count
+		// in the directories of PATH. Where a name cannot be read against the directory (pathInDirectory), it gives 0 and stores why.
+		function resolveProgram(name Count, length Count, directory Count, directoryLength Count, sets relative bool, sets failure Count) returns Count
 			var carriesPath = startsWithDrive(name, length: length, at: 0)
 			for i in 0 upto length 'separator'
 				if isPathSeparator(__Raw.loadByte(name, offset: i) as Count) then carriesPath = true
@@ -2904,12 +2945,15 @@
 			var found = 0 as Count
 			if carriesPath 'carried'
 				relative = false
-				let path = pathInDirectory(name, length: length, directory: directory, directoryLength: directoryLength)
-				let pathLength = terminatedLength(path)
-				found = foundIn(0, directoryLength: 0, name: path, nameLength: pathLength, extensions: extensions)
-				if found == 0 then found = programIn(0, directoryLength: 0, name: path, nameLength: pathLength, extension: 0, extensionLength: 0, wantDirectory: true)
-				freeUncounted(path)
+				let path = pathInDirectory(name, length: length, directory: directory, directoryLength: directoryLength, failure: failure)
+				if path != 0 'anchored'
+					let pathLength = terminatedLength(path)
+					found = foundIn(0, directoryLength: 0, name: path, nameLength: pathLength, extensions: extensions)
+					if found == 0 then found = programIn(0, directoryLength: 0, name: path, nameLength: pathLength, extension: 0, extensionLength: 0, wantDirectory: true)
+					freeUncounted(path)
+				end 'anchored'
 			end 'carried' else 'searched'
+				failure = 0
 				var held = 0 as Count
 				if not environmentIsSet(currentDirectoryVariable) then held = foundIn(0, directoryLength: 0, name: name, nameLength: length, extensions: extensions)
 				found = walkedSearchPath(name, length: length, extensions: extensions, held: held, relative: relative)
@@ -2999,6 +3043,14 @@
 			let errnoBusy = linuxEbusy
 
 			let errnoTextBusy = linuxEtxtbsy
+
+			let errnoBadFile = linuxEbadf
+
+			let errnoBadAddress = linuxEfault
+
+			let errnoNoMemory = linuxEnomem
+
+			let errnoInvalid = linuxEinval
 		#endif
 
 		#if os(macOS)
@@ -3013,6 +3065,14 @@
 			let errnoBusy = macosEbusy
 
 			let errnoTextBusy = macosEtxtbsy
+
+			let errnoBadFile = macosEbadf
+
+			let errnoBadAddress = macosEfault
+
+			let errnoNoMemory = macosEnomem
+
+			let errnoInvalid = macosEinval
 		#endif
 
 		let errnoTooManyFiles = 24
@@ -3020,14 +3080,21 @@
 		let errnoFileTableOverflow = 23
 
 		// win32CodeOf is an errno in the words of Win32 that maxon's runtime uses on every system: a file or a directory that is not
-		// there, access that is refused, a table of files that is full and a file that is busy are the codes of Windows that say so;
-		// any other errno is ERROR_GEN_FAILURE.
+		// there, access that is refused, a table of files that is full, a file that is busy, and a descriptor, an address, an
+		// argument, a device, memory or a pipe's reader that a transfer fails for are the codes of Windows that say so; any other
+		// errno is ERROR_GEN_FAILURE.
 		function win32CodeOf(errno Count) returns Count
 			if errno == errnoNoEntry then return codeFileNotFound
 			if errno == errnoNotDirectory then return codePathNotFound
 			if errno == errnoAccess or errno == errnoPermission then return codeAccessDenied
 			if errno == errnoTooManyFiles or errno == errnoFileTableOverflow then return codeTooManyOpenFiles
 			if errno == errnoBusy or errno == errnoTextBusy then return codeSharingViolation
+			if errno == errnoBadFile then return codeInvalidHandle
+			if errno == errnoBadAddress then return codeNoAccess
+			if errno == errnoInvalid then return codeInvalidParameter
+			if errno == eio then return codeIoDevice
+			if errno == errnoNoMemory then return codeNotEnoughMemory
+			if errno == epipe then return codeBrokenPipe
 			return codeGeneralFailure
 		end 'win32CodeOf'
 
@@ -3168,15 +3235,23 @@
 		end 'pastDotSegments'
 
 		// anchoredPath is the absolute path of a zero-terminated path, which it frees: under the working directory where it is
-		// relative, and as it is where the system gives no working directory.
-		function anchoredPath(path Count) returns Count
+		// relative. Where the system gives no working directory it gives 0, keeps the path and stores why.
+		function anchoredPath(path Count, sets failure Count) returns Count
 			let length = terminatedLength(path)
-			if isAbsolutePath(path, length: length) then return path
+			if isAbsolutePath(path, length: length) 'whole'
+				failure = 0
+				return path
+			end 'whole'
+			if holdStands(testRefuseAnchor) 'held'
+				failure = errnoAccess
+				return 0
+			end 'held'
 			let buffer = allocUncounted(pathRoomBytes)
 			var directoryLength as Count
-			if not currentDirectoryRead(buffer, length: directoryLength) 'unread'
+			failure = currentDirectoryRead(buffer, length: directoryLength)
+			if failure != 0 'unread'
 				freeUncounted(buffer)
-				return path
+				return 0
 			end 'unread'
 			let skipped = pastDotSegments(path, length: length)
 			let whole = joinedPath(buffer, directoryLength: directoryLength, name: __Raw.wrappingAdd(path, right: skipped), nameLength: __Raw.wrappingSub(length, right: skipped))
@@ -3189,29 +3264,44 @@
 		// executable to whether this process may execute it.
 		function programInEntry(directory Count, directoryLength Count, name Count, nameLength Count, extensions Count, sets executable bool) returns Count
 			let candidate = joinedPath(directory, directoryLength: directoryLength, name: name, nameLength: nameLength)
-			if isProgramAt(candidate, executable: executable) then return anchoredPath(candidate)
-			freeUncounted(candidate)
-			return 0
+			if not isProgramAt(candidate, executable: executable) 'none'
+				freeUncounted(candidate)
+				return 0
+			end 'none'
+			var unanchored as Count
+			let whole = anchoredPath(candidate, failure: unanchored)
+			// Only a relative entry's file needs the working directory, and such a file is never run (walkedSearchPath), so the path
+			// it was found by serves.
+			return candidate if unanchored != 0 else whole
 		end 'programInEntry'
 
 		// pathInDirectory is a new zero-terminated copy of a name that carries its path, read against the child's directory: under
-		// it where the name is relative, the directory itself under the working directory where it is relative.
-		function pathInDirectory(name Count, length Count, directory Count, directoryLength Count) returns Count
-			if directoryLength == 0 or isAbsolutePath(name, length: length) then return cStringOfBytes(name, length: length)
+		// it where the name is relative, the directory itself under the working directory where it is relative. Where that one
+		// cannot be read it gives 0 and stores why.
+		function pathInDirectory(name Count, length Count, directory Count, directoryLength Count, sets failure Count) returns Count
+			if directoryLength == 0 or isAbsolutePath(name, length: length) 'stands'
+				failure = 0
+				return cStringOfBytes(name, length: length)
+			end 'stands'
 			let skipped = pastDotSegments(name, length: length)
-			return anchoredPath(joinedPath(directory, directoryLength: directoryLength, name: __Raw.wrappingAdd(name, right: skipped), nameLength: __Raw.wrappingSub(length, right: skipped)))
+			let joined = joinedPath(directory, directoryLength: directoryLength, name: __Raw.wrappingAdd(name, right: skipped), nameLength: __Raw.wrappingSub(length, right: skipped))
+			let whole = anchoredPath(joined, failure: failure)
+			if failure != 0 then freeUncounted(joined)
+			return whole
 		end 'pathInDirectory'
 
 		// resolveProgram is the program that a name asks a child in a directory for, as a new zero-terminated path, or 0 when there
 		// is none: a name that holds a separator is read against the child's directory, and the system refuses its start where
-		// there is no file; any other is looked for in the directories of PATH.
-		function resolveProgram(name Count, length Count, directory Count, directoryLength Count, sets relative bool) returns Count
+		// there is no file; any other is looked for in the directories of PATH. Where a name cannot be read against the directory
+		// (pathInDirectory), it gives 0 and stores why.
+		function resolveProgram(name Count, length Count, directory Count, directoryLength Count, sets relative bool, sets failure Count) returns Count
 			for i in 0 upto length 'separator'
 				if isPathSeparator(__Raw.loadByte(name, offset: i) as Count) 'placed'
 					relative = false
-					return pathInDirectory(name, length: length, directory: directory, directoryLength: directoryLength)
+					return pathInDirectory(name, length: length, directory: directory, directoryLength: directoryLength, failure: failure)
 				end 'placed'
 			end 'separator'
+			failure = 0
 			return walkedSearchPath(name, length: length, extensions: 0, held: 0, relative: relative)
 		end 'resolveProgram'
 
@@ -3225,7 +3315,9 @@
 		function startChild(request Count, run Count) returns Count
 			let directoryLength = wordAt(request, offset: requestDirectoryLengthOffset)
 			var relative as bool
-			let program = resolveProgram(wordAt(request, offset: requestProgramOffset), length: wordAt(request, offset: requestProgramLengthOffset), directory: wordAt(request, offset: requestDirectoryOffset), directoryLength: directoryLength, relative: relative)
+			var unanchored as Count
+			let program = resolveProgram(wordAt(request, offset: requestProgramOffset), length: wordAt(request, offset: requestProgramLengthOffset), directory: wordAt(request, offset: requestDirectoryOffset), directoryLength: directoryLength, relative: relative, failure: unanchored)
+			if unanchored != 0 then return systemFailure(failureStepDirectory, code: unanchored)
 			if relative 'relative'
 				freeUncounted(program)
 				return systemFailure(failureStepRelative, code: errnoNoEntry)

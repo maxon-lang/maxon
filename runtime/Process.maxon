@@ -2050,10 +2050,7 @@ end 'endHold'
 
 		let walkSessionOffset = 80 as Count
 
-		// Why the system refused a kill of this end, 0 while it has refused none (killNoted).
-		let walkRefusedOffset = 88 as Count
-
-		let walkAccountOffset = 96 as Count
+		let walkAccountOffset = 88 as Count
 
 		let walkBytes = (walkAccountOffset + accountBytes) as Count
 
@@ -2263,7 +2260,7 @@ end 'endHold'
 		// after the last round listed its children, and its kill orphans the child to a subreaper outside the tree, where the look after
 		// the kills does not reach. Below a root the end does not kill (this process, a run's reaper, WSL's launcher: each the subreaper
 		// of its tree) that look finds the orphan.
-		function endWalked(tracking Count, walk Count, found Count, leavers bool, greenThread bool, deadline Count, root Count, leads bool, verdictAddress Count, unendedAddress Count) returns Count
+		function endWalked(tracking Count, walk Count, found Count, leavers bool, greenThread bool, deadline Count, root Count, leads bool, verdictAddress Count, unendedAddress Count, refusedAddress Count) returns Count
 			var list = found
 			var cause = leftEnded
 			var ended = 1 as Count
@@ -2297,9 +2294,9 @@ end 'endHold'
 				walkTimed(walk, offset: accountRoundsEndedOffset)
 				let fresh = foundCount(list) != ended
 				let killsFound = fresh and not membersOutlive(tracking)
-				if killsFound then killFound(list, from: ended, walk: walk)
+				if killsFound then killFound(list, from: ended)
 				let killing = not rootKilled
-				if killing then killRoot(root, walk: walk, leads: leads)
+				if killing then killRoot(root, leads: leads)
 				walkTimed(walk, offset: accountKilledOffset)
 				let kills = killsFound or killing
 				if cut and (killedBy != 0 or not kills or killLosesOrphans(root)) then cause = leftUnfinished
@@ -2329,8 +2326,27 @@ end 'endHold'
 			end 'ends'
 			if killLosesOrphans(root) and __Raw.loadWord(walkAccount(walk), offset: accountUnseenOffset) != 0 then cause = causeKept(cause, next: leftUnfinished)
 			__Raw.storeWord(verdictAddress, offset: 0, value: endVerdict(cause, unended: __Raw.loadWord(unendedAddress, offset: 0)))
+			__Raw.storeWord(refusedAddress, offset: 0, value: endRefusal(list, root: root))
 			return list
 		end 'endWalked'
+
+		// endRefusal is why the system refused a signal of a process that an end leaves running, of its list or its root (noMember for
+		// none), or 0: a refusal of a process that has ended since counts for nothing.
+		function endRefusal(found Count, root Count) returns Count
+			for i in 0 upto foundCount(found) 'entries'
+				let record = foundRecord(found, index: i)
+				if record != noMember 'held'
+					let refused = refusalOfRunning(record)
+					if refused != 0 then return refused
+				end 'held'
+			end 'entries'
+			return 0 if root == noMember else refusalOfRunning(root)
+		end 'endRefusal'
+
+		function refusalOfRunning(record Count) returns Count
+			let refused = __Raw.loadWord(record, offset: openSignalFailureOffset)
+			return 0 if refused == 0 or processOver(record) else refused
+		end 'refusalOfRunning'
 
 		// killLosesOrphans is whether the kill of an end's root, noMember for none, puts what its members started and no listing had found
 		// out of the end's reach: on Linux they are orphans of a subreaper outside the tree, while on macOS the group they are in is held by
@@ -2359,7 +2375,8 @@ end 'endHold'
 				return 0
 			end 'unopened'
 			let walk = endWalk(osProcessId(), deadline: deadline)
-			let found = endWalked(tracking, walk: walk, found: foundNew(osProcessId(), record: own), leavers: false, greenThread: greenThread, deadline: deadline, root: noMember, leads: false, verdictAddress: verdictAddress, unendedAddress: unendedAddress)
+			var refused = 0 as Count
+			let found = endWalked(tracking, walk: walk, found: foundNew(osProcessId(), record: own), leavers: false, greenThread: greenThread, deadline: deadline, root: noMember, leads: false, verdictAddress: verdictAddress, unendedAddress: unendedAddress, refusedAddress: __Raw.addressOf(refused))
 			endAccountKept(tracking, walk: walk)
 			walkRecord(walk)
 			walkRelease(walk)
@@ -2374,20 +2391,18 @@ end 'endHold'
 		// sent its stop, which a look may never have seen take (confirmStopped): what such a member started meanwhile is the next round's
 		// (endWalked). Each is killed by the identity of its record (signalOpen), so that an id another process has taken since the entry
 		// was made is never signalled.
-		function killFound(found Count, from Count, walk Count)
+		function killFound(found Count, from Count)
 			var i = foundCount(found)
 			while i > from 'kill'
 				i = i - 1
-				if foundKilled(found, index: i) then killNoted(foundRecord(found, index: i), walk: walk)
+				if foundKilled(found, index: i) then killNoted(foundRecord(found, index: i))
 			end 'kill'
 		end 'killFound'
 
-		// killNoted sends the kill to the process of a record, and keeps in the walk why the system refused it, where it did: an end that
-		// leaves such a process running is told as refused (treeNotEnded).
-		function killNoted(record Count, walk Count)
-			let answer = signalOpen(record, number: killSignal)
-			if answer != processSignalNotPermitted and answer != processSignalFailed then return
-			__Raw.storeWord(walk, offset: walkRefusedOffset, value: wordAt(record, offset: openSignalFailureOffset))
+		// killNoted sends the kill to the process of a record. A kill that is delivered clears the refusal that the record keeps of an
+		// earlier signal, so that an end does not tell it of a process that took its kill (endRefusal).
+		function killNoted(record Count)
+			if signalOpen(record, number: killSignal) == 0 then __Raw.storeWord(record, offset: openSignalFailureOffset, value: 0)
 		end 'killNoted'
 
 		// memberEnded waits until the process of a record has ended, by the record's identity, which an id that another process has taken
@@ -2454,7 +2469,7 @@ end 'endHold'
 			#if os(macOS)
 				for i in from upto foundCount(found) 'anchors'
 					let anchor = foundRecord(found, index: i)
-					if foundRoleIs(found, index: i, role: roleAwaited) and not hostEnded(anchor) then killRoot(anchor, walk: walk, leads: leadsGroup(anchor))
+					if foundRoleIs(found, index: i, role: roleAwaited) and not hostEnded(anchor) then killRoot(anchor, leads: leadsGroup(anchor))
 				end 'anchors'
 				return found
 			#endif
@@ -2473,7 +2488,7 @@ end 'endHold'
 					end 'late'
 					at = __Raw.wrappingAdd(at, right: 1)
 				end 'reapers'
-				killFound(list, from: from, walk: walk)
+				killFound(list, from: from)
 				return list
 			#endif
 		end 'awaitedEnded'
@@ -2800,15 +2815,16 @@ end 'endHold'
 		// left in its group, and else to the process, by the identity its record keeps. The root has not ended (hostEnded is asked first),
 		// and its id is its own while it has not: no other process has taken it, nor the group's. The root is init where the program opened
 		// the process 1, whose group has no signal of its own (isSignalledGroup).
-		function killRoot(record Count, walk Count, leads bool)
+		function killRoot(record Count, leads bool)
 			let root = wordAt(record, offset: openPidOffset)
 			if leads and isSignalledGroup(root) and not hostEnded(record) then _ = signalGroup(root, signal: killSignal)
-			killNoted(record, walk: walk)
+			killNoted(record)
 		end 'killRoot'
 
 		// hostEndOpenTree ends the open process of a record and what descends from it by parent, as the end of a child's tree does, and
 		// gives 0, -1 where the root has ended (or its id is another process's: nothing was touched, since what is below an id is of
-		// the tree only through the process that had it), -2 where the root's stop was refused (nothing was touched) or -3. The root is
+		// the tree only through the process that had it), -2 where the root's stop was refused (nothing was touched), -3 where part
+		// of the tree still ran after the end, or -4 where it runs because the system refused a signal of the end. The root is
 		// stopped first, by its identity, so that it starts no other process, and its stop is confirmed as each member's is, so
 		// that a fork it was making is done before the first round; each process of the tree is found and stopped, each by the identity
 		// it was opened with and by the host's rule of membership (endRound: on Linux each process below it but those of other sessions
@@ -2836,16 +2852,15 @@ end 'endHold'
 
 		// endBelow ends the tree of the open process of a record, walked from its id (endWalked, on a green thread where greenThread, and
 		// else on a thread of its own: WSL's launcher, which has no scheduler), the root killed too where killRoot, stores at three addresses
-		// the end's verdict (endVerdict), the id of the first process that ran on and why the system refused a kill (0 where it refused
-		// none), and gives the list of what it found, which the caller releases (foundRelease). A root that its caller stopped (endStop) has its stop confirmed first, as each member's is, so that a
+		// the end's verdict (endVerdict), the id of the first process that ran on and why the system refused a signal of a process that
+		// the end leaves running (endRefusal), and gives the list of what it found, which the caller releases (foundRelease). A root that its caller stopped (endStop) has its stop confirmed first, as each member's is, so that a
 		// fork it was making is done before the first round.
 		function endBelow(record Count, leavers bool, killRoot bool, leads bool, greenThread bool, deadline Count, verdictAddress Count, unendedAddress Count, refusedAddress Count) returns Count
 			let pid = wordAt(record, offset: openPidOffset)
 			let walk = endWalk(pid, deadline: deadline)
 			if __Raw.loadAcquire(record, offset: openStoppedOffset) != unset then _ = confirmStopped(record, walk: walk, greenThread: greenThread)
 			let root = record if killRoot else noMember
-			let found = endWalked(0, walk: walk, found: endRooted(record, walk: walk, leavers: leavers), leavers: leavers, greenThread: greenThread, deadline: deadline, root: root, leads: leads, verdictAddress: verdictAddress, unendedAddress: unendedAddress)
-			__Raw.storeWord(refusedAddress, offset: 0, value: __Raw.loadWord(walk, offset: walkRefusedOffset))
+			let found = endWalked(0, walk: walk, found: endRooted(record, walk: walk, leavers: leavers), leavers: leavers, greenThread: greenThread, deadline: deadline, root: root, leads: leads, verdictAddress: verdictAddress, unendedAddress: unendedAddress, refusedAddress: refusedAddress)
 			walkRecord(walk)
 			walkRelease(walk)
 			return found
@@ -5786,21 +5801,26 @@ end 'endHold'
 		end 'hostDebugAdopt'
 
 		// noFoundList is the address of the list of found processes of an end of a job's members that names none, and noJobEnd the address
-		// of the refusal of the job's end of one that does not end the job (jobMembersEnded).
+		// of the refusal of the job's end of one that does not end the job (jobMembersEnded), and noMemberRefusal that of a member's refusal
+		// of one that asks for none.
 		let noFoundList = 0 as Count
 
 		let noJobEnd = 0 as Count
 
+		let noMemberRefusal = 0 as Count
+
 		// A member of a job's tree (treeMade): its id, first so that a look for an id reads the entries' first words (entriesHave), the
 		// handle that holds it, noMemberHandle while its open is refused for a reason other than that its id names no process (withheld),
-		// and whether an end has sent it its kill (treeMembersTerminated).
+		// whether an end has sent it its kill (treeMembersTerminated), and the Win32 error of the refusal of the access to end it, or 0.
 		let heldPidOffset = 0 as Count
 
 		let heldHandleOffset = 8 as Count
 
 		let heldTerminatedOffset = 16 as Count
 
-		let heldBytes = 24 as Count
+		let heldRefusedOffset = 24 as Count
+
+		let heldBytes = 32 as Count
 
 		let noMemberHandle = 0 as Count
 
@@ -5997,6 +6017,15 @@ end 'endHold'
 			return true
 		end 'treeListed'
 
+		// treeWithheldLooked drops each withheld member that the job no longer lists (treeWithheldUnlisted), and holds no new one: a member
+		// that started since the last round's listing is not one that the end left running. Where the job gives no list, each stays.
+		function treeWithheldLooked(tree Count)
+			let ids = jobIds(treeJob(tree))
+			if ids == 0 then return
+			treeWithheldUnlisted(tree, ids: __Raw.wrappingAdd(ids, right: jobIdsOffset), listed: __Raw.loadWord32(ids, offset: jobListedOffset))
+			freeUncounted(ids)
+		end 'treeWithheldLooked'
+
 		// treeWithheldUnlisted drops each member of a tree that was withheld (treeMemberOpened) whose id the job does not list, ids being
 		// the job's listed ids. A withheld member is one this process cannot open, so it can neither wait for it nor ask it anything: it
 		// still runs only while the job lists it. A message names an id long before it is opened, and the process that holds the id by
@@ -6022,6 +6051,7 @@ end 'endHold'
 			__Raw.storeWord(slot, offset: heldPidOffset, value: pid)
 			__Raw.storeWord(slot, offset: heldHandleOffset, value: noMemberHandle)
 			__Raw.storeWord(slot, offset: heldTerminatedOffset, value: unset)
+			__Raw.storeWord(slot, offset: heldRefusedOffset, value: 0)
 			let index = __Raw.wrappingSub(treeMemberCount(tree), right: 1)
 			if not treeMemberOpened(tree, index: index) then treeMemberDropped(tree, index: index)
 		end 'treeMemberHeld'
@@ -6038,9 +6068,19 @@ end 'endHold'
 		function treeMemberOpened(tree Count, index Count) returns bool
 			let member = treeMember(tree, index: index)
 			let pid = __Raw.loadWord(member, offset: heldPidOffset)
-			var process = processOpened(pid, ends: true)
-			if process == 0 and win32Error() == errorAccessDenied then process = processOpened(pid, ends: false)
-			if process == 0 then return win32Error() != errorInvalidParameter
+			var refusal = 0 as Count
+			var process = 0 as Count
+			// A test has the access to end it refused (testRefuseKill).
+			if holdStands(testRefuseKill) 'refusedByTest'
+				refusal = errorAccessDenied
+			end 'refusedByTest' else 'ends'
+				process = processOpened(pid, ends: true)
+				if process == 0 then refusal = win32Error()
+			end 'ends'
+			if process == 0 and refusal == errorAccessDenied then process = processOpened(pid, ends: false)
+			if process == 0 and win32Error() == errorInvalidParameter then return false
+			__Raw.storeWord(member, offset: heldRefusedOffset, value: refusal)
+			if process == 0 then return true
 			if not jobMemberUnended(process, job: treeJob(tree)) 'over'
 				closeHandle(process)
 				return false
@@ -6142,6 +6182,7 @@ end 'endHold'
 		// refuses to be ended to this process, or whose end is under way already, refuses the call too, and the wait that follows says whether
 		// it ended.
 		function treeMembersTerminated(tree Count) returns bool
+			if holdStands(testRefuseKill) then return false
 			var fresh = false
 			for i in 0 upto treeMemberCount(tree) 'members'
 				let member = treeMember(tree, index: i)
@@ -6168,6 +6209,15 @@ end 'endHold'
 				end 'left'
 			end 'members'
 		end 'treeMembersAwaited'
+
+		// treeMembersRefusal is the Win32 error of the refusal of the access to end a member that a tree holds, or 0.
+		function treeMembersRefusal(tree Count) returns Count
+			for i in 0 upto treeMemberCount(tree) 'members'
+				let refusal = __Raw.loadWord(treeMember(tree, index: i), offset: heldRefusedOffset)
+				if refusal != 0 then return refusal
+			end 'members'
+			return 0
+		end 'treeMembersRefusal'
 
 		// treeMemberLeft is the id of the first member that a tree holds after a wait, and of the first withheld where it holds none.
 		function treeMemberLeft(tree Count) returns Count
@@ -6268,12 +6318,15 @@ end 'endHold'
 
 		let jobRoundsSurvivedOffset = 144 as Count
 
-		let jobRoundsBytes = 152 as Count
+		let jobRoundsMemberRefusalOffset = 152 as Count
+
+		let jobRoundsBytes = 160 as Count
 
 		// jobMembersEnded ends the members of a tree (treeMade) by rounds (endRounds), at most until the deadline (the event queue's clock,
 		// in nanoseconds), holding the tree's claim (treeClaimed). Where terminates is not set, the members end by themselves: a run's wait
 		// for the tree of its transport (treeAwaited), or an end whose members a test has outlive it (membersOutlive). Where the job is to be
-		// ended as a whole (refusedAddress is not noJobEnd), the system's error of a refusal of that, or 0, is written at that address. This
+		// ended as a whole (refusedAddress is not noJobEnd), the system's error of a refusal of that, or 0, is written at that address, and
+		// where members ran on, why the system refused the access to end one of them at memberRefusalAddress (treeMembersRefusal). This
 		// process is never ended. Where a list of found processes is given, the address of its word, the first listing names in it each member
 		// it holds that the tree left running (treeMembersNamed). It gives how many members still ran after the bound, a listing that failed
 		// counting one, since the members are then not known to have ended, notes the first that ran on at an address (noteUnended), and the
@@ -6281,7 +6334,7 @@ end 'endHold'
 		// stopped while the job still counted a process, or one whose claim another wait or end held past the deadline, which counts one
 		// too. The word of its bound (killedDeadline) is the caller's, at an address, since an end of the descendants makes
 		// several of these in its one bound. The tracking is that of an end of the descendants, or trackOff for a run's tree.
-		function jobMembersEnded(tree Count, tracking Count, terminates bool, foundAddress Count, refusedAddress Count, deadline Count, killedByAddress Count, greenThread bool, causeAddress Count, unendedAddress Count) returns Count
+		function jobMembersEnded(tree Count, tracking Count, terminates bool, foundAddress Count, refusedAddress Count, memberRefusalAddress Count, deadline Count, killedByAddress Count, greenThread bool, causeAddress Count, unendedAddress Count) returns Count
 			if not treeClaimed(tree, deadline: killedDeadline(killedByAddress, killed: false, deadline: deadline), greenThread: greenThread) 'unclaimed'
 				noteCause(causeAddress, cause: leftUnfinished)
 				return 1
@@ -6299,6 +6352,7 @@ end 'endHold'
 			__Raw.storeWord(rounds, offset: jobRoundsFirstOffset, value: set)
 			__Raw.storeWord(rounds, offset: jobRoundsActiveOffset, value: 0)
 			__Raw.storeWord(rounds, offset: jobRoundsSurvivedOffset, value: 0)
+			__Raw.storeWord(rounds, offset: jobRoundsMemberRefusalOffset, value: memberRefusalAddress)
 			endRounds(rounds)
 			let survived = __Raw.loadWord(rounds, offset: jobRoundsSurvivedOffset)
 			if room != 0 then freeUncounted(room)
@@ -6333,7 +6387,7 @@ end 'endHold'
 			let refusedAddress = __Raw.loadWord(rounds, offset: jobRoundsRefusedOffset)
 			if refusedAddress != noJobEnd and __Raw.loadWord(rounds, offset: jobRoundsFirstOffset) != unset 'whole'
 				var refused = 0 as Count
-				if dword(__Raw.callImport2("TerminateJobObject", arg1: treeJob(tree), arg2: killedExitCode)) == 0 then refused = win32Error()
+				if not holdStands(testRefuseKill) and dword(__Raw.callImport2("TerminateJobObject", arg1: treeJob(tree), arg2: killedExitCode)) == 0 then refused = win32Error()
 				__Raw.storeWord(refusedAddress, offset: 0, value: refused)
 			end 'whole'
 			__Raw.storeWord(rounds, offset: jobRoundsFirstOffset, value: unset)
@@ -6350,6 +6404,8 @@ end 'endHold'
 			let greenThread = __Raw.loadWord(rounds, offset: roundsGreenOffset) != unset
 			let members = treeMemberCount(tree)
 			treeMembersAwaited(tree, deadline: __Raw.loadWord(rounds, offset: roundsUntilOffset), greenThread: greenThread)
+			// A withheld member that ended during the last wait is not left running.
+			if __Raw.loadWord(rounds, offset: roundsLastOffset) != unset then treeWithheldLooked(tree)
 			let left = treeMemberCount(tree)
 			if left == 0 and __Raw.loadWord(rounds, offset: jobRoundsActiveOffset) == 0 then return unset
 			if __Raw.loadWord(rounds, offset: roundsLastOffset) == unset 'owed'
@@ -6362,6 +6418,8 @@ end 'endHold'
 			end 'unfinished' else 'ranOn'
 				__Raw.storeWord(rounds, offset: jobRoundsSurvivedOffset, value: left)
 				noteUnended(__Raw.loadWord(rounds, offset: jobRoundsUnendedOffset), pid: treeMemberLeft(tree))
+				let memberRefusalAddress = __Raw.loadWord(rounds, offset: jobRoundsMemberRefusalOffset)
+				if memberRefusalAddress != noMemberRefusal then __Raw.storeWord(memberRefusalAddress, offset: 0, value: treeMembersRefusal(tree))
 			end 'ranOn'
 			return unset
 		end 'jobRoundAwaited'
@@ -6384,7 +6442,7 @@ end 'endHold'
 					cause = leftUnfinished
 					break 'ends'
 				end 'onTheirWay'
-				if jobMembersEnded(tree, tracking: tracking, terminates: not membersOutlive(tracking), foundAddress: __Raw.addressOf(found), refusedAddress: noJobEnd, deadline: deadline, killedByAddress: __Raw.addressOf(killedBy), greenThread: greenThread, causeAddress: __Raw.addressOf(cause), unendedAddress: unendedAddress) != 0 then noteCause(__Raw.addressOf(cause), cause: leftSurvived)
+				if jobMembersEnded(tree, tracking: tracking, terminates: not membersOutlive(tracking), foundAddress: __Raw.addressOf(found), refusedAddress: noJobEnd, memberRefusalAddress: noMemberRefusal, deadline: deadline, killedByAddress: __Raw.addressOf(killedBy), greenThread: greenThread, causeAddress: __Raw.addressOf(cause), unendedAddress: unendedAddress) != 0 then noteCause(__Raw.addressOf(cause), cause: leftSurvived)
 				endHold(greenThread, hold: testHoldEndRound)
 				ending = cause == leftEnded and not startsQuiet(tracking, begun: begun)
 				if ending and deadlinePassed(killedDeadline(__Raw.addressOf(killedBy), killed: false, deadline: deadline), now: began) then cause = leftUnfinished
@@ -6722,7 +6780,10 @@ end 'endHold'
 
 		let memberStateOffset = 24 as Count
 
-		let memberBytes = 32 as Count
+		// The Win32 error of the refused open of a member, or 0.
+		let memberRefusedOffset = 32 as Count
+
+		let memberBytes = 40 as Count
 
 		// The states of a member: listed and not opened yet, open and the one that was listed (its end asked for, or it had ended), seen
 		// to have ended, still running after its end was asked for (or refused it), and not the process that was listed (it was gone, or
@@ -6769,6 +6830,7 @@ end 'endHold'
 			__Raw.storeWord(member, offset: memberCreatedOffset, value: created)
 			__Raw.storeWord(member, offset: memberHandleOffset, value: 0)
 			__Raw.storeWord(member, offset: memberStateOffset, value: memberListed)
+			__Raw.storeWord(member, offset: memberRefusedOffset, value: 0)
 			__Raw.storeWord(list, offset: sweepCountOffset, value: __Raw.wrappingAdd(count, right: 1))
 			return list
 		end 'sweepPush'
@@ -6899,7 +6961,7 @@ end 'endHold'
 					__Raw.storeWord(member, offset: memberStateOffset, value: memberOther)
 					return 0
 				end 'gone'
-				__Raw.storeWord(member, offset: memberStateOffset, value: memberRunning)
+				sweepRefused(member, error: error)
 				return error
 			end 'unopened'
 			var created = 0 as Count
@@ -6913,9 +6975,16 @@ end 'endHold'
 			return 0
 		end 'sweepOpen'
 
+		// sweepRefused is a member whose open the system refused, which runs on.
+		function sweepRefused(member Count, error Count)
+			__Raw.storeWord(member, offset: memberStateOffset, value: memberRunning)
+			__Raw.storeWord(member, offset: memberRefusedOffset, value: error)
+		end 'sweepRefused'
+
 		// sweepTerminate ends the open members from an index on, newest first. The handle of a member has the access to end it, so a refusal
 		// is a process that is ending already, which answers ACCESS_DENIED until it is gone: the wait that follows says whether it ended.
 		function sweepTerminate(members Count, from Count)
+			if holdStands(testRefuseKill) then return
 			var i = sweepCount(members)
 			while i > from 'terminate'
 				i = i - 1
@@ -6951,12 +7020,33 @@ end 'endHold'
 
 		let sweepRoundsBytes = 96 as Count
 
+		// sweepRefusal is the Win32 error of the refused open of a member that still runs, or 0. A refused member whose id a new listing no
+		// longer holds for it has ended since (memberOther); where the system cannot list them it stays.
+		function sweepRefusal(members Count) returns Count
+			var count = 0 as Count
+			var table = 0 as Count
+			var refusal = 0 as Count
+			for i in 0 upto sweepCount(members) 'members'
+				let member = sweepAt(members, index: i)
+				let error = __Raw.loadWord(member, offset: memberRefusedOffset)
+				if error == 0 then continue 'members'
+				if table == 0 then table = sweepListing(__Raw.addressOf(count))
+				if table != 0 and not sweepOwnsId(member, table: table, count: count) 'ended'
+					__Raw.storeWord(member, offset: memberStateOffset, value: memberOther)
+					continue 'members'
+				end 'ended'
+				if refusal == 0 then refusal = error
+			end 'members'
+			if table != 0 then freeUncounted(table)
+			return refusal
+		end 'sweepRefusal'
+
 		// sweepEnd ends the tree of a root process, whose id is pinned by a handle the caller holds, by rounds (endRounds), and gives the
 		// Win32 error of the refused open of the root, or 0, and at an address how many processes were still running after its bound (a
 		// tree that the system could not list, or that still made processes when the bound passed, counts one: it is not known to have
-		// ended). The word of the sweep's bound (killedDeadline) is the caller's, at an address. The root is opened first: where it refuses the
-		// open, nothing is ended.
-		function sweepEnd(rootPid Count, rootCreated Count, survivedAddress Count, killedByAddress Count) returns Count
+		// ended), and at another why the system refused the open of one that still runs (sweepRefusal). The word of the sweep's bound
+		// (killedDeadline) is the caller's, at an address. The root is opened first: where it refuses the open, nothing is ended.
+		function sweepEnd(rootPid Count, rootCreated Count, survivedAddress Count, refusalAddress Count, killedByAddress Count) returns Count
 			let root = sweepPush(sweepNew(), pid: rootPid, created: rootCreated)
 			let denied = sweepOpen(sweepAt(root, index: 0))
 			if denied != 0 'denied'
@@ -6974,6 +7064,7 @@ end 'endHold'
 			var running = 1 as Count
 			if __Raw.loadWord(rounds, offset: sweepRoundsUnfinishedOffset) == unset then running = 0
 			freeUncounted(rounds)
+			__Raw.storeWord(refusalAddress, offset: 0, value: sweepRefusal(members))
 			for i in 0 upto sweepCount(members) 'ends'
 				let member = sweepAt(members, index: i)
 				if __Raw.loadWord(member, offset: memberStateOffset) == memberRunning then running = __Raw.wrappingAdd(running, right: 1)
@@ -6986,7 +7077,7 @@ end 'endHold'
 		end 'sweepEnd'
 
 		// sweepRoundListed adds what a listing of the processes finds below the members to them (sweepExtend), and opens each it added. A test
-		// holds each open (testHoldListedOpen), between the listing and it.
+		// holds each open (testHoldListedOpen), between the listing and it, or has it refused (testRefuseKill).
 		function sweepRoundListed(rounds Count) returns Count
 			var count = 0 as Count
 			let table = sweepListing(__Raw.addressOf(count))
@@ -7001,7 +7092,11 @@ end 'endHold'
 				let member = sweepAt(members, index: i)
 				if __Raw.loadWord(member, offset: memberStateOffset) != memberListed then continue 'open'
 				endHold(__Raw.loadWord(rounds, offset: roundsGreenOffset) != unset, hold: testHoldListedOpen)
-				_ = sweepOpen(member)
+				if holdStands(testRefuseKill) 'refusedByTest'
+					sweepRefused(member, error: errorAccessDenied)
+				end 'refusedByTest' else 'opens'
+					_ = sweepOpen(member)
+				end 'opens'
 			end 'open'
 			return 0
 		end 'sweepRoundListed'
@@ -7045,18 +7140,19 @@ end 'endHold'
 		// leads a tree of its own and what is below it, as the POSIX hosts leave one that leads a session. Where the root has ended the sweep goes on, as the
 		// handle of the record keeps the id its own (and the sweep takes a process only by the creation time its parent's id and time
 		// allow: sweepHasParent, and sweepOpen's comparison of each id's creation time with the listing's). It gives 0, -1 where the id
-		// is not the root's (nothing was touched), -2 where the end of the root was refused (nothing was ended) and -3 where part of the
-		// tree still ran after the bound.
+		// is not the root's (nothing was touched), -2 where the end of the root was refused (nothing was ended), and where part of the
+		// tree still ran after the bound -4 for a member whose open the system refused and -3 otherwise.
 		function hostEndOpenTree(record Count) returns Count
 			if not hostRootStands(record) then return processEndTreeNotFound
 			var survived = 0 as Count
+			var refusal = 0 as Count
 			var killedBy = 0 as Count
-			let refused = sweepEnd(wordAt(record, offset: openPidOffset), rootCreated: wordAt(record, offset: openStartOffset), survivedAddress: __Raw.addressOf(survived), killedByAddress: __Raw.addressOf(killedBy))
+			let refused = sweepEnd(wordAt(record, offset: openPidOffset), rootCreated: wordAt(record, offset: openStartOffset), survivedAddress: __Raw.addressOf(survived), refusalAddress: __Raw.addressOf(refusal), killedByAddress: __Raw.addressOf(killedBy))
 			if refused != 0 'refused'
 				setLastError(systemFailure(failureStepProgram, code: refused))
 				return processEndTreeNotPermitted
 			end 'refused'
-			return 0 if survived == 0 else treeNotEnded(0)
+			return 0 if survived == 0 else treeNotEnded(refusal)
 		end 'hostEndOpenTree'
 
 		// putSidNumber writes the decimal text of a number after a dash at an address and gives where the text ends.

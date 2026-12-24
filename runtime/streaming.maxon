@@ -232,7 +232,7 @@
 			if __Raw.loadAcquire(record, offset: streamStateOffset) == streamReadFailed then error = wordAt(record, offset: streamErrorOffset)
 		end 'output'
 		childDrop(child)
-		return error
+		return 0 if error == 0 else win32CodeOf(error)
 	end 'subprocessPipeError'
 
 	// writeToInput writes the length bytes at an address to the child's input, parked while its pipe is full (inputWritten), and says
@@ -246,7 +246,7 @@
 		if written == transferCancelled then return stdinCancelled
 		if not transferRefused(written) then panic("a write of a child's input ended as no write without a deadline does")
 		let error = transferError(written)
-		return stdinBroken if readerGone(error) else stdinRefusedBase or error
+		return stdinBroken if readerGone(error) else stdinRefusedBase or win32CodeOf(error)
 	end 'writeToInput'
 
 	// inputChunk is what the next write of a queued payload offers, of what is left of it past the bytes done: at most inputChunkBytes.
@@ -334,14 +334,19 @@
 		end 'writeStep'
 
 		// drainInFlight ends a write of a queued payload that is in flight, which the payload's copy and the entry's OVERLAPPED stay
-		// valid for until it has: it is cancelled, and its completion waited for, by a wait on the entry that is evicted.
+		// valid for until it has: it is cancelled, and its completion waited for, by a wait on the entry that is evicted. A write that
+		// had failed by itself is noted here, no later turn being there to take it.
 		function drainInFlight(input Count)
 			let entry = entryOfWord(input, offset: endKeyOffset)
 			if wordAt(input, offset: inputInflightOffset) != 0 and entry != noEntry 'inFlight'
-				if dword(__Raw.loadWord(__Raw.wrappingAdd(entry, right: entryWriteOverlappedOffset), offset: 0)) == overlappedPending 'pending'
+				let overlapped = __Raw.wrappingAdd(entry, right: entryWriteOverlappedOffset)
+				let status = dword(__Raw.loadWord(overlapped, offset: 0))
+				if status == overlappedPending 'pending'
 					eventEvict(entry)
 					_ = eventWait(entry, mode: eventWrite, deadline: eventNoDeadline)
-				end 'pending'
+				end 'pending' else if status != statusSuccess 'failed'
+					noteInputRefused(input, result: transferRefusedBy(completionError(__Raw.loadWord(entry, offset: entryHandleOffset), overlapped: overlapped)))
+				end 'failed'
 			end 'inFlight'
 			__Raw.storeWord(input, offset: inputInflightOffset, value: 0)
 		end 'drainInFlight'
@@ -530,7 +535,7 @@
 		if verdict == verdictRunEnded then return waitRunEndedAnswer
 		if verdict == verdictCancelled then return waitCancelledAnswer
 		if verdict == verdictTreeSurvived or verdict == verdictRunEndSurvived 'survived'
-			_ = treeNotEnded(wordAt(wait, offset: waitRefusedOffset))
+			_ = treeNotEnded(endRefusalOf(wait))
 			return endTreeSurvived if verdict == verdictTreeSurvived else waitRunEndSurvivedAnswer
 		end 'survived'
 		if verdict == verdictExited or verdict == verdictHeld or verdict == verdictLost then return exitAnswer(wait)

@@ -514,8 +514,11 @@ release's version as its heading when the release is cut.
 - A relative name or path of a program is read against the child's working directory at every start. The built-in
   `Subprocess.runInDirectory` of 0.7.0 read one with a directory part against the program's own on Windows and on macOS 15.
   An `Executable.path` with no directory part, `tool`, is the file of that name in the child's working directory, where with
-  `WorkingDirectory.inherit` and in the built-in `Subprocess` it was searched for as a bare name.
-  Fix: give the absolute path of a file of the program's own directory, or `Executable.name` for a search of `PATH`.
+  `WorkingDirectory.inherit` and in the built-in `Subprocess` it was searched for as a bare name. A start whose relative
+  working directory cannot be made absolute, as from a working directory that has been removed, fails with the system's
+  error, and on Windows a rooted name, `\tool`, with a directory on a share is refused (`os error 161`).
+  Fix: give the absolute path of a file of the program's own directory, or `Executable.name` for a search of `PATH`, and an
+  absolute working directory.
 - `Process.executablePath()` is the path that the running program's file has now. After a rename it is the new path, where
   0.7.0 gave the one the program was started by on macOS and Windows. It throws `pathUnavailable` where the file has been
   deleted or replaced, where 0.7.0 gave a path that ends in ` (deleted)` on Linux, and on macOS the path that led to
@@ -592,8 +595,9 @@ release's version as its heading when the release is cut.
   Fix: a child that needs its own path asks `Process.executablePath()`; a parent whose child reads it from its first
   argument starts it with `Executable.path` of an absolute path.
 - `TreeEnd` has a case `refused(osError)`: part of the tree runs because the system refused the signal that would end it,
-  which `ProcessHandle.killTree`, `StreamingSubprocess.endTree` and `endAtDeadline` answered as `survived`.
-  Fix: add a `refused` arm to a match of a `TreeEnd`.
+  which `ProcessHandle.killTree`, `StreamingSubprocess.endTree` and `endAtDeadline` answered as `survived`. The `osError` of
+  a `treeNotEnded` for such a tree is that error too (`os error 5`), where it was 31.
+  Fix: add a `refused` arm to a match of a `TreeEnd`; compare a `treeNotEnded`'s code with the error of a refusal.
 - On Linux a child is given the open-file limit that its parent started with only while the parent's limit still reads as
   its start raised it, so a limit set since from outside (`prlimit`) is the child's, where 0.7.0 replaced it.
   Fix: a child that needs one limit sets it itself, or is started through a shell that does (`ulimit -S -n`).
@@ -602,6 +606,12 @@ release's version as its heading when the release is cut.
   `runChildFedAfterLine`, where 0.7.0 answered success with the bytes it had. A child that stopped reading its input fails
   no run, and a child that did not succeed gives its own status.
   Fix: handle `ioFailed` where the run is made.
+- On Linux and macOS a failure of a pipe, a start or an end of a process whose `errno` is EBADF, EFAULT, EINVAL, EIO, ENOMEM
+  or EPIPE names the Windows code for it (`os error 6`, 998, 87, 1117, 8 or 109), where 0.7.0 gave 31 or the number of
+  the `errno`: an `OsErrorCode` is Windows' code on every system.
+  Fix: compare with Windows' code.
+- `WslStartFailure.launcherRefused` holds a `LinuxErrno`, where it held an `OsErrorCode`: the number is Linux's `errno`.
+  Fix: give the place that takes it the type `LinuxErrno`.
 - `FedChildOutcome.outputBroken` is gone.
   Fix: drop the arm, and handle the `ioFailed` that `runChildFedAfterLine` throws.
 

@@ -1,21 +1,22 @@
 // A write of a child's input that the system refuses, and a read of its output, fail a run whose child succeeded, naming the stream
 // and the system's error: Go's Cmd.Wait reports the error of a copy only where the process succeeded, so a child that did not
-// succeed answers its own end. A caller's own write and read name the error too. A test of the runtime holds the next transfer of
-// a stream (testRefuseInputWrite, testRefuseOutputRead, testRefuseErrorRead), since no child can have the system refuse one.
+// succeed answers its own end. A caller's own write and read name the error too. The error is an `OsErrorCode`, Windows' code on
+// every system. A test of the runtime holds the next transfer of a stream (testRefuseInputWrite, testRefuseOutputRead,
+// testRefuseErrorRead), which makes it the refusal of a device (ERROR_IO_DEVICE), since no child can have the system refuse one.
 // unsupported-targets: wasm32-wasi
 // model-gap: files
 // with: runtime/members
-//> input, exit 0: I/O failed: write to child stdin failed: os error of the device
+//> input, exit 0: I/O failed: write to child stdin failed: os error 1117
 //> input, exit 3: exited with 3
-//> stdout, exit 0: I/O failed: a read on the child's stdout failed: os error of the device
+//> stdout, exit 0: I/O failed: a read on the child's stdout failed: os error 1117
 //> stdout, exit 3: exited with 3
-//> stderr, exit 0: I/O failed: a read on the child's stderr failed: os error of the device
+//> stderr, exit 0: I/O failed: a read on the child's stderr failed: os error 1117
 //> stderr, exit 3: exited with 3
-//> the caller's own write: I/O failed: write to child stdin failed: os error of the device
-//> the caller's own read: the read failed: a read on the child's stdout failed: os error of the device
-//> fed, input, exit 0: I/O failed: write to child stdin failed: os error of the device
+//> the caller's own write: I/O failed: write to child stdin failed: os error 1117
+//> the caller's own read: the read failed: a read on the child's stdout failed: os error 1117
+//> fed, input, exit 0: I/O failed: write to child stdin failed: os error 1117
 //> fed, input, exit 3: ran, exited with 3
-//> fed, stderr, exit 0: I/O failed: the read failed: a read on the child's stderr failed: os error of the device
+//> fed, stderr, exit 0: I/O failed: the read failed: a read on the child's stderr failed: os error 1117
 //> fed, stderr, exit 3: ran, exited with 3
 
 let childDeadlineMs = 60000 as WaitDeadlineMs
@@ -90,21 +91,13 @@ function refused(hold Count)
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: hold)
 end 'refused'
 
-// named is a reason whose error is the one that the hold makes, which each system numbers for itself.
-function named(reason String) returns String
-	let number = "os error {transferDeviceError}"
-	if not reason.endsWith(number) then return reason.clone()
-	let kept = try reason.byteLength() - number.byteLength() otherwise panic("a reason shorter than its end")
-	return "{reason.sliceBytes(0, endPos: kept)}os error of the device"
-end 'named'
-
 function collected(own FilePath, stream String, code String, hold Count) returns String
 	var config = Configuration.create(Executable.path(own.clone()), deadline: childDeadlineMs)
 	config.arguments = childArguments(stream, code: code)
 	if stream == inputStream then config.standardInput = InputSource.bytes("text\n")
 	refused(hold)
 	let out = try config.run() otherwise (e) 'failed'
-		return named(e.displayReason())
+		return e.displayReason()
 	end 'failed'
 	return out.status.description()
 end 'collected'
@@ -114,7 +107,7 @@ function callersWrite(own FilePath) returns String
 	refused(testRefuseInputWrite)
 	var answer = "written"
 	try child.writeStdin("text\n") otherwise (e) 'failed'
-		answer = named(e.displayReason())
+		answer = e.displayReason()
 	end 'failed'
 	child.closeStdin()
 	_ = try child.wait() otherwise return "no end"
@@ -134,7 +127,7 @@ end 'callersRead'
 
 function lineRead(mutates output ChildOutputReader) returns String
 	_ = try output.readLine() otherwise (e) 'failed'
-		return named(e.displayReason())
+		return e.displayReason()
 	end 'failed'
 	return "read"
 end 'lineRead'
@@ -144,7 +137,7 @@ function fed(own FilePath, stream String, code String, hold Count) returns Strin
 	argv.push("fed")
 	refused(hold)
 	let outcome = try runChildFedAfterLine(Executable.path(own.clone()), argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: childDeadlineMs, anchor: readyLine, feed: "line") otherwise (e) 'failed'
-		return named(e.displayReason())
+		return e.displayReason()
 	end 'failed'
 	return match outcome 'outcome'
 		ran(report) gives "ran, {endText(report.ending)}"

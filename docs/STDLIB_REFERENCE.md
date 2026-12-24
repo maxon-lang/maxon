@@ -120,6 +120,7 @@ alias reaches a `FullRangeFloat` or `JsonFloat` parameter through `as`; a float 
 | `ExitInt` | `int(0 to u32.max)` | TerminationStatus |
 | `WaitDeadlineMs` | `int(1 to u64.max)` — the milliseconds a `WaitDeadline.within` allows, and the finite deadline of every run that collects a child's output | Subprocess |
 | `OsErrorCode` | `int(0 to u32.max)` — the Windows error code a `SubprocessError` case carries: `GetLastError` on Windows; on Linux and macOS the errno mapped onto its Windows equivalent, 31 when it has none | Subprocess |
+| `LinuxErrno` | `int(1 to 4095)` — an `errno` of Linux, what `WslStartFailure.launcherRefused` carries | Wsl |
 | `EnvSourceValue` | `int(0 to 1)` | Subprocess |
 | `StdioKindValue` | `int(0 to 4)` | Subprocess |
 | `AssertedReal` | `float(f64.min to f64.max)` | Testing |
@@ -3334,8 +3335,8 @@ end 'TreeEnd'
 ```
 
 `ended` means the process and everything it left running are gone. `survived` means part of the tree still ran after the end's bound, with
-an operating-system code. `refused` means part of the tree runs because the system refused the signal that would end it, with the system's
-error: a sandbox or a security policy that lets a process be seen and not signalled. `unconfirmed`, which only `StreamingSubprocess.endTree`
+an operating-system code. `refused` means part of the tree runs because the system refused the signal that would end it (on Windows,
+the access to end it), with the system's error: a sandbox or a security policy that lets a process be seen and not ended. `unconfirmed`, which only `StreamingSubprocess.endTree`
 gives, means the kill was refused and no wait saw the child end within five seconds, or the handle was released, with the reason.
 
 | Member | Returns | Description |
@@ -3709,7 +3710,10 @@ end 'Executable'
 `name` is searched for when the child is spawned; `path` is used as given. A relative `path` is relative
 to the child's `workingDirectory` on every OS, and to the parent's working directory under `WorkingDirectory.inherit`. A
 `name` that carries a directory part (`sub/tool`, `./tool`, or on Windows `C:tool`) is anchored the same
-way and looked for in that one directory.
+way and looked for in that one directory. Where the relative working directory of such a start cannot be made absolute, as from
+a working directory that has been removed, the start fails with the system's error (`spawnFailed`). On Windows a rooted name,
+`\tool`, takes the drive of the working directory it is given, and where that directory is on a share the start is refused
+(`os error 161`), as Go refuses it.
 
 A `name` with no directory part is searched for as Go's `exec.LookPath` does it, in this program's `PATH`. On Linux and macOS
 that is `PATH` alone, and an empty entry of it is `.`. The child is the first file of the name that this process may execute,
@@ -3756,7 +3760,7 @@ names, and starts in the Windows working directory as WSL translates it.
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `Wsl.executable()` | `Executable` | `wsl.exe`, by name. |
-| `Wsl.maxonRun(program, launcher:, arguments:, token:, ends:)` | `WslRun` | The run of the Maxon program built for x64 Linux at `program`, a Windows path with a drive, with `arguments`, under the launcher at `launcher`, a path of the same kind: its `arguments`, those of `wsl.exe`, and its `route`, the `LauncherRoute` that reaches the program's Linux tree (`WslRun`). The launcher is a program built for x64 Linux that calls `Wsl.serveLaunch()` (below): one that does nothing else serves any program, and a program that calls it can be given as both paths. The launcher starts first, starts the program and ends as it ends (`runtime/README.md`, `linux_reaper.maxon`). WSL's `Relay` can lose the last output of a process it reaps among the orphans it adopted; under the launcher, `Relay` has only the launcher as its child, and every orphan of the program's tree belongs to the launcher. The Linux processes are outside the tree of the Windows run of `wsl.exe`, so the launcher ends them, as `ends` says ([`WslLauncherEnds`](#wsllauncherends)): with `atExit`, once the program has ended, the launcher ends every process of the program's tree still running and writes a line of each at the end of the program's standard error, framed with `token`, which `Wsl.leftRunning` takes out; with `atExitOrDeadline` it also holds the run's deadline, counted from the program's start inside Linux, and the Windows run takes `transportDeadline`, a backstop past it. `token` names the launch, in the launcher's arguments, so that the route finds the launcher of one run: a `Configuration` takes the route as its `launcherRoute`, a `StreamingSubprocess` with `setLauncherRoute` and `runChildFedAfterLine` as `launcherRoute`, and the Windows run's deadline, its `RunEnd` and `endTree()` then run a second `wsl.exe` command with the verb `dump` or `end`: the program is sent SIGQUIT (its dump, within `dumpGrace`), or the whole tree below the launcher is ended and the command exits once it is, 0 when every process has ended, so that `endTree()` is `ended` or `survived` for the Linux tree. A launcher the command does not find has nothing below it to end, its program having exited, or has not started and is ended by WSL's hangup once it does: the end is complete, and no dump is asked. WSL's hangup to the launcher once `wsl.exe` has ended ends the tree only for a run that dies. A start that the distribution's shell or the launcher refuses is framed with `token` whatever `ends` says ([`WslStartFailure`](#wslstartfailure)), which `Wsl.leftRunning` reads. Throws `WslError.noDrive` where either path has no drive. |
+| `Wsl.maxonRun(program, launcher:, arguments:, token:, ends:)` | `WslRun` | The run of the Maxon program built for x64 Linux at `program`, a Windows path with a drive, with `arguments`, under the launcher at `launcher`, a path of the same kind: its `arguments`, those of `wsl.exe`, and its `route`, the `LauncherRoute` that reaches the program's Linux tree (`WslRun`). The launcher is a program built for x64 Linux that calls `Wsl.serveLaunch()` (below): one that does nothing else serves any program, and a program that calls it can be given as both paths. The launcher starts first, starts the program and ends as it ends (`runtime/README.md`, `linux_reaper.maxon`). WSL's `Relay` can lose the last output of a process it reaps among the orphans it adopted; under the launcher, `Relay` has only the launcher as its child, and every orphan of the program's tree belongs to the launcher. The Linux processes are outside the tree of the Windows run of `wsl.exe`, so the launcher ends them, as `ends` says ([`WslLauncherEnds`](#wsllauncherends)): with `atExit`, once the program has ended, the launcher ends every process of the program's tree still running and writes a line of each at the end of the program's standard error, framed with `token`, which `Wsl.leftRunning` takes out; with `atExitOrDeadline` it also holds the run's deadline, counted from the program's start inside Linux, and the Windows run takes `transportDeadline`, a backstop past it. `token` names the launch, in the launcher's arguments, so that the route finds the launcher of one run: a `Configuration` takes the route as its `launcherRoute`, a `StreamingSubprocess` with `setLauncherRoute` and `runChildFedAfterLine` as `launcherRoute`, and the Windows run's deadline, its `RunEnd` and `endTree()` then run a second `wsl.exe` command with the verb `dump` or `end`: the program is sent SIGQUIT (its dump, within `dumpGrace`), or the whole tree below the launcher is ended and the command exits once it is, 0 when every process has ended, so that `endTree()` is `ended`, `survived`, or `refused` where Linux refused the launcher a signal, for the Linux tree. A launcher the command does not find has nothing below it to end, its program having exited, or has not started and is ended by WSL's hangup once it does: the end is complete, and no dump is asked. WSL's hangup to the launcher once `wsl.exe` has ended ends the tree only for a run that dies. A start that the distribution's shell or the launcher refuses is framed with `token` whatever `ends` says ([`WslStartFailure`](#wslstartfailure)), which `Wsl.leftRunning` reads. Throws `WslError.noDrive` where either path has no drive. |
 | `Wsl.serveLaunch()` | — | Makes this program one that `maxonRun` can be given as its launcher. A process that `maxonRun`'s line or route started as a launcher serves there before `main` runs and ends there; in every process that reaches this call it returns at once. Only a program whose code reaches a call of it holds the launcher's code: any other, started as a launcher, exits 127 with a message that names the reserved argument. Only Linux has a launcher. |
 | `Wsl.leftRunning(stderr, token:)` | `WslLeftRunning` | Extracts the launcher's reports from standard error. The [result](#wslleftrunning) holds the program's output, the processes left running and any signal, timeout or start failure. A frame runs from the last `@@maxon-spec@@!` on a line to a tab and the token at the end of that line. It may follow output on the same line. A frame with another token or no token stays in `stderr`. |
 | `Wsl.distributionProgram(program, arguments:)` | `StringArray` | The arguments that run one of the distribution's own programs (`/bin/sh`, `cat`), found as its shell finds it, with `arguments`. Such a program runs under no launcher, so it is `Relay`'s child, and its last output can be lost when an orphan of its tree ends at the same time. |
@@ -3853,7 +3857,7 @@ What `Wsl.leftRunning` found in the standard error of a program whose tree WSL's
 ```maxon
 union WslStartFailure
 	shellRefused(status ExitInt)
-	launcherRefused(errno OsErrorCode)
+	launcherRefused(errno LinuxErrno)
 end 'WslStartFailure'
 ```
 
@@ -3861,7 +3865,7 @@ Why a Maxon program that `Wsl.maxonRun` ran did not start. `shellRefused(status)
 launcher and exited with `status`, 127 where the launcher's path names nothing and 126 for any other refusal; the shell's message is
 in the standard error before the frame, and the errno is not known to it. It says nothing of the program, which was not tried.
 `launcherRefused(errno)`: the launcher could not execute the program, with the `errno` of the refusal: the program's path names
-nothing, or what it names cannot be executed. Each is a frame with the run's token written by the one that refused, so a program that
+nothing, or what it names cannot be executed. It is Linux's number (`LinuxErrno`), not an `OsErrorCode`, which is Windows' code. Each is a frame with the run's token written by the one that refused, so a program that
 exits 126 or 127 itself is a program that ran.
 
 ### WslReadiness
@@ -3951,7 +3955,9 @@ How a run reaches the program of a child whose own process is only the transport
 program under WSL): a command, `executable`, and its `arguments`. A run starts it with the verb `dump` or `end` as one more
 argument when its deadline or `endTree()` asks the child for its dump (within `dumpGrace`) or ends its tree. The command does the
 verb where the program runs and exits 0 once it is done, another code where it could not: no dump is then asked, no end is
-complete, and the run's `endTree()` is `survived`. `Wsl.maxonRun` makes the route with the arguments of its launch.
+complete, and the run's `endTree()` is `survived`, or `refused` where the code is 6, which says that the system refused the signal
+of a process that still runs. That `refused` names Windows' access denied (`os error 5`): the code carries no error of its own.
+`Wsl.maxonRun` makes the route with the arguments of its launch.
 
 A run with a route, and each run of the route's command, waits at its child's exit for the child's own process tree to end by
 itself, up to 5 s, in place of `endsTreeAtExit`: the transport's tree holds the transport's own processes (`wsl.exe` starts
@@ -4224,8 +4230,9 @@ holds, and is outside the tree).
   that kills a member waits for the anchors of the member's own runs to exit, so that their trees have ended when the end
   returns. An anchor is the program's own
   executable started again, the file the program was started from however it has been renamed since, and never another
-  file: where that file was replaced or deleted since the program started, an attached run fails as `spawnFailed`, with a
-  reason that says to start the program again. Where the program's file is written over in place while the program runs,
+  file: where that file was replaced or deleted since the program started, every attached run fails as `spawnFailed`, with a
+  reason that says so, until you start the program again, as you must after an upgrade that
+  replaced its file while it ran. Where the program's file is written over in place while the program runs,
   macOS ends the anchor for its signature, so nothing else runs in its place, but the run goes on without an anchor, and its
   tree is then not ended with the program. An anchor is a process a run costs: its standard input is a pipe from the program and its output the
   null device, and it holds none of a run's pipes. It is ended with its group, and no end answers an anchor, this
@@ -4254,10 +4261,10 @@ allocation fails, a process in the tree refuses its stop or kill, as one running
 killed process is still running five seconds later, as on macOS one whose exit is stuck on a terminal that holds output nothing
 reads), the deadline throws `treeNotEnded`. The child itself is reaped by then, or, where it is what still runs, once it ends. Its
 `cause` is `TreeEndCause.deadline(elapsedMs)`, and it
-carries the output `timeout` carries on the same path and the error code of the step that failed as an
-[`OsErrorCode`](#names-a-library-signature-asks-for). On Linux and macOS a process still running after those
-five seconds is sent one more kill, and the code is that kill's refusal (`EPERM`) or, when it is accepted,
-`ETIMEDOUT`. Its reason is
+carries the output `timeout` carries on the same path and an
+[`OsErrorCode`](#names-a-library-signature-asks-for): the system's error where it refused the signal of a process that is still
+running (on Windows the access to end it; 5 for `EPERM` and for access denied), and 31 where it refused none, as for a process
+that had not ended within the bound or a tree that could not be listed. Its reason is
 `timed out after 5000ms, but the child's process tree could not be fully ended: os error <n>`.
 
 A start throws `treeNotEnded` too. On macOS a start (`MxSubprocess.run`, `Configuration.run()`, a spawn of
@@ -4293,8 +4300,8 @@ streaming child throws `ioFailed` (`the child's stdin is closed`).
 
 A pipe that the system refuses is told. `MxSubprocess.run`, a `Configuration`'s `run()`, the built-in `Subprocess.run` and
 `runChildFedAfterLine` throw `ioFailed` where the child exited 0 and a write of its input or a read of one of its outputs failed,
-naming the stream and the system's error (`write to child stdin failed: os error 5`, `a read on the child's stdout failed: os error 5`;
-the built-in carries no reason). A child that did not succeed gives its own status. A child that stopped reading its input (`EPIPE`;
+naming the stream and the system's error, an [`OsErrorCode`](#names-a-library-signature-asks-for) (`write to child stdin failed: os error 1117`,
+`a read on the child's stdout failed: os error 1117` for an I/O error of a device; the built-in carries no reason). A child that did not succeed gives its own status. A child that stopped reading its input (`EPIPE`;
 `ERROR_BROKEN_PIPE` or `ERROR_NO_DATA` on Windows) fails no run. A streaming child's caller is told of every failure of its own write:
 `writeStdin` throws `ioFailed` with the system's error, or `write to child stdin failed: the child no longer reads its input` for a
 child that stopped reading; a read of a stream that the system refused throws `StreamError.failed` naming the error.
