@@ -62,17 +62,6 @@ export function requireInUse(box Count, bytes Count)
 	if not liesInUse(box, bytes: bytes) then panic("the box at {box} lies in a page that the page heap has free")
 end 'requireInUse'
 
-// liesInUse is whether every page that a box of a number of bytes lies in is given out.
-function liesInUse(box Count, bytes Count) returns bool
-	let arena = arenaOf(runningPages(), address: box)
-	let first = pageIndex(arena, address: __Raw.wrappingSub(box, right: boxHeaderBytes))
-	let last = pageIndex(arena, address: __Raw.wrappingAdd(box, right: __Raw.wrappingSub(bytes, right: 1)))
-	for page in first upto __Raw.wrappingAdd(last, right: 1) 'pages'
-		if not bitAt(arena, bitmap: bitmapUsed, page: page) then return false
-	end 'pages'
-	return true
-end 'liesInUse'
-
 // dropBox frees the box of a place, after it has found every word of it as the place left it, and adds the free to the word at
 // frees where the counted door made it.
 export function dropBox(table Count, place Count, frees Count)
@@ -124,7 +113,8 @@ export function heldBoxes(table Count, places Count) returns Count
 end 'heldBoxes'
 
 // requireAccounted panics, naming when, unless the live boxes are those of liveBefore less the taken ones the places no longer
-// hold, the process counted as many frees since freesBefore as the word at frees holds, and no free slot is held or free twice.
+// hold, the process counted as many frees since freesBefore as the word at frees holds, no free slot is held or free twice, and the words of
+// the central record's stacks agree (requireMarks).
 // taken is how many places held a box at the reading of liveBefore. No thread may allocate or free meanwhile.
 export function requireAccounted(table Count, places Count, liveBefore Count, taken Count, freesBefore Count, frees Count, when String)
 	let live = liveBoxes()
@@ -134,12 +124,12 @@ export function requireAccounted(table Count, places Count, liveBefore Count, ta
 	let made = __Raw.loadAcquire(frees, offset: 0)
 	if counted != made then panic("{when}: the process counted {counted} frees of {made}")
 	requireFreeSlotsApart(table, places: places)
+	requireMarks()
 end 'requireAccounted'
 
-// splitTrims has each round of the monitor run one step of a trim. The monitor sets the slice before its first round (pagesMonitored),
-// so it is held at one meanwhile.
+// splitTrims has each round of the monitor run one step of a trim, and ends the hold of the monitor (holdMonitor) that the caller has: the
+// monitor sets the slice before its first round (pagesMonitored), and trims what the caller frees before it looks at it.
 export function splitTrims(scheduler Count, pages Count)
-	holdMonitor(scheduler)
 	__Raw.storeWord(pages, offset: pagesTrimSliceOffset, value: 0)
 	releaseMonitor(scheduler)
 end 'splitTrims'
@@ -159,25 +149,6 @@ export function requireNoneClaimed(pages Count)
 	end 'arenas'
 end 'requireNoneClaimed'
 
-// requireArraysInUse panics where the array of a class's stack of the central record reaches into a page that the page heap has
-// free: a trim gave back a page while the array's limit still lay past it. It takes the central lock and not the trim's, so it
-// looks while a trim runs.
-export function requireArraysInUse()
-	let pages = runningPages()
-	let central = __Raw.loadWord(pages, offset: pagesCentralOffset)
-	lock(pages, offset: pagesCentralLockOffset)
-	var loose = noBox
-	var key = 0 as Count
-	while key <= lastKey 'classes'
-		let base = stackBase(central, key: key)
-		let capacity = stackCapacity(central, key: key)
-		if capacity > wordBytes and not liesInUse(__Raw.wrappingAdd(base, right: boxHeaderBytes), bytes: __Raw.wrappingSub(capacity, right: boxHeaderBytes)) then loose = base
-		key = __Raw.wrappingAdd(key, right: classStepBytes)
-	end 'classes'
-	unlock(pages, offset: pagesCentralLockOffset)
-	if loose != noBox then panic("the array of a class's stack at {loose} reaches into a page that the page heap has free")
-end 'requireArraysInUse'
-
 // requireFreeSlotsApart panics where a slot on a class stack, of a thread's heap or of the central record, is a place's box or
 // is on the stacks twice, either being a slot that two allocs will be given, or lies in a page that is free. The central record is read
 // under its locks, and the pages of its slots are judged under them, since the monitor may trim it as soon as they are let go.
@@ -194,7 +165,7 @@ function requireFreeSlotsApart(table Count, places Count)
 	let pages = runningPages()
 	lock(pages, offset: pagesTrimLockOffset)
 	lock(pages, offset: pagesCentralLockOffset)
-	found = gatherFreeSlots(__Raw.loadWord(pages, offset: pagesCentralOffset), seen: seen, found: found)
+	found = gatherCentralSlots(__Raw.loadWord(pages, offset: pagesCentralOffset), seen: seen, found: found, most: mostFreeSlots)
 	var loose = noBox
 	for at in 0 upto (found if found < mostFreeSlots else mostFreeSlots) 'pages'
 		let slot = __Raw.loadWord(seen, offset: shiftedUp(at, bits: wordBytesShift))
@@ -216,14 +187,14 @@ function requireFreeSlotsApart(table Count, places Count)
 	unkeep(seen, bytes: mostFreeSlots * wordBytes)
 end 'requireFreeSlotsApart'
 
-// gatherFreeSlots adds the slots on the stacks of a heap's record to those at seen, which holds mostFreeSlots, and gives how many
+// gatherFreeSlots adds the slots on the stacks of a thread's heap to those at seen, which holds mostFreeSlots, and gives how many
 // there are.
-function gatherFreeSlots(record Count, seen Count, found Count) returns Count
+function gatherFreeSlots(heap Count, seen Count, found Count) returns Count
 	var total = found
 	var key = 0 as Count
 	while key <= lastKey 'classes'
-		let top = __Raw.loadWord(record, offset: key)
-		var at = __Raw.wrappingAdd(stackBase(record, key: key), right: wordBytes)
+		let top = __Raw.loadWord(heap, offset: key)
+		var at = __Raw.wrappingAdd(stackBase(heap, key: key), right: wordBytes)
 		while at <= top 'slots'
 			if total < mostFreeSlots then __Raw.storeWord(seen, offset: shiftedUp(total, bits: wordBytesShift), value: __Raw.loadWord(at, offset: 0))
 			total = __Raw.wrappingAdd(total, right: 1)

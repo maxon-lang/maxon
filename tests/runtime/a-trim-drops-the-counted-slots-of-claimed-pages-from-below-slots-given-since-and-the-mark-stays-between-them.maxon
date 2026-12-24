@@ -1,0 +1,95 @@
+// A trim drops the slots of the pages it claimed, which are among a stack's counted slots, while slots given since its first phase lie
+// above the mark, uncounted. Each drop moves two slots, the last counted one into the dropped one's place and the top one into that
+// one's, so the counted slots stay the lowest. Main frees boxes that fill pages alone, on more than two segments, has the trim claim
+// them and come to their class, and gives slots of it that lie elsewhere. After each step the words of the stack, the walk and the counts of the pages
+// agree. At the end the later slots are all there, each once, in pages given out, and so is what the walk left. It does so first without the
+// monitor, where the later slots are counted as they are given, so that the mark rises past the end of the walk: each drop then puts one
+// of them below that end, and the walk still comes to every slot it began with.
+// with: runtime/centralstacks
+//> counted as they were given: the trim dropped most of the slots below the later ones
+//> each slot left is on the stack once and lies in a page given out
+//> above the mark: the trim dropped most of the slots below the later ones
+//> each slot left is on the stack once and lies in a page given out
+
+// The class of the first trim and that of the second.
+let testCountedBytes = 104 as Count
+
+let testAboveBytes = 120 as Count
+
+// The boxes whose slots the trim walks, which lie in pages of nothing else.
+let testWalked = 2600 as Count
+
+// The boxes that are given once the walk has begun, more than a batch.
+let testLater = 400 as Count
+
+function testCarve(heap Count, boxes Count, key Count, count Count)
+	for at in 0 upto count 'carve'
+		__Raw.storeWord(boxes, offset: shiftedUp(at, bits: wordBytesShift), value: allocFresh(heap, key: key, bytes: key))
+	end 'carve'
+end 'testCarve'
+
+function testGive(heap Count, boxes Count, key Count, count Count)
+	for at in 0 upto count 'free'
+		freeOwned(heap, key: key, box: __Raw.loadWord(boxes, offset: shiftedUp(at, bits: wordBytesShift)))
+	end 'free'
+	flushStacks(heap)
+	requireMarks()
+end 'testGive'
+
+// testApart panics where a slot of the stack is on it twice or lies in a page that is free.
+function testApart(stack Count)
+	var place = __Raw.loadWord(stack, offset: centralTopOffset)
+	for at in 0 upto __Raw.loadWord(stack, offset: centralHeldOffset) 'slots'
+		let box = __Raw.loadWord(place, offset: 0)
+		if not liesInUse(box, bytes: boxCapacity(box)) then panic("the free slot at {box} lies in a page that the page heap has free")
+		if __Raw.loadWord(box, offset: 0) == stack then panic("the slot at {box}, {at} below the top, is on the stack twice")
+		__Raw.storeWord(box, offset: 0, value: stack)
+		place = placeBelow(place)
+	end 'slots'
+end 'testApart'
+
+// testTrim is a trim of the class of key, whose key is its boxes' size, with slots given to it once its walk has begun, which lie above
+// the mark or, where counted says so, are counted.
+function testTrim(pages Count, key Count, counted bool)
+	let stack = centralStack(__Raw.loadWord(pages, offset: pagesCentralOffset), key: key)
+	let walked = newClassRecord(pages)
+	let later = newClassRecord(pages)
+	let boxes = alloc(testWalked * wordBytes)
+	let others = alloc(testLater * wordBytes)
+	testCarve(later, boxes: others, key: key, count: testLater)
+	testCarve(walked, boxes: boxes, key: key, count: testWalked)
+	testGive(walked, boxes: boxes, key: key, count: testWalked)
+	lock(pages, offset: pagesTrimLockOffset)
+	beginTrim(pages)
+	while __Raw.loadWord(pages, offset: pagesTrimPhaseOffset) != trimDrops or __Raw.loadWord(pages, offset: pagesTrimKeyOffset) != key 'claims'
+		if not trimUnderWay(pages) then panic("the trim ended before it came to the class")
+		trimStep(pages)
+		requireMarks()
+	end 'claims'
+	testGive(later, boxes: others, key: key, count: testLater)
+	let above = 0 if counted else testLater
+	if uncountedSlots(stack) != above then panic("{uncountedSlots(stack)} slots lie above the mark")
+	while trimUnderWay(pages) 'drops'
+		trimStep(pages)
+		requireMarks()
+	end 'drops'
+	unlock(pages, offset: pagesTrimLockOffset)
+	let left = __Raw.loadWord(stack, offset: centralCountedOffset)
+	if uncountedSlots(stack) != above or left > testWalked / 4 then panic("{left} counted slots are left of {testWalked}, and {uncountedSlots(stack)} uncounted ones of {testLater}")
+	print("{"counted as they were given" if counted else "above the mark"}: the trim dropped most of the slots below the later ones\n")
+	testApart(stack)
+	for at in 0 upto testLater 'later'
+		if __Raw.loadWord(__Raw.loadWord(others, offset: shiftedUp(at, bits: wordBytesShift)), offset: 0) != stack then panic("the later slot {at} left the stack")
+	end 'later'
+	print("each slot left is on the stack once and lies in a page given out\n")
+	free(boxes)
+	free(others)
+end 'testTrim'
+
+function main() returns ExitCode
+	let pages = runningPages()
+	testTrim(pages, key: testCountedBytes, counted: true)
+	pagesMonitored(pages)
+	testTrim(pages, key: testAboveBytes, counted: false)
+	return 0
+end 'main'

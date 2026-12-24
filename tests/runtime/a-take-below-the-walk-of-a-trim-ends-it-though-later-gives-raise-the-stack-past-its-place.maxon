@@ -1,0 +1,110 @@
+// Between two steps a trim keeps the place on a stack that it goes on from. Takes may lower the stack below it, which empties the segment
+// that the place lies in and gives its page back, and gives may raise the stack again, on another page: the walk ends where the takes
+// left it (boundWalk), and never reads that place. Main has a trim claim a few pages of one class and walk the slots of another, whose
+// pages each hold a box in use, into its third segment. Another heap takes slots until fewer are held than the walk has looked at,
+// and gives them back, more than were there. After each step and each batch the words of the stack and the walk agree.
+// with: runtime/centralstacks
+//> the walk stands in the third segment
+//> the takes emptied that segment and gave its page back
+//> the stack is higher than the walk's place again, and the walk is over
+//> the trim ended
+
+let testBoxBytes = 104 as Count
+
+let testBoxes = 2600 as Count
+
+// Every testKeptStep-th box stays in use, at least one in a page.
+let testKeptStep = 40 as Count
+
+// The boxes of the class whose pages are claimed.
+let testClaimedBytes = 4000 as Count
+
+let testClaimedBoxes = 40 as Count
+
+let testLater = 200 as Count
+
+function testCarve(heap Count, boxes Count, bytes Count, count Count)
+	for at in 0 upto count 'carve'
+		let key = linearKey(bytes) if bytes <= linearLimitBytes else doublingKey(bytes)
+		__Raw.storeWord(boxes, offset: shiftedUp(at, bits: wordBytesShift), value: allocFresh(heap, key: key, bytes: bytes))
+	end 'carve'
+end 'testCarve'
+
+// testGive frees the boxes but every kept-th, or all of them where kept is 0, into heap, and gives all its stacks hold.
+function testGive(heap Count, boxes Count, bytes Count, count Count, kept Count)
+	for at in 0 upto count 'free'
+		let key = linearKey(bytes) if bytes <= linearLimitBytes else doublingKey(bytes)
+		let keeps = kept != 0 and at mod kept == 0
+		if not keeps then freeOwned(heap, key: key, box: __Raw.loadWord(boxes, offset: shiftedUp(at, bits: wordBytesShift)))
+	end 'free'
+	flushStacks(heap)
+	requireMarks()
+end 'testGive'
+
+function testWord(pages Count, offset Count) returns Count
+	return __Raw.loadWord(pages, offset: offset)
+end 'testWord'
+
+function main() returns ExitCode
+	let pages = runningPages()
+	let key = linearKey(testBoxBytes)
+	let stack = centralStack(testWord(pages, offset: pagesCentralOffset), key: key)
+	pagesMonitored(pages)
+	let giver = newClassRecord(pages)
+	let taker = newClassRecord(pages)
+	let other = newClassRecord(pages)
+	let boxes = alloc(testBoxes * wordBytes)
+	let claimed = alloc(testClaimedBoxes * wordBytes)
+	let later = alloc(testLater * wordBytes)
+	testCarve(other, boxes: later, bytes: testBoxBytes, count: testLater)
+	testCarve(giver, boxes: boxes, bytes: testBoxBytes, count: testBoxes)
+	testCarve(other, boxes: claimed, bytes: testClaimedBytes, count: testClaimedBoxes)
+	testGive(giver, boxes: boxes, bytes: testBoxBytes, count: testBoxes, kept: testKeptStep)
+	testGive(other, boxes: claimed, bytes: testClaimedBytes, count: testClaimedBoxes, kept: 0)
+	let height = testWord(stack, offset: centralHeldOffset)
+	lock(pages, offset: pagesTrimLockOffset)
+	beginTrim(pages)
+	while testWord(pages, offset: pagesTrimPhaseOffset) != trimDrops or testWord(pages, offset: pagesTrimKeyOffset) != key 'claims'
+		if not trimUnderWay(pages) then panic("the trim ended before it came to the class")
+		trimStep(pages)
+	end 'claims'
+	while testWord(pages, offset: pagesTrimPositionOffset) < segmentRoom * 2 'walk'
+		trimStep(pages)
+		requireMarks()
+		if testWord(pages, offset: pagesTrimKeyOffset) != key then panic("the walk ended below the third segment")
+	end 'walk'
+	print("the walk stands in the third segment\n")
+	let position = testWord(pages, offset: pagesTrimPositionOffset)
+	let stood = segmentOf(testWord(pages, offset: pagesTrimPlaceOffset))
+	fillSpares(pages)
+	let boxesTaken = alloc(testBoxes * wordBytes)
+	var taken = 0 as Count
+	while testWord(stack, offset: centralHeldOffset) > segmentRoom * 2 'takes'
+		if not takeCentral(taker, key: key) then panic("a take of a stack of {testWord(stack, offset: centralHeldOffset)} slots gave none")
+		requireMarks()
+		while true 'pop'
+			let box = popSlot(taker, key: key)
+			if box == noBox then break 'pop'
+			__Raw.storeWord(boxesTaken, offset: shiftedUp(taken, bits: wordBytesShift), value: box)
+			taken = __Raw.wrappingAdd(taken, right: 1)
+		end 'pop'
+	end 'takes'
+	if bitAt(pages, bitmap: bitmapUsed, page: pageIndex(pages, address: stood)) then panic("the segment the walk stood in is still in use")
+	print("the takes emptied that segment and gave its page back\n")
+	testGive(taker, boxes: boxesTaken, bytes: testBoxBytes, count: taken, kept: 0)
+	testGive(other, boxes: later, bytes: testBoxBytes, count: testLater, kept: 0)
+	if testWord(stack, offset: centralHeldOffset) != __Raw.wrappingAdd(height, right: testLater) then panic("the stack holds {testWord(stack, offset: centralHeldOffset)} slots, where it held {height}")
+	if testWord(pages, offset: pagesTrimPositionOffset) != position or testWord(pages, offset: pagesTrimEndOffset) >= position then panic("the walk goes on from {position} to {testWord(pages, offset: pagesTrimEndOffset)}")
+	print("the stack is higher than the walk's place again, and the walk is over\n")
+	while trimUnderWay(pages) 'rest'
+		trimStep(pages)
+		requireMarks()
+	end 'rest'
+	unlock(pages, offset: pagesTrimLockOffset)
+	print("the trim ended\n")
+	free(boxes)
+	free(claimed)
+	free(later)
+	free(boxesTaken)
+	return 0
+end 'main'

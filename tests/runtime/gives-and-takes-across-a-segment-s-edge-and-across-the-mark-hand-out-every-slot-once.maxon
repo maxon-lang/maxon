@@ -1,0 +1,69 @@
+// The central record's stack of a class adds a segment where a give passes the end of its top one and takes it off as a take empties it, and
+// its mark parts the slots that are in the counts of their pages from those given since. With the monitor in charge no give counts, so the
+// marks stand where the last count phase left them. A heap gives a batch at a time past two segments' edges, with the mark moved up in
+// the middle of a segment and in the middle of a batch, and another heap takes them all: every give and take leaves the stack's words
+// and the pages' counts agreeing, each slot comes out once, and once none is held no page is covered.
+// with: runtime/centralstacks
+//> the stack grew to 3 segments
+//> a take crossed the mark
+//> each slot came out once
+//> an empty record covers no page
+
+let testBoxBytes = 104 as Count
+
+let testBoxes = 2500 as Count
+
+// After how many slots given the marks are moved up.
+let testCountedAt = 1300 as Count
+
+// testGive frees the boxes from first up to past into heap and gives the central record all its stack holds.
+function testGive(heap Count, boxes Count, key Count, first Count, past Count)
+	for at in first upto past 'free'
+		freeOwned(heap, key: key, box: __Raw.loadWord(boxes, offset: shiftedUp(at, bits: wordBytesShift)))
+	end 'free'
+	flushStacks(heap)
+	requireMarks()
+end 'testGive'
+
+function main() returns ExitCode
+	let pages = runningPages()
+	let central = __Raw.loadWord(pages, offset: pagesCentralOffset)
+	let key = linearKey(testBoxBytes)
+	let stack = centralStack(central, key: key)
+	let giver = newClassRecord(pages)
+	let taker = newClassRecord(pages)
+	pagesMonitored(pages)
+	let boxes = alloc(testBoxes * wordBytes)
+	for at in 0 upto testBoxes 'carve'
+		let box = allocFresh(giver, key: key, bytes: testBoxBytes)
+		__Raw.storeWord(box, offset: 0, value: at)
+		__Raw.storeWord(boxes, offset: shiftedUp(at, bits: wordBytesShift), value: box)
+	end 'carve'
+	testGive(giver, boxes: boxes, key: key, first: 0, past: testCountedAt)
+	countGiven(pages)
+	requireMarks()
+	testGive(giver, boxes: boxes, key: key, first: testCountedAt, past: testBoxes)
+	if __Raw.loadWord(stack, offset: centralHeldOffset) != testBoxes or __Raw.loadWord(stack, offset: centralCountedOffset) != testCountedAt then panic("{__Raw.loadWord(stack, offset: centralCountedOffset)} of {__Raw.loadWord(stack, offset: centralHeldOffset)} slots are counted")
+	print("the stack grew to {segmentsOf(stack)} segments\n")
+	var taken = 0 as Count
+	var crossed = false
+	while takeCentral(taker, key: key) 'takes'
+		requireMarks()
+		let held = stackHeld(taker, key: key) shr wordBytesShift
+		let left = __Raw.loadWord(stack, offset: centralHeldOffset)
+		if left < testCountedAt and __Raw.wrappingAdd(left, right: held) > testCountedAt then crossed = true
+		for _ in 0 upto held 'pop'
+			let at = __Raw.loadWord(popSlot(taker, key: key), offset: 0)
+			if at >= testBoxes or __Raw.loadWord(boxes, offset: shiftedUp(at, bits: wordBytesShift)) == noBox then panic("slot {at} came out twice")
+			__Raw.storeWord(boxes, offset: shiftedUp(at, bits: wordBytesShift), value: noBox)
+			taken = __Raw.wrappingAdd(taken, right: 1)
+		end 'pop'
+	end 'takes'
+	if crossed then print("a take crossed the mark\n")
+	if taken != testBoxes then panic("{taken} slots came out of {testBoxes}")
+	print("each slot came out once\n")
+	if __Raw.loadWord(pages, offset: pagesCoveredOffset) != 0 then panic("{__Raw.loadWord(pages, offset: pagesCoveredOffset)} pages are covered by no slot")
+	print("an empty record covers no page\n")
+	free(boxes)
+	return 0
+end 'main'

@@ -5909,9 +5909,12 @@ nothing.
   other worker, the boxes of a service's messages their senders again. A worker that stops for want of work after it spilled
   gives the central record all it holds (`flushSpilled`, Go's `mcache.releaseAll`). A page that only free slots of the central
   record lie in goes back to the page heap for any class, large box or stack to take (`trimStep`, Go's `sweepLocked.sweep` to
-  `mheap.freeSpan`): a count of 16 bits per page holds the bytes such slots cover, kept under the central record's lock by the spills
-  and the refills alone, and a trim takes the slots of the full pages off the record's stacks, a part in each hold of that lock,
-  and lets a thread that waits for it in between two holds. The monitor's rounds trim where the pages are worth the walk, at most a
+  `mheap.freeSpan`): a count of 16 bits per page holds the bytes such slots cover, kept under the central record's lock: a trim's
+  first phase counts the slots given since the last one, so that slots which go from one worker to another by the record cost no
+  count (a program without the monitor counts them as they are given), and a refill takes out the counted ones it takes. The trim then
+  takes the slots of the full pages off the record's stacks, a part in each hold of that lock, and lets a thread that waits for it
+  in between two holds. The record's stack of a class lies in linked pages of 1022 slots, so none is copied as it grows and no
+  hold is longer for what the record holds. The monitor's rounds trim where the pages are worth the walk, at most a
   millisecond a round, a program without the monitor at a spill that finds 8 MB of them and at least a tenth of those in use, and
   `HeapStats.scavenge()` always. A build given `--poison-freed` fills each box at its door, `free` or
   `freeUncounted`, with `0x3F` over its whole capacity before any stack holds it (`rt.poisonFreedFill`, Go's `clobberfree`). A mask over the address would
@@ -5951,7 +5954,7 @@ nothing.
   wraps, and the interpreter ends a run that asks an array for room past the largest box with the same line and exit code. An arena has a bitmap of the 8 KB pages given
   out, those written since the system zeroed them, those the system holds no memory for, and those freed since the last release
   pass, and one of the groups a release may give back (a group is the system's page, and at least 16 KB; no page given out,
-  one committed), so a release examines those alone, not the arena, and the count of each page's bytes that the central record's free slots cover.
+  one committed), so a release examines those alone, not the arena, and the count of each page's bytes that the central record's counted free slots cover.
   Once there is a second arena, an index of two levels, Go's `mheap.arenas`, finds an address's arena (`arenaOf`): a word for each 64 MB of the
   address space names the arena that holds the last byte there, since an arena starts at any page. A run is the
   lowest free one, so freed runs merge with their neighbours for nothing and are reused while still committed, and only

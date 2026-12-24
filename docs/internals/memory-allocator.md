@@ -16,7 +16,7 @@ allocator code.
    `lock` (`pagesLockOffset`). Supports whole-page allocation (`pageAlloc`, and `chunkAlloc` for a chunk, which
    takes the lowest free run that is long enough at whatever length it has), freeing (`pageFree`), and in-place
    extension (`pageExtend`). An arena's header holds its bitmaps and a 16-bit count for each page, the bytes of the
-   page that free slots of the central record cover (`coveredPlace`).
+   page that counted free slots of the central record cover (`coveredPlace`).
 2. **Per-thread heap (`runtime/heap.maxon`).** Each OS thread owns a 1024-byte-aligned heap record
    (`heapAlignBytes = 1024`, `heapRecordBytes = 2448`) reachable from `contextHeapOffset`. Every allocated
    box begins with an 8-byte header (`boxHeaderBytes = 8`) packing `centralRecordAddress | sampledBit | classKey`:
@@ -25,6 +25,14 @@ allocator code.
    profile's mark above it (`heapSampledBit = 0x200`), and above both (`heapRecordMask`) the address of the process's
    central record (`pagesCentralOffset`), which is why a record is aligned to 1024 bytes. The header names no thread, and
    no reuse of a slot writes it: `boxCapacity` finds the class's size by it.
+3. **Central record (`pagesCentralOffset`).** Holds the freed slots that threads give up, one stack for each class, under its own lock
+   (`pagesCentralLockOffset`). A stack lies in *segments*, one page each: two words that link it to the segments below and above, then 1022
+   slot addresses. Every segment but the top one is full and none is empty, so nothing is copied as a stack grows, and a hold of
+   the lock is bounded by the batch it moves, whatever the record holds. The page for a segment is taken before the
+   hold that needs it and given back after the hold that empties it, and up to 4 spares (`mostSpareSegments`) save both where slots
+   that threads pass to one another raise and lower a stack by a few segments again and again. Go's `mcentral` keeps its spans in blocks too (`spanSet`, `mspanset.go`), named by a spine that
+   grows by a copy and never goes back to the system; links need no spine. The stacks' own words (`centralStacksOffset`) are in the
+   page of the central record, a heap's record that no thread owns.
 
 Runtime entry points (`maxon-bin/ir/runtime_entries.tsv`) are `alloc` (`rt.alloc`), `allocUnzeroed`,
 `allocUncounted`, `free`, and `freeUncounted`.
@@ -65,26 +73,33 @@ can take it and a release pass can give it to the system. It is Go's `sweepLocke
 a span with no live object to `mheap.freeSpan`; a page here holds slots of any class, so its covered bytes are counted, not
 its objects.
 
-- **The count.** Each page's count of covered bytes changes only under the central lock (`coverBytes`): a spill or a flush
-  adds its slots, headers included (`giveCentral`), a refill takes them out (`takeCentral`), and a heap that leaves a chunk
-  adds the end that no thread will carve (`newChunk`). A slot that is live, on a thread's stack or uncarved is not counted, so
+- **The count.** Each page has a count of covered bytes, which changes only under the central lock (`coverBytes`). Each stack of the
+  central record has a *mark*: the slots below it are in the counts of their pages, headers included, and those above it are not. With the
+  monitor in charge, a spill or a flush puts its slots above the mark and counts none (`giveCentral`), and a refill takes the top ones, so the
+  slots that threads pass to one another are never counted; only a refill that reaches below the mark takes slots out of the
+  counts (`takeCentral`). Without the monitor the give moves the mark over its slots in the same hold, since a spill
+  there decides by the counts whether to trim. A heap that leaves a chunk
+  adds the end that no thread will carve (`newChunk`). A slot that is live, on a thread's stack, above a mark or uncarved is not counted, so
   a count of 8192 proves that the page holds none. `alloc` and `free` touch no count.
 - **The trim** is a sequence of steps (`trimStep`) under its own lock (`pagesTrimLockOffset`), whose state is in the page heap's
-  header, so that one thread can begin it and another go on with it. It has three phases (`pagesTrimPhaseOffset`):
+  header, so that one thread can begin it and another go on with it. It has four phases (`pagesTrimPhaseOffset`):
+  - *Count* (`countStep`): the marks move up over `trimSlots` (512) slots in one hold (`countSlots`), of each class as many as lay above its mark
+    when the phase came to it. Classes with none are passed over, so a trim of a record that was given nothing new costs one hold here.
   - *Claim* (`claimStep`): the covered pages of up to `trimPages` (8192) pages of one arena, in one hold of the central lock.
-  - *Drop* (`dropStep`): `trimSlots` (512) slots of a class in one hold, those that touch a claimed page taken off the stack. The
-    walk of a class ends at the height its stack had as the walk began: a slot spilled later touches no claimed page. The last hold
-    of a class also cuts its array in place where it is far too long for what is left (`cutStack`), and the pages past the new
-    end are freed after the hold.
+  - *Drop* (`dropStep`): `trimSlots` slots of a class in one hold, those that touch a claimed page taken off the stack. The
+    walk of a class ends at the mark its stack had as the walk began, and no higher than a refill has lowered it since (`boundWalk`): a slot
+    that is not counted touches no claimed page. The last counted slot fills a dropped one's place and the top slot that one's, so the
+    counted slots stay the lowest.
   - *Give* (`giveStep`): the claimed pages of up to `trimPages` pages of one arena go back to the page heap, without the central lock.
 
-  While pages are claimed, `takeCentral` drops the slots of its one batch that touch one, so no slot of a claimed page leaves the
+  While pages are claimed, `takeCentral` drops the counted slots of its one batch that touch one, so no slot of a claimed page leaves the
   record; where none of the batch is left, the caller carves. The lock order is trim, central, pages.
 - **Letting a waiter in.** An unlock hands the lock to nobody, so a trim that locked again at once would keep a waiter out hold
   after hold. A thread that finds the central lock held counts its wait, and that it was served once it has the lock
   (`lockCentral`); after each hold the trim stays off the lock while the two counts differ, until one waiter has had it or 100 µs
   have passed (`unlockTrimmed`), as Go's `bgsweep` yields between batches of spans (`goschedIfBusy`).
-- **When, with the monitor** (a program with the scheduler). The round with a release pass due begins a trim first (`trimRound`),
+- **When, with the monitor** (a program with the scheduler). The round with a release pass due begins a trim first (`trimRound`). Once
+  its first phase has counted what the record holds, it goes on only
   where the covered pages are at least `1/roundTrimDivisor` (1/64) of the pages in use, since a trim looks at every free slot of
   the central record, and with the committed free pages more than a pass leaves. A round runs steps for `trimSliceNanos` (1 ms,
   Go's `minScavWorkTime`) and leaves the rest to the next, 20 µs later, so that the monitor's other work does not wait for the
@@ -97,8 +112,8 @@ its objects.
 
 ## From an address to its arena
 
-A count is found from a slot's address, so the lookup (`arenaOf`) runs under the central lock for every slot of a batch and costs
-the same however many arenas there are. It is Go's `mheap.arenas`, with two levels as Go has on Windows, where a table is charged whole
+A count is found from a slot's address, by a lookup (`arenaOf`) that costs the same however many arenas there are. It runs under the
+central lock, once for the slots of a batch that follow one another in one arena (`coverSlots`). It is Go's `mheap.arenas`, with two levels as Go has on Windows, where a table is charged whole
 as it is made: a root of 512 words (`arenaRootLeaves`) and leaves of 8192 (`arenaLeafRanges`), made with the second arena; a
 program of one arena has no table. An entry stands for 64 MiB of address space, the shortest arena's length, and names the arena
 that holds the range's *last* byte, since an arena starts at any page: at most one starts in a range, so an address below that

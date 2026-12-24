@@ -1,0 +1,112 @@
+// A thread whose batch needs a segment takes the page for it with the central record's lock let go (giveCentral), so several may bring one
+// to the same stack. Threads that have each freed a full stack of boxes free one more, while main holds the page heap's lock: each finds the
+// record's stack empty and no spare segment, and sleeps on that lock. Once main lets it go the first to come back uses its page, the
+// next ones find room and leave theirs as the spares, and the last, one more than there are spares to keep, gives its own back.
+// with: runtime/calls
+// with: runtime/centralstacks
+// with: runtime/heapparties
+// with: runtime/looks
+// with: runtime/threads
+// with: runtime/watches
+//> each thread took a page for the stack
+//> one is its segment, a few are spare and one is back
+
+let spillers = mostSpareSegments + 2
+
+// The size of the boxes, whose batch is so small that the slots of every spiller fit one segment.
+let spillerBoxBytes = 248 as Count
+
+// The boxes of a spiller: a full stack of the class, two batches, and the one whose free gives a batch up.
+let spillerBoxes = 129 as Count
+
+// How long main looks for the threads asleep on the lock, within the runner's 10 seconds.
+let asleepNanos = 8000 * nanosPerMilli
+
+// The record the threads share with main: how many have freed all but their last box, and the gate they free it at.
+let readyOffset = 0 as Count
+
+let gateOffset = 8 as Count
+
+let sharedBytes = 16 as Count
+
+// The record of one spiller, its thread's argument: the shared record and room for its boxes.
+let spillerSharedOffset = 0 as Count
+
+let spillerBoxesOffset = 8 as Count
+
+let spillerBytes = 16 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	_ = schedPin()
+	let shared = alloc(sharedBytes)
+	let records = alloc(spillers * spillerBytes)
+	let threads = alloc(spillers * wordBytes)
+	for index in 0 upto spillers 'start'
+		let record = __Raw.wrappingAdd(records, right: index * spillerBytes)
+		__Raw.storeWord(record, offset: spillerSharedOffset, value: shared)
+		__Raw.storeWord(record, offset: spillerBoxesOffset, value: alloc(spillerBoxes * wordBytes))
+		__Raw.storeWord(threads, offset: index * wordBytes, value: startTestThread(scheduler, code: __Raw.codeAddress("spiller"), argument: record))
+	end 'start'
+	awaitCount(shared, offset: readyOffset, count: spillers)
+	let pages = runningPages()
+	// The monitor takes the page heap's lock for its release passes.
+	holdMonitor(scheduler)
+	let stack = centralStack(__Raw.loadWord(pages, offset: pagesCentralOffset), key: linearKey(spillerBoxBytes))
+	if __Raw.loadWord(stack, offset: centralHeldOffset) != 0 or __Raw.loadWord(pages, offset: pagesSegmentOffset) != noSegment then panic("a segment is there before the threads bring one")
+	// Main takes and frees the boxes of a look once before it holds the lock, so that its heap has the slots and the room for them: a page for
+	// either would need the lock.
+	if testAsleep(pages, withinNanos: 0) then panic("the threads sleep on a lock that nobody holds")
+	let inUse = __Raw.loadWord(pages, offset: pagesInUseOffset)
+	lock(pages, offset: pagesLockOffset)
+	__Raw.storeRelease(shared, offset: gateOffset, value: set)
+	testStateChanged(scheduler)
+	let asleep = testAsleep(pages, withinNanos: asleepNanos)
+	unlock(pages, offset: pagesLockOffset)
+	if not asleep then panic("the threads did not come to sleep on the page heap's lock")
+	for index in 0 upto spillers 'stopped'
+		awaitStopped(__Raw.loadWord(threads, offset: index * wordBytes))
+	end 'stopped'
+	print("each thread took a page for the stack\n")
+	requireMarks()
+	if __Raw.loadWord(stack, offset: centralHeldOffset) != spillers * spillerBoxes or segmentsOf(stack) != 1 then panic("the stack holds {__Raw.loadWord(stack, offset: centralHeldOffset)} slots on {segmentsOf(stack)} segments")
+	if spareSegments(pages) != mostSpareSegments then panic("{spareSegments(pages)} segments are spare")
+	let now = __Raw.loadWord(pages, offset: pagesInUseOffset)
+	if now != __Raw.wrappingAdd(inUse, right: mostSpareSegments + 1) then panic("{now} pages are in use, where {inUse} were")
+	releaseMonitor(scheduler)
+	print("one is its segment, a few are spare and one is back\n")
+	for index in 0 upto spillers 'free'
+		free(__Raw.loadWord(records, offset: index * spillerBytes + spillerBoxesOffset))
+	end 'free'
+	free(threads)
+	free(records)
+	free(shared)
+	return 0
+end 'main'
+
+// testAsleep is whether every spiller comes to sleep on the page heap's lock.
+function testAsleep(pages Count, withinNanos Count) returns bool
+	return lookUntil(UnsignalledState.asleepOnRuntimeLock(__Raw.wrappingAdd(pages, right: pagesLockOffset), sleepers: spillers), withinNanos: withinNanos)
+end 'testAsleep'
+
+// spiller makes its boxes and frees all but one, which fills its stack, tells main, frees the last once the gate is open, and stops.
+function spiller(context Count) returns Count
+	setThreadIdentity(context)
+	let record = testThreadArgument(context)
+	let shared = __Raw.loadWord(record, offset: spillerSharedOffset)
+	let boxes = __Raw.loadWord(record, offset: spillerBoxesOffset)
+	for at in 0 upto spillerBoxes 'take'
+		__Raw.storeWord(boxes, offset: at * wordBytes, value: allocUncounted(spillerBoxBytes))
+	end 'take'
+	for at in 0 upto spillerBoxes - 1 'drop'
+		freeUncounted(__Raw.loadWord(boxes, offset: at * wordBytes))
+	end 'drop'
+	countTold(shared, offset: readyOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: gateOffset))
+	freeUncounted(__Raw.loadWord(boxes, offset: (spillerBoxes - 1) * wordBytes))
+	endTestThread(context)
+	return 0
+end 'spiller'
+
+// unsupported-targets: wasm32-wasi

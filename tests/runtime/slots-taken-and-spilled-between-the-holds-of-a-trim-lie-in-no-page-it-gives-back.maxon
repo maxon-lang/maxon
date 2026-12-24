@@ -1,17 +1,19 @@
 // A trim of the central record looks at a part of a class in each hold of the lock, and spills push on and takes pop from the same
-// stacks between them, and grow the array it reads. Main leaves the record more slots of a small class than a hold looks at, in
+// stacks between them, and add and empty the segments it walks. Main leaves the record more slots of a small class than a segment holds, in
 // pages that are free whole, and a thread trims again and again while two others take those slots, spill more of them, and take and
 // free boxes of two classes of a few slots a batch. Every other trim is begun by rounds of the monitor's kind, of a step each, and
 // left before it gives its pages back for the next to finish. Every box holds what its place wrote until it is freed, no box is handed to two
-// places, and none lies in a page that the page heap has free. Before each trim the record has enough slots of a class that no churner
-// takes that its array spans two pages, which the trim cuts, while a last thread finds every array in pages given out.
+// places, and none lies in a page that the page heap has free. Before each trim the record has more slots of a class that no churner
+// takes than a segment holds, segments that the trim empties, and the churners take slots of main's class from below where its walk
+// stands, while a last thread finds the words of every stack agree and every segment a page given out.
 // with: runtime/calls
+// with: runtime/centralstacks
 // with: runtime/heapparties
 // with: runtime/threads
 // with: runtime/watches
 //> the trims gave pages back while slots were taken and spilled
 //> no box was handed out twice or from a page given back, and the live boxes are the ones held
-// model-harness: processors 1 2 3 4, steps 5323169
+// model-harness: processors 1 2 3 4, steps 10922566
 
 let churners = 2 as Count
 
@@ -26,18 +28,18 @@ let trims = 4 as Count
 // The most rounds of a step that begin a trim, more than one has.
 let mostSteps = 200 as Count
 
-// The small boxes: main frees more of them than a hold of the lock looks at (trimSlots) and a first stack holds, and a churner takes
-// two batches and more, so that it spills.
-let mainSmalls = 700 as Count
+// The small boxes: main frees more of them than a segment holds and two holds of the lock look at (trimSlots), few enough more that the
+// churners' batches empty the segment that a walk stands in after them, and a churner takes two batches and more, so that it spills.
+let mainSmalls = 1300 as Count
 
 let partySmalls = 300 as Count
 
-// The boxes of a class that main and the trimmer alone take and free, enough that the record's array of them spans two pages.
+// The boxes of a class that main and the trimmer alone take and free, more than a segment holds.
 let idleBoxes = 1200 as Count
 
 let idleBytes = 96 as Count
 
-// The most looks of the watcher at the arrays, from the start of the first trim to the end of the last.
+// The most looks of the watcher at the stacks, from the start of the first trim to the end of the last.
 let looks = 400 as Count
 
 // Every fourth place of a churner holds its box at the churner's end.
@@ -85,10 +87,13 @@ function main() returns ExitCode
 	leaveIdle()
 	let liveBefore = liveBoxes()
 	let freesBefore = heapProcessFrees()
+	holdMonitor(scheduler)
 	takeSmalls(smalls, count: mainSmalls)
 	dropSmalls(smalls, count: mainSmalls)
 	flushStacks(heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)))
 	let pages = runningPages()
+	countGiven(pages)
+	fillSpares(pages)
 	if __Raw.loadWord(pages, offset: pagesCoveredOffset) == 0 then panic("the small boxes that main freed cover no page")
 	splitTrims(scheduler, pages: pages)
 	for index in 0 upto churners 'start'
@@ -183,14 +188,14 @@ function stepToGives(pages Count)
 	end 'steps'
 end 'stepToGives'
 
-// watcher looks at the arrays of the central record's stacks while the trims run.
+// watcher looks at the central record's stacks while the trims run.
 function watcher(context Count) returns Count
 	setThreadIdentity(context)
 	let shared = testThreadArgument(context)
 	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: trimmingOffset))
 	for _ in 0 upto looks 'looks'
 		if __Raw.loadAcquire(shared, offset: trimmedOffset) == set then break 'looks'
-		requireArraysInUse()
+		requireStacks()
 	end 'looks'
 	endTestThread(context)
 	return 0

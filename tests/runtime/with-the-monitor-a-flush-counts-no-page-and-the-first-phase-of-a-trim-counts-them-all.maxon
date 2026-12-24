@@ -1,0 +1,57 @@
+// With the monitor in charge a thread that gives the central record its slots counts none of them: the first phase of a trim does
+// (countStep). Boxes that fill whole pages are freed and flushed, which covers no page by the counts, and one count phase finds every
+// page that nothing but their slots lies in, and the same number as a second one. A whole trim, a scavenge's, counts first itself, so it
+// gives back the pages of what was flushed just before it. Without the monitor the flush itself counts them.
+// with: runtime/centralstacks
+//> without the monitor the flush covers the pages
+//> with it the flush covers none
+//> one count phase covers them, and a second no more
+//> a whole trim counts what was flushed since, and gives its pages back
+
+let testBoxBytes = 4000 as Count
+
+let testPages = 40 as Count
+
+// testFlushed makes boxes that fill about testPages pages, frees and flushes them, and gives how many pages the flush covered.
+function testFlushed(pages Count) returns Count
+	let count = testPages * 2
+	let boxes = alloc(count * wordBytes)
+	for at in 0 upto count 'make'
+		__Raw.storeWord(boxes, offset: shiftedUp(at, bits: wordBytesShift), value: allocUncounted(testBoxBytes))
+	end 'make'
+	for at in 0 upto count 'free'
+		freeUncounted(__Raw.loadWord(boxes, offset: shiftedUp(at, bits: wordBytesShift)))
+	end 'free'
+	free(boxes)
+	flushStacks(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset))
+	requireMarks()
+	return __Raw.loadWord(pages, offset: pagesCoveredOffset)
+end 'testFlushed'
+
+function main() returns ExitCode
+	let pages = runningPages()
+	let counted = testFlushed(pages)
+	if counted < testPages - 4 then panic("the flush covers {counted} pages")
+	print("without the monitor the flush covers the pages\n")
+	trimCentral(pages)
+	if __Raw.loadWord(pages, offset: pagesCoveredOffset) != 0 then panic("a trim left {__Raw.loadWord(pages, offset: pagesCoveredOffset)} pages covered")
+	pagesMonitored(pages)
+	let flushed = testFlushed(pages)
+	if flushed != 0 then panic("the flush covers {flushed} pages")
+	print("with it the flush covers none\n")
+	countGiven(pages)
+	requireMarks()
+	let covered = __Raw.loadWord(pages, offset: pagesCoveredOffset)
+	if covered < testPages - 4 then panic("the count phase covers {covered} pages")
+	countGiven(pages)
+	if __Raw.loadWord(pages, offset: pagesCoveredOffset) != covered then panic("a second count phase covers {__Raw.loadWord(pages, offset: pagesCoveredOffset)} pages, where the first covered {covered}")
+	print("one count phase covers them, and a second no more\n")
+	trimCentral(pages)
+	_ = testFlushed(pages)
+	let inUse = __Raw.loadWord(pages, offset: pagesInUseOffset)
+	trimCentral(pages)
+	let fell = __Raw.wrappingSub(inUse, right: __Raw.loadWord(pages, offset: pagesInUseOffset))
+	if fell < testPages - 4 or fell > testPages * 2 then panic("a trim after a flush gave back {fell} pages")
+	print("a whole trim counts what was flushed since, and gives its pages back\n")
+	return 0
+end 'main'
