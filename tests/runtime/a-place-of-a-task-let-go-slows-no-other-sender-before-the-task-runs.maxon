@@ -1,0 +1,172 @@
+// A task that its receiver let go from a slowed send holds a place whose message is not queued until the task runs again, and that
+// place slows no other sender. The task is a coroutine of main's, let go while main holds their strand, so it cannot run before main
+// waits, on any number of processors: main fills the receiver again up to a turn's worth, its last send finding as many places as
+// slow a sender with the task's among them and one fewer queued.
+//
+// A cancel and a stop that come in that window find the task on no list of slowed senders, so its send keeps the place that the
+// receiver had let go: the message is handled, and the stopped receiver ends only after it. The task's next send fails as any after
+// a stop does.
+// with: runtime/calls
+// with: runtime/cancelledloops
+//> a cancelled task: its place slowed no other sender, and its send was handled
+//> a task whose receiver stopped: its place slowed no other sender, and its send was handled
+
+service Receiver has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	// hold names the service's record in the word at record, and keeps the service from the messages behind it until goes is set.
+	export function hold(record Count, called Count, goes Count)
+		__Raw.storeWord(record, offset: 0, value: runningService())
+		inCallUntilSet(called, goes: goes)
+	end 'hold'
+	export function fill()
+	end 'fill'
+
+	export function step(ran Count)
+		_ = __Raw.atomicAdd(ran, offset: 0, value: 1)
+	end 'step'
+end 'Receiver'
+
+// Round is one receiver and the words that main shares with it and with the task.
+type Round
+	let owner as Receiver.owner
+	let record as Count
+	let task as Count
+	let ran as Count
+	let called as Count
+	let goes as Count
+	let guard as Count
+	let filled as Count
+
+	static function start() returns Self
+		return Self{owner: spawn Receiver.create(), record: newWord(), task: newWord(), ran: newWord(), called: newWord(), goes: newWord(), guard: newWord(), filled: newWord()}
+	end 'start'
+
+	// holds holds the receiver, which has left every message before, in one until goes is set, with as many messages behind it.
+	function holds(behind Count)
+		__Raw.storeWord(self.called, offset: 0, value: unset)
+		__Raw.storeWord(self.goes, offset: 0, value: unset)
+		try self.owner.hold(self.record, called: self.called, goes: self.goes) otherwise panic("a running service takes the send")
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: self.called)
+		for _ in 0 upto behind 'fill'
+			try self.owner.fill() otherwise panic("a running service takes the send")
+		end 'fill'
+	end 'holds'
+
+	function service() returns Count
+		return __Raw.loadWord(self.record, offset: 0)
+	end 'service'
+
+	function green() returns Count
+		return __Raw.loadAcquire(self.task, offset: 0)
+	end 'green'
+
+	function ends(consumes self, fate String)
+		_ = greenAwait(__Raw.loadWord(self.guard, offset: 0))
+		self.owner.stop()
+		if __Raw.loadAcquire(self.ran, offset: 0) != 1 then panic("the receiver handled another number of the task's messages than one")
+		free(self.record)
+		free(self.task)
+		free(self.ran)
+		free(self.called)
+		free(self.goes)
+		free(self.guard)
+		free(self.filled)
+		print("a {fate}: its place slowed no other sender, and its send was handled\n")
+	end 'ends'
+end 'Round'
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let cancelled = Round.start()
+	let sending = async sends(cancelled.owner.handle, task: cancelled.task, ran: cancelled.ran, more: false)
+	letGoAndRefilled(cancelled)
+	asyncRequestCancel(cancelled.green())
+	expectPlaces(cancelled, queued: turnBehaviours)
+	letGo(cancelled.goes)
+	await sending
+	cancelled.ends("cancelled task")
+	let stopped = Round.start()
+	let sendingToo = async sends(stopped.owner.handle, task: stopped.task, ran: stopped.ran, more: true)
+	letGoAndRefilled(stopped)
+	stopped.owner.handle.requestStop()
+	// The place more is the end's own.
+	expectPlaces(stopped, queued: turnBehaviours + 1)
+	letGo(stopped.goes)
+	await sendingToo
+	stopped.ends("task whose receiver stopped")
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+// letGoAndRefilled parks the task at a slowed send, has the receiver run what was ahead of it, which lets the task go, and fills the
+// receiver, held again, with a turn's worth.
+function letGoAndRefilled(round Round)
+	round.holds(turnBehaviours)
+	Scheduler.yield()
+	watchUntil(__Raw.codeAddress("parkedAtSend"), argument: round.green())
+	letGo(round.goes)
+	watchUntil(__Raw.codeAddress("holdsOnlyLetGo"), argument: round.service())
+	round.holds(turnBehaviours - 1)
+	let guard = greenSpawn(__Raw.codeAddress("refusesPark"))
+	greenSetArgument(guard, index: 0, value: greenCurrent())
+	greenSetArgument(guard, index: 1, value: round.filled)
+	greenReady(guard)
+	// Awaited only as the round ends, since a wait of main lets the task run.
+	__Raw.storeWord(round.guard, offset: 0, value: guard)
+	try round.owner.fill() otherwise panic("a running service takes the send")
+	letGo(round.filled)
+	expectPlaces(round, queued: turnBehaviours)
+end 'letGoAndRefilled'
+
+// sends is the task: its one send is slowed, and where more is set it holds that a second fails, the receiver having stopped.
+function sends(consumes r Receiver.handle, task Count, ran Count, more bool)
+	__Raw.storeRelease(task, offset: 0, value: greenCurrent())
+	try r.step(ran) otherwise panic("the send of a task let go lost its place")
+	if not more then return
+	try r.step(ran) otherwise (e) 'refused'
+		match e 'why'
+			serviceStopped then return
+			cancelled then panic("a task that nothing cancelled was refused so")
+		end 'why'
+	end 'refused'
+	panic("a stopped receiver took a send")
+end 'sends'
+
+// expectPlaces fails unless the gate counts so many places on their way or queued, and one more of the task let go.
+function expectPlaces(round Round, queued Count)
+	let gate = __Raw.loadAcquire(round.service(), offset: serviceGateOffset)
+	if (gate and serviceParked) != serviceParkedUnit then panic("the place of the task let go is not counted apart")
+	if (gate and serviceQueued) != __Raw.wrappingAdd(queued, right: 1) then panic("the gate counts {gate and serviceQueued} places")
+end 'expectPlaces'
+
+function letGo(word Count)
+	__Raw.storeRelease(word, offset: 0, value: set)
+	testStateChanged(schedulerOfThread())
+end 'letGo'
+
+function parkedAtSend(g Count) returns Count
+	return set if parkedFor(g, reason: sendWaitReason) else unset
+end 'parkedAtSend'
+
+// holdsOnlyLetGo is whether a service has emptied its queue, is behind no longer and has the place of one task that it let go.
+function holdsOnlyLetGo(svc Count) returns Count
+	let caughtUp = (__Raw.loadAcquire(svc, offset: serviceGateOffset) and (serviceBehind or serviceQueued)) == 1
+	return set if caughtUp and __Raw.loadAcquire(svc, offset: serviceMutedOffset) == noSender else unset
+end 'holdsOnlyLetGo'
+
+// refusesPark fails if main parks at its send before it says that the send went on.
+function refusesPark(g Count) returns Count
+	watchUntil(__Raw.codeAddress("filledOrParked"), argument: g)
+	if __Raw.loadAcquire(greenArgument(g, index: 1), offset: 0) == unset then panic("a sender was slowed by the place of a task let go")
+	return 0
+end 'refusesPark'
+
+function filledOrParked(g Count) returns Count
+	if __Raw.loadAcquire(greenArgument(g, index: 1), offset: 0) != unset then return set
+	return parkedAtSend(greenArgument(g, index: 0))
+end 'filledOrParked'
+
+// unsupported-targets: wasm32-wasi

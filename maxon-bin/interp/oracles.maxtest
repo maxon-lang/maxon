@@ -153,12 +153,12 @@ test 'the queue bound follows the shape of the senders'
 	if not relay.isSome() or relay.unwrap() != turn + 2 or not consumer.isSome() or consumer.unwrap() != 2 * turn + 4 or not leaf.isSome() or leaf.unwrap() != turn + 1 'wrong'
 		panic("the bounds of a relay, its consumer and a leaf of one task are wrong")
 	end 'wrong'
-	// Past a turn's worth of tasks, each can hold a place unqueued as the leaf's queue empties.
+	// Each task but the one whose sends fill the turn can hold two: one let go as the leaf's queue emptied, and the next.
 	_ = d.pairOf(taskSender(1), to: 9)
 	let two = queueBound(d, svc: 9, turn: turn)
 	let short = queueBound(d, svc: 9, turn: 1)
-	if not two.isSome() or two.unwrap() != turn + 2 or not short.isSome() or short.unwrap() != 4 'tasks'
-		panic("the bounds of a leaf of two tasks with a turn of 3 and of 1 are not 5 and 4")
+	if not two.isSome() or two.unwrap() != turn + 3 or not short.isSome() or short.unwrap() != 4 'tasks'
+		panic("the bounds of a leaf of two tasks with a turn of 3 and of 1 are not 6 and 4")
 	end 'tasks'
 	_ = d.pairOf(taskSender(2), to: 8)
 	if queueBound(d, svc: 8, turn: turn).isSome() 'stated'
@@ -218,6 +218,19 @@ test 'a closed relay leaves its consumer one message more'
 	if closedRelay != 2 * turn + 5 then panic("the consumer of a closed relay has no bound of two turns and 5")
 	if relay != turn + 2 then panic("the close of a relay moved its own bound")
 end 'a closed relay leaves its consumer one message more'
+
+// A place let go is parked until its task runs, which no program sees.
+test 'a parked place slows nobody'
+	var s = Sending.start()
+	let svc = s.service()
+	let at = s.vm.h.oDataAt(svc)
+	let turn = s.vm.turnLimit
+	s.vm.h.sharedAt(at).parked = 1
+	s.vm.h.sharedAt(at).gate = turn
+	if slowsSenders(s.vm, at: at) then panic("a place of a task that has not run on slows a sender")
+	s.vm.h.sharedAt(at).gate = turn + 1
+	if not slowsSenders(s.vm, at: at) then panic("a turn's worth of places besides a parked one slows nobody")
+end 'a parked place slows nobody'
 
 // The close of the model leaves no service listed or muted, so the states the progress check refuses are made by hand.
 test 'a closed service that is listed or muted fails progress'

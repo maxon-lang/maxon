@@ -424,6 +424,7 @@ function sendWaitCancelled(mutates vm Vm, t Count) returns bool
 	let d = vm.h.oDataAt(vm.threadAt(t).parkSubject)
 	let entry = taskSender(t)
 	removeSender(vm.h.sharedAt(d), entry: entry)
+	unparkPlace(vm.h.sharedAt(d))
 	vm.h.sharedAt(d).gate = try vm.h.sharedAt(d).gate - 1 otherwise panic("interp: a parked task without its place")
 	// The place it held is in the most the queue held, so the task is a sender to the queue bound, whether or not a message
 	// of it is ever queued.
@@ -949,23 +950,19 @@ function entryServiceReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 	let at = vm.h.oDataAt(svc)
 	let gate = vm.h.sharedAt(at).gate
 	if refusedClosed(vm, x: x, gate: gate) then return
-	let slowing = slowsSenders(vm, at: at, queued: gate)
+	let slowing = slowsSenders(vm, at: at)
 	if slowing and messageOf(vm, t: vm.cur) == 0 and isCancelled(vm) 'cancelled'
 		giveNum(vm, x: x, n: caseWord(ast.sendCancelled))
 		return
 	end 'cancelled'
-	let queued = try gate + 1 otherwise panic("interp: a service's gate past a word")
-	vm.h.sharedAt(at).gate = queued
+	takePlace(vm.h.sharedAt(at), turn: vm.turnLimit)
 	vm.setWords(result(x), n: recordWord, w: handleWord(svc))
 	noteReserved(vm, receiver: svc)
-	if slowing 'slowing'
-		if queued > vm.h.sharedAt(at).most then vm.h.sharedAt(at).most = queued
-		senderSlowed(vm, receiver: svc)
-	end 'slowing'
+	if slowing then senderSlowed(vm, receiver: svc)
 end 'entryServiceReserve'
 
 // resumedSend is the reserve of a task that a receiver slowed, run again once it goes on, and says whether it was one: the
-// send goes on with the place it took, or fails with cancelled where its cancel gave the place back (sendWaitCancelled).
+// send goes on with the place it took, parked until then, or fails with cancelled where its cancel gave the place back (sendWaitCancelled).
 function resumedSend(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns bool throws Halt
 	let held = exchange(vm.threadAt(vm.cur).sendHold, value: SendHold.none)
 	if held == SendHold.none then return false
@@ -976,6 +973,7 @@ function resumedSend(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns bool th
 	end 'withdrawn'
 	if held != SendHold.placed then panic("interp: a send held what no send holds")
 	let svc = try handleService(vm, f: f, x: x, i: 0, what: "a send")
+	unparkPlace(vm.h.sharedAt(vm.h.oDataAt(svc)))
 	vm.setWords(result(x), n: recordWord, w: handleWord(svc))
 	return true
 end 'resumedSend'
@@ -1012,7 +1010,7 @@ function giveStopAsked(mutates vm Vm, x ir.Instr, svc Count, point Count)
 	giveFlag(vm, x: x, b: asked)
 end 'giveStopAsked'
 
-// entryServiceMostQueued gives the most messages a slowed send to a service found queued with its own.
+// entryServiceMostQueued gives the most messages a send to a service found on it with its own (takePlace).
 function entryServiceMostQueued(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	// A count read of a stale handle reads what its service left, as the native read of its record does before another service
 	// has the record.
@@ -1044,11 +1042,11 @@ function entryServiceTryReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) thro
 	let at = vm.h.oDataAt(svc)
 	let gate = vm.h.sharedAt(at).gate
 	if refusedClosed(vm, x: x, gate: gate) then return
-	if slowsSenders(vm, at: at, queued: gate) 'behind'
+	if slowsSenders(vm, at: at) 'behind'
 		giveNum(vm, x: x, n: sendBehind)
 		return
 	end 'behind'
-	vm.h.sharedAt(at).gate = try gate + 1 otherwise panic("interp: a service's gate past a word")
+	takePlace(vm.h.sharedAt(at), turn: vm.turnLimit)
 	giveNum(vm, x: x, n: 0)
 	noteReserved(vm, receiver: svc)
 end 'entryServiceTryReserve'
@@ -1083,7 +1081,7 @@ function entryServicePutPending(mutates vm Vm, f ir.IrFunction, x ir.Instr) thro
 	raceTake(vm, kind: PointKind.pending, id: old, t: vm.cur)
 	raceRelease(vm, kind: PointKind.pending, id: box)
 	if old == 0 'first'
-		vm.h.sharedAt(at).gate = gate + 1
+		takePlace(vm.h.sharedAt(at), turn: vm.turnLimit)
 		noteReserved(vm, receiver: svc)
 	end 'first'
 	giveRef(vm, x: x, o: old)
@@ -1117,15 +1115,36 @@ function entryServiceUnderLoad(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 		giveFlag(vm, x: x, b: false)
 		return
 	end 'task'
-	let at = vm.h.oDataAt(svc)
-	giveFlag(vm, x: x, b: slowsSenders(vm, at: at, queued: vm.h.sharedAt(at).gate mod serviceClosed))
+	giveFlag(vm, x: x, b: slowsSenders(vm, at: vm.h.oDataAt(svc)))
 end 'entryServiceUnderLoad'
 
-// slowsSenders is whether a service whose mailbox holds queued messages, before a send's, is open and behind or muted: a
-// closed one let go those it slowed (closeService).
-function slowsSenders(vm Vm, at Count, queued Count) returns bool
-	return vm.h.sharedAt(at).gate < serviceClosed and (vm.h.sharedAt(at).behind or vm.h.sharedAt(at).muted or queued >= vm.turnLimit)
+// slowsSenders is whether a service is open and behind or muted: a closed one let go those it slowed (closeService).
+function slowsSenders(vm Vm, at Count) returns bool
+	return vm.h.sharedAt(at).gate < serviceClosed and slowsAt(vm.h.sharedAt(at), turn: vm.turnLimit)
 end 'slowsSenders'
+
+// slowsAt is the runtime's rule of the same name, with the turn for its lines.
+function slowsAt(d SharedData, turn Count) returns bool
+	return d.behind or d.muted or unparkedPlaces(d) >= turn
+end 'slowsAt'
+
+// unparkedPlaces is how many of a service's places are of messages queued or on their way to the queue.
+function unparkedPlaces(d SharedData) returns Count
+	return try d.gate mod serviceClosed - d.parked otherwise panic("interp: more places parked than taken")
+end 'unparkedPlaces'
+
+// takePlace takes a place in the mailbox of an open service, and keeps the most places that a send found with its own, as the
+// runtime's notePlace does: of every send but one that finds fewer places than a turn, none parked, and the service not behind.
+function takePlace(mutates d SharedData, turn Count)
+	let notes = slowsAt(d, turn: turn) or d.parked > 0
+	d.gate = try d.gate + 1 otherwise panic("interp: a service's gate past a word")
+	if notes and d.gate > d.most then d.most = d.gate
+end 'takePlace'
+
+// unparkPlace has a slowed task that goes on, or whose send its cancel ends, take its place off the parked ones.
+function unparkPlace(mutates d SharedData)
+	d.parked = try d.parked - 1 otherwise panic("interp: a slowed task without its parked place")
+end 'unparkPlace'
 
 // entryServiceStart gives a message's place in the mailbox back as its behaviour starts, given the address of the state, and
 // names the service as the one the thread runs a message of.
@@ -1152,13 +1171,13 @@ function startMessage(mutates vm Vm, svc Count, posted bool) returns Count throw
 end 'startMessage'
 
 // Backpressure, as the runtime's (runtime/service.maxon), with vm.turnLimit for its turn: a service is behind when a send
-// finds a turn's worth of its messages queued, counting its own; once a turn of its messages has run with more queued, until
-// its queue empties; and while it is muted. Another service whose message sends to it, itself or by a coroutine or a loop's
+// finds a turn's worth of its messages queued or on their way; once a turn of its messages has run with more queued, or it
+// has drained on, until its queue empties; and while it is muted. Another service whose message sends to it, itself or by a coroutine or a loop's
 // worker, is listed on it, with a mark, and muted at the end of a handler unless it drains on (drainsOn): its behaviour keeps
 // its services until it is let go, and a service that is muted lets go the senders listed on it. A task, a thread that works
 // for no service, parks at the send, with a mark. A sender's mark is how many of the receiver's messages will have started
-// once those counted ahead of it have: the places of the gate, less those of the tasks parked on it, which are queued only
-// once they are let go (listSender); a listed service's send to the same receiver moves its mark to that send's (markAgain).
+// once those counted ahead of it have: the places of the gate, less the parked ones, of tasks that have not run on from their slowed
+// sends (listSender); a listed service's send to the same receiver moves its mark to that send's (markAgain).
 // A start that passes the oldest marks lets those senders go, in order, unless the receiver is listed on another itself
 // (startTaken), and a service whose queue empties lets them all go. A mark counts the posted messages queued too, as the
 // runtime's does (countedAhead). A closed service slows nobody and is slowed by nobody: it is neither listed nor muted.
@@ -1189,7 +1208,8 @@ function senderSlowed(mutates vm Vm, receiver Count)
 		return
 	end 'message'
 	let at = vm.h.oDataAt(receiver)
-	listSender(vm.h.sharedAt(at), entry: taskSender(t), own: 1)
+	vm.h.sharedAt(at).parked = table.successor(vm.h.sharedAt(at).parked)
+	listSender(vm.h.sharedAt(at), entry: taskSender(t))
 	// The send has its place, which its reserve, run again once the task goes on, gives (resumedSend).
 	vm.threadAt(t).sendHold = SendHold.placed
 	waitHere(vm, reason: ParkKind.send, subject: receiver)
@@ -1208,7 +1228,7 @@ function listService(mutates vm Vm, receiver Count, sender Count)
 		return
 	end 'again'
 	if on != 0 then return
-	listSender(vm.h.sharedAt(at), entry: entry, own: 0)
+	listSender(vm.h.sharedAt(at), entry: entry)
 	vm.h.sharedAt(own).listedOn = receiver
 end 'listService'
 
@@ -1236,23 +1256,16 @@ function removeSender(mutates d SharedData, entry Count)
 	_ = try d.marks.remove(at) otherwise panic("interp: a sender without its mark")
 end 'removeSender'
 
-// countedAhead is what a mark counts ahead of a sender slowed on a service: the places of its gate, less those of the tasks
-// parked on it, whose messages are not queued, and the posted messages queued on it.
+// countedAhead is what a mark counts ahead of a sender slowed on a service: its places, less the parked ones, whose messages are
+// not queued, and the posted messages queued on it.
 function countedAhead(d SharedData) returns Count
-	var parked = 0 as Count
-	for e in d.senders 'senders'
-		if e mod senderTag == 1 then parked = table.successor(parked)
-	end 'senders'
-	let sent = try d.gate mod serviceClosed - parked otherwise panic("interp: more tasks parked than places")
-	return try sent + d.posted otherwise panic("interp: a count past a word")
+	return try unparkedPlaces(d) + d.posted otherwise panic("interp: a count past a word")
 end 'countedAhead'
 
-// listSender lists entry on a service with its mark, no earlier than the mark of the entry before: a task (own 1) has its own
-// place in the gate and not queued, which its mark leaves out. A task parks even where nothing is counted ahead of it, as
-// the runtime's does (parkSender).
-function listSender(mutates d SharedData, entry Count, own Count)
-	let ahead = try countedAhead(d) - own otherwise panic("interp: a parked task without its place")
-	var mark = (try d.handled + ahead otherwise panic("interp: a mark past a word")) as Count
+// listSender lists entry on a service with its mark, no earlier than the mark of the entry before. A task parks even where nothing is
+// counted ahead of it, as the runtime's does (parkSender).
+function listSender(mutates d SharedData, entry Count)
+	var mark = (try d.handled + countedAhead(d) otherwise panic("interp: a mark past a word")) as Count
 	if not d.marks.isEmpty() 'before'
 		let last = d.marks.last()
 		if last > mark then mark = last
@@ -1323,17 +1336,11 @@ function mutes(vm Vm, b Count, svc Count) returns bool
 end 'mutes'
 
 // drainsOn is whether a listed service runs on instead of being muted: messages are queued behind the one that ran, the
-// first of its queue, and it is behind itself, by its turns or the length of its queue, or has senders waiting on it. The
-// queue is read and not the gate, which holds the message of a task parked at its send before it is queued.
+// first of its queue, and it slows its own senders or has some listed on it. The queue is read and not the gate, which holds
+// the places of tasks whose messages are not queued.
 function drainsOn(vm Vm, at Count) returns bool
-	return vm.h.sharedAt(at).queueCount() > 1 and (vm.h.sharedAt(at).behind or vm.h.sharedAt(at).gate mod serviceClosed >= vm.turnLimit or vm.h.sharedAt(at).senders.count() > 0)
+	return vm.h.sharedAt(at).queueCount() > 1 and (slowsAt(vm.h.sharedAt(at), turn: vm.turnLimit) or vm.h.sharedAt(at).senders.count() > 0)
 end 'drainsOn'
-
-// drainsBehind makes a listed service that drains on because it holds a turn's worth behind, as the runtime's does: its
-// senders stay slowed until it empties.
-function drainsBehind(mutates d SharedData, turn Count)
-	if d.listedOn != 0 and d.queueCount() > 1 and not d.behind and d.gate mod serviceClosed >= turn then d.behind = true
-end 'drainsBehind'
 
 // keepMuted mutes a service as its message's handler ends, and says whether it did: it lets go the senders listed on it so
 // far (the progress argument), which may make the receiver it waits on catch up first. Muted, its behaviour keeps its
@@ -1848,7 +1855,7 @@ end 'markedOf'
 // shedsDue is whether a message that starts finds its service behind, by its turns or a turn's worth queued, as the
 // runtime's serviceShedStart reads the gate: a service asked to stop slows no sender, and still sheds what it holds.
 function shedsDue(vm Vm, at Count) returns bool
-	return vm.h.sharedAt(at).behind or vm.h.sharedAt(at).gate mod serviceClosed >= vm.turnLimit
+	return slowsAt(vm.h.sharedAt(at), turn: vm.turnLimit)
 end 'shedsDue'
 
 // entryServiceShedStart is entryServiceStart of a message of a type with shedding kinds, and says whether it runs, was shed,

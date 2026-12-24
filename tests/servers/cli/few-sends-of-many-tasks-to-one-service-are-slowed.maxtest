@@ -1,0 +1,32 @@
+let SlowedSendsCaseDirName = "cli-few-sends-of-many-tasks-to-one-service-are-slowed"
+
+let SlowedSendsLead = "slowed sends: "
+
+typealias SendTally = int(0 to 1000000)
+
+let SendsPerTask = 500 as SendTally
+
+// SlowedShare is the share of the sends that may be slowed, one in so many.
+let SlowedShare = 5 as SendTally
+
+// manyTasksSource is a program in which so many tasks each send to one service, which prints how many messages it handled.
+function manyTasksSource() returns String
+	return ["typealias Pours = Array with Promise with Count", "service Counter has stopPolicy Drain", "\tvar count as Count", "\tstatic function create() returns Self", "\t\treturn Self\{count: 0\}", "\tend 'create'", "\texport function increment(mutates self)", "\t\tself.count = try self.count + 1 otherwise panic(\"more messages than a count holds\")", "\tend 'increment'", "\texport function read() returns Count", "\t\treturn self.count", "\tend 'read'", "end 'Counter'", "function pour(consumes counter Counter.handle, sends Count) returns Count", "\tfor _ in 0 upto sends 'sends'", "\t\ttry counter.increment() otherwise panic(\"a running service takes the send\")", "\tend 'sends'", "\treturn sends", "end 'pour'", "function main() returns ExitCode", "\tlet tasks = try CommandLine.readOptionalIntArgument(1, otherwise: 0) otherwise panic(\"no count of tasks\")", "\tlet sends = try CommandLine.readOptionalIntArgument(2, otherwise: 0) otherwise panic(\"no count of sends\")", "\tlet counter = spawn Counter.create()", "\tvar pours = Pours.create(0)", "\tfor _ in 0 upto tasks 'tasks'", "\t\tpours.push(async pour(counter.handle, sends: sends))", "\tend 'tasks'", "\tfor done in pours.drain() 'wait'", "\t\t_ = await done", "\tend 'wait'", "\tprint(\"\{try await counter.read() otherwise 0\}\")", "\tcounter.stop()", "\treturn 0", "end 'main'", ""].joined(separator: "\n")
+end 'manyTasksSource'
+
+// A service whose queue empties lets go all it slowed at once, and each of those tasks holds a place whose message is not queued
+// until the task runs again. Were those places counted against the next sends, the first task to go on would be slowed at its next
+// send by those behind it, and so would each of them. On one processor the order of the run queue is the order of the sends.
+test 'few sends of 64 or of 128 tasks to one service are slowed'
+	let executable = harness.debuggeeIn(SlowedSendsCaseDirName, source: manyTasksSource(), extraArguments: ["--target={harness.hostTarget()}"])
+	let caseDir = harness.testScratchDir().join(SlowedSendsCaseDirName)
+	let environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "1", "MAXON_COUNT_SLOWED_SENDS": "on"])
+	for tasks in [64, 128] 'counts'
+		let sends = tasks * SendsPerTask
+		let ran = harness.spawnIn(Executable.path(executable.clone()), arguments: ["{tasks}", "{SendsPerTask}"], staged: caseDir, what: "{tasks} tasks that send to one service", environment: environment)
+		try Expect.equal(ran.stdout, expected: "{sends}", message: "every message is handled: {ran.stderr}")
+		let slowed = try int.fromString(ran.stderr.trim().replace(SlowedSendsLead, with: "")) otherwise panic("the program wrote no count of its slowed sends: {ran.stderr}")
+		try Expect.isTrue(slowed < sends / SlowedShare, message: "{slowed} of the {sends} sends of {tasks} tasks were slowed")
+	end 'counts'
+	harness.discardStagedDir(caseDir)
+end 'few sends of 64 or of 128 tasks to one service are slowed'

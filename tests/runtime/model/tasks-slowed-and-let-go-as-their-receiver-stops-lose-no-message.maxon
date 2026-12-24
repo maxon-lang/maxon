@@ -1,0 +1,83 @@
+// The parts of a parallel loop of main's are tasks on several processors, which together send one service more than slows them. The
+// service asks itself to stop in the middle of them, and in the other round a cancel ends the coroutine that runs the loop. Whether a
+// task is then parked at its send, let go and not yet run on, or on its way with its message, each send that was accepted is handled
+// once, the service ends after the last, and no place is left in its gate.
+//> a stopped receiver handled every message that it accepted
+//> a receiver of cancelled tasks handled every message that it accepted
+// model-harness: processors 1 2 3 4, steps 1070854
+
+let senders = 3 as Count
+
+let sendsEach = 50 as Count
+
+// stopsAt is the message in which the service of the first round asks itself to stop, past a turn's worth and before the last.
+let stopsAt = 80 as Count
+
+let neverStops = 0 as Count
+
+service Receiver has stopPolicy Drain
+	var handled as Count
+	let stopsAt as Count
+
+	static function create(stopsAt Count) returns Self
+		return Self{handled: 0, stopsAt: stopsAt}
+	end 'create'
+
+	export function step(mutates self, ran Count)
+		self.handled = __Raw.wrappingAdd(self.handled, right: 1)
+		_ = __Raw.atomicAdd(ran, offset: 0, value: 1)
+		if self.handled == self.stopsAt then self.handle.requestStop()
+	end 'step'
+
+	export function placesLeft() returns Count
+		return __Raw.loadAcquire(runningService(), offset: serviceGateOffset) and (serviceQueued or serviceParked)
+	end 'placesLeft'
+end 'Receiver'
+
+function main() returns ExitCode
+	let ran = newCount()
+	let accepted = newCount()
+	let stopping = spawn Receiver.create(stopsAt)
+	sendAll(stopping.handle, ran: ran, accepted: accepted)
+	stopping.stop()
+	told("a stopped receiver", ran: ran, accepted: accepted)
+	let cancelled = spawn Receiver.create(neverStops)
+	let sending = async sendAll(cancelled.handle, ran: ran, accepted: accepted)
+	Scheduler.yield()
+	sending.cancel()
+	if (try await cancelled.handle.placesLeft() otherwise 1) != 0 then panic("a place is left in the gate of a receiver that handled every message")
+	cancelled.stop()
+	told("a receiver of cancelled tasks", ran: ran, accepted: accepted)
+	free(ran)
+	free(accepted)
+	return 0
+end 'main'
+
+function newCount() returns Count
+	let word = alloc(wordBytes)
+	__Raw.storeWord(word, offset: 0, value: 0)
+	return word
+end 'newCount'
+
+// sendAll sends from each part of a loop until a send fails or it has sent its share.
+function sendAll(consumes to Receiver.handle, ran Count, accepted Count)
+	parallel _ in 0 upto senders 'senders'
+		sendShare(to, ran: ran, accepted: accepted)
+	end 'senders'
+end 'sendAll'
+
+function sendShare(to Receiver.handle, ran Count, accepted Count)
+	for _ in 0 upto sendsEach 'sends'
+		try to.step(ran) otherwise return
+		_ = __Raw.atomicAdd(accepted, offset: 0, value: 1)
+	end 'sends'
+end 'sendShare'
+
+function told(who String, ran Count, accepted Count)
+	let handled = __Raw.atomicExchange(ran, offset: 0, value: 0)
+	let sent = __Raw.atomicExchange(accepted, offset: 0, value: 0)
+	if handled != sent then panic("{who} handled {handled} of {sent} messages")
+	print("{who} handled every message that it accepted\n")
+end 'told'
+
+// unsupported-targets: wasm32-wasi

@@ -101,10 +101,10 @@ service's tail.
 | --- | --- | --- |
 | 63 | `serviceEndStarted` | With `serviceClosed`: the behaviour that ends the state has started, so what starts from then on was queued behind the end |
 | 62 | `serviceClosed` | The service has been asked to stop; later sends fail `serviceStopped` |
-| 61 | `serviceBehind` | A turn ended at `turnBehaviours` with messages still queued |
+| 61 | `serviceBehind` | A turn ended at `turnBehaviours` with messages still queued, or the service drains on while it is listed on another; until its queue empties |
 | 60 | `serviceMuted` | A message of the service waits, its release kept, on a service it sent to |
 | 59 | `serviceStoppedNow` | With `serviceClosed`: the queued messages are not handled, as a `Discard` stop has it |
-| 32 to 58 | `serviceParked` | The places of slowed tasks that have not queued their messages yet |
+| 32 to 58 | `serviceParked` | The places of slowed tasks that have not run on from their sends, let go or not |
 | 0 to 31 | `serviceQueued` | Places taken and not yet started |
 
 A mailbox has no capacity. A place counts a sent message from its reservation until its behaviour starts
@@ -131,15 +131,20 @@ The runtime slows the senders of a service that falls behind, as Pony's runtime 
 program chooses a number. `runtime/service.maxon`'s header carries the rules, their bounds in messages and the argument that
 muting never stops the program; in short:
 
-- A send is slowed when the word it took its place with counts a turn's worth (`turnBehaviours`) or a flag below
-  `serviceClosed`: one comparison, so a send to a service that is not behind costs nothing more.
+- A send is slowed when the word it took its place with holds a flag below `serviceClosed`, or `slowingLine` (64) places
+  besides the parked ones (`slowsAt`). A word under `slowingLine` holds neither, so one comparison lets a send to a service
+  that is not behind through.
 - A slowed **task** (a green thread that works for no service: `main`, its coroutines and the helpers of its loops) parks at
   the send with its place taken, until the receiver has started the messages counted ahead of it (its mark) or catches up.
+  Its place is parked until the task runs on from the send and takes it off the parked ones itself (`keptPlace`). An empty
+  queue lets go every task slowed on it at once, and the places of those that have not run yet, whose messages are not queued,
+  slow nobody and are in no mark.
   A coroutine or a loop's helper of a message works for the message's service, however deeply nested: `messageOf` goes up
   from it to the thread that runs the message.
 - A slowed **service** is listed on the receiver and **muted** at the end of its handler: its behaviour's release is kept, so
   it holds its record and runs no next message, and no handler ever waits. Its unmute resumes the release
-  (`behaviourResumed`). Unmutes go a turn's worth at a time onto the global run queue.
+  (`behaviourResumed`). A listed service that slows its own senders or has some on its list drains on until it is empty before
+  it is muted (`drainsOn`), and is behind from then on, so it passes on no refill. Unmutes go a turn's worth at a time onto the global run queue.
 - A **closed** service is slowed by no receiver. The stop takes it off the list of the receiver that slows it and unmutes
   it (`letGoOfReceiver`), and a send of it lists it nowhere. A stop may also come between that send's look at the gate and
   its listing, where the stop finds it on no list: a release therefore reads the gate once it has offered its record

@@ -4328,14 +4328,14 @@ maxon's surface, on the records of the service table, behaviours and green threa
   connection's message writes the parameter `consumes`, the kind with no policy or `has backlogPolicy Keep`, and a handler at each send, or a
   function that throws the error.
 - **Backpressure** is the runtime's, Pony's (`runtime/service.maxon`), and no program chooses a number. A service is
-  behind while a send finds a turn's worth (64, the runtime's turn) of its messages queued, counting its own; once a turn
+  behind while a send finds a turn's worth (64) of messages on it that are queued or on their way to the queue; once a turn
   of its messages ends at 64 with more queued, until a turn empties its queue; and while it is muted. The count and the
-  flags are in the gate that every send compare-exchanges already, so one comparison of it decides, and a send to a
-  service that is not behind costs what it did. A service that sends to one that is behind is listed on it and muted at
+  flags are in the gate that every send compare-exchanges already, so one comparison of it lets a send to a
+  service that is not behind through. A service that sends to one that is behind is listed on it and muted at
   the end of a handler: it keeps its record and runs no next message until the receiver lets it go, and nothing waits
   inside a handler or holds a green thread meanwhile. A listed service that is behind itself, or has senders waiting on
-  it, drains on until it holds no message and is muted then, so it is not stopped while overloaded but cannot pass on
-  a refill; one that drains on by holding 64 is made behind, so its senders stay slowed through the drain. A task (main, a coroutine or a loop's helper of one, a `when` that is no message) parks at the send instead; a coroutine or a loop's
+  it, drains on until it holds no message and is muted then, and is behind as long as it drains, so it is not stopped while
+  overloaded but cannot pass on a refill. A task (main, a coroutine or a loop's helper of one, a `when` that is no message) parks at the send instead; a coroutine or a loop's
   helper of a message parks nothing and lists its service, as the message's own code does; and a service's sends to
   itself never slow it. A slowed sender waits
   until the receiver has started what was counted ahead of it when it was slowed (its mark: the messages started, the
@@ -4354,22 +4354,24 @@ maxon's surface, on the records of the service table, behaviours and green threa
   and the policies see it so. A service listed on another lets its own senders go only by emptying or by its mute, and a
   listed service's send to the same receiver moves its mark there. A service behind on its own posted messages and
   listed on a slow service downstream keeps its senders waiting while it drains on: that is the downstream's
-  backpressure reaching them, and it is intended. The places of slowed tasks that have not queued their
-  messages are a second count in the gate, which a mark leaves out: such a task may park after one that reserved later,
-  and a mark counting its place would wait for a message that waits for it. The queue is bounded in messages: the bound
+  backpressure reaching them, and it is intended. The places of slowed tasks that have not run on from their
+  sends, let go or not, are a second count in the gate. They slow nobody: an empty queue lets go every task slowed on it at once,
+  and the first to run on would be slowed again by the places of the others, whose messages are not queued. So `underLoad()` and
+  the policies leave them out as well, and answer as a send would find the service. A mark leaves them out too: such a task may
+  park after one that reserved later, and a mark counting its place would wait for a message that waits for it. The queue is bounded in messages: the bound
   of its sent messages, below, plus the posted messages outstanding on it, one for each armed timer or ticker, socket arm
   and watch of a stop, which are never slowed. The sent bound, whatever the speeds where one task sends: main and a slow
   consumer, 65; main, a relay and the consumer, 66 at the relay and 132 at the consumer (2 x 64 + 4: a relay that drains
-  on is behind or has main parked on it, so main stays parked until its mute, and it passes on only what it held, at
+  on is behind, so main is slowed and stays parked until its mute, and it passes on only what it held, at
   most 66; derived as 2 x 64 + 3, for a relay that has no posted messages of its own), and, once the relay is closed, 132 at the consumer and what the relay's `finish` sends; N tasks and a slow consumer only
-  they send to, max(64, N) + N, a task let go having every message it sent before started, so that it holds at most its
-  last one queued and its next one parked. A message still on its way to the queue as its sender is let go (overtaken by
+  they send to, 64 + 2 x N - 1, a task let go having every message it sent before started, so that it holds at most its
+  last one queued and its next one parked, besides the 64 that a send may find. A message still on its way to the queue as its sender is let go (overtaken by
   posted messages) adds nothing: each bound counts a sender's one place on its way already. A message whose parallel loop
   sends from several parts at once has one place of each other part on its way besides. The header of
   `runtime/service.maxon` derives each. A
   service is listed on one receiver at a time, so a second receiver that is behind gets its next
-  handler after each unmute by the first. `h.mostQueued()`, in the library tier, is the most messages a slowed send to
-  the service found queued, exact once past 64, which tests hold the bound to. An executable run with
+  handler after each unmute by the first. `h.mostQueued()`, in the library tier, is the most messages a send to
+  the service found on it with its own, the parked ones of slowed tasks among them, exact once past 64, which tests hold the bound to. An executable run with
   `MAXON_COUNT_SLOWED_SENDS=on` counts its slowed sends (those that found their receiver behind, a closed service's among them) and writes `slowed sends: N` on standard error once everything has
   finished (a measurement aid; off, which is any other value, a slowed send reads one word more and no other send anything). The interpreter models the same rules, with
   a turn of 1 to 4 messages drawn from the seed, and a service muted with nothing left to unmute it is a deadlock while main
@@ -4379,8 +4381,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   send, with services muted or tasks so parked, and no closed service is left listed on a receiver or muted once a step
   is over (progress); and the most a service held stays within the bound above for
   the shapes it is stated for, for every sender, with no posted messages, which the interpreter does not run (the posted term is 0): a
-  service that sends to none and that only tasks send to (the parts of a task's parallel loop among them), the larger of the
-  turn and its tasks, plus one per task; a relay of one task to one service, the turn and 2; that relay's lone consumer,
+  service that sends to none and that only tasks send to (the parts of a task's parallel loop among them), the
+  turn and two per task, less one; a relay of one task to one service, the turn and 2; that relay's lone consumer,
   two turns and 4, and one more where the relay was closed, for its `finish`, the bounds the header proves. The interpreter lets a slowed sender
   go by its mark as the runtime does. An oracle that fails is an internal
   error that names it, the seed of the schedule and the standard input, never a report of the program; the fuzz lanes take
@@ -4393,7 +4395,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   names none, or `Keep`, compiles as it did, and its senders are slowed. A policy is a type that implements the library's
   `BacklogPolicy with Api.Message` in its declaration (an extension gives no type a policy, nor its `admit` or `shed`:
   `E3994`, "Extensions"), whose `static function admit(arrival Arrival, message Api.Message) returns Admission`
-  runs at the send, only while the service is behind, sees `arrival.count` (the messages the service holds),
+  runs at the send, only while the service is behind, sees `arrival.count` (the messages the service holds, those of senders parked at it among them),
   `arrival.turnSize` (the runtime's turn) and the message, and keeps no state, so a program writes its own and tests it as a
   plain function, making a message as `Api.Message.handle(request)`. `BacklogPolicy` and `SheddingPolicy` require service
   ("An interface that requires service", below), so `admit` and `shed` wait on no other party (`E3210`), call only what the
