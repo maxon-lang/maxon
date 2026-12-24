@@ -1,5 +1,9 @@
 // The generator of what the table of fuzz lanes (tools/fuzzshards/lanes.tsv) says: the nightly workflow, from the template
 // beside this file, the gate's fuzz steps, the lanes that print no counts, the compiler's test of the lanes and their document.
+// It refuses a nightly whose measured minutes or uploads fail the checks of nightly.maxon.
+
+// limitsPath is the limits that this module and CI's tool share, each program holding a copy.
+let limitsPath = "tools/gen/fuzzlanes/limits.maxon"
 
 let templatePath = "tools/gen/fuzzlanes/nightly-fuzz.template.yml"
 
@@ -19,14 +23,25 @@ let envIndent = "          "
 
 // run is the outputs of the table and the template of the repository at root.
 export function run(root String) returns output.Outputs throws FuzzLanesError
-	let table = try output.readText(root, path: tablePath) otherwise (error) 'table'
-		throw FuzzLanesError.file(error)
-	end 'table'
-	let template = try output.readText(root, path: templatePath) otherwise (error) 'template'
-		throw FuzzLanesError.file(error)
-	end 'template'
-	return try outputsOf(table, template: template)
+	let table = try inputText(root, path: tablePath)
+	let template = try inputText(root, path: templatePath)
+	let times = try inputText(root, path: timesPath)
+	let hostTable = try targets.TargetTable.read(root) otherwise (error) 'hosts'
+		throw FuzzLanesError.targetTable(error)
+	end 'hosts'
+	var outs = try outputsOf(table, template: template)
+	outs.append(try output.copiesOf(root, generator: "fuzzlanes", source: limitsPath, destinations: ["tools/ci/limits_gen.maxon"]) otherwise (error) 'limits'
+		throw FuzzLanesError.outside(error)
+	end 'limits')
+	try checkNightly(table, template: template, times: times, hostTable: hostTable)
+	return outs
 end 'run'
+
+function inputText(root String, path String) returns String throws FuzzLanesError
+	return try output.readText(root, path: path) otherwise (error) 'unread'
+		throw FuzzLanesError.file(error)
+	end 'unread'
+end 'inputText'
 
 function outputsOf(table String, template String) returns output.Outputs throws FuzzLanesError
 	let lanes = try readLanes(table)
@@ -197,10 +212,7 @@ function job(template Template, lane Lane, night Night, stride Count) returns St
 		seedless gives ShapeName.aloneRun
 	end 'run'
 	let run = try filled(template.shape(runShape), fills: runFills, inside: "the shape {runShape.rawValue}")
-	let shape = match night.hosts 'hosts'
-		nightlyFuzz gives ShapeName.matrix
-		services gives ShapeName.services
-	end 'hosts'
+	let shape = shapeOf(night.hosts)
 	var fills = Fills.create(0)
 	fills.push(Fill.line("job", text: lane.job()))
 	fills.push(Fill.line("job-minutes", text: "{night.minutes}"))
@@ -210,6 +222,14 @@ function job(template Template, lane Lane, night Night, stride Count) returns St
 	fills.push(Fill.of("run", lines: run))
 	return try filled(template.shape(shape), fills: fills, inside: "the shape {shape.rawValue}")
 end 'job'
+
+// shapeOf is the shape that writes a night's job on the hosts.
+function shapeOf(hosts NightlyHosts) returns ShapeName
+	return match hosts 'hosts'
+		nightlyFuzz gives ShapeName.matrix
+		services gives ShapeName.services
+	end 'hosts'
+end 'shapeOf'
 
 function stepMinutes(night Night) returns Count
 	return try night.minutes - buildMinutes otherwise panic("fuzzlanes: the table gives a bound of more than the build's minutes")

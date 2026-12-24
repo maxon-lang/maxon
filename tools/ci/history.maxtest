@@ -1,0 +1,74 @@
+// The verdicts of main's commits.
+
+// A history answer of the commits, newest first, each "<sha> <state>", `NONE` for a commit with no status.
+function historyJson(commits StringArray) returns String
+	var nodes = StringArray.create(0)
+	for commit in commits 'commits'
+		let parts = commit.split(" ")
+		let sha = try parts.first().clone() otherwise panic("historyJson: a commit")
+		let state = try parts.last().clone() otherwise panic("historyJson: a state")
+		let status = "null" if state == "NONE" else "\{\"context\":\{\"state\":\"{state}\"\}\}"
+		nodes.push("\{\"oid\":\"{sha}\",\"status\":{status}\}")
+	end 'commits'
+	return "\{\"data\":\{\"repository\":\{\"object\":\{\"history\":\{\"nodes\":[{nodes.joined(separator: ",")}]\}\}\}\}\}"
+end 'historyJson'
+
+function mixedHistory() returns StringArray
+	return ["c5 NONE", "c4 ERROR", "c3 PENDING", "c2 FAILURE", "c1 SUCCESS"]
+end 'mixedHistory'
+
+// What the command says with the history of `expression` being the commits.
+function historySays(words StringArray, expression String, commits StringArray) returns String
+	var github = FixtureGitHub.make()
+	github.hold("HISTORY o/r {expression}", body: historyJson(commits))
+	return outcomeOn(words, github: github).text()
+end 'historySays'
+
+function lastDecided(commits StringArray) returns String
+	return historySays(["last-decided", "o/r", "head"], expression: "head", commits: commits)
+end 'lastDecided'
+
+function decidedAfterCommit(commit String) returns String
+	return historySays(["decided-after", "o/r", commit.clone()], expression: "main", commits: mixedHistory())
+end 'decidedAfterCommit'
+
+test 'last-decided is the newest decided commit before the first'
+	try Expect.equal(lastDecided(mixedHistory()), expected: "c2 failure")
+	try Expect.equal(lastDecided(["c2 SUCCESS", "c1 FAILURE"]), expected: "c1 failure")
+	try Expect.equal(lastDecided(["c5 NONE", "c4 ERROR"]), expected: "")
+end 'last-decided is the newest decided commit before the first'
+
+test 'decided-after counts main`s decided commits after one'
+	try Expect.equal(decidedAfterCommit("c4"), expected: "0")
+	try Expect.equal(decidedAfterCommit("c1"), expected: "1")
+	try Expect.equal(decidedAfterCommit("c0"), expected: "2")
+end 'decided-after counts main`s decided commits after one'
+
+test 'covered lists the commits since the last decided one, newest first'
+	var github = FixtureGitHub.make()
+	github.hold("HISTORY o/r abc123", body: historyJson(["abc123 NONE", "c2 PENDING", "c1 SUCCESS"]))
+	github.hold("GET repos/o/r/compare/c1...abc123", body: "\{\"commits\":[\{\"sha\":\"c2c2c2c2c2c2c2\",\"commit\":\{\"message\":\"The second\\n\\nIts body\"\}\},\{\"sha\":\"abc123abc123abc123\",\"commit\":\{\"message\":\"The third\"\}\}]\}")
+	try Expect.equal(outcomeOn(["covered", "o/r", "abc123"], github: github).text(), expected: "- `abc123abc1` The third\n- `c2c2c2c2c2` The second")
+end 'covered lists the commits since the last decided one, newest first'
+
+test 'with no decided commit before, the run covers its own'
+	try Expect.equal(historySays(["covered", "o/r", "abc123"], expression: "abc123", commits: ["abc123 NONE", "c2 NONE"]), expected: "- `abc123`")
+end 'with no decided commit before, the run covers its own'
+
+test 'a commit the repository has not is a failure'
+	var github = FixtureGitHub.make()
+	github.hold("HISTORY o/r gone", body: "\{\"data\":\{\"repository\":\{\"object\":null\}\}\}")
+	try Expect.equal(outcomeOn(["last-decided", "o/r", "gone"], github: github).text(), expected: "1: o/r has no commit 'gone'")
+end 'a commit the repository has not is a failure'
+
+function statusSays(statuses String) returns String
+	var github = FixtureGitHub.make()
+	github.hold("GET repos/o/r/commits/abc123/status?per_page=100", body: "\{\"statuses\":[{statuses}]\}")
+	return outcomeOn(["status", "o/r", "abc123"], github: github).text()
+end 'statusSays'
+
+test 'status is the commit`s ci/main-verdict, or nothing'
+	try Expect.equal(statusSays("\{\"context\":\"other\",\"state\":\"success\",\"target_url\":\"x\"\}"), expected: "")
+	try Expect.equal(statusSays("\{\"context\":\"other\",\"state\":\"failure\",\"target_url\":\"x\"\},\{\"context\":\"ci/main-verdict\",\"state\":\"success\",\"target_url\":\"{runUrl}\"\}"), expected: "success {runUrl}")
+	try Expect.equal(statusSays("\{\"context\":\"ci/main-verdict\",\"state\":\"error\",\"target_url\":null\}"), expected: "error null")
+end 'status is the commit`s ci/main-verdict, or nothing'

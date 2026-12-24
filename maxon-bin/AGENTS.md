@@ -70,7 +70,7 @@ as the `seed-*` pre-release that `tools/scripts/seed-tag` pins, which `tools/gat
 (`tools/scripts/fetch-seed.ps1` with PowerShell alone, `tools/scripts/fetch-seed.sh` with `curl`; no `gh` and no sign-in) whenever it is absent or its `<seed>.tag` record does not match the pin and host target, staging the
 `runtime/` and `stdlib/` its archive carries in `.bootstrap/lib-<tag>-<target>/` with a second copy of the seed, and the gate
 again before each run of it (`compilers.librarySeed`), since a rebase can move the pin under a running gate. No binary is committed. The gate itself
-(`tools/gate/`) is a Maxon program that `.\tools\gate.ps1` (`./tools/gate.sh` on Linux and macOS) builds with that second copy of the seed, against the library of the seed's release and never the tree's (as `gate generate` builds `tools/gen/` and `gate site` builds `tools/sitesync/`, and every build of `maxon-bin/` by the seed builds C1: docs/COMPILER.md, "Use"), and runs: every command
+(`tools/gate/`) is a Maxon program that `.\tools\gate.ps1` (`./tools/gate.sh` on Linux and macOS) builds with that second copy of the seed, against the library of the seed's release and never the tree's (as `gate generate` builds `tools/gen/`, `gate site` builds `tools/sitesync/` and the gate and CI's jobs build `tools/ci/`, and every build of `maxon-bin/` by the seed builds C1: docs/COMPILER.md, "Use"), and runs: every command
 of the repository is `.\tools\gate.ps1 <command>`. Nothing in the gate needs Go; Go 1.27 (at `C:\Program Files\Go\bin`, which may
 not be on `PATH` in a fresh shell) builds only the Go side of the benchmarks' comparisons.
 
@@ -109,8 +109,8 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   on each host. Every script runs `gate check` (`./tools/gate.sh check`, `.\tools\gate.ps1 check`), which
   holds the one list of steps (docs/COMPILER.md, "Building on Linux" and "Building on macOS"). A step is added or changed there, never
   in a script.
-- **CI** (`.github/workflows/ci.yml`, docs/COMPILER.md, "Continuous integration") takes every lane's target, runner and gate jobs from its row of
-  `tools/scripts/targets/targets.tsv` (docs/RELEASING.md, "Targets are rows of `tools/scripts/targets/targets.tsv`"): no workflow spells a target or a runner. Each row with the role `gate` runs
+- **CI** (`.github/workflows/ci.yml`, docs/COMPILER.md, "Continuous integration") takes every lane's target, runner and gate jobs, through the program
+  `tools/ci` that its workflows run, from its row of `tools/scripts/targets/targets.tsv` (docs/RELEASING.md, "Targets are rows of `tools/scripts/targets/targets.tsv`"): no workflow spells a target or a runner. Each row with the role `gate` runs
   `./tools/gate.sh check` from its own seed as `--part=` with its `gate-main` cell (`main`, or `main+servers`) and as one job for each item of its `gate-parts` cell (`--part=servers`, `--part=fuzz`, `--part=cross`, `--part=specs`, `--part=run` or `--part=fuzz+cross`: a run of several parts joins them with `+`), at once, each with `--cap-minutes=<n>`, the one cap that every gate job has.
   The row with `host-only-gate`, on GitHub's Windows runner, which has no WSL distribution or Mac, runs the lanes of x64 Windows alone (`.\tools\gate.ps1 check --host-only`). On every push the lanes of the `cross-built-compiler` row
   (`./tools/gate.sh suites <compiler> --part=<part>`, as one job for its `gate-main` cell and one for each item of its `gate-parts` cell, at once) run natively on GitHub's arm64 Linux runner, on a compiler another job cross-built.
@@ -123,10 +123,10 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   the layout and single-line ifs of the changed files and the steps whose subject changed, the chain among them for a change of the
   compiler, its runtime, its library or the seed pin. The full gate
   (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's, whose red is fixed forward. Nothing else is required: no test written first, no test per change, no timing by hand.
-- **A new seed is published only when `maxon-bin/`, `tools/gate/`, `tools/gen/` or `tools/sitesync/` is to use a language feature, a built-in, a library API or a
+- **A new seed is published only when `maxon-bin/`, `tools/gate/`, `tools/gen/`, `tools/sitesync/` or `tools/ci/` is to use a language feature, a built-in, a library API or a
   macOS libSystem import that the pinned seed or its release's library does not have.** Land the feature written without using it, run `.\tools\seed.ps1` (`./tools/seed.sh`) on
   the pushed commit, and commit the new pin (`tools/scripts/seed-tag`) with the first use of the feature. Where the seed's library and the tree's differ in
-  something that `maxon-bin/`, `tools/gate/`, `tools/gen/` or `tools/sitesync/` uses (a library rename, a type that moved), the code writes both spellings: the seed's
+  something that `maxon-bin/`, `tools/gate/`, `tools/gen/`, `tools/sitesync/` or `tools/ci/` uses (a library rename, a type that moved), the code writes both spellings: the seed's
   under `#if bootstrap(true)` and the tree's under `#else`, since a build by a seed is given `--bootstrap` and every other build has `bootstrap(false)`;
   the commit of the new pin deletes the `bootstrap(true)` branches, since a build by the renewed seed compiles them against a library that no longer has the spelling they name. A case a built-in enum gains is marked by a `seedLacks` row of `maxon-bin/ast/builtins_types.tsv`, and the generated function that matches on the enum is written twice, the `bootstrap(true)` copy without it; the same commit deletes the row. No alias stands for the old spelling: a `typealias` over a nominal type
   is `E2015`, and every `typealias` is a brand, so none makes two types one. `runtime/` and `stdlib/` are compiled only by C1 and the compilers after it, never by the seed, so they may use a new row, intrinsic

@@ -84,17 +84,6 @@ function seedName(target String) returns String throws sys.Failure
 	throw sys.fail("gate: {target} is of no system the gate knows a seed's name for")
 end 'seedName'
 
-// matrixScript is the one reader of tools/scripts/targets/targets.tsv: the gate asks it for the table's facts and parses no row.
-let matrixScript = "tools/scripts/targets/matrix.sh"
-
-let matrixList = "list"
-
-export let targetColumn = "target"
-
-// nativeSelector picks the rows of the targets that have a runner on a CI host: a target the compiler compiles for that no host runs
-// (wasm32-wasi, whose executables a wasmtime runs) is a cross row, which the gate's per-target lanes leave out.
-let nativeSelector = "native"
-
 // CI runs these targets' lanes on a compiler another host cross-built, independently of their native seeds.
 export let crossBuiltSelector = "roles=cross-built-compiler"
 
@@ -103,18 +92,18 @@ export let crossBuiltSelector = "roles=cross-built-compiler"
 let servicesSelector = "roles=services"
 
 // tableColumn is the column's cell of each row of the table of targets of the repository at root that every selector holds, in the
-// table's order (`matrix.sh list`), read with the bash that bashProgram found: each call of bashProgram runs git, so a reader of
-// several columns finds it once.
-export function tableColumn(root String, bash String, column String, selectors StringArray) returns StringArray throws sys.Failure
-	var args = [matrixScript, matrixList, column.clone()]
-	args.append(selectors.clone())
-	let out = try sys.ran(root, env: sys.noEnvironment(), name: bash, args: args)
-	if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(bash, args: args)}: {out.ending}")
-	return out.standardOutput.lines()
+// table's order. It refuses a column the table lacks, a word that is no selector and a selection that holds no row.
+export function tableColumn(root String, column String, selectors StringArray) returns StringArray throws sys.Failure
+	let table = try TargetTable.read(root) otherwise (error) 'unread'
+		throw sys.fail("gate: {error.text()}")
+	end 'unread'
+	return try table.cells(column, selectors: selectors) otherwise (error) 'unmet'
+		throw sys.fail("gate: {error.text()}")
+	end 'unmet'
 end 'tableColumn'
 
-// Targets are the facts of the table of targets that the gate acts on. Reading them runs bash, so a gate process reads them once, in
-// main, and hands them to every command and step that needs them; a test builds them from `of`.
+// Targets are the facts of the table of targets that the gate acts on. A gate process reads them once, in main, and hands them to
+// every command and step that needs them; a test builds them from `of`.
 export type Targets
 	// all are every native target the compiler compiles for, in the table's order, which is the order the gate checks them in.
 	export var all as StringArray
@@ -128,16 +117,15 @@ export type Targets
 	end 'of'
 
 	export static function read(root String) returns Targets throws sys.Failure
-		let bash = try bashProgram(root)
 		var native = StringArray.create(0)
 		native.push(nativeSelector.clone())
 		var crossBuiltRows = native.clone()
 		crossBuiltRows.push(crossBuiltSelector.clone())
 		var servicesRows = native.clone()
 		servicesRows.push(servicesSelector.clone())
-		let services = try tableColumn(root, bash: bash, column: targetColumn, selectors: servicesRows)
+		let services = try tableColumn(root, column: targetColumn, selectors: servicesRows)
 		if services.count() != 1 then throw sys.fail("gate: {services.count()} native rows of the table of targets have {servicesSelector}, and one must")
-		return Targets.of(try tableColumn(root, bash: bash, column: targetColumn, selectors: native), crossBuilt: try tableColumn(root, bash: bash, column: targetColumn, selectors: crossBuiltRows), services: services.joined(separator: ""))
+		return Targets.of(try tableColumn(root, column: targetColumn, selectors: native), crossBuilt: try tableColumn(root, column: targetColumn, selectors: crossBuiltRows), services: services.joined(separator: ""))
 	end 'read'
 
 	export function hasSeed(target String) returns bool
@@ -173,8 +161,8 @@ export function releaseSlotPath(directory String, target String) returns String 
 	return FilePath.joinedSpelling(directory, name: try seedName(target))
 end 'releaseSlotPath'
 
-// fixtureTargets is the table of targets that the gate's tests stand on, so that a test runs no bash (a test of a module can name only
-// that module's own files of tests, so the one fixture is here). Targets.read's test holds it to tools/scripts/targets/targets.tsv.
+// fixtureTargets is the table of targets that the gate's tests stand on (a test of a module can name only that module's own files of
+// tests, so the one fixture is here). Targets.read's test holds it to tools/scripts/targets/targets.tsv.
 export function fixtureTargets() returns Targets
 	return Targets.of(["x64-windows", "x64-linux", "arm64-macos", "arm64-linux"], crossBuilt: ["arm64-linux"], services: "x64-linux")
 end 'fixtureTargets'

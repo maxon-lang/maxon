@@ -10,12 +10,15 @@ let InstallerDir = "tools/installer"
 
 let InstallerScripts = ["website/public/install.sh", "website/public/install.ps1"]
 
-// The gate reads roles too, through `matrix.sh`, as does the check of the workflows' verdict jobs.
+// The gate reads roles too, as does CI's tool, whose check of the workflows finds the services runner by its role.
 let GateDir = "tools/gate"
 
 let GateSourceSuffixes = [".maxon", ".maxtest"]
 
-let WorkflowCheckScript = "tools/scripts/test-workflows.sh"
+// Only its sources: its files of tests select roles of tables of their own.
+let CiToolDir = "tools/ci"
+
+let CiToolSuffix = ".maxon"
 
 let FirstLineNumber = 1
 
@@ -25,7 +28,7 @@ let ExpressionOpener = "$\{\{"
 
 let ServicesRole = "services"
 
-// A role is named as a `matrix.sh` selector, or in a workflow expression by the one idiom that tests a matrix entry's roles.
+// A role is named as a selector of the table's readers, or in a workflow expression by the one idiom that tests a matrix entry's roles.
 let RoleSelector = "roles="
 
 let RoleSelectorEnders = [" ", ")", "\"", "'", "`", ",", "{", "}"]
@@ -64,8 +67,7 @@ function scannedPaths() returns StringArray
 	return paths
 end 'scannedPaths'
 
-// roleReaderPaths are the files that choose lanes by role, sorted: every workflow, the gate's sources and the check of the
-// workflows' verdict jobs.
+// roleReaderPaths are the files that choose lanes by role, sorted: every workflow and the sources of the gate and of CI's tool.
 function roleReaderPaths() returns StringArray
 	var paths = workflowPaths()
 	for suffix in GateSourceSuffixes 'eachSuffix'
@@ -73,7 +75,9 @@ function roleReaderPaths() returns StringArray
 			paths.push("{source.path}")
 		end 'eachSource'
 	end 'eachSuffix'
-	paths.push("{harness.checkoutFile(WorkflowCheckScript).path}")
+	for source in harness.filesUnderEndingWith(harness.fixtureDir(CiToolDir), suffix: CiToolSuffix) 'eachCiSource'
+		paths.push("{source.path}")
+	end 'eachCiSource'
 	paths.sort()
 	return paths
 end 'roleReaderPaths'
@@ -137,7 +141,7 @@ test 'no workflow or installer spells a runner but on the services line'
 			end 'eachRunner'
 		end 'eachLine'
 	end 'eachFile'
-	try Expect.isTrue(findings.isEmpty(), message: "these lines spell a runner that {harness.TargetsTablePath} lists, instead of reading it from the table (`$\{\{ matrix.runner \}\}` over a matrix of `matrix.sh json`), and are not `{allowed}`:{harness.listedLines(findings)}")
+	try Expect.isTrue(findings.isEmpty(), message: "these lines spell a runner that {harness.TargetsTablePath} lists, instead of reading it from the table (`$\{\{ matrix.runner \}\}` over a matrix of `ci targets json`), and are not `{allowed}`:{harness.listedLines(findings)}")
 end 'no workflow or installer spells a runner but on the services line'
 
 test 'every runs-on of a workflow is an expression or the services line'
@@ -168,5 +172,5 @@ test 'every role read is given by a row, and every role a row gives is read'
 	end 'eachFile'
 	try Expect.isTrue(unknown.isEmpty(), message: "these lines read a role that no row of {harness.TargetsTablePath} gives, so they select nothing:{harness.listedLines(unknown)}")
 	let unread = harness.wordsMissingFrom(given, second: read)
-	try Expect.isTrue(unread.isEmpty(), message: "no workflow, no source of {GateDir} and not {WorkflowCheckScript} reads these roles that {harness.TargetsTablePath} gives (as `{RoleSelector}<role>` or `contains(format(',\{0\},', matrix.roles), ',<role>,')`), so a row's role decides nothing: {harness.joined(unread, separator: harness.Space)}")
+	try Expect.isTrue(unread.isEmpty(), message: "no workflow, no source of {GateDir} or of {CiToolDir} reads these roles that {harness.TargetsTablePath} gives (as `{RoleSelector}<role>` or `contains(format(',\{0\},', matrix.roles), ',<role>,')`), so a row's role decides nothing: {harness.joined(unread, separator: harness.Space)}")
 end 'every role read is given by a row, and every role a row gives is read'

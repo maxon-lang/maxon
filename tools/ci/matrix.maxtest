@@ -1,0 +1,99 @@
+// `targets` over a table of its own, so that no row of the repository's table is assumed.
+
+let testTable = "target\trunner\troles\tparts\nalpha\trun-a\tgate,services\tone,two,three\nbeta\trun-b\tgate\tsolo\ngamma\trun-c\tgate\t-\ndelta\t-\t-\t-\n"
+
+// laneTable has the columns that the matrix of the cross-built lanes is made from.
+let laneTable = "target\trunner\troles\tgate-main\tgate-parts\nalpha\trun-a\tgate\tmain\tservers,fuzz\nbeta\trun-b\tcross-built-compiler\tmain+servers\tfuzz+cross,specs,run\n"
+
+function tableOf(text String) returns TargetTable
+	return try TargetTable.parsed(text) otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+end 'tableOf'
+
+// written is what `targets` with the words writes over the table, which refuses none of them.
+function written(table String, words String) returns String
+	return try targetsOutput(tableOf(table), args: words.splitOn()) otherwise (error) 'refused'
+		panic("{words}: {error.text()}")
+	end 'refused'
+end 'written'
+
+// expectRefused holds the words over the table to a refusal of the status whose message holds naming.
+function expectRefused(table String, words String, status ExitCode, naming String) throws TestFailure
+	let out = try targetsOutput(tableOf(table), args: words.splitOn()) otherwise (error) 'refused'
+		try Expect.equal(error.status(), expected: status, message: "the status of {words}: {error.text()}")
+		try Expect.isTrue(error.text().contains(naming), message: "{words} is refused without {naming}: {error.text()}")
+		return
+	end 'refused'
+	panic("{words} wrote {out}")
+end 'expectRefused'
+
+test 'a list cell gives one entry per item, a single item one entry, and `-` none'
+	Expect.equal(written(testTable, words: "json --each part=parts native"), expected: "\{\"include\":[\{\"target\":\"alpha\",\"runner\":\"run-a\",\"roles\":\"gate,services\",\"parts\":\"one,two,three\",\"part\":\"one\"\},\{\"target\":\"alpha\",\"runner\":\"run-a\",\"roles\":\"gate,services\",\"parts\":\"one,two,three\",\"part\":\"two\"\},\{\"target\":\"alpha\",\"runner\":\"run-a\",\"roles\":\"gate,services\",\"parts\":\"one,two,three\",\"part\":\"three\"\},\{\"target\":\"beta\",\"runner\":\"run-b\",\"roles\":\"gate\",\"parts\":\"solo\",\"part\":\"solo\"\}]\}")
+end 'a list cell gives one entry per item, a single item one entry, and `-` none'
+
+test 'the named columns come before the added dimensions'
+	Expect.equal(written(testTable, words: "json --columns target,parts --each part=parts native roles=gate"), expected: "\{\"include\":[\{\"target\":\"alpha\",\"parts\":\"one,two,three\",\"part\":\"one\"\},\{\"target\":\"alpha\",\"parts\":\"one,two,three\",\"part\":\"two\"\},\{\"target\":\"alpha\",\"parts\":\"one,two,three\",\"part\":\"three\"\},\{\"target\":\"beta\",\"parts\":\"solo\",\"part\":\"solo\"\}]\}")
+	Expect.equal(written(testTable, words: "json --each part=roles --columns target native roles=gate"), expected: "\{\"include\":[\{\"target\":\"alpha\",\"part\":\"gate\"\},\{\"target\":\"alpha\",\"part\":\"services\"\},\{\"target\":\"beta\",\"part\":\"gate\"\},\{\"target\":\"gamma\",\"part\":\"gate\"\}]\}")
+end 'the named columns come before the added dimensions'
+
+test 'two dimensions cross'
+	Expect.equal(written(testTable, words: "json --each part=parts --each other=roles --columns target native roles=services"), expected: "\{\"include\":[\{\"target\":\"alpha\",\"part\":\"one\",\"other\":\"gate\"\},\{\"target\":\"alpha\",\"part\":\"one\",\"other\":\"services\"\},\{\"target\":\"alpha\",\"part\":\"two\",\"other\":\"gate\"\},\{\"target\":\"alpha\",\"part\":\"two\",\"other\":\"services\"\},\{\"target\":\"alpha\",\"part\":\"three\",\"other\":\"gate\"\},\{\"target\":\"alpha\",\"part\":\"three\",\"other\":\"services\"\}]\}")
+end 'two dimensions cross'
+
+test 'listed values cross every row'
+	Expect.equal(written(testTable, words: "json --columns target --with variant=a,b --with cap=40 native roles=services"), expected: "\{\"include\":[\{\"target\":\"alpha\",\"variant\":\"a\",\"cap\":\"40\"\},\{\"target\":\"alpha\",\"variant\":\"b\",\"cap\":\"40\"\}]\}")
+end 'listed values cross every row'
+
+// The matrix of CI's cross-built lanes: one job for the row's `gate-main` cell and one for each item of its `gate-parts` cell.
+test 'a dimension over two columns gives the items of each in turn'
+	Expect.equal(written(laneTable, words: "json --columns target,runner,roles --each part=gate-main,gate-parts --with cap=40 native roles=cross-built-compiler"), expected: "\{\"include\":[\{\"target\":\"beta\",\"runner\":\"run-b\",\"roles\":\"cross-built-compiler\",\"part\":\"main+servers\",\"cap\":\"40\"\},\{\"target\":\"beta\",\"runner\":\"run-b\",\"roles\":\"cross-built-compiler\",\"part\":\"fuzz+cross\",\"cap\":\"40\"\},\{\"target\":\"beta\",\"runner\":\"run-b\",\"roles\":\"cross-built-compiler\",\"part\":\"specs\",\"cap\":\"40\"\},\{\"target\":\"beta\",\"runner\":\"run-b\",\"roles\":\"cross-built-compiler\",\"part\":\"run\",\"cap\":\"40\"\}]\}")
+	try expectRefused(laneTable, words: "json --each part=gate-main,nonesuch native", status: 2, naming: "`nonesuch`")
+	try expectRefused(laneTable, words: "json --each part=gate-main, native", status: 2, naming: "is not a column")
+end 'a dimension over two columns gives the items of each in turn'
+
+test 'the named columns are those of the table, each once'
+	Expect.equal(written(testTable, words: "json --columns runner,target native"), expected: "\{\"include\":[\{\"runner\":\"run-a\",\"target\":\"alpha\"\},\{\"runner\":\"run-b\",\"target\":\"beta\"\},\{\"runner\":\"run-c\",\"target\":\"gamma\"\}]\}")
+	try expectRefused(testTable, words: "json --columns target,nonesuch native", status: 2, naming: "`nonesuch`")
+	try expectRefused(testTable, words: "json --each part=nonesuch native", status: 2, naming: "`nonesuch`")
+	try expectRefused(testTable, words: "json --columns target,target native", status: 2, naming: "`target`")
+	try expectRefused(testTable, words: "json --columns target, native", status: 2, naming: "takes A,B,...")
+	try expectRefused(testTable, words: "json --columns target --columns runner native", status: 2, naming: "given twice")
+end 'the named columns are those of the table, each once'
+
+test 'a dimension is named once and no column has its name'
+	try expectRefused(testTable, words: "json --columns target --each target=parts native", status: 2, naming: "`target`")
+	try expectRefused(testTable, words: "json --each part=parts --each part=roles native", status: 2, naming: "`part` is given twice")
+	try expectRefused(testTable, words: "json --with part=a --each part=roles native", status: 2, naming: "`part` is given twice")
+	try expectRefused(testTable, words: "json --with runner=a native", status: 2, naming: "already a column")
+end 'a dimension is named once and no column has its name'
+
+test 'an option that adds a dimension takes a name and what it is given'
+	try expectRefused(testTable, words: "json --with part native", status: 2, naming: "--with takes NAME=A,B, not `part`")
+	try expectRefused(testTable, words: "json --with =a native", status: 2, naming: "--with takes NAME=A,B")
+	try expectRefused(testTable, words: "json --with part=a,,b native", status: 2, naming: "holds an empty value")
+	try expectRefused(testTable, words: "json --each part= native", status: 2, naming: "--each takes NAME=COLUMN, not `part=`")
+end 'an option that adds a dimension takes a name and what it is given'
+
+test 'what this table cannot answer is refused with status 1'
+	try expectRefused(testTable, words: "json --each part=parts native roles=none", status: 1, naming: "no row of {tablePath} matches:  native roles=none")
+	try expectRefused(testTable, words: "list target native roles=none", status: 1, naming: "no row of {tablePath} matches: native roles=none")
+	try expectRefused(testTable, words: "json --count shard=parts native", status: 1, naming: "`--count` is not a selector")
+	try expectRefused(testTable, words: "list target shard=parts", status: 1, naming: "no `shard` column")
+	try expectRefused(testTable, words: "json", status: 1, naming: "targets with no runner, which a job cannot run on: delta. Select native targets")
+	try expectRefused(testTable, words: "json --with quote=\"a\" native", status: 1, naming: "holds a quote or a backslash")
+end 'what this table cannot answer is refused with status 1'
+
+test 'a list is a column of the selected rows, a line each'
+	Expect.equal(written(testTable, words: "list runner native roles=services"), expected: "run-a")
+	Expect.equal(written(testTable, words: "list target native"), expected: "alpha\nbeta\ngamma")
+	Expect.equal(written(testTable, words: "list target cross"), expected: "delta")
+	Expect.equal(written(testTable, words: "list target,runner native"), expected: "alpha\trun-a\nbeta\trun-b\ngamma\trun-c")
+	try expectRefused(testTable, words: "list nonesuch native", status: 1, naming: "no `nonesuch` column")
+end 'a list is a column of the selected rows, a line each'
+
+test 'a command line with no mode, an unknown one or an option with no operand shows the usage'
+	for words in ["", "yaml", "list", "json --columns", "json --with", "json --each"] 'lines'
+		try expectRefused(testTable, words: words, status: 2, naming: "usage: ci targets json")
+	end 'lines'
+end 'a command line with no mode, an unknown one or an option with no operand shows the usage'

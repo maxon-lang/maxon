@@ -38,7 +38,6 @@ cd "$repo_root"
 
 DownloadCaller="release-postflight.sh"
 
-Repo="maxon-lang/maxon"
 ReleasesUrl="https://github.com/$Repo/releases"
 SiteUrl="https://maxon.dev"
 

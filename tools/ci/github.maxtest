@@ -1,0 +1,190 @@
+// The transport, over exchanges from a fixture: the requests it sends, what it tries again, its pages and its refusals.
+
+// What one exchange comes to.
+union ScriptedExchange
+	answers(status HttpStatusNumber, body String, link String)
+	fails(error HttpError)
+end 'ScriptedExchange'
+
+typealias ScriptedExchanges = Array with ScriptedExchange
+
+// Each send takes the next scripted exchange; `sent` is each request, its method, URL, token and body.
+type ScriptedSender implements HttpSender
+	var script as ScriptedExchanges
+	var next as Count
+	var sent as StringArray
+
+	static function make(consumes script ScriptedExchanges) returns Self
+		return Self{script: script, next: 0, sent: StringArray.create(0)}
+	end 'make'
+
+	function send(mutates self, request HttpRequest) returns HttpResponse throws HttpError
+		let headers = request.headers()
+		let token = try headers.get("Authorization") otherwise "anonymous"
+		let agent = try headers.get("User-Agent") otherwise "no agent"
+		self.sent.push("{httpMethodName(request.method())} {request.url()} [{agent}] [{token}] {request.body()}")
+		let at = self.next
+		self.next = try at + 1 otherwise panic("ScriptedSender: a request past the most")
+		let scripted = try self.script.get(at) otherwise panic("ScriptedSender: a request past the script")
+		match scripted 'exchange'
+			answers(status, body, link) then return scriptedResponse(status, body: body, link: link)
+			fails(error) then throw error.clone()
+		end 'exchange'
+	end 'send'
+end 'ScriptedSender'
+
+function scriptedResponse(status HttpStatusNumber, body String, link String) returns HttpResponse
+	var headers = HttpHeaders.create()
+	if not link.isEmpty() then try headers.set("Link", value: link) otherwise panic("scriptedResponse: a Link field")
+	return HttpResponse.create(statusCodeOf(status), reasonPhrase: "", responseHeaders: headers, responseBody: body)
+end 'scriptedResponse'
+
+typealias ScriptedGitHub = RestGitHub with (ScriptedSender, FixtureTime)
+
+function scripted(consumes script ScriptedExchanges) returns ScriptedGitHub
+	return ScriptedGitHub.make(ScriptedSender.make(script), time: FixtureTime.make(), token: Option.some("secret-token"))
+end 'scripted'
+
+function answer(status HttpStatusNumber, body String, link String = "") returns ScriptedExchange
+	return ScriptedExchange.answers(status, body: body.clone(), link: link.clone())
+end 'answer'
+
+// The `n` of the answer of a GET, or the fault.
+function got(mutates github ScriptedGitHub, path String) returns String
+	let doc = try github.get(path) otherwise (fault) 'failed'
+		return fault.message()
+	end 'failed'
+	let number = try numberOf(doc, node: doc.root, name: "n") otherwise return "no n"
+	return "{number}"
+end 'got'
+
+test 'a GET asks api.github.com with the token and a User-Agent that names the tool alone'
+	var github = scripted([answer(200, body: "\{\"n\":7\}")])
+	try Expect.equal(got(github, path: "repos/o/r"), expected: "7")
+	try Expect.equal(github.sender.sent.joined(separator: "\n"), expected: "GET https://api.github.com/repos/o/r [maxon-ci] [Bearer secret-token] ")
+end 'a GET asks api.github.com with the token and a User-Agent that names the tool alone'
+
+test 'a request with no token is anonymous, and its refusal says so'
+	var github = ScriptedGitHub.make(ScriptedSender.make([answer(404, body: "\{\"message\":\"Not Found\"\}")]), time: FixtureTime.make(), token: Option.none)
+	try Expect.equal(got(github, path: "repos/o/r"), expected: "GitHub answered GET https://api.github.com/repos/o/r with HTTP 404: Not Found (GH_TOKEN is not set)")
+	try Expect.contains(github.sender.sent.joined(separator: "\n"), needle: "[anonymous]")
+end 'a request with no token is anonymous, and its refusal says so'
+
+// The requests the transport sent, and how long it waited between them.
+function expectTries(github ScriptedGitHub, tries Count, pauses String) throws TestFailure
+	try Expect.equal(github.sender.sent.count(), expected: tries)
+	try Expect.equal(github.time.pauses.joined(separator: " "), expected: pauses)
+end 'expectTries'
+
+test 'a 5xx answer and a connection that failed are tried again with a doubling wait'
+	var github = scripted([answer(502, body: "bad gateway"), ScriptedExchange.fails(HttpError.recvFailed), ScriptedExchange.fails(HttpError.connectFailed), ScriptedExchange.fails(HttpError.tlsFailed(TlsError.connectionClosed)), answer(200, body: "\{\"n\":1\}")])
+	try Expect.equal(got(github, path: "x"), expected: "1")
+	try expectTries(github, tries: 5, pauses: "1000 2000 4000 8000")
+end 'a 5xx answer and a connection that failed are tried again with a doubling wait'
+
+function sixTimes(status HttpStatusNumber) returns ScriptedExchanges
+	var script = ScriptedExchanges.create(0)
+	for _ in 0 upto 6 'tries'
+		script.push(answer(status, body: "\{\"message\":\"Server Error\"\}"))
+	end 'tries'
+	return script
+end 'sixTimes'
+
+test 'the retry is bounded, and the last answer is the failure'
+	var github = scripted(sixTimes(503))
+	try Expect.equal(got(github, path: "x"), expected: "GitHub answered GET https://api.github.com/x with HTTP 503: Server Error")
+	try expectTries(github, tries: 6, pauses: "1000 2000 4000 8000 16000")
+	var script = ScriptedExchanges.create(0)
+	for _ in 0 upto 6 'tries'
+		script.push(ScriptedExchange.fails(HttpError.timedOut))
+	end 'tries'
+	var unreachable = scripted(script)
+	try Expect.equal(got(unreachable, path: "x"), expected: "GET https://api.github.com/x failed: the request timed out")
+	try Expect.equal(unreachable.sender.sent.count(), expected: 6)
+end 'the retry is bounded, and the last answer is the failure'
+
+test 'a refused token, a rate limit and a certificate that is rejected are not tried again'
+	var refused = scripted([answer(401, body: "\{\"message\":\"Bad credentials\"\}")])
+	try Expect.equal(got(refused, path: "x"), expected: "GitHub answered GET https://api.github.com/x with HTTP 401: Bad credentials")
+	try Expect.equal(refused.sender.sent.count(), expected: 1)
+	var forbidden = scripted([answer(403, body: "\{\"message\":\"Resource not accessible by integration\"\}")])
+	try Expect.equal(got(forbidden, path: "x"), expected: "GitHub answered GET https://api.github.com/x with HTTP 403: Resource not accessible by integration")
+	var limited = scripted([answer(429, body: "\{\"message\":\"You have exceeded a secondary rate limit\"\}")])
+	try Expect.equal(got(limited, path: "x"), expected: "GitHub answered GET https://api.github.com/x with HTTP 429: You have exceeded a secondary rate limit")
+	try Expect.equal(limited.sender.sent.count(), expected: 1)
+	try Expect.equal(limited.time.pauses.count(), expected: 0)
+	var untrusted = scripted([ScriptedExchange.fails(HttpError.tlsFailed(TlsError.invalidCertificate))])
+	try Expect.equal(got(untrusted, path: "x"), expected: "GET https://api.github.com/x failed: the TLS session was refused")
+	try Expect.equal(untrusted.sender.sent.count(), expected: 1)
+end 'a refused token, a rate limit and a certificate that is rejected are not tried again'
+
+test 'an answer that is no JSON is a failure that quotes its start'
+	var github = scripted([answer(200, body: "<html>busy</html>")])
+	try Expect.equal(got(github, path: "x"), expected: "GitHub's answer to GET https://api.github.com/x is no JSON: <html>busy</html>")
+	var empty = scripted([answer(200, body: "")])
+	try Expect.equal(got(empty, path: "x"), expected: "GitHub's answer to GET https://api.github.com/x is no JSON: no body")
+end 'an answer that is no JSON is a failure that quotes its start'
+
+// The count of pages, or the fault.
+function pagesOf(mutates github ScriptedGitHub, path String) returns String
+	let pages = try github.getPages(path) otherwise (fault) 'failed'
+		return fault.message()
+	end 'failed'
+	return "{pages.count()}"
+end 'pagesOf'
+
+test 'pages follow the Link header to its last'
+	var github = scripted([answer(200, body: "[1]", link: "<https://api.github.com/x?page=2>; rel=\"next\", <https://api.github.com/x?page=3>; rel=\"last\""), answer(200, body: "[2]", link: "<https://api.github.com/x?page=1>; rel=\"prev\", <https://api.github.com/x?page=3>; rel=\"next\""), answer(200, body: "[3]", link: "<https://api.github.com/x?page=1>; rel=\"first\"")])
+	try Expect.equal(pagesOf(github, path: "x?per_page=100"), expected: "3")
+	try Expect.equal(github.sender.sent.joined(separator: "\n"), expected: "GET https://api.github.com/x?per_page=100 [maxon-ci] [Bearer secret-token] \nGET https://api.github.com/x?page=2 [maxon-ci] [Bearer secret-token] \nGET https://api.github.com/x?page=3 [maxon-ci] [Bearer secret-token] ")
+end 'pages follow the Link header to its last'
+
+test 'a page that fails fails the whole list, and a next page elsewhere is not asked for'
+	var failing = scripted([answer(200, body: "[1]", link: "<https://api.github.com/x?page=2>; rel=\"next\""), answer(404, body: "\{\"message\":\"Not Found\"\}")])
+	try Expect.equal(pagesOf(failing, path: "x"), expected: "GitHub answered GET https://api.github.com/x?page=2 with HTTP 404: Not Found")
+	var elsewhere = scripted([answer(200, body: "[1]", link: "<https://elsewhere.example/x?page=2>; rel=\"next\"")])
+	try Expect.equal(pagesOf(elsewhere, path: "x"), expected: "GitHub's answer to GET https://api.github.com/x names a next page outside https://api.github.com: https://elsewhere.example/x?page=2")
+	try Expect.equal(elsewhere.sender.sent.count(), expected: 1)
+end 'a page that fails fails the whole list, and a next page elsewhere is not asked for'
+
+// The answer's body of a POST, or the fault.
+function posted(mutates github ScriptedGitHub) returns String
+	return try github.post("repos/o/r/statuses/abc", body: "\{\"state\":\"success\"\}") otherwise (fault) 'failed'
+		return fault.message()
+	end 'failed'
+end 'posted'
+
+test 'a write is sent once'
+	var made = scripted([answer(201, body: "\{\"id\":1\}")])
+	try Expect.equal(posted(made), expected: "\{\"id\":1\}")
+	try Expect.equal(made.sender.sent.joined(separator: "\n"), expected: "POST https://api.github.com/repos/o/r/statuses/abc [maxon-ci] [Bearer secret-token] \{\"state\":\"success\"\}")
+	var failing = scripted([answer(502, body: "bad gateway")])
+	try Expect.equal(posted(failing), expected: "GitHub answered POST https://api.github.com/repos/o/r/statuses/abc with HTTP 502: bad gateway")
+	try Expect.equal(failing.sender.sent.count(), expected: 1)
+	var lost = scripted([ScriptedExchange.fails(HttpError.recvFailed)])
+	try Expect.equal(posted(lost), expected: "POST https://api.github.com/repos/o/r/statuses/abc failed: the answer could not be read")
+	try Expect.equal(lost.sender.sent.count(), expected: 1)
+end 'a write is sent once'
+
+// The count of the history's nodes, or the fault.
+function historyOf(mutates github ScriptedGitHub) returns String
+	let history = try historyVerdicts(github, repository: "o/r", expression: "main") otherwise (fault) 'failed'
+		return fault.message()
+	end 'failed'
+	return "{history.count()}"
+end 'historyOf'
+
+test 'the history query is a read, tried again, and its errors are failures'
+	var github = scripted([answer(502, body: "bad gateway"), answer(200, body: historyJson(["c1 SUCCESS"]))])
+	try Expect.equal(historyOf(github), expected: "1")
+	let request = try github.sender.sent.last().clone() otherwise panic("a request")
+	try Expect.startsWith(request, needle: "POST https://api.github.com/graphql [maxon-ci] [Bearer secret-token] \{\"query\":\"query($owner: String!, $name: String!,")
+	try Expect.endsWith(request, needle: "\"variables\":\{\"owner\":\"o\",\"name\":\"r\",\"expression\":\"main\",\"depth\":100\}\}")
+	var refused = scripted([answer(200, body: "\{\"data\":null,\"errors\":[\{\"message\":\"API rate limit exceeded\"\}]\}")])
+	try Expect.equal(historyOf(refused), expected: "GitHub's history query failed: API rate limit exceeded")
+end 'the history query is a read, tried again, and its errors are failures'
+
+test 'a value of a query is percent-encoded'
+	try Expect.equal(queryValue("release/0.3.0"), expected: "release%2F0.3.0")
+	try Expect.equal(queryValue("a b&c=d#e+f~g_h-i"), expected: "a%20b%26c%3Dd%23e%2Bf~g_h-i")
+end 'a value of a query is percent-encoded'

@@ -83,12 +83,6 @@ MAXON_TARGETS_TABLE="${MAXON_TARGETS_TABLE:-tools/scripts/targets/targets.tsv}"
 TableSeparator="$(printf '\t')"
 NoValue="-"
 
-maxon_table_header() {
-	[ -r "$MAXON_TARGETS_TABLE" ] || { echo "host-binaries.sh: cannot read $MAXON_TARGETS_TABLE, the table every target is read from" >&2; return 1; }
-
-	awk -F "$TableSeparator" 'NR == 1 { sub(/\r$/, ""); for (i = 1; i <= NF; i++) print $i; exit }' "$MAXON_TARGETS_TABLE"
-}
-
 maxon_table_select() {
 	[ -r "$MAXON_TARGETS_TABLE" ] || { echo "host-binaries.sh: cannot read $MAXON_TARGETS_TABLE, the table every target is read from" >&2; return 1; }
 
@@ -128,15 +122,11 @@ maxon_table_select() {
 					if ($(column_of("runner")) == none) {
 						return 0
 					}
-				} else if (selector[i] == "cross") {
-					if ($(column_of("runner")) != none) {
-						return 0
-					}
 				} else {
 					at = index(selector[i], "=")
 
 					if (at == 0) {
-						fail("`" selector[i] "` is not a selector (native, cross or column=value)")
+						fail("`" selector[i] "` is not a selector (native or column=value)")
 					}
 
 					name = substr(selector[i], 1, at - 1)
@@ -166,18 +156,10 @@ maxon_table_select() {
 
 			header_width = NF
 
-			if (columns == "*") {
-				output_count = NF
+			output_count = split(columns, wanted, ",")
 
-				for (i = 1; i <= NF; i++) {
-					output[i] = i
-				}
-			} else {
-				output_count = split(columns, wanted, ",")
-
-				for (i = 1; i <= output_count; i++) {
-					output[i] = column_of(wanted[i])
-				}
+			for (i = 1; i <= output_count; i++) {
+				output[i] = column_of(wanted[i])
 			}
 
 			next

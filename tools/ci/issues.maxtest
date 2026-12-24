@@ -1,0 +1,77 @@
+// The oldest open issue of a title, and the issues of lanes near their limits.
+
+let nearTitle = "A CI lane is near its time limit"
+
+let issuesPath = "PAGES repos/o/r/issues?state=open&sort=created&direction=asc&per_page=100"
+
+function issueJson(number Count, title String, kind String, extra String = "") returns String
+	return "\{\"number\":{number},\"title\":\"{title}\",\"user\":\{\"type\":\"{kind}\"\}{extra}\}"
+end 'issueJson'
+
+// What `open-issue` says of the title, the open issues being the pages.
+function openIssueSays(title String, pages StringArray) returns String
+	var github = FixtureGitHub.make()
+	for page in pages 'pages'
+		github.hold(issuesPath, body: "[{page}]")
+	end 'pages'
+	return outcomeOn(["open-issue", "o/r", title.clone()], github: github).text()
+end 'openIssueSays'
+
+test 'open-issue is the oldest open issue an app opened with the title, on any page'
+	let first = "{issueJson(1, title: "CI is red on main", kind: "Bot")},{issueJson(2, title: nearTitle, kind: "User")}"
+	let second = "{issueJson(3, title: nearTitle, kind: "Bot")},{issueJson(5, title: nearTitle, kind: "Bot")}"
+	try Expect.equal(openIssueSays(nearTitle, pages: [first.clone(), second]), expected: "3")
+	try Expect.equal(openIssueSays("CI is red on main", pages: [first]), expected: "1")
+end 'open-issue is the oldest open issue an app opened with the title, on any page'
+
+test 'a person`s issue and a pull request are not the app`s issue'
+	let page = "{issueJson(2, title: nearTitle, kind: "User")},{issueJson(4, title: nearTitle, kind: "Bot", extra: ",\"pull_request\":\{\}")}"
+	try Expect.equal(openIssueSays(nearTitle, pages: [page]), expected: "")
+end 'a person`s issue and a pull request are not the app`s issue'
+
+let armLane = "- `fuzz (arm64-macos, macos-15)`: 104m 58s of its 120m limit (87%)"
+
+let linuxLane = "- `fuzz (x64-linux, ubuntu-latest)`: 91m 0s of its 120m limit (75%)"
+
+let waitsLane = "- `fuzz-waits (arm64-macos, macos-15)`: 150m 0s of its 180m limit (83%)"
+
+let waitsTitle = "The job fuzz-waits of nightly-fuzz is near its time limit"
+
+// The posts of near-limit-issues for the lanes, the open issue of fuzz-waits being number 8 with the body and comments.
+function nearLimitPosts(lanes String, body String, comments String, mutates log RecordedLog) returns String
+	var github = FixtureGitHub.make()
+	github.hold(issuesPath, body: "[{issueJson(8, title: waitsTitle, kind: "Bot")}]")
+	github.hold("GET repos/o/r/issues/8", body: "\{\"body\":{Json.quote(body)}\}")
+	github.hold("PAGES repos/o/r/issues/8/comments?per_page=100", body: "[{comments}]")
+	let run = NearRun.make("o/r", workflow: "nightly-fuzz", commit: "abc123", url: "https://run")
+	try nearLimitIssues(github, run: run, lanes: lanes, log: log) otherwise (fault) 'stopped'
+		return "{fault.exit()}: {fault.message()}\n{github.posts()}"
+	end 'stopped'
+	return github.posts()
+end 'nearLimitPosts'
+
+test 'one issue a job: opened with all the job`s lanes, and an open one commented on'
+	var log = RecordedLog.make()
+	let posts = nearLimitPosts("{armLane}\n{linuxLane}\n{waitsLane}\n", body: "The run at c1 has lanes of this job near their time limit: https://earlier", comments: "", log: log)
+	let opened = "POST repos/o/r/issues \{\"title\":\"The job fuzz of nightly-fuzz is near its time limit\",\"body\":\"The run at abc123 has lanes of this job near their time limit: https://run\\n\\n{armLane}\\n{linuxLane}\"\}"
+	let commented = "POST repos/o/r/issues/8/comments \{\"body\":\"Near its limit again at abc123: https://run\\n\\n{waitsLane}\"\}"
+	try Expect.equal(posts, expected: "{opened}\n{commented}")
+	try Expect.equal(log.text(), expected: "https://github.com/o/r/made\nhttps://github.com/o/r/made")
+end 'one issue a job: opened with all the job`s lanes, and an open one commented on'
+
+test 'a re-run of a night adds no second comment of the same lanes'
+	var log = RecordedLog.make()
+	let said = "Near its limit again at abc123: https://run\n\n{waitsLane}"
+	try Expect.equal(nearLimitPosts(waitsLane, body: "opened", comments: "\{\"body\":{Json.quote(said)}\}", log: log), expected: "")
+	try Expect.equal(log.text(), expected: "Issue #8 names these lanes of this run already.")
+end 'a re-run of a night adds no second comment of the same lanes'
+
+test 'a NEAR_LIMIT with a line that is no lane is refused and opens nothing'
+	for line in ["- no lane", "no lane", "- `open`", "- `two  (a)`: 1m", "- `a(b)`: 1m", "- `end `: 1m"] 'lines'
+		var log = RecordedLog.make()
+		let lanes = "{waitsLane}\n{line}"
+		try Expect.equal(nearLimitPosts(lanes, body: "opened", comments: "", log: log), expected: "2: NEAR_LIMIT has a line that is no lane as report writes them: {lanes}\n")
+	end 'lines'
+	var log = RecordedLog.make()
+	try Expect.equal(nearLimitPosts("\n", body: "opened", comments: "", log: log), expected: "2: NEAR_LIMIT has a line that is no lane as report writes them: \n\n")
+end 'a NEAR_LIMIT with a line that is no lane is refused and opens nothing'

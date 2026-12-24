@@ -1,0 +1,35 @@
+# A program of tools/ built by the pinned seed against its release's own library, as bin/<name>, where <name> is the last part of
+# its directory. It runs in a checkout of the repository: a sparse one needs the program's directory, this action,
+# tools/scripts/fetch-seed.sh, tools/scripts/lib/, tools/scripts/seed-tag, tools/scripts/targets/targets.tsv and
+# tools/gate/seed-build-flags.
+name: A tool built by the seed
+description: Fetches the pinned seed and builds a program of tools/ with it into bin/
+
+inputs:
+  source:
+    description: The program's directory from the repository's root, such as tools/ci
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # A workflow's `defaults` may name a directory a sparse checkout does not have, hence each step's working directory.
+    - name: Fetch the pinned seed
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: bash tools/scripts/fetch-seed.sh --if-stale
+    - name: Build ${{ inputs.source }} with the seed
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        SOURCE: ${{ inputs.source }}
+      run: |
+        set -euo pipefail
+        . tools/scripts/lib/seed.sh
+        tag="$(seed_pinned_tag seed-tool)"
+        target="$(maxon_host_target)"
+        seed="$(seed_library_seed "$(maxon_downloaded_path)" "$tag" "$target")"
+        flags="$(cat tools/gate/seed-build-flags)"
+        mkdir -p bin
+        # The flags are unquoted: the file holds one flag to a word.
+        MAXON_RUN_CACHE_ROOT=off "$seed" build "$SOURCE" $flags --output="bin/$(basename "$SOURCE")$MAXON_EXE_EXT"

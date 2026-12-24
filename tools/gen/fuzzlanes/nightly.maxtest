@@ -1,0 +1,95 @@
+// The checks of the nightly and of the measured minutes of its jobs, on workflows and tables of their own.
+
+let oneTarget = NightlyTargets.make(["x64-linux"], services: "x64-linux", servicesRunner: "ubuntu-latest")
+
+let twoTargets = NightlyTargets.make(["x64-linux", "arm64-macos"], services: "x64-linux", servicesRunner: "ubuntu-latest")
+
+let matrixNightly = "jobs:\n  fuzz:\n    runs-on: $\{\{ matrix.runner \}\}\n    timeout-minutes: 100\n  verdict:\n    timeout-minutes: 5\n"
+
+let servicesNightly = "jobs:\n  fuzz-services:\n    runs-on: ubuntu-latest\n    timeout-minutes: 100\n"
+
+// timesOf is a table of measured minutes with the header and the rows.
+function timesOf(rows StringArray) returns String
+	return "{timesColumns.joined(separator: "\t")}\n{rows.joined(separator: "\n")}\n"
+end 'timesOf'
+
+function expectTimes(times String, workflow String, runners NightlyTargets, problems StringArray) throws TestFailure
+	try Expect.equal(timeProblems(times, jobs: jobsOf(workflow), runners: runners).joined(separator: "\n"), expected: problems.joined(separator: "\n"))
+end 'expectTimes'
+
+test 'a time at the margin is taken'
+	try expectTimes(timesOf(["fuzz\tx64-linux\t75"]), workflow: matrixNightly, runners: oneTarget, problems: StringArray.create(0))
+end 'a time at the margin is taken'
+
+test 'a row with no minutes and minutes that are no number are refused'
+	try expectTimes(timesOf(["fuzz\tx64-linux\t-"]), workflow: matrixNightly, runners: oneTarget, problems: ["tools/fuzzshards/times.tsv:2: \"fuzz\\tx64-linux\\t-\" is not a job, a target and whole minutes: write the three apart by tabs, or remove the line"])
+	try expectTimes(timesOf(["fuzz\tx64-linux\tmany"]), workflow: matrixNightly, runners: oneTarget, problems: ["tools/fuzzshards/times.tsv:2: \"fuzz\\tx64-linux\\tmany\" is not a job, a target and whole minutes: write the three apart by tabs, or remove the line"])
+end 'a row with no minutes and minutes that are no number are refused'
+
+test 'a time over the margin is refused'
+	try expectTimes(timesOf(["fuzz\tx64-linux\t76"]), workflow: matrixNightly, runners: oneTarget, problems: ["tools/fuzzshards/times.tsv:2: fuzz on x64-linux takes 76 of its 100 minutes, over 75%: split the job's seeds over more jobs, one after another on a lane with few runners, and drop no seed"])
+end 'a time over the margin is refused'
+
+test 'a job with no row is not measured'
+	try expectTimes(timesOf(StringArray.create(0)), workflow: matrixNightly, runners: oneTarget, problems: StringArray.create(0))
+end 'a job with no row is not measured'
+
+test 'a row of a target that no job runs on, or a second one of a job and a target, is refused'
+	try expectTimes(timesOf(["fuzz\tx64-linux\t9", "fuzz\twasm32-wasi\t9"]), workflow: matrixNightly, runners: oneTarget, problems: ["tools/fuzzshards/times.tsv:3: fuzz on wasm32-wasi is no job of the nightly: name a fuzz job and a target it runs on, or remove the row"])
+	try expectTimes(timesOf(["fuzz\tx64-linux\t9", "fuzz\tx64-linux\t8"]), workflow: matrixNightly, runners: oneTarget, problems: ["tools/fuzzshards/times.tsv:3: fuzz on x64-linux has two rows: keep one of them"])
+	try expectTimes(timesOf(["fuzz-services\tx64-linux\t9", "fuzz-services\tarm64-macos\t9"]), workflow: servicesNightly, runners: twoTargets, problems: ["tools/fuzzshards/times.tsv:3: fuzz-services on arm64-macos is no job of the nightly: name a fuzz job and a target it runs on, or remove the row"])
+end 'a row of a target that no job runs on, or a second one of a job and a target, is refused'
+
+test 'a table with no header is refused'
+	try expectTimes("fuzz\tx64-linux\t9", workflow: matrixNightly, runners: oneTarget, problems: ["tools/fuzzshards/times.tsv:1: its first line is not the header job, target, minutes: write the three apart by tabs"])
+end 'a table with no header is refused'
+
+test 'a job on the services runner takes its one row, and may have none'
+	try expectTimes(timesOf(["fuzz-services\tx64-linux\t9"]), workflow: servicesNightly, runners: twoTargets, problems: StringArray.create(0))
+	try expectTimes(timesOf(StringArray.create(0)), workflow: servicesNightly, runners: twoTargets, problems: StringArray.create(0))
+end 'a job on the services runner takes its one row, and may have none'
+
+// nightlyOf is a workflow of one fuzz job of 100 minutes, whose fuzz step is bounded at minutes and writes to `out`, and whose
+// upload is of path under condition. It is its own template, so a problem is at the line of the job's key.
+function nightlyOf(minutes String, condition String, path String) returns String
+	return ["jobs:", "  fuzz:", "    timeout-minutes: 100", "    steps:", "      - name: Fuzz", "        timeout-minutes: {minutes}", "        env:", "          FUZZ_OUT: out", "      - uses: actions/upload-artifact@v6", "        if: {condition}", "        with:", "          path: {path}", "  verdict:", "    timeout-minutes: 5"].joined(separator: "\n")
+end 'nightlyOf'
+
+function expectArtifact(workflow String, problems StringArray) throws TestFailure
+	try Expect.equal(artifactProblems(jobsOf(workflow), template: workflow, lanes: Lanes.create(0)).joined(separator: "\n"), expected: problems.joined(separator: "\n"))
+end 'expectArtifact'
+
+test 'a bounded step that uploads all it wrote is taken'
+	try expectArtifact(nightlyOf("90", condition: "failure()", path: "out"), problems: StringArray.create(0))
+end 'a bounded step that uploads all it wrote is taken'
+
+test 'an upload of the failures alone, a step bound no lower than the job\'s and an upload that a failed step leaves out are refused'
+	try expectArtifact(nightlyOf("90", condition: "failure()", path: "out/failures"), problems: ["tools/gen/fuzzlanes/nightly-fuzz.template.yml:2: fuzz: it uploads 'out/failures' and not its FUZZ_OUT whole, 'out': write `path: out` in the step that begins `- uses: actions/upload-artifact@`"])
+	try expectArtifact(nightlyOf("100", condition: "failure()", path: "out"), problems: ["tools/gen/fuzzlanes/nightly-fuzz.template.yml:2: fuzz: its fuzz step has no timeout-minutes under the job's, whose bound would cancel the upload: bound the step that begins `- name: Fuzz` below the job"])
+	try expectArtifact(nightlyOf("90", condition: "success()", path: "out"), problems: ["tools/gen/fuzzlanes/nightly-fuzz.template.yml:2: fuzz: its upload is not under if: failure(): write `if: failure()` in the step that begins `- uses: actions/upload-artifact@`"])
+end 'an upload of the failures alone, a step bound no lower than the job\'s and an upload that a failed step leaves out are refused'
+
+function hostTableOf(rows StringArray) returns targets.TargetTable
+	return try targets.TargetTable.parsed("target\trunner\troles\n{rows.joined(separator: "\n")}\n") otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+end 'hostTableOf'
+
+function refusalOfNightly(template String, times String, hostTable targets.TargetTable) returns String
+	try checkNightly(tableOf([standardRow]), template: template, times: times, hostTable: hostTable) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	panic("the nightly was taken, where a test expects a refusal")
+end 'refusalOfNightly'
+
+test 'a fault of a shape is refused at the shape\'s line, with those of the measured minutes'
+	let job = "  @@job@@:\n    timeout-minutes: @@job-minutes@@\n    steps:\n      - name: Fuzz\n        timeout-minutes: @@step-minutes@@\n        env:\n          FUZZ_OUT: out\n      - uses: actions/upload-artifact@v6\n        if: success()\n        with:\n          path: out"
+	let template = templateOf(topLines).replace("m @@job@@ @@job-minutes@@/@@step-minutes@@", with: job)
+	let problems = refusalOfNightly(template, times: timesOf(["fuzz\tx64-linux\t46"]), hostTable: hostTableOf(["x64-linux\tubuntu-latest\tservices,nightly-fuzz"]))
+	Expect.equal(problems, expected: "tools/gen/fuzzlanes/nightly-fuzz.template.yml:11: fuzz: its upload is not under if: failure(): write `if: failure()` in the step that begins `- uses: actions/upload-artifact@`\ntools/fuzzshards/times.tsv:2: fuzz on x64-linux takes 46 of its 60 minutes, over 75%: split the job's seeds over more jobs, one after another on a lane with few runners, and drop no seed")
+end 'a fault of a shape is refused at the shape\'s line, with those of the measured minutes'
+
+test 'a table of targets that gives the role services to two native targets is refused'
+	let hostTable = hostTableOf(["x64-linux\tubuntu-latest\tservices,nightly-fuzz", "arm64-macos\tmacos-15\tservices"])
+	Expect.equal(refusalOfNightly(templateOf(topLines), times: timesOf(StringArray.create(0)), hostTable: hostTable), expected: "tools/scripts/targets/targets.tsv must give the role services to exactly one native target, but its runners are: ubuntu-latest, macos-15: give the role to one row alone")
+end 'a table of targets that gives the role services to two native targets is refused'

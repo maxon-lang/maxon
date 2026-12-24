@@ -34,6 +34,9 @@ let noWord = "no"
 // standardLane is the lane that a run with no lane's flag has.
 let standardLane = "standard"
 
+// fuzzJob is the nightly job of the standard lane, and the start of every other lane's job's name.
+let fuzzJob = "fuzz"
+
 // buildMinutes is what a nightly job's bound leaves beside its fuzz step, for the build of the compiler and the upload.
 let buildMinutes = 15 as Count
 
@@ -107,8 +110,8 @@ type Lane
 	end 'step'
 
 	function job() returns String
-		if name == standardLane then return "fuzz"
-		return "fuzz-{name}"
+		if name == standardLane then return fuzzJob
+		return "{fuzzJob}-{name}"
 	end 'job'
 end 'Lane'
 
@@ -117,6 +120,7 @@ typealias Lanes = Array with Lane
 // FuzzLanesError is what the table or the workflow's template is refused for, or the file that could not be read.
 export union FuzzLanesError implements Error
 	file(error output.FileError)
+	outside(error output.OutsideError)
 	cell(error tsv.CellError)
 	header(line Count)
 	noRows
@@ -127,6 +131,9 @@ export union FuzzLanesError implements Error
 	seedless(line Count, first String, count String)
 	shortBound(line Count, minutes Count)
 	noNightSeeds
+	targetTable(error targets.TableError)
+	servicesTargets(runners StringArray)
+	nightly(problems StringArray)
 	shapeTwice(name String)
 	shapeUnknown(name String)
 	shapeMissing(name String)
@@ -140,6 +147,7 @@ export union FuzzLanesError implements Error
 	export function text() returns String
 		return match self 'error'
 			file(error) gives error.text()
+			outside(error) gives error.text()
 			cell(error) gives "{tablePath}:{error.text()}"
 			header(line) gives "{tablePath}:{line}: the first row is the header, {output.quoted(columnNames.joined(separator: " "))} apart by tabs"
 			noRows gives "{tablePath}: the table holds no lane"
@@ -150,6 +158,9 @@ export union FuzzLanesError implements Error
 			seedless(line, first, count) gives "{tablePath}:{line}: gate-first is {first} and nightly-count is {count}: a lane that takes a seed gives both, and a lane that takes none writes {tsv.noneCell} in both"
 			shortBound(line, minutes) gives "{tablePath}:{line}: nightly-minutes is {minutes}, and the fuzz step has {buildMinutes} less than its job: write more than {buildMinutes}"
 			noNightSeeds gives "{tablePath}: no lane gives a nightly-count, so a night has no range of seeds"
+			targetTable(error) gives error.text()
+			servicesTargets(runners) gives "{targets.tablePath} must give the role services to exactly one native target, but its runners are: {runners.joined(separator: ", ")}: give the role to one row alone"
+			nightly(problems) gives problems.joined(separator: "\n")
 			shapeTwice(name) gives "{templatePath}: the shape {name} is there twice"
 			shapeUnknown(name) gives "{templatePath}: the generator has no shape {name}"
 			shapeMissing(name) gives "{templatePath}: the template lacks the shape {name}"

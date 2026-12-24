@@ -1,0 +1,604 @@
+// The verdict of an attempt of any workflow's run, read from its jobs, and whether the bounded re-run of the jobs that never
+// got a runner is due. Every workflow's job `verdict` reports it (`report`; ci.yml's publishes it as the commit status
+// ci/main-verdict too, `publish`) and ci-rerun.yml re-runs by it (`rerun`): one decision, so a verdict that says a re-run is
+// coming and the workflow that makes it never disagree.
+//
+//     ci verdict classify <jobs.json> <conclusion>        green, red, undecided or unstarted, a tab, and the lanes that decide
+//                                                         it; <conclusion> is the attempt's, empty while it runs
+//     ci verdict decide <verdict> <attempt> <eligible> <superseded>
+//                                                         the state of the status: success, failure, pending or error
+//     ci verdict state <owner/repo> <run id> <attempt>    that attempt's state, a tab, and its description
+//     ci verdict report <owner/repo> <run id> <attempt>   the state as one workflow annotation, and as the step output `state`
+//                                                         when GITHUB_OUTPUT is set; then each lane's time against its limit
+//                                                         (margins); exits 0 whatever the verdict
+//     ci verdict publish <owner/repo> <run id> <attempt>  report, which also posts the state as ci/main-verdict on the run's
+//                                                         commit before the margins, but for a pull request's run, which tests
+//                                                         a merge, not the commit
+//     ci verdict rerun <owner/repo> <run id> <attempt>    re-runs the attempt's failed jobs when its state is pending
+//     ci verdict status <owner/repo> <commit>             the commit's ci/main-verdict as "<state> <url>", or nothing
+//     ci verdict last-decided <owner/repo> <commit>       the newest commit before <commit> whose verdict is decided, as
+//                                                         "<sha> <state>"
+//     ci verdict decided-after <owner/repo> <commit>      how many of main's commits after <commit> have a decided verdict
+//     ci verdict covered <owner/repo> <commit>            the commits from the last decided one to <commit>, newest first, as a
+//                                                         Markdown list
+//     ci verdict open-issue <owner/repo> <title>          the oldest open issue an app opened with the title, or nothing
+//     ci verdict near-limit-issues <owner/repo> <workflow> <commit> <run url>
+//                                                         for each job named by the lanes in NEAR_LIMIT, the step output
+//                                                         near-limit of report: a comment with its lanes on the open issue of
+//                                                         the job, or that issue, opened
+//
+// GH_TOKEN needs `actions: read` (`actions: write` for rerun), `statuses: write` for publish and `issues: write` for
+// near-limit-issues. report and publish read the run's workflow file, and each one it calls, at its path under the current
+// directory: the job `verdict` checks them out.
+
+typealias AttemptNumber = int(0 to u32.max)
+
+typealias RunId = int(0 to u64.max)
+
+let VerdictContext = "ci/main-verdict"
+
+// The job of every workflow that runs `report`. While it runs it classifies its own attempt and is no lane; once it has ended
+// it is a lane like any other, so that a run whose verdict job never got a runner is undecided, not green.
+let verdictJob = "verdict"
+
+// The first attempt and three re-runs. After the last, an undecided verdict is final, so that no reader waits on it forever.
+let maxAttempts = 4 as AttemptNumber
+
+let maxReruns = 3 as AttemptNumber
+
+// GitHub refuses a longer description of a commit status.
+let descriptionLimit = 140
+
+let exitRefusedData = 5 as ExitCode
+
+// Why a command stops, by the exit code it ends with.
+union CiFault implements Error
+	// The arguments are not the command's.
+	usage(message String)
+	// GitHub's data is one that no rule covers.
+	refused(message String)
+	// The attempt has lanes that GitHub lists as not finished.
+	unfinished(lanes String)
+	// A request or a file failed.
+	failed(message String)
+
+	function message() returns String
+		return match self 'fault'
+			usage(text) gives text.clone()
+			refused(text) gives text.clone()
+			unfinished(lanes) gives "lanes not finished: {lanes}"
+			failed(text) gives text.clone()
+		end 'fault'
+	end 'message'
+
+	function exit() returns ExitCode
+		return match self 'fault'
+			usage gives exitUsage
+			refused or
+			unfinished gives exitRefusedData
+			failed gives exitFailed
+		end 'fault'
+	end 'exit'
+
+	// awaitsLanes is whether the same question may have an answer once the attempt's lanes have ended.
+	function awaitsLanes() returns bool
+		return match self 'fault'
+			unfinished gives true
+			usage or
+			refused or
+			failed gives false
+		end 'fault'
+	end 'awaitsLanes'
+end 'CiFault'
+
+// Where a command writes: its own two streams and, in Actions, the step's output and summary.
+interface Log
+	function say(mutates self, line String)
+	function complain(mutates self, line String)
+	function output(mutates self, text String) throws CiFault
+	function summary(mutates self, text String) throws CiFault
+end 'Log'
+
+// The streams, and the files GITHUB_OUTPUT and GITHUB_STEP_SUMMARY name, where Actions names them.
+type ActionsLog implements Log
+	let outputFile as Option with String
+	let summaryFile as Option with String
+
+	static function make(consumes outputFile Option with String, consumes summaryFile Option with String) returns Self
+		return Self{outputFile: outputFile, summaryFile: summaryFile}
+	end 'make'
+
+	static function ofEnvironment() returns Self
+		return Self{outputFile: environmentSetting("GITHUB_OUTPUT"), summaryFile: environmentSetting("GITHUB_STEP_SUMMARY")}
+	end 'ofEnvironment'
+
+	function say(mutates self, line String)
+		print("{line}\n")
+	end 'say'
+
+	function complain(mutates self, line String)
+		printError("{line}\n")
+	end 'complain'
+
+	function output(mutates self, text String) throws CiFault
+		match self.outputFile 'file'
+			some(path) then try appendText(path, text: text)
+			none then return
+		end 'file'
+	end 'output'
+
+	function summary(mutates self, text String) throws CiFault
+		match self.summaryFile 'file'
+			some(path) then try appendText(path, text: text)
+			none then return
+		end 'file'
+	end 'summary'
+end 'ActionsLog'
+
+function appendText(path String, text String) throws CiFault
+	let fault = CiFault.failed("cannot write {path}")
+	let file = try FilePath.from(path) otherwise throw fault
+	let writer = try FileWriter.openAppend(file) otherwise throw fault
+	try writer.writeAllText(text) otherwise throw fault
+end 'appendText'
+
+// The variable `name`, absent where it is unset or empty.
+function environmentSetting(name String) returns Option with String
+	let value = try Process.environmentVariable(name) otherwise return Option.none
+	if value.isEmpty() then return Option.none
+	return Option.some(value.clone())
+end 'environmentSetting'
+
+// The number that `text`, which is digits alone, spells.
+function numberFromDigits(text String) returns Count throws CiFault
+	return try Count.fromDigits(text) otherwise throw CiFault.usage("'{text}' is no number")
+end 'numberFromDigits'
+
+// The argument `text`, which names `what`.
+function numberArgument(text String, what String) returns Count throws CiFault
+	return try numberFromDigits(text) otherwise throw CiFault.usage("{what} must be a number, not '{text}'")
+end 'numberArgument'
+
+function attemptArgument(text String) returns AttemptNumber throws CiFault
+	let number = try numberArgument(text, what: "the attempt")
+	return try number as AttemptNumber otherwise throw CiFault.usage("the attempt must be a number, not '{text}'")
+end 'attemptArgument'
+
+function runIdArgument(text String) returns RunId throws CiFault
+	return try numberArgument(text, what: "the run id") as RunId
+end 'runIdArgument'
+
+// What a job that has ended ended as, by the jobs API's words.
+enum LaneConclusion
+	success = "success"
+	skipped = "skipped"
+	neutral = "neutral"
+	failure = "failure"
+	timedOut = "timed_out"
+	cancelled = "cancelled"
+end 'LaneConclusion'
+
+// A job as the jobs API gives it. `ran` is false for one with no runner and no step, which never ran on one: GitHub skipped
+// it, or its broker never placed it.
+type Job
+	let name as String
+	let completed as bool
+	let conclusion as Option with String
+	let ran as bool
+	let startedAt as Option with String
+	let completedAt as Option with String
+
+	static function make(consumes name String, completed bool, consumes conclusion Option with String, ran bool, consumes startedAt Option with String, consumes completedAt Option with String) returns Self
+		return Self{name: name, completed: completed, conclusion: conclusion, ran: ran, startedAt: startedAt, completedAt: completedAt}
+	end 'make'
+end 'Job'
+
+typealias Jobs = Array with Job
+
+// Appends the jobs of one page of the jobs API to `jobs`.
+function readJobs(answer JsonDoc, mutates jobs Jobs) throws CiFault
+	for node in try listOf(answer, node: answer.root, name: "jobs") 'jobs'
+		var runner = 0 as AnswerNumber
+		if memberOf(answer, node: node, name: "runner_id").isSome() then runner = try numberOf(answer, node: node, name: "runner_id")
+		var steps = 0 as Count
+		match memberOf(answer, node: node, name: "steps") 'steps'
+			some(list) then steps = try elementsOf(answer, node: list, name: "steps").count()
+			none then steps = 0
+		end 'steps'
+		let name = try textOf(answer, node: node, name: "name")
+		let status = try textOf(answer, node: node, name: "status")
+		let conclusion = try optionalTextOf(answer, node: node, name: "conclusion")
+		let startedAt = try optionalTextOf(answer, node: node, name: "started_at")
+		let completedAt = try optionalTextOf(answer, node: node, name: "completed_at")
+		jobs.push(Job.make(name, completed: status == "completed", conclusion: conclusion, ran: runner != 0 or steps > 0, startedAt: startedAt, completedAt: completedAt))
+	end 'jobs'
+end 'readJobs'
+
+// What an attempt's jobs say, with the lanes that decide it.
+union Classification
+	green
+	red(lanes String)
+	undecided(lanes String)
+	unstarted
+
+	function word() returns String
+		return match self 'verdict'
+			green gives "green"
+			red gives "red"
+			undecided gives "undecided"
+			unstarted gives "unstarted"
+		end 'verdict'
+	end 'word'
+
+	function lanes() returns String
+		return match self 'verdict'
+			red(names) gives names.clone()
+			undecided(names) gives names.clone()
+			green or
+			unstarted gives ""
+		end 'verdict'
+	end 'lanes'
+end 'Classification'
+
+// What a completed lane's conclusion means for the verdict.
+union LaneOutcome
+	passed
+	failed
+	unplaced
+	unhandled(conclusion String)
+end 'LaneOutcome'
+
+function outcomeOf(job Job) returns LaneOutcome
+	var word = "null"
+	match job.conclusion 'ended'
+		some(text) then word = text.clone()
+		none then break
+	end 'ended'
+	let known = try LaneConclusion.fromRawValue(word) otherwise return LaneOutcome.unhandled(word)
+	return match known 'conclusion'
+		success or
+		skipped or
+		neutral gives LaneOutcome.passed
+		failure or
+		timedOut gives LaneOutcome.failed
+		cancelled gives LaneOutcome.failed if job.ran else LaneOutcome.unplaced
+	end 'conclusion'
+end 'outcomeOf'
+
+// A job that is cancelled and never ran was never acquired: GitHub's hosted-runner broker gave up on it. A job cancelled after
+// a runner took it ran out of time or was stopped by hand, which is red. An attempt cancelled before GitHub created any job,
+// the job `verdict` included, ran nothing: its concurrency group replaced it while it waited, or it was cancelled by hand. It
+// is unstarted; any other attempt with no lane is refused. `conclusion` is the attempt's, empty while it runs.
+function classify(jobs Jobs, conclusion String) returns Classification throws CiFault
+	if jobs.count() == 0 and conclusion == "cancelled" then return Classification.unstarted
+	var lanes = 0 as Count
+	var open = StringArray.create(0)
+	var unhandled = StringArray.create(0)
+	var red = StringArray.create(0)
+	var gaps = StringArray.create(0)
+	for job in jobs 'jobs'
+		if job.name == verdictJob and not job.completed then continue 'jobs'
+		lanes = try lanes + 1 otherwise panic("classify: a lane past the most")
+		if not job.completed 'running'
+			open.push(job.name.clone())
+			continue 'jobs'
+		end 'running'
+		match outcomeOf(job) 'outcome'
+			passed then break
+			failed then red.push(job.name.clone())
+			unplaced then gaps.push(job.name.clone())
+			unhandled(word) then unhandled.push("{job.name} ({word})")
+		end 'outcome'
+	end 'jobs'
+	if lanes == 0 'empty'
+		let said = "none yet" if conclusion.isEmpty() else conclusion.clone()
+		throw CiFault.refused("the attempt has no lane (its conclusion: {said})")
+	end 'empty'
+	if open.count() > 0 then throw CiFault.unfinished(open.joined(separator: ", "))
+	if unhandled.count() > 0 then throw CiFault.refused("conclusions no verdict is defined for: {unhandled.joined(separator: ", ")}")
+	if red.count() > 0 then return Classification.red(red.joined(separator: ", "))
+	if gaps.count() > 0 then return Classification.undecided(gaps.joined(separator: ", "))
+	return Classification.green
+end 'classify'
+
+// Why an undecided attempt gets no re-run.
+enum NoRerun
+	superseded
+	fork
+	spent
+end 'NoRerun'
+
+// A final undecided attempt names why no re-run follows, as each reason has its own fix.
+function neverPlacedText(lanes String, why NoRerun) returns String
+	return match why 'why'
+		superseded gives "undecided: {lanes} got no runner; a newer run or attempt decides, so no re-run follows"
+		fork gives "undecided: {lanes} got no runner; a fork's run is not re-run: re-run the failed jobs"
+		spent gives "undecided: {lanes} got no runner after {maxReruns} re-runs; re-run the failed jobs"
+	end 'why'
+end 'neverPlacedText'
+
+// The state of a commit status, by the status API's words.
+enum CommitState
+	success = "success"
+	failure = "failure"
+	pending = "pending"
+	error = "error"
+end 'CommitState'
+
+// The status's description, and the level and title of the workflow annotation.
+type Annotation
+	let level as String
+	let title as String
+	let description as String
+
+	static function make(consumes level String, consumes title String, text String) returns Self
+		return Self{level: level, title: title, description: firstCharacters(text, most: descriptionLimit)}
+	end 'make'
+end 'Annotation'
+
+// What an attempt's verdict comes to.
+union Judgement
+	green
+	red(lanes String)
+	rerunDue(lanes String, attempt AttemptNumber)
+	neverPlaced(lanes String, why NoRerun)
+	noVerdict
+
+	function state() returns CommitState
+		return match self 'judged'
+			green gives CommitState.success
+			red gives CommitState.failure
+			rerunDue gives CommitState.pending
+			neverPlaced gives CommitState.error
+			noVerdict gives CommitState.error
+		end 'judged'
+	end 'state'
+
+	function annotation() returns Annotation
+		return match self 'judged'
+			green gives Annotation.make("notice", title: "Green", text: "green")
+			red(lanes) gives Annotation.make("error", title: "Red", text: "red: {lanes}")
+			rerunDue(lanes, attempt) gives Annotation.make("warning", title: "Never placed", text: "undecided: {lanes} got no runner; re-run {attempt} of {maxReruns} is due")
+			neverPlaced(lanes, why) gives Annotation.make("error", title: "Never placed", text: neverPlacedText(lanes, why: why))
+			noVerdict gives Annotation.make("notice", title: "No verdict", text: "no verdict: cancelled before any job ran (a newer run replaced it, or it was cancelled by hand)")
+		end 'judged'
+	end 'annotation'
+end 'Judgement'
+
+// An undecided attempt is pending while ci-rerun.yml will still re-run it, and final once it will not: a reader waits on
+// pending and never on error, so the two follow the rule ci-rerun.yml re-runs by. An unstarted attempt has nothing to re-run
+// and is final at once: the run that replaced it decides. Whatever the event, a run of this repository's own commits is
+// `eligible` for the bounded re-run and a fork's is not: ci-rerun.yml's job runs by the same test.
+function decide(verdict Classification, attempt AttemptNumber, eligible bool, superseded bool) returns Judgement
+	return match verdict 'verdict'
+		green gives Judgement.green
+		red(lanes) gives Judgement.red(lanes.clone())
+		unstarted gives Judgement.noVerdict
+		undecided(lanes) gives decideUndecided(lanes.clone(), attempt: attempt, eligible: eligible, superseded: superseded)
+	end 'verdict'
+end 'decide'
+
+function decideUndecided(consumes lanes String, attempt AttemptNumber, eligible bool, superseded bool) returns Judgement
+	if superseded then return Judgement.neverPlaced(lanes, why: NoRerun.superseded)
+	if not eligible then return Judgement.neverPlaced(lanes, why: NoRerun.fork)
+	if attempt >= maxAttempts then return Judgement.neverPlaced(lanes, why: NoRerun.spent)
+	return Judgement.rerunDue(lanes, attempt: attempt)
+end 'decideUndecided'
+
+// An attempt of a run, judged.
+type AttemptState
+	let judgement as Judgement
+	let event as String
+	let sha as String
+	let runUrl as String
+	let workflow as String
+	let jobs as Jobs
+
+	static function make(consumes judgement Judgement, consumes event String, consumes sha String, consumes runUrl String, consumes workflow String, consumes jobs Jobs) returns Self
+		return Self{judgement: judgement, event: event, sha: sha, runUrl: runUrl, workflow: workflow, jobs: jobs}
+	end 'make'
+end 'AttemptState'
+
+// A newer run on the run's branch would be displaced by a re-run, which joins the branch's concurrency group, and a newer
+// attempt has already re-run it: either makes an undecided attempt final.
+function attemptState(mutates github G, repository String, id RunId, attempt AttemptNumber) uses G returns AttemptState throws CiFault where G implements GitHub
+	let run = try github.get("repos/{repository}/actions/runs/{id}")
+	let event = try textOf(run, node: run.root, name: "event")
+	let branch = try textOf(run, node: run.root, name: "head_branch")
+	let number = try numberOf(run, node: run.root, name: "run_number")
+	let latest = try numberOf(run, node: run.root, name: "run_attempt")
+	let workflowId = try numberOf(run, node: run.root, name: "workflow_id")
+	let sha = try textOf(run, node: run.root, name: "head_sha")
+	let runUrl = try textOf(run, node: run.root, name: "html_url")
+	let workflow = try textOf(run, node: run.root, name: "path")
+	let eligible = try isOwnRepository(run)
+	let ended = try github.get("repos/{repository}/actions/runs/{id}/attempts/{attempt}")
+	var conclusion = ""
+	match try optionalTextOf(ended, node: ended.root, name: "conclusion") 'ended'
+		some(text) then conclusion = text.clone()
+		none then break
+	end 'ended'
+	var jobs = Jobs.create(0)
+	for page in try github.getPages("repos/{repository}/actions/runs/{id}/attempts/{attempt}/jobs?per_page=100") 'pages'
+		try readJobs(page, jobs: jobs)
+	end 'pages'
+	let verdict = try classify(jobs, conclusion: conclusion)
+	let superseded = latest > (attempt as AnswerNumber) or try hasNewerRun(github, repository: repository, workflowId: workflowId, branch: branch, than: number)
+	let judgement = decide(verdict, attempt: attempt, eligible: eligible, superseded: superseded)
+	return AttemptState.make(judgement, event: event, sha: sha, runUrl: runUrl, workflow: workflow, jobs: jobs)
+end 'attemptState'
+
+// Whether the run's commits are this repository's own; a fork that is gone has no name and is not.
+function isOwnRepository(run JsonDoc) returns bool throws CiFault
+	let own = try textOf(run, node: try requiredMember(run, node: run.root, name: "repository"), name: "full_name")
+	match memberOf(run, node: run.root, name: "head_repository") 'head'
+		some(head) then return try textOf(run, node: head, name: "full_name") == own
+		none then return false
+	end 'head'
+end 'isOwnRepository'
+
+// The runs come newest first, so the first page holds a newer one if there is any.
+function hasNewerRun(mutates github G, repository String, workflowId AnswerNumber, branch String, than AnswerNumber) uses G returns bool throws CiFault where G implements GitHub
+	let runs = try github.get("repos/{repository}/actions/workflows/{workflowId}/runs?branch={queryValue(branch)}&per_page=100")
+	for run in try listOf(runs, node: runs.root, name: "workflow_runs") 'runs'
+		let other = try numberOf(runs, node: run, name: "run_number")
+		if other > than then return true
+	end 'runs'
+	return false
+end 'hasNewerRun'
+
+// The lanes' own conclusions already make the run red, so a red verdict fails no step of its own.
+function announce(judgement Judgement, mutates log L) uses L throws CiFault where L implements Log
+	let annotation = judgement.annotation()
+	log.say("::{annotation.level} title={annotation.title}::{annotation.description}")
+	try log.output("state={judgement.state().rawValue}\n")
+end 'announce'
+
+function report(mutates github G, repository String, id RunId, attempt AttemptNumber, mutates workflows W, mutates log L) uses G, W, L throws CiFault where G implements GitHub, W implements LaneReader, L implements Log
+	let state = try attemptState(github, repository: repository, id: id, attempt: attempt)
+	try announce(state.judgement, log: log)
+	try margins(state.workflow, jobs: state.jobs, workflows: workflows, log: log)
+end 'report'
+
+// The status is posted before the margins are weighed, so that nothing the margins meet can keep a verdict from its readers.
+function publish(mutates github G, repository String, id RunId, attempt AttemptNumber, mutates workflows W, mutates log L) uses G, W, L throws CiFault where G implements GitHub, W implements LaneReader, L implements Log
+	let state = try attemptState(github, repository: repository, id: id, attempt: attempt)
+	try announce(state.judgement, log: log)
+	if state.event == "pull_request" 'merge'
+		log.complain("No {VerdictContext} for a pull request's run")
+	end 'merge' else 'commit'
+		let word = state.judgement.state().rawValue
+		let description = state.judgement.annotation().description.clone()
+		_ = try github.post("repos/{repository}/statuses/{state.sha}", body: jsonObjectOf([("state", word.clone()), ("context", VerdictContext.clone()), ("target_url", state.runUrl.clone()), ("description", description.clone())]))
+		log.complain("{VerdictContext} of {state.sha}: {word} ({description})")
+	end 'commit'
+	try margins(state.workflow, jobs: state.jobs, workflows: workflows, log: log)
+end 'publish'
+
+function rerun(mutates github G, repository String, id RunId, attempt AttemptNumber, mutates log L) uses G, L throws CiFault where G implements GitHub, L implements Log
+	let state = try attemptState(github, repository: repository, id: id, attempt: attempt)
+	let description = state.judgement.annotation().description.clone()
+	if state.judgement.state() != CommitState.pending 'final'
+		log.say("No re-run of attempt {attempt} of {state.runUrl}: {state.judgement.state().rawValue} ({description})")
+		return
+	end 'final'
+	_ = try github.post("repos/{repository}/actions/runs/{id}/rerun-failed-jobs", body: "\{\}")
+	log.say("Re-ran the failed jobs of attempt {attempt} of {state.runUrl}: {description}")
+end 'rerun'
+
+function classifyFile(path String, conclusion String) returns String throws CiFault
+	let fault = CiFault.failed("cannot read {path}")
+	let file = try FilePath.from(path) otherwise throw fault
+	let text = try File.readText(file) otherwise throw fault
+	let answer = try Json.parse(text) otherwise throw CiFault.refused("{path} is no JSON")
+	var jobs = Jobs.create(0)
+	try readJobs(answer, jobs: jobs)
+	let verdict = try classify(jobs, conclusion: conclusion)
+	return "{verdict.word()}\t{verdict.lanes()}"
+end 'classifyFile'
+
+function verdictOfWord(word String) returns Classification throws CiFault
+	if word == "green" then return Classification.green
+	if word == "red" then return Classification.red("")
+	if word == "undecided" then return Classification.undecided("")
+	if word == "unstarted" then return Classification.unstarted
+	throw CiFault.usage("no state for the verdict '{word}'")
+end 'verdictOfWord'
+
+function yesOrNo(word String, what String) returns bool throws CiFault
+	if word == "yes" then return true
+	if word == "no" then return false
+	throw CiFault.usage("{what} must be yes or no, not '{word}'")
+end 'yesOrNo'
+
+// Refuses a command given another count of arguments than `form` names.
+function expectArguments(arguments StringArray, count Count, form String) throws CiFault
+	if arguments.count() != count then throw CiFault.usage("usage: ci verdict {form}")
+end 'expectArguments'
+
+function argumentAt(arguments StringArray, at ElementIndex) returns String
+	return try arguments.get(at).clone() otherwise panic("argumentAt: an argument the count allows")
+end 'argumentAt'
+
+// The command `arguments` name: the command's word, then its arguments.
+function runVerdict(arguments StringArray, mutates github G, mutates workflows W, mutates log L) uses G, W, L throws CiFault where G implements GitHub, W implements LaneReader, L implements Log
+	if arguments.count() == 0 then throw CiFault.usage("name a command: classify, decide, state, report, publish, rerun, status, last-decided, decided-after, covered, open-issue or near-limit-issues")
+	let command = argumentAt(arguments, at: 0)
+	let rest = wordsFrom(arguments, first: 1)
+	if command == "classify" 'classified'
+		try expectArguments(rest, count: 2, form: "classify <jobs.json> <conclusion>")
+		log.say(try classifyFile(argumentAt(rest, at: 0), conclusion: argumentAt(rest, at: 1)))
+	end 'classified' else if command == "decide" 'decided'
+		try expectArguments(rest, count: 4, form: "decide <verdict> <attempt> <eligible> <superseded>")
+		let attempt = try attemptArgument(argumentAt(rest, at: 1))
+		let eligible = try yesOrNo(argumentAt(rest, at: 2), what: "eligible")
+		let superseded = try yesOrNo(argumentAt(rest, at: 3), what: "superseded")
+		let verdict = try verdictOfWord(argumentAt(rest, at: 0))
+		log.say(decide(verdict, attempt: attempt, eligible: eligible, superseded: superseded).state().rawValue)
+	end 'decided' else if command == "state" or command == "report" or command == "publish" or command == "rerun" 'attempted'
+		try expectArguments(rest, count: 3, form: "{command} <owner/repo> <run id> <attempt>")
+		let repository = argumentAt(rest, at: 0)
+		let id = try runIdArgument(argumentAt(rest, at: 1))
+		let attempt = try attemptArgument(argumentAt(rest, at: 2))
+		if command == "state" 'stated'
+			let state = try attemptState(github, repository: repository, id: id, attempt: attempt)
+			log.say("{state.judgement.state().rawValue}\t{state.judgement.annotation().description}")
+		end 'stated' else if command == "report" 'reported'
+			try report(github, repository: repository, id: id, attempt: attempt, workflows: workflows, log: log)
+		end 'reported' else if command == "publish" 'published'
+			try publish(github, repository: repository, id: id, attempt: attempt, workflows: workflows, log: log)
+		end 'published' else 'rerunning'
+			try rerun(github, repository: repository, id: id, attempt: attempt, log: log)
+		end 'rerunning'
+	end 'attempted' else if command == "status" 'status'
+		try expectArguments(rest, count: 2, form: "status <owner/repo> <commit>")
+		for verdict in try commitVerdicts(github, repository: argumentAt(rest, at: 0), commit: argumentAt(rest, at: 1)) 'verdicts'
+			log.say("{verdict.state} {verdict.url}")
+		end 'verdicts'
+	end 'status' else if command == "last-decided" 'last'
+		try expectArguments(rest, count: 2, form: "last-decided <owner/repo> <commit>")
+		let history = try historyVerdicts(github, repository: argumentAt(rest, at: 0), expression: argumentAt(rest, at: 1))
+		match firstDecidedBefore(history) 'decided'
+			some(entry) then log.say("{entry.commit} {entry.state}")
+			none then break
+		end 'decided'
+	end 'last' else if command == "decided-after" 'after'
+		try expectArguments(rest, count: 2, form: "decided-after <owner/repo> <commit>")
+		let history = try historyVerdicts(github, repository: argumentAt(rest, at: 0), expression: "main")
+		log.say("{decidedAfter(history, commit: argumentAt(rest, at: 1))}")
+	end 'after' else if command == "covered" 'covered'
+		try expectArguments(rest, count: 2, form: "covered <owner/repo> <commit>")
+		for line in try coveredCommits(github, repository: argumentAt(rest, at: 0), commit: argumentAt(rest, at: 1)) 'lines'
+			log.say(line)
+		end 'lines'
+	end 'covered' else if command == "open-issue" 'open'
+		try expectArguments(rest, count: 2, form: "open-issue <owner/repo> <title>")
+		match try openIssue(github, repository: argumentAt(rest, at: 0), title: argumentAt(rest, at: 1)) 'issue'
+			some(number) then log.say("{number}")
+			none then break
+		end 'issue'
+	end 'open' else if command == "near-limit-issues" 'near'
+		try expectArguments(rest, count: 4, form: "near-limit-issues <owner/repo> <workflow> <commit> <run url>")
+		var lanes = ""
+		match environmentSetting("NEAR_LIMIT") 'lanes'
+			some(text) then lanes = text.clone()
+			none then throw CiFault.failed("near-limit-issues reads the lanes from NEAR_LIMIT")
+		end 'lanes'
+		let run = NearRun.make(argumentAt(rest, at: 0), workflow: argumentAt(rest, at: 1), commit: argumentAt(rest, at: 2), url: argumentAt(rest, at: 3))
+		try nearLimitIssues(github, run: run, lanes: lanes, log: log)
+	end 'near' else 'unknown'
+		throw CiFault.usage("no command '{command}'")
+	end 'unknown'
+end 'runVerdict'
+
+// `ci verdict <command> ...`: `args` are the words after `verdict`.
+function verdictCommand(args StringArray) returns ExitCode
+	var github = LiveGitHub.make(LiveHttp.make(), time: SystemTime.make(), token: environmentSetting("GH_TOKEN"))
+	var workflows = CheckoutWorkflows.make()
+	var log = ActionsLog.ofEnvironment()
+	try runVerdict(args, github: github, workflows: workflows, log: log) otherwise (fault) 'stopped'
+		log.complain("ci verdict: {fault.message()}")
+		return fault.exit()
+	end 'stopped'
+	return exitOK
+end 'verdictCommand'

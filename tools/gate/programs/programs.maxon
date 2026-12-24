@@ -1,7 +1,8 @@
 // The programs of the repository written in Maxon that the gate builds and runs: tools/convert/, the converter of maxon's library and
 // spec tests (docs/COMPILER.md, "The standard library"), tools/gen/, the generators (tools/gen/README.md), tools/sitesync/, which
-// writes the site's generated pages, tools/fuzzshards/, the nightly fuzz's, and tools/wsllauncher/, WSL's launcher (wslLauncher).
-// tools/gen/ and tools/sitesync/ are built by the seed, so that neither waits for a compiler of the tree, and the others by the
+// writes the site's generated pages, tools/ci/, what CI's workflows run, tools/fuzzshards/, the nightly fuzz's, and
+// tools/wsllauncher/, WSL's launcher (wslLauncher).
+// tools/gen/, tools/sitesync/ and tools/ci/ are built by the seed, so that none waits for a compiler of the tree, and the others by the
 // compiler of the sources as they are (tools/fuzzshards/ and tools/wsllauncher/ by the compiler of the run that asks for it). Each is
 // built into bin/ under its directory's name, and kept there with a stamp of what it was built from, so that a run whose inputs are as
 // they were runs the program it kept and builds nothing, and a landing that rebases between its checks builds the program again from
@@ -18,6 +19,12 @@ export let siteSyncSource = "tools/sitesync"
 
 // siteSyncCheckFlag has it report the pages that drifted and write nothing.
 export let siteSyncCheckFlag = "--check"
+
+// ciSource is the program that CI's workflows run.
+export let ciSource = "tools/ci"
+
+// ciWorkflowsCommand has it hold every workflow to the rule of the workflows.
+export let ciWorkflowsCommand = "workflows"
 
 // fuzzShardsSource is the nightly fuzz's program.
 export let fuzzShardsSource = "tools/fuzzshards"
@@ -98,10 +105,15 @@ function seedProgram(root String, seed String, source String, name String) retur
 	return try builtProgram(root, compiler: seed, source: source, name: name, env: compilers.cacheOffEnvironment(), flags: try seedBuildFlags(root))
 end 'seedProgram'
 
-// siteSync builds the site sync's program with the seed and gives it.
-export function siteSync(root String, table hosts.Targets) returns String throws sys.Failure
-	return try seedProgram(root, seed: try compilers.librarySeed(root, table: table), source: siteSyncSource, name: binaryName(siteSyncSource))
-end 'siteSync'
+// seedBuilt is the program of the source directory built by the seed, under the directory's name.
+export function seedBuilt(root String, source String, table hosts.Targets) returns String throws sys.Failure
+	return try seedProgram(root, seed: try compilers.librarySeed(root, table: table), source: source, name: binaryName(source))
+end 'seedBuilt'
+
+// isSeedBuilt is whether every command of the gate that is given no compiler builds the program of the source directory by the seed.
+export function isSeedBuilt(source String) returns bool
+	return [generatorsSource, siteSyncSource, ciSource].contains(source)
+end 'isSeedBuilt'
 
 // landingGateName is the name in bin/ of the gate that a landing goes on with. It is not the running gate's: on Windows a running
 // executable cannot be written over.
@@ -146,8 +158,7 @@ end 'builtProgram'
 // that kept main's copy of one, maxon-bin/ names what only the merged tables give, and no compiler of the sources can be built until
 // the generators ran.
 export function generate(root String, table hosts.Targets) throws sys.Failure
-	let seed = try compilers.librarySeed(root, table: table)
-	let gen = try seedProgram(root, seed: seed, source: generatorsSource, name: binaryName(generatorsSource))
+	let gen = try seedBuilt(root, source: generatorsSource, table: table)
 	let out = try sys.ran(root, env: sys.noEnvironment(), name: gen, args: StringArray.create(0))
 	if not out.succeeded then throw sys.fail("{out.output}{gen}: {out.ending}")
 end 'generate'

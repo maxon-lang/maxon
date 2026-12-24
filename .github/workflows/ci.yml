@@ -47,20 +47,25 @@ jobs:
       - uses: actions/checkout@v5
         with:
           sparse-checkout: |
+            tools/ci/
+            .github/actions/seed-tool/
+            tools/scripts/fetch-seed.sh
+            tools/scripts/lib/
+            tools/scripts/seed-tag
             tools/scripts/targets/targets.tsv
-            tools/scripts/lib/host-binaries.sh
-            tools/scripts/targets/matrix.sh
+            tools/gate/seed-build-flags
           sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/seed-tool
+        with:
+          source: tools/ci
       - name: Read the gate lanes from the table
         id: matrix
         run: |
           cap=40
-          fresh="$(./tools/scripts/targets/matrix.sh json --columns target,runner native)"
-          main="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --each part=gate-main --with cap=$cap native roles=gate)"
-          parts="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --each part=gate-parts --with cap=$cap native roles=gate)"
-          crossmain="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --each part=gate-main --with cap=$cap native roles=cross-built-compiler)"
-          crossparts="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --each part=gate-parts --with cap=$cap native roles=cross-built-compiler)"
-          crossbuilt="$(jq -c -n --argjson main "$crossmain" --argjson parts "$crossparts" '{include: ($main.include + $parts.include)}')"
+          fresh="$(bin/ci targets json --columns target,runner native)"
+          main="$(bin/ci targets json --columns target,runner,roles --each part=gate-main --with cap=$cap native roles=gate)"
+          parts="$(bin/ci targets json --columns target,runner,roles --each part=gate-parts --with cap=$cap native roles=gate)"
+          crossbuilt="$(bin/ci targets json --columns target,runner,roles --each part=gate-main,gate-parts --with cap=$cap native roles=cross-built-compiler)"
           {
             echo "main=$main"
             echo "parts=$parts"
@@ -68,19 +73,20 @@ jobs:
             echo "fresh=$fresh"
           } >> "$GITHUB_OUTPUT"
 
-  # The tests of the scripts that run once, whatever the lanes.
+  # The checks that run once, whatever the lanes: the rule every workflow holds (`bin/ci workflows`) and the tests of the scripts.
   scripts:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
-      - name: Seed slot, install script, CI verdict, workflow, target matrix and bench helper tests
+      - uses: ./.github/actions/seed-tool
+        with:
+          source: tools/ci
+      - name: Workflow rules, seed slot, install script and bench helper tests
         run: |
+          bin/ci workflows
           bash tools/scripts/test-seed-slot.sh
           bash tools/scripts/test-install-scripts.sh
-          bash tools/scripts/test-ci-verdict.sh
-          bash tools/scripts/test-workflows.sh
-          sh tools/scripts/test-matrix.sh
           python3 -I tools/scripts/test-bench-common.py
 
   # The part main of a lane's gate, with the parts that its row's `gate-main` cell joins to it: the generators, the compiler's own suites and
@@ -203,7 +209,7 @@ jobs:
           esac
 
   # The other gate jobs of a lane, one for each item of its `gate-parts` cell: the server tests where the lane's `gate-main` job does not
-  # run them, the fuzz steps, the compiles of the corpus and of the compiler's own tests for the targets that the lane's host does not run, the spec tests with what is compiled and not run,
+  # run them, the fuzz steps, the compiles of the corpus and of the compiler's own tests for the targets that the lane's host does not run with what is compiled and not run, the spec tests,
   # the programs compiled and run on the host, and the part `wasm`
   # (the corpus and the spec tests of the WebAssembly target, run by the wasmtime that its steps fetch), which one lane's row names.
   gate-parts:
@@ -363,7 +369,7 @@ jobs:
       - name: Lanes, the part ${{ matrix.part }}
         run: ./tools/gate.sh suites bin/maxon --part=${{ matrix.part }} --cap-minutes=${{ matrix.cap }}
 
-  # The verdict of this attempt, as every workflow's job `verdict` reports it (tools/scripts/ci-verdict.sh; docs/COMPILER.md,
+  # The verdict of this attempt, as every workflow's job `verdict` reports it (`bin/ci verdict`; docs/COMPILER.md,
   # "Continuous integration"), and here also the commit status ci/main-verdict of the run's commit, which every reader of CI's
   # verdict reads; a pull request's run tests a merge, not the commit, and posts none. `needs.*.result` cannot give it, as it reads
   # a lane that never got a runner as neither failed nor cancelled.
@@ -386,17 +392,25 @@ jobs:
       - uses: actions/checkout@v5
         with:
           sparse-checkout: |
-            tools/scripts/ci-verdict.sh
-            tools/scripts/lib/workflow-facts.sh
+            tools/ci/
+            .github/actions/seed-tool/
+            tools/scripts/fetch-seed.sh
+            tools/scripts/lib/
+            tools/scripts/seed-tag
+            tools/scripts/targets/targets.tsv
+            tools/gate/seed-build-flags
             .github/workflows/
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - uses: ./.github/actions/seed-tool
+        with:
+          source: tools/ci
       - name: Verdict
         id: verdict
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash tools/scripts/ci-verdict.sh publish "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+        run: bin/ci verdict publish "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
       - name: Open or close the issue of a red main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
@@ -406,7 +420,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           title="CI is red on main"
-          covered=$(bash tools/scripts/ci-verdict.sh covered "$GH_REPO" "$GITHUB_SHA")
+          covered=$(bin/ci verdict covered "$GH_REPO" "$GITHUB_SHA")
           {
             echo "## Commits this run covers"
             echo
@@ -421,12 +435,12 @@ jobs:
               echo "::error::No verdict was published: '$STATE'"
               exit 1 ;;
           esac
-          newer=$(bash tools/scripts/ci-verdict.sh decided-after "$GH_REPO" "$GITHUB_SHA")
+          newer=$(bin/ci verdict decided-after "$GH_REPO" "$GITHUB_SHA")
           if [ "$newer" != 0 ]; then
             echo "A newer commit of main has a decided verdict: it decides the issue."
             exit 0
           fi
-          issue=$(bash tools/scripts/ci-verdict.sh open-issue "$GH_REPO" "$title")
+          issue=$(bin/ci verdict open-issue "$GH_REPO" "$title")
           if [ "$STATE" = failure ] && [ -z "$issue" ]; then
             gh issue create --title "$title" --body "The run at $GITHUB_SHA failed: $RUN_URL
 
@@ -446,12 +460,12 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           title="A CI lane is near its time limit"
-          issue=$(bash tools/scripts/ci-verdict.sh open-issue "$GH_REPO" "$title")
+          issue=$(bin/ci verdict open-issue "$GH_REPO" "$title")
           if [ -n "$issue" ]; then
             echo "Issue #$issue stands for it already."
             exit 0
           fi
-          covered=$(bash tools/scripts/ci-verdict.sh covered "$GH_REPO" "$GITHUB_SHA")
+          covered=$(bin/ci verdict covered "$GH_REPO" "$GITHUB_SHA")
           gh issue create --title "$title" --body "The run at $GITHUB_SHA has lanes near their time limits: $RUN_URL
 
           $NEAR_LIMIT

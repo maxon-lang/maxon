@@ -27,7 +27,7 @@ let generatedSuffix = "; DO NOT EDIT."
 
 // generatorInputs are the files outside tools/gen/ that a generator reads (the generators name them by path).
 function generatorInputs() returns StringArray
-	return suites.words("maxon-bin/diag/codes.tsv maxon-bin/diag/messages.tsv maxon-bin/syntax/Maxon.g4 maxon-bin/syntax/keywords.tsv runtime/hashfold.maxon runtime/hashfinish.maxon runtime/growth.maxon runtime/textops.maxon stdlib/files.txt maxon-bin/backend/targets.tsv maxon-bin/backend/x64.tsv maxon-bin/backend/arm64.tsv maxon-bin/ir/ops.tsv maxon-bin/ir/commutative.tsv maxon-bin/driver/cache.tsv runtime/unicode.tsv runtime/ucd/GraphemeBreakProperty.txt runtime/ucd/emoji-data.txt runtime/ucd/DerivedGeneralCategory.txt maxon-bin/backend/abi.tsv maxon-bin/opt/generic.rules maxon-bin/opt/pressure.rules maxon-bin/backend/x64.rules maxon-bin/backend/arm64.rules maxon-bin/ast/builtins_types.tsv runtime/ucd.maxon maxon-bin/ir/runtime_entries.tsv maxon-bin/ast/builtins_functions.tsv maxon-bin/ast/builtins_library.tsv maxon-bin/ast/builtins_raw.tsv maxon-bin/replay/line.maxon tools/gate/selftime/size.maxon docs/WRITING_MAXON_CODE.md RELEASE_NOTES.md tools/fuzzshards/lanes.tsv")
+	return suites.words("maxon-bin/diag/codes.tsv maxon-bin/diag/messages.tsv maxon-bin/syntax/Maxon.g4 maxon-bin/syntax/keywords.tsv runtime/hashfold.maxon runtime/hashfinish.maxon runtime/growth.maxon runtime/textops.maxon stdlib/files.txt maxon-bin/backend/targets.tsv maxon-bin/backend/x64.tsv maxon-bin/backend/arm64.tsv maxon-bin/ir/ops.tsv maxon-bin/ir/commutative.tsv maxon-bin/driver/cache.tsv runtime/unicode.tsv runtime/ucd/GraphemeBreakProperty.txt runtime/ucd/emoji-data.txt runtime/ucd/DerivedGeneralCategory.txt maxon-bin/backend/abi.tsv maxon-bin/opt/generic.rules maxon-bin/opt/pressure.rules maxon-bin/backend/x64.rules maxon-bin/backend/arm64.rules maxon-bin/ast/builtins_types.tsv runtime/ucd.maxon maxon-bin/ir/runtime_entries.tsv maxon-bin/ast/builtins_functions.tsv maxon-bin/ast/builtins_library.tsv maxon-bin/ast/builtins_raw.tsv maxon-bin/replay/line.maxon tools/gate/selftime/size.maxon docs/WRITING_MAXON_CODE.md RELEASE_NOTES.md tools/fuzzshards/lanes.tsv tools/fuzzshards/times.tsv tools/scripts/targets/targets.tsv")
 end 'generatorInputs'
 
 // isDocument is whether the file is Markdown that no step runs as a test: a spec file and a file of the corpus are not.
@@ -234,6 +234,15 @@ function waitsLedgerChange() returns Trigger
 	return tests.plus(specs).plus(filesOfTests).plus(specReader).plus(Trigger.under("tools/waits/ tools/gate/waits/ maxon-bin/waitscan/ maxon-bin/driver/waitscan.maxon maxon-bin/syntax/callables.maxon"))
 end 'waitsLedgerChange'
 
+// workflowsChange is a change to what `ci workflows` reads, which are the workflows, the actions, the git mode of each script that
+// they run by its path and the table of targets, and to what builds it: its own source and the seed.
+function workflowsChange() returns Trigger
+	let read = Trigger.under(".github/workflows/ .github/actions/ tools/scripts/targets/targets.tsv")
+	let scripts = Trigger.within("a shell script under tools/", prefixes: "tools/", suffixes: ".sh")
+	let built = Trigger.under("{programs.ciSource}/ tools/scripts/seed-tag tools/gate/seed-build-flags")
+	return read.plus(scripts).plus(built)
+end 'workflowsChange'
+
 // Rule says when the focused gate runs a step: always, when a changed path is one of the trigger's, when the run has a generator
 // change (Focused.generatorPaths), or never (no rule: CI runs it).
 union Rule
@@ -296,6 +305,7 @@ function ruleOf(c Candidate) returns Rule
 	end 'trees'
 	if name == suites.lintDriverFilesStep then return Rule.when(Trigger.of("a driver file the repository ships", kind: Match.driverFile))
 	if name == suites.lintSupportFilesStep then return Rule.when(Trigger.of("a support file of the corpus", kind: Match.supportFile))
+	if name == suites.workflowsStep then return Rule.when(workflowsChange())
 	if name == suites.scriptProgramsStep then return Rule.when(Trigger.under("tools/scripts/"))
 	// The site sync checks every backticked repository path in docs/ and messages.tsv against the tracked tree,
 	// so a rename or deletion in any cited top-level directory must trigger it too.
@@ -722,7 +732,7 @@ end 'passedWords'
 // batches pushes, so most commits have none. A verdict further back is not known.
 let mainVerdictsRead = 30
 
-// verdictContext is the commit status that ci.yml publishes for each run (tools/scripts/ci-verdict.sh).
+// verdictContext is the commit status that ci.yml publishes for each run (`ci verdict publish`).
 let verdictContext = "ci/main-verdict"
 
 // The states of a commit status as GitHub's REST API spells them, and the word for a commit with no verdict. Green and red decide

@@ -1,0 +1,162 @@
+// What `ci green` says of a commit, by a clock that only its own pauses move.
+
+let statusPath = "GET repos/o/r/commits/abc123/status?per_page=100"
+
+let ciRunsPath = "GET repos/o/r/actions/workflows/ci.yml/runs?head_sha=abc123&per_page=100"
+
+function statusJson(state String) returns String
+	if state.isEmpty() then return "\{\"statuses\":[\{\"context\":\"other\",\"state\":\"success\",\"target_url\":\"x\"\}]\}"
+	return "\{\"statuses\":[\{\"context\":\"other\",\"state\":\"failure\",\"target_url\":\"x\"\},\{\"context\":\"ci/main-verdict\",\"state\":\"{state}\",\"target_url\":\"{runUrl}\"\}]\}"
+end 'statusJson'
+
+function ciRunsJson(runs String) returns String
+	return "\{\"workflow_runs\":[{runs}]\}"
+end 'ciRunsJson'
+
+// A commit whose verdict is `state`, its run and the run's attempt as staged.
+function greenFixture(state String, run StagedRun, jobs String) returns FixtureGitHub
+	var github = fixtureRun(run, attempt: run.latest, jobs: jobs)
+	github.hold(statusPath, body: statusJson(state))
+	github.hold(ciRunsPath, body: ciRunsJson("\{\"event\":\"push\",\"status\":\"completed\",\"html_url\":\"u\"\}"))
+	return github
+end 'greenFixture'
+
+// "<exit code> <lines>" of `ci green abc123 o/r`, and the pauses it took.
+function greenSays(mutates github FixtureGitHub, words StringArray, mutates time FixtureTime) returns String
+	let request = try greenRequest(words, fallback: Option.none) otherwise (fault) 'refused'
+		return "{fault.exit()} {fault.message()}"
+	end 'refused'
+	var log = RecordedLog.make()
+	let ending = try waitForGreen(request, github: github, time: time, log: log) otherwise (fault) 'failed'
+		return "{fault.exit()} {fault.message()}\n{log.text()}"
+	end 'failed'
+	return "{ending} {log.text()}"
+end 'greenSays'
+
+// One look and its answer: no time to wait.
+function oneLook(mutates github FixtureGitHub) returns String
+	var time = FixtureTime.make()
+	return greenSays(github, words: ["abc123", "o/r", "--timeout-minutes=0", "--poll-seconds=0"], time: time)
+end 'oneLook'
+
+function completedRun() returns StagedRun
+	var run = StagedRun.make()
+	run.status = "completed"
+	return run
+end 'completedRun'
+
+test 'a green, a red and a final undecided verdict end the wait at once'
+	var green = greenFixture("success", run: completedRun(), jobs: unplacedJobs())
+	try Expect.equal(oneLook(green), expected: "0 CI is green for abc123: {runUrl}")
+	var red = greenFixture("failure", run: completedRun(), jobs: unplacedJobs())
+	try Expect.startsWith(oneLook(red), needle: "1 ::error title=CI was not green for the tagged commit::CI's verdict on abc123 is red ({runUrl}).")
+	var undecided = greenFixture("error", run: completedRun(), jobs: unplacedJobs())
+	try Expect.startsWith(oneLook(undecided), needle: "1 ::error title=CI is undecided for the tagged commit::")
+end 'a green, a red and a final undecided verdict end the wait at once'
+
+test 'a pending verdict whose re-run is due is waited for, until the time is up'
+	var github = greenFixture("pending", run: completedRun(), jobs: unplacedJobs())
+	let said = oneLook(github)
+	try Expect.startsWith(said, needle: "1 CI's verdict on abc123 is pending: a re-run of the lanes that got no runner is due ({runUrl})\n")
+	try Expect.contains(said, needle: "::error title=CI did not decide::CI gave no verdict on abc123 within 0 minutes: CI's verdict on abc123 is pending")
+end 'a pending verdict whose re-run is due is waited for, until the time is up'
+
+test 'a pending verdict a newer run made final ends the wait at once, but not while its run goes on'
+	var newer = completedRun()
+	newer.newer = true
+	var final = greenFixture("pending", run: newer, jobs: unplacedJobs())
+	try Expect.startsWith(oneLook(final), needle: "1 ::error title=CI is undecided")
+	var going = StagedRun.make()
+	going.newer = true
+	var waiting = greenFixture("pending", run: going, jobs: unplacedJobs())
+	try Expect.contains(oneLook(waiting), needle: "re-run of the lanes that got no runner is due")
+end 'a pending verdict a newer run made final ends the wait at once, but not while its run goes on'
+
+test 'a pending verdict whose finished run still lists a lane as running is waited for'
+	var run = completedRun()
+	run.newer = true
+	var github = greenFixture("pending", run: run, jobs: jobsJson([jobJson("gate-main (x64-linux)", status: "in_progress", conclusion: "null", runner: 1000023739, steps: 2, seconds: 600), verdictRunning()]))
+	try Expect.startsWith(oneLook(github), needle: "1 CI's verdict on abc123 is pending: a re-run of the lanes that got no runner is due")
+end 'a pending verdict whose finished run still lists a lane as running is waited for'
+
+test 'a pending verdict whose re-run was cancelled before it started ends the wait'
+	var run = completedRun()
+	run.latest = 2
+	run.conclusion = "\"cancelled\""
+	var github = greenFixture("pending", run: run, jobs: jobsJson(StringArray.create(0)))
+	try Expect.startsWith(oneLook(github), needle: "1 ::error title=CI is undecided")
+end 'a pending verdict whose re-run was cancelled before it started ends the wait'
+
+function looksAtRuns(runs String) returns String
+	var github = FixtureGitHub.make()
+	github.hold(statusPath, body: statusJson(""))
+	github.hold(ciRunsPath, body: ciRunsJson(runs))
+	return oneLook(github)
+end 'looksAtRuns'
+
+let pullRequestRun = "\{\"event\":\"pull_request\",\"status\":\"completed\",\"html_url\":\"p\"\}"
+
+test 'a commit with no verdict waits for a run that can still give one'
+	try Expect.startsWith(looksAtRuns(""), needle: "1 no ci.yml run for abc123 yet\n")
+	try Expect.startsWith(looksAtRuns("{pullRequestRun},\{\"event\":\"push\",\"status\":\"in_progress\",\"html_url\":\"u\"\}"), needle: "1 waiting for CI on abc123: u is not finished\n")
+	try Expect.startsWith(looksAtRuns(pullRequestRun), needle: "1 no ci.yml run for abc123 yet\n")
+	try Expect.startsWith(looksAtRuns("\{\"event\":\"push\",\"status\":\"completed\",\"html_url\":\"u\"\}"), needle: "1 ::error title=No CI verdict for the tagged commit::")
+end 'a commit with no verdict waits for a run that can still give one'
+
+test 'a verdict that no reader maps, and one that names no run, end the wait'
+	var unknown = greenFixture("amber", run: completedRun(), jobs: unplacedJobs())
+	try Expect.equal(oneLook(unknown), expected: "1 ::error title=Unknown CI verdict::ci/main-verdict on abc123 is 'amber', which no reader maps: {runUrl}")
+	var github = FixtureGitHub.make()
+	github.hold(statusPath, body: "\{\"statuses\":[\{\"context\":\"ci/main-verdict\",\"state\":\"pending\",\"target_url\":\"https://elsewhere\"\}]\}")
+	try Expect.equal(oneLook(github), expected: "1 ::error title=No run behind the verdict::The verdict on abc123 names no run of ci.yml: https://elsewhere")
+end 'a verdict that no reader maps, and one that names no run, end the wait'
+
+test 'the wait looks again after each poll and ends on the verdict'
+	var github = FixtureGitHub.make()
+	github.hold(statusPath, body: statusJson(""))
+	github.hold(statusPath, body: statusJson(""))
+	github.hold(statusPath, body: statusJson("success"))
+	github.hold(ciRunsPath, body: ciRunsJson(""))
+	var time = FixtureTime.make()
+	try Expect.equal(greenSays(github, words: ["abc123", "o/r"], time: time), expected: "0 no ci.yml run for abc123 yet\nno ci.yml run for abc123 yet\nCI is green for abc123: {runUrl}")
+	try Expect.equal(time.pauses.joined(separator: " "), expected: "60000 60000")
+end 'the wait looks again after each poll and ends on the verdict'
+
+test 'the wait gives up after its timeout, 75 minutes unless given'
+	var github = FixtureGitHub.make()
+	github.hold(statusPath, body: statusJson(""))
+	github.hold(ciRunsPath, body: ciRunsJson(""))
+	var time = FixtureTime.make()
+	let said = greenSays(github, words: ["abc123", "o/r"], time: time)
+	try Expect.contains(said, needle: "CI gave no verdict on abc123 within 75 minutes: no ci.yml run for abc123 yet.")
+	try Expect.equal(time.pauses.count(), expected: 75)
+	var short = FixtureTime.make()
+	_ = greenSays(github, words: ["abc123", "o/r", "--timeout-minutes=2", "--poll-seconds=50"], time: short)
+	try Expect.equal(short.pauses.joined(separator: " "), expected: "50000 50000 50000")
+end 'the wait gives up after its timeout, 75 minutes unless given'
+
+test 'a request that fails ends the wait as a failure'
+	var github = FixtureGitHub.make()
+	try Expect.startsWith(oneLook(github), needle: "1 no fixture for {statusPath}")
+	var pending = FixtureGitHub.make()
+	pending.hold(statusPath, body: statusJson("pending"))
+	try Expect.startsWith(oneLook(pending), needle: "1 no fixture for GET {runPath}")
+end 'a request that fails ends the wait as a failure'
+
+function requested(words StringArray, fallback Option with String) returns String
+	let request = try greenRequest(words, fallback: fallback) otherwise (fault) 'refused'
+		return "{fault.exit()} {fault.message()}"
+	end 'refused'
+	return "{request.commit} {request.repository} {request.timeout} {request.poll}"
+end 'requested'
+
+test 'green takes the commit, the repository and the two times'
+	try Expect.equal(requested(["abc123", "o/r"], fallback: Option.none), expected: "abc123 o/r 75 60")
+	try Expect.equal(requested(["abc123"], fallback: Option.some("e/f")), expected: "abc123 e/f 75 60")
+	try Expect.equal(requested(["--poll-seconds=5", "abc123", "--timeout-minutes=9"], fallback: Option.some("e/f")), expected: "abc123 e/f 9 5")
+	try Expect.equal(requested(["abc123"], fallback: Option.none), expected: "1 no repository given")
+	try Expect.equal(requested(StringArray.create(0), fallback: Option.some("e/f")), expected: "1 {greenUsage}")
+	try Expect.equal(requested(["abc123", "o/r", "more"], fallback: Option.none), expected: "2 {greenUsage}")
+	try Expect.equal(requested(["abc123", "--poll=5"], fallback: Option.none), expected: "2 {greenUsage}")
+	try Expect.equal(requested(["abc123", "--poll-seconds=x"], fallback: Option.none), expected: "2 --poll-seconds= must be a number, not 'x'")
+end 'green takes the commit, the repository and the two times'

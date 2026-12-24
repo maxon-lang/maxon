@@ -1,0 +1,99 @@
+// Each lane's run time against its limit, its job's `timeout-minutes` in the run's workflow file.
+
+typealias LimitMinutes = int(1 to u32.max)
+
+typealias LaneSeconds = int(i64.min to i64.max)
+
+// A lane a run of a workflow can have: the name GitHub gives the job (its `name:`, else its key; `<caller> / <job>` for a job of
+// a called workflow) and its limit.
+type WorkflowLane
+	let name as String
+	let limit as LimitMinutes
+
+	static function make(consumes name String, limit LimitMinutes) returns Self
+		return Self{name: name, limit: limit}
+	end 'make'
+
+	// GitHub names a matrix's lane by its job's name and the matrix's values in parentheses.
+	function names(lane String) returns bool
+		return lane == self.name or lane.startsWith("{self.name} (")
+	end 'names'
+end 'WorkflowLane'
+
+typealias WorkflowLanes = Array with WorkflowLane
+
+// The lanes of the workflow file at `path`, a path under the current directory, its called workflows' included. Throws where a
+// file's jobs cannot be read.
+interface LaneReader
+	function lanesOf(mutates self, path String) returns WorkflowLanes throws CiFault
+end 'LaneReader'
+
+let percent = 100
+
+let nearLimitOutput = "near-limit"
+
+let nearLimitDelimiter = "NEAR_LIMIT_END"
+
+let marginsTableHead = "## Time against the limit\n\n| Lane | Time | Limit | Share |\n| --- | --- | --- | --- |"
+
+function durationText(seconds LaneSeconds) returns String
+	return "{seconds / secondsPerMinute}m {seconds mod secondsPerMinute}s"
+end 'durationText'
+
+// Each lane that ran on a runner, weighed against the limit of its job in `workflow`: a table in the log and the job's summary,
+// a warning for each lane near its limit, and those lanes as the step output near-limit. A lane that maps to no job is an error
+// annotation naming it and is not weighed. A workflow that cannot be read weighs no lane; neither changes the verdict.
+function margins(workflow String, jobs Jobs, mutates workflows W, mutates log L) uses W, L throws CiFault where W implements LaneReader, L implements Log
+	let lanes = try workflows.lanesOf(workflow) otherwise (fault) 'unread'
+		log.complain("ci verdict: {fault.message()}")
+		log.say("::error title=Lanes not weighed::the jobs of the workflow {workflow} could not be read, so no lane is weighed against its limit")
+		return
+	end 'unread'
+	var table = marginsTableHead.clone()
+	var annotations = StringArray.create(0)
+	var near = ""
+	for job in jobs 'jobs'
+		if not job.completed or not job.ran then continue 'jobs'
+		var hits = 0 as Count
+		var limit = 1 as LimitMinutes
+		for lane in lanes 'lanes'
+			if lane.names(job.name) 'hit'
+				hits = try hits + 1 otherwise panic("margins: a hit past the most")
+				limit = lane.limit
+			end 'hit'
+		end 'lanes'
+		if hits != 1 'unmapped'
+			log.complain("ci verdict: the lane \"{job.name}\" matches {hits} of the workflow's jobs, not one")
+			annotations.push("::error title=Lane not weighed::the lane \"{job.name}\" matches no single job of {workflow}, so its time is not weighed against a limit")
+			continue 'jobs'
+		end 'unmapped'
+		let seconds = try secondsOf(job)
+		let spent = try seconds * percent otherwise throw CiFault.refused("the times of the job {job.name} are too far apart")
+		let share = spent / (limit * secondsPerMinute)
+		table = "{table}\n| {job.name} | {durationText(seconds)} | {limit}m | {share}% |"
+		if spent > marginPercent * limit * secondsPerMinute 'close'
+			annotations.push("::warning title=Near its time limit::{job.name} took {durationText(seconds)} of its {limit}m limit ({share}%), over the {marginPercent}% margin")
+			near = "{near}- `{job.name}`: {durationText(seconds)} of its {limit}m limit ({share}%)\n"
+		end 'close'
+	end 'jobs'
+	log.say(table)
+	for annotation in annotations 'annotations'
+		log.say(annotation)
+	end 'annotations'
+	try log.summary("{table}\n")
+	if not near.isEmpty() then try log.output("{nearLimitOutput}<<{nearLimitDelimiter}\n{near}{nearLimitDelimiter}\n")
+end 'margins'
+
+// How long a completed job ran.
+function secondsOf(job Job) returns LaneSeconds throws CiFault
+	let started = try secondsAt(job.startedAt, field: "the job {job.name}'s started_at")
+	let completed = try secondsAt(job.completedAt, field: "the job {job.name}'s completed_at")
+	return try completed - started otherwise throw CiFault.refused("the times of the job {job.name} are too far apart")
+end 'secondsOf'
+
+function secondsAt(time Option with String, field String) returns EpochSeconds throws CiFault
+	match time 'time'
+		some(text) then return try githubSeconds(text, field: field)
+		none then throw CiFault.refused("{field} is missing from GitHub's answer")
+	end 'time'
+end 'secondsAt'

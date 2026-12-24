@@ -1,14 +1,14 @@
 # The bounded re-run of the jobs GitHub never gave a runner, for every workflow of the repository: its arm64 macOS pool cancels
-# a job it could not place after about fifteen minutes, which says nothing about the code. tools/scripts/ci-verdict.sh decides,
+# a job it could not place after about fifteen minutes, which says nothing about the code. `ci verdict rerun` (tools/ci) decides,
 # by the rule each workflow's job `verdict` reported the attempt with: re-run only an attempt of this repository's own commits
 # whose every gap is such a job, at most three times, and never when a newer run of the branch or a newer attempt exists, which
 # a re-run would displace from the branch's concurrency group (docs/COMPILER.md, "Continuous integration").
 #
-# `workflows` names every workflow but this one and a workflow that only another calls (workflow_call): test-workflows.sh fails
+# `workflows` names every workflow but this one and a workflow that only another calls (workflow_call): `ci workflows` fails
 # when one is missing. This one has no job `verdict`, as nothing re-runs it and its own failure is the red signal.
 #
 # A workflow_run workflow runs with this repository's token whatever ran before it, so it takes nothing from the run but
-# two numbers, through the environment, and runs only the helper of its own commit on the default branch.
+# two numbers, through the environment, and builds and runs only the program of its own commit on the default branch.
 name: ci-rerun
 
 on:
@@ -28,13 +28,23 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.sha }}
-          sparse-checkout: tools/scripts/ci-verdict.sh
+          sparse-checkout: |
+            tools/ci/
+            .github/actions/seed-tool/
+            tools/scripts/fetch-seed.sh
+            tools/scripts/lib/
+            tools/scripts/seed-tag
+            tools/scripts/targets/targets.tsv
+            tools/gate/seed-build-flags
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - uses: ./.github/actions/seed-tool
+        with:
+          source: tools/ci
       - name: Re-run the jobs that never got a runner
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-        run: bash tools/scripts/ci-verdict.sh rerun "$GH_REPO" "$RUN_ID" "$RUN_ATTEMPT"
+        run: bin/ci verdict rerun "$GH_REPO" "$RUN_ID" "$RUN_ATTEMPT"

@@ -1,0 +1,146 @@
+// The issues that stand for what a run found.
+
+typealias IssueNumber = int(0 to u64.max)
+
+// The oldest open issue that an app opened with `title`. Every page of the open issues is read, oldest first: the issue may be
+// older than any number of others.
+function openIssue(mutates github G, repository String, title String) uses G returns Option with IssueNumber throws CiFault where G implements GitHub
+	let pages = try github.getPages("repos/{repository}/issues?state=open&sort=created&direction=asc&per_page=100")
+	for page in pages 'pages'
+		for issue in try elementsOf(page, node: page.root, name: "issues") 'issues'
+			let found = try textOf(page, node: issue, name: "title")
+			if found != title then continue 'issues'
+			if page.hasChild(issue, key: "pull_request") then continue 'issues'
+			let author = try requiredMember(page, node: issue, name: "user")
+			let kind = try textOf(page, node: author, name: "type")
+			if kind != "Bot" then continue 'issues'
+			return Option.some(try numberOf(page, node: issue, name: "number") as IssueNumber)
+		end 'issues'
+	end 'pages'
+	return Option.none
+end 'openIssue'
+
+// The run whose lanes are near their limits.
+type NearRun
+	let repository as String
+	let workflow as String
+	let commit as String
+	let url as String
+
+	static function make(consumes repository String, consumes workflow String, consumes commit String, consumes url String) returns Self
+		return Self{repository: repository, workflow: workflow, commit: commit, url: url}
+	end 'make'
+end 'NearRun'
+
+// A lane near its limit: the line `report` writes of it, and its job. A lane of a matrix is its job's name and the matrix's
+// values in parentheses, so its job is what stands before them.
+type NearLane
+	let job as String
+	let line as String
+
+	static function make(consumes job String, consumes line String) returns Self
+		return Self{job: job, line: line}
+	end 'make'
+end 'NearLane'
+
+typealias NearLanes = Array with NearLane
+
+let laneLineStart = "- `"
+
+let laneLineMiddle = "`: "
+
+let matrixStart = " ("
+
+// The job of a line "- `<job>`: ..." or "- `<job> (<values>)`: ...".
+function jobOfLine(line String) returns Option with String
+	let rest = try line.cutPrefix(laneLineStart) otherwise return Option.none
+	if not rest.contains(laneLineMiddle) then return Option.none
+	var lane = firstPiece(rest, delimiter: laneLineMiddle)
+	lane = firstPiece(lane, delimiter: matrixStart)
+	if lane.isEmpty() or lane.endsWith(" ") or lane.contains("(") or lane.contains("`") then return Option.none
+	return Option.some(lane)
+end 'jobOfLine'
+
+// What stands before the first `delimiter` of `text`, all of it where there is none.
+function firstPiece(text String, delimiter String) returns String
+	return try text.split(delimiter).first().clone() otherwise panic("firstPiece: a split gives a piece")
+end 'firstPiece'
+
+function nearLanesOf(text String) returns NearLanes throws CiFault
+	let refusal = CiFault.usage("NEAR_LIMIT has a line that is no lane as report writes them: {text}")
+	var lanes = NearLanes.create(0)
+	for line in text.lines() 'lines'
+		if line.isEmpty() then continue 'lines'
+		match consumes jobOfLine(line) 'job'
+			some(job) then lanes.push(NearLane.make(job, line: line.clone()))
+			none then throw refusal
+		end 'job'
+	end 'lines'
+	if lanes.count() == 0 then throw refusal
+	return lanes
+end 'nearLanesOf'
+
+// One issue a job: each job of `lanes`, the step output near-limit of `report`, gets a comment on its open issue, or that
+// issue, opened.
+function nearLimitIssues(mutates github G, run NearRun, lanes String, mutates log L) uses G, L throws CiFault where G implements GitHub, L implements Log
+	let near = try nearLanesOf(lanes)
+	var jobs = StringArray.create(0)
+	for lane in near 'lanes'
+		if not jobs.contains(lane.job) then jobs.push(lane.job.clone())
+	end 'lanes'
+	jobs.sort()
+	for job in jobs 'jobs'
+		var lines = StringArray.create(0)
+		for lane in near 'ofJob'
+			if lane.job == job then lines.push(lane.line.clone())
+		end 'ofJob'
+		try standFor(github, run: run, job: job, listed: lines.joined(separator: "\n"), log: log)
+	end 'jobs'
+end 'nearLimitIssues'
+
+// The issue that stands for `job`'s nearness to its limit comes to name the run's lanes `listed`.
+function standFor(mutates github G, run NearRun, job String, listed String, mutates log L) uses G, L throws CiFault where G implements GitHub, L implements Log
+	let title = "The job {job} of {run.workflow} is near its time limit"
+	let issue = try openIssue(github, repository: run.repository, title: title)
+	if not issue.isSome() 'first'
+		let body = "The run at {run.commit} has lanes of this job near their time limit: {run.url}\n\n{listed}"
+		try sayOpened(github, path: "repos/{run.repository}/issues", body: jsonObjectOf([("title", title.clone()), ("body", body)]), log: log)
+		return
+	end 'first'
+	let number = issue.unwrap()
+	// A re-run of the night's failed jobs weighs again the lanes that its first attempt ended.
+	let said = try issueText(github, repository: run.repository, number: number)
+	if said.contains("{run.url}\n\n{listed}") 'said'
+		log.say("Issue #{number} names these lanes of this run already.")
+		return
+	end 'said'
+	let body = "Near its limit again at {run.commit}: {run.url}\n\n{listed}"
+	try sayOpened(github, path: "repos/{run.repository}/issues/{number}/comments", body: jsonObjectOf([("body", body)]), log: log)
+end 'standFor'
+
+// What an issue says: its body and its comments', one after another.
+function issueText(mutates github G, repository String, number IssueNumber) uses G returns String throws CiFault where G implements GitHub
+	let issue = try github.get("repos/{repository}/issues/{number}")
+	var said = StringArray.create(0)
+	try pushBody(issue, node: issue.root, said: said)
+	for page in try github.getPages("repos/{repository}/issues/{number}/comments?per_page=100") 'pages'
+		for comment in try elementsOf(page, node: page.root, name: "comments") 'comments'
+			try pushBody(page, node: comment, said: said)
+		end 'comments'
+	end 'pages'
+	return said.joined(separator: "\n")
+end 'issueText'
+
+function pushBody(answer JsonDoc, node JsonNodeId, mutates said StringArray) throws CiFault
+	match consumes try optionalTextOf(answer, node: node, name: "body") 'body'
+		some(text) then said.push(text)
+		none then said.push("")
+	end 'body'
+end 'pushBody'
+
+// Posts what opens an issue or a comment, and says where it is.
+function sayOpened(mutates github G, path String, body String, mutates log L) uses G, L throws CiFault where G implements GitHub, L implements Log
+	let made = try github.post(path, body: body)
+	let answer = try parsedAnswer(made, what: "POST {path}")
+	log.say(try textOf(answer, node: answer.root, name: "html_url"))
+end 'sayOpened'

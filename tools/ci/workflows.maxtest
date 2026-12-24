@@ -1,0 +1,110 @@
+// `workflows` over a repository of its own, made in a temporary directory: a table of targets, a workflow to refuse, the workflow
+// that re-runs it and a script that git has as no executable.
+
+let servicesTable = "target\trunner\troles\nalpha\tubuntu-latest\tservices\n"
+
+let testRerun = "name: rerun\n\non:\n  workflow_run:\n    workflows: [refused]\n\njobs:\n  rerun:\n    runs-on: ubuntu-latest\n"
+
+let testScript = "tools/scripts/lib/seed.sh"
+
+function writeUnder(root FilePath, name String, text String)
+	let at = root.join(name)
+	let directory = try at.parent() otherwise panic("{at.path} has no directory")
+	try Directory.createAll(directory) otherwise panic("cannot make {directory.path}")
+	try File.writeText(at, content: text) otherwise panic("cannot write {at.path}")
+end 'writeUnder'
+
+function git(root FilePath, arguments StringArray)
+	let run = try Subprocess.runInDirectory(Executable.name("git"), arguments: arguments, directory: root, deadline: gitDeadlineMs) otherwise panic("git cannot be run")
+	if not run.succeeded() then panic("git in {root.path}: {run.stderr}")
+end 'git'
+
+function temporaryRoot() returns FilePath
+	return try Directory.createTemporary("ci-workflows-*") otherwise panic("no temporary directory")
+end 'temporaryRoot'
+
+function removeRoot(root FilePath)
+	_ = Directory.removeTree(root)
+end 'removeRoot'
+
+// writeRepository writes the workflow `refused`, whose jobs before `verdict` are the lines and are named by needs, with the job
+// `verdict` that they make it need and the workflow that re-runs it.
+function writeRepository(root FilePath, jobs StringArray, needs StringArray)
+	var lines = ["name: refused", "", "on:", "  push:", "", "jobs:"]
+	lines.append(jobs.clone())
+	let pinned = verdictJobLines(needs, runner: "ubuntu-latest", pin: VerdictPin.of(Option.some("refused")))
+	for line in pinned 'pinned'
+		lines.push(line.replace("{checkoutAction}{pinnedVersion}", with: "{checkoutAction}v5"))
+	end 'pinned'
+	writeUnder(root, name: tablePath, text: servicesTable)
+	writeUnder(root, name: "{workflowDirectory}/rerun.yml", text: testRerun)
+	writeUnder(root, name: "{workflowDirectory}/refused.yml", text: "{lines.joined(separator: "\n")}\n")
+end 'writeRepository'
+
+// expectRun holds the run of the written repository's workflows to the status and to complaints that hold naming.
+function expectRun(root FilePath, status ExitCode, naming String) throws TestFailure
+	let findings = workflowsFindings(root.path, args: [workflowDirectory.clone()])
+	let complaints = findings.complaints.joined(separator: "\n")
+	try Expect.equal(findings.status, expected: status, message: "the status: {complaints}")
+	try Expect.isTrue(complaints.contains(naming), message: "the run did not say '{naming}': {complaints}")
+end 'expectRun'
+
+function expectWorkflowRefused(jobs StringArray, needs StringArray, refusal String) throws TestFailure
+	let root = temporaryRoot()
+	writeRepository(root, jobs: jobs, needs: needs)
+	git(root, arguments: ["init", "-q"])
+	writeUnder(root, name: testScript, text: "#!/usr/bin/env bash\n")
+	git(root, arguments: ["add", testScript.clone()])
+	try expectRun(root, status: 1, naming: refusal)
+	removeRoot(root)
+end 'expectWorkflowRefused'
+
+test 'workflows that hold the rule are accepted'
+	let root = temporaryRoot()
+	writeRepository(root, jobs: ["  build:", "    runs-on: ubuntu-latest"], needs: ["build"])
+	let findings = workflowsFindings(root.path, args: [workflowDirectory.clone()])
+	Expect.equal(findings.complaints.joined(separator: "\n"), expected: "")
+	Expect.equal(findings.said.joined(separator: "\n"), expected: "ci workflows: 2 workflows hold the rule")
+	Expect.equal(findings.status, expected: 0)
+	removeRoot(root)
+end 'workflows that hold the rule are accepted'
+
+test 'a job name that is an expression is refused'
+	try expectWorkflowRefused(["  build:", "    name: Build $\{\{ matrix.os \}\}", "    runs-on: ubuntu-latest"], needs: ["build"], refusal: "the name: of the job build is an expression")
+end 'a job name that is an expression is refused'
+
+test 'a job name that another job\'s lanes begin with is refused'
+	try expectWorkflowRefused(["  build:", "    runs-on: ubuntu-latest", "  pinned:", "    name: build (x64)", "    runs-on: ubuntu-latest"], needs: ["build", "pinned"], refusal: "does not map to the job named \"build (x64)\" alone")
+end 'a job name that another job\'s lanes begin with is refused'
+
+test 'a cap with no line that gives it is refused'
+	try expectWorkflowRefused(["  build:", "    runs-on: ubuntu-latest", "    timeout-minutes: $\{\{ fromJSON(matrix.cap) \}\}"], needs: ["build"], refusal: "is the matrix cap, and no line of the workflow gives it as cap=<minutes>")
+end 'a cap with no line that gives it is refused'
+
+test 'a script that git has as no executable is refused'
+	try expectWorkflowRefused(["  build:", "    runs-on: ubuntu-latest", "    steps:", "      - run: ./{testScript}"], needs: ["build"], refusal: "runs ./{testScript}, which is not an executable file in git (mode 100644)")
+end 'a script that git has as no executable is refused'
+
+test 'a failure of git is a failure of the check'
+	let root = temporaryRoot()
+	writeRepository(root, jobs: ["  build:", "    runs-on: ubuntu-latest", "    steps:", "      - run: ./{testScript}"], needs: ["build"])
+	try expectRun(root, status: 1, naming: "git ls-files cannot give the mode of {testScript}")
+	removeRoot(root)
+end 'a failure of git is a failure of the check'
+
+// lanesRefusal is why the lanes of the workflow at path cannot be read, empty where they can.
+function lanesRefusal(root String, path String) returns String
+	_ = try workflowLanes(root, path: path) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return ""
+end 'lanesRefusal'
+
+test 'a workflow that calls itself through another is refused'
+	let root = temporaryRoot()
+	writeUnder(root, name: "{workflowDirectory}/one.yml", text: "name: one\n\njobs:\n  call:\n    uses: ./{workflowDirectory}/two.yml\n")
+	writeUnder(root, name: "{workflowDirectory}/two.yml", text: "name: two\n\njobs:\n  back:\n    uses: ./{workflowDirectory}/one.yml\n")
+	let said = lanesRefusal(root.path, path: "{workflowDirectory}/one.yml")
+	try Expect.equal(said, expected: "{workflowDirectory}/one.yml calls itself, or a workflow that calls it")
+	removeRoot(root)
+end 'a workflow that calls itself through another is refused'

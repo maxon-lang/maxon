@@ -332,6 +332,8 @@ union Work
 	duplicationLedger
 	waitsLedger
 	growsLinearly
+	// workflowRules holds the workflows to their rule, by the program that CI's workflows run.
+	workflowRules
 	// fuzzLane is a fuzz step of the table of fuzz lanes.
 	fuzzLane(run FuzzRun)
 	benchmarksCompile
@@ -384,6 +386,7 @@ export type Step
 			tmpdirUnset gives Needs.create(0) if host.windows() else [Need.env]
 			samples or
 			duplicationLedger gives [Need.git]
+			workflowRules or
 			sitePages gives [Need.git, Need.seed]
 			extensionTypes gives [Need.node, Need.extension]
 			debugInfo gives targetRunNeeds(host, t: wslTarget) if host.table.all.contains(wslTarget) else Needs.create(0)
@@ -441,7 +444,7 @@ export type Suite
 	export var samples as Documents
 	// libraryModules are the modules of the library whose tests the step `stdlib's tests` runs.
 	export var libraryModules as LibraryModules
-	// checkedFiles are the files that the steps `layout` and `single-line ifs` check.
+	// checkedFiles are the files that the steps `layout`, `single-line ifs` and `lint support files` check.
 	export var checkedFiles as CheckedFiles
 	// change is a focused gate's change, by which the duplication ledger names the cause of a problem in an area it did not touch.
 	export var change as Option with dupes.Change
@@ -476,6 +479,7 @@ export type Suite
 		all.push(Step.make(driverTasksStep, lane: checksLane, work: Work.driverTasks))
 		all.push(Step.make("TMPDIR unset", lane: checksLane, work: Work.tmpdirUnset))
 		all.push(Step.make("unwritable output", lane: checksLane, work: Work.unwritableOutput))
+		all.push(Step.make(workflowsStep, lane: checksLane, work: Work.workflowRules))
 		all.push(Step.make("layout", lane: checksLane, work: Work.layout))
 		all.push(Step.make(samplesStep, lane: checksLane, work: Work.samples))
 		all.push(Step.make(singleLineIfStep, lane: checksLane, work: Work.singleLineIfs))
@@ -583,7 +587,8 @@ export type Suite
 			fuzzLane(run) then try self.fuzz(run)
 			benchmarksCompile then try self.benchmarksCompile()
 			examples then try compileExamples(self)
-			sitePages then try checkSitePages(root, program: try programs.siteSync(root, table: host.table))
+			sitePages then try checkSitePages(root, program: try programs.seedBuilt(root, source: programs.siteSyncSource, table: host.table))
+			workflowRules then try self.quiet(try programs.seedBuilt(root, source: programs.ciSource, table: host.table), args: [programs.ciWorkflowsCommand])
 			extensionTypes then try checkExtensionTypes(root, directory: tools.declared(Need.extension).directory(), node: tools.declared(Need.node).program(host))
 			selfForArm64 then try self.selfCompilesForArm64()
 			cache then try cachetest.run(root, compiler: compiler)
@@ -702,6 +707,7 @@ export type Suite
 			checked(flags) then try self.compile(tree.command(checkVerb, flags: flags))
 			checkedForEachTarget(flags) then try self.eachCheckedTarget(tree.command(checkVerb, flags: flags))
 			built then try self.buildTree(tree)
+			seedBuiltAndTested then try self.seedBuildAndTest(tree)
 			tested then try self.compile(tree.command(testVerb, flags: StringArray.create(0)))
 			testedAndTimed then try timedTests(root, compiler: compiler, env: env, args: tree.command(testVerb, flags: StringArray.create(0)))
 			scripted then try compileScriptPrograms(self, verb: buildVerb, bash: try tools.bash(root))
@@ -713,6 +719,11 @@ export type Suite
 		if tree.tests then try self.compile(tree.command(testVerb, flags: StringArray.create(0)))
 	end 'buildTree'
 
+	function seedBuildAndTest(tree Tree) throws sys.Failure
+		_ = try programs.seedBuilt(root, source: tree.root, table: host.table)
+		try self.compile(tree.command(testVerb, flags: StringArray.create(0)))
+	end 'seedBuildAndTest'
+
 	// lintTree does the work of the step that lints the tree.
 	function lintTree(tree Tree, tools StepTools) throws sys.Failure
 		match tree.upkeep 'upkeep'
@@ -720,6 +731,7 @@ export type Suite
 			checked or
 			checkedForEachTarget or
 			built or
+			seedBuiltAndTested or
 			tested or
 			testedAndTimed then try self.compile(tree.lintCommand())
 		end 'upkeep'
