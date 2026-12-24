@@ -219,7 +219,7 @@ The parts, and the lanes of the suites that each holds (`lanePart` in `tools/gat
 | `cross` | `cross`, `library` | the compiles of the corpus and of every unit of the table of every target ("Tests") for the targets the host does not run, and the library carried through code generation for every target; on x64 Linux, every spec test compiled for `x64-windows`; on `arm64-macos` and x64 Linux, the list of digests of builds for other targets (`cross digests`) |
 | `specs` | `specs`, `builds` | the spec tests on the host: every test, and the errors-only step that shares no results (`specs unshared`); and what is compiled and not run |
 | `run` | `native`, `native-behaviours`, and `<t>` and `<t>-behaviours` for each other target `<t>` whose executables the host runs | the corpus and the behaviours reruns on the host, and on the other targets under WSL or on the Mac |
-| `wasm` | `wasm` | the whole corpus compiled for `wasm32-wasi` (`corpus compiles for wasm32-wasi`: `corpus --compile-only --target=wasm32-wasi --verify-ir`, which leaves out a case that lists `wasm32-wasi` in its `// unsupported-targets:`, so the compile is what keeps each such marker true: a case whose compile fails there is a defect of the target until it is marked for a facility the target lacks); of that corpus, run by the vendored `wasmtime`, the programs of `tests/runtime/` that hold instructions only some architectures have (`arch programs on wasm32-wasi`: `corpus <programs> --target=wasm32-wasi --verify-ir`), since a call that wasm lacks compiles and traps only when it runs. The step takes each program that has an `#if` or `#elseif` line naming `arch(...)`, calls `__Raw`, and is neither marked unsupported on `wasm32-wasi` nor `// runs: manual` (`archPrograms` of `tools/gate/suites`), and fails when there is none; the rest of the corpus is not run; the spec tests compiled for `wasm32-wasi` and run by the vendored `wasmtime` (`tools/scripts/fetch-vendor.sh wasmtime`, which each step that runs wasm runs first and which does nothing where `vendor/wasmtime` has the pinned version), held to the target's own list `specs/passed.wasm32-wasi.txt` (`spec-test specs --target=wasm32-wasi --require-passed`); and the compiler's tests that run a component through that `wasmtime` (`wasm32-wasi runs`: `maxon-bin/driver/wasmrun.manual.maxtest`, among them that two runs of a program hash under two seeds, which no spec test, running its program once, can say). Only `x64-linux`'s row gives its jobs this part; the lane is for a host that runs the vendored wasmtime, which every native target does, and the steps of a run of no part include it |
+| `wasm` | `wasm` | the whole corpus compiled for `wasm32-wasi` and run by the vendored `wasmtime` (`corpus on wasm32-wasi`: `corpus --target=wasm32-wasi --verify-ir`, which leaves out a case that lists `wasm32-wasi` in its `// unsupported-targets:`, so the compile is what keeps each such marker true, and the run is what meets a call that wasm lacks, which compiles and traps only when it runs: a case that fails there is a defect of the target until it is marked for a facility the target lacks); the spec tests compiled for `wasm32-wasi` and run by the same `wasmtime`, which each step that runs wasm fetches first (`tools/scripts/fetch-vendor.sh wasmtime`, which does nothing where `vendor/wasmtime` has the pinned version), held to the target's own list `specs/passed.wasm32-wasi.txt` (`spec-test specs --target=wasm32-wasi --require-passed`); and the compiler's tests that run a component through that `wasmtime` (`wasm32-wasi runs`: `maxon-bin/driver/wasmrun.manual.maxtest`, among them that two runs of a program hash under two seeds, which no spec test, running its program once, can say). Only `x64-linux`'s row gives its jobs this part; the lane is for a host that runs the vendored wasmtime, which every native target does, and the steps of a run of no part include it |
 
 The job `gate-main` runs `gate check --part=` with the lane's `gate-main` cell, `main` on `x64-windows` and `main+servers` on the others (`./tools/gate.sh`, or `.\tools\gate.ps1` on Windows). The job `gate-parts` runs `gate check --part=<item>` for each item of each lane's `gate-parts` cell, one job each:
 `x64-linux` (`fuzz,cross,specs,run,wasm`) has five, `fuzz`, `cross`, `specs`, `run` and `wasm`; `x64-windows` (`servers,fuzz,cross,specs,run`) has five, `servers`, `fuzz`, `cross`, `specs` and `run`; `arm64-macos` (`fuzz+cross,specs,run`) has three, one that runs `fuzz` and `cross`, one that runs `specs` and one that runs `run`. A run without the part `main` leaves out the steps before the suites (the generators and the library's
@@ -642,7 +642,7 @@ its name (always, by path, on a generator change, or none: CI's), each rule nami
 everything that could change its verdict, and a test holds every rule to a step that exists. Another test
 (`tools/gate/check/ci.maxtest`) holds every step that the focused gate leaves out or narrows (a step with no rule or a rule by path,
 and the full gate's steps of which a case step runs a part: the corpus and the behaviours, the benchmarks, the tests of each tree, the
-spec steps, the corpus of each other target, the whole corpus compiled for `wasm32-wasi` and its programs that the `wasm` part runs) to a job of CI's gate as the rows of `tools/scripts/targets/targets.tsv` make them
+spec steps, the corpus of each other target and the corpus run on `wasm32-wasi`) to a job of CI's gate as the rows of `tools/scripts/targets/targets.tsv` make them
 (`ciJobs` in `tools/gate/suites/cilanes.maxon`: main and each item of `gate-parts` of every `gate` row, `--host-only` where the row says
 so, and the same of the `cross-built-compiler` row, which runs `gate suites`), so a change of the table cannot leave one to no lane; `site pages` and
 `extension types`, which only the focused gate has, CI runs in the site's workflow and the extension's end-to-end suite. Always, on every
@@ -677,17 +677,17 @@ only where its paths would pass a command line's length on Windows): `corpus cas
 `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those that schedule), a program or project that lists the host in
 `// unsupported-targets:` being left to `other targets`, which runs it, as `corpus cases` runs the host's, on each other target whose
 executables the host runs (`x64-linux` under WSL on Windows), so that a case unsupported on the host is run before main and not only on
-CI; a host that runs no other target's executables names those cases as CI's. Neither step gives `--network`, so a program that
+CI; a host that runs no other target's executables names those cases as CI's. A test of the runtime among them whose targets include
+x64-linux is a case of `corpus cases` too, whose run alone makes its run on the machine model. Neither step gives `--network`, so a program that
 says `// network: live` is not run by the gate, and a run that skips one, or a program whose capability the host lacks, passes all the
 same: each step reads the run's `skipped for this run or host:` lines and prints each such program once, with why
-(`corpus cases: not run for <target>, <program> (<reason>)`). `wasm cases` is `corpus <cases> --compile-only
+(`corpus cases: not run for <target>, <program> (<reason>)`). `wasm cases` is `corpus <cases>
 --target=wasm32-wasi --verify-ir` over every program, project and fix case that a changed path names, whether or not the
-host runs them, then the same without `--compile-only` over those of them that `arch programs on wasm32-wasi` takes, which the step
-runs by the vendored `wasmtime`: the runner leaves out a case that lists `wasm32-wasi` in its
-`// unsupported-targets:`, so a case that fails to compile there is either a defect of the target or marked for a facility the target
-lacks, and CI's `wasm` part compiles the whole corpus (`corpus compiles for wasm32-wasi`) and runs every such program. `spec cases` is
+host runs them, run by the vendored `wasmtime`, which the step fetches and without which it fails: the runner leaves out a case
+that lists `wasm32-wasi` in its `// unsupported-targets:`, so a case that fails there is either a defect of the target or
+marked for a facility the target lacks, and CI's `wasm` part runs the whole corpus (`corpus on wasm32-wasi`). `spec cases` is
 `spec-test specs --only=<file.md>... --require-passed --record-passed --sanitize --no-shared-library`, and on Windows the record of
-the tests that another host'"'"'s pass leaves for `x64-linux` runs under WSL with the same `--only=` set ("Tests", scoped rows); `test files` is one
+the tests that another host's pass leaves for `x64-linux` runs under WSL with the same `--only=` set ("Tests", scoped rows); `test files` is one
 `test <directory> --filter=<file>...` for each directory that holds a case (`tools/gate/suites/testfiles.maxon`), with `--manual --timeout=600000`
 when one is a `.manual.maxtest`, since a file of tests may call the helpers of the other files of tests of its module, which
 `test <file>` does not compile; a file of a project of tests of its own is run as that project (`test tests/servers
@@ -1244,7 +1244,7 @@ leads out of it does not, and a network path to a file of the corpus, `\\localho
 ordinary; only a checkout's home has a corpus, `project.homeFrom`, and a directory called `tests` anywhere else grants no
 tier), and the corpus, `maxon check <file>`, `maxon build <file>` and the language
 server's check of the open document all ask that one predicate and load it the same way (`project.discoverSingleFile`), so no
-command reports a call there as `E3152` that the corpus compiles. It is run natively, since the interpreter does not run the runtime's source, and, when its targets include x64-linux, a second time on the machine model by a job of its own (`name [model]`; see "The machine model"). It may
+command reports a call there as `E3152` that the corpus compiles. It is run natively, since the interpreter does not run the runtime's source, and, in a run for the host's own target and when its targets include x64-linux, a second time on the machine model by a job of its own (`name [model]`; see "The machine model"). It may
 carry `// expect-ir:` directives as well, which are held, before it runs, to the host's IR of the compile, its own functions' and
 the runtime's (so a claim may be about code only the runtime can write, such as a vector's); a run for another target runs it
 without them. A project of `tests/modules/` carries them too, in any of its files, and its compile is held to them before the
@@ -7127,8 +7127,9 @@ same routines and the same image.
   each other and beside its executables, so a run with no bound could take the host's memory and end the host's whole run, a
   CI runner's with no line of output. `unmodelled` is a call or a feature that the model has no meaning for yet and that no
   directive excuses.
-- **In the corpus.** Each test of the runtime whose targets include x64 Linux gets a second job, `<name> [model]`, which compiles
-  it for x64 Linux (on any host), runs it on the model with its `// stdin:` text and the seed 0, and judges its standard output,
+- **In the corpus.** In a run for the host's own target, each test of the runtime whose targets include x64 Linux gets a second
+  job, `<name> [model]` (a run for another target makes none, since the job's program is the same whatever the run's target is),
+  which compiles it for x64 Linux (on any host), runs it on the model with its `// stdin:` text and the seed 0, and judges its standard output,
   its standard error and its exit code, or the signal that ended it, by the directives that the native run is judged by, or,
   for a test with `// model-gap:`, requires the run to end in exactly that gap. That is one function, `judgedModelRun`
   (`maxon-bin/driver/modeljudge.maxon`), whose verdict is a pass, a gap that no directive excuses, or any other disagreement

@@ -70,13 +70,9 @@ let specsOnWasmStep = "specs on wasm32-wasi"
 // wasmRunsStep is the step of the wasm lane that runs wasmRunTests.
 let wasmRunsStep = "wasm32-wasi runs"
 
-// corpusCompilesForWasmStep is the step of the wasm lane that compiles the whole corpus, running none of it: the focused gate's
-// `wasm cases` compile the cases a change touches.
-export let corpusCompilesForWasmStep = "corpus compiles for wasm32-wasi"
-
-// archProgramsStep is the step of the wasm lane that runs the programs of archPrograms: the focused gate's `wasm cases` run those
-// a change touches.
-export let archProgramsStep = "arch programs on wasm32-wasi"
+// corpusOnWasmStep is the step of the wasm lane that runs the whole corpus: the focused gate's `wasm cases` run the cases a
+// change touches.
+export let corpusOnWasmStep = "corpus on wasm32-wasi"
 
 // wasmTarget is the target of the wasm lane, and wasmtimeTool the vendored tool that runs its executables, which
 // tools/scripts/fetch-vendor.sh places in vendor/ for the host.
@@ -355,8 +351,7 @@ union Work
 	selftestOn(target String)
 	corpusOn(target String)
 	behavioursOn(target String)
-	corpusCompilesForWasm
-	archProgramsOnWasm
+	corpusOnWasm
 	specsOnWasm
 	wasmRuns
 	memcheck
@@ -394,7 +389,7 @@ export type Step
 			selftestOn(t) gives targetRunNeeds(host, t: t)
 			corpusOn(t) gives targetRunNeeds(host, t: t)
 			behavioursOn(t) gives targetRunNeeds(host, t: t)
-			archProgramsOnWasm or
+			corpusOnWasm or
 			specsOnWasm or
 			wasmRuns gives [Need.bash, Need.wasmtime]
 			memcheck gives memcheckNeeds(host)
@@ -419,8 +414,7 @@ export type Step
 			behaviours or
 			compilesFor or
 			crossDigests or
-			stdlibCompilesFor or
-			corpusCompilesForWasm gives Needs.create(0)
+			stdlibCompilesFor gives Needs.create(0)
 		end 'work'
 	end 'needs'
 end 'Step'
@@ -526,14 +520,11 @@ export type Suite
 			all.push(Step.make("corpus on {t}", lane: t, work: Work.corpusOn(t.clone())))
 			all.push(Step.make("behaviours on {t}", lane: "{t}{behavioursSuffix}", work: Work.behavioursOn(t.clone())))
 		end 'others'
-		// A case marked unsupported on wasm32-wasi is left out of the corpus's compile for it, so a marker stays true only while the
-		// whole corpus is compiled for the target: the focused gate compiles the cases a change touches (`wasm cases`).
-		all.push(Step.make(corpusCompilesForWasmStep, lane: wasmLane, work: Work.corpusCompilesForWasm))
-		// A call that wasm32-wasi lacks compiles for it and traps when it runs, so the programs that hold what only some
-		// architectures have are run too.
-		all.push(Step.make(archProgramsStep, lane: wasmLane, work: Work.archProgramsOnWasm))
-		// wasm32-wasi's executables run on every host that has the vendored wasmtime, which the step fetches: the spec tests are held
-		// to the list of the target, as the others are to passed.txt.
+		// wasm32-wasi's executables run on every host that has the vendored wasmtime, which each step here fetches. The corpus is run
+		// whole: its compile is what keeps each case's marker of the target true, and a call that the target lacks compiles and traps
+		// only when it runs.
+		all.push(Step.make(corpusOnWasmStep, lane: wasmLane, work: Work.corpusOnWasm))
+		// The spec tests are held to the list of the target, as the others are to passed.txt.
 		all.push(Step.make(specsOnWasmStep, lane: wasmLane, work: Work.specsOnWasm))
 		// What no spec test can say of them, since each runs its program once.
 		all.push(Step.make(wasmRunsStep, lane: wasmLane, work: Work.wasmRuns))
@@ -607,8 +598,7 @@ export type Suite
 			selftestOn(t) then try self.otherSelftest(t)
 			corpusOn(t) then try self.otherCorpus(t)
 			behavioursOn(t) then try self.otherBehaviours(t)
-			corpusCompilesForWasm then try self.compilesCorpusFor(wasmTarget, flags: StringArray.create(0))
-			archProgramsOnWasm then try self.runsArchPrograms(tools)
+			corpusOnWasm then try self.corpusOnWasm(tools)
 			specsOnWasm then try self.specsOnWasm(tools)
 			wasmRuns then try self.wasmRuns(tools)
 			memcheck then try Memcheck.run(self, tools: tools)
@@ -789,22 +779,15 @@ export type Suite
 	// should or an executable of the corpus that debug info changes.
 	function compilesFor(t String) throws sys.Failure
 		let flags = compileOnlyFlags(t)
-		try self.compilesCorpusFor(t, flags: words(compilers.compareDebugInfoFlag))
+		var corpusFlags = flags.clone()
+		corpusFlags.push(compilers.compareDebugInfoFlag.clone())
+		try self.compile(self.withTestArgs(corpusArgs(StringArray.create(0), flags: corpusFlags)))
 		try self.compileUnits(try crossUnits(root), t: t)
 		if not specsCompiledFor(host.target).holds(t) then return
 		var specRun = words("spec-test specs")
 		specRun.append(flags.clone())
 		try self.compile(specRun)
 	end 'compilesFor'
-
-	// compilesCorpusFor compiles the corpus for the target and runs none, with flags besides: the runner leaves out a case that
-	// lists the target in its unsupported targets.
-	function compilesCorpusFor(t String, flags StringArray) throws sys.Failure
-		var corpus = words("corpus")
-		corpus.append(compileOnlyFlags(t))
-		corpus.append(flags.clone())
-		try self.compile(self.withTestArgs(corpus))
-	end 'compilesCorpusFor'
 
 	// compileUnits compiles each unit for the target, and runs none.
 	function compileUnits(units TargetUnits, t String) throws sys.Failure
@@ -963,14 +946,12 @@ export type Suite
 		print("{specsUnsharedPrefix}{counts}\n")
 	end 'specsUnshared'
 
-	// runsArchPrograms is a step of the wasm lane: the programs of archPrograms, run by the vendored wasmtime. It names them, as
-	// a run that passes prints nothing.
-	function runsArchPrograms(tools StepTools) throws sys.Failure
+	// corpusOnWasm is a step of the wasm lane: the corpus, compiled for wasm32-wasi and run by the vendored wasmtime. The runner
+	// leaves out a case that lists the target in its unsupported targets.
+	function corpusOnWasm(tools StepTools) throws sys.Failure
 		try self.fetchesWasmtime(tools)
-		let programs = try archPrograms(root)
-		try self.compile(self.withTestArgs(corpusArgs(programs, flags: targetRunFlags(wasmTarget))))
-		print("{archProgramsStep}: ran {programs.joined(separator: " ")}\n")
-	end 'runsArchPrograms'
+		try self.compile(self.withTestArgs(corpusArgs(StringArray.create(0), flags: targetRunFlags(wasmTarget))))
+	end 'corpusOnWasm'
 
 	// specsOnWasm is a step of the wasm lane: the spec tests, compiled for wasm32-wasi and run by the vendored wasmtime, held to the
 	// tests of the target's own list (specs/passed.wasm32-wasi.txt). wasmtime is fetched first where vendor/ lacks it, which

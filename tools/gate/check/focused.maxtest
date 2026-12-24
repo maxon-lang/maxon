@@ -237,7 +237,17 @@ test 'a program the host skips is compiled for the other targets'
 	expectCases("tests/errors/a-sampled-process-on-linux-is-not-an-async-argument.maxon", host: "x64-linux", want: "corpus tests/errors/a-sampled-process-on-linux-is-not-an-async-argument.maxon")
 end 'a program the host skips is compiled for the other targets'
 
-// wasmCasesOf are the cases that the step `wasm cases` compiles for a change of the paths on the host, separated by commas.
+// A run of the corpus for another target makes no run on the machine model, so a test of the runtime that the host skips and the
+// model runs is a case of the host's run too.
+test 'a test of the runtime the host skips is given to the host run for its run on the machine model'
+	let modelled = "tests/runtime/a-bad-system-call-signal-throws-through-the-fatal-door.maxon"
+	expectCases(modelled, host: "x64-windows", want: "corpus {modelled}; corpus but the host {modelled}")
+	expectCases(modelled, host: "x64-linux", want: "corpus {modelled}")
+	let unmodelled = "tests/runtime/a-libsystem-function-with-no-import-row-is-refused-where-it-is-called.maxon"
+	expectCases(unmodelled, host: "x64-windows", want: "corpus but the host {unmodelled}")
+end 'a test of the runtime the host skips is given to the host run for its run on the machine model'
+
+// wasmCasesOf are the cases that the step `wasm cases` runs for a change of the paths on the host, separated by commas.
 function wasmCasesOf(changed String, host String) returns String
 	let selection = try Selection.of(repositoryRoot, changed: changedOf(changed), host: host, passedBefore: "", passedAfter: "") otherwise (error) 'refused'
 		panic("{changed}: {error.text()}")
@@ -245,36 +255,35 @@ function wasmCasesOf(changed String, host String) returns String
 	return CaseStep.wasmCases.cases(selection).joined(separator: ", ")
 end 'wasmCasesOf'
 
-// The corpus leaves out a case that is marked unsupported on wasm32-wasi, so only a compile of the corpus for it holds a marker true:
-// the focused gate compiles each program, project and fix case that a change touches, the one the host skips included, and nothing else
-// of the change: a source of the compiler touches none, though it selects the cases that claim its work for the host's run.
-test 'a touched corpus case is compiled for wasm32-wasi, the one the host skips too'
+// The corpus leaves out a case that is marked unsupported on wasm32-wasi, so only a compile of the corpus for it holds a marker true,
+// and only a run of it meets a call the target lacks: the focused gate runs each program, project and fix case that a change
+// touches, the one the host skips included, and nothing else of the change. A source of the compiler touches none, though it
+// selects the cases that claim its work for the host's run.
+test 'a touched corpus case is run on wasm32-wasi, the one the host skips too'
 	let touched = "tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon tests/modules/a-borrowed-place-returned-across-modules/main.maxon tests/fix/a-slice-is-re-branded-through-its-array.fixed tests/errors/a-sampled-process-on-linux-is-not-an-async-argument.maxon"
 	let want = "tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon, tests/modules/a-borrowed-place-returned-across-modules, tests/fix/a-slice-is-re-branded-through-its-array.fix, tests/errors/a-sampled-process-on-linux-is-not-an-async-argument.maxon"
 	for host in ["x64-windows", "x64-linux"] 'hosts'
 		let got = wasmCasesOf(touched, host: host)
-		if got != want then panic("{host} compiles \"{got}\" for wasm32-wasi")
+		if got != want then panic("{host} runs \"{got}\" on wasm32-wasi")
 	end 'hosts'
 	let none = wasmCasesOf("specs/abs.md tests/bench/array-indexing.maxon tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest docs/COMPILER.md tests/run/no-such-program.maxon", host: "x64-windows")
-	if none != "" then panic("a change with no corpus case compiles \"{none}\" for wasm32-wasi")
+	if none != "" then panic("a change with no corpus case runs \"{none}\" on wasm32-wasi")
 	let compiler = wasmCasesOf("maxon-bin/backend/wasm_ops.maxon", host: "x64-windows")
-	if compiler != "" then panic("a change of the compiler compiles \"{compiler}\" for wasm32-wasi, which only the corpus cases it touches are")
+	if compiler != "" then panic("a change of the compiler runs \"{compiler}\" on wasm32-wasi, which only the corpus cases it touches are")
 	let mixed = wasmCasesOf("maxon-bin/backend/wasm_ops.maxon tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon", host: "x64-windows")
-	if mixed != "tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon" then panic("a change of the compiler and a case compiles \"{mixed}\" for wasm32-wasi")
+	if mixed != "tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon" then panic("a change of the compiler and a case runs \"{mixed}\" on wasm32-wasi")
 	if not chosen("tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon").contains("wasm cases") then panic("a corpus case chose no wasm cases")
-end 'a touched corpus case is compiled for wasm32-wasi, the one the host skips too'
+end 'a touched corpus case is run on wasm32-wasi, the one the host skips too'
 
-// A touched program of the arch programs step is run on wasm32-wasi as well, which calls for wasmtime; any other case is compiled
-// alone, and needs none.
-test 'a touched program of the arch programs step is run on wasm32-wasi too'
+// The step runs every case it has on wasm32-wasi, which calls for wasmtime; a change that touches no case calls for none.
+test 'a touched corpus case needs wasmtime for its run on wasm32-wasi'
 	let host = suites.Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: true, part: Option.none)
-	for (changed, want) in [("tests/runtime/vector-crypto.maxon", "tests/runtime/vector-crypto.maxon"), ("tests/run/conditional-compilation.maxon", ""), ("tests/runtime/a-call-in-the-arm-of-a-system-the-target-leaves-out-is-not-checked.maxon", "")] 'changes'
+	for (changed, needed) in [("tests/run/conditional-compilation.maxon", true), ("tests/runtime/vector-crypto.maxon", true), ("maxon-bin/backend/wasm_ops.maxon", false)] 'changes'
 		let selection = try Selection.of(repositoryRoot, changed: changedOf(changed), host: host.target, passedBefore: "", passedAfter: "") otherwise panic("{changed} is refused")
-		let run = selection.wasmRun.joined(separator: ", ")
-		if run != want then panic("{changed} runs \"{run}\" on wasm32-wasi")
-		if CaseStep.wasmCases.needs(host, selection: selection).contains(suites.Need.wasmtime) != (want != "") then panic("{changed}: wrong need of wasmtime")
+		let needs = CaseStep.wasmCases.needs(host, selection: selection)
+		if needs.contains(suites.Need.wasmtime) != needed or needs.contains(suites.Need.bash) != needed then panic("{changed}: wrong need of wasmtime or of the bash that fetches it")
 	end 'changes'
-end 'a touched program of the arch programs step is run on wasm32-wasi too'
+end 'a touched corpus case needs wasmtime for its run on wasm32-wasi'
 
 test 'a benchmark is compiled for every target'
 	expectCases("tests/bench/array-indexing.maxon tests/bench/go/array-indexing.go", host: "x64-windows", want: "benchmark tests/bench/array-indexing.maxon")

@@ -208,13 +208,13 @@ them, so they check exactly the changed files that the whole-tree run would chec
 one `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those that schedule). A program that names the host in
 `// unsupported-targets:` is left to `other targets`, which runs it, as `corpus cases` runs the host's, on each other target whose
 executables the host runs (`x64-linux` under WSL on Windows: a Windows machine without WSL fails the step); a host that runs no other
-target's executables names it as CI's. `wasm cases` compiles every program, project and fix case that a changed path names, the host's
-and the one it skips alike, for `wasm32-wasi`
-(`corpus <cases> --compile-only --target=wasm32-wasi --verify-ir`; the runner leaves out a case
-that lists `wasm32-wasi` among its unsupported targets, so one that fails there is a defect of the target or needs that marker for a
-facility the target lacks), then runs by the vendored `wasmtime` those of them that CI's step `arch programs on wasm32-wasi` takes
-(a program of `tests/runtime/` with an `#if` line naming `arch(...)` that calls `__Raw`); CI's `wasm` part compiles the whole corpus
-(`corpus compiles for wasm32-wasi`) and runs every such program. `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
+target's executables names it as CI's. A test of the runtime among them whose targets include x64-linux is a case of
+`corpus cases` too, whose run alone makes its run on the machine model. `wasm cases` runs every program, project and fix case that a changed path names, the host's
+and the one it skips alike, on `wasm32-wasi`
+(`corpus <cases> --target=wasm32-wasi --verify-ir`, by the vendored `wasmtime`, which the step fetches and without which it fails;
+the runner leaves out a case that lists `wasm32-wasi` among its unsupported targets, so one that fails there is a defect of the
+target or needs that marker for a facility the target lacks); CI's `wasm` part runs the whole corpus
+(`corpus on wasm32-wasi`). `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
 --sanitize --no-shared-library` (on Windows the Linux record runs with the same `--only=` set): it is held to the listed rows of its files
 that are unscoped or name the host, records what passes (amended into the tip), and drops the rows of a deleted file; every other row is
 written back as it was. `test files` is one `test <directory> --filter=<file>...` for each directory that holds a case, with `--manual`
@@ -257,7 +257,7 @@ change does not touch, `generators' tests` but for a generator change, the conve
 `lint support files`, `compile grows linearly`, the fuzz steps (`fuzz scheduler` among them), the fuzz, bench and nightly runners,
 `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache and `cache after a rerun`, `stdlib compiles for
 <target>` and the chain for a change outside what calls for them, and every cross and other-target lane: the compiles of the corpus and of
-the other units of every target for each other target, `arch programs on wasm32-wasi` but for the changed cases that
+the other units of every target for each other target, the corpus on `wasm32-wasi` but for the changed cases that
 `wasm cases` runs, and the corpus of each other target but a changed case the host skips. A change whose break only those
 show is fixed forward. The run prints which steps it chose and the paths or cases that called for them, then each step's time, then
 `gate time: total X min; slowest: ...`. The self-build comparison (`gate selfab`) is not a step either: run it by hand when a layout, a

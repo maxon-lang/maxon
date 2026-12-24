@@ -5,6 +5,11 @@
 
 let debugInfoPrefix = "tests/check/debug-info-"
 
+// The tests of the runtime, and modelTargetName of maxon-bin/commandline: the target that the machine model runs them for.
+let runtimeProgramsPrefix = "tests/runtime/"
+
+let modelTarget = "x64-linux"
+
 let debugInfoStepSource = "tools/gate/suites/debuginfo.maxon"
 
 let specsPrefix = "specs/"
@@ -121,16 +126,15 @@ end 'testedLibraryModules'
 
 // Selection is the cases of a change, each list in the order of the changed paths, each case once.
 export type Selection
-	// corpus are the programs and projects run on the host, each run again under each worker count when the runner finds it schedules.
+	// corpus are the programs and projects run on the host, each run again under each worker count when the runner finds it schedules,
+	// and those of hostSkipped that the machine model runs (modelled).
 	export var corpus as StringArray
 	// hostSkipped are the programs and projects that name the host among the targets they do not run on, which the step `other
 	// targets` runs on a target the host runs.
 	export var hostSkipped as StringArray
 	// touched are the programs and projects that the changed paths name, the host's and the ones it skips: the step `wasm cases`
-	// compiles them for wasm32-wasi, as the compile of a benchmark for every target is of the benchmarks the change touches.
+	// runs them on wasm32-wasi, as the compile of a benchmark for every target is of the benchmarks the change touches.
 	export var touched as StringArray
-	// wasmRun are those of touched that the wasm lane runs (suites.runsOnWasm), which `wasm cases` runs too.
-	export var wasmRun as StringArray
 	export var benchmarks as StringArray
 	export var testFiles as StringArray
 	// specFiles are names of files of specs/.
@@ -142,7 +146,7 @@ export type Selection
 	// of is the selection of the changed paths on the host; the list of passes as it was at the change's base and as it is now
 	// give the rows that changed, read only when the list is a changed path.
 	export static function of(root String, changed StringArray, host String, passedBefore String, passedAfter String) returns Selection throws sys.Failure
-		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), touched: StringArray.create(0), wasmRun: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), host: host.clone(), root: root.clone()}
+		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), touched: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), host: host.clone(), root: root.clone()}
 		for path in changed 'paths'
 			try s.add(path, passedBefore: passedBefore, passedAfter: passedAfter)
 		end 'paths'
@@ -184,14 +188,13 @@ export type Selection
 	end 'addDebugInfo'
 
 	// addProgram adds a program or a project of the corpus: on the host, or for the other targets when it names the host among those it
-	// does not run on.
+	// does not run on, and both where the machine model runs it (modelled).
 	function addProgram(mutates self, unit String) throws sys.Failure
 		once(touched, path: unit)
 		let text = try unitText(root, unit: unit)
-		if unit.startsWith(suites.runtimeProgramsDirectory) and unit.endsWith(programExtension) and suites.runsOnWasm(text) then once(wasmRun, path: unit)
 		if suites.unsupportedOn(text, target: host) 'elsewhere'
 			once(hostSkipped, path: unit)
-			return
+			if not modelled(unit, text: text) then return
 		end 'elsewhere'
 		once(corpus, path: unit)
 	end 'addProgram'
@@ -207,6 +210,12 @@ export type Selection
 		return out
 	end 'lines'
 end 'Selection'
+
+// modelled is whether a run of the corpus for the host's target runs the unit on the machine model as well, whether or not the
+// host runs it (holdsModelRun of maxon-bin/driver/modelcorpus.maxon). No run for another target does.
+function modelled(unit String, text String) returns bool
+	return unit.startsWith(runtimeProgramsPrefix) and not suites.unsupportedOn(text, target: modelTarget)
+end 'modelled'
 
 function addLines(mutates out StringArray, kind String, paths StringArray)
 	for path in paths 'paths'

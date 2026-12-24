@@ -3,9 +3,9 @@
 // there are none. The focused gate runs them in this order: the wasm cases take seconds, and a new case often fails them.
 
 enum CaseStep
-	// wasmCases compiles each corpus case that a changed path names (Selection.touched) for wasm32-wasi, whether or not the host
-	// runs it: the corpus leaves out a case marked unsupported there, so the compile is what keeps a marker true. Those that CI's
-	// wasm part runs too (Selection.wasmRun) it then runs. That part compiles the whole corpus.
+	// wasmCases runs each corpus case that a changed path names (Selection.touched) on wasm32-wasi, whether or not the host runs
+	// it: the corpus leaves out a case marked unsupported there, so the compile is what keeps a marker true. CI's wasm part runs
+	// the whole corpus.
 	wasmCases
 	corpus
 	benchmarks
@@ -49,7 +49,7 @@ enum CaseStep
 		end 'step'
 	end 'cases'
 
-	// Only otherTargets and a wasm case that is run run a foreign executable, and the optional Linux recording of the spec
+	// Only otherTargets and wasmCases run a foreign executable, and the optional Linux recording of the spec
 	// tests leaves its rows to Linux when there is no WSL (specs.recordOnLinux).
 	function needs(host suites.Host, selection Selection) returns suites.Needs
 		if self.cases(selection).count() == 0 then return suites.Needs.create(0)
@@ -58,7 +58,7 @@ enum CaseStep
 			otherTargets gives [suites.Need.wsl] if host.windows() and suites.runsExecutablesOf(host, t: suites.wslTarget) else suites.Needs.create(0)
 			specs gives [suites.Need.linuxRecording] if host.windows() else suites.Needs.create(0)
 			corpus gives [suites.Need.shell] if host.windows() and selection.corpus.contains("tests/library/a-cancel-ends-a-parked-read-of-a-child-s-output-at-once.maxon") else suites.Needs.create(0)
-			wasmCases gives [suites.Need.bash, suites.Need.wasmtime] if selection.wasmRun.count() > 0 else suites.Needs.create(0)
+			wasmCases gives [suites.Need.bash, suites.Need.wasmtime]
 			benchmarks gives suites.Needs.create(0)
 		end 'step'
 	end 'needs'
@@ -89,7 +89,7 @@ enum CaseStep
 			testFiles then try suite.runTestFiles(selection.testFiles)
 			specs then try specs.selected(selection.root, compiler: suite.compiler, files: selection.specFiles)
 			otherTargets then try runHostSkipped(suite, cases: selection.hostSkipped)
-			wasmCases then try runWasmCases(suite, selection: selection)
+			wasmCases then _ = try runCorpus(suite, step: self, cases: selection.touched, t: suites.wasmTarget, runs: [suites.targetRunFlags(suites.wasmTarget)])
 		end 'step'
 	end 'run'
 end 'CaseStep'
@@ -99,12 +99,6 @@ end 'CaseStep'
 function corpusCaseRunFlags(t String) returns CorpusRuns
 	return [suites.words("--target={t} {compilers.verifyIrFlag} {compilers.debugInfoFlag}"), suites.words("--behaviours --target={t} --worker-counts={suites.behaviourWorkers}")]
 end 'corpusCaseRunFlags'
-
-// runWasmCases compiles the touched cases for wasm32-wasi, then runs those of them that the wasm lane runs.
-function runWasmCases(suite suites.Suite, selection Selection) throws sys.Failure
-	try compileFor(suite, units: selection.touched, targets: [suites.wasmTarget])
-	_ = try runCorpus(suite, step: CaseStep.wasmCases, cases: selection.wasmRun, t: suites.wasmTarget, runs: [suites.targetRunFlags(suites.wasmTarget)])
-end 'runWasmCases'
 
 // runCorpus runs the corpus over the cases for the target t, once with the flags of each of runs. A run that skips a program for
 // what it does not honour or the host lacks passes all the same, so each such program is said once, as the step's, and they are
