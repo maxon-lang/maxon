@@ -1447,6 +1447,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 05:49:27 | e4e94f64 | The landing goes on with the gate built from moved sources, once | 417706 | 8482 | 8147 | 8116 | 19600996 | 1608.3 | 1694.1 | eric-pc x64-windows | C2 +11.8% since 3148dadd, Cached +33.5% since cf5def37, Lint +8.5% since f6d02133 | 5629 | 94843 | 1.6 | 1.5 | 1.1 | 19375 | — | 199049502105 (index 94.510003, dc842e51) |
 | 2026-12-24 05:57:36 | 31325afb | Lowering makes no placeholder and copies no fact that it only reads | 417796 | 8359 | 8066 | 8004 | 19605988 | 1606.9 | 1694.8 | eric-pc x64-windows | C2 +10.2% since 3148dadd, Cached +37.8% since cf5def37, Lint +7.4% since f6d02133 | 5810 | 94843 | 2.2 | 4.0 | 1.2 | 19180 | — | 197721685470 (index 93.866227, e4e94f64) |
 | 2026-12-24 06:10:22 | 99783a23 | The test of an orphan of another session waits until the reaper has it | 417796 | 8431 | 8064 | 8165 | 19605988 | 1612.3 | 1695.0 | eric-pc x64-windows | C2 +12.4% since 3148dadd, Cached +32.8% since cf5def37, Lint +7.7% since f6d02133 | 5598 | 94843 | 3.1 | 1.4 | 0.7 | 19238 | — | 197703723896 (index 93.910573, 31325afb) |
+| 2026-12-24 06:33:18 | 4f8d345b | A word of the runtime that another thread reads without its writer's lock is ordered on both sides | 417796 | 8319 | 8067 | 8036 | 19606692 | 1609.1 | 1695.7 | eric-pc x64-windows | C2 +10.7% since 3148dadd, Cached +33.2% since cf5def37, Lint +8.3% since f6d02133 | 5618 | 94870 | 1.3 | 1.2 | 0.8 | 19340 | — | 197750392190 (index 93.937722, 99783a23) |
 
 ## Accepted rises
 
@@ -2053,6 +2054,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 05:49:27 | e4e94f64 | eric-pc x64-windows | 6 | 82657557 | 11232.5 | 13593 | 1095.0 | 1.999 | 2.58 | 1.86 | — | 57984541 | 2.000 |
 | 2026-12-24 05:57:36 | 31325afb | eric-pc x64-windows | 6 | 77867440 | 11079.9 | 14250 | 1095.2 | 1.999 | 2.09 | 1.82 | — | 54272198 | 2.000 |
 | 2026-12-24 06:10:22 | 99783a23 | eric-pc x64-windows | 6 | 77867440 | 11079.9 | 13437 | 1097.6 | 1.999 | 2.17 | 1.84 | — | 54272198 | 2.000 |
+| 2026-12-24 06:33:18 | 4f8d345b | eric-pc x64-windows | 6 | 77876213 | 11080.5 | 13296 | 1091.2 | 1.999 | 2.06 | 1.79 | — | 54272198 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
