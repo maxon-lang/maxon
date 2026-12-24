@@ -222,7 +222,7 @@ service BuildWork has stopPolicy Drain
 		irOptions.keepsRunning = true
 		let shared = SharedRuntime.prepare(irOptions, staging: ast.StringList.create(0), errs: errs)
 		if errs.count() > 0 then return IrStep.answered(lsp.IrAnswer.refused(errs))
-		let compiled = compileSourceWith(shared, path: path, text: text, output: output, options: irOptions, errs: errs)
+		let compiled = compileSourceWith(shared, path: path, text: text, output: output, options: irOptions, errs: errs, settles: waitsForNone)
 		if errs.count() > 0 'refused'
 			diag.sortErrors(errs)
 			return IrStep.answered(lsp.IrAnswer.refused(errs))
@@ -261,7 +261,8 @@ end 'buildWith'
 
 // buildsOf tests hold's stop before each message, and starts the compile prepared, each with its trace begun where it is traced
 // (Trace.start). A compile that failed on names that modules it did not reach hide is done again with them, once
-// (hiddenModules), and one that a module has done again (doneAgain) is done again, taking no summary before it is made.
+// (hiddenModules), and one that a module has done again (doneAgain) is done again, taking no summary before it is made, both once the
+// store has written what the compile before them kept (compileTimed).
 function buildsOf(work BuildWork.handle, path String, output String, options Options, hold Option with BuildHold) returns BuildEnd
 	var at = path.clone()
 	var built = options.clone()
@@ -282,10 +283,12 @@ function buildsOf(work BuildWork.handle, path String, output String, options Opt
 		built.checkedKeptBefore = finished.checkedKept
 		if not finished.reachesAlso.isEmpty() 'retry'
 			built.reachesAlso = finished.reachesAlso.clone()
+			awaitKept(built.store)
 			continue 'builds'
 		end 'retry'
 		if finished.again 'again'
 			built.speculates = false
+			awaitKept(built.store)
 			continue 'builds'
 		end 'again'
 		var ended = finished.built.clone()
@@ -752,12 +755,20 @@ function compileFilesWith(shared SharedRuntime, path String, consumes files proj
 	return CompiledProgram.make(p, generated: generated)
 end 'compileFilesWith'
 
+// StoreWait is how a compile waits, before it is made once more, until the store has written what it kept.
+typealias StoreWait = function(Option with SegmentStore.handle)
+
+// waitsForNone is the wait of a compile that keeps nothing, in a message, which may not wait.
+function waitsForNone(_ Option with SegmentStore.handle)
+	return
+end 'waitsForNone'
+
 // compileSourceWith is compileProjectWith for a program that is the one file text, named path in the diagnostics.
-function compileSourceWith(shared SharedRuntime, path String, text String, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
+function compileSourceWith(shared SharedRuntime, path String, text String, output String, options Options, mutates errs diag.ErrorList, settles StoreWait = awaitKept) returns CompiledProgram
 	var p = shared.projectForProgram(options)
 	let first = p.moduleCount()
 	let memory = project.discoverSourceInto(p, path: path, text: text, errs: errs)
-	let generated = compileDiscovered(p, memory: memory, first: first, ready: shared.readyFor(options), output: output, options: options, errs: errs)
+	let generated = compileDiscovered(p, memory: memory, first: first, ready: shared.readyFor(options), output: output, options: options, errs: errs, settles: settles)
 	return CompiledProgram.make(p, generated: generated)
 end 'compileSourceWith'
 
@@ -996,11 +1007,11 @@ end 'runtimeUnits'
 // compileDiscovered compiles the modules of p from the one at index first on, which a project discovered after the modules
 // that p started with, from their parse, and gives back what the generate stage lowered. memory holds the files that the
 // parse reads from memory rather than disk; ready are the units the program is linked with.
-function compileDiscovered(mutates p ast.Project, consumes memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList) returns Generated
+function compileDiscovered(mutates p ast.Project, consumes memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList, settles StoreWait = awaitKept) returns Generated
 	var files = memory
 	var walk = project.Walk.new()
 	stageDiscovered(p, first: first, goal: goalOf(output, options: options), options: options, memory: files, walk: walk, errs: errs)
-	return compileFrom(p, memory: files, first: first, ready: ready, output: output, options: options, errs: errs)
+	return compileFrom(p, memory: files, first: first, ready: ready, output: output, options: options, errs: errs, settles: settles)
 end 'compileDiscovered'
 
 // stageDiscovered readies the modules of p from first on, which a discovery added, for their parse by a compile for goal: staged
@@ -1038,9 +1049,9 @@ function holdsStagedTests(library ast.Project, module String) returns bool
 end 'holdsStagedTests'
 
 // compileFrom is the compile of compileDiscovered: compileTimed, whose timings it reports once the compile ends.
-function compileFrom(mutates p ast.Project, memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList) returns Generated
+function compileFrom(mutates p ast.Project, memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList, settles StoreWait = awaitKept) returns Generated
 	var timed = TimingReports.create(0)
-	let generated = compileTimed(p, memory: memory, first: first, ready: ready, output: output, options: options, timed: timed, errs: errs)
+	let generated = compileTimed(p, memory: memory, first: first, ready: ready, output: output, options: options, timed: timed, errs: errs, settles: settles)
 	reportTimings(timed, errs: errs)
 	return generated
 end 'compileFrom'
@@ -1049,8 +1060,10 @@ end 'compileFrom'
 // with an output, to the executable there, and without one as far as the diagnostics, which it locates. With
 // options.stagesInLibrary the program's modules are in the library tier. A compile that a module has done again (doneAgain)
 // linked nothing, and is done again from the project as it was, taking no summary before it is made, as buildPath does a build.
-// timed takes the reports of the compiles whose units it links with, then its own.
-function compileTimed(mutates p ast.Project, memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates timed TimingReports, mutates errs diag.ErrorList) returns Generated
+// timed takes the reports of the compiles whose units it links with, then its own. A compile made once more starts only when the
+// store has written every record of the one before it, since it reads those written as it begins (StoreIndex.load) and would make
+// again each module whose record comes later.
+function compileTimed(mutates p ast.Project, memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates timed TimingReports, mutates errs diag.ErrorList, settles StoreWait = awaitKept) returns Generated
 	// A compile that fails may be compiled once more, from the project as it was (hiddenModules), where it left a library module
 	// unparsed.
 	let retries = options.reachesAlso.isEmpty() and errs.count() == 0 and holdsUnparsedLibrary(p)
@@ -1079,8 +1092,9 @@ function compileTimed(mutates p ast.Project, memory project.SourceFiles, first C
 		end 'reaches'
 	end 'retry'
 	if again.isSome() 'again'
+		settles(options.store)
 		p = exchange(pristine, value: ast.Project.new("", home: ast.Home.none(), target: options.target.clone()))
-		return compileTimed(p, memory: memory, first: first, ready: ready.printed(), output: output, options: again.unwrap(), timed: timed, errs: errs)
+		return compileTimed(p, memory: memory, first: first, ready: ready.printed(), output: output, options: again.unwrap(), timed: timed, errs: errs, settles: settles)
 	end 'again'
 	var generated = run.generated()
 	generated.targetReads = targetReadsOf(p, reached: run.reached)

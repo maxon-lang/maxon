@@ -1504,21 +1504,38 @@ function replaceFile(path String, bytes ByteArray)
 	try replaceWhole(at, bytes: bytes, mode: FilePermission.normal, sweep: BesideSweep.byDirectoryOwner) otherwise ignore
 end 'replaceFile'
 
-// CacheRead is how much of a file of the cache a read takes: all of it, or its first bytes, which hold its head (headKeyOf).
+// CacheRead is how much of a file of the cache a read takes: all of it, its first bytes, which hold its head (headKeyOf), or the
+// record that lies in a segment at an offset, which may end before length where the segment does.
 union CacheRead
 	whole
 	head(bytes Count)
+	range(offset Count, length Count)
 end 'CacheRead'
+
+// CacheRefusal is asked before each try to read or append to a file of the cache at a path: a test gives one that refuses for a
+// moment, as Windows refuses a file that another program holds.
+typealias CacheRefusal = function(String) returns Option with FileAccessError
+
+function neverRefused(_ String) returns Option with FileAccessError
+	return Option.none
+end 'neverRefused'
+
+function tryAt(at FilePath, refusal CacheRefusal) throws FileAccessError
+	match refusal(at.path) 'refusal'
+		some(e) then throw e
+		none then return
+	end 'refusal'
+end 'tryAt'
 
 // readCacheFile is the text of the cache's file at path that extent takes, or none where there is none or it cannot be read. A
 // read that the system refuses for a moment, busy (a sharing violation on Windows, which a rename replacing the file causes) or
 // denied (a file being deleted or replaced on Windows), is made again after a pause, as robustio reads on Windows: a file that
 // is not there is not waited for, since it may never be.
-function readCacheFile(path String, extent CacheRead) returns Option with String
+function readCacheFile(path String, extent CacheRead, refusal CacheRefusal = neverRefused) returns Option with String
 	let at = try FilePath.from(path) otherwise return Option.none
 	var wait = BusyWait.momentary()
 	while true 'attempts'
-		let text = try readExtent(at.clone(), extent: extent) otherwise (e) 'refused'
+		let text = try readExtent(at.clone(), extent: extent, refusal: refusal) otherwise (e) 'refused'
 			if e != FileAccessError.busy and e != FileAccessError.accessDenied then return Option.none
 			if not wait.paused() then return Option.none
 			continue 'attempts'
@@ -1528,10 +1545,12 @@ function readCacheFile(path String, extent CacheRead) returns Option with String
 	panic("driver: a read of the cache left its attempts")
 end 'readCacheFile'
 
-function readExtent(at FilePath, extent CacheRead) returns String throws FileAccessError
+function readExtent(at FilePath, extent CacheRead, refusal CacheRefusal) returns String throws FileAccessError
+	try tryAt(at, refusal: refusal)
 	return match extent 'extent'
 		whole gives try File.readText(at)
 		head(bytes) gives String.from(try ast.readFirstBytes(at, bytes: bytes))
+		range(offset, length) gives String.from(try File.readRange(at, offset: offset, length: length))
 	end 'extent'
 end 'readExtent'
 

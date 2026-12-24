@@ -49,6 +49,15 @@ function scaledSteps() returns String
 	return "{steps}\tif s > 5 then return s\n"
 end 'scaledSteps'
 
+// compilesText is how many modules each compile of a build lowered, in their order.
+function compilesText(metrics FilePath) returns String
+	var counts = ast.StringList.create(0)
+	for lowered in loweredByCompile(metrics) 'compiles'
+		counts.push("{lowered}")
+	end 'compiles'
+	return "its compiles lowered {counts.joined(separator: ", then ")}"
+end 'compilesText'
+
 // expectSteps builds the program of modules, and again after each of steps, on the cache that the builds before filled. It holds each
 // build to lowering the modules that the step says and to leaving what a build that keeps nothing leaves, and then holds what the
 // cache has under a key of the compile to what the compile makes (--verify-cache).
@@ -75,9 +84,10 @@ function expectSteps(use String, modules BesideModules, steps KeptSteps)
 		let (warm, warmBytes) = storedAnswer(program, runtime: runtime, options: program.measured(options))
 		let warmSidecar = readText(mxdbg.sidecarPathOf(program.exe))
 		let lowered = loweredIn(program.metrics)
+		let byCompile = compilesText(program.metrics)
 		let compiles = compilesIn(program.metrics)
 		let (clean, cleanBytes) = storedAnswer(program, runtime: runtime, options: anew)
-		if lowered != step.lowers then faults.push("after {step.what}, the build lowered {lowered} modules, not {step.lowers}")
+		if lowered != step.lowers then faults.push("after {step.what}, the build lowered {lowered} modules, not {step.lowers}: {byCompile}")
 		if step.runsOnce and compiles != 1 then faults.push("after {step.what}, the build ran {compiles} compiles, not one")
 		if warm != clean then faults.push("after {step.what}, the program built from the cache answers\n{warm}\nand one built from nothing\n{clean}")
 		if warmBytes != cleanBytes then faults.push("after {step.what}, the executable built from the cache differs from one built from nothing")
@@ -167,3 +177,39 @@ end 'a build after an edit that changes only what a function gives a module that
 test 'a build after an edit that follows an undone one is predicted from what the undoing went back to, and runs one compile'
 	expectSteps("undone", modules: [BesideModule.make("low", text: "export typealias Num = int(0 to 1000000)\n\nlet answer = 7\n\nexport function constant() returns Num\n\treturn answer\nend 'constant'\n\nfunction quiet(n Num) returns Num\n{uncopied()}\treturn n\nend 'quiet'\n\nexport function loud(n Num) returns Num\n{uncopied()}\treturn quiet(n)\nend 'loud'\n"), BesideModule.make("mid", text: "export function sum(n low.Num) returns low.Num\n\treturn try low.constant() + low.loud(n) otherwise n\nend 'sum'\n"), BesideModule.make("top", text: "export function told(n Count) returns Count\n\treturn mid.sum(4) as Count\nend 'told'\n"), toldMain(1)], steps: [KeptStep.make("another constant", module: "low", before: "answer = 7", after: "answer = 8", lowers: 5), KeptStep.make("the constant as it was", module: "low", before: "answer = 8", after: "answer = 7", lowers: 0), KeptStep.make("a longer private body", module: "low", before: "\treturn n\nend 'quiet'", after: "\tlet k = (n, n)\n\treturn k.1\nend 'quiet'", lowers: 1, runsOnce: true)])
 end 'a build after an edit that follows an undone one is predicted from what the undoing went back to, and runs one compile'
+
+let slowStoreMs = 100 as Count
+
+typealias ProgramBuild = function(LayeredProgram, SharedRuntime, Options) returns PathBuild
+
+// expectRedoneFinds holds a build that is done again, by the way that build builds, to lowering one module in all on a store that
+// takes slowStoreMs for each record. The function of low that the edit gives a type parameter is one that mid may then not copy
+// the call of, which the prediction of low does not hold.
+function expectRedoneFinds(use String, build ProgramBuild)
+	var made = TestDirectory.make(use, of: "layered")
+	let generic = "function grown(consumes x T) uses T returns T\n"
+	let plain = "function grown(x Num) returns Num\n"
+	let program = LayeredProgram.of(made, modules: [BesideModule.make("low", text: "export typealias Num = int(0 to 1000000)\n\n{generic}{uncopied()}\treturn x\nend 'grown'\n\nexport function thin(n Num) returns Num\n\treturn grown(n)\nend 'thin'\n"), BesideModule.make("mid", text: "export function sum(n low.Num) returns low.Num\n\treturn low.thin(n)\nend 'sum'\n"), BesideModule.make("top", text: "export function told(n Count) returns Count\n\treturn mid.sum(4) as Count\nend 'told'\n"), toldMain(1)])
+	let runtime = editRuntime(uncachedOptions(made))
+	let slow = spawn SegmentStore.create(Option.some(slowStoreMs))
+	var options = spanOptions(made)
+	for edit in [ModuleEdit.make("low", before: generic, after: generic), ModuleEdit.make("low", before: generic, after: plain), ModuleEdit.make("low", before: plain, after: "{generic}\t// a comment\n")] 'builds'
+		program.edit(edit.module, before: edit.before, after: edit.after)
+		if edit.before == plain then options.store = Option.some(slow.handle.clone())
+		let built = build(program, runtime, program.measured(options))
+		if not built.errors.isEmpty() then panic("the build reports {joinErrors(built.errors)}")
+	end 'builds'
+	let lowered = loweredIn(program.metrics)
+	let compiles = loweredByCompile(program.metrics).count()
+	let text = compilesText(program.metrics)
+	slow.stop()
+	made.ended()
+	if compiles < 2 or lowered != 1 then panic("{use}: a build done again lowers one module in all, but {text}")
+end 'expectRedoneFinds'
+
+// A compile reads the records written as it begins, so one done again that begins before the store has written what the compile
+// before it kept makes the edited module again, and with it every module that names it.
+test 'a build done again finds what its first compile kept, however long the store takes to write it'
+	expectRedoneFinds("redone-caller", build: buildCacheEdit)
+	expectRedoneFinds("redone-service", build: function(program LayeredProgram, _ SharedRuntime, options Options) gives settledBuild(program.root.path, output: program.exe, options: options))
+end 'a build done again finds what its first compile kept, however long the store takes to write it'

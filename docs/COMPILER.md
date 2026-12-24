@@ -3563,10 +3563,14 @@ or changes a record without naming the store's layout. None of the four makes a 
   its first record, so a process that writes nothing leaves nothing, and it goes on in the next `<seq>` past 64 MiB or after a
   write that failed. Every exit of the process waits for that writer to take every record it was sent (the registry's
   `settleThenExit`, `scratch.Settler`); a panic does not, and the records it leaves unindexed are misses for a later compile.
+  A compile reads the records that are written as it begins, so one made once more in the same build (a refuted prediction, a
+  retry with more library modules) begins only once that writer has taken every record of the compile before it (`awaitKept`).
   A run of tests whose scratch directory holds its cache (`Scratch.buildCache`) removes the directory only once that writer has
   taken every record it was sent (`Scratch.finish`), and a writer makes its directory again after a trim but never the
   directory that holds it, so a cache removed with its owner's directory is written no more. `MAXON_STORE_DELAY` delays each
-  record, for the test of that removal. `MAXON_STORE_HOLD` holds a writer between its records and their index records, for
+  record, for the test of that removal. A read of a segment that the system refuses for a moment (a file that another program
+  holds, on Windows) is made again, as every read of the cache is (`readCacheFile`), and so is an open to append that it
+  refuses as busy (`openedToAppend`). `MAXON_STORE_HOLD` holds a writer between its records and their index records, for
   the tests of a killed writer and of the exit's wait (CLI_REFERENCE.md, "Environment"). A compile lists its identity's directory once and reads every index whole
   (`StoreIndex.load`) into a map from kind and key to the places that hold it, newest segment first: a key put more than once
   (a compile done again, a copy forward, two writers) has several, and a get takes the first that reads whole. A writer whose

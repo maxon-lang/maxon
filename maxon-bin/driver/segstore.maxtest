@@ -99,6 +99,29 @@ test 'an index cut inside a record keeps the whole records before the cut'
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
 end 'an index cut inside a record keeps the whole records before the cut'
 
+// refusedOnce refuses each path the first time it is asked of it, and says so in a file beside it.
+function refusedOnce(path String) returns Option with FileAccessError
+	let said = "{path}.refused"
+	if fileTime(said).isSome() then return Option.none
+	try File.writeText(try FilePath.from(said) otherwise panic("segstore test: {said} is not a path"), content: "") otherwise panic("segstore test: {said} cannot be written")
+	return Option.some(FileAccessError.busy)
+end 'refusedOnce'
+
+test 'a record whose segment the system refuses for a moment is read, and one appended to a file it refuses for a moment is written'
+	let dir = storeDir("refused")
+	var writer = SegmentWriter.own(dir.clone())
+	let put = putText(writer, text: "held")
+	let read = readRecordText(put, refusal: refusedOnce)
+	if not read.isSome() then panic("segstore test: a record whose segment was refused once is a miss")
+	let other = FilePath.joinedSpelling(dir, name: "other{segmentExtension}")
+	for text in ["one", "two"] 'appends'
+		try appendTo(other, bytes: text.toByteArray(), refusal: refusedOnce) otherwise panic("segstore test: {text} was not appended to a file that was refused once")
+	end 'appends'
+	if not fileTime("{other}.refused").isSome() or not fileTime("{put.segment}.refused").isSome() then panic("segstore test: nothing was refused")
+	if not fileEndsAt(other, size: "onetwo".byteLength()) then panic("segstore test: the file refused once does not hold both appends")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'a record whose segment the system refuses for a moment is read, and one appended to a file it refuses for a moment is written'
+
 // endedChildPid is the id of a child that has ended.
 function endedChildPid() returns Pid
 	let sleeper = Executable.name("ping") if table.onWindows() else Executable.path(try FilePath.from("/bin/sleep") otherwise panic("/bin/sleep is not a path"))

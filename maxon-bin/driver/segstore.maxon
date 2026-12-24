@@ -365,11 +365,12 @@ type StoreIndex
 end 'StoreIndex'
 
 // readRecordText is the bytes of the record at, or none where its segment is gone or shorter than the index says.
-function readRecordText(at StoreLocator) returns Option with String
-	let path = try FilePath.from(at.segment) otherwise return Option.none
-	let bytes = try File.readRange(path, offset: at.offset, length: at.length) otherwise return Option.none
-	if bytes.count() != at.length then return Option.none
-	return Option.some(String.from(bytes))
+// A read refused for a moment is made again (readCacheFile): taken as none, it would give a lookup an older record of the key.
+function readRecordText(at StoreLocator, refusal CacheRefusal = neverRefused) returns Option with String
+	return match consumes readCacheFile(at.segment, extent: CacheRead.range(at.offset, length: at.length), refusal: refusal) 'read'
+		some(text) gives Option.some(text) if text.byteLength() == at.length else Option.none
+		none gives Option.none
+	end 'read'
 end 'readRecordText'
 
 // openRecord is the record of kind under key in text where it is whole and its digest holds.
@@ -668,8 +669,8 @@ export service SegmentStore implements scratch.Settler has stopPolicy Drain
 	var wrote as bool
 	var delayMs as Option with Count
 
-	export static function create() returns Self
-		return Self{writers: SegmentWriters.create(0), wrote: false, delayMs: countVariable(storeDelayVariable, unit: "milliseconds")}
+	export static function create(delayMs Option with Count = countVariable(storeDelayVariable, unit: "milliseconds")) returns Self
+		return Self{writers: SegmentWriters.create(0), wrote: false, delayMs: delayMs.clone()}
 	end 'create'
 
 	// checkBound holds the store of the cache root root to the bound of limit and target bytes (boundedStore), once a writer has
@@ -717,6 +718,14 @@ function awaitAppends(writer SegmentStore.handle)
 	_ = await (try writer.settled() otherwise panic("driver: the writer of the build cache ended before its process"))
 end 'awaitAppends'
 
+// awaitKept is awaitAppends for the writer of a process that may have none.
+function awaitKept(store Option with SegmentStore.handle)
+	match store 'store'
+		some(writer) then awaitAppends(writer)
+		none then return
+	end 'store'
+end 'awaitKept'
+
 // holdSettledForTest holds the process at its settle, until it is killed, where storeHoldVariable held index records of writers.
 function holdSettledForTest(writers SegmentWriters)
 	var held = 0 as Count
@@ -752,10 +761,29 @@ function sealedRecord(kind SealedKind, key table.Digest, unchecked project.Count
 	return w.bytes
 end 'sealedRecord'
 
-// appendTo appends bytes to the file at path, which it makes where there is none.
-function appendTo(path String, bytes ByteArray) throws FileAccessError
+// openedToAppend is a writer at the end of the file at, which it makes where there is none. An open that the system refuses as busy
+// is made again after a pause (BusyWait), as readCacheFile reads again; one that it denies is not, since a cache that may not be
+// written denies every record.
+function openedToAppend(at FilePath, refusal CacheRefusal) returns FileWriter throws FileAccessError
+	var wait = BusyWait.momentary()
+	while true 'attempts'
+		try tryAt(at, refusal: refusal) otherwise (e) 'refused'
+			if e != FileAccessError.busy or not wait.paused() then throw e
+			continue 'attempts'
+		end 'refused'
+		let opened = try FileWriter.openAppend(at.clone()) otherwise (e) 'unopened'
+			if e != FileWriteError.busy or not wait.paused() then throw FileAccessError.failed
+			continue 'attempts'
+		end 'unopened'
+		return opened
+	end 'attempts'
+	panic("driver: an append to the cache left its attempts")
+end 'openedToAppend'
+
+// appendTo appends bytes to the file at path (openedToAppend).
+function appendTo(path String, bytes ByteArray, refusal CacheRefusal = neverRefused) throws FileAccessError
 	let at = try FilePath.from(path) otherwise throw FileAccessError.failed
-	var w = try FileWriter.openAppend(at) otherwise throw FileAccessError.failed
+	var w = try openedToAppend(at, refusal: refusal)
 	try w.write(bytes) otherwise 'unwritten'
 		try w.close() otherwise ignore
 		throw FileAccessError.failed
