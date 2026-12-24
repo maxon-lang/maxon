@@ -1486,6 +1486,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 10:14:01 | 4e03e423 | A test that asks its own slice to stop does not suspend its own thread on Windows | 422585 | 8113 | 8147 | 8119 | 19841380 | 1622.8 | 1713.7 | eric-pc x64-windows | C2 +10.6% since 3148dadd, Cached +33.9% since cf5def37, Lint +9.4% since f6d02133 | 5706 | 95446 | 1.9 | 0.8 | 0.1 | 19745 | — | 199560223170 (index 94.177931, b9b26562) |
 | 2026-12-24 10:25:46 | 81b8c284 | A command that changes a source writes it only where it is still the text its edits were made from | 423246 | 8222 | 8151 | 8134 | 19863076 | 1625.1 | 1714.1 | eric-pc x64-windows | C2 +10.7% since 3148dadd, Cached +32.7% since cf5def37, Lint +12.3% since f6d02133 | 5661 | 95446 | 0.8 | 0.8 | 1.1 | 20303 | — | 199746527234 (index 94.175894, 4e03e423) |
 | 2026-12-24 10:26:32 | 80df9627 | The memcheck of a preempted program runs under valgrind's fair scheduling | 423246 | 8250 | 8311 | 8207 | 19863076 | 1627.5 | 1714.8 | eric-pc x64-windows | C2 +11.7% since 3148dadd, Cached +32.8% since cf5def37, Lint +13.1% since f6d02133 | 5667 | 95446 | 2.2 | 0.3 | 0.3 | 20447 | — | 199785323517 (index 94.245628, 81b8c284) |
+| 2026-12-24 10:33:50 | 7252ed31 | File.replace leaves no file that no sweep removes, and a macOS process has ended only when it is a zombie or gone | 423260 | 8105 | 8189 | 8181 | 19867108 | 1624.3 | 1714.3 | eric-pc x64-windows | C2 +11.3% since 3148dadd, Cached +33.3% since cf5def37, Lint +14.8% since f6d02133 | 5690 | 95634 | 2.4 | 0.7 | 0.3 | 20749 | — | 199785778541 (index 94.265161, 80df9627) |
 
 ## Accepted rises
 
@@ -2131,6 +2132,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 10:14:01 | 4e03e423 | eric-pc x64-windows | 6 | 76912594 | 11046.6 | 13328 | 1092.8 | 1.999 | 2.05 | 1.77 | — | 53539717 | 2.000 |
 | 2026-12-24 10:25:46 | 81b8c284 | eric-pc x64-windows | 6 | 76912601 | 11046.6 | 13296 | 1091.3 | 1.999 | 2.11 | 1.83 | — | 53548897 | 2.000 |
 | 2026-12-24 10:26:32 | 80df9627 | eric-pc x64-windows | 6 | 76912601 | 11046.6 | 13390 | 1096.8 | 1.999 | 2.09 | 1.82 | — | 53548897 | 2.000 |
+| 2026-12-24 10:33:50 | 7252ed31 | eric-pc x64-windows | 6 | 76910238 | 11046.5 | 13390 | 1090.0 | 1.999 | 2.30 | 1.83 | — | 53549021 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
