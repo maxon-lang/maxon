@@ -4040,10 +4040,28 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   (`CodeUnit.noteBlockEnd`) unless the block laid out next is entered only by running into it
   (`BlockLayout.runsOnlyAfter`), as the code a single `return` runs on into is. A left-out jump whose statement has no
   other instruction, such as a `break` that hands values round, has its row on the code allocation wrote ahead of it in
-  its block, the copies of its edge; one with neither has no stop, since keeping one would take code. A row of code moved
+  its block, the copies of its edge; one with neither has no row, since keeping one would take code (see "Statements with no
+  code"). A row of code moved
   ahead of its statement holds its line for a backtrace and the profiler, but is neither a statement nor a line entry,
   begins no inline frame (an inline range starts where the code not moved does), and is passed over when the row after it
   is compared with the one before: that row continues its statement where it is the one the moved code interrupted.
+- **Statements with no code.** A statement whose code the fold or CSE took, whose only copy allocation removed, or that is a
+  jump the layout left out has no row, so the sidecar gives it *places*, which a breakpoint on its line arms. The lowering
+  anchors each statement in the debug list (`ir.DebugKind.debugStatement`), and the passes carry the anchor as they carry a
+  definition's, so it says where control reaches the statement whatever is left of it. Where paths that never ran a statement come
+  to run its block (the fold's join, if-conversion, a chain of tests lowered to a table), it is dropped rather than claimed for
+  them. Once the code is laid out, `StatementPlaces` (`backend/statements.maxon`) finds for each statement that has no row the
+  code that runs next, where only the paths that reach the statement run it; or else the instruction that ran last before it in
+  its block, where that one neither calls nor stores; or else each branch into its block, with the way the branch goes to reach
+  it (`mxdbg.MxdbgPlaceWhen`), so that a folded `if` in a loop stops on none of the rounds that pass it by. A place takes no
+  instruction and no byte of the executable. What the locals' records say of a place's address is what holds there, not at the
+  statement, so a place names the locals that a definition, an end or the end of a scope between the two concerns: they are
+  *unsettled*, and shown as optimized out. The sidecar's writer keeps the places of a line that no line entry of the same body in
+  the same function is on, those of its first such statement alone (`UnenteredLines`). Go marks another value of the block in
+  such a case (`cmd/compile/internal/ssa/numberlines.go`) and loses the statement where there is none.
+  A statement keeps no place where no address says that it is reached: in an arm that if-conversion made a select, a test past
+  the first of a chain of `if`s that a jump table answers, whose table goes straight to the answer, and one between a call or a
+  store and a join of paths. In the compiler's own build that is about one statement in seventy-five, most of them such tests.
 - **Names in the IR.** A build that writes debug info gives a function the list of the locals and parameters of its source,
   in the one debug list that holds its inline sites too (`IrFunction.debug`, `maxon-bin/ir/bindings.maxon`), so a build without
   it makes nothing more per function: each one's name and type as the instance has it, and what holds it as the
@@ -4224,7 +4242,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   words of a record held in place, one byte for a packed byte or small enum). A local is `indirect` when `ir.holding` says a
   variable of its type holds an address, and `byRef` (this compiler's flag) when it is a parameter taken by `mutates` or `sets`,
   whose location holds the address of the caller's place that holds the value, or of the box that the place is a piece offset past.
-- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`, its figures the `sidecar` rows of `abi.tsv`), format version 16: a 168-byte header (the target, the
+- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`, its figures the `sidecar` rows of `abi.tsv`), format version 17: a 184-byte header (the target, the
   build id, the root as an absolute path whatever its spelling on the command line, the image base, the compiler), the files (each named by `mxdbg.MxdbgSourcePlaces.recordedName` and read back by its
   `sourcePath`, one pair over `mxdbg.rootDirectory`: a file of a tier of the library by the tier's directory and its path below it,
   `runtime/<file>`, `stdlib/<path>` or `scriptlib/<path>` as maxon names them, read from that tier of the compiler that reads the
@@ -4249,7 +4267,10 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   hold it, with each address in it a constant address), the coverage points of a `--coverage` build (one 36-byte record each, in the order
   of the `.mxcov` counters: the code offset of the first live row that carries its span, or 0 when none does, its file, line
   and column, its branch's line and column, its owner's name, and flags for its kind and for Eliminated; a row of the line
-  table whose span is a point's has the `coverage` flag; see "Coverage"), the globals and the layout figures: `ImageTextRva` and `ImageTextBytes`, and the
+  table whose span is a point's has the `coverage` flag; see "Coverage"), the places of the statements that have no code (32-byte
+  records: the code offset, the file, line and column, the inline site, whether a stop there is at the statement always, only where
+  the branch there is taken or only where it is not, whether the held elements are unsettled, and the window of the unsettled
+  locals, each a 12-byte record of its name and inline site), the globals and the layout figures: `ImageTextRva` and `ImageTextBytes`, and the
   figures of the runtime's records that a debugger reads, each `const` row of `maxon-bin/backend/abi.tsv` whose files name
   `debugger`, under the row's name and in bytes (`mxdbg.contractFigures`, generated): a debugger reads them by name
   (`MxdbgReader.figureCountNamed`) from the sidecar of the program it debugs and never from its own build, so it reads the
@@ -4266,7 +4287,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   its name, a slot as `[rbp-0x18]` or `[x29+0x20]`, an indirect value marked `*`, a String's second word as such, a
   constant as `constant 7`, and with the constant words that hold it, `words [first, end) = ...`, one past its figure, a
   constant address as `constant-address +0x<offset>`, and a split piece marked `+<hex>` before any inline-site mark by `localLine`), the held elements (`held`, each
-  `[start, end)  <address of the buffer> +0x<offset> = <word>  in <function>`), the types with their fields, the line table (`lines`, with each row's code offset; `statements`, the same rows without it), the constant words
+  `[start, end)  <address of the buffer> +0x<offset> = <word>  in <function>`), the types with their fields, the line table (`lines`, with each row's code offset; `statements`, the same rows without it), the places of statements with no code (`places`, each
+  `0x<offset>  <file:line:column>`, `[branch taken]` or `[branch not taken]` and its unsettled locals), the constant words
   (`consts`, each `[i] word=<n>`) and the globals (`globals`, each `[i] <name>  imageOffset=0x<hex>  slotBytes=<n>`). A spec test with `<!-- DebugInfo -->` is built with debug info (as is one that states the calls of a `Stack trace:`, "Tests") and its sidecar walked as
   maxon's runner walks it: it loads, names some type, and gives the functions windows of locals with no gap or overlap.
 - **`debug --symbolize`** takes code offsets, the `image=0x<offset>` of a sampler that counts from the image's start (macOS's
@@ -4338,7 +4360,10 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     a separator; files that several such ends name are `ambiguous`), a bare `LINE` in the file of
     `main`, `*0x<offset>` or a function's name (its symbol, the symbol past its module such as `Pair.make`, its last name, or a
     prefix, the first that answers; several are `ambiguous` with the candidates, none `no-match`); a line arms its
-    `line-entry` rows, past the prologue of a function whose first row it is, and a function the inliner copied into its
+    `line-entry` rows, past the prologue of a function whose first row it is, and the places of its statements that have no code
+    (a stop at one shows the statement's line and body, and one on a branch comes only where the branch goes the statement's way,
+    which the engine learns by stepping the branch and putting the thread back on it, `BranchAsked`; a `next` or `step` from
+    it ends at the line of the code it stands on, where that is another), and a function the inliner copied into its
     callers every copy's start, where the first code of the copy or of one inside it is; a place where every frame is the
     runtime's or synthesized is refused `inside-runtime-symbol` (`isRuntimeAt`), so a test's body copied into what the
     compiler wrote takes a breakpoint.

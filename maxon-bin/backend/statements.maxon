@@ -1,0 +1,324 @@
+// Where a breakpoint stands on a statement that has no code of its own left (docs/COMPILER.md, "Debug info"): one that a pass
+// folded away, whose only copy allocation removed, or that is nothing but a jump the layout left out. Lowering anchors each
+// statement in the debug list (ir.DebugKind.debugStatement) and the passes carry the anchor, so that once the code is laid out
+// each still says where control reaches the statement. A statement that has a row of the line table needs no more. Go keeps a
+// statement whose value goes by marking another value of its block (cmd/compile/internal/ssa/numberlines.go), and loses one
+// whose block has none; here the statement keeps a place of its own, which is
+//
+// - the code that runs next, where only the paths that reach the statement run it;
+// - or else what ran last before it: the instruction ahead of it in its block, or each branch into the block, which reaches
+//   the statement one way alone (mxdbg.MxdbgPlaceWhen), so that a stop there is made only when it goes that way.
+//
+// It observes code already laid out and changes none of it. What the debugger reads at a place is what the locals' records
+// say of its address, so a place names the locals that something between the two gives or takes a value: those are unsettled
+// there, and shown as unavailable. A statement that no such code can stand for, as one between a call and a join, has no place.
+
+// DebugPlace is a place of the statement of span, at an offset of its unit's code: when a stop there is at the statement, the
+// locals that are unsettled there, by name and by the body that declares each, and whether held array elements are.
+export type DebugPlace
+	export var at as Count
+	export var span as ir.Word
+	export var when as mxdbg.MxdbgPlaceWhen
+	export var names as ast.StringList
+	export var bodies as project.CountList
+	export var elements as bool
+
+	static function make(at Count, span ir.Word, when mxdbg.MxdbgPlaceWhen) returns DebugPlace
+		return DebugPlace{at: at, span: span, when: when, names: ast.StringList.create(0), bodies: project.CountList.create(0), elements: false}
+	end 'make'
+
+	// unsettle adds the local of name that body declares, once.
+	function unsettle(mutates self, name String, body Count)
+		for i in 0 upto names.count() 'names'
+			if table.itemAt(bodies, at: i) == body and names.get(i) == name then return
+		end 'names'
+		names.push(name.clone())
+		bodies.push(body)
+	end 'unsettle'
+end 'DebugPlace'
+
+export typealias DebugPlaceList = Array with DebugPlace
+
+// StatementPlaces finds the places of the statements of a function that have no row, its lists reused from one function to the
+// next.
+type StatementPlaces
+	// rows are the spans of the function that have a row that starts their statement.
+	var rows as table.IntMap with bool
+	// entries are the instructions that take an edge into each block, or are past the end of one that runs on into it, and
+	// blockOf the block of each instruction, found when a statement first asks.
+	var entries as table.Csr
+	var entryBlock as project.CountList
+	var entryAt as project.CountList
+	var found as bool
+	// between are the entries of the debug list between the place being tried and the statement, and passed the blocks the walk
+	// back from the statement has been through.
+	var between as project.CountList
+	var passed as BoolList
+
+	static function new() returns StatementPlaces
+		return StatementPlaces{rows: table.IntMap.new(), entries: table.Csr.new(), entryBlock: project.CountList.create(0), entryAt: project.CountList.create(0), found: false, between: project.CountList.create(0), passed: BoolList.create(0)}
+	end 'new'
+
+	// describe gives u the places of the statements of f, which was selected into fn, that have no row among those of the
+	// code the encoder has just written as lay says. reach has the definitions and ends of f's list by block.
+	function describe(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow)
+		found = false
+		var noted = false
+		for i in 0 upto f.debug.count() 'statements'
+			if f.debugAt(i).kind != ir.DebugKind.debugStatement or table.itemAt(fn.anchorBlock, at: i) == ir.noAnchor then continue 'statements'
+			if not noted then self.noteRows(u)
+			noted = true
+			let span = ir.movedSpan(f.debugAt(i).call, base: u.originBase)
+			if not rows.has(spanMapKey(span)) then self.place(u, f: f, fn: fn, lay: lay, reach: reach, i: i, span: span)
+		end 'statements'
+	end 'describe'
+
+	function noteRows(mutates self, u CodeUnit)
+		rows = table.IntMap.new()
+		for r in u.firstRow upto u.lineOffsets.count() 'rows'
+			let span = u.lineSpanAt(r)
+			if startsStatement(span) and not u.lineContinuesAt(r) then rows.insert(spanMapKey(span), value: true)
+		end 'rows'
+	end 'noteRows'
+
+	function place(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow, i Count, span ir.Word)
+		let b = table.itemAt(fn.anchorBlock, at: i)
+		between.clear()
+		if lay.codeEndAt(b) != notPlaced 'laid'
+			let k = anchorPlace(fn, i: i)
+			let at = codeFrom(fn, lay: lay, b: b, k: k)
+			if at < lay.codeEndAt(b) 'code'
+				self.passUpTo(f, fn: fn, lay: lay, reach: reach, b: b, after: Option.some(i), at: at)
+				self.add(u, f: f, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.always)
+				return
+			end 'code'
+			if self.placeOnward(u, f: f, fn: fn, lay: lay, reach: reach, i: i, span: span) then return
+			between.clear()
+			let last = lastWritten(fn, lay: lay, b: b, k: fn.blockEnd(b))
+			if last.isSome() 'behind'
+				self.passBack(f, fn: fn, reach: reach, b: b, from: table.successor(last.clone().unwrap()), upTo: Option.some(i))
+				self.placeBehind(u, f: f, fn: fn, lay: lay, x: last.unwrap(), b: b, lands: lay.nextOf(positionIn(lay, b: b)), fell: true, span: span)
+				return
+			end 'behind'
+		end 'laid'
+		self.findEntries(fn, lay: lay)
+		ir.resetFlags(passed, n: fn.blocks.count())
+		self.passBack(f, fn: fn, reach: reach, b: b, from: 0, upTo: Option.some(i))
+		self.placeInto(u, f: f, fn: fn, lay: lay, reach: reach, b: b, lands: landingOf(lay, b: b), span: span)
+	end 'place'
+
+	// placeOnward gives the statement i, which no code of its block follows, the start of the code of the blocks laid out after
+	// it, as long as those run only when its block has run, and is whether there is such code.
+	function placeOnward(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow, i Count, span ir.Word) returns bool
+		var b = table.itemAt(fn.anchorBlock, at: i)
+		self.passUpTo(f, fn: fn, lay: lay, reach: reach, b: b, after: Option.some(i), at: lay.codeEndAt(b))
+		var next = lay.nextOf(positionIn(lay, b: b))
+		while lay.runsOnlyAfter(fn, b: b, next: next) 'onward'
+			b = try next as Count otherwise panic("backend: a block that runs on into none")
+			let at = codeFrom(fn, lay: lay, b: b, k: fn.blockFirst(b))
+			self.passUpTo(f, fn: fn, lay: lay, reach: reach, b: b, after: Option.none, at: at)
+			if at < lay.codeEndAt(b) 'code'
+				self.add(u, f: f, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.always)
+				return true
+			end 'code'
+			next = lay.nextOf(positionIn(lay, b: b))
+		end 'onward'
+		return false
+	end 'placeOnward'
+
+	// placeInto gives the statement a place at each instruction that takes control into block b, which has no code and goes on
+	// to the block lands, or back through the blocks with none that lead to it.
+	function placeInto(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow, b Count, lands ir.Index, span ir.Word)
+		if table.itemAt(passed, at: b) then return
+		table.setItemAt(passed, at: b, value: true)
+		let sofar = between.count()
+		for e in entries.rowStart(b) upto entries.rowEnd(b) 'entries'
+			let from = table.itemAt(entryBlock, at: entries.entryAt(e))
+			let k = table.itemAt(entryAt, at: entries.entryAt(e))
+			cutBack(between, count: sofar)
+			let last = lastWritten(fn, lay: lay, b: from, k: minCount(table.successor(k), b: fn.blockEnd(from))) if lay.codeEndAt(from) != notPlaced else Option.none as Option with Count
+			if not last.isSome() 'through'
+				self.passBack(f, fn: fn, reach: reach, b: from, from: 0, upTo: Option.none)
+				self.placeInto(u, f: f, fn: fn, lay: lay, reach: reach, b: from, lands: lands, span: span)
+				continue 'entries'
+			end 'through'
+			let x = last.unwrap()
+			if k < fn.blockEnd(from) and isTableEntryAt(fn, k: k) then continue 'entries'
+			if x < k then self.passIn(f, fn: fn, reach: reach, b: from, from: table.successor(x), upTo: k)
+			let fell = lands == lay.nextOf(positionIn(lay, b: from)) and codeFrom(fn, lay: lay, b: from, k: table.successor(x)) == lay.codeEndAt(from)
+			self.placeBehind(u, f: f, fn: fn, lay: lay, x: x, b: from, lands: lands, fell: fell, span: span)
+		end 'entries'
+		cutBack(between, count: sofar)
+	end 'placeInto'
+
+	// placeBehind gives the statement a place at the instruction x of block b, after which control goes to it on its way to the
+	// block lands: by falling out of b where fell, or by the branch x takes. A branch stands for the statement one way alone,
+	// and one whose two ways both go to lands does not tell them apart. An instruction that stores or calls does not stand
+	// for what follows it, since a stop ahead of it would show the program before its effect.
+	function placeBehind(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, x Count, b Count, lands ir.Index, fell bool, span ir.Word)
+		let at = lay.codeAtAt(x)
+		if not isEdgeTransfer(fn, k: x) 'plain'
+			if fn.kindAt(x) == MKind.target and (writesMemory(fn.formAt(x)) or isCall(fn.formAt(x)) or isTableJump(fn.formAt(x))) then return
+			if fn.kindAt(x) == MKind.frameSetup or fn.kindAt(x) == MKind.frameTeardown or fn.kindAt(x) == MKind.counter then return
+			self.add(u, f: f, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.always)
+			return
+		end 'plain'
+		if isJumpAt(fn, k: x) 'jump'
+			self.add(u, f: f, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.always)
+			return
+		end 'jump'
+		var ways = 0 as Count
+		for j in x upto fn.blockEnd(b) 'ways'
+			if isEdgeTransfer(fn, k: j) and lay.goesTo(fn, edge: refIndex(fn.instrAt(j)), b: lands) then ways = table.successor(ways)
+		end 'ways'
+		let written = try codeFrom(fn, lay: lay, b: b, k: table.successor(x)) - at otherwise panic("backend: an instruction that ends before it starts")
+		if ways > 1 or (fn.arch == ast.TargetArch.arm64 and written > arm64WordBytes) then return
+		self.add(u, f: f, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.fallen if fell else mxdbg.MxdbgPlaceWhen.taken)
+	end 'placeBehind'
+
+	// pass adds the entry e to between, but for one that only names what its binding holds there already.
+	function pass(mutates self, f ir.IrFunction, e Count)
+		if not f.debugAt(e).joined then between.push(e)
+	end 'pass'
+
+	// passUpTo adds to between what block b's definitions and ends past the entry after of the list, or from its start, say up
+	// to the code at at, that place's own among them.
+	function passUpTo(mutates self, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow, b Count, after Option with Count, at Count)
+		for x in reach.eventsOf.rowStart(b) upto reach.eventsOf.rowEnd(b) 'events'
+			let e = reach.eventsOf.entryAt(x)
+			if codeFrom(fn, lay: lay, b: b, k: anchorPlace(fn, i: e)) > at then return
+			let follows = match after 'after'
+				some(i) gives happensBefore(fn, i: i, other: e)
+				none gives true
+			end 'after'
+			if follows then self.pass(f, e: e)
+		end 'events'
+	end 'passUpTo'
+
+	// passBack adds to between what block b's definitions and ends say from the instruction from on, up to the entry upTo of the
+	// list where there is one.
+	function passBack(mutates self, f ir.IrFunction, fn MirFunction, reach ReachFlow, b Count, from Count, upTo Option with Count)
+		for x in reach.eventsOf.rowStart(b) upto reach.eventsOf.rowEnd(b) 'events'
+			let e = reach.eventsOf.entryAt(x)
+			let precedes = match upTo 'upTo'
+				some(i) gives happensBefore(fn, i: e, other: i)
+				none gives true
+			end 'upTo'
+			if precedes and anchorPlace(fn, i: e) >= from then self.pass(f, e: e)
+		end 'events'
+	end 'passBack'
+
+	// passIn adds to between what block b's definitions and ends say before the instructions from from up to upTo and before upTo.
+	function passIn(mutates self, f ir.IrFunction, fn MirFunction, reach ReachFlow, b Count, from Count, upTo Count)
+		for x in reach.eventsOf.rowStart(b) upto reach.eventsOf.rowEnd(b) 'events'
+			let e = reach.eventsOf.entryAt(x)
+			let k = anchorPlace(fn, i: e)
+			if k >= from and k <= upTo then self.pass(f, e: e)
+		end 'events'
+	end 'passIn'
+
+	// findEntries lists what enters each block of fn once for the function.
+	function findEntries(mutates self, fn MirFunction, lay BlockLayout)
+		if found then return
+		found = true
+		entryBlock.clear()
+		entryAt.clear()
+		var targets = project.CountList.create(0)
+		for o in 0 upto fn.order.count() 'blocks'
+			let b = fn.orderAt(o) as Count
+			for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
+				if not isEdgeTransfer(fn, k: k) and not isTableEntryAt(fn, k: k) then continue 'instrs'
+				targets.push(fn.edgeAt(refIndex(fn.instrAt(k))).target as Count)
+				entryBlock.push(b)
+				entryAt.push(k)
+			end 'instrs'
+			let ends = fn.blockEnd(b)
+			if lay.codeEndAt(b) == notPlaced or (ends > fn.blockFirst(b) and transfers(fn.instrAt(table.predecessor(ends)))) then continue 'blocks'
+			let next = lay.nextOf(positionIn(lay, b: b))
+			if next == noNextBlock then continue 'blocks'
+			targets.push(next as Count)
+			entryBlock.push(b)
+			entryAt.push(ends)
+		end 'blocks'
+		entries.buildIndexes(targets, nodes: fn.blocks.count())
+	end 'findEntries'
+
+	// add gives u a place of the statement of span at at, with what between says as unsettled there.
+	function add(mutates self, mutates u CodeUnit, f ir.IrFunction, span ir.Word, at Count, when mxdbg.MxdbgPlaceWhen)
+		var place = DebugPlace.make(at, span: span, when: when)
+		for e in between 'between'
+			if f.debugAt(e).endsScopes() 'scopes'
+				for i in 0 upto f.debug.count() 'locals'
+					if f.debugAt(i).kind == ir.DebugKind.debugLocal and f.debugAt(e).endsScopeOf(f.debugAt(i)) then place.unsettle(f.debugAt(i).name, body: u.unitBody(f.debugAt(i).body))
+				end 'locals'
+				continue 'between'
+			end 'scopes'
+			let binding = f.debugAt(e).binding
+			if f.debugAt(binding).kind == ir.DebugKind.debugHeld 'held'
+				place.elements = true
+			end 'held' else 'local'
+				place.unsettle(f.debugAt(binding).name, body: u.unitBody(f.debugAt(binding).body))
+			end 'local'
+		end 'between'
+		u.debugPlaces.push(place)
+	end 'add'
+end 'StatementPlaces'
+
+// cutBack leaves the first count items of list.
+function cutBack(mutates list project.CountList, count Count)
+	while list.count() > count 'past'
+		_ = list.pop()
+	end 'past'
+end 'cutBack'
+
+// anchorPlace is the instruction of fn that the anchor of entry i of its IR function's debug list is before.
+function anchorPlace(fn MirFunction, i Count) returns Count
+	return try fn.blockFirst(table.itemAt(fn.anchorBlock, at: i)) + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
+end 'anchorPlace'
+
+// happensBefore is whether entry i of the debug list, in the block of the entry other, takes effect before it.
+function happensBefore(fn MirFunction, i Count, other Count) returns bool
+	let here = table.itemAt(fn.anchorOffset, at: i)
+	let there = table.itemAt(fn.anchorOffset, at: other)
+	if here != there then return here < there
+	let rank = table.itemAt(fn.anchorRank, at: i)
+	let otherRank = table.itemAt(fn.anchorRank, at: other)
+	if rank != otherRank then return rank < otherRank
+	return i < other
+end 'happensBefore'
+
+// codeFrom is where the code of the instructions of block b, which is laid out, from k on starts: the block's end where k is past
+// its last.
+function codeFrom(fn MirFunction, lay BlockLayout, b Count, k Count) returns Count
+	return lay.codeEndAt(b) if k >= fn.blockEnd(b) else lay.codeAtAt(k)
+end 'codeFrom'
+
+// lastWritten is the last instruction before k of block b, which is laid out, that wrote code of its own.
+function lastWritten(fn MirFunction, lay BlockLayout, b Count, k Count) returns Option with Count
+	var j = k
+	while j > fn.blockFirst(b) 'back'
+		j = table.predecessor(j)
+		if lay.codeAtAt(j) < codeFrom(fn, lay: lay, b: b, k: table.successor(j)) then return Option.some(j)
+	end 'back'
+	return Option.none
+end 'lastWritten'
+
+// landingOf is the block whose start control reaches out of block b, which has no code: b itself where it is laid out.
+function landingOf(lay BlockLayout, b Count) returns ir.Index
+	if lay.codeEndAt(b) != notPlaced then return blockIdOf(b) as ir.Index
+	return table.itemAt(lay.resolved, at: b) as ir.Index
+end 'landingOf'
+
+function positionIn(lay BlockLayout, b Count) returns Count
+	return table.itemAt(lay.position, at: b)
+end 'positionIn'
+
+// isEdgeTransfer is whether instruction k of fn is a branch or a jump along an edge.
+function isEdgeTransfer(fn MirFunction, k Count) returns bool
+	return fn.kindAt(k) == MKind.target and fn.refAt(k) == MRef.edge and not isTableEntryAt(fn, k: k)
+end 'isEdgeTransfer'
+
+// isTableEntryAt is whether instruction k of fn is an entry of the jump table that ends its block.
+function isTableEntryAt(fn MirFunction, k Count) returns bool
+	return fn.kindAt(k) == MKind.target and fn.refAt(k) == MRef.edge and fn.formAt(k) == tableEntryForm(fn.arch)
+end 'isTableEntryAt'

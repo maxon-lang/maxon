@@ -92,13 +92,13 @@ end 'a constant address past the constant data is refused'
 test 'a location kind the format does not have is refused, naming the version'
 	for kind in [4, 6] 'kinds'
 		var w = addressWriter()
-		requirePatchedRefused(w, inLocals: true, at: MxdbgLocalLocKind, value: kind as MxdbgIndex, want: "local 0 names location kind {kind}, which version 16 of the format does not have")
+		requirePatchedRefused(w, inLocals: true, at: MxdbgLocalLocKind, value: kind as MxdbgIndex, want: "local 0 names location kind {kind}, which version 17 of the format does not have")
 	end 'kinds'
 end 'a location kind the format does not have is refused, naming the version'
 
 test 'a sidecar of another version of the format is refused'
 	var w = addressWriter()
-	requirePatchedRefused(w, inLocals: false, at: MxdbgOffVersion, value: 15, want: "it is version 15 of the format, and this compiler reads version 16")
+	requirePatchedRefused(w, inLocals: false, at: MxdbgOffVersion, value: 16, want: "it is version 16 of the format, and this compiler reads version 17")
 end 'a sidecar of another version of the format is refused'
 
 function expectReason(reason String, want String)
@@ -200,6 +200,38 @@ test 'held elements round-trip from the writer to the reader, found by the code 
 		table.assertEqStr(found, expected: want, label: "the held elements at {offset}")
 	end 'stops'
 end 'held elements round-trip from the writer to the reader, found by the code they hold over'
+
+// placeWriter is the sidecar of a function with a place of a statement that leaves two locals unsettled, and one of a statement
+// that the branch there reaches where it is not taken, which leaves the held elements so.
+function placeWriter() returns MxdbgWriter
+	var w = writerOfMain()
+	w.addFile("main.maxon")
+	w.addPlace(4, fileId: 0, line: 7, column: 2, site: MxdbgNoInlineSite, when: MxdbgPlaceWhen.always, elements: false)
+	w.addUnsettled("v", site: MxdbgNoInlineSite)
+	w.addUnsettled("w", site: MxdbgNoInlineSite)
+	w.addPlace(8, fileId: 0, line: 9, column: 3, site: MxdbgNoInlineSite, when: MxdbgPlaceWhen.fallen, elements: true)
+	return w
+end 'placeWriter'
+
+test 'the places of statements with no code round-trip from the writer to the reader'
+	var w = placeWriter()
+	let r = readOf(built(w))
+	if r.placeCount() != 2 then panic("expected 2 places, got {r.placeCount()}")
+	if r.word(r.places, i: 0, field: MxdbgPlaceCodeOffset) != 4 or r.word(r.places, i: 0, field: MxdbgPlaceLine) != 7 or r.word(r.places, i: 1, field: MxdbgPlaceCol) != 3 then panic("where the statements are")
+	if r.placeWhen(0) != MxdbgPlaceWhen.always or r.placeWhen(1) != MxdbgPlaceWhen.fallen then panic("when each place is at its statement")
+	if not r.leavesUnsettled(0, name: "v", site: MxdbgNoInlineSite) or not r.leavesUnsettled(0, name: "w", site: MxdbgNoInlineSite) then panic("the first place leaves v and w unsettled")
+	if r.leavesUnsettled(0, name: "v", site: 0) or r.leavesUnsettled(1, name: "v", site: MxdbgNoInlineSite) then panic("another body's v, and the second place's, are settled")
+	if r.leavesElementsUnsettled(0) or not r.leavesElementsUnsettled(1) then panic("the second place alone leaves the held elements unsettled")
+end 'the places of statements with no code round-trip from the writer to the reader'
+
+test 'a place of a statement that names what its tables do not hold is refused'
+	for (field, value, want) in [(MxdbgPlaceFileId, 1 as MxdbgIndex, "statement place 0 names a file past the file table"), (MxdbgPlaceSite, 0 as MxdbgIndex, "statement place 0 names a site past the table"), (MxdbgPlaceFlags, 3 as MxdbgIndex, "statement place 0 has flags 3, which this compiler does not read"), (MxdbgPlaceUnsettledCount, 3 as MxdbgIndex, "statement place 0 has unsettled locals past their table")] 'fields'
+		var w = placeWriter()
+		var image = built(w)
+		patchDword(image, offset: sumOf(readDword(image, offset: MxdbgOffPlaceTableOff) as Count, b: field), value: value)
+		requireImageRefused(image, want: want)
+	end 'fields'
+end 'a place of a statement that names what its tables do not hold is refused'
 
 function readOf(consumes image ByteArray) returns MxdbgReader
 	return match consumes MxdbgReader.parse(image) 'parsed'

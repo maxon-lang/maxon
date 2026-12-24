@@ -590,6 +590,7 @@ enum DumpSection
 	types
 	lines
 	statements
+	places
 	inline
 	consts
 	globals
@@ -633,6 +634,7 @@ function dumpSection(reader mxdbg.MxdbgReader, section DumpSection) returns Stri
 		types gives typesDump(reader)
 		lines gives linesDump(reader, offsets: true)
 		statements gives linesDump(reader, offsets: false)
+		places gives placesDump(reader)
 		inline gives inlineDump(reader)
 		consts gives constsDump(reader)
 		globals gives globalsDump(reader)
@@ -716,6 +718,30 @@ function linesDump(reader mxdbg.MxdbgReader, offsets bool) returns String
 	end 'each'
 	return String.from(out)
 end 'linesDump'
+
+// placesDump is the places of the statements that have no code, each with when a stop there is at the statement and the locals
+// that are unsettled there.
+function placesDump(reader mxdbg.MxdbgReader) returns String
+	var out = ByteArray.create(0)
+	out.append("  statement places ({reader.placeCount()}):\n".toByteArray())
+	for i in 0 upto reader.placeCount() 'each'
+		let at = reader.place(reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceFileId), line: reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceLine), column: reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceCol))
+		let window = reader.windowOf(reader.places, i: i, firstField: mxdbg.MxdbgPlaceUnsettledFirst, countField: mxdbg.MxdbgPlaceUnsettledCount)
+		var unsettled = ast.StringList.create(0)
+		for k in window.first upto window.stop 'unsettled'
+			unsettled.push("{reader.nameOf(reader.unsettled, i: k)}{siteMark(reader.word(reader.unsettled, i: k, field: mxdbg.MxdbgUnsettledSite))}")
+		end 'unsettled'
+		if reader.leavesElementsUnsettled(i) then unsettled.push("held elements")
+		let way = match reader.placeWhen(i) 'when'
+			always gives ""
+			taken gives "  [branch taken]"
+			fallen gives "  [branch not taken]"
+		end 'when'
+		let names = "" if unsettled.isEmpty() else "  unsettled: {unsettled.joined(separator: ", ")}"
+		out.append("    {hexOffset(reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceCodeOffset) as Count)}  {at}{siteMark(reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceSite))}{way}{names}\n".toByteArray())
+	end 'each'
+	return String.from(out)
+end 'placesDump'
 
 function inlineDump(reader mxdbg.MxdbgReader) returns String
 	var out = ByteArray.create(0)

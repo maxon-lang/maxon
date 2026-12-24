@@ -58,6 +58,8 @@ export type MxdbgReader
 	export var figures as MxdbgTable
 	export var consts as MxdbgTable
 	export var globals as MxdbgTable
+	export var places as MxdbgTable
+	export var unsettled as MxdbgTable
 	var coverage as MxdbgTable
 
 	// parse reads a sidecar's bytes.
@@ -67,9 +69,9 @@ export type MxdbgReader
 		if version != MxdbgFormatVersion 'version'
 			return MxdbgParse.refused("it is version {version} of the format, and this compiler reads version {MxdbgFormatVersion}")
 		end 'version'
-		var r = MxdbgReader{image: ByteArray.create(0), pool: MxdbgTable.make(readDword(image, offset: MxdbgOffStringPoolOff) as Count, count: readDword(image, offset: MxdbgOffStringPoolSize) as Count, stride: byteStride), files: tableAt(image, at: MxdbgOffFileTableOff, stride: MxdbgFileEntrySize), funcs: tableAt(image, at: MxdbgOffFuncTableOff, stride: MxdbgFuncEntrySize), lines: tableAt(image, at: MxdbgOffLineTableOff, stride: MxdbgLineEntrySize), types: tableAt(image, at: MxdbgOffTypeTableOff, stride: MxdbgTypeEntrySize), fields: tableAt(image, at: MxdbgOffFieldTableOff, stride: MxdbgFieldEntrySize), locals: tableAt(image, at: MxdbgOffLocalTableOff, stride: MxdbgLocalEntrySize), held: tableAt(image, at: MxdbgOffHeldTableOff, stride: MxdbgHeldEntrySize), sites: tableAt(image, at: MxdbgOffInlineSiteTableOff, stride: MxdbgInlineSiteEntrySize), ranges: tableAt(image, at: MxdbgOffInlineRangeTableOff, stride: MxdbgInlineRangeEntrySize), figures: tableAt(image, at: MxdbgOffLayoutTableOff, stride: MxdbgLayoutEntrySize), consts: tableAt(image, at: MxdbgOffConstTableOff, stride: MxdbgConstEntrySize), globals: tableAt(image, at: MxdbgOffGlobalTableOff, stride: MxdbgGlobalEntrySize), coverage: tableAt(image, at: MxdbgOffCovTableOff, stride: MxdbgCovEntrySize)}
+		var r = MxdbgReader{image: ByteArray.create(0), pool: MxdbgTable.make(readDword(image, offset: MxdbgOffStringPoolOff) as Count, count: readDword(image, offset: MxdbgOffStringPoolSize) as Count, stride: byteStride), files: tableAt(image, at: MxdbgOffFileTableOff, stride: MxdbgFileEntrySize), funcs: tableAt(image, at: MxdbgOffFuncTableOff, stride: MxdbgFuncEntrySize), lines: tableAt(image, at: MxdbgOffLineTableOff, stride: MxdbgLineEntrySize), types: tableAt(image, at: MxdbgOffTypeTableOff, stride: MxdbgTypeEntrySize), fields: tableAt(image, at: MxdbgOffFieldTableOff, stride: MxdbgFieldEntrySize), locals: tableAt(image, at: MxdbgOffLocalTableOff, stride: MxdbgLocalEntrySize), held: tableAt(image, at: MxdbgOffHeldTableOff, stride: MxdbgHeldEntrySize), sites: tableAt(image, at: MxdbgOffInlineSiteTableOff, stride: MxdbgInlineSiteEntrySize), ranges: tableAt(image, at: MxdbgOffInlineRangeTableOff, stride: MxdbgInlineRangeEntrySize), figures: tableAt(image, at: MxdbgOffLayoutTableOff, stride: MxdbgLayoutEntrySize), consts: tableAt(image, at: MxdbgOffConstTableOff, stride: MxdbgConstEntrySize), globals: tableAt(image, at: MxdbgOffGlobalTableOff, stride: MxdbgGlobalEntrySize), places: tableAt(image, at: MxdbgOffPlaceTableOff, stride: MxdbgPlaceEntrySize), unsettled: tableAt(image, at: MxdbgOffUnsettledTableOff, stride: MxdbgUnsettledEntrySize), coverage: tableAt(image, at: MxdbgOffCovTableOff, stride: MxdbgCovEntrySize)}
 		let size = image.count()
-		if not fits(r.pool, size: size) or not fits(r.files, size: size) or not fits(r.funcs, size: size) or not fits(r.lines, size: size) or not fits(r.types, size: size) or not fits(r.fields, size: size) or not fits(r.locals, size: size) or not fits(r.held, size: size) or not fits(r.sites, size: size) or not fits(r.ranges, size: size) or not fits(r.figures, size: size) or not fits(r.consts, size: size) or not fits(r.globals, size: size) or not fits(r.coverage, size: size) 'past'
+		if not fits(r.pool, size: size) or not fits(r.files, size: size) or not fits(r.funcs, size: size) or not fits(r.lines, size: size) or not fits(r.types, size: size) or not fits(r.fields, size: size) or not fits(r.locals, size: size) or not fits(r.held, size: size) or not fits(r.sites, size: size) or not fits(r.ranges, size: size) or not fits(r.figures, size: size) or not fits(r.consts, size: size) or not fits(r.globals, size: size) or not fits(r.places, size: size) or not fits(r.unsettled, size: size) or not fits(r.coverage, size: size) 'past'
 			return MxdbgParse.refused("a table reaches past the end of the file")
 		end 'past'
 		r.image = image
@@ -131,6 +133,12 @@ export type MxdbgReader
 				return MxdbgParse.refused("inline range {i} names a site past the table")
 			end 'site'
 		end 'ranges'
+		for i in 0 upto r.places.count 'places'
+			match consumes r.placeRefusal(i) 'place'
+				some(reason) then return MxdbgParse.refused("statement place {i} {reason}")
+				none then break
+			end 'place'
+		end 'places'
 		for i in 0 upto r.coverage.count 'points'
 			if r.pastTable(r.coverage, i: i, field: MxdbgCovFileId, other: r.files) then return MxdbgParse.refused("coverage point {i} names a file past the file table")
 			let flags = r.word(r.coverage, i: i, field: MxdbgCovFlags)
@@ -138,6 +146,16 @@ export type MxdbgReader
 		end 'points'
 		return MxdbgParse.read(r)
 	end 'parse'
+
+	// placeRefusal is why parse refuses statement place i, or none.
+	function placeRefusal(i Count) returns Option with String
+		if self.pastTable(places, i: i, field: MxdbgPlaceFileId, other: files) then return Option.some("names a file past the file table")
+		if self.word(places, i: i, field: MxdbgPlaceSite) != MxdbgNoInlineSite and self.pastTable(places, i: i, field: MxdbgPlaceSite, other: sites) then return Option.some("names a site past the table")
+		let flags = self.word(places, i: i, field: MxdbgPlaceFlags)
+		if not mxdbgPlaceWhenOf(flags).isSome() then return Option.some("has flags {flags}, which this compiler does not read")
+		if self.windowOf(places, i: i, firstField: MxdbgPlaceUnsettledFirst, countField: MxdbgPlaceUnsettledCount).stop > unsettled.count then return Option.some("has unsettled locals past their table")
+		return Option.none
+	end 'placeRefusal'
 
 	// windowOf is the records that belong to record i of owner in the table that its words at firstField and countField
 	// name: the first, and as many.
@@ -354,6 +372,32 @@ export type MxdbgReader
 			none gives Option.none
 		end 'global'
 	end 'globalNamed'
+
+	export function placeCount() returns Count
+		return places.count
+	end 'placeCount'
+
+	// placeWhen is when a stop at statement place i is at the statement, which parse holds to what it knows.
+	export function placeWhen(i Count) returns MxdbgPlaceWhen
+		return match consumes mxdbgPlaceWhenOf(self.word(places, i: i, field: MxdbgPlaceFlags)) 'when'
+			some(when) gives when
+			none gives panic("MxdbgReader.placeWhen: statement place {i} has flags that parse refuses")
+		end 'when'
+	end 'placeWhen'
+
+	// leavesUnsettled is whether statement place i has the local of name that site declares among its unsettled ones.
+	export function leavesUnsettled(i Count, name String, site MxdbgIndex) returns bool
+		let window = self.windowOf(places, i: i, firstField: MxdbgPlaceUnsettledFirst, countField: MxdbgPlaceUnsettledCount)
+		for k in window.first upto window.stop 'unsettled'
+			if self.word(unsettled, i: k, field: MxdbgUnsettledSite) == site and self.nameOf(unsettled, i: k) == name then return true
+		end 'unsettled'
+		return false
+	end 'leavesUnsettled'
+
+	// leavesElementsUnsettled is whether the held elements over statement place i are unsettled there.
+	export function leavesElementsUnsettled(i Count) returns bool
+		return (self.word(places, i: i, field: MxdbgPlaceFlags) and MxdbgPlaceFlagElements) != 0
+	end 'leavesElementsUnsettled'
 
 	export function lineCount() returns Count
 		return lines.count

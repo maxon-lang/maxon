@@ -98,6 +98,26 @@ test 'a join that sends both sides of a branch along the first one ends what the
 	expectSaid(f, binding: untouched, want: "%{seven}", label: "a local neither side assigns")
 end 'a join that sends both sides of a branch along the first one ends what they leave unalike'
 
+// A side that comes to run whichever way the condition goes keeps only the statements that every way ran.
+test 'a join that sends both sides of a branch along the first one drops the statements of that side alone'
+	var p = ir.irProject()
+	var c = Counting.open(p, count: meetBlocks)
+	let x = branchOnParam(c, ifTrue: meetThen, trueArgs: ir.RegList.create(0), ifFalse: meetElse, falseArgs: ir.RegList.create(0))
+	c.jump(meetThen, to: meetJoin, args: ir.RegList.create(0))
+	c.jump(meetElse, to: meetJoin, args: ir.RegList.create(0))
+	var f = returned(c, at: meetJoin, result: x)
+	for (block, delta) in [(meetBranch, 1 as diag.U32), (meetThen, 2 as diag.U32), (meetThen, 3 as diag.U32), (meetElse, 3 as diag.U32), (meetJoin, 4 as diag.U32)] 'statements'
+		let span = ir.ownSpan(f.origins, module: 0, anchor: 0, delta: delta)
+		f.debug.push(ir.DebugEntry.statement(span, block: block, offset: 0))
+	end 'statements'
+	f = foldedBlocks(p, f: f, count: 1, label: "statements")
+	var kept = ""
+	for entry in f.debug 'entries'
+		if entry.kind == ir.DebugKind.debugStatement and entry.block != ir.noAnchor then kept = "{kept}{ir.spanDelta(entry.call)} "
+	end 'entries'
+	if kept != "1 3 4 " then panic("the statements that stay are {kept}, not the branch's, the one both sides ran and the one past them")
+end 'a join that sends both sides of a branch along the first one drops the statements of that side alone'
+
 // Where the branch's first edge enters the meeting block itself, the second side's block no longer runs.
 test 'a join along the edge that enters the meeting block ends what the side it leaves out assigned'
 	var p = ir.irProject()

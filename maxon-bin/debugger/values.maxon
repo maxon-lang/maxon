@@ -340,15 +340,29 @@ function interruptedAt(host M, reader mxdbg.MxdbgReader, consumes registers Opti
 end 'interruptedAt'
 
 // LocalScope is the locals a frame reads: those of its physical function, at its offset, that the body of its inline site
-// declares, the function's own body for none.
+// declares, the function's own body for none, at the statement of a place of the sidecar where the stop is at one.
 type LocalScope
 	var func as Count
 	var offset as Count
 	var site as Option with Count
+	var place as Option with Count
 
-	static function make(func Count, offset Count, consumes site Option with Count) returns LocalScope
-		return LocalScope{func: func, offset: offset, site: site}
+	static function make(func Count, offset Count, consumes site Option with Count, consumes place Option with Count) returns LocalScope
+		return LocalScope{func: func, offset: offset, site: site, place: place}
 	end 'make'
+
+	// isUnsettled is whether the records of the offset say another value of the local of a name than it has at the statement
+	// that the stop is at.
+	function isUnsettled(reader mxdbg.MxdbgReader, name String) returns bool
+		let declared = match site 'site'
+			some(s) gives mxdbg.mxdbgWord(s)
+			none gives mxdbg.MxdbgNoInlineSite
+		end 'site'
+		return match place 'place'
+			some(i) gives reader.leavesUnsettled(i, name: name, site: declared)
+			none gives false
+		end 'place'
+	end 'isUnsettled'
 
 	// declares is whether the scope's body declares the local of record k.
 	function declares(reader mxdbg.MxdbgReader, k Count) returns bool
@@ -459,6 +473,7 @@ function localPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading 
 	let records = localRecords(reader, scope: scope, name: name)
 	let typeId = records.typeId
 	let typeName = reader.nameOf(reader.types, i: typeId)
+	if scope.isUnsettled(reader, name: name) then return LocalPlace.missing(typeName.clone(), reason: optimizedOutReason.clone())
 	if not records.held.isSome() 'notWhole'
 		if records.pieces.count() > 0 then return splitPlace(host, reader: reader, reading: reading, typeId: typeId, pieces: records.pieces)
 		if records.optimizedOut then return LocalPlace.missing(typeName.clone(), reason: optimizedOutReason.clone())

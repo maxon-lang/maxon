@@ -98,6 +98,9 @@ export type BodyTrim
 		for i in 0 upto f.debug.count() 'calls'
 			if f.debugAt(i).kind == DebugKind.debugSite then calls.push(f.debugAt(i).call)
 		end 'calls'
+		for i in 0 upto f.debug.count() 'statements'
+			if f.debugAt(i).kind == DebugKind.debugStatement and f.debugAt(i).block != noAnchor then self.keepSitesUp(f, span: f.debugAt(i).call)
+		end 'statements'
 		for span in f.spans 'instrs'
 			self.keepSitesUp(f, span: span)
 		end 'instrs'
@@ -130,11 +133,12 @@ export type BodyTrim
 				debugHeldElsewhere then self.keepEntryOf(i, body: f.debugAt(i).body)
 				debugValue or
 				debugEnd then self.keepHeld(f, i: i)
+				debugStatement then self.keepStatement(f, i: i)
 				debugHeld then continue 'names'
 			end 'kind'
 		end 'names'
 		for i in 0 upto f.debug.count() 'anchored'
-			if not f.debugAt(i).anchored() then continue 'anchored'
+			if not f.debugAt(i).changesBinding() then continue 'anchored'
 			if f.debugAt(i).endsScopes() 'scopes'
 				self.keepEntryOf(i, body: f.debugAt(i).body)
 			end 'scopes' else 'binding'
@@ -148,6 +152,11 @@ export type BodyTrim
 		if sites.holds(site) then self.keepEntry(i)
 		return table.successor(site)
 	end 'keepSite'
+
+	// keepStatement keeps the statement i that control still reaches, whose site findSites kept.
+	function keepStatement(mutates self, f IrFunction, i Count)
+		if f.debugAt(i).block != noAnchor then self.keepEntry(i)
+	end 'keepStatement'
 
 	function keepEntry(mutates self, i Count)
 		_ = debug.place(i, count: 1)
@@ -218,8 +227,9 @@ export type BodyTrim
 			f.debug.get(i).reg = placedReg(places.regs, v: f.debug.get(i).reg, count: 1)
 			f.debug.get(i).body = self.placedBody(f.debug.get(i).body)
 			f.debug.get(i).call = self.placedSpan(f.debug.get(i).call)
+			// The code alone decides which slots stay: a local in one that no code uses is nowhere.
 			let slot = f.debug.get(i).slot
-			if f.debug.get(i).isBinding() and slot != noBinding then f.debug.get(i).slot = places.slots.place(slot, count: 1)
+			if f.debug.get(i).isBinding() and slot != noBinding then f.debug.get(i).slot = places.slots.place(slot, count: 1) if places.slots.holds(slot) else noBinding
 			let binding = f.debug.get(i).binding
 			if binding == noBinding then continue 'entries'
 			if not debug.holds(binding) then panic("ir: entry {i} of the debug list of {panicName(f)} names one that goes")

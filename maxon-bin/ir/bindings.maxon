@@ -21,8 +21,9 @@ export let noPiece = 4294967295 as Count
 // or parameter of the source (a binding, numbered by its place in the list), a definition of a binding (an assignment, the
 // declaration or a parameter's entry) and the register that holds the value it gives, or noReg for a binding that stays in
 // its slot, or the end of the scopes of bindings or of what is known of one's value (endValue): past it the binding has none
-// until a definition.
-// A definition and an end are anchored where the source puts them, as a place
+// until a definition. A statement is the place where control reaches one of the source, whatever is left of its code, so that
+// a breakpoint on its line has where to stand (backend's StatementPlaces).
+// A definition, an end and a statement are anchored where the source puts them, as a place
 // among the instructions of a block, which no pass moves with an instruction (AnchorMoves).
 export enum DebugKind
 	debugSite
@@ -31,6 +32,7 @@ export enum DebugKind
 	debugEnd
 	debugHeldElsewhere
 	debugHeld
+	debugStatement
 end 'DebugKind'
 
 // DebugEntry is an entry of the list: for debugSite, the callee, its link name where the callee stands for another (opt.nameSites), and the span of the call, whose origin's site is the site the
@@ -54,7 +56,7 @@ end 'DebugKind'
 // as it is held: the address of an array's buffer (piece noPiece), or an element of it piece bytes past it, of the buffer's
 // entry (binding), in the slot it is held in until SSA construction. It is defined and ended as a local is, and its memory
 // is not current from its first definition or end until it is released (a debugEnd with released), whatever its definitions
-// say in between.
+// say in between. For debugStatement, the span of the statement (call) and the anchor.
 export type DebugEntry
 	export var kind as DebugKind
 	export var callee as ast.FuncID
@@ -82,8 +84,13 @@ export type DebugEntry
 	end 'unset'
 
 	export function anchored() returns bool
-		return kind == DebugKind.debugValue or kind == DebugKind.debugEnd
+		return self.changesBinding() or kind == DebugKind.debugStatement
 	end 'anchored'
+
+	// changesBinding is whether the entry says something of what a binding holds from its anchor on: a definition or an end.
+	export function changesBinding() returns bool
+		return kind == DebugKind.debugValue or kind == DebugKind.debugEnd
+	end 'changesBinding'
 
 	// isBinding is whether the entry is a name that definitions and ends give a value.
 	export function isBinding() returns bool
@@ -158,6 +165,15 @@ export type DebugEntry
 		entry.offset = offset
 		return entry
 	end 'valueEnd'
+
+	// statement is the place where control reaches the statement of the span.
+	export static function statement(span Word, block Count, offset Count) returns DebugEntry
+		var entry = DebugEntry.unset(DebugKind.debugStatement)
+		entry.call = span
+		entry.block = block
+		entry.offset = offset
+		return entry
+	end 'statement'
 
 	// release is the place past which the memory of the word that binding holds is current again.
 	export static function release(binding Count, block Count, offset Count) returns DebugEntry
@@ -761,7 +777,7 @@ export type PastAnchors
 		for onEdge in [true, false] 'parts'
 			for back in 1 to listed.count() 'backwards'
 				let i = table.itemAt(listed, at: try listed.count() - back otherwise panic("ir: an entry before the first"))
-				if f.debugAt(i).edge != (slot if onEdge else noAnchor) then continue 'backwards'
+				if f.debugAt(i).edge != (slot if onEdge else noAnchor) or not f.debugAt(i).changesBinding() then continue 'backwards'
 				if f.debugAt(i).endsScopes() 'scopes'
 					scopesEnded.push(i)
 					continue 'backwards'
@@ -797,7 +813,7 @@ export type PastAnchors
 		mark = table.successor(mark)
 		for n in 0 upto listed.count() 'opening'
 			let i = table.itemAt(listed, at: n)
-			if f.debugAt(i).block != block or f.debugAt(i).offset != 0 or f.debugAt(i).edge != noAnchor then continue 'opening'
+			if f.debugAt(i).block != block or f.debugAt(i).offset != 0 or f.debugAt(i).edge != noAnchor or not f.debugAt(i).changesBinding() then continue 'opening'
 			if f.debugAt(i).endsScopes() 'scopes'
 				scopesEnded.push(i)
 			end 'scopes' else 'binding'
@@ -843,6 +859,7 @@ export type PastAnchors
 				end 'kept'
 			end 'params'
 		end 'edges'
+		self.joinStatements(f, b: b, kept: kept, lands: lands)
 		self.dropUnrun(f, b: b, ran: ownCount(f, b: b), kept: kept)
 		if split.count() == 0 and slotted.count() == 0 then return
 		var at = b
@@ -875,6 +892,54 @@ export type PastAnchors
 			self.index(f, i: table.predecessor(f.debug.count()))
 		end 'split'
 	end 'joinPaths'
+
+	// joinStatements drops each statement on the path along the edge in slot kept of block b's terminator, as edges holds it,
+	// that another edge's path does not run too: the kept path then runs for every path, and a stop on the statement would be
+	// one that the program never made.
+	function joinStatements(mutates f IrFunction, b Count, kept Count, lands Count)
+		var keptStatements = Array.create(0) as Array with Count
+		var otherStatements = Array.create(0) as Array with Count
+		self.statementsOn(f, b: b, slot: kept, lands: lands, out: keptStatements)
+		for slot in 0 upto edges.out.count() 'edges'
+			if slot == kept or keptStatements.count() == 0 then continue 'edges'
+			self.statementsOn(f, b: b, slot: slot, lands: lands, out: otherStatements)
+			for k in 1 to keptStatements.count() 'kept'
+				let at = try keptStatements.count() - k otherwise break 'kept'
+				let i = table.itemAt(keptStatements, at: at)
+				var shared = false
+				for other in otherStatements 'others'
+					shared = shared or f.debugAt(other).call == f.debugAt(i).call
+				end 'others'
+				if shared then continue 'kept'
+				dropEntry(f, i: i)
+				table.setItemAt(keptStatements, at: at, value: table.itemAt(keptStatements, at: table.predecessor(keptStatements.count())))
+				_ = try keptStatements.pop() otherwise panic("ir: a statement past the kept path's")
+			end 'kept'
+		end 'edges'
+	end 'joinStatements'
+
+	// statementsOn lists in out the statements that the path along the edge in slot of block b's terminator, as edges holds
+	// it, runs before it reaches lands.
+	function statementsOn(f IrFunction, b Count, slot Count, lands Count, mutates out Array with Count)
+		out.clear()
+		self.addStatements(f, block: b, onBlock: false, slot: slot, out: out)
+		var block = blockIndex(edges.outAt(slot))
+		while block != lands 'blocks'
+			self.addStatements(f, block: block, onBlock: true, slot: jumpSlot, out: out)
+			block = blockIndex(jumpTarget(f.blockAt(block).term))
+		end 'blocks'
+	end 'statementsOn'
+
+	// addStatements adds to out the statements anchored in block on the edge in slot alone, and where onBlock on every path
+	// through it.
+	function addStatements(f IrFunction, block Count, onBlock bool, slot Count, mutates out Array with Count)
+		var i = self.firstIn(block)
+		while i != noDefinition 'entries'
+			let entry = f.debugAt(i)
+			if entry.kind == DebugKind.debugStatement and entry.block == block and (entry.edge == slot or (onBlock and entry.edge == noAnchor)) then out.push(i)
+			i = table.itemAt(next, at: i)
+		end 'entries'
+	end 'addStatements'
 
 	// walkPath leaves in otherPath what the path along the edge in slot of block b's terminator, as edges holds it, says of
 	// each binding up to lands, and in pathParams and pathValues the parameters it binds on the way, those of lands among
@@ -970,8 +1035,7 @@ export type PastAnchors
 			if f.debugAt(i).block != b then continue 'entries'
 			let edge = f.debugAt(i).edge
 			if f.debugAt(i).offset <= ran and (edge == noAnchor or edge == kept) then continue 'entries'
-			f.debug.get(i).block = noAnchor
-			f.debug.get(i).edge = noAnchor
+			dropEntry(f, i: i)
 		end 'entries'
 	end 'dropUnrun'
 
@@ -993,8 +1057,17 @@ export type PastAnchors
 	// carry anchors at offset of block, on the edge in slot edge alone or on every path (noAnchor), a copy of entry i, whose
 	// definition gives reg there. exact is whether every path the copy is on ran the definition; where some did not, the copy
 	// of a register's definition ends the binding's value instead, which none of those may take, and that of a slot holds,
-	// since the slot is where the binding lives on every path. joined is DebugEntry.joined.
+	// since the slot is where the binding lives on every path. joined is DebugEntry.joined. A statement goes only where every
+	// path ran it.
 	export function carry(mutates self, mutates f IrFunction, i Count, block Count, offset Count, edge Count, exact bool, reg Reg, joined bool)
+		if f.debugAt(i).kind == DebugKind.debugStatement 'statement'
+			if not exact then return
+			var reached = DebugEntry.statement(f.debugAt(i).call, block: block, offset: offset)
+			reached.edge = edge
+			pushDebug(f, entry: reached)
+			self.index(f, i: table.predecessor(f.debug.count()))
+			return
+		end 'statement'
 		let binding = f.debugAt(i).binding
 		var carried = DebugEntry.valueEnd(binding, block: block, offset: offset)
 		if f.debugAt(i).endsScopes() 'scopes'
@@ -1010,6 +1083,13 @@ export type PastAnchors
 		self.index(f, i: table.predecessor(f.debug.count()))
 	end 'carry'
 end 'PastAnchors'
+
+// dropEntry says that the anchored entry i of f's debug list never happens.
+function dropEntry(mutates f IrFunction, i Count)
+	if i >= f.debug.count() then panic("ir: an anchored entry past the debug list")
+	f.debug.get(i).block = noAnchor
+	f.debug.get(i).edge = noAnchor
+end 'dropEntry'
 
 // readOnPath is what the register r is read as, on a path that binds each register of params to the one of values beside it.
 function readOnPath(r Reg, names RegList, params RegList, values RegList) returns Reg
@@ -1034,6 +1114,7 @@ end 'applyEntries'
 // end of scopes takes away what the path said of a binding it ends, which is then out of scope where the path goes.
 function applyEntry(f IrFunction, i Count, names RegList, params RegList, values RegList, mutates path PathBindings)
 	let entry = f.debugAt(i)
+	if not entry.changesBinding() then return
 	if entry.endsScopes() 'scopes'
 		var back = path.count()
 		while back > 0 'bindings'
@@ -1193,9 +1274,9 @@ export function remapEdges(mutates f IrFunction, b Count, old Term, new Term)
 		let target = before.outAt(slot)
 		let into = entering(after, target: target, upTo: after.out.count())
 		let was = entering(before, target: target, upTo: before.out.count())
-		if into == 0 'gone'
-			f.debug.get(i).block = noAnchor
-			f.debug.get(i).edge = noAnchor
+		// A statement that a merged edge takes is one that only some of its paths run.
+		if into == 0 or (into < was and f.debugAt(i).kind == DebugKind.debugStatement) 'gone'
+			dropEntry(f, i: i)
 		end 'gone' else if into < was 'merged'
 			// The edge now also takes paths that never took the old one: what it defined is known on none of them, and what it
 			// released is released on none of them.
@@ -1371,7 +1452,7 @@ function soleSlots(f IrFunction, slots Array with Count) returns Array with Coun
 	var apart = Array.create(f.debug.count()) as Array with bool
 	for i in 0 upto slots.count() 'definitions'
 		let entry = f.debugAt(i)
-		if not entry.anchored() or entry.endsScopes() or entry.awaiting or entry.block == noAnchor then continue 'definitions'
+		if not entry.changesBinding() or entry.endsScopes() or entry.awaiting or entry.block == noAnchor then continue 'definitions'
 		let slot = table.itemAt(slots, at: i)
 		let before = table.itemAt(home, at: entry.binding)
 		if slot == notInSlot or slot == noBinding or (before != notInSlot and before != slot) then table.setItemAt(apart, at: entry.binding, value: true)
@@ -1413,7 +1494,7 @@ function nameHolders(mutates f IrFunction, fields Array with Count)
 		if f.debugAt(i).kind == DebugKind.debugLocal and first != noBinding then table.setItemAt(second, at: first, value: i)
 	end 'locals'
 	for i in 0 upto listed 'definitions'
-		if not f.debugAt(i).anchored() or f.debugAt(i).endsScopes() or f.debugAt(i).block == noAnchor then continue 'definitions'
+		if not f.debugAt(i).changesBinding() or f.debugAt(i).endsScopes() or f.debugAt(i).block == noAnchor then continue 'definitions'
 		let first = f.debugAt(i).binding
 		if not f.debugAt(first).byRef or f.debugAt(first).binding != noBinding then continue 'definitions'
 		// A second name from before was given every definition of the first.
@@ -1494,7 +1575,9 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		var entry = callee.debugAt(i).clone()
 		if entry.endsScopes() 'scopes'
 			entry.body = movedSite(entry.body, siteBase: copy.site, copySite: copy.site)
-		end 'scopes' else 'binding'
+		end 'scopes' else if entry.kind == DebugKind.debugStatement 'statement'
+			entry.call = movedSpan(entry.call, base: copy.origins)
+		end 'statement' else 'binding'
 			if entry.awaiting then table.setItemAt(awaits, at: entry.binding, value: true)
 			entry.binding = carriedBinding(carried, binding: entry.binding)
 		end 'binding'

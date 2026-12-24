@@ -269,13 +269,15 @@ end 'isShell'
 // coverage point's span is a coverage row, and the first is that point's code (covered). An arm's row is a coverage row
 // alone, no statement and no line entry, and the row after it is compared with the row before it, so an arm's counter adds
 // no step or stop for a debugger. At the first row of an inline site's code, before the body's row, each site that begins
-// there, outermost first, has a call-entry row at its call's place, where a stop shows the caller's line.
+// there, outermost first, has a call-entry row at its call's place, where a stop shows the caller's line. Then come the places of the statements
+// whose lines no entry of their function is on (UnenteredLines).
 function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellSources, lines CodeLines, firstFile project.CountList, mutates covered CoveredSpans)
 	var f = 0 as Count
 	var lastFunction = lines.functions.count()
 	var rule = LineEntryRule.new()
 	var begun = Array.filled(lines.siteCallees.count(), value: false)
 	var begunSites = project.CountList.create(0)
+	var unentered = UnenteredLines.of(p, shells: shells, lines: lines, firstFile: firstFile)
 	for r in 0 upto lines.rowOffsets.count() 'rows'
 		let offset = lines.rowOffsets.get(r)
 		while f < lines.functions.count() and lines.endAt(f) <= offset 'function'
@@ -300,7 +302,9 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellSourc
 				w.addLine(mxdbg.mxdbgWord(offset), fileId: at.file, line: 0, column: 0, flags: mxdbg.MxdbgLineFlagStatement or mxdbg.MxdbgLineFlagCallEntry)
 				continue 'calls'
 			end 'unplaced'
-			writePlacedLine(w, offset: offset, place: at, flags: rule.flagsOf(at, span: call, isCallEntry: true) or mxdbg.MxdbgLineFlagCallEntry)
+			let flags = rule.flagsOf(at, span: call, isCallEntry: true)
+			if (flags and mxdbg.MxdbgLineFlagLineEntry) != 0 then unentered.enter(lines, f: f, span: call, place: at)
+			writePlacedLine(w, offset: offset, place: at, flags: flags or mxdbg.MxdbgLineFlagCallEntry)
 		end 'calls'
 		let place = SourcePlace.of(p, shells: shells, span: span, origins: lines.origins, firstFile: firstFile)
 		if place.file == mxdbg.MxdbgNoSourceFile 'unplaced'
@@ -318,9 +322,91 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellSourc
 			writePlacedLine(w, offset: offset, place: place, flags: coverageBit)
 			continue 'rows'
 		end 'moved'
-		writePlacedLine(w, offset: offset, place: place, flags: rule.flagsOf(place, span: span, continues: lines.rowContinuesAt(r)) or coverageBit)
+		let flags = rule.flagsOf(place, span: span, continues: lines.rowContinuesAt(r))
+		if (flags and mxdbg.MxdbgLineFlagLineEntry) != 0 then unentered.enter(lines, f: f, span: span, place: place)
+		writePlacedLine(w, offset: offset, place: place, flags: flags or coverageBit)
 	end 'rows'
+	unentered.write(w, lines: lines)
 end 'writeRows'
+
+// UnenteredLines are the places of the statements that have no row (CodeLines.places), by the line each is on, of which only
+// those of a line that the code of their function enters nowhere are written: a breakpoint on any other line has its line
+// entries. Of the statements of such a line, the first in the text alone keeps its places, so that a stop comes once.
+type UnenteredLines
+	var at as Array with SourcePlace
+	var functions as project.CountList
+	var entered as Array with bool
+	// byLine is the last place of each line, keyed by its file and line, and next the one of its line before each, or noPlace.
+	var byLine as table.IntMap with Count
+	var next as project.CountList
+
+	static function of(p ast.Project, shells ShellSources, lines CodeLines, firstFile project.CountList) returns UnenteredLines
+		var made = UnenteredLines{at: Array.create(0), functions: project.CountList.create(0), entered: Array.create(0), byLine: table.IntMap.new(), next: project.CountList.create(0)}
+		for i in 0 upto lines.places.count() 'places'
+			let held = lines.places.get(i)
+			let place = SourcePlace.of(p, shells: shells, span: held.span, origins: lines.origins, firstFile: firstFile)
+			let sourceless = place.file == mxdbg.MxdbgNoSourceFile
+			made.functions.push(containing(lines.starts, offset: held.at))
+			made.entered.push(sourceless)
+			made.next.push(noPlace)
+			if not sourceless 'line'
+				let key = lineKey(place)
+				var slot as Count
+				if made.byLine.find(key, slot: slot) then table.setItemAt(made.next, at: i, value: made.byLine.valueAt(slot))
+				made.byLine.insert(key, value: i)
+			end 'line'
+			made.at.push(place)
+		end 'places'
+		return made
+	end 'of'
+
+	// enter says that a line entry of span, at place, is in the code of function f.
+	function enter(mutates self, lines CodeLines, f Count, span ir.Word, place SourcePlace)
+		var slot as Count
+		if not byLine.find(lineKey(place), slot: slot) then return
+		var i = byLine.valueAt(slot)
+		while i != noPlace 'chain'
+			if table.itemAt(functions, at: i) == f and siteOfPlace(lines, i: i) == ir.spanSite(lines.origins, s: span) then table.setItemAt(entered, at: i, value: true)
+			i = table.itemAt(next, at: i)
+		end 'chain'
+	end 'enter'
+
+	// isFirst is whether no statement of the line of place i, in the same body of its function, is before it in the text.
+	function isFirst(lines CodeLines, i Count) returns bool
+		let place = try at.get(i) otherwise panic("backend: a place past the list")
+		var j = byLine.getOr(lineKey(place), fallback: noPlace)
+		while j != noPlace 'chain'
+			let other = try at.get(j) otherwise panic("backend: a place past the list")
+			if table.itemAt(functions, at: j) == table.itemAt(functions, at: i) and siteOfPlace(lines, i: j) == siteOfPlace(lines, i: i) and other.column < place.column then return false
+			j = table.itemAt(next, at: j)
+		end 'chain'
+		return true
+	end 'isFirst'
+
+	function write(mutates w mxdbg.MxdbgWriter, lines CodeLines)
+		for i in 0 upto at.count() 'places'
+			if table.itemAt(entered, at: i) or not self.isFirst(lines, i: i) then continue 'places'
+			let place = at.get(i)
+			let held = try lines.places.get(i) otherwise panic("backend: a place past the list")
+			w.addPlace(mxdbg.mxdbgWord(held.at), fileId: place.file, line: place.line, column: place.column, site: sidecarSite(siteOfPlace(lines, i: i)), when: held.when, elements: held.elements)
+			for n in 0 upto held.names.count() 'unsettled'
+				w.addUnsettled(held.names.get(n), site: sidecarSite(table.itemAt(held.bodies, at: n)))
+			end 'unsettled'
+		end 'places'
+	end 'write'
+end 'UnenteredLines'
+
+let noPlace = 4294967295 as Count
+
+let lineKeyFileShift = 32 as Count
+
+function lineKey(place SourcePlace) returns Count
+	return (place.file as Count shl lineKeyFileShift) or place.line as Count
+end 'lineKey'
+
+function siteOfPlace(lines CodeLines, i Count) returns Count
+	return ir.spanSite(lines.origins, s: (try lines.places.get(i) otherwise panic("backend: a place past the list")).span)
+end 'siteOfPlace'
 
 function writePlacedLine(mutates w mxdbg.MxdbgWriter, offset Count, place SourcePlace, flags mxdbg.MxdbgIndex)
 	w.addLine(mxdbg.mxdbgWord(offset), fileId: place.file, line: place.line, column: place.column, flags: flags)

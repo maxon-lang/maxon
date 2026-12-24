@@ -37,6 +37,55 @@ type Presented
 	end 'name'
 end 'Presented'
 
+// StopView is how a stop at a code offset shows itself: with that many of the inlined frames that begin there hidden, or, where
+// place is one, at the statement of that place of the sidecar, whose own code is gone.
+export type StopView
+	var hidden as Count
+	var place as Option with Count
+
+	static function hiding(hidden Count) returns StopView
+		return StopView{hidden: hidden, place: Option.none}
+	end 'hiding'
+
+	static function atPlace(place Count) returns StopView
+		return StopView{hidden: 0, place: Option.some(place)}
+	end 'atPlace'
+
+	// same is whether the two show a stop at one offset alike.
+	function same(other Self) returns bool
+		return hidden == other.hidden and place.isSome() == other.place.isSome() and (not place.isSome() or place.clone().unwrap() == other.place.clone().unwrap())
+	end 'same'
+
+	// when is when control at the offset is where the view shows it.
+	function when(reader mxdbg.MxdbgReader) returns mxdbg.MxdbgPlaceWhen
+		return match place 'place'
+			some(i) gives reader.placeWhen(i)
+			none gives mxdbg.MxdbgPlaceWhen.always
+		end 'place'
+	end 'when'
+end 'StopView'
+
+typealias StopViews = Array with StopView
+
+// presentedPlace is a code offset as a stop at the statement of the sidecar's place i there shows it.
+function presentedPlace(reader mxdbg.MxdbgReader, i Count, offset Count) returns Presented
+	var p = Position.at(reader.functionAt(offset))
+	p.file = reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceFileId)
+	p.line = reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceLine) as Count
+	p.column = reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceCol) as Count
+	let named = reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceSite)
+	let site = Option.none as Option with Count if named == mxdbg.MxdbgNoInlineSite else Option.some(named as Count)
+	return Presented.make(p, entry: true, depth: depthOf(reader, site: site), site: site)
+end 'presentedPlace'
+
+// presentedBy is a code offset as a stop there with a view shows it.
+function presentedBy(reader mxdbg.MxdbgReader, offset Count, view StopView) returns Presented
+	return match view.place 'place'
+		some(i) gives presentedPlace(reader, i: i, offset: offset)
+		none gives presentedAt(reader, offset: offset, hidden: view.hidden)
+	end 'place'
+end 'presentedBy'
+
 // presentedAt is a code offset as a stop there shows it with `hidden` inlined frames hidden, the innermost of those that begin
 // there: with none, the body's row, every call-entry row passed over; and with h, the call-entry row of the h-th innermost site
 // beginning there, whose call is the line of the frame shown.
@@ -323,14 +372,19 @@ end 'bodyStart'
 
 // siteDepth is how many inline sites hold the code offset.
 function siteDepth(reader mxdbg.MxdbgReader, offset Count) returns Count
+	return depthOf(reader, site: reader.siteAt(offset))
+end 'siteDepth'
+
+// depthOf is how many inline sites hold the code of a site, itself among them.
+function depthOf(reader mxdbg.MxdbgReader, site Option with Count) returns Count
 	var depth = 0 as Count
-	var site = reader.siteAt(offset)
-	while site.isSome() 'sites'
+	var held = site.clone()
+	while held.isSome() 'sites'
 		depth = try depth + 1 otherwise panic("debugger: more inline sites than memory")
-		site = parentSite(reader, site: site.unwrap())
+		held = parentSite(reader, site: held.unwrap())
 	end 'sites'
 	return depth
-end 'siteDepth'
+end 'depthOf'
 
 // LogicalFrame is a frame a backtrace shows, with the index of the physical frame it stands in and the inline site whose body it
 // is, none for the physical function's own.
@@ -347,12 +401,12 @@ end 'LogicalFrame'
 typealias LogicalFrames = Array with LogicalFrame
 
 // logicalWalk is the frames a backtrace shows, numbered as `frame` selects them: each physical frame's inlined bodies,
-// innermost first, then its function, the first `hidden` of physical frame 0's left out as its stop hides them.
-function logicalWalk(reader mxdbg.MxdbgReader, textBase Count, physical PhysicalFrames, hidden Count) returns LogicalFrames
+// innermost first, then its function, those of physical frame 0 as its stop's view shows them.
+function logicalWalk(reader mxdbg.MxdbgReader, textBase Count, physical PhysicalFrames, view StopView) returns LogicalFrames
 	var frames = LogicalFrames.create(0)
 	for i in 0 upto physical.count() 'physical'
 		let offset = minus(physical.get(i).pc, by: textBase)
-		let shown = presentedAt(reader, offset: lookupOffset(physical.get(i), textBase: textBase), hidden: hidden if i == 0 else 0)
+		let shown = presentedBy(reader, offset: lookupOffset(physical.get(i), textBase: textBase), view: view.clone() if i == 0 else StopView.hiding(0))
 		var file = shown.position.file
 		var line = shown.position.line
 		var column = shown.position.column
@@ -371,9 +425,9 @@ function logicalWalk(reader mxdbg.MxdbgReader, textBase Count, physical Physical
 end 'logicalWalk'
 
 // logicalFrames are the frames a backtrace shows.
-function logicalFrames(reader mxdbg.MxdbgReader, textBase Count, physical PhysicalFrames, hidden Count) returns FrameList
+function logicalFrames(reader mxdbg.MxdbgReader, textBase Count, physical PhysicalFrames, view StopView) returns FrameList
 	var frames = FrameList.create(0)
-	for logical in logicalWalk(reader, textBase: textBase, physical: physical, hidden: hidden) 'walk'
+	for logical in logicalWalk(reader, textBase: textBase, physical: physical, view: view) 'walk'
 		frames.push(logical.frame.clone())
 	end 'walk'
 	return frames

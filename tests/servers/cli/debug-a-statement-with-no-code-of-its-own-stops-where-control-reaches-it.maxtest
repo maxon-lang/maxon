@@ -1,0 +1,57 @@
+let FoldedCase = "cli-debug-folded-statement"
+
+let FoldedSource = "tests/check/debug-info-folded.maxon"
+
+let FoldedUnknown = "unavailable"
+
+test 'a folded statement in a loop stops each time control reaches it and at no other'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText(FoldedSource)
+	let folded = sourceLineStarting(source, text: "'still'")
+	let shown = foldedSession("loop", source: source, commands: "break main.maxon:{folded};run;print i;print total;continue;print i;continue;print i;continue")
+	try Expect.equal(shown, expected: "stop {folded},2,1,stop {folded},4,stop {folded},6,", message: "the stops on the folded test")
+end 'a folded statement in a loop stops each time control reaches it and at no other'
+
+test 'a run until a statement with no code passes the branch where it goes the other way'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText(FoldedSource)
+	let loop = sourceLineStarting(source, text: "'spin'")
+	let jump = sourceLineStarting(source, text: "continue 'spin'")
+	let shown = foldedSession("until", source: source, commands: "break main.maxon:{loop};run;clear main.maxon:{loop};until main.maxon:{jump};print i;next;until main.maxon:{jump};print i;continue")
+	try Expect.equal(shown, expected: "stop {loop},stop {jump},2,stop {loop},stop {jump},4,", message: "the stops of the runs to the jump")
+end 'a run until a statement with no code passes the branch where it goes the other way'
+
+test 'a statement whose only code was a copy that allocation removed stops before its assignment'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText(FoldedSource)
+	let copied = sourceLineStarting(source, text: "kept = x")
+	let shown = foldedSession("copied", source: source, commands: "break main.maxon:{copied};run;print x;print kept;continue")
+	let stopped = "stop {copied},21,"
+	if shown != "{stopped}0," and shown != "{stopped}{FoldedUnknown}," then panic("expected {stopped} and kept as it is before the assignment, or {FoldedUnknown}, got {shown}")
+end 'a statement whose only code was a copy that allocation removed stops before its assignment'
+
+// foldedSession is what a session of the commands on source shows, each part ending in a comma: the line of each stop, and the
+// value of each print, or that it has none there. The session runs to the program's end.
+function foldedSession(name String, source String, commands String) returns String
+	let caseName = "{FoldedCase}-{name}"
+	let executable = harness.debuggeeIn(caseName, source: source, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(caseName)
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={commands}", executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	if not session.succeeded() then panic("the session {session.status.description()}. {said}")
+	if eventLines(session.stdout, start: "\{\"event\":\"exit\"").count() != 1 then panic("the program did not run to its end. {said}")
+	var shown = ""
+	for line in session.stdout.split("\n") 'events'
+		if line == "" then continue 'events'
+		let doc = try Json.parse(line) otherwise panic("an event is no JSON: {line}")
+		let event = try doc.getString(doc.root, key: "event") otherwise panic("an event has no name: {line}")
+		if event == "error" then panic("a command failed: {line}")
+		if event == "stop" then shown = "{shown}stop {try doc.getInt(doc.root, key: "line") otherwise panic("a stop has no line: {line}")},"
+		if event != "value" then continue 'events'
+		let value = try doc.getChild(doc.root, key: "value") otherwise panic("a value event has no value: {line}")
+		let unavailable = line.contains("\"unavailable\"")
+		shown = "{shown}{FoldedUnknown if unavailable else try doc.getString(value, key: "display") otherwise panic("a value has no display: {line}")},"
+	end 'events'
+	return shown
+end 'foldedSession'

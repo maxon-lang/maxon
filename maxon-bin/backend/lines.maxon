@@ -32,6 +32,8 @@ type CodeLines
 	var locals as DebugLocalList
 	var localFunctions as project.CountList
 	var held as DebugHeldList
+	// places are where a breakpoint stands on the statements that have no row, at their places in the code.
+	var places as DebugPlaceList
 	var types as DebugTypeMerge
 	// constData are the pieces of the units' debugData that the locals kept name, one after another, which the value of a
 	// local that is inData is then an offset of. Each starts on a word boundary, as in its unit, so a tagged word's key
@@ -44,7 +46,7 @@ type CodeLines
 	var globalBytes as project.CountList
 
 	static function new(base Count, textRva Count, codeSize Count, consumes buildId ByteArray) returns CodeLines
-		return CodeLines{base: base, textRva: textRva, codeSize: codeSize, buildId: buildId, functions: ast.StringList.create(0), starts: project.CountList.create(0), ends: project.CountList.create(0), rowOffsets: project.CountList.create(0), rowSpans: ir.SpanList.create(0), rowContinues: Array.create(0), origins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), frames: DebugFrameList.create(0), locals: DebugLocalList.create(0), localFunctions: project.CountList.create(0), held: DebugHeldList.create(0), types: DebugTypeMerge.new(), constData: ByteArray.create(0), globalNames: ast.StringList.create(0), globalOffsets: project.CountList.create(0), globalBytes: project.CountList.create(0)}
+		return CodeLines{base: base, textRva: textRva, codeSize: codeSize, buildId: buildId, functions: ast.StringList.create(0), starts: project.CountList.create(0), ends: project.CountList.create(0), rowOffsets: project.CountList.create(0), rowSpans: ir.SpanList.create(0), rowContinues: Array.create(0), origins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), frames: DebugFrameList.create(0), locals: DebugLocalList.create(0), localFunctions: project.CountList.create(0), held: DebugHeldList.create(0), places: DebugPlaceList.create(0), types: DebugTypeMerge.new(), constData: ByteArray.create(0), globalNames: ast.StringList.create(0), globalOffsets: project.CountList.create(0), globalBytes: project.CountList.create(0)}
 	end 'new'
 
 	static function none() returns CodeLines
@@ -142,6 +144,10 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 		let s = containing(l.sectionStarts, offset: u.lineOffsets.get(r))
 		if s < sectionCount and l.liveCode.get(s) then markSitesUp(used, marked: usedSites, origins: u.lineOrigins, calls: u.siteCalls, field: ir.spanSite(u.lineOrigins, s: u.lineSpanAt(r)))
 	end 'used'
+	for place in u.debugPlaces 'places'
+		let s = containing(l.sectionStarts, offset: place.at)
+		if s < sectionCount and l.liveCode.get(s) then markSitesUp(used, marked: usedSites, origins: u.lineOrigins, calls: u.siteCalls, field: ir.spanSite(u.lineOrigins, s: place.span))
+	end 'places'
 	var siteAt = SiteIndexes.filled(u.siteCallees.count(), value: noSite)
 	// A site's call is in a site before it, so that site's place in the description is known when the call's origin is named.
 	var originAt = SiteIndexes.filled(u.lineOrigins.count(), value: noSite)
@@ -222,6 +228,19 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 			lines.rowContinues.push(u.lineContinuesAt(r))
 		end 'live'
 	end 'rows'
+	for place in u.debugPlaces 'placed'
+		let s = containing(l.sectionStarts, offset: place.at)
+		if s >= sectionCount or not l.liveCode.get(s) then continue 'placed'
+		var placed = DebugPlace.make(placedIn(sectionAt(l, s: s), offset: place.at, begin: l.sectionAt(s).code), span: globalSpan(lines, originAt: originAt, siteAt: siteAt, u: u, span: place.span), when: place.when)
+		placed.elements = place.elements
+		for i in 0 upto place.names.count() 'unsettled'
+			match consumes describedSite(siteAt, site: table.itemAt(place.bodies, at: i)) 'body'
+				some(body) then placed.unsettle(place.names.get(i), body: body)
+				none then continue 'unsettled'
+			end 'body'
+		end 'unsettled'
+		lines.places.push(placed)
+	end 'placed'
 end 'describeUnit'
 
 // keptPiece is where the description holds what a record names by value in u's debugData. The piece that holds it is

@@ -68,6 +68,17 @@ export type MxdbgWriter
 	var heldElementKinds as Words
 	var heldElementValues as Figures
 	var heldElementFlags as Words
+	// statement places: the code offset, the statement's place, its inline site, its flags and where its unsettled locals start
+	// among unsettledNames, each with its site.
+	var placeOffsets as Words
+	var placeFiles as Words
+	var placeLines as Words
+	var placeCols as Words
+	var placeSites as Words
+	var placeFlags as Words
+	var placeUnsettled as Words
+	var unsettledNames as Words
+	var unsettledSites as Words
 	// locals and types are the tables of the locals, the types and their fields (MxdbgLocalColumns, MxdbgTypeColumns).
 	var locals as MxdbgLocalColumns
 	var types as MxdbgTypeColumns
@@ -77,7 +88,7 @@ export type MxdbgWriter
 		nameOffs.push(0)
 		var nameLens = Words.create(0)
 		nameLens.push(0)
-		return MxdbgWriter{stringPool: ByteArray.create(0), interned: table.StringMap.new(), nameOffs: nameOffs, nameLens: nameLens, fileNames: Words.create(0), funcNames: Words.create(0), funcStarts: Words.create(0), funcEnds: Words.create(0), funcPrologues: Words.create(0), funcFrames: Words.create(0), funcParams: Words.create(0), funcDisplayNames: Words.create(0), funcOrigins: Words.create(0), lineOffsets: Words.create(0), lineFiles: Words.create(0), lineLines: Words.create(0), lineCols: Words.create(0), lineFlags: Words.create(0), siteNames: Words.create(0), siteParents: Words.create(0), siteFiles: Words.create(0), siteLines: Words.create(0), siteCols: Words.create(0), siteOrigins: Words.create(0), rangeStarts: Words.create(0), rangeEnds: Words.create(0), rangeSites: Words.create(0), figureNames: Words.create(0), figures: Figures.create(0), constWords: Figures.create(0), globalNames: Words.create(0), globalOffsets: Words.create(0), globalBytes: Words.create(0), imageBase: 0, covCodes: Words.create(0), covFiles: Words.create(0), covLines: Words.create(0), covCols: Words.create(0), covBranchLines: Words.create(0), covBranchCols: Words.create(0), covOwners: Words.create(0), covFlags: Words.create(0), heldStarts: Words.create(0), heldEnds: Words.create(0), heldBaseKinds: Words.create(0), heldBaseValues: Figures.create(0), heldOffsets: Words.create(0), heldElementKinds: Words.create(0), heldElementValues: Figures.create(0), heldElementFlags: Words.create(0), locals: MxdbgLocalColumns.create(), types: MxdbgTypeColumns.create()}
+		return MxdbgWriter{stringPool: ByteArray.create(0), interned: table.StringMap.new(), nameOffs: nameOffs, nameLens: nameLens, fileNames: Words.create(0), funcNames: Words.create(0), funcStarts: Words.create(0), funcEnds: Words.create(0), funcPrologues: Words.create(0), funcFrames: Words.create(0), funcParams: Words.create(0), funcDisplayNames: Words.create(0), funcOrigins: Words.create(0), lineOffsets: Words.create(0), lineFiles: Words.create(0), lineLines: Words.create(0), lineCols: Words.create(0), lineFlags: Words.create(0), siteNames: Words.create(0), siteParents: Words.create(0), siteFiles: Words.create(0), siteLines: Words.create(0), siteCols: Words.create(0), siteOrigins: Words.create(0), rangeStarts: Words.create(0), rangeEnds: Words.create(0), rangeSites: Words.create(0), figureNames: Words.create(0), figures: Figures.create(0), constWords: Figures.create(0), globalNames: Words.create(0), globalOffsets: Words.create(0), globalBytes: Words.create(0), imageBase: 0, covCodes: Words.create(0), covFiles: Words.create(0), covLines: Words.create(0), covCols: Words.create(0), covBranchLines: Words.create(0), covBranchCols: Words.create(0), covOwners: Words.create(0), covFlags: Words.create(0), heldStarts: Words.create(0), heldEnds: Words.create(0), heldBaseKinds: Words.create(0), heldBaseValues: Figures.create(0), heldOffsets: Words.create(0), heldElementKinds: Words.create(0), heldElementValues: Figures.create(0), heldElementFlags: Words.create(0), placeOffsets: Words.create(0), placeFiles: Words.create(0), placeLines: Words.create(0), placeCols: Words.create(0), placeSites: Words.create(0), placeFlags: Words.create(0), placeUnsettled: Words.create(0), unsettledNames: Words.create(0), unsettledSites: Words.create(0), locals: MxdbgLocalColumns.create(), types: MxdbgTypeColumns.create()}
 	end 'create'
 
 	// intern is the index of the name text: the empty one writes nothing to the pool.
@@ -155,6 +166,25 @@ export type MxdbgWriter
 		heldElementValues.push(elementValue)
 		heldElementFlags.push(elementFlags)
 	end 'addHeld'
+
+	// addPlace adds a place of a statement that no line entry is on, whose unsettled locals addUnsettled adds next.
+	export function addPlace(mutates self, codeOffset MxdbgIndex, fileId MxdbgIndex, line MxdbgIndex, column MxdbgIndex, site MxdbgIndex, when MxdbgPlaceWhen, elements bool)
+		placeOffsets.push(codeOffset)
+		placeFiles.push(fileId)
+		placeLines.push(line)
+		placeCols.push(column)
+		placeSites.push(site)
+		placeFlags.push(mxdbgPlaceFlags(when, elements: elements))
+		placeUnsettled.push(mxdbgWord(unsettledNames.count()))
+	end 'addPlace'
+
+	// addUnsettled adds an unsettled local of the place added last.
+	export function addUnsettled(mutates self, name String, site MxdbgIndex)
+		if placeOffsets.count() == 0 then panic("MxdbgWriter.addUnsettled: an unsettled local was added before any place")
+		let unsettledName = self.intern(name)
+		unsettledNames.push(unsettledName)
+		unsettledSites.push(site)
+	end 'addUnsettled'
 
 	// addType registers a type; its id is its place, which a field or a local names it by.
 	export function addType(mutates self, name String, kind MxdbgIndex, size MxdbgIndex, align MxdbgIndex, elementTypeId MxdbgIndex, flags MxdbgIndex)
@@ -276,7 +306,9 @@ export type MxdbgWriter
 		let constTableOff = after(inlineRangeTableOff, stride: MxdbgInlineRangeEntrySize, count: rangeStarts.count())
 		let globalTableOff = after(constTableOff, stride: MxdbgConstEntrySize, count: constWords.count())
 		let layoutTableOff = after(globalTableOff, stride: MxdbgGlobalEntrySize, count: globalNames.count())
-		let stringPoolOff = after(layoutTableOff, stride: MxdbgLayoutEntrySize, count: figures.count())
+		let placeTableOff = after(layoutTableOff, stride: MxdbgLayoutEntrySize, count: figures.count())
+		let unsettledTableOff = after(placeTableOff, stride: MxdbgPlaceEntrySize, count: placeOffsets.count())
+		let stringPoolOff = after(unsettledTableOff, stride: MxdbgUnsettledEntrySize, count: unsettledNames.count())
 		var buf = ByteArray.create(0)
 		writeMxdbgMagic(buf)
 		writeZeros(buf, n: try MxdbgHeaderSize - buf.count() otherwise panic("mxdbg: a header shorter than its magic"))
@@ -301,6 +333,8 @@ export type MxdbgWriter
 		self.patchTable(buf, at: MxdbgOffConstTableOff, offset: constTableOff, count: constWords.count())
 		self.patchTable(buf, at: MxdbgOffGlobalTableOff, offset: globalTableOff, count: globalNames.count())
 		self.patchTable(buf, at: MxdbgOffLayoutTableOff, offset: layoutTableOff, count: figures.count())
+		self.patchTable(buf, at: MxdbgOffPlaceTableOff, offset: placeTableOff, count: placeOffsets.count())
+		self.patchTable(buf, at: MxdbgOffUnsettledTableOff, offset: unsettledTableOff, count: unsettledNames.count())
 		patchQword(buf, offset: MxdbgOffImageBase, value: imageBase)
 		self.writeRecords(buf, stride: MxdbgFileEntrySize, count: fileNames.count(), names: Option.some(fileNames.clone()), fields: Array.create(0), columns: Array.create(0))
 		var lineFirst = 0 as Count
@@ -340,6 +374,13 @@ export type MxdbgWriter
 		self.writeRecords(buf, stride: MxdbgConstEntrySize, count: constWords.count(), names: Option.none, fields: [MxdbgConstWord], columns: [figureWords(constWords)])
 		self.writeRecords(buf, stride: MxdbgGlobalEntrySize, count: globalNames.count(), names: Option.some(globalNames.clone()), fields: [MxdbgGlobalImageOffset, MxdbgGlobalSlotBytes], columns: [globalOffsets.clone(), globalBytes.clone()])
 		self.writeRecords(buf, stride: MxdbgLayoutEntrySize, count: figures.count(), names: Option.some(figureNames.clone()), fields: [MxdbgLayoutFigure], columns: [figureWords(figures)])
+		var unsettledCounts = Words.create(0)
+		for i in 0 upto placeOffsets.count() 'windows'
+			let first = try placeUnsettled.get(i) otherwise panic("placeUnsettled: index out of range")
+			unsettledCounts.push(mxdbgWord(try windowStop(placeUnsettled, i: i, total: unsettledNames.count()) - (first as Count) otherwise panic("mxdbg: a window of unsettled locals that ends before it starts")))
+		end 'windows'
+		self.writeRecords(buf, stride: MxdbgPlaceEntrySize, count: placeOffsets.count(), names: Option.none, fields: [MxdbgPlaceCodeOffset, MxdbgPlaceFileId, MxdbgPlaceLine, MxdbgPlaceCol, MxdbgPlaceSite, MxdbgPlaceFlags, MxdbgPlaceUnsettledFirst, MxdbgPlaceUnsettledCount], columns: [placeOffsets.clone(), placeFiles.clone(), placeLines.clone(), placeCols.clone(), placeSites.clone(), placeFlags.clone(), placeUnsettled.clone(), unsettledCounts])
+		self.writeRecords(buf, stride: MxdbgUnsettledEntrySize, count: unsettledNames.count(), names: Option.some(unsettledNames.clone()), fields: [MxdbgUnsettledSite], columns: [unsettledSites.clone()])
 		buf.append(stringPool.clone())
 		return buf
 	end 'build'
