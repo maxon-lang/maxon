@@ -128,6 +128,7 @@ export default defineConfig({
             { label: 'Release notes', link: '/docs/release-notes/' },
             { label: 'Contributing', link: '/docs/contributing/' },
             { label: 'About', link: '/docs/about/' },
+            { label: 'Inspirations and credits', link: '/docs/inspirations/' },
             { label: 'Source on GitHub', link: 'https://github.com/maxon-lang/maxon' },
           ],
         },

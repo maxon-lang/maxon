@@ -94,12 +94,12 @@ project layout; this doc covers running and evolving the site.
 ⛔ **The reference pages are GENERATED. Never edit a generated page's body** — edit its source and
 re-run the sync. The sync is the Maxon program `tools/sitesync/`: `./tools/gate.sh site`
 (`.\tools\gate.ps1 site` on Windows), run at the repository's root, builds it with the seed and writes every
-page under `cli/`, `language/`, `stdlib/`, `spec/` and `best-practices/` from `docs/*.md` and from the
+page under `cli/`, `language/`, `stdlib/`, `spec/` and `best-practices/`, and `inspirations.md`, from `docs/*.md` and from the
 error-code registry:
 
 - `docs/CLI_REFERENCE.md`, `docs/LANGUAGE_REFERENCE.md` and `docs/STDLIB_REFERENCE.md` are **split at
   their `## ` headings** by the section map (`syncedSources` in `tools/sitesync/sources.maxon`), several pages each.
-- `docs/BNF_SYNTAX.md`, `docs/WRITING_MAXON_CODE.md` and `docs/BEST_PRACTICES.md` are one page each.
+- `docs/BNF_SYNTAX.md`, `docs/WRITING_MAXON_CODE.md`, `docs/BEST_PRACTICES.md` and `docs/INSPIRATIONS.md` are one page each.
 - `docs/BUILTINS_gen.md` supplies `stdlib/builtins.md`. Edit the function rows in `maxon-bin/ast/builtins_*.tsv`
   and run `gate generate` before syncing the pages.
 - `cli/error-codes.md` is built from `maxon-bin/diag/codes.tsv` and `messages.tsv`, grouped under the stage bands the header of
@@ -183,6 +183,7 @@ This is the one map of where the site's documentation comes from.
 | A runtime environment variable | `docs/CLI_REFERENCE.md`, Commands › Environment Variables |
 | A reason the interpreter halts (a `reason` row of `maxon-bin/ir/runtime_entries.tsv`, the word of a `// native-only: <word>` marker) | the table under "Reasons the interpreter halts:" in `docs/COMPILER.md` (The interpreter › What it does not run); `./tools/gate.sh site --check` holds its names to the rows |
 | Target support | `docs/CLI_REFERENCE.md`, Targets |
+| What Maxon took from another language, project or paper | `docs/INSPIRATIONS.md` |
 | Language server behaviour | `docs/CLI_REFERENCE.md`, Commands › The language server (the requests and messages), and `website/src/content/docs/docs/cli/editor.md`, which is written by hand (how a file's project is found and a project file run) |
 | VS Code behaviour | `website/src/content/docs/docs/cli/editor.md` (the extension's page), and `vscode-extension/README.md` and `vscode-extension/CHANGELOG.md` |
 | MCP server behaviour (a tool, an argument, an answer, the framing) | `docs/CLI_REFERENCE.md`, Commands › The MCP server, and `website/src/content/docs/docs/cli/mcp-server.md`, which is written by hand |

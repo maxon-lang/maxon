@@ -197,6 +197,9 @@ from one to the other — is archived read-only at
 Nothing here depends on it. It is kept because a language that compiles itself has to have been
 compiled by something else first, and that is worth being able to look at.
 
+The languages, projects and papers that Maxon took ideas from are named in
+[Inspirations and credits](docs/INSPIRATIONS.md).
+
 ## Contributing
 
 Maxon is written by AI and built in the open — so **we prefer a fix to a bug report**. An AI
