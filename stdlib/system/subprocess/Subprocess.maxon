@@ -43,6 +43,15 @@ function expiredAfterMs(deadline WaitDeadline) returns clock.DurationMs
 	end 'bound'
 end 'expiredAfterMs'
 
+// endedAfterMs is what a wait that a deadline ended says it took: the bound of its own, or, for a wait that has none, which the
+// `endAtDeadline` of another coroutine ended, the time since it started.
+function endedAfterMs(deadline WaitDeadline, started InstantMs) returns clock.DurationMs
+	return match deadline 'bound'
+		none gives Clock.elapsedMs(started)
+		within gives expiredAfterMs(deadline)
+	end 'bound'
+end 'endedAfterMs'
+
 // Stdin discriminator passed across the builtin boundary. Raw values match
 // the runtime contract (see X86/ARM64 emitters and the parent plan).
 //
@@ -1700,13 +1709,14 @@ public type StreamingSubprocess is noncopyable
 	/// A wait that gives the exit of a child whose `RunEnd` (`setRunEnd`) ended its tree throws what the deadline throws, carrying the
 	/// time the wait took where a deadline's carry its bound. A deadline is held even where the child's status cannot be had: once the
 	/// deadline has ended the tree, the wait takes the status if it is there and otherwise throws `timeout` (or `treeNotEnded`) at
-	/// once. On Linux this is the case of a child whose tracer, such as a debugger standing at a stop, has not collected its end. Such
-	/// a wait takes no status and does not let go of the child: `hasEnded()` is true, `waitExit` answers `stillRunning` at its
-	/// deadline, `details()` and `openProcess()` still answer, and a later `wait` gives the child's exit code once the tracer frees
-	/// it, then lets go of the child. `release()` lets go of it at any time, and the child's reaper reaps it when its status comes. A
+	/// once. On Linux this is the case of a child whose tracer, such as a debugger standing at a stop, has not collected its end, for
+	/// which `hasEnded()` is true; on macOS of one whose exit has begun and does not finish, such as one whose terminal holds output
+	/// that nobody reads, for which `hasEnded()` is false. Such a wait takes no status and does not let go of the child: `waitExit`
+	/// answers `stillRunning` at its deadline, `details()` and `openProcess()` still answer, and a later `wait` gives the child's exit
+	/// code once it can be had, then lets go of the child. `release()` lets go of it at any time, and the child's reaper reaps it when its status comes. A
 	/// run with a deadline (`Subprocess.run`, `MxSubprocess.run`) throws `timeout` the same way and leaves the child to its reaper.
-	/// On macOS a child whose exit has begun and does not finish, such as one whose terminal holds output that nobody reads, still
-	/// holds the wait past its deadline until it does.
+	/// A `RunEnd` that could not end the whole tree ends a wait beside it with `treeNotEnded`, and a later `wait` throws it too;
+	/// `pollExit` gives the exit code once it can be had. `endAtDeadline` ends a wait beside it as the wait's own deadline would.
 	/// A wait that has the child's exit, whatever it gives, lets go of the
 	/// child, as Go's `Process.Wait` does, on every host: once it returns `details` and `openProcess` throw `notFound`, `hasEnded`
 	/// answers true, `waitExit` and another `wait` give its exit again, and the run holds no handle of the child and has left no status
@@ -1734,10 +1744,10 @@ public type StreamingSubprocess is noncopyable
 		_ = self.pollExit()
 		if rc >= 0 then return StreamingWait.exited(try rc as ExitInt otherwise panic("out of range"))
 		if rc == WaitTimedOutAnswer 'timedOut'
-			throw MxSubprocessError.timeout(expiredAfterMs(deadline), stdout: "", stderr: "")
+			throw MxSubprocessError.timeout(endedAfterMs(deadline, started: started), stdout: "", stderr: "")
 		end 'timedOut'
 		if rc == WaitTreeSurvivedAnswer 'treeSurvived'
-			throw MxSubprocessError.treeNotEnded(TreeEndCause.deadline(expiredAfterMs(deadline)), stdout: "", stderr: "", osError: process.lastOsErrorCode())
+			throw MxSubprocessError.treeNotEnded(TreeEndCause.deadline(endedAfterMs(deadline, started: started)), stdout: "", stderr: "", osError: process.lastOsErrorCode())
 		end 'treeSurvived'
 		if rc == WaitRunEndedAnswer then throw MxSubprocessError.timeout(Clock.elapsedMs(started), stdout: "", stderr: "")
 		if rc == WaitRunEndSurvivedAnswer 'runEndSurvived'

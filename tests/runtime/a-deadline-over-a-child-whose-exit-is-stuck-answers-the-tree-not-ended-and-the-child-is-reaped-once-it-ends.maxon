@@ -1,0 +1,224 @@
+// On macOS the exit of a process that leads a session is stuck while its controlling terminal holds output that nobody has read and
+// another process holds the terminal open: no kill ends it. A run over such a child is bounded all the same: the wait of a collected
+// run and that of a streaming child answer at their deadline that the tree was not ended, and a streaming child's wait with no
+// deadline answers once an end of its run has given up on the tree. Each child is then let go unreaped, and reaped once its exit
+// finishes: finishRun hands the exit's entry to the event queue (eventProcessOrphan), whose take of the NOTE_EXIT waits for the child
+// (takeOrphan, orphanReap).
+// The test holds each terminal by a keeper, a run of its own and so outside the trees under test, which reads it when asked. The
+// keeper ends with the test's pipe, or at its alarm, which frees the terminal: a wait that is not bounded then answers late, and the
+// lines that look at the child say so. testShortTreeEnd shortens the bound of the ends, which run out of it.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/looks
+// with: runtime/watches
+// deadline-ms: 60000
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> a collected run answers its tree not ended: true
+//> its child's exit had begun and had not finished when it answered: true
+//> the child is reaped once its terminal is read: true
+//> a streaming child's wait answers that its tree survived: true
+//> its exit had begun and had not finished when the wait answered: true
+//> a poll of it answers that it runs: true
+//> its release returns with the exit still under way: true
+//> the released child is reaped once its terminal is read: true
+//> an end of a streaming child's run answers that its tree survived: true
+//> the wait with no deadline answers that the run's end left its tree running: true
+//> its exit had begun and had not finished when that wait answered: true
+//> a later wait with no deadline answers the same: true
+//> a later wait with a deadline answers at it that the tree survived: true
+//> the child of the ended run is reaped once its terminal is read: true
+//> an end of a collected run answers that its tree survived: true
+//> the collected run with no deadline answers its tree not ended: true
+//> its child's exit had begun and had not finished when that run answered: true
+//> the child of that run is reaped once its terminal is read: true
+
+let perlPath = "/usr/bin/perl"
+
+// It opens a new terminal by the ioctls that grant, unlock and name it, says the name, reads what the terminal holds once it is asked
+// and ends with its input. Its alarm is past what one child takes, and the alarms of all the children end inside the test's deadline.
+let keeperScript = "use POSIX; alarm 10; sysopen(M, \"/dev/ptmx\", O_RDWR | O_NOCTTY) or die \"no master\\n\"; ioctl(M, 0x20007454, 0) or die \"no grant\\n\"; ioctl(M, 0x20007452, 0) or die \"no unlock\\n\"; my $name = \"\\0\" x 128; ioctl(M, 0x40807453, $name) or die \"no name\\n\"; $name =~ s/\\0.*//s; sysopen(S, $name, O_RDWR | O_NOCTTY) or die \"no terminal\\n\"; syswrite(STDOUT, \"$name\\n\"); sysread(STDIN, my $ask, 1) > 0 or exit; sysread(M, my $held, 4096) > 0 or die \"nothing to read\\n\"; sysread(STDIN, $ask, 1)"
+
+// It leads a session of its own, takes the terminal as the session's (TIOCSCTTY), leaves output in it and exits with its descriptors
+// left to the system.
+let childScript = "use POSIX; setsid() > 0 or die \"no session\\n\"; my $path = shift; sysopen(T, $path, O_RDWR) or die \"no terminal\\n\"; ioctl(T, 0x20007461, 0) or die \"no controlling terminal\\n\"; syswrite(T, \"output that nobody reads\\n\") or die \"no output\\n\"; POSIX::_exit(0)"
+
+// The tokens of either command line of perl with a script, the child's with the terminal's name.
+let keeperTokenCount = 3 as Count
+
+let childTokenCount = 4 as Count
+
+// The most that is read of what the keeper says.
+let saidMost = 4096 as Count
+
+let runDeadlineMs = 100 as Count
+
+let noDeadlineMs = 0 as Count
+
+let stateWithinNanos = memberWithinMs * nanosPerMilli
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testShortTreeEnd or testWatch)
+	collectedRun()
+	streamingDeadline()
+	streamingRunEnd()
+	collectedRunEnd()
+	return 0
+end 'main'
+
+function collectedRun()
+	let keeper = keeperStarted()
+	let run = runStarted(childTokens(terminalName(keeper)), argc: childTokenCount, output: spawnOutputCollect, flags: 0)
+	let child = subprocessGetPid(run)
+	exitBegun(child)
+	let result = subprocessWaitCollect(run, ms: runDeadlineMs)
+	let underWay = isExiting(child)
+	if result == noHandle then panic("the collected run gave no result")
+	print("a collected run answers its tree not ended: {subprocessResultStatusKind(result) == resultTreeNotEnded}\n")
+	print("its child's exit had begun and had not finished when it answered: {underWay}\n")
+	subprocessResultRelease(result)
+	subprocessReleaseHandle(run)
+	terminalRead(keeper)
+	print("the child is reaped once its terminal is read: {reaped(child)}\n")
+	keeperEnded(keeper)
+end 'collectedRun'
+
+function streamingDeadline()
+	let keeper = keeperStarted()
+	let handle = stuckStreaming(keeper)
+	let child = subprocessGetPid(handle)
+	let answer = subprocessWaitExit(handle, ms: runDeadlineMs)
+	let underWay = isExiting(child)
+	print("a streaming child's wait answers that its tree survived: {answer == endTreeSurvived}\n")
+	print("its exit had begun and had not finished when the wait answered: {underWay}\n")
+	print("a poll of it answers that it runs: {subprocessPollExit(handle) == pollRunningAnswer}\n")
+	subprocessReleaseHandle(handle)
+	print("its release returns with the exit still under way: {isExiting(child)}\n")
+	terminalRead(keeper)
+	print("the released child is reaped once its terminal is read: {reaped(child)}\n")
+	keeperEnded(keeper)
+end 'streamingDeadline'
+
+// The run is ended once its wait is parked, so that the end has that wait to wake.
+function streamingRunEnd()
+	let keeper = keeperStarted()
+	let handle = stuckStreaming(keeper)
+	let child = subprocessGetPid(handle)
+	let waiter = startHelper(__Raw.codeAddress("unboundedWaitMain"), argument: handle)
+	watchUntil(__Raw.codeAddress("progressWaited"), argument: runWaitOf(handle))
+	print("an end of a streaming child's run answers that its tree survived: {subprocessEndRunTree(handle) == endTreeSurvived}\n")
+	let answer = greenAwait(waiter)
+	let underWay = isExiting(child)
+	print("the wait with no deadline answers that the run's end left its tree running: {answer == waitRunEndSurvivedAnswer}\n")
+	print("its exit had begun and had not finished when that wait answered: {underWay}\n")
+	print("a later wait with no deadline answers the same: {subprocessWaitExit(handle, ms: noDeadlineMs) == waitRunEndSurvivedAnswer}\n")
+	let began = monotonicNanos()
+	let bounded = subprocessWaitExit(handle, ms: runDeadlineMs)
+	let waited = __Raw.wrappingSub(monotonicNanos(), right: began)
+	print("a later wait with a deadline answers at it that the tree survived: {bounded == endTreeSurvived and waited >= runDeadlineMs * nanosPerMilli}\n")
+	subprocessReleaseHandle(handle)
+	terminalRead(keeper)
+	print("the child of the ended run is reaped once its terminal is read: {reaped(child)}\n")
+	keeperEnded(keeper)
+end 'streamingRunEnd'
+
+// The wait of a collected run is parked on the entry of its child's exit, where a streaming child's is on the run's progress.
+function collectedRunEnd()
+	let keeper = keeperStarted()
+	let run = runStarted(childTokens(terminalName(keeper)), argc: childTokenCount, output: spawnOutputCollect, flags: 0)
+	let child = subprocessGetPid(run)
+	exitBegun(child)
+	let collector = startHelper(__Raw.codeAddress("unboundedCollectMain"), argument: run)
+	watchUntil(__Raw.codeAddress("exitWaited"), argument: runWaitOf(run))
+	print("an end of a collected run answers that its tree survived: {subprocessEndRunTree(run) == endTreeSurvived}\n")
+	let result = greenAwait(collector)
+	let underWay = isExiting(child)
+	if result == noHandle then panic("the collected run that was ended gave no result")
+	print("the collected run with no deadline answers its tree not ended: {subprocessResultStatusKind(result) == resultTreeNotEnded}\n")
+	print("its child's exit had begun and had not finished when that run answered: {underWay}\n")
+	subprocessResultRelease(result)
+	subprocessReleaseHandle(run)
+	terminalRead(keeper)
+	print("the child of that run is reaped once its terminal is read: {reaped(child)}\n")
+	keeperEnded(keeper)
+end 'collectedRunEnd'
+
+function unboundedCollectMain(g Count) returns Count
+	return subprocessWaitCollect(greenArgument(g, index: 0), ms: noDeadlineMs)
+end 'unboundedCollectMain'
+
+// exitWaited is a watch's condition: the wait for a collected run's child is parked on the child's exit.
+function exitWaited(wait Count) returns Count
+	return set if readWaits(entryOfKey(exitKeyOf(wait))) else unset
+end 'exitWaited'
+
+function unboundedWaitMain(g Count) returns Count
+	return subprocessWaitExit(greenArgument(g, index: 0), ms: noDeadlineMs)
+end 'unboundedWaitMain'
+
+// progressWaited is a watch's condition: the wait for a streaming child's exit is parked on the run's progress.
+function progressWaited(wait Count) returns Count
+	return set if readWaits(entryOfKey(__Raw.loadAcquire(wait, offset: waitProgressKeyOffset))) else unset
+end 'progressWaited'
+
+// stuckStreaming starts the child on a keeper's terminal as a streaming child, and gives its handle once its exit has begun.
+function stuckStreaming(keeper Count) returns Count
+	let argv = childTokens(terminalName(keeper))
+	let handle = subprocessSpawnStreaming(argv, argc: childTokenCount, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+	dropBytes(argv)
+	if handle == noHandle then panic("the streaming child did not start")
+	exitBegun(subprocessGetPid(handle))
+	return handle
+end 'stuckStreaming'
+
+function keeperStarted() returns Count
+	let argv = perlTokens(keeperScript)
+	let keeper = subprocessSpawnStreaming(argv, argc: keeperTokenCount, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+	dropBytes(argv)
+	if keeper == noHandle then panic("the keeper of the terminal did not start")
+	return keeper
+end 'keeperStarted'
+
+// terminalName is the name that a keeper says, which it writes by one call, its line feed included.
+function terminalName(keeper Count) returns String
+	let said = subprocessReadAvailable(keeper, stream: streamOutputWord, most: saidMost)
+	let length = bytesLength(said)
+	if length == 0 or bytesGet(said, index: __Raw.wrappingSub(length, right: 1)) != lineFeedByte then panic("the keeper named no terminal: {takenText(subprocessReadAvailable(keeper, stream: streamErrorWord, most: saidMost))}")
+	let name = bytesToStringSpan(said, at: 0, count: __Raw.wrappingSub(length, right: 1))
+	dropBytes(said)
+	return name
+end 'terminalName'
+
+// terminalRead asks a keeper to read what its terminal holds. One that its alarm has ended takes no ask.
+function terminalRead(keeper Count)
+	_ = subprocessWriteStdinAll(keeper, data: "r")
+end 'terminalRead'
+
+function keeperEnded(keeper Count)
+	subprocessCloseStdin(keeper)
+	_ = subprocessWaitExit(keeper, ms: memberWithinMs)
+	subprocessReleaseHandle(keeper)
+end 'keeperEnded'
+
+// perlTokens is a new blob of the command line of perl with a script.
+function perlTokens(script String) returns Count
+	let argv = bytesNew()
+	token(argv, text: perlPath)
+	token(argv, text: "-e")
+	token(argv, text: script)
+	return argv
+end 'perlTokens'
+
+function childTokens(terminal String) returns Count
+	let argv = perlTokens(childScript)
+	token(argv, text: terminal)
+	return argv
+end 'childTokens'
+
+function exitBegun(pid Count)
+	if not lookUntil(UnsignalledState.exitUnderWay(pid), withinNanos: stateWithinNanos) then panic("the exit of the child {pid} did not come to be stuck")
+end 'exitBegun'
+
+// reaped is whether the id of a child of this program leaves the table of processes, a zombie's included.
+function reaped(pid Count) returns bool
+	return lookUntil(UnsignalledState.reapedByAnother(pid), withinNanos: stateWithinNanos)
+end 'reaped'

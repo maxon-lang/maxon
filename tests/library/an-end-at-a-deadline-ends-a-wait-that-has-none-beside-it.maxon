@@ -1,0 +1,39 @@
+// `endAtDeadline()` of a streaming child ends a `wait()` with no deadline that another coroutine is parked in, which throws `timeout`
+// with the time that it took, since it has no bound of its own to tell. The child is this program run again, which sleeps.
+// native-only: streams
+// deadline-ms: 30000
+// unsupported-targets: wasm32-wasi
+//> the end of the tree is complete: true
+//> the wait with no deadline timed out: true
+
+let SleeperRole = "sleeps"
+
+let SleepMs = 20000 as Milliseconds
+
+function waitTimesOut(child StreamingSubprocess) returns bool
+	_ = try child.wait() otherwise (e) 'ended'
+		return e.timedOut()
+	end 'ended'
+	return false
+end 'waitTimesOut'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 and args.get(1) == SleeperRole 'sleeper'
+		sleep(SleepMs)
+		return 0
+	end 'sleeper'
+	let me = try Process.executablePath() otherwise panic("this program's path is unknown")
+	var child = try StreamingSubprocess.spawn(Executable.path(me), arguments: [SleeperRole.clone()]) otherwise panic("the child did not start")
+	let waiting = async waitTimesOut(child)
+	Scheduler.yield()
+	let ended = match child.endAtDeadline() 'tree'
+		ended gives true
+		survived or
+		unconfirmed gives false
+	end 'tree'
+	print("the end of the tree is complete: {ended}\n")
+	print("the wait with no deadline timed out: {await waiting}\n")
+	child.release()
+	return 0
+end 'main'

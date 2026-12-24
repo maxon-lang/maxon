@@ -444,9 +444,16 @@
 			let state = wordAt(wait, offset: waitKilledOffset)
 			endGiven(wait, state: endNotMade if state == endMade else state)
 		end 'idle'
-		__Raw.storeWord(wait, offset: waitSurvivedOffset, value: unset)
+		__Raw.storeRelease(wait, offset: waitSurvivedOffset, value: unset)
+		// The answer of a run whose end did not finish is known, so a wait that no deadline bounds has nothing to park for; one with a
+		// deadline ends at it what of the tree survived. The run's end is read after the reset, so that one that comes now is not lost.
+		if ms == 0 and __Raw.loadAcquire(wait, offset: waitRunEndedOffset) == runEndedSurvived 'outlived'
+			__Raw.storeRelease(wait, offset: waitSurvivedOffset, value: set)
+		end 'outlived'
 		var answer = noHandle
 		if waitForRun(wait, deadline: runDeadline(ms), until: untilSettled, cancelledWith: noGreen) or cancelJudged(wait) 'judged'
+			// The child's exit wakes the wait before an end of the run that made it has said whether the tree outlived it.
+			if __Raw.loadAcquire(wait, offset: waitRunEndedOffset) != unset then endAwaited(wait)
 			answer = streamingWaitAnswer(wait, verdict: runVerdict(wait))
 		end 'judged' else 'aborted'
 			setLastError(systemFailure(failureStepProgram, code: codeInvalidHandle))
@@ -456,13 +463,18 @@
 		return answer
 	end 'subprocessWaitExit'
 
+	// endAwaited waits out an end of a streaming child's tree that is under way.
+	function endAwaited(wait Count)
+		let state = endClaim(wait)
+		if state != endClosed then endGiven(wait, state: state)
+	end 'endAwaited'
+
 	// cancelJudged is whether a wait for a streaming child's exit was ended by a cancel of the running green thread, and says so in the wait
 	// (cutByCancel) for runVerdict, where neither the wait's deadline nor the child's exit came first. An end of the tree that is under
 	// way is waited out, as an attached run's is (closeEnd), since a refused one takes its mark of the run's end back.
 	function cancelJudged(wait Count) returns bool
 		if not isCancelled(greenCurrent()) then return false
-		let state = endClaim(wait)
-		if state != endClosed then endGiven(wait, state: state)
+		endAwaited(wait)
 		if not childSettled(wait) and wordAt(wait, offset: waitCutOffset) == cutByNothing 'running'
 			__Raw.storeWord(wait, offset: waitCutOffset, value: cutByCancel)
 		end 'running'

@@ -1265,7 +1265,8 @@
 	// collected the child's end holds it, or the child outlived the end of its tree. The status is looked for once, by childSettled,
 	// which takes it where it is there and parks for none: runReached would miss it for a streaming child whose run no other green
 	// thread has settled yet. Go's os.Process.Wait (os/exec_unix.go pidWait, os/pidfd_linux.go pidfdWait) parks with no bound, after
-	// a Kill too, and Cmd.WaitDelay bounds the pipes alone: a run differs, so that its caller has an answer at its deadline.
+	// a Kill too, and Cmd.WaitDelay bounds the pipes alone: a run differs, so that its caller has an answer at its deadline. An end that
+	// another party makes of the run ends the wait the same way where it left part of the tree running (runLooked, endOutlived).
 	function waitForRun(wait Count, deadline Count, until Count, cancelledWith Count) returns bool
 		let pair = lookedPair(__Raw.frameBuffer(lookedPairBytes), first: wait, second: until)
 		while true 'run'
@@ -1306,10 +1307,35 @@
 		panic("a wait for a run waits for none of its exit, its settle and its output's end")
 	end 'runReached'
 
-	// runLooked is the look of waitForRun, at the pair of the wait and what it waits for.
+	// runLooked is the look of waitForRun, at the pair of the wait and what it waits for: that has come, the status of a child that has
+	// exited taken with it, or an end of the run did not finish (endOutlived). The end is asked for first: a child that ended before it
+	// was noted is then found by the look at the child, which childSettled makes once more for a run that is not settled yet.
 	function runLooked(pair Count) returns Count
-		return set if runReached(__Raw.loadWord(pair, offset: lookedFirstOffset), until: __Raw.loadWord(pair, offset: lookedSecondOffset)) else unset
+		let wait = __Raw.loadWord(pair, offset: lookedFirstOffset)
+		let until = __Raw.loadWord(pair, offset: lookedSecondOffset)
+		let outlived = until != untilExitSeen and endOutlived(wait)
+		if runReached(wait, until: until) then return set
+		if not outlived then return unset
+		_ = childSettled(wait)
+		return set
 	end 'runLooked'
+
+	// endOutlived is whether an end of the run that came during the wait for it, its deadline's or the one its caller asked for, left
+	// part of the tree running. That may be the child, whose exit may then never come (on macOS one that is stuck on its terminal), and
+	// the end has given it its bound (endComplete), so the wait goes on no further. The exit watcher does (untilExitSeen): it settles
+	// the run at an exit that comes later. A later wait for a streaming child starts without the fact (subprocessWaitExit).
+	function endOutlived(wait Count) returns bool
+		return __Raw.loadAcquire(wait, offset: waitSurvivedOffset) != unset
+	end 'endOutlived'
+
+	// outlivedNoted says in the wait that an end of the run left part of the tree running (endOutlived), and wakes the wait for the run,
+	// whichever entry it is parked on (waitForRun). Go has no such wake: the kill of a Cmd's context (os/exec Cmd.watchCtx) leaves
+	// Process.Wait parked until the process exits.
+	function outlivedNoted(wait Count)
+		__Raw.storeRelease(wait, offset: waitSurvivedOffset, value: set)
+		runProgressed(wait)
+		eventKeyed(exitKeyOf(wait), evicts: false)
+	end 'outlivedNoted'
 
 	// exitKeyOf is the key of the entry that the wait for a run's child parks on (waitForRun): the run's, or the child's own once the
 	// run's status is lost (markLost).
@@ -1578,7 +1604,11 @@
 			endRun(wait)
 			settleOutputs(wait, endedBy: streamEndedPlain)
 		end 'running'
-		__Raw.storeWord(wait, offset: waitSurvivedOffset, value: unset if endComplete(wait) else set)
+		if endComplete(wait) 'complete'
+			__Raw.storeRelease(wait, offset: waitSurvivedOffset, value: unset)
+		end 'complete' else 'survived'
+			outlivedNoted(wait)
+		end 'survived'
 	end 'deadlineEnd'
 
 	// cancelEnd is what a cancel of the coroutine that waits for a run does, once: it ends the wait and leaves the child's tree running, its
