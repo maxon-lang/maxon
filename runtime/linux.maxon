@@ -344,25 +344,24 @@
 
 	let imagePathRoomBytes = selfExecutableBytes + linuxPathBytes
 
-	// presentImagePath writes in a room of roomBytes bytes the name that the file of the running image has now, and gives its
+	// presentImagePath writes in a room of imagePathRoomBytes the name that the file of the running image has now, and gives its
 	// address, zero-terminated, with its length set; or 0 where it has none: no /proc, a name past the room, or a name that leads
 	// to another file than the image, as the kernel's ` (deleted)` one does after a delete or a replacement. stat is room for a
-	// struct stat. It allocates nothing and takes no blocking bracket, since a program that ends calls it too.
-	function presentImagePath(room Count, roomBytes Count, stat Count, sets length Count) returns Count
+	// struct stat.
+	function presentImagePath(room Count, stat Count, sets length Count) returns Count
 		length = 0
 		__Raw.storeWord(room, offset: 0, value: selfExecutableHead)
 		__Raw.storeWord(room, offset: wordBytes, value: selfExecutableTail)
 		let name = __Raw.wrappingAdd(room, right: selfExecutableBytes)
-		let nameRoom = __Raw.wrappingSub(roomBytes, right: selfExecutableBytes)
-		// Every path here is absolute, so no call reads its directory; the compiler's model of the kernel knows the question by the 0
-		// (maxon-bin/model/fds.maxon). A length past the room is an error's.
-		let read = __Raw.syscall4(linuxSysReadlinkat, arg1: 0, arg2: room, arg3: name, arg4: nameRoom)
-		if read >= nameRoom then return 0
+		// Every path here is absolute, so no call reads its directory, which must not be the one of sidecarOpened: the compiler's model
+		// of the kernel knows that question by it. A length past the room is an error's.
+		let read = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: room, arg3: name, arg4: linuxPathBytes)
+		if read >= linuxPathBytes then return 0
 		__Raw.storeByte(name, offset: read, value: 0)
-		if failed(__Raw.syscall4(linuxSysNewfstatat, arg1: 0, arg2: room, arg3: stat, arg4: noFlags)) then return 0
+		if failed(__Raw.syscall4(linuxSysNewfstatat, arg1: atCwd(), arg2: room, arg3: stat, arg4: noFlags)) then return 0
 		let device = statDevice(stat)
 		let inode = __Raw.loadWord(stat, offset: statInodeOffset)
-		if failed(__Raw.syscall4(linuxSysNewfstatat, arg1: 0, arg2: name, arg3: stat, arg4: noFlags)) then return 0
+		if failed(__Raw.syscall4(linuxSysNewfstatat, arg1: atCwd(), arg2: name, arg3: stat, arg4: noFlags)) then return 0
 		if statDevice(stat) != device or __Raw.loadWord(stat, offset: statInodeOffset) != inode then return 0
 		length = read
 		return name

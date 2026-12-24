@@ -20,7 +20,7 @@ The check fires at user call sites into the public subprocess API
 only when the compile target lacks the entry the call lowers to. On every native target
 the program compiles and runs normally; on wasm32-wasi the call is rejected at
 compile time rather than failing at run time with `spawnFailed`. The diagnostic carries the
-`file:line:col` of the offending call and names the entry (`rt.os.currentPath`, `rt.subprocess.spawn`, ...), so each
+`file:line:col` of the offending call and names the entry (`rt.subprocess.resolveOnPath`, `rt.subprocess.spawn`, ...), so each
 refused call site is named.
 
 Guard a subprocess call with `#if not os(Wasi)` (compile it only on non-WASI
@@ -49,5 +49,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: specs/subprocess-unsupported/subprocess-unsupported-on-wasm.maxon:9:32: 'MxSubprocess.run' lowers to the runtime entry 'rt.os.currentPath', which has no wasm32-wasi implementation
+error E3104: specs/subprocess-unsupported/subprocess-unsupported-on-wasm.maxon:9:32: 'MxSubprocess.run' lowers to the runtime entry 'rt.subprocess.resolveOnPath', which has no wasm32-wasi implementation
 ```

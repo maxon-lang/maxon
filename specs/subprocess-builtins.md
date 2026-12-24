@@ -2559,7 +2559,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: specs/subprocess-builtins/subprocess-builtins.streaming-rejected-off-its-substrate.maxon:4:38: 'StreamingSubprocess.spawn' lowers to the runtime entry 'rt.os.currentPath', which has no wasm32-wasi implementation
+error E3104: specs/subprocess-builtins/subprocess-builtins.streaming-rejected-off-its-substrate.maxon:4:38: 'StreamingSubprocess.spawn' lowers to the runtime entry 'rt.subprocess.resolveOnPath', which has no wasm32-wasi implementation
 error E3104: specs/subprocess-builtins/subprocess-builtins.streaming-rejected-off-its-substrate.maxon:5:8: 'child.closeStdin' lowers to the runtime entry 'rt.subprocess.closeStdin', which has no wasm32-wasi implementation
 error E3104: specs/subprocess-builtins/subprocess-builtins.streaming-rejected-off-its-substrate.maxon:6:16: 'child.wait' lowers to the runtime entry 'rt.subprocess.waitExit', which has no wasm32-wasi implementation
 error E3104: specs/subprocess-builtins/subprocess-builtins.streaming-rejected-off-its-substrate.maxon:7:8: 'child.release' lowers to the runtime entry 'rt.subprocess.releaseHandle', which has no wasm32-wasi implementation
