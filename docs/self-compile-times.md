@@ -1431,6 +1431,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 04:20:18 | a50b9d1f | The test of the arena index lays its arenas whole system pages past a boundary | 416327 | 8392 | 8520 | 8490 | 19512804 | 1613.1 | 1705.2 | eric-pc x64-windows | C2 +17.3% since 3148dadd, Cached +37.1% since cf5def37, Lint +18.9% since f6d02133 | 5765 | 94777 | 4.0 | 0.7 | 0.6 | 21169 | — | 210447648639 (index 100.282654, 6306ea41) |
 | 2026-12-24 04:23:45 | 4e357aae | The compiler's services say how they end, and a command that is ordered to end does so at every point | 416633 | 9279 | 9438 | 8591 | 19526372 | 1602.2 | 1689.9 | eric-pc x64-windows | C2 +18.6% since 3148dadd, Cached +37.4% since cf5def37, Lint +16.3% since f6d02133 | 5779 | 94799 | 1.4 | 0.3 | 0.1 | 20726 | — | 210625316358 (index 100.272720, a50b9d1f) |
 | 2026-12-24 04:33:07 | 1125b489 | A literal argument takes the type that a declared one fixes, in every order of the arguments | 417366 | 8287 | 8411 | 8348 | 19565668 | 1603.5 | 1692.0 | eric-pc x64-windows | C2 +15.1% since 3148dadd, Cached +38.4% since cf5def37, Lint +15.4% since f6d02133 | 5829 | 94799 | 0.6 | 0.9 | 1.0 | 20593 | — | 211118487203 (index 100.292636, 4e357aae) |
+| 2026-12-24 04:36:48 | f641f148 | A service that does not say how it ends is refused, and the old ends of a service are gone | 417299 | 8443 | 8518 | 8472 | 19565988 | 1615.2 | 1708.9 | eric-pc x64-windows | C2 +16.8% since 3148dadd, Cached +39.2% since cf5def37, Lint +14.7% since f6d02133 | 5861 | 94799 | 1.7 | 1.5 | 1.1 | 20466 | — | 211093209498 (index 100.392483, 1125b489) |
 
 ## Accepted rises
 
@@ -2021,6 +2022,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 04:20:18 | a50b9d1f | eric-pc x64-windows | 6 | 89992421 | 11533.9 | 13781 | 1093.9 | 2.020 | 2.12 | 1.81 | — | 64367516 | 2.025 |
 | 2026-12-24 04:23:45 | 4e357aae | eric-pc x64-windows | 6 | 89992950 | 11533.9 | 13765 | 1093.5 | 2.020 | 1.97 | 1.79 | — | 64368045 | 2.025 |
 | 2026-12-24 04:33:07 | 1125b489 | eric-pc x64-windows | 6 | 89993150 | 11533.9 | 13765 | 1096.6 | 2.020 | 2.32 | 1.85 | — | 64368245 | 2.025 |
+| 2026-12-24 04:36:48 | f641f148 | eric-pc x64-windows | 6 | 89993099 | 11533.9 | 13968 | 1093.7 | 2.020 | 2.17 | 1.84 | — | 64368194 | 2.025 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
