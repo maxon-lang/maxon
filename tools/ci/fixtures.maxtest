@@ -1,0 +1,297 @@
+// GitHub, the log, the workflow reader and the time, from fixtures, so that the tests ask nothing of the network and wait for
+// nothing.
+
+// One answer a fixture GitHub holds for a request.
+type FixtureAnswer
+	let request as String
+	let body as String
+
+	static function make(consumes request String, consumes body String) returns Self
+		return Self{request: request, body: body}
+	end 'make'
+end 'FixtureAnswer'
+
+typealias FixtureAnswers = Array with FixtureAnswer
+
+// A GET or a history query answers with the first answer held for it, which is used up where another follows, so that the last
+// one repeats. A GET of pages answers with every answer held for it. A POST is recorded.
+type FixtureGitHub implements GitHub
+	var answers as FixtureAnswers
+	var asked as StringArray
+	var posted as StringArray
+
+	static function make() returns Self
+		return Self{answers: FixtureAnswers.create(0), asked: StringArray.create(0), posted: StringArray.create(0)}
+	end 'make'
+
+	function hold(mutates self, request String, body String)
+		self.answers.push(FixtureAnswer.make(request.clone(), body: body.clone()))
+	end 'hold'
+
+	// Replaces what is held for the request.
+	function stage(mutates self, request String, body String)
+		var at = 0 as Count
+		while at < self.answers.count() 'held'
+			let answer = self.answers.get(at)
+			if answer.request == request 'same'
+				_ = self.answers.remove(at)
+			end 'same' else 'other'
+				at = at + 1
+			end 'other'
+		end 'held'
+		self.hold(request, body: body)
+	end 'stage'
+
+	function answer(mutates self, request String) returns JsonDoc throws CiFault
+		self.asked.push(request.clone())
+		var found = Option.none as Option with ElementIndex
+		var held = 0 as Count
+		for at in 0 upto self.answers.count() 'answers'
+			let each = self.answers.get(at)
+			if each.request != request then continue 'answers'
+			held = try held + 1 otherwise panic("FixtureGitHub.answer: an answer past the most")
+			if not found.isSome() then found = Option.some(at as ElementIndex)
+		end 'answers'
+		if not found.isSome() then throw CiFault.failed("no fixture for {request}")
+		let first = found.unwrap()
+		let chosen = try self.answers.get(first) otherwise panic("FixtureGitHub.answer: the answer it found")
+		let body = chosen.body.clone()
+		if held > 1 then _ = try self.answers.remove(first) otherwise panic("FixtureGitHub.answer: the answer it found")
+		return try parsedAnswer(body, what: request)
+	end 'answer'
+
+	function get(mutates self, path String) returns JsonDoc throws CiFault
+		return try self.answer("GET {path}")
+	end 'get'
+
+	function getPages(mutates self, path String) returns JsonDocs throws CiFault
+		let request = "PAGES {path}"
+		self.asked.push(request.clone())
+		var pages = JsonDocs.create(0)
+		for each in self.answers 'answers'
+			if each.request == request then pages.push(try parsedAnswer(each.body.clone(), what: request))
+		end 'answers'
+		if pages.count() == 0 then throw CiFault.failed("no fixture for {request}")
+		return pages
+	end 'getPages'
+
+	function post(mutates self, path String, body String) returns String throws CiFault
+		self.posted.push("POST {path} {body}")
+		return "\{\"html_url\":\"https://github.com/o/r/made\"\}"
+	end 'post'
+
+	function history(mutates self, repository String, expression String) returns JsonDoc throws CiFault
+		return try self.answer("HISTORY {repository} {expression}")
+	end 'history'
+
+	function posts() returns String
+		return self.posted.joined(separator: "\n")
+	end 'posts'
+end 'FixtureGitHub'
+
+type RecordedLog implements Log
+	var said as StringArray
+	var complained as StringArray
+	var outputs as String
+	var summaries as String
+
+	static function make() returns Self
+		return Self{said: StringArray.create(0), complained: StringArray.create(0), outputs: "", summaries: ""}
+	end 'make'
+
+	function say(mutates self, line String)
+		self.said.push(line.clone())
+	end 'say'
+
+	function complain(mutates self, line String)
+		self.complained.push(line.clone())
+	end 'complain'
+
+	function output(mutates self, text String) throws CiFault
+		self.outputs = "{self.outputs}{text}"
+	end 'output'
+
+	function summary(mutates self, text String) throws CiFault
+		self.summaries = "{self.summaries}{text}"
+	end 'summary'
+
+	function text() returns String
+		return self.said.joined(separator: "\n")
+	end 'text'
+
+	function firstLine() returns String
+		return try self.said.first().clone() otherwise "nothing was said"
+	end 'firstLine'
+end 'RecordedLog'
+
+// The lanes of one workflow file; every other file cannot be read.
+type FixtureLanes implements LaneReader
+	let workflow as String
+	let lanes as WorkflowLanes
+
+	static function make(consumes workflow String, consumes lanes WorkflowLanes) returns Self
+		return Self{workflow: workflow, lanes: lanes}
+	end 'make'
+
+	function lanesOf(mutates self, path String) returns WorkflowLanes throws CiFault
+		if path != self.workflow then throw CiFault.failed("cannot read the workflow {path}")
+		var copied = WorkflowLanes.create(0)
+		for lane in self.lanes 'lanes'
+			copied.push(WorkflowLane.make(lane.name.clone(), limit: lane.limit))
+		end 'lanes'
+		return copied
+	end 'lanesOf'
+end 'FixtureLanes'
+
+// A clock that only a pause moves.
+type FixtureTime implements Timekeeper
+	var now as InstantMs
+	var pauses as StringArray
+
+	static function make() returns Self
+		return Self{now: 1000, pauses: StringArray.create(0)}
+	end 'make'
+
+	function nowMs(mutates self) returns InstantMs
+		return self.now
+	end 'nowMs'
+
+	function pause(mutates self, milliseconds DurationMs)
+		self.pauses.push("{milliseconds}")
+		self.now = try self.now + (milliseconds as InstantMs) otherwise panic("FixtureTime.pause: past the clock")
+	end 'pause'
+end 'FixtureTime'
+
+// The lanes of ci.yml that the fixtures' jobs are of.
+function ciLanes() returns FixtureLanes
+	return FixtureLanes.make(".github/workflows/ci.yml", lanes: [WorkflowLane.make("gate-main", limit: 40), WorkflowLane.make("gate-parts", limit: 40), WorkflowLane.make("cross-built-compiler / build", limit: 40), WorkflowLane.make("cross-built-lanes", limit: 40), WorkflowLane.make("prepare", limit: 40), WorkflowLane.make("fuzz", limit: 120)])
+end 'ciLanes'
+
+// A job as the jobs API gives it: a runner id of 0 and no steps is how GitHub leaves a job its broker never placed. It starts
+// at noon and runs `seconds`. `conclusion` is JSON.
+function jobJson(name String, status String, conclusion String, runner Count, steps Count, seconds Count) returns String
+	var stepList = StringArray.create(0)
+	for at in 0 upto steps 'steps'
+		stepList.push("\{\"name\":\"step {at}\"\}")
+	end 'steps'
+	let finished = "2026-12-11T{twoDigits(12 + seconds / 3600)}:{twoDigits(seconds mod 3600 / 60)}:{twoDigits(seconds mod 60)}Z"
+	return "\{\"name\":\"{name}\",\"status\":\"{status}\",\"conclusion\":{conclusion},\"runner_id\":{runner},\"steps\":[{stepList.joined(separator: ",")}],\"started_at\":\"2026-12-11T12:00:00Z\",\"completed_at\":\"{finished}\"\}"
+end 'jobJson'
+
+function twoDigits(number Count) returns String
+	return "0{number}" if number < 10 else "{number}"
+end 'twoDigits'
+
+function laneJson(name String, conclusion String, runner Count, steps Count, seconds Count = 600) returns String
+	return jobJson(name, status: "completed", conclusion: "\"{conclusion}\"", runner: runner, steps: steps, seconds: seconds)
+end 'laneJson'
+
+function neverAcquired(name String) returns String
+	return laneJson(name, conclusion: "cancelled", runner: 0, steps: 0)
+end 'neverAcquired'
+
+// The verdict job is still running when it classifies its own attempt.
+function verdictRunning() returns String
+	return jobJson("verdict", status: "in_progress", conclusion: "null", runner: 1000023750, steps: 1, seconds: 600)
+end 'verdictRunning'
+
+function jobsJson(jobs StringArray) returns String
+	return "\{\"total_count\":{jobs.count()},\"jobs\":[{jobs.joined(separator: ",")}]\}"
+end 'jobsJson'
+
+function greenJobs() returns String
+	return jobsJson([laneJson("gate-main (x64-linux)", conclusion: "success", runner: 1000023739, steps: 6), laneJson("gate-main (arm64-macos)", conclusion: "success", runner: 1000023559, steps: 6), laneJson("cross-built-lanes", conclusion: "skipped", runner: 0, steps: 0), verdictRunning()])
+end 'greenJobs'
+
+// The jobs of a run whose first attempt GitHub never placed the arm64 macOS gate's part main of, by ci.yml's job names.
+function unplacedJobs() returns String
+	return jobsJson([neverAcquired("gate-main (arm64-macos)"), laneJson("gate-parts (x64-windows)", conclusion: "success", runner: 1000023740, steps: 6), laneJson("gate-parts (arm64-macos)", conclusion: "success", runner: 1000023745, steps: 6), laneJson("cross-built-compiler / build", conclusion: "success", runner: 1000023736, steps: 7), laneJson("gate-parts (x64-linux, fuzz)", conclusion: "success", runner: 1000023737, steps: 5), laneJson("gate-main (x64-windows)", conclusion: "success", runner: 1000023741, steps: 6), laneJson("gate-parts (x64-linux, cross)", conclusion: "success", runner: 1000023738, steps: 5), laneJson("gate-main (x64-linux)", conclusion: "success", runner: 1000023739, steps: 6), laneJson("cross-built-lanes", conclusion: "success", runner: 1000023744, steps: 8), verdictRunning()])
+end 'unplacedJobs'
+
+function unplacedAndFailedJobs() returns String
+	return jobsJson([neverAcquired("gate-main (arm64-macos)"), laneJson("gate-main (x64-linux)", conclusion: "failure", runner: 1000023739, steps: 6), verdictRunning()])
+end 'unplacedAndFailedJobs'
+
+// The jobs of nightly-fuzz attempts whose `prepare` GitHub never placed: both lanes were skipped for it, and the workflow had
+// no job `verdict`.
+function nightlyJobs() returns String
+	return jobsJson([neverAcquired("prepare"), laneJson("fuzz (arm64-linux)", conclusion: "skipped", runner: 0, steps: 0), laneJson("fuzz (arm64-macos)", conclusion: "skipped", runner: 0, steps: 0)])
+end 'nightlyJobs'
+
+let runUrl = "https://github.com/o/r/actions/runs/7"
+
+let runPath = "repos/o/r/actions/runs/7"
+
+// What a run of o/r, number 12 of workflow 99, is staged as.
+type StagedRun
+	var event = "push"
+	var branch = "main"
+	var latest = 1 as Count
+	var head = "o/r"
+	var newer = false
+	var status = "in_progress"
+	var workflow = ".github/workflows/ci.yml"
+	// The attempt's conclusion as JSON: null while it runs.
+	var conclusion = "null"
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	static function of(consumes event String, consumes branch String, consumes head String) returns Self
+		var run = Self.make()
+		run.event = event
+		run.branch = branch
+		run.head = head
+		return run
+	end 'of'
+end 'StagedRun'
+
+// The answers that `attemptState` asks for of the attempt `attempt` of the run.
+function stageRun(mutates github FixtureGitHub, run StagedRun, attempt Count, jobs String)
+	let head = "null" if run.head.isEmpty() else "\{\"full_name\":\"{run.head}\"\}"
+	github.stage("GET {runPath}", body: "\{\"event\":\"{run.event}\",\"head_branch\":\"{run.branch}\",\"status\":\"{run.status}\",\"run_number\":12,\"run_attempt\":{run.latest},\"workflow_id\":99,\"head_sha\":\"abc123\",\"html_url\":\"{runUrl}\",\"head_repository\":{head},\"repository\":\{\"full_name\":\"o/r\"\},\"path\":\"{run.workflow}\"\}")
+	github.stage("GET {runPath}/attempts/{attempt}", body: "\{\"conclusion\":{run.conclusion}\}")
+	github.stage("PAGES {runPath}/attempts/{attempt}/jobs?per_page=100", body: jobs)
+	let runs = "\{\"workflow_runs\":[\{\"run_number\":13\},\{\"run_number\":12\},\{\"run_number\":11\}]\}" if run.newer else "\{\"workflow_runs\":[\{\"run_number\":12\},\{\"run_number\":11\}]\}"
+	github.stage("GET repos/o/r/actions/workflows/99/runs?branch={queryValue(run.branch)}&per_page=100", body: runs)
+end 'stageRun'
+
+function fixtureRun(run StagedRun, attempt Count, jobs String) returns FixtureGitHub
+	var github = FixtureGitHub.make()
+	stageRun(github, run: run, attempt: attempt, jobs: jobs)
+	return github
+end 'fixtureRun'
+
+// What a command of `ci verdict` did: the fault it stopped with, empty where it did not, what it said and what it posted.
+type CommandOutcome
+	var fault as String
+	var log as RecordedLog
+	var posts as String
+
+	static function make(consumes fault String, consumes log RecordedLog, consumes posts String) returns Self
+		return Self{fault: fault, log: log, posts: posts}
+	end 'make'
+
+	// The log of a command that ran, or the fault it stopped with.
+	function text() returns String
+		return self.log.text() if self.fault.isEmpty() else self.fault.clone()
+	end 'text'
+end 'CommandOutcome'
+
+// Runs the command of `ci verdict` that the words name.
+function commandOutcome(words StringArray, consumes github FixtureGitHub, consumes workflows FixtureLanes) returns CommandOutcome
+	var asked = github
+	var lanes = workflows
+	var log = RecordedLog.make()
+	var fault = ""
+	try runVerdict(words, github: asked, workflows: lanes, log: log) otherwise (stopped) 'stopped'
+		fault = "{stopped.exit()}: {stopped.message()}"
+	end 'stopped'
+	return CommandOutcome.make(fault, log: log, posts: asked.posts())
+end 'commandOutcome'
+
+// The same, with ci.yml's lanes.
+function outcomeOn(words StringArray, consumes github FixtureGitHub) returns CommandOutcome
+	return commandOutcome(words, github: github, workflows: ciLanes())
+end 'outcomeOn'

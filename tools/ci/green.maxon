@@ -1,0 +1,184 @@
+// Wait for CI's verdict on a commit and succeed only when it is green.
+//
+//     ci green <commit-sha> [owner/repo] [--timeout-minutes=75] [--poll-seconds=60]
+//
+// GH_TOKEN needs `actions: read` and `statuses: read`; the repository is GITHUB_REPOSITORY's where none is given.
+//
+// A release relies on CI's run of the tagged commit instead of running the suites again on each package runner: a tag on a
+// commit CI never ran, or ran red, would otherwise ship untested. The verdict is the commit status ci/main-verdict that ci.yml
+// publishes for its latest attempt, not the best one: a red attempt after a green one is a re-run that found something. A run
+// still going, and a pending verdict (lanes GitHub never gave a runner, which ci-rerun.yml re-runs), are waited for; an
+// undecided verdict no re-run will follow fails at once, as waiting cannot decide it. The timeout is longer than CI's longest
+// run.
+
+typealias WaitMinutes = int(0 to u32.max)
+
+typealias PollSeconds = int(0 to u32.max)
+
+let defaultTimeoutMinutes = 75 as WaitMinutes
+
+let defaultPollSeconds = 60 as PollSeconds
+
+let timeoutOption = "--timeout-minutes="
+
+let pollOption = "--poll-seconds="
+
+let msPerSecond = 1000
+
+let greenUsage = "usage: ci green <commit-sha> [owner/repo] [--timeout-minutes=75] [--poll-seconds=60]"
+
+// What to wait for.
+type GreenRequest
+	let commit as String
+	let repository as String
+	let timeout as WaitMinutes
+	let poll as PollSeconds
+
+	static function make(consumes commit String, consumes repository String, timeout WaitMinutes, poll PollSeconds) returns Self
+		return Self{commit: commit, repository: repository, timeout: timeout, poll: poll}
+	end 'make'
+end 'GreenRequest'
+
+// The number that the argument gives the option it starts with.
+function optionNumber(argument String, option String) returns Count throws CiFault
+	let value = try argument.cutPrefix(option) otherwise panic("optionNumber: an argument of the option")
+	return try numberArgument(value.clone(), what: option)
+end 'optionNumber'
+
+// `fallback` is the repository where the arguments name none.
+function greenRequest(arguments StringArray, fallback Option with String) returns GreenRequest throws CiFault
+	var places = StringArray.create(0)
+	var timeout = defaultTimeoutMinutes
+	var poll = defaultPollSeconds
+	for argument in arguments 'arguments'
+		if argument.startsWith(timeoutOption) 'timed'
+			let minutes = try optionNumber(argument, option: timeoutOption)
+			timeout = try minutes as WaitMinutes otherwise throw CiFault.usage(greenUsage)
+		end 'timed' else if argument.startsWith(pollOption) 'polled'
+			let seconds = try optionNumber(argument, option: pollOption)
+			poll = try seconds as PollSeconds otherwise throw CiFault.usage(greenUsage)
+		end 'polled' else if argument.startsWith("--") 'unknown'
+			throw CiFault.usage(greenUsage)
+		end 'unknown' else 'place'
+			places.push(argument.clone())
+		end 'place'
+	end 'arguments'
+	if places.count() > 2 then throw CiFault.usage(greenUsage)
+	if places.count() == 0 or places.first().isEmpty() then throw CiFault.failed(greenUsage)
+	var repository = ""
+	if places.count() == 2 'named'
+		repository = places.last().clone()
+	end 'named' else 'environment'
+		match fallback 'repository'
+			some(name) then repository = name.clone()
+			none then throw CiFault.failed("no repository given")
+		end 'repository'
+	end 'environment'
+	return GreenRequest.make(places.first().clone(), repository: repository, timeout: timeout, poll: poll)
+end 'greenRequest'
+
+// Whether a look ends the wait, and how, or what it waits for.
+union Look
+	passed(line String)
+	stopped(line String)
+	waiting(why String)
+end 'Look'
+
+function undecidedLook(commit String, url String) returns Look
+	return Look.stopped("::error title=CI is undecided for the tagged commit::CI's verdict on {commit} is undecided and no re-run will follow: a lane never got a runner ({url}). A release relies on CI's green run instead of re-running the suites: re-run the failed jobs or push again, and tag once it is green.")
+end 'undecidedLook'
+
+function lookAt(mutates github G, request GreenRequest) uses G returns Look throws CiFault where G implements GitHub
+	let verdicts = try commitVerdicts(github, repository: request.repository, commit: request.commit)
+	if verdicts.count() == 0 then return try lookAtRuns(github, request: request)
+	let verdict = verdicts.first()
+	let commit = request.commit.clone()
+	let state = verdict.state.clone()
+	let url = verdict.url.clone()
+	if state == "success" then return Look.passed("CI is green for {commit}: {url}")
+	if state == "failure" then return Look.stopped("::error title=CI was not green for the tagged commit::CI's verdict on {commit} is red ({url}). A release relies on that run instead of re-running the suites. Fix it on release/X.Y.Z, wait for green CI there, and tag the new tip; or re-run the failed jobs if the failure was not the code's.")
+	if state == "error" then return undecidedLook(commit, url: url)
+	if state != "pending" then return Look.stopped("::error title=Unknown CI verdict::{VerdictContext} on {commit} is '{state}', which no reader maps: {url}")
+	return try lookAtPending(github, request: request, url: url)
+end 'lookAt'
+
+// A pending verdict is final once its run has finished and the verdict, asked again, says no re-run will come: a newer run of
+// the branch has appeared since the run published it.
+function lookAtPending(mutates github G, request GreenRequest, url String) uses G returns Look throws CiFault where G implements GitHub
+	let commit = request.commit.clone()
+	let noRun = Look.stopped("::error title=No run behind the verdict::The verdict on {commit} names no run of ci.yml: {url}")
+	let parts = url.split("/runs/")
+	let named = try parts.get(parts.count() - 1) otherwise panic("lookAtPending: a split gives a piece")
+	let id = try numberFromDigits(named.clone()) otherwise return noRun
+	let run = try github.get("repos/{request.repository}/actions/runs/{id}")
+	let waiting = Look.waiting("CI's verdict on {commit} is pending: a re-run of the lanes that got no runner is due ({url})")
+	let status = try textOf(run, node: run.root, name: "status")
+	if status != "completed" then return waiting
+	let number = try numberOf(run, node: run.root, name: "run_attempt")
+	let attempt = try number as AttemptNumber otherwise throw CiFault.refused("the run's attempt is {number}")
+	let state = try attemptState(github, repository: request.repository, id: id as RunId, attempt: attempt)
+	if state.judgement.state() == CommitState.error then return undecidedLook(commit, url: url)
+	return waiting
+end 'lookAtPending'
+
+// A commit with no verdict yet: its runs of ci.yml say whether one can still come. A pull request's run publishes none.
+function lookAtRuns(mutates github G, request GreenRequest) uses G returns Look throws CiFault where G implements GitHub
+	let answer = try github.get("repos/{request.repository}/actions/workflows/ci.yml/runs?head_sha={queryValue(request.commit)}&per_page=100")
+	var runs = 0 as Count
+	var unfinished = Option.none as Option with String
+	for run in try listOf(answer, node: answer.root, name: "workflow_runs") 'runs'
+		let event = try textOf(answer, node: run, name: "event")
+		if event == "pull_request" then continue 'runs'
+		runs = try runs + 1 otherwise panic("lookAtRuns: a run past the most")
+		let status = try textOf(answer, node: run, name: "status")
+		if not unfinished.isSome() and status != "completed" then unfinished = Option.some(try textOf(answer, node: run, name: "html_url"))
+	end 'runs'
+	let commit = request.commit.clone()
+	if runs == 0 then return Look.waiting("no ci.yml run for {commit} yet")
+	match unfinished 'unfinished'
+		some(url) then return Look.waiting("waiting for CI on {commit}: {url} is not finished")
+		none then return Look.stopped("::error title=No CI verdict for the tagged commit::ci.yml's runs of {commit} finished without publishing {VerdictContext}. A release relies on CI's verdict on the tagged commit: push it to a branch CI runs on (main, release/X.Y.Z), or dispatch it: gh workflow run ci.yml --ref <branch>, then tag once it is green.")
+	end 'unfinished'
+end 'lookAtRuns'
+
+// Says the line that ends the wait.
+function endWait(line String, ending ExitCode, mutates log L) uses L returns ExitCode where L implements Log
+	log.say(line)
+	return ending
+end 'endWait'
+
+// Looks until the verdict decides or the time is up, and says how it ended.
+function waitForGreen(request GreenRequest, mutates github G, mutates time T, mutates log L) uses G, T, L returns ExitCode throws CiFault where G implements GitHub, T implements Timekeeper, L implements Log
+	let timeoutMs = (request.timeout as DurationMs) * secondsPerMinute * msPerSecond
+	let pollMs = (request.poll as DurationMs) * msPerSecond
+	let deadline = try time.nowMs() + timeoutMs otherwise panic("waitForGreen: a deadline past the clock")
+	while true 'looks'
+		var waiting = ""
+		match try lookAt(github, request: request) 'look'
+			passed(line) then return endWait(line, ending: exitOK, log: log)
+			stopped(line) then return endWait(line, ending: exitFailed, log: log)
+			waiting(why) then waiting = why.clone()
+		end 'look'
+		log.say(waiting)
+		if time.nowMs() >= deadline 'late'
+			log.say("::error title=CI did not decide::CI gave no verdict on {request.commit} within {request.timeout} minutes: {waiting}. Push the commit to a branch CI runs on (main, release/X.Y.Z), or dispatch it: gh workflow run ci.yml --ref <branch>, then tag once it is green.")
+			return exitFailed
+		end 'late'
+		time.pause(pollMs)
+	end 'looks'
+end 'waitForGreen'
+
+// `ci green <commit-sha> ...`: `args` are the words after `green`.
+function greenCommand(args StringArray) returns ExitCode
+	var github = LiveGitHub.make(LiveHttp.make(), time: SystemTime.make(), token: environmentSetting("GH_TOKEN"))
+	var time = SystemTime.make()
+	var log = ActionsLog.ofEnvironment()
+	let request = try greenRequest(args, fallback: environmentSetting("GITHUB_REPOSITORY")) otherwise (fault) 'refused'
+		log.complain("ci green: {fault.message()}")
+		return fault.exit()
+	end 'refused'
+	return try waitForGreen(request, github: github, time: time, log: log) otherwise (fault) 'failed'
+		log.complain("ci green: {fault.message()}")
+		return fault.exit()
+	end 'failed'
+end 'greenCommand'

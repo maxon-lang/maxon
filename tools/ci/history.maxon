@@ -1,0 +1,140 @@
+// The verdicts that main's commits carry.
+
+// A commit's status of `VerdictContext`: its state, and the URL of the run behind it, `null` where it names none.
+type CommitVerdict
+	let state as String
+	let url as String
+
+	static function make(consumes state String, consumes url String) returns Self
+		return Self{state: state, url: url}
+	end 'make'
+end 'CommitVerdict'
+
+typealias CommitVerdicts = Array with CommitVerdict
+
+// The commit's statuses of `VerdictContext`: none, or one.
+function commitVerdicts(mutates github G, repository String, commit String) uses G returns CommitVerdicts throws CiFault where G implements GitHub
+	let answer = try github.get("repos/{repository}/commits/{commit}/status?per_page=100")
+	var verdicts = CommitVerdicts.create(0)
+	for status in try listOf(answer, node: answer.root, name: "statuses") 'statuses'
+		let context = try textOf(answer, node: status, name: "context")
+		if context != VerdictContext then continue 'statuses'
+		var url = "null"
+		match try optionalTextOf(answer, node: status, name: "target_url") 'target'
+			some(text) then url = text.clone()
+			none then break
+		end 'target'
+		verdicts.push(CommitVerdict.make(try textOf(answer, node: status, name: "state"), url: url))
+	end 'statuses'
+	return verdicts
+end 'commitVerdicts'
+
+// A commit of a history, and the state of its verdict in GraphQL's capitals, absent where it has none.
+type HistoryEntry
+	let commit as String
+	let state as Option with String
+
+	static function make(consumes commit String, consumes state Option with String) returns Self
+		return Self{commit: commit, state: state}
+	end 'make'
+
+	// The state in the status API's word where the verdict is decided: green or red.
+	function decided() returns Option with String
+		if self.state.holds("SUCCESS") then return Option.some("success")
+		if self.state.holds("FAILURE") then return Option.some("failure")
+		return Option.none
+	end 'decided'
+end 'HistoryEntry'
+
+typealias History = Array with HistoryEntry
+
+// Each commit of `expression`'s history, newest first.
+function historyVerdicts(mutates github G, repository String, expression String) uses G returns History throws CiFault where G implements GitHub
+	let answer = try github.history(repository, expression: expression)
+	let data = try requiredMember(answer, node: answer.root, name: "data")
+	let found = try requiredMember(answer, node: data, name: "repository")
+	let object = memberOf(answer, node: found, name: "object")
+	if not object.isSome() then throw CiFault.failed("{repository} has no commit '{expression}'")
+	let commits = try requiredMember(answer, node: object.unwrap(), name: "history")
+	var history = History.create(0)
+	for node in try listOf(answer, node: commits, name: "nodes") 'nodes'
+		history.push(try historyEntry(answer, node: node))
+	end 'nodes'
+	return history
+end 'historyVerdicts'
+
+// A commit with no status, or none of `VerdictContext`, has no state.
+function historyEntry(answer JsonDoc, node JsonNodeId) returns HistoryEntry throws CiFault
+	let commit = try textOf(answer, node: node, name: "oid")
+	let unjudged = HistoryEntry.make(commit.clone(), state: Option.none)
+	let status = memberOf(answer, node: node, name: "status")
+	if not status.isSome() then return unjudged
+	let context = memberOf(answer, node: status.unwrap(), name: "context")
+	if not context.isSome() then return unjudged
+	return HistoryEntry.make(commit, state: Option.some(try textOf(answer, node: context.unwrap(), name: "state")))
+end 'historyEntry'
+
+// A commit whose verdict is decided, its state in the status API's word.
+type DecidedCommit
+	let commit as String
+	let state as String
+
+	static function make(consumes commit String, consumes state String) returns Self
+		return Self{commit: commit, state: state}
+	end 'make'
+end 'DecidedCommit'
+
+// The first commit after the history's first one whose verdict is decided.
+function firstDecidedBefore(history History) returns Option with DecidedCommit
+	var first = true
+	for entry in history 'entries'
+		if first 'newest'
+			first = false
+			continue 'entries'
+		end 'newest'
+		match entry.decided() 'state'
+			some(state) then return Option.some(DecidedCommit.make(entry.commit.clone(), state: state.clone()))
+			none then continue 'entries'
+		end 'state'
+	end 'entries'
+	return Option.none
+end 'firstDecidedBefore'
+
+// How many commits of the history before `commit` have a decided verdict: all of them where it is older than the history.
+function decidedAfter(history History, commit String) returns Count
+	var decided = 0 as Count
+	for entry in history 'entries'
+		if entry.commit == commit then break 'entries'
+		if entry.decided().isSome() then decided = try decided + 1 otherwise panic("decidedAfter: a commit past the most")
+	end 'entries'
+	return decided
+end 'decidedAfter'
+
+// The length of a commit's abbreviated name.
+let shortCommit = 10
+
+// The commits from the last decided one before `commit` to it, newest first, one Markdown list item each. With none decided,
+// the commit itself.
+function coveredCommits(mutates github G, repository String, commit String) uses G returns StringArray throws CiFault where G implements GitHub
+	let history = try historyVerdicts(github, repository: repository, expression: commit)
+	var base = ""
+	match firstDecidedBefore(history) 'decided'
+		some(found) then base = found.commit.clone()
+		none then return ["- `{commit}`"]
+	end 'decided'
+	let comparison = try github.get("repos/{repository}/compare/{base}...{commit}")
+	var lines = StringArray.create(0)
+	// The comparison lists its commits oldest first.
+	let oldestFirst = try listOf(comparison, node: comparison.root, name: "commits")
+	var left = oldestFirst.count()
+	while left > 0 'commits'
+		left = left - 1
+		let node = try oldestFirst.get(left) otherwise panic("coveredCommits: a commit of the comparison")
+		let sha = try textOf(comparison, node: node, name: "sha")
+		let details = try requiredMember(comparison, node: node, name: "commit")
+		let message = try textOf(comparison, node: details, name: "message")
+		let subject = firstPiece(message, delimiter: "\n")
+		lines.push("- `{firstCharacters(sha, most: shortCommit)}` {subject}")
+	end 'commits'
+	return lines
+end 'coveredCommits'

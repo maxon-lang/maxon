@@ -1,0 +1,86 @@
+// The margins: lanes under, over and at the threshold, without a limit of their own, of a matrix and of a called workflow.
+
+let marginsWorkflow = ".github/workflows/lanes.yml"
+
+function marginLanes() returns FixtureLanes
+	return FixtureLanes.make(marginsWorkflow, lanes: [WorkflowLane.make("under", limit: 40), WorkflowLane.make("over", limit: 20), WorkflowLane.make("edge", limit: 20), WorkflowLane.make("unlimited", limit: 360), WorkflowLane.make("Install", limit: 10), WorkflowLane.make("compiler / build", limit: 15), WorkflowLane.make("later", limit: 360)])
+end 'marginLanes'
+
+let tableHead = "## Time against the limit\n\n| Lane | Time | Limit | Share |\n| --- | --- | --- | --- |"
+
+let overWarning = "::warning title=Near its time limit::over took 16m 0s of its 20m limit (80%), over the 75% margin"
+
+function underLane() returns String
+	return laneJson("under", conclusion: "success", runner: 1000023801, steps: 3, seconds: 600)
+end 'underLane'
+
+function overLane() returns String
+	return laneJson("over", conclusion: "success", runner: 1000023802, steps: 3, seconds: 960)
+end 'overLane'
+
+// `command` on the attempt, run in a checkout that holds the margins' workflow.
+function inCheckout(command String, workflow String, jobs String) returns CommandOutcome
+	var run = StagedRun.make()
+	run.workflow = workflow.clone()
+	return commandOutcome([command.clone(), "o/r", "7", "1"], github: fixtureRun(run, attempt: 1, jobs: jobs), workflows: marginLanes())
+end 'inCheckout'
+
+test 'each lane that ran is weighed against the limit of its job'
+	let jobs = jobsJson([underLane(), overLane(), laneJson("edge", conclusion: "success", runner: 1000023803, steps: 3, seconds: 900), laneJson("unlimited", conclusion: "success", runner: 1000023804, steps: 3, seconds: 5400), laneJson("Install (a, x)", conclusion: "success", runner: 1000023805, steps: 3, seconds: 540), neverAcquired("Install (b, y)"), laneJson("compiler / build", conclusion: "success", runner: 1000023806, steps: 3, seconds: 360), laneJson("later", conclusion: "skipped", runner: 0, steps: 0), verdictRunning()])
+	let outcome = inCheckout("report", workflow: marginsWorkflow, jobs: jobs)
+	let table = "{tableHead}\n| under | 10m 0s | 40m | 25% |\n| over | 16m 0s | 20m | 80% |\n| edge | 15m 0s | 20m | 75% |\n| unlimited | 90m 0s | 360m | 25% |\n| Install (a, x) | 9m 0s | 10m | 90% |\n| compiler / build | 6m 0s | 15m | 40% |"
+	try Expect.equal(outcome.text(), expected: "::warning title=Never placed::undecided: Install (b, y) got no runner; re-run 1 of 3 is due\n{table}\n{overWarning}\n::warning title=Near its time limit::Install (a, x) took 9m 0s of its 10m limit (90%), over the 75% margin")
+	try Expect.equal(outcome.log.summaries, expected: "{table}\n")
+	try Expect.equal(outcome.log.outputs, expected: "state=pending\nnear-limit<<NEAR_LIMIT_END\n- `over`: 16m 0s of its 20m limit (80%)\n- `Install (a, x)`: 9m 0s of its 10m limit (90%)\nNEAR_LIMIT_END\n")
+end 'each lane that ran is weighed against the limit of its job'
+
+test 'a lane near its limit leaves the verdict green'
+	let jobs = jobsJson([underLane(), overLane(), verdictRunning()])
+	try Expect.equal(classified(jobs), expected: "green\t")
+	let outcome = inCheckout("report", workflow: marginsWorkflow, jobs: jobs)
+	try Expect.equal(outcome.text(), expected: "::notice title=Green::green\n{tableHead}\n| under | 10m 0s | 40m | 25% |\n| over | 16m 0s | 20m | 80% |\n{overWarning}")
+	try Expect.equal(outcome.log.outputs, expected: "state=success\nnear-limit<<NEAR_LIMIT_END\n- `over`: 16m 0s of its 20m limit (80%)\nNEAR_LIMIT_END\n")
+end 'a lane near its limit leaves the verdict green'
+
+test 'a lane that matches no job is named, and the verdict stays green'
+	let jobs = jobsJson([underLane(), laneJson("stray", conclusion: "success", runner: 1000023809, steps: 3, seconds: 600), verdictRunning()])
+	let outcome = inCheckout("report", workflow: marginsWorkflow, jobs: jobs)
+	try Expect.equal(outcome.text(), expected: "::notice title=Green::green\n{tableHead}\n| under | 10m 0s | 40m | 25% |\n::error title=Lane not weighed::the lane \"stray\" matches no single job of {marginsWorkflow}, so its time is not weighed against a limit")
+	try Expect.equal(outcome.log.outputs, expected: "state=success\n")
+	try Expect.equal(outcome.log.complained.joined(separator: "\n"), expected: "ci verdict: the lane \"stray\" matches 0 of the workflow's jobs, not one")
+end 'a lane that matches no job is named, and the verdict stays green'
+
+test 'a workflow file that cannot be read weighs no lane, and the status is posted first'
+	let gone = ".github/workflows/gone.yml"
+	let jobs = jobsJson([underLane(), verdictRunning()])
+	let outcome = inCheckout("publish", workflow: gone, jobs: jobs)
+	try Expect.equal(outcome.text(), expected: "::notice title=Green::green\n::error title=Lanes not weighed::the jobs of the workflow {gone} could not be read, so no lane is weighed against its limit")
+	try Expect.equal(outcome.posts, expected: "POST repos/o/r/statuses/abc123 \{\"state\":\"success\",\"context\":\"ci/main-verdict\",\"target_url\":\"{runUrl}\",\"description\":\"green\"\}")
+end 'a workflow file that cannot be read weighs no lane, and the status is posted first'
+
+test 'a job with no time it ran is refused'
+	let jobs = jobsJson(["\{\"name\":\"under\",\"status\":\"completed\",\"conclusion\":\"success\",\"runner_id\":1,\"started_at\":\"2026-12-11T12:00:00Z\",\"completed_at\":null\}"])
+	let outcome = inCheckout("report", workflow: marginsWorkflow, jobs: jobs)
+	try Expect.equal(outcome.log.firstLine(), expected: "::notice title=Green::green")
+	try Expect.equal(outcome.fault, expected: "5: the job under's completed_at is missing from GitHub's answer")
+end 'a job with no time it ran is refused'
+
+// The files whose lanes `marginLanes` are: a limit given bare and quoted, none, a matrix and a called workflow.
+test 'the reader gives the margins` workflows the lanes they are weighed against'
+	let root = temporaryRoot()
+	writeUnder(root, name: marginsWorkflow, text: "name: lanes\n\non:\n  push:\n\njobs:\n  under:\n    runs-on: ubuntu-latest\n    timeout-minutes: 40\n  over:\n    runs-on: ubuntu-latest\n    timeout-minutes: 20\n  edge:\n    runs-on: ubuntu-latest\n    timeout-minutes: \"20\"\n  unlimited:\n    runs-on: ubuntu-latest\n  install:\n    name: Install\n    strategy:\n      matrix:\n        os: [a, b]\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n  compiler:\n    uses: ./.github/workflows/called.yml\n  later:\n    runs-on: ubuntu-latest\n")
+	writeUnder(root, name: ".github/workflows/called.yml", text: "name: called\n\non:\n  workflow_call:\n\njobs:\n  build:\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n")
+	let read = try workflowLanes(root.path, path: marginsWorkflow) otherwise (error) 'unread'
+		panic("{error.text()}")
+	end 'unread'
+	try Expect.equal(lanesText(read), expected: lanesText(marginLanes().lanes))
+	removeRoot(root)
+end 'the reader gives the margins` workflows the lanes they are weighed against'
+
+function lanesText(lanes WorkflowLanes) returns String
+	var written = StringArray.create(0)
+	for lane in lanes 'lanes'
+		written.push("{lane.name} {lane.limit}")
+	end 'lanes'
+	return written.joined(separator: "\n")
+end 'lanesText'

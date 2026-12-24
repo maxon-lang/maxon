@@ -1,0 +1,329 @@
+// The verdict of an attempt's jobs, the state it publishes and whether ci-rerun.yml re-runs it.
+
+// "<verdict>\t<lanes>" of the jobs, or the refusal.
+function classified(jobs String, conclusion String = "") returns String
+	var read = Jobs.create(0)
+	let answer = try parsedAnswer(jobs, what: "a fixture") otherwise panic("classified: the fixture is JSON")
+	try readJobs(answer, jobs: read) otherwise panic("classified: the fixture is a jobs answer")
+	let verdict = try classify(read, conclusion: conclusion) otherwise (fault) 'refused'
+		return "refused: {fault.message()}"
+	end 'refused'
+	return "{verdict.word()}\t{verdict.lanes()}"
+end 'classified'
+
+function onlyVerdictJobs() returns String
+	return jobsJson([verdictRunning()])
+end 'onlyVerdictJobs'
+
+function noJobs() returns String
+	return jobsJson(StringArray.create(0))
+end 'noJobs'
+
+test 'a lane that passed or was skipped is green, and one that failed, timed out or was stopped is red'
+	try Expect.equal(classified(greenJobs()), expected: "green\t")
+	let failed = jobsJson([laneJson("gate-main (x64-linux)", conclusion: "failure", runner: 1000023739, steps: 6), laneJson("gate-main (arm64-macos)", conclusion: "success", runner: 1000023559, steps: 6), verdictRunning()])
+	try Expect.equal(classified(failed), expected: "red\tgate-main (x64-linux)")
+	let ranThenCancelled = jobsJson([laneJson("gate-main (x64-windows)", conclusion: "cancelled", runner: 1000023741, steps: 4), laneJson("gate-main (x64-linux)", conclusion: "success", runner: 1000023739, steps: 6), verdictRunning()])
+	try Expect.equal(classified(ranThenCancelled), expected: "red\tgate-main (x64-windows)")
+	// A lane timed out, one cancelled after a runner took it, and one cancelled with steps and no runner id.
+	let alone = [laneJson("gate-main (x64-windows)", conclusion: "timed_out", runner: 1000023739, steps: 6), laneJson("gate-main (x64-windows)", conclusion: "cancelled", runner: 1000023741, steps: 0), laneJson("gate-main (x64-windows)", conclusion: "cancelled", runner: 0, steps: 2)]
+	for lane in alone 'lanes'
+		try Expect.equal(classified(jobsJson([lane.clone(), verdictRunning()])), expected: "red\tgate-main (x64-windows)")
+	end 'lanes'
+end 'a lane that passed or was skipped is green, and one that failed, timed out or was stopped is red'
+
+test 'a lane that GitHub never placed leaves the attempt undecided, unless another lane is red'
+	try Expect.equal(classified(unplacedJobs()), expected: "undecided\tgate-main (arm64-macos)")
+	let both = jobsJson([neverAcquired("gate-main (arm64-macos)"), neverAcquired("gate-parts (arm64-macos)"), laneJson("gate-main (x64-linux)", conclusion: "success", runner: 1000023739, steps: 6), verdictRunning()])
+	try Expect.equal(classified(both), expected: "undecided\tgate-main (arm64-macos), gate-parts (arm64-macos)")
+	try Expect.equal(classified(unplacedAndFailedJobs()), expected: "red\tgate-main (x64-linux)")
+	let dependency = jobsJson([neverAcquired("cross-built-compiler"), laneJson("cross-built-lanes", conclusion: "skipped", runner: 0, steps: 0), verdictRunning()])
+	try Expect.equal(classified(dependency), expected: "undecided\tcross-built-compiler")
+	try Expect.equal(classified(nightlyJobs(), conclusion: "failure"), expected: "undecided\tprepare")
+	try Expect.equal(classified(unplacedJobs(), conclusion: "cancelled"), expected: "undecided\tgate-main (arm64-macos)")
+end 'a lane that GitHub never placed leaves the attempt undecided, unless another lane is red'
+
+test 'a finished verdict job is a lane like any other'
+	let done = jobsJson([neverAcquired("gate-main (arm64-macos)"), laneJson("verdict", conclusion: "success", runner: 1000023750, steps: 3)])
+	try Expect.equal(classified(done), expected: "undecided\tgate-main (arm64-macos)")
+	let unplaced = jobsJson([laneJson("gate-main (x64-linux)", conclusion: "success", runner: 1000023739, steps: 6), laneJson("gate-main (arm64-macos)", conclusion: "success", runner: 1000023559, steps: 6), neverAcquired("verdict")])
+	try Expect.equal(classified(unplaced, conclusion: "failure"), expected: "undecided\tverdict")
+	let failed = jobsJson([laneJson("gate-main (x64-linux)", conclusion: "success", runner: 1000023739, steps: 6), laneJson("verdict", conclusion: "failure", runner: 1000023750, steps: 3)])
+	try Expect.equal(classified(failed, conclusion: "failure"), expected: "red\tverdict")
+	let none = jobsJson([laneJson("gate-main (x64-linux)", conclusion: "success", runner: 1000023739, steps: 6), laneJson("cross-built-lanes", conclusion: "skipped", runner: 0, steps: 0)])
+	try Expect.equal(classified(none, conclusion: "success"), expected: "green\t")
+end 'a finished verdict job is a lane like any other'
+
+test 'an attempt cancelled before any job was created is unstarted'
+	try Expect.equal(classified(noJobs(), conclusion: "cancelled"), expected: "unstarted\t")
+end 'an attempt cancelled before any job was created is unstarted'
+
+test 'jobs that no rule covers are refused, not classified'
+	let unfinished = jobsJson([jobJson("gate-main (x64-linux)", status: "in_progress", conclusion: "null", runner: 1000023739, steps: 2, seconds: 600), verdictRunning()])
+	try Expect.equal(classified(unfinished), expected: "refused: lanes not finished: gate-main (x64-linux)")
+	let unhandled = jobsJson([laneJson("gate-main (x64-linux)", conclusion: "action_required", runner: 0, steps: 0), verdictRunning()])
+	try Expect.equal(classified(unhandled), expected: "refused: conclusions no verdict is defined for: gate-main (x64-linux) (action_required)")
+	try Expect.equal(classified(onlyVerdictJobs()), expected: "refused: the attempt has no lane (its conclusion: none yet)")
+	try Expect.equal(classified(noJobs()), expected: "refused: the attempt has no lane (its conclusion: none yet)")
+	for conclusion in ["startup_failure", "failure", "success"] 'conclusions'
+		try Expect.equal(classified(noJobs(), conclusion: conclusion.clone()), expected: "refused: the attempt has no lane (its conclusion: {conclusion})")
+	end 'conclusions'
+	try Expect.equal(classified(onlyVerdictJobs(), conclusion: "cancelled"), expected: "refused: the attempt has no lane (its conclusion: cancelled)")
+end 'jobs that no rule covers are refused, not classified'
+
+function plainCommand(words StringArray) returns String
+	return outcomeOn(words, github: FixtureGitHub.make()).text()
+end 'plainCommand'
+
+test 'classify reads the jobs file it is given'
+	let scratch = try TestScratch.outsideCheckout() otherwise panic("a scratch directory")
+	let file = scratch.join("jobs.json")
+	try File.writeText(file, content: unplacedJobs()) otherwise panic("a jobs file")
+	try Expect.equal(plainCommand(["classify", file.path.clone(), ""]), expected: "undecided\tgate-main (arm64-macos)")
+	try File.writeText(file, content: "not JSON") otherwise panic("a jobs file")
+	try Expect.equal(plainCommand(["classify", file.path.clone(), ""]), expected: "5: {file.path} is no JSON")
+	try File.delete(file) otherwise panic("a jobs file")
+	try Expect.equal(plainCommand(["classify", file.path.clone(), ""]), expected: "1: cannot read {file.path}")
+end 'classify reads the jobs file it is given'
+
+function decided(words StringArray) returns String
+	var command = ["decide"]
+	for word in words 'words'
+		command.push(word.clone())
+	end 'words'
+	return plainCommand(command)
+end 'decided'
+
+test 'decide gives the state of a verdict, pending while a re-run is due'
+	try Expect.equal(decided(["green", "1", "yes", "no"]), expected: "success")
+	try Expect.equal(decided(["red", "1", "yes", "no"]), expected: "failure")
+	try Expect.equal(decided(["red", "4", "no", "yes"]), expected: "failure")
+	try Expect.equal(decided(["undecided", "1", "yes", "no"]), expected: "pending")
+	try Expect.equal(decided(["undecided", "3", "yes", "no"]), expected: "pending")
+	try Expect.equal(decided(["undecided", "4", "yes", "no"]), expected: "error")
+	try Expect.equal(decided(["undecided", "1", "yes", "yes"]), expected: "error")
+	try Expect.equal(decided(["undecided", "1", "no", "no"]), expected: "error")
+	try Expect.equal(decided(["unstarted", "1", "yes", "no"]), expected: "error")
+end 'decide gives the state of a verdict, pending while a re-run is due'
+
+test 'decide refuses what it does not know'
+	try Expect.equal(decided(["amber", "1", "yes", "no"]), expected: "2: no state for the verdict 'amber'")
+	try Expect.equal(decided(["green", "x", "yes", "no"]), expected: "2: the attempt must be a number, not 'x'")
+	try Expect.equal(decided(["green", "1", "maybe", "no"]), expected: "2: eligible must be yes or no, not 'maybe'")
+	try Expect.equal(decided(["green", "1", "yes", "maybe"]), expected: "2: superseded must be yes or no, not 'maybe'")
+end 'decide refuses what it does not know'
+
+test 'a command is refused without its arguments'
+	try Expect.equal(plainCommand(StringArray.create(0)), expected: "2: name a command: classify, decide, state, report, publish, rerun, status, last-decided, decided-after, covered, open-issue or near-limit-issues")
+	try Expect.equal(plainCommand(["weigh"]), expected: "2: no command 'weigh'")
+	try Expect.equal(plainCommand(["classify", "jobs.json"]), expected: "2: usage: ci verdict classify <jobs.json> <conclusion>")
+	try Expect.equal(plainCommand(["decide", "green"]), expected: "2: usage: ci verdict decide <verdict> <attempt> <eligible> <superseded>")
+	try Expect.equal(plainCommand(["state", "o/r", "7"]), expected: "2: usage: ci verdict state <owner/repo> <run id> <attempt>")
+	try Expect.equal(plainCommand(["rerun", "o/r"]), expected: "2: usage: ci verdict rerun <owner/repo> <run id> <attempt>")
+	try Expect.equal(plainCommand(["status", "o/r"]), expected: "2: usage: ci verdict status <owner/repo> <commit>")
+	try Expect.equal(plainCommand(["near-limit-issues", "o/r"]), expected: "2: usage: ci verdict near-limit-issues <owner/repo> <workflow> <commit> <run url>")
+	try Expect.equal(plainCommand(["state", "o/r", "x", "1"]), expected: "2: the run id must be a number, not 'x'")
+	try Expect.equal(plainCommand(["state", "o/r", "7", "-1"]), expected: "2: the attempt must be a number, not '-1'")
+end 'a command is refused without its arguments'
+
+// "<state>\t<description>" of the attempt of the staged run, or the fault.
+function stateOf(run StagedRun, jobs String, attempt Count) returns String
+	return outcomeOn(["state", "o/r", "7", "{attempt}"], github: fixtureRun(run, attempt: attempt, jobs: jobs)).text()
+end 'stateOf'
+
+test 'an attempt never placed is pending while the bounded re-run is due'
+	var run = StagedRun.make()
+	try Expect.equal(stateOf(run, jobs: unplacedJobs(), attempt: 1), expected: "pending\tundecided: gate-main (arm64-macos) got no runner; re-run 1 of 3 is due")
+	run.latest = 3
+	try Expect.equal(stateOf(run, jobs: unplacedJobs(), attempt: 3), expected: "pending\tundecided: gate-main (arm64-macos) got no runner; re-run 3 of 3 is due")
+	run.latest = 4
+	try Expect.equal(stateOf(run, jobs: unplacedJobs(), attempt: 4), expected: "error\tundecided: gate-main (arm64-macos) got no runner after 3 re-runs; re-run the failed jobs")
+end 'an attempt never placed is pending while the bounded re-run is due'
+
+test 'a newer run of the branch or a newer attempt makes an undecided attempt final'
+	var newer = StagedRun.make()
+	newer.newer = true
+	var again = StagedRun.make()
+	again.latest = 2
+	for staged in [stateOf(newer, jobs: unplacedJobs(), attempt: 1), stateOf(again, jobs: unplacedJobs(), attempt: 1)] 'states'
+		try Expect.equal(staged, expected: "error\tundecided: gate-main (arm64-macos) got no runner; a newer run or attempt decides, so no re-run follows")
+	end 'states'
+end 'a newer run of the branch or a newer attempt makes an undecided attempt final'
+
+test 'every event of a run of this repository gets the re-run, on every branch'
+	let pending = "pending\tundecided: gate-main (arm64-macos) got no runner; re-run 1 of 3 is due"
+	let events = ["push", "push", "schedule", "workflow_dispatch", "release", "pull_request"]
+	let branches = ["release/0.3.0", "cloud/x", "main", "main", "v0.3.0", "cloud/x"]
+	for at in 0 upto events.count() 'events'
+		let run = StagedRun.of(events.get(at).clone(), branch: branches.get(at).clone(), head: "o/r")
+		try Expect.equal(stateOf(run, jobs: unplacedJobs(), attempt: 1), expected: pending)
+	end 'events'
+end 'every event of a run of this repository gets the re-run, on every branch'
+
+// A fork's pull request, a push of another repository, and a run whose repository is gone.
+test 'a fork gets no re-run'
+	let events = ["pull_request", "push", "push"]
+	let branches = ["patch-1", "main", "main"]
+	let heads = ["fork/r", "fork/r", ""]
+	for at in 0 upto events.count() 'forks'
+		let run = StagedRun.of(events.get(at).clone(), branch: branches.get(at).clone(), head: heads.get(at).clone())
+		try Expect.equal(stateOf(run, jobs: unplacedJobs(), attempt: 1), expected: "error\tundecided: gate-main (arm64-macos) got no runner; a fork's run is not re-run: re-run the failed jobs")
+	end 'forks'
+end 'a fork gets no re-run'
+
+test 'a run whose repository has no name is refused'
+	var github = fixtureRun(StagedRun.make(), attempt: 1, jobs: unplacedJobs())
+	github.stage("GET {runPath}", body: "\{\"event\":\"push\",\"head_branch\":\"main\",\"run_number\":12,\"run_attempt\":1,\"workflow_id\":99,\"head_sha\":\"abc123\",\"html_url\":\"{runUrl}\",\"head_repository\":\{\"full_name\":\"o/r\"\},\"repository\":\{\},\"path\":\"p\"\}")
+	try Expect.equal(outcomeOn(["state", "o/r", "7", "1"], github: github).text(), expected: "5: GitHub's answer has no `full_name`")
+end 'a run whose repository has no name is refused'
+
+test 'a request that fails is a failure, and no state'
+	let outcome = outcomeOn(["publish", "o/r", "7", "1"], github: FixtureGitHub.make())
+	try Expect.equal(outcome.fault, expected: "1: no fixture for GET {runPath}")
+	try Expect.equal(outcome.log.text(), expected: "")
+	try Expect.equal(outcome.posts, expected: "")
+end 'a request that fails is a failure, and no state'
+
+function rerunOf(run StagedRun, jobs String, attempt Count) returns CommandOutcome
+	return outcomeOn(["rerun", "o/r", "7", "{attempt}"], github: fixtureRun(run, attempt: attempt, jobs: jobs))
+end 'rerunOf'
+
+// What `rerun` posts for the attempt of the staged run.
+function rerunPosts(run StagedRun, jobs String, attempt Count) returns String
+	let outcome = rerunOf(run, jobs: jobs, attempt: attempt)
+	return outcome.posts.clone() if outcome.fault.isEmpty() else outcome.fault.clone()
+end 'rerunPosts'
+
+let rerunPost = "POST repos/o/r/actions/runs/7/rerun-failed-jobs \{\}"
+
+test 'a pending attempt is re-run, and no other'
+	var run = StagedRun.make()
+	try Expect.equal(rerunPosts(run, jobs: unplacedJobs(), attempt: 1), expected: rerunPost)
+	try Expect.equal(rerunPosts(run, jobs: unplacedAndFailedJobs(), attempt: 1), expected: "")
+	run.latest = 4
+	try Expect.equal(rerunPosts(run, jobs: unplacedJobs(), attempt: 4), expected: "")
+	run.latest = 1
+	run.newer = true
+	try Expect.equal(rerunPosts(run, jobs: unplacedJobs(), attempt: 1), expected: "")
+end 'a pending attempt is re-run, and no other'
+
+test 'rerun says what it did'
+	try Expect.equal(rerunOf(StagedRun.make(), jobs: unplacedJobs(), attempt: 1).text(), expected: "Re-ran the failed jobs of attempt 1 of {runUrl}: undecided: gate-main (arm64-macos) got no runner; re-run 1 of 3 is due")
+	try Expect.equal(rerunOf(StagedRun.make(), jobs: unplacedAndFailedJobs(), attempt: 1).text(), expected: "No re-run of attempt 1 of {runUrl}: failure (red: gate-main (x64-linux))")
+end 'rerun says what it did'
+
+test 'a nightly whose prepare was never placed is re-run until the bound, and not once a newer night supersedes it'
+	var run = StagedRun.make()
+	run.event = "schedule"
+	run.status = "completed"
+	run.conclusion = "\"failure\""
+	try Expect.equal(stateOf(run, jobs: nightlyJobs(), attempt: 1), expected: "pending\tundecided: prepare got no runner; re-run 1 of 3 is due")
+	try Expect.equal(rerunPosts(run, jobs: nightlyJobs(), attempt: 1), expected: rerunPost)
+	run.latest = 3
+	try Expect.equal(stateOf(run, jobs: nightlyJobs(), attempt: 3), expected: "pending\tundecided: prepare got no runner; re-run 3 of 3 is due")
+	run.latest = 4
+	try Expect.equal(stateOf(run, jobs: nightlyJobs(), attempt: 4), expected: "error\tundecided: prepare got no runner after 3 re-runs; re-run the failed jobs")
+	run.latest = 1
+	run.newer = true
+	try Expect.equal(stateOf(run, jobs: nightlyJobs(), attempt: 1), expected: "error\tundecided: prepare got no runner; a newer run or attempt decides, so no re-run follows")
+	try Expect.equal(rerunPosts(run, jobs: nightlyJobs(), attempt: 1), expected: "")
+end 'a nightly whose prepare was never placed is re-run until the bound, and not once a newer night supersedes it'
+
+test 'a red attempt and a green one have their states'
+	try Expect.equal(stateOf(StagedRun.make(), jobs: unplacedAndFailedJobs(), attempt: 1), expected: "failure\tred: gate-main (x64-linux)")
+	try Expect.equal(stateOf(StagedRun.make(), jobs: greenJobs(), attempt: 1), expected: "success\tgreen")
+end 'a red attempt and a green one have their states'
+
+test 'an attempt that ran no job has no verdict and is not re-run'
+	let none = "error\tno verdict: cancelled before any job ran (a newer run replaced it, or it was cancelled by hand)"
+	var run = StagedRun.make()
+	run.newer = true
+	run.status = "completed"
+	run.conclusion = "\"cancelled\""
+	try Expect.equal(stateOf(run, jobs: noJobs(), attempt: 1), expected: none)
+	try Expect.equal(rerunPosts(run, jobs: noJobs(), attempt: 1), expected: "")
+	run.newer = false
+	try Expect.equal(stateOf(run, jobs: noJobs(), attempt: 1), expected: none)
+	run.conclusion = "\"startup_failure\""
+	try Expect.equal(stateOf(run, jobs: noJobs(), attempt: 1), expected: "5: the attempt has no lane (its conclusion: startup_failure)")
+end 'an attempt that ran no job has no verdict and is not re-run'
+
+test 'a description is cut where GitHub cuts it'
+	var jobs = StringArray.create(0)
+	for at in 0 upto 12 'jobs'
+		jobs.push(laneJson("a-lane-with-a-long-name-{at}", conclusion: "failure", runner: 1, steps: 1))
+	end 'jobs'
+	let state = stateOf(StagedRun.make(), jobs: jobsJson(jobs), attempt: 1)
+	try Expect.equal(state, expected: "failure\tred: a-lane-with-a-long-name-0, a-lane-with-a-long-name-1, a-lane-with-a-long-name-2, a-lane-with-a-long-name-3, a-lane-with-a-long-name-4, ")
+end 'a description is cut where GitHub cuts it'
+
+test 'the jobs of every page of an attempt are read'
+	var github = fixtureRun(StagedRun.make(), attempt: 1, jobs: greenJobs())
+	github.hold("PAGES {runPath}/attempts/1/jobs?per_page=100", body: jobsJson([laneJson("gate-main (x64-windows)", conclusion: "failure", runner: 1, steps: 1)]))
+	try Expect.equal(outcomeOn(["state", "o/r", "7", "1"], github: github).text(), expected: "failure\tred: gate-main (x64-windows)")
+end 'the jobs of every page of an attempt are read'
+
+// `report` or `publish` of attempt `attempt` of the staged run, which stops with no fault.
+function reported(command String, run StagedRun, jobs String, attempt Count) returns CommandOutcome throws TestFailure
+	let outcome = outcomeOn([command.clone(), "o/r", "7", "{attempt}"], github: fixtureRun(run, attempt: attempt, jobs: jobs))
+	try Expect.equal(outcome.fault, expected: "")
+	return outcome
+end 'reported'
+
+// `report` writes the annotation first, the margins after it, and the state as the step output, and posts nothing.
+function expectReport(run StagedRun, jobs String, attempt Count, annotation String, state String) throws TestFailure
+	let outcome = try reported("report", run: run, jobs: jobs, attempt: attempt)
+	try Expect.equal(outcome.log.firstLine(), expected: annotation)
+	try Expect.contains(outcome.log.text(), needle: "| gate-main (x64-linux) | 10m 0s | 40m | 25% |")
+	try Expect.isFalse(outcome.log.text().contains("title=Lane"))
+	try Expect.equal(outcome.log.outputs, expected: "state={state}\n")
+	try Expect.equal(outcome.posts, expected: "")
+end 'expectReport'
+
+test 'report annotates the verdict, weighs the lanes and leaves the state as the step output'
+	try expectReport(StagedRun.make(), jobs: unplacedAndFailedJobs(), attempt: 1, annotation: "::error title=Red::red: gate-main (x64-linux)", state: "failure")
+	try expectReport(StagedRun.make(), jobs: unplacedJobs(), attempt: 1, annotation: "::warning title=Never placed::undecided: gate-main (arm64-macos) got no runner; re-run 1 of 3 is due", state: "pending")
+	var spent = StagedRun.make()
+	spent.latest = 4
+	try expectReport(spent, jobs: unplacedJobs(), attempt: 4, annotation: "::error title=Never placed::undecided: gate-main (arm64-macos) got no runner after 3 re-runs; re-run the failed jobs", state: "error")
+	try expectReport(StagedRun.make(), jobs: greenJobs(), attempt: 1, annotation: "::notice title=Green::green", state: "success")
+end 'report annotates the verdict, weighs the lanes and leaves the state as the step output'
+
+test 'outside Actions no file is written, and in it the files are appended to'
+	var outside = ActionsLog.make(Option.none, summaryFile: Option.none)
+	try outside.output("state=success\n")
+	try outside.summary("table\n")
+	let scratch = try TestScratch.outsideCheckout() otherwise panic("a scratch directory")
+	let outputs = scratch.join("outputs")
+	let summary = scratch.join("summary")
+	var inside = ActionsLog.make(Option.some(outputs.path.clone()), summaryFile: Option.some(summary.path.clone()))
+	try inside.output("state=success\n")
+	try inside.output("near-limit<<END\nEND\n")
+	try inside.summary("table\n")
+	try Expect.equal(try File.readText(outputs) otherwise panic("the outputs"), expected: "state=success\nnear-limit<<END\nEND\n")
+	try Expect.equal(try File.readText(summary) otherwise panic("the summary"), expected: "table\n")
+	try File.delete(outputs) otherwise panic("the outputs")
+	try File.delete(summary) otherwise panic("the summary")
+end 'outside Actions no file is written, and in it the files are appended to'
+
+let pendingAnnotation = "::warning title=Never placed::undecided: gate-main (arm64-macos) got no runner; re-run 1 of 3 is due"
+
+// `publish` of the staged run reports it, and posts and says what is given.
+function expectPublish(run StagedRun, posts String, said String) throws TestFailure
+	let outcome = try reported("publish", run: run, jobs: unplacedJobs(), attempt: 1)
+	try Expect.equal(outcome.log.firstLine(), expected: pendingAnnotation)
+	try Expect.equal(outcome.log.outputs, expected: "state=pending\n")
+	try Expect.equal(outcome.posts, expected: posts)
+	try Expect.equal(outcome.log.complained.joined(separator: "\n"), expected: said)
+end 'expectPublish'
+
+test 'publish reports and posts the state on the run`s commit'
+	try expectPublish(StagedRun.make(), posts: "POST repos/o/r/statuses/abc123 \{\"state\":\"pending\",\"context\":\"ci/main-verdict\",\"target_url\":\"{runUrl}\",\"description\":\"undecided: gate-main (arm64-macos) got no runner; re-run 1 of 3 is due\"\}", said: "ci/main-verdict of abc123: pending (undecided: gate-main (arm64-macos) got no runner; re-run 1 of 3 is due)")
+end 'publish reports and posts the state on the run`s commit'
+
+test 'publish posts no status for a pull request`s run'
+	var run = StagedRun.make()
+	run.event = "pull_request"
+	run.branch = "cloud/x"
+	try expectPublish(run, posts: "", said: "No ci/main-verdict for a pull request's run")
+end 'publish posts no status for a pull request`s run'

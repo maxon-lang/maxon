@@ -1,0 +1,437 @@
+// GitHub's API as the CI commands ask it, and its transport on the library's HttpClient. A request that fails is a
+// `CiFault`, never an empty answer.
+
+// A whole number as an answer gives it: an id, a count, the number of a run or of an attempt.
+typealias AnswerNumber = int(0 to i64.max)
+
+typealias JsonDocs = Array with JsonDoc
+
+typealias RequestTries = int(1 to 6)
+
+interface GitHub
+	// The answer of a GET of `path`, a path below the API's root.
+	function get(mutates self, path String) returns JsonDoc throws CiFault
+	// The answers of every page of a GET of `path`, in order.
+	function getPages(mutates self, path String) returns JsonDocs throws CiFault
+	// The body of the answer to a POST of `body`, which is JSON, to `path`.
+	function post(mutates self, path String, body String) returns String throws CiFault
+	// The GraphQL answer of the history of `expression` in the repository `owner/name`, newest first, each commit with its
+	// status of `VerdictContext`.
+	function history(mutates self, repository String, expression String) returns JsonDoc throws CiFault
+end 'GitHub'
+
+// One HTTP exchange, under the transport.
+interface HttpSender
+	function send(mutates self, request HttpRequest) returns HttpResponse throws HttpError
+end 'HttpSender'
+
+type LiveHttp implements HttpSender
+	static function make() returns LiveHttp
+		return LiveHttp{}
+	end 'make'
+
+	function send(mutates self, request HttpRequest) returns HttpResponse throws HttpError
+		return try HttpClient.send(request)
+	end 'send'
+end 'LiveHttp'
+
+// The time that a retry and a wait go by.
+interface Timekeeper
+	function nowMs(mutates self) returns InstantMs
+	function pause(mutates self, milliseconds DurationMs)
+end 'Timekeeper'
+
+type SystemTime implements Timekeeper
+	static function make() returns SystemTime
+		return SystemTime{}
+	end 'make'
+
+	function nowMs(mutates self) returns InstantMs
+		return Clock.nowMs()
+	end 'nowMs'
+
+	function pause(mutates self, milliseconds DurationMs)
+		sleep(milliseconds as Milliseconds)
+	end 'pause'
+end 'SystemTime'
+
+let apiRoot = "https://api.github.com"
+
+let apiUserAgent = "maxon-ci"
+
+let apiAccept = "application/vnd.github+json"
+
+let apiVersion = "2022-11-28"
+
+let historyDepth = 100
+
+function historyQueryText() returns String
+	return "query($owner: String!, $name: String!, $expression: String!, $depth: Int!) \{ repository(owner: $owner, name: $name) \{ object(expression: $expression) \{ ... on Commit \{ history(first: $depth) \{ nodes \{ oid status \{ context(name: \"{VerdictContext}\") \{ state \} \} \} \} \} \} \} \}"
+end 'historyQueryText'
+
+// A read is retried as the scripts' downloads are (download.sh): after a 5xx answer and a connection that failed, and after no
+// other answer.
+let mostTries = 6 as RequestTries
+
+let firstBackoffMs = 1000 as DurationMs
+
+let backoffFactor = 2
+
+let successFirst = 200
+
+let successLast = 299
+
+let serverErrorFirst = 500
+
+let serverErrorLast = 599
+
+// The longest part of a body that is no JSON that a message quotes.
+let quotedBodyLimit = 200
+
+union Exchanged
+	answered(response HttpResponse)
+	broke(error HttpError)
+end 'Exchanged'
+
+// The transport. `token` is GH_TOKEN's, and a request with none is asked anonymously.
+type RestGitHub uses S, T implements GitHub where S implements HttpSender, T implements Timekeeper
+	var sender as S
+	var time as T
+	let token as Option with String
+
+	static function make(consumes sender S, consumes time T, consumes token Option with String) returns Self
+		return Self{sender: sender, time: time, token: token}
+	end 'make'
+
+	function get(mutates self, path String) returns JsonDoc throws CiFault
+		let url = "{apiRoot}/{path}"
+		let response = try self.read(HttpMethod.get, url: url, body: "")
+		return try parsedAnswer(response.body(), what: "GET {url}")
+	end 'get'
+
+	function getPages(mutates self, path String) returns JsonDocs throws CiFault
+		var pages = JsonDocs.create(0)
+		var urls = StringArray.create(0)
+		urls.push("{apiRoot}/{path}")
+		while urls.count() > pages.count() 'pages'
+			let url = urls.get(pages.count()).clone()
+			let response = try self.read(HttpMethod.get, url: url, body: "")
+			pages.push(try parsedAnswer(response.body(), what: "GET {url}"))
+			let link = nextPageOf(response)
+			if not link.isSome() then break 'pages'
+			let next = link.unwrap()
+			// The token goes to the API's own host alone.
+			if not next.startsWith("{apiRoot}/") then throw CiFault.failed("GitHub's answer to GET {url} names a next page outside {apiRoot}: {next}")
+			urls.push(next)
+		end 'pages'
+		return pages
+	end 'getPages'
+
+	// A write is sent once: its answer may be lost after it took effect.
+	function post(mutates self, path String, body String) returns String throws CiFault
+		let url = "{apiRoot}/{path}"
+		let request = try apiRequest(HttpMethod.post, url: url, body: body, token: self.token)
+		match self.exchange(request) 'sent'
+			answered(response) then return try successBody(response, what: "POST {url}", token: self.token)
+			broke(error) then throw CiFault.failed("POST {url} failed: {httpErrorText(error)}")
+		end 'sent'
+	end 'post'
+
+	function history(mutates self, repository String, expression String) returns JsonDoc throws CiFault
+		let slash = try repository.findFirst("/") otherwise throw CiFault.usage("the repository must be owner/name, not '{repository}'")
+		let owner = repository.slice(repository.startIndex(), endIndex: slash).clone()
+		let name = repository.sliceBytes(try slash.bytePos() + 1 otherwise panic("RestGitHub.history: a place in the repository's name"), endPos: repository.byteLength()).clone()
+		let variables = "\{\"owner\":{Json.quote(owner)},\"name\":{Json.quote(name)},\"expression\":{Json.quote(expression)},\"depth\":{historyDepth}\}"
+		let body = "\{\"query\":{Json.quote(historyQueryText())},\"variables\":{variables}\}"
+		let url = "{apiRoot}/graphql"
+		let response = try self.read(HttpMethod.post, url: url, body: body)
+		let answer = try parsedAnswer(response.body(), what: "the history query")
+		try refuseQueryErrors(answer)
+		return answer
+	end 'history'
+
+	// A request that changes nothing, so it may be sent again. Gives the successful answer.
+	function read(mutates self, method HttpMethod, url String, body String) returns HttpResponse throws CiFault
+		let request = try apiRequest(method, url: url, body: body, token: self.token)
+		let what = "{httpMethodName(method)} {url}"
+		var tries = 1 as RequestTries
+		var backoff = firstBackoffMs
+		while true 'tries'
+			match try self.readOnce(request, what: what, last: tries == mostTries) 'tried'
+				done(response) then return response.clone()
+				again(why) then printError("ci: {what} {why}; attempt {tries} of {mostTries}, trying again in {backoff / firstBackoffMs} s\n")
+			end 'tried'
+			self.time.pause(backoff)
+			backoff = try backoff * backoffFactor otherwise panic("RestGitHub.read: a backoff past the tries")
+			tries = try tries + 1 otherwise panic("RestGitHub.read: a try past the most")
+		end 'tries'
+	end 'read'
+
+	// One try of a read. An answer or a failure that another try can cure says so unless this try is the last.
+	function readOnce(mutates self, request HttpRequest, what String, last bool) returns ReadOnce throws CiFault
+		match self.exchange(request) 'sent'
+			answered(response) then return try judgedAnswer(response.clone(), what: what, token: self.token, last: last)
+			broke(error) then return try judgedFailure(error.clone(), what: what, last: last)
+		end 'sent'
+	end 'readOnce'
+
+	function exchange(mutates self, request HttpRequest) returns Exchanged
+		let response = try self.sender.send(request) otherwise (error) 'unsent'
+			return Exchanged.broke(error.clone())
+		end 'unsent'
+		return Exchanged.answered(response)
+	end 'exchange'
+end 'RestGitHub'
+
+typealias LiveGitHub = RestGitHub with (LiveHttp, SystemTime)
+
+union ReadOnce
+	done(response HttpResponse)
+	again(why String)
+end 'ReadOnce'
+
+function judgedAnswer(response HttpResponse, what String, token Option with String, last bool) returns ReadOnce throws CiFault
+	let status = response.statusCode().number()
+	if status >= serverErrorFirst and status <= serverErrorLast and not last then return ReadOnce.again("answered HTTP {status}")
+	_ = try successBody(response, what: what, token: token)
+	return ReadOnce.done(response.clone())
+end 'judgedAnswer'
+
+function judgedFailure(error HttpError, what String, last bool) returns ReadOnce throws CiFault
+	let why = "failed: {httpErrorText(error)}"
+	if isTransient(error) and not last then return ReadOnce.again(why)
+	throw CiFault.failed("{what} {why}")
+end 'judgedFailure'
+
+function apiRequest(method HttpMethod, url String, body String, token Option with String) returns HttpRequest throws CiFault
+	var request = try HttpRequest.create(method, url: url) otherwise throw CiFault.failed("'{url}' is no URL to ask GitHub at")
+	try request.setHeader("User-Agent", value: apiUserAgent) otherwise panic("apiRequest: the User-Agent is a field a head may carry")
+	try request.setHeader("Accept", value: apiAccept) otherwise panic("apiRequest: Accept is a field a head may carry")
+	try request.setHeader("X-GitHub-Api-Version", value: apiVersion) otherwise panic("apiRequest: the API's version is a field a head may carry")
+	match token 'token'
+		some(held) then try request.setHeader("Authorization", value: "Bearer {held}") otherwise throw CiFault.failed("GH_TOKEN holds a byte that no header may carry")
+		none then break
+	end 'token'
+	if not body.isEmpty() 'content'
+		request.setBody(body)
+		try request.setHeader("Content-Type", value: "application/json") otherwise panic("apiRequest: the content type is a field a head may carry")
+	end 'content'
+	return request
+end 'apiRequest'
+
+// The body of a successful answer to the request `what`, and a fault that names the answer otherwise.
+function successBody(response HttpResponse, what String, token Option with String) returns String throws CiFault
+	let status = response.statusCode().number()
+	if status >= successFirst and status <= successLast then return response.body()
+	let hint = "" if token.isSome() else " (GH_TOKEN is not set)"
+	throw CiFault.failed("GitHub answered {what} with HTTP {status}: {refusalText(response.body())}{hint}")
+end 'successBody'
+
+// What an answer that refuses says: its `message`, or else the start of its body.
+function refusalText(body String) returns String
+	let answer = try Json.parse(body) otherwise return quotedStart(body)
+	match memberOf(answer, node: answer.root, name: "message") 'message'
+		some(node) then return answer.get(node).stringValue.clone()
+		none then return quotedStart(body)
+	end 'message'
+end 'refusalText'
+
+function quotedStart(body String) returns String
+	if body.isEmpty() then return "no body"
+	return firstCharacters(body, most: quotedBodyLimit)
+end 'quotedStart'
+
+// The first `most` characters of `text`.
+function firstCharacters(text String, most Count) returns String
+	var kept = ""
+	var taken = 0 as Count
+	for character in text 'characters'
+		if taken == most then break 'characters'
+		kept = "{kept}{character}"
+		taken = try taken + 1 otherwise panic("firstCharacters: a count past the most")
+	end 'characters'
+	return kept
+end 'firstCharacters'
+
+function parsedAnswer(body String, what String) returns JsonDoc throws CiFault
+	return try Json.parse(body) otherwise throw CiFault.failed("GitHub's answer to {what} is no JSON: {quotedStart(body)}")
+end 'parsedAnswer'
+
+function refuseQueryErrors(answer JsonDoc) throws CiFault
+	let errors = memberOf(answer, node: answer.root, name: "errors")
+	if not errors.isSome() then return
+	var messages = StringArray.create(0)
+	for error in try elementsOf(answer, node: errors.unwrap(), name: "errors") 'errors'
+		messages.push(try textOf(answer, node: error, name: "message"))
+	end 'errors'
+	throw CiFault.failed("GitHub's history query failed: {messages.joined(separator: "; ")}")
+end 'refuseQueryErrors'
+
+// The URL of the answer's next page, from its `Link` header (RFC 8288).
+function nextPageOf(response HttpResponse) returns Option with String
+	let header = try response.header("Link") otherwise return Option.none
+	for link in header.split(",") 'links'
+		if not link.contains("rel=\"next\"") then continue 'links'
+		let opened = try link.findFirst("<") otherwise continue 'links'
+		let closed = try link.findFirst(">") otherwise continue 'links'
+		let from = try opened.bytePos() + 1 otherwise panic("nextPageOf: a place in the header")
+		return Option.some(link.sliceBytes(from, endPos: closed.bytePos()).clone())
+	end 'links'
+	return Option.none
+end 'nextPageOf'
+
+function isTransient(error HttpError) returns bool
+	return match error 'error'
+		connectFailed or
+		sendFailed or
+		recvFailed or
+		invalidResponse or
+		timedOut gives true
+		invalidUrl or
+		unsupportedScheme or
+		bodyTooLarge gives false
+		tlsFailed(cause) gives isTransientTls(cause)
+	end 'error'
+end 'isTransient'
+
+// A connection that broke under TLS is tried again; a certificate, an alert or a broken configuration is not.
+function isTransientTls(cause TlsError) returns bool
+	return match cause 'cause'
+		resolveFailed or
+		connectFailed or
+		timedOut or
+		handshakeTimedOut or
+		sendFailed or
+		recvFailed or
+		connectionClosed or
+		truncated or
+		closed gives true
+		bindFailed or
+		acceptFailed or
+		acceptInterrupted or
+		handshakePending or
+		trustStoreUnavailable or
+		entropyUnavailable or
+		invalidConfiguration or
+		invalidCertificate or
+		invalidPrivateKey or
+		invalidPem or
+		certificateRejected or
+		protocolError or
+		peerAlert or
+		peerAlertUnrecognised gives false
+	end 'cause'
+end 'isTransientTls'
+
+function httpErrorText(error HttpError) returns String
+	return match error 'error'
+		invalidUrl gives "the URL is not valid"
+		connectFailed gives "the connection failed"
+		sendFailed gives "the request could not be sent"
+		recvFailed gives "the answer could not be read"
+		invalidResponse gives "the answer is no HTTP response, or was cut short"
+		unsupportedScheme gives "the URL's scheme is not supported"
+		timedOut gives "the request timed out"
+		bodyTooLarge gives "the answer is too large"
+		tlsFailed(cause) gives "the TLS connection broke" if isTransientTls(cause) else "the TLS session was refused"
+	end 'error'
+end 'httpErrorText'
+
+function httpMethodName(method HttpMethod) returns String
+	return match method 'method'
+		get gives "GET"
+		post gives "POST"
+		put gives "PUT"
+		delete gives "DELETE"
+		head gives "HEAD"
+		patch gives "PATCH"
+		options gives "OPTIONS"
+	end 'method'
+end 'httpMethodName'
+
+// `value` as one value of a URL's query, percent-encoded (RFC 3986 §2.3 leaves the unreserved bytes).
+function queryValue(value String) returns String
+	var encoded = ByteArray.create(0)
+	for byte in value.toByteArray() 'bytes'
+		if isUnreserved(byte) 'kept'
+			encoded.push(byte)
+		end 'kept' else 'escaped'
+			encoded.push(percentByte)
+			encoded.push(hexDigits.byteAt(byte / 16))
+			encoded.push(hexDigits.byteAt(byte mod 16))
+		end 'escaped'
+	end 'bytes'
+	return String.from(encoded)
+end 'queryValue'
+
+let percentByte = 37 as Byte
+
+let hexDigits = "0123456789ABCDEF"
+
+let unreservedBytes = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+
+function isUnreserved(byte Byte) returns bool
+	return unreservedBytes.toByteArray().contains(byte)
+end 'isUnreserved'
+
+// The member `name` of the object at `node`, absent where there is none or it is null.
+function memberOf(answer JsonDoc, node JsonNodeId, name String) returns Option with JsonNodeId
+	if not answer.hasChild(node, key: name) then return Option.none
+	let child = try answer.getChild(node, key: name) otherwise panic("memberOf: a member the object has")
+	if answer.get(child).kind == JsonKind.jsonNull then return Option.none
+	return Option.some(child)
+end 'memberOf'
+
+function requiredMember(answer JsonDoc, node JsonNodeId, name String) returns JsonNodeId throws CiFault
+	match memberOf(answer, node: node, name: name) 'member'
+		some(child) then return child
+		none then throw CiFault.refused("GitHub's answer has no `{name}`")
+	end 'member'
+end 'requiredMember'
+
+function optionalTextOf(answer JsonDoc, node JsonNodeId, name String) returns Option with String throws CiFault
+	let member = memberOf(answer, node: node, name: name)
+	if not member.isSome() then return Option.none
+	let held = answer.get(member.unwrap())
+	if held.kind != JsonKind.jsonString then throw CiFault.refused("`{name}` of GitHub's answer is no text")
+	return Option.some(held.stringValue.clone())
+end 'optionalTextOf'
+
+function textOf(answer JsonDoc, node JsonNodeId, name String) returns String throws CiFault
+	match consumes try optionalTextOf(answer, node: node, name: name) 'text'
+		some(text) then return text
+		none then throw CiFault.refused("GitHub's answer has no `{name}`")
+	end 'text'
+end 'textOf'
+
+function numberOf(answer JsonDoc, node JsonNodeId, name String) returns AnswerNumber throws CiFault
+	let held = answer.get(try requiredMember(answer, node: node, name: name))
+	if held.kind != JsonKind.jsonNumber then throw CiFault.refused("`{name}` of GitHub's answer is no number")
+	let whole = trunc(held.numberValue)
+	return try whole as AnswerNumber otherwise throw CiFault.refused("`{name}` of GitHub's answer is negative")
+end 'numberOf'
+
+function elementsOf(answer JsonDoc, node JsonNodeId, name String) returns JsonNodeIdArray throws CiFault
+	let held = answer.get(node)
+	if held.kind != JsonKind.jsonArray then throw CiFault.refused("`{name}` of GitHub's answer is no list")
+	return held.children.clone()
+end 'elementsOf'
+
+// The elements of the list that the member `name` of the object at `node` holds.
+function listOf(answer JsonDoc, node JsonNodeId, name String) returns JsonNodeIdArray throws CiFault
+	return try elementsOf(answer, node: try requiredMember(answer, node: node, name: name), name: name)
+end 'listOf'
+
+// A member of a JSON object of texts: its name and its text.
+typealias JsonText = (String, String)
+
+typealias JsonTexts = Array with JsonText
+
+// A JSON object of texts, its members in the order given.
+function jsonObjectOf(members JsonTexts) returns String
+	var written = StringArray.create(0)
+	for member in members 'members'
+		written.push("{Json.quote(member.0)}:{Json.quote(member.1)}")
+	end 'members'
+	return "\{{written.joined(separator: ",")}\}"
+end 'jsonObjectOf'

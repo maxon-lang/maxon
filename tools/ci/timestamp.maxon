@@ -1,0 +1,55 @@
+// GitHub's timestamps, `YYYY-MM-DDTHH:MM:SSZ`, parsed strictly.
+
+typealias EpochSeconds = int(i64.min to i64.max)
+
+// The number that one part of the form spells.
+typealias TimestampPart = int(0 to 9999)
+
+// The form, byte for byte, where `0` stands for any digit.
+let timestampForm = "0000-00-00T00:00:00Z"
+
+let secondsPerDay = 86400
+
+let secondsPerHour = 3600
+
+let secondsPerMinute = 60
+
+let lastHour = 23
+
+let lastMinuteOrSecond = 59
+
+// The seconds from 1970-01-01T00:00:00Z to `text`, the value of the field `field`.
+function githubSeconds(text String, field String) returns EpochSeconds throws CiFault
+	let refusal = CiFault.refused("{field} is '{text}', which is no timestamp of the form YYYY-MM-DDTHH:MM:SSZ")
+	if not hasTimestampForm(text) then throw refusal
+	let year = digitsAt(text, from: 0, to: 4) as CivilYear
+	let month = try digitsAt(text, from: 5, to: 7) as CivilMonth otherwise throw refusal
+	let day = try digitsAt(text, from: 8, to: 10) as CivilDay otherwise throw refusal
+	let hour = digitsAt(text, from: 11, to: 13)
+	let minute = digitsAt(text, from: 14, to: 16)
+	let second = digitsAt(text, from: 17, to: 19)
+	if hour > lastHour or minute > lastMinuteOrSecond or second > lastMinuteOrSecond then throw refusal
+	let date = try CivilDate.create(year, month: month, day: day) otherwise throw refusal
+	let ofDay = hour * secondsPerHour + minute * secondsPerMinute + second
+	return try date.days() * secondsPerDay + ofDay otherwise throw refusal
+end 'githubSeconds'
+
+function hasTimestampForm(text String) returns bool
+	if text.byteLength() != timestampForm.byteLength() then return false
+	for at in 0 upto text.byteLength() 'bytes'
+		let expected = timestampForm.byteAt(at)
+		let found = text.byteAt(at)
+		if expected == digitZero 'digit'
+			if not isDigitByte(found) then return false
+		end 'digit' else if found != expected 'other'
+			return false
+		end 'other'
+	end 'bytes'
+	return true
+end 'hasTimestampForm'
+
+// The number that the digits of `text` from `from` to `to` spell; the caller has checked that they are digits.
+function digitsAt(text String, from Count, to Count) returns TimestampPart
+	let number = try numberFromDigits(text.sliceBytes(from, endPos: to).clone()) otherwise panic("digitsAt: a part that holds no digits")
+	return try number as TimestampPart otherwise panic("digitsAt: a part longer than the form's")
+end 'digitsAt'

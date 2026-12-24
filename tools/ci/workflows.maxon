@@ -1,0 +1,502 @@
+// `workflows [<dir>|--fresh-clone]`: the rule of docs/COMPILER.md, "Continuous integration", over every workflow of a directory.
+// Each workflow with runs of its own is in the list of the one workflow_run workflow and ends in the job `verdict`, the same
+// lines everywhere; each lane of a run maps to one job, whose limit the verdict weighs it against; every action is pinned at one
+// version; and a script run by its path (`./<path>.sh`) is executable in git, since a runner refuses it otherwise. A workflow
+// that only another calls (workflow_call) is in no list and has no job `verdict`. With no operand, the repository's own actions,
+// ci.yml's lanes and, as with --fresh-clone alone, its job `fresh-clone` are held too.
+
+let freshCloneFlag = "--fresh-clone"
+
+let workflowsPrefix = "ci workflows: "
+
+let workflowDirectory = ".github/workflows"
+
+let ciWorkflow = ".github/workflows/ci.yml"
+
+let actionsDirectory = ".github/actions"
+
+let actionFile = "action.yml"
+
+// The one workflow whose verdict job also posts the commit status ci/main-verdict and keeps the issue of a red main.
+let publishingWorkflow = "ci"
+
+// The one whose verdict job reports as every other's does and then keeps an issue for each of its jobs near its time limit.
+let nearLimitWorkflow = "nightly-fuzz"
+
+let rerunTrigger = "workflow_run"
+
+let calledTrigger = "workflow_call"
+
+let verdictJobMinutes = 5
+
+// The role of the one target whose runner every job that is no target's lane spells as it is.
+let servicesSelector = "roles=services"
+
+let checkoutAction = "actions/checkout@"
+
+let pinnedVersion = "PIN"
+
+let gitDeadlineMs = 60000
+
+let executableMode = "100755"
+
+let noMode = "none"
+
+// The bytes of a script's path, and those that before a `./` make it the end of another word.
+let scriptPathBytes = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/.-"
+
+let wordBytes = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_."
+
+let scriptSuffix = ".sh"
+
+union CheckHalt implements Error
+	usage
+	// unusable is a tree that no check can start on.
+	unusable(message String)
+	broken(message String)
+
+	function status() returns ExitCode
+		return match self 'halt'
+			usage or
+			unusable gives exitUsage
+			broken gives exitFailed
+		end 'halt'
+	end 'status'
+
+	function text() returns String
+		return match self 'halt'
+			usage gives "usage: ci workflows [<dir>|{freshCloneFlag}]"
+			unusable(message) gives "{workflowsPrefix}{message}"
+			broken(message) gives "{workflowsPrefix}{message}"
+		end 'halt'
+	end 'text'
+end 'CheckHalt'
+
+// What a run of the check says, on each stream in its order, and how it ends.
+type Findings
+	var complaints as StringArray
+	var said as StringArray
+	var failures as Count
+	var status as ExitCode
+
+	static function empty() returns Self
+		return Self{complaints: StringArray.create(0), said: StringArray.create(0), failures: 0, status: exitOK}
+	end 'empty'
+
+	function complain(mutates self, line String)
+		complaints.push(line.clone())
+	end 'complain'
+
+	function fail(mutates self, message String)
+		complaints.push("{workflowsPrefix}FAIL: {message}")
+		failures = try failures + 1 otherwise panic("workflows: more failures than a Count")
+	end 'fail'
+end 'Findings'
+
+// What the job `verdict` of a workflow is pinned to: its command, its permissions past those every one has, and whether steps of
+// the workflow's own follow the pinned ones.
+type VerdictPin
+	var command as String
+	var permissions as StringArray
+	var stepsFollow as bool
+
+	static function of(name Option with String) returns Self
+		let workflow = match name 'name'
+			some(given) gives given.clone()
+			none gives ""
+		end 'name'
+		if workflow == publishingWorkflow then return Self{command: "publish", permissions: ["issues: write", "statuses: write"], stepsFollow: true}
+		if workflow == nearLimitWorkflow then return Self{command: "report", permissions: ["issues: write"], stepsFollow: true}
+		return Self{command: "report", permissions: StringArray.create(0), stepsFollow: false}
+	end 'of'
+end 'VerdictPin'
+
+// What the files of a directory say of each other: who re-runs whom, and at which versions they pin each action.
+type Gathered
+	var rerunners as StringArray
+	var listed as StringArray
+	var runNames as StringArray
+	var actionUses as ActionUses
+
+	static function empty() returns Self
+		return Self{rerunners: StringArray.create(0), listed: StringArray.create(0), runNames: StringArray.create(0), actionUses: ActionUses.create(0)}
+	end 'empty'
+end 'Gathered'
+
+// What the job `verdict` checks out: what the action seed-tool builds bin/ci from and with, and the workflows bin/ci reads.
+function verdictCheckout() returns StringArray
+	return ["tools/ci/", ".github/actions/seed-tool/", "tools/scripts/fetch-seed.sh", "tools/scripts/lib/", "tools/scripts/seed-tag", "tools/scripts/targets/targets.tsv", "tools/gate/seed-build-flags", ".github/workflows/"]
+end 'verdictCheckout'
+
+// The job `verdict` as it must read, with `checkout` at whatever version the repository pins it.
+function verdictJobLines(needs StringArray, runner String, pin VerdictPin) returns StringArray
+	var lines = ["  {verdictJob}:", "    if: always()", "    needs: [{needs.joined(separator: ", ")}]", "    runs-on: {runner}", "    timeout-minutes: {verdictJobMinutes}", "    permissions:", "      actions: read", "      contents: read"]
+	for permission in pin.permissions 'permissions'
+		lines.push("      {permission}")
+	end 'permissions'
+	lines.append(["    steps:", "      - uses: {checkoutAction}{pinnedVersion}", "        with:", "          sparse-checkout: |"])
+	for path in verdictCheckout() 'paths'
+		lines.push("            {path}")
+	end 'paths'
+	// A workflow's `defaults` may name a directory the sparse checkout does not have, hence the step's own working directory.
+	lines.append(["          sparse-checkout-cone-mode: false", "          persist-credentials: false", "      - uses: ./.github/actions/seed-tool", "        with:", "          source: tools/ci", "      - name: Verdict", "        id: verdict", "        working-directory: .", "        env:", "          GH_TOKEN: $\{\{ github.token \}\}", "        run: bin/ci verdict {pin.command} \"$GITHUB_REPOSITORY\" \"$GITHUB_RUN_ID\" \"$GITHUB_RUN_ATTEMPT\""])
+	return lines
+end 'verdictJobLines'
+
+function readWorkflow(root String, path String) returns Workflow throws CheckHalt
+	return try Workflow.read(root, path: path) otherwise (error) 'unread'
+		throw CheckHalt.broken(error.text())
+	end 'unread'
+end 'readWorkflow'
+
+// entryNames are the names in a directory from the root that end in the suffix, sorted, less the hidden ones: none where there is
+// no such directory.
+function entryNames(root String, directory String, endingIn String) returns StringArray throws CheckHalt
+	let unlisted = "cannot list {directory}"
+	let spelled = try FilePath.from(directory) otherwise throw CheckHalt.broken(unlisted)
+	let base = try FilePath.from(root) otherwise throw CheckHalt.broken(unlisted)
+	let at = spelled.anchoredAt(base)
+	var names = StringArray.create(0)
+	if not Directory.isDirectory(at) then return names
+	let entries = try Directory.list(at, endingIn: endingIn) otherwise throw CheckHalt.broken(unlisted)
+	for entry in entries 'entries'
+		let name = entry.filename()
+		if not name.startsWith(".") then names.push(name)
+	end 'entries'
+	names.sort()
+	return names
+end 'entryNames'
+
+// scriptsRun are the scripts that the lines, comments apart, run by a path from `./`: each once, sorted.
+function scriptsRun(lines StringArray) returns StringArray
+	var scripts = StringArray.create(0)
+	for line in lines 'lines'
+		if afterBlanks(line, start: 0).startsWith("#") then continue 'lines'
+		var free = 0 as Count
+		for at in 0 upto line.byteLength() 'bytes'
+			if not line.sliceBytes(at, endPos: line.byteLength()).startsWith(localPrefix) then continue 'bytes'
+			if at > 0 'within'
+				let before = at - 1
+				if before < free or wordBytes.contains(line.sliceBytes(before, endPos: at)) then continue 'bytes'
+			end 'within'
+			let start = at + localPrefix.byteLength()
+			var stop = start
+			while stop < line.byteLength() 'path'
+				let next = stop + 1
+				if not scriptPathBytes.contains(line.sliceBytes(stop, endPos: next)) then break 'path'
+				stop = next
+			end 'path'
+			let suffix = try line.sliceBytes(start, endPos: stop).findLast(scriptSuffix) otherwise continue 'bytes'
+			if suffix.bytePos() == 0 then continue 'bytes'
+			free = try start + suffix.bytePos() + scriptSuffix.byteLength() otherwise panic("workflows: a match lies inside its line")
+			let matched = line.sliceBytes(at, endPos: free).clone()
+			let last = try matched.findLast(localPrefix) otherwise panic("workflows: the match opens with `{localPrefix}`")
+			let from = try last.bytePos() + localPrefix.byteLength() otherwise panic("workflows: a match lies inside its line")
+			let script = matched.sliceBytes(from, endPos: matched.byteLength()).clone()
+			if not scripts.contains(script) then scripts.push(script)
+		end 'bytes'
+	end 'lines'
+	scripts.sort()
+	return scripts
+end 'scriptsRun'
+
+// gitMode is the mode git has for the file, as a checkout on Windows has none of its own.
+function gitMode(root String, script String) returns String throws CheckHalt
+	let unasked = "git ls-files cannot give the mode of {script}"
+	let directory = try FilePath.from(root) otherwise throw CheckHalt.broken(unasked)
+	let run = try Subprocess.runInDirectory(Executable.name("git"), arguments: ["ls-files", "-s", "--", script.clone()], directory: directory, deadline: gitDeadlineMs) otherwise throw CheckHalt.broken("{unasked}: git cannot be run")
+	if not run.succeeded() then throw CheckHalt.broken("{unasked}: {run.stderr.trim()}")
+	var modes = StringArray.create(0)
+	for line in run.stdout.lines() 'entries'
+		modes.push(firstPiece(line, delimiter: " "))
+	end 'entries'
+	if modes.count() == 0 then return noMode
+	return modes.joined(separator: "\n")
+end 'gitMode'
+
+function checkExecutables(root String, path String, lines StringArray, mutates findings Findings) throws CheckHalt
+	for script in scriptsRun(lines) 'scripts'
+		let mode = try gitMode(root, script: script)
+		if mode != executableMode then findings.fail("{path} runs ./{script}, which is not an executable file in git (mode {mode}): git update-index --chmod=+x {script}")
+	end 'scripts'
+end 'checkExecutables'
+
+// pinnedCheckout are the lines with `pinnedVersion` for the version of the checkout action.
+function pinnedCheckout(lines StringArray) returns StringArray
+	var pinned = StringArray.create(0)
+	for line in lines 'lines'
+		let found = try line.findFirst(checkoutAction) otherwise 'other'
+			pinned.push(line.clone())
+			continue 'lines'
+		end 'other'
+		let after = try found.bytePos() + checkoutAction.byteLength() otherwise panic("workflows: a match lies inside its line")
+		let rest = line.sliceBytes(after, endPos: line.byteLength()).clone()
+		let version = firstPiece(rest, delimiter: " ")
+		pinned.push("{line.sliceBytes(0, endPos: after)}{pinnedVersion}{rest.sliceBytes(version.byteLength(), endPos: rest.byteLength())}")
+	end 'lines'
+	return pinned
+end 'pinnedCheckout'
+
+// sayShown says each line of a job `verdict` with words for the pinned version.
+function sayShown(lines StringArray, version String, mutates findings Findings)
+	for line in lines 'lines'
+		findings.complain(line.replace("{checkoutAction}{pinnedVersion}", with: "{checkoutAction}{version}"))
+	end 'lines'
+end 'sayShown'
+
+function endsInVerdictJob(jobs StringArray) returns bool
+	let last = try jobs.last() otherwise return false
+	return last == verdictJob
+end 'endsInVerdictJob'
+
+function checkVerdict(workflow Workflow, path String, runner String, mutates findings Findings)
+	let jobs = workflow.jobIds()
+	if not endsInVerdictJob(jobs) 'unended'
+		findings.fail("{path} does not end in the job {verdictJob}: add it as the last job (docs/COMPILER.md, \"Continuous integration\")")
+		return
+	end 'unended'
+	var others = StringArray.create(0)
+	for job in jobs 'jobs'
+		if job != verdictJob then others.push(job.clone())
+	end 'jobs'
+	let pin = VerdictPin.of(workflow.name)
+	let expected = verdictJobLines(others, runner: runner, pin: pin)
+	var actual = pinnedCheckout(workflow.linesFromJob(verdictJob))
+	if pin.stepsFollow 'own'
+		while actual.count() > expected.count() 'beyond'
+			_ = actual.pop()
+		end 'beyond'
+	end 'own'
+	if actual.equals(expected) then return
+	findings.fail("{path}'s job {verdictJob} is not the one every workflow has; it must read:")
+	sayShown(expected, version: "<the pinned version>", findings: findings)
+	findings.complain("{workflowsPrefix}it reads:")
+	sayShown(actual, version: "<its version>", findings: findings)
+end 'checkVerdict'
+
+// A lane is its job's name, or that name and a matrix's values: each must map back to its own job alone.
+function checkLanes(root String, path String, mutates findings Findings)
+	let lanes = try workflowLanes(root, path: path) otherwise (error) 'unread'
+		findings.complain("{workflowsPrefix}{error.text()}")
+		findings.fail("{path}: the lanes of its runs cannot be read (above)")
+		return
+	end 'unread'
+	for lane in lanes 'lanes'
+		for run in [lane.name.clone(), "{lane.name} (matrix)"] 'runs'
+			var hits = 0 as Count
+			for other in lanes 'others'
+				if other.names(run) then hits = try hits + 1 otherwise panic("workflows: more lanes than a Count")
+			end 'others'
+			if hits != 1 then findings.fail("{path}: a run's lane \"{run}\" does not map to the job named \"{lane.name}\" alone, so the verdict cannot weigh its time against a limit: rename one of the jobs")
+		end 'runs'
+	end 'lanes'
+end 'checkLanes'
+
+function checkWorkflow(root String, path String, runner String, mutates gathered Gathered, mutates findings Findings) throws CheckHalt
+	let workflow = try readWorkflow(root, path: path)
+	for problem in workflow.problems 'problems'
+		findings.fail("{path}: {problem}")
+	end 'problems'
+	if not workflow.name.isSome() then findings.fail("{path} has no name: at its top level")
+	if workflow.triggers.count() == 0 then findings.fail("{path} has no event under on:")
+	let jobs = workflow.jobIds()
+	if jobs.count() == 0 then findings.fail("{path} has no job under jobs:")
+	for use in workflow.actionUses 'uses'
+		gathered.actionUses.push(ActionUse.make(use.action.clone(), version: use.version.clone()))
+	end 'uses'
+	try checkExecutables(root, path: path, lines: workflow.lines, findings: findings)
+	for upload in workflow.uploads 'uploads'
+		if not upload.overwrites then findings.fail("{path}:{upload.line}: the upload-artifact step has no 'overwrite: true', so a re-run of its job fails on the artifact its first attempt kept")
+	end 'uploads'
+	if workflow.triggers.contains(rerunTrigger) 'rerunner'
+		gathered.rerunners.push(path.clone())
+		gathered.listed = workflow.rerunList.clone()
+		if jobs.contains(verdictJob) then findings.fail("{path} is the {rerunTrigger} workflow, which nothing re-runs: it has no job {verdictJob}, as its own failure is the red signal")
+	end 'rerunner' else if workflow.triggers.equals([calledTrigger.clone()]) 'called'
+		if jobs.contains(verdictJob) then findings.fail("{path} only runs when another workflow calls it, inside that run: it has no job {verdictJob}")
+	end 'called' else 'runs'
+		match workflow.name 'name'
+			some(name) then gathered.runNames.push(name.clone())
+			none then break
+		end 'name'
+		checkVerdict(workflow, path: path, runner: runner, findings: findings)
+		checkLanes(root, path: path, findings: findings)
+	end 'runs'
+end 'checkWorkflow'
+
+function checkReruns(gathered Gathered, mutates findings Findings)
+	if gathered.rerunners.count() != 1 'count'
+		var found = gathered.rerunners.joined(separator: " ")
+		if gathered.rerunners.count() == 0 then found = "none"
+		findings.fail("exactly one workflow re-runs the others (on: {rerunTrigger}), not {gathered.rerunners.count()}: {found}")
+		return
+	end 'count'
+	let rerunner = gathered.rerunners.get(0)
+	if gathered.listed.count() == 0 then findings.fail("{rerunner} names no workflow under {rerunTrigger}: workflows:")
+	for name in gathered.runNames 'runs'
+		if not gathered.listed.contains(name) then findings.fail("the workflow '{name}' is missing from {rerunner}'s {rerunTrigger} list, so its jobs that got no runner are never re-run: add it")
+	end 'runs'
+	for name in gathered.listed 'listed'
+		if not gathered.runNames.contains(name) then findings.fail("{rerunner}'s {rerunTrigger} list names '{name}', which no workflow with runs of its own is called")
+	end 'listed'
+end 'checkReruns'
+
+function checkPins(used ActionUses, mutates findings Findings)
+	var actions = StringArray.create(0)
+	for use in used 'uses'
+		if not actions.contains(use.action) then actions.push(use.action.clone())
+	end 'uses'
+	actions.sort()
+	for action in actions 'actions'
+		var versions = StringArray.create(0)
+		for use in used 'uses'
+			if use.action == action and not versions.contains(use.version) then versions.push(use.version.clone())
+		end 'uses'
+		versions.sort()
+		if versions.count() > 1 then findings.fail("{action} is pinned at more than one version ({versions.joined(separator: " ")}): pin every use at the same one")
+	end 'actions'
+end 'checkPins'
+
+// checkDirectory holds every workflow of the directory to the rule and answers how many there are.
+function checkDirectory(root String, directory String, runner String, mutates findings Findings) returns Count throws CheckHalt
+	var files = StringArray.create(0)
+	for suffix in [".yml", ".yaml"] 'suffixes'
+		for name in try entryNames(root, directory: directory, endingIn: suffix) 'names'
+			files.push("{directory}/{name}")
+		end 'names'
+	end 'suffixes'
+	if files.count() == 0 then throw CheckHalt.unusable("no workflow in {directory}")
+	var gathered = Gathered.empty()
+	for path in files 'files'
+		try checkWorkflow(root, path: path, runner: runner, gathered: gathered, findings: findings)
+	end 'files'
+	checkReruns(gathered, findings: findings)
+	checkPins(gathered.actionUses, findings: findings)
+	return files.count()
+end 'checkDirectory'
+
+function requireLines(body StringArray, wanted StringArray, refusal String, mutates findings Findings)
+	for line in wanted 'wanted'
+		if not body.contains(line) then findings.fail("{refusal}: missing {line}")
+	end 'wanted'
+end 'requireLines'
+
+function checkFreshClone(root String, table TargetTable, mutates findings Findings) throws CheckHalt
+	let ci = try readWorkflow(root, path: ciWorkflow)
+	let columns = "{targetColumn},{runnerColumn}"
+	let published = ["fresh=\"$(bin/ci {targetsName} {jsonMode} {columnsFlag} {columns} {nativeSelector})\"", "echo \"fresh=$fresh\"", "fresh: $\{\{ steps.matrix.outputs.fresh \}\}"]
+	requireLines(ci.jobBody("lanes"), wanted: published, refusal: "{ciWorkflow} job lanes must publish every native target for fresh-clone", findings: findings)
+	let used = ["matrix: $\{\{ fromJSON(needs.lanes.outputs.fresh) \}\}", "runs-on: $\{\{ matrix.runner \}\}"]
+	requireLines(ci.jobBody("fresh-clone"), wanted: used, refusal: "{ciWorkflow} job fresh-clone must use the native matrix", findings: findings)
+	let actual = try jsonMatrix(table, args: [columnsFlag.clone(), columns.clone(), nativeSelector.clone()]) otherwise (error) 'unmade'
+		throw CheckHalt.broken(error.text())
+	end 'unmade'
+	let listed = try columnList(table, args: [columns.clone(), nativeSelector.clone()]) otherwise (error) 'unlisted'
+		throw CheckHalt.broken(error.text())
+	end 'unlisted'
+	var entries = StringArray.create(0)
+	for line in listed.lines() 'rows'
+		let cells = line.split(cellSeparator)
+		entries.push("\{\"{targetColumn}\":\"{cellOf(cells, column: 0)}\",\"{runnerColumn}\":\"{cellOf(cells, column: 1)}\"\}")
+	end 'rows'
+	let expected = entries.joined(separator: ",")
+	if actual != "\{\"include\":[{expected}]\}" then findings.fail("fresh-clone must run once per native row: {actual} (expected {expected})")
+end 'checkFreshClone'
+
+// What ci.yml's own jobs must give the verdict: the gate jobs the one cap of the job `lanes`, and the lanes it must not lose.
+function checkCiLanes(root String, mutates findings Findings) throws CheckHalt
+	let lanes = try workflowLanes(root, path: ciWorkflow) otherwise (error) 'unread'
+		throw CheckHalt.broken(error.text())
+	end 'unread'
+	let ci = try readWorkflow(root, path: ciWorkflow)
+	var rows = StringArray.create(0)
+	var names = StringArray.create(0)
+	for lane in lanes 'lanes'
+		rows.push("{lane.name}\t{lane.limit}")
+		names.push(lane.name.clone())
+	end 'lanes'
+	let shown = rows.joined(separator: "\n")
+	let cap = ci.caps.joined(separator: "\n")
+	if ci.caps.count() != 1 then findings.fail("ci.yml gives the cap of its gate jobs on one line, cap=<minutes>, in the job lanes: {cap}")
+	for job in ["gate-main", "gate-parts", "cross-built-lanes"] 'gates'
+		if not rows.contains("{job}\t{cap}") then findings.fail("the lanes of ci.yml have no '{job}' with the cap of {cap} minutes that the job lanes gives every gate job: {shown}")
+	end 'gates'
+	if not names.contains("cross-built-compiler / build") then findings.fail("the lanes of ci.yml have no 'cross-built-compiler / build', the job of the workflow it calls: {shown}")
+	if not names.contains("fresh-clone") then findings.fail("the lanes of ci.yml have no 'fresh-clone', the job that builds a clone with the latest release alone: {shown}")
+	if not rows.contains("{verdictJob}\t{verdictJobMinutes}") then findings.fail("the lanes of ci.yml have no '{verdictJob}' with its {verdictJobMinutes} minutes: {shown}")
+end 'checkCiLanes'
+
+function checkActions(root String, mutates findings Findings) throws CheckHalt
+	for name in try entryNames(root, directory: actionsDirectory, endingIn: "") 'actions'
+		let action = "{actionsDirectory}/{name}"
+		if not (try entryNames(root, directory: action, endingIn: actionFile)).contains(actionFile) then continue 'actions'
+		let path = "{action}/{actionFile}"
+		let lines = try fileLines(root, path: path) otherwise (error) 'unread'
+			throw CheckHalt.broken(error.text())
+		end 'unread'
+		try checkExecutables(root, path: path, lines: lines, findings: findings)
+	end 'actions'
+end 'checkActions'
+
+// servicesRunner is the runner of the one native target with the role `services`.
+function servicesRunner(table TargetTable) returns String throws CheckHalt
+	let runners = try table.cells(runnerColumn, selectors: [nativeSelector.clone(), servicesSelector.clone()]) otherwise (error) 'refused'
+		throw CheckHalt.broken(error.text())
+	end 'refused'
+	if runners.count() != 1 then throw CheckHalt.unusable("{tablePath} must give the role services to exactly one native target, but its runners are: {runners.joined(separator: "\n")}")
+	return runners.get(0).clone()
+end 'servicesRunner'
+
+function checkWorkflows(root String, args StringArray, mutates findings Findings) throws CheckHalt
+	if args.count() > 1 then throw CheckHalt.usage
+	var operand = ""
+	if args.count() == 1 then operand = args.get(0).clone()
+	let table = try TargetTable.read(root) otherwise (error) 'unread'
+		throw CheckHalt.broken(error.text())
+	end 'unread'
+	let runner = try servicesRunner(table)
+	let freshCloneOnly = operand == freshCloneFlag
+	if args.count() == 0 or freshCloneOnly then try checkFreshClone(root, table: table, findings: findings)
+	if freshCloneOnly 'only'
+		if findings.failures > 0 'failed'
+			findings.status = exitFailed
+			return
+		end 'failed'
+		findings.said.push("{workflowsPrefix}fresh-clone covers every native row")
+		return
+	end 'only'
+	if args.count() == 0 'repository'
+		try checkActions(root, findings: findings)
+		try checkCiLanes(root, findings: findings)
+	end 'repository'
+	var directory = operand.clone()
+	if directory.isEmpty() then directory = workflowDirectory
+	let count = try checkDirectory(root, directory: directory, runner: runner, findings: findings)
+	if findings.failures > 0 'failed'
+		findings.complain("{workflowsPrefix}{findings.failures} failures")
+		findings.status = exitFailed
+		return
+	end 'failed'
+	findings.said.push("{workflowsPrefix}{count} workflows hold the rule")
+end 'checkWorkflows'
+
+// workflowsFindings is the run of `workflows` with the words after it in the repository at root.
+function workflowsFindings(root String, args StringArray) returns Findings
+	var findings = Findings.empty()
+	try checkWorkflows(root, args: args, findings: findings) otherwise (halt) 'halted'
+		findings.complain(halt.text())
+		findings.status = halt.status()
+	end 'halted'
+	return findings
+end 'workflowsFindings'
+
+function workflowsCommand(args StringArray) returns ExitCode
+	let findings = workflowsFindings(runRoot, args: args)
+	for line in findings.complaints 'complaints'
+		printError("{line}\n")
+	end 'complaints'
+	for line in findings.said 'said'
+		print("{line}\n")
+	end 'said'
+	return findings.status
+end 'workflowsCommand'

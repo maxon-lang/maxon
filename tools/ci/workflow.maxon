@@ -1,0 +1,526 @@
+// The one reader of a workflow file: line by line, in the repository's own layout, with a problem for what it cannot read. YAML
+// is not parsed, so a layout that `workflows` accepts is one whose lanes the verdict can map.
+
+typealias LineNumber = int(1 to u32.max)
+
+// GitHub's limit for a job with no `timeout-minutes`.
+let unlimitedJobMinutes = 360 as LimitMinutes
+
+let blankByte = 32 as Byte
+
+let commentByte = 35 as Byte
+
+let doubleQuoteByte = 34 as Byte
+
+let singleQuoteByte = 39 as Byte
+
+let eventBytes = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_"
+
+let jobIdBytes = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+
+let digitBytes = "0123456789"
+
+let jobsSection = "jobs"
+
+let eventsSection = "on"
+
+let jobIndent = "  "
+
+let listKey = "    workflows:"
+
+let nameKey = "    name:"
+
+let timeoutKey = "    timeout-minutes:"
+
+let callKey = "    uses:"
+
+let usesWord = "uses:"
+
+let capKey = "cap="
+
+let expressionStart = "$\{\{"
+
+let matrixCapLimit = "$\{\{ fromJSON(matrix.cap) \}\}"
+
+let localPrefix = "./"
+
+let uploadAction = "actions/upload-artifact"
+
+union WorkflowError implements Error
+	unreadable(path String)
+	jobless(path String)
+	callsItself(path String)
+
+	function text() returns String
+		return match self 'error'
+			unreadable(path) gives "cannot read the workflow {path}"
+			jobless(path) gives "{path} has no job"
+			callsItself(path) gives "{path} calls itself, or a workflow that calls it"
+		end 'error'
+	end 'text'
+end 'WorkflowError'
+
+union JobProperty
+	display(name String)
+	minutes(limit LimitMinutes)
+	// capped is a limit that is the matrix cap, which the workflow's `cap=` line gives.
+	capped
+	calls(path String)
+end 'JobProperty'
+
+type WorkflowJob
+	var id as String
+	var display as Option with String
+	var minutes as Option with LimitMinutes
+	var capped as bool
+	// calls is the path of the workflow of this repository that the job runs.
+	var calls as Option with String
+
+	static function make(consumes id String) returns Self
+		return Self{id: id, display: Option.none, minutes: Option.none, capped: false, calls: Option.none}
+	end 'make'
+end 'WorkflowJob'
+
+typealias WorkflowJobs = Array with WorkflowJob
+
+type ActionUse
+	var action as String
+	var version as String
+
+	static function make(consumes action String, consumes version String) returns Self
+		return Self{action: action, version: version}
+	end 'make'
+end 'ActionUse'
+
+typealias ActionUses = Array with ActionUse
+
+// An upload-artifact step, at the line that uses the action.
+type UploadStep
+	var line as LineNumber
+	var overwrites as bool
+
+	static function make(line LineNumber, overwrites bool) returns Self
+		return Self{line: line, overwrites: overwrites}
+	end 'make'
+end 'UploadStep'
+
+typealias UploadSteps = Array with UploadStep
+
+type Workflow
+	var lines as StringArray
+	var name as Option with String
+	var triggers as StringArray
+	var jobs as WorkflowJobs
+	// rerunList is the names that `on: workflow_run: workflows:` lists.
+	var rerunList as StringArray
+	var actionUses as ActionUses
+	var uploads as UploadSteps
+	var problems as StringArray
+	// caps are the values of the `cap=<minutes>` lines.
+	var caps as StringArray
+
+	static function read(root String, path String) returns Workflow throws WorkflowError
+		let lines = try fileLines(root, path: path)
+		var workflow = Workflow{lines: lines, name: Option.none, triggers: StringArray.create(0), jobs: WorkflowJobs.create(0), rerunList: StringArray.create(0), actionUses: ActionUses.create(0), uploads: UploadSteps.create(0), problems: StringArray.create(0), caps: StringArray.create(0)}
+		workflow.scan()
+		return workflow
+	end 'read'
+
+	function scan(mutates self)
+		var section = ""
+		var inJob = false
+		// stepIndent is the column of the open step's dash. It starts at the margin, so a line there ends a step that no dash opened.
+		var stepIndent = Option.some(0 as Count)
+		var upload = UploadWatch.make()
+		for (at, line) in lines.clone().enumerated() 'lines'
+			if isTopLevelKey(line) 'top'
+				section = firstPiece(line, delimiter: ":")
+				inJob = false
+				self.readTopKey(section, line: line)
+				continue 'lines'
+			end 'top'
+			if section == eventsSection 'events'
+				match eventOf(line) 'event'
+					some(event) then triggers.push(event.clone())
+					none then break
+				end 'event'
+				if line.startsWith(listKey) 'list'
+					match flowList(line) 'flow'
+						some(listed) then rerunList.append(wordsOf(listed))
+						none then problems.push("workflows: is not one flow list")
+					end 'flow'
+				end 'list'
+			end 'events'
+			if section == jobsSection 'jobs'
+				let key = jobKeyOf(line)
+				if key.isSome() then inJob = true
+				match key 'key'
+					some(id) then jobs.push(WorkflowJob.make(id.clone()))
+					none then break
+				end 'key'
+				if inJob then self.readJobLine(line)
+			end 'jobs'
+			match capOf(line) 'cap'
+				some(cap) then caps.push(cap.clone())
+				none then break
+			end 'cap'
+			let indent = leadingBlanks(line)
+			let dashed = isDashLine(line)
+			let outdented = match stepIndent 'step'
+				some(column) gives indent < line.byteLength() and indent <= column
+				none gives false
+			end 'step'
+			if dashed or outdented 'closing'
+				self.closeStep(upload)
+				stepIndent = Option.none
+			end 'closing'
+			if dashed then stepIndent = Option.some(indent)
+			if line.contains("{usesWord} ") then self.readUse(line, at: at, upload: upload)
+			if isOverwriteLine(line) then upload.overwrites = true
+		end 'lines'
+		self.closeStep(upload)
+		self.resolveCaps()
+	end 'scan'
+
+	function readTopKey(mutates self, section String, line String)
+		if section == "name" 'named'
+			let value = withoutTrailingBlanks(afterKey(line))
+			if not value.isEmpty() then name = Option.some(value)
+		end 'named'
+		if section == eventsSection and not isBareKey(line, key: "{eventsSection}:") then problems.push("on: is not a block of events")
+	end 'readTopKey'
+
+	// readJobLine reads a line of the job that is open, the last one.
+	function readJobLine(mutates self, line String)
+		let id = self.lastJobId()
+		if line.startsWith(nameKey) 'named'
+			let value = scalarOf(line)
+			if value.contains(expressionStart) 'expression'
+				problems.push("the name: of the job {id} is an expression, so its lanes cannot be mapped to it: give it a fixed name")
+			end 'expression' else 'fixed'
+				self.describeJob(JobProperty.display(value))
+			end 'fixed'
+		end 'named'
+		if line.startsWith(timeoutKey) 'timed'
+			let value = scalarOf(line)
+			if value == matrixCapLimit 'capped'
+				self.describeJob(JobProperty.capped)
+			end 'capped' else 'numbered'
+				match limitOf(value) 'limit'
+					some(limit) then self.describeJob(JobProperty.minutes(limit))
+					none then problems.push(notMinutes(id))
+				end 'limit'
+			end 'numbered'
+		end 'timed'
+		if line.startsWith(callKey) 'calling'
+			let value = scalarOf(line)
+			if value.startsWith(localPrefix) 'local'
+				self.describeJob(JobProperty.calls(value.sliceBytes(localPrefix.byteLength(), endPos: value.byteLength()).clone()))
+			end 'local' else 'foreign'
+				problems.push("the job {id} calls a workflow of another repository, whose jobs cannot be read here")
+			end 'foreign'
+		end 'calling'
+	end 'readJobLine'
+
+	function lastJobId() returns String
+		let job = try jobs.last() otherwise panic("workflow: a line of a job follows its key")
+		return job.id.clone()
+	end 'lastJobId'
+
+	function describeJob(mutates self, consumes property JobProperty)
+		var job = try jobs.pop() otherwise panic("workflow: a property of a job follows its key")
+		match consumes property 'property'
+			display(value) then job.display = Option.some(value)
+			minutes(limit) then job.minutes = Option.some(limit)
+			capped then job.capped = true
+			calls(path) then job.calls = Option.some(path)
+		end 'property'
+		jobs.push(job)
+	end 'describeJob'
+
+	function readUse(mutates self, line String, at ElementIndex, mutates upload UploadWatch)
+		let found = try line.findLast(usesWord) otherwise panic("workflow: the line holds `{usesWord}`")
+		let after = try found.bytePos() + usesWord.byteLength() otherwise panic("workflow: a match lies inside its line")
+		let used = withoutTrailingBlanks(withoutComment(afterBlanks(line, start: after)))
+		if used.startsWith(localPrefix) then return
+		let action = firstPiece(used, delimiter: "@")
+		var version = used.clone()
+		if action != used 'versioned'
+			let mark = action.byteLength() + 1
+			version = used.sliceBytes(mark, endPos: used.byteLength()).clone()
+		end 'versioned'
+		if action == uploadAction then upload.line = Option.some(try (at + 1) as LineNumber otherwise panic("workflow: a file of more lines than a LineNumber"))
+		actionUses.push(ActionUse.make(action, version: version))
+	end 'readUse'
+
+	function closeStep(mutates self, mutates upload UploadWatch)
+		match upload.line 'used'
+			some(line) then uploads.push(UploadStep.make(line, overwrites: upload.overwrites))
+			none then break
+		end 'used'
+		upload.line = Option.none
+		upload.overwrites = false
+	end 'closeStep'
+
+	// resolveCaps gives each capped job the workflow's `cap=` line, which may follow the job.
+	function resolveCaps(mutates self)
+		var resolved = WorkflowJobs.create(0)
+		while jobs.count() > 0 'jobs'
+			var job = jobs.remove(0)
+			if job.capped 'capped'
+				let cap = self.lastCap()
+				match cap 'cap'
+					some(value) then job.minutes = limitOf(value)
+					none then problems.push("the timeout-minutes: of the job {job.id} is the matrix cap, and no line of the workflow gives it as cap=<minutes>")
+				end 'cap'
+				if cap.isSome() and not job.minutes.isSome() then problems.push(notMinutes(job.id))
+			end 'capped'
+			resolved.push(job)
+		end 'jobs'
+		jobs = resolved
+	end 'resolveCaps'
+
+	function lastCap() returns Option with String
+		let cap = try caps.last() otherwise return Option.none
+		return Option.some(cap.clone())
+	end 'lastCap'
+
+	function jobIds() returns StringArray
+		var ids = StringArray.create(0)
+		for job in jobs 'jobs'
+			ids.push(job.id.clone())
+		end 'jobs'
+		return ids
+	end 'jobIds'
+
+	// jobBody are the lines of the job after its key, up to the next line at the keys' column, without their indent.
+	function jobBody(id String) returns StringArray
+		var body = StringArray.create(0)
+		var inside = false
+		for line in lines 'lines'
+			if not inside 'before'
+				inside = isBareKey(line, key: "{jobIndent}{id}:")
+				continue 'lines'
+			end 'before'
+			if leadingBlanks(line) == jobIndent.byteLength() and line.byteLength() > jobIndent.byteLength() then break 'lines'
+			body.push(afterBlanks(line, start: 0))
+		end 'lines'
+		return body
+	end 'jobBody'
+
+	// linesFromJob are the file's lines from the job's key to its end, less the blank ones that end it.
+	function linesFromJob(id String) returns StringArray
+		var from = StringArray.create(0)
+		var inside = false
+		for line in lines 'lines'
+			if not inside then inside = isBareKey(line, key: "{jobIndent}{id}:")
+			if inside then from.push(line.clone())
+		end 'lines'
+		while from.count() > 0 'trailing'
+			let last = from.last()
+			if leadingBlanks(last) < last.byteLength() then break 'trailing'
+			_ = from.pop()
+		end 'trailing'
+		return from
+	end 'linesFromJob'
+end 'Workflow'
+
+// The upload-artifact step being read, and whether it says it overwrites.
+type UploadWatch
+	var line as Option with LineNumber
+	var overwrites as bool
+
+	static function make() returns Self
+		return Self{line: Option.none, overwrites: false}
+	end 'make'
+end 'UploadWatch'
+
+// fileLines are the lines of the file at a path from the root.
+function fileLines(root String, path String) returns StringArray throws WorkflowError
+	let spelled = try FilePath.from(path) otherwise throw WorkflowError.unreadable(path.clone())
+	let base = try FilePath.from(root) otherwise throw WorkflowError.unreadable(path.clone())
+	let text = try File.readText(spelled.anchoredAt(base)) otherwise throw WorkflowError.unreadable(path.clone())
+	return text.lines()
+end 'fileLines'
+
+// The lanes a run of the workflow at a path can have. A job that calls a workflow is no lane of its own: the called workflow's
+// jobs are, read at their paths from the root.
+function workflowLanes(root String, path String) returns WorkflowLanes throws WorkflowError
+	var lanes = WorkflowLanes.create(0)
+	try addLanes(root, path: path, prefix: "", callers: StringArray.create(0), lanes: lanes)
+	return lanes
+end 'workflowLanes'
+
+// addLanes adds the lanes of the workflow at path, which the workflows at callers call, each the one after it.
+function addLanes(root String, path String, prefix String, callers StringArray, mutates lanes WorkflowLanes) throws WorkflowError
+	if callers.contains(path) then throw WorkflowError.callsItself(path.clone())
+	var open = callers.clone()
+	open.push(path.clone())
+	let workflow = try Workflow.read(root, path: path)
+	if workflow.jobs.count() == 0 then throw WorkflowError.jobless(path.clone())
+	for job in workflow.jobs 'jobs'
+		let shown = match job.display 'display'
+			some(display) gives display.clone()
+			none gives job.id.clone()
+		end 'display'
+		let name = "{prefix}{shown}"
+		let limit = match job.minutes 'minutes'
+			some(minutes) gives minutes
+			none gives unlimitedJobMinutes
+		end 'minutes'
+		match job.calls 'calls'
+			some(called) then try addLanes(root, path: called, prefix: "{name} / ", callers: open, lanes: lanes)
+			none then lanes.push(WorkflowLane.make(name, limit: limit))
+		end 'calls'
+	end 'jobs'
+end 'addLanes'
+
+// The lanes as they are read from the repository the program runs in.
+type CheckoutWorkflows implements LaneReader
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function lanesOf(mutates self, path String) returns WorkflowLanes throws CiFault
+		return try workflowLanes(runRoot, path: path) otherwise (error) 'unread'
+			throw CiFault.failed(error.text())
+		end 'unread'
+	end 'lanesOf'
+end 'CheckoutWorkflows'
+
+function notMinutes(id String) returns String
+	return "the timeout-minutes: of the job {id} is not a number of minutes"
+end 'notMinutes'
+
+function leadingBlanks(line String) returns Count
+	var at = 0 as Count
+	while at < line.byteLength() and line.byteAtOrPanic(at) == blankByte 'blanks'
+		at = at + 1
+	end 'blanks'
+	return at
+end 'leadingBlanks'
+
+// afterBlanks is the text of the line from the byte at first on, past the blanks there.
+function afterBlanks(line String, start Count) returns String
+	var at = start
+	while at < line.byteLength() and line.byteAtOrPanic(at) == blankByte 'blanks'
+		at = at + 1
+	end 'blanks'
+	return line.sliceBytes(at, endPos: line.byteLength()).clone()
+end 'afterBlanks'
+
+function withoutTrailingBlanks(text String) returns String
+	var stop = text.byteLength()
+	while stop > 0 'blanks'
+		let last = stop - 1
+		if text.byteAtOrPanic(last) != blankByte then break 'blanks'
+		stop = last
+	end 'blanks'
+	return text.sliceBytes(0, endPos: stop).clone()
+end 'withoutTrailingBlanks'
+
+// withoutComment cuts the text at the blanks before its first `#` that follows one.
+function withoutComment(text String) returns String
+	for at in 1 upto text.byteLength() 'bytes'
+		let before = at - 1
+		if text.byteAtOrPanic(at) != commentByte or text.byteAtOrPanic(before) != blankByte then continue 'bytes'
+		return withoutTrailingBlanks(text.sliceBytes(0, endPos: at).clone())
+	end 'bytes'
+	return text.clone()
+end 'withoutComment'
+
+// afterKey is the text of a `key: value` line past the key's colon and the blanks there.
+function afterKey(line String) returns String
+	let key = firstPiece(line, delimiter: ":")
+	return afterBlanks(line, start: key.byteLength() + 1)
+end 'afterKey'
+
+// scalarOf is the value of a `key: value` line, without a comment or the quotes around it.
+function scalarOf(line String) returns String
+	let value = withoutTrailingBlanks(withoutComment(afterKey(line)))
+	if value.byteLength() < 2 then return value
+	let first = value.byteAtOrPanic(0)
+	let stop = value.byteLength() - 1
+	if (first != doubleQuoteByte and first != singleQuoteByte) or value.byteAtOrPanic(stop) != first then return value
+	return value.sliceBytes(1, endPos: stop).clone()
+end 'scalarOf'
+
+function wordsOf(text String) returns StringArray
+	var words = StringArray.create(0)
+	for word in text.split(" ") 'words'
+		if not word.isEmpty() then words.push(word.clone())
+	end 'words'
+	return words
+end 'wordsOf'
+
+function consistsOf(text String, allowed String) returns bool
+	for at in 0 upto text.byteLength() 'bytes'
+		let next = at + 1
+		if not allowed.contains(text.sliceBytes(at, endPos: next)) then return false
+	end 'bytes'
+	return true
+end 'consistsOf'
+
+// isTopLevelKey is whether the line opens at the margin, not with a comment, and holds a `:` past its first byte.
+function isTopLevelKey(line String) returns bool
+	if line.isEmpty() or line.byteAtOrPanic(0) == blankByte or line.byteAtOrPanic(0) == commentByte then return false
+	return line.sliceBytes(1, endPos: line.byteLength()).contains(":")
+end 'isTopLevelKey'
+
+// isBareKey is whether the line is the key with nothing after it but blanks.
+function isBareKey(line String, key String) returns bool
+	return withoutTrailingBlanks(line) == key
+end 'isBareKey'
+
+// eventOf is the event of a line of `on:`, a key one indent in.
+function eventOf(line String) returns Option with String
+	if not line.startsWith(jobIndent) or not line.contains(":") then return Option.none
+	let key = firstPiece(line.sliceBytes(jobIndent.byteLength(), endPos: line.byteLength()).clone(), delimiter: ":")
+	if key.isEmpty() or not consistsOf(key, allowed: eventBytes) then return Option.none
+	return Option.some(key)
+end 'eventOf'
+
+// flowList is the words between the brackets of a `workflows: [a, b]` line, none where the line is not one flow list.
+function flowList(line String) returns Option with String
+	let opening = "{listKey} ["
+	if not line.startsWith(opening) then return Option.none
+	let rest = line.sliceBytes(opening.byteLength(), endPos: line.byteLength()).clone()
+	let closing = try rest.findFirst("]") otherwise return Option.none
+	let after = try closing.bytePos() + 1 otherwise panic("workflow: a match lies inside its line")
+	if not withoutTrailingBlanks(rest.sliceBytes(after, endPos: rest.byteLength()).clone()).isEmpty() then return Option.none
+	return Option.some(rest.sliceBytes(0, endPos: closing.bytePos()).replace(",", with: " "))
+end 'flowList'
+
+function jobKeyOf(line String) returns Option with String
+	if not line.startsWith(jobIndent) then return Option.none
+	let written = withoutTrailingBlanks(line)
+	if written.byteLength() <= jobIndent.byteLength() or not written.endsWith(":") then return Option.none
+	let stop = written.byteLength() - 1
+	let id = written.sliceBytes(jobIndent.byteLength(), endPos: stop).clone()
+	if id.isEmpty() or not consistsOf(id, allowed: jobIdBytes) then return Option.none
+	return Option.some(id)
+end 'jobKeyOf'
+
+function capOf(line String) returns Option with String
+	let indent = leadingBlanks(line)
+	if indent == 0 then return Option.none
+	let written = withoutTrailingBlanks(afterBlanks(line, start: indent))
+	if not written.startsWith(capKey) then return Option.none
+	let digits = written.sliceBytes(capKey.byteLength(), endPos: written.byteLength()).clone()
+	if digits.isEmpty() or not consistsOf(digits, allowed: digitBytes) then return Option.none
+	return Option.some(digits)
+end 'capOf'
+
+function limitOf(text String) returns Option with LimitMinutes
+	if text.isEmpty() or not consistsOf(text, allowed: digitBytes) then return Option.none
+	let value = try int.fromString(text) otherwise return Option.none
+	return Option.some(try value as LimitMinutes otherwise return Option.none)
+end 'limitOf'
+
+function isDashLine(line String) returns bool
+	return afterBlanks(line, start: 0).startsWith("- ")
+end 'isDashLine'
+
+function isOverwriteLine(line String) returns bool
+	return leadingBlanks(line) > 0 and withoutTrailingBlanks(afterBlanks(line, start: 0)) == "overwrite: true"
+end 'isOverwriteLine'
