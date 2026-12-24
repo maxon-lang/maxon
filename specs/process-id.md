@@ -167,7 +167,7 @@ host for an id, so both are served on every target, wasm32-wasi among them.
 function main() returns ExitCode
 	let short = Process.idForName(4242 as Pid)
 	print("{short}\n")
-	print("{Process.idForName(2147483647 as Pid)}\n")
+	print("{Process.idForName(4294967295 as Pid)}\n")
 	let read = try Process.idFromName(short) otherwise return 1
 	print("{read}\n")
 	return 0
@@ -178,23 +178,23 @@ end 'main'
 ```
 ```stdout
 0000004242
-2147483647
+4294967295
 4242
 ```
 
 <!-- test: process-id.an-id-that-opens-no-process-is-not-spelled -->
-0 opens no process and is no `Pid`, nor is anything past 2147483647, so `Process.idForName` is given neither: a constant of one
+0 opens no process and is no `Pid`, nor is anything past 4294967295, so `Process.idForName` is given neither: a constant of one
 is refused where the program writes it.
 ```maxon
 function main() returns ExitCode
 	print(Process.idForName(0))
-	print(Process.idForName(2147483648))
+	print(Process.idForName(4294967296))
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/process-id/process-id.an-id-that-opens-no-process-is-not-spelled.maxon:3:16: Value 0 is outside the range of 'Pid' (int(1 to 2147483647))
-error E3005: specs/process-id/process-id.an-id-that-opens-no-process-is-not-spelled.maxon:4:16: Value 2147483648 is outside the range of 'Pid' (int(1 to 2147483647))
+error E3005: specs/process-id/process-id.an-id-that-opens-no-process-is-not-spelled.maxon:3:16: Value 0 is outside the range of 'Pid' (int(1 to 4294967295))
+error E3005: specs/process-id/process-id.an-id-that-opens-no-process-is-not-spelled.maxon:4:16: Value 4294967296 is outside the range of 'Pid' (int(1 to 4294967295))
 ```
 
 <!-- test: process-id.arity-checked -->

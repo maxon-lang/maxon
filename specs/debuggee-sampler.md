@@ -331,11 +331,11 @@ timed out
 
 <!-- test: a-sampled-process-that-does-not-exist-throws-no-such-process -->
 <!-- unsupported-targets: wasm32-wasi -->
-No process has the largest id, 2147483647, so opening it throws.
+No process has the largest id, 4294967295, so opening it throws.
 
 ```maxon
 function main() returns ExitCode
-	try SampledProcess.open(2147483647) otherwise (e) 'refused'
+	try SampledProcess.open(4294967295) otherwise (e) 'refused'
 		print("{e.name}\n")
 		return 0
 	end 'refused'

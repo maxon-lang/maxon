@@ -256,7 +256,8 @@ test 'a runtime entry or function the table cannot hold is refused'
 	expectEntriesProblem("alloc(bytes Byte) Byte", new: "alloc bytes", want: "runtime function \"alloc bytes\" is not 'name(param Type, ...) Result'")
 	expectEntriesProblem("alloc(bytes Byte) Byte", new: "(bytes Byte)", want: "runtime function \"(bytes Byte)\" is not 'name(param Type, ...) Result'")
 	expectEntriesProblem("consumes b Byte", new: "mutates b Byte", want: "runtime function \"write(handle Byte, mutates b Byte)\" takes b mutates: the compiler passes an entry values, never places")
-	expectEntriesProblem("alloc(bytes Byte) Byte", new: "alloc(bytes Byte) ByteArray", want: "runtime function \"alloc(bytes Byte) ByteArray\" names Array: a runtime function takes and gives only words, of a type of primTypes")
+	expectEntriesProblem("alloc(bytes Byte) Byte", new: "alloc(bytes Byte) ByteArray", want: "runtime function \"alloc(bytes Byte) ByteArray\" names Array: a runtime function takes and gives only words, of a type of primTypes or an enum of the table")
+	_ = acceptedEntries(smallEntries.replaceFirst("alloc(bytes Byte) Byte", with: "alloc(bytes Byte) CastError"), what: "a runtime function that gives an enum")
 	expectEntriesProblem("consumes b Byte", new: "b", want: "parameter \"b\" is not 'convention name Type'")
 end 'a runtime entry or function the table cannot hold is refused'
 
@@ -715,6 +716,7 @@ function changed(owner String, name String, column String, value String, field S
 		"spans" then f.spans = tsv.optionalCell(value)
 		"entry" then f.entry = tsv.optionalCell(value)
 		"reaches" then f.reaches = tsv.optionalCell(value)
+		"resultOf" then f.resultOf = tsv.optionalCell(value)
 		"receiver" then f.receiver = tsv.optionalCell(value)
 		"static" then f.isStatic = value == "static"
 		"bound" then f.bounds = [value.clone()]
@@ -788,6 +790,41 @@ test 'a row that is one call of its entry says how the lowering calls it'
 	changed("Builtins", name: "fileInfo", column: "reaches", value: "Alloc").expectRefused("Reaches names Alloc, which is no entry the IR calls")
 	changed("Builtins", name: "fileDelete", column: "reaches", value: "OsDelete").expectRefused("Reaches names OsDelete, and Entry the same call, which is the row's whole lowering and so reaches it already")
 end 'a row that is one call of its entry says how the lowering calls it'
+
+// declaring is the tables of the repository with the runtime's function of the entry declaring the result in place of its own.
+function declaring(entry String, result String) returns Tables
+	var t = Tables.read()
+	var found = false
+	for mutates f in t.runtime.functions 'functions'
+		if f.entry != entry then continue 'functions'
+		let close = lastClose(f.signature)
+		if not close.isSome() then panic("the signature of {entry} has no parameters")
+		f.signature = "{f.signature.sliceBytes(0, endPos: close.unwrap())}) {result}"
+		found = true
+	end 'functions'
+	if not found then panic("no function of the runtime defines {entry}")
+	return t
+end 'declaring'
+
+test 'a built-in gives no type narrower than the one that the function of the runtime declares for it'
+	declaring("CharCodepoint", result: "Count").expectRefused("Character.codepoint gives Codepoint, narrower than the Count that charCodepoint, the runtime's function of its entry CharCodepoint, declares")
+	declaring("StrCodePointAt", result: "Count").expectRefused("CodepointIterator.current gives Codepoint, narrower than the Count that stringCodePointAt,")
+	declaring("FileLock", result: "Count").expectRefused("Builtins.fileLock gives Bool, narrower than the Count that fileLock,")
+	declaring("SubprocessStdoutState", result: "Count").expectRefused("Builtins.subprocessStdoutState gives SubprocessStreamState, narrower than the Count that subprocessStdoutState,")
+	// A Codepoint may be 0, which is no Pid, and is otherwise one.
+	declaring("OsProcessId", result: "Codepoint").expectRefused("Process.id gives Pid, narrower than the Codepoint that currentProcessId,")
+	declaring("CharCodepoint", result: "Pid").expectRefused("Character.codepoint gives Codepoint, narrower than the Pid that charCodepoint,")
+	for result in ["Codepoint", "Byte", "CodeUnit16", "Word16"] 'inside'
+		_ = declaring("CharCodepoint", result: result).loaded()
+	end 'inside'
+end 'a built-in gives no type narrower than the one that the function of the runtime declares for it'
+
+test 'a row of no entry whose result is not every word says what gives it'
+	changed("CodepointIterator", name: "current", column: "resultOf", value: tsv.noneCell).expectRefused("CodepointIterator.current gives Codepoint, which not every word is, and its handler's lowering says nothing of it: write resultOf=")
+	changed("CodepointIterator", name: "current", column: "resultOf", value: "NoSuchEntry").expectRefused("no function of the runtime defines the entry NoSuchEntry that gives it")
+	changed("Character", name: "codepoint", column: "resultOf", value: "CharCodepoint").expectRefused("Character.codepoint: ResultOf names what the handler of the row gives, and Entry the entry that is the row's whole lowering; a row has one")
+	changed("CodepointView", name: "count", column: "resultOf", value: "StrCodePointCount").expectRefused("CodepointView.count: ResultOf says what bounds the result, and every word is a Count")
+end 'a row of no entry whose result is not every word says what gives it'
 
 test 'a row that takes its first argument by its place or as text says so, and every other by its value'
 	let dispatch = intrinsicsText(Tables.read().loaded())

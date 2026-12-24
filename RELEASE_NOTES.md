@@ -34,6 +34,15 @@ release's version as its heading when the release is cut.
   Fix: take U+FFFD as the mark of a bad byte. Where the bytes themselves are wanted, read them with `bytes()` or `byteAt`:
   a `String` keeps them as they are.
 
+#### Processes
+
+- `Pid` is `int(1 to 4294967295)` on every target, where it was `int(1 to 2147483647)`: an id of Windows is an unsigned
+  32-bit number, and `Process.id()` gave a larger one as a `Pid` outside its range, for which the compiler drops checks,
+  while a run whose child had one ended in a panic and `Process.list()` left the process out. Text of an id up to
+  4294967295 now converts to a `Pid`, and `Process.open` answers `notFound` on Linux and macOS for one past 2147483647.
+  Fix: where a `Pid` is converted to a narrower type of the program's, widen that type to 4294967295 or handle the
+  failure with `try`.
+
 #### Syntax
 
 - Each branch of an `#if` must end every block it opens. A branch that opens a function, type or loop and leaves
