@@ -1,0 +1,111 @@
+// A 'requires' clause stands on the line of its declaration or below it, where a blank line sets the clauses apart from
+// what follows: on a function, a method, a requirement of an interface, which a message inherits, and a 'while'.
+//> 1 10 3 6
+//> took 1
+//> took 2
+export typealias Amount = int(0 to 1000)
+
+typealias Counts = Array with Count
+
+interface Reader
+	function read(i Count) returns Count requires i < 4
+
+	function peek(i Count) returns Count
+		// Below, kept there by this comment.
+		requires i < 2
+
+	function name() returns String
+end 'Reader'
+
+interface Slotted
+	function take(mutates self, slot Count) requires slot < 4
+end 'Slotted'
+
+type Table implements Reader
+	var values as Counts
+
+	static function create() returns Self
+		return Self{values: [1, 2, 3, 4]}
+	end 'create'
+
+	export function read(i Count) returns Count
+		return try self.values.get(i) otherwise panic("read: index out of range")
+	end 'read'
+
+	export function peek(i Count) returns Count
+		return try self.values.get(i) otherwise panic("peek: index out of range")
+	end 'peek'
+
+	export function name() returns String
+		return "table"
+	end 'name'
+
+	export function at(i Count) returns Count requires i < self.values.count()
+		return self.values.get(i)
+	end 'at'
+end 'Table'
+
+service Board drains implements Slotted
+	var taken as Amount
+
+	static function create() returns Self
+		return Self{taken: 0}
+	end 'create'
+
+	export function take(mutates self, slot Count)
+		print("took {slot}\n")
+		self.taken = try self.taken + 1 otherwise 0
+		if self.taken == 2 then self.handle.requestStop()
+	end 'take'
+end 'Board'
+
+function first(xs Counts, i Count) returns Count requires i < xs.count()
+	return xs.get(i)
+end 'first'
+
+function checked(i Count)
+	// An empty body: no blank line comes before 'end'.
+	requires i < 8
+end 'checked'
+
+function summed(xs Counts, from Count, until Count) returns Count
+	requires from <= until
+	// The range is inside the array.
+	requires until <= xs.count()
+
+	var total = 0 as Count
+	var i = from
+	while i < until requires until <= xs.count() 'add'
+		total = try total + xs.get(i) otherwise 0
+		i = i + 1
+	end 'add'
+	var at = from
+	while at < until
+		// Below, its label after it.
+		requires until <= xs.count() 'take'
+
+		total = try total + xs.get(at) otherwise 0
+		at = at + 1
+	end 'take'
+	return total
+end 'summed'
+
+function main() returns ExitCode
+	let xs = [1, 2, 3, 4] as Counts
+	let table = Table.create()
+	let read = table.read(3)
+	let peeked = table.peek(1)
+	if xs.count() >= 4 and table.values.count() >= 4 'counted'
+		print("{first(xs, i: 0)} {summed(xs, from: 1, until: 3)} {table.at(2)} {(try read + peeked otherwise 0)}\n")
+	end 'counted'
+	checked(7)
+	let board = spawn Board.create()
+	let done = board.stopped()
+	try board.handle.take(1) otherwise panic("a running service takes the send")
+	try (board as Slotted.handle).take(2) otherwise panic("a running service takes the send")
+	await done
+	board.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

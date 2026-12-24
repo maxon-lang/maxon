@@ -36,6 +36,17 @@ release's version as its heading when the release is cut.
   Fix: indent the branch a tab deeper than its `#if`, put the directives at the depth of the `#if`, and move an `end` that
   closes a block opened before the `#if` below the `#endif`.
 
+- `requires` clauses end a declaration's header: each stands on the line of its function or interface requirement, or on
+  a line of its own below it, one tab deeper. Where clauses stand below, a blank line must follow the last one, before
+  the body or an interface's next member, and leaving it out is refused (`E2010`, `Expected a blank line`). `maxon fmt`
+  writes the clauses on the declaration's line where that is at most 120 columns, a tab counted as four, so `fmt --check`
+  lists a file that 0.7.0 formatted with such clauses below.
+  Fix: run `maxon fmt`, which puts the clauses on the declaration's line, or writes each below it with the blank line.
+
+- A `requires` clause between `#if` and `#endif` below a header is refused (`E2010`): a declaration and its clauses are
+  one line to the compiler, so no directive stands inside it.
+  Fix: write the whole declaration, its header, clauses and body, in each branch of the `#if`.
+
 #### Arithmetic and types
 
 - A left shift between two integer constants now gives `E3005` if the result loses bits beyond 64 bits.

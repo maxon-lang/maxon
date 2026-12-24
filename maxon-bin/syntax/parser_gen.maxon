@@ -163,6 +163,7 @@ let lookahead79 = "0000000000000000000000000000000000000010000000000000000000000
 // ListStacks has a stack for each type of element that a list of structs in the grammar holds, and one for the
 // numbers of the records and texts that each list of the tree holds.
 type ListStacks
+	var ids_FuncDecl_Requires as ListStack with diag.U32
 	var ids_TypeRef_Qualifier as ListStack with diag.U32
 	var ids_FuncType_Params as ListStack with diag.U32
 	var ids_TypeRef_Elems as ListStack with diag.U32
@@ -204,10 +205,11 @@ type ListStacks
 	var ptr_FuncSig as ListStack with ast.FuncSig
 
 	static function new() returns ListStacks
-		return ListStacks{ids_TypeRef_Qualifier: ListStack.new(), ids_FuncType_Params: ListStack.new(), ids_TypeRef_Elems: ListStack.new(), ids_aliasTypeArgs: ListStack.new(), ids_TypeRef_TypeArgs: ListStack.new(), ids_Constraint_Bounds: ListStack.new(), ids_conformsClause: ListStack.new(), ids_extendsClause: ListStack.new(), ids_FuncSig_Requires: ListStack.new(), ids_block: ListStack.new(), ids_funcBody: ListStack.new(), ids_DestructStmt_Names: ListStack.new(), ids_TupleAssignStmt_Targets: ListStack.new(), ids_IfStmt_Else: ListStack.new(), ids_IfStmt_Then: ListStack.new(), ids_IfTryStmt_Else: ListStack.new(), ids_ForStmt_Settings: ListStack.new(), ids_ForStmt_Vars: ListStack.new(), ids_TryStmt_Handler: ListStack.new(), ids_MatchCore_Arms: ListStack.new(), ids_MatchArm_Patterns: ListStack.new(), ids_Pattern_Bindings: ListStack.new(), ids_CallExpr_Args: ListStack.new(), ids_TupleExpr_Elems: ListStack.new(), ids_StructLitExpr_Fields: ListStack.new(), ids_CollectionLitExpr_Elems: ListStack.new(), ids_CollectionLitExpr_Values: ListStack.new(), ids_ClosureExpr_Params: ListStack.new(), ids_ClosureExpr_Body: ListStack.new(), ptr_Param: ListStack.new(), ptr_FuncDecl: ListStack.new(), ptr_AliasDecl: ListStack.new(), ptr_FieldDecl: ListStack.new(), ptr_ConstDecl: ListStack.new(), ptr_EnumCaseDecl: ListStack.new(), ptr_UnionCaseDecl: ListStack.new(), ptr_TypeParam: ListStack.new(), ptr_Constraint: ListStack.new(), ptr_FuncSig: ListStack.new()}
+		return ListStacks{ids_FuncDecl_Requires: ListStack.new(), ids_TypeRef_Qualifier: ListStack.new(), ids_FuncType_Params: ListStack.new(), ids_TypeRef_Elems: ListStack.new(), ids_aliasTypeArgs: ListStack.new(), ids_TypeRef_TypeArgs: ListStack.new(), ids_Constraint_Bounds: ListStack.new(), ids_conformsClause: ListStack.new(), ids_extendsClause: ListStack.new(), ids_FuncSig_Requires: ListStack.new(), ids_block: ListStack.new(), ids_funcBody: ListStack.new(), ids_DestructStmt_Names: ListStack.new(), ids_TupleAssignStmt_Targets: ListStack.new(), ids_IfStmt_Else: ListStack.new(), ids_IfStmt_Then: ListStack.new(), ids_IfTryStmt_Else: ListStack.new(), ids_ForStmt_Settings: ListStack.new(), ids_ForStmt_Vars: ListStack.new(), ids_TryStmt_Handler: ListStack.new(), ids_MatchCore_Arms: ListStack.new(), ids_MatchArm_Patterns: ListStack.new(), ids_Pattern_Bindings: ListStack.new(), ids_CallExpr_Args: ListStack.new(), ids_TupleExpr_Elems: ListStack.new(), ids_StructLitExpr_Fields: ListStack.new(), ids_CollectionLitExpr_Elems: ListStack.new(), ids_CollectionLitExpr_Values: ListStack.new(), ids_ClosureExpr_Params: ListStack.new(), ids_ClosureExpr_Body: ListStack.new(), ptr_Param: ListStack.new(), ptr_FuncDecl: ListStack.new(), ptr_AliasDecl: ListStack.new(), ptr_FieldDecl: ListStack.new(), ptr_ConstDecl: ListStack.new(), ptr_EnumCaseDecl: ListStack.new(), ptr_UnionCaseDecl: ListStack.new(), ptr_TypeParam: ListStack.new(), ptr_Constraint: ListStack.new(), ptr_FuncSig: ListStack.new()}
 	end 'new'
 
 	function reset(mutates self)
+		ids_FuncDecl_Requires.reset()
 		ids_TypeRef_Qualifier.reset()
 		ids_FuncType_Params.reset()
 		ids_TypeRef_Elems.reset()
@@ -299,18 +301,26 @@ end 'parseBlockEnd'
 function parseTestDecl(mutates p Parser) returns ast.FuncDecl throws SyntaxError
 	let t = p.curStart()
 	var n = ast.newFuncDecl(p.tree, start: t)
+	let mark_n_Requires = p.lists.ids_FuncDecl_Requires.mark()
 	try p.pass(TokenKind.name, what: "a name")
 	if not p.inSet(lookahead6) then throw p.expected("a label or a test name")
 	let v1 = try p.next()
 	n.testName = p.text(v1)
-	let v2 = try parseFuncBody(p)
-	n.body = v2
-	let v3 = try parseBlockEnd(p)
-	n.closer = v3
-	if p.inSet(lookahead6) 'b2'
-		let v4 = try parseEndLabel(p)
-		n.endRef = v4
+	while p.at(TokenKind.kw_requires) 'b2'
+		let v2 = try parseRequiresStmt(p)
+		let v3 = v2 as diag.U32
+		p.lists.ids_FuncDecl_Requires.push(v3)
 	end 'b2'
+	let v4 = try parseFuncBody(p)
+	n.body = v4
+	let v5 = try parseBlockEnd(p)
+	n.closer = v5
+	if p.inSet(lookahead6) 'b3'
+		let v6 = try parseEndLabel(p)
+		n.endRef = v6
+	end 'b3'
+	let v7 = takeIDs(p.tree, stack: p.lists.ids_FuncDecl_Requires, mark: mark_n_Requires)
+	n.requiresList = v7
 	return n
 end 'parseTestDecl'
 
@@ -318,6 +328,7 @@ function parseFuncDecl(mutates p Parser) returns ast.FuncDecl throws SyntaxError
 	let t = p.curStart()
 	var n = ast.newFuncDecl(p.tree, start: t)
 	let mark_n_Params = p.lists.ptr_Param.mark()
+	let mark_n_Requires = p.lists.ids_FuncDecl_Requires.mark()
 	let mark_n_Unrun = p.lists.ptr_FuncDecl.mark()
 	if p.at(TokenKind.at) 'b1'
 		try p.pass(TokenKind.at, what: "'@'")
@@ -402,39 +413,54 @@ function parseFuncDecl(mutates p Parser) returns ast.FuncDecl throws SyntaxError
 		let v14 = try parseWhereClause(p)
 		n.whereList = v14
 	end 'b20'
-	let v15 = try parseFuncBody(p)
-	n.body = v15
-	let v16 = try parseBlockEnd(p)
-	n.closer = v16
-	if p.inSet(lookahead6) 'b21'
-		let v17 = try parseEndLabel(p)
-		n.endRef = v17
+	while p.at(TokenKind.kw_requires) 'b21'
+		let v15 = try parseRequiresStmt(p)
+		let v16 = v15 as diag.U32
+		p.lists.ids_FuncDecl_Requires.push(v16)
 	end 'b21'
-	if p.at(TokenKind.name) and p.atUnrun() 'b22'
-		let v18 = try parseUnrunDecl(p)
-		p.lists.ptr_FuncDecl.push(v18)
+	let v17 = try parseFuncBody(p)
+	n.body = v17
+	let v18 = try parseBlockEnd(p)
+	n.closer = v18
+	if p.inSet(lookahead6) 'b22'
+		let v19 = try parseEndLabel(p)
+		n.endRef = v19
 	end 'b22'
-	let v19 = p.lists.ptr_Param.take(mark_n_Params)
-	n.params = v19
-	let v20 = p.lists.ptr_FuncDecl.take(mark_n_Unrun)
-	n.unrun = v20
+	if p.at(TokenKind.name) and p.atUnrun() 'b23'
+		let v20 = try parseUnrunDecl(p)
+		p.lists.ptr_FuncDecl.push(v20)
+	end 'b23'
+	let v21 = p.lists.ptr_Param.take(mark_n_Params)
+	n.params = v21
+	let v22 = takeIDs(p.tree, stack: p.lists.ids_FuncDecl_Requires, mark: mark_n_Requires)
+	n.requiresList = v22
+	let v23 = p.lists.ptr_FuncDecl.take(mark_n_Unrun)
+	n.unrun = v23
 	return n
 end 'parseFuncDecl'
 
 function parseUnrunDecl(mutates p Parser) returns ast.FuncDecl throws SyntaxError
 	let t = p.curStart()
 	var n = ast.newFuncDecl(p.tree, start: t)
+	let mark_n_Requires = p.lists.ids_FuncDecl_Requires.mark()
 	try p.pass(TokenKind.name, what: "a name")
 	let v1 = try p.expect(TokenKind.label, what: "a label")
 	n.unrunLabel = p.text(v1)
-	let v2 = try parseFuncBody(p)
-	n.body = v2
-	let v3 = try parseBlockEnd(p)
-	n.closer = v3
-	if p.inSet(lookahead6) 'b1'
-		let v4 = try parseEndLabel(p)
-		n.endRef = v4
+	while p.at(TokenKind.kw_requires) 'b1'
+		let v2 = try parseRequiresStmt(p)
+		let v3 = v2 as diag.U32
+		p.lists.ids_FuncDecl_Requires.push(v3)
 	end 'b1'
+	let v4 = try parseFuncBody(p)
+	n.body = v4
+	let v5 = try parseBlockEnd(p)
+	n.closer = v5
+	if p.inSet(lookahead6) 'b2'
+		let v6 = try parseEndLabel(p)
+		n.endRef = v6
+	end 'b2'
+	let v7 = takeIDs(p.tree, stack: p.lists.ids_FuncDecl_Requires, mark: mark_n_Requires)
+	n.requiresList = v7
 	return n
 end 'parseUnrunDecl'
 
@@ -1452,51 +1478,52 @@ function parseInterfaceDecl(mutates p Parser) returns ast.InterfaceDecl throws S
 		n.whereList = v7
 	end 'b9'
 	if p.at(TokenKind.kw_requires) 'b10'
-		try p.pass(TokenKind.kw_requires, what: "'requires'")
+		let v8 = try p.expect(TokenKind.kw_requires, what: "'requires'")
+		try p.clause(v8)
 		try p.pass(TokenKind.kw_service, what: "'service'")
 		n.requiresService = true
 	end 'b10'
-	let v8 = try p.expect(TokenKind.newline, what: "the end of the line")
-	try p.opensMembers(v8)
+	let v9 = try p.expect(TokenKind.newline, what: "the end of the line")
+	try p.opensMembers(v9)
 	if p.at(TokenKind.indent) 'b11'
-		let v9 = try p.expect(TokenKind.indent, what: "an indented line")
-		try p.passesMembers(v9)
+		let v10 = try p.expect(TokenKind.indent, what: "an indented line")
+		try p.passesMembers(v10)
 		if p.inSet(lookahead37) 'b12'
-			let v10 = try parseAliasDecl(p)
-			p.lists.ptr_AliasDecl.push(v10)
-			let v11 = try p.expect(TokenKind.newline, what: "the end of the line")
-			try p.passesMembers(v11)
+			let v11 = try parseAliasDecl(p)
+			p.lists.ptr_AliasDecl.push(v11)
+			let v12 = try p.expect(TokenKind.newline, what: "the end of the line")
+			try p.passesMembers(v12)
 		end 'b12' else if p.inSet(lookahead0) 'b13'
-			let v12 = try parseFuncSig(p)
-			p.lists.ptr_FuncSig.push(v12)
+			let v13 = try parseFuncSig(p)
+			p.lists.ptr_FuncSig.push(v13)
 		end 'b13' else 'b14'
 			throw p.expected("'export', 'function', 'public', 'static' or 'typealias'")
 		end 'b14'
 		while p.inSet(lookahead38) 'b15'
 			if p.inSet(lookahead37) 'b16'
-				let v13 = try parseAliasDecl(p)
-				p.lists.ptr_AliasDecl.push(v13)
-				let v14 = try p.expect(TokenKind.newline, what: "the end of the line")
-				try p.passesMembers(v14)
+				let v14 = try parseAliasDecl(p)
+				p.lists.ptr_AliasDecl.push(v14)
+				let v15 = try p.expect(TokenKind.newline, what: "the end of the line")
+				try p.passesMembers(v15)
 			end 'b16' else if p.inSet(lookahead0) 'b17'
-				let v15 = try parseFuncSig(p)
-				p.lists.ptr_FuncSig.push(v15)
+				let v16 = try parseFuncSig(p)
+				p.lists.ptr_FuncSig.push(v16)
 			end 'b17' else 'b18'
 				throw p.expected("'export', 'function', 'public', 'static' or 'typealias'")
 			end 'b18'
 		end 'b15'
 		try p.pass(TokenKind.dedent, what: "the end of the indented lines")
 	end 'b11'
-	let v16 = try parseBlockEnd(p)
-	n.closer = v16
+	let v17 = try parseBlockEnd(p)
+	n.closer = v17
 	if p.inSet(lookahead6) 'b19'
-		let v17 = try parseEndLabel(p)
-		n.endRef = v17
+		let v18 = try parseEndLabel(p)
+		n.endRef = v18
 	end 'b19'
-	let v18 = p.lists.ptr_AliasDecl.take(mark_n_Aliases)
-	n.aliases = v18
-	let v19 = p.lists.ptr_FuncSig.take(mark_n_Methods)
-	n.methods = v19
+	let v19 = p.lists.ptr_AliasDecl.take(mark_n_Aliases)
+	n.aliases = v19
+	let v20 = p.lists.ptr_FuncSig.take(mark_n_Methods)
+	n.methods = v20
 	return n
 end 'parseInterfaceDecl'
 
@@ -1555,27 +1582,17 @@ function parseFuncSig(mutates p Parser) returns ast.FuncSig throws SyntaxError
 		let v8 = try parseTypeRef(p)
 		n.throwsRef = v8
 	end 'b12'
-	let v9 = try p.expect(TokenKind.newline, what: "the end of the line")
-	try p.passesMembers(v9)
-	if p.at(TokenKind.indent) 'b13'
-		try p.pass(TokenKind.indent, what: "an indented line")
-		let v10 = try parseRequiresStmt(p)
-		let v11 = v10 as diag.U32
-		p.lists.ids_FuncSig_Requires.push(v11)
-		try p.pass(TokenKind.newline, what: "the end of the line")
-		while p.at(TokenKind.kw_requires) 'b14'
-			let v12 = try parseRequiresStmt(p)
-			let v13 = v12 as diag.U32
-			p.lists.ids_FuncSig_Requires.push(v13)
-			try p.pass(TokenKind.newline, what: "the end of the line")
-		end 'b14'
-		let v14 = try p.expect(TokenKind.dedent, what: "the end of the indented lines")
-		try p.passesMembers(v14)
+	while p.at(TokenKind.kw_requires) 'b13'
+		let v9 = try parseRequiresStmt(p)
+		let v10 = v9 as diag.U32
+		p.lists.ids_FuncSig_Requires.push(v10)
 	end 'b13'
-	let v15 = p.lists.ptr_Param.take(mark_n_Params)
-	n.params = v15
-	let v16 = takeIDs(p.tree, stack: p.lists.ids_FuncSig_Requires, mark: mark_n_Requires)
-	n.requiresList = v16
+	let v11 = try p.expect(TokenKind.newline, what: "the end of the line")
+	try p.endsRequirement(v11)
+	let v12 = p.lists.ptr_Param.take(mark_n_Params)
+	n.params = v12
+	let v13 = takeIDs(p.tree, stack: p.lists.ids_FuncSig_Requires, mark: mark_n_Requires)
+	n.requiresList = v13
 	return n
 end 'parseFuncSig'
 
@@ -1592,44 +1609,46 @@ end 'parseEndLabel'
 function parseBlock(mutates p Parser) returns diag.U32 throws SyntaxError
 	var stmts = 0 as diag.U32
 	let mark_stmts = p.lists.ids_block.mark()
-	try p.pass(TokenKind.newline, what: "the end of the line")
+	let v1 = try p.expect(TokenKind.newline, what: "the end of the line")
+	try p.endsHeader(v1)
 	try p.pass(TokenKind.indent, what: "an indented line")
-	let v1 = try parseStmt(p)
-	let v2 = v1 as diag.U32
-	p.lists.ids_block.push(v2)
+	let v2 = try parseStmt(p)
+	let v3 = v2 as diag.U32
+	p.lists.ids_block.push(v3)
 	try p.pass(TokenKind.newline, what: "the end of the line")
 	while p.inSet(lookahead39) 'b1'
-		let v3 = try parseStmt(p)
-		let v4 = v3 as diag.U32
-		p.lists.ids_block.push(v4)
+		let v4 = try parseStmt(p)
+		let v5 = v4 as diag.U32
+		p.lists.ids_block.push(v5)
 		try p.pass(TokenKind.newline, what: "the end of the line")
 	end 'b1'
 	try p.pass(TokenKind.dedent, what: "the end of the indented lines")
-	let v5 = takeIDs(p.tree, stack: p.lists.ids_block, mark: mark_stmts)
-	stmts = v5
+	let v6 = takeIDs(p.tree, stack: p.lists.ids_block, mark: mark_stmts)
+	stmts = v6
 	return stmts
 end 'parseBlock'
 
 function parseFuncBody(mutates p Parser) returns diag.U32 throws SyntaxError
 	var stmts = 0 as diag.U32
 	let mark_stmts = p.lists.ids_funcBody.mark()
-	try p.pass(TokenKind.newline, what: "the end of the line")
+	let v1 = try p.expect(TokenKind.newline, what: "the end of the line")
+	try p.endsHeader(v1)
 	if p.at(TokenKind.indent) and p.readsBody() 'b1'
 		try p.pass(TokenKind.indent, what: "an indented line")
-		let v1 = try parseStmt(p)
-		let v2 = v1 as diag.U32
-		p.lists.ids_funcBody.push(v2)
+		let v2 = try parseStmt(p)
+		let v3 = v2 as diag.U32
+		p.lists.ids_funcBody.push(v3)
 		try p.pass(TokenKind.newline, what: "the end of the line")
 		while p.inSet(lookahead39) 'b2'
-			let v3 = try parseStmt(p)
-			let v4 = v3 as diag.U32
-			p.lists.ids_funcBody.push(v4)
+			let v4 = try parseStmt(p)
+			let v5 = v4 as diag.U32
+			p.lists.ids_funcBody.push(v5)
 			try p.pass(TokenKind.newline, what: "the end of the line")
 		end 'b2'
 		try p.pass(TokenKind.dedent, what: "the end of the indented lines")
 	end 'b1'
-	let v5 = takeIDs(p.tree, stack: p.lists.ids_funcBody, mark: mark_stmts)
-	stmts = v5
+	let v6 = takeIDs(p.tree, stack: p.lists.ids_funcBody, mark: mark_stmts)
+	stmts = v6
 	return stmts
 end 'parseFuncBody'
 
@@ -1683,28 +1702,25 @@ function parseStmt(mutates p Parser) returns ast.NodeID throws SyntaxError
 	end 'b13' else if p.at(TokenKind.kw_continue) and p.peekIn(lookahead44) 'b14'
 		let v14 = try parseContinueStmt(p)
 		return v14
-	end 'b14' else if p.at(TokenKind.kw_requires) and p.peekIn(lookahead41) 'b15'
-		let v15 = try parseRequiresStmt(p)
-		return v15
-	end 'b15' else if p.at(TokenKind.lParen) and p.peekIn(lookahead45) and p.atTupleAssignment() 'b16'
+	end 'b14' else if p.at(TokenKind.lParen) and p.peekIn(lookahead45) and p.atTupleAssignment() 'b15'
 		var v = 0 as ast.NodeID
-		let v16 = try parseTupleAssignStmt(p)
-		v = v16
+		let v15 = try parseTupleAssignStmt(p)
+		v = v15
 		return v
-	end 'b16' else if p.inSet(lookahead41) 'b17'
+	end 'b15' else if p.inSet(lookahead41) 'b16'
 		let first = try parseExpr(p)
-		if p.at(TokenKind.assign) 'b18'
-			let v17 = try parseAssignStmtAfter(p, t: t, first: first)
+		if p.at(TokenKind.assign) 'b17'
+			let v16 = try parseAssignStmtAfter(p, t: t, first: first)
+			return v16
+		end 'b17' else if p.inSet(lookahead46) 'b18'
+			let v17 = try parseExprStmtAfter(p, t: t, first: first)
 			return v17
-		end 'b18' else if p.inSet(lookahead46) 'b19'
-			let v18 = try parseExprStmtAfter(p, t: t, first: first)
-			return v18
-		end 'b19' else 'b20'
+		end 'b18' else 'b19'
 			throw p.expected("'=', 'and' or the end of the line")
-		end 'b20'
-	end 'b17' else 'b21'
+		end 'b19'
+	end 'b16' else 'b20'
 		throw p.expected("a statement")
-	end 'b21'
+	end 'b20'
 end 'parseStmt'
 
 function parseLetStmt(mutates p Parser) returns ast.NodeID throws SyntaxError
@@ -2061,9 +2077,10 @@ end 'parseIfTryStmt'
 function parseRequiresStmt(mutates p Parser) returns ast.NodeID throws SyntaxError
 	let t = p.curStart()
 	let n = ast.newRequiresStmt(p.tree, start: t)
-	try p.pass(TokenKind.kw_requires, what: "'requires'")
-	let v1 = try parseExpr(p)
-	ast.setRequiresStmtCond(p.tree, id: n, value: v1)
+	let v1 = try p.expect(TokenKind.kw_requires, what: "'requires'")
+	try p.clause(v1)
+	let v2 = try parseExpr(p)
+	ast.setRequiresStmtCond(p.tree, id: n, value: v2)
 	return n
 end 'parseRequiresStmt'
 
@@ -2074,20 +2091,21 @@ function parseWhileStmt(mutates p Parser) returns ast.NodeID throws SyntaxError
 	let v1 = try parseExpr(p)
 	ast.setWhileStmtCond(p.tree, id: n, value: v1)
 	if p.at(TokenKind.kw_requires) 'b1'
-		try p.pass(TokenKind.kw_requires, what: "'requires'")
-		let v2 = try parseExpr(p)
-		ast.setWhileStmtInvariant(p.tree, id: n, value: v2)
+		let v2 = try p.expect(TokenKind.kw_requires, what: "'requires'")
+		try p.clause(v2)
+		let v3 = try parseExpr(p)
+		ast.setWhileStmtInvariant(p.tree, id: n, value: v3)
 	end 'b1'
-	let v3 = try p.expect(TokenKind.label, what: "a label")
-	let v4 = p.textRef(v3)
-	ast.setWhileStmtLabelRef(p.tree, id: n, ref: v4)
-	let v5 = try parseBlock(p)
-	ast.setWhileStmtBodyRef(p.tree, id: n, ref: v5)
-	let v6 = try parseBlockEnd(p)
-	ast.setWhileStmtCloser(p.tree, id: n, value: v6)
+	let v4 = try p.expect(TokenKind.label, what: "a label")
+	let v5 = p.textRef(v4)
+	ast.setWhileStmtLabelRef(p.tree, id: n, ref: v5)
+	let v6 = try parseBlock(p)
+	ast.setWhileStmtBodyRef(p.tree, id: n, ref: v6)
+	let v7 = try parseBlockEnd(p)
+	ast.setWhileStmtCloser(p.tree, id: n, value: v7)
 	if p.inSet(lookahead6) 'b2'
-		let v7 = try parseEndLabel(p)
-		ast.setWhileStmtEnd(p.tree, id: n, value: v7)
+		let v8 = try parseEndLabel(p)
+		ast.setWhileStmtEnd(p.tree, id: n, value: v8)
 	end 'b2'
 	return n
 end 'parseWhileStmt'

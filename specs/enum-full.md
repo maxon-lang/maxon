@@ -2114,9 +2114,7 @@ end 'Wide'
 
 let top = Wide.big
 
-function pick(n Count, t Four) returns Count
-	requires n + top < 102
-
+function pick(n Count, t Four) returns Count requires n + top < 102
 	return t.get(n as ElementIndex)
 end 'pick'
 
@@ -2127,7 +2125,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3976: specs/enum-full/error.a-precondition-moved-by-a-constant-of-an-enum-is-proven-of-its-raw-value.maxon:19:30: this call of 'pick' does not prove 'n + top < 102' of its precondition 'requires n + top < 102', where 'n' is '4': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/enum-full/error.a-precondition-moved-by-a-constant-of-an-enum-is-proven-of-its-raw-value.maxon:17:30: this call of 'pick' does not prove 'n + top < 102' of its precondition 'requires n + top < 102', where 'n' is '4': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
 ```
 
 <!-- test: a-constant-of-an-enum-is-exactly-the-raw-value-of-its-case -->
@@ -2166,16 +2164,11 @@ type Config
 	static let top = Limit.two
 end 'Config'
 
-function at(n Count) returns Count
-	requires n < cap
-	requires n + second < 5
-
+function at(n Count) returns Count requires n < cap requires n + second < 5
 	return n
 end 'at'
 
-function far98(n Word) returns Index
-	requires n >= far and n <= 100
-
+function far98(n Word) returns Index requires n >= far and n <= 100
 	return n - far
 end 'far98'
 
@@ -2271,7 +2264,7 @@ error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-in-a-parallel-loo
 
 <!-- test: error.a-constant-of-an-enum-whose-raw-values-are-refused-is-no-number -->
 A constant of an enum whose raw values are refused stands for no number: its reads as one, in an expression and in a
-`requires` line of this module or of another, follow from the refusal and report nothing more, and a call proves nothing of
+`requires` clause of this module or of another, follow from the refusal and report nothing more, and a call proves nothing of
 such a line.
 ```maxon
 // --- file: codes/codes.maxon
@@ -2289,15 +2282,11 @@ typealias Index = int(0 to 3)
 
 let near = codes.Code.first
 
-function own(i Word) returns Word
-	requires i <= near
-
+function own(i Word) returns Word requires i <= near
 	return i
 end 'own'
 
-function other(i Word) returns Word
-	requires i + codes.far >= 0
-
+function other(i Word) returns Word requires i + codes.far >= 0
 	return i
 end 'other'
 
@@ -7336,8 +7325,7 @@ let N = Mixed.big.rawValue
 
 let S = M + 1
 
-function needs(n Word) returns Word
-	requires n < M
+function needs(n Word) returns Word requires n < M
 	return n
 end 'needs'
 
@@ -7393,8 +7381,7 @@ let N = Mixed.big.rawValue
 
 let S = M + 1
 
-function needs(n Word) returns Word
-	requires n < M
+function needs(n Word) returns Word requires n < M
 	return n
 end 'needs'
 
@@ -7450,8 +7437,7 @@ let N = Mixed.big.rawValue
 
 let S = M + 1
 
-function needs(n Word) returns Word
-	requires n < M
+function needs(n Word) returns Word requires n < M
 	return n
 end 'needs'
 
@@ -7681,23 +7667,19 @@ let Top = 18446744073709551000
 
 let HugeTop = Huge.top
 
-function belowK(n Word) returns Word
-	requires n < K
+function belowK(n Word) returns Word requires n < K
 	return n
 end 'belowK'
 
-function aboveTop(n Full) returns Full
-	requires n > Top
+function aboveTop(n Full) returns Full requires n > Top
 	return n
 end 'aboveTop'
 
-function belowTop(n Word) returns Word
-	requires n < Top
+function belowTop(n Word) returns Word requires n < Top
 	return n
 end 'belowTop'
 
-function belowHuge(n Full) returns Full
-	requires n < HugeTop
+function belowHuge(n Full) returns Full requires n < HugeTop
 	return n
 end 'belowHuge'
 
@@ -7781,8 +7763,7 @@ end 'Wide'
 
 export let Top = 18446744073709551000
 
-export function needs(n Word) returns Word
-	requires n < M
+export function needs(n Word) returns Word requires n < M
 	return n
 end 'needs'
 ```

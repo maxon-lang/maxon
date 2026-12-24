@@ -707,9 +707,7 @@ export function idx(v Index = 'a' - 94) returns Index
 	return v
 end 'idx'
 
-export function at(i Count) returns Count
-	requires i < 4
-
+export function at(i Count) returns Count requires i < 4
 	return Four.create(value: 7).get(i as ElementIndex)
 end 'at'
 // --- file: main.maxon
@@ -726,7 +724,7 @@ end 'main'
 ```
 
 <!-- test: error.a-code-point-that-does-not-prove-a-precondition -->
-A call proves a `requires` line with the value of its argument, and a literal in the line is its code point.
+A call proves a `requires` clause with the value of its argument, and a literal in the line is its code point.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -734,23 +732,15 @@ typealias Word = int(i64.min to i64.max)
 
 typealias Four = FixedArray with 4 Count
 
-function small(i Count) returns Count
-	requires i < 4
-
+function small(i Count) returns Count requires i < 4
 	return i
 end 'small'
 
-function near(i Word) returns Index
-	requires i >= 'b'
-	requires i <= 'a' + 3
-
+function near(i Word) returns Index requires i >= 'b' requires i <= 'a' + 3
 	return i - 'a'
 end 'near'
 
-function early(i Word) returns Index
-	requires i >= 'a' - 1
-	requires i <= 100
-
+function early(i Word) returns Index requires i >= 'a' - 1 requires i <= 100
 	return i - 'a'
 end 'early'
 
@@ -772,14 +762,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.a-code-point-that-does-not-prove-a-precondition.maxon:25:11: the result of '-' may be below the minimum of Index, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3976: specs/char-literal-to-int/error.a-code-point-that-does-not-prove-a-precondition.maxon:29:14: this call of 'small' does not prove 'i < 4' of its precondition 'requires i < 4', where 'i' is ''a' + 1': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3976: specs/char-literal-to-int/error.a-code-point-that-does-not-prove-a-precondition.maxon:33:13: this call of 'near' does not prove 'i >= 'b'' of its precondition 'requires i >= 'b'', where 'i' is ''a' + 0': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3005: specs/char-literal-to-int/error.a-code-point-that-does-not-prove-a-precondition.maxon:37:19: Value 98 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
+error E3057: specs/char-literal-to-int/error.a-code-point-that-does-not-prove-a-precondition.maxon:17:11: the result of '-' may be below the minimum of Index, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3976: specs/char-literal-to-int/error.a-code-point-that-does-not-prove-a-precondition.maxon:21:14: this call of 'small' does not prove 'i < 4' of its precondition 'requires i < 4', where 'i' is ''a' + 1': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/char-literal-to-int/error.a-code-point-that-does-not-prove-a-precondition.maxon:25:13: this call of 'near' does not prove 'i >= 'b'' of its precondition 'requires i >= 'b'', where 'i' is ''a' + 0': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3005: specs/char-literal-to-int/error.a-code-point-that-does-not-prove-a-precondition.maxon:29:19: Value 98 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
 ```
 
 <!-- test: a-code-point-bounds-a-precondition-an-invariant-and-a-loop -->
-A literal beside an integer in a `requires` line, in the invariant of a loop, in a condition and in the bounds of a loop is its
+A literal beside an integer in a `requires` clause, in the invariant of a loop, in a condition and in the bounds of a loop is its
 code point.
 ```maxon
 typealias Index = int(0 to 3)
@@ -788,9 +778,7 @@ typealias Word = int(i64.min to i64.max)
 
 typealias Four = FixedArray with 4 Count
 
-function near(i Word) returns Index
-	requires i >= 'a' and 'a' + 3 >= i
-
+function near(i Word) returns Index requires i >= 'a' and 'a' + 3 >= i
 	return i - 'a'
 end 'near'
 
@@ -839,57 +827,39 @@ let letter = 'a'
 
 let top = Wide.big
 
-function ordered(i Word) returns Word
-	requires 'a' < 'b'
-
+function ordered(i Word) returns Word requires 'a' < 'b'
 	return i
 end 'ordered'
 
-function apart(i Word) returns Word
-	requires i >= 'b' - 'a'
-
+function apart(i Word) returns Word requires i >= 'b' - 'a'
 	return i
 end 'apart'
 
-function apartOnTheLeft(i Word) returns Word
-	requires i >= 0 and 'a' + 'b' >= i
-
+function apartOnTheLeft(i Word) returns Word requires i >= 0 and 'a' + 'b' >= i
 	return i
 end 'apartOnTheLeft'
 
-function constant(i Word) returns Word
-	requires i >= letter
-
+function constant(i Word) returns Word requires i >= letter
 	return i
 end 'constant'
 
-function movedConstant(i Word) returns Word
-	requires i >= letter + 1
-
+function movedConstant(i Word) returns Word requires i >= letter + 1
 	return i
 end 'movedConstant'
 
-function besideConstant(i Word) returns Word
-	requires i < 'z' + letter
-
+function besideConstant(i Word) returns Word requires i < 'z' + letter
 	return i
 end 'besideConstant'
 
-function besideEnum(i Word) returns Word
-	requires i < 'z' + top
-
+function besideEnum(i Word) returns Word requires i < 'z' + top
 	return i
 end 'besideEnum'
 
-function negated(i Word) returns Word
-	requires i >= -'a'
-
+function negated(i Word) returns Word requires i >= -'a'
 	return i
 end 'negated'
 
-function cluster(i Word) returns Word
-	requires i >= 'e\u0301'
-
+function cluster(i Word) returns Word requires i >= 'e\u0301'
 	return i
 end 'cluster'
 
@@ -900,15 +870,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:14:15: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' < 'b'' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:20:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= 'b' - 'a'' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:26:32: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' + 'b' >= i' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:32:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= letter' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:38:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= letter + 1' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:44:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i < 'z' + letter' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:50:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i < 'z' + top' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:56:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= -'a'' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:62:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= 'e\u0301'' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:13:52: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' < 'b'' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:17:48: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= 'b' - 'a'' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:21:76: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' + 'b' >= i' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:25:51: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= letter' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:29:56: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= letter + 1' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:33:57: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i < 'z' + letter' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:37:53: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i < 'z' + top' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:41:50: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= -'a'' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/char-literal-to-int/error.a-character-literal-beside-another-in-a-precondition.maxon:45:50: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= 'e\u0301'' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: error.a-character-literal-beside-a-constant-of-an-enum-is-refused-where-its-line-stands -->
@@ -928,27 +898,19 @@ typealias Word = int(i64.min to i64.max)
 
 let top = lib.Wide.big
 
-function own(i Word) returns Word
-	requires i >= 'a' + top
-
+function own(i Word) returns Word requires i >= 'a' + top
 	return i
 end 'own'
 
-function other(i Word) returns Word
-	requires i >= 'a' + lib.top
-
+function other(i Word) returns Word requires i >= 'a' + lib.top
 	return i
 end 'other'
 
-function onTheRight(i Word) returns Word
-	requires top <= 'a'
-
+function onTheRight(i Word) returns Word requires top <= 'a'
 	return i
 end 'onTheRight'
 
-function summed(i Word) returns Word
-	requires i + top >= 'a'
-
+function summed(i Word) returns Word requires i + top >= 'a'
 	return i
 end 'summed'
 
@@ -958,9 +920,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/char-literal-to-int/error.a-character-literal-beside-a-constant-of-an-enum-is-refused-where-its-line-stands.maxon:16:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= 'a' + top' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/char-literal-to-int/error.a-character-literal-beside-a-constant-of-an-enum-is-refused-where-its-line-stands.maxon:22:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= 'a' + lib.top' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/char-literal-to-int/error.a-character-literal-beside-a-constant-of-an-enum-is-refused-where-its-line-stands.maxon:28:15: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'top <= 'a'' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/char-literal-to-int/error.a-character-literal-beside-a-constant-of-an-enum-is-refused-where-its-line-stands.maxon:15:46: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= 'a' + top' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/char-literal-to-int/error.a-character-literal-beside-a-constant-of-an-enum-is-refused-where-its-line-stands.maxon:19:48: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= 'a' + lib.top' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/char-literal-to-int/error.a-character-literal-beside-a-constant-of-an-enum-is-refused-where-its-line-stands.maxon:23:55: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'top <= 'a'' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: a-code-point-past-the-basic-plane-bounds-a-precondition -->
@@ -970,16 +932,11 @@ typealias Word = int(i64.min to i64.max)
 
 typealias Words = Array with Word
 
-function below(i Word) returns Word
-	requires i < '🎉' and 'a' - 98 <= i
-	requires 'b' + i >= 'a' - 1
-
+function below(i Word) returns Word requires i < '🎉' and 'a' - 98 <= i requires 'b' + i >= 'a' - 1
 	return '🎉' - i
 end 'below'
 
-function counted(xs Words) returns Word
-	requires xs.count() > 'a' - 95
-
+function counted(xs Words) returns Word requires xs.count() > 'a' - 95
 	return xs.get('a' - 95)
 end 'counted'
 
@@ -3088,10 +3045,7 @@ enum Tok
 	big = 98
 end 'Tok'
 
-function at(t Four, i Word) returns Count
-	requires i >= 0
-	requires i < 4
-
+function at(t Four, i Word) returns Count requires i >= 0 requires i < 4
 	return t.get(i as ElementIndex)
 end 'at'
 
@@ -3104,7 +3058,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3976: specs/char-literal-to-int/error.e-requires.maxon:48:12: this call of 'at' does not prove 'i < 4' of its precondition 'requires i < 4', where 'i' is 'x': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/char-literal-to-int/error.e-requires.maxon:45:12: this call of 'at' does not prove 'i < 4' of its precondition 'requires i < 4', where 'i' is 'x': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
 ```
 
 <!-- test: error.e-return -->
@@ -9142,10 +9096,7 @@ function run(f MakeIndex) returns Index
 end 'run'
 
 extension int
-	function near() returns Index
-		requires self >= 0
-		requires self < 4
-
+	function near() returns Index requires self >= 0 requires self < 4
 		return self
 	end 'near'
 end 'int'
@@ -9157,8 +9108,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/char-literal-to-int/error.ext-self-requires.maxon:37:3: Cannot return 'Self' from function declared to return 'Index' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Index otherwise ...', which fails where the receiver's value is outside 'Index'
-error E3976: specs/char-literal-to-int/error.ext-self-requires.maxon:43:16: this call of 'near' does not prove 'self < 4' of its precondition 'requires self < 4', where 'self' is 'w': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3005: specs/char-literal-to-int/error.ext-self-requires.maxon:34:3: Cannot return 'Self' from function declared to return 'Index' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Index otherwise ...', which fails where the receiver's value is outside 'Index'
+error E3976: specs/char-literal-to-int/error.ext-self-requires.maxon:40:16: this call of 'near' does not prove 'self < 4' of its precondition 'requires self < 4', where 'self' is 'w': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
 ```
 
 <!-- test: error.ext-static-const -->
@@ -13549,9 +13500,7 @@ export function idx(v Index = 'a' - 94, w Index = 1) returns Index
 	return v if w == 1 else w
 end 'idx'
 
-export function at(i Count) returns Count
-	requires i < 4
-
+export function at(i Count) returns Count requires i < 4
 	return Four.create(value: 7).get(i as ElementIndex)
 end 'at'
 ```
@@ -13607,9 +13556,7 @@ export function idx(v Index = 'a' - 94, w Index = 1) returns Index
 	return v if w == 1 else w
 end 'idx'
 
-export function at(i Count) returns Count
-	requires i < 4
-
+export function at(i Count) returns Count requires i < 4
 	return Four.create(value: 7).get(i as ElementIndex)
 end 'at'
 ```
@@ -13657,37 +13604,24 @@ typealias Promises = Array with Promise with Index
 
 typealias Four = FixedArray with 4 Count
 
-function at(xs Counts, i Count) returns Count
-	requires i < xs.count()
-
+function at(xs Counts, i Count) returns Count requires i < xs.count()
 	return xs.get(i)
 end 'at'
 
-function small(i Count) returns Count
-	requires i < 4
-
+function small(i Count) returns Count requires i < 4
 	return i
 end 'small'
 
-function need(i Word) returns Index
-	requires i >= 97
-	requires i <= 100
-
+function need(i Word) returns Index requires i >= 97 requires i <= 100
 	return i - 'a'
 end 'need'
 
-function needSum(i Word) returns Index
-	requires i >= 98
-	requires i <= 100
-
+function needSum(i Word) returns Index requires i >= 98 requires i <= 100
 	return i - 'a'
 end 'needSum'
 
 extension int
-	function near() returns Index
-		requires self >= 0
-		requires self < 4
-
+	function near() returns Index requires self >= 0 requires self < 4
 		return self
 	end 'near'
 end 'int'
@@ -13716,13 +13650,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/char-literal-to-int/error.requires-constant.maxon:43:3: Cannot return 'Self' from function declared to return 'Index' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Index otherwise ...', which fails where the receiver's value is outside 'Index'
-error E3976: specs/char-literal-to-int/error.requires-constant.maxon:49:15: this call of 'small' does not prove 'i < 4' of its precondition 'requires i < 4', where 'i' is ''a' + 1': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3976: specs/char-literal-to-int/error.requires-constant.maxon:50:14: this call of 'need' does not prove 'i >= 97' of its precondition 'requires i >= 97', where 'i' is '5': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3976: specs/char-literal-to-int/error.requires-constant.maxon:50:24: this call of 'need' does not prove 'i <= 100' of its precondition 'requires i <= 100', where 'i' is ''e' + 0': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3976: specs/char-literal-to-int/error.requires-constant.maxon:51:17: this call of 'needSum' does not prove 'i >= 98' of its precondition 'requires i >= 98', where 'i' is ''a' + 0': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3976: specs/char-literal-to-int/error.requires-constant.maxon:53:16: this call of 'near' does not prove 'self < 4' of its precondition 'requires self < 4', where 'self' is 'w': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3005: specs/char-literal-to-int/error.requires-constant.maxon:56:20: Value 98 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
+error E3005: specs/char-literal-to-int/error.requires-constant.maxon:30:3: Cannot return 'Self' from function declared to return 'Index' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Index otherwise ...', which fails where the receiver's value is outside 'Index'
+error E3976: specs/char-literal-to-int/error.requires-constant.maxon:36:15: this call of 'small' does not prove 'i < 4' of its precondition 'requires i < 4', where 'i' is ''a' + 1': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/char-literal-to-int/error.requires-constant.maxon:37:14: this call of 'need' does not prove 'i >= 97' of its precondition 'requires i >= 97', where 'i' is '5': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/char-literal-to-int/error.requires-constant.maxon:37:24: this call of 'need' does not prove 'i <= 100' of its precondition 'requires i <= 100', where 'i' is ''e' + 0': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/char-literal-to-int/error.requires-constant.maxon:38:17: this call of 'needSum' does not prove 'i >= 98' of its precondition 'requires i >= 98', where 'i' is ''a' + 0': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/char-literal-to-int/error.requires-constant.maxon:40:16: this call of 'near' does not prove 'self < 4' of its precondition 'requires self < 4', where 'self' is 'w': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3005: specs/char-literal-to-int/error.requires-constant.maxon:43:20: Value 98 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
 ```
 
 <!-- test: error.self-async-argument -->
@@ -14038,10 +13972,7 @@ function run(f MakeIndex) returns Index
 end 'run'
 
 extension int
-	function near() returns Index
-		requires self >= 0
-		requires self < 4
-
+	function near() returns Index requires self >= 0 requires self < 4
 		return self
 	end 'near'
 end 'int'
@@ -14053,8 +13984,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/char-literal-to-int/error.self-requires.maxon:37:3: Cannot return 'Self' from function declared to return 'Index' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Index otherwise ...', which fails where the receiver's value is outside 'Index'
-error E3976: specs/char-literal-to-int/error.self-requires.maxon:43:16: this call of 'near' does not prove 'self < 4' of its precondition 'requires self < 4', where 'self' is 'w': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3005: specs/char-literal-to-int/error.self-requires.maxon:34:3: Cannot return 'Self' from function declared to return 'Index' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Index otherwise ...', which fails where the receiver's value is outside 'Index'
+error E3976: specs/char-literal-to-int/error.self-requires.maxon:40:16: this call of 'near' does not prove 'self < 4' of its precondition 'requires self < 4', where 'self' is 'w': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
 ```
 
 <!-- test: error.self-through-interface -->
@@ -14155,9 +14086,7 @@ export function idx(v Index = 'a' - 94, w Index = 1) returns Index
 	return v if w == 1 else w
 end 'idx'
 
-export function at(i Count) returns Count
-	requires i < 4
-
+export function at(i Count) returns Count requires i < 4
 	return Four.create(value: 7).get(i as ElementIndex)
 end 'at'
 ```
@@ -14206,9 +14135,7 @@ error E3001: No 'main' function found
 <!-- test: q1 -->
 A program of the review of constant fits, `review-char/q1.maxon`: it compiles, and runs as the interpreter runs it.
 ```maxon
-function need(i Count) returns Count
-	requires i >= 'a'
-
+function need(i Count) returns Count requires i >= 'a'
 	return i - 'a'
 end 'need'
 
@@ -14237,37 +14164,24 @@ typealias Promises = Array with Promise with Index
 
 typealias Four = FixedArray with 4 Count
 
-function at(xs Counts, i Count) returns Count
-	requires i < xs.count()
-
+function at(xs Counts, i Count) returns Count requires i < xs.count()
 	return xs.get(i)
 end 'at'
 
-function small(i Count) returns Count
-	requires i < 4
-
+function small(i Count) returns Count requires i < 4
 	return i
 end 'small'
 
-function need(i Word) returns Index
-	requires i >= 97
-	requires i <= 100
-
+function need(i Word) returns Index requires i >= 97 requires i <= 100
 	return i - 'a'
 end 'need'
 
-function needSum(i Word) returns Index
-	requires i >= 98
-	requires i <= 100
-
+function needSum(i Word) returns Index requires i >= 98 requires i <= 100
 	return i - 'a'
 end 'needSum'
 
 extension int
-	function near() returns Index
-		requires self >= 0
-		requires self < 4
-
+	function near() returns Index requires self >= 0 requires self < 4
 		return self
 	end 'near'
 end 'int'
@@ -14296,13 +14210,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/char-literal-to-int/error.r1.maxon:43:3: Cannot return 'Self' from function declared to return 'Index' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Index otherwise ...', which fails where the receiver's value is outside 'Index'
-error E3976: specs/char-literal-to-int/error.r1.maxon:49:15: this call of 'small' does not prove 'i < 4' of its precondition 'requires i < 4', where 'i' is ''a' + 1': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3976: specs/char-literal-to-int/error.r1.maxon:50:14: this call of 'need' does not prove 'i >= 97' of its precondition 'requires i >= 97', where 'i' is '5': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3976: specs/char-literal-to-int/error.r1.maxon:50:24: this call of 'need' does not prove 'i <= 100' of its precondition 'requires i <= 100', where 'i' is ''e' + 0': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3976: specs/char-literal-to-int/error.r1.maxon:51:17: this call of 'needSum' does not prove 'i >= 98' of its precondition 'requires i >= 98', where 'i' is ''a' + 0': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3976: specs/char-literal-to-int/error.r1.maxon:53:16: this call of 'near' does not prove 'self < 4' of its precondition 'requires self < 4', where 'self' is 'w': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3005: specs/char-literal-to-int/error.r1.maxon:56:20: Value 98 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
+error E3005: specs/char-literal-to-int/error.r1.maxon:30:3: Cannot return 'Self' from function declared to return 'Index' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Index otherwise ...', which fails where the receiver's value is outside 'Index'
+error E3976: specs/char-literal-to-int/error.r1.maxon:36:15: this call of 'small' does not prove 'i < 4' of its precondition 'requires i < 4', where 'i' is ''a' + 1': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/char-literal-to-int/error.r1.maxon:37:14: this call of 'need' does not prove 'i >= 97' of its precondition 'requires i >= 97', where 'i' is '5': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/char-literal-to-int/error.r1.maxon:37:24: this call of 'need' does not prove 'i <= 100' of its precondition 'requires i <= 100', where 'i' is ''e' + 0': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/char-literal-to-int/error.r1.maxon:38:17: this call of 'needSum' does not prove 'i >= 98' of its precondition 'requires i >= 98', where 'i' is ''a' + 0': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/char-literal-to-int/error.r1.maxon:40:16: this call of 'near' does not prove 'self < 4' of its precondition 'requires self < 4', where 'self' is 'w': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3005: specs/char-literal-to-int/error.r1.maxon:43:20: Value 98 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
 ```
 
 <!-- test: error.r2 -->

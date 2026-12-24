@@ -53,9 +53,10 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   `break`, `continue` or `throw`; a declaration (`let`, `var`, a destructuring, a tuple assignment), a statement with a block
   and another single-line if are the parser's `E2010` at the statement, which names what the form takes, and an `else` after
   it is `E2010` at the `else`. The parser tells it from a block if by the `then` on the if's line
-  (`atLineIf`). `fmt` keeps the form as written and never converts between the two; it has no line width, so a long one,
-  written by hand, is laid out as any long line is. `maxon rewrite --single-line-if <path>...` writes as a single-line
-  if every block if of the `.maxon` and `.maxtest` files and of the Maxon blocks of the `.md` files under the paths that
+  (`atLineIf`). `fmt` keeps the form as written and never converts between the two; it breaks no line by width but a
+  declaration with `requires` clauses ("Layout"), so a long one, written by hand, stays on its line.
+  `maxon rewrite --single-line-if <path>...` writes as a single-line if every block if of the `.maxon` and `.maxtest`
+  files and of the Maxon blocks of the `.md` files under the paths that
   has no `else`, whose block is one statement the form takes, laid out on the one line between its header and its `end`,
   with no comment on those three lines, whose label no `break` or `continue` in it names, and whose single-line form is at most 120 columns wide, a tab of the indent taking four
   (`syntax.singleLineIfEdits`, `lineIfWidth`); it leaves every other if as it is, so a second run changes nothing.
@@ -241,7 +242,7 @@ overlapping read of the tail at `size - 8` where `size >= 8` (and at `text.byteL
 read at the start plus a scaled index inside it (`blockOff + 64 <= bytes.count()` for `bytes.readWord32(blockOff + wi * 4)` with
 `wi < 16`: the index lies no further above `blockOff` than the span of the added part reaches), and a `requires at <=
 text.byteLength() - 8` of the function that reads. A String's `byteLength()` is followed as an array's `count()` is (the `Measure` column of its row, `isMeasuredType`
-of a String, and `lowerPlace` reading the column in place of a method's name), so a `requires` line may state it (`E3975` before),
+of a String, and `lowerPlace` reading the column in place of a method's name), so a `requires` clause may state it,
 and `x.byteLength() - 1` after a guard, or a sum with a byte length, needs no `try`. A held `s.startsWith("…")` or
 `s.endsWith("…")` of a plain literal puts the byte length of `s` at least the literal's (`rangeNarrowAffix`), so
 `if text.endsWith("\n") then text.sliceBytes(0, endPos: text.byteLength() - 1)` needs none either. The requirement is one that takes the width
@@ -635,13 +636,14 @@ far `mid` lay below a count that `hi` was at most), and a binding or an assignme
 where `i < xs.count()`. A binary search, a reverse from both ends, two pointers and a stride need no `try`
 (`tests/run/while-loops-that-require-an-invariant-and-midpoints-run-with-no-check.maxon`).
 
-**A function may state preconditions** as `requires` lines before every other statement of its body, several lines all
-holding, each a conjunction like a loop invariant's: `<`, `<=`, `>`, `>=` or `==` between sides that are an integer parameter,
-an integer field of the receiver or of a parameter (two deep, `self.window.start`, or a bare field name in a method), the
+**A function may state preconditions** as `requires` clauses at the end of its header, after `where` ("Layout" says on
+which lines they stand), several clauses all holding, each a conjunction like a loop invariant's: `<`, `<=`, `>`, `>=` or
+`==` between sides that are an integer parameter, an integer field of the receiver or of a parameter (two deep,
+`self.window.start`, or a bare field name in a method), the
 `count()` of an array parameter or field, or a constant that is an integer or of an enum whose cases are integers (its raw
 value; a character literal beside an integer is its code point), moved by a number, by a named constant (one at most),
-by both or by nothing (anything else is `E3975`); a constant's value is read where the line is proven, so the loop invariant's form and
-this one take it alike:
+by both or by nothing (anything else is `E3975`); a constant's value is read where the clause is proven, so the loop
+invariant's form and this one take it alike:
 
 ```maxon
 let tagBytes = 16
@@ -652,33 +654,35 @@ public function sealInPlace(mutates buffer ByteArray, from Count, until Count)
 end 'sealInPlace'
 ```
 
-The declaration lowers the lines into comparisons of the parameters (`ast.RequireTerm`, the entry's `preconditions`), which
-callers in every module read as they read its signature: the lines are part of the module's public text, so a change of one
-recompiles the callers. The body knows them from its first statement on, as a condition that holds. Every call proves each
+The declaration lowers the clauses into comparisons of the parameters (`ast.RequireTerm`, the entry's `preconditions`), which
+callers in every module read as they read its signature: the clauses are part of the module's public text, so a change of
+one recompiles the callers. The body knows them from its first statement on, as a condition that holds. Every call proves each
 comparison from what the analysis knows of its arguments where it is made, the receiver included, with the parameters
 replaced by the arguments: a guard, a loop's invariant, the caller's own `requires`, a constant or an argument's span; one it
-cannot prove is `E3976`, which names the comparison, its line, the function and what each parameter is at the call. A line is
+cannot prove is `E3976`, which names the comparison, its line, the function and what each parameter is at the call. A clause is
 never evaluated: there is no check and no trap, and a function that states none costs a call nothing. A recursive call proves
-the lines its body knows. An `async` call proves them where it is made, as its arguments are taken there. A call the code
+the clauses its body knows. An `async` call proves them where it is made, as its arguments are taken there. A call the code
 makes with no call syntax proves them as a written one does: the `equals` or `compare` of a comparison on its left operand,
 the `toString` of an interpolated value on the value, the `init` of `Type from` a literal, and a `for`'s calls of the
 iteration protocol, `createIterator` on the collection before the loop and `current` and `advance` on the cursor at its top.
-The cursor a `for` walks itself, or that the collection lends, is moved on by every pass, so nothing a test before the loop learned of it proves a line on it
+The cursor a `for` walks itself, or that the collection lends, is moved on by every pass, so nothing a test before the
+loop learned of it proves a clause on it
 (`tests/errors/a-for-that-does-not-prove-the-requires-lines-of-its-iteration-calls-is-refused.maxon`); the error names the
-site, as "the call of 'current' this for makes at every pass". A line that names a value the site supplies and no code names
-is refused at the site (`E3978`), whatever the range analysis knows: a line of `current` or `advance` on the cursor that
+site, as "the call of 'current' this for makes at every pass". A clause that names a value the site supplies and no code names
+is refused at the site (`E3978`), whatever the range analysis knows: a clause of `current` or `advance` on the cursor that
 `createIterator` made for the `for`
 (`tests/errors/a-for-whose-cursor-createIterator-makes-refuses-a-requires-line-of-current-or-advance-on-that-cursor.maxon`).
-A line of the same method called by name
-names its receiver and is proven as any other. A call that leaves out an argument that a line names does not prove the line,
-since the analysis does not follow the default into the declaration: `E3976` says to write the argument
+A clause of the same method called by name
+names its receiver and is proven as any other. A call that leaves out an argument that a clause names does not prove the
+clause, since the analysis does not follow the default into the declaration: `E3976` says to write the argument
 (`tests/errors/a-call-that-leaves-out-an-argument-a-requires-line-names-does-not-prove-the-line.maxon`).
 
-A requirement of an interface states its lines indented under its signature, and ties its key parameters to their tables from
+A requirement of an interface states its clauses at the end of its signature, and ties its key parameters to their tables from
 its own parameters, as a function does ("Table keys"). A method that meets a requirement has exactly the requirement's
 preconditions, stated and inferred: its body knows them and its callers, direct or through the interface, prove them. It states
-no line of its own (`E3977`) and no key of it is tied to anything that the requirement does not tie it to, whether its type or
-an extension of its module says it implements the interface. So does a method that an extension of an interface adds, where
+no clause of its own (`E3977`) and no key of it is tied to anything that the requirement does not tie it to, whether its
+type or an extension of its module says it implements the interface. So does a method that an extension of an interface
+adds, where
 that interface or one it extends requires it. A method that meets several requirements needs the same comparisons on each, in
 any order, since a call through each interface proves that one's alone (`E3977`, at the conformance:
 `tests/errors/a-method-that-meets-requirements-with-different-preconditions-is-refused.maxon`). A method whose preconditions
@@ -697,10 +701,10 @@ at every case of the service's message union, `T.Message.k(args)`, whose argumen
 names "this case of the message 'k'"
 (`tests/errors/a-send-or-a-case-of-a-message-union-that-does-not-prove-a-message-s-inherited-requires-line-is-refused.maxon`,
 `tests/run/a-message-s-inherited-requires-lines-are-proved-at-each-send-and-at-each-case-of-its-message-union.maxon`). A
-message states no lines of its own (`E3978`): test the condition in the message and throw, or state it on a method the
-message calls. A function with preconditions is not a function value (`E3978`), since nothing would prove them there, and a
-`requires` line anywhere but at the start of a function's own body is `E3974`
-(`tests/run/a-function-s-requires-lines-are-proven-at-each-call-and-known-in-its-body.maxon`).
+message states no clauses of its own (`E3978`): test the condition in the message and throw, or state it on a method the
+message calls. A function with preconditions is not a function value (`E3978`), since nothing would prove them there
+(`tests/run/a-function-s-requires-lines-are-proven-at-each-call-and-known-in-its-body.maxon`). A `requires` inside a
+body is a syntax error, but for a `while`'s invariant.
 
 A count a test narrowed is what a call that reads it gives: after `if buffer.count() < 16 then return`, `buffer.count() - 16`
 cannot fail, and `if length <= buffer.count() - 16` compiles after such a guard. What proves `until <= buffer.count() - n` is a
@@ -2122,7 +2126,7 @@ ends them.
 `E3057`, which names `check` as the fix. It knows a key is the table's where the table's `push` gave it, after a `try t.check(k)`
 that leaves on a failure, in the body of a `for` over a run of its keys (below), and in a function whose receiver, parameters and
 their fields, to the depth the analysis follows, hold exactly one table of a key parameter's type: the parameter is tied to it, a
-precondition `requires k < t.count()` that the function states with no line of its own and every call proves (`E3976`).
+precondition `requires k < t.count()` that the function states with no clause of its own and every call proves (`E3976`).
 A key that a call's own argument gives, `t.get(try t.check(k) otherwise panic("no"))`, is known as one a `let` binds before
 the call is, and so is a conditional expression of integers written there, by what each of its arms is known to be: the
 argument has a place of its own until the statement ends (`check.rangeArgument`), so what the call makes of it, a run
@@ -2145,8 +2149,8 @@ that place (`maxon-bin/check/keyranges.maxon`): `keys()` leaves its end at the t
 argument, so the keys of a `for` over the run, or over the call itself, lie below the count wherever the table only grew since
 (as a key is), and a run copied to another place takes the same relations. A parameter that is a run of a key's keys is tied
 as a key parameter is, by its end: where exactly one table of the key is among the parameters, the function states `requires
-r.endExclusive <= t.count()` with no line of its own, which a call proves of the run it passes, a stored one or `t.keys()`
-itself. Where two tables of the key are there, a `requires` line names the table. A call
+r.endExclusive <= t.count()` with no clause of its own, which a call proves of the run it passes, a stored one or `t.keys()`
+itself. Where two tables of the key are there, a `requires` clause names the table. A call
 that takes the table, or a record that holds it, to change (a `mutates` argument or receiver) keeps what is known of the count
 that the table's growth cannot falsify, so a key known before it stays one after it, where the function it calls never replaces
 the table: a table shrinks only by being replaced whole. The declare stage infers that of each parameter and receiver taken
@@ -2303,8 +2307,9 @@ writes an integer type (`function f(other Count)`) is met by a witness that take
 checked once, against the family alone. For an integer `Self` it may compare one with another or with an integer constant
 (the comparison of a value of the instance's own type outside the extension, read in the word it is read in there, so `self > 0`
 is true for the largest `u64`, `self > -1` of a `bits(64)` reads the pattern as a signed word, and a constant outside the
-instance's range answers as the comparison fixes it; a `requires` line compares one as well), `match` on one (each pattern is such a
-comparison with its constant, a range pattern open at one end ending at the instance's own bound, and a pattern that the instance's
+instance's range answers as the comparison fixes it; a `requires` clause compares one as well), `match` on one (each
+pattern is such a comparison with its constant, a range pattern open at one end ending at the instance's own bound, and a
+pattern that the instance's
 range does not hold matching nothing), count a range with one as a bound (`for i in 0 upto self`, `parallel i in self to other`: the
 variable is a value of the instance's own type, the other bound is another `Self` or a constant, and a constant that the instance's
 range does not hold is cut to what it holds, so a loop below the lowest value starts at it and one above the highest value
@@ -3238,7 +3243,8 @@ is no slower; it is paid only by a miss of the first vector, never by a hit ther
 xor that byte spread over eight (`strZeroBytes`), where the lowest flag is always a byte that matches (a flag above a match can be a
 byte one more, which only the lowest flag's being taken avoids). The last bytes past the whole words are the last word of the text
 read again, with the bytes below the ones not yet looked at set to non-matching before the test; the index of a flag is
-`trailingZeros(flags) / 8`. Both take the guarantee of `stringFind`'s dispatch as a `requires` line (`from + 16 <= text.byteLength()`), which
+`trailingZeros(flags) / 8`. Both take the guarantee of `stringFind`'s dispatch as a `requires` clause
+(`from + 16 <= text.byteLength()`), which
 the call proves from `size - from >= strSearchLeast`, so neither guards a text of fewer bytes.
 
 A `Character` is one grapheme cluster, written `'A'`, `'é'`, `'🎉'`, `'\''` or with a string's escapes but for `\{` and `\}`; a literal
@@ -3246,13 +3252,14 @@ that is not one cluster, or has an escape it does not know, is `E2016`, and a ma
 quotes are read as maxon's one token is, by place: where an operand stands, a quoted word is a character, and where a label or
 a test name does, it is that (`try 'x'.m()` calls a method of a character, as a `.` after the quote says, and `try 'x'` opens
 a block). A literal that is the whole of an operand beside an integer is its code point (`cp - '0'`, `cp == '-'`, `'A' + 1`
-is 66, a side of a `requires` or `invariant` line, and a `match` arm on an integer), where its cluster is one code point: an
+is 66, a side of a `requires` or `invariant` clause, and a `match` arm on an integer), where its cluster is one code point: an
 integer constant, so arithmetic over it folds and fits any integer type that holds the value (`E3005` where the type does not). It is also
 its code point where an integer is expected by a `return`, an assignment, an element of a collection literal, or an argument that takes an element of
 the collection a built-in is called on (`bytes.push('x')`), but not by an argument of any other function (`check.Mismatch`'s
 `takesCodepoint`), as in maxon. In an operator with no integer beside it, or under a cast, a literal is a Character and no
 number: negated (`-'a'`, `E2004`), beside a float (`'a' * 1.5`, `E2004`) or another Character (`'b' - 'a'`, `E3005`, and
-`E3975` in a `requires` line), and cast (`'a' as Codepoint`, `E3009`), so there the number is written, or `c.codepoint()`; a Character that is no literal never
+`E3975` in a `requires` clause), and cast (`'a' as Codepoint`, `E3009`), so there the number is written, or
+`c.codepoint()`; a Character that is no literal never
 converts, and `'a' == "a"` is `E3005`. Characters are equal and ordered by their bytes, interpolate as their text (`{c:q}` in
 single quotes), match by literal and by range (`'a' to 'z'`), and have `byteLength()`, `codepoint()`,
 `asciiValue()` (`CharacterError.notAscii`), `equals`, and `bytes()` and `codepoints()`, views of a String of its bytes as maxon's are
@@ -4457,7 +4464,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   requirements that the interface declares, and for those that an interface extending it inherits, but an interface that
   extends it holds the requirements it declares itself to it only by saying so. A generic type's conformance is judged once,
   at its declaration, where the methods of its type parameters are not seen: a requirement's method that calls one is
-  `E3221`, and one that calls none is accepted for every instance. A requirement's `requires` lines bind the method that
+  `E3221`, and one that calls none is accepted for every instance. A requirement's `requires` clauses bind the method that
   meets it as any interface's do ("A function may state preconditions"): where that method is a message of a service, every
   send of it and every case of the service's message union prove them.
 - **Stops** (`declareMessageErrors` in `maxon-bin/check/functions.maxon`, `lowerServiceOwnerStop`, `startStopping` and
@@ -4806,11 +4813,12 @@ a vector lexer can test as they are.
 ### Layout
 
 Layout is what `fmt` writes; the compiler requires only indentation, one statement per line (a line break inside
-brackets is no line end), labels, directives at the start of their line, and the encoding rules. A code line indented with a space, or more than one tab deeper than the line
-above, is `E2001`; a second statement on a line, a directive that does not start its line, a directive branch that is
-not indented and an attribute on the line of what it applies to are the parser's generic `E2010`. `check`, `build` and
+brackets is no line end), labels, directives at the start of their line, the blank line after `requires` clauses that
+stand below their declaration, and the encoding rules. A code line indented with a space, or more than one tab deeper
+than the line above, is `E2001`; a second statement on a line, a directive that does not start its line, a directive
+branch that is not indented and an attribute on the line of what it applies to are the parser's generic `E2010`. `check`, `build` and
 the language server report no other layout diagnostic: they accept several spaces or a tab between tokens, trailing
-whitespace, blank lines anywhere, CRLF line endings, a missing final newline, and comments indented as they like.
+whitespace, more blank lines anywhere, CRLF line endings, a missing final newline, and comments indented as they like.
 
 `maxon fmt` writes the normal form:
 
@@ -4837,15 +4845,26 @@ whitespace, blank lines anywhere, CRLF line endings, a missing final newline, an
   joined break, from an interpolation or from after a directive's words goes after that line, one `//` comment for all
   of them in the order of the text, and one before the code of its line goes on the line above, as does one between the
   `export`, `public` and `static` that open the line.
+- A function's header, an interface requirement's signature and a `while` end with their `requires` clauses. The lexer
+  makes no `Newline` and no `Indent` for a line that begins with `requires`, so it continues the line before it: a clause
+  is the same tokens on its declaration's line and on a line of its own one tab deeper (a continuing line deeper than
+  that is `E2001`, and one no deeper than its declaration is the parser's generic `E2010`), and a declaration may use
+  both. `fmt` writes the clauses on the declaration's line where that line
+  is at most 120 columns: its indentation (a tab as four), the declaration, every clause and a loop's label, a comment
+  at its end not counted. Else it writes each clause on a line of its own, a loop's label after the last. It decides
+  nothing else by width: a declaration broken inside brackets is joined first, and one too long without its clauses
+  stays one line. A comment on a line of its own between clauses keeps the declaration broken. Where clauses stand
+  below, exactly one blank line follows the last, before the body or an interface's next member, and none before `end`,
+  with none between the clauses; the compiler requires that line.
 - Exactly one blank line separates two top-level declarations, and a comment block after the last one. Inside a
   type, an enum or a union, exactly one blank line comes before each function (a method or a static function), unless
   it is the first line of the body; a comment above the function goes after the blank line. Where a blank line comes
   before a declaration or a function, and at the start of a file, the comment lines above it may be split into
   paragraphs by one blank line each, and set apart from it by one more. An interface lists its
-  functions, one signature per line, with no blank lines between them. The leading clause lines of a body, its `requires`
-  lines and the CPU-level marker `__Raw.avx2Level()` after them, are followed by exactly one blank line before its first
-  statement, with none between them and none where nothing follows (an interface's function); the parser's
-  `followsLeadingClauses` decides it. There are no other blank lines: none between
+  functions, one signature per line, with no blank lines between them but one before and one after a function whose
+  clauses stand below it, none at the start or end of the interface's body. The CPU-level marker `__Raw.avx2Level()` is
+  a body's first statement like any other: the blank line after clauses that stand below comes before it. There are no
+  other blank lines: none between
   fields or cases, none elsewhere inside a function, none at the start or end of a file. A file ends with one newline and
   starts with no byte order mark. A file of nothing but blank lines and comments declares nothing, so a program of it is
   judged on what it lacks (`E3001`), and `fmt` still writes such a file in the normal form.

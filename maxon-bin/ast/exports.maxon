@@ -10,7 +10,7 @@
 function readsBodyAcross(f FuncEntry, tree Tree, tt TypeSlot, reads TypeTable) returns bool
 	if f.generics.count() > 0 then return true
 	if expandedBy(f, tt: tt, reads: reads) != Expansion.notExpanded then return true
-	return returnedLiteral(tree, body: f.declBody()).isSome()
+	return returnedLiteral(tree, body: f.declBody(), clauses: f.declRequires()).isSome()
 end 'readsBodyAcross'
 
 // bodyReadable is whether a stage of the module of ms may read the body of f, or of the generic f is an instance of: one of its
@@ -109,7 +109,7 @@ type KeptParts
 				if readsBodyAcross(f, tree: tree, tt: home.types, reads: reads) 'read'
 					read.push(f.declNode())
 				end 'read' else if not f.isClosure 'left'
-					left.push(LeftBody.make(f.declNode(), endNode: f.declEnd(), body: f.declBody()))
+					left.push(LeftBody.make(f.declNode(), endNode: f.declEnd(), body: f.declBody(), clauses: f.declRequires()))
 				end 'left'
 			end 'entries'
 		end 'lists'
@@ -117,6 +117,7 @@ type KeptParts
 			if holdsAny(read, after: f.node, upTo: f.endNode) then continue 'left'
 			kept.bodies.insert(f.node as Count, value: true)
 			kept.leaveBody(tree, body: f.body)
+			kept.leaveBody(tree, body: f.clauses)
 		end 'left'
 		let locals = home.typing.locals.count()
 		kept.locals.resize(locals)
@@ -227,14 +228,16 @@ type KeptParts
 	end 'leaveCaptures'
 end 'KeptParts'
 
-// LeftBody is a function whose body no other module reads: its declaration's node, the node of its `end` and its body.
+// LeftBody is a function whose body no other module reads: its declaration's node, the node of its `end`, its body and its
+// `requires` clauses, which are lowered into its preconditions.
 type LeftBody
 	var node as NodeID
 	var endNode as NodeID
 	var body as diag.U32
+	var clauses as diag.U32
 
-	static function make(node NodeID, endNode NodeID, body diag.U32) returns LeftBody
-		return LeftBody{node: node, endNode: endNode, body: body}
+	static function make(node NodeID, endNode NodeID, body diag.U32, clauses diag.U32) returns LeftBody
+		return LeftBody{node: node, endNode: endNode, body: body, clauses: clauses}
 	end 'make'
 end 'LeftBody'
 

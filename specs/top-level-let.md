@@ -5342,7 +5342,7 @@ error E3057: specs/top-level-let/error.const-enum-let.maxon:47:9: the value may 
 ```
 
 <!-- test: error.const-enum-requires-case -->
-A program of the review of constant fits, `review-char2/a/const-enum-requires-case.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n < Small.three' says something else.
+A program of the review of constant fits, `review-char2/a/const-enum-requires-case.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n < Small.three' says something else.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -5385,10 +5385,7 @@ function wideOf(n Word) returns Wide
 	return Wide.big if n > 0 else Wide.zero
 end 'wideOf'
 
-function f(n Word) returns Index
-	requires n >= 0
-	requires n < Small.three
-
+function f(n Word) returns Index requires n >= 0 requires n < Small.three
 	return n
 end 'f'
 
@@ -5398,7 +5395,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/top-level-let/error.const-enum-requires-case.maxon:45:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n < Small.three' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/top-level-let/error.const-enum-requires-case.maxon:43:61: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n < Small.three' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: error.const-enum-requires-cond -->
@@ -5447,10 +5444,7 @@ end 'wideOf'
 
 let K = wideOf(5)
 
-function f(n Word) returns Index
-	requires n >= 0
-	requires n < K
-
+function f(n Word) returns Index requires n >= 0 requires n < K
 	return n
 end 'f'
 
@@ -5462,7 +5456,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E2045: specs/top-level-let/error.const-enum-requires-cond.maxon:43:9: Function calls are not allowed in global variable initializers; 'wideOf()' is not a constant expression
-error E3057: specs/top-level-let/error.const-enum-requires-cond.maxon:49:9: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/top-level-let/error.const-enum-requires-cond.maxon:46:9: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: error.const-enum-requires -->
@@ -5511,10 +5505,7 @@ end 'wideOf'
 
 let K = Wide.big
 
-function f(n Word) returns Index
-	requires n >= 0
-	requires n < K
-
+function f(n Word) returns Index requires n >= 0 requires n < K
 	return n
 end 'f'
 
@@ -5524,7 +5515,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/top-level-let/error.const-enum-requires.maxon:49:9: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/top-level-let/error.const-enum-requires.maxon:46:9: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: error.const-enum-return -->
@@ -6273,9 +6264,7 @@ end 'Lim'
 
 let LIMIT = Lim.four
 
-function at(n Count) returns Count
-	requires n < LIMIT
-
+function at(n Count) returns Count requires n < LIMIT
 	return n
 end 'at'
 

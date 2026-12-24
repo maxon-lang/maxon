@@ -2879,7 +2879,8 @@ drops them. One parser reads the module's stream, naming each file in its diagno
 in (the parse step of the table above), so one run reports each of a file's syntax errors (`E2007` for a declaration left open at
 the end of a file). A parse that does not recover, as `fmt`'s, `rewrite`'s and a project file's do not, stops at the first
 lexical or syntax error. The same parser, in a mode that writes the layout, is the formatter
-(`syntax.formatSource`): the compiler checks no layout, so the formatter's normal form is the one place that decides it.
+(`syntax.formatSource`): beyond indentation the compiler checks no layout but the blank line after `requires` clauses
+that stand below their declaration, so the formatter's normal form is the one place that decides the rest.
 
 ### The AST
 
@@ -3276,7 +3277,7 @@ or changes a record without naming the store's layout. None of the four makes a 
 - **A module's surface** (`ast.Surface`) is what of its source another module can read, so an edit of anything else changes the
   module's source and nothing that a module that names it is keyed by. It leaves out:
   - the comments, the directives and the branches that the build does not compile;
-  - the body of each function, method or test that no other module copies, but for the preconditions the body starts with.
+  - the body of each function, method or test that no other module copies.
     The surface keeps the body where the function or its type has `uses`, the function has a lazy parameter or its one statement
     returns a record literal that another module's constant may fold (`copiesBody`, `ast.readsBodyAcross`). When the resolve
     binds an extension to a record, enum or union without type parameters, its methods follow the same rule as methods declared
@@ -4401,7 +4402,7 @@ misread. The flag is part of the build cache's key (`Project.coverage`, `Compile
 
 - **Points are minted from the tree.** `ast.mintPoints` (`maxon-bin/ast/points.maxon`) lists the points of a module's function
   bodies in tree order, from the tree as its declarations are read, so a node that the checker makes after (an expansion's
-  step) has none. A statement is a point (every entry of a block's statement list but a `requires` line: the bodies of loops,
+  step) has none. A statement is a point (every entry of a block's statement list: the bodies of loops,
   `try` and handler blocks, closures and match arms); so is each arm of a branch: an `if`'s (and an `if try`'s) then arm, its
   written `else`, and, when it has none, its implicit else; an `else if` is the outer `if`'s else arm, and the nested `if` a
   branch of its own, not a statement; and each arm of a `match`, `default` included, in a statement or an expression,
@@ -7792,7 +7793,7 @@ allocating, against about 0.9 s for the whole emit stage before, which the faste
 
 A function is compiled for a **level** of the processor (`ast.CpuLevel`): `baseline`, every x64 processor the compiler targets,
 or `avx2`, one with AVX2, BMI1 and BMI2. The runtime's source puts a function at level avx2 by making the **marker**
-`__Raw.avx2Level()` the first statement of its own body (after its `requires` lines): a call that makes no code, which the checker
+`__Raw.avx2Level()` the first statement of its own body: a call that makes no code, which the checker
 reads at the function's declaration (`levelOfBody`, `maxon-bin/check/levels.maxon`, as `newFuncEntry` makes the entry) into
 `FuncFacts.level`, so that a call of the function in any function of the module is judged against it whatever the order of the
 functions. The marker is refused (`E3979`) anywhere but there: after another statement, in a method, a message, a closure or a
@@ -7949,7 +7950,7 @@ are a `Count`:
 | `__Raw.atomicAdd(address, offset: o, value: v)`, `__Raw.atomicExchange(address, offset: o, value: v)` | adds `v` to the word at `address + o`, or puts `v` there, as one locked step (a full fence), and gives the word it found |
 | `__Raw.compareExchange(address, offset: o, expected: e, desired: d)` | puts `d` in the word at `address + o` when `e` is there, as one locked step, and gives the word it found: it succeeded when that is `e` |
 | `__Raw.spinPause()` | `pause`, in a loop that waits for another thread |
-| `__Raw.avx2Level()` | makes no code: the marker that puts the function it opens at level avx2 (see "CPU levels"); it is the first statement of the own body of a function that is no method, closure or generic, after its `requires` lines (`E3979` anywhere else) |
+| `__Raw.avx2Level()` | makes no code: the marker that puts the function it opens at level avx2 (see "CPU levels"); it is the first statement of the own body of a function that is no method, closure or generic (`E3979` anywhere else) |
 | `__Raw.xgetbv(index)` | the low 32 bits of the extended control register `index` that x64's `xgetbv` reads (0 is XCR0, the state the operating system saves; edx is clobbered), the IR's `Xgetbv`: it faults where cpuid's OSXSAVE bit (leaf 1, ecx bit 27) is clear, so it is asked after that bit; only x64's back end selects it |
 | `__Raw.frameBuffer(bytes)`, `__Raw.frameBufferWiped(bytes)` | the address of `bytes` bytes (a constant from 1 to 4096, `E3992` otherwise) of the calling function's own frame, rounded up to words, on the machinery of frame areas (`FrameArea`, `ir.Builder.frameArea`): no allocation or free, the same area at each run of the call and an area of its own for each call of the function (a recursion's calls do not share one), alive until the function returns, its bytes not zeroed at the start; the wiped one is overwritten with zeros before the function returns by any way out, a throw among them (every full unwind of the lowering, `unwind`, ends in the `FrameWipe` of each such area, an operation that no pass takes for a dead store), which is how key material leaves a frame (`tests/runtime/a-frame-buffer-is-the-functions-own-area-and-a-wiped-one-is-zeroed.maxon`) |
 | `__Raw.vectorCompareBytesEqual(left, right: r)`, `vectorMatchMask(v)`, `vectorMatchStride()` | the search of bytes on the 128-bit vectors: a vector whose byte is 255 where the bytes of `left` and `right` at its place are equal and 0 where they are not (`pcmpeqb`; `cmeq .16b`, the IR's `VecBin` of `CompareBytesEqual`), a word that gathers such a vector into `matchStride()` bits for each byte, the lowest bits for byte 0, all set for a byte of 255 and all clear for one of 0 (the IR's `VecMatchMask`, defined for the result of `vectorCompareBytesEqual` alone), and that stride, **a constant of the target that lowering folds** (1 on x64, where `pmovmskb` gathers one bit a byte; 4 on arm64, where `shrn` by 4 of the 16-bit lanes and `fmov` leave four, a nibble a byte), of the built-in type `MatchStride`, an integer from 1 to 4 that goes into a `Count`'s place and whose quotient needs no `try` (`WorkerCount` is the same kind of type): the stride is part of the contract, so a caller finds the lowest match as `trailingZeros(mask) / stride` and clears it with `mask and not (unit shl bit)`, `bit` being that quotient times the stride and `unit` the `stride` low bits set. The interpreter has no vectors (the runtime's source never runs under it), so it has no stride of its own: its arms of these operations stop the program, as every vector operation's does. `tests/runtime/the-byte-search-built-ins-find-the-bytes-that-match.maxon` holds them on both strides |

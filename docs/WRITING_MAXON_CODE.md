@@ -386,8 +386,9 @@ end 'report'
 
 Indent with tabs, one level per block: a code line indented with a space, or more than one tab deeper than the line above,
 is E2001. Tokens on a line are separated by one space or by none; there is no aligned spacing, no trailing whitespace
-and no blank line inside a function body. One blank line separates top-level declarations. The compiler accepts other
-spacing and blank lines, and `maxon fmt <path>` writes the normal form; see [Layout](#layout).
+and no blank line inside a function body. One blank line separates top-level declarations, and one follows `requires`
+clauses that stand below their declaration, which the compiler requires. It accepts other spacing and blank lines, and
+`maxon fmt <path>` writes the normal form; see [Layout](#layout).
 
 ### 14. Strings use `{expr}` interpolation
 
@@ -830,7 +831,8 @@ end 'render'
 
 An interface may be written as a parameter's or a field's type; a call through it runs the conformer's method. A
 requirement is read-only unless it says `mutates self`; a conformer's method meets it with the same convention. An
-interface lists its functions one signature per line with no blank lines between them. A requirement that lends writes
+interface lists its functions one signature per line with no blank lines between them, but around one whose `requires`
+clauses stand below it. A requirement that lends writes
 `returns borrowed T` (E3016 when a conformer cannot). An interface may say `requires service`, so that only a service
 implements it.
 
@@ -1761,14 +1763,20 @@ The full rules are in the language reference's [Testing](LANGUAGE_REFERENCE.md#t
 ### Layout
 
 Layout is what `maxon fmt` writes; the compiler requires only indentation, one statement per line, labels, directives at
-the start of their line, and the encoding rules. The normal form:
+the start of their line, the blank line after `requires` clauses that stand below their declaration, and the encoding
+rules. The normal form:
 
 - A line is indented with tabs, one per level. A blank line holds nothing.
 - Tokens on a line are separated by exactly one space, or by none: after `(`, before `)` and `,`, before the `(` of a call,
   around `.`. No trailing whitespace, no tab inside a line.
 - A line breaks only where the grammar has a break: `fmt` writes a long call on one line, and joins what a bracket holds across lines.
+- A function's, an interface requirement's and a `while`'s `requires` clauses end its header. `fmt` writes them on its
+  line where that is at most 120 columns, a tab counted as four, and else each on a line of its own one tab deeper,
+  with one blank line after the last unless `end` follows.
 - Exactly one blank line separates top-level declarations. Inside a type, enum or union, one blank line comes before each
-  function (unless it is the first line of the body). There are no other blank lines: none between fields or cases, none inside a function.
+  function (unless it is the first line of the body). There are no other blank lines but the one after clauses above and,
+  for a requirement of an interface written so, one before it (unless it is the first line of the body): none between
+  fields or cases, none inside a function.
 - A file ends with one newline and starts with no byte order mark.
 - A comment line is indented like the line after it; trailing comments are one space after the code.
 

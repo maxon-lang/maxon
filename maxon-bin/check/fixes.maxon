@@ -477,12 +477,23 @@ function untryFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, site ast.Nod
 end 'untryFix'
 
 // unrequireFix removes the invariant of the while loop s with its 'requires', which is the change a loop invariant that the
-// analysis cannot prove, or does not follow, names: what needed it is then refused where it is not known.
+// analysis cannot prove, or does not follow, names: what needed it is then refused where it is not known. A header that the
+// clause stood below takes back the blank lines that set the clause apart.
 function unrequireFix(t ast.Tree, s ast.NodeID) returns diag.Fix
 	let cond = ast.exprExtent(t, e: ast.whileStmtCond(t, id: s))
 	let invariant = ast.exprExtent(t, e: ast.whileStmtInvariant(t, id: s))
 	if not cond.isSome() or not invariant.isSome() then return diag.Fix.none()
-	return replaceFix(t, kind: diag.FixKind.unrequire, begin: cond.unwrap().until, until: invariant.unwrap().until, text: "")
+	let condEnd = cond.unwrap().until
+	let clauseEnd = invariant.unwrap().until
+	var fix = replaceFix(t, kind: diag.FixKind.unrequire, begin: condEnd, until: clauseEnd, text: "")
+	if ast.logicalLineEnd(t, at: clauseEnd as Count) == ast.logicalLineEnd(t, at: condEnd as Count) then return fix
+	let below = ast.logicalLineAfter(t, at: clauseEnd as Count)
+	var past = below
+	while past < t.text.byteLength() and isBlank(t.text.sliceBytes(past, endPos: t.lineTable.endOf(past))) 'blanks'
+		past = t.lineTable.afterOf(past)
+	end 'blanks'
+	if past > below then fix.joined(replaceFix(t, kind: diag.FixKind.unrequire, begin: ast.textOffset(below), until: ast.textOffset(past), text: ""))
+	return fix
 end 'unrequireFix'
 
 // untryExprFix writes what a try expression covers in place of the try, whichever of the forms of handler it has, and of the

@@ -1573,14 +1573,14 @@ function resolveFuncDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 	// less visible than the message.
 	resolveResultType(r, p: p, tr: f.policy, errs: errs)
 	resolveParamDefaults(r, p: p, ms: ms, params: f.params, errs: errs)
-	resolveBodyOf(r, p: p, ms: ms, params: f.params, fieldNames: fieldNames, hasReceiver: isMethod and not f.isStatic, body: f.body, errs: errs)
+	resolveBodyOf(r, p: p, ms: ms, params: f.params, fieldNames: fieldNames, hasReceiver: isMethod and not f.isStatic, clauses: f.requiresList, body: f.body, errs: errs)
 	closeLabel(r)
 	r.typeParams = outer
 end 'resolveFuncDecl'
 
-// resolveBodyOf resolves the block body in the scope of its parameters, and of 'self' and the fields fieldNames where it has a
-// receiver: a body with none sees no field.
-function resolveBodyOf(mutates r Resolver, p ast.Project, ms ast.ModuleState, params ast.ParamList, fieldNames BoolStrMap, hasReceiver bool, body diag.U32, mutates errs diag.ErrorList)
+// resolveBodyOf resolves the 'requires' clauses of a function or a requirement and the block body, 0 where there is none, in
+// the scope of its parameters, and of 'self' and the fields fieldNames where it has a receiver: with none it sees no field.
+function resolveBodyOf(mutates r Resolver, p ast.Project, ms ast.ModuleState, params ast.ParamList, fieldNames BoolStrMap, hasReceiver bool, clauses diag.U32, body diag.U32, mutates errs diag.ErrorList)
 	r.scopes = ScopeStack.create(0)
 	r.binders = BinderStack.create(0)
 	pushScope(r)
@@ -1589,6 +1589,7 @@ function resolveBodyOf(mutates r Resolver, p ast.Project, ms ast.ModuleState, pa
 		bindLocalName(r, name: params.get(i).name.clone(), binder: params.get(i).id)
 	end 'pNames'
 	if hasReceiver then r.scopeAt(0).insert(ast.receiverName.clone(), value: true)
+	resolveBlock(r, p: p, ms: ms, listRef: clauses, errs: errs)
 	resolveBlock(r, p: p, ms: ms, listRef: body, errs: errs)
 	popScope(r)
 end 'resolveBodyOf'
@@ -1958,7 +1959,7 @@ function resolveInterfaceDecl(mutates r Resolver, p ast.Project, ms ast.ModuleSt
 		let s = ast.DeclSurface.make(tier, noun: "function", name: "{ifd.name}.{ifd.methods.get(i).name}", at: r.tree.reportStartOf(ifd.methods.get(i).id))
 		signature(r, p: p, s: s, params: ifd.methods.get(i).params, returnsRef: ifd.methods.get(i).returnsRef, throwsRef: ifd.methods.get(i).throwsRef, errs: errs)
 		refuseParamDefaults(r, params: ifd.methods.get(i).params, noun: "interface requirement", errs: errs)
-		if ifd.methods.get(i).requiresList != 0 then resolveBodyOf(r, p: p, ms: ms, params: ifd.methods.get(i).params, fieldNames: BoolStrMap.new(), hasReceiver: not ifd.methods.get(i).isStatic, body: ifd.methods.get(i).requiresList, errs: errs)
+		if ifd.methods.get(i).requiresList != 0 then resolveBodyOf(r, p: p, ms: ms, params: ifd.methods.get(i).params, fieldNames: BoolStrMap.new(), hasReceiver: not ifd.methods.get(i).isStatic, clauses: ifd.methods.get(i).requiresList, body: 0, errs: errs)
 	end 'sigs'
 	r.expandsMembers = false
 	r.members = ast.DeclRefIndex.new()

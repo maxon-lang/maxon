@@ -443,3 +443,32 @@ test 'an error that takes the rest of a file, or a declaration before its name, 
 	expectLost("a name read before the error", text: "{beforeFunction}\nfunction gone(a $)\n\treturn\nend 'gone'\n{afterFunction}", lost: false, codes: " E1010")
 	expectLost("a test's header", text: "{beforeFunction}\ntest 'gone' $\n\treturn\nend 'gone'\n{afterFunction}", lost: false, codes: " E1010")
 end 'an error that takes the rest of a file, or a declaration before its name, loses names'
+
+// requiresCounts are how many `requires` clauses each function of the module's top level has, a space apart.
+function requiresCounts(m ast.ParsedModule) returns String
+	var out = ""
+	for d in m.decls 'decls'
+		match d 'k'
+			funcDecl(f) then out = "{out}{m.tree.listLen(f.requiresList)} "
+			typeDecl(_) then continue 'decls'
+			enumDecl(_) then continue 'decls'
+			unionDecl(_) then continue 'decls'
+			interfaceDecl(_) then continue 'decls'
+			extensionDecl(_) then continue 'decls'
+			constDecl(_) then continue 'decls'
+			aliasDecl(_) then continue 'decls'
+		end 'k'
+	end 'decls'
+	return out
+end 'requiresCounts'
+
+test 'a line that begins with requires continues a header, one tab deeper, and no other line'
+	let mixed = parsedClean("function f(a Count) requires a > 0\n\trequires a < 9\n\n\treturn\nend 'f'\n\nfunction g()\n\trequires 1 < 2\n\n\tf(1)\nend 'g'\n")
+	table.assertEqStr(requiresCounts(mixed), expected: "2 1 ", label: "clauses on the line and below it")
+	// A case named by the word is no clause where it starts the lines under an enum, a union or a match.
+	_ = parsedClean("enum E\n\trequires\n\tother\nend 'E'\n\nunion U implements Hashable\n\trequires(n Count)\nend 'U'\n\nfunction f(e E) returns Count\n\treturn match e 'e'\n\t\trequires gives 1\n\t\tother gives 2\n\tend 'e'\nend 'f'\n")
+	expectRefused("a requirement with its clause below and no blank line", text: "interface I\n\tfunction f(a Count)\n\t\trequires a < 9\n\tfunction g()\nend 'I'\n", expectedMessage: "Expected a blank line but got 'function'")
+	expectRefused("a loop with its clause below and no blank line", text: inMain("\twhile a < 9\n\t\trequires a < 10 'up'\n\t\ta = a + 1\n\tend 'up'"), expectedMessage: "Expected a blank line but got 'a'")
+	expectRefused("a clause no deeper than its header", text: "function f(a Count)\nrequires a < 9\n\n\treturn\nend 'f'\n", expectedMessage: "Expected 'end' but got 'requires'")
+	_ = parsedClean("function f(a Count)\n\t// why\n\trequires a < 9\n\n\t// and the body\n\treturn\nend 'f'\n\nfunction g(a Count)\n\trequires a < 9\nend 'g'\n")
+end 'a line that begins with requires continues a header, one tab deeper, and no other line'

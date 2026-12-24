@@ -7,6 +7,8 @@
 // Layout is not in the grammar's rules but in the lexer's: a newline ends a line of code unless a `(`, `[` or `{` is open
 // that closes later in the file, where it is whitespace (the lines of a `match` or a block `otherwise` written inside
 // brackets are the exception, and keep their line ends), and `//` and `/* */` comments are whitespace wherever they stand.
+// A line that begins with `requires`, one tab deeper than the line before, continues that line, which a blank line then
+// sets apart from what follows (the parser's endsHeader).
 //
 // The notation is a subset of ANTLR 4. What each construct means here:
 //
@@ -127,7 +129,7 @@ blockEnd
 // A test is a declaration of a file of tests: its name is a prose phrase in quotes, which the end label repeats. `test` is a word of
 // the language only where a declaration starts and a quoted name follows.
 testDecl builds FuncDecl
-    : Name testName=(Label | TestName) body=funcBody closer=blockEnd end=endLabel?
+    : Name testName=(Label | TestName) (requires+=requiresStmt)* body=funcBody closer=blockEnd end=endLabel?
     ;
 
 // `returns borrowed T` gives a place of type T that the function borrows from its parameters instead of a value it makes.
@@ -142,7 +144,7 @@ funcDecl
       ^'(' ( receiver=('mutates' | 'consumes' | 'destructs') 'self' (',' params+=param)*
           | params+=param (',' params+=param)*
           )?
-      ')' typeParams=usesClause? ('returns' ({atBorrowedResult}? resultMode=Name)? returns=typeRef)? ('throws' throws=typeRef)? where=whereClause?
+      ')' typeParams=usesClause? ('returns' ({atBorrowedResult}? resultMode=Name)? returns=typeRef)? ('throws' throws=typeRef)? where=whereClause? (requires+=requiresStmt)*
       body=funcBody
       closer=blockEnd end=endLabel? ({atUnrun}? unrun+=unrunDecl)?
     ;
@@ -151,7 +153,7 @@ funcDecl
 // place of the first where the service's end drops the message, with the message's parameters, which it owns. `unrun` is a
 // word only there.
 unrunDecl builds FuncDecl
-    : Name unrunLabel=Label body=funcBody closer=blockEnd end=endLabel?
+    : Name unrunLabel=Label (requires+=requiresStmt)* body=funcBody closer=blockEnd end=endLabel?
     ;
 
 @ast::FuncDecl {
@@ -359,19 +361,18 @@ extendsClause returns [[]*TypeRef interfaces]
 // of a service that a source outside the program feeds (docs/SUBSET.md, "Services"), so a message may call it through a value of
 // the interface. It does not make the type that implements the interface a service.
 interfaceDecl
-    : visibility=('export' | 'public')? 'interface' name=Name{declares} (typeParams=usesClause parents=extendsClause? | parents=extendsClause typeParams=usesClause?)? where=whereClause? ('requires' requiresService='service')? Newline{opensMembers}
+    : visibility=('export' | 'public')? 'interface' name=Name{declares} (typeParams=usesClause parents=extendsClause? | parents=extendsClause typeParams=usesClause?)? where=whereClause? ('requires'{clause} requiresService='service')? Newline{opensMembers}
       (Indent{passesMembers} (aliases+=aliasDecl Newline{passesMembers} | methods+=funcSig)+ Dedent)?
       closer=blockEnd end=endLabel?
     ;
 
-// A requirement has no body, so the preconditions every method that meets it inherits are its own indented lines.
+// A requirement has no body: its preconditions, which every method that meets it inherits, end its header.
 funcSig
     : isStatic='static'? 'function' name=(Name | Keyword){declares}
       ^'(' ( receiver=('mutates' | 'consumes' | 'destructs') 'self' (',' params+=param)*
           | params+=param (',' params+=param)*
           )?
-      ')' ('returns' ({atBorrowedResult}? resultMode=Name)? returns=typeRef)? ('throws' throws=typeRef)? Newline{passesMembers}
-      (Indent (requires+=requiresStmt Newline)+ Dedent{passesMembers})?
+      ')' ('returns' ({atBorrowedResult}? resultMode=Name)? returns=typeRef)? ('throws' throws=typeRef)? (requires+=requiresStmt)* Newline{endsRequirement}
     ;
 
 @ast::FuncSig {
@@ -388,12 +389,12 @@ endLabel
 
 /** a block of statements */
 block returns [[]Stmt stmts]
-    : Newline Indent (stmts+=stmt Newline)+ Dedent
+    : Newline{endsHeader} Indent (stmts+=stmt Newline)+ Dedent
     ;
 
 // A function's body may hold no statement; every other block must (E3082, which the parser reports where it expects the indented line).
 funcBody returns [[]Stmt stmts]
-    : Newline ({readsBody}? Indent (stmts+=stmt Newline)+ Dedent)?
+    : Newline{endsHeader} ({readsBody}? Indent (stmts+=stmt Newline)+ Dedent)?
     ;
 
 /** a statement */
@@ -412,7 +413,6 @@ stmt
     | returnStmt
     | breakStmt
     | continueStmt
-    | requiresStmt
     | {atTupleAssignment}? tupleAssignStmt
     | assignStmt
     | exprStmt
@@ -515,16 +515,17 @@ ifTryStmt
 	Else []Stmt
 }
 
-// A function's precondition: the lines before every other statement of its body, each a comparison of its parameters, their
-// fields and counts, and constants, which every call proves and the body knows (docs/SUBSET.md, "A function may state preconditions").
+// A function's precondition: a clause at the end of its header, a comparison of its parameters, their fields and counts, and
+// constants, which every call proves and the body knows (docs/SUBSET.md, "A function may state preconditions"). A line that
+// begins with `requires` continues the line before it (the lexer), so a clause stands on the header's line or below it.
 requiresStmt
-    : 'requires' cond=expr
+    : 'requires'{clause} cond=expr
     ;
 
 // A while loop's invariant, after 'requires', holds where the loop is entered and wherever an iteration goes back to the
 // top, which the range analysis proves; inside the body and after the loop it is known.
 whileStmt
-    : 'while' cond=expr ('requires' invariant=expr)? label=Label
+    : 'while' cond=expr ('requires'{clause} invariant=expr)? label=Label
       body=block
       closer=blockEnd end=endLabel?
     ;

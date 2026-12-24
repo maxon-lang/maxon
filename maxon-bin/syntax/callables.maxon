@@ -5,17 +5,29 @@ let scopeSeparator = "."
 
 let extensionShown = "extension"
 
-// Callable is a callable whose body holds a statement: where its declaration starts and its `end` (with the label, where it names
-// one) ends, in its text, its body and its name.
+// Callable is a callable with a line under its header, a `requires` clause or a statement: where its declaration starts and
+// its `end` (with the label, where it names one) ends, in its text, its clauses, its body and its name.
 export type Callable
 	export var start as Count
 	export var until as Count
+	export var clauses as diag.U32
 	export var body as diag.U32
 	export var scope as String
 
-	static function make(start Count, until Count, body diag.U32, consumes scope String) returns Callable
-		return Callable{start: start, until: until, body: body, scope: scope}
+	static function make(start Count, until Count, clauses diag.U32, body diag.U32, consumes scope String) returns Callable
+		return Callable{start: start, until: until, clauses: clauses, body: body, scope: scope}
 	end 'make'
+
+	// lines are the nodes of the clauses and then the statements of the body, in the order of the text.
+	export function lines(tree ast.Tree) returns ast.NodeIDList
+		var out = ast.NodeIDList.create(0)
+		for ref in [clauses, body] 'lists'
+			for i in 0 upto tree.listLen(ref) 'each'
+				out.push(tree.listAt(ref, index: i) as ast.NodeID)
+			end 'each'
+		end 'lists'
+		return out
+	end 'lines'
 end 'Callable'
 
 export typealias CallableList = Array with Callable
@@ -70,14 +82,14 @@ function addMethods(tree ast.Tree, holder String, methods ast.FuncDeclList, muta
 	end 'methods'
 end 'addMethods'
 
-// addCallable adds the function when its body holds a statement.
+// addCallable adds the function when it has a `requires` clause or a statement.
 function addCallable(tree ast.Tree, f ast.FuncDecl, holder String, mutates found CallableList)
-	if tree.listLen(f.body) == 0 then return
+	if tree.listLen(f.requiresList) == 0 and tree.listLen(f.body) == 0 then return
 	var shown = f.name.clone()
 	if f.testName != "" then shown = ast.testHeading(f.testName)
 	if holder != "" then shown = "{holder}{scopeSeparator}{shown}"
 	let start = tree.startOf(f.id) as Count
-	found.push(Callable.make(start, until: ast.blockStop(tree, closer: f.closer, endLabel: f.endRef), body: f.body, scope: shown))
+	found.push(Callable.make(start, until: ast.blockStop(tree, closer: f.closer, endLabel: f.endRef), clauses: f.requiresList, body: f.body, scope: shown))
 end 'addCallable'
 
 // firstTokenFrom is the first token that starts at or after the offset and is not an indent or a dedent: those start

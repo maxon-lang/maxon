@@ -7,9 +7,9 @@ let thenWord = " then "
 
 let endWord = "end"
 
-// lineIfWidth is the longest a single-line if that the rewrite writes may be, in columns, with a tab of its indent taking
-// tabColumns of them. The formatter has no line width, so a longer one written by hand stays as it is.
-let lineIfWidth = 120 as Count
+// maxLineColumns is the widest line the layout writes by choice, with a tab taking tabColumns of the columns: the
+// formatter breaks a header before its clauses where it would be wider, and the rewrite writes no wider single-line if.
+let maxLineColumns = 120 as Count
 
 let tabColumns = 4 as Count
 
@@ -60,19 +60,26 @@ function takesLine(t ast.Tree, s ast.NodeID, label String) returns bool
 	return kind == ast.NodeKind.throwStmt or kind == ast.NodeKind.returnStmt or kind == ast.NodeKind.discardStmt or kind == ast.NodeKind.assignStmt or kind == ast.NodeKind.exprStmt
 end 'takesLine'
 
-// lineColumns is how many columns a line of the code after an indent of tabs takes: a column for each character that does
-// not continue another's UTF-8.
+// columnsAfter is the column a line stands at after the byte that follows columns: a byte that continues another's UTF-8
+// takes none.
+function columnsAfter(columns Count, byte Byte) returns Count
+	if byte == byteTab then return try columns + tabColumns otherwise panic("a line wider than memory")
+	if (byte and continuationMask) == continuationBits then return columns
+	return table.successor(columns)
+end 'columnsAfter'
+
+// lineColumns is how many columns a line of the code after an indent of tabs takes.
 function lineColumns(code String, tabs Count) returns Count
 	var columns = try tabs * tabColumns otherwise panic("an indent wider than memory")
 	for i in 0 upto code.byteLength() 'bytes'
-		if (code.byteAt(i) and continuationMask) != continuationBits then columns = table.successor(columns)
+		columns = columnsAfter(columns, byte: code.byteAt(i))
 	end 'bytes'
 	return columns
 end 'lineColumns'
 
 // lineIfEdit is the edit that writes the block if id of t as a single-line if, or nothing where the form does not say the
 // same, the if is not laid out as three lines alone, its header, its one statement and its end, with no comment on them, or
-// the single-line if would be wider than lineIfWidth.
+// the single-line if would be wider than maxLineColumns.
 function lineIfEdit(t ast.Tree, id ast.NodeID, comments Offsets) returns Option with Edit
 	if ast.ifStmtIsLine(t, id: id) or ast.ifStmtHasElse(t, id: id) then return Option.none
 	let thenRef = ast.ifStmtThenRef(t, id: id)
@@ -103,7 +110,7 @@ function lineIfEdit(t ast.Tree, id ast.NodeID, comments Offsets) returns Option 
 	let cond = t.text.sliceBytes(condAt, endPos: Markdown.trimEnd(t.text, begin: condAt, until: labelAt))
 	let statement = t.text.sliceBytes(stmtAt, endPos: Markdown.trimEnd(t.text, begin: stmtAt, until: stmtEnd))
 	let line = "{ifWord}{cond}{thenWord}{statement}"
-	if lineColumns(line, tabs: indent.byteLength()) > lineIfWidth then return Option.none
+	if lineColumns(line, tabs: indent.byteLength()) > maxLineColumns then return Option.none
 	return Option.some(Edit.make(lineBegin, until: endStop, replacement: "{indent}{line}"))
 end 'lineIfEdit'
 
@@ -114,7 +121,7 @@ end 'lineIfEdit'
 export function singleLineIfEdits(src Source, mutates errs diag.ErrorList) returns Edits throws SyntaxError
 	let toks = try lexSource(src, errs: errs)
 	let comments = commentEdges(src.text, toks: toks)
-	let p = try layoutParser(src.clone(), toks: toks, formatting: false, errs: errs)
+	let p = try layoutParser(src.clone(), toks: toks, formatting: false, setApart: Offsets.create(0), errs: errs)
 	var edits = Edits.create(0)
 	for n in 1 upto p.tree.records.count() 'nodes'
 		let id = ast.nodeOf(n)

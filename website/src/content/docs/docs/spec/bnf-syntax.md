@@ -34,6 +34,9 @@ The syntax of Maxon. What a program means, and the rules the compiler checks bey
   written inside brackets still end.
 - Blocks are indented with one tab for each level.
 - One statement, member or match arm stands on each line.
+- A line that begins with `requires` continues the line before it, so a `requires` clause reads the same on its
+  declaration's line and on a line of its own below it, one tab deeper; a declaration may use both. Where clauses
+  stand below, a blank line follows the last of them, unless `end` follows.
 - Spaces, tabs inside a line and comments separate tokens.
 
 ### Comments
@@ -183,7 +186,7 @@ end_label = Label | TestName
 ```text
 function_decl = [ policy NEWLINE ] [ visibility ] [ 'static' ] 'function' any_name
                 '(' [ parameters ] ')' [ uses_clause ]
-                [ 'returns' [ 'borrowed' ] type ] [ 'throws' type ] [ where_clause ]
+                [ 'returns' [ 'borrowed' ] type ] [ 'throws' type ] [ where_clause ] { requires_clause }
                 function_body 'end' [ end_label ] [ unrun_body ]
 unrun_body    = 'unrun' Label function_body 'end' [ end_label ]
 any_name      = Name | keyword
@@ -195,19 +198,19 @@ parameter     = [ 'lazy' | convention ] ( any_name | '_' ) [ type ] [ '=' expr ]
 convention    = 'mutates' | 'consumes' | 'sets'
 
 function_body = NEWLINE [ INDENT { statement NEWLINE }+ DEDENT ]
+
+requires_clause = 'requires' expr
 ```
 
 `policy` stands above a message of a [service](#services), and `unrun_body` follows a message of a service that
 `discards`.
 
-A function states its preconditions with `requires` lines, before its other statements:
+A function states its preconditions with `requires` clauses, which end its header:
 
 ```maxon
 typealias Count = int(0 to 100)
 
-function half(n Count) returns Count
-	requires n >= 2
-
+function half(n Count) returns Count requires n >= 2
 	return n / 2
 end 'half'
 
@@ -383,19 +386,17 @@ interface_decl = [ visibility ] 'interface' Name
                  'end' [ end_label ]
 interface_member = typealias_decl NEWLINE | signature
 signature      = [ 'static' ] 'function' any_name '(' [ parameters ] ')'
-                 [ 'returns' [ 'borrowed' ] type ] [ 'throws' type ] NEWLINE
-                 [ INDENT { requires_stmt NEWLINE }+ DEDENT ]
+                 [ 'returns' [ 'borrowed' ] type ] [ 'throws' type ] { requires_clause } NEWLINE
 ```
 
-The `requires` lines of a signature are the preconditions of every method that meets it. `requires service`
+The `requires` clauses of a signature are the preconditions of every method that meets it. `requires service`
 holds those methods to the rules of a service's message.
 
 ```maxon
 typealias Count = int(0 to 100)
 
 interface Shape
-	function scaled(by Count) returns Count
-		requires by > 0
+	function scaled(by Count) returns Count requires by > 0
 end 'Shape'
 
 interface Named extends Shape
@@ -574,7 +575,7 @@ end 'main'
 block     = NEWLINE INDENT { statement NEWLINE }+ DEDENT
 statement = let_stmt | destructure_stmt | discard_stmt | if_stmt | line_if_stmt | if_try_stmt
           | while_stmt | for_stmt | match | try_block | throw_stmt | return_stmt | break_stmt
-          | continue_stmt | requires_stmt | tuple_assign_stmt | assign_stmt | expr
+          | continue_stmt | tuple_assign_stmt | assign_stmt | expr
 ```
 
 ### Variables and Assignment
@@ -649,7 +650,7 @@ end 'main'
 ### Loops
 
 ```text
-while_stmt = 'while' expr [ 'requires' expr ] Label block 'end' [ end_label ]
+while_stmt = 'while' expr [ requires_clause ] Label block 'end' [ end_label ]
 
 for_stmt   = 'for' [ 'mutates' ] loop_vars 'in' loop_range Label block 'end' [ end_label ]
            | { loop_setting } 'parallel' loop_vars 'in' loop_range Label block 'end' [ end_label ]
@@ -747,7 +748,6 @@ try_block   = 'try' Label block 'end' [ end_label ] [ 'otherwise' [ '(' local_na
 handler     = Label block 'end' [ end_label ] | panic_expr | 'throws' expr
 throw_stmt  = 'throw' expr
 return_stmt = 'return' [ expr ]
-requires_stmt = 'requires' expr
 ```
 
 ```maxon

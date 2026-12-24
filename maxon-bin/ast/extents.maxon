@@ -776,14 +776,17 @@ end 'BoundPlace'
 
 let whereWord = "where"
 
+let requiresWord = "requires"
+
 let commaByte = 44 as Byte
 
 // boundPlace is where a bound on the type parameter param goes in the header of the function that starts at at and ends at
 // finish, its line as the lexer reads it: after the last bound of param's constraint, after the last constraint of the where
-// clause, or at the end of the header when there is no where clause. A header that ends in a comment, after which nothing can
-// be written, has none.
+// clause, or at the end of the header when there is no where clause, which its `requires` clauses follow. A header that ends
+// in a comment, after which nothing can be written, has none.
 export function boundPlace(t Tree, at Count, finish Count, param String) returns Option with BoundPlace
-	var clause = finish
+	var stop = finish
+	var clause = Option.none as Option with Count
 	var depth = 0 as Count
 	var i = at
 	while i < finish 'header'
@@ -797,25 +800,34 @@ export function boundPlace(t Tree, at Count, finish Count, param String) returns
 		end 'open' else if isClosing(c) 'close'
 			depth = try depth - 1 otherwise panic("a bracket of a declaration's header closes none that it opened: the brackets of a line that parsed balance")
 		end 'close' else if depth == 0 and t.text.sliceBytes(i, endPos: next) == whereWord 'where'
-			clause = i
+			clause = Option.some(i)
+		end 'where' else if depth == 0 and t.text.sliceBytes(i, endPos: next) == requiresWord and not namesFunction(t.text, at: i, from: at) 'requires'
+			stop = i
 			break 'header'
-		end 'where'
+		end 'requires'
 		i = next
 	end 'header'
-	if clause == finish 'noClause'
-		return Option.some(BoundPlace.make(spaceBefore(t.text, at: finish, from: at), form: BoundForm.newClause))
+	if not clause.isSome() 'noClause'
+		return Option.some(BoundPlace.make(spaceBefore(t.text, at: stop, from: at), form: BoundForm.newClause))
 	end 'noClause'
-	var part = skipSpace(t, at: wordEnd(t.text, at: clause))
-	while part < finish 'constraints'
-		let partEnd = bracketEnd(t, at: part, finish: finish, closes: false)
+	var part = skipSpace(t, at: wordEnd(t.text, at: clause.unwrap()))
+	while part < stop 'constraints'
+		let partEnd = bracketEnd(t, at: part, finish: stop, closes: false)
 		if t.text.sliceBytes(part, endPos: wordEnd(t.text, at: part)) == param 'own'
 			return Option.some(BoundPlace.after(spaceBefore(t.text, at: partEnd, from: part), from: part))
 		end 'own'
-		if partEnd == finish then break 'constraints'
+		if partEnd == stop then break 'constraints'
 		part = skipSpace(t, at: table.successor(partEnd))
 	end 'constraints'
-	return Option.some(BoundPlace.make(spaceBefore(t.text, at: finish, from: at), form: BoundForm.newConstraint))
+	return Option.some(BoundPlace.make(spaceBefore(t.text, at: stop, from: at), form: BoundForm.newConstraint))
 end 'boundPlace'
+
+// namesFunction is whether the word at at of the header that starts at from is the name of its function.
+function namesFunction(text String, at Count, from Count) returns bool
+	let past = spaceBefore(text, at: at, from: from)
+	let start = try past - functionKeyword.byteLength() otherwise return false
+	return start >= from and text.sliceBytes(start, endPos: past) == functionKeyword
+end 'namesFunction'
 
 // wordBefore is where the last whole word before at that is word starts: a keyword the tree keeps no node of.
 function wordBefore(text String, at Count, word String) returns Count

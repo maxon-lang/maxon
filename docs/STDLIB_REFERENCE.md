@@ -1327,11 +1327,11 @@ borrow of the table, so the body may push. Only a table makes one (**E3076**).
 - it is read out of the table's [owner](#the-owner-of-a-table);
 - it is a parameter of a function whose parameters hold exactly one table of its key type.
 
-The last is a [precondition](LANGUAGE_REFERENCE.md#preconditions) that the function states with no line of its own,
+The last is a [precondition](LANGUAGE_REFERENCE.md#preconditions) that the function states with no clause of its own,
 `requires k < t.count()`, and every call proves it (**E3976**). With two tables of the key type among the parameters, a
-`requires` line says which one. A `KeyRange` parameter is tied the same way, by its end. A requirement of an interface ties
-its parameters likewise, and a method that meets several requirements has the same ties from each (**E3977**). A message of
-a service has no tie to a table of the service's state: it converts such a key with `check`.
+`requires` clause says which one. A `KeyRange` parameter is tied the same way, by its end. A requirement of an interface
+ties its parameters likewise, and a method that meets several requirements has the same ties from each (**E3977**). A
+message of a service has no tie to a table of the service's state: it converts such a key with `check`.
 
 A call that only grows a table keeps its keys known. Replacing the table, or passing it to a call that may replace it, ends
 them. A clone is another table, whose keys `check` gives.

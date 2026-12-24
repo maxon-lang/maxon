@@ -1591,13 +1591,9 @@ A state of a service, a value of a `service` type, is made by the service's fact
 
 A service declares a method named stop, the end of its owner, or a message named as a built-in method of every handle: requestStop, stopped, notifyStopped, isStopRequested, post or mostQueued. A call through the owner or a handle finds the built-in method, never the service's own. Rename the method.
 
-### E3974 — `requiresMisplaced`
-
-A 'requires' line stands anywhere but before every other statement of a function's own body, where it states a precondition of the function (docs/DIFFERENCES.md, "Where it differs from Maxon").
-
 ### E3975 — `requiresForm`
 
-A function's 'requires' line is not a conjunction of comparisons of its integer parameters, their integer fields and counts, and integer constants, each side one of them moved by a constant or not.
+A function's 'requires' clause is not a conjunction of comparisons of its integer parameters, their integer fields and counts, and integer constants, each side one of them moved by a constant or not.
 
 ### E3976 — `requiresUnproven`
 
@@ -1605,15 +1601,15 @@ A call of a function that states a precondition with 'requires', or a case of a 
 
 ### E3977 — `requiresRestated`
 
-A method that meets an interface's requirement states 'requires' lines of its own, or has preconditions other than the requirement's. It has exactly the requirement's, its 'requires' lines and the ties of its key parameters alike, which every caller through the interface proves, and may add none. A method that meets several requirements needs the same preconditions on each, as does one whose preconditions another module or an extension of an interface published without the requirement. Two preconditions are the same where they compare the values at the same places of a call, the receiver or a parameter by its place and not its name, with the same constants. State the precondition on the requirement, give each requirement the same ones or rename one, declare the conformance where the method is declared, or test the condition in the method.
+A method that meets an interface's requirement states 'requires' clauses of its own, or has preconditions other than the requirement's. It has exactly the requirement's, its 'requires' clauses and the ties of its key parameters alike, which every caller through the interface proves, and may add none. A method that meets several requirements needs the same preconditions on each, as does one whose preconditions another module or an extension of an interface published without the requirement. Two preconditions are the same where they compare the values at the same places of a call, the receiver or a parameter by its place and not its name, with the same constants. State the precondition on the requirement, give each requirement the same ones or rename one, declare the conformance where the method is declared, or test the condition in the method.
 
 ### E3978 — `requiresUse`
 
-A function that states a precondition with 'requires' is used where no call of it proves the precondition: as a function value, or called with no call syntax where a line names a value the call's site supplies and no code names, the cursor that 'createIterator' makes for a for; or a message of a service states 'requires' lines of its own, where it has only those of a requirement it meets. Walk the cursor with a while that calls 'createIterator', 'current' and 'advance' by name, or drop the line and test the condition in the method; a message tests its condition and throws, or states it on a method it calls.
+A function that states a precondition with 'requires' is used where no call of it proves the precondition: as a function value, or called with no call syntax where a clause names a value the call's site supplies and no code names, the cursor that 'createIterator' makes for a for; or a message of a service states 'requires' clauses of its own, where it has only those of a requirement it meets. Walk the cursor with a while that calls 'createIterator', 'current' and 'advance' by name, or drop the clause and test the condition in the method; a message tests its condition and throws, or states it on a method it calls.
 
 ### E3979 — `levelMarkerMisplaced`
 
-The marker \_\_Raw.avx2Level(), which puts a function at level avx2, is anywhere but the first statement of the own body of a function that is no method, message or generic (after its 'requires' lines): a caller reads the level from the declaration.
+The marker \_\_Raw.avx2Level(), which puts a function at level avx2, is anywhere but the first statement of the own body of a function that is no method, message or generic (after its 'requires' clauses): a caller reads the level from the declaration.
 
 ### E3980 — `levelCall`
 

@@ -77,7 +77,7 @@ it, so its first build with this release reports none of the changes below. `max
 - A character literal, an enum value used as a number and a `requires` constant are no longer taken for 0 by the range
   analysis. `'a' + 1` is 98 and must fit where it stands (`E3005`), and it names no alias, `Codepoint` included. An enum
   value counts as any of its raw values, so what may fail is `E3057` (or `E3976` for a `requires`). A `String`, `Character`,
-  `bool` or float constant in a `requires` line is `E3975`.
+  `bool` or float constant in a `requires` clause is `E3975`.
   Fix: use a type that holds the number, subtract the base meant (`c - 'a'`), or guard with `if` or `try ... otherwise`.
 - A `try` around something that cannot fail is `E3944` in more places: in a constant, `static let` or raw value
   (`(try 5 mod 3 otherwise 8) as Tag`), around a cast of a float constant its alias holds (`try 0.5 as Ratio`, which 0.6.0
@@ -359,14 +359,14 @@ it, so its first build with this release reports none of the changes below. `max
 
 #### Preconditions
 
-- A method that meets a requirement of an interface has exactly that requirement's preconditions, its `requires` lines and
+- A method that meets a requirement of an interface has exactly that requirement's preconditions, its `requires` clauses and
   table-key ties, and a method that meets several needs the same on each (`E3977`). 0.6.0 let a call through an interface
   skip them.
   Fix: give the requirements the same lines, or test in the body, `let key = try self.t.check(k) otherwise ...`.
-- A `requires` line is proven by every call: through an interface value or a bound, by `==` and `<`, an interpolation,
+- A `requires` clause is proven by every call: through an interface value or a bound, by `==` and `<`, an interpolation,
   `Type from`, a `for`, and a case of a service's message union (`E3976`). A line on the cursor that `createIterator` makes for
   a `for` is `E3978`.
-  Fix: test the condition with `if`, or add a `requires` line to the caller; for such a cursor, walk it with a `while` that
+  Fix: test the condition with `if`, or add a `requires` clause to the caller; for such a cursor, walk it with a `while` that
   calls `current` and `advance` by name.
 - What a test learned of a place is forgotten after a `for` moves it, or an interpolation's `mutates self` `toString` changes
   it, so a later line, access or arithmetic that relied on it is refused (`E3976`, `E3057`).

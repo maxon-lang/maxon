@@ -81,7 +81,8 @@ omitted. A block may not reuse the label of a block that encloses it, nor the na
 or type it sits in (**E2081**), because `end '<label>'` closes the innermost block it names; two blocks
 that do not enclose one another may share a label. Statements end at the end of the line, except inside
 an open `(`, `[` or `{` (see
-[Line Breaks Inside Brackets](/docs/language/statements/#line-breaks-inside-brackets)), and a block runs from its label to its
+[Line Breaks Inside Brackets](/docs/language/statements/#line-breaks-inside-brackets)) and before a line that begins with
+`requires` (see [Preconditions](/docs/language/functions/#preconditions)), and a block runs from its label to its
 `end`. A block label, a statement and a match arm each end their line, so the next one starts on a line
 of its own; a token after one on the same line is **E2010** (`Expected the end of the line but got 'return'`):
 
@@ -321,11 +322,11 @@ end 'main'
 ```
 
 An empty literal `''`, or one holding two characters, is **E2016**. A character literal beside an integer
-operand is its codepoint, an integer constant (`cp - '0'`, `cp >= 'a'`, a side of a `requires` line), and so is one where
-a `return`, an assignment or an element of an integer collection (`bytes.push('x')`) expects an integer. An operator with
-no integer beside it, and a cast, take the `Character` itself, which is no number: `-'a'` and `'a' * 1.5` are **E2004**,
-`'b' - 'a'` is **E3005** (**E3975** in a `requires` line) and `'a' as Codepoint` is **E3009**. Write the number there, or
-`c.codepoint()`.
+operand is its codepoint, an integer constant (`cp - '0'`, `cp >= 'a'`, a side of a `requires` clause), and so is one
+where a `return`, an assignment or an element of an integer collection (`bytes.push('x')`) expects an integer. An
+operator with no integer beside it, and a cast, take the `Character` itself, which is no number: `-'a'` and `'a' * 1.5`
+are **E2004**, `'b' - 'a'` is **E3005** (**E3975** in a `requires` clause) and `'a' as Codepoint` is **E3009**. Write
+the number there, or `c.codepoint()`.
 
 A `Character` is made of Unicode scalar values, U+0000 to U+D7FF and U+E000 to U+10FFFF. The surrogate block
 U+D800 to U+DFFF has no UTF-8 spelling, so a character or string literal that spells one (`'\uD800'`) or holds

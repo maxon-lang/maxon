@@ -536,7 +536,7 @@ error E2073: top/specs/refused-names/error.a-conformance-a-refused-clause-would-
 ```
 
 <!-- test: error.a-refused-name-in-a-call-or-a-precondition-is-no-second-error -->
-A function typealias over a refused type, a `spawn` of a refused name, a `requires` line that compares one, and
+A function typealias over a refused type, a `spawn` of a refused name, a `requires` clause that compares one, and
 `export` or a module written as a value are each refused once.
 ```maxon
 // --- file: low/low.maxon
@@ -587,8 +587,7 @@ export function spawned() returns Count
 	return 1
 end 'spawned'
 
-export function bounded(n Count) returns Count
-	requires n < low.nope
+export function bounded(n Count) returns Count requires n < low.nope
 	return n
 end 'bounded'
 
@@ -614,9 +613,9 @@ error E3005: side/specs/refused-names/error.a-refused-name-in-a-call-or-a-precon
 error E2073: top/specs/refused-names/error.a-refused-name-in-a-call-or-a-precondition-is-no-second-error.maxon:38:34: module low declares no 'Fx'
 error E2073: top/specs/refused-names/error.a-refused-name-in-a-call-or-a-precondition-is-no-second-error.maxon:38:50: module low declares no 'Fx'
 error E2073: top/specs/refused-names/error.a-refused-name-in-a-call-or-a-precondition-is-no-second-error.maxon:46:20: module low declares no 'nope'
-error E2073: top/specs/refused-names/error.a-refused-name-in-a-call-or-a-precondition-is-no-second-error.maxon:51:19: module low declares no 'nope'
-error E2004: top/specs/refused-names/error.a-refused-name-in-a-call-or-a-precondition-is-no-second-error.maxon:56:10: 'export' is the root module, not a value: name one of its declarations, as in 'export.limit'
-error E2004: top/specs/refused-names/error.a-refused-name-in-a-call-or-a-precondition-is-no-second-error.maxon:61:10: 'low.sub' is a module, not a value
+error E2073: top/specs/refused-names/error.a-refused-name-in-a-call-or-a-precondition-is-no-second-error.maxon:50:65: module low declares no 'nope'
+error E2004: top/specs/refused-names/error.a-refused-name-in-a-call-or-a-precondition-is-no-second-error.maxon:55:10: 'export' is the root module, not a value: name one of its declarations, as in 'export.limit'
+error E2004: top/specs/refused-names/error.a-refused-name-in-a-call-or-a-precondition-is-no-second-error.maxon:60:10: 'low.sub' is a module, not a value
 ```
 
 <!-- test: error.a-refused-name-s-dependency-may-close-a-cycle -->

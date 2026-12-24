@@ -20,8 +20,8 @@ enum BlankRule
 	// beforeFunction is afterDecl for a method or an interface's function that is not the first line of its body: a
 	// blank line sets each function apart, as between top-level declarations.
 	beforeFunction
-	// afterClauses is afterDecl for the first statement after the leading clause lines of a body (followsLeadingClauses): one
-	// blank line sets the clauses apart from the code.
+	// afterClauses is afterDecl for the line after a header whose clauses the layout writes below it
+	// (Formatter.owesBlank): one blank line sets the clauses apart from what follows.
 	afterClauses
 end 'BlankRule'
 
@@ -183,10 +183,6 @@ let isolatedWord = "isolated"
 // expressionWanted is what Maxon.g4 says its expression rule is, which a syntax error names where one is missing.
 let expressionWanted = "an expression"
 
-// avx2MarkerName is the name of the CPU-level marker, `__Raw.avx2Level()`, which follows a body's requires lines and is one of
-// its clause lines.
-let avx2MarkerName = "avx2Level"
-
 // ParenScan is what the tokens from an opening parenthesis to its closing one say about the parenthesis.
 type ParenScan
 	var hasComma as bool
@@ -249,6 +245,11 @@ type Parser
 	var passingMembers as MemberSpans
 	// keptMembers are the members passed over that the declaration keeps by their name alone (keepMember).
 	var keptMembers as ast.NodeIDList
+	// brokenHeader is whether a clause of the header being read stands below the header's line (endsHeader).
+	var brokenHeader as bool
+	// setApart is where each requirement that a formatting parser sets apart as a method starts: those whose clauses the
+	// layout writes below them.
+	var setApart as Offsets
 	// recovers is whether a syntax error abandons only what it is in, a function body or a declaration, and the parse goes on
 	// with the next declaration (recoverDeclaration); otherwise it abandons the rest of its file.
 	var recovers as bool
@@ -260,7 +261,7 @@ type Parser
 		let lineTable = src.lines.clone()
 		var prevEnd = 0 as Count
 		if src.files.count() > 0 then prevEnd = src.files.get(0).start as Count
-		return Parser{src: src, toks: toks, tree: ast.Tree.new(module, text: text, lineTable: lineTable), lists: ListStacks.new(), pos: 0 as Count, fileIndex: 0 as Count, errors: diag.ErrorList.create(0), prevEnd: prevEnd, prevKind: TokenKind.fileEnd, joinNext: false, blanks: BlankRule.firstInFile, format: Formatter.new(), formatting: false, layoutOnly: false, directives: ast.StringList.create(0), directiveNext: 0 as Count, libraryTier: false, minted: ast.StringList.create(0), initializer: "", nameWords: NameWords.create(0), nameUses: ast.NameUses.create(0), bodies: Offsets.create(0), passing: Offsets.create(0), members: Offsets.create(0), passingMembers: MemberSpans.create(0), keptMembers: ast.NodeIDList.create(0), recovers: false, lostNames: false}
+		return Parser{src: src, toks: toks, tree: ast.Tree.new(module, text: text, lineTable: lineTable), lists: ListStacks.new(), pos: 0 as Count, fileIndex: 0 as Count, errors: diag.ErrorList.create(0), prevEnd: prevEnd, prevKind: TokenKind.fileEnd, joinNext: false, blanks: BlankRule.firstInFile, format: Formatter.new(), formatting: false, layoutOnly: false, directives: ast.StringList.create(0), directiveNext: 0 as Count, libraryTier: false, minted: ast.StringList.create(0), initializer: "", nameWords: NameWords.create(0), nameUses: ast.NameUses.create(0), bodies: Offsets.create(0), passing: Offsets.create(0), members: Offsets.create(0), passingMembers: MemberSpans.create(0), keptMembers: ast.NodeIDList.create(0), brokenHeader: false, setApart: Offsets.create(0), recovers: false, lostNames: false}
 	end 'new'
 
 	function fileNumber() returns Count
@@ -320,7 +321,7 @@ type Parser
 			end 'indent' else if kind == TokenKind.dedent 'dedent'
 				format.depth = table.predecessor(depth)
 			end 'dedent' else if kind != TokenKind.fileEnd and kind != TokenKind.eof 'code'
-				format.indent(format.tabsAt(depth))
+				format.startLine(depth)
 			end 'code'
 		end 'lines' else if gap == Gap.endOfLine 'endOfLine'
 			format.endLine(src.text, begin: prevEnd, until: start)
@@ -578,6 +579,7 @@ type Parser
 	// opensMembers passes over the indented members of a declaration, whose Indent is the current token, where a syntax error
 	// refused every one of them: the declaration is then read as one with no member.
 	function opensMembers(mutates self, t Token) throws SyntaxError
+		try self.endsHeader(t)
 		if passingMembers.count() == 0 or not self.at(TokenKind.indent) then return
 		let close = closingDedent(toks, indent: pos)
 		if passedUntil(passingMembers, from: table.successor(pos)) != close then return
@@ -693,45 +695,46 @@ type Parser
 		return Gap.oneSpace
 	end 'gapBefore'
 
-	// followsLeadingClauses is whether the line that starts at pos is the first statement after the leading clause lines of its
-	// body: the lines just above it, at its own depth, are one or more `requires` lines, then at most the CPU-level marker, and
-	// the first of them opens the body. A body's last line, its `end`, follows nothing that needs a gap, and the requirements of
-	// an interface's function, which a dedent ends, are no body's.
-	function followsLeadingClauses() returns bool
-		if pos >= toks.count() then return false
-		let current = toks.get(pos).kind
-		if current == TokenKind.indent or current == TokenKind.dedent or current == TokenKind.kw_requires or current == TokenKind.kw_end then return false
-		if self.isAvx2Marker(pos) then return false
-		var lineEnd = table.predecessor(pos)
-		var clauses = false
-		var marker = false
-		while true 'lines'
-			var first = lineEnd
-			while first > 0 and not isLineBoundary((try toks.get(table.predecessor(first)) otherwise panic("toks: index out of range")).kind) 'back'
-				first = first - 1
-			end 'back'
-			if (try toks.get(first) otherwise panic("toks: index out of range")).kind == TokenKind.kw_requires 'requires'
-				clauses = true
-			end 'requires' else if self.isAvx2Marker(first) and not clauses and not marker 'marker'
-				marker = true
-			end 'marker' else 'other'
-				return false
-			end 'other'
-			if first == 0 then return false
-			let boundary = (try toks.get(first - 1) otherwise panic("toks: index out of range")).kind
-			if boundary == TokenKind.indent then return clauses
-			if boundary != TokenKind.newline then return false
-			lineEnd = first - 1
-		end 'lines'
-		return false
-	end 'followsLeadingClauses'
+	// clause takes the word that starts a clause of a header: it notes a header that is broken before it, and a formatting
+	// parser marks where the layout may break the line.
+	function clause(mutates self, keyword Token) throws SyntaxError
+		let before = try pos - 2 otherwise panic("a clause stands after its header")
+		let gapBegin = lexemeEnd(try toks.get(before) otherwise panic("toks: index out of range"))
+		let gapEnd = keyword.start as Count
+		if Markdown.indexOfByte(src.text, c: ast.byteNewline, at: gapBegin, until: gapEnd) < gapEnd then brokenHeader = true
+		if formatting then format.markClause(src.text, begin: gapBegin, until: gapEnd)
+	end 'clause'
 
-	// isAvx2Marker is whether the line whose first token is at first is the CPU-level marker `__Raw.avx2Level()`.
-	function isAvx2Marker(first Count) returns bool
-		let name = try first + 2 otherwise panic("a token past the count")
-		if name >= toks.count() then return false
-		return (try toks.get(first) otherwise panic("toks: index out of range")).kind == TokenKind.name and toks.get(name).kind == TokenKind.name and toks.get(name).text(src.text) == avx2MarkerName
-	end 'isAvx2Marker'
+	// endsHeader refuses, at the newline that ends a header whose clauses stand below it, one with no blank line before
+	// what follows, where that is no `end`.
+	function endsHeader(mutates self, newline Token) throws SyntaxError
+		if not brokenHeader then return
+		brokenHeader = false
+		if layoutOnly then return
+		let following = self.pastBlockTokens(pos)
+		let next = (try toks.get(following) otherwise panic("toks: index out of range")).clone()
+		if next.kind == TokenKind.kw_end then return
+		if holdsBlankLine(src.text, from: newline.endOffset(), until: lexemeStart(next)) then return
+		errors.push(src.errorAt(diag.errExpectedToken, message: diag.expectedToken("a blank line", got: self.describe(next)), file: self.fileNumber(), offset: next.start as Count))
+		throw SyntaxError.refused
+	end 'endsHeader'
+
+	// endsRequirement ends a requirement's header, which no body follows.
+	function endsRequirement(mutates self, newline Token) throws SyntaxError
+		let ended = try pos - 1 otherwise panic("a newline at the start")
+		if format.owesBlank then format.setApart.push((try toks.get(firstOfLine(toks, at: ended)) otherwise panic("toks: index out of range")).start as Count)
+		try self.endsHeader(newline)
+		try self.passesMembers(newline)
+	end 'endsRequirement'
+
+	// pastBlockTokens is the first token at or after at that opens or closes no block.
+	function pastBlockTokens(at Count) returns Count
+		var i = at
+		while i < toks.count() and (toks.get(i).kind == TokenKind.indent or toks.get(i).kind == TokenKind.dedent) 'blocks'
+			i = table.successor(i)
+		end 'blocks'
+		return i
+	end 'pastBlockTokens'
 
 	// blankLines writes the blank lines and comment lines between the last line and the one that starts at lineStart, as the
 	// rule parseProgram set for it allows.
@@ -741,7 +744,7 @@ type Parser
 		blanks = BlankRule.noBlanks
 		if rule == BlankRule.noBlanks and prevKind == TokenKind.newline and self.startsFunction() and not self.followsAttributeLine() 'function'
 			rule = BlankRule.beforeFunction
-		end 'function' else if rule == BlankRule.noBlanks and prevKind == TokenKind.newline and self.followsLeadingClauses() 'clauses'
+		end 'function' else if rule == BlankRule.noBlanks and prevKind == TokenKind.newline and format.owesBlank and self.cur().kind != TokenKind.fileEnd and (try toks.get(self.pastBlockTokens(pos)) otherwise panic("toks: index out of range")).kind != TokenKind.kw_end 'clauses'
 			rule = BlankRule.afterClauses
 		end 'clauses'
 		let gap = self.gapLines(lineStart)
@@ -807,10 +810,7 @@ type Parser
 	// headerComments reads into reader the comments between the modifiers that the line of the current token opens with, so
 	// that they are written above the line and not after it: a modifier that goes (E3092's repair) leaves them there.
 	function headerComments(mutates self, mutates reader GapReader)
-		var first = pos
-		while first < toks.count() and (toks.get(first).kind == TokenKind.indent or toks.get(first).kind == TokenKind.dedent) 'blocks'
-			first = table.successor(first)
-		end 'blocks'
+		let first = self.pastBlockTokens(pos)
 		let keyword = keywordAfterModifiers(toks, at: first)
 		if keyword == first or keyword >= toks.count() then return
 		let headerEnd = lexemeStart(toks.get(keyword))
@@ -1071,8 +1071,8 @@ type Parser
 
 	// startsFunction is whether the line starting at the current token defines a function inside a declaration: a
 	// method or a static function. No statement starts with these words, so inside a function body it is never true.
-	// An interface's functions are signatures listed without blank lines between them, but for one with `requires` lines
-	// indented under it, which is set apart as a method is. The line may start after the dedents that close the lines above.
+	// An interface's functions are signatures listed without blank lines between them, but for one whose clauses stand
+	// below it (setApart), which is set apart as a method is. The line may start after the dedents that close the lines above.
 	function startsFunction() returns bool
 		var first = pos
 		while (try toks.get(first) otherwise panic("toks: index out of range")).kind == TokenKind.dedent and table.successor(first) < toks.count() 'dedents'
@@ -1101,15 +1101,11 @@ type Parser
 	// follows with no blank line between.
 	function followsAttributeLine() returns bool
 		if pos < 2 then return false
-		var i = pos - 1
-		while i > 0 and not isLineBoundary((try toks.get(i - 1) otherwise panic("toks: index out of range")).kind) 'back'
-			i = i - 1
-		end 'back'
-		return (try toks.get(i) otherwise panic("toks: index out of range")).kind == TokenKind.at
+		return (try toks.get(firstOfLine(toks, at: pos - 1)) otherwise panic("toks: index out of range")).kind == TokenKind.at
 	end 'followsAttributeLine'
 
 	// declaresFunctionAt is whether the line that starts at the token first declares a function: its visibility, `static`
-	// or `function`, and a body.
+	// or `function`, and a body, or a requirement set apart.
 	function declaresFunctionAt(first Count) returns bool
 		if first >= toks.count() then return false
 		let k = toks.get(first).kind
@@ -1121,7 +1117,7 @@ type Parser
 		end 'visibility' else if k != TokenKind.kw_function and k != TokenKind.kw_static 'other'
 			return false
 		end 'other'
-		return self.lineOpensBody(first)
+		return self.lineOpensBody(first) or setApart.contains(toks.get(first).start as Count)
 	end 'declaresFunctionAt'
 
 	// lineOpensBody is whether the line starting at the token at first is followed by an indented body.
@@ -1386,6 +1382,29 @@ function startsLine(kind TokenKind) returns bool
 	return kind == TokenKind.newline or kind == TokenKind.indent or kind == TokenKind.dedent or kind == TokenKind.fileEnd
 end 'startsLine'
 
+// firstOfLine is the first token of the line that holds the token at at.
+function firstOfLine(toks Tokens, at Count) returns Count
+	var first = at
+	while first > 0 and not startsLine((try toks.get(table.predecessor(first)) otherwise panic("toks: index out of range")).kind) 'back'
+		first = table.predecessor(first)
+	end 'back'
+	return first
+end 'firstOfLine'
+
+// holdsBlankLine is whether a line of the text from from, the start of a line, until until holds nothing, outside its
+// comments.
+function holdsBlankLine(text String, from Count, until Count) returns bool
+	var at = from
+	while at < until 'lines'
+		var first = ast.pastLineBlanks(text, at: at)
+		if first >= until then return false
+		if text.byteAt(first) == ast.byteNewline then return true
+		if commentStart(text, from: first, until: until) == first then first = commentEnd(text, at: first, limit: until)
+		at = table.successor(Markdown.indexOfByte(text, c: ast.byteNewline, at: first, until: until))
+	end 'lines'
+	return false
+end 'holdsBlankLine'
+
 // lineFault is the fault of the line that would come after kept lines under rule, blank or not, the one before it
 // being lastBlank.
 function lineFault(rule BlankRule, kept Count, blank bool, lastBlank bool) returns BlankFault
@@ -1404,11 +1423,6 @@ function endFault(rule BlankRule, kept Count, lastBlank bool, atFileEnd bool) re
 	if lastBlank and atFileEnd then return BlankFault.extraBlank
 	return BlankFault.noFault
 end 'endFault'
-
-// isLineBoundary is whether a token of kind ends a line or opens or closes a block, which the first token of a line follows.
-function isLineBoundary(kind TokenKind) returns bool
-	return kind == TokenKind.newline or kind == TokenKind.indent or kind == TokenKind.dedent
-end 'isLineBoundary'
 
 function addTextPart(mutates p Parser, mutates parts ast.StrPartsBuilder, text String, begin Count, raw bool)
 	if raw 'raw'
@@ -1686,7 +1700,7 @@ function parseTest(mutates p Parser) returns ast.FuncDecl throws SyntaxError
 		throw refuseAt(p, code: diag.errTestEmptyName, message: diag.testEmptyName(), at: lexemeStart(named))
 	end 'empty'
 	let following = try p.at2()
-	if following.kind != TokenKind.newline 'header'
+	if following.kind != TokenKind.newline and following.kind != TokenKind.kw_requires 'header'
 		throw refuseAt(p, code: diag.errExpectedToken, message: "Expected newline after block label, got '{p.describe(following)}'", at: following.start as Count)
 	end 'header'
 	var test = try parseTestDecl(p)
@@ -1761,6 +1775,7 @@ end 'placeFileDecls'
 // parsesDeclaration parses the declaration at the parser's place and the end of its line into decls, and is whether no syntax
 // error refused it.
 function parsesDeclaration(mutates p Parser, mutates decls ast.DeclList) returns bool
+	p.brokenHeader = false
 	p.bodies.truncate(0)
 	p.members.truncate(0)
 	p.keptMembers.truncate(0)

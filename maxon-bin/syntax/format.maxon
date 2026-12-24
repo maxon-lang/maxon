@@ -70,6 +70,20 @@ function joinedComment(comments ast.StringList) returns String
 	return String.from(out)
 end 'joinedComment'
 
+// ClausePoint is where a clause starts in the line being written: at is the space before it, displaced how many of the
+// comments taken out of the line stand before it, and above the comment lines that go above it.
+type ClausePoint
+	var at as Count
+	var displaced as Count
+	var above as ast.StringList
+
+	static function make(at Count, displaced Count, consumes above ast.StringList) returns ClausePoint
+		return ClausePoint{at: at, displaced: displaced, above: above}
+	end 'make'
+end 'ClausePoint'
+
+typealias ClausePoints = Array with ClausePoint
+
 // Formatter is the output of a parser that formats: the tokens of the program, each after the gap the layout puts before
 // it.
 type Formatter
@@ -85,9 +99,18 @@ type Formatter
 	var displaced as ast.StringList
 	// hoistedUntil is where the comments already written above a line, those between its modifiers, end: no line takes them again.
 	var hoistedUntil as Count
+	// lineAt is where the line being written starts in out, its indentation of lineTabs included, and clauses are the
+	// places in it where a clause starts, which the layout may break it before.
+	var lineAt as Count
+	var lineTabs as Count
+	var clauses as ClausePoints
+	// owesBlank is set after a line that was broken before its clauses: a blank line comes before what follows it.
+	var owesBlank as bool
+	// setApart is where each requirement whose clauses were written below it starts in the source.
+	var setApart as Offsets
 
 	static function new() returns Formatter
-		return Formatter{out: ByteArray.create(0), depth: 0 as Count, tokenStart: 0 as Count, regions: Offsets.create(0), displaced: ast.StringList.create(0), hoistedUntil: 0 as Count}
+		return Formatter{out: ByteArray.create(0), depth: 0 as Count, tokenStart: 0 as Count, regions: Offsets.create(0), displaced: ast.StringList.create(0), hoistedUntil: 0 as Count, lineAt: 0 as Count, lineTabs: 0 as Count, clauses: ClausePoints.create(0), owesBlank: false, setApart: Offsets.create(0)}
 	end 'new'
 
 	// tabsAt is the indentation of a line at the level, which the `#if` regions around it add to.
@@ -100,6 +123,13 @@ type Formatter
 			out.push(byteTab)
 		end 'each'
 	end 'indent'
+
+	// startLine starts a line of code at the depth.
+	function startLine(mutates self, level Count)
+		lineAt = out.count()
+		lineTabs = self.tabsAt(level)
+		self.indent(lineTabs)
+	end 'startLine'
 
 	function blankLine(mutates self)
 		out.push(ast.byteNewline)
@@ -136,14 +166,97 @@ type Formatter
 		end 'comments'
 	end 'takeComments'
 
-	// endLine ends a line whose last token ends at begin and whose end is at until: the comments taken out of the line and those
+	// markClause marks the start of the clause whose word was just written, which stands after the text from begin until
+	// until. A comment of that text on a line of its own stays above the clause, which keeps the line broken.
+	function markClause(mutates self, text String, begin Count, until Count)
+		var above = ast.StringList.create(0)
+		var from = begin
+		var ownLine = false
+		var at = commentStart(text, from: begin, until: until)
+		while at < until 'comments'
+			ownLine = ownLine or Markdown.indexOfByte(text, c: ast.byteNewline, at: from, until: at) < at
+			let stop = commentEnd(text, at: at, limit: until)
+			if ownLine then above.append(commentLines(text, at: at, stop: stop))
+			from = stop
+			at = commentStart(text, from: stop, until: until)
+		end 'comments'
+		// takeComments put every comment of that text at the end of displaced.
+		let kept = try displaced.count() - above.count() otherwise panic("a clause holds more comments than were taken")
+		displaced.truncate(kept)
+		let space = try tokenStart - 1 otherwise panic("a clause starts the output")
+		clauses.push(ClausePoint.make(space, displaced: kept, above: above))
+	end 'markClause'
+
+	// endLine ends a line whose last token ends at begin and whose end is at until. A line with clauses that is too wide,
+	// or that holds a comment line between them, gets each on a line of its own; the comments taken out of a line and those
 	// after its code are one comment after it, one space after the code, in the order of the text.
 	function endLine(mutates self, text String, begin Count, until Count)
 		self.takeComments(text, begin: begin, until: until)
-		if displaced.count() == 0 then return
-		out.push(byteSpace)
-		out.append(joinedComment(exchange(displaced, value: ast.StringList.create(0))).toByteArray())
+		owesBlank = clauses.count() > 0 and self.mustBreak()
+		let comments = exchange(displaced, value: ast.StringList.create(0))
+		if owesBlank 'broken'
+			self.writeBroken(comments, tabs: try lineTabs + 1 otherwise panic("the indentation overflows"))
+		end 'broken' else 'whole'
+			self.writeComments(comments, from: 0, until: comments.count())
+		end 'whole'
+		clauses.truncate(0)
 	end 'endLine'
+
+	function mustBreak() returns bool
+		for clause in clauses 'clauses'
+			if clause.above.count() > 0 then return true
+		end 'clauses'
+		var columns = 0 as Count
+		for i in lineAt upto out.count() 'line'
+			columns = columnsAfter(columns, byte: out.get(i))
+		end 'line'
+		return columns > maxLineColumns
+	end 'mustBreak'
+
+	// writeBroken writes the line again with each clause on a line of its own at tabs, each line followed by its comments.
+	function writeBroken(mutates self, comments ast.StringList, tabs Count)
+		var line = ByteArray.create(0)
+		for i in lineAt upto out.count() 'line'
+			line.push(out.get(i))
+		end 'line'
+		while out.count() > lineAt 'cut'
+			_ = out.pop()
+		end 'cut'
+		var written = 0 as Count
+		var taken = 0 as Count
+		let starts = exchange(clauses, value: ClausePoints.create(0))
+		for clause in starts 'clauses'
+			let space = try clause.at - lineAt otherwise panic("a clause stands before its line")
+			self.writeBytes(line, from: written, until: space)
+			self.writeComments(comments, from: taken, until: clause.displaced)
+			taken = clause.displaced
+			out.push(ast.byteNewline)
+			for comment in clause.above 'above'
+				self.gapLine(comment, blank: false, tabs: tabs)
+			end 'above'
+			self.indent(tabs)
+			written = table.successor(space)
+		end 'clauses'
+		self.writeBytes(line, from: written, until: line.count())
+		self.writeComments(comments, from: taken, until: comments.count())
+	end 'writeBroken'
+
+	function writeBytes(mutates self, bytes ByteArray, from Count, until Count)
+		for i in from upto until 'bytes'
+			out.push(try bytes.get(i) otherwise panic("bytes: index out of range"))
+		end 'bytes'
+	end 'writeBytes'
+
+	// writeComments writes the comments from from until until as the one comment of the line just written, if there are any.
+	function writeComments(mutates self, comments ast.StringList, from Count, until Count)
+		if from == until then return
+		var own = ast.StringList.create(0)
+		for i in from upto until 'comments'
+			own.push((try comments.get(i) otherwise panic("comments: index out of range")).clone())
+		end 'comments'
+		out.push(byteSpace)
+		out.append(joinedComment(own).toByteArray())
+	end 'writeComments'
 
 	// replaceString rewrites the string literal t, the last token written, with each interpolation formatted: formatted
 	// holds the text of each of the string's interpolations, in order, and parts are its parts.
@@ -172,7 +285,8 @@ type Formatter
 end 'Formatter'
 
 // formatSource returns text, a Maxon source file, in its normal form, the one layout: one space or none between tokens, one
-// tab per indentation level, each logical line on one line, and blank lines exactly where the rules put them. It changes
+// tab per indentation level, each logical line on one line but for the clauses of a header wider than maxLineColumns or
+// with a comment line among them, and blank lines exactly where the rules put them. It changes
 // only the whitespace between tokens, the blank lines and the place and spelling of comments; every token, and the text of
 // every comment, stays. A block comment becomes // lines (commentLines), and a comment from inside a line goes after it, or
 // above it where it stands between the modifiers the line opens with.
@@ -187,20 +301,28 @@ export function formatSource(file String, text String) returns FormatResult
 end 'formatSource'
 
 // formattingParser is the parser that has written text out in its layout, or throws with the errors that refused it in errs.
+// A requirement is set apart by what its own line turns out to be, so where one is broken the text is written again.
 function formattingParser(file String, text String, mutates errs diag.ErrorList) returns Parser throws SyntaxError
+	var first = try formattedParser(file, text: text, setApart: Offsets.create(0), errs: errs)
+	if first.format.setApart.count() == 0 then return first
+	return try formattedParser(file, text: text, setApart: first.format.setApart.clone(), errs: errs)
+end 'formattingParser'
+
+function formattedParser(file String, text String, consumes setApart Offsets, mutates errs diag.ErrorList) returns Parser throws SyntaxError
 	let src = sourceOf(normalizeLines(text), path: file)
 	let toks = try lexSource(src, errs: errs)
-	return try layoutParser(src, toks: toks, formatting: true, errs: errs)
-end 'formattingParser'
+	return try layoutParser(src, toks: toks, formatting: true, setApart: setApart, errs: errs)
+end 'formattedParser'
 
 // layoutParser is the parser that has read src, lexed into toks, for its layout alone, with every branch of its directives, as
 // the formatter and the rewrites read a program; a formatting one has written the program out in its layout. The
 // tokens it holds are those of the program once its directives are resolved. Where the directives or the parser refuse the
 // source, it throws with their errors in errs.
-function layoutParser(consumes src Source, consumes toks Tokens, formatting bool, mutates errs diag.ErrorList) returns Parser throws SyntaxError
+function layoutParser(consumes src Source, consumes toks Tokens, formatting bool, consumes setApart Offsets, mutates errs diag.ErrorList) returns Parser throws SyntaxError
 	var resolved = try resolveDirectives(src, toks: toks, target: ast.Target.windowsX64(), formatting: true, errs: errs)
 	var p = Parser.new(src, toks: exchange(resolved.toks, value: Tokens.create(0)), module: 0 as diag.ModuleID)
 	p.layoutOnly = true
+	p.setApart = setApart
 	if formatting 'formatting'
 		p.directives = exchange(resolved.lines, value: ast.StringList.create(0))
 		p.formatting = true

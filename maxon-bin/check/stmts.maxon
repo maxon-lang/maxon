@@ -83,7 +83,6 @@ function checkStmts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let outer = c.dead
 	let count = ms.tree().listLen(body)
 	var seen = errs.count()
-	var leading = body == c.functionBody
 	for i in 0 upto count 'each'
 		if errs.count() != seen 'failed'
 			if haltsBody(c, errs: errs, mark: seen) and not c.typesPastHalt then break 'each'
@@ -98,12 +97,6 @@ function checkStmts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		c.dead = outer or i >= live
 		c.soleStatement = count == 1 and body != c.functionBody
 		let s = ms.tree().listAt(body, index: i) as ast.NodeID
-		if ms.tree().kindOf(s) != ast.NodeKind.requiresStmt 'statement'
-			leading = false
-		end 'statement' else if not leading 'misplaced'
-			failAt(c, p: p, ms: ms, node: s, code: diag.errRequiresMisplaced, msg: requiresMisplacedText(), errs: errs)
-			continue 'each'
-		end 'misplaced'
 		checkStmt(c, p: p, ms: ms, s: s, errs: errs)
 		// A call that never comes back is known to be one once it is checked.
 		if i < live and ast.blockEnds(ms.tree(), s: s) then live = i + 1
@@ -288,14 +281,8 @@ function checkStmtOfKind(mutates c Checker, p ast.Project, mutates ms ast.Module
 		checkJump(c, p: p, ms: ms, s: s, isBreak: false, errs: errs)
 		return
 	end 'continue'
-	// A precondition is lowered with the function's declaration (requiresOfBody) and never evaluated.
-	if k == ast.NodeKind.requiresStmt then return
 	panic("the node {s} of kind {k.name} is no statement")
 end 'checkStmtOfKind'
-
-function requiresMisplacedText() returns String
-	return "a 'requires' line states a precondition of its function, so it stands in the function's own body before every other statement, where the whole body knows it: move it there, or test the condition with 'if' here"
-end 'requiresMisplacedText'
 
 // fieldReadOffName is whether e, the expression of the statement s, reads a field off a name, `h.op` or `a.b.c`, written
 // with no bracket before the name.
@@ -1039,7 +1026,7 @@ function walkLentCursor(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 end 'walkLentCursor'
 
 // refusesSuppliedCursor refuses the for s whose cursor createIterator makes where call, the cursor's method name, states a
-// 'requires' line on the cursor: no code names that value, so no guard can prove the line (suppliedTerm).
+// 'requires' clause on the cursor: no code names that value, so no guard can prove the line (suppliedTerm).
 function refusesSuppliedCursor(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, call ast.CallInfo, name String, mutates errs diag.ErrorList) returns bool
 	let term = suppliedTerm(p, ms: ms, info: call)
 	if not term.isSome() then return false

@@ -337,7 +337,7 @@ error E3944: specs/value-range-analysis/error.a-try-around-what-the-value-of-a-t
 ```
 
 <!-- test: error.a-precondition-names-a-constant-that-is-no-integer -->
-A constant in a `requires` line, a side of it or what moves one, is an integer or of an enum whose cases are integers, whichever
+A constant in a `requires` clause, a side of it or what moves one, is an integer or of an enum whose cases are integers, whichever
 module and type declares it, in a function, a method and a requirement.
 ```maxon
 // --- file: lib/lib.maxon
@@ -371,16 +371,13 @@ let weight = Weight.light
 type Config
 	static let path = "abc"
 
-	static function of(i Word) returns Word
-		requires i <= Config.path
-
+	static function of(i Word) returns Word requires i <= Config.path
 		return i
 	end 'of'
 end 'Config'
 
 interface Indexed
-	function at(i Word) returns Word
-		requires i <= text
+	function at(i Word) returns Word requires i <= text
 end 'Indexed'
 
 type Ones implements Indexed
@@ -395,51 +392,35 @@ type Ones implements Indexed
 	end 'at'
 end 'Ones'
 
-function string(i Word) returns Word
-	requires i >= 0 and i <= text
-
+function string(i Word) returns Word requires i >= 0 and i <= text
 	return i
 end 'string'
 
-function bool(i Word) returns Word
-	requires i >= flag
-
+function bool(i Word) returns Word requires i >= flag
 	return i
 end 'bool'
 
-function float(i Word) returns Word
-	requires i <= ratio
-
+function float(i Word) returns Word requires i <= ratio
 	return i
 end 'float'
 
-function tuple(i Word) returns Word
-	requires i <= pair
-
+function tuple(i Word) returns Word requires i <= pair
 	return i
 end 'tuple'
 
-function stringEnum(i Word) returns Word
-	requires i <= named
-
+function stringEnum(i Word) returns Word requires i <= named
 	return i
 end 'stringEnum'
 
-function floatEnum(i Word) returns Word
-	requires i <= weight
-
+function floatEnum(i Word) returns Word requires i <= weight
 	return i
 end 'floatEnum'
 
-function moved(i Word) returns Word
-	requires i + text <= 5
-
+function moved(i Word) returns Word requires i + text <= 5
 	return i
 end 'moved'
 
-function imported(i Word) returns Word
-	requires i <= lib.word
-
+function imported(i Word) returns Word requires i <= lib.word
 	return i
 end 'imported'
 
@@ -450,16 +431,16 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:34:14: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= Config.path' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:42:14: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= text' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:58:24: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= text' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:64:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= flag' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:70:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= ratio' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:76:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= pair' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:82:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= named' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:88:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= weight' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:94:20: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i + text <= 5' says something else; state it in that form, or test it with 'if' in the body
-error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:100:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= lib.word' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:33:53: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= Config.path' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:39:46: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= text' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:54:60: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= text' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:58:47: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= flag' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:62:48: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= ratio' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:66:48: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= pair' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:70:53: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= named' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:74:52: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= weight' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:78:55: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i + text <= 5' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.a-precondition-names-a-constant-that-is-no-integer.maxon:82:51: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= lib.word' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 ### Programs of the adversarial reviews
@@ -1330,7 +1311,7 @@ error E3945: specs/value-range-analysis/error.inv-left-char.maxon:45:38: a loop 
 ```
 
 <!-- test: error.req-char-const-plus -->
-A program of the review of constant fits, `review-char2/d/req-char-const-plus.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= C + 1' says something else.
+A program of the review of constant fits, `review-char2/d/req-char-const-plus.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= C + 1' says something else.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -1375,10 +1356,7 @@ end 'wideOf'
 
 let C = 'a'
 
-function f(i Word) returns Word
-	requires i >= C + 1
-	requires i < 'z' + C
-
+function f(i Word) returns Word requires i >= C + 1 requires i < 'z' + C
 	return i
 end 'f'
 
@@ -1388,11 +1366,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.req-char-const-plus.maxon:46:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= C + 1' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.req-char-const-plus.maxon:45:44: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= C + 1' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: error.req-char-const -->
-A program of the review of constant fits, `review-char2/d/req-char-const.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= C' says something else.
+A program of the review of constant fits, `review-char2/d/req-char-const.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= C' says something else.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -1437,9 +1415,7 @@ end 'wideOf'
 
 let C = 'a'
 
-function f(i Word) returns Word
-	requires i >= C
-
+function f(i Word) returns Word requires i >= C
 	return i
 end 'f'
 
@@ -1449,11 +1425,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.req-char-const.maxon:46:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= C' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.req-char-const.maxon:45:44: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= C' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: error.req-char-param -->
-A program of the review of constant fits, `review-char2/d/req-char-param.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'c == 'a'' says something else.
+A program of the review of constant fits, `review-char2/d/req-char-param.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'c == 'a'' says something else.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -1496,9 +1472,7 @@ function wideOf(n Word) returns Wide
 	return Wide.big if n > 0 else Wide.zero
 end 'wideOf'
 
-function f(c Character) returns Word
-	requires c == 'a'
-
+function f(c Character) returns Word requires c == 'a'
 	return 1
 end 'f'
 
@@ -1508,7 +1482,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.req-char-param.maxon:44:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'c == 'a'' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.req-char-param.maxon:43:49: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'c == 'a'' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: req-compound -->
@@ -1591,9 +1565,7 @@ function wideOf(n Word) returns Wide
 	return Wide.big if n > 0 else Wide.zero
 end 'wideOf'
 
-function f(xs Words) returns Word
-	requires xs.count() >= 'b'
-
+function f(xs Words) returns Word requires xs.count() >= 'b'
 	return xs.get('a' + 0)
 end 'f'
 
@@ -1603,7 +1575,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3976: specs/value-range-analysis/error.req-count.maxon:50:11: this call of 'f' does not prove 'xs.count() >= 'b'' of its precondition 'requires xs.count() >= 'b'', where 'xs' is '[1 as Word]': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/value-range-analysis/error.req-count.maxon:48:11: this call of 'f' does not prove 'xs.count() >= 'b'' of its precondition 'requires xs.count() >= 'b'', where 'xs' is '[1 as Word]': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
 ```
 
 <!-- test: req-enum-arg-right -->
@@ -1633,9 +1605,7 @@ enum Small
 	three = 3
 end 'Small'
 
-function f(i Word) returns Index
-	requires i >= 0 and i < 4
-
+function f(i Word) returns Index requires i >= 0 and i < 4
 	return i
 end 'f'
 
@@ -1700,9 +1670,7 @@ function wideOf(n Word) returns Wide
 	return Wide.big if n > 0 else Wide.zero
 end 'wideOf'
 
-function f(i Word) returns Index
-	requires i >= 0 and i < 4
-
+function f(i Word) returns Index requires i >= 0 and i < 4
 	return i
 end 'f'
 
@@ -1712,12 +1680,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3976: specs/value-range-analysis/error.req-enum-arg.maxon:50:26: this call of 'f' does not prove 'i < 4' of its precondition 'requires i >= 0 and i < 4', where 'i' is 'Wide.big': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3976: specs/value-range-analysis/error.req-enum-arg.maxon:50:40: this call of 'f' does not prove 'i >= 0' of its precondition 'requires i >= 0 and i < 4', where 'i' is 'wideOf(1)': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/value-range-analysis/error.req-enum-arg.maxon:48:26: this call of 'f' does not prove 'i < 4' of its precondition 'requires i >= 0 and i < 4', where 'i' is 'Wide.big': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/value-range-analysis/error.req-enum-arg.maxon:48:40: this call of 'f' does not prove 'i >= 0' of its precondition 'requires i >= 0 and i < 4', where 'i' is 'wideOf(1)': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
 ```
 
 <!-- test: error.req-enum-param -->
-A program of the review of constant fits, `review-char2/d/req-enum-param.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'v < 4' says something else.
+A program of the review of constant fits, `review-char2/d/req-enum-param.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'v < 4' says something else.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -1760,9 +1728,7 @@ function wideOf(n Word) returns Wide
 	return Wide.big if n > 0 else Wide.zero
 end 'wideOf'
 
-function f(v Wide) returns Index
-	requires v < 4
-
+function f(v Wide) returns Index requires v < 4
 	return v * 1
 end 'f'
 
@@ -1772,11 +1738,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.req-enum-param.maxon:44:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'v < 4' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.req-enum-param.maxon:43:45: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'v < 4' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: error.req-literals-diff -->
-A program of the review of constant fits, `review-char2/d/req-literals-diff.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= 'b' - 'a'' says something else.
+A program of the review of constant fits, `review-char2/d/req-literals-diff.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= 'b' - 'a'' says something else.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -1819,9 +1785,7 @@ function wideOf(n Word) returns Wide
 	return Wide.big if n > 0 else Wide.zero
 end 'wideOf'
 
-function f(i Word) returns Index
-	requires i >= 'b' - 'a' and i <= 3
-
+function f(i Word) returns Index requires i >= 'b' - 'a' and i <= 3
 	return i
 end 'f'
 
@@ -1831,11 +1795,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.req-literals-diff.maxon:44:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= 'b' - 'a'' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.req-literals-diff.maxon:43:45: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= 'b' - 'a'' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: error.req-minus-left -->
-A program of the review of constant fits, `review-char2/d/req-minus-left.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' - i >= 0' says something else.
+A program of the review of constant fits, `review-char2/d/req-minus-left.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' - i >= 0' says something else.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -1878,9 +1842,7 @@ function wideOf(n Word) returns Wide
 	return Wide.big if n > 0 else Wide.zero
 end 'wideOf'
 
-function f(i Word) returns Word
-	requires 'a' - i >= 0
-
+function f(i Word) returns Word requires 'a' - i >= 0
 	return i
 end 'f'
 
@@ -1890,11 +1852,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.req-minus-left.maxon:44:19: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' - i >= 0' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.req-minus-left.maxon:43:50: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' - i >= 0' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: error.req-negated -->
-A program of the review of constant fits, `review-char2/d/req-negated.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= -'a'' says something else.
+A program of the review of constant fits, `review-char2/d/req-negated.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= -'a'' says something else.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -1937,9 +1899,7 @@ function wideOf(n Word) returns Wide
 	return Wide.big if n > 0 else Wide.zero
 end 'wideOf'
 
-function f(i Word) returns Word
-	requires i >= -'a'
-
+function f(i Word) returns Word requires i >= -'a'
 	return i
 end 'f'
 
@@ -1949,11 +1909,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.req-negated.maxon:44:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= -'a'' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.req-negated.maxon:43:44: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= -'a'' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: error.req-not-equal -->
-A program of the review of constant fits, `review-char2/d/req-not-equal.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i != 'a'' says something else.
+A program of the review of constant fits, `review-char2/d/req-not-equal.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i != 'a'' says something else.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -1996,9 +1956,7 @@ function wideOf(n Word) returns Wide
 	return Wide.big if n > 0 else Wide.zero
 end 'wideOf'
 
-function f(i Word) returns Word
-	requires i != 'a'
-
+function f(i Word) returns Word requires i != 'a'
 	return i
 end 'f'
 
@@ -2008,11 +1966,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.req-not-equal.maxon:44:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i != 'a'' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.req-not-equal.maxon:43:44: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i != 'a'' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: error.req-string-const -->
-A program of the review of constant fits, `review-char2/d/req-string-const.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= C' says something else.
+A program of the review of constant fits, `review-char2/d/req-string-const.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= C' says something else.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -2057,9 +2015,7 @@ end 'wideOf'
 
 let C = "abc"
 
-function f(i Word) returns Index
-	requires i >= 0 and i <= C
-
+function f(i Word) returns Index requires i >= 0 and i <= C
 	return i
 end 'f'
 
@@ -2069,11 +2025,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.req-string-const.maxon:46:24: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= C' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.req-string-const.maxon:45:56: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i <= C' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: error.req-two-literals -->
-A program of the review of constant fits, `review-char2/d/req-two-literals.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' < 'b'' says something else.
+A program of the review of constant fits, `review-char2/d/req-two-literals.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' < 'b'' says something else.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -2116,10 +2072,7 @@ function wideOf(n Word) returns Wide
 	return Wide.big if n > 0 else Wide.zero
 end 'wideOf'
 
-function f(i Word) returns Word
-	requires 'a' < 'b'
-	requires i >= 0
-
+function f(i Word) returns Word requires 'a' < 'b' requires i >= 0
 	return i
 end 'f'
 
@@ -2129,11 +2082,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.req-two-literals.maxon:44:15: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' < 'b'' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.req-two-literals.maxon:43:46: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' < 'b'' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: error.req-bool-const -->
-A program of the review of constant fits, `review-char2/f/req-bool-const.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= FLAG' says something else.
+A program of the review of constant fits, `review-char2/f/req-bool-const.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= FLAG' says something else.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -2180,10 +2133,7 @@ let FLAG = true
 
 let RATIO = 98.5
 
-function f(i Word) returns Index
-	requires i >= FLAG
-	requires i <= RATIO
-
+function f(i Word) returns Index requires i >= FLAG requires i <= RATIO
 	return i
 end 'f'
 
@@ -2193,7 +2143,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.req-bool-const.maxon:48:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= FLAG' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.req-bool-const.maxon:47:45: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'i >= FLAG' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: error.req-enum-const-static -->
@@ -2243,9 +2193,7 @@ end 'wideOf'
 type Cfg
 	export static let top = Small.three
 
-	export static function f(i Word) returns Index
-		requires i >= 0 and i <= Cfg.top
-
+	export static function f(i Word) returns Index requires i >= 0 and i <= Cfg.top
 		return i
 	end 'f'
 end 'Cfg'
@@ -2305,9 +2253,7 @@ end 'wideOf'
 
 let K = Wide.big
 
-function f(n Count, t Four) returns Count
-	requires n + K < 4
-
+function f(n Count, t Four) returns Count requires n + K < 4
 	return t.get(n as ElementIndex)
 end 'f'
 
@@ -2317,12 +2263,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/value-range-analysis/error.req-moved-enum-const.maxon:48:14: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
-error E3976: specs/value-range-analysis/error.req-moved-enum-const.maxon:52:11: this call of 'f' does not prove 'n + K < 4' of its precondition 'requires n + K < 4', where 'n' is '3': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3057: specs/value-range-analysis/error.req-moved-enum-const.maxon:46:14: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
+error E3976: specs/value-range-analysis/error.req-moved-enum-const.maxon:50:11: this call of 'f' does not prove 'n + K < 4' of its precondition 'requires n + K < 4', where 'n' is '3': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
 ```
 
 <!-- test: error.req-negative-char -->
-A program of the review of constant fits, `review-char2/f/req-negative-char.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' - 'b' <= i' says something else.
+A program of the review of constant fits, `review-char2/f/req-negative-char.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' - 'b' <= i' says something else.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -2365,10 +2311,7 @@ function wideOf(n Word) returns Wide
 	return Wide.big if n > 0 else Wide.zero
 end 'wideOf'
 
-function f(i Word) returns Word
-	requires i >= 'a' - 98
-	requires 'a' - 'b' <= i
-
+function f(i Word) returns Word requires i >= 'a' - 98 requires 'a' - 'b' <= i
 	return i
 end 'f'
 
@@ -2378,7 +2321,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.req-negative-char.maxon:45:21: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' - 'b' <= i' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.req-negative-char.maxon:43:75: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' - 'b' <= i' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: panic-in-handler-block -->
@@ -2613,13 +2556,11 @@ let K = Wide.big
 
 let Top = 18446744073709551000
 
-function belowK(n Word) returns Word
-	requires n < K
+function belowK(n Word) returns Word requires n < K
 	return n
 end 'belowK'
 
-function aboveTop(n Full) returns Full
-	requires n > Top
+function aboveTop(n Full) returns Full requires n > Top
 	return n
 end 'aboveTop'
 
@@ -2629,8 +2570,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3976: specs/value-range-analysis/error.r2.maxon:28:18: this call of 'aboveTop' does not prove 'n > Top' of its precondition 'requires n > Top', where 'n' is '18446744073709551000': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3976: specs/value-range-analysis/error.r2.maxon:28:51: this call of 'aboveTop' does not prove 'n > Top' of its precondition 'requires n > Top', where 'n' is '5': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/value-range-analysis/error.r2.maxon:26:18: this call of 'aboveTop' does not prove 'n > Top' of its precondition 'requires n > Top', where 'n' is '18446744073709551000': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/value-range-analysis/error.r2.maxon:26:51: this call of 'aboveTop' does not prove 'n > Top' of its precondition 'requires n > Top', where 'n' is '5': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
 ```
 
 <!-- test: error.r3 -->
@@ -2646,18 +2587,15 @@ let C = 'a'
 
 let F = 1.5
 
-function a1(n Word) returns Word
-	requires n < Bad
+function a1(n Word) returns Word requires n < Bad
 	return n
 end 'a1'
 
-function a2(n Word) returns Word
-	requires n < 'a' + 1
+function a2(n Word) returns Word requires n < 'a' + 1
 	return n
 end 'a2'
 
-function a3(n Word) returns Word
-	requires n + 'a' < 200
+function a3(n Word) returns Word requires n + 'a' < 200
 	return n
 end 'a3'
 
@@ -2668,7 +2606,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3005: specs/value-range-analysis/error.r3.maxon:6:14: Value 98 is outside the range of 'Index' (int(0 to 3))
-error E3976: specs/value-range-analysis/error.r3.maxon:28:39: this call of 'a2' does not prove 'n < 'a' + 1' of its precondition 'requires n < 'a' + 1', where 'n' is '98': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/value-range-analysis/error.r3.maxon:25:39: this call of 'a2' does not prove 'n < 'a' + 1' of its precondition 'requires n < 'a' + 1', where 'n' is '98': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
 ```
 
 <!-- test: h1 -->
@@ -2706,14 +2644,13 @@ true true true true true
 ```
 
 <!-- test: error.p1 -->
-A program of the review of constant fits, `review-num/rel/p1.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n >= 'b' - 'a'' says something else.
+A program of the review of constant fits, `review-num/rel/p1.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n >= 'b' - 'a'' says something else.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
 typealias Codepoint2 = int(0 to 1114111)
 
-function f(n Word) returns Word
-	requires n >= 'b' - 'a'
+function f(n Word) returns Word requires n >= 'b' - 'a'
 	return n
 end 'f'
 
@@ -2723,19 +2660,17 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.p1.maxon:7:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n >= 'b' - 'a'' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.p1.maxon:6:44: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n >= 'b' - 'a'' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: error.p1b -->
-A program of the review of constant fits, `review-num/rel/p1b.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n >= 'b' - 'a'' says something else.
+A program of the review of constant fits, `review-num/rel/p1b.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n >= 'b' - 'a'' says something else.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
 typealias Codepoint2 = int(0 to 1114111)
 
-function f(n Word) returns Word
-	requires n >= 'b' - 'a'
-
+function f(n Word) returns Word requires n >= 'b' - 'a'
 	return n
 end 'f'
 
@@ -2745,7 +2680,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.p1b.maxon:7:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n >= 'b' - 'a'' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.p1b.maxon:6:44: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n >= 'b' - 'a'' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: error.p2 -->
@@ -2817,7 +2752,7 @@ error E2004: specs/value-range-analysis/error.p5.maxon:7:14: Cannot operate on C
 ```
 
 <!-- test: error.p6 -->
-A program of the review of constant fits, `review-num/rel/p6.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' < 'b'' says something else.
+A program of the review of constant fits, `review-num/rel/p6.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' < 'b'' says something else.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
@@ -2825,13 +2760,11 @@ typealias Codepoint2 = int(0 to 1114111)
 
 let C = 'a'
 
-function f(n Word) returns Word
-	requires n < 'b'
+function f(n Word) returns Word requires n < 'b'
 	return n
 end 'f'
 
-function g(n Word) returns Word
-	requires 'a' < 'b'
+function g(n Word) returns Word requires 'a' < 'b'
 	return n
 end 'g'
 
@@ -2841,11 +2774,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.p6.maxon:14:15: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' < 'b'' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.p6.maxon:12:46: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' < 'b'' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: error.p6b -->
-A program of the review of constant fits, `review-num/rel/p6b.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' < 'b'' says something else.
+A program of the review of constant fits, `review-num/rel/p6b.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' < 'b'' says something else.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
@@ -2853,15 +2786,11 @@ typealias Codepoint2 = int(0 to 1114111)
 
 let C = 'a'
 
-function f(n Word) returns Word
-	requires n < 'b'
-
+function f(n Word) returns Word requires n < 'b'
 	return n
 end 'f'
 
-function g(n Word) returns Word
-	requires 'a' < 'b'
-
+function g(n Word) returns Word requires 'a' < 'b'
 	return n
 end 'g'
 
@@ -2871,7 +2800,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.p6b.maxon:15:15: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' < 'b'' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.p6b.maxon:12:46: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': ''a' < 'b'' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: p7 -->
@@ -2881,8 +2810,7 @@ typealias Word = int(i64.min to i64.max)
 
 typealias Codepoint2 = int(0 to 1114111)
 
-function f(n Word) returns Word
-	requires n < 'a' and 'a' <= n + 'b'
+function f(n Word) returns Word requires n < 'a' and 'a' <= n + 'b'
 	return n
 end 'f'
 
@@ -2905,9 +2833,7 @@ typealias Word = int(i64.min to i64.max)
 
 typealias Codepoint2 = int(0 to 1114111)
 
-function f(n Word) returns Word
-	requires n < 'a' and 'a' <= n + 'b'
-
+function f(n Word) returns Word requires n < 'a' and 'a' <= n + 'b'
 	return n
 end 'f'
 
@@ -2941,15 +2867,13 @@ error E3005: specs/value-range-analysis/error.p8.maxon:8:13: operator '-' is not
 ```
 
 <!-- test: error.q1 -->
-A program of the review of constant fits, `review-num/rel/q1.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n <= C' says something else.
+A program of the review of constant fits, `review-num/rel/q1.maxon`, is refused: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n <= C' says something else.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
 let C = 'a'
 
-function f(n Word) returns Word
-	requires n <= C
-
+function f(n Word) returns Word requires n <= C
 	return n
 end 'f'
 
@@ -2959,7 +2883,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3975: specs/value-range-analysis/error.q1.maxon:7:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n <= C' says something else; state it in that form, or test it with 'if' in the body
+error E3975: specs/value-range-analysis/error.q1.maxon:6:44: a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n <= C' says something else; state it in that form, or test it with 'if' in the body
 ```
 
 <!-- test: q2 -->
@@ -2974,9 +2898,7 @@ end 'Wide'
 
 let K = Wide.big
 
-function f(n Word) returns Word
-	requires n < K
-
+function f(n Word) returns Word requires n < K
 	return n
 end 'f'
 
@@ -3033,8 +2955,7 @@ typealias Word = int(i64.min to i64.max)
 
 typealias Counts = Array with Count
 
-function below(n Word) returns Word
-	requires n < codes.K
+function below(n Word) returns Word requires n < codes.K
 	return n
 end 'below'
 
@@ -3091,8 +3012,7 @@ function pick(i Index) returns Index
 	return i
 end 'pick'
 
-function below(n Word) returns Word
-	requires n < codes.K
+function below(n Word) returns Word requires n < codes.K
 	return n
 end 'below'
 
@@ -3127,7 +3047,7 @@ export function made() returns frozen with Counts
 end 'made'
 ```
 ```maxoncstderr
-error E3976: specs/value-range-analysis/error.w1fresh.maxon:23:15: this call of 'below' does not prove 'n < codes.K' of its precondition 'requires n < codes.K', where 'n' is '1': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/value-range-analysis/error.w1fresh.maxon:22:15: this call of 'below' does not prove 'n < codes.K' of its precondition 'requires n < codes.K', where 'n' is '1': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
 ```
 
 <!-- test: error.x2 -->
@@ -3142,8 +3062,7 @@ function pick(i Index) returns Index
 	return i
 end 'pick'
 
-function wide(n Full) returns Full
-	requires n > codes.Top
+function wide(n Full) returns Full requires n > codes.Top
 	return n
 end 'wide'
 
@@ -3165,7 +3084,7 @@ end 'Wide'
 export let Top = 18446744073709551000
 ```
 ```maxoncstderr
-error E3976: specs/value-range-analysis/error.x2.maxon:19:14: this call of 'wide' does not prove 'n > codes.Top' of its precondition 'requires n > codes.Top', where 'n' is '5': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/value-range-analysis/error.x2.maxon:18:14: this call of 'wide' does not prove 'n > codes.Top' of its precondition 'requires n > codes.Top', where 'n' is '5': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
 ```
 
 <!-- test: x3 -->
@@ -3187,23 +3106,19 @@ enum Local
 	big = 98
 end 'Local'
 
-function viaB(n Word) returns Word
-	requires n < B
+function viaB(n Word) returns Word requires n < B
 	return n
 end 'viaB'
 
-function viaC(n Word) returns Word
-	requires n < C
+function viaC(n Word) returns Word requires n < C
 	return n
 end 'viaC'
 
-function viaD(n Word) returns Word
-	requires n < D
+function viaD(n Word) returns Word requires n < D
 	return n
 end 'viaD'
 
-function viaW(n Word) returns Word
-	requires n < codes.W
+function viaW(n Word) returns Word requires n < codes.W
 	return n
 end 'viaW'
 
@@ -3243,10 +3158,7 @@ typealias Full = int(0 to u64.max)
 
 typealias Index = int(0 to 3)
 
-function near(x Full, y Index) returns Full
-	requires x >= 1
-	requires y <= 2
-
+function near(x Full, y Index) returns Full requires x >= 1 requires y <= 2
 	return x
 end 'near'
 

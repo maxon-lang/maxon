@@ -1,4 +1,4 @@
-// A function's preconditions: its 'requires' lines, lowered with its declaration into comparisons of its parameters
+// A function's preconditions: its 'requires' clauses, lowered with its declaration into comparisons of its parameters
 // (ast.RequireTerm), which every call proves from what the range analysis knows of its arguments and the body knows from
 // its first statement on (docs/SUBSET.md, "A function may state preconditions"). A line is never evaluated.
 
@@ -19,7 +19,7 @@ function declarePreconditions(mutates c Checker, p ast.Project, mutates ms ast.M
 	end 'functions'
 end 'declarePreconditions'
 
-// DeclaredRequirement is a requirement of an interface, and the list whose first statements are its 'requires' lines, or 0
+// DeclaredRequirement is a requirement of an interface, and the list of its 'requires' clauses, or 0
 // where nothing is written under its signature.
 type DeclaredRequirement
 	export var sig as ast.FuncID
@@ -66,7 +66,7 @@ end 'sigNamed'
 
 // declareFunctionPreconditions decides the preconditions of fid, a function of the module that has a body. A method or a
 // message that meets a requirement has exactly the requirement's, since a call through the interface proves those alone:
-// it states none of its own, and none of its key ties is inferred. Any other function has its 'requires' lines and its
+// it states none of its own, and none of its key ties is inferred. Any other function has its 'requires' clauses and its
 // key ties.
 function declareFunctionPreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, byExtension RequirementsByMethod, mutates errs diag.ErrorList)
 	let states = statesOwn(p, ms: ms, fid: fid)
@@ -74,12 +74,12 @@ function declareFunctionPreconditions(mutates c Checker, p ast.Project, mutates 
 	let met = requirementMetBy(c, p: p, ms: ms, fid: fid, byExtension: byExtension)
 	if states or not met.isSome() 'own'
 		var terms = ast.RequireTermList.create(0)
-		if states then terms = lowerPreconditions(c, p: p, ms: ms, fid: fid, lines: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).declBody(), errs: errs)
+		if states then terms = lowerPreconditions(c, p: p, ms: ms, fid: fid, lines: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).declRequires(), errs: errs)
 		terms.append(inferKeyTies(p, ms: ms, fid: fid))
 		if terms.count() > 0 then ms.funcs.openEntry(fid).preconditions = terms
 	end 'own'
 	if states and isMessage(p, ms: ms, method: fid) 'message'
-		failAtBodyStart(c, p: p, ms: ms, fid: fid, code: diag.errRequiresUse, msg: "the message '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name}' states 'requires' lines of its own, and a message states none: it has only the lines of a requirement it meets, which every send of it and every case of its message union prove; test the condition in the message and throw, or state it on a method the message calls", errs: errs)
+		failAtFirstLine(c, p: p, ms: ms, fid: fid, code: diag.errRequiresUse, msg: "the message '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name}' states 'requires' clauses of its own, and a message states none: it has only the clauses of a requirement it meets, which every send of it and every case of its message union prove; test the condition in the message and throw, or state it on a method the message calls", errs: errs)
 		c.refusedPreconditions.push(fid)
 		return
 	end 'message'
@@ -87,7 +87,7 @@ function declareFunctionPreconditions(mutates c Checker, p ast.Project, mutates 
 	let requirement = met.unwrap()
 	if states 'restated'
 		let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: requirement.iface)).name.clone()
-		failAtBodyStart(c, p: p, ms: ms, fid: fid, code: diag.errRequiresRestated, msg: "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name}' meets the requirement '{ifaceName}.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirement.sig).name}', whose 'requires' lines it inherits and a caller through '{ifaceName}' proves: it may state none of its own; state the precondition on the requirement, or test the condition in the method", errs: errs)
+		failAtFirstLine(c, p: p, ms: ms, fid: fid, code: diag.errRequiresRestated, msg: "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name}' meets the requirement '{ifaceName}.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirement.sig).name}', whose 'requires' clauses it inherits and a caller through '{ifaceName}' proves: it may state none of its own; state the precondition on the requirement, or test the condition in the method", errs: errs)
 		c.refusedPreconditions.push(fid)
 		return
 	end 'restated'
@@ -103,7 +103,7 @@ function unrunPreconditions(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let ofMessage = ast.unrunMessageName(entry.name)
 	if not ofMessage.isSome() then return false
 	if states 'own'
-		failAtBodyStart(c, p: p, ms: ms, fid: fid, code: diag.errRequiresUse, msg: "the unrun body of '{ofMessage.clone().unwrap()}' states 'requires' lines of its own, which no send proves: it has its message's alone; test the condition in the body", errs: errs)
+		failAtFirstLine(c, p: p, ms: ms, fid: fid, code: diag.errRequiresUse, msg: "the unrun body of '{ofMessage.clone().unwrap()}' states 'requires' clauses of its own, which no send proves: it has its message's alone; test the condition in the body", errs: errs)
 		c.refusedPreconditions.push(fid)
 		return true
 	end 'own'
@@ -363,16 +363,17 @@ function findKeyTables(p ast.Project, ms ast.ModuleState, holder ast.RequireSide
 	end 'fields'
 end 'findKeyTables'
 
-// failAtBodyStart reports an error at the first statement of the body of fid, a function of the module that has one.
-function failAtBodyStart(c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, consumes code String, consumes msg String, mutates errs diag.ErrorList)
-	let body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).declBody()
-	failAt(c, p: p, ms: ms, node: ms.tree().listAt(body, index: 0 as Count) as ast.NodeID, code: code, msg: msg, errs: errs)
-end 'failAtBodyStart'
+// failAtFirstLine reports an error at the first 'requires' clause of fid, a function of the module, and where it has none at
+// the first statement of its body, which it then has.
+function failAtFirstLine(c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, consumes code String, consumes msg String, mutates errs diag.ErrorList)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+	let lines = entry.declRequires() if statesOwn(p, ms: ms, fid: fid) else entry.declBody()
+	failAt(c, p: p, ms: ms, node: ms.tree().listAt(lines, index: 0 as Count) as ast.NodeID, code: code, msg: msg, errs: errs)
+end 'failAtFirstLine'
 
-// statesOwn is whether the body of fid, a function of the module, starts with 'requires' lines.
+// statesOwn is whether fid, a function of the module, has 'requires' clauses.
 function statesOwn(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns bool
-	let body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).declBody()
-	return body != 0 and ms.tree().listLen(body) > 0 and ms.tree().kindOf(ms.tree().listAt(body, index: 0 as Count) as ast.NodeID) == ast.NodeKind.requiresStmt
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).declRequires() != 0
 end 'statesOwn'
 
 // meetingMethod is the method called name that a value of the type owner has: its type's own, else one an extension the
@@ -384,14 +385,12 @@ function meetingMethod(c Checker, p ast.Project, ms ast.ModuleState, owner ast.T
 	return ast.noFunc if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType else method
 end 'meetingMethod'
 
-// lowerPreconditions lowers the leading 'requires' statements of the list lines, the lines of fid's precondition. A line it
+// lowerPreconditions lowers the 'requires' clauses of the list lines, the lines of fid's precondition. A line it
 // cannot lower is reported, and the precondition is then empty: nothing holds a call to it.
 function lowerPreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, lines diag.U32, mutates errs diag.ErrorList) returns ast.RequireTermList
 	var terms = ast.RequireTermList.create(0)
 	for i in 0 upto ms.tree().listLen(lines) 'lines'
-		let s = ms.tree().listAt(lines, index: i) as ast.NodeID
-		if ms.tree().kindOf(s) != ast.NodeKind.requiresStmt then break 'lines'
-		let cond = ast.requiresStmtCond(ms.tree(), id: s)
+		let cond = ast.requiresStmtCond(ms.tree(), id: ms.tree().listAt(lines, index: i) as ast.NodeID)
 		if not lowerConjunction(c, p: p, ms: ms, fid: fid, e: cond, line: i, lineText: exprText(ms.tree(), e: cond), terms: terms, errs: errs) 'refused'
 			return ast.RequireTermList.create(0)
 		end 'refused'
@@ -424,7 +423,7 @@ end 'lowerConjunction'
 
 // failForm reports e, a comparison of a line or what stands in place of one, as none that a line may state.
 function failForm(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList)
-	let msg = "a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': '{exprText(ms.tree(), e: e)}' says something else; state it in that form, or test it with 'if' in the body"
+	let msg = "a 'requires' clause compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': '{exprText(ms.tree(), e: e)}' says something else; state it in that form, or test it with 'if' in the body"
 	if namesRefused(p, ms: ms, e: e) 'refused'
 		diag.pushConsequence(errs, code: diag.errRequiresForm, message: msg, module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e))
 		return
@@ -432,7 +431,7 @@ function failForm(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mu
 	failAt(c, p: p, ms: ms, node: e, code: diag.errRequiresForm, msg: msg, errs: errs)
 end 'failForm'
 
-// refuseUntypedPreconditions refuses each comparison of the module's own 'requires' lines that names one of its constants where
+// refuseUntypedPreconditions refuses each comparison of the module's own 'requires' clauses that names one of its constants where
 // it stands no number (termTyping). The lines are lowered before the constants have types, so lowerConjunction judges every
 // other operand there.
 function refuseUntypedPreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, mutates errs diag.ErrorList)
@@ -440,11 +439,11 @@ function refuseUntypedPreconditions(mutates c Checker, p ast.Project, mutates ms
 		if requirement.lines != 0 then refuseUntypedLines(c, p: p, ms: ms, fid: requirement.sig, lines: requirement.lines, errs: errs)
 	end 'requirements'
 	for fid in functions 'functions'
-		if statesOwn(p, ms: ms, fid: fid) then refuseUntypedLines(c, p: p, ms: ms, fid: fid, lines: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).declBody(), errs: errs)
+		if statesOwn(p, ms: ms, fid: fid) then refuseUntypedLines(c, p: p, ms: ms, fid: fid, lines: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).declRequires(), errs: errs)
 	end 'functions'
 end 'refuseUntypedPreconditions'
 
-// refuseUntypedLines refuses the first comparison of the 'requires' lines lines of fid that states no numbers. Its lowered
+// refuseUntypedLines refuses the first comparison of the 'requires' clauses lines of fid that states no numbers. Its lowered
 // terms stand in the order of the comparisons, the key ties inferKeyTies adds after them. Lines that were refused lowered
 // to no term, which leaves the ties alone.
 function refuseUntypedLines(mutates c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, lines diag.U32, mutates errs diag.ErrorList)
@@ -452,12 +451,10 @@ function refuseUntypedLines(mutates c Checker, p ast.Project, ms ast.ModuleState
 	if terms.count() <= inferKeyTies(p, ms: ms, fid: fid).count() then return
 	var comparisons = ast.NodeIDList.create(0)
 	for i in 0 upto ms.tree().listLen(lines) 'lines'
-		let s = ms.tree().listAt(lines, index: i) as ast.NodeID
-		if ms.tree().kindOf(s) != ast.NodeKind.requiresStmt then break 'lines'
-		addComparisons(ms.tree(), e: ast.requiresStmtCond(ms.tree(), id: s), out: comparisons)
+		addComparisons(ms.tree(), e: ast.requiresStmtCond(ms.tree(), id: ms.tree().listAt(lines, index: i) as ast.NodeID), out: comparisons)
 	end 'lines'
 	for (k, at) in comparisons.enumerated() 'comparisons'
-		let term = try terms.get(k) otherwise panic("check: a comparison of a lowered 'requires' line has no term")
+		let term = try terms.get(k) otherwise panic("check: a comparison of a lowered 'requires' clause has no term")
 		if termTyping(p, ms: ms, term: term) == TermTyping.noNumbers 'refused'
 			failForm(c, p: p, ms: ms, e: at, errs: errs)
 			return
@@ -588,7 +585,7 @@ function operandType(p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, 
 		return OperandType.known(p.builtins.countTy if both else ast.noType)
 	end 'sum'
 	let place = lowerPlace(p, ms: ms, fid: fid, e: e)
-	if not place.isSome() then panic("check: the operand {e} of a lowered 'requires' line is no side")
+	if not place.isSome() then panic("check: the operand {e} of a lowered 'requires' clause is no side")
 	let side = place.unwrap()
 	if side.isPlace() then return OperandType.known(side.ty)
 	return match consumes ast.declConst(p, ms: ms, ref: side.constant) 'constant'

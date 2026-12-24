@@ -3,14 +3,14 @@
 // function faults on a processor without them, so a call of it is a compile error unless the caller is at level avx2 as well
 // or stands in the then-branch of an `if` whose condition is `__Builtins.cpuHasAvx2()` itself, and it is no function value.
 //
-// The level is read from the declaration (the first statement of the body, after its 'requires' lines), so every call, in any
+// The level is read from the declaration (the first statement of the body), so every call, in any
 // order of the module's functions, is judged against it; a module with no such function judges nothing (Checker.hasLevels).
 
 let rawOwnerName = "__Raw"
 
 let levelMarkerName = "avx2Level"
 
-// levelOfBody is the level a function's body declares: avx2 where its first statement after the 'requires' lines is the marker.
+// levelOfBody is the level a function's body declares: avx2 where its first statement is the marker.
 function levelOfBody(ms ast.ModuleState, body diag.U32) returns ast.CpuLevel
 	if levelMarker(ms, body: body) == 0 as ast.NodeID then return ast.CpuLevel.baseline
 	return ast.CpuLevel.avx2
@@ -19,13 +19,8 @@ end 'levelOfBody'
 // levelMarker is the call of the marker that starts a body, or 0 where the body does not start with it.
 function levelMarker(ms ast.ModuleState, body diag.U32) returns ast.NodeID
 	if body == 0 then return 0 as ast.NodeID
-	let count = ms.tree().listLen(body)
-	for i in 0 upto count 'statements'
-		let s = ms.tree().listAt(body, index: i) as ast.NodeID
-		if ms.tree().kindOf(s) == ast.NodeKind.requiresStmt then continue 'statements'
-		return markerCall(ms, statement: s)
-	end 'statements'
-	return 0 as ast.NodeID
+	if ms.tree().listLen(body) == 0 then return 0 as ast.NodeID
+	return markerCall(ms, statement: ms.tree().listAt(body, index: 0) as ast.NodeID)
 end 'levelMarker'
 
 // markerCall is the call that the statement s is, if it is a call of __Raw.avx2Level, and 0 otherwise.
@@ -47,7 +42,7 @@ function refusesLevelMarker(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn)
 	let own = c.fn != ast.noFunc and not c.inClosure and entry.ownerTy == ast.noType and entry.generics.count() == 0
 	if own and levelMarker(ms, body: c.functionBody) == call then return false
-	failAt(c, p: p, ms: ms, node: call, code: diag.errLevelMarkerMisplaced, msg: "'__Raw.avx2Level()' puts the function it is in at level avx2, which a caller reads from the declaration: write it as the first statement of the own body of a function that is no method, message, closure or generic, after its 'requires' lines", errs: errs)
+	failAt(c, p: p, ms: ms, node: call, code: diag.errLevelMarkerMisplaced, msg: "'__Raw.avx2Level()' puts the function it is in at level avx2, which a caller reads from the declaration: write it as the first statement of the own body of a function that is no method, message, closure or generic, after its 'requires' clauses", errs: errs)
 	return true
 end 'refusesLevelMarker'
 
@@ -57,7 +52,7 @@ end 'refusesLevelMarker'
 // function of its own at the baseline, is refused whatever function it is in.
 function refusesVectorWithoutLevel(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
 	if c.fn != ast.noFunc and not c.inClosure and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).facts.level == ast.CpuLevel.avx2 then return false
-	failAt(c, p: p, ms: ms, node: call, code: diag.errLevelVector, msg: "'__Raw.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).name}' is a 256-bit vector operation, whose instructions fault on a processor without AVX2: the function it is in is at level avx2 only when its first statement is '__Raw.avx2Level()' (in a function that is no method, message, closure or generic, after its 'requires' lines), which a value of the type does not imply", errs: errs)
+	failAt(c, p: p, ms: ms, node: call, code: diag.errLevelVector, msg: "'__Raw.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).name}' is a 256-bit vector operation, whose instructions fault on a processor without AVX2: the function it is in is at level avx2 only when its first statement is '__Raw.avx2Level()' (in a function that is no method, message, closure or generic, after its 'requires' clauses), which a value of the type does not imply", errs: errs)
 	return true
 end 'refusesVectorWithoutLevel'
 

@@ -157,14 +157,12 @@ type SyntaxTable
 	end 'siblings'
 end 'SyntaxTable'
 
-typealias NodeIDs = Array with ast.NodeID
-
 // BlockDraft is a block's statements and where the first of them starts in the text.
 type BlockDraft
 	var start as Count
-	var stmts as NodeIDs
+	var stmts as ast.NodeIDList
 
-	static function make(start Count, consumes stmts NodeIDs) returns BlockDraft
+	static function make(start Count, consumes stmts ast.NodeIDList) returns BlockDraft
 		return BlockDraft{start: start, stmts: stmts}
 	end 'make'
 end 'BlockDraft'
@@ -197,9 +195,9 @@ function tableOf(m ast.ParsedModule, toks syntax.Tokens, seed HashSeed) returns 
 			addBlock(m.tree, toks: toks, stmts: blocks.get(next).stmts, seed: seed, into: built)
 			next = next + 1
 		end 'blocks'
-		let n = m.tree.listLen(d.body)
-		let first = syntax.firstTokenFrom(toks, offset: m.tree.startOf(m.tree.listAt(d.body, index: 0) as ast.NodeID) as Count)
-		let last = syntax.firstTokenFrom(toks, offset: m.tree.startOf(m.tree.listAt(d.body, index: backward(n, by: 1)) as ast.NodeID) as Count)
+		let lines = d.lines(m.tree)
+		let first = syntax.firstTokenFrom(toks, offset: m.tree.startOf(try lines.get(0) otherwise panic("dupescan: a callable with no line")) as Count)
+		let last = syntax.firstTokenFrom(toks, offset: m.tree.startOf(try lines.get(backward(lines.count(), by: 1)) otherwise panic("dupescan: a callable with no line")) as Count)
 		built.callables.push(Callable.make(syntax.firstTokenFrom(toks, offset: d.start), bodyFirst: first, bodyLimit: statementLimit(toks, start: last), endLimit: lineLimit(toks, at: syntax.firstTokenFrom(toks, offset: d.until)), scope: d.scope.clone(), firstStretch: firstStretch, stretchLimit: built.stretches.count()))
 	end 'callables'
 	alikeOwners(m.tree, toks: toks, into: built)
@@ -473,7 +471,7 @@ function lineLimit(toks syntax.Tokens, at Count) returns Count
 end 'lineLimit'
 
 // addBlock adds the block's statements, in order, and the stretches among them.
-function addBlock(tree ast.Tree, toks syntax.Tokens, stmts NodeIDs, seed HashSeed, mutates into SyntaxTable)
+function addBlock(tree ast.Tree, toks syntax.Tokens, stmts ast.NodeIDList, seed HashSeed, mutates into SyntaxTable)
 	let first = into.statements.count()
 	for id in stmts 'statements'
 		let start = syntax.firstTokenFrom(toks, offset: tree.startOf(id) as Count)
@@ -486,8 +484,9 @@ end 'addBlock'
 
 // statementLimit is past the newline that ends the statement whose first token is at start: the first at the statement's
 // own depth that no indented block follows. The lines of a parallel loop's settings (`@workers n`) are part of the loop's
-// statement, whose own line follows them.
+// statement, whose own line follows them. A `requires` clause of a header ends before the clause or the newline after it.
 function statementLimit(toks syntax.Tokens, start Count) returns Count
+	if (try toks.get(start) otherwise panic("dupescan: a statement past its tokens")).kind == syntax.TokenKind.kw_requires then return clauseLimit(toks, start: start)
 	var depth = 0 as Count
 	var settingLine = (try toks.get(start) otherwise panic("dupescan: a statement past its tokens")).kind == syntax.TokenKind.at
 	for t in start upto toks.count() 'tokens'
@@ -506,6 +505,15 @@ function statementLimit(toks syntax.Tokens, start Count) returns Count
 	end 'tokens'
 	panic("dupescan: a statement with no end of line")
 end 'statementLimit'
+
+function clauseLimit(toks syntax.Tokens, start Count) returns Count
+	for t in table.successor(start) upto toks.count() 'tokens'
+		let kind = toks.get(t).kind
+		if kind == syntax.TokenKind.kw_requires then return t
+		if kind == syntax.TokenKind.newline then return table.successor(t)
+	end 'tokens'
+	panic("dupescan: a clause with no end of line")
+end 'clauseLimit'
 
 // shapeOf is the hash of the keys of the statement's tokens that are not layout, under the seed of the scan. It is kept
 // whole, 64 bits, since two statements of one shape are taken for alike where the shapes are all that is compared.
@@ -675,7 +683,7 @@ end 'repeats'
 function blocksOf(tree ast.Tree, drafts syntax.CallableList) returns BlockDrafts
 	var blocks = BlockDrafts.create(0)
 	for d in drafts 'bodies'
-		addListBlock(tree, ref: d.body, blocks: blocks)
+		addLineBlock(tree, stmts: d.lines(tree), blocks: blocks)
 	end 'bodies'
 	for at in 1 upto tree.records.count() 'records'
 		let id = ast.nodeOf(at)
@@ -785,18 +793,21 @@ end 'addBranchBlocks'
 // addActionBlock adds an arm's statement, which an arm that gives a value or panics has none of.
 function addActionBlock(tree ast.Tree, action ast.NodeID, mutates blocks BlockDrafts)
 	if action == 0 then return
-	var one = NodeIDs.create(0)
+	var one = ast.NodeIDList.create(0)
 	one.push(action)
 	blocks.push(BlockDraft.make(tree.startOf(action) as Count, stmts: one))
 end 'addActionBlock'
 
 function addListBlock(tree ast.Tree, ref diag.U32, mutates blocks BlockDrafts)
-	let n = tree.listLen(ref)
-	if n == 0 then return
-	var stmts = NodeIDs.create(0)
-	for i in 0 upto n 'statements'
+	var stmts = ast.NodeIDList.create(0)
+	for i in 0 upto tree.listLen(ref) 'statements'
 		stmts.push(tree.listAt(ref, index: i) as ast.NodeID)
 	end 'statements'
-	let first = tree.startOf(tree.listAt(ref, index: 0) as ast.NodeID) as Count
-	blocks.push(BlockDraft.make(first, stmts: stmts))
+	addLineBlock(tree, stmts: stmts, blocks: blocks)
 end 'addListBlock'
+
+function addLineBlock(tree ast.Tree, consumes stmts ast.NodeIDList, mutates blocks BlockDrafts)
+	if stmts.count() == 0 then return
+	let first = tree.startOf(stmts.get(0)) as Count
+	blocks.push(BlockDraft.make(first, stmts: stmts))
+end 'addLineBlock'

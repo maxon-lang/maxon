@@ -310,11 +310,14 @@ end 'main'
 ## Whitespace
 
 Layout is what `maxon fmt` writes: the compiler requires only indentation, one statement per line, labels, directives
-at the start of their line, and the encoding rules (`E2001`, `E2010`), and accepts any other spacing and blank lines.
+at the start of their line, the blank line after `requires` clauses that stand below their declaration, and the encoding
+rules, and accepts any other spacing and blank lines.
 
 ### Blank Lines
 
-There are no blank lines inside a function body. A comment above a statement says what a group of statements is for:
+There are no blank lines inside a function body. Where a declaration's `requires` clauses stand on lines below it, one
+blank line follows the last of them, unless `end` follows, and a requirement of an interface written so has one before
+it too, unless it is the interface's first line. A comment above a statement says what a group of statements is for:
 
 ```maxon
 function initialize() returns ExitCode
@@ -359,7 +362,9 @@ leaves the file alone.
 ### Line Length
 
 Keep lines reasonably short for readability. `maxon fmt` writes what a bracket holds on one line, so bind a long
-argument to a name first.
+argument to a name first. A declaration's `requires` clauses are the one thing `fmt` places by width: on the
+declaration's line where that is at most 120 columns, a tab counted as four, and else each on a line of its own
+([Preconditions](LANGUAGE_REFERENCE.md#preconditions)).
 
 ```maxon
 function squared(x Count) returns Count throws ArithmeticError
@@ -456,8 +461,8 @@ end
 ## Formatting Tool
 
 `maxon fmt <path>...` puts the `.maxon`, `.maxtest`, `.maxproj` and `.maxtasks` files and the Maxon code blocks of `.md` files under the
-paths in the layout, leaving a spec case's blocks as written: it normalizes the spacing between tokens, removes trailing whitespace and extra blank lines, and ensures
-files end with a newline.
+paths in the layout, leaving a spec case's blocks as written: it normalizes the spacing between tokens, removes trailing
+whitespace and extra blank lines, places `requires` clauses, and ensures files end with a newline.
 
 ---
 
@@ -501,7 +506,8 @@ Key takeaways:
 - **Names:** camelCase for variables and functions
 - **Functions:** Single responsibility, clear names
 - **Comments:** only where the code cannot say it; why not how, present state only, no history
-- **Whitespace:** one space between tokens, one blank line between declarations, none inside a function body
+- **Whitespace:** one space between tokens, one blank line between declarations and after `requires` clauses that stand
+  below, none inside a function body
 - **Formatting:** run `maxon fmt`
 - **Block Identifiers:** Always use descriptive identifiers with `end`
 

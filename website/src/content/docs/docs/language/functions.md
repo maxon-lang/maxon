@@ -194,16 +194,21 @@ end 'main'
 
 ## Preconditions
 
-A function states a precondition with `requires` lines before every other statement of its body, and every call proves
-it at compile time. The body knows the lines from its first statement, and nothing tests them when the program runs. An
-interface states the lines of a requirement indented under its signature.
+A function states a precondition with `requires` clauses at the end of its header, after `where`, and every call proves
+it at compile time. The body knows the clauses from its first statement, and nothing tests them when the program runs.
+An interface states the clauses of a requirement at the end of its signature, after `throws`.
+
+A clause stands on the declaration's line, or on a line of its own below it, one tab deeper. The two read as one line,
+and a declaration may use both. Where clauses stand below, a blank line follows the last of them, before the body or
+the next member of an interface; none stands before `end`. `maxon fmt` writes the clauses on the declaration's line
+where that line is at most 120 columns, a tab counted as four, and otherwise each on a line of its own. A `while`'s
+invariant is a `requires` clause too, before the loop's label.
 
 ```maxon
 typealias Index = int(0 to 1000)
 
 interface Slots
-	function read(slot Index) returns Index
-		requires slot < 4
+	function read(slot Index) returns Index requires slot < 4
 end 'Slots'
 
 type Four implements Slots
@@ -218,9 +223,7 @@ type Four implements Slots
 	end 'read'
 end 'Four'
 
-function span(from Index, until Index) returns Index
-	requires from <= until
-
+function span(from Index, until Index) returns Index requires from <= until
 	return until - from
 end 'span'
 
@@ -237,18 +240,18 @@ function main() returns ExitCode
 end 'main'
 ```
 
-- A line compares, with `<`, `<=`, `>`, `>=` or `==`, integer parameters, integer fields of a parameter or of `self`,
+- A clause compares, with `<`, `<=`, `>`, `>=` or `==`, integer parameters, integer fields of a parameter or of `self`,
   the `count()` of an array and integer constants, each side moved by a number or not; `and` joins comparisons, and
-  several lines all hold. Any other line is **E3975**, and a `requires` anywhere but the start of the body is **E3974**
-  (a `while` states its invariant with `requires` too).
+  several clauses all hold. Any other clause is **E3975**. A `requires` inside a body is a syntax error, but for a
+  `while`'s invariant.
 - A call that the analysis cannot prove is **E3976**, which names the comparison. An `if` that tests it, or a
-  `requires` line of the calling function, proves it. A call with no call syntax is held the same way: a comparison's
+  `requires` clause of the calling function, proves it. A call with no call syntax is held the same way: a comparison's
   `equals` or `compare`, an interpolation's `toString`, `Type from` a literal, a `for`'s iteration calls, and a case of
   a service's message union.
 - A method that meets a requirement of an interface has exactly the requirement's preconditions and states none itself,
   so a call through the interface proves what the method's body relies on; a method that meets several requirements needs
-  the same lines on each (**E3977**).
-- A key parameter beside one [table](/docs/stdlib/collections/#table) of its key type requires `k < t.count()` with no line
+  the same clauses on each (**E3977**).
+- A key parameter beside one [table](/docs/stdlib/collections/#table) of its key type requires `k < t.count()` with no clause
   written, which every call proves.
 - A function with preconditions is not a function value, and a message of a service states none of its own (**E3978**).
 
@@ -377,7 +380,7 @@ bad input
 - **The function** is copied into each of its calls. So it is no function value, message of a service or target of
   `async` (**E3986**), and no requirement of an interface or method that meets one (**E3988**), and it does not call
   itself, directly or through other such functions (**E3987**). No `returns borrowed` result is lent from a lazy
-  parameter, and no `requires` line reads one (**E3986**).
+  parameter, and no `requires` clause reads one (**E3986**).
 
 The [log library](/docs/stdlib/io/#log) takes its message and its attributes this way.
 

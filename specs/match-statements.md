@@ -2513,9 +2513,7 @@ function g(x Word64) returns Index
 	end 'm'
 end 'g'
 
-function k(x Word64) returns Index
-	requires x <= -1
-
+function k(x Word64) returns Index requires x <= -1
 	return x as Index
 end 'k'
 
@@ -2538,8 +2536,8 @@ end 'main'
 ```maxoncstderr
 error E3005: specs/match-statements/error.match-range.review3-h01.maxon:9:3: Value -3 is outside the range of 'Word64' (bits(64))
 error E3005: specs/match-statements/error.match-range.review3-h01.maxon:9:9: Value -1 is outside the range of 'Word64' (bits(64))
-error E3005: specs/match-statements/error.match-range.review3-h01.maxon:22:3: Value -3 is outside the range of 'Word64' (bits(64))
-error E3005: specs/match-statements/error.match-range.review3-h01.maxon:22:9: Value -1 is outside the range of 'Word64' (bits(64))
+error E3005: specs/match-statements/error.match-range.review3-h01.maxon:20:3: Value -3 is outside the range of 'Word64' (bits(64))
+error E3005: specs/match-statements/error.match-range.review3-h01.maxon:20:9: Value -1 is outside the range of 'Word64' (bits(64))
 ```
 
 <!-- test: error.match-range.review3-h01b -->

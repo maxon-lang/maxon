@@ -357,7 +357,7 @@ pass pass over over pass
 ```
 
 <!-- test: a-requires-line-of-a-member-of-an-extension-of-int-compares-self -->
-⭐ A `requires` line compares a `Self`, the receiver or a parameter, with a constant or another place as it compares any integer: the
+⭐ A `requires` clause compares a `Self`, the receiver or a parameter, with a constant or another place as it compares any integer: the
 call proves it from the range of the argument it passes, whose own type may go past the largest `i64`, and the body knows it.
 ```maxon
 typealias Wide = int(0 to u64.max)
@@ -365,13 +365,11 @@ typealias Wide = int(0 to u64.max)
 typealias Port = int(0 to 65535)
 
 extension int
-	function positive() returns String
-		requires self > 0
+	function positive() returns String requires self > 0
 		return "{self}"
 	end 'positive'
 
-	function pick(other Self) returns Self
-		requires other > 0
+	function pick(other Self) returns Self requires other > 0
 		return other
 	end 'pick'
 end 'int'
@@ -389,13 +387,12 @@ end 'main'
 ```
 
 <!-- test: error.a-call-that-does-not-prove-a-requires-line-of-self-is-refused -->
-The call proves a `requires` line of a `Self` from the type of its argument: a receiver of a type that holds 0 does not prove `self > 0`.
+The call proves a `requires` clause of a `Self` from the type of its argument: a receiver of a type that holds 0 does not prove `self > 0`.
 ```maxon
 typealias Wide = int(0 to u64.max)
 
 extension int
-	function positive() returns String
-		requires self > 0
+	function positive() returns String requires self > 0
 		return "{self}"
 	end 'positive'
 end 'int'
@@ -407,7 +404,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3976: specs/extension-over-primitive/error.a-call-that-does-not-prove-a-requires-line-of-self-is-refused.maxon:13:23: this call of 'positive' does not prove 'self > 0' of its precondition 'requires self > 0', where 'self' is 'zero': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/extension-over-primitive/error.a-call-that-does-not-prove-a-requires-line-of-self-is-refused.maxon:12:23: this call of 'positive' does not prove 'self > 0' of its precondition 'requires self > 0', where 'self' is 'zero': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
 ```
 
 <!-- test: error.the-variable-of-a-range-over-self-takes-no-arithmetic -->
@@ -778,10 +775,7 @@ extension int
 end 'int'
 
 extension int
-	function near() returns Index
-		requires self >= 0
-		requires self < 4
-
+	function near() returns Index requires self >= 0 requires self < 4
 		return self as Index
 	end 'near'
 end 'int'
@@ -797,7 +791,7 @@ end 'main'
 error E3057: specs/extension-over-primitive/error.a-guard-of-an-integer-receiver-reaches-no-closure-and-no-changed-receiver.maxon:19:36: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 error E3057: specs/extension-over-primitive/error.a-guard-of-an-integer-receiver-reaches-no-closure-and-no-changed-receiver.maxon:29:15: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 error E3057: specs/extension-over-primitive/error.a-guard-of-an-integer-receiver-reaches-no-closure-and-no-changed-receiver.maxon:33:26: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3976: specs/extension-over-primitive/error.a-guard-of-an-integer-receiver-reaches-no-closure-and-no-changed-receiver.maxon:50:58: this call of 'near' does not prove 'self < 4' of its precondition 'requires self < 4', where 'self' is 'w': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/extension-over-primitive/error.a-guard-of-an-integer-receiver-reaches-no-closure-and-no-changed-receiver.maxon:47:58: this call of 'near' does not prove 'self < 4' of its precondition 'requires self < 4', where 'self' is 'w': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
 ```
 
 <!-- test: an-integer-receiver-fits-where-a-guard-or-an-arm-narrows-it -->
@@ -840,10 +834,7 @@ extension int
 		return n
 	end 'steps'
 
-	function within() returns Index
-		requires self >= 1
-		requires self <= 3
-
+	function within() returns Index requires self >= 1 requires self <= 3
 		return self as Index
 	end 'within'
 end 'int'
@@ -951,10 +942,7 @@ extension int
 		return try self + 1 otherwise panic("twin out of range")
 	end 'twin'
 
-	function near() returns Index
-		requires self >= 0
-		requires self < 4
-
+	function near() returns Index requires self >= 0 requires self < 4
 		return self
 	end 'near'
 
@@ -991,10 +979,10 @@ end 'main'
 ```
 ```maxoncstderr
 error E2004: specs/extension-over-primitive/error.r01-recv.maxon:14:19: Cannot operate on Self and int: 'self' has the receiver's own integer type, whose range this code does not know, so it takes no arithmetic; convert it first with 'try self as FullRangeInt otherwise ...', or take its bits with 'self as Word64'
-error E3005: specs/extension-over-primitive/error.r01-recv.maxon:21:3: Cannot return 'Self' from function declared to return 'Index' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Index otherwise ...', which fails where the receiver's value is outside 'Index'
-error E3005: specs/extension-over-primitive/error.r01-recv.maxon:26:3: Cannot return 'Self' from function declared to return 'Full' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Full otherwise ...', which fails where the receiver's value is outside 'Full'
-error E2004: specs/extension-over-primitive/error.r01-recv.maxon:30:15: Cannot operate on Self and int: 'self' has the receiver's own integer type, whose range this code does not know, so it takes no arithmetic; convert it first with 'try self as FullRangeInt otherwise ...', or take its bits with 'self as Word64'
-error E3057: specs/extension-over-primitive/error.r01-recv.maxon:51:12: the result of '+' may be above the maximum of int(1 to 18446744073709551615), 18446744073709551615; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3005: specs/extension-over-primitive/error.r01-recv.maxon:18:3: Cannot return 'Self' from function declared to return 'Index' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Index otherwise ...', which fails where the receiver's value is outside 'Index'
+error E3005: specs/extension-over-primitive/error.r01-recv.maxon:23:3: Cannot return 'Self' from function declared to return 'Full' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Full otherwise ...', which fails where the receiver's value is outside 'Full'
+error E2004: specs/extension-over-primitive/error.r01-recv.maxon:27:15: Cannot operate on Self and int: 'self' has the receiver's own integer type, whose range this code does not know, so it takes no arithmetic; convert it first with 'try self as FullRangeInt otherwise ...', or take its bits with 'self as Word64'
+error E3057: specs/extension-over-primitive/error.r01-recv.maxon:48:12: the result of '+' may be above the maximum of int(1 to 18446744073709551615), 18446744073709551615; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: r02-compare -->
@@ -1426,16 +1414,11 @@ let Big = u64.max - 5
 let NegOne = -1
 
 extension int
-	function within() returns Index
-		requires self >= 1
-		requires self <= 3
-
+	function within() returns Index requires self >= 1 requires self <= 3
 		return self as Index
 	end 'within'
 
-	function atLeastOne() returns Full
-		requires self >= 1
-
+	function atLeastOne() returns Full requires self >= 1
 		return self as Full
 	end 'atLeastOne'
 end 'int'
@@ -1475,12 +1458,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3976: specs/extension-over-primitive/error.review3-p06.maxon:25:27: this call of 'atLeastOne' does not prove 'self >= 1' of its precondition 'requires self >= 1', where 'self' is '0 - 1': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3976: specs/extension-over-primitive/error.review3-p06.maxon:30:19: this call of 'within' does not prove 'self >= 1' of its precondition 'requires self >= 1', where 'self' is 't.0': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3976: specs/extension-over-primitive/error.review3-p06.maxon:34:21: this call of 'atLeastOne' does not prove 'self >= 1' of its precondition 'requires self >= 1', where 'self' is '0': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3976: specs/extension-over-primitive/error.review3-p06.maxon:38:32: this call of 'atLeastOne' does not prove 'self >= 1' of its precondition 'requires self >= 1', where 'self' is '0 as Small': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3976: specs/extension-over-primitive/error.review3-p06.maxon:42:42: this call of 'within' does not prove 'self >= 1' of its precondition 'requires self >= 1', where 'self' is 'try a.get(0) otherwise 2': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
-error E3976: specs/extension-over-primitive/error.review3-p06.maxon:50:27: this call of 'atLeastOne' does not prove 'self >= 1' of its precondition 'requires self >= 1', where 'self' is 'i64.min': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/extension-over-primitive/error.review3-p06.maxon:20:27: this call of 'atLeastOne' does not prove 'self >= 1' of its precondition 'requires self >= 1', where 'self' is '0 - 1': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/extension-over-primitive/error.review3-p06.maxon:25:19: this call of 'within' does not prove 'self >= 1' of its precondition 'requires self >= 1', where 'self' is 't.0': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/extension-over-primitive/error.review3-p06.maxon:29:21: this call of 'atLeastOne' does not prove 'self >= 1' of its precondition 'requires self >= 1', where 'self' is '0': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/extension-over-primitive/error.review3-p06.maxon:33:32: this call of 'atLeastOne' does not prove 'self >= 1' of its precondition 'requires self >= 1', where 'self' is '0 as Small': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/extension-over-primitive/error.review3-p06.maxon:37:42: this call of 'within' does not prove 'self >= 1' of its precondition 'requires self >= 1', where 'self' is 'try a.get(0) otherwise 2': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+error E3976: specs/extension-over-primitive/error.review3-p06.maxon:45:27: this call of 'atLeastOne' does not prove 'self >= 1' of its precondition 'requires self >= 1', where 'self' is 'i64.min': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
 ```
 
 <!-- test: error.review3-p13 -->
@@ -1844,31 +1827,21 @@ typealias Byte8 = bits(8)
 typealias W32 = bits(32)
 
 extension int
-	function within() returns Index
-		requires self >= 1
-		requires self <= 3
-
+	function within() returns Index requires self >= 1 requires self <= 3
 		return self as Index
 	end 'within'
 end 'int'
 
 
-function near(x Small) returns Small
-	requires x >= 1
-
+function near(x Small) returns Small requires x >= 1
 	return x
 end 'near'
 
-function nearB(x Byte8) returns Byte8
-	requires x >= 1
-	requires x <= 3
-
+function nearB(x Byte8) returns Byte8 requires x >= 1 requires x <= 3
 	return x
 end 'nearB'
 
-function nearW(x Full) returns Full
-	requires x >= 1
-
+function nearW(x Full) returns Full requires x >= 1
 	return x
 end 'nearW'
 
@@ -1912,9 +1885,7 @@ function h(x Word64) returns Index
 	return 0
 end 'h'
 
-function k(x Word64) returns Index
-	requires x <= -1
-
+function k(x Word64) returns Index requires x <= -1
 	return x as Index
 end 'k'
 

@@ -349,7 +349,7 @@
   the system's trust is judged by the platform's verifier (`SecTrustEvaluateWithError`, crypt32's chain engine and SSL
   policy), and on Linux by this library's own verifier over the roots on disk, kept once for the process (Go's lazy
   `CertPool`).
-- **An AEAD seals and opens a range of a buffer in place, an addition to maxon's API.** `Aead` requires, and `AesGcm` and `ChaCha20Poly1305` have, `sealInPlace(buffer, from:, until:, nonce:, additionalData:)`, which encrypts the bytes from `from` to `until` where they are and writes the tag into the 16 bytes after them, which must lie in the buffer, and `openInPlace` of the same shape, which decrypts the range where it lies in one pass with the tag's hash (as Go's assembly does) and leaves the plaintext where the ciphertext was. A tag that does not match zeroes the decrypted bytes before `authenticationFailed` is thrown, so no unauthenticated plaintext is given back; an error found before any byte is written leaves the buffer exactly as given. One rule holds for every offset form: the range, and a seal's 16 bytes of tag after it, lying in the buffer is the caller's obligation, not an error the cipher reports: `Aead`'s requirements state it in `requires` lines (`from <= until`, and `until <= buffer.count() - aeadTagBytes` for a seal or `until <= buffer.count()` for an open), as `ChaCha20.xorKeyStreamInPlace` states its own, and every call proves them at compile time; the cipher's own refusals are thrown, `plaintextTooLong` past its length limit and `authenticationFailed` for a range shorter than a tag, and `AeadError` stays maxon's. The TLS record path opens a record where it lies in the connection's bytes with it (`TlsEndpoint.receiveIn`, `Tls13RecordProtection.openIn`).
+- **An AEAD seals and opens a range of a buffer in place, an addition to maxon's API.** `Aead` requires, and `AesGcm` and `ChaCha20Poly1305` have, `sealInPlace(buffer, from:, until:, nonce:, additionalData:)`, which encrypts the bytes from `from` to `until` where they are and writes the tag into the 16 bytes after them, which must lie in the buffer, and `openInPlace` of the same shape, which decrypts the range where it lies in one pass with the tag's hash (as Go's assembly does) and leaves the plaintext where the ciphertext was. A tag that does not match zeroes the decrypted bytes before `authenticationFailed` is thrown, so no unauthenticated plaintext is given back; an error found before any byte is written leaves the buffer exactly as given. One rule holds for every offset form: the range, and a seal's 16 bytes of tag after it, lying in the buffer is the caller's obligation, not an error the cipher reports: `Aead`'s requirements state it in `requires` clauses (`from <= until`, and `until <= buffer.count() - aeadTagBytes` for a seal or `until <= buffer.count()` for an open), as `ChaCha20.xorKeyStreamInPlace` states its own, and every call proves them at compile time; the cipher's own refusals are thrown, `plaintextTooLong` past its length limit and `authenticationFailed` for a range shorter than a tag, and `AeadError` stays maxon's. The TLS record path opens a record where it lies in the connection's bytes with it (`TlsEndpoint.receiveIn`, `Tls13RecordProtection.openIn`).
 - **A discard takes a value something made.** `_ = e` is maxon's `E3067` when nothing in `e` does anything: no call, written
   or not, send, await, async call, spawn or panic, no jump or failure that leaves the statement, and no read of a `lazy`
   parameter, outside the body of a closure, which making the closure does not run. So `_ = x`, `_ = p.x`, `_ = 7`,
@@ -1024,10 +1024,10 @@
   `Word64`, `Word32` and `Word16`, which are built in (`OrderedWord` is the same type as `Word64`), `writeWord64(at, value:)`,
   `writeWord32`, `writeWord16`, `appendWord64(w)`, `appendWord32` and `appendWord16` on a ByteArray, where maxon writes by
   `appendOrderedWord` and has no word write over a ByteArray's bytes, and follows a String's
-  `byteLength()` as an array's `count()`, so that a `requires` line may state it and the range analysis proves a read of a word of a
-  String from a loop's condition. A `try` that the analysis now makes needless is `E3944` as it is for an array, which changed
-  a few lines of `maxon-bin/` and of the library that had written one. A cast to the alias a value already has is
-  not refused as unneeded (`E3010`), as for every other alias.
+  `byteLength()` as an array's `count()`, so that a `requires` clause may state it and the range analysis proves a read
+  of a word of a String from a loop's condition. A `try` that the analysis now makes needless is `E3944` as it is for an
+  array, which changed a few lines of `maxon-bin/` and of the library that had written one. A cast to the alias a value
+  already has is not refused as unneeded (`E3010`), as for every other alias.
 - **`min` and `max` of two integers are an integer** of the operands' alias, or of the exact range of the result (see
   "Floats"), where maxon promotes both to floats and gives a float, so that the integers need no `trunc` and no cast back. A
   float on either side is maxon's float function.
@@ -2099,10 +2099,14 @@
   (see "Checked arithmetic" in SUBSET.md); one it cannot prove, or that compares something it does not follow, is `E3945`, a code of
   this compiler's own. Maxon has no loop invariants, so `requires` is a reserved word here and not in Maxon: the conversion
   warns of a Maxon name `requires`, as of any name this compiler reserves.
-- A function may state preconditions as `requires` lines at the start of its body, and an interface's requirement indented
-  under its signature, which every call proves at compile time and the body knows (see "Checked arithmetic" in SUBSET.md); a method that
-  meets a requirement has exactly the requirement's preconditions. Maxon has no such clause. Its codes, `E3974` to `E3978`, are
-  this compiler's own.
+- A function may state preconditions as `requires` clauses at the end of its header, and an interface's requirement at
+  the end of its signature, which every call proves at compile time and the body knows (see "Checked arithmetic" in
+  SUBSET.md); a method that meets a requirement has exactly the requirement's preconditions. Maxon has no such clause.
+  Its codes, `E3975` to `E3978`, are this compiler's own.
+- A `requires` clause stands on its declaration's line or on a line of its own below it, and the two read as one line
+  (see "Layout" in SUBSET.md). Where clauses stand below, the compiler requires a blank line after the last, one of the
+  few layout rules it checks. `maxon fmt` chooses between the two places by width, at most 120 columns on one line with
+  a tab counted as four, and breaks no other line by width.
 - A parameter convention is a verb written before the parameter's name, with the function as its subject:
   `push(consumes item T)`, `swap(mutates a T, mutates b T)`, `parse(sets result Ast)`, and `mutates self` or
   `consumes self` for a receiver, and `destructs self` for a destructor.

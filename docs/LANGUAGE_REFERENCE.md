@@ -75,7 +75,8 @@ omitted. A block may not reuse the label of a block that encloses it, nor the na
 or type it sits in (**E2081**), because `end '<label>'` closes the innermost block it names; two blocks
 that do not enclose one another may share a label. Statements end at the end of the line, except inside
 an open `(`, `[` or `{` (see
-[Line Breaks Inside Brackets](#line-breaks-inside-brackets)), and a block runs from its label to its
+[Line Breaks Inside Brackets](#line-breaks-inside-brackets)) and before a line that begins with
+`requires` (see [Preconditions](#preconditions)), and a block runs from its label to its
 `end`. A block label, a statement and a match arm each end their line, so the next one starts on a line
 of its own; a token after one on the same line is **E2010** (`Expected the end of the line but got 'return'`):
 
@@ -327,11 +328,11 @@ end 'main'
 ```
 
 An empty literal `''`, or one holding two characters, is **E2016**. A character literal beside an integer
-operand is its codepoint, an integer constant (`cp - '0'`, `cp >= 'a'`, a side of a `requires` line), and so is one where
-a `return`, an assignment or an element of an integer collection (`bytes.push('x')`) expects an integer. An operator with
-no integer beside it, and a cast, take the `Character` itself, which is no number: `-'a'` and `'a' * 1.5` are **E2004**,
-`'b' - 'a'` is **E3005** (**E3975** in a `requires` line) and `'a' as Codepoint` is **E3009**. Write the number there, or
-`c.codepoint()`.
+operand is its codepoint, an integer constant (`cp - '0'`, `cp >= 'a'`, a side of a `requires` clause), and so is one
+where a `return`, an assignment or an element of an integer collection (`bytes.push('x')`) expects an integer. An
+operator with no integer beside it, and a cast, take the `Character` itself, which is no number: `-'a'` and `'a' * 1.5`
+are **E2004**, `'b' - 'a'` is **E3005** (**E3975** in a `requires` clause) and `'a' as Codepoint` is **E3009**. Write
+the number there, or `c.codepoint()`.
 
 A `Character` is made of Unicode scalar values, U+0000 to U+D7FF and U+E000 to U+10FFFF. The surrogate block
 U+D800 to U+DFFF has no UTF-8 spelling, so a character or string literal that spells one (`'\uD800'`) or holds
@@ -3919,16 +3920,21 @@ end 'main'
 
 ### Preconditions
 
-A function states a precondition with `requires` lines before every other statement of its body, and every call proves
-it at compile time. The body knows the lines from its first statement, and nothing tests them when the program runs. An
-interface states the lines of a requirement indented under its signature.
+A function states a precondition with `requires` clauses at the end of its header, after `where`, and every call proves
+it at compile time. The body knows the clauses from its first statement, and nothing tests them when the program runs.
+An interface states the clauses of a requirement at the end of its signature, after `throws`.
+
+A clause stands on the declaration's line, or on a line of its own below it, one tab deeper. The two read as one line,
+and a declaration may use both. Where clauses stand below, a blank line follows the last of them, before the body or
+the next member of an interface; none stands before `end`. `maxon fmt` writes the clauses on the declaration's line
+where that line is at most 120 columns, a tab counted as four, and otherwise each on a line of its own. A `while`'s
+invariant is a `requires` clause too, before the loop's label.
 
 ```maxon
 typealias Index = int(0 to 1000)
 
 interface Slots
-	function read(slot Index) returns Index
-		requires slot < 4
+	function read(slot Index) returns Index requires slot < 4
 end 'Slots'
 
 type Four implements Slots
@@ -3943,9 +3949,7 @@ type Four implements Slots
 	end 'read'
 end 'Four'
 
-function span(from Index, until Index) returns Index
-	requires from <= until
-
+function span(from Index, until Index) returns Index requires from <= until
 	return until - from
 end 'span'
 
@@ -3962,18 +3966,18 @@ function main() returns ExitCode
 end 'main'
 ```
 
-- A line compares, with `<`, `<=`, `>`, `>=` or `==`, integer parameters, integer fields of a parameter or of `self`,
+- A clause compares, with `<`, `<=`, `>`, `>=` or `==`, integer parameters, integer fields of a parameter or of `self`,
   the `count()` of an array and integer constants, each side moved by a number or not; `and` joins comparisons, and
-  several lines all hold. Any other line is **E3975**, and a `requires` anywhere but the start of the body is **E3974**
-  (a `while` states its invariant with `requires` too).
+  several clauses all hold. Any other clause is **E3975**. A `requires` inside a body is a syntax error, but for a
+  `while`'s invariant.
 - A call that the analysis cannot prove is **E3976**, which names the comparison. An `if` that tests it, or a
-  `requires` line of the calling function, proves it. A call with no call syntax is held the same way: a comparison's
+  `requires` clause of the calling function, proves it. A call with no call syntax is held the same way: a comparison's
   `equals` or `compare`, an interpolation's `toString`, `Type from` a literal, a `for`'s iteration calls, and a case of
   a service's message union.
 - A method that meets a requirement of an interface has exactly the requirement's preconditions and states none itself,
   so a call through the interface proves what the method's body relies on; a method that meets several requirements needs
-  the same lines on each (**E3977**).
-- A key parameter beside one [table](STDLIB_REFERENCE.md#table) of its key type requires `k < t.count()` with no line
+  the same clauses on each (**E3977**).
+- A key parameter beside one [table](STDLIB_REFERENCE.md#table) of its key type requires `k < t.count()` with no clause
   written, which every call proves.
 - A function with preconditions is not a function value, and a message of a service states none of its own (**E3978**).
 
@@ -4102,7 +4106,7 @@ bad input
 - **The function** is copied into each of its calls. So it is no function value, message of a service or target of
   `async` (**E3986**), and no requirement of an interface or method that meets one (**E3988**), and it does not call
   itself, directly or through other such functions (**E3987**). No `returns borrowed` result is lent from a lazy
-  parameter, and no `requires` line reads one (**E3986**).
+  parameter, and no `requires` clause reads one (**E3986**).
 
 The [log library](STDLIB_REFERENCE.md#log) takes its message and its attributes this way.
 
@@ -4737,20 +4741,24 @@ same label. A missing label is **E2010** (`Expected a label`), and an `end` that
 ### Line Breaks Inside Brackets
 
 Layout is what `maxon fmt` writes; the compiler requires only indentation, one statement per line, labels, directives
-at the start of their line, and the encoding rules. A line break inside parentheses, brackets or braces is whitespace:
-a call, a parameter list, a tuple, a literal and a parenthesized expression may be written across lines, and `fmt` writes
-what they hold on one line. A line break joins only inside brackets that close later in the file: after one that never
-closes, the line ends there, as if the bracket were not there, so that line is refused and the declarations after it are
-read.
-A code line indented with a space, or more than one tab deeper than the line above, is **E2001**. Spacing and blank
-lines are not checked: the compiler accepts several spaces or a tab between tokens, trailing whitespace and blank lines
-anywhere, and `fmt` writes the normal form:
+at the start of their line, the blank line after `requires` clauses that stand below their declaration
+([Preconditions](#preconditions)), and the encoding rules. A line break inside parentheses, brackets or braces is
+whitespace: a call, a parameter list, a tuple, a literal and a parenthesized expression may be written across lines, and
+`fmt` writes what they hold on one line. A line break joins only inside brackets that close later in the file: after one
+that never closes, the line ends there, as if the bracket were not there, so that line is refused and the declarations
+after it are read. A code line indented with a space, or more than one tab deeper than the line above, is **E2001**.
+Spacing is not checked, nor is any other blank line: the compiler accepts several spaces or a tab between tokens,
+trailing whitespace and more blank lines anywhere, and `fmt` writes the normal form:
 
 - A line is indented with tabs, one per level; a blank line holds nothing.
 - Tokens on a line are separated by exactly one space, or by none (after `(`, before `)` and `,`, before the `(` of a
   call). A comment after code is separated from it by one space.
-- One blank line separates two top-level declarations and comes before each function of a type, an enum or a union;
-  there are no other blank lines, none inside a function body.
+- A declaration's `requires` clauses are on its line where that is at most 120 columns, and else each below it. `fmt`
+  breaks no other line by width.
+- One blank line separates two top-level declarations, comes before each function of a type, an enum or a union, and
+  follows `requires` clauses that stand below their declaration. A requirement of an interface whose clauses stand below
+  it has one before it too, unless it is the first line of the interface's body. There are no other blank lines, none
+  inside a function body.
 
 `fmt` turns `add(`, `1,`, `b: 2` and `)` on four lines into `add(1, b: 2)`, and a comment between them into a `//`
 comment after the line.

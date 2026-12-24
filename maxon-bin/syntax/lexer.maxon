@@ -93,6 +93,9 @@ let hexRadix = 16 as Count
 
 let newlineText = "\\n"
 
+// clauseWord begins a line that continues the declaration above it (Lexer.continuesLine).
+let clauseWord = "requires"
+
 let fileEndText = "<end of file>"
 
 let eofText = "<eof>"
@@ -395,6 +398,13 @@ type Lexer
 			pos = at
 			self.endBlocks(tabs)
 			let deeper = table.successor(indent)
+			// A line that continues the one before it takes back its newline and opens no block, and `indent` stays that
+			// of the declaration, which the next line is measured against.
+			if tabs == deeper and self.continuesLine(src, at: at) 'continues'
+				_ = try tokens.pop() otherwise panic("a line that is continued has no newline")
+				began = lineBegin
+				return
+			end 'continues'
 			if tabs > deeper 'tooDeep'
 				began = lineBegin
 				if recovers and refusedLine 'under'
@@ -417,6 +427,26 @@ type Lexer
 			return
 		end 'lines'
 	end 'lineStart'
+
+	// kindAt is the kind of the token at at, one the lexer has read.
+	function kindAt(at Count) returns TokenKind
+		return (try tokens.get(at) otherwise panic("tokens: index out of range")).kind
+	end 'kindAt'
+
+	// continuesLine is whether the code line that starts at at, one tab deeper than the line before, is part of that line:
+	// it begins with a word of a clause. No clause goes on from a directive, from the header of an enum or a union, or
+	// from a `match` that its label ends: the line under each of these may name a case `requires`.
+	function continuesLine(src Source, at Count) returns bool
+		if src.text.sliceBytes(at, endPos: ast.identEnd(src.text, at: at, stop: limit)) != clauseWord then return false
+		if tokens.count() == 0 then return false
+		let newline = table.predecessor(tokens.count())
+		if self.kindAt(newline) != TokenKind.newline then return false
+		let first = firstOfLine(tokens, at: newline)
+		if isDirective(self.kindAt(first)) then return false
+		if self.kindAt(table.predecessor(newline)) == TokenKind.label and lineHolds(tokens, at: first, kind: TokenKind.kw_match) then return false
+		let keyword = self.kindAt(keywordAfterModifiers(tokens, at: first))
+		return keyword != TokenKind.kw_enum and keyword != TokenKind.kw_union
+	end 'continuesLine'
 
 	// skipSpace is where the text from `from` holds more than spaces, tabs, carriage returns before a newline and block
 	// comments, which are whitespace wherever they stand.
