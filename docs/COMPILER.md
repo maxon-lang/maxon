@@ -8369,11 +8369,12 @@ so the code at `run` must have released and freed what the behaviour holds by th
   is, so a message let through runs no handler; two more bits of the owner word say that the record is a posted message (`requestPosted`) and
   that a policy shed it (`requestShed`). Nothing is pending for it once the drain's end is due (`eventsPending`, `drainDue`), so
   a sleep or an event to come never holds the end off. A green thread readied while a processor is idle and no thread spins starts one. The green
-  threads a take of the event queue readies go through Go's injectglist (`injectGreenList`): a thread that holds no processor
-  puts them all on the global run queue in one batch and starts a thread on an idle processor for each while one is idle, and
-  one that holds a processor puts as many as there are idle processors there, with a thread started for each, and the rest on
-  its own ring, so that green threads readied together run at once. A put on its ring ends in a wake (injectglist's last wakep),
-  for a processor that went idle meanwhile.
+  threads a take of the event queue readies go through Go's injectglist (`injectGreenList`), but for the first, which a search
+  for work that holds a processor, whether its take waited or not, runs itself at once, as Go's findRunnable does: a thread that
+  holds no processor puts them all on the global run queue in one batch and starts a thread on an idle processor for each while
+  one is idle, and one that holds a processor puts as many as there are idle processors there, with a thread started for each,
+  and the rest on its own ring, so that green threads readied together run at once. A put on its ring ends in a wake
+  (injectglist's last wakep), for a processor that went idle meanwhile.
 - **Stacks.** A green thread takes a stack from a pool when it first runs and gives it back when it finishes: a reserve of
   256 MB that the system commits a page at a time, with a guard page, never moved. A thread runs one by `rt.stackSwitch`
   from its own stack (its scheduler's, Go's g0), and the green thread comes back by the same switch with what it asks: to

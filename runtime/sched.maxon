@@ -57,7 +57,7 @@ let fairnessTicks = 61 as Count
 // stealWork does.
 let stealTries = 4 as Count
 
-// randomStep is the increment of each thread's Weyl sequence, which picks the processor a steal tries first: 2^64 over the
+// randomStep is the increment of each thread's Weyl sequence, which picks the order of each round of a steal: 2^64 over the
 // golden ratio, odd, so the sequence goes through every word before it repeats.
 let randomStep = 0x9E3779B97F4A7C15 as Count
 
@@ -342,13 +342,16 @@ end 'startPinned'
 // that are due (stealTimers, before any queue), its run queue, the global run queue, the event queue and the other
 // processors' queues, or else the processor goes idle and the thread waits, in the event queue
 // when something is pending there and no other thread waits in it (one that does is woken when it waits past the earliest
-// timer), until it is handed a processor. The search is the same once main has returned, until the drain's end is
-// decided, since the program is alive while what has started runs or is in a blocking call; the caller drops what may not start then
-// (goesOnAfterMain). It gives noGreen only on the main thread's drain, once that has ended.
+// timer), until it is handed a processor. A wait there whose take readied green threads gives the first of them at once. The
+// search is the same once main has returned, until the drain's end is decided, since the program is alive while what has started
+// runs or is in a blocking call; the caller drops what may not start then (goesOnAfterMain). It gives noGreen only on the main
+// thread's drain, once that has ended.
 // procInheritOffset of the processor it gave it for says whether it came from runnext (runqGet).
 function findRunnable(context Count) returns Count
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	var taken = false
+	// What a wait in the event queue readied for this thread to run at once.
+	var readied = noGreen
 	while true 'top'
 		// Go's schedule stops at a freeze (gcwaiting with freezetheworld's stopwait): nothing starts once the dump is under way.
 		if stopsAtFreeze(scheduler, context: context) then freezeStop(context)
@@ -356,6 +359,9 @@ function findRunnable(context Count) returns Count
 		// The processor runs no green thread here: a scheduling point, which the service table's grace period counts.
 		stepProgress(proc)
 		__Raw.storeWord(proc, offset: procInheritOffset, value: unset)
+		// Go's findRunnable returns it from where it took it, past every timer and queue. It comes round to here first, so that
+		// none starts in a world frozen during the wait, and so that it starts a slice of its own on the processor the thread took.
+		if readied != noGreen then return readied
 		if globalsTurn(proc) and globalQueued(scheduler) 'fair'
 			lock(scheduler, offset: schedLockOffset)
 			let fair = globalGet(scheduler, proc: proc, most: 1)
@@ -392,7 +398,8 @@ function findRunnable(context Count) returns Count
 		if idled == Idled.lookAgain then continue 'top'
 		if idled == Idled.mayWait and eventsPending(scheduler) and lateMayClaim(context, scheduler: scheduler) 'pending'
 			if __Raw.atomicExchange(scheduler, offset: schedLastTakeOffset, value: 0) != 0 'wait'
-				if waitInEventQueue(context, scheduler: scheduler) 'took'
+				readied = waitInEventQueue(context, scheduler: scheduler)
+				if __Raw.loadWord(context, offset: contextProcOffset) != noProc 'took'
 					taken = true
 					continue 'top'
 				end 'took'
@@ -812,25 +819,93 @@ function resetSpinning(context Count)
 	wakeProc(scheduler)
 end 'resetSpinning'
 
-// stealWork is Go's: stealTries rounds over the other processors from one picked at random, the last taking a victim's
-// runnext too, which gives one of the green threads taken and puts the rest on the thief's ring.
+// The record of the order a round of a steal looks at the processors in, Go's randomOrder: the count of processors, how many
+// strides share no factor with it, then each of them.
+let stealOrderCountOffset = 0 as Count
+
+let stealOrderStridesOffset = 8 as Count
+
+let stealOrderHeaderWords = 2 as Count
+
+function stealOrderBytes(count Count) returns Count
+	return try (stealOrderHeaderWords + count) * wordBytes otherwise panic("too many processors for memory")
+end 'stealOrderBytes'
+
+function stealOrderStrideOffset(index Count) returns Count
+	return shiftedUp(__Raw.wrappingAdd(stealOrderHeaderWords, right: index), bits: wordBytesShift)
+end 'stealOrderStrideOffset'
+
+// stealOrderReset is Go's randomOrder.reset.
+function stealOrderReset(order Count, count Count)
+	var strides = 0 as Count
+	for stride in 1 to count 'numbers'
+		if greatestCommonDivisor(stride, other: count) == 1 'coprime'
+			__Raw.storeWord(order, offset: stealOrderStrideOffset(strides), value: stride)
+			strides = __Raw.wrappingAdd(strides, right: 1)
+		end 'coprime'
+	end 'numbers'
+	__Raw.storeWord(order, offset: stealOrderCountOffset, value: count)
+	__Raw.storeWord(order, offset: stealOrderStridesOffset, value: strides)
+end 'stealOrderReset'
+
+// greatestCommonDivisor is Go's gcd.
+function greatestCommonDivisor(number Count, other Count) returns Count
+	var divisor = number
+	var rest = other
+	while rest != 0 'divides'
+		let remainder = divisor mod rest
+		divisor = rest
+		rest = remainder
+	end 'divides'
+	return divisor
+end 'greatestCommonDivisor'
+
+// stealOrderFirst and stealOrderStride are Go's randomOrder.start, the position a round begins at and how far each next one is
+// from the last, and stealOrderNext its randomEnum.next: a stride shares no factor with the count, so as many steps as there
+// are processors meet each once.
+function stealOrderFirst(order Count, random Count) returns Count
+	return try random mod __Raw.loadWord(order, offset: stealOrderCountOffset) otherwise panic("a steal over no processor")
+end 'stealOrderFirst'
+
+function stealOrderStride(order Count, random Count) returns Count
+	let rounds = try random / __Raw.loadWord(order, offset: stealOrderCountOffset) otherwise panic("a steal over no processor")
+	let index = try rounds mod __Raw.loadWord(order, offset: stealOrderStridesOffset) otherwise panic("a steal with no stride")
+	return __Raw.loadWord(order, offset: stealOrderStrideOffset(index))
+end 'stealOrderStride'
+
+function stealOrderNext(order Count, position Count, stride Count) returns Count
+	let count = __Raw.loadWord(order, offset: stealOrderCountOffset)
+	let next = __Raw.wrappingAdd(position, right: stride)
+	return __Raw.wrappingSub(next, right: count) if next >= count else next
+end 'stealOrderNext'
+
+// stealWork is Go's: stealTries rounds over the other processors, each in an order of its own (stealOrderFirst), the last taking a
+// victim's runnext too, which gives one of the green threads taken and puts the rest on the thief's ring. Unlike Go's, which
+// passes over the processors of idlepMask, it looks at every made one: a mask changes what a round costs and nothing else, and is
+// a shared line that every idling and every take of a processor writes, where nobody writes the ring of an idle processor, so a
+// look at it reads a line that stays where it is.
 function stealWork(context Count, proc Count) returns Count
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	let procs = madeProcs(scheduler)
+	let order = __Raw.loadWord(scheduler, offset: schedStealOrderOffset)
+	let procs = procCount(scheduler)
+	let made = madeProcs(scheduler)
 	for round in 0 upto stealTries 'rounds'
 		let last = round == stealTries - 1
-		var victim = (try nextRandom(context) mod procs otherwise 0) as Count
-		for i in 0 upto procs 'victims'
-			let other = procAt(scheduler, index: victim)
-			if other != proc 'other'
-				let stolen = runqSteal(proc, victim: other, takesNext: last)
-				if stolen != noGreen 'stolen'
-					stepCount(proc, offset: procStealsOffset)
-					return stolen
-				end 'stolen'
-			end 'other'
-			victim = __Raw.wrappingAdd(victim, right: 1)
-			if victim == procs then victim = 0
+		let random = nextRandom(context)
+		var victim = stealOrderFirst(order, random: random)
+		let stride = stealOrderStride(order, random: random)
+		for _ in 0 upto procs 'victims'
+			if victim < made 'made'
+				let other = procAt(scheduler, index: victim)
+				if other != proc 'other'
+					let stolen = runqSteal(proc, victim: other, takesNext: last)
+					if stolen != noGreen 'stolen'
+						stepCount(proc, offset: procStealsOffset)
+						return stolen
+					end 'stolen'
+				end 'other'
+			end 'made'
+			victim = stealOrderNext(order, position: victim, stride: stride)
 		end 'victims'
 	end 'rounds'
 	return noGreen
@@ -843,8 +918,8 @@ function nextRandom(context Count) returns Count
 end 'nextRandom'
 
 // waitInEventQueue is the wait of the one thread in the event queue, which has stored 0 in schedLastTakeOffset to claim it: until
-// the earliest timer, or a completion, or a break. Then it gives the claim back (claimGivenBack) and says whether it got a processor.
-function waitInEventQueue(context Count, scheduler Count) returns bool
+// the earliest timer, or a completion, or a break. Then it gives the claim back and gives what claimGivenBack does.
+function waitInEventQueue(context Count, scheduler Count) returns Count
 	endHold(false, hold: testHoldEventWait)
 	// A claim that finds nothing pending, or that was made after the drain's end was decided, is given back with no wait: what was pending
 	// went before the claim and its taker saw no claim to break (breakIdlePoller), or nothing runs any more and nobody would break it. The
@@ -875,36 +950,34 @@ function takeDelayUntil(context Count, next Count) returns Count
 end 'takeDelayUntil'
 
 // claimGivenBack is the one door by which the thread that claimed the event queue gives the claim back, with what its take readied,
-// waited for or not: in the hold of the lock that takes an idle processor, which wakes a resting monitor (idleProcGet), after which
-// the thread looks again, as Go's findRunnable takes one and looks again after every netpoll. A timer armed while the claim is held
-// breaks the claim's wait and is left out of the monitor's rest (timersOwnedByWaiter), so a claim given back with no look again
-// would leave it to no thread while every processor is idle. It says whether the thread got a processor: the first green thread
-// readied goes on that processor's ring, where the thread finds it, and the rest through injectGreenList; with none, every one of
-// them goes through injectGreenList and the thread stops, while a running thread will look at the timers. The claim is given back
-// inside the hold that puts what the take readied where a thread runs it, so that the decision of the drain's end (letHandGo), which
-// does not decide while the claim is held, never sees a thread that holds events and has not queued them as gone.
-function claimGivenBack(context Count, scheduler Count, list Count) returns bool
+// waited for or not: in the hold of the lock that takes an idle processor, which wakes a resting monitor (idleProcGet). With a
+// processor it gives the first green thread readied, for the thread to run at once, and the rest go through injectGreenList
+// (eventsReadied); with none, the whole list does and the thread stops, while a running thread will look at the timers. A thread
+// given a processor and no green thread looks again, as Go's findRunnable takes one and looks again after every netpoll: a timer
+// armed while the claim is held breaks the claim's wait and is left out of the monitor's rest (timersOwnedByWaiter), so a claim
+// given back with no look again would leave it to no thread while every processor is idle. The claim is given back inside the hold
+// that takes the processor, or that queues the list, so that the decision of the drain's end (letHandGo), which does not decide
+// while the claim is held, never sees a thread that holds events, and has neither queued them nor a processor, as gone.
+function claimGivenBack(context Count, scheduler Count, list Count) returns Count
 	let took = nanotime(context)
 	lock(scheduler, offset: schedLockOffset)
 	let proc = idleProcGet(scheduler)
 	if proc == noProc 'none'
 		__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: took)
 		injectGreenList(scheduler, proc: noProc, list: list)
-		return false
+		return noGreen
 	end 'none'
 	__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: took)
 	unlock(scheduler, offset: schedLockOffset)
 	acquireProc(context, proc: proc)
-	_ = readiedQueued(scheduler, proc: proc, list: list)
-	return true
+	return eventsReadied(scheduler, proc: proc, list: list)
 end 'claimGivenBack'
 
-// readiedQueued queues what a take readied where the thread that holds proc finds it as it looks again, and says whether there was any.
-function readiedQueued(scheduler Count, proc Count, list Count) returns bool
+// readiedQueued is arrivalHeld's: its green thread waits in place and hands its processor to no other, so what a take readied goes
+// behind it, the first on the ring of the processor it holds and the rest as eventsReadied sends them.
+function readiedQueued(scheduler Count, proc Count, list Count)
 	let first = eventsReadied(scheduler, proc: proc, list: list)
-	if first == noGreen then return false
-	runqPut(proc, g: first, next: false)
-	return true
+	if first != noGreen then runqPut(proc, g: first, next: false)
 end 'readiedQueued'
 
 // eventsPending is whether a thread should wait in the event queue rather than stop: a timer is armed or a green thread waits
@@ -2288,7 +2361,12 @@ end 'wordPublish'
 function makeScheduler(mainContext Count) returns Count
 	#if os(Windows) or os(Linux) or os(macOS)
 		let procs = workerCount()
-		let scheduler = keep(try schedProcessorsOffset + procs * wordBytes otherwise panic("too many processors for memory"))
+		// The order of a steal lies past the processors' addresses.
+		let orderAt = try schedProcessorsOffset + procs * wordBytes otherwise panic("too many processors for memory")
+		let scheduler = keep(try orderAt + stealOrderBytes(procs) otherwise panic("too many processors for memory"))
+		let order = __Raw.wrappingAdd(scheduler, right: orderAt)
+		stealOrderReset(order, count: procs)
+		__Raw.storeWord(scheduler, offset: schedStealOrderOffset, value: order)
 		__Raw.storeWord(scheduler, offset: schedProcsOffset, value: procs)
 		__Raw.storeWord(scheduler, offset: schedSpinOffset, value: mutexActiveSpinCount if availableProcessors() > 1 else 0)
 		__Raw.storeWord(scheduler, offset: schedMainThreadOffset, value: mainContext)

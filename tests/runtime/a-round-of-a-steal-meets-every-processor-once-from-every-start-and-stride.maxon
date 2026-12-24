@@ -1,0 +1,61 @@
+// The order a round of a steal looks at the processors in is Go's randomOrder: a random start and a random stride that shares
+// no factor with their count, so the round meets each processor once, and two thieves seldom walk the same way. It is checked as
+// Go's RunStealOrderTest does, for 1 to 64 processors: from each value that names a start and a stride of its own a walk meets
+// every processor once, and no two of those values name the same start and stride.
+//> a walk from every start and stride of 1 to 64 processors met each processor once
+
+let mostProcessors = 64 as Count
+
+function main() returns ExitCode
+	for procs in 1 to mostProcessors 'counts'
+		let order = alloc(stealOrderBytes(procs))
+		stealOrderReset(order, count: procs)
+		let strides = __Raw.loadWord(order, offset: stealOrderStridesOffset)
+		if procs >= 3 and strides < 2 then panic("{procs} processors are walked by {strides} strides, too few to vary the order")
+		let met = alloc(procs * wordBytes)
+		let named = alloc(procs * procs * wordBytes)
+		clearWords(named, count: procs * procs)
+		let values = try procs * strides otherwise panic("a count of walks past a word")
+		for random in 0 upto values 'walks'
+			walk(order, random: random, procs: procs, met: met)
+			let pair = try stealOrderFirst(order, random: random) * procs + stealOrderStride(order, random: random) - 1 otherwise panic("a pair past a word")
+			if wordOf(named, index: pair) != 0 then panic("two values name one start and stride of {procs} processors, the second {random}")
+			setWordOf(named, index: pair, value: 1)
+		end 'walks'
+		free(named)
+		free(met)
+		free(order)
+	end 'counts'
+	print("a walk from every start and stride of 1 to 64 processors met each processor once\n")
+	return 0
+end 'main'
+
+// walk takes as many steps of a walk as there are processors and fails unless each step meets one that none before it met.
+function walk(order Count, random Count, procs Count, met Count)
+	clearWords(met, count: procs)
+	var position = stealOrderFirst(order, random: random)
+	let stride = stealOrderStride(order, random: random)
+	for _ in 0 upto procs 'steps'
+		if position >= procs then panic("the walk of {random} of {procs} processors left them for {position}")
+		if wordOf(met, index: position) != 0 then panic("the walk of {random} of {procs} processors met {position} twice, by a stride of {stride}")
+		setWordOf(met, index: position, value: 1)
+		position = stealOrderNext(order, position: position, stride: stride)
+	end 'steps'
+end 'walk'
+
+function clearWords(words Count, count Count)
+	for i in 0 upto count 'words'
+		setWordOf(words, index: i, value: 0)
+	end 'words'
+end 'clearWords'
+
+function wordOf(words Count, index Count) returns Count
+	return __Raw.loadWord(words, offset: shiftedUp(index, bits: wordBytesShift))
+end 'wordOf'
+
+function setWordOf(words Count, index Count, value Count)
+	__Raw.storeWord(words, offset: shiftedUp(index, bits: wordBytesShift), value: value)
+end 'setWordOf'
+
+// wasm32-wasi has one thread and no scheduler.
+// unsupported-targets: wasm32-wasi
