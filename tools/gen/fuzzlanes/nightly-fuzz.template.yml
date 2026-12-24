@@ -1,0 +1,201 @@
+# The nightly fuzz: a job for each lane of `maxon fuzz` that the table of fuzz lanes gives a night, built by the job's compiler
+# (docs/COMPILER.md, "Continuous integration"; docs/FUZZ_LANES_gen.md lists the lanes, their seeds, hosts and bounds). A lane that
+# takes a seed runs over new seeds each night, sharded over the runner's cores by tools/fuzzshards/. A night's first seed is the
+# days since 2026-01-01 times the night's count of seeds, so each night runs seeds that no night ran before; a manual run may name
+# its own range, which every lane that takes a seed then runs from its start. A lane that takes no seed runs in one process, with
+# no range. A job of shards fails when one finds a failure; it names the lowest failing seed and the command that reproduces it in
+# its summary, and keeps the shards' logs and the failing programs as an artifact of its own. A job of one process fails with it,
+# and keeps its log. The modes are jobs of their own, so that each has a bound of its own. It writes nothing to the repository,
+# and opens an issue only for a job near its time limit.
+name: nightly-fuzz
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "First seed (default: the night's, the days since 2026-01-01 times @@stride@@)"
+        required: false
+        default: ""
+        type: string
+      count:
+        description: "Number of seeds of every mode that takes seeds (default: @@count-defaults@@)"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  # `prepare` reads its run with gh.
+  GH_TOKEN: ${{ github.token }}
+@@seeds-env@@
+  # 2026-01-01 in days since 1970-01-01.
+  EPOCH_DAY: "20454"
+
+jobs:
+  # The range, decided once so that every host runs the same seeds in each mode, and the hosts, read from the table of targets.
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      start: ${{ steps.range.outputs.start }}
+      count: ${{ steps.range.outputs.count }}
+@@count-outputs@@
+      lanes: ${{ steps.lanes.outputs.lanes }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            tools/scripts/targets/targets.tsv
+            tools/scripts/lib/host-binaries.sh
+            tools/scripts/targets/matrix.sh
+          sparse-checkout-cone-mode: false
+      - name: Read the fuzz lanes from the table
+        id: lanes
+        run: echo "lanes=$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles native roles=nightly-fuzz)" >> "$GITHUB_OUTPUT"
+      # The night is the day the run was created, not the clock's, so that a re-run after midnight UTC fuzzes the seeds its first
+      # attempt did.
+      - name: Range
+        id: range
+        env:
+          START: ${{ inputs.start }}
+          COUNT: ${{ inputs.count }}
+        run: |
+          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.created_at | fromdateiso8601 / 86400 | floor')
+          day=$(( created - EPOCH_DAY ))
+          start=${START:-$(( day * SEEDS_PER_NIGHT ))}
+          count=${COUNT:-$SEEDS_PER_NIGHT}
+          case "$start$count" in
+            *[!0-9]*) echo "::error::start and count are numbers: start '$start', count '$count'"; exit 1 ;;
+          esac
+          [ "$count" -gt 0 ] || { echo "::error::count is at least 1"; exit 1; }
+@@count-assignments@@
+          echo "seeds $start to $(( start + count - 1 )) ($count seeds@@log-counts@@), commit $GITHUB_SHA"
+          echo "start=$start" >> "$GITHUB_OUTPUT"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+@@count-output-lines@@
+          echo "Seeds **$start** to **$(( start + count - 1 ))** ($count seeds@@summary-counts@@), commit \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+
+  cross-built-compiler:
+    uses: ./.github/workflows/cross-built-compiler.yml
+
+  # One job a lane. The minutes that each job takes on each lane's host are in tools/fuzzshards/times.tsv, which
+  # tools/scripts/test-workflows.sh holds to three quarters of the job's timeout-minutes. A fuzz step has its own bound under the
+  # job's, which leaves the build of the compiler its time, so that a night that runs long ends the step as a failure, after which
+  # the job uploads what the shards had logged and kept until then, where the job's bound would cancel the upload. That is all of
+  # FUZZ_OUT, since failures/ is written only when the last shard has ended. The modes are jobs of their own, not one matrix over
+  # the modes, because a job's name and timeout-minutes must be fixed text for the verdict to map a lane to its limit
+  # (tools/scripts/test-workflows.sh); what they share is the action nightly-fuzz-compiler. A Windows runner's git converts line
+  # endings (its system config has core.autocrlf=true), and the repository's files are as committed. Its long paths are already on
+  # (LongPathsEnabled), and git is asked for them too.
+@@jobs@@
+  verdict:
+    if: always()
+    needs: [prepare, cross-built-compiler, @@needs@@]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            tools/scripts/ci-verdict.sh
+            tools/scripts/lib/workflow-facts.sh
+            .github/workflows/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Verdict
+        id: verdict
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/scripts/ci-verdict.sh report "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+      # A run by hand may name a range of any size, whose time says nothing of a night's.
+      - name: Keep the issue of each job near its time limit
+        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.verdict.outputs.near-limit != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEAR_LIMIT: ${{ steps.verdict.outputs.near-limit }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash tools/scripts/ci-verdict.sh near-limit-issues "$GITHUB_REPOSITORY" "$GITHUB_WORKFLOW" "$GITHUB_SHA" "$RUN_URL"
+@@shape matrix@@
+  @@job@@:
+    needs: [prepare, cross-built-compiler]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.lanes) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: @@job-minutes@@
+    steps:
+      - name: Git settings
+        if: runner.os == 'Windows'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nightly-fuzz-compiler
+        with:
+          cross-built: ${{ contains(format(',{0},', matrix.roles), ',cross-built-compiler,') }}
+      - name: Fuzz
+        timeout-minutes: @@step-minutes@@
+        env:
+@@seed-env@@
+          FUZZ_OUT: ${{ runner.temp }}/fuzz
+@@procs-env@@
+        shell: bash
+@@run@@
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: @@job@@-failures-${{ matrix.target }}
+          path: ${{ runner.temp }}/fuzz
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+@@end@@
+@@shape services@@
+  @@job@@:
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: @@job-minutes@@
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nightly-fuzz-compiler
+        with:
+          cross-built: "false"
+      - name: Fuzz
+        timeout-minutes: @@step-minutes@@
+        env:
+@@seed-env@@
+          FUZZ_OUT: ${{ runner.temp }}/fuzz
+@@procs-env@@
+@@run@@
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: @@job@@-failures
+          path: ${{ runner.temp }}/fuzz
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+@@end@@
+@@shape shards-run@@
+        run: ./bin/fuzzshards "$FUZZ_COMPILER" "$START" "$COUNT"@@flags@@
+@@end@@
+@@shape alone-run@@
+        run: |
+          set -o pipefail
+          mkdir -p "$FUZZ_OUT"
+          "$FUZZ_COMPILER" fuzz@@flags@@ 2>&1 | tee "$FUZZ_OUT/@@lane@@.log"
+@@end@@

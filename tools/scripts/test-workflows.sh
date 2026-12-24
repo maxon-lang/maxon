@@ -159,8 +159,8 @@ services_fuzz_jobs() {
 }
 
 # The problems of <times>, the measured minutes of each fuzz job on each target, against <lanes> (workflow_lanes' lines) and
-# <targets>, one a line: a row's minutes are at most MarginPercent of its job's limit, and every fuzz job has one row a target,
-# but each of <services jobs> (services_fuzz_jobs) one row, of <services target>. The minutes are `-` until a night has measured it.
+# <targets>, one a line: a row's minutes are at most MarginPercent of its job's limit, and a fuzz job has at most one row a
+# target, each of <services jobs> (services_fuzz_jobs) at most one, of <services target>. A job with no row is not measured yet.
 fuzz_time_problems() {
 	TIMES="$1" LANES="$2" TARGETS="$3" SERVICES_JOBS="${4:-}" SERVICES_TARGET="${5:-}" awk -v margin="$MarginPercent" '
 		BEGIN {
@@ -181,19 +181,13 @@ fuzz_time_problems() {
 			if (rows[1] != "job\ttarget\tminutes") print "its first line is not the header job, target, minutes"
 			for (i = 2; i <= row_count; i++) {
 				if (rows[i] == "") continue
-				if (split(rows[i], field, "\t") != 3 || field[3] !~ /^([1-9][0-9]*|-)$/) { print "line " i " is not a job, a target and whole minutes or -: " rows[i]; continue }
+				if (split(rows[i], field, "\t") != 3 || field[3] !~ /^[1-9][0-9]*$/) { print "line " i " is not a job, a target and whole minutes: " rows[i]; continue }
 				name = field[1] " on " field[2]
 				if (!((field[1], field[2]) in wanted)) { print name " is no job of the nightly"; continue }
 				if ((field[1], field[2]) in seen) print name " has two rows"
 				seen[field[1], field[2]] = 1
-				if (field[3] != "-" && field[3] * 100 > margin * limit[field[1]])
+				if (field[3] * 100 > margin * limit[field[1]])
 					print name " takes " field[3] " of its " limit[field[1]] " minutes, over " margin "%: split the job\x27s seeds over more jobs, one after another on a lane with few runners, and drop no seed"
-			}
-			for (i = 1; i <= job_count; i++) {
-				if (jobs[i] in on_services) {
-					if (!((jobs[i], ENVIRON["SERVICES_TARGET"]) in seen)) print jobs[i] " on " ENVIRON["SERVICES_TARGET"] " has no row"
-				} else for (k = 1; k <= target_count; k++)
-					if (!((jobs[i], targets[k]) in seen)) print jobs[i] " on " targets[k] " has no row"
 			}
 		}'
 }
@@ -300,18 +294,18 @@ if [ $# -eq 0 ]; then
 	done
 
 	expect_fuzz_times "a time at the margin" "fuzz"$'\t'"x64-linux"$'\t'"75" ""
-	expect_fuzz_times "a time not measured yet" "fuzz"$'\t'"x64-linux"$'\t'"-" ""
+	expect_fuzz_times "a row with no minutes" "fuzz"$'\t'"x64-linux"$'\t'"-" "line 2 is not a job, a target and whole minutes"
 	expect_fuzz_times "a time over the margin" "fuzz"$'\t'"x64-linux"$'\t'"76" "fuzz on x64-linux takes 76 of its 100 minutes, over 75%"
-	expect_fuzz_times "a lane with no row" "" "fuzz on x64-linux has no row"
+	expect_fuzz_times "a lane with no row" "" ""
 	expect_fuzz_times "a row of no lane" "fuzz"$'\t'"x64-linux"$'\t'"9"$'\n'"fuzz"$'\t'"wasm32-wasi"$'\t'"9" "fuzz on wasm32-wasi is no job of the nightly"
 	expect_fuzz_times "a lane with two rows" "fuzz"$'\t'"x64-linux"$'\t'"9"$'\n'"fuzz"$'\t'"x64-linux"$'\t'"8" "fuzz on x64-linux has two rows"
 	case "$(fuzz_time_problems "fuzz"$'\t'"x64-linux"$'\t'"9" "fuzz"$'\t'"100" "x64-linux")" in
 		"its first line is not the header"*) ;;
 		*) fail "self-test, a table with no header: not refused" ;;
 	esac
-	expect_fuzz_times "minutes that are no number" "fuzz"$'\t'"x64-linux"$'\t'"many" "line 2 is not a job, a target and whole minutes or -"
+	expect_fuzz_times "minutes that are no number" "fuzz"$'\t'"x64-linux"$'\t'"many" "line 2 is not a job, a target and whole minutes"
 	expect_services_fuzz_times "a job on the services runner with its one row" "fuzz-services"$'\t'"x64-linux"$'\t'"9" ""
-	expect_services_fuzz_times "a job on the services runner with no row" "" "fuzz-services on x64-linux has no row"
+	expect_services_fuzz_times "a job on the services runner with no row" "" ""
 	expect_services_fuzz_times "a row of another target for a job on the services runner" \
 		"fuzz-services"$'\t'"x64-linux"$'\t'"9"$'\n'"fuzz-services"$'\t'"arm64-macos"$'\t'"9" "fuzz-services on arm64-macos is no job of the nightly"
 

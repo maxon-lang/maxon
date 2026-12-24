@@ -92,6 +92,9 @@ enum Resolution
 	// bulletsUnited is the release notes: the bullets that both sides added under `## Unreleased` (unitedNotes). Any other change
 	// of them by either side is merged by hand.
 	bulletsUnited
+	// lanesUnited is the table of fuzz lanes: the rows that both sides added (unitedLanes). Any other change of it by either side
+	// is merged by hand.
+	lanesUnited
 
 	// text says how a conflict in the file was resolved.
 	export function text() returns String
@@ -101,6 +104,7 @@ enum Resolution
 			selfTimes gives "the rows of both sides, in the order of the dates of their commits, one for each commit and machine"
 			regenerate gives "written again from the merged inputs"
 			bulletsUnited gives "the bullets that both sides added under {unreleasedLine}, main's first"
+			lanesUnited gives "the rows of the lanes that both sides added, main's first"
 		end 'resolution'
 	end 'text'
 end 'Resolution'
@@ -111,13 +115,17 @@ let specsPassedPath = "specs/passed.txt"
 // same form as specsPassedPath's, with no scope.
 let specsPassedWasmPath = "specs/passed.wasm32-wasi.txt"
 
+// fuzzLanesPath is the table of fuzz lanes, which tools/gen/fuzzlanes makes the lists of lanes from.
+let fuzzLanesPath = "tools/fuzzshards/lanes.tsv"
+
 // resolutionOf says how a conflict in the file is resolved. The files that a generator writes are written again; the lists of
-// passes (each target's) and the table of the self compile times are the union of the rows of the two sides, and the release notes
-// of the bullets the two sides added. A spec file is written by hand, as any test is.
+// passes (each target's) and the table of the self compile times are the union of the rows of the two sides, the release notes of
+// the bullets the two sides added, and the table of fuzz lanes of the rows they added. A spec file is written by hand, as any test is.
 function resolutionOf(path String) returns Resolution
 	if path == specsPassedPath or path == specsPassedWasmPath then return Resolution.rowsSorted
 	if path == selftime.tablePath then return Resolution.selfTimes
 	if path == check.releaseNotesPath then return Resolution.bulletsUnited
+	if path == fuzzLanesPath then return Resolution.lanesUnited
 	if sys.isGeneratedPath(path) then return Resolution.regenerate
 	return Resolution.byHand
 end 'resolutionOf'
@@ -130,7 +138,8 @@ function regeneratedFile(path String) returns bool
 		regenerate gives true
 		byHand or
 		selfTimes or
-		bulletsUnited gives false
+		bulletsUnited or
+		lanesUnited gives false
 	end 'resolution'
 end 'regeneratedFile'
 
@@ -140,10 +149,78 @@ function mergedSides(resolution Resolution, path String, base String, onMain Str
 		rowsSorted gives Option.some(try passedrows.union(base, ours: onMain, theirs: landing))
 		selfTimes gives Option.some(try selftime.union(base, ours: onMain, theirs: landing))
 		bulletsUnited gives unitedNotes(base, onMain: onMain, landing: landing)
+		lanesUnited gives unitedLanes(base, onMain: onMain, landing: landing)
 		byHand gives panic("land: {path} is merged by hand")
 		regenerate gives panic("land: {path} is written again, not merged")
 	end 'resolution'
 end 'mergedSides'
+
+typealias LaneNames = Map with String, Count
+
+// LaneTable is a version of the table of fuzz lanes: each row with the lines above it that follow the row before, and the lines
+// after the last row.
+type LaneTable
+	export var blocks as StringArray
+	export var tail as String
+
+	static function make(consumes blocks StringArray, tail String) returns LaneTable
+		return LaneTable{blocks: blocks, tail: tail.clone()}
+	end 'make'
+
+	function text() returns String
+		return "{rows.joined(blocks)}{tail}"
+	end 'text'
+end 'LaneTable'
+
+// UnreadLanes is why a version of the table of fuzz lanes is not held as rows that a merge can tell apart.
+enum UnreadLanes implements Error
+	// repeated is two rows of one lane.
+	repeated
+end 'UnreadLanes'
+
+function parsedLanes(text String) returns LaneTable throws UnreadLanes
+	var blocks = StringArray.create(0)
+	var lanes = LaneNames.create()
+	var pending = StringArray.create(0)
+	for line in rows.split(text) 'lines'
+		pending.push(line.clone())
+		if line == "" or line.startsWith("#") then continue 'lines'
+		let lane = (try line.split("\t").get(0) otherwise panic("land: a line splits into one cell at least")).clone()
+		if lanes.contains(lane) then throw UnreadLanes.repeated
+		lanes.upsert(lane, value: 0)
+		blocks.push(pending.joined(separator: "\n"))
+		pending = StringArray.create(0)
+	end 'lines'
+	return LaneTable.make(blocks, tail: rows.joined(pending))
+end 'parsedLanes'
+
+// onlyAddsLanes is whether side did nothing to base but add rows: every row of base is in side, in order and with the lines above
+// it, and the lines after the last row are as they were.
+function onlyAddsLanes(side LaneTable, base LaneTable) returns bool
+	if side.tail != base.tail then return false
+	var at = 0 as Count
+	for block in base.blocks 'base'
+		while at < side.blocks.count() and side.blocks.get(at) != block 'added'
+			at = at + 1
+		end 'added'
+		if at == side.blocks.count() then return false
+	end 'base'
+	return true
+end 'onlyAddsLanes'
+
+// unitedLanes merges the two sides of the table of fuzz lanes that both changed from base, where each side only added rows: every
+// row of both, main's first where the two added at one place, and a row both added once. Anything else, an ancestor with no row
+// and one lane added with two different rows among it, is none, which is a conflict by hand.
+function unitedLanes(base String, onMain String, landing String) returns Option with String
+	let baseTable = try parsedLanes(base) otherwise return Option.none
+	let mainTable = try parsedLanes(onMain) otherwise return Option.none
+	let landingTable = try parsedLanes(landing) otherwise return Option.none
+	if baseTable.blocks.count() == 0 then return Option.none
+	if not onlyAddsLanes(mainTable, base: baseTable) or not onlyAddsLanes(landingTable, base: baseTable) then return Option.none
+	let united = LaneTable.make(rows.unionRows(baseTable.blocks, ours: mainTable.blocks, theirs: landingTable.blocks), tail: baseTable.tail)
+	let merged = try parsedLanes(united.text()) otherwise return Option.none
+	return Option.some(merged.text())
+end 'unitedLanes'
 
 // porcelainPaths are the files that the lines of `git status --porcelain` name, the new name of a renamed one.
 function porcelainPaths(porcelain String) returns StringArray

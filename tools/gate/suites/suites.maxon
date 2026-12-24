@@ -15,61 +15,6 @@
 // run with the machine's: a bug of the runtime's memory ordering showed only at four workers, so the counts reach past two.
 export let behaviourWorkers = "1,2,4"
 
-// plainSeeds is how many programs of the plain generator the gate runs, fuzz's own default, which a test holds it to.
-let plainSeeds = "300"
-
-// proofSeeds is how many programs of the proof generator the gate runs, which is what fits in half a minute and is far more
-// than the few that find a hole in a proof the generator is aimed at (the closure that changes an index, a count effect).
-let proofSeeds = "180"
-
-// serviceGraphs is how many of the services lane's 6,898 send graphs the gate runs, spread evenly over them, which takes
-// under a minute where every one takes over twenty (`fuzz --services` alone, which the nightly runs).
-let serviceGraphs = "200"
-
-// waitSeeds is how many programs of the waits generator the gate runs, each a service whose message reaches a waiting leaf
-// through chains of doors, under the interpreter alone; the nightly fuzz runs the lane over its whole range of seeds.
-let waitSeeds = "200"
-
-// ownershipSeeds is how many programs of the ownership generator the gate runs, each a handful of cases through the doors of the
-// borrow rules, judged against the checker and then built natively on the sanitized runtime and compared with the interpreter.
-// A seed takes about half a second, so the count is what takes about as long as the slowest of the other fuzz steps (`fuzz` with
-// its default programs); the nightly fuzz runs the lane over its whole range of seeds.
-let ownershipSeeds = "200"
-
-// ownershipAwaited is the divisor of the seeds of the ownership generator whose program the gate judges in its awaited form too, which
-// takes longer than the program as it is written: these keep the step near its time, and the nightly fuzz judges every second seed's.
-let ownershipAwaited = "8"
-
-// moduleSeeds is how many programs of the modules generator the gate runs, each compiled split into modules and as one module,
-// for the interpreter and natively. The count is what takes no longer than `fuzz ownership`.
-let moduleSeeds = "100"
-
-// splitSeeds is how many programs of the splits generator the gate runs from splitFirstSeed, each checked in six forms, and some run in
-// each, which take about 2 s. The generator takes the kinds of its programs in turn, so these hold some of them; the nightly fuzz runs the
-// lane over its whole range of seeds.
-let splitFirstSeed = "398433"
-
-let splitSeeds = "8"
-
-// brandSeeds is how many programs of the brands generator the gate runs, each checked as it is and with an `as` before each place of
-// another brand, which take about 10 s.
-let brandSeeds = "200"
-
-// mutantSeeds is how many seeds of the mutants generator the gate runs, of eight mutants each, which take about 20 s.
-let mutantSeeds = "200"
-
-// concurrentSeeds is how many programs of the concurrency generator the gate runs, each under six schedules and three times
-// natively, which takes seconds where the wide run (fuzz --concurrent --native --count=2000) takes minutes.
-let concurrentSeeds = "40"
-
-// schedulerSeeds is how many seeds of the scheduler lane the gate runs, each a harness of tests/runtime on the machine model under
-// the search that the seed draws; the nightly fuzz runs the lane over its whole range of seeds.
-let schedulerSeeds = "200"
-
-// stacksSeeds is how many programs of the stacks generator the gate runs, a multiple of 3 so that each ending is reached as
-// often as the others, and what takes about 20 s.
-let stacksSeeds = "12"
-
 let wslVariable = "WSLENV"
 
 export let hostOnlyFlag = "--host-only"
@@ -390,18 +335,8 @@ union Work
 	duplicationLedger
 	waitsLedger
 	growsLinearly
-	fuzz
-	fuzzProofs
-	fuzzServices
-	fuzzWaits
-	fuzzOwnership
-	fuzzModules
-	fuzzSplits
-	fuzzBrands
-	fuzzMutants
-	fuzzConcurrent
-	fuzzScheduler
-	fuzzStacks
+	// fuzzLane is a fuzz step of the table of fuzz lanes.
+	fuzzLane(run FuzzRun)
 	benchmarksCompile
 	examples
 	sitePages
@@ -473,18 +408,7 @@ export type Step
 			singleLineIfs or
 			waitsLedger or
 			growsLinearly or
-			fuzz or
-			fuzzProofs or
-			fuzzServices or
-			fuzzWaits or
-			fuzzOwnership or
-			fuzzModules or
-			fuzzSplits or
-			fuzzBrands or
-			fuzzMutants or
-			fuzzConcurrent or
-			fuzzScheduler or
-			fuzzStacks or
+			fuzzLane or
 			benchmarksCompile or
 			examples or
 			selfForArm64 or
@@ -565,42 +489,10 @@ export type Suite
 		// A stage of the compiler that grows faster than the program it compiles shows only at sizes that no test has: the ladder of
 		// generated programs is built and linted at each size, the allocations of both held to a linear growth.
 		all.push(Step.make(growthStep, lane: checksLane, work: Work.growsLinearly))
-		// Every program the generator writes that the checker accepts must run clean under the interpreter: a violation is a
-		// hole in the checker.
-		all.push(Step.make("fuzz", lane: fuzzLane, work: Work.fuzz))
-		// The proof generator's programs aim at the range analysis's proofs of access and arithmetic: an access the analysis proved
-		// that lies outside its array is a violation under the interpreter, and the executable must print what the interpreter does.
-		all.push(Step.make("fuzz proofs", lane: fuzzLane, work: Work.fuzzProofs))
-		// Every run of the services lane's send graphs must keep the interpreter's oracles of backpressure.
-		all.push(Step.make("fuzz services", lane: fuzzLane, work: Work.fuzzServices))
-		// A message that a service accepts must not wait on another party while the service is held, and one it refuses must wait:
-		// the checker's verdict on the waits generator's programs agrees with the interpreter's held-wait oracle.
-		all.push(Step.make("fuzz waits", lane: fuzzLane, work: Work.fuzzWaits))
-		// A case that borrows, moves or frees what it reads through must be refused with the code its truth names, and one the
-		// checker accepts must run clean: the refusals of the ownership generator's programs agree with what the interpreter and the
-		// sanitized executable do with the same cases, whose output must be the interpreter's.
-		all.push(Step.make("fuzz ownership", lane: fuzzLane, work: Work.fuzzOwnership))
-		// A program of several modules is compiled as the same program written as one module is: the two are accepted, give one
-		// output and exit code under the interpreter, and each runs natively as it does there.
-		all.push(Step.make("fuzz modules", lane: fuzzLane, work: Work.fuzzModules))
-		// A program gets one verdict from the checker however its declarations are placed into modules, at any depth of the type
-		// arguments its calls build.
-		all.push(Step.make("fuzz splits", lane: fuzzLane, work: Work.fuzzSplits))
-		// A value of one typealias of a generic instance goes where another is wanted through an `as` alone, whichever way it is passed.
-		all.push(Step.make("fuzz brands", lane: fuzzLane, work: Work.fuzzBrands))
-		// A program that is nearly right is refused for what is wrong with it or accepted: the check and the formatter neither panic nor
-		// hang.
-		all.push(Step.make("fuzz mutants", lane: fuzzLane, work: Work.fuzzMutants))
-		// The concurrency generator's programs, parallel loops, async lends and services, are accepted by construction and give
-		// one output under every schedule: under the race oracle and the oracles of backpressure, under six schedules of the
-		// interpreter and natively, the outputs must agree.
-		all.push(Step.make("fuzz concurrent", lane: fuzzLane, work: Work.fuzzConcurrent))
-		// The runtime's scheduler, run on the machine model under a search of each seed: no park or wake of it is lost, and no
-		// stack is run twice.
-		if runsSchedulerFuzz(host.target) then all.push(Step.make(schedulerFuzzStep, lane: fuzzLane, work: Work.fuzzScheduler))
-		// A program of the stacks generator carries the truth of its run, and its executable must run as that truth says: what it
-		// prints, how it ends and the names of the failing thread's calls.
-		all.push(Step.make("fuzz stacks", lane: fuzzLane, work: Work.fuzzStacks))
+		// A step for each row of the table of fuzz lanes (tools/fuzzshards/lanes.tsv), which holds the reasons of each.
+		for run in fuzzRuns() 'fuzz'
+			if run.runsOn(host) then all.push(Step.make(run.step, lane: fuzzLane, work: Work.fuzzLane(run.clone())))
+		end 'fuzz'
 		all.push(Step.make("benchmarks compile", lane: buildsLane, work: Work.benchmarksCompile))
 		all.push(Step.make(examplesStep, lane: buildsLane, work: Work.examples))
 		all.push(Step.make(sitePagesStep, lane: focusedLane, work: Work.sitePages))
@@ -696,18 +588,7 @@ export type Suite
 			duplicationLedger then try dupes.check(root, compiler: compiler, env: env, change: change)
 			waitsLedger then try waits.check(root, compiler: compiler, env: env)
 			growsLinearly then try scale.requireLinearGrowth(root, compiler: compiler, table: host.table)
-			fuzz then try self.fuzzSharded(StringArray.create(0), count: plainSeeds)
-			fuzzProofs then try self.fuzzSharded(words("--proofs --native"), count: proofSeeds)
-			fuzzServices then try self.compile(words("fuzz --services --count={serviceGraphs}"))
-			fuzzWaits then try self.fuzzSharded(words("--waits"), count: waitSeeds)
-			fuzzOwnership then try self.fuzzSharded(words("--ownership --native --sanitize --awaited={ownershipAwaited}"), count: ownershipSeeds)
-			fuzzModules then try self.fuzzSharded(words("--modules --native"), count: moduleSeeds)
-			fuzzSplits then try self.compile(words("fuzz --splits --seed={splitFirstSeed} --count={splitSeeds}"))
-			fuzzBrands then try self.fuzzSharded(words("--brands"), count: brandSeeds)
-			fuzzMutants then try self.fuzzSharded(words("--mutants"), count: mutantSeeds)
-			fuzzConcurrent then try self.fuzzSharded(words("--concurrent --native"), count: concurrentSeeds)
-			fuzzScheduler then try self.compile(words("fuzz --scheduler --count={schedulerSeeds}"))
-			fuzzStacks then try self.fuzzSharded(words("--stacks"), count: stacksSeeds)
+			fuzzLane(run) then try self.fuzz(run)
 			benchmarksCompile then try self.benchmarksCompile()
 			examples then try compileExamples(self)
 			sitePages then try checkSitePages(root, website: tools.declared(Need.website).directory(), node: tools.declared(Need.node).program(host))
@@ -748,13 +629,30 @@ export type Suite
 		_ = try sys.capture(root, env: env, name: name, args: args)
 	end 'quiet'
 
+	// fuzz runs a lane in the form of its run.
+	function fuzz(run FuzzRun) throws sys.Failure
+		match run.form 'form'
+			shards(first) then try self.fuzzSharded(run.flags, first: first, count: run.count)
+			alone(first) then try self.fuzzAlone(run, seed: ["--seed={first}"])
+			seedless then try self.fuzzAlone(run, seed: StringArray.create(0))
+		end 'form'
+	end 'fuzz'
+
+	// fuzzAlone runs a lane in one process, with the words of its first seed.
+	function fuzzAlone(run FuzzRun, seed StringArray) throws sys.Failure
+		var args = ["fuzz"]
+		args.append(run.flags.clone())
+		args.append(seed.clone())
+		args.push("--count={run.count}")
+		try self.compile(args)
+	end 'fuzzAlone'
+
 	// fuzzSharded runs `fuzz` with the flags over the count of seeds from the first, in a process for each of the machine's
-	// processors (tools/fuzzshards), and keeps the directory of their output where a seed failed. It is for a lane whose one
-	// process leaves the others idle.
-	export function fuzzSharded(flags StringArray, count String) throws sys.Failure
+	// processors (tools/fuzzshards), and keeps the directory of their output where a seed failed.
+	export function fuzzSharded(flags StringArray, first String, count String) throws sys.Failure
 		let sharder = try programs.program(root, compiler: compiler, source: programs.fuzzShardsSource)
 		let out = try sys.temporaryDirectory("gate-fuzz.")
-		var args = [compiler.clone(), "1", count.clone()]
+		var args = [compiler.clone(), first.clone(), count.clone()]
 		args.append(flags.clone())
 		var sharded = env.clone()
 		sharded.upsert("FUZZ_OUT", value: out.clone())

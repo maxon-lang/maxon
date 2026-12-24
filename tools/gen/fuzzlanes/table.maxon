@@ -1,0 +1,258 @@
+// The table of fuzz lanes, tools/fuzzshards/lanes.tsv: a header of the columns' names, then a row for each lane of `maxon fuzz`.
+
+let tablePath = "tools/fuzzshards/lanes.tsv"
+
+// columnNames are the columns of the table in order, as its header names them.
+let columnNames = ["lane", "counts", "own-procs", "gate-flags", "gate-first", "gate-count", "gate-hosts", "nightly-hosts", "nightly-flags", "nightly-count", "nightly-minutes"]
+
+let laneColumn = 0 as Count
+
+let countsColumn = 1 as Count
+
+let ownProcessorsColumn = 2 as Count
+
+let gateFlagsColumn = 3 as Count
+
+let gateFirstColumn = 4 as Count
+
+let gateCountColumn = 5 as Count
+
+let gateHostsColumn = 6 as Count
+
+let nightlyHostsColumn = 7 as Count
+
+let nightlyFlagsColumn = 8 as Count
+
+let nightlyCountColumn = 9 as Count
+
+let nightlyMinutesColumn = 10 as Count
+
+let yesWord = "yes"
+
+let noWord = "no"
+
+// standardLane is the lane that a run with no lane's flag has.
+let standardLane = "standard"
+
+// buildMinutes is what a nightly job's bound leaves beside its fuzz step, for the build of the compiler and the upload.
+let buildMinutes = 15 as Count
+
+// GateHosts are the hosts whose gate runs a lane: every one, or that of the targets table's row with the role services alone.
+enum GateHosts
+	every = "every"
+	services = "services"
+end 'GateHosts'
+
+// NightlyHosts are the role of the targets table that a lane's night runs on: a job over every row of nightly-fuzz, or one job
+// on the services runner.
+enum NightlyHosts
+	nightlyFuzz = "nightly-fuzz"
+	services = "services"
+end 'NightlyHosts'
+
+// Night is a lane's nightly job: where it runs, the flags after the lane's own, the count of seeds of a night (none for a lane
+// that takes no seed) and the job's bound in minutes.
+type Night
+	var hosts as NightlyHosts
+	var flags as StringArray
+	var count as Option with Count
+	var minutes as Count
+
+	static function make(hosts NightlyHosts, consumes flags StringArray, consumes count Option with Count, minutes Count) returns Night
+		return Night{hosts: hosts, flags: flags, count: count, minutes: minutes}
+	end 'make'
+end 'Night'
+
+// Lane is a row of the table. first is the gate's first seed, none for a lane that takes no seed.
+type Lane
+	var name as String
+	var counts as bool
+	var ownProcessors as bool
+	var gateFlags as StringArray
+	var first as Option with Count
+	var gateCount as Count
+	var gateHosts as GateHosts
+	var night as Option with Night
+	var line as Count
+
+	static function make(consumes name String, counts bool, ownProcessors bool, consumes gateFlags StringArray, consumes first Option with Count, gateCount Count, gateHosts GateHosts, consumes night Option with Night, line Count) returns Lane
+		return Lane{name: name, counts: counts, ownProcessors: ownProcessors, gateFlags: gateFlags, first: first, gateCount: gateCount, gateHosts: gateHosts, night: night, line: line}
+	end 'make'
+
+	// flags are the words that choose the lane: none for the standard one.
+	function flags() returns StringArray
+		var words = StringArray.create(0)
+		if name != standardLane then words.push("--{name}")
+		return words
+	end 'flags'
+
+	// runFlags are the words that choose the lane, then the flags of a run.
+	function runFlags(after StringArray) returns StringArray
+		var words = self.flags()
+		words.append(after.clone())
+		return words
+	end 'runFlags'
+
+	// gateWords are the words of the command of the lane's gate step.
+	function gateWords() returns StringArray
+		var words = self.runFlags(gateFlags)
+		if first.isSome() then words.push("--seed={first.clone().unwrap()}")
+		words.push("--count={gateCount}")
+		return words
+	end 'gateWords'
+
+	function step() returns String
+		if name == standardLane then return "fuzz"
+		return "fuzz {name}"
+	end 'step'
+
+	function job() returns String
+		if name == standardLane then return "fuzz"
+		return "fuzz-{name}"
+	end 'job'
+end 'Lane'
+
+typealias Lanes = Array with Lane
+
+// FuzzLanesError is what the table or the workflow's template is refused for, or the file that could not be read.
+export union FuzzLanesError implements Error
+	file(error output.FileError)
+	cell(error tsv.CellError)
+	header(line Count)
+	noRows
+	laneTwice(line Count, name String, first Count)
+	uncountedStandard(line Count)
+	nightlyMissing(line Count, column String)
+	nightlyUnwanted(line Count, column String)
+	seedless(line Count, first String, count String)
+	shortBound(line Count, minutes Count)
+	noNightSeeds
+	shapeTwice(name String)
+	shapeUnknown(name String)
+	shapeMissing(name String)
+	shapeUnended(name String)
+	stray(line String)
+	unpaired(line String)
+	unfilled(name String, inside String)
+	unplaced(name String, inside String)
+	manyLines(name String, inside String)
+
+	export function text() returns String
+		return match self 'error'
+			file(error) gives error.text()
+			cell(error) gives "{tablePath}:{error.text()}"
+			header(line) gives "{tablePath}:{line}: the first row is the header, {output.quoted(columnNames.joined(separator: " "))} apart by tabs"
+			noRows gives "{tablePath}: the table holds no lane"
+			laneTwice(line, name, first) gives "{tablePath}:{line}: the lane {name} has a row on line {first} already: a lane has one"
+			uncountedStandard(line) gives "{tablePath}:{line}: the lane {standardLane} has no flag to name it by where counts is {noWord}: write {yesWord}"
+			nightlyMissing(line, column) gives "{tablePath}:{line}: {column} is {tsv.noneCell} where nightly-hosts names a night's hosts: give it, or write {tsv.noneCell} in nightly-hosts"
+			nightlyUnwanted(line, column) gives "{tablePath}:{line}: {column} is given where nightly-hosts is {tsv.noneCell}: write {tsv.noneCell}, or name the night's hosts"
+			seedless(line, first, count) gives "{tablePath}:{line}: gate-first is {first} and nightly-count is {count}: a lane that takes a seed gives both, and a lane that takes none writes {tsv.noneCell} in both"
+			shortBound(line, minutes) gives "{tablePath}:{line}: nightly-minutes is {minutes}, and the fuzz step has {buildMinutes} less than its job: write more than {buildMinutes}"
+			noNightSeeds gives "{tablePath}: no lane gives a nightly-count, so a night has no range of seeds"
+			shapeTwice(name) gives "{templatePath}: the shape {name} is there twice"
+			shapeUnknown(name) gives "{templatePath}: the generator has no shape {name}"
+			shapeMissing(name) gives "{templatePath}: the template lacks the shape {name}"
+			shapeUnended(name) gives "{templatePath}: the shape {name} has no {shapeEnd} line"
+			stray(line) gives "{templatePath}: {output.quoted(line)} ends no shape"
+			unpaired(line) gives "{templatePath}: {output.quoted(line)} holds a {placeholderMark} with no other to end its name"
+			unfilled(name, inside) gives "{templatePath}: {inside} holds the placeholder {placeholderMark}{name}{placeholderMark}, which the generator does not fill there"
+			unplaced(name, inside) gives "{templatePath}: {inside} lacks the placeholder {placeholderMark}{name}{placeholderMark}"
+			manyLines(name, inside) gives "{templatePath}: {inside} holds the placeholder {placeholderMark}{name}{placeholderMark} within a line, and its text is not one line: give it a line of its own"
+		end 'error'
+	end 'text'
+end 'FuzzLanesError'
+
+// readLanes are the rows of the table's text, in its order.
+function readLanes(src String) returns Lanes throws FuzzLanesError
+	let rows = tsv.rows(src)
+	let header = try rows.first() otherwise throw FuzzLanesError.noRows
+	if header.cols.joined(separator: "\t") != columnNames.joined(separator: "\t") then throw FuzzLanesError.header(header.line)
+	var lanes = Lanes.create(0)
+	for (i, row) in rows.enumerated() 'rows'
+		if i == 0 then continue 'rows'
+		let lane = try readLane(row) otherwise (error) 'refused'
+			throw error
+		end 'refused'
+		for earlier in lanes 'earlier'
+			if earlier.name == lane.name then throw FuzzLanesError.laneTwice(row.line, name: lane.name.clone(), first: earlier.line)
+		end 'earlier'
+		lanes.push(lane)
+	end 'rows'
+	if lanes.count() == 0 then throw FuzzLanesError.noRows
+	return lanes
+end 'readLanes'
+
+function readLane(row tsv.Row) returns Lane throws FuzzLanesError
+	try row.shaped(tsv.Shape.of(columnNames.count())) otherwise (error) 'shape'
+		throw FuzzLanesError.cell(error)
+	end 'shape'
+	let name = row.column(laneColumn)
+	let counts = try choiceOf(row, at: countsColumn)
+	if name == standardLane and not counts then throw FuzzLanesError.uncountedStandard(row.line)
+	let ownProcessors = try choiceOf(row, at: ownProcessorsColumn)
+	let first = try optionalNumber(row, at: gateFirstColumn)
+	let gateCount = try numberAt(row, at: gateCountColumn)
+	let gateHosts = try gateHostsOf(row)
+	let night = try nightOf(row, seeded: first.isSome())
+	return Lane.make(name, counts: counts, ownProcessors: ownProcessors, gateFlags: tsv.words(row.column(gateFlagsColumn)), first: first, gateCount: gateCount, gateHosts: gateHosts, night: night, line: row.line)
+end 'readLane'
+
+// nightOf is the nightly job of a row, none where nightly-hosts is none; seeded is whether the lane takes a seed.
+function nightOf(row tsv.Row, seeded bool) returns Option with Night throws FuzzLanesError
+	let word = row.column(nightlyHostsColumn)
+	if word == tsv.noneCell 'never'
+		for column in [nightlyFlagsColumn, nightlyCountColumn, nightlyMinutesColumn] 'unwanted'
+			if row.column(column) != tsv.noneCell then throw FuzzLanesError.nightlyUnwanted(row.line, column: columnName(column))
+		end 'unwanted'
+		return Option.none
+	end 'never'
+	let hosts = try nightlyHostsOf(row)
+	if row.column(nightlyMinutesColumn) == tsv.noneCell then throw FuzzLanesError.nightlyMissing(row.line, column: columnName(nightlyMinutesColumn))
+	let minutes = try numberAt(row, at: nightlyMinutesColumn)
+	if minutes <= buildMinutes then throw FuzzLanesError.shortBound(row.line, minutes: minutes)
+	let count = try optionalNumber(row, at: nightlyCountColumn)
+	if count.isSome() != seeded then throw FuzzLanesError.seedless(row.line, first: row.column(gateFirstColumn), count: row.column(nightlyCountColumn))
+	return Option.some(Night.make(hosts, flags: tsv.words(row.column(nightlyFlagsColumn)), count: count, minutes: minutes))
+end 'nightOf'
+
+function columnName(column Count) returns String
+	return (try columnNames.get(column) otherwise panic("fuzzlanes: a column past the table's")).clone()
+end 'columnName'
+
+function choiceOf(row tsv.Row, at Count) returns bool throws FuzzLanesError
+	return try row.choice(at, first: yesWord, second: noWord) otherwise (error) 'refused'
+		throw FuzzLanesError.cell(error)
+	end 'refused'
+end 'choiceOf'
+
+function numberAt(row tsv.Row, at Count) returns Count throws FuzzLanesError
+	return try row.number(at) otherwise (error) 'refused'
+		throw FuzzLanesError.cell(error)
+	end 'refused'
+end 'numberAt'
+
+function optionalNumber(row tsv.Row, at Count) returns Option with Count throws FuzzLanesError
+	if row.column(at) == tsv.noneCell then return Option.none
+	return Option.some(try numberAt(row, at: at))
+end 'optionalNumber'
+
+function gateHostsOf(row tsv.Row) returns GateHosts throws FuzzLanesError
+	let word = row.column(gateHostsColumn)
+	var words = StringArray.create(0)
+	for hosts in GateHosts.allCases 'hosts'
+		if hosts.rawValue == word then return hosts
+		words.push(hosts.rawValue.clone())
+	end 'hosts'
+	throw FuzzLanesError.cell(row.notWord(gateHostsColumn, words: words))
+end 'gateHostsOf'
+
+function nightlyHostsOf(row tsv.Row) returns NightlyHosts throws FuzzLanesError
+	let word = row.column(nightlyHostsColumn)
+	var words = [tsv.noneCell.clone()]
+	for hosts in NightlyHosts.allCases 'hosts'
+		if hosts.rawValue == word then return hosts
+		words.push(hosts.rawValue.clone())
+	end 'hosts'
+	throw FuzzLanesError.cell(row.notWord(nightlyHostsColumn, words: words))
+end 'nightlyHostsOf'

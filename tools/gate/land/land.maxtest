@@ -31,6 +31,7 @@ test 'a file that a tool merges or a generator writes is resolved by it, any oth
 	if resolutionOf("docs/self-compile-times.md") != Resolution.selfTimes then panic("the self compile times")
 	if resolutionOf("maxon-bin/ir/ops_gen.maxon") != Resolution.regenerate then panic("a generated file")
 	if resolutionOf("RELEASE_NOTES.md") != Resolution.bulletsUnited then panic("the release notes")
+	if resolutionOf("tools/fuzzshards/lanes.tsv") != Resolution.lanesUnited then panic("the table of fuzz lanes")
 	if resolutionOf("specs/README.md") != Resolution.byHand or resolutionOf("specs/ints.md") != Resolution.byHand or resolutionOf("maxon-bin/a.maxon") != Resolution.byHand then panic("a hand-written file")
 end 'a file that a tool merges or a generator writes is resolved by it, any other by hand'
 
@@ -74,6 +75,54 @@ test 'the rows of two sides of a table are united, each where it was'
 	if merged != "a\nlanding\nb\nmain\n" then panic("merged as {merged}")
 	if rows.union("a\nb\n", ours: "b\n", theirs: "a\nb\nc\n") != "b\nc\n" then panic("a deleted row came back")
 end 'the rows of two sides of a table are united, each where it was'
+
+let laneHeader = "# The lanes.\nlane\tcounts\n"
+
+let firstLane = "# Why the first.\nfirst\tyes\n"
+
+let lastLane = "last\tno\n"
+
+// lanes is a table of fuzz lanes whose rows below the header are the text.
+function lanes(below String) returns String
+	return "{laneHeader}{below}"
+end 'lanes'
+
+function expectLanes(base String, onMain String, landing String, want String)
+	match unitedLanes(base, onMain: onMain, landing: landing) 'merged'
+		some(got) then expectText(got, want: want)
+		none then panic("merged by hand:\n{landing}\nover\n{onMain}")
+	end 'merged'
+end 'expectLanes'
+
+// expectLanesByHand holds the merge to refusing the sides, whichever of them is main's.
+function expectLanesByHand(base String, one String, other String)
+	if unitedLanes(base, onMain: one, landing: other).isSome() or unitedLanes(base, onMain: other, landing: one).isSome() then panic("merged by tool:\n{one}\nand\n{other}")
+end 'expectLanesByHand'
+
+test 'two landings that each add a lane to the table of fuzz lanes are merged with both rows, main\'s first'
+	let base = lanes("{firstLane}{lastLane}")
+	let ofMain = "# Why main's.\n# Two lines of it.\nofmain\tyes\n"
+	let ofLanding = "# Why the landing's.\noflanding\tno\n"
+	expectLanes(base, onMain: lanes("{firstLane}{lastLane}{ofMain}"), landing: lanes("{firstLane}{lastLane}{ofLanding}"), want: lanes("{firstLane}{lastLane}{ofMain}{ofLanding}"))
+	expectLanes(base, onMain: lanes("{firstLane}{ofMain}{lastLane}"), landing: lanes("{firstLane}{ofLanding}{lastLane}"), want: lanes("{firstLane}{ofMain}{ofLanding}{lastLane}"))
+	expectLanes(base, onMain: lanes("{firstLane}{lastLane}{ofMain}"), landing: lanes("{firstLane}{lastLane}{ofMain}{ofLanding}"), want: lanes("{firstLane}{lastLane}{ofMain}{ofLanding}"))
+end 'two landings that each add a lane to the table of fuzz lanes are merged with both rows, main\'s first'
+
+test 'a lane\'s row changed on both sides is merged by hand'
+	let base = lanes("{firstLane}{lastLane}")
+	let beside = lanes("{firstLane}{lastLane}added\tyes\n")
+	expectLanesByHand(base, one: lanes("{firstLane}last\tyes\n"), other: lanes("{firstLane}last\tmaybe\n"))
+	let changed = lanes("{firstLane}last\tyes\n")
+	let reasoned = lanes("# Another reason.\nfirst\tyes\n{lastLane}")
+	let removed = lanes(firstLane)
+	let reordered = lanes("{lastLane}{firstLane}")
+	let trailed = lanes("{firstLane}{lastLane}# A note below every row.\n")
+	let twice = lanes("{firstLane}{lastLane}added\tno\n")
+	for other in [changed, reasoned, removed, reordered, trailed, twice] 'changes'
+		expectLanesByHand(base, one: other, other: beside)
+	end 'changes'
+	expectLanesByHand("", one: base, other: beside)
+end 'a lane\'s row changed on both sides is merged by hand'
 
 test 'the Landed line names the commit, the gate time and the tier'
 	let none = landedLine("s", tipName: "abc", gate: "1m", tier: Tier.none)

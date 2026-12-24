@@ -1,0 +1,67 @@
+// The checks that hold the table of fuzz lanes and the lanes of `fuzz` to each other. fuzzlanes_gen.maxtest, made from the
+// table, gives the rows and declares the tests.
+
+type FuzzLaneRow
+	var lane as FuzzLane
+	var counts as bool
+	var gate as StringArray
+	var nightly as Option with StringArray
+
+	static function make(lane FuzzLane, counts bool, consumes gate StringArray, consumes nightly Option with StringArray) returns FuzzLaneRow
+		return FuzzLaneRow{lane: lane, counts: counts, gate: gate, nightly: nightly}
+	end 'make'
+end 'FuzzLaneRow'
+
+typealias FuzzLaneRows = Array with FuzzLaneRow
+
+function expectOneRowOfEachLane(rows FuzzLaneRows)
+	for lane in FuzzLane.allCases 'lanes'
+		var found = 0 as Count
+		for row in rows 'rows'
+			if row.lane == lane then found = try found + 1 otherwise panic("fuzz: more rows than a Count")
+		end 'rows'
+		if found != 1 then panic("fuzz: the table of fuzz lanes has {found} rows of the lane {lane.name}")
+	end 'lanes'
+end 'expectOneRowOfEachLane'
+
+function expectFlags(rows FuzzLaneRows)
+	for row in rows 'rows'
+		let flag = row.lane.flag()
+		if row.lane == FuzzLane.standard 'standard'
+			if flag.isSome() then panic("fuzz: the standard lane has a flag")
+		end 'standard' else 'named'
+			if not flag.isSome() or flag.unwrap() != "--{row.lane.name}" then panic("fuzz: the flag of the lane {row.lane.name} is not --{row.lane.name}")
+		end 'named'
+	end 'rows'
+end 'expectFlags'
+
+function expectCounts(rows FuzzLaneRows)
+	for row in rows 'rows'
+		if row.counts != row.lane.printsCounts() then panic("fuzz: the table of fuzz lanes says counts {row.counts} of the lane {row.lane.name}")
+	end 'rows'
+end 'expectCounts'
+
+// expectCommandLine panics unless `fuzz` with the words is a command line that maxon takes as a run of the lane.
+function expectCommandLine(lane FuzzLane, words StringArray)
+	let line = "{commandline.fuzzCommandName} {words.joined(separator: " ")}"
+	if commandline.refusalOfCommandLine(commandline.fuzzCommandName, options: words, words: StringArray.create(0)).isSome() then panic("fuzz: `{line}` is refused")
+	// The driver takes --sanitize into the options before the command reads its own words.
+	var process = TestProcess.start()
+	var given = process.options(checkoutHome())
+	given.runtimeSwitches.sanitizes = words.contains(commandline.sanitizeFlag)
+	var args = [commandline.fuzzCommandName.clone()]
+	for word in words 'words'
+		if word != commandline.sanitizeFlag then args.push(word.clone())
+	end 'words'
+	let read = try readFuzzOptions(args, given: given) otherwise panic("fuzz: reading the flags writes no output")
+	process.ended()
+	if not read.isSome() then panic("fuzz: `{line}` is not read as a run")
+	if read.unwrap().lane != lane then panic("fuzz: `{line}` is not a run of the lane {lane.name}")
+end 'expectCommandLine'
+
+function expectCommandLines(rows FuzzLaneRows)
+	for row in rows 'rows'
+		expectCommandLine(row.lane, words: row.gate)
+		if row.nightly.isSome() then expectCommandLine(row.lane, words: row.nightly.clone().unwrap())
+	end 'rows'
+end 'expectCommandLines'

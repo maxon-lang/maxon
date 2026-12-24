@@ -1,0 +1,149 @@
+// The workflow's template: its lines outside every shape, and its shapes, each between a line `@@shape <name>@@` and a line
+// `@@end@@`, which the generator fills once for each job. A placeholder is a name between two `@@`: a line that is one alone is
+// replaced by the lines of its text, none or more, and one within a line by its one line.
+
+let placeholderMark = "@@"
+
+let shapeStart = "@@shape "
+
+let shapeEnd = "@@end@@"
+
+// outsideShapes names the lines outside every shape, in a refusal.
+let outsideShapes = "the template"
+
+// ShapeName is a shape that the generator fills.
+enum ShapeName
+	matrix = "matrix"
+	services = "services"
+	shardsRun = "shards-run"
+	aloneRun = "alone-run"
+end 'ShapeName'
+
+// Shapes are the lines of each shape of the template by its name.
+typealias Shapes = Map with String, StringArray
+
+// Template is the template's lines outside every shape, and its shapes.
+type Template
+	var lines as StringArray
+	var shapes as Shapes
+
+	function shape(name ShapeName) returns StringArray
+		return (try shapes.get(name.rawValue) otherwise panic("fuzzlanes: a parsed template holds every shape")).clone()
+	end 'shape'
+
+	static function parsed(text String) returns Template throws FuzzLanesError
+		var lines = StringArray.create(0)
+		var shapes = Shapes.create()
+		var open = Option.none as Option with String
+		var body = StringArray.create(0)
+		for line in text.split("\n") 'lines'
+			if line.startsWith(shapeStart) and line.endsWith(placeholderMark) 'start'
+				match open 'nested'
+					some(name) then throw FuzzLanesError.shapeUnended(name.clone())
+					none then break
+				end 'nested'
+				open = Option.some(shapeNameOf(line))
+				body = StringArray.create(0)
+				continue 'lines'
+			end 'start'
+			if line == shapeEnd 'end'
+				match open 'ended'
+					some(name) then try addShape(shapes, name: name, lines: body.clone())
+					none then throw FuzzLanesError.stray(line.clone())
+				end 'ended'
+				open = Option.none
+				continue 'lines'
+			end 'end'
+			if open.isSome() 'inside'
+				body.push(line.clone())
+			end 'inside' else 'outside'
+				lines.push(line.clone())
+			end 'outside'
+		end 'lines'
+		match open 'unended'
+			some(name) then throw FuzzLanesError.shapeUnended(name.clone())
+			none then break
+		end 'unended'
+		for name in ShapeName.allCases 'wanted'
+			if not shapes.contains(name.rawValue) then throw FuzzLanesError.shapeMissing(name.rawValue.clone())
+		end 'wanted'
+		return Template{lines: lines, shapes: shapes}
+	end 'parsed'
+end 'Template'
+
+// shapeNameOf is the name that a shape's first line gives it.
+function shapeNameOf(line String) returns String
+	let start = (try line.cutPrefix(shapeStart) otherwise panic("fuzzlanes: a shape's line starts with its word")).clone()
+	return start.sliceBytes(0, endPos: try start.byteLength() - placeholderMark.byteLength() otherwise panic("fuzzlanes: a shape's line ends with its mark")).clone()
+end 'shapeNameOf'
+
+function addShape(mutates shapes Shapes, name String, consumes lines StringArray) throws FuzzLanesError
+	var known = false
+	for wanted in ShapeName.allCases 'wanted'
+		if wanted.rawValue == name then known = true
+	end 'wanted'
+	if not known then throw FuzzLanesError.shapeUnknown(name.clone())
+	if shapes.contains(name) then throw FuzzLanesError.shapeTwice(name.clone())
+	shapes.upsert(name.clone(), value: lines)
+end 'addShape'
+
+// Fill is the text of a placeholder, as lines.
+type Fill
+	var name as String
+	var lines as StringArray
+
+	static function of(name String, consumes lines StringArray) returns Fill
+		return Fill{name: name.clone(), lines: lines}
+	end 'of'
+
+	static function line(name String, text String) returns Fill
+		return Fill{name: name.clone(), lines: [text.clone()]}
+	end 'line'
+end 'Fill'
+
+typealias Fills = Array with Fill
+
+// filled is lines with every placeholder replaced by its fill. A placeholder that no fill names, a fill that no placeholder of
+// lines places and a text of several lines within a line are refused; inside names the lines in the refusal.
+function filled(lines StringArray, fills Fills, inside String) returns StringArray throws FuzzLanesError
+	var out = StringArray.create(0)
+	var placed = StringArray.create(0)
+	for line in lines 'lines'
+		let parts = line.split(placeholderMark)
+		if parts.count() == 1 'plain'
+			out.push(line.clone())
+			continue 'lines'
+		end 'plain'
+		if parts.count() mod 2 == 0 then throw FuzzLanesError.unpaired(line.clone())
+		if parts.count() == 3 and parts.get(0) == "" and parts.get(2) == "" 'alone'
+			let name = parts.get(1).clone()
+			out.append(try textOf(fills, name: name, inside: inside))
+			placed.push(name)
+			continue 'lines'
+		end 'alone'
+		var rebuilt = ""
+		for (i, part) in parts.enumerated() 'parts'
+			if i mod 2 == 0 'text'
+				rebuilt = "{rebuilt}{part}"
+				continue 'parts'
+			end 'text'
+			let name = part.clone()
+			let text = try textOf(fills, name: name, inside: inside)
+			if text.count() != 1 then throw FuzzLanesError.manyLines(name, inside: inside.clone())
+			rebuilt = "{rebuilt}{text.get(0)}"
+			placed.push(name)
+		end 'parts'
+		out.push(rebuilt)
+	end 'lines'
+	for fill in fills 'fills'
+		if not placed.contains(fill.name) then throw FuzzLanesError.unplaced(fill.name.clone(), inside: inside.clone())
+	end 'fills'
+	return out
+end 'filled'
+
+function textOf(fills Fills, name String, inside String) returns StringArray throws FuzzLanesError
+	for fill in fills 'fills'
+		if fill.name == name then return fill.lines.clone()
+	end 'fills'
+	throw FuzzLanesError.unfilled(name.clone(), inside: inside.clone())
+end 'textOf'

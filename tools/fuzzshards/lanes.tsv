@@ -1,0 +1,61 @@
+# The lanes of `maxon fuzz`, one row each, in the order of the gate's fuzz steps and of the nightly's jobs. tools/gen/fuzzlanes
+# makes the nightly workflow, the gate's fuzz steps, the list of lanes that print no counts, the compiler's test of the lanes and
+# docs/FUZZ_LANES_gen.md from it, and a test of maxon-bin/driver holds it to FuzzLane. A # block directly above a row is the
+# reasons of the row. `-` is none.
+#
+# lane: a case of FuzzLane, whose flag is --<lane> (standard has none). The cells of flags never repeat it.
+# counts: whether a run prints the line of counts that fuzzshards reads.
+# own-procs: whether the lane spreads a run over the processors itself, so a shard of it is given one.
+# gate-flags, gate-first, gate-count: the gate's flags, first seed (`-` for a lane that takes no seed) and --count.
+# gate-hosts: every host whose gate runs the part fuzz, or the host of the targets table with the role services alone.
+# nightly-hosts: the role of the targets table that the night's job or jobs run on, `-` for no night.
+# nightly-flags, nightly-count: the night's flags and count of seeds (`-` for a lane that takes no seed).
+# nightly-minutes: the job's timeout-minutes, of which the fuzz step has all but the build of the compiler's.
+lane	counts	own-procs	gate-flags	gate-first	gate-count	gate-hosts	nightly-hosts	nightly-flags	nightly-count	nightly-minutes
+# Every program that the generator writes and the checker accepts must run clean under the interpreter: a violation is a hole in
+# the checker. The gate runs fuzz's own default count, which a test holds it to.
+standard	yes	no	-	1	300	every	nightly-fuzz	--native	20000	120
+# The programs aim at the range analysis's proofs of access and arithmetic: an access that the analysis proved and that lies
+# outside its array is a violation under the interpreter, and the executable must print what the interpreter does. The gate's
+# count fits in half a minute and is far more than the few that find a hole in a proof the generator is aimed at.
+proofs	yes	no	--native	1	180	every	-	-	-	-
+# Every run of the send graphs must keep the interpreter's oracles of backpressure. The gate runs a sample of the graphs, spread
+# evenly over them, which takes under a minute where every one takes over twenty. The lane takes no seed and no range: the
+# graphs are the same every night, and the interpreter's schedules are the same on every host.
+services	no	no	-	-	200	every	services	-	-	60
+# A message that a service accepts must not wait on another party while the service is held, and one it refuses must wait: the
+# checker's verdict on each program agrees with the interpreter's held-wait oracle.
+waits	yes	no	-	1	200	every	nightly-fuzz	-	20000	180
+# A case that borrows, moves or frees what it reads through must be refused with the code its truth names, and one the checker
+# accepts must run clean, as must its executable on the sanitized runtime, with the interpreter's output. A seed takes about half
+# a second, so the gate's count takes about as long as its slowest other fuzz step. --awaited judges the awaited form of the
+# programs whose seed it divides too, which takes longer than the program as written: the gate's divisor keeps the step near its
+# time, and the night judges every second seed's, where every seed's would take the job past its time.
+ownership	yes	no	--native --sanitize --awaited=8	1	200	every	nightly-fuzz	--native --sanitize --awaited=2	20000	240
+# A program of several modules must be judged as the same program written as one module: both accepted, with one output and
+# exit code under the interpreter, each running natively as it does there. The gate's count takes no longer than its ownership
+# step. A seed builds four executables, so a night runs fewer of them than of the other lanes.
+modules	yes	no	--native	1	100	every	nightly-fuzz	--native	5000	120
+# A program gets one verdict from the checker however its declarations are placed into modules, at any depth of the type
+# arguments its calls build. The generator takes the kinds of its programs in turn, so the gate's seeds hold some of them. The
+# lane spreads the forms of its programs over the processors itself.
+splits	no	yes	-	398433	8	every	nightly-fuzz	-	20000	180
+# A value of one typealias of a generic instance goes where another is wanted through an `as` alone, whichever way it is passed.
+# The programs are checked and none runs, so one host judges them for every target.
+brands	yes	no	-	1	200	every	services	-	20000	60
+# A program that is nearly right is refused for what is wrong with it or accepted: the check and the formatter neither panic nor
+# hang. None runs, so one host judges them for every target.
+mutants	yes	no	-	1	200	every	services	-	20000	60
+# The programs, parallel loops, async lends and services, are accepted by construction and give one output under every schedule
+# of the interpreter, under the race oracle and the oracles of backpressure, and natively. The gate's count takes seconds where a
+# wide run takes minutes.
+concurrent	yes	no	--native	1	40	every	-	-	-	-
+# The runtime's scheduler runs on the machine model under a search of each seed: no park or wake of it is lost, and no stack is
+# run twice. The model runs an x64 Linux image on every host, so a seed gives one answer everywhere and the lane is no target's:
+# the host of the role services alone runs it.
+scheduler	no	yes	-	1	200	services	services	-	20000	180
+# A program of the stacks generator carries the truth of its run, and its executable must run as that truth says: what it
+# prints, how it ends and the names of the failing thread's calls. The gate's count is a multiple of 3, so that each ending is
+# reached as often as the others. Each executable is run three times and computes for longer than the programs of the other
+# lanes, so a night runs fewer of them.
+stacks	no	no	-	1	12	every	nightly-fuzz	-	2000	120

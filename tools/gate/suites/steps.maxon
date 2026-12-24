@@ -47,11 +47,45 @@ function specsCompiledFor(host String) returns Option with String
 	return Option.none
 end 'specsCompiledFor'
 
-// runsSchedulerFuzz is whether the host's gate runs the scheduler lane of fuzz. The machine model runs an x64 Linux image on
-// every host, so the lane is no target's, and x64 Linux alone pays for it.
-function runsSchedulerFuzz(host String) returns bool
-	return host == x64LinuxTarget
-end 'runsSchedulerFuzz'
+// FuzzHosts are the hosts whose gate runs a fuzz step: every one, or that of the role services, for a lane whose verdict every
+// host would share.
+enum FuzzHosts
+	every
+	services
+end 'FuzzHosts'
+
+// FuzzForm is the processes a fuzz step runs its lane in, which the generator of the table of fuzz lanes decides.
+union FuzzForm
+	// shards is a process for each processor (tools/fuzzshards), each with its share of the seeds from the first.
+	shards(first String)
+	// alone is one process over the seeds from the first.
+	alone(first String)
+	// seedless is one process of a lane that takes no seed.
+	seedless
+end 'FuzzForm'
+
+// FuzzRun is a fuzz step of the gate, as fuzzRuns makes it from the table of fuzz lanes: its name, the flags of its lane and
+// step, the form of its run, its count and its hosts.
+type FuzzRun
+	var step as String
+	var flags as StringArray
+	var form as FuzzForm
+	var count as String
+	var hosts as FuzzHosts
+
+	static function make(step String, consumes flags StringArray, consumes form FuzzForm, count String, hosts FuzzHosts) returns FuzzRun
+		return FuzzRun{step: step.clone(), flags: flags, form: form, count: count.clone(), hosts: hosts}
+	end 'make'
+
+	function runsOn(host Host) returns bool
+		return match self.hosts 'hosts'
+			every gives true
+			services gives host.target == host.table.services
+		end 'hosts'
+	end 'runsOn'
+end 'FuzzRun'
+
+typealias FuzzRuns = Array with FuzzRun
 
 function runsUnderWsl(h Host, t String) returns bool
 	return h.windows() and not h.hostOnly and t == wslTarget and not h.table.crossBuilt.contains(t)

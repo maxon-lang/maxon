@@ -1,0 +1,109 @@
+// The table of fuzz lanes' rules on small tables and a small template, and the files generated from them.
+
+// tableOf is the table with the header and the rows.
+function tableOf(rows StringArray) returns String
+	return "{columnNames.joined(separator: "\t")}\n{rows.joined(separator: "\n")}\n"
+end 'tableOf'
+
+let standardRow = "standard\tyes\tno\t-\t1\t3\tevery\tnightly-fuzz\t--native\t200\t60"
+
+// templateOf is a template with the lines of top before its jobs, and every shape.
+function templateOf(top StringArray) returns String
+	var lines = top.clone()
+	lines.append(["jobs:", "@@jobs@@", "needs: [@@needs@@]"])
+	lines.append(["@@shape matrix@@", "m @@job@@ @@job-minutes@@/@@step-minutes@@", "@@seed-env@@", "@@procs-env@@", "@@run@@", "@@end@@"])
+	lines.append(["@@shape services@@", "s @@job@@ @@job-minutes@@/@@step-minutes@@", "@@seed-env@@", "@@procs-env@@", "@@run@@", "@@end@@"])
+	lines.append(["@@shape shards-run@@", "shards@@flags@@", "@@end@@"])
+	lines.append(["@@shape alone-run@@", "alone@@flags@@ @@lane@@", "@@end@@", ""])
+	return lines.joined(separator: "\n")
+end 'templateOf'
+
+let topLines = ["top @@stride@@ (@@count-defaults@@)", "@@seeds-env@@", "@@count-outputs@@", "@@count-assignments@@", "log@@log-counts@@", "@@count-output-lines@@", "summary@@summary-counts@@"]
+
+function made(table String, template String) returns output.Outputs
+	return try outputsOf(table, template: template) otherwise (error) 'refused'
+		panic("good input was refused: {error.text()}")
+	end 'refused'
+end 'made'
+
+function refusal(table String, template String) returns String
+	let taken = try outputsOf(table, template: template) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	panic("the input was taken, where a test expects a refusal: it makes {taken.count()} files")
+end 'refusal'
+
+function expectFile(outs output.Outputs, at Count, path String, lines StringArray) throws TestFailure
+	let file = try outs.get(at) otherwise panic("no file {at}")
+	try Expect.equal(file.path, expected: path)
+	try Expect.equal(file.code, expected: lines.joined(separator: "\n"))
+end 'expectFile'
+
+let wantWorkflow = ["# {generatedNote}", "top 200 (200 and 50 of --splits)", "  SEEDS_PER_NIGHT: \"200\"", "  SPLITS_SEEDS_PER_NIGHT: \"50\"", "      splits-count: $\{\{ steps.range.outputs.splits-count \}\}", "          splits_count=$\{COUNT:-$SPLITS_SEEDS_PER_NIGHT\}", "log, $splits_count of --splits", "          echo \"splits-count=$splits_count\" >> \"$GITHUB_OUTPUT\"", "summary, $splits_count of \\`--splits\\`", "jobs:", "m fuzz 60/45", "          START: $\{\{ needs.prepare.outputs.start \}\}", "          COUNT: $\{\{ needs.prepare.outputs.count \}\}", "shards --native", "", "s fuzz-services 30/15", "alone --services services", "", "m fuzz-splits 40/25", "          START: $\{\{ needs.prepare.outputs.start \}\}", "          COUNT: $\{\{ needs.prepare.outputs.splits-count \}\}", "          MAXON_MAX_PROCS: \"1\"", "shards --splits --x --y", "", "needs: [fuzz, fuzz-services, fuzz-splits]", ""]
+
+let wantGate = ["// {generatedNote}", "", "// fuzzRuns are the fuzz steps of the gate, in the order of the table of fuzz lanes.", "function fuzzRuns() returns FuzzRuns", "\tvar runs = FuzzRuns.create(0)", "\truns.push(FuzzRun.make(\"fuzz\", flags: StringArray.create(0), form: FuzzForm.shards(\"1\"), count: \"3\", hosts: FuzzHosts.every))", "\truns.push(FuzzRun.make(\"fuzz services\", flags: [\"--services\"], form: FuzzForm.seedless, count: \"2\", hosts: FuzzHosts.every))", "\truns.push(FuzzRun.make(\"fuzz splits\", flags: [\"--splits\"], form: FuzzForm.alone(\"9\"), count: \"8\", hosts: FuzzHosts.services))", "\truns.push(FuzzRun.make(\"fuzz proofs\", flags: [\"--proofs\", \"--native\"], form: FuzzForm.shards(\"1\"), count: \"4\", hosts: FuzzHosts.every))", "\treturn runs", "end 'fuzzRuns'", ""]
+
+let wantShards = ["// {generatedNote}", "", "// lanesWithoutCounts are the flags of the lanes whose runs print no line of counts.", "function lanesWithoutCounts() returns StringArray", "\treturn [\"--services\", \"--splits\"]", "end 'lanesWithoutCounts'", ""]
+
+let wantLanesTest = ["// {generatedNote}", "", "// fuzzLaneRows are the rows of the table of fuzz lanes, each naming its lane, with the words of its gate step and night.", "function fuzzLaneRows() returns FuzzLaneRows", "\tvar rows = FuzzLaneRows.create(0)", "\trows.push(FuzzLaneRow.make(FuzzLane.standard, counts: true, gate: [\"--seed=1\", \"--count=3\"], nightly: Option.some([\"--native\", \"--seed=1\", \"--count=200\"])))", "\trows.push(FuzzLaneRow.make(FuzzLane.services, counts: false, gate: [\"--services\", \"--count=2\"], nightly: Option.some([\"--services\"])))", "\trows.push(FuzzLaneRow.make(FuzzLane.splits, counts: false, gate: [\"--splits\", \"--seed=9\", \"--count=8\"], nightly: Option.some([\"--splits\", \"--x\", \"--y\", \"--seed=1\", \"--count=50\"])))", "\trows.push(FuzzLaneRow.make(FuzzLane.proofs, counts: true, gate: [\"--proofs\", \"--native\", \"--seed=1\", \"--count=4\"], nightly: Option.none))", "\treturn rows", "end 'fuzzLaneRows'", "", "test 'every lane of fuzz has one row of the table of fuzz lanes'", "\texpectOneRowOfEachLane(fuzzLaneRows())", "end 'every lane of fuzz has one row of the table of fuzz lanes'", "", "test 'a row\\'s flag is its lane\\'s'", "\texpectFlags(fuzzLaneRows())", "end 'a row\\'s flag is its lane\\'s'", "", "test 'a row says counts where its lane prints them'", "\texpectCounts(fuzzLaneRows())", "end 'a row says counts where its lane prints them'", "", "test 'the gate\\'s and the nightly\\'s words of each row are a fuzz command line of the row\\'s lane'", "\texpectCommandLines(fuzzLaneRows())", "end 'the gate\\'s and the nightly\\'s words of each row are a fuzz command line of the row\\'s lane'", ""]
+
+let wantDocument = ["<!-- {generatedNote} -->", "", "# The lanes of `maxon fuzz`", "", "Where each lane of `maxon fuzz` runs, with its seeds and bounds. The table is `tools/fuzzshards/lanes.tsv`, which holds the", "reasons of each row. A lane that runs one process for each processor runs through `tools/fuzzshards`, which gives each process", "its share of the seeds. The hosts and their roles are the rows of `tools/scripts/targets/targets.tsv`.", "", "## The gate", "", "The steps are in the gate's part `fuzz`, in this order.", "", "| Lane | Step | Command | Processes | Hosts |", "|---|---|---|---|---|", "| standard | `fuzz` | `fuzz --seed=1 --count=3` | one each processor | every host whose gate runs the part `fuzz` |", "| services | `fuzz services` | `fuzz --services --count=2` | one | every host whose gate runs the part `fuzz` |", "| splits | `fuzz splits` | `fuzz --splits --seed=9 --count=8` | one | the host of the role `services` |", "| proofs | `fuzz proofs` | `fuzz --proofs --native --seed=1 --count=4` | one each processor | every host whose gate runs the part `fuzz` |", "", "## The nightly", "", "`.github/workflows/nightly-fuzz.yml` has a job for each of these lanes. A lane with seeds runs the night's from the first of", "the range, and a `count` given by hand is each such lane's; a lane with none takes no range.", "No night runs `proofs`.", "", "| Lane | Job | Command | Seeds | Processes | Hosts | Job, step (minutes) | Artifact of a failure |", "|---|---|---|---|---|---|---|---|", "| standard | `fuzz` | `fuzz --native` | 200 | one each processor | each of the role `nightly-fuzz` | 60, 45 | `fuzz-failures-<target>` |", "| services | `fuzz-services` | `fuzz --services` | none | one | the services runner | 30, 15 | `fuzz-services-failures` |", "| splits | `fuzz-splits` | `fuzz --splits --x --y` | 50 | one each processor, `MAXON_MAX_PROCS=1` | each of the role `nightly-fuzz` | 40, 25 | `fuzz-splits-failures-<target>` |", ""]
+
+test 'the table makes the nightly, the gate\'s runs, the shards\' list, the lanes test and the document'
+	let table = tableOf([standardRow, "services\tno\tno\t-\t-\t2\tevery\tservices\t-\t-\t30", "splits\tno\tyes\t-\t9\t8\tservices\tnightly-fuzz\t--x --y\t50\t40", "proofs\tyes\tno\t--native\t1\t4\tevery\t-\t-\t-\t-"])
+	let outs = made(table, template: templateOf(topLines))
+	Expect.equal(outs.count(), expected: 5)
+	try expectFile(outs, at: 0, path: ".github/workflows/nightly-fuzz.yml", lines: wantWorkflow)
+	try expectFile(outs, at: 1, path: "tools/gate/suites/fuzzlanes_gen.maxon", lines: wantGate)
+	try expectFile(outs, at: 2, path: "tools/fuzzshards/lanes_gen.maxon", lines: wantShards)
+	try expectFile(outs, at: 3, path: "maxon-bin/driver/fuzzlanes_gen.maxtest", lines: wantLanesTest)
+	try expectFile(outs, at: 4, path: "docs/FUZZ_LANES_gen.md", lines: wantDocument)
+end 'the table makes the nightly, the gate\'s runs, the shards\' list, the lanes test and the document'
+
+function expectForms(table String, gate GateForm, night NightForm) throws TestFailure
+	let lanes = try readLanes(table) otherwise (error) 'refused'
+		panic("good input was refused: {error.text()}")
+	end 'refused'
+	let forms = formsOf(try lanes.first() otherwise panic("a table with no lane"))
+	try Expect.equal(forms.gate == gate, expected: true)
+	try Expect.equal(forms.night == night, expected: true)
+end 'expectForms'
+
+test 'a seedless, an own-procs and an ordinary lane have their forms of run in the gate and in a night'
+	try expectForms(tableOf(["services\tno\tno\t-\t-\t2\tevery\tservices\t-\t-\t30"]), gate: GateForm.seedless, night: NightForm.seedless)
+	try expectForms(tableOf(["splits\tno\tyes\t-\t9\t8\tservices\tnightly-fuzz\t-\t50\t40"]), gate: GateForm.alone, night: NightForm.pinnedShards)
+	try expectForms(tableOf([standardRow]), gate: GateForm.shards, night: NightForm.shards)
+end 'a seedless, an own-procs and an ordinary lane have their forms of run in the gate and in a night'
+
+test 'a cell the column does not take is refused at its line naming the column\'s words'
+	let template = templateOf(topLines)
+	Expect.equal(refusal(tableOf([standardRow.replace("standard\tyes", with: "standard\tmaybe")]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: \"maybe\" is none of its column's words: write yes or no")
+	Expect.equal(refusal(tableOf([standardRow.replace("\tevery\t", with: "\tmine\t")]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: \"mine\" is none of its column's words: write every or services")
+	Expect.equal(refusal(tableOf([standardRow.replace("\tnightly-fuzz\t", with: "\tweekly\t")]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: \"weekly\" is none of its column's words: write -, nightly-fuzz or services")
+	Expect.contains(refusal(tableOf([standardRow.replace("\t3\t", with: "\tfew\t")]), template: template), needle: "tools/fuzzshards/lanes.tsv:2: \"few\" is no number", message: "count")
+	Expect.contains(refusal(tableOf([standardRow.replace("\t60", with: "")]), template: template), needle: "has 11 tab-separated columns, found 10", message: "columns")
+end 'a cell the column does not take is refused at its line naming the column\'s words'
+
+test 'a lane given twice is refused'
+	Expect.equal(refusal(tableOf([standardRow, standardRow]), template: templateOf(topLines)), expected: "tools/fuzzshards/lanes.tsv:3: the lane standard has a row on line 2 already: a lane has one")
+end 'a lane given twice is refused'
+
+test 'a seedless lane with a first seed or a nightly count is refused'
+	let template = templateOf(topLines)
+	Expect.equal(refusal(tableOf([standardRow.replace("\t1\t3\t", with: "\t-\t3\t")]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: gate-first is - and nightly-count is 200: a lane that takes a seed gives both, and a lane that takes none writes - in both")
+	Expect.equal(refusal(tableOf([standardRow.replace("\t200\t", with: "\t-\t")]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: gate-first is 1 and nightly-count is -: a lane that takes a seed gives both, and a lane that takes none writes - in both")
+end 'a seedless lane with a first seed or a nightly count is refused'
+
+test 'a placeholder of the template that no column fills is refused'
+	var extra = topLines
+	extra.push("@@extra@@")
+	Expect.equal(refusal(tableOf([standardRow]), template: templateOf(extra)), expected: "tools/gen/fuzzlanes/nightly-fuzz.template.yml: the template holds the placeholder @@extra@@, which the generator does not fill there")
+	Expect.equal(refusal(tableOf([standardRow]), template: templateOf(topLines).replace("needs: [@@needs@@]", with: "needs: []")), expected: "tools/gen/fuzzlanes/nightly-fuzz.template.yml: the template lacks the placeholder @@needs@@")
+end 'a placeholder of the template that no column fills is refused'
+
+test 'the step\'s bound is the job\'s less the build\'s 15 minutes'
+	let outs = made(tableOf([standardRow.replace("\t60", with: "\t16")]), template: templateOf(topLines))
+	let workflow = try outs.get(0) otherwise panic("no workflow")
+	Expect.contains(workflow.code, needle: "\nm fuzz 16/1\n", message: "a bound of 16")
+	Expect.equal(refusal(tableOf([standardRow.replace("\t60", with: "\t15")]), template: templateOf(topLines)), expected: "tools/fuzzshards/lanes.tsv:2: nightly-minutes is 15, and the fuzz step has 15 less than its job: write more than 15")
+end 'the step\'s bound is the job\'s less the build\'s 15 minutes'

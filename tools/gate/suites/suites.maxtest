@@ -147,10 +147,6 @@ test 'the parts of the gate are the whole of it'
 			end 'parts'
 			if runBy != 1 then panic("{h.target}: the lane {lane} is run by {runBy} parts")
 		end 'lanes'
-		var wantFuzz = ["fuzz", "fuzz proofs", "fuzz services", "fuzz waits", "fuzz ownership", "fuzz modules", "fuzz splits", "fuzz brands", "fuzz mutants", "fuzz concurrent"]
-		if h.target == x64LinuxTarget then wantFuzz.push(schedulerFuzzStep.clone())
-		wantFuzz.push("fuzz stacks")
-		if inPart(suite, part: partFuzz) != wantFuzz then panic("{h.target}: the fuzz part is {inPart(suite, part: partFuzz).joined(separator: ",")}")
 		if h.crossBuilt() then continue 'hosts'
 		var wantCross = StringArray.create(0)
 		for t in foreignTargets(h) 'foreign'
@@ -345,7 +341,31 @@ test 'the matchers read the lines of a dump'
 	if textRva("ImageTextRva = 4096\n").unwrap() != 4096 or hexText(4112) != "0x1010" then panic("the offsets are misread")
 end 'the matchers read the lines of a dump'
 
+// fuzzRunNamed is the fuzz step of that name of the table of fuzz lanes.
+function fuzzRunNamed(step String) returns FuzzRun
+	for run in fuzzRuns() 'runs'
+		if run.step == step then return run.clone()
+	end 'runs'
+	panic("the table of fuzz lanes has no step {step}")
+end 'fuzzRunNamed'
+
+test 'the fuzz part runs a step for each row of the table of fuzz lanes that the host runs, in the table\'s order'
+	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
+		let suite = Suite.make(repositoryRoot, host: h.clone(), compiler: "maxon")
+		var want = StringArray.create(0)
+		for run in fuzzRuns() 'runs'
+			if run.runsOn(h) then want.push(run.step.clone())
+		end 'runs'
+		if inPart(suite, part: partFuzz) != want then panic("{h.target}: the fuzz part is {inPart(suite, part: partFuzz).joined(separator: ",")}")
+	end 'hosts'
+end 'the fuzz part runs a step for each row of the table of fuzz lanes that the host runs, in the table\'s order'
+
+test 'the step of the scheduler lane is the one the table of fuzz lanes names for it'
+	if not fuzzRunNamed(schedulerFuzzStep).flags.contains("--scheduler") then panic("{schedulerFuzzStep} runs another lane")
+end 'the step of the scheduler lane is the one the table of fuzz lanes names for it'
+
 test 'the plain fuzz lane runs as many programs as fuzz does unasked'
+	let plainSeeds = fuzzRunNamed("fuzz").count.clone()
 	let at = try FilePath.from(FilePath.joinedSpelling(repositoryRoot, name: "maxon-bin/driver/fuzz.maxon")) otherwise panic("no path")
 	let source = try File.readText(at) otherwise panic("cannot read {at.path}")
 	if not source.contains("\nlet defaultGeneratedPrograms = {plainSeeds} as Count\n") then panic("fuzz runs another count than {plainSeeds} unasked")

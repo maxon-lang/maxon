@@ -98,6 +98,10 @@ let nativeSelector = "native"
 // CI runs these targets' lanes on a compiler another host cross-built, independently of their native seeds.
 export let crossBuiltSelector = "roles=cross-built-compiler"
 
+// The one target of this role runs what is no target's lane: CI's jobs on the services runner, and here the gate's steps whose
+// verdict every host would share.
+let servicesSelector = "roles=services"
+
 // tableColumn is the column's cell of each row of the table of targets of the repository at root that every selector holds, in the
 // table's order (`matrix.sh list`), read with the bash that bashProgram found: each call of bashProgram runs git, so a reader of
 // several columns finds it once.
@@ -116,18 +120,24 @@ export type Targets
 	export var all as StringArray
 	// crossBuilt limits the suite lanes according to the target's CI role.
 	export var crossBuilt as StringArray
+	// services is the target of the role services.
+	export var services as String
 
-	export static function of(all StringArray, crossBuilt StringArray) returns Targets
-		return Targets{all: all.clone(), crossBuilt: crossBuilt.clone()}
+	export static function of(all StringArray, crossBuilt StringArray, services String) returns Targets
+		return Targets{all: all.clone(), crossBuilt: crossBuilt.clone(), services: services.clone()}
 	end 'of'
 
 	export static function read(root String) returns Targets throws sys.Failure
 		let bash = try bashProgram(root)
 		var native = StringArray.create(0)
 		native.push(nativeSelector.clone())
-		var selectors = native.clone()
-		selectors.push(crossBuiltSelector.clone())
-		return Targets.of(try tableColumn(root, bash: bash, column: targetColumn, selectors: native), crossBuilt: try tableColumn(root, bash: bash, column: targetColumn, selectors: selectors))
+		var crossBuiltRows = native.clone()
+		crossBuiltRows.push(crossBuiltSelector.clone())
+		var servicesRows = native.clone()
+		servicesRows.push(servicesSelector.clone())
+		let services = try tableColumn(root, bash: bash, column: targetColumn, selectors: servicesRows)
+		if services.count() != 1 then throw sys.fail("gate: {services.count()} native rows of the table of targets have {servicesSelector}, and one must")
+		return Targets.of(try tableColumn(root, bash: bash, column: targetColumn, selectors: native), crossBuilt: try tableColumn(root, bash: bash, column: targetColumn, selectors: crossBuiltRows), services: services.joined(separator: ""))
 	end 'read'
 
 	export function hasSeed(target String) returns bool
@@ -166,7 +176,7 @@ end 'releaseSlotPath'
 // fixtureTargets is the table of targets that the gate's tests stand on, so that a test runs no bash (a test of a module can name only
 // that module's own files of tests, so the one fixture is here). Targets.read's test holds it to tools/scripts/targets/targets.tsv.
 export function fixtureTargets() returns Targets
-	return Targets.of(["x64-windows", "x64-linux", "arm64-macos", "arm64-linux"], crossBuilt: ["arm64-linux"])
+	return Targets.of(["x64-windows", "x64-linux", "arm64-macos", "arm64-linux"], crossBuilt: ["arm64-linux"], services: "x64-linux")
 end 'fixtureTargets'
 
 #if os(Windows)

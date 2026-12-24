@@ -100,7 +100,8 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
       (`specs/passed.txt`: the union of the rows, none that a side deleted, the scopes of a row both sides hold
       united; the self compile times: the rows of both sides; `RELEASE_NOTES.md`, where both sides only added whole bullets and
       headings under `## Unreleased`: the bullets of both, main's first, a bullet both added once, and any other change of it
-      by hand; a `*_gen.*` file: main's copy, written again);
+      by hand; `tools/fuzzshards/lanes.tsv`, where both sides only added rows, each with its comment lines: the rows of both, main's
+      first, any other change of it by hand; a `*_gen.*` file: main's copy, written again);
    2. holds the tip to a gated one (1 above) and pushes, `git push origin HEAD:main`, fast-forward only. **The push is what
       decides which landing goes first**: origin refuses it unless main is still the commit that 2.1 rebased onto, so
       landings that race are serialised by it alone;
