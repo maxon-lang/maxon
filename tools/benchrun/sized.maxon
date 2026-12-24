@@ -1,0 +1,219 @@
+// What `fannkuch` and `binary-trees` share: a program that takes its problem size as its argument, built once by every arm,
+// each run of it timed from its start to its end and judged by what it printed and ended with.
+
+// SizedProgram is one program as it is run, and what a run of it must end with and print.
+type SizedProgram
+	var name as String
+	var command as harness.Command
+	// leak is the exit code of the leak check, which a program that is not Maxon's has none of.
+	var leak as Option with ExitInt
+	var exit as ExitInt
+	var output as String
+
+	static function make(name String, consumes command harness.Command, leak Option with ExitInt, exit ExitInt, output String) returns Self
+		return Self{name: name.clone(), command: command, leak: leak.clone(), exit: exit, output: output.clone()}
+	end 'make'
+end 'SizedProgram'
+
+typealias SizedPrograms = Array with SizedProgram
+
+// ProgramTimes are the timed runs of each program in milliseconds, in the programs' order.
+typealias ProgramTimes = Array with harness.Samples
+
+// sizedCommand runs the executable on one problem size, in the directory it was built in.
+function sizedCommand(checkout harness.Checkout, exe String, directory FilePath, size Count) returns harness.Command
+	var command = checkout.command(exe, arguments: ["{size}"])
+	command.directory = directory.path.clone()
+	command.deadlineMs = harness.runDeadlineMs
+	return command
+end 'sizedCommand'
+
+// addArmPrograms adds each arm's program to those that are run, each to end with `exit` and to print `output`.
+function addArmPrograms(mutates programs SizedPrograms, checkout harness.Checkout, arms harness.MaxonArms, size Count, exit ExitInt, output String) throws harness.Failure
+	let leak = try checkout.leakExitCode()
+	for arm in arms 'arms'
+		let command = sizedCommand(checkout, exe: arm.exe, directory: arm.directory, size: size)
+		programs.push(SizedProgram.make(arm.label, command: command, leak: Option.some(leak), exit: exit, output: output))
+	end 'arms'
+end 'addArmPrograms'
+
+// TableControl is what the ratios of a timing table are against.
+enum TableControl
+	// firstArm compares every row with the first, the first's own too.
+	firstArm
+	// peer compares nothing with the first, which is another language's program, and every other row with it.
+	peer
+	nothing
+end 'TableControl'
+
+function timingRows(programs SizedPrograms, times ProgramTimes, against TableControl) returns harness.TimingRows
+	let first = try times.get(0).clone() otherwise panic("timingRows: there is a program")
+	let summary = harness.summarize(first)
+	var rows = harness.TimingRows.create(0)
+	for (i, program) in programs.enumerated() 'programs'
+		let samples = try times.get(i).clone() otherwise panic("timingRows: a program with no times")
+		let compared = match against 'control'
+			firstArm gives true
+			peer gives i > 0
+			nothing gives false
+		end 'control'
+		var control = Option.none as Option with harness.Summary
+		if compared then control = Option.some(summary.clone())
+		rows.push(harness.TimingRow.make(program.name, times: harness.summarize(samples), control: control))
+	end 'programs'
+	return rows
+end 'timingRows'
+
+// printSized heads a run: the session, what the bench says of a reference of its own, and each arm.
+function printSized(bench String, sized SizedArms, details StringArray, options harness.ArmOptions, stem String, reference String)
+	print(harness.sessionHeader(bench, context: sized.context, details: details, options: options))
+	print(reference)
+	print(harness.armLines(sized.arms, stem: stem))
+end 'printSized'
+
+// timedPrograms runs the programs interleaved and verifies every run, a warmup too.
+function timedPrograms(programs SizedPrograms, options harness.ArmOptions, size Count) returns ProgramTimes throws harness.Failure
+	var times = ProgramTimes.create(0)
+	for _ in 0 upto programs.count() 'arms'
+		times.push(harness.Samples.create(0))
+	end 'arms'
+	let at = "n={size}"
+	for turn in harness.interleaved(programs.count(), warmup: options.warmup, runs: options.runs) 'turns'
+		let program = try programs.get(turn.at).clone() otherwise panic("timedPrograms: a turn past the programs")
+		let run = try harness.ranForVerification(program.command, name: program.name)
+		try harness.verifyExit(program.name, at: at, run: run, leak: program.leak.clone(), expected: program.exit)
+		try harness.verifyOutput(program.name, at: at, run: run, expected: program.output)
+		if not turn.timed then continue 'turns'
+		var held = try times.get(turn.at).clone() otherwise panic("timedPrograms: a turn past the programs")
+		held.push(harness.millisOf(run.wallNanos))
+		try times.set(turn.at, value: held) otherwise panic("timedPrograms: a turn past the programs")
+	end 'turns'
+	return times
+end 'timedPrograms'
+
+// SizedArms is what a sized bench measures: the session and each arm's build of the program.
+type SizedArms
+	var context as harness.SessionContext
+	var arms as harness.MaxonArms
+
+	static function make(consumes context harness.SessionContext, consumes arms harness.MaxonArms) returns Self
+		return Self{context: context, arms: arms}
+	end 'make'
+end 'SizedArms'
+
+// buildSizedArms builds the one program of the bench with every arm of the plan.
+function buildSizedArms(checkout harness.Checkout, plan harness.Plan, outDir FilePath, stem String, source FilePath) returns SizedArms throws harness.Failure
+	let context = try harness.SessionContext.of(checkout, host: harness.hostDescription())
+	var programs = harness.ProgramSources.create(0)
+	programs.push(harness.ProgramSource.make(stem, path: source))
+	let build = harness.ArmBuild.create(programs, armsDir: outDir)
+	var arms = harness.MaxonArms.create(0)
+	for planned in plan 'arms'
+		arms.push(try harness.buildArm(checkout, planned: planned, outDir: outDir, build: build))
+	end 'arms'
+	return SizedArms.make(context, arms: arms)
+end 'buildSizedArms'
+
+let lastRunName = "last-run.json"
+
+// JsonMembers are the members of one object of a record, in the order they are written.
+type JsonMembers
+	var keys as StringArray
+	var values as JsonNodeIdArray
+
+	static function none() returns Self
+		return Self{keys: StringArray.create(0), values: JsonNodeIdArray.create(0)}
+	end 'none'
+
+	function add(mutates self, mutates doc JsonDoc, key String, consumes value JsonNode)
+		keys.push(key.clone())
+		values.push(doc.add(value))
+	end 'add'
+
+	function node() returns JsonNode
+		return JsonNode.objectNode(keys.clone(), children: values.clone())
+	end 'node'
+end 'JsonMembers'
+
+function textNode(text String) returns JsonNode
+	return JsonNode.stringNode(text.clone())
+end 'textNode'
+
+function countNode(count Count) returns JsonNode
+	return JsonNode.numberNode(count as JsonFloat)
+end 'countNode'
+
+function listNode(mutates doc JsonDoc, texts StringArray) returns JsonNode
+	var items = JsonNodeIdArray.create(0)
+	for text in texts 'texts'
+		items.push(doc.add(textNode(text)))
+	end 'texts'
+	return JsonNode.arrayNode(items)
+end 'listNode'
+
+function timesNode(mutates doc JsonDoc, times harness.Samples) returns JsonNode
+	let summary = harness.summarize(times)
+	var runs = JsonNodeIdArray.create(0)
+	for time in times 'runs'
+		runs.push(doc.add(JsonNode.numberNode(time as JsonFloat)))
+	end 'runs'
+	var members = JsonMembers.none()
+	members.add(doc, key: "median", value: JsonNode.numberNode(summary.median as JsonFloat))
+	members.add(doc, key: "min", value: JsonNode.numberNode(summary.lowest as JsonFloat))
+	members.add(doc, key: "max", value: JsonNode.numberNode(summary.highest as JsonFloat))
+	members.add(doc, key: "spread_pct", value: JsonNode.numberNode(summary.spreadPercent as JsonFloat))
+	members.add(doc, key: "runs", value: JsonNode.arrayNode(runs))
+	return members.node()
+end 'timesNode'
+
+function armNode(mutates doc JsonDoc, arm harness.MaxonArm) returns JsonNode
+	var identity = JsonMembers.none()
+	identity.add(doc, key: "compiler", value: textNode(arm.identity.compiler))
+	identity.add(doc, key: "bytes", value: countNode(arm.identity.bytes))
+	identity.add(doc, key: "mtime", value: textNode(arm.identity.modified))
+	if arm.identity.tree.isSome() 'checkout'
+		let tree = arm.identity.tree.clone().unwrap()
+		identity.add(doc, key: "head", value: textNode(tree.head))
+		identity.add(doc, key: "dirty", value: JsonNode.boolNode(tree.dirty))
+	end 'checkout'
+	var members = JsonMembers.none()
+	members.add(doc, key: "label", value: textNode(arm.label))
+	members.add(doc, key: "dir", value: textNode(arm.directory.path))
+	members.add(doc, key: "exe", value: textNode(arm.exe))
+	members.add(doc, key: "exe_bytes", value: countNode(arm.exeBytes))
+	members.add(doc, key: "identity", value: identity.node())
+	members.add(doc, key: "compiler", value: textNode(arm.compiler))
+	members.add(doc, key: "source", value: textNode(arm.source))
+	members.add(doc, key: "source_sha256", value: textNode(arm.sourceDigest))
+	return members.node()
+end 'armNode'
+
+// runRecord is what `--json` writes of any sized bench: the session, the size, each program's times and each arm.
+function runRecord(mutates doc JsonDoc, context harness.SessionContext, size Count, runs Count, programs SizedPrograms, times ProgramTimes, arms harness.MaxonArms) returns JsonMembers
+	var stats = JsonMembers.none()
+	for (i, program) in programs.enumerated() 'programs'
+		let samples = try times.get(i).clone() otherwise panic("runRecord: a program with no times")
+		let node = timesNode(doc, times: samples)
+		stats.add(doc, key: program.name, value: node)
+	end 'programs'
+	var built = JsonNodeIdArray.create(0)
+	for arm in arms 'arms'
+		let node = armNode(doc, arm: arm)
+		built.push(doc.add(node))
+	end 'arms'
+	var record = JsonMembers.none()
+	record.add(doc, key: "date", value: textNode(context.today))
+	record.add(doc, key: "head", value: textNode(context.tree.head))
+	record.add(doc, key: "dirty", value: JsonNode.boolNode(context.tree.dirty))
+	record.add(doc, key: "n", value: countNode(size))
+	record.add(doc, key: "runs", value: countNode(runs))
+	record.add(doc, key: "stats", value: stats.node())
+	record.add(doc, key: "arms", value: JsonNode.arrayNode(built))
+	return record
+end 'runRecord'
+
+function writeLastRun(outDir FilePath, mutates doc JsonDoc, record JsonMembers) throws harness.Failure
+	let root = doc.add(record.node())
+	let path = outDir.join(lastRunName)
+	try File.writeText(path, content: Json.stringifyPrettyNode(doc, root: root)) otherwise throw harness.Failure.build("cannot write {path.path}")
+end 'writeLastRun'

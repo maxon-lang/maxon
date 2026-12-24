@@ -70,6 +70,38 @@ function noGo() returns String
 	return "Go is not installed ({goPathVariable} is unset, no go is on the PATH and there is no {goInstallPath()})"
 end 'noGo'
 
+// clangInstallPath is where LLVM installs clang when it is on no PATH, where the system has such a place.
+function clangInstallPath() returns Option with String
+	#if os(Windows)
+		return Option.some("C:\\Program Files\\LLVM\\bin\\clang.exe")
+	#else
+		return Option.none
+	#endif
+end 'clangInstallPath'
+
+// locateClang is clang: the one given, as it is spelled, else LLVM's installed one, else the PATH's.
+function locateClang(given Option with String, installed Option with String, searchPath String) returns Option with String throws Failure
+	if given.isSome() then return given.clone()
+	if installed.isSome() 'llvm'
+		let at = try absolute(installed.clone().unwrap())
+		if isExecutableFile(at) then return Option.some(at.path.clone())
+	end 'llvm'
+	return try findOnPath("clang", searchPath: searchPath)
+end 'locateClang'
+
+function findClang(given Option with String) returns Option with String throws Failure
+	return try locateClang(given, installed: clangInstallPath(), searchPath: environmentText("PATH"))
+end 'findClang'
+
+// noClang says that there is no clang, and where one was looked for.
+function noClang() returns String
+	let elsewhere = match clangInstallPath() 'llvm'
+		some(path) gives " and there is no {path}"
+		none gives ""
+	end 'llvm'
+	return "clang is not installed (there is none on the PATH{elsewhere})"
+end 'noClang'
+
 // requireGo is the go command of a run that cannot go on without it, for the purpose given.
 function requireGo(purpose String) returns String throws Failure
 	match try findGo() 'go'
