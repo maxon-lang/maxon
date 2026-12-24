@@ -1406,6 +1406,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-23 23:24:22 | 17492de3 | The website and the documents are true of the compiler (#943) | 406542 | 7365 | 11184 | 8372 | 19165988 | 1619.8 | 1699.9 | eric-pc x64-windows | C2 +18.2% since 6bdddc27, Cached +40.3% since cf5def37, Lint +17.0% since f6d02133 | 5767 | 93369 | 6.9 | 1.3 | 0.6 | 20375 | — | 205200401664 (index 99.673810, 9ac693de) |
 | 2026-12-23 23:40:37 | eb3661c6 | A lent tuple is changed in place, as every other element is | 408821 | 9297 | 11379 | 8856 | 19285476 | 1627.9 | 1707.2 | eric-pc x64-windows | C2 +24.5% since 6bdddc27, Cached +39.1% since cf5def37, Lint +23.3% since f6d02133 | 5744 | 93369 | 6.5 | 1.2 | 0.1 | 21572 | — | 206625707808 (index 99.855486, 17492de3) |
 | 2026-12-23 23:52:56 | b3e8f0d4 | Refuse a constant left shift that loses bits of a quantity | 409527 | 7440 | 8664 | 8449 | 19077604 | 1620.8 | 1702.1 | eric-pc x64-windows | C2 +18.6% since 6bdddc27, Cached +41.2% since cf5def37, Lint +17.6% since f6d02133 | 5841 | 93391 | 0.9 | 0.3 | 0.3 | 20615 | — | 206027158156 (index 100.072271, eb3661c6) |
+| 2026-12-24 00:08:01 | de998665 | The IR case of a lent interface value says where each lend keeps its words | 409780 | 7600 | 8848 | 8636 | 19100196 | 1621.9 | 1703.8 | eric-pc x64-windows | C2 +21.2% since 6bdddc27, Cached +37.2% since cf5def37, Lint +15.8% since f6d02133 | 5679 | 93391 | 0.6 | 0.9 | 0.4 | 20310 | — | 206038347780 (index 100.078620, b3e8f0d4) |
 
 ## Accepted rises
 
@@ -1971,6 +1972,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 23:24:22 | 17492de3 | eric-pc x64-windows | 6 | 88261952 | 11465.4 | 17875 | 1215.8 | 2.020 | 1.56 | 1.80 | — | 64195130 | 2.025 |
 | 2026-12-23 23:40:37 | eb3661c6 | eric-pc x64-windows | 6 | 88397378 | 11473.5 | 14218 | 1210.5 | 2.020 | 1.95 | 1.81 | — | 64340904 | 2.025 |
 | 2026-12-23 23:52:56 | b3e8f0d4 | eric-pc x64-windows | 6 | 88402215 | 11473.2 | 13921 | 1215.4 | 2.020 | 2.05 | 1.82 | — | 64345180 | 2.025 |
+| 2026-12-24 00:08:01 | de998665 | eric-pc x64-windows | 6 | 88402220 | 11473.2 | 14656 | 1215.4 | 2.020 | 2.10 | 1.83 | — | 64345185 | 2.025 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
