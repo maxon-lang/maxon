@@ -1529,6 +1529,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 18:56:51 | b99454a3 | A syntax error in an #if branch is reported as itself, not as a missing end | 427386 | 8240 | 8349 | 8347 | 20132964 | 1642.6 | 1732.6 | eric-pc x64-windows | C2 +12.4% since 3148dadd, Cached +34.3% since cf5def37, Lint +13.5% since f6d02133 | 5790 | 96796 | 0.5 | 3.1 | 0.4 | 20727 | — | 202984019761 (index 94.515674, 548d3330) |
 | 2026-12-24 18:57:18 | 1411365a | The Python benchmarks are verbs of tools/benchrun: hash, aes, maparms, concurrency, fannkuch, binary-trees and tidy | 427386 | 8371 | 8516 | 8319 | 20132964 | 1640.4 | 1732.5 | eric-pc x64-windows | C2 +12.0% since 3148dadd, Cached +34.0% since cf5def37, Lint +14.7% since f6d02133 | 5778 | 96796 | 2.1 | 0.4 | 0.8 | 20951 | — | 202860437298 (index 94.449672, b99454a3) |
 | 2026-12-24 19:04:53 | 7b38689c | A log sink's record is freed with the last logger that names it, so a program opens any number of sinks | 427432 | 8225 | 8350 | 8302 | 20134244 | 1641.2 | 1732.1 | eric-pc x64-windows | C2 +11.8% since 3148dadd, Cached +34.7% since cf5def37, Lint +14.0% since f6d02133 | 5806 | 96812 | 2.6 | 1.9 | 0.1 | 20817 | — | 202932356514 (index 94.471983, per 1000 lines) |
+| 2026-12-24 19:06:27 | d442ca6a | The proofs fuzzer indexes a table by the code points of texts made of random bytes | 427665 | 8547 | 8418 | 8411 | 20146596 | 1643.2 | 1733.5 | eric-pc x64-windows | C2 +13.2% since 3148dadd, Cached +33.8% since cf5def37, Lint +13.3% since f6d02133 | 5771 | 96812 | 0.9 | 0.4 | 1.1 | 20696 | — | 203047732351 (index 94.467317, 7b38689c) |
 
 ## Accepted rises
 
@@ -2217,6 +2218,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 18:56:51 | b99454a3 | eric-pc x64-windows | 6 | 77559961 | 11092.3 | 13484 | 1094.7 | 1.999 | 2.09 | 1.82 | — | 54042233 | 2.000 |
 | 2026-12-24 18:57:18 | 1411365a | eric-pc x64-windows | 6 | 77559961 | 11092.3 | 13390 | 1097.2 | 1.999 | 2.05 | 1.81 | — | 54042233 | 2.000 |
 | 2026-12-24 19:04:53 | 7b38689c | eric-pc x64-windows | 6 | 77555038 | 11093.4 | 13546 | 1091.3 | 1.999 | 2.18 | 1.82 | — | 54042838 | 2.000 |
+| 2026-12-24 19:06:27 | d442ca6a | eric-pc x64-windows | 6 | 77555038 | 11093.4 | 14203 | 1091.4 | 1.999 | 1.91 | 1.80 | — | 54042838 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
