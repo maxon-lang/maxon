@@ -1476,6 +1476,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 09:11:02 | d5fb7965 | A clause follows a capability word that ends a header, and two tests say the words of `has` | 422081 | 8109 | 8253 | 8192 | 19792996 | 1621.1 | 1709.3 | eric-pc x64-windows | C2 +11.8% since 3148dadd, Cached +34.1% since cf5def37, Lint +12.1% since f6d02133 | 5703 | 95073 | 0.3 | 1.3 | 0.1 | 20207 | — | 200171784673 (index 94.562059, 210f186d) |
 | 2026-12-24 09:14:40 | ae71eb46 | A context names a green thread as long as its status says that it runs, and the ask of a slice lives in the processor | 422078 | 8275 | 8344 | 8210 | 19793060 | 1635.9 | 1728.0 | eric-pc x64-windows | C2 +12.1% since 3148dadd, Cached +34.8% since cf5def37, Lint +10.0% since f6d02133 | 5732 | 95103 | 0.5 | 0.9 | 1.1 | 19826 | — | 200165196905 (index 94.565832, d5fb7965) |
 | 2026-12-24 09:17:37 | 8fa60879 | A wait that readied nothing restores spinning, and one search takes at once | 422080 | 8250 | 8285 | 8325 | 19793636 | 1621.8 | 1712.2 | eric-pc x64-windows | C2 +13.6% since 3148dadd, Cached +34.4% since cf5def37, Lint +10.1% since f6d02133 | 5717 | 95183 | 4.5 | 1.4 | 0.8 | 19846 | — | 200143407702 (index 94.544046, ae71eb46) |
+| 2026-12-24 09:20:32 | 2c4909c5 | A thread is reserved as it is found missing, and a pinned thread's are started by a template | 422092 | 8249 | 8305 | 8258 | 19795172 | 1623.6 | 1711.4 | eric-pc x64-windows | C2 +12.7% since 3148dadd, Cached +33.6% since cf5def37, Lint +9.9% since f6d02133 | 5685 | 95353 | 2.4 | 1.1 | 0.5 | 19813 | — | 200217310718 (index 94.547526, 8fa60879) |
 
 ## Accepted rises
 
@@ -2111,6 +2112,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 09:11:02 | d5fb7965 | eric-pc x64-windows | 6 | 78339922 | 11103.9 | 13468 | 1089.6 | 1.999 | 2.19 | 1.85 | — | 54627687 | 2.000 |
 | 2026-12-24 09:14:40 | ae71eb46 | eric-pc x64-windows | 6 | 78342731 | 11104.2 | 13546 | 1097.5 | 1.999 | 2.34 | 1.88 | — | 54627687 | 2.000 |
 | 2026-12-24 09:17:37 | 8fa60879 | eric-pc x64-windows | 6 | 78360437 | 11105.1 | 13453 | 1096.9 | 1.999 | 2.02 | 1.79 | — | 54627687 | 2.000 |
+| 2026-12-24 09:20:32 | 2c4909c5 | eric-pc x64-windows | 6 | 78383570 | 11106.4 | 13718 | 1091.3 | 1.999 | 1.92 | 1.79 | — | 54627687 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
