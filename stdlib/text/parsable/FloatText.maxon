@@ -91,9 +91,11 @@ end 'FloatTextRead'
 
 extension float
 	/// The double the text is, correctly rounded, in the type the call names (`Ratio.fromString("0.5")` is a `Ratio`): an
-	/// optional `-`, digits with `_` between them, at most one `.`, and an exponent `e` or `E` with an optional sign, as a
-	/// float literal is written. Text that is not one is `ParseError.invalidFormat`; a magnitude past `f64.max`, or a
-	/// number outside the range of the type, is `ParseError.outOfRange`.
+	/// optional `-` and then a float literal as the language writes it, or a whole number, with or without an exponent. A
+	/// digit comes first on each side of the point, `_` may follow a digit of either side, and the exponent is `e` or `E`, an
+	/// optional sign and digits with no `_`: `0.5`, `5`, `1_000.5` and `1e-3` are read, and `.5`, `5.`, `1.0e` and `1.0e1_0`
+	/// are not. Text that is not one is `ParseError.invalidFormat`; a magnitude past `f64.max`, or a number outside the range
+	/// of the type, is `ParseError.outOfRange`.
 	public static function fromString(input String) returns Self throws ParseError
 		let read = try floatTextRead(input, at: 0)
 		if read.endAt != input.byteLength() then throw ParseError.invalidFormat
@@ -103,8 +105,8 @@ extension float
 	end 'fromString'
 
 	/// The 64 bits of the double the text is, correctly rounded, as the signed integer whose sign is the double's: the text
-	/// is read as `fromString` reads it, and a magnitude past `f64.max` is `overflow`, text that is not a float literal
-	/// `malformed`. maxon's library static, the inverse of `textFromBits`.
+	/// is read as `fromString` reads it, in the same form (`0.5` and not `.5`), and a magnitude past `f64.max` is `overflow`,
+	/// text that is not of that form `malformed`. maxon's library static, the inverse of `textFromBits`.
 	public static function bitsFromText(text String) returns __FloatTextResult
 		let read = try floatTextRead(text, at: 0) otherwise return __FloatTextResult.malformed
 		if read.endAt != text.byteLength() then return __FloatTextResult.malformed
@@ -200,57 +202,62 @@ enum FloatTextFailure implements Error
 	overflow
 end 'FloatTextFailure'
 
-// floatTextRead reads the literal that starts at a byte position of the text: an optional `-`, the mantissa's digits,
-// `_` and at most one `.`, and an exponent, and stops at the first byte that none of them admits. It is `invalidFormat`
-// where the literal has no digit before its exponent.
+// floatTextDigitAt is whether the text has a byte at a position and it is a decimal digit.
+function floatTextDigitAt(text String, at Count) returns bool
+	if at >= text.byteLength() then return false
+	let c = text.byteAt(at) as Count
+	return c >= ParseByte.zero.rawValue and c <= ParseByte.nine.rawValue
+end 'floatTextDigitAt'
+
+// floatTextRead reads the float literal or whole number that starts at a byte position of the text, after an optional `-`,
+// and stops before the first byte that does not go on with it: a point that no digit follows, and an `e` that no digit
+// follows after its sign, are left unread. It is `invalidFormat` where no digit starts the number.
 function floatTextRead(text String, at Count) returns FloatTextRead throws ParseError
 	let n = text.byteLength()
 	let (negative, mantissaStart) = parseSignAt(text, at: at)
+	if not floatTextDigitAt(text, at: mantissaStart) then throw ParseError.invalidFormat
 	var cursor = mantissaStart
 	var digits = FloatTextLimbs.create(0)
 	var significant = 0 as Count
 	var fractionDigits = 0 as Count
 	var pastPoint = false
-	var sawDigit = false
 	while cursor < n 'mantissa'
 		let c = text.byteAt(cursor) as Count
-		if c == ParseByte.point.rawValue 'point'
-			if pastPoint then break 'mantissa'
-			pastPoint = true
-		end 'point' else if c >= ParseByte.zero.rawValue and c <= ParseByte.nine.rawValue 'digit'
-			sawDigit = true
+		if c >= ParseByte.zero.rawValue and c <= ParseByte.nine.rawValue 'digit'
 			if pastPoint then fractionDigits = try fractionDigits + 1 otherwise throw ParseError.invalidFormat
 			let d = (c - ParseByte.zero.rawValue) as FloatTextLimb
 			if significant > 0 or d != 0 'counted'
 				significant = try significant + 1 otherwise throw ParseError.invalidFormat
 				floatTextMulAdd(digits, m: 10, add: d)
 			end 'counted'
-		end 'digit' else if c != ParseByte.underscore.rawValue 'other'
+		end 'digit' else if c == ParseByte.point.rawValue and not pastPoint and floatTextDigitAt(text, at: cursor + 1) 'point'
+			pastPoint = true
+		end 'point' else if c != ParseByte.underscore.rawValue 'other'
 			break 'mantissa'
 		end 'other'
 		cursor = cursor + 1
 	end 'mantissa'
 	var exp10 = 0 as FloatTextExponent
 	if cursor < n and (text.byteAt(cursor) == ParseByte.lowerE or text.byteAt(cursor) == ParseByte.upperE) 'exponent'
-		cursor = cursor + 1
+		var first = cursor + 1
 		var negativeExponent = false
-		if cursor < n and (text.byteAt(cursor) == ParseByte.plus or text.byteAt(cursor) == ParseByte.minus) 'sign'
-			negativeExponent = text.byteAt(cursor) == ParseByte.minus
-			cursor = cursor + 1
+		if first < n and (text.byteAt(first) == ParseByte.plus or text.byteAt(first) == ParseByte.minus) 'sign'
+			negativeExponent = text.byteAt(first) == ParseByte.minus
+			first = first + 1
 		end 'sign'
-		while cursor < n 'digits'
-			let c = text.byteAt(cursor) as Count
-			if c != ParseByte.underscore.rawValue 'digitOrEnd'
+		if floatTextDigitAt(text, at: first) 'written'
+			cursor = first
+			while cursor < n 'digits'
+				let c = text.byteAt(cursor) as Count
 				if c < ParseByte.zero.rawValue or c > ParseByte.nine.rawValue then break 'digits'
 				if exp10 < floatTextExponentClamp 'grow'
 					exp10 = try exp10 * 10 + ((c - ParseByte.zero.rawValue) as FloatTextExponent) otherwise panic("FloatText: the exponent is clamped")
 				end 'grow'
-			end 'digitOrEnd'
-			cursor = cursor + 1
-		end 'digits'
-		if negativeExponent then exp10 = -exp10
+				cursor = cursor + 1
+			end 'digits'
+			if negativeExponent then exp10 = -exp10
+		end 'written'
 	end 'exponent'
-	if not sawDigit then throw ParseError.invalidFormat
 	let sign = floatTextSignBit if negative else 0
 	if digits.count() == 0 then return FloatTextRead.create(sign, pastRange: false, endAt: cursor)
 	let fraction = try fractionDigits as FloatTextExponent otherwise throw ParseError.invalidFormat

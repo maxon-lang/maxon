@@ -321,13 +321,13 @@ group of an IP address is read.
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `bool.fromString(input String)` | `bool` | `ParseError` | `true` for exactly the text `true` and `false` for exactly `false`, in lower case with nothing around it; any other text is `invalidFormat`. |
-| `float.fromString(input String)` | `float` | `ParseError` | The double the text is, correctly rounded, in the type the call names: an optional `-`, digits with `_` between them, at most one `.` and an exponent `e` or `E` with an optional sign, as a float literal is written. Other text is `invalidFormat`; a magnitude past `f64.max`, or a number outside the range of the type, is `outOfRange`. |
-| `float.bitsFromText(text String)` | `__FloatTextResult` | — | The 64 bits of the double the text is, read as `fromString` reads it, as the signed integer whose sign is the double's: `bits(value)` for a float literal, `overflow` for a magnitude past `f64.max`, `malformed` for other text. The result is matched by its cases; a program cannot name its type. |
+| `float.fromString(input String)` | `float` | `ParseError` | The double the text is, correctly rounded, in the type the call names: an optional `-` and then a float literal as the language writes it, or a whole number, with or without an exponent. A digit comes first on each side of the point, `_` may follow a digit of either side, and the exponent is `e` or `E`, an optional sign and digits with no `_`: `0.5`, `5`, `1_000.5` and `1e-3` are read, and `.5`, `5.`, `1.0e` and `1.0e1_0` are not. Other text is `invalidFormat`; a magnitude past `f64.max`, or a number outside the range of the type, is `outOfRange`. |
+| `float.bitsFromText(text String)` | `__FloatTextResult` | — | The 64 bits of the double the text is, read as `fromString` reads it, as the signed integer whose sign is the double's: `bits(value)` for text of that form, `overflow` for a magnitude past `f64.max`, `malformed` for other text. The result is matched by its cases; a program cannot name its type. |
 | `float.textFromBits(bits FullRangeInt)` | `String` | — | The shortest text that reads back as the double of the 64 bits: no point a whole number does not need (`100`), the sign of a negative zero (`-0`), and an exponent where the first digit would stand more than seventeen places before the point or more than four after it (`1E+17`, `1E-05`). An infinity or a NaN is its bits in hexadecimal. |
 
 ### ParseError
 
-Every `fromString` throws `ParseError`; `Parsable.fromString` is the requirement a type of your own implements to offer the same shape.
+Every `fromString` throws `ParseError`; `Parsable.fromString` is the requirement a type of your own implements to offer the same shape. `invalidFormat` is text that is not written as the type's values are: for a float, a float literal or a whole number with a digit on each side of a point, so `0.5` and not `.5`.
 
 ```maxon
 enum ParseError implements Error

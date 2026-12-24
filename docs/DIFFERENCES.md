@@ -1788,8 +1788,9 @@
   `Builtins.maxon`'s `__int_fromString`, `__float_fromString` and `__bool_fromString`), with the text they accept and
   `ParseError` (`invalidFormat`, and `outOfRange`, see the last item of this section): `int.fromString` is one optional `-` and
   ASCII digits (`stdlib/text/parsable/IntText.maxon`), with no `+`, no `_`, no prefix and no space; `float.fromString` is a float
-  literal's text with an optional `-` (`stdlib/text/parsable/FloatText.maxon`): digits with `_`, at most one `.` and an exponent with an
-  optional sign, whose digits are one big integer that a power of ten scales or divides, so the value is an exact ratio
+  literal's text or a whole number, with an optional `-` (`stdlib/text/parsable/FloatText.maxon`): a digit first on each side of the point,
+  `_` after a digit of either side, and an exponent with an optional sign and no `_`, so `0.5` and not `.5`, `5.` or `1.0e`, which maxon's
+  reader takes. The digits are one big integer that a power of ten scales or divides, so the value is an exact ratio
   rounded once to the nearest double, ties to even, as the compiler reads a literal (`maxon-bin/ast/floats.maxon`), where maxon
   keeps 768 significant digits and a sticky bit, which rounds the same; `bool.fromString` is `true` or `false`
   (`stdlib/text/parsable/BoolText.maxon`); and `Character.fromString`, which maxon has not, is a text of exactly one grapheme cluster

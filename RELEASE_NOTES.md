@@ -626,6 +626,13 @@ release's version as its heading when the release is cut.
 - `FedChildOutcome.outputBroken` is gone.
   Fix: drop the arm, and handle the `ioFailed` that `runChildFedAfterLine` throws.
 
+#### Parsing text
+
+- `float.fromString` and `float.bitsFromText` refuse text that is not written as a float literal or a whole number is,
+  such as `.5`, `5.`, `1.e5`, `1.0e`, `_1.0`, `1._0` and `1.0e1_0`: `fromString` throws `ParseError.invalidFormat` and
+  `bitsFromText` answers `malformed`, where 0.7.0 read each of them as a number.
+  Fix: write a digit on each side of the point and after the `e`, with no `_` in the exponent: `0.5`, `5.0`, `1.0e10`.
+
 #### Files
 
 - `writeNewFile` creates its path exclusively. If the path already exists, the call leaves it intact and reports
