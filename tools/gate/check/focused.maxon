@@ -50,6 +50,23 @@ function isDocumentation(root String, path String) returns bool
 	return isDocument(path) or isReleaseNotesText(root, path: path)
 end 'isDocumentation'
 
+// provesItself is whether a change of the file can fail nothing but the steps that the file itself calls for: a document, or a case
+// that nothing else is compiled with, which a file of tests is not, whose helpers its directory shares.
+function provesItself(root String, path String) returns bool
+	if isDocumentation(root, path: path) then return true
+	return match classify(root, path: path) 'kind'
+		debugInfo or
+		project or
+		benchmark or
+		program or
+		passedRows or
+		specFile gives true
+		libraryTest or
+		testFile or
+		noCase gives false
+	end 'kind'
+end 'provesItself'
+
 // Match is a set of paths, the repository's from its root with slashes, that a step reads.
 union Match
 	// prefixed are the paths that begin with one of the prefixes: the paths below a directory, or the files of a name.
@@ -181,6 +198,42 @@ export type Rebased
 	export function regenerates() returns bool
 		return resolved or generatorPaths.count() > 0
 	end 'regenerates'
+
+	// adding is what is called for with the changed paths too, made on the rebased tip by hand. Any of them but a case or a document may
+	// break what the branch's other paths passed, so with such a one the paths of the whole branch are called for again.
+	export function adding(root String, changed StringArray, whole StringArray) returns Rebased
+		var called = changed.clone()
+		for path in changed 'changed'
+			if not provesItself(root, path: path) 'source'
+				called.append(whole.clone())
+				break 'changed'
+			end 'source'
+		end 'changed'
+		var all = self.clone()
+		for path in called 'called'
+			once(all.paths, path: path)
+		end 'called'
+		all.paths.sort()
+		for path in generatorChange().matching(root, changed: called) 'generators'
+			once(all.generatorPaths, path: path)
+		end 'generators'
+		all.generatorPaths.sort()
+		return all
+	end 'adding'
+
+	// named are the paths, those of a generator change among them, for a line.
+	export function named() returns String
+		var all = paths.clone()
+		for path in documentPaths 'documents'
+			once(all, path: path)
+		end 'documents'
+		for path in generatorPaths 'generators'
+			once(all, path: path)
+		end 'generators'
+		if all.count() == 0 then return "no path"
+		all.sort()
+		return all.joined(separator: ", ")
+	end 'named'
 
 	// words say what the recheck runs over, for the line of the round.
 	export function words() returns String
@@ -877,7 +930,7 @@ end 'runLine'
 function changedPaths(root String, mutates since String) returns StringArray throws sys.Failure
 	try resolveSince(root, since: since)
 	let changed = try differing(root, revisions: [since.clone()])
-	let untracked = try sys.standardOutputOf(root, env: sys.noEnvironment(), name: "git", args: suites.words("ls-files -z --others --exclude-standard"))
+	let untracked = try sys.standardOutputOf(root, env: sys.noEnvironment(), name: "git", args: suites.words(sys.untrackedListing))
 	var paths = StringArray.create(0)
 	for path in sys.nulRecords("{changed}{untracked}") 'paths'
 		if not paths.contains(path) then paths.push(path.clone())

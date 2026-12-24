@@ -313,6 +313,33 @@ export function gateRecordPath(dir String, file String) returns String throws Fa
 	return recordIn(try gitOutput(dir, args: ["rev-parse", "--absolute-git-dir"]), file: file)
 end 'gateRecordPath'
 
+// untrackedListing is git's command that lists the files it does not track and does not ignore, each ended by a NUL.
+export let untrackedListing = "ls-files -z --others --exclude-standard"
+
+// ScratchIndex is an index of git's of the gate's own, which a tree is made in without touching the checkout's.
+export type ScratchIndex
+	var path as String
+
+	// make is the index of the name of the checkout in dir. A git that was ended while it held the index leaves its lock, which would
+	// refuse every later write of it.
+	export static function make(dir String, file String) returns ScratchIndex throws Failure
+		let path = try gateRecordPath(dir, file: file)
+		try makeDirectories(try directoryOf(path))
+		remove("{path}.lock")
+		return ScratchIndex{path: path}
+	end 'make'
+
+	export function env() returns EnvMap
+		var env = EnvMap.create()
+		env.upsert("GIT_INDEX_FILE", value: path.clone())
+		return env
+	end 'env'
+
+	export function drop()
+		remove(path)
+	end 'drop'
+end 'ScratchIndex'
+
 // sharedRecordPath is gateRecordPath for a record that every worktree of the checkout's repository reads, in their common git
 // directory.
 export function sharedRecordPath(dir String, file String) returns String throws Failure

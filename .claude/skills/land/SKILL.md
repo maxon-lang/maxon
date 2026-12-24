@@ -75,16 +75,25 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
    generated files are written again (`gate generate`) and amended into your commit when the rebase calls for it (a tool resolved a
    conflict, or either side changed a generator, a file one reads or a `*_gen.*` file), or with no rebase to make when the branch
    itself changed one of those. Then one focused gate over the whole
-   branch, on that tip. The files that the gate writes again (a generator's `*_gen.*`, the rows its spec step records in
-   `specs/passed.txt`) are amended into your commit and printed; any other tracked file it changes stops the landing.
-   **`--gated`** takes the tip as it stands, leaving out this rebase and this gate, and only when a passing focused gate
+   branch, on that tip. The rows that the gate's spec step records in `specs/passed.txt` are amended into your commit and
+   printed; any other tracked file it changes stops the landing.
+   **`--gated`** takes the tip as it stands, leaving out this rebase, and this gate when a passing focused gate
    is recorded for the tip's exact tree and its merge base with `origin/main`: `check --focused` writes that record when it
-   passes on a working tree with no uncommitted change and no untracked file, and leaves it so (in `maxon-gate/` of the
-   checkout's own git directory, never a tracked file), and a failing one takes it away. Without such a record the landing
-   stops, naming the tree: run `check --focused` on this tip, or land without `--gated`. A commit, an amend or a rebase after
-   the gate makes another tree, which needs its own gate; `--squash` keeps the tree, and the record with it. Every push of any
+   passes on a working tree with no uncommitted change and no untracked file (in `maxon-gate/` of the
+   checkout's own git directory, never a tracked file), and a failing one takes it away. Where the gate wrote rows of the
+   lists of passes, and nothing else changed, the record is for the tree that holds them: amend exactly those into the commit, and `--gated`
+   takes it. `--squash` keeps the tree, and the record with it.
+   **A tip of another tree stands on the newest recorded pass** whose base is in the history of the tip's merge base with main: a
+   landing that a round stopped after its gate passed, with your fix committed on top, or a fix on top of a passed tip. The landing
+   replays the passed tree over main and runs the focused gate over what a round would recheck (the paths that both sides change, a
+   generator change of either) and the paths in which the tip differs from that replay, or over the whole branch's paths
+   when one of those is neither a document nor a case that stands alone (a program, a project, a spec file). It prints the pass and those paths, and a
+   stopped round says when `--gated` would find such a pass. A task's last landing stands only on a pass with the same `--completes=`
+   commits. With no such pass, where the replay conflicts by hand, or where the gate's own sources or the seed pin differ from the
+   passed tree, the landing
+   stops, naming the tree: run `check --focused` on this tip, or land without `--gated`. Every push of any
    round holds the tip to the same rule: gated by this landing, rebased over rows of the self compile times alone, or
-   recorded. Then, once and before the first round, the landing compares the self compile time (below), unless it is `--earlier`;
+   recorded, itself or as the pass that the tip stands on. Then, once and before the first round, the landing compares the self compile time (below), unless it is `--earlier`;
 2. at most `--rounds` rounds (default 5). A round:
    1. fetches, and where the branch lacks a part of `origin/main` rebases onto it. A rebase that leaves the branch no commit that main lacks, main holding its changes already, stops the landing. A rebase that stops on no conflict (a file that another program holds) is put
       back and tried again, up to five times; an abort that fails is said as none, with what the checkout is left as. A conflict
@@ -114,7 +123,7 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
       is still in the tip's history (main unmoved): the refusal (a hook, a protected branch, a rejected ref) exits 1 at once,
       naming it. A refusal for another reason that coincides with a move of main takes another round, within `--rounds`;
 3. when the rounds run out, nothing is pushed and it exits 1 with `landing stopped: main moved before the push in each of <n> rounds:
-   land again`, followed by ` with --gated` exactly when the tip's pass is recorded (so the next landing runs no gate but what its
+   land again`, followed by ` with --gated` exactly when the tip's pass is recorded or one that it stands on (so the next landing runs no gate but what its
    rounds call for). Land again, with `--rounds` raised if main is busy.
 
 **A conflict with main** is found by replaying the branch over it in git's object store, which touches no file, branch or index of

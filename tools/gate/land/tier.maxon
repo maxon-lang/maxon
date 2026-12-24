@@ -109,12 +109,6 @@ enum Resolution
 	end 'text'
 end 'Resolution'
 
-let specsPassedPath = "specs/passed.txt"
-
-// specsPassedWasmPath is the list of passes of wasm32-wasi, which keeps rows of its own (passedListNameFor in maxon-bin/driver): of the
-// same form as specsPassedPath's, with no scope.
-let specsPassedWasmPath = "specs/passed.wasm32-wasi.txt"
-
 // fuzzLanesPath is the table of fuzz lanes, which tools/gen/fuzzlanes makes the lists of lanes from.
 let fuzzLanesPath = "tools/fuzzshards/lanes.tsv"
 
@@ -122,26 +116,13 @@ let fuzzLanesPath = "tools/fuzzshards/lanes.tsv"
 // passes (each target's) and the table of the self compile times are the union of the rows of the two sides, the release notes of
 // the bullets the two sides added, and the table of fuzz lanes of the rows they added. A spec file is written by hand, as any test is.
 function resolutionOf(path String) returns Resolution
-	if path == specsPassedPath or path == specsPassedWasmPath then return Resolution.rowsSorted
+	if path == check.passedListPath or path == check.passedWasmListPath then return Resolution.rowsSorted
 	if path == selftime.tablePath then return Resolution.selfTimes
 	if path == check.releaseNotesPath then return Resolution.bulletsUnited
 	if path == fuzzLanesPath then return Resolution.lanesUnited
 	if sys.isGeneratedPath(path) then return Resolution.regenerate
 	return Resolution.byHand
 end 'resolutionOf'
-
-// regeneratedFile is whether a file is one that the gate's own steps write, which a landing puts into its tip: the lists of
-// passes, which the spec step records, and what a generator writes.
-function regeneratedFile(path String) returns bool
-	return match resolutionOf(path) 'resolution'
-		rowsSorted or
-		regenerate gives true
-		byHand or
-		selfTimes or
-		bulletsUnited or
-		lanesUnited gives false
-	end 'resolution'
-end 'regeneratedFile'
 
 // mergedSides is the merge of the three sides of a file by its resolution, none for sides that are merged by hand.
 function mergedSides(resolution Resolution, path String, base String, onMain String, landing String) returns Option with String throws sys.Failure
@@ -221,18 +202,3 @@ function unitedLanes(base String, onMain String, landing String) returns Option 
 	let merged = try parsedLanes(united.text()) otherwise return Option.none
 	return Option.some(merged.text())
 end 'unitedLanes'
-
-// porcelainPaths are the files that the lines of `git status --porcelain` name, the new name of a renamed one.
-function porcelainPaths(porcelain String) returns StringArray
-	let statusColumns = 3
-	let renameArrow = " -> "
-	var paths = StringArray.create(0)
-	for line in porcelain.split("\n") 'lines'
-		if line.byteLength() <= statusColumns then continue 'lines'
-		var path = line.sliceBytes(statusColumns, endPos: line.byteLength()).clone()
-		let parts = path.split(renameArrow)
-		if parts.count() > 1 then path = parts.get(parts.count() - 1).clone()
-		paths.push(path)
-	end 'lines'
-	return paths
-end 'porcelainPaths'

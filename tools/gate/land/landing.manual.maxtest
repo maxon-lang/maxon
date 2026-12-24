@@ -249,15 +249,25 @@ function branch() returns Repos
 end 'branch'
 
 // recordGate records how a focused gate ended on the tip of the work checkout, its paths changed since the revision, as
-// `gate check --focused` records it.
-function recordGate(r Repos, since String, passed bool, part check.Part = check.Part.only)
+// `gate check --focused` records it. The gate's steps add a line to each file of writes.
+function recordGate(r Repos, since String, passed bool, part check.Part = check.Part.only, writes StringArray = StringArray.create(0))
 	let before = try check.cleanKey(r.work.dir, since: since, landed: part.commits()) otherwise (error) 'unkeyed'
 		panic("no key of the tip: {error.text()}")
 	end 'unkeyed'
+	for path in writes 'writes'
+		addLine(r, path: path)
+	end 'writes'
 	try check.recordVerdict(r.work.dir, before: before, since: since, passed: passed) otherwise (error) 'unrecorded'
 		panic("the gate is not recorded: {error.text()}")
 	end 'unrecorded'
 end 'recordGate'
+
+// addLine adds a line to the file of the work checkout, which it makes if it is missing.
+function addLine(r Repos, path String)
+	let at = sys.inRoot(r.work.dir, path: path)
+	let held = try sys.readText(at) otherwise ""
+	try sys.writeText(at, text: "{held}a line of the gate\n") otherwise panic("cannot write {at}")
+end 'addLine'
 
 // recordSkipping ends a focused gate that passed on the tip of the work checkout with a step skipped, as `gate check --focused
 // --skip=<step>` ends it.
@@ -716,15 +726,101 @@ test 'a gated landing with no passing focused gate recorded for its tip is refus
 	r.remove()
 end 'a gated landing with no passing focused gate recorded for its tip is refused, and nothing is pushed'
 
-test 'a gated landing is refused by a record of another tree or of paths changed since another revision'
+test 'a gated landing is refused by a record of paths changed since a commit of the branch'
 	let r = branch()
-	recordPassed(r)
 	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x again\n", message: "the landing again")
-	expectUngated(r)
 	recordGate(r, since: "HEAD~1", passed: true)
 	expectUngated(r)
 	r.remove()
-end 'a gated landing is refused by a record of another tree or of paths changed since another revision'
+end 'a gated landing is refused by a record of paths changed since a commit of the branch'
+
+// expectFixLands commits a fix of the file at path on the tip and lands it with --gated, and fails unless the landing stood on a pass
+// and checked the paths of over alone. It removes the repositories.
+function expectFixLands(r Repos, path String, over String)
+	commitFile(r.work, path: path, text: "fixed\n", message: "the fix")
+	var l = landing(r, gated: true, failing: "")
+	expectLands(r, l: l, ran: "standing ({over})")
+	r.remove()
+end 'expectFixLands'
+
+test 'a source changed on top of a recorded pass has the whole branch checked, a document itself alone'
+	let r = branch()
+	commitFile(r.work, path: "maxon-bin/z.maxon", text: "z\n", message: "the landing too")
+	recordPassed(r)
+	expectFixLands(r, path: "runtime/y.maxon", over: "maxon-bin/x.maxon, maxon-bin/z.maxon, runtime/y.maxon")
+	let documented = branch()
+	recordPassed(documented)
+	expectFixLands(documented, path: "docs/a.md", over: "docs/a.md")
+end 'a source changed on top of a recorded pass has the whole branch checked, a document itself alone'
+
+// expectStopsAtRecheck lands the passed branch, and fails unless the check named stops it on its rebased tip, saying how to land again.
+function expectStopsAtRecheck(r Repos, failing String)
+	var l = gatedLanding(r.work, rounds: 1, failing: failing)
+	expectStops(r, l: l, saying: "land again with --gated: it stands on the focused gate that passed")
+end 'expectStopsAtRecheck'
+
+// Both sides change the shared file, in lines apart, so the rebase needs no hand.
+test 'a fix on top of a rebase whose recheck stopped is checked with what both sides changed, and lands'
+	let r = Repos.make()
+	let shared = "maxon-bin/s.maxon"
+	commitOnMain(r, path: shared, text: "1\n2\n3\n4\n5\n6\n7\n", message: "the shared file")
+	commitFile(r.work, path: shared, text: "one\n2\n3\n4\n5\n6\n7\n", message: "the landing")
+	commitFile(r.work, path: "maxon-bin/own.maxon", text: "own\n", message: "the landing's own")
+	recordPassed(r)
+	r.pushOther(shared, text: "1\n2\n3\n4\n5\n6\nseven\n")
+	expectStopsAtRecheck(r, failing: "rebased (overlap: maxon-bin/s.maxon)")
+	expectFixLands(r, path: "tests/run/a.maxon", over: "maxon-bin/s.maxon, tests/run/a.maxon")
+end 'a fix on top of a rebase whose recheck stopped is checked with what both sides changed, and lands'
+
+test 'a landing that stands on a pass stops where the check of what is left fails, and pushes nothing'
+	let r = branch()
+	recordPassed(r)
+	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x again\n", message: "the fix")
+	var l = landing(r, gated: true, failing: "standing (maxon-bin/x.maxon)")
+	expectStops(r, l: l, saying: "landing stopped at the focused gate on what the recorded pass leaves to check")
+	r.remove()
+end 'a landing that stands on a pass stops where the check of what is left fails, and pushes nothing'
+
+// The branch is rebased by hand, so its pass is of a tree that a replay cannot bring over main.
+test 'a pass whose tree conflicts by hand with what main gained is none to stand on'
+	let r = branch()
+	commitFile(r.work, path: "a.txt", text: "landing\n", message: "the landing of a")
+	recordPassed(r)
+	r.pushOther("a.txt", text: "main\n")
+	git(r.work, args: ["fetch", "--quiet", "origin", "main"])
+	git(r.work, args: ["reset", "--quiet", "--hard", "origin/main"])
+	commitFile(r.work, path: "a.txt", text: "both\n", message: "the landing, resolved")
+	expectUngated(r)
+	r.remove()
+end 'a pass whose tree conflicts by hand with what main gained is none to stand on'
+
+// A pass of the gate that the sources were before is no pass of theirs.
+test 'a tip that changes the gate since the pass stands on none'
+	let r = branch()
+	recordPassed(r)
+	commitFile(r.work, path: "tools/gate/x.maxon", text: "x\n", message: "the gate's sources")
+	expectUngated(r)
+	r.remove()
+end 'a tip that changes the gate since the pass stands on none'
+
+test 'the last landing of a task stands on no pass of the branch alone, and on one of the whole task'
+	let r = branch()
+	var first = partLanding(r, part: check.Part.earlier)
+	expectLands(r, l: first, ran: "focused")
+	let whole = check.Part.last([tipOf(r.work)])
+	commitFile(r.work, path: "docs/a.md", text: "a\n", message: "the last")
+	recordPassed(r)
+	commitFile(r.work, path: "docs/b.md", text: "b\n", message: "the fix")
+	var o = options(true)
+	o.part = whole.clone()
+	var alone = Landing.make(r.work, opts: o, checks: scriptedChecks(""))
+	expectStops(r, l: alone, saying: "no passing focused gate is recorded")
+	recordGate(r, since: mergeBaseOf(r), passed: true, part: whole)
+	commitFile(r.work, path: "docs/b.md", text: "b again\n", message: "the fix again")
+	var last = Landing.make(r.work, opts: o, checks: scriptedChecks(""))
+	expectLands(r, l: last, ran: "standing (docs/b.md)")
+	r.remove()
+end 'the last landing of a task stands on no pass of the branch alone, and on one of the whole task'
 
 test 'a gate of a working tree that differs from its commit records nothing, and a gate that fails takes the record away'
 	let r = branch()
@@ -749,6 +845,68 @@ test 'a focused gate that skipped a step records no pass, and takes the pass of 
 	r.remove()
 end 'a focused gate that skipped a step records no pass, and takes the pass of its tree away'
 
+// listedBranch is a branch that changes the compiler, on a main that holds the list of passes.
+function listedBranch() returns Repos
+	let r = Repos.make()
+	commitOnMain(r, path: passedList, text: "a\n", message: "the list")
+	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "the landing")
+	return r
+end 'listedBranch'
+
+let passedList = "specs/passed.txt"
+
+// passedWithRows is a listedBranch whose gate passed and left the rows that it wrote in the working tree.
+function passedWithRows() returns Repos
+	let r = listedBranch()
+	recordGate(r, since: mergeBaseOf(r), passed: true, writes: [passedList.clone()])
+	return r
+end 'passedWithRows'
+
+// amendWritten puts what the gate wrote into the tip's commit.
+function amendWritten(r Repos)
+	git(r.work, args: ["commit", "--quiet", "--all", "--amend", "--no-edit"])
+end 'amendWritten'
+
+test 'a pass of a gate that wrote rows of the list of passes is recorded for the commit that holds them'
+	let r = passedWithRows()
+	amendWritten(r)
+	var l = landing(r, gated: true, failing: "")
+	expectLands(r, l: l, ran: "")
+	r.remove()
+end 'a pass of a gate that wrote rows of the list of passes is recorded for the commit that holds them'
+
+// The tree that the gate began on is not the one that its pass leaves to be landed.
+test 'a pass of a gate that wrote rows leaves the list to check of the commit without them'
+	let r = passedWithRows()
+	git(r.work, args: ["checkout", "--quiet", "HEAD", "--", passedList.clone()])
+	var l = landing(r, gated: true, failing: "")
+	expectLands(r, l: l, ran: "standing (specs/passed.txt)")
+	r.remove()
+end 'a pass of a gate that wrote rows leaves the list to check of the commit without them'
+
+test 'a gate beside whose rows another file changed records nothing'
+	for path in ["maxon-bin/x.maxon", generatedPath.clone(), "notes.txt"] 'others'
+		let r = listedBranch()
+		commitFile(r.work, path: generatedPath, text: "generated\n", message: "the generated file")
+		recordGate(r, since: mergeBaseOf(r), passed: true, writes: [passedList.clone(), path.clone()])
+		git(r.work, args: ["add", "--all"])
+		amendWritten(r)
+		expectUngated(r)
+		r.remove()
+	end 'others'
+end 'a gate beside whose rows another file changed records nothing'
+
+test 'a gate that fails after it wrote rows takes away the pass of the commit that holds them'
+	let r = listedBranch()
+	for passed in [true, false] 'gates'
+		recordGate(r, since: mergeBaseOf(r), passed: passed, writes: [passedList.clone()])
+		if passed then git(r.work, args: ["checkout", "--quiet", "HEAD", "--", passedList.clone()])
+	end 'gates'
+	amendWritten(r)
+	expectUngated(r)
+	r.remove()
+end 'a gate that fails after it wrote rows takes away the pass of the commit that holds them'
+
 // mainMovingAtGate is a script whose focused gate on the branch has main move under it: the other checkout commits the text at
 // path and pushes it then, with what it had committed before, so that the first round rebases.
 function mainMovingAtGate(r Repos, path String, text String = "y\n") returns Script
@@ -767,15 +925,15 @@ test 'a gated landing whose tip has a passing focused gate recorded is not gated
 end 'a gated landing whose tip has a passing focused gate recorded is not gated again'
 
 // The retry with --gated of a landing whose focused gate on its rebased tip failed is the tip that no gate passed on.
-test 'a rebased tip whose focused gate failed is refused when it is landed again with --gated'
+test 'a rebased tip whose focused gate failed is checked again when it is landed again with --gated'
 	let r = branch()
 	recordPassed(r)
 	r.pushOther("maxon-bin/y.maxon", text: "y\n")
-	var l = gatedLanding(r.work, rounds: 1, failing: "rebased (disjoint)")
-	expectStops(r, l: l, saying: "landing stopped at the focused gate on the rebased tip")
-	expectUngated(r)
+	expectStopsAtRecheck(r, failing: "rebased (disjoint)")
+	var l = landing(r, gated: true, failing: "standing (no path)")
+	expectStops(r, l: l, saying: "landing stopped at the focused gate on what the recorded pass leaves to check")
 	r.remove()
-end 'a rebased tip whose focused gate failed is refused when it is landed again with --gated'
+end 'a rebased tip whose focused gate failed is checked again when it is landed again with --gated'
 
 test 'a main that gained only rows of the self compile times calls for no check'
 	let buildsRow = "| 2026-11-02 | bbbbbbbb | second | 190000 | 1000 | 1000 | 2000 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 |\n"
@@ -1009,14 +1167,14 @@ test 'a main that gained only a row of the self compile times before the push is
 	r.remove()
 end 'a main that gained only a row of the self compile times before the push is rebased over in the next round with no check'
 
-// stopsOutOfRounds runs a gated landing of the branch in the rounds, whose every push main moves before, and fails unless it stops
+// stopsOutOfRounds runs a landing of the branch in the rounds, a gated one with its pass recorded, whose every push main moves before, and fails unless it stops
 // saying exactly want after its rounds, each of which met main moved, having run the checks named and pushed nothing of the landing.
 // It gives the repositories, with main no longer moved at a push, which the caller removes.
-function stopsOutOfRounds(rounds Count, want String, ran String) returns Repos
+function stopsOutOfRounds(rounds Count, gated bool, want String, ran String) returns Repos
 	let r = branch()
-	recordPassed(r)
+	if gated then recordPassed(r)
 	r.moveMainAtPush("maxon-bin/y.maxon", text: "y\n", every: true)
-	var l = gatedLanding(r.work, rounds: rounds, failing: "")
+	var l = gatedLanding(r.work, rounds: rounds, failing: "") if gated else roundsLanding(r.work, rounds: rounds)
 	expectSaid(stoppedSaying(l, ran: ran), want: want)
 	if r.subjectsOfMain().contains("the landing") then panic("the landing is on main")
 	r.expectMainMoved(rounds)
@@ -1025,16 +1183,20 @@ function stopsOutOfRounds(rounds Count, want String, ran String) returns Repos
 end 'stopsOutOfRounds'
 
 // A tip that no round rebased keeps the key its pass was recorded for, which a landing again with --gated reads as gated; a tip that a
-// round rebased and rechecked has no pass recorded in a scripted landing, and a landing again with --gated is refused.
-test 'a landing that main moves before at every push stops after its rounds, naming --gated only when its pass is recorded'
-	let recorded = stopsOutOfRounds(1, want: "landing stopped: main moved before the push in each of 1 rounds: land again with --gated", ran: "")
+// round rebased stands on that pass. A scripted landing records none of its own.
+test 'a landing that main moves before at every push stops after its rounds, naming --gated only when a pass serves it'
+	let recorded = stopsOutOfRounds(1, gated: true, want: "landing stopped: main moved before the push in each of 1 rounds: land again with --gated", ran: "")
 	var again = landing(recorded, gated: true, failing: "")
 	expectLands(recorded, l: again, ran: "rebased (disjoint)")
 	recorded.remove()
-	let rechecked = stopsOutOfRounds(3, want: "landing stopped: main moved before the push in each of 3 rounds: land again", ran: "rebased (disjoint), rebased (disjoint)")
-	expectUngated(rechecked)
+	let rechecked = stopsOutOfRounds(3, gated: true, want: "landing stopped: main moved before the push in each of 3 rounds: land again with --gated", ran: "rebased (disjoint), rebased (disjoint)")
+	var standing = landing(rechecked, gated: true, failing: "")
+	expectLands(rechecked, l: standing, ran: "standing (no path), rebased (disjoint)")
 	rechecked.remove()
-end 'a landing that main moves before at every push stops after its rounds, naming --gated only when its pass is recorded'
+	let unrecorded = stopsOutOfRounds(1, gated: false, want: "landing stopped: main moved before the push in each of 1 rounds: land again", ran: "focused")
+	expectUngated(unrecorded)
+	unrecorded.remove()
+end 'a landing that main moves before at every push stops after its rounds, naming --gated only when a pass serves it'
 
 test 'a push that origin refuses for anything but main moving stops the landing in its first round'
 	let r = branch()
@@ -1144,7 +1306,7 @@ end 'movedMain'
 function expectAtRest(repo Repo)
 	if (try repo.stoppedRebase() otherwise panic("no state")).isSome() then panic("a rebase is under way")
 	let changed = try repo.trackedChanges() otherwise panic("no status")
-	let untracked = try repo.paths(untrackedListing) otherwise panic("no status")
+	let untracked = try repo.paths(sys.untrackedListing) otherwise panic("no status")
 	if changed != "" or untracked.count() != 0 then panic("the checkout is left with {changed} and {untracked.joined(separator: " ")}")
 end 'expectAtRest'
 
@@ -1395,7 +1557,7 @@ test 'a conflict during the gate of a worktree leaves its untracked files'
 	writeFile(tree, path: "notes.txt", text: "kept\n")
 	var l = asking(tree, script: mainMovingAtGate(r, path: "a.txt", text: "main\n"))
 	expectConflictAsMainMoves(r, repo: tree, l: l, want: "{atBranchGate}{conflictSaid(r, commit: "HEAD", path: "a.txt")}")
-	let untracked = try tree.paths(untrackedListing) otherwise panic("no status")
+	let untracked = try tree.paths(sys.untrackedListing) otherwise panic("no status")
 	if untracked.joined(separator: " ") != "notes.txt" or textIn(tree, path: "notes.txt") != "kept\n" then panic("the worktree's untracked files are {untracked.joined(separator: " ")}")
 	r.remove()
 end 'a conflict during the gate of a worktree leaves its untracked files'
@@ -1727,3 +1889,37 @@ test 'the tip\'s figure is that of the tree the gate proved, not of the one it a
 	expectLines(l, want: [withinLine(mergeBase)])
 	r.remove()
 end 'the tip\'s figure is that of the tree the gate proved, not of the one it amended'
+
+// The figure is recorded of the tree that the gate built, and the rows that it wrote after change no build.
+test 'a gated landing of the commit that holds the gate\'s rows compares the figure of the tree the gate built'
+	let r = listedBranch()
+	recordPair(r, base: 6000, tip: 7140)
+	let mergeBase = shortOf(r, revision: "origin/main")
+	recordGate(r, since: mergeBaseOf(r), passed: true, writes: [passedList.clone()])
+	amendWritten(r)
+	expectCompared(r, o: options(true), figures: heldAgain(), ran: "", lines: [withinLine(mergeBase)], message: "the landing")
+	r.remove()
+end 'a gated landing of the commit that holds the gate\'s rows compares the figure of the tree the gate built'
+
+test 'a landing that stands on a pass and builds no compiler compares the figure of the pass with its base'
+	let r = timedBranch(6000, tip: 7140)
+	let mergeBase = shortOf(r, revision: "origin/main")
+	recordPassed(r)
+	commitFile(r.work, path: "docs/a.md", text: "a\n", message: "the fix")
+	expectCompared(r, o: options(true), figures: heldAgain(), ran: "standing (docs/a.md)", lines: [withinLine(mergeBase)], message: "the fix")
+	r.remove()
+end 'a landing that stands on a pass and builds no compiler compares the figure of the pass with its base'
+
+// The gate of what the pass leaves records a pass of the tip's own, which has no figure: the rise is held before it.
+test 'a rise that held stops each landing that stands on the pass that has it'
+	let r = timedBranch(6000, tip: 7500)
+	let mergeBase = shortOf(r, revision: "origin/main")
+	recordPassed(r)
+	commitFile(r.work, path: "docs/a.md", text: "a\n", message: "the fix")
+	for _ in 0 upto 2 'landings'
+		var l = timedLanding(r, o: options(true), figures: heldAgain(), writes: StringArray.create(0))
+		expectStops(r, l: l, saying: "landing stopped: {heldLine(mergeBase)}")
+		if l.ran.count() != 0 then panic("the checks ran {l.ran.joined(separator: ", ")} before the rise was judged")
+	end 'landings'
+	r.remove()
+end 'a rise that held stops each landing that stands on the pass that has it'

@@ -13,10 +13,7 @@ let fetchedMain = "refs/worktree/maxon-gate/main"
 // head is the checkout's tip, as a revision.
 let head = "HEAD"
 
-// The commands that list the files of a checkout that git does not track, those tracked whose content is not HEAD's, and those
-// that a merge left in conflict.
-let untrackedListing = "ls-files -z --others --exclude-standard"
-
+// The commands that list the files of a checkout whose content is not HEAD's, and those that a merge left in conflict.
 let differingListing = "diff -z --name-only --no-renames HEAD"
 
 let unmergedListing = "diff -z --name-only --diff-filter=U"
@@ -193,6 +190,13 @@ union Replayed
 	clean
 	conflicted(files StringArray)
 end 'Replayed'
+
+// SettledMerge is what a merge of two commits comes to: its tree, with the files whose conflicts a tool resolved, or the files that it
+// conflicts in where one of them is merged by hand.
+union SettledMerge
+	settled(tree String, resolved StringArray)
+	byHand(files StringArray)
+end 'SettledMerge'
 
 // replayIndexFile is the index, in the gate's records of the checkout, that a replay writes its trees through.
 let replayIndexFile = "replay.index"
@@ -384,16 +388,35 @@ type Repo
 			// A commit of the tree whose parent is the replayed one's makes that parent their merge base, which merge-tree takes no
 			// option for before git 2.40.
 			let under = try self.git("commit-tree {tree} -p {commit}^ -m replay")
-			let merged = try self.mergedTree(under, theirs: commit)
-			tree = merged.tree.clone()
-			if merged.unmerged.count() == 0 then continue 'commits'
-			match try self.settlements(merged.unmerged) 'settled'
-				some(settled) then tree = try self.settledTree(tree, settled: settled)
-				none then return Replayed.conflicted(pathsOf(merged.unmerged))
-			end 'settled'
+			match try self.settledMerge(under, theirs: commit) 'merged'
+				settled(merged, _) then tree = merged.clone()
+				byHand(files) then return Replayed.conflicted(files.clone())
+			end 'merged'
 		end 'commits'
 		return Replayed.clean
 	end 'replayed'
+
+	// treeOver is what the tree, made over the commit base, comes to over the commit onto, which descends from base.
+	export function treeOver(tree String, base String, onto String) returns SettledMerge throws sys.Failure
+		let made = try self.git("commit-tree {tree} -p {base} -m replay")
+		return try self.settledMerge(onto, theirs: made)
+	end 'treeOver'
+
+	// settledMerge merges the two commits as the rebase settles their conflicts, writing to the object store alone.
+	function settledMerge(ours String, theirs String) returns SettledMerge throws sys.Failure
+		let merged = try self.mergedTree(ours, theirs: theirs)
+		let files = pathsOf(merged.unmerged)
+		if files.count() == 0 then return SettledMerge.settled(merged.tree.clone(), resolved: files)
+		return match try self.settlements(merged.unmerged) 'settled'
+			some(settled) gives SettledMerge.settled(try self.settledTree(merged.tree, settled: settled), resolved: files)
+			none gives SettledMerge.byHand(files)
+		end 'settled'
+	end 'settledMerge'
+
+	// has is whether the checkout's object store holds the object: git drops one that no branch reaches in the end.
+	export function has(object String) returns bool throws sys.Failure
+		return (try self.ran(words("cat-file -e", then: object), env: sys.noEnvironment())).succeeded
+	end 'has'
 
 	// bringer is the commit of main that brought the branch's conflict in the files: of the first-parent commits since the merge
 	// base that touch them, or of all of those where none does, the oldest of the newest ones that the replay conflicts onto.
@@ -491,24 +514,18 @@ type Repo
 		return try self.outRaw(words("cat-file blob", then: side.oid))
 	end 'blob'
 
-	// settledTree is the tree with each file as it was settled, written through an index of the replay's own, never the
-	// checkout's.
+	// settledTree is the tree with each file as it was settled.
 	function settledTree(tree String, settled Settlements) returns String throws sys.Failure
-		let index = try sys.gateRecordPath(dir, file: replayIndexFile)
-		try sys.makeDirectories(try sys.directoryOf(index))
-		// A git that was ended while it held the index leaves its lock, which would refuse every later write of it.
-		sys.remove("{index}.lock")
-		let written = try self.writtenTree(tree, settled: settled, index: index) otherwise (error) 'unwritten'
-			sys.remove(index)
+		let index = try sys.ScratchIndex.make(dir, file: replayIndexFile)
+		let written = try self.writtenTree(tree, settled: settled, env: index.env()) otherwise (error) 'unwritten'
+			index.drop()
 			throw error
 		end 'unwritten'
-		sys.remove(index)
+		index.drop()
 		return written
 	end 'settledTree'
 
-	function writtenTree(tree String, settled Settlements, index String) returns String throws sys.Failure
-		var env = EnvMap.create()
-		env.upsert("GIT_INDEX_FILE", value: index.clone())
+	function writtenTree(tree String, settled Settlements, env EnvMap) returns String throws sys.Failure
 		_ = try self.outRaw(words("read-tree", then: tree), env: env)
 		for settlement in settled 'settled'
 			match settlement 'settlement'
@@ -547,7 +564,7 @@ type Repo
 	// putting it back would else undo what others had done.
 	export function rebase(mutates pause P) uses P returns Rebased throws sys.Failure where P implements HeldFilePause
 		try self.requireAtRest()
-		let untracked = try self.paths(untrackedListing)
+		let untracked = try self.paths(sys.untrackedListing)
 		var said = ""
 		for attempt in 1 to heldAttempts 'attempts'
 			if attempt > 1 then pause.pause()
@@ -719,7 +736,7 @@ type Repo
 			let restored = try self.ran(words("checkout --quiet {head} --", then: path), env: sys.noEnvironment())
 			if not restored.succeeded then return Option.some("git checkout -- {path}: {restored.ending}: {restored.output.trim()}")
 		end 'changed'
-		for path in try self.paths(untrackedListing) 'added'
+		for path in try self.paths(sys.untrackedListing) 'added'
 			if untracked.contains(path) or not try self.holds(path, commit: onto) then continue 'added'
 			let added = try sys.pathOf(sys.inRoot(dir, path: path))
 			try File.delete(added) otherwise (e) 'undeleted'

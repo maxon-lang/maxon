@@ -5,8 +5,9 @@
 // of a gate (mainwatch.maxon). Origin refuses that push unless main is still the commit the round rebased onto, which
 // is what serialises landings that race: a push refused because main moved starts the next round, and any other refusal or a failing
 // step ends the command with it named, and nothing is pushed after it. With --gated the tip that a passing focused gate is recorded
-// for is taken as it stands, and only the rounds rebase it. A task that lands more than once says which landing this is (check.Part):
-// an earlier one runs a shorter gate, and the last one a gate over the whole task.
+// for is taken as it stands, and one that stands on such a pass once what that leaves is checked; only the rounds rebase it. A task
+// that lands more than once says which landing this is (check.Part): an earlier one runs a shorter gate, and the last one a gate over
+// the whole task.
 
 // command is the gate's word for a landing.
 export let command = "land"
@@ -33,8 +34,8 @@ let defaultRounds = 5
 // Options are the arguments of `gate land`.
 type Options
 	export var rounds as Count
-	// gated leaves out the rebase and the focused gate that come before the rounds: a passing gate recorded for the tip's tree must
-	// stand for it (Landing.requireGated).
+	// gated leaves out the rebase that comes before the rounds, and the focused gate, or all of it but what a recorded pass that the
+	// tip stands on leaves to check (Landing.takeGated).
 	export var gated as bool
 	// squash makes the branch's commits since its merge base with origin/main one commit, with the message of messageFile.
 	export var squash as bool
@@ -150,6 +151,17 @@ type Gain
 		return Gain{own: own, over: over, called: called}
 	end 'make'
 end 'Gain'
+
+// Standing is a recorded pass of the focused gate that the tip may stand on (Landing.standing), and what is left to check: the paths
+// that a round which rebased the passed tree onto the tip's main would check, and those in which the tip differs from that.
+type Standing
+	var key as check.GateKey
+	var left as check.Rebased
+
+	static function make(key check.GateKey, consumes left check.Rebased) returns Standing
+		return Standing{key: key.clone(), left: left}
+	end 'make'
+end 'Standing'
 
 // Onward is what a part of a landing came to, unless a rebase of it moved the running gate's sources, which hands the rest of the
 // landing to the gate built from them.
@@ -325,40 +337,106 @@ type Landing
 		// Read before the gate, which may amend the tip with what it writes: the tree that the gate proves.
 		let proved = try repo.headTree()
 		if opts.gated 'gated'
-			try self.requireGated()
+			try self.takeGated()
 		end 'gated' else 'gate'
 			print("Running the focused gate on {tipName}\n")
 			try self.focused(over) otherwise (error) 'failed'
 				throw sys.fail("landing stopped at the focused gate on the branch: {error.text()}")
 			end 'failed'
-			// The gate writes files again, which go into the tip's commit as they do in a round; a tracked file that no generator
-			// writes stops the landing.
-			try self.commitRegenerated("the focused gate")
+			// The rows that the gate writes go into the tip's commit as they do in a round; any other tracked file that differs
+			// stops the landing.
+			try self.commitRegenerated("the focused gate", by: check.Writer.gate)
 			try self.markGated()
 		end 'gate'
-		if not compared and not opts.part.isEarlier() then try self.compareSelfCompile(proved)
+		if not compared and not opts.part.isEarlier() then try self.compareSelfCompile(proved, since: try repo.mergeBase())
 		let pushed = try self.inRounds(subject)
 		if pushed then self.finish(subject)
 	end 'gateAndRounds'
 
+	// takeGated takes the tip as gated under --gated: by the pass recorded for it, or by one that it stands on, once the focused gate
+	// passes over what that leaves to check. Where that builds no compiler, the figure of the pass is the one to compare, before the gate
+	// records a pass of the tip's own, which a next landing would take with no figure to it.
+	function takeGated(mutates self) throws sys.Failure
+		let found = try self.standing()
+		if not found.isSome() 'exact'
+			try self.requireGated()
+			return
+		end 'exact'
+		let stands = found.unwrap()
+		print("The focused gate stands on the pass recorded for {stands.key.text()}, and runs over what main and the commits since then call for: {stands.left.named()}\n")
+		if not compared and not opts.part.isEarlier() and not check.callsForChain(repo.dir, changed: stands.left.paths) then try self.compareSelfCompile(stands.key.tree, since: stands.key.since)
+		try self.focused(GateOver.standing(stands.left.clone())) otherwise (error) 'failed'
+			throw sys.fail("landing stopped at the focused gate on what the recorded pass leaves to check: {error.text()}{self.standingFix()}")
+		end 'failed'
+		try self.commitRegenerated("the focused gate", by: check.Writer.gate)
+		try self.markGated()
+	end 'takeGated'
+
+	// standing is the newest recorded pass whose base is in the history of the tip's merge base with main and whose tree git still has.
+	// It is none where the tip has a pass of its own, and where the newest does not serve: its tree conflicts by hand with what main
+	// gained, or another gate than the tip's sources make passed it, which the landing would not take from a rebase either (goOn).
+	function standing() returns Option with Standing throws sys.Failure
+		if not watch.replays or (try self.isRecorded()) then return Option.none
+		let base = try repo.mergeBase()
+		for key in try check.recordedPasses(repo.dir, landed: opts.part.commits()) 'passes'
+			if not (try repo.has(key.tree)) or not (try repo.has(key.since)) then continue 'passes'
+			if (try repo.isAncestor(key.since, of: base)) then return try self.standingOn(key, base: base)
+		end 'passes'
+		return Option.none
+	end 'standing'
+
+	function standingOn(key check.GateKey, base String) returns Option with Standing throws sys.Failure
+		match try repo.gateChange(key.tree, revision: head) 'gate'
+			unchanged or
+			testEdits then break
+			sources then return Option.none
+		end 'gate'
+		match try repo.treeOver(key.tree, base: key.since, onto: base) 'replayed'
+			byHand(_) then return Option.none
+			settled(tree, resolved) then return Option.some(Standing.make(key, left: check.rebasedPaths(repo.dir, own: try repo.changedPaths(key.since, to: key.tree), over: try repo.changedPaths(key.since, to: base), resolved: resolved).adding(repo.dir, changed: try repo.changedPaths(tree, to: head), whole: try opts.part.paths(repo.dir, own: try repo.changedPaths(base, to: head)))))
+		end 'replayed'
+	end 'standingOn'
+
+	function isRecorded() returns bool throws sys.Failure
+		return try check.passedRecorded(repo.dir, key: try self.headKey())
+	end 'isRecorded'
+
+	// takesGated is whether a landing of the tip with --gated finds a pass for it or one to stand on.
+	function takesGated() returns bool throws sys.Failure
+		return (try self.isRecorded()) or (try self.standing()).isSome()
+	end 'takesGated'
+
+	// standingFix is what a landing that stopped on its rebased tip says of a pass that the next one can stand on, nothing where there
+	// is none: one stopped by a conflict is not rebased yet.
+	function standingFix() returns String
+		let takes = try self.takesRebased() otherwise (error) 'unread'
+			return "\nWhether a passing focused gate is recorded that the tip may stand on is not read: {error.text()}"
+		end 'unread'
+		return "\nCommit the fix on this tip and land again with {gatedFlag}: it stands on the focused gate that passed, and checks what main and the fix call for" if takes else ""
+	end 'standingFix'
+
+	function takesRebased() returns bool throws sys.Failure
+		return (try repo.isAncestor(fetchedMain, of: head)) and (try self.takesGated())
+	end 'takesRebased'
+
 	// compareSelfCompile is the landing's one comparison of the self compile time, made before the first round, so that what a round
 	// rebases over changes none of its figures.
-	function compareSelfCompile(mutates self, proved String) throws sys.Failure
-		let accepted = try self.acceptedRise(proved)
+	function compareSelfCompile(mutates self, proved String, since String) throws sys.Failure
+		let accepted = try self.acceptedRise(proved, since: since)
 		if not accepted and opts.acceptRise.isSome() then self.say("self compile: {selfcompile.acceptRiseFlag} is not used, as no rise held")
 		compared = true
 	end 'compareSelfCompile'
 
-	// acceptedRise compares the figure of the proved tree with the one under the commit that the task was begun on, for a change whose gate builds
-	// the compiler by itself, and gives whether a rise held that the command line's reason accepts. One that held with no reason
-	// fails.
-	function acceptedRise(mutates self, proved String) returns bool throws sys.Failure
+	// acceptedRise compares the figure of the proved tree, which was gated since the revision, with the one under the commit that the task
+	// was begun on, for a change whose gate builds the compiler by itself, and gives whether a rise held that the command line's reason
+	// accepts. One that held with no reason fails.
+	function acceptedRise(mutates self, proved String, since String) returns bool throws sys.Failure
 		let own = try repo.mergeBase()
 		if not check.callsForChain(repo.dir, changed: try opts.part.paths(repo.dir, own: try repo.changedPaths(own, to: head))) then return false
 		let base = try opts.part.base(repo.dir, mergeBase: own)
 		let setup = try compilers.selfCompileSetup(repo.dir)
 		match try selfcompile.figureOf(repo.dir, tree: proved, setup: setup) 'figure'
-			some(sample) then return try self.judged(sample, base: try selfcompile.baseOf(repo.dir, mergeBase: base, setup: setup), mergeBase: base)
+			some(sample) then return try self.judged(sample, base: try selfcompile.baseOf(repo.dir, mergeBase: try opts.part.base(repo.dir, mergeBase: since), setup: setup), mergeBase: base)
 			none then self.say("self compile: no figure is recorded of the tip's tree {check.shortRevision(proved)}, so nothing is compared")
 		end 'figure'
 		return false
@@ -479,10 +557,10 @@ type Landing
 		throw sys.fail(self.outOfRounds())
 	end 'inRounds'
 
-	// outOfRounds is why rounds stop that main moved in before each push. It names --gated when the tip's pass is recorded: such a
-	// landing reads the record before it rebases anything, so by the same key (requireGated).
+	// outOfRounds is why rounds stop that main moved in before each push. It names --gated when the tip's pass is recorded or one that
+	// the tip may stand on: such a landing reads the record before it rebases anything, so by the same key (takeGated).
 	function outOfRounds() returns String
-		let recorded = try check.passedRecorded(repo.dir, key: try self.headKey()) otherwise (error) 'unread'
+		let recorded = try self.takesGated() otherwise (error) 'unread'
 			return push.movedInEvery(opts.rounds, fix: ": land again; whether a passing focused gate is recorded for the tip is not read: {error.text()}")
 		end 'unread'
 		if recorded then return push.movedInEvery(opts.rounds, fix: ": land again with {gatedFlag}")
@@ -496,7 +574,7 @@ type Landing
 		roundRebase = Rechecked.none
 		let reached = try self.landingRoundSteps(r, subject: subject) otherwise (error) 'failed'
 			self.endRound(r, ended: "stopped")
-			throw error
+			throw sys.fail("{error.text()}{self.standingFix()}")
 		end 'failed'
 		match reached 'ended'
 			done(outcome) then self.endRound(r, ended: outcome.roundEnd(r.last()))
@@ -578,13 +656,10 @@ type Landing
 
 	// commitRegenerated puts what the regeneration wrote into the tip's commit: a landing that regenerates changes the files that are
 	// written again, and any other file that differs is not the landing's to commit.
-	function commitRegenerated(after String) throws sys.Failure
-		let changed = try repo.trackedChanges()
-		let paths = porcelainPaths(changed)
-		for p in paths 'paths'
-			if not regeneratedFile(p) then throw sys.fail("landing stopped: {after} left tracked files that differ from the commit and that no generator writes: commit them if they belong to the landing, or restore them, and land again:\n{changed}")
-		end 'paths'
-		if paths.count() > 0 then print("The files written again that differ from the commit are put into the tip's commit ({paths.count()}): {paths.joined(separator: ", ")}\n")
+	function commitRegenerated(after String, by check.Writer) throws sys.Failure
+		let written = try check.Written.of(repo.dir, by: by)
+		if written.others.count() > 0 then throw sys.fail("landing stopped: {after} left tracked files that differ from the commit and that it does not write: commit them if they belong to the landing, or restore them, and land again:\n{try repo.trackedChanges()}")
+		if written.files.count() > 0 then print("The files written again that differ from the commit are put into the tip's commit ({written.files.count()}): {written.files.joined(separator: ", ")}\n")
 		try repo.commitRegenerated()
 	end 'commitRegenerated'
 
@@ -729,7 +804,7 @@ type Landing
 		try self.regenerate(over) otherwise (error) 'unwritten'
 			throw sys.fail("landing stopped at writing the generated files again after the rebase: {error.text()}")
 		end 'unwritten'
-		try self.commitRegenerated("the regeneration after the rebase")
+		try self.commitRegenerated("the regeneration after the rebase", by: check.Writer.generators)
 	end 'regenerateFor'
 
 	// rebaseAndCheck fetches main and, where the branch lacks a part of it, rebases onto it and runs what that calls for
@@ -775,7 +850,7 @@ type Landing
 		try self.focused(over) otherwise (error) 'failed'
 			throw sys.fail("landing stopped at the focused gate on the rebased tip: {error.text()}")
 		end 'failed'
-		try self.commitRegenerated("the focused gate on the rebased tip")
+		try self.commitRegenerated("the focused gate on the rebased tip", by: check.Writer.gate)
 	end 'recheckRebased'
 
 	// underMachine takes the machine's lock of the heavy commands for a check, counting the time it waits for it as a wait of the
@@ -890,6 +965,7 @@ type Landing
 			branch gives true
 			moved(_) gives true
 			rebase(_) gives false
+			standing(_) gives false
 		end 'over'
 		if onBranch 'branch'
 			match script.pushing 'pushing'
@@ -910,12 +986,13 @@ type Landing
 end 'Landing'
 
 // GateOver is what a landing's focused gate runs over: the paths that the branch changed since its merge base with origin/main,
-// the same under a gate built from the rebased tree, with what that rebase calls for too, or, in a round that rebased, the paths
-// that its rebase calls for.
+// the same under a gate built from the rebased tree, with what that rebase calls for too, in a round that rebased the paths
+// that its rebase calls for, or, of a tip that stands on a recorded pass, what that leaves to check.
 union GateOver
 	branch
 	moved(paths check.Rebased)
 	rebase(paths check.Rebased)
+	standing(paths check.Rebased)
 
 	// named is the check that a scripted landing notes the gate as.
 	function named() returns String
@@ -923,6 +1000,7 @@ union GateOver
 			branch gives "focused"
 			moved(_) gives "focused"
 			rebase(paths) gives Rechecked.rebased(paths.clone()).text()
+			standing(paths) gives "standing ({paths.named()})"
 		end 'over'
 	end 'named'
 
@@ -932,6 +1010,7 @@ union GateOver
 			branch gives try check.changedRun(root, rebased: StringArray.create(0), part: part, since: since, table: table)
 			moved(paths) gives try check.changedRun(root, rebased: paths.generatorPaths, part: part, since: since, table: table)
 			rebase(paths) gives try check.rebasedRun(root, r: paths, part: part, since: since, table: table)
+			standing(paths) gives try check.rebasedRun(root, r: paths, part: part, since: since, table: table)
 		end 'over'
 	end 'run'
 end 'GateOver'
