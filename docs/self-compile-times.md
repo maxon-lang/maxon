@@ -1463,6 +1463,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 07:53:12 | 7be0ecc6 | A trace of a thread stopped inside the stack switch names the callers of the stack it stands on | 420078 | 8425 | 8202 | 8106 | 19673892 | 1617.3 | 1703.0 | eric-pc x64-windows | C2 +11.1% since 3148dadd, Cached +32.4% since cf5def37, Lint +7.9% since f6d02133 | 5608 | 94981 | 0.5 | 1.1 | 1.1 | 19367 | — | 198605014979 (index 94.136224, fa32b098) |
 | 2026-12-24 08:13:03 | 91cea728 | An await of a conditional or a match awaits in each branch | 420366 | 8829 | 8208 | 8150 | 19698340 | 1617.0 | 1705.4 | eric-pc x64-windows | C2 +11.6% since 3148dadd, Cached +33.8% since cf5def37, Lint +8.9% since f6d02133 | 5671 | 94981 | 1.8 | 3.4 | 0.1 | 19562 | — | 199018345740 (index 94.215780, 7be0ecc6) |
 | 2026-12-24 08:13:25 | 78d265a3 | A walk takes the bounds of a green thread's stack from its switch record | 420366 | 8405 | 8170 | 8127 | 19698404 | 1628.6 | 1720.4 | eric-pc x64-windows | C2 +11.3% since 3148dadd, Cached +33.3% since cf5def37, Lint +8.6% since f6d02133 | 5649 | 94998 | 1.4 | 1.6 | 1.0 | 19497 | — | 199043776462 (index 94.396877, 91cea728) |
+| 2026-12-24 08:18:53 | 4bf6d1a0 | Six tests of the runtime race with it no more, by the model's race oracle | 420366 | 8518 | 8488 | 8203 | 19698404 | 1616.6 | 1703.7 | eric-pc x64-windows | C2 +12.4% since 3148dadd, Cached +33.2% since cf5def37, Lint +7.7% since f6d02133 | 5647 | 94998 | 1.4 | 0.7 | 0.3 | 19336 | — | 199019739254 (index 94.416990, 78d265a3) |
 
 ## Accepted rises
 
@@ -2085,6 +2086,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 07:53:12 | 7be0ecc6 | eric-pc x64-windows | 6 | 77987286 | 11084.3 | 13453 | 1092.0 | 1.999 | 2.20 | 1.84 | — | 54356202 | 2.000 |
 | 2026-12-24 08:13:03 | 91cea728 | eric-pc x64-windows | 6 | 78266529 | 11095.9 | 13656 | 1096.8 | 1.999 | 1.89 | 1.78 | — | 54569756 | 2.000 |
 | 2026-12-24 08:13:25 | 78d265a3 | eric-pc x64-windows | 6 | 78268028 | 11096.0 | 13359 | 1095.1 | 1.999 | 2.18 | 1.82 | — | 54569756 | 2.000 |
+| 2026-12-24 08:18:53 | 4bf6d1a0 | eric-pc x64-windows | 6 | 78268057 | 11096.0 | 13765 | 1096.0 | 1.999 | 2.13 | 1.85 | — | 54569756 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
