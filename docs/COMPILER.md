@@ -3361,10 +3361,11 @@ or changes a record without naming the store's layout. None of the four makes a 
   - the comments, the directives and the branches that the build does not compile;
   - the body of each function, method or test. Its header shows, with its `requires` clauses and the defaults of its parameters.
     The surface keeps the body where the function has a lazy parameter, which each call copies, or where its one statement
-    returns a record literal that another module's constant may fold (`showsBody`, `ast.readsBodyAcross`).
-    A function that has `uses`, or whose type or union does, is generic, and never such a factory. So is a method of an extension
-    of an interface, of a generic type or of a target with no bound declaration, a primitive family among them, but one of the
-    factory's shape shows, since the target does not always say that it is no factory. When the resolve
+    returns a record literal that another module's constant may fold (`showsBody`, `ast.readsBodyAcross`), a generic function too: a
+    constant that leaves out a field whose default calls one is laid out from its body. A stage reads such a body by a door that
+    records nothing and stops the compile where the public text leaves the body out (`ast.enterShown`).
+    A function that has `uses`, or whose type or union does, is generic, as is a method of an extension
+    of an interface, of a generic type or of a target with no bound declaration, a primitive family among them. When the resolve
     binds an extension to a record, enum or union without type parameters, its methods follow the same rule as methods declared
     in the type.
   - each unexported constant, top-level function, static function and static `let` whose name stands nowhere in the rest of the
