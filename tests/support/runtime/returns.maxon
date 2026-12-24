@@ -1,0 +1,100 @@
+// The stops that a green thread makes as a call of the runtime's returns to it (stopAtReturn), brought about by a test: a return that the
+// test has changed itself, and asks from a thread of the test's that go on until it ends them.
+// with: runtime/watches
+// with: runtime/threads
+
+// wasm32-wasi has none of the facilities this file reaches (threads): what follows is compiled for the other systems alone, as the runtime's own files are.
+#if os(Windows) or os(Linux) or os(macOS)
+	// inAFrame is how far into a function of the runtime's with a frame the instruction past those that make its frame record is, on x64 and
+	// on arm64.
+	export let inAFrame = 4 as Count
+
+	// changeReturn changes the nearest return into the program's code that the chain of frame records from frame out holds, as an ask does
+	// that finds the green thread in a function of the runtime's whose record is at frame, and says whether it did.
+	export function changeReturn(frame Count) returns bool
+		let context = __Raw.threadContext()
+		let instruction = __Raw.wrappingAdd(__Raw.codeAddress("parallelRunUpTo"), right: inAFrame)
+		let link = __Raw.frameBuffer(wordBytes)
+		__Raw.storeWord(link, offset: 0, value: instruction)
+		return stopAtReturn(context, g: __Raw.loadWord(context, offset: contextGreenOffset), instruction: instruction, stackPointer: frame, framePointer: frame, link: link)
+	end 'changeReturn'
+
+	// stopAsReturned has the function whose frame record is own stop as it returns to the program's code.
+	export function stopAsReturned(own Count)
+		__Raw.storeRelease(greenCurrent(), offset: greenPreemptOffset, value: set)
+		if not changeReturn(own) then panic("no return of a function of the program's was changed")
+	end 'stopAsReturned'
+
+	// stopsTaken is how many stops every processor's green threads have taken.
+	export function stopsTaken() returns Count
+		return procSum(schedulerOfThread(), offset: procPreemptsOffset)
+	end 'stopsTaken'
+
+	// countsKept has the scheduler keep the counts of preemption, and gives their record, and countsLeft has it keep none, so that the
+	// program does not write them as it ends, unless its environment asks for them.
+	export function countsKept() returns Count
+		let kept = preemptCounts(schedulerOfThread())
+		if kept != 0 then return kept
+		let counts = keep(preemptCountsBytes)
+		__Raw.storeRelease(schedulerOfThread(), offset: schedPreemptCountsOffset, value: counts)
+		return counts
+	end 'countsKept'
+
+	export function countsLeft()
+		if not switchedOn(countPreemptsVariable) then __Raw.storeRelease(schedulerOfThread(), offset: schedPreemptCountsOffset, value: 0)
+	end 'countsLeft'
+
+	// The record of the asks of a green thread: it, a word that ends them, and how many threads ask.
+	let asksOfOffset = 0 as Count
+
+	let asksEndOffset = 8 as Count
+
+	let asksUnderWayOffset = 16 as Count
+
+	let asksBytes = 24 as Count
+
+	// askPauseMicros is how long the asking thread leaves between two asks.
+	let askPauseMicros = 20 as Count
+
+	// asksBegun has a thread of the test's ask a green thread to stop again and again, wherever it is, and gives the record that ends
+	// them. Each ask has the test's watches look again, since what it changed is a state of the green thread that nothing tells.
+	export function asksBegun(g Count) returns Count
+		let asks = alloc(asksBytes)
+		__Raw.storeWord(asks, offset: asksOfOffset, value: g)
+		__Raw.storeWord(asks, offset: asksEndOffset, value: unset)
+		__Raw.storeWord(asks, offset: asksUnderWayOffset, value: set)
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("asking"), argument: asks)
+		return asks
+	end 'asksBegun'
+
+	export function asksEnded(asks Count)
+		__Raw.storeRelease(asks, offset: asksEndOffset, value: set)
+		watchUntil(__Raw.codeAddress("asksAreOver"), argument: asks)
+		free(asks)
+	end 'asksEnded'
+
+	function asksAreOver(asks Count) returns Count
+		return set if __Raw.loadAcquire(asks, offset: asksUnderWayOffset) == unset else unset
+	end 'asksAreOver'
+
+	function asking(context Count)
+		let asks = testThreadArgument(context)
+		let scheduler = schedulerOf(context)
+		while __Raw.loadAcquire(asks, offset: asksEndOffset) == unset 'asks'
+			askToStop(scheduler, g: __Raw.loadWord(asks, offset: asksOfOffset))
+			testStateChanged(scheduler)
+			sleepMicros(context, micros: askPauseMicros)
+		end 'asks'
+		__Raw.storeRelease(asks, offset: asksUnderWayOffset, value: unset)
+		testStateChanged(scheduler)
+		endTestThread(context)
+	end 'asking'
+
+	// askToStop asks a green thread to stop as the monitor does (preemptOne), where a thread runs it.
+	export function askToStop(scheduler Count, g Count)
+		let thread = threadRunning(scheduler, g: g)
+		if thread == noThread then return
+		__Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
+		preemptThread(scheduler, context: thread, g: g)
+	end 'askToStop'
+#endif

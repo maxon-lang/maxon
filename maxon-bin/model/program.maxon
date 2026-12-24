@@ -34,16 +34,48 @@ union CodeKind
 	end 'irFunction'
 end 'CodeKind'
 
-// CodePart is a live part of the image, from its first address up to the one past its last.
+// CodePart is a live part of the image, from its first address up to the one past its last, with what its code is to a stop of
+// a green thread (backend.CodeWalk), which the map of the code in the image says.
 type CodePart
 	var start as Count
 	var finish as Count
 	var kind as CodeKind
+	var walk as backend.CodeWalk
 
-	static function make(start Count, finish Count, consumes kind CodeKind) returns CodePart
-		return CodePart{start: start, finish: finish, kind: kind}
+	static function make(start Count, finish Count, consumes kind CodeKind, consumes walk backend.CodeWalk) returns CodePart
+		return CodePart{start: start, finish: finish, kind: kind, walk: walk}
 	end 'make'
 end 'CodePart'
+
+// isProgramCode is whether a stop is made at any instruction of code of walk.
+function isProgramCode(walk backend.CodeWalk) returns bool
+	return match walk 'walk'
+		program gives true
+		leaf(_, _) gives false
+		framed or
+		opaque gives false
+	end 'walk'
+end 'isProgramCode'
+
+// leafPushes is the registers that code of walk which keeps no frame record pushes, none for code of another walk.
+function leafPushes(walk backend.CodeWalk) returns Option with Count
+	return match walk 'walk'
+		leaf(pushes, _) gives Option.some(pushes)
+		program or
+		framed or
+		opaque gives Option.none
+	end 'walk'
+end 'leafPushes'
+
+// leafPrologue is the bytes of the pushes that start code of walk, 0 for code that keeps a frame record.
+function leafPrologue(walk backend.CodeWalk) returns Count
+	return match walk 'walk'
+		leaf(_, prologue) gives prologue
+		program or
+		framed or
+		opaque gives 0
+	end 'walk'
+end 'leafPrologue'
 
 typealias CodeParts = Array with CodePart
 
@@ -122,7 +154,7 @@ type ProgramIndex
 		for section in linked.sections() 'sections'
 			let kind = index.kindOf(section.source)
 			index.starts.push(section.start)
-			index.parts.push(CodePart.make(section.start, finish: section.finish, kind: kind))
+			index.parts.push(CodePart.make(section.start, finish: section.finish, kind: kind, walk: section.walk.clone()))
 		end 'sections'
 		return index
 	end 'of'

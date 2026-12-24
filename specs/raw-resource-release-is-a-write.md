@@ -33,6 +33,7 @@ function hold() returns ExitCode
 end 'hold'
 
 function main() returns ExitCode
+	try SharedSegment.withdraw("maxon-spec-raw-let") otherwise panic("the name is portable")
 	let first = hold()
 	let second = hold()
 	return try (first + second) as ExitCode otherwise panic("out of range")
@@ -85,6 +86,7 @@ function release(consumes segment SharedSegment)
 end 'release'
 
 function main() returns ExitCode
+	try SharedSegment.withdraw("maxon-spec-raw-var") otherwise panic("the name is portable")
 	var segment = try SharedSegment.publish("maxon-spec-raw-var", bytes: 4096) otherwise return 1
 	release(segment)
 	segment = try SharedSegment.publish("maxon-spec-raw-var", bytes: 4096) otherwise return 2

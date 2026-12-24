@@ -12,17 +12,20 @@ category: system
 Go does not let one goroutine keep a processor indefinitely. Its monitor thread notices a goroutine that has run
 for 10 ms without passing through the scheduler and asks it to stop: it poisons the goroutine's stack guard, so the
 next function prologue's check fails and the goroutine yields (`vendor/go/src/runtime/proc.go`, `retake` and
-`preemptone`). A CPU-bound green thread here is asked the same way, through the stack guard check of a function
-prologue, and a thread that reaches no prologue is stopped asynchronously at any instruction of user or
-standard-library code outside an async-unsafe range. A service send, an `await` or `awaitAny`, and a service
-taking its next message check the request on entry as well, so two services that keep readying each other give up
-the processor too (`specs/sched-runqueue.md`). A `spawn` is not such a point: runtime code is never stopped.
+`preemptone`). A CPU-bound green thread here is asked too, but no prologue checks: its thread is signalled, or on
+Windows suspended, and it is stopped at any instruction of user or standard-library code. It is never stopped in the
+runtime's code: one found there stops as that call returns to the program, so a green thread keeps its processor no longer
+than the time slice and one call into the runtime, and a long call runs to its end. A wait's return, the start of a service's
+next message, the end of a blocking call and a read of a clock check the request as well, so two services that keep
+readying each other give up the processor too (`specs/sched-runqueue.md`).
 
 `Scheduler.counters().preempts` counts the preemption requests green threads have honoured.
 
 A case that measures a bystander starts its CPU-bound work, then puts `main` to sleep for 20 ms before sending the
 bystander its request. With every processor busy, `main`'s own timer can only fire once a spinner gives a processor
-back, so the measurement cannot pass by a queue order that happens to run the bystander first.
+back, so the measurement cannot pass by a queue order that happens to run the bystander first. `main` clears the
+release word as it maps it: a run ended at its deadline leaves the name behind on Linux and macOS, and a later run
+adopts the word as it was left.
 
 ⛔⛔ **A SPINNER ENDS WHEN `main` RELEASES IT, AND `main` RELEASES IT ONLY AFTER THE BYSTANDER HAS ANSWERED.** No
 clock and no amount of work bounds a spinner: it runs until `main` releases it once the reply has reached it, so
@@ -35,8 +38,8 @@ holds the process off a core those stretch without bound while nothing about pre
 
 <!-- test: sched-preempt.a-cpu-bound-service-yields-to-a-bystander -->
 <!-- procs: 1 -->
-**A SERVICE THAT NEVER WAITS DOES NOT HOLD THE ONLY PROCESSOR FOR EVER.** Every iteration of the spinner passes a
-function prologue, so a preemption request reaches it within one sysmon period. The spinner stops only when
+**A SERVICE THAT NEVER WAITS DOES NOT HOLD THE ONLY PROCESSOR FOR EVER.** The spinner calls a recursive function
+over and over and is stopped where it runs. It stops only when
 `main` writes the release word of a `SharedSegment` the spinner mapped in its factory, which it does after the
 bystander's reply, so the reply is an event inside the spinner's run and no wall-clock budget the host's own load
 can exhaust decides it.
@@ -46,7 +49,7 @@ typealias Integer = int(i64.min to i64.max)
 
 let releaseName = "sched-preempt-spinner"
 
-// Recursive, so it is never inlined and every iteration passes a function prologue.
+// Recursive, so it is never inlined and every iteration makes calls.
 function step(acc Integer, depth Integer) returns Integer
 	if depth == 0 'leaf'
 		return try (acc * 31 + 7) mod 1000003 otherwise panic("out of range")
@@ -88,6 +91,7 @@ end 'Bystander'
 
 function main() returns ExitCode
 	let release = try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")
+	try release.writeWord(0, value: 0) otherwise panic("the release word is mapped")
 	let s = spawn Spinner.create()
 	let b = spawn Bystander.create()
 	let spun = try s.spin() otherwise panic("an open mailbox with room takes the send")
@@ -110,7 +114,7 @@ ping=1 spun=true preempted=true
 
 <!-- test: sched-preempt.preemption-inside-deep-recursion-is-sound -->
 <!-- procs: 1 -->
-**A PREEMPTION CAN LAND ANYWHERE IN A 20,000-FRAME RECURSION**, including at a prologue whose stack must also
+**A PREEMPTION CAN LAND ANYWHERE IN A 20,000-FRAME RECURSION**, including in a prologue whose stack must also
 grow. Every pass recomputes a value that flows through every frame and compares it with the first pass, so
 a frame a preemption corrupted shows up as `wrong` above zero. The recurser runs at least `churnRounds` passes
 and then until `main` writes the release word of a `SharedSegment` it mapped in its factory, which `main` does only
@@ -167,6 +171,7 @@ end 'Bystander'
 
 function main() returns ExitCode
 	let release = try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")
+	try release.writeWord(0, value: 0) otherwise panic("the release word is mapped")
 	let r = spawn Recurser.create()
 	let b = spawn Bystander.create()
 	let churned = try r.churn(churnRounds) otherwise panic("an open mailbox with room takes the send")
@@ -205,7 +210,7 @@ typealias ReplyPromiseArray = Array with ReplyPromise
 
 let releaseName = "sched-preempt-spinners"
 
-// Recursive, so it is never inlined and every iteration passes a function prologue.
+// Recursive, so it is never inlined and every iteration makes calls.
 function step(acc Integer, depth Integer) returns Integer
 	if depth == 0 'leaf'
 		return try (acc * 31 + 7) mod 1000003 otherwise panic("out of range")
@@ -247,6 +252,7 @@ end 'Bystander'
 
 function main() returns ExitCode
 	let release = try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")
+	try release.writeWord(0, value: 0) otherwise panic("the release word is mapped")
 	var spinners = SpinnerHandleArray.create(0)
 	var i = 0 as Count
 	while i < Scheduler.processorCount() 'spawnEach'
@@ -331,7 +337,7 @@ let phaseWord = 0
 
 let honouredWord = 8
 
-// Recursive, so it is never inlined and every iteration passes a function prologue.
+// Recursive, so it is never inlined and every iteration makes calls.
 function step(acc Integer, depth Integer) returns Integer
 	if depth == 0 'leaf'
 		return try (acc * 31 + 7) mod 1000003 otherwise panic("out of range")
@@ -408,7 +414,7 @@ owner=2 sibling=2 busy=true preempted=true
 
 <!-- test: sched-preempt.every-argument-register-survives-a-preemption -->
 <!-- procs: 1 -->
-**A PREEMPTION AT A PROLOGUE FINDS EVERY ARGUMENT STILL IN ITS REGISTER.** `mix` takes
+**A PREEMPTION FINDS EVERY ARGUMENT STILL IN ITS REGISTER.** `mix` takes
 eight integer and eight float arguments — more than either ISA passes in registers — and rotates them
 through seven levels of recursion, so a register a preemption failed to preserve changes the checksum. Each
 pass is compared with one computed before the churn began. Two mixers share the one processor with
@@ -493,13 +499,12 @@ wrong=0 preempted=true
 
 <!-- test: sched-preempt.a-call-free-loop-is-preempted-anyway -->
 <!-- procs: 1 -->
-**A LOOP THAT CALLS NOTHING STILL GIVES UP ITS PROCESSOR.** A request written into the stack guard is read
-only by a function that reserves a frame, so this spinner never reads one; the thread has to be stopped where
-it is instead. `main` sleeps before sending the bystander its request, so the bystander cannot answer early by
-some queue order, and the spinner stops only when `main` writes the release word after the bystander's reply, so
-the reply is an event inside the spin rather than a race against a wall-clock budget. The one thing the spinner
-reads outside its arithmetic is that release word, once per `chunkSteps` steps, and `readWord` is a plain load the
-compiler inlines into the loop, so the body enters no function at all and no prologue could take a request.
+**A LOOP THAT CALLS NOTHING STILL GIVES UP ITS PROCESSOR.** It enters no function and returns from none, so the
+thread has to be stopped where it is. `main` sleeps before sending the bystander its request, so the bystander cannot
+answer early by some queue order, and the spinner stops only when `main` writes the release word after the bystander's
+reply, so the reply is an event inside the spin rather than a race against a wall-clock budget. The one thing the
+spinner reads outside its arithmetic is that release word, once per `chunkSteps` steps, and `readWord` is a plain load
+the compiler inlines into the loop, so the body enters no function at all.
 ```maxon
 // native-only: sharedMemory
 typealias Integer = int(i64.min to i64.max)
@@ -515,8 +520,8 @@ service Spinner drains
 		return Self{release: try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")}
 	end 'create'
 
-	// ⛔ NO CALL IN THE LOOP, which is the whole point: the release read inlines to a load, and a poisoned
-	// stack guard is read by a function that reserves a frame, which this body never enters.
+	// ⛔ NO CALL IN THE LOOP, which is the whole point: the release read inlines to a load, so only a stop in
+	// the loop's own code hands the processor over.
 	export function spin() returns Integer
 		var acc = 0 as Integer
 		var i = 0 as Integer
@@ -546,6 +551,7 @@ end 'Bystander'
 
 function main() returns ExitCode
 	let release = try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")
+	try release.writeWord(0, value: 0) otherwise panic("the release word is mapped")
 	let s = spawn Spinner.create()
 	let b = spawn Bystander.create()
 	let spun = try s.spin() otherwise panic("an open mailbox with room takes the send")
@@ -569,7 +575,7 @@ ping=1 spun=true preempted=true
 <!-- test: sched-preempt.every-processor-in-a-call-free-loop-still-yields -->
 <!-- procs: 4 -->
 **ONE CALL-FREE SPINNER PER PROCESSOR, AND A FIFTH SERVICE STILL GETS A TURN.** No processor is ever idle and
-no spinner ever reaches a prologue, so only stopping a thread where it runs hands one over. Every spinner maps the
+no spinner ever makes a call, so only stopping a thread where it runs hands one over. Every spinner maps the
 one release word in its factory and stops only when `main` writes it, which `main` does after the bystander's
 reply, so the bystander was answered while every processor was still busy by construction, and a handover that never
 comes is a TIMEOUT. The one thing a spinner reads outside its arithmetic is the release word, as in the previous case.
@@ -594,8 +600,8 @@ service Spinner drains
 		return Self{release: try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")}
 	end 'create'
 
-	// ⛔ NO CALL IN THE LOOP, which is the whole point: the release read inlines to a load, and a poisoned
-	// stack guard is read by a function that reserves a frame, which this body never enters.
+	// ⛔ NO CALL IN THE LOOP, which is the whole point: the release read inlines to a load, so only a stop in
+	// the loop's own code hands the processor over.
 	export function spin() returns Integer
 		var acc = 0 as Integer
 		var i = 0 as Integer
@@ -625,6 +631,7 @@ end 'Bystander'
 
 function main() returns ExitCode
 	let release = try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")
+	try release.writeWord(0, value: 0) otherwise panic("the release word is mapped")
 	var spinners = SpinnerHandleArray.create(0)
 	var i = 0 as Count
 	while i < Scheduler.processorCount() 'spawnEach'
@@ -801,7 +808,7 @@ typealias Integer = int(i64.min to i64.max)
 
 let holdMs = 30
 
-// Recursive, so it is never inlined and every iteration passes a function prologue.
+// Recursive, so it is never inlined and every iteration makes calls.
 function step(acc Integer, depth Integer) returns Integer
 	if depth == 0 'leaf'
 		return try (acc * 31 + 7) mod 1000003 otherwise panic("out of range")
@@ -880,7 +887,7 @@ enum Attempt implements Error
 	neverAsked
 end 'Attempt'
 
-// Recursive, so it is never inlined and every iteration passes a function prologue.
+// Recursive, so it is never inlined and every iteration makes calls.
 function step(acc Integer, depth Integer) returns Integer
 	if depth == 0 'leaf'
 		return try (acc * 31 + 7) mod 1000003 otherwise panic("out of range")
@@ -981,8 +988,8 @@ first=1 sum=6
 
 <!-- test: sched-preempt.a-loop-that-only-spawns-is-preempted-before-its-first-await -->
 <!-- procs: 1 -->
-**A `main` THAT ONLY SPAWNS AND SENDS IS STILL ASKED TO YIELD, THOUGH A `spawn` IS NOT WHERE.** Runtime code is never
-stopped, so the request lands in the loop's own code between one spawn and the next, and until it does no spawned
+**A `main` THAT ONLY SPAWNS AND SENDS IS STILL MADE TO YIELD.** Runtime code is never stopped, so a request that
+lands in a spawn or a send is taken as that call returns to the loop, and until one is taken no spawned
 service runs at one processor: `main` has not parked. The loop spawns and sends until a preemption has been
 honoured, so the hold is the preemption itself and neither a count nor a clock: a loop that is never preempted keeps
 spawning until the runner reports the case TIMED OUT. The counters are read once, right after the loop and before the
@@ -1038,6 +1045,155 @@ end 'main'
 ```
 ```stdout
 preempted=true ran=true sum=true
+```
+```exitcode
+0
+```
+
+<!-- test: sched-preempt.a-loop-over-a-long-text-yields-to-a-bystander -->
+<!-- procs: 1 -->
+**A LOOP THAT IS NEARLY ALWAYS IN ONE LONG CALL OF THE RUNTIME STILL GIVES UP ITS PROCESSOR.** The spinner compares
+two equal texts of 1 MB over and over, so a request almost always lands in the compare, where no thread is stopped: it
+is taken as the compare returns. The spinner stops only when `main` writes the release word after the bystander's
+last answer. `main` wants twenty, each of which needs a stop of its own: a request lands now and then between two
+compares, where the thread is stopped at once, so a single answer would come through that way too.
+```maxon
+// native-only: sharedMemory
+typealias Integer = int(i64.min to i64.max)
+
+let releaseName = "sched-preempt-long-compare"
+
+let rounds = 20
+
+service Spinner
+	let release as SharedSegment
+
+	static function create() returns Self
+		return Self{release: try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")}
+	end 'create'
+
+	export function spin() returns bool
+		var one = "a"
+		var other = "a"
+		for _ in 0 upto 20 'doubleBoth'
+			one = "{one}{one}"
+			other = "{other}{other}"
+		end 'doubleBoth'
+		var seen = one == other
+		while (try self.release.readWord(0) otherwise panic("the release word is mapped")) == 0 'innerSpin'
+			seen = one == other
+		end 'innerSpin'
+		return seen
+	end 'spin'
+end 'Spinner'
+
+service Bystander
+	var n as Integer
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function ping() returns Integer
+		return 1
+	end 'ping'
+end 'Bystander'
+
+function main() returns ExitCode
+	let release = try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")
+	try release.writeWord(0, value: 0) otherwise panic("the release word is mapped")
+	let s = spawn Spinner.create()
+	let b = spawn Bystander.create()
+	let spun = try s.spin() otherwise panic("an open mailbox with room takes the send")
+	var answered = 0 as Integer
+	for _ in 0 upto rounds 'askAgain'
+		sleep(20)
+		answered = try answered + (try await b.ping() otherwise 0) otherwise panic("out of range")
+	end 'askAgain'
+	try release.writeWord(0, value: 1) otherwise panic("the release word is mapped")
+	let seen = await spun
+	print("answered={answered} equal={seen} preempted={Scheduler.counters().preempts > 0}\n")
+	s.handle.shutdown()
+	s.wait()
+	b.handle.shutdown()
+	b.wait()
+	return 0
+end 'main'
+```
+```stdout
+answered=20 equal=true preempted=true
+```
+```exitcode
+0
+```
+
+<!-- test: sched-preempt.a-loop-of-searches-of-a-long-text-yields-to-a-bystander -->
+<!-- procs: 1 -->
+**THE SAME HOLDS FOR `contains`.** The spinner searches a text of 64 KB, over and over, for two bytes that it does not
+hold, a search that compares at every place of the text and calls nothing of the program.
+```maxon
+// native-only: sharedMemory
+typealias Integer = int(i64.min to i64.max)
+
+let releaseName = "sched-preempt-long-search"
+
+let rounds = 20
+
+service Spinner
+	let release as SharedSegment
+
+	static function create() returns Self
+		return Self{release: try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")}
+	end 'create'
+
+	export function spin() returns bool
+		var text = "a"
+		for _ in 0 upto 16 'double'
+			text = "{text}{text}"
+		end 'double'
+		var seen = text.contains("ab")
+		while (try self.release.readWord(0) otherwise panic("the release word is mapped")) == 0 'innerSpin'
+			seen = text.contains("ab")
+		end 'innerSpin'
+		return seen
+	end 'spin'
+end 'Spinner'
+
+service Bystander
+	var n as Integer
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function ping() returns Integer
+		return 1
+	end 'ping'
+end 'Bystander'
+
+function main() returns ExitCode
+	let release = try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")
+	try release.writeWord(0, value: 0) otherwise panic("the release word is mapped")
+	let s = spawn Spinner.create()
+	let b = spawn Bystander.create()
+	let spun = try s.spin() otherwise panic("an open mailbox with room takes the send")
+	var answered = 0 as Integer
+	for _ in 0 upto rounds 'askAgain'
+		sleep(20)
+		answered = try answered + (try await b.ping() otherwise 0) otherwise panic("out of range")
+	end 'askAgain'
+	try release.writeWord(0, value: 1) otherwise panic("the release word is mapped")
+	let seen = await spun
+	print("answered={answered} found={seen} preempted={Scheduler.counters().preempts > 0}\n")
+	s.handle.shutdown()
+	s.wait()
+	b.handle.shutdown()
+	b.wait()
+	return 0
+end 'main'
+```
+```stdout
+answered=20 found=false preempted=true
 ```
 ```exitcode
 0

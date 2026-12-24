@@ -13,7 +13,7 @@ enum LinkTargetKind
 	linkUndefined
 	linkCode
 	linkData
-	linkPreemptibleCode
+	linkCodeMap
 	linkWaitNames
 	linkCodeStart
 	linkCodeEnd
@@ -21,7 +21,7 @@ enum LinkTargetKind
 end 'LinkTargetKind'
 
 // LinkTarget is where a symbol is defined: a section of code or a piece of data of a unit, and its offset in the unit, the
-// table of preemptible code, the table of wait names, the record of the trace facts, or the first byte of the code (rt.codeStart)
+// map of the code, the table of wait names, the record of the trace facts, or the first byte of the code (rt.codeStart)
 // or the byte past its last (rt.codeEnd), whichever sections the layout puts there.
 type LinkTarget
 	var kind as LinkTargetKind
@@ -151,14 +151,14 @@ end 'zeros'
 function newLinkUnit(u CodeUnit) returns LinkUnit
 	var sections = CodeSectionList.create(0)
 	if u.sections.count() == 0 'single'
-		sections.push(CodeSection.make(0, symbolFixups: 0, dataFixups: 0, importFixups: 0, alignment: functionAlignment, preemptible: false, kind: SectionKind.intrinsic, steps: 0))
+		sections.push(CodeSection.make(0, symbolFixups: 0, dataFixups: 0, importFixups: 0, alignment: functionAlignment, walk: CodeWalk.opaque, kind: SectionKind.intrinsic, steps: 0))
 	end 'single' else 'several'
 		if u.sections.get(0).code != 0 then panic("link: a unit has code before its first section")
 		for i in 0 upto u.sections.count() 'copy'
 			sections.push(u.sections.get(i).clone())
 		end 'copy'
 	end 'several'
-	sections.push(CodeSection.make(u.asm.code.count(), symbolFixups: u.asm.symbolFixups.count(), dataFixups: u.asm.dataFixups.count(), importFixups: u.asm.importFixups.count(), alignment: functionAlignment, preemptible: false, kind: SectionKind.intrinsic, steps: u.steps.count()))
+	sections.push(CodeSection.make(u.asm.code.count(), symbolFixups: u.asm.symbolFixups.count(), dataFixups: u.asm.dataFixups.count(), importFixups: u.asm.importFixups.count(), alignment: functionAlignment, walk: CodeWalk.opaque, kind: SectionKind.intrinsic, steps: u.steps.count()))
 	requireRoutineSteps(sections, steps: u.steps)
 	var sectionStarts = project.CountList.create(0)
 	for i in 0 upto sections.count() 'starts'
@@ -352,7 +352,7 @@ function reaches(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, 
 		linkCode gives linkAt(links, i: at.unit).liveCodeAt(at.part)
 		linkData gives linkAt(links, i: at.unit).liveDataAt(at.part)
 		linkUndefined or
-		linkPreemptibleCode or
+		linkCodeMap or
 		linkWaitNames or
 		linkCodeStart or
 		linkCodeEnd or
@@ -425,15 +425,15 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 	for i in 0 upto units.count() 'units'
 		links.push(newLinkUnit(units.at(i)))
 	end 'units'
-	// Ids count from 1, so that 0 is no definition, and end with the table of preemptible code, the table of wait names, the
+	// Ids count from 1, so that 0 is no definition, and end with the map of the code, the table of wait names, the
 	// code's start and end and the record of the trace facts.
 	var next = 1 as Count
 	for i in 0 upto links.count() 'ids'
 		links.get(i).firstID = next
 		next = try next + units.at(i).codeSymbols.count() + units.at(i).dataSymbols.count() otherwise panic("link: more symbols than memory")
 	end 'ids'
-	let preemptibleCode = next
-	let waitNames = table.successor(preemptibleCode)
+	let codeMap = next
+	let waitNames = table.successor(codeMap)
 	let codeStart = table.successor(waitNames)
 	let codeEnd = table.successor(codeStart)
 	let traceFacts = table.successor(codeEnd)
@@ -442,8 +442,8 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 	for i in 0 upto links.count() 'define'
 		defineSymbols(links, units: units, index: i, symbols: symbols, defined: defined, copies: copies)
 	end 'define'
-	try defined.set(preemptibleCode, value: LinkTarget.make(LinkTargetKind.linkPreemptibleCode, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
-	_ = defineSymbol(symbols, id: preemptibleCode, symbol: ir.rtSymbol(ir.Rt.rtPreemptibleCode), repeatable: false)
+	try defined.set(codeMap, value: LinkTarget.make(LinkTargetKind.linkCodeMap, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
+	_ = defineSymbol(symbols, id: codeMap, symbol: ir.rtSymbol(ir.Rt.rtCodeMap), repeatable: false)
 	try defined.set(waitNames, value: LinkTarget.make(LinkTargetKind.linkWaitNames, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
 	_ = defineSymbol(symbols, id: waitNames, symbol: ir.rtSymbol(ir.Rt.rtWaitNames), repeatable: false)
 	try defined.set(codeStart, value: LinkTarget.make(LinkTargetKind.linkCodeStart, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
@@ -508,10 +508,10 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 		return Linked.make(component, symbolMap: "", lines: CodeLines.none(), buildId: ByteArray.create(0), codeBytes: 0, scheduled: false, startsHostProcess: startsHostProcess, copies: copies, parts: LinkedParts.none())
 	end 'wasm'
 	let sizes = layOut(links, arch: platform.arch)
-	let preemptible = PreemptibleTable.of(links, wanted: namedByLiveCode(links, id: preemptibleCode))
+	let map = CodeMap.of(links, wanted: namedByLiveCode(links, id: codeMap), codeBytes: sizes.code)
 	let waits = WaitNameTable.of(links, units: units, symbols: symbols, defined: defined, wanted: namedByLiveCode(links, id: waitNames))
 	let tableAt = target.alignUp(sizes.data, alignment: linkDataAlignment)
-	let dataSize = try tableAt + preemptible.bytes() otherwise panic("link: data past memory")
+	let dataSize = try tableAt + map.bytes() otherwise panic("link: data past memory")
 	let waitsAt = target.alignUp(sizes.constant, alignment: linkDataAlignment)
 	let factsWanted = namedByLiveCode(links, id: traceFacts)
 	let factsAt = target.alignUp(try waitsAt + waits.bytes() otherwise panic("link: data past memory"), alignment: linkDataAlignment)
@@ -530,7 +530,7 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 	for i in 0 upto links.count() 'copy'
 		copyAndPatch(code, parts: parts, links: links, unit: i, u: units.at(i), defined: defined, image: image, imports: imports, places: places, arch: platform.arch, depths: depths, units: units, symbols: symbols)
 	end 'copy'
-	preemptible.write(parts.data, at: tableAt, image: image)
+	map.write(parts.data, at: tableAt, image: image)
 	waits.write(parts.constants, at: waitsAt, image: image)
 	writePointers(platform.system, image: image, data: parts.data, pointers: pointers)
 	// The code is patched, so its hash is what a reader of the executable finds.
@@ -773,7 +773,7 @@ function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, 
 			linkData then try (try links.get(target.unit) otherwise panic("links: index out of range")).liveData.set(target.part, value: true) otherwise panic("LinkUnit.liveData: an index past the end")
 			linkCode then reachCode(links, work: work, unit: target.unit, part: target.part)
 			linkTraceFacts then reachListing(links, work: work, symbols: symbols, defined: defined)
-			linkPreemptibleCode or
+			linkCodeMap or
 			linkWaitNames or
 			linkCodeStart or
 			linkCodeEnd then continue 'symbols'
@@ -930,19 +930,21 @@ function writeTraceFacts(mutates data ByteArray, at Count, links LinkUnitList, s
 	let listing = codeTarget(symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtFatalTraceback))
 	writeFactBelow(data, at: at, word: traceFactsListingOffset, record: record, address: target.sum(image.textRva, b: codeOffset(links, t: listing)))
 	mxdbg.stampBuildId(data, at: target.sum(at, b: traceFactsBuildIdOffset), buildId: buildId)
-	match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempt)) 'stub'
-		some(stub) then writePreemptRange(data, at: at, links: links, stub: stub, textRva: image.textRva, record: record)
-		none then return
-	end 'stub'
+	writeStubRange(data, at: at, entry: ir.Rt.rtAsyncPreempt, startWord: traceFactsPreemptStartOffset, endWord: traceFactsPreemptEndOffset, links: links, symbols: symbols, defined: defined, textRva: image.textRva, record: record)
+	writeStubRange(data, at: at, entry: ir.Rt.rtReturnPreempt, startWord: traceFactsReturnStartOffset, endWord: traceFactsReturnEndOffset, links: links, symbols: symbols, defined: defined, textRva: image.textRva, record: record)
 end 'writeTraceFacts'
 
-// writePreemptRange writes where rt.asyncPreempt, the section that stub is in, starts and ends.
-function writePreemptRange(mutates data ByteArray, at Count, links LinkUnitList, stub LinkTarget, textRva Count, record Count)
+// writeStubRange writes in two words of the trace facts where a routine of the entry stub's starts and ends, and nothing in a link that
+// leaves it out.
+function writeStubRange(mutates data ByteArray, at Count, entry ir.Rt, startWord Count, endWord Count, links LinkUnitList, symbols SymbolIds, defined LinkTargetList, textRva Count, record Count)
+	let live = liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(entry))
+	if not live.isSome() then return
+	let stub = live.unwrap()
 	let start = target.sum(textRva, b: codeOffset(links, t: stub))
 	let finish = target.sum(start, b: (try links.get(stub.unit) otherwise panic("links: index out of range")).sectionLength(stub.part))
-	writeFactBelow(data, at: at, word: traceFactsPreemptStartOffset, record: record, address: start)
-	writeFactBelow(data, at: at, word: traceFactsPreemptEndOffset, record: record, address: finish)
-end 'writePreemptRange'
+	writeFactBelow(data, at: at, word: startWord, record: record, address: start)
+	writeFactBelow(data, at: at, word: endWord, record: record, address: finish)
+end 'writeStubRange'
 
 // writeFactBelow writes the word of the record of the trace facts, which is at an offset of data and an address of the image,
 // that says how far below the record an address of the code is.
@@ -1084,7 +1086,8 @@ typealias CountLists = Array with project.CountList
 // asyncPreemptStack from the linked code (funcMaxSPDelta of asyncPreempt and asyncPreempt2); here the link adds the same
 // parts: rt.asyncPreempt's frame, which lies on the stopped code's stack, rt.asyncPreempted, which it calls
 // through the thread's context, and the deepest of that code's calls, a chain that ends the process among them, since it
-// runs on that stack all the same.
+// runs on that stack all the same. A stop at a return that the runtime changed runs rt.returnPreempt first, on the same room, all of
+// which it gives back before it goes on to rt.asyncPreempt.
 function requireAsyncPreemptRoom(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList)
 	var stubAt as LinkTarget
 	match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempt)) 'stub'
@@ -1094,11 +1097,17 @@ function requireAsyncPreemptRoom(links LinkUnitList, units LinkUnits, symbols Sy
 	var parked as LinkTarget
 	match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempted)) 'parked'
 		some(at) then parked = at
-		none then panic("link: a live rt.asyncPreempt without the rt.asyncPreempted it calls")
+		// Only the scheduler puts rt.asyncPreempted in a context, so in a program without one nothing stops a green thread.
+		none then return
 	end 'parked'
 	let frames = try sectionStack(links, at: stubAt) + sectionStack(links, at: parked) otherwise panic("link: a stack depth past memory")
 	var depths = StackDepths.of(links, kind: StackDepthKind.everyChain)
-	let taken = try frames + depths.below(links, units: units, defined: defined, unit: parked.unit, section: parked.part, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempted)) otherwise panic("link: a stack depth past memory")
+	let stop = try frames + depths.below(links, units: units, defined: defined, unit: parked.unit, section: parked.part, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempted)) otherwise panic("link: a stack depth past memory")
+	let atReturn = match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtReturnPreempt)) 'atReturn'
+		some(at) gives sectionStack(links, at: at)
+		none gives 0
+	end 'atReturn'
+	let taken = maxOf(stop, b: atReturn)
 	if taken > asyncPreemptStackBytes then panic("link: a stop of a green thread takes {taken} bytes of its stack, past asyncPreemptStackBytes, which must grow")
 end 'requireAsyncPreemptRoom'
 
@@ -1142,7 +1151,7 @@ function patchLinkRel32(mutates code ByteArray, pos Count, textRva Count, target
 	patch32(code, at: pos, value: try relative as Imm32 otherwise panic("link: a reference past 2 GiB"))
 end 'patchLinkRel32'
 
-// TablePlaces are where the link puts what it lays out past the units' parts: the table of preemptible code in the data, the
+// TablePlaces are where the link puts what it lays out past the units' parts: the map of the code in the data, the
 // table of wait names and the record of the trace facts in the read-only data, as offsets of them, and the code's size, which
 // rt.codeEnd is past.
 type TablePlaces
@@ -1162,7 +1171,7 @@ function targetRva(links LinkUnitList, t LinkTarget, image Image, places TablePl
 		linkUndefined gives panic("link: the address of an undefined symbol")
 		linkCode gives target.sum(image.textRva, b: codeOffset(links, t: t))
 		linkData gives pieceRva(try links.get(t.unit) otherwise panic("links: index out of range"), piece: t.part, offset: t.offset, image: image)
-		linkPreemptibleCode gives target.sum(image.dataRva, b: places.tableAt)
+		linkCodeMap gives target.sum(image.dataRva, b: places.tableAt)
 		linkWaitNames gives target.sum(image.constRva, b: places.waitsAt)
 		linkCodeStart gives image.textRva
 		linkCodeEnd gives target.sum(image.textRva, b: places.codeSize)
@@ -1177,7 +1186,7 @@ function isLiveTarget(links LinkUnitList, t LinkTarget) returns bool
 		linkUndefined gives false
 		linkCode gives (try links.get(t.unit) otherwise panic("links: index out of range")).liveCodeAt(t.part)
 		linkData gives (try links.get(t.unit) otherwise panic("links: index out of range")).liveDataAt(t.part)
-		linkPreemptibleCode or
+		linkCodeMap or
 		linkWaitNames or
 		linkCodeStart or
 		linkCodeEnd or
@@ -1332,65 +1341,7 @@ function namedByLiveCode(links LinkUnitList, id Count) returns bool
 	return false
 end 'namedByLiveCode'
 
-// PreemptibleTable is the table of the code that the monitor may stop a green thread in (g.preemptibleCode), which the
-// runtime searches with the address a thread was stopped at: the live preemptible sections (CodeSection), those that
-// follow each other in the layout as one range, in the order of the code. The link puts it after the data of every
-// unit, and only when live code names it, so a program with no green thread has none. Its words are the count of the
-// ranges, then each range's start and end as how far below the table they are, since the code comes before the data in
-// both images and the distance is the same wherever the image is loaded.
-type PreemptibleTable
-	var wanted as bool
-	// starts and ends are where each range begins and ends in the image's code.
-	var starts as project.CountList
-	var ends as project.CountList
-
-	static function of(links LinkUnitList, wanted bool) returns PreemptibleTable
-		var starts = project.CountList.create(0)
-		var ends = project.CountList.create(0)
-		if wanted 'wanted'
-			var open = false
-			for u in 0 upto links.count() 'units'
-				for s in 0 upto links.get(u).liveCode.count() 'sections'
-					if not links.get(u).liveCodeAt(s) then continue 'sections'
-					if not links.get(u).sectionAt(s).preemptible 'closed'
-						open = false
-						continue 'sections'
-					end 'closed'
-					let at = try links.get(u).codeBase + links.get(u).codeAtAt(s) otherwise panic("link: code past memory")
-					let finish = try at + links.get(u).sectionLength(s) otherwise panic("link: code past memory")
-					if open 'extend'
-						try ends.set(table.predecessor(ends.count()), value: finish) otherwise panic("ends: index out of range")
-					end 'extend' else 'begin'
-						starts.push(at)
-						ends.push(finish)
-						open = true
-					end 'begin'
-				end 'sections'
-			end 'units'
-		end 'wanted'
-		return PreemptibleTable{wanted: wanted, starts: starts, ends: ends}
-	end 'of'
-
-	// bytes is the room the table takes in the data: none when no code names it.
-	function bytes() returns Count
-		if not wanted then return 0
-		return try (1 + starts.count() * 2) * wordBytes otherwise panic("link: data past memory")
-	end 'bytes'
-
-	// write puts the table at an offset of the image's data.
-	function write(mutates data ByteArray, at Count, image Image)
-		if not wanted then return
-		let table = try image.dataRva + at otherwise panic("link: an address past the image")
-		target.writeLittle(data, at: at, width: wordBytes, value: starts.count())
-		for i in 0 upto starts.count() 'ranges'
-			let slot = try at + (1 + i * 2) * wordBytes otherwise panic("link: data past memory")
-			target.writeLittle(data, at: slot, width: wordBytes, value: belowTable(try image.textRva + starts.get(i) otherwise panic("link: an address past the image"), table: table))
-			target.writeLittle(data, at: try slot + wordBytes otherwise panic("link: data past memory"), width: wordBytes, value: belowTable(try image.textRva + (try ends.get(i) otherwise panic("ends: index out of range")) otherwise panic("link: an address past the image"), table: table))
-		end 'ranges'
-	end 'write'
-end 'PreemptibleTable'
-
-// belowTable is how far an address of the code is below a table that the link puts after it: the table of preemptible code or
+// belowTable is how far an address of the code is below a table that the link puts after it: the map of the code or
 // of wait names.
 function belowTable(address Count, table Count) returns Count
 	return try table - address otherwise panic("link: the image's code is not below its data")
@@ -1403,7 +1354,7 @@ typealias TextIndexes = table.StringMap with Count
 // keeps and that the unit defines, in the order of the units. Its words are the count of the rows, then each row's, and then
 // the bytes of each distinct name, once. The link puts it in the read-only data, after the code, and only where live code
 // names it, so a program that runs no green thread has none. An address is how far below the table the code is, as in the
-// table of preemptible code, so the words hold wherever the image is loaded.
+// map of the code, so the words hold wherever the image is loaded.
 type WaitNameTable
 	var wanted as bool
 	// codes are where the code of each row is in the image's code, and names which of the texts is its name.

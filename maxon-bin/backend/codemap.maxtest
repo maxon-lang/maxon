@@ -1,0 +1,147 @@
+// codedFunction is a function of nothing but its prologue, an epilogue and a return, whose values were given the registers saved.
+function codedFunction(arch ast.TargetArch, saved RegMask, wide bool) returns MirFunction
+	var fn = newTestMir("app::coded", arch: arch)
+	fn.savedRegs = saved
+	if wide 'wide'
+		fn.level = ast.CpuLevel.avx2
+		fn.holdsWide = true
+	end 'wide'
+	fn.emit(newFrameTeardown())
+	fn.emit(match arch 'arch'
+		x64 gives newX64Target(X64Form.ret, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0)
+		arm64 gives newArm64Target(Arm64Form.ret, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0)
+		wasm32 gives panic("wasm32 has no codedFunction")
+	end 'arch')
+	fn.endBlock()
+	return fn
+end 'codedFunction'
+
+function writeFunction(mutates u CodeUnit, fn MirFunction)
+	var lay = BlockLayout.new()
+	match fn.arch 'arch'
+		x64 then encodeX64Function(u, fn: fn, instance: false, start: functionAlignment, lay: lay)
+		arm64 then encodeArm64Function(u, fn: fn, instance: false, start: functionAlignment, lay: lay)
+		wasm32 then panic("wasm32 has no writeFunction")
+	end 'arch'
+end 'writeFunction'
+
+// walkText is what a walk says, as its row at the start of the code.
+function walkText(walk CodeWalk) returns String
+	return match walk 'walk'
+		program gives "program"
+		framed gives "framed"
+		leaf(pushes, prologue) gives "leaf {pushes} {prologue}"
+		opaque gives "opaque"
+	end 'walk'
+end 'walkText'
+
+// onlyWalk is the walk of the unit's one section.
+function onlyWalk(u CodeUnit) returns String
+	if u.sections.count() != 1 then panic("the unit has {u.sections.count()} sections")
+	return walkText(u.sections.get(0).walk)
+end 'onlyWalk'
+
+// expectCoded holds the one function to its walk, made now and as the build cache keeps it, and to its code.
+function expectCoded(fn MirFunction, walk String, code String, label String)
+	var u = CodeUnit.new()
+	writeFunction(u, fn: fn)
+	table.assertEqStr(onlyWalk(u), expected: walk, label: label)
+	table.assertEqStr(onlyWalk(keptUnit(u)), expected: walk, label: "{label}, kept")
+	table.assertEqStr(Hex.encode(u.asm.code), expected: code, label: "{label}: its code")
+end 'expectCoded'
+
+test 'a function without a frame is a leaf of its pushes and of their bytes, and any other keeps a frame record'
+	let short = regMaskOf(target.X64Register.rbx)
+	let long = regMaskOf(target.X64Register.r12)
+	let vector = regBit((target.x64FirstVector + 6) as target.RegNum)
+	expectCoded(codedFunction(ast.TargetArch.x64, saved: 0, wide: false), walk: "leaf 0 0", code: "c3", label: "an x64 leaf that keeps nothing")
+	expectCoded(codedFunction(ast.TargetArch.x64, saved: short, wide: false), walk: "leaf 1 1", code: "535bc3", label: "an x64 leaf that keeps rbx")
+	expectCoded(codedFunction(ast.TargetArch.x64, saved: long, wide: false), walk: "leaf 1 2", code: "4154415cc3", label: "an x64 leaf that keeps r12")
+	expectCoded(codedFunction(ast.TargetArch.x64, saved: short or long, wide: false), walk: "leaf 2 3", code: "534154415c5bc3", label: "an x64 leaf that keeps rbx and r12")
+	// The stack pointer moves at the first pop, so nothing but a pop may stand between it and the return.
+	expectCoded(codedFunction(ast.TargetArch.x64, saved: short, wide: true), walk: "leaf 1 1", code: "53c5f8775bc3", label: "an x64 leaf that keeps rbx and holds a 256-bit vector")
+	expectCoded(codedFunction(ast.TargetArch.x64, saved: vector, wide: false), walk: "framed", code: "554889e54883ec100f1175f00f1075f0c9c3", label: "an x64 function that keeps xmm6")
+	expectCoded(codedFunction(ast.TargetArch.arm64, saved: 0, wide: false), walk: "leaf 0 0", code: "c0035fd6", label: "an arm64 leaf")
+	expectCoded(codedFunction(ast.TargetArch.arm64, saved: arm64RegMaskOf(target.Arm64Register.x19), wide: false), walk: "framed", code: "fd7bbea9fd030091b30b00f9b30b40f9fd7bc2a8c0035fd6", label: "an arm64 function that keeps x19")
+end 'a function without a frame is a leaf of its pushes and of their bytes, and any other keeps a frame record'
+
+test 'a function that a green thread may be stopped in is program code, with a frame or without one'
+	for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'
+		var u = CodeUnit.new()
+		u.preemptible = true
+		writeFunction(u, fn: codedFunction(arch, saved: 0, wide: false))
+		let framed = arm64RegMaskOf(target.Arm64Register.x19) if arch == ast.TargetArch.arm64 else regBit((target.x64FirstVector + 6) as target.RegNum)
+		writeFunction(u, fn: codedFunction(arch, saved: framed, wide: false))
+		for section in u.sections 'sections'
+			table.assertEqStr(walkText(section.walk), expected: "program", label: arch.name)
+		end 'sections'
+	end 'arches'
+end 'a function that a green thread may be stopped in is program code, with a frame or without one'
+
+// walkOfSymbol is the walk of the section of the unit that starts with the code of symbol.
+function walkOfSymbol(u CodeUnit, symbol String) returns String
+	for def in u.codeSymbols 'symbols'
+		if def.symbol != symbol then continue 'symbols'
+		for section in u.sections 'sections'
+			if section.code == def.offset then return walkText(section.walk)
+		end 'sections'
+		panic("{symbol} starts no section")
+	end 'symbols'
+	panic("the unit does not define {symbol}")
+end 'walkOfSymbol'
+
+test 'the code of the entry stub is opaque, its routines without a frame are leaves and its others keep a frame record'
+	for machine in nativeTargets 'targets'
+		let u = startUnitOf(machine, coverage: Option.none, heapProfile: Option.none)
+		for entry in [ir.Rt.rtStackSwitch, ir.Rt.rtGreenStart, ir.Rt.rtAsyncPreempt, ir.Rt.rtReturnPreempt, ir.Rt.rtStackWipe, ir.Rt.rtEntry] as ir.RtList 'opaque'
+			table.assertEqStr(walkOfSymbol(u, symbol: ir.rtSymbol(entry)), expected: "opaque", label: "{machine.name()}: {ir.rtSymbol(entry)}")
+		end 'opaque'
+		for leaf in [ir.rtSymbol(ir.Rt.rtCopyBytes), ir.unpinAloneSymbol, ir.setExitCodeAloneSymbol] 'leaves'
+			table.assertEqStr(walkOfSymbol(u, symbol: leaf), expected: "leaf 0 0", label: "{machine.name()}: {leaf}")
+		end 'leaves'
+		for framed in [ir.rtSymbol(ir.Rt.rtMainGreen), runMainSymbol] 'framed'
+			table.assertEqStr(walkOfSymbol(u, symbol: framed), expected: "framed", label: "{machine.name()}: {framed}")
+		end 'framed'
+		for section in u.sections 'sections'
+			if section.kind == SectionKind.intrinsic and walkText(section.walk) != "opaque" then panic("{machine.name()}: intrinsic code at {section.code} is {walkText(section.walk)}")
+		end 'sections'
+	end 'targets'
+end 'the code of the entry stub is opaque, its routines without a frame are leaves and its others keep a frame record'
+
+// mapOf is the map of a link that keeps every section of the unit.
+function mapOf(u CodeUnit, arch ast.TargetArch) returns CodeMap
+	var links = LinkUnitList.create(0)
+	links.push(newLinkUnit(u))
+	for s in 0 upto links.get(0).liveCode.count() 'live'
+		try links.get(0).liveCode.set(s, value: true) otherwise panic("a section past the unit's")
+	end 'live'
+	let sizes = layOut(links, arch: arch)
+	return CodeMap.of(links, wanted: true, codeBytes: sizes.code)
+end 'mapOf'
+
+test 'the map has one row for neighbours of one kind, a row for each leaf that pushes and a last row where the code ends'
+	let short = regMaskOf(target.X64Register.rbx)
+	var u = CodeUnit.new()
+	emitReturnPreempt(u, system: ast.TargetSystem.linux)
+	emitAsyncPreempt(u, system: ast.TargetSystem.linux)
+	for saved in [0, 0, short, short, 0] as Array with RegMask 'leaves'
+		writeFunction(u, fn: codedFunction(ast.TargetArch.x64, saved: saved, wide: false))
+	end 'leaves'
+	beginLeafRoutine(u, a: ast.TargetArch.x64, symbol: "app::routine")
+	RoutineOp.ret.emit(u, a: ast.TargetArch.x64)
+	u.preemptible = true
+	writeFunction(u, fn: codedFunction(ast.TargetArch.x64, saved: 0, wide: false))
+	writeFunction(u, fn: codedFunction(ast.TargetArch.x64, saved: short, wide: false))
+	let map = mapOf(u, arch: ast.TargetArch.x64)
+	var kinds = StringArray.create(0)
+	var before = Option.none as Option with Count
+	for row in map.rows 'rows'
+		let start = row shr codeRowStartShift
+		if before.isSome() and start <= before.unwrap() then panic("a row starts at {start}, not past the row before it")
+		before = Option.some(start)
+		kinds.push("outside" if (row and codeRowKindMask) == codeOutside else walkText(CodeWalk.ofRow(row)))
+	end 'rows'
+	table.assertEqStr(kinds.joined(separator: ", "), expected: "opaque, leaf 0 0, leaf 1 1, leaf 1 1, leaf 0 0, program, outside", label: "the kinds of the rows")
+	if (map.rows.get(0) shr codeRowStartShift) != 0 then panic("the first row does not start at the code's first byte")
+	if map.bytes() != target.sum(codeMapFirstRowOffset, b: map.rows.count() * wordBytes) then panic("the map takes {map.bytes()} bytes for {map.rows.count()} rows")
+end 'the map has one row for neighbours of one kind, a row for each leaf that pushes and a last row where the code ends'

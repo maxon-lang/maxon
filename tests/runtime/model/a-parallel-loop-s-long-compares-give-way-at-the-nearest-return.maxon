@@ -1,0 +1,60 @@
+// A parallel loop, run over and over, whose chunks compare long runs of bytes through bytesEqual. An ask that lands in the
+// runtime between two chunks is taken at the return from the loop's call, and one that lands in a later compare at the nearer
+// return, from that compare into the chunk, with the return from the loop left as it was: the loop comes back to main, every
+// index compared once. The machine model's stop oracle fails a return into the program with the ask still set.
+// unsupported-targets: wasm32-wasi
+//> 40 loops, 1280 compares
+// model-harness: processors 2, steps 2032594, stops
+
+let testRounds = 40 as Count
+
+let testIndices = 32 as Count
+
+let testBytes = 1024 as Count
+
+let testByte = 7 as Byte
+
+// The words of the loop's environment: the two runs of bytes and how many compares were made.
+let testOneOffset = 0 as Count
+
+let testOtherOffset = 8 as Count
+
+let testComparedOffset = 16 as Count
+
+let testEnvBytes = 24 as Count
+
+function main() returns ExitCode
+	_ = greenCurrent()
+	let env = alloc(testEnvBytes)
+	__Raw.storeWord(env, offset: testOneOffset, value: testFilled())
+	__Raw.storeWord(env, offset: testOtherOffset, value: testFilled())
+	__Raw.storeWord(env, offset: testComparedOffset, value: 0)
+	let part = alloc(partBytes)
+	for round in 0 upto testRounds 'rounds'
+		if parallelRun(__Raw.codeAddress("testChunk"), env: env, count: testIndices, drop: noDrop, part: part) != noError then panic("a loop of compares failed")
+	end 'rounds'
+	let compared = __Raw.loadWord(env, offset: testComparedOffset)
+	free(part)
+	free(__Raw.loadWord(env, offset: testOneOffset))
+	free(__Raw.loadWord(env, offset: testOtherOffset))
+	free(env)
+	write(standardOutputStream, text: "{testRounds} loops, {compared} compares\n")
+	return 0
+end 'main'
+
+function testFilled() returns Count
+	let bytes = alloc(testBytes)
+	fillBytes(bytes, count: testBytes, value: testByte)
+	return bytes
+end 'testFilled'
+
+function testChunk(part Count) returns Count
+	let env = __Raw.loadWord(part, offset: partEnvOffset)
+	let one = __Raw.loadWord(env, offset: testOneOffset)
+	let other = __Raw.loadWord(env, offset: testOtherOffset)
+	for i in __Raw.loadWord(part, offset: partLowOffset) upto __Raw.loadWord(part, offset: partHighOffset) 'indices'
+		if not bytesEqual(one, other: other, count: testBytes) then panic("two runs of one byte differ")
+		_ = __Raw.atomicAdd(env, offset: testComparedOffset, value: 1)
+	end 'indices'
+	return noError
+end 'testChunk'

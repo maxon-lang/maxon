@@ -1,0 +1,26 @@
+// A SIGQUIT that reaches the thread a green thread runs on writes the dump there, over that green thread's stack: its calls are
+// listed from the registers the signal stopped, and it is not one that runs elsewhere. main sends the signal to its own thread,
+// which takes it as the call that sends it returns: it starts a green thread first, so that it runs on one, and the freeze waits
+// for that green thread should it have moved off the thread the signal is sent to.
+// with: runtime/quits
+// unsupported-targets: x64-windows, wasm32-wasi
+// expect-exit: 2
+// expect-stderr: maxon: SIGQUIT: runtime state
+// expect-stderr: id 1: 0x
+// expect-stderr: maxon: SIGQUIT: end of runtime state
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldFreeze)
+	let other = greenSpawn(__Raw.codeAddress("testNothing"))
+	greenReady(other)
+	_ = greenAwait(other)
+	quitThread(__Raw.loadAcquire(__Raw.threadContext(), offset: contextThreadOffset))
+	while true 'dumped'
+		freezeWait()
+	end 'dumped'
+	panic("the program outlived its dump")
+end 'main'
+
+function testNothing(g Count) returns Count
+	return 0
+end 'testNothing'

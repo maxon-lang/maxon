@@ -1011,9 +1011,9 @@ prints `replayed:` and the stamp's id. A missing stamp, any input that differs, 
 the same tests in the same order (the runner refuses it with code 3) runs every test. The gate sets neither `MAXON_HASH_SEED` nor `MAXON_HASH_TIER`: each runner draws its own seed and takes the host's best tier, as it does outside the gate (`HashPins.forRun`), and a value the gate's caller sets reaches the programs through the runner. The stamp holds the two variables as the caller set them, empty where none is set, so a run under a set pair never replays another's results, and a run that drew its pair replays, as Go's test cache keeps a pass whatever order a map took. A replayed pass is a pass under the seed of the run it was kept from; a test that did not pass runs again, under a new seed. A failure of a runner prints the pair and the command that runs it again under it: reproduce a red by running that command. A failure that a second run does not show is a test whose result follows the seed or the tier, to be fixed in the test or in the program, never re-run away. **Record through the gate**: `.\tools\gate.ps1 specs --record` writes `specs/passed.txt` again from a run of `specs/` as it is, with `--sanitize`, as the spec step runs it, and it is what the spec step's hint names. The gate's run of named spec files (`--only=`) neither keeps nor replays its full-run results file.
 
 **The memcheck of a preempted program.** The step `memcheck of a preempted program` (`tools/gate/suites/memcheck.maxon`, of the part `run`) builds
-one program of the corpus for x64 Linux with `--fast-preemption` and runs it under valgrind's memcheck on one processor, on x64 Linux and under WSL on
-Windows. It fails when memcheck reports or suppresses any error, and when the program's own counts (`MAXON_COUNT_PREEMPTS=on`) say that no
-green thread was stopped. A machine whose Linux has no valgrind skips the step by name; in CI (`CI` set), whose x64 Linux lane installs valgrind,
+two programs of the corpus for x64 Linux with `--fast-preemption` and runs each under valgrind's memcheck on one processor, on x64 Linux and
+under WSL on Windows. It fails when memcheck reports or suppresses any error, and when a program's own counts (`MAXON_COUNT_PREEMPTS=on`) say
+that no green thread of the first was stopped, or that no return of the second was changed. A machine whose Linux has no valgrind skips the step by name; in CI (`CI` set), whose x64 Linux lane installs valgrind,
 its absence fails the step.
 
 **`wasm32-wasi`'s own list.** A run for `wasm32-wasi` (`spec-test --target=wasm32-wasi`) is held to the unscoped rows of `specs/passed.wasm32-wasi.txt`, not of `specs/passed.txt` (`passedListNameFor`, `keepsOwnList` of `maxon-bin/driver/passedlist.maxon`): its programs run a part of the language that the rows recorded on the native targets are not held to. Its rows have no scope, since one target records them, and the native runs never read it. **Scoped rows of `specs/passed.txt`.** A pass that one platform saw is not a pass that every platform is held to (Windows landings once recorded five tests that fail on macOS and Linux, which CI then lost). A row is `file.md: test`, which every target is held to, and that stays the normal form: nothing is rewritten for the rows that exist. A row may carry a scope after one space and an `@`, `file.md: test @x64-windows,x64-linux`, and then only the targets it names are held to it. The grammar is defined once, in `maxon-bin/driver/passedlist.maxon` (`scopeMarker`, `scopeSeparator`, `recordingHosts`, `parsePassedRow`), which the runner enforces, and `tools/gate/passedrows` reads the same one for the landing's merge (its test `the grammar of the scopes is the runners` holds the two together). A scope names **recording hosts** only, in this order and each once: `x64-windows` (the Windows gate and its landings), `x64-linux` (the cloud agent's container and any Linux gate) and `arm64-macos` (the Mac's landings); the Windows gate runs every spec test for `x64-windows`, and under WSL the tests that another host'"'"'s pass leaves for `x64-linux` to record (the step below). `arm64-linux` runs the spec tests and never records: it holds the unscoped rows and is held to no scoped one, and `--record-passed` on it is refused. A row that is malformed, or whose scope names another target, names one twice or names them out of order, refuses the whole list loudly (the runner exits 1 and names the line; the landing's merge stops and names the side) rather than guessing. **One row to a test**: a list that holds a test twice (a three-way merge by git can leave two lines of one test, with no conflict marker, when each side gave its row other hosts) reads as one row to every reader, the runner (`withOneRowToATest` in `maxon-bin/driver/passedlist.maxon`, which `passedRowsOf` ends with) and the gate (`withOneRowToATest` in `tools/gate/passedrows`, which `parseRows` ends with): the scopes are united in the order of the hosts and a row with no scope wins, so a host's scope is never lost to the line that is read last, and the record step writes one line to the test. **Require**: a host is held only to the rows that are unscoped or name it; a scoped row outside its host's scope is kept in the list silently and is never `LOST` (as a test that the target's skip leaves out is not, `SpecRun.skippedForHost`), and one inside it is held as any row is. The count that may only go up is the host's own: each target is held to its rows. **Record**: a recording host adds a new pass scoped to itself (`file.md: test @arm64-macos`), adds itself to the scope of a scoped row it passes (in the order of the hosts), never removes another host from a scope and never scopes a row that every target holds. The suffix drops when the scope covers every recording host that runs the test, less the targets that its own markers leave out (`runTargets`: `unsupported-targets`, `skip-on`, a facility the target's system lacks), so a row for a test that only one recording host runs is never scoped. The spec step prints how many of the listed rows are scoped (`2 of the 10145 listed rows are scoped`) and the full gate (`check`, not `--focused`) also prints each scoped row with its scope, so a pass that only some platforms have seen stays in view until the others record it. **Recording x64-linux on Windows** (`recordOnLinux` in `tools/gate/specs/run.maxon`, the step `specs on x64-linux`): the Windows gate's record path (`gate specs --record`) ends, once the host's own run has recorded, with a run for `x64-linux` of the spec tests that another host'"'"'s pass leaves it to record, a row of the list scoped without `x64-linux` and a test with no row that this machine'"'"'s own target skips by its `unsupported-targets` marker and `x64-linux` runs, and of no other test: `maxon spec-test specs --target=x64-linux --record-passed --only-scoped-elsewhere`, the executables started through WSL as the corpus's `x64-linux` lane starts them (`--target` on the spec files compiles for the target and runs through `runnerFor(target)`; a target with no runner on the host is refused, as before, unless `--compile-only`). Each test that passes adds `x64-linux` to its row's scope (the scope drops when that covers every recording host that runs the test), and one that fails stays as it was, its `FAIL` line printed; a test with no row gains one scoped to `x64-linux`, the step touches no row that every target holds, and a row that already names `x64-linux` is not run, since the Linux gate holds it. The step asks the runner which tests it selects (the listing of the same run, `--list --json`, which starts no Linux program) and decides from that alone, never from the list or the markers itself. Its line says how many tests lacked `x64-linux`, the counts, how many gained it and how long it took. Without WSL or a distribution it prints one line and skips, and a run that selects no test prints that. `--only-scoped-elsewhere` leaves out every test but those of the rows that the list holds under a scope that leaves the run's target out and those with no row that the machine's own target skips by a marker and the run's target runs (counted as `not a test that another host's pass leaves for this target to record`; on a machine of the run's own target the second kind is empty), and keeps the others' rows as they are. `arm64-linux` still never records. The landing's merge of a conflict in the list (`gate passedrows union`) is the union of the rows as before, a row both sides hold having the union of their scopes in the order of the hosts, and a row that is unscoped on either side being unscoped; a row a side deleted stays deleted. Scopes are written by the runner alone: a row is never scoped, unscoped or widened by hand, except to rescope rows that a host recorded and other platforms fail (a deliberate manual change, said so in its commit message), because a pass recorded under no scope on a platform that cannot reproduce it makes CI lose it. A recording run of named files (`--only=`: the landing's `spec cases`, `gate specs --record <file.md>...`) rewrites the row of every test it ran, drops the rows of a selected file's tests that the file no longer holds and every row of a named file that is gone, and writes every other row back byte for byte, scope included; its `--require-passed` holds the host to the listed rows of its own tests alone, and the whole list is held by CI's full spec step.
@@ -1168,6 +1168,7 @@ its own), the reply of a service. These support files bring the rest to one:
 | `runtime/watches` | The states of the runtime that its tests wait for most, each a `watchUntil` (below): `awaitParked`, a green thread waits in a park; `awaitGreenHeld`, a green thread that a debugger holds (`holdGreen`, which writes the hold and lifts it) is off the run queues; `awaitReadWaits`, one waits for an event entry to become readable; `awaitStreamRead`, a reader waits on the pipe of a run's stream; and `awaitCount`, a count that the test's own green threads step with `countTold` has come to a value. `requireHeldQuietly` fails the test where a wait that it holds yields, or wakes threads again and again. |
 | `runtime/drains` | The parties of a test of the drain's end: main holds the event queue's claim (`claimQueue`, `giveClaimBack`), so that no thread takes an event before the test says who does, also with a green thread that waits for a user event (`claimedWaiter`); `startParty` starts a green thread, `awaitPlaced` returns once every one is at its place, and `takeIsHeld` and `onlyTwoRunPastMain` are conditions of a watch (`watchUntil`, `watchOnThread`). |
 | `runtime/outlasting` | A blocking call that outlasts `main`'s return and that only another green thread ends (`callUntilWoken`, `endCall`), and the test's thread that acts once the drain's end has been asked over the call (`afterAsk`, `signalsAfterAsk`). |
+| `runtime/returns` | The stops that a green thread makes as a call of the runtime's returns to it, brought about by a test: `changeReturn` and `stopAsReturned` change a return of the calling function's as an ask would, `asksBegun` to `asksEnded` has a thread of the test's ask a green thread to stop again and again (`askToStop`, one ask), and `stopsTaken`, `countsKept` and `countsLeft` read what came of it. Named with `runtime/watches` and `runtime/threads`. |
 | `runtime/keepers` | The green threads that keep every processor busy as `main` returns, none of which parks or is preempted (`newKeepers`, `keepProcessors`), until `letKeepersGo` ends them; `outlastsMain` and `yieldUntilLetGo` are the waits of the one that shares main's processor. |
 | `runtime/polls` | A socket and its peer on the loopback, registered once main holds the event queue's claim (`claimedPair`, `pairEntry`, `pairPeerEnd`, `pairClose`), with a green thread that waits to read what never comes (`pairReader`) and one that waits to write (`pairWriter`); on Windows `awaitPollStartHeld` returns once a thread is held before it makes a socket's poll, and `awaitOwedAwaited` once a take waits for the completion of a cancelled one. Named with `runtime/drains` and `runtime/members`. |
 | `runtime/threads` | `startTestThread`, a thread beside the scheduler's own that holds no processor and runs the test's code with one argument (`testThreadArgument`) until `endTestThread`; `readyFromTestThread` has it queue a green thread that waits in a park. |
@@ -1291,7 +1292,7 @@ Directives in comments say what the program must do:
 | `// unsupported-targets: t1, t2` | the program does not run on the named targets (`x64-windows`, `arm64-macos`, ...; comma-separated), for a facility they lack: a run for one leaves it out as `unsupported on <target>`, and a line that names a target twice, a name that is no target or every target fails the read of the program, since a case that runs nowhere pins nothing. The lines of a project's files are read in order and the last one binds. A program of the corpus is checked by `lint` and `fix` for the other targets alone, whether it is a file or a project (CLI_REFERENCE.md), so that the lint of a case agrees with `corpus --target=<t>` of it. The runner's skips by the host it runs on (`host:`, a command case, an `expect-ir` of tests/ir) are not part of it |
 | `// schedules: N` | run the program under N schedules of the interpreter (seeds 0 to N - 1) instead of 20, where it runs under more than one; for a program of thousands of behaviours |
 | `// model-gap: <kind>` | a test of the runtime whose run on the machine model ends in a gap the model has no meaning for: `files` (a file, a directory or a mapping of a file), `processes` (a process or a processor affinity), `residue` (the register or stack residue of the machine, which the program inspects and the IR model has no machine state for: the vector registers and the stack that its code leaves behind) or `memory` (more of the host than a run of the model may hold, `model.heldBound`: see "The machine model"). The model job passes only if the run ends in exactly that gap, having written a prefix of the program's standard output; so a directive that a run no longer needs, or that names another kind, fails the test; a program that ends in a gap with no directive fails naming the one that would excuse it, and a gap that no directive excuses (`unmodelled`) fails until the model gains it. The directive is refused outside `tests/runtime/` |
-| `// model-harness: processors <n> [<n>...][, steps <n>][, share <percent>]` | a test of the runtime that `fuzz --scheduler` searches (see "Tests"). `processors` lists the counts, each from 1 to 4 and listed once, that the search of a seed draws a run's processors from. `steps` is the most steps one run of the test took over the seeds 0 to 199: a run of it ends as a livelock after 4 times as many, and, without `steps`, after `model.stepBound` (4,000,000,000). `share` is the percent of the lane's seeds, 1 to 100, that run the test; the tests without one split the rest equally. A malformed line, a second line or the directive outside `tests/runtime/` refuses the program |
+| `// model-harness: processors <n> [<n>...][, steps <n>][, share <percent>][, stops]` | a test of the runtime that `fuzz --scheduler` searches (see "Tests"). `processors` lists the counts, each from 1 to 4 and listed once, that the search of a seed draws a run's processors from. `steps` is the most steps one run of the test took over the seeds 0 to 199: a run of it ends as a livelock after 4 times as many, and, without `steps`, after `model.stepBound` (4,000,000,000). `share` is the percent of the lane's seeds, 1 to 100, that run the test; the tests without one split the rest equally. `stops` says that the test is there for the oracle `stopOwed`: the lane fails it where its runs held no stop to judge. A malformed line, a second line or the directive outside `tests/runtime/` refuses the program |
 | `// expect-scheduler: used` or `none` | the link must give the program the scheduler, or must not (see "Main with or without the scheduler"); what a program does cannot show it. On `wasm32-wasi`, which has no scheduler, `used` holds the link to giving none |
 
 **Manual tests.** The gate has no test that runs for long: a test that takes over 2 seconds a run on a quiet machine, on any target, is
@@ -4273,6 +4274,14 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     `DebugEngine.codeOf`'s: the program's bytes with the byte each breakpoint covers put back, so an int3 on a function's
     first byte or on a leaf's push or return does not change the answer. A stop carries the source around its line (two
     lines either side, read from the sidecar's root) and its backtrace.
+  - **A changed return** ("A stop at a return" of the runtime) is read as the address the green thread's record keeps of it:
+    every return address that a walk or a step reads goes through `originalReturn`, a frame record's, the top frame's on the
+    stack or in x30, the link register and records of a thread in the system, the one a stepped call pushed and a parked green
+    thread's switch return. A thread stopped in `rt.returnPreempt` stands in the caller of the changed return, with that
+    caller's stack pointer, and a step there runs it on to that address as it runs a call over, since stepped on the stub
+    would park the green thread and a step whose return lands there would run the program freely. The sampler copies a held
+    stack again until the word that keeps the address reads the same before and after the copy, since a Windows program's
+    monitor may write it while the sampler holds the thread.
   - **Values** are read by the sidecar's locals and types (`maxon-bin/debugger/values.maxon`): a local in a register of the stopped thread (an xmm register for a
     double), a frame slot or a constant of the sidecar (what a constant address names from the constant data), one of a name with no record at the stop `not-live-here` and an optimized-out one
     `optimized-out`; a String from its two words, as `"text" (len=N)`, the text the whole characters of its first 256
@@ -4318,7 +4327,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   passed for it, have no value before the store; and no parameter by reference of that program on any target, or of `maxon-bin`, is at a constant address. The values are asserted, so a change of how a
   holder keeps a value that the debug info does not follow fails the step. There it also reads back, in the constants program
   (`tests/check/debug-info-constants.maxon`), the constants that are known addresses and, on each pass of a loop, its own
-  values. The elements program (`tests/check/debug-info-elements.maxon`) and a two-module program written by the step hold
+  values. On such a host a session of a preempted program also finishes out of a long entry of the runtime, which stops in
+  the entry's caller, and steps over the next such entries. The elements program (`tests/check/debug-info-elements.maxon`) and a two-module program written by the step hold
   the held elements: the dump on each target holds their records, and on a served host a batch session reads, on each pass of
   each loop and past it, the elements that the loops keep in registers, in the frame that holds the loop and in a caller's.
   The sidecar of a target the host does not run is held by the dump alone. The
@@ -6890,6 +6900,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     state, such as the state word of an event entry, and never from an upper bound on elapsed time: a search's clock jumps and its
     starved threads make any bound on the model's clock fail a run in which nothing was lost. Those in `tests/runtime/model/` were
     written for the lane and use no test hold; each runs natively too, held to the same lines, as every test of the runtime is.
+    Two of them are there for the oracle `stopOwed` (`stops` on their lines): a loop of long compares on one processor beside a
+    ready green thread that ends it, and a parallel loop whose chunks make such compares on two, so that a changed return
+    moves to a nearer one.
   - **Each seed runs one harness**, which the seed draws from a stream of its own (`model.harnessDraws`), apart from those of the
     search, so that the search of a seed is the same whichever harness it is given. A harness with a `share` has that percent of the
     seeds, and the others split the rest equally. `scheduler.maxon`, whose run makes millions of behaviours and takes about a
@@ -6922,11 +6935,12 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     `runtime/` is not HEAD's (the run compiles it from the working tree) the line before the replay command includes `; runtime/ differs from HEAD (runtime
     digest <digest>)`, since HEAD does not replay it (see "Which runtime a run compiled").
   - **The summary** is a line for each harness, in the order of their names: its runs, failures and gaps, the mean steps of a run and
-    the largest against the limit, the mean milliseconds of a run, and what the probes of the scheduler's state came to, `probes: J
-    judged, P of them past work left to the monitor, K skipped (<reason> <count>, ...)`; then the same for every harness together
-    (`every harness: probes: ...`). An oracle that skips every instant, or is asked at none, finds nothing and leaves a run as clean
-    as one it judged, and these counts are what tells the two apart. The lane exits 1 where any run failed or met a gap, and 2 where
-    a harness cannot be found, built or run.
+    the largest against the limit, the mean milliseconds of a run, what the probes of the scheduler's state came to, `probes: J
+    judged, P of them past work left to the monitor, K skipped (<reason> <count>, ...)`, and what `stopOwed` came to, `stops: J
+    judged, T taken, E excused`; then the same for every harness together (`every harness: probes: ...; stops: ...`). An oracle
+    that skips every instant, or is asked at none, finds nothing and leaves a run as clean as one it judged, and these counts are
+    what tells the two apart. The lane exits 1 where any run failed or met a gap, or a harness of `stops` ran and judged no stop,
+    and 2 where a harness cannot be found, built or run.
   - **A fix of a lost wakeup** is proven by a harness of the lane and the seed that finds the loss without the fix, and adds no bit
     to the test holds of the runtime: the search reaches the window that a hold would hold open.
   `--native` and `--sanitize` are refused (no executable runs), and so is `--dump`; `--keep` keeps nothing of this lane.
@@ -6953,7 +6967,9 @@ same routines and the same image.
   words, a word for each register of its function, the further words of its Strings and vectors, and the words of its
   parameters, and it lies in one chunk, a longer one in a chunk of its own length. What belongs to the function, its frames'
   length and where each register's and parameter's words are, is made once, at its first entry. What a frame does after its
-  call is in its header where it takes the call's result, and in a list beside the words otherwise.
+  call is in its header where it takes the call's result, and in a list beside the words otherwise. A function that the map of
+  the code walks as a leaf keeps no frame record in the model's memory: the model pushes a word for each register its native
+  code pushes, so that the runtime's search for a return reads the stack as it does natively.
 - **One source of meaning.** An IR operation has its meaning once, in `ir`'s evaluators (generated from the `computes` column of
   `ops.tsv`, with the lane functions of `ir/vectorcrypto.maxon` for the AES and SHA instructions), and the optimizer's folds, the
   interpreter and the model all call it. A fact of the layout (a width in bytes, a system call's number, a record's offset)
@@ -7012,17 +7028,18 @@ same routines and the same image.
   after none. A handled signal gets the x86-64 frame of the kernel's `rt_sigframe` (`sigframe.maxon`, every offset a row of
   `abi.tsv`): the restorer, the ucontext with the stopped registers, mask and alternate stack, the FXSAVE and XSAVE state, and
   the siginfo, on the alternate stack under `SA_ONSTACK` or below the red zone; the place it holds for an IR function is the
-  function's start and `model.interruptOffset`, for a routine its section's address and for the intrinsic code its symbol's.
+  function's start and `model.interruptOffset`, in a leaf the first byte past its pushes that the runtime's search reads as no
+  pop, return or push of rbp, for a routine its section's address and for the intrinsic code its symbol's.
   `rt_sigreturn` loads them back, and the IR function goes on where it stopped. `SA_SIGINFO`, `SA_RESTORER`, `SA_ONSTACK`,
   `SA_NODEFER` and `SA_RESTART` are honoured; any other flag, an action that stops the process and a frame left at any other
   place are gaps of `unmodelled`. A fault, a trap or a division by zero is the synchronous signal of its kind at the operation
   that raised it, which the thread takes at once, and the kernel's default action, where the thread blocks or ignores it. The
   runtime's handlers (`rt.preemptHandler`, `rt.interruptHandler`, `rt.dumpHandler`, `rt.fault` with its fatal door,
-  `rt.asyncPreempt` and `rt.sigreturn`) run as their stubs do (`handlers.maxon`), with the texts and the table of signals that
+  `rt.asyncPreempt`, `rt.returnPreempt` and `rt.sigreturn`) run as their stubs do (`handlers.maxon`), with the texts and the table of signals that
   the stubs are written from.
 - **How a run ends.** `ModelEnd` is `exited` with its code; `signal`, a signal whose default action ended the process; `gap`,
   where the program met what the model has no meaning for; or `found`, what an oracle found (`hang`, `readyOwed`, `timerOwed`, `runTwice`,
-  `livelock`, `probe`: see "The oracles"). A `livelock` is the run that took the steps it was given and was not over: the steps
+  `livelock`, `probe`, `stopOwed`: see "The oracles"). A `livelock` is the run that took the steps it was given and was not over: the steps
   are 4 times the `steps` of the test's `// model-harness:` line, and `model.stepBound`, 4,000,000,000, for a test that states
   none; it names the function the run was in and where in it (the block of a function, the step of a routine, 0 in an
   intrinsic). A signal and a gap name the function they ended in. `ModelOutcome` carries the end, the bytes the process
@@ -7083,6 +7100,12 @@ same routines and the same image.
   bound. Also
   unjudged are the drain after `main` returns, which the exit code and the output hold, and a behaviour started twice, which runs
   as two green threads and so never as one stack twice: a harness that runs behaviours prints an exact count of the starts.
+- **The stop oracle.** `stopOwed` (`stops.maxon`) holds a return to a stop where the preemption signal's handler, entered with
+  an ask standing outside a bracketed call, comes back with it still standing to a function that no stop is made in: the nearest return into the
+  program's code above it, changed or not, where the stack has the room of a stop. A return through that word with the ask
+  still set, while no lock, bracketed call or test hold keeps the green thread from stopping, is the finding; a green thread
+  that leaves its stack first is excused. It judges at the return, by the state alone. A run counts the returns it held
+  (judged), those whose ask was taken first (taken) and those it excused.
 - **The report of a finding.** After an oracle's finding (but `probe`'s) the model sends the process `SIGQUIT`, as `kill -QUIT`
   does, and runs it on under the same schedule, unprobed, for at most 20,000,000 steps, so that the runtime writes its own dump.
   The run's ending holds what was found, a line for each thread (what it does, when its wait ends by itself, whether it is the
@@ -7710,8 +7733,8 @@ at level avx2 has a legacy SSE instruction in its code but the SHA-NI ones, whic
 has them, the same answer from both when they run), `'the code of a function at level avx2 that no machine instruction stands for is VEX'` holds the encodings of
 the copy, the spill and the reload to, and `'the prologue of a function at level avx2 saves its xmm registers in VEX'` those of the prologue and the epilogue.
 
-*vzeroupper.* A function that holds a 256-bit vector (`MirFunction.holdsWide`, which only a function at level avx2 can) writes `vzeroupper` before each call, kernel call and return
-(`encodeTargetInstr`, one test of `writesVzeroupper` on a call or a return), so that the upper halves of the ymm registers are clear when legacy SSE code runs in a callee and in a caller, whose
+*vzeroupper.* A function that holds a 256-bit vector (`MirFunction.holdsWide`, which only a function at level avx2 can) writes `vzeroupper` before each call and kernel call
+(`encodeTargetInstr`) and at the start of each epilogue (`encodeFrameTeardown`), before the pops, since a stop of a green thread takes a leaf's first pop for the start of its way out, so that the upper halves of the ymm registers are clear when legacy SSE code runs in a callee and in a caller, whose
 instructions would otherwise wait on the dirty halves. The VEX forms of 128 bits clear the upper half of what they write, so only a 256-bit value dirties it: a function at level avx2 that
 holds none (the first step's) writes none, and a loop of 256-bit vectors that makes no call has none inside it and one before its return. No 256-bit value lives across a call (`E5900`), so the
 instruction loses nothing. A function at the baseline writes none, and its code is what it was.
@@ -7842,9 +7865,9 @@ are a `Count`:
 | `__Raw.callHost0(code)` to `__Raw.callHost11(code, arg1: a, ..., arg11: k)` | calls the code at the address `code` with that many words by the host convention, as an import is called: a function of a library that the import table does not name, which the runtime found by its name; on Windows by Win64 (`LoadLibraryA`, `GetProcAddress`), and on arm64 macOS by AAPCS64 (`dlopen`, `dlsym`), the systems whose programs reach the system by imports, so a call built for Linux is E3104; words only, no float argument |
 | `__Raw.threadStartAddress()` | the address of `rt.threadStart`: on Windows the code a thread that `CreateThread` makes starts at, and on Linux the routine that clones the worker's thread (see "Threads") |
 | `__Raw.codeAddress(name)` | the address of the code of the function of the module that `name`, a string literal, names (`E2004` otherwise, and `E3004` when there is none): what a `callCode1` calls, as a test of the scheduler builds a behaviour's `run` |
-| `__Raw.stackSwitchAddress()`, `greenStartAddress()`, `asyncPreemptAddress()` | the address of the entry stub's `rt.stackSwitch`, `rt.greenStart` and `rt.asyncPreempt` (see "Green threads") |
+| `__Raw.stackSwitchAddress()`, `greenStartAddress()`, `asyncPreemptAddress()`, `returnPreemptAddress()` | the address of the entry stub's `rt.stackSwitch`, `rt.greenStart`, `rt.asyncPreempt` and `rt.returnPreempt` (see "Green threads") |
 | `__Raw.preemptHandlerAddress()`, `signalReturnAddress()` | on Linux and macOS, the address of the stub's handler of the preemption signal, `rt.preemptHandler`, and of the restorer it returns through, `rt.sigreturn`; on Windows E3104 |
-| `__Raw.preemptibleCodeAddress()` | the address of the link's table of the code a green thread may be stopped in, `g.preemptibleCode` (see "Green threads") |
+| `__Raw.codeMapAddress()` | the address of the link's map of the code, `g.codeMap`, which says where a green thread may be stopped and where else a function's return lies (see "Green threads") |
 | `__Raw.waitNamesAddress()` | the address of the link's table of the names of the green threads by the code they start in, `g.waitNames` (see "Green threads") |
 | `__Raw.calleeStackDepth()` | the most of the stack that the calls of the function it is written in may have taken below its stack pointer once they have come back: a read-only word of the data that the link fills in, from the stack each section of code says it takes (`CodeSection.stackBytes`: a compiled function's frame and what it pushes for a call, a stub's own) through the sections its symbol fixups name, under what the function itself pushes for a call (`CodeSection.pushedBytes`: x64's arguments past the registers). A callee that never comes back counts nothing, nor does anything below it: a compiled function whose code holds no return, by a value or by a throw (`CodeSection.neverReturns`); a stub or a routine counts as coming back. A call that recurses through callees that count has no bound and fails the link, naming the cycle and the function whose depth was asked for. The room of a stop of a green thread (`asyncPreemptStackBytes`) is held to every chain, one that ends the process among them. The inliner copies nothing into a function that reads it, neither a leaf nor a body, so what a callee held stays below that function's frame, where the wipe reaches it |
 | `__Raw.wipeStack(bytes, floor: f)` | `rt.stackWipe`: zeroes the vector registers the internal convention lets a call change, then the words below the caller's stack pointer from the top down to the higher of `f` and that pointer less `bytes`, so that `wipeStack(calleeStackDepth(), floor: ...)` leaves nothing of what the calls before it kept in vectors or frames. It also zeroes the general registers a call may change, and on Linux and macOS it then zeroes the thread's signal stack where a signal's handler has run on it since the last wipe, since the system saved there the registers of the code the signal stopped (see "Signal stacks and the wipe"); every runtime entry that handles key material ends with it, floored at `stackFloor()` (a green thread's stack above its guard page, else 0; see "The entries that wipe"). A call that ends in a panic, a fatal error or a fault clears nothing, since the wipe runs only once the work has come back, and its process ends. `wasm32-wasi` has no `rt.stackWipe` |
@@ -7974,7 +7997,7 @@ preemption signal call, the processor it is handed, the idle list's link, and th
 system record (`contextSystemRecordOffset`, which an import's call and a `callhost` write), and whether it runs an
 explicit scavenge (`contextScavengingOffset`, set by `heapScavenge`, during which its takes and frees of pages decide no release).
 `contextBytes` is 32 words, which the entry reserves for the main thread, so the stub of the compiler that built a
-program fixes it and the offsets the stub reads. The entry stub of either system has three routines for them, each a section that the
+program fixes it and the offsets the stub reads. The entry stub of either system has four routines for them, each a section that the
 link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon`):
 
 - `rt.stackSwitch`, called by the internal convention with the address of the context's pair of switch records, saves
@@ -8004,26 +8027,60 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
   `asyncPreemptStackBytes` between the stopped stack pointer and the stack's guard page, the room that `rt.asyncPreempt`'s frame
   and the code it calls on that stack need (Go's `asyncPreemptStack`, tested in `isAsyncSafePoint`); the link fails a program
   whose stub's frame and what a stop reaches before the switch to the scheduler's stack outgrow it. On Windows the monitor
-  also stops a thread only where `GetThreadContext` reports (`CONTEXT_EXCEPTION_REQUEST`) that it is not in the kernel handling
-  an exception or a system call (Go's `preemptM`). On Linux the stub also has `rt.preemptHandler`, the
-  handler of the preemption signal (SIGURG, as Go's), which calls the code at `contextSignalCodeOffset` with the signal's
-  context, which may rewrite its rip to resume in `rt.asyncPreempt`; on Windows the monitor suspends the thread
-  and sets its registers (`SuspendThread`, `GetThreadContext`, `SetThreadContext`, `ResumeThread`, kernel32 imports). Every target's stub has
+  also sends a thread to `rt.asyncPreempt` only where `GetThreadContext` reports (`CONTEXT_EXCEPTION_REQUEST`) that it is not in the
+  kernel handling an exception or a system call (Go's `preemptM`). On Linux and macOS the stub also has `rt.preemptHandler`,
+  the handler of the preemption signal (SIGURG, as Go's), which calls the code at `contextSignalCodeOffset` with the signal's
+  context, whose registers it may rewrite to resume in `rt.asyncPreempt` or to change a return ("A stop at a return");
+  SIGQUIT waits for its end, so that the dump lists the code SIGQUIT stopped and not the handler. On Windows the monitor
+  suspends the thread and sets its registers (`SuspendThread`, `GetThreadContext`, `SetThreadContext`, `ResumeThread`,
+  kernel32 imports). Every target's stub has
   `rt.interruptHandler`, the handler of a watched interrupt (`maxon-bin/backend/interrupt.maxon`, `runtime/interrupts.maxon`), whose address
   the entry keeps in the main thread's context (`contextInterruptHandlerOffset`, a word the main thread has no other use for) for the
   runtime to install.
+- `rt.returnPreempt` is where a return into the program's code goes that was changed to it (`greenReturnSlotOffset`, `greenReturnToOffset` of
+  the green thread's record): it writes the address the return had into the word below the stack pointer, says in the record that no
+  return is changed, and goes on in `rt.asyncPreempt`, which finds the registers, the flags and the stack that a stop at that address
+  would leave it. The link holds what it takes of the stack to `asyncPreemptStackBytes` too.
 
 The monitor may stop a green thread only in code that holds nothing of the OS thread it runs on, which is maxon's and
 Go's rule that the runtime's own functions are not asynchronously preemptible: a section of code is preemptible when it
 is a function of a program's module, or of a test of the runtime, and not when it is of the runtime's own source, a
-drop or copy routine, whichever module's unit carries it, or the stub (`CodeSection.preemptible`, set by
+drop or copy routine, whichever module's unit carries it, or the stub (`CodeWalk.program` of `CodeSection.walk`, set by
 `ast.preemptibleFunction` for a function, and kept in the build cache). The leaf inliner holds to the same rule: it copies no leaf of the runtime's own source into a preemptible function
 (`opt.Preemptible`), whose copy would make that code preemptible.
-Code outside the image, a DLL's, never is. When live code names `g.preemptibleCode`, the link writes after the data of
-every unit the table of the preemptible code: the count of ranges, then each range's start and end as how far below the
-table they are, sections next to each other in the layout as one range, which the monitor searches with the address it
-stopped a thread at. `tests/runtime/stack-switch.maxon` switches between two stacks by hand, reads the table, and stops
+Code outside the image, a DLL's, never is. When live code names `g.codeMap`, the link writes after the data of
+every unit the map of the code (`maxon-bin/backend/codemap.maxon`): the count of rows, how far below the map the code starts,
+then a word for each run of the code of one kind, in the order of the code, and a last one where the code ends. A row's kind says
+that the monitor may stop a green thread there (`codeProgram`), or where the function returns: through its frame record
+(`codeFramed`), above the registers it has pushed on x64 and in x30 on arm64 (`codeLeaf`, whose row holds the count of the pushes and
+their bytes, so a leaf that pushes has a row of its own), or that nothing says it (`codeOpaque`, the stub's code). The encoder gives a
+function its kind as it writes the prologue. `codeRowAt` (`runtime/green.maxon`) searches the rows with an address by halves; an
+address outside the image finds the last row, `codeOutside`. `tests/runtime/stack-switch.maxon` switches between two stacks by hand, reads the map, and stops
 on both systems a thread of its own, which holds no processor and so is never stopped by the monitor.
+
+**A stop at a return.** An ask that finds the asked green thread outside a bracketed call, in code where no stop is made, is
+taken as the runtime returns to the program (`stopAtReturn`, `runtime/green.maxon`): the nearest return into the program's
+code is changed to `rt.returnPreempt`. So a green thread keeps its processor no longer than its time slice and one entry of the
+runtime, the time the system takes to run the thread aside: a long entry runs to its end. A program that is never asked pays
+nothing.
+
+- **Finding the return.** By the map: at a `ret`, above a leaf's pushes or in x30, and else in the chain of frame records; on
+  x64 the two instructions that make a record are read from the code, and a thread in a DLL's or libSystem's code is followed
+  from the record of the call it is in, or not at all. Only a word that is certainly a live return is written. In arm64's
+  prologues and epilogues, and in a routine that has given its frame back before it jumps on, the return found may be one
+  further out, and the next ask moves the change to the nearer one. No return is changed that would leave the stack without
+  the room of a stop.
+- **The change.** One stands at a time, in two words of the green thread's record (`greenReturnSlotOffset`,
+  `greenReturnToOffset`), written before the return is, so that wherever a return is `rt.returnPreempt`'s they say what it
+  was. A nearer return takes it over, the outer one getting its address back. A lock of the runtime's does not keep a return
+  from being changed: the green thread looks at the ask again where it lands (`asyncPreempted`), and goes on where the ask is
+  gone, or a lock, a test's hold or a bracketed call holds it off.
+- **Windows.** The monitor reads the stopped thread's general registers for the frame pointer, and zeroes them in its
+  buffer once the thread is resumed, since they may hold a secret. It changes nothing of a thread that the system reports
+  handling an exception, or whose state it does not report, and follows a thread in a system call by the record of the call
+  alone.
+- **No shadow stack.** No image is marked for a processor's shadow stack (Windows' CET compatibility flag, Linux' GNU
+  property note) or signs return addresses on arm64: a changed return would fault there.
 
 A green thread has a name, the function a reader of a report knows, which is a property of the program: `ir.waitName`
 (`maxon-bin/ir/waitnames.maxon`) gives it for the code a thread starts in, and the interpreter reads the same name from
@@ -8144,34 +8201,33 @@ so the code at `run` must have released and freed what the behaviour holds by th
   starts its sleeps short again; an idle program wakes it about once a second. It asks a green thread that has run 10 ms on
   one schedule tick to stop, and stops its thread from outside, on Windows by
   `SuspendThread`, `GetThreadContext` and `SetThreadContext`, on Linux and macOS by SIGURG, which every thread that runs
-  green threads unblocks for itself as it starts (Go's `minitSignalMask`), when the thread is in the program's code,
-  on the green thread's stack and not in a blocking call; takes a processor from a thread in a bracketed blocking call
+  green threads unblocks for itself as it starts (Go's `minitSignalMask`), when the thread is on the green thread's stack
+  and not in a blocking call: it stops it in the program's code, and elsewhere changes a return ("A stop at a return");
+  takes a processor from a thread in a bracketed blocking call
   (`enterBlocking`, `exitBlocking`, Go's entersyscall and exitsyscall, around file I/O, path and directory calls, `write`,
-  the wait for a child and the clocks a program reads)
+  and the wait for a child)
   and hands it to another thread, ending the run log's segment of the green thread in the call as it takes it (Go's ProcSteal)
   and counting the green thread among the blocking calls without a processor (`schedSyscallNoProcOffset`, Go's nGsyscallNoP), which
   the drain's end after `main` waits for (`drainDue`), until the call's return gives it a processor or queues it, in one hold of the lock
   (`idleProcOrQueued`, Go's exitsyscallNoP);
   and takes the events no thread has taken for 10 ms, until the drain's end is decided. With `MAXON_PREEMPT=off`, read once
   before `main` runs as maxon's runtime reads it, it does neither the stop nor the taking of a processor (unset, empty and
-  `on` are the ordinary monitor; any other value is maxon's runtime abort 116, `schedulerPreemptSwitchUnreadable`). A stop asked while the thread is in
-  the runtime's code, a DLL's or libSystem's is not taken, and nothing in the compiled code takes it later, so while the tick
+  `on` are the ordinary monitor; any other value is maxon's runtime abort 116, `schedulerPreemptSwitchUnreadable`). While the tick
   does not move the monitor asks again 100 µs later, then after twice as long each time up to 1 ms (Go re-signals every
-  round, its sleep growing): a green thread that spends nearly all its time in the runtime's calls still gives up its
-  processor within a few slices, a thread that takes its first ask costs one signal a slice, and one in a long call that
-  no signal ends gets at most about 1,000 a second; a thread whose last ask is unanswered is not asked again (its signal
+  round, its sleep growing), since an ask may change nothing: a thread in the entry stub's code, in a DLL's or libSystem's
+  with no record of the call, or without the room of a stop. A thread that its first ask stops costs one signal a slice, and
+  one in a long call at most about 1,000 a second; a thread whose last ask is unanswered is not asked again (its signal
   pending, on Windows its cycle count unmoved since it was suspended, a suspension waiting for the system to run the
   thread and spending that turn). A program a debugger holds is preempted as any program is: the debugger's correctness at a
   stop rests on its host's contract and its step-resume trap (docs/internals/debugger.md), not on the monitor. An executable run with `MAXON_COUNT_PREEMPTS=on` writes on standard error, once
   everything has finished, a line of the counts of preemption (`preempt: asks N, first asks N, signals N, ...`): every ask
   and the first of each slice, the signals or suspensions sent and the asks that sent none since one was unanswered, what
-  each stop found (stopped, a thread not asked, in a bracketed call, in code that may not be stopped, or on Windows a resume
-  slot in a page not committed or in the guard page, `guarded`), the asks taken,
+  each stop found (stopped, `armed` where it changed a return, a thread not asked, in a bracketed call, `unsafe` where it
+  changed nothing of the green thread, or on Windows a resume slot in a page not committed or in the guard page, `guarded`),
+  the asks taken,
   the processors retaken, the slices and the nanoseconds the stops took (a measurement aid; off, each count reads one
-  word). A program's clock read is a system call on Linux (a signal that comes
-  during one is handled as it returns, in the runtime's code, so a loop of them takes about one ask in thousands) and a call
-  into kernel32 or libSystem elsewhere, so the runtime brackets it and the monitor takes the processor instead (Go's
-  sysretake). On Windows it holds the exit claim
+  word). A clock that a program reads is read
+  with no bracket, and the read ends in the check of an ask (`preemptionPoint`). On Windows it holds the exit claim
   while a thread it stopped is suspended, which a thread that ends the process takes for good first (the runtime's
   exit door `exitProgram`, which the stub's fault handler and its end after main go through too, `exitProcess` and
   `drainScheduler`), so `ExitProcess` never meets a suspended thread (Go's
@@ -8464,9 +8520,10 @@ stack (from `contextSignalStackOffset`, which the entry and a worker's start wri
 register that a call may change and no word of the stack holds what the calls left, and the registers a call keeps are the caller's again,
 so a signal that comes later saves nothing of theirs. The code that wipes is the runtime's, which is never preempted, so it runs on
 the thread that made the pass. It zeroes all 32 KB, not what one frame took: the frame's size depends on the processor's state (AVX-512's is
-several times SSE's), and the handler's own frames and a nested signal's lie below it. Windows stops a thread from outside and saves its registers in
-the monitor's memory, the control registers alone, so its wipe has no signal stack to zero; it zeroes the general registers all
-the same, since an exception there writes every register onto the thread's stack.
+several times SSE's), and the handler's own frames and a nested signal's lie below it. Windows stops a thread from outside and reads its
+control and general registers into the monitor's memory, which the monitor zeroes once the thread is resumed, so its wipe has
+no signal stack to zero; it zeroes the general registers all the same, since an exception there writes every register onto the
+thread's stack.
 
 **The entries that wipe.** A runtime entry that handles key material leaves none of it behind once it has returned: the AES key
 expansion, block and counter-mode entries, the AES-GCM entries, the ChaCha20 entries and the keyed SHA block entries
@@ -8522,7 +8579,7 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
 
 - **What the link tells it.** Where live code names `g.traceFacts`, the link writes it into the read-only data: how far below
   it the listing is, the build ID (the first eight bytes of the SHA-256 of the code, the sidecar's word), and how far below it
-  `rt.asyncPreempt` starts and ends (0 and 0 in a link without it). The door calls the listing through this record, not by
+  `rt.asyncPreempt` and `rt.returnPreempt` start and end (0 and 0 in a link without them). The door calls the listing through this record, not by
   name, so the stack depths that the link counts (`__Raw.calleeStackDepth`) hold nothing behind it, and the link reaches the
   listing the record stands for. `rt.fatalTraceback` is a row of `schedulerSwaps` (`maxon-bin/ir/linkswaps.maxon`), so a
   program without the scheduler links none of the scheduler through it.
@@ -8530,7 +8587,10 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   address read is the lister's own frame record; for a fault it is the higher of the faulting stack pointer and the stack's
   floor (on Windows the handler's own frame record), since the stack pointer of a stack overflow is in the guard.
 - **What is written.** A return address less one. Where a return address lies inside `rt.asyncPreempt`, the next one is where
-  the monitor stopped the thread and is written as it is. More than 100 calls are written as the innermost 50,
+  the monitor stopped the thread and is written as it is. A return address that the runtime changed ("A stop at a return")
+  is written as the one it had: every read of one off a stack goes through `returnHeld`. A thread that a signal stops in
+  `rt.returnPreempt`, or SIGQUIT at the first instruction of `rt.asyncPreempt`, is listed at the address it goes on at
+  (`stoppedPlace`). More than 100 calls are written as the innermost 50,
   `...N left out...` and the outermost 50. An address outside the code is `outside`. A function with no frame of its own leaves
   its caller out of the chain: where there are registers (a fault, and the green thread a SIGQUIT stopped), the likely caller
   is written with `?`, on x64 the first code address in the few words at the stack pointer and on arm64 the link register.

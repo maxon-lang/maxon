@@ -145,7 +145,7 @@ function layoutText(table Table, dest Dest, helpers output.Helpers) returns Stri
 		ast gives layoutFile(rows, wordBytes: w, count: true)
 		backend gives backendText(table, rows: rows)
 		target gives "{layoutFile(rows, wordBytes: w, count: false)}{withoutHeader(layoutFile(askedNumbers(table, helpers: helpers), wordBytes: w, count: false))}{signalsText(table, helpers: helpers)}"
-		model gives modelText(table, rows: rows)
+		model gives "{modelText(table, rows: rows)}{askedBitTexts(table, helpers: helpers)}"
 		debugger gives contractText(rows, wordBytes: w)
 		sidecar gives sidecarText(rows, wordBytes: w)
 		toolchild or
@@ -288,18 +288,32 @@ function bitTexts(table Table) returns String
 		b = "{b}\n// {s.everyName} is every bit of every word of the set from {s.word}, which only a clear of all of them may name.\nlet {s.everyName} = 0xFFFFFFFFFFFFFFFF as Count\n"
 	end 'sets'
 	for r in table.bits 'bits'
-		let place = try (1 as Count) shl r.place otherwise panic("abi: the bit {r.name} past a word")
-		var value = place
-		if r.slot.isSome() 'slotted'
-			let set = bitsetOf(table, word: r.word)
-			if not set.isSome() then panic("abi: the slotted bit {r.name} of {r.word}, which no bitset row names")
-			let tagged = try (wordBits - set.unwrap()) + r.slot.clone().unwrap() otherwise panic("abi: the slot of {r.name} past a word")
-			value = place or (try (1 as Count) shl tagged otherwise panic("abi: the tag of {r.name} past a word"))
-		end 'slotted'
-		b = "{b}\n// {r.name} is a bit of {r.word}: {r.doc}\nlet {r.name} = {value} as Count\n"
+		b = "{b}{bitText(table, r: r)}"
 	end 'bits'
 	return b
 end 'bitTexts'
+
+// askedBitTexts is the value of each bit that the table of helpers asks the model for.
+function askedBitTexts(table Table, helpers output.Helpers) returns String
+	var b = ""
+	for r in table.bits 'bits'
+		if helpers.asks(modelOutput, name: r.name) then b = "{b}{bitText(table, r: r)}"
+	end 'bits'
+	return b
+end 'askedBitTexts'
+
+// bitText is the let of a bit row: the bit at its place, and for a bit of a set the tag of its word.
+function bitText(table Table, r BitRow) returns String
+	let place = try (1 as Count) shl r.place otherwise panic("abi: the bit {r.name} past a word")
+	var value = place
+	if r.slot.isSome() 'slotted'
+		let set = bitsetOf(table, word: r.word)
+		if not set.isSome() then panic("abi: the slotted bit {r.name} of {r.word}, which no bitset row names")
+		let tagged = try (wordBits - set.unwrap()) + r.slot.clone().unwrap() otherwise panic("abi: the slot of {r.name} past a word")
+		value = place or (try (1 as Count) shl tagged otherwise panic("abi: the tag of {r.name} past a word"))
+	end 'slotted'
+	return "\n// {r.name} is a bit of {r.word}: {r.doc}\nlet {r.name} = {value} as Count\n"
+end 'bitText'
 
 function runtimeText(table Table, rows Consts) returns String
 	let w = table.wordBytes

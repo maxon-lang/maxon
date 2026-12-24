@@ -223,8 +223,9 @@ test 'each green thread that lists calls is named after every list'
 	requireInOrder(names, parts: ["green thread 0x", ", id 2:\n  in export::work at threads.maxon:4:16\n", "green thread 0x", " ns ago or less:\n", "  in export::main at threads.maxon:10:2\n"], what: "the names of two threads")
 end 'each green thread that lists calls is named after every list'
 
-// dumpedSource is a test of the runtime that asks for its own dump.
-let dumpedSource = "function main() returns ExitCode\n\tsleepMs(0)\n\tif not askDump(osProcessId()) then panic(\"no dump asked\")\n\twhile true 'dumped'\n\t\tfreezeWait()\n\tend 'dumped'\n\treturn 1\nend 'main'\n"
+// dumpedSource is a test of the runtime that asks for its own dump. The system gives the signal to any thread, so the freeze waits until
+// main's green thread has stopped, wherever it runs.
+let dumpedSource = "function main() returns ExitCode\n\tsleepMs(0)\n\ttestHoldsChange(schedulerOfThread(), clear: 0, add: testHoldFreeze)\n\tif not askDump(osProcessId()) then panic(\"no dump asked\")\n\twhile true 'dumped'\n\t\tfreezeWait()\n\tend 'dumped'\n\treturn 1\nend 'main'\n"
 
 let dumpEnding = "maxon: SIGQUIT: end of runtime state\n"
 
@@ -271,7 +272,7 @@ let stopsSource = "function stopped(room Count, place Count) returns Count\n\tle
 
 // returningMain lists caller by name twice, as stopped at the instruction that gives its frame back and at the return behind it, the
 // only place in it where its own frame is gone: leave and ret on x64, ldp of the frame record and ret on arm64.
-let returningMain = "function main() returns ExitCode\n\tlet room = pagesReserve(8192)\n\tlet line = namesLine(traceLine(__Raw.frameBuffer(traceListBytes)))\n\tif line == noLine or room == 0 then return 3\n\tvar at = __Raw.codeAddress(\"caller\")\n\t#if arch(arm64)\n\t\tlet step = 4 as Count\n\t\twhile __Raw.loadWord32(at, offset: 4) != 0xD65F03C0 'seek'\n\t\t\tat = __Raw.wrappingAdd(at, right: step)\n\t\tend 'seek'\n\t#else\n\t\tlet step = 1 as Count\n\t\twhile __Raw.loadByte(at, offset: 0) as Count != 0xC9 or __Raw.loadByte(at, offset: 1) as Count != 0xC3 'seek'\n\t\t\tat = __Raw.wrappingAdd(at, right: step)\n\t\tend 'seek'\n\t#endif\n\tfor i in 0 upto 2 'places'\n\t\tlet place = __Raw.wrappingAdd(at, right: i * step)\n\t\tlet stack = stopped(room, place: place)\n\t\t__Raw.storeWord32(line, offset: 0, value: 0x3A74612E)\n\t\ttraceFrames(line, at: 4, first: place, registers: room, fp: __Raw.wrappingAdd(stack, right: 64), low: stack, high: __Raw.wrappingAdd(stack, right: 4096))\n\tend 'places'\n\treturn 0\nend 'main'\n\n"
+let returningMain = "function main() returns ExitCode\n\tlet room = pagesReserve(8192)\n\tlet line = namesLine(traceLine(__Raw.frameBuffer(traceListBytes)))\n\tif line == noLine or room == 0 then return 3\n\tvar at = __Raw.codeAddress(\"caller\")\n\t#if arch(arm64)\n\t\tlet step = 4 as Count\n\t\twhile __Raw.loadWord32(at, offset: 4) != 0xD65F03C0 'seek'\n\t\t\tat = __Raw.wrappingAdd(at, right: step)\n\t\tend 'seek'\n\t#else\n\t\tlet step = 1 as Count\n\t\twhile __Raw.loadByte(at, offset: 0) as Count != 0xC9 or __Raw.loadByte(at, offset: 1) as Count != 0xC3 'seek'\n\t\t\tat = __Raw.wrappingAdd(at, right: step)\n\t\tend 'seek'\n\t#endif\n\tfor i in 0 upto 2 'places'\n\t\tlet place = __Raw.wrappingAdd(at, right: i * step)\n\t\tlet stack = stopped(room, place: place)\n\t\t__Raw.storeWord32(line, offset: 0, value: 0x3A74612E)\n\t\ttraceFrames(line, at: 4, g: noGreen, first: place, registers: room, fp: __Raw.wrappingAdd(stack, right: 64), low: stack, high: __Raw.wrappingAdd(stack, right: 4096))\n\tend 'places'\n\treturn 0\nend 'main'\n\n"
 
 test 'code stopped where its frame is given back already names its likely caller'
 	let program = NamingProgram.ofRuntime("returning", source: "{returningMain}{stopsSource}")
@@ -301,7 +302,7 @@ end 'a fault in a leaf that saves registers names its likely caller'
 // anywhere, and one whose last part is as long as the head it is made behind.
 let outsideCalls = [61, 44] as project.CountList
 
-let outsideSource = "function main() returns ExitCode\n\tlet stack = pagesReserve(4096)\n\tlet line = namesLine(traceLine(__Raw.frameBuffer(traceListBytes)))\n\tif line == noLine or stack == 0 then return 3\n\tfor i in 0 upto 256 'records'\n\t\tlet at = __Raw.wrappingAdd(stack, right: i * 16)\n\t\t__Raw.storeWord(at, offset: 0, value: __Raw.wrappingAdd(at, right: 16))\n\t\t__Raw.storeWord(at, offset: 8, value: 0x5000)\n\tend 'records'\n\tfor calls in [61, 44] 'lists'\n\t\tfor i in 0 upto 20 'head'\n\t\t\t__Raw.storeByte(line, offset: i, value: 0x2E)\n\t\tend 'head'\n\t\ttraceFrames(line, at: 20, first: 0x6000, registers: noRegisters, fp: stack, low: stack, high: __Raw.wrappingAdd(stack, right: (calls - 1) * 16))\n\tend 'lists'\n\treturn 0\nend 'main'\n"
+let outsideSource = "function main() returns ExitCode\n\tlet stack = pagesReserve(4096)\n\tlet line = namesLine(traceLine(__Raw.frameBuffer(traceListBytes)))\n\tif line == noLine or stack == 0 then return 3\n\tfor i in 0 upto 256 'records'\n\t\tlet at = __Raw.wrappingAdd(stack, right: i * 16)\n\t\t__Raw.storeWord(at, offset: 0, value: __Raw.wrappingAdd(at, right: 16))\n\t\t__Raw.storeWord(at, offset: 8, value: 0x5000)\n\tend 'records'\n\tfor calls in [61, 44] 'lists'\n\t\tfor i in 0 upto 20 'head'\n\t\t\t__Raw.storeByte(line, offset: i, value: 0x2E)\n\t\tend 'head'\n\t\ttraceFrames(line, at: 20, g: noGreen, first: 0x6000, registers: noRegisters, fp: stack, low: stack, high: __Raw.wrappingAdd(stack, right: (calls - 1) * 16))\n\tend 'lists'\n\treturn 0\nend 'main'\n"
 
 test 'a list longer than its line with no call of the program is written once and whole'
 	let program = NamingProgram.ofRuntime("outsides", source: outsideSource)
@@ -317,7 +318,7 @@ end 'a list longer than its line with no call of the program is written once and
 // likelyFlushedSource names a likely caller whose line is longer than the line's end lets it start behind another, from a place of the
 // line that is as far as the caller's own line is long.
 function likelyFlushedSource() returns String
-	let source = "function main() returns ExitCode\n\tlet room = pagesReserve(8192)\n\tlet line = namesLine(traceLine(__Raw.frameBuffer(traceListBytes)))\n\tif line == noLine or room == 0 then return 3\n\tlet stack = stopped(room, place: __Raw.codeAddress(\"unreached\"))\n\t__Raw.storeWord(line, offset: traceStateOffset, value: allShown)\n\tlet alike = nameCall(__Raw.wrappingSub(line, right: namesLineOffset), at: 0, place: __Raw.wrappingAdd(__Raw.codeAddress(\"caller\"), right: 1))\n\tif alike < traceLineMost then return 4\n\t_ = traceCall(line, at: 0, place: __Raw.codeAddress(\"unreached\"))\n\tlet marked = traceLikely(line, at: alike, first: __Raw.codeAddress(\"unreached\"), registers: room, fp: 0, low: stack, high: __Raw.wrappingAdd(stack, right: 4096))\n\treturn 0 if marked == __Raw.wrappingAdd(alike, right: 1) and __Raw.loadByte(line, offset: alike) == likelyMark else 5\nend 'main'\n\n{stopsSource}"
+	let source = "function main() returns ExitCode\n\tlet room = pagesReserve(8192)\n\tlet line = namesLine(traceLine(__Raw.frameBuffer(traceListBytes)))\n\tif line == noLine or room == 0 then return 3\n\tlet stack = stopped(room, place: __Raw.codeAddress(\"unreached\"))\n\t__Raw.storeWord(line, offset: traceStateOffset, value: allShown)\n\tlet alike = nameCall(__Raw.wrappingSub(line, right: namesLineOffset), at: 0, place: __Raw.wrappingAdd(__Raw.codeAddress(\"caller\"), right: 1))\n\tif alike < traceLineMost then return 4\n\t_ = traceCall(line, at: 0, place: __Raw.codeAddress(\"unreached\"))\n\tlet marked = traceLikely(line, at: alike, g: noGreen, first: __Raw.codeAddress(\"unreached\"), registers: room, fp: 0, low: stack, high: __Raw.wrappingAdd(stack, right: 4096))\n\treturn 0 if marked == __Raw.wrappingAdd(alike, right: 1) and __Raw.loadByte(line, offset: alike) == likelyMark else 5\nend 'main'\n\n{stopsSource}"
 	return source.split("caller").joined(separator: "caller".repeated(80))
 end 'likelyFlushedSource'
 
@@ -591,7 +592,7 @@ test 'a sidecar that is a directory, or a pipe that nobody writes, holds nothing
 end 'a sidecar that is a directory, or a pipe that nobody writes, holds nothing up'
 
 // timedSource is a test of the runtime that names main twice, once within the time and once with the time over.
-let timedSource = "function main() returns ExitCode\n\tlet line = namesLine(traceLine(__Raw.frameBuffer(traceListBytes)))\n\tif line == noLine then return 3\n\tfor time in 0 upto 2 'times'\n\t\t__Raw.storeWord32(line, offset: 0, value: 0x3A74612E)\n\t\ttraceFrames(line, at: 4, first: __Raw.codeAddress(\"main\"), registers: noRegisters, fp: 0, low: 0, high: 0)\n\t\t__Raw.storeWord(__Raw.wrappingSub(line, right: namesLineOffset), offset: namesDeadlineOffset, value: 1)\n\tend 'times'\n\treturn 0\nend 'main'\n"
+let timedSource = "function main() returns ExitCode\n\tlet line = namesLine(traceLine(__Raw.frameBuffer(traceListBytes)))\n\tif line == noLine then return 3\n\tfor time in 0 upto 2 'times'\n\t\t__Raw.storeWord32(line, offset: 0, value: 0x3A74612E)\n\t\ttraceFrames(line, at: 4, g: noGreen, first: __Raw.codeAddress(\"main\"), registers: noRegisters, fp: 0, low: 0, high: 0)\n\t\t__Raw.storeWord(__Raw.wrappingSub(line, right: namesLineOffset), offset: namesDeadlineOffset, value: 1)\n\tend 'times'\n\treturn 0\nend 'main'\n"
 
 test 'naming stops when its time is over'
 	let program = NamingProgram.ofRuntime("timed", source: timedSource)

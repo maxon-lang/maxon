@@ -1,0 +1,90 @@
+// A walk of a green thread's stack gives the address that a changed return had (stopAtReturn), never rt.returnPreempt's: the walk of the
+// heap profile and of the sanitizer (runningFrames), the start of a failing stack (failingStart), the likely caller that a word of the
+// stack or arm64's link register tells, and the list of a green thread that has stopped at such a return since. A green thread that a
+// signal stops in rt.returnPreempt itself is at the address it goes on at, as is one that SIGQUIT stops at the first instruction of
+// rt.asyncPreempt, before it has made its record: the address is then the word below the stack pointer.
+// with: runtime/watches
+// with: runtime/threads
+// with: runtime/returns
+// unsupported-targets: wasm32-wasi
+//> the walk is the one before the change
+//> the failing stack starts at the caller's call
+//> a stop in rt.returnPreempt is one at the return
+//> a stop at rt.asyncPreempt's first instruction is one at the address it resumes
+//> an address elsewhere is itself
+
+// testFrames is how many return addresses a walk keeps, more than the calls of the test.
+let testFrames = 16 as Count
+
+let testFramesBytes = 128 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	enterBlocking()
+	holdMonitor(scheduler)
+	exitBlocking()
+	testWalked()
+	releaseMonitor(scheduler)
+	return 0
+end 'main'
+
+// testWalked walks the stack, has its own return changed and walks the stack again.
+function testWalked()
+	let g = greenCurrent()
+	let own = __Raw.framePointer()
+	let returned = __Raw.loadWord(own, offset: frameReturnOffset)
+	let before = __Raw.frameBuffer(testFramesBytes)
+	let after = __Raw.frameBuffer(testFramesBytes)
+	let found = runningFrames(own, into: before, most: testFrames)
+	stopAsReturned(own)
+	let stub = __Raw.loadWord(own, offset: frameReturnOffset)
+	if stub != __Raw.returnPreemptAddress() then panic("the return is not changed")
+	if runningFrames(own, into: after, most: testFrames) != found then panic("the walk through the changed return is not as long as the one before")
+	for i in 0 upto found 'frames'
+		let at = __Raw.loadWord(after, offset: frameWordsBytes(i))
+		if at != __Raw.loadWord(before, offset: frameWordsBytes(i)) then panic("the walk through the changed return has another address at {i}")
+	end 'frames'
+	print("the walk is the one before the change\n")
+	if testFirst(noRegisters, own: own) != __Raw.wrappingSub(returned, right: 1) then panic("a failing stack starts elsewhere")
+	print("the failing stack starts at the caller's call\n")
+	for into in 0 upto 2 'instructions'
+		if testFirst(testStoppedAt(__Raw.wrappingAdd(stub, right: into * inAFrame), stackPointer: own), own: own) != returned then panic("a stop in rt.returnPreempt is not at the return")
+	end 'instructions'
+	print("a stop in rt.returnPreempt is one at the return\n")
+	#if not os(Windows)
+		let slots = __Raw.frameBuffer(wordBytes + wordBytes)
+		__Raw.storeWord(slots, offset: 0, value: returned)
+		if testFirst(testStoppedAt(__Raw.asyncPreemptAddress(), stackPointer: __Raw.wrappingAdd(slots, right: wordBytes)), own: own) != returned then panic("a stop at rt.asyncPreempt's first instruction is not at the address it resumes")
+	#endif
+	print("a stop at rt.asyncPreempt's first instruction is one at the address it resumes\n")
+	let below = __Raw.wrappingSub(stub, right: 1)
+	if testFirst(testStoppedAt(below, stackPointer: own), own: own) != below then panic("a stop before rt.returnPreempt is taken for one in it")
+	if returnHeld(g, slot: own) != __Raw.loadWord(own, offset: 0) then panic("a word that is no changed return is not itself")
+	print("an address elsewhere is itself\n")
+end 'testWalked'
+
+// testFirst is where the list of a failing stack starts.
+function testFirst(registers Count, own Count) returns Count
+	var first as Count
+	var fp as Count
+	_ = failingStart(registers, own: own, first: first, fp: fp)
+	return first
+end 'testFirst'
+
+let testRegistersBytes = 4096 as Count
+
+// testStoppedAt is a room of registers of code stopped at an instruction with a stack pointer, which the process keeps.
+function testStoppedAt(instruction Count, stackPointer Count) returns Count
+	let registers = keep(testRegistersBytes)
+	#if os(Windows)
+		__Raw.storeWord(registers, offset: windowsContextRipOffset, value: instruction)
+		__Raw.storeWord(registers, offset: windowsContextRspOffset, value: stackPointer)
+	#else
+		#if os(macOS)
+			__Raw.storeWord(registers, offset: macosUcontextMcontextOffset, value: __Raw.wrappingAdd(registers, right: testRegistersBytes / 2))
+		#endif
+		__Raw.storeWord(signalRegisterAddress(registers, register: SignalRegister.pc), offset: 0, value: instruction)
+		__Raw.storeWord(signalRegisterAddress(registers, register: SignalRegister.sp), offset: 0, value: stackPointer)
+	#endif
+	return registers
+end 'testStoppedAt'

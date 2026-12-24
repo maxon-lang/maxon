@@ -257,9 +257,12 @@ function greenFrames(engine DebugEngine with H, threads ProgramThreads, record G
 	let runner = threads.runner(record.address)
 	if runner.isSome() then return threadFrames(engine, thread: runner.unwrap())
 	if record.stack == 0 or record.sp == 0 then return PhysicalFrames.create(0)
-	let back = engine.host.readWord(record.sp)
+	let read = engine.host.readWord(record.sp)
+	if not read.isSome() then return PhysicalFrames.create(0)
+	let parked = Option.some(record.address)
+	let back = originalReturn(read.unwrap(), changed: engine.frameWalk.changedReturn(engine.host, base: Option.none as Option with Count, parked: parked))
 	if not back.isSome() then return PhysicalFrames.create(0)
-	return engine.frameWalk.frames(engine.host, code: engine, seed: PhysicalFrame.make(back.unwrap(), sp: plus(record.sp, by: target.switchReturnBytes(engine.frameWalk.arch)), fp: record.fp, link: Option.none, top: false), base: Option.none as Option with Count)
+	return engine.frameWalk.frames(engine.host, code: engine, seed: PhysicalFrame.make(back.unwrap(), sp: plus(record.sp, by: target.switchReturnBytes(engine.frameWalk.arch)), fp: record.fp, link: Option.none, top: false), base: Option.none as Option with Count, parked: parked)
 end 'greenFrames'
 
 // threadFrames are the frames of an OS thread, from its registers, none where they cannot be read.

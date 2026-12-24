@@ -4,10 +4,6 @@
 
 export let memcheckStep = "memcheck of a preempted program"
 
-// memcheckProgram is the program of the corpus that the step runs: each of its turns takes a stop, over
-// stack it has used and given back, the one place where memcheck sees a write below the stack pointer.
-let memcheckProgram = "tests/runtime/two-green-threads-preempted-over-stack-they-gave-back-take-turns.maxon"
-
 // memcheckRun are the arguments of `env` that run a program under memcheck on one processor, so that its green threads stop for each
 // other, with the preemption counts that say they did.
 let memcheckRun = "MAXON_COUNT_PREEMPTS=on MAXON_MAX_PROCS=1 valgrind --error-exitcode=99"
@@ -22,10 +18,31 @@ let programMissing = 127
 // continuousVariable is set in every job of CI, whose x64 Linux lane installs valgrind: there the step never passes without it.
 let continuousVariable = "CI"
 
-// The line of the program's counts, with the count of stops that sent a green thread into rt.asyncPreempt, and memcheck's last line.
 let preemptCountsMark = "preempt: asks "
 
-let noStopsMark = ", stopped 0, "
+// MemcheckProgram is a program of the corpus that the step runs, with what its counts say in a run that shows nothing of the stops it is
+// there for, and how such a run is named.
+type MemcheckProgram
+	let path as String
+	let unseenMark as String
+	let unseen as String
+
+	static function make(name String, unseenMark String, unseen String) returns Self
+		return Self{path: "tests/runtime/{name}.maxon", unseenMark: unseenMark.clone(), unseen: unseen.clone()}
+	end 'make'
+end 'MemcheckProgram'
+
+typealias MemcheckPrograms = Array with MemcheckProgram
+
+// memcheckPrograms are the programs whose every turn takes a stop over stack it has used and given back, the one place where memcheck
+// sees a write below the stack pointer: one stopped where the monitor's ask finds it, by rt.asyncPreempt alone, and one stopped as its
+// calls return, by rt.returnPreempt.
+function memcheckPrograms() returns MemcheckPrograms
+	var programs = MemcheckPrograms.create(0)
+	programs.push(MemcheckProgram.make("two-green-threads-preempted-over-stack-they-gave-back-take-turns", unseenMark: ", stopped 0, ", unseen: "no green thread of the program was stopped"))
+	programs.push(MemcheckProgram.make("a-return-that-stops-keeps-every-result", unseenMark: ", armed 0, ", unseen: "no return of the program was changed"))
+	return programs
+end 'memcheckPrograms'
 
 let noErrorsMark = "ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 0 from 0)"
 
@@ -42,17 +59,23 @@ type Memcheck implements sys.DirectoryWork
 	var suite as Suite
 
 	function runIn(mutates self, root String) throws sys.Failure
+		for program in memcheckPrograms() 'programs'
+			try self.held(program, root: root)
+		end 'programs'
+	end 'runIn'
+
+	function held(program MemcheckProgram, root String) throws sys.Failure
 		let exe = FilePath.joinedSpelling(root, name: "preempted")
-		try suite.compile(try compilers.buildArgs(suite.root, compiler: suite.compiler, path: exe, args: ["--target={wslTarget}", "--fast-preemption", memcheckProgram]))
+		try suite.compile(try compilers.buildArgs(suite.root, compiler: suite.compiler, path: exe, args: ["--target={wslTarget}", "--fast-preemption", program.path.clone()]))
 		var args = words(memcheckRun)
 		args.push(try self.linuxPath(exe))
 		let out = try ranOnLinux(suite.root, host: suite.host, env: suite.env, args: args)
-		match memcheckProblem(out.output) 'problem'
-			some(problem) then throw sys.fail("{out.output}\n{memcheckStep}: {memcheckProgram}: {problem}")
+		match memcheckProblem(program, output: out.output) 'problem'
+			some(problem) then throw sys.fail("{out.output}\n{memcheckStep}: {program.path}: {problem}")
 			none then break
 		end 'problem'
-		if not out.succeeded then throw sys.fail("{out.output}\n{memcheckStep}: {memcheckProgram}: {out.endText()}")
-	end 'runIn'
+		if not out.succeeded then throw sys.fail("{out.output}\n{memcheckStep}: {program.path}: {out.endText()}")
+	end 'held'
 
 	function linuxPath(path String) returns String throws sys.Failure
 		if not suite.host.windows() then return path.clone()
@@ -83,11 +106,11 @@ type Memcheck implements sys.DirectoryWork
 	end 'run'
 end 'Memcheck'
 
-// memcheckProblem is what keeps a run of the program under memcheck, which wrote output, from passing: a run in which no green
-// thread was stopped shows nothing of a stop.
-function memcheckProblem(output String) returns Option with String
+// memcheckProblem is what keeps a run of a program under memcheck, which wrote output, from passing: a run without the stops that the
+// program is there for shows nothing of them.
+function memcheckProblem(program MemcheckProgram, output String) returns Option with String
 	if not output.contains(preemptCountsMark) then return Option.some("the program wrote no counts of its preemption")
-	if output.contains(noStopsMark) then return Option.some("no green thread of the program was stopped")
+	if output.contains(program.unseenMark) then return Option.some(program.unseen.clone())
 	if not output.contains(noErrorsMark) then return Option.some("memcheck reports errors")
 	return Option.none
 end 'memcheckProblem'

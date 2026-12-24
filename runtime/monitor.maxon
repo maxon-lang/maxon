@@ -15,7 +15,8 @@
 // Preemption is asynchronous only, Go's since 1.14, with no check in the compiled code: on Windows the monitor suspends
 // the thread, reads its registers, and when it may stop it there (stopFinding) writes the address it stopped at for the
 // thread to go on at (resumeAt) and sets rip to rt.asyncPreempt, then resumes it; on Linux it sends the thread SIGURG,
-// whose handler does the same to the signal's context (preemptSignal), on macOS too.
+// whose handler does the same to the signal's context (preemptSignal), on macOS too. Where it may not, since the thread is in a call into
+// the runtime, it has the call return into rt.returnPreempt, which stops the green thread there (stopAtReturn).
 
 // monitorFirstMicros and monitorLongestMicros are Go's bounds of sysmon's sleep, and monitorIdleRounds how many rounds
 // with nothing to do it waits before it doubles it.
@@ -279,13 +280,11 @@ end 'retake'
 // to how soon the next ask again is due.
 //
 // Go asks only once a round, its sleep growing to 10 ms while it finds nothing to retake, since a goroutine that does not
-// take the signal stops at its next call, whose prologue checks the ask. Here nothing checks it: the runtime's code is
-// never stopped and the stop is asynchronous only, so a green thread that spends most of its time in the runtime's calls
-// (one that allocates and frees in a loop takes about one ask in ten) would hold its processor for many slices if asked
-// once a slice. A signal that comes during a call into the system is handled as the call returns, in the runtime's code,
-// and stops nothing: the calls a program makes in a loop, the clocks among them, are bracketed, so that retake takes the
-// processor once the slice is over (sliceOver) rather than asking, and the bracket's exit takes an ask that came during the
-// call (exitBlocking). The gap grows so that a thread
+// take the signal stops at its next call, whose prologue checks the ask. Here nothing checks it: an ask is taken where it finds the
+// green thread, or as the runtime's call it finds it in returns (stopAtReturn), but one that finds it where neither can be, as in the
+// entry stub's code, changes nothing. A signal that comes during a call into the system is handled as the call returns; the calls that
+// block are bracketed, so that retake takes the processor once the slice is over (sliceOver) rather than asking, and the bracket's exit
+// takes an ask that came during the call (exitBlocking). The gap grows so that a thread
 // in a long call that no signal ends, an unbracketed system call or a long stretch of the runtime's code, is signalled at
 // most once each reaskLongestNanos once the first gaps are spent.
 function askAgain(scheduler Count, proc Count, tick Count, now Count, mutates nap Count) returns bool
@@ -479,7 +478,7 @@ end 'exitClaimant'
 			var finding = preemptCountUnaskedOffset
 			let buffer = __Raw.loadWord(scheduler, offset: schedRegistersOffset)
 			let registers = __Raw.wrappingAdd(buffer, right: __Raw.wrappingSub(windowsContextAlignment, right: buffer mod windowsContextAlignment))
-			__Raw.storeWord32(registers, offset: windowsContextFlagsOffset, value: windowsContextControl or windowsContextExceptionRequest)
+			__Raw.storeWord32(registers, offset: windowsContextFlagsOffset, value: windowsContextControl or windowsContextInteger or windowsContextExceptionRequest)
 			// SetThreadContext restores EFlags too. A debugger arming a step after the read must set TF in this copy as well.
 			__Raw.storeWord(context, offset: contextSavedFlagsOffset, value: __Raw.wrappingAdd(registers, right: windowsContextEFlagsOffset))
 			if dword(__Raw.callImport2("GetThreadContext", arg1: handle, arg2: registers)) != 0 'read'
@@ -494,10 +493,13 @@ end 'exitClaimant'
 					resumeAt(__Raw.wrappingAdd(registers, right: windowsContextRipOffset), sp: __Raw.wrappingAdd(registers, right: windowsContextRspOffset))
 					registersRefused = dword(__Raw.callImport2("SetThreadContext", arg1: handle, arg2: registers)) == 0
 				end 'stop'
+				if finding == preemptCountArmedOffset and not (followable(reported, instruction: rip) and stopAtReturn(context, g: g, instruction: rip, stackPointer: rsp, framePointer: __Raw.loadWord(registers, offset: windowsContextRbpOffset), link: noSavedLink)) then finding = preemptCountUnsafeOffset
 			end 'read'
 			__Raw.storeWord(context, offset: contextSavedFlagsOffset, value: 0)
 			__Raw.storeWord(context, offset: contextSignalPendingOffset, value: threadCycles(handle))
 			_ = __Raw.callImport1("ResumeThread", arg1: handle)
+			// The general registers of a thread stopped in a cipher or a hash may hold a secret, which no buffer may keep.
+			fillWords(registers, bytes: windowsContextBytes, word: 0)
 			if counted then countStop(scheduler, finding: finding, start: start, now: nanotime(monitor))
 		end 'suspended'
 		__Raw.storeWord(context, offset: contextSuspenderOffset, value: noThread)
@@ -514,6 +516,14 @@ end 'exitClaimant'
 		if (flags and windowsContextExceptionReporting) == 0 then return false
 		return (flags and (windowsContextExceptionActive or windowsContextServiceActive)) == 0
 	end 'redirectable'
+
+	// followable is whether the stack of a thread suspended at an instruction, with the context flags GetThreadContext reported, may be
+	// followed to change a return (stopAtReturn), which sets no register of it. In a system call the registers are the ones the thread
+	// entered the kernel with, or those the system is about to give it, so the thread is followed only by the record of its call.
+	function followable(flags Count, instruction Count) returns bool
+		if (flags and windowsContextExceptionReporting) == 0 or (flags and windowsContextExceptionActive) != 0 then return false
+		return (flags and windowsContextServiceActive) == 0 or codeKindAt(instruction) == codeOutside
+	end 'followable'
 
 	// writableByOthers is whether a thread other than the stack's own may write the word at an address: its page is
 	// committed and is not the stack's guard page, which the system grows the stack through only for the stack's thread
@@ -640,7 +650,8 @@ end 'exitClaimant'
 
 	// preemptSignal is the code the preemption signal's handler calls (contextSignalCodeOffset) with the signal's context,
 	// on the thread's signal stack: Go's doSigPreempt, which makes the stopped code resume in rt.asyncPreempt when it may
-	// be stopped there, and answers the signal. Only tests/runtime's programs signal a thread that runs no scheduler.
+	// be stopped there, or stop as the runtime's call returns (stopAtReturn), and answers the signal. Only tests/runtime's programs
+	// signal a thread that runs no scheduler.
 	function preemptSignal(signalContext Count)
 		let context = __Raw.threadContext()
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
@@ -652,10 +663,17 @@ end 'exitClaimant'
 		let rip = __Raw.loadWord(pc, offset: 0)
 		let rsp = __Raw.loadWord(sp, offset: 0)
 		let g = __Raw.loadWord(context, offset: contextGreenOffset)
-		let finding = stopFinding(context, g: g, instruction: rip, stackPointer: rsp)
+		var finding = stopFinding(context, g: g, instruction: rip, stackPointer: rsp)
 		// This handler runs on the stopped thread, which may write its own stack anywhere above the guard page that
 		// stopFinding keeps it from.
 		if finding == preemptCountStoppedOffset then resumeAt(pc, sp: sp)
+		#if arch(arm64)
+			let link = signalLinkAddress(signalContext)
+		#else
+			let link = noSavedLink
+		#endif
+		let fp = stoppedRegister(signalContext, register: SignalRegister.fp)
+		if finding == preemptCountArmedOffset and not stopAtReturn(context, g: g, instruction: rip, stackPointer: rsp, framePointer: fp, link: link) then finding = preemptCountUnsafeOffset
 		if counted then countStop(scheduler, finding: finding, start: start, now: signalNanos(context))
 		_ = __Raw.atomicExchange(context, offset: contextSignalPendingOffset, value: unset)
 	end 'preemptSignal'

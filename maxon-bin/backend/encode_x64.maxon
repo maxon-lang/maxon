@@ -184,11 +184,11 @@ function encodeReload(mutates u CodeUnit, fn MirFunction, x MInstr)
 	end 'class'
 end 'encodeReload'
 
-// writesVzeroupper is whether a function writes vzeroupper before each call, kernel call and return: the upper halves of the
-// ymm registers are to be clear when legacy SSE code runs, in its callees and in its callers. Only a function that holds a 256-bit
-// value has dirtied them: the VEX forms of 128 bits clear the upper half of what they write, and a function that holds no 256-bit
-// value writes none of the others (a function at level avx2 that holds none writes no vzeroupper). No 256-bit value lives across a
-// call (E5900), so the instruction before one loses none.
+// writesVzeroupper is whether a function writes vzeroupper before each call and kernel call and at the start of each epilogue: the
+// upper halves of the ymm registers are to be clear when legacy SSE code runs, in its callees and in its callers. Only a function
+// that holds a 256-bit value has dirtied them: the VEX forms of 128 bits clear the upper half of what they write, and a function that
+// holds no 256-bit value writes none of the others (a function at level avx2 that holds none writes no vzeroupper). No 256-bit value
+// lives across a call (E5900), so the instruction before one loses none.
 function writesVzeroupper(fn MirFunction) returns bool
 	return fn.holdsWide
 end 'writesVzeroupper'
@@ -206,7 +206,7 @@ end 'operandRegister'
 
 function encodeTargetInstr(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, x MInstr)
 	requireEncodable(x)
-	if (isCall(x.form) or isReturn(x.form)) and writesVzeroupper(fn) then encodeVzeroupper(u.asm.code)
+	if isCall(x.form) and writesVzeroupper(fn) then encodeVzeroupper(u.asm.code)
 	let n = machineOperandCount(x.form)
 	encodeMachineForm(u.asm.code, form: x.form, a: operandRegister(x, index: 0, count: n), b: operandRegister(x, index: 1, count: n), c: operandRegister(x, index: 2, count: n), aux: x.aux, imm: x.imm, cond: x.cond)
 	match x.ref 'ref'
@@ -274,6 +274,11 @@ function encodeFrameSetup(mutates u CodeUnit, fn MirFunction, framed bool)
 			encodePushReg(u.asm.code, reg: target.x64RegisterOf(regNumOfCount(r)))
 		end 'save'
 	end 'saved'
+	if not framed 'leaf'
+		let pushes = maskCount(fn.savedRegs and classMask(x64Arch, class: RegClass.gpr))
+		u.setSectionLeaf(pushes, prologue: u.sectionOffset() if pushes > 0 else 0)
+		return
+	end 'leaf'
 	x64SaveVectors(u, fn: fn, load: false)
 end 'encodeFrameSetup'
 
@@ -302,8 +307,10 @@ function x64FrameSize(fn MirFunction, framed bool) returns Count
 end 'x64FrameSize'
 
 // encodeFrameTeardown restores the xmm registers the prologue saved and pops the general ones it pushed, in the other
-// order, then drops the frame.
+// order, then drops the frame. The vzeroupper of the return comes first, so that from the first pop on there are only pops up to the
+// return: a stop finds a leaf's return by its pushes until it stands at a pop (CodeWalk.leaf).
 function encodeFrameTeardown(mutates u CodeUnit, fn MirFunction, framed bool)
+	if writesVzeroupper(fn) then encodeVzeroupper(u.asm.code)
 	x64SaveVectors(u, fn: fn, load: true)
 	var r = target.x64FirstVector as Count
 	while r > 0 'saved'

@@ -1,6 +1,7 @@
 // The code of the backend's that a signal's delivery runs, each written once here as the model runs it, step by step as the
 // native code does: the actions of the runtime's signals (rt.fault, rt.preemptHandler, rt.dumpHandler, rt.interruptHandler),
-// rt.sigreturn, their restorer, and rt.asyncPreempt, where a green thread that the monitor stopped goes on. As in
+// rt.sigreturn, their restorer, rt.asyncPreempt, where a green thread that the monitor stopped goes on, and rt.returnPreempt,
+// where one goes through a return that the runtime changed. As in
 // intrinsics.maxon, a call such code makes returns to an address past its start by the step it goes on from, and what the code
 // needs after the call is in the model's memory and registers.
 
@@ -9,18 +10,17 @@ let handlerCallReturned = 1 as Count
 
 let faultEndReturned = 2 as Count
 
-// The registers of the System V convention by which the kernel calls a handler that a handler's code reads.
-function handlerSignal(m Machine) returns Count
-	return m.thread.regs.word(handlerArg(handlerSignalArg))
-end 'handlerSignal'
+// HandlerArgs are the words that the kernel passed a signal's handler, by the System V convention. A handler reads them as it
+// is entered, since the arguments of the code it calls go by the internal convention, in some of the same registers.
+type HandlerArgs
+	var signal as Count
+	var info as Count
+	var context as Count
 
-function handlerInfo(m Machine) returns Count
-	return m.thread.regs.word(handlerArg(handlerInfoArg))
-end 'handlerInfo'
-
-function handlerContext(m Machine) returns Count
-	return m.thread.regs.word(handlerArg(handlerContextArg))
-end 'handlerContext'
+	static function of(m Machine) returns HandlerArgs
+		return HandlerArgs{signal: m.thread.regs.word(handlerArg(handlerSignalArg)), info: m.thread.regs.word(handlerArg(handlerInfoArg)), context: m.thread.regs.word(handlerArg(handlerContextArg))}
+	end 'of'
+end 'HandlerArgs'
 
 // runHandlerCode runs a step of the code of a signal's delivery, which symbol names, and is false where symbol is other code.
 function runHandlerCode(mutates m Machine, symbol String, step Count, start Count) returns bool
@@ -48,6 +48,10 @@ function runHandlerCode(mutates m Machine, symbol String, step Count, start Coun
 		asyncPreempt(m, step: step, start: start)
 		return true
 	end 'async'
+	if symbol == ir.rtSymbol(ir.Rt.rtReturnPreempt) 'returning'
+		returnPreempt(m, step: step)
+		return true
+	end 'returning'
 	return false
 end 'runHandlerCode'
 
@@ -83,14 +87,14 @@ function preemptHandler(mutates m Machine, step Count, start Count)
 		handlerReturned(m, symbol: ir.rtSymbol(ir.Rt.rtPreemptHandler), step: step)
 		return
 	end 'returned'
-	let signalContext = handlerContext(m)
+	let args = HandlerArgs.of(m)
 	let context = m.threadContext()
 	if context == 0 'contextless'
 		m.returnFrom()
 		return
 	end 'contextless'
 	noteSignal(m)
-	callCodeAt(m, record: context, offset: contextSignalCodeOffset, first: signalContext, start: start, returned: handlerCallReturned)
+	callCodeAt(m, record: context, offset: contextSignalCodeOffset, first: args.context, start: start, returned: handlerCallReturned)
 end 'preemptHandler'
 
 // schedulerOfMain is rt.mainContext's scheduler, the record the handlers that may run on any thread reach the runtime through.
@@ -106,10 +110,11 @@ function dumpHandler(mutates m Machine, step Count, start Count)
 		handlerReturned(m, symbol: backend.dumpSymbol(), step: step)
 		return
 	end 'returned'
+	let args = HandlerArgs.of(m)
 	noteSignal(m)
 	let scheduler = schedulerOfMain(m)
 	m.thread.regs.setWord(argNumber(1), value: scheduler)
-	callCodeAt(m, record: scheduler, offset: schedDumpCodeOffset, first: handlerContext(m), start: start, returned: handlerCallReturned)
+	callCodeAt(m, record: scheduler, offset: schedDumpCodeOffset, first: args.context, start: start, returned: handlerCallReturned)
 end 'dumpHandler'
 
 // interruptHandler is rt.interruptHandler: where the hub is made and the signal has a word in it, it stores pendingStored in the
@@ -122,7 +127,7 @@ function interruptHandler(mutates m Machine, step Count)
 	noteSignal(m)
 	let scheduler = schedulerOfMain(m)
 	let hub = m.loadWord(ir.wrapAdd(scheduler, b: schedInterruptsOffset))
-	let signal = handlerSignal(m)
+	let signal = HandlerArgs.of(m).signal
 	if hub != backend.hubUnmade and signal < interruptSignalLimit 'pending'
 		m.storeWord(ir.wrapAdd(wordsPast(hub, words: signal), b: interruptPendingOffset), value: backend.pendingStored)
 		let wake = m.loadWord(ir.wrapAdd(hub, b: interruptWakeOffset))
@@ -161,6 +166,38 @@ function asyncPreempt(mutates m Machine, step Count, start Count)
 	m.thread.regs.setFp(fp)
 	m.returnFrom()
 end 'asyncPreempt'
+
+// returnPreempt is rt.returnPreempt, which a return that the runtime changed reaches, with the stack pointer that the return
+// leaves: below a frame that takes in the word the return was in, it saves rax and rcx, moves the address the return had from
+// the running green thread's record to that word, clears the change, loads the two registers back, leaves the stack pointer
+// as a stop leaves it and goes on to rt.asyncPreempt, which that word is the resume slot of.
+function returnPreempt(mutates m Machine, step Count)
+	if step != stubStart 'inside'
+		m.gap(GapKind.unmodelled, what: "a jump into rt.returnPreempt past its start")
+		return
+	end 'inside'
+	let returned = m.thread.regs.sp()
+	let frame = ir.wrapSub(returned, b: returnPreemptX64FrameBytes)
+	m.thread.regs.setSp(frame)
+	m.storeWord(wordsPast(frame, words: returnPreemptSavedRax), value: m.thread.regs.of(target.X64Register.rax))
+	m.storeWord(wordsPast(frame, words: returnPreemptSavedRcx), value: m.thread.regs.of(target.X64Register.rcx))
+	let context = m.threadContext()
+	let green = m.loadWord(ir.wrapAdd(context, b: contextGreenOffset))
+	let original = m.loadWord(ir.wrapAdd(green, b: greenReturnToOffset))
+	m.storeWord(ir.wrapSub(returned, b: bytesPerWord), value: original)
+	m.storeWord(ir.wrapAdd(green, b: greenReturnSlotOffset), value: noReturnSlot)
+	let rcx = m.loadWord(wordsPast(frame, words: returnPreemptSavedRcx))
+	m.thread.regs.set(target.X64Register.rcx, value: rcx)
+	let rax = m.loadWord(wordsPast(frame, words: returnPreemptSavedRax))
+	m.thread.regs.set(target.X64Register.rax, value: rax)
+	m.thread.regs.setSp(ir.wrapSub(returned, b: target.preemptResumeMoved(ast.TargetSystem.linux)))
+	m.jumpToSymbol(ir.rtSymbol(ir.Rt.rtAsyncPreempt))
+end 'returnPreempt'
+
+// The words of rt.returnPreempt's frame, from its stack pointer, that it saves its two registers in.
+let returnPreemptSavedRax = 0 as Count
+
+let returnPreemptSavedRcx = 1 as Count
 
 // preemptFlags is the word of the flags rt.asyncPreempt keeps, which the model, whose instructions read no flags, holds none of.
 let preemptFlags = 0 as Count
@@ -218,8 +255,9 @@ end 'faultHandler'
 function faultStart(mutates m Machine, start Count)
 	let frame = ir.wrapSub(m.thread.regs.sp(), b: backend.signalFaultFrameSize)
 	m.thread.regs.setSp(frame)
-	let signal = handlerSignal(m)
-	let signalContext = handlerContext(m)
+	let args = HandlerArgs.of(m)
+	let signal = args.signal
+	let signalContext = args.context
 	m.storeWord(ir.wrapAdd(frame, b: backend.faultCodeSlot), value: signal)
 	m.storeWord(ir.wrapAdd(frame, b: backend.faultRegistersSlot), value: signalContext)
 	let pc = m.loadWord(ir.wrapAdd(signalContext, b: linuxUcontextPcOffset))
@@ -230,8 +268,7 @@ function faultStart(mutates m Machine, start Count)
 		m.returnFrom()
 		return
 	end 'letGo'
-	let info = handlerInfo(m)
-	let fault = faultOf(m, signal: signal, info: info, signalContext: signalContext)
+	let fault = faultOf(m, signal: signal, info: args.info, signalContext: signalContext)
 	let opening = textAt(m, text: backend.faultLineOpening(fault))
 	m.storeWord(ir.wrapAdd(frame, b: backend.faultOpeningSlot), value: opening)
 	if m.halted() then return

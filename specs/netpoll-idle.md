@@ -152,6 +152,7 @@ end 'Napper'
 
 function main() returns ExitCode
 	let napped = try SharedSegment.create(NapSection, bytes: 4096) otherwise panic("a section of its own name is published")
+	try napped.writeWord(0, value: 0) otherwise panic("the section has its word")
 	let mapped = try SharedSegment.create(NapSection, bytes: 4096) otherwise panic("a published section is adopted")
 	let shorter = spawn Napper.create(mapped)
 	let longer = async forever()

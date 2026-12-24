@@ -815,6 +815,8 @@ end 'Probe'
 
 function main() returns ExitCode
 	let flags = try SharedSegment.create(flagsName, bytes: 64) otherwise panic("the flag words cannot be mapped")
+	try flags.writeWord(startedWord, value: 0) otherwise panic("the started word is mapped")
+	try flags.writeWord(releasedWord, value: 0) otherwise panic("the released word is mapped")
 	let spinner = spawn Spinner.create()
 	let sentinel = spawn Sentinel.create()
 	let reader = spawn Reader.create()

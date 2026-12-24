@@ -1,0 +1,83 @@
+// A green thread has one changed return at a time (stopAtReturn). Where the call whose return is changed calls the program back, and that
+// code calls the runtime again, an ask in the inner call changes the inner return, which comes first, and the outer one gets its own
+// address back, so that each stops its caller where it is the one changed and gives it what the call gives. The runtime's call that
+// calls back is a parallel loop of one index, and the inner one a watch that sleeps until its return is changed. The monitor is held, so
+// every ask is the test's.
+// with: runtime/watches
+// with: runtime/threads
+// with: runtime/returns
+// unsupported-targets: wasm32-wasi
+//> the outer return is changed
+//> the inner return is, and the outer has its own address back
+//> the inner call's caller was stopped as it returned
+//> the outer return is changed again
+//> the outer call gave 7, and its caller was stopped as it returned
+
+let testGiven = 7 as Count
+
+// What the calls share: the green thread, and the word of its stack that the outer return is in with the address that it had.
+let testGreenOffset = 0 as Count
+
+let testOuterSlotOffset = 8 as Count
+
+let testOuterReturnOffset = 16 as Count
+
+let testRecordBytes = 24 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	enterBlocking()
+	holdMonitor(scheduler)
+	exitBlocking()
+	let shared = alloc(testRecordBytes)
+	let part = alloc(partBytes)
+	let given = parallelRunCapped(__Raw.codeAddress("testChunk"), env: shared, count: 1, drop: noDrop, part: part, cap: 1)
+	requireStopped("the outer call")
+	print("the outer call gave {given}, and its caller was stopped as it returned\n")
+	free(part)
+	free(shared)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+// requireStopped fails the test unless the last return into the program's code stopped the green thread and is changed no longer.
+function requireStopped(what String)
+	let g = greenCurrent()
+	if __Raw.loadAcquire(g, offset: greenPreemptOffset) != unset then panic("{what} returned, and the ask of its caller was not taken")
+	if __Raw.loadAcquire(g, offset: greenReturnSlotOffset) != noReturnSlot then panic("{what} returned, and its return stands changed")
+end 'requireStopped'
+
+// testChunk is the code that the parallel loop calls back, whose record is the first of its frame's caller.
+function testChunk(part Count) returns Count
+	let shared = __Raw.loadWord(part, offset: partEnvOffset)
+	let g = greenCurrent()
+	let loop = __Raw.loadWord(__Raw.framePointer(), offset: 0)
+	if not changeReturn(loop) then panic("the outer return was not changed")
+	print("the outer return is changed\n")
+	let outer = __Raw.loadAcquire(g, offset: greenReturnSlotOffset)
+	__Raw.storeWord(shared, offset: testGreenOffset, value: g)
+	__Raw.storeWord(shared, offset: testOuterSlotOffset, value: outer)
+	__Raw.storeWord(shared, offset: testOuterReturnOffset, value: __Raw.loadAcquire(g, offset: greenReturnToOffset))
+	if __Raw.loadWord(outer, offset: 0) != __Raw.returnPreemptAddress() then panic("the outer return does not go to rt.returnPreempt")
+	let stops = stopsTaken()
+	let asks = asksBegun(g)
+	watchOnThread(__Raw.codeAddress("testInnerChanged"), argument: shared)
+	asksEnded(asks)
+	requireStopped("the inner call")
+	if __Raw.loadWord(outer, offset: 0) != __Raw.loadWord(shared, offset: testOuterReturnOffset) then panic("the outer return has not its own address back")
+	print("the inner return is, and the outer has its own address back\n")
+	if stopsTaken() == stops then panic("the inner call's return stopped nothing")
+	print("the inner call's caller was stopped as it returned\n")
+	if not changeReturn(loop) then panic("the outer return was not changed again")
+	print("the outer return is changed again\n")
+	__Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
+	return testGiven
+end 'testChunk'
+
+// testInnerChanged is whether a return is changed that is not the outer one: as the watch that calls this sleeps, the only one that comes
+// before it is the watch's own.
+function testInnerChanged(shared Count) returns Count
+	let slot = __Raw.loadAcquire(__Raw.loadWord(shared, offset: testGreenOffset), offset: greenReturnSlotOffset)
+	return unset if slot == noReturnSlot or slot == __Raw.loadWord(shared, offset: testOuterSlotOffset) else set
+end 'testInnerChanged'

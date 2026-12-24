@@ -52,36 +52,78 @@ function callBytes(arch ast.TargetArch) returns Count
 	end 'arch'
 end 'callBytes'
 
+// ChangedReturn is a return into the program that the runtime changed, to have the green thread stop as it returns: stub,
+// rt.returnPreempt's first instruction, stands where the return was, and original is what the green thread's record keeps
+// of it, none where that cannot be read.
+type ChangedReturn
+	var stub as Count
+	var original as Option with Count
+
+	static function make(stub Count, consumes original Option with Count) returns ChangedReturn
+		return ChangedReturn{stub: stub, original: original}
+	end 'make'
+end 'ChangedReturn'
+
+// originalReturn is where a word read out of the program as a return address returns to: the word, but the original where
+// it is the stub's, none where nothing keeps that. Every return address a walk or a step reads goes through it.
+function originalReturn(address Count, changed Option with ChangedReturn) returns Option with Count
+	return match changed 'changed'
+		some(c) gives c.original.clone() if address == c.stub else Option.some(address)
+		none gives Option.some(address)
+	end 'changed'
+end 'originalReturn'
+
+// returnStubCallerSp is the stack pointer that the caller of a changed return has, for a thread stopped in rt.returnPreempt
+// at the offset at of its bytes, with the stack pointer sp. arm64's stub never moves it. x64's is entered with it: the first
+// instruction lowers it by frameBytes, and the last, the jump of endingBytes, finds it as a stop leaves it.
+function returnStubCallerSp(arch ast.TargetArch, system ast.TargetSystem, sp Count, at Count, bytes Count, frameBytes Count, endingBytes Count) returns Count
+	return match arch 'arch'
+		x64 gives x64ReturnStubCallerSp(system, sp: sp, at: at, bytes: bytes, frameBytes: frameBytes, endingBytes: endingBytes)
+		arm64 gives sp
+		wasm32 gives panic("debugger: wasm32 has no returnStubCallerSp")
+	end 'arch'
+end 'returnStubCallerSp'
+
+function x64ReturnStubCallerSp(system ast.TargetSystem, sp Count, at Count, bytes Count, frameBytes Count, endingBytes Count) returns Count
+	if at == 0 then return sp
+	if at >= minus(bytes, by: endingBytes) then return plus(sp, by: target.preemptResumeMoved(system))
+	return plus(sp, by: frameBytes)
+end 'x64ReturnStubCallerSp'
+
 // callReturn is where a call returns to when the instruction a thread stepped, call (its first callBytes bytes, with no trap
 // over them), was one, with the stack pointer its thread has there; none when it was not.
-function callReturn(arch ast.TargetArch, before RegisterFile, after RegisterFile, call ByteArray, memory M) uses M returns Option with Return where M implements ProgramMemory
+function callReturn(arch ast.TargetArch, before RegisterFile, after RegisterFile, call ByteArray, memory M, changed Option with ChangedReturn) uses M returns Option with Return where M implements ProgramMemory
 	return match arch 'arch'
-		x64 gives x64CallReturn(before, after: after, memory: memory)
-		arm64 gives arm64CallReturn(before, after: after, call: call)
+		x64 gives x64CallReturn(before, after: after, memory: memory, changed: changed)
+		arm64 gives arm64CallReturn(before, after: after, call: call, changed: changed)
 		wasm32 gives panic("debugger: wasm32 has no callReturn")
 	end 'arch'
 end 'callReturn'
 
 // x64CallReturn: the stack pointer fell one word, and the word at the top of the stack is a return address just past the
 // instruction: it pushed it, so it was a call.
-function x64CallReturn(before RegisterFile, after RegisterFile, memory M) uses M returns Option with Return where M implements ProgramMemory
+function x64CallReturn(before RegisterFile, after RegisterFile, memory M, changed Option with ChangedReturn) uses M returns Option with Return where M implements ProgramMemory
 	let sp = after.stackPointer()
 	if sp != minus(before.stackPointer(), by: wordBytes) then return Option.none
 	let pushed = memory.readWord(sp)
 	if not pushed.isSome() then return Option.none
-	let ret = pushed.unwrap()
+	let returned = originalReturn(pushed.unwrap(), changed: changed)
+	if not returned.isSome() then return Option.none
+	let ret = returned.unwrap()
 	if ret <= before.pc or ret > plus(before.pc, by: longestX64Instruction) then return Option.none
 	return Option.some(Return.make(ret, sp: plus(sp, by: wordBytes), fp: after.framePointer()))
 end 'x64CallReturn'
 
 // arm64CallReturn: the instruction is a bl or a blr, which left the address past it in the link register and the stack
 // pointer where it was.
-function arm64CallReturn(before RegisterFile, after RegisterFile, call ByteArray) returns Option with Return
+function arm64CallReturn(before RegisterFile, after RegisterFile, call ByteArray, changed Option with ChangedReturn) returns Option with Return
 	let instruction = word(call, at: 0, width: arm64InstructionBytes)
 	if not arm64Is(instruction, form: Arm64Form.branchLink) and not arm64Is(instruction, form: Arm64Form.branchLinkRegister) then return Option.none
 	let link = after.linkRegister()
 	let past = plus(before.pc, by: arm64InstructionBytes)
-	if not link.isSome() or link.unwrap() != past then return Option.none
+	if not link.isSome() then return Option.none
+	let returned = originalReturn(link.unwrap(), changed: changed)
+	if not returned.isSome() or returned.unwrap() != past then return Option.none
 	return Option.some(Return.make(past, sp: after.stackPointer(), fp: after.framePointer()))
 end 'arm64CallReturn'
 

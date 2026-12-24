@@ -1181,6 +1181,32 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		return frameWalk.frames(host, code: self, seed: seed, base: host.threadBase(of))
 	end 'framesFrom'
 
+	// changedReturnOf is what a return word of the stack that thread t runs on is read through (originalReturn).
+	function changedReturnOf(t Count) returns Option with ChangedReturn
+		return frameWalk.changedReturn(host, base: host.threadBase(t))
+	end 'changedReturnOf'
+
+	// returningFrom is where thread t, stopped in rt.returnPreempt, goes on: the return that the runtime changed.
+	function returningFrom(t Count) returns Option with Return
+		let registers = host.registers(t)
+		if not registers.isSome() then return Option.none
+		let r = registers.unwrap()
+		if not frameWalk.standsInReturnStub(r.pc) then return Option.none
+		return match consumes frameWalk.returnedThrough(r.pc, sp: r.stackPointer(), fp: r.framePointer(), changed: self.changedReturnOf(t)) 'caller'
+			some(f) gives Option.some(Return.make(f.pc, sp: f.sp, fp: f.fp))
+			none gives Option.none
+		end 'caller'
+	end 'returningFrom'
+
+	// standingOffset is where the stopped thread, at pc with the walk frames, stands in the image's code: in rt.returnPreempt,
+	// at the call whose changed return it is taking.
+	function standingOffset(pc Count, frames PhysicalFrames) returns Count
+		if frameWalk.standsInReturnStub(pc) and frames.count() > 0 'stub'
+			return lookupOffset(frames.get(0), textBase: frameWalk.textBase)
+		end 'stub'
+		return minus(pc, by: frameWalk.textBase)
+	end 'standingOffset'
+
 	// stoppedFrames are the frames of the stopped thread, none where its registers cannot be read.
 	function stoppedFrames() returns PhysicalFrames
 		return threadFrames(self, thread: thread)
@@ -1198,7 +1224,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// its return cannot be found.
 	function callerReturn(frames PhysicalFrames, p Count) returns Option with Return
 		if not self.hasProgramCaller(frames, p: p) then return Option.none
-		return frameWalk.returnOf(host, code: self, frame: try frames.get(p) otherwise panic("debugger: a frame with a caller is no frame"))
+		return frameWalk.returnOf(host, code: self, frame: try frames.get(p) otherwise panic("debugger: a frame with a caller is no frame"), changed: self.changedReturnOf(thread))
 	end 'callerReturn'
 
 	// returnPointOf is a frame's return as the return point a run waits for.
@@ -1233,14 +1259,15 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// walkOutOf begins the finish of a body inlined at a depth into physical frame p, an outer one: a walk out of that body that
 	// first runs at full speed to the return into p of the frame p called.
 	function walkOutOf(mutates self, physical PhysicalFrames, p Count, depth Count) returns Option with DebugReply
-		let into = frameWalk.returnOf(host, code: self, frame: try physical.get(table.predecessor(p)) otherwise panic("debugger: an outer frame with no frame inside it"))
+		let changed = self.changedReturnOf(thread)
+		let into = frameWalk.returnOf(host, code: self, frame: try physical.get(table.predecessor(p)) otherwise panic("debugger: an outer frame with no frame inside it"), changed: changed)
 		if not into.isSome() then return Option.some(DebugReply.failed("the return into the frame to finish cannot be found"))
 		let back = self.returnPointOf(into.unwrap())
 		if not self.plant(back.offset, purpose: TrapPurpose.returnPoint) then return Option.some(DebugReply.failed("the code at {hexWord(back.offset)} cannot be written, so the frame to finish cannot be run to"))
 		let outer = try physical.get(p) otherwise panic("debugger: an outer frame past the walk")
 		let stood = lookupOffset(outer, textBase: frameWalk.textBase)
 		let start = presentedAt(reader, offset: stood, hidden: 0)
-		var w = Walk.make(WalkMode.out, start: start.position.clone(), startDepth: depth, startOffset: stood, frameReturn: frameWalk.returnOf(host, code: self, frame: outer))
+		var w = Walk.make(WalkMode.out, start: start.position.clone(), startDepth: depth, startOffset: stood, frameReturn: frameWalk.returnOf(host, code: self, frame: outer, changed: changed))
 		w.phase = WalkPhase.over(back.clone())
 		self.stepOffFrom(thread)
 		return self.began(Motion.walk(w))
@@ -1286,7 +1313,8 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		let read = self.registers()
 		if not read.isSome() then return Option.some(DebugReply.failed("the stopped thread's registers cannot be read"))
 		let startRegisters = read.unwrap()
-		let startOffset = minus(startRegisters.pc, by: frameWalk.textBase)
+		let frames = self.framesFrom(contextSeed(startRegisters), of: thread)
+		let startOffset = self.standingOffset(startRegisters.pc, frames: frames)
 		var walkMode = mode
 		if mode == WalkMode.into and hidden > 0 'hidden'
 			let exposed = outerSite(reader, offset: startOffset, out: hidden - 1).unwrap()
@@ -1294,19 +1322,22 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 			walkMode = WalkMode.over
 		end 'hidden'
 		let start = presentedAt(reader, offset: startOffset, hidden: hidden)
-		let frames = self.framesFrom(contextSeed(startRegisters), of: thread)
 		var frameReturn = Option.none as Option with Return
-		if frames.count() > 0 then frameReturn = frameWalk.returnOf(host, code: self, frame: frames.get(0))
+		if frames.count() > 0 then frameReturn = frameWalk.returnOf(host, code: self, frame: frames.get(0), changed: self.changedReturnOf(thread))
 		let w = Walk.make(walkMode, start: start.position.clone(), startDepth: minus(start.depth, by: framesOut), startOffset: startOffset, frameReturn: frameReturn)
-		return match consumes self.nextInstruction(w) 'first'
-			goOn(motion) gives self.began(motion)
-			settled gives panic("debugger: a walk settled before its first instruction")
+		match consumes self.nextInstruction(w) 'first'
+			goOn(motion) then return self.began(motion)
+			settled(motion, outcome) then return Option.some(self.settledBy(motion, outcome: outcome))
 		end 'first'
 	end 'walk'
 
-	// nextInstruction begins the step of the walk's next instruction.
+	// nextInstruction begins the step of the walk's next instruction. A thread in rt.returnPreempt is between a return and
+	// the address it returns to, so the walk runs it there as it runs a call over: stepped on, the stub would park the green
+	// thread, and no frame the walk judges by holds its instructions.
 	function nextInstruction(mutates self, consumes walk Walk) returns Turn
 		var w = walk
+		let returning = self.returningFrom(thread)
+		if returning.isSome() then return self.runOver(w, call: returning.unwrap())
 		w.before = host.registers(thread)
 		self.beginStep(thread)
 		return Turn.goOn(Motion.walk(w))
@@ -1375,6 +1406,8 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// elsewhere; and else on to its next instruction.
 	function walkedTo(mutates self, consumes walk Walk) returns Turn
 		var w = walk
+		// A return the runtime changed has not landed yet, and its stack pointer has passed the frame's.
+		if self.returningFrom(thread).isSome() then return self.nextInstruction(w)
 		let sp = self.stackPointerOf(thread)
 		let pc = self.programCounter(thread)
 		let offset = minus(pc, by: frameWalk.textBase)
@@ -1422,17 +1455,17 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		let before = w.before.clone().unwrap()
 		let call = self.cleanCode(before.pc, count: callBytes(frameWalk.arch))
 		if not call.isSome() then return Option.none
-		return callReturn(frameWalk.arch, before: before, after: after.unwrap(), call: call.unwrap(), memory: host)
+		return callReturn(frameWalk.arch, before: before, after: after.unwrap(), call: call.unwrap(), memory: host, changed: self.changedReturnOf(thread))
 	end 'callMade'
 
 	// stopReport is the stopped thread's stop as maxon's event has it.
 	function stopReport() returns StopReport
 		let registers = self.registers()
 		let pc = registers.clone().unwrap().pc if registers.isSome() else 0
-		let offset = minus(pc, by: frameWalk.textBase)
+		let physical = self.framesFrom(contextSeed(registers.clone().unwrap()), of: thread) if registers.isSome() else PhysicalFrames.create(0)
+		let offset = self.standingOffset(pc, frames: physical)
 		let shown = presentedAt(reader, offset: offset, hidden: hidden)
 		let p = shown.position.clone()
-		let physical = self.framesFrom(contextSeed(registers.clone().unwrap()), of: thread) if registers.isSome() else PhysicalFrames.create(0)
 		let why = match reason 'reason'
 			some(r) gives r
 			none gives panic("debugger: a stop report before the program's first stop")

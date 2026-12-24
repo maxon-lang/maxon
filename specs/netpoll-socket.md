@@ -642,6 +642,7 @@ end 'stall'
 function main() returns ExitCode
 	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let parkedFrom = try SharedSegment.create(ParkSection, bytes: 4096) otherwise panic("a section of its own name is published")
+	try parkedFrom.writeWord(0, value: 0) otherwise panic("the section has its word")
 	let mapped = try SharedSegment.create(ParkSection, bytes: 4096) otherwise panic("a published section is adopted")
 	let reader = async stall(listener, parkedFrom: mapped)
 	while not parkedInRecv(parkedFrom) 'untilParkedInRecv'
@@ -705,6 +706,7 @@ end 'stall'
 function main() returns ExitCode
 	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let dialled = try SharedSegment.create(DialledSection, bytes: 4096) otherwise panic("a section of its own name is published")
+	try dialled.writeWord(0, value: 0) otherwise panic("the section has its word")
 	let mapped = try SharedSegment.create(DialledSection, bytes: 4096) otherwise panic("a published section is adopted")
 	let reader = async stall(listener, dialled: mapped)
 	while (try dialled.readWord(0) otherwise panic("the section has its word")) == 0 'untilDialled'
@@ -867,6 +869,7 @@ end 'main'
 
 function reuseOver(mutates listener TcpListener) returns ExitCode
 	let peerMarks = try SharedSegment.create(MarkSection, bytes: 4096) otherwise panic("a section of its own name is published")
+	try peerMarks.writeWord(0, value: 0) otherwise panic("the section has its word")
 	let peerView = try SharedSegment.create(MarkSection, bytes: 4096) otherwise panic("a published section is adopted")
 	let boundPort = listener.port()
 	let peer = async echoUntilAnswered(listener, peerFrom: peerView)
@@ -890,6 +893,8 @@ function reuseItsDescriptor(consumes first TcpClient, port NetworkPort, peerMark
 	end 'untilPeerParked'
 	let readerMarks = try SharedSegment.create(MarkSection, bytes: 4096) otherwise panic("a published section is adopted")
 	let readerView = try SharedSegment.create(MarkSection, bytes: 4096) otherwise panic("a published section is adopted")
+	// The word holds the peer's mark, which would answer for the reader before it has run.
+	try readerMarks.writeWord(0, value: 0) otherwise panic("the section has its word")
 	let stale = async readNothing(first, parkedFrom: readerView)
 	while not parkedAt(readerMarks) 'untilReaderParked'
 		sleep(1)
@@ -1138,6 +1143,7 @@ end 'dialOnceParked'
 function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let port = listener.port()
 	let acceptorView = try SharedSegment.create(ParkSection, bytes: 4096) otherwise panic("a section of its own name is published")
+	try acceptorView.writeWord(0, value: 0) otherwise panic("the section has its word")
 	let dialerView = try SharedSegment.create(ParkSection, bytes: 4096) otherwise panic("a published section is adopted")
 	let acceptor = async acceptOne(listener, parkedFrom: acceptorView)
 	let dialer = async dialOnceParked(port, parkedFrom: dialerView)
@@ -1295,6 +1301,7 @@ end 'stall'
 function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let port = listener.port()
 	let parkedFrom = try SharedSegment.create(ParkSection, bytes: 4096) otherwise panic("a section of its own name is published")
+	try parkedFrom.writeWord(0, value: 0) otherwise panic("the section has its word")
 	let mapped = try SharedSegment.create(ParkSection, bytes: 4096) otherwise panic("a published section is adopted")
 	let acceptor = async stall(listener, parkedFrom: mapped)
 	while not parkedInAccept(parkedFrom) 'untilParkedInAccept'
@@ -1383,6 +1390,7 @@ end 'stall'
 function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let port = listener.port()
 	let sleeping = try SharedSegment.create(SleepingSection, bytes: 4096) otherwise panic("a section of its own name is published")
+	try sleeping.writeWord(0, value: 0) otherwise panic("the section has its word")
 	let mapped = try SharedSegment.create(SleepingSection, bytes: 4096) otherwise panic("a published section is adopted")
 	let acceptor = async stall(listener, sleeping: mapped)
 	while (try sleeping.readWord(0) otherwise panic("the section has its word")) == 0 'untilSleeping'

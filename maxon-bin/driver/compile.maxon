@@ -895,15 +895,21 @@ end 'environmentOver'
 function modelProgramOfRuntimeTest(file String, options Options, mutates errs diag.ErrorList) returns Option with ModelProgram
 	if options.target.arch != ast.TargetArch.x64 or options.target.system != ast.TargetSystem.linux then panic("driver: an image for the model of a compile for {options.target.name()}, which it does not run")
 	var p = projectFor(options)
-	var walk = project.Walk.new()
-	var memory = project.discoverRuntimeTest(p, path: file, text: readText(file), walk: walk, errs: errs)
-	stageDiscovered(p, first: 0, goal: Goal.image, options: options, memory: memory, walk: walk, errs: errs)
-	var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(0, count: p.moduleCount()), goal: Goal.image, makesProgram: true, output: "", options: options, ready: Ready.none(), errs: errs)
-	return match consumes exchange(run.image, value: Option.none as Option with ModelImage) 'image'
+	return match consumes imageOfRuntimeTest(p, file: file, options: options, errs: errs) 'image'
 		some(image) gives Option.some(ModelProgram.make(p, image: image))
 		none gives Option.none
 	end 'image'
 end 'modelProgramOfRuntimeTest'
+
+// imageOfRuntimeTest is the test of the runtime at file, compiled into p for its target and linked in memory with its parts described
+// (linkImage), and none where it does not compile, with its errors in errs.
+function imageOfRuntimeTest(mutates p ast.Project, file String, options Options, mutates errs diag.ErrorList) returns Option with ModelImage
+	var walk = project.Walk.new()
+	var memory = project.discoverRuntimeTest(p, path: file, text: readText(file), walk: walk, errs: errs)
+	stageDiscovered(p, first: 0, goal: Goal.image, options: options, memory: memory, walk: walk, errs: errs)
+	var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(0, count: p.moduleCount()), goal: Goal.image, makesProgram: true, output: "", options: options, ready: Ready.none(), errs: errs)
+	return exchange(run.image, value: Option.none as Option with ModelImage)
+end 'imageOfRuntimeTest'
 
 // prepareRuntime makes p the project of the runtime alone, checked, and gives the runtime's code, so that a program is
 // compiled by adding it to a copy of p and linking it with that code, which is the same for every program: the runtime's own
