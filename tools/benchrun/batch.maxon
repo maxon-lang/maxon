@@ -89,7 +89,7 @@ end 'findPrograms'
 
 function readExpected(file String) returns StringArray throws Failure
 	var lines = StringArray.create(0)
-	for line in (try readText(file)).lines() 'lines'
+	for line in (try openText(file)).lines() 'lines'
 		let expected = try line.cutPrefix(expectPrefix) otherwise continue 'lines'
 		lines.push(expected.clone())
 	end 'lines'
@@ -117,22 +117,26 @@ type BuildOptions
 	end 'make'
 end 'BuildOptions'
 
-// goTool is the go command of the PATH; the Go counterparts cannot be built without it.
-function goTool() returns String throws Failure
-	if not onPath("go") then throw fail("Go is not installed (no go on the PATH): the Go counterparts of the benchmarks (tests/bench/go) are built with it, so install Go to compare with them")
-	return "go"
-end 'goTool'
+// runnerCompiler is the compiler of the checkout at root. It builds the runner, so that the compiler under measurement, which
+// may be older than benchrun's own source, builds the benchmarks alone.
+function runnerCompiler(root String) returns String throws Failure
+	let at = try absolute(FilePath.joinedSpelling(root, name: defaultCompiler()))
+	if not File.exists(at) then throw fail("there is no compiler at {at.path} to build the runner with: build it with the gate's `build` command (./tools/gate.sh build, .\\tools\\gate.ps1 build)")
+	return at.path.clone()
+end 'runnerCompiler'
 
-// buildBatch ships the same program that built the batch, compiled for its destination.
+// buildBatch compiles the benchmarks with the compiler under measurement and the native runner with the checkout's, each
+// for the batch's destination.
 function buildBatch(o BuildOptions, stop Stop) throws Failure
 	var goCommand = ""
-	if not o.maxonOnly then goCommand = try goTool()
+	if not o.maxonOnly then goCommand = try requireGo("the Go counterparts of the benchmarks (tests/bench/go) are built with it")
 	let programs = try findPrograms(o.root, only: o.only, maxonOnly: o.maxonOnly)
-	let compiler = try absolute(o.compiler)
-	let out = try absolute(o.out)
+	let runnerBuilder = try runnerCompiler(o.root)
+	let compiler = (try absolute(o.compiler)).path.clone()
+	let out = (try absolute(o.out)).path.clone()
 	for impl in impls() 'impls'
 		if o.maxonOnly and impl == implGo then continue 'impls'
-		try makeDirectories(FilePath.joinedSpelling(out, name: impl))
+		try makeDirectories(try pathOf(FilePath.joinedSpelling(out, name: impl)))
 	end 'impls'
 	let goModule = FilePath.joinedSpelling(FilePath.joinedSpelling(o.root, name: benchDir), name: goCounterparts)
 	var goEnv = EnvMap.create()
@@ -161,7 +165,7 @@ function buildBatch(o BuildOptions, stop Stop) throws Failure
 		try runCommand(goModule, env: goEnv, name: goCommand, args: g, stop: stop)
 	end 'programs'
 	let runner = FilePath.joinedSpelling(out, name: "{runnerName}{o.target.exeSuffix}")
-	try runCommand(o.root, env: EnvMap.create(), name: compiler, args: ["build", runnerSource.clone(), "--target={o.target.name}", "--no-debug-info", "--output={runner}"], stop: stop)
+	try runCommand(o.root, env: EnvMap.create(), name: runnerBuilder, args: ["build", runnerSource.clone(), "--target={o.target.name}", "--no-debug-info", "--output={runner}"], stop: stop)
 	try writeManifest(FilePath.joinedSpelling(out, name: manifestName), o: o, goCommand: goCommand, compiler: compiler, programs: programs)
 end 'buildBatch'
 
@@ -193,5 +197,26 @@ function writeManifest(file String, o BuildOptions, goCommand String, compiler S
 			lines.push("expect\t{p.name}\t{expected}")
 		end 'lines'
 	end 'expected'
-	try writeText(file, text: "{lines.joined(separator: "\n")}\n")
+	try writeText(try pathOf(file), text: "{lines.joined(separator: "\n")}\n")
 end 'writeManifest'
+
+// buildOptionsOf are the flags that say what a batch is made from and for, and the target they name.
+function buildOptionsOf(flags Flags, out String, maxonOnly bool) returns BuildOptions throws Failure
+	let t = try findTarget(flags.value("target", fallback: nativeTarget() if maxonOnly else ""))
+	var build = BuildOptions.make(flags.value("root", fallback: "."), compiler: flags.value("compiler", fallback: defaultCompiler()), target: t, out: out)
+	build.maxonOnly = maxonOnly
+	build.only = flags.value("program", fallback: "")
+	return build
+end 'buildOptionsOf'
+
+function buildUsage() returns StringArray
+	return ["  benchrun build --target=<arch>-<os> --out=<dir> [--compiler=<file>] [--root=.]", "      Package the Maxon and Go programs, manifest and native runner for the target."]
+end 'buildUsage'
+
+function buildCommand(flags Flags, stop Stop) returns ExitCode throws Failure
+	try requireLine(flags, own: ["compiler", "root", "target", "out", "program"])
+	let out = flags.value("out", fallback: "")
+	if out == "" then throw fail("build needs --out=<dir>")
+	try buildBatch(try buildOptionsOf(flags, out: out, maxonOnly: false), stop: stop)
+	return exitDone
+end 'buildCommand'

@@ -1,0 +1,144 @@
+// `push`, `slice` and `http`: benchmarks whose Maxon programs and Go program print their own figures, side by side.
+
+// MaxonBuild is a program of bench/ that a lane runs, built from its source.
+type MaxonBuild
+	var source as String
+	var program as String
+
+	static function make(source String, program String) returns Self
+		return Self{source: source.clone(), program: program.clone()}
+	end 'make'
+end 'MaxonBuild'
+
+typealias MaxonBuilds = Array with MaxonBuild
+
+// CountFlag is a flag of the benchmark's size, and its default.
+type CountFlag
+	var name as String
+	var fallback as Count
+
+	static function make(name String, fallback Count) returns Self
+		return Self{name: name.clone(), fallback: fallback}
+	end 'make'
+end 'CountFlag'
+
+typealias CountFlags = Array with CountFlag
+
+// PairedLane is a run of a program: the words before the count of the flag at countAt, that count, and the words after it.
+type PairedLane
+	var program as String
+	var before as StringArray
+	var countAt as Count
+	var after as StringArray
+
+	static function make(program String, countAt Count, consumes before StringArray, consumes after StringArray) returns Self
+		return Self{program: program.clone(), before: before, countAt: countAt, after: after}
+	end 'make'
+
+	// arguments are the lane's words, with the sizes that the flags gave.
+	function arguments(sizes FlagCounts) returns StringArray
+		var words = before.clone()
+		let size = try sizes.get(countAt) otherwise panic("PairedLane: no size {countAt}")
+		words.push("{size}")
+		words.append(after.clone())
+		return words
+	end 'arguments'
+end 'PairedLane'
+
+typealias PairedLanes = Array with PairedLane
+
+// PairedRow is what one of these benchmarks is made of.
+type PairedRow
+	var summary as String
+	var counts as CountFlags
+	var maxonBuilds as MaxonBuilds
+	// goPackage is the Go program's package in the Go module of bench/, and goProgram the name it is built as.
+	var goPackage as String
+	var goProgram as String
+	var maxonLanes as PairedLanes
+	var goLanes as PairedLanes
+
+	static function make(summary String, consumes counts CountFlags, consumes maxonBuilds MaxonBuilds, goPackage String, goProgram String, consumes maxonLanes PairedLanes, consumes goLanes PairedLanes) returns Self
+		return Self{summary: summary.clone(), counts: counts, maxonBuilds: maxonBuilds, goPackage: goPackage.clone(), goProgram: goProgram.clone(), maxonLanes: maxonLanes, goLanes: goLanes}
+	end 'make'
+end 'PairedRow'
+
+let pipelineRequests = ["1", "10", "100", "1000"]
+
+// roundsBenchRow is a benchmark of one program a side, each taking its rounds.
+function roundsBenchRow(name String, summary String) returns PairedRow
+	let maxon = "{name}-bench"
+	let go = "{name}-gobench"
+	let none = StringArray.create(0)
+	return PairedRow.make(summary, counts: [CountFlag.make("rounds", fallback: 20000)], maxonBuilds: [MaxonBuild.make("bench/{name}/{name}.maxon", program: maxon)], goPackage: "./{name}/gobench", goProgram: go, maxonLanes: [PairedLane.make(maxon, countAt: 0, before: none.clone(), after: none.clone())], goLanes: [PairedLane.make(go, countAt: 0, before: none.clone(), after: none.clone())])
+end 'roundsBenchRow'
+
+function httpRow() returns PairedRow
+	let none = StringArray.create(0)
+	let counts = [CountFlag.make("rounds", fallback: 100000), CountFlag.make("pipeline-rounds", fallback: 200)]
+	let builds = [MaxonBuild.make("bench/http/codec.maxon", program: "http-codec"), MaxonBuild.make("bench/http/pipeline.maxon", program: "http-pipeline")]
+	let maxon = [PairedLane.make("http-codec", countAt: 0, before: none.clone(), after: none.clone()), PairedLane.make("http-pipeline", countAt: 1, before: none.clone(), after: pipelineRequests.clone())]
+	let go = [PairedLane.make("http-gobench", countAt: 0, before: none.clone(), after: none.clone()), PairedLane.make("http-gobench", countAt: 1, before: ["pipeline"], after: pipelineRequests.clone())]
+	return PairedRow.make("The HTTP codec and pipelining lanes of the library's server and of Go's net/http.", counts: counts, maxonBuilds: builds, goPackage: "./http/gobench", goProgram: "http-gobench", maxonLanes: maxon, goLanes: go)
+end 'httpRow'
+
+enum Paired
+	push = "push"
+	slice = "slice"
+	http = "http"
+
+	function row() returns PairedRow
+		return match self 'bench'
+			push gives roundsBenchRow(self.rawValue, summary: "What appending to an array costs, in Maxon and in Go.")
+			slice gives roundsBenchRow(self.rawValue, summary: "What making a slice of bytes or words costs, in Maxon and in Go.")
+			http gives httpRow()
+		end 'bench'
+	end 'row'
+end 'Paired'
+
+function pairedUsage(bench Paired) returns StringArray
+	let row = bench.row()
+	var line = "  benchrun {bench.rawValue}"
+	for flag in row.counts 'flags'
+		line = "{line} [--{flag.name}={flag.fallback}]"
+	end 'flags'
+	return ["{line} {benchTreeUsage}", "      {row.summary}"]
+end 'pairedUsage'
+
+// runPairedLanes runs one side's lanes under a line that names it.
+function runPairedLanes(side String, lanes PairedLanes, tree BenchTree, sizes FlagCounts, stop Stop) throws Failure
+	print("== {side}\n")
+	for lane in lanes 'lanes'
+		_ = try runLane(tree.output(lane.program), args: lane.arguments(sizes), env: EnvMap.create(), stop: stop)
+	end 'lanes'
+end 'runPairedLanes'
+
+function pairedCommand(flags Flags, bench Paired, stop Stop) returns ExitCode throws Failure
+	let row = bench.row()
+	var own = benchTreeFlags.clone()
+	for flag in row.counts 'names'
+		own.push(flag.name.clone())
+	end 'names'
+	try requireLine(flags, own: own)
+	var sizes = FlagCounts.create(0)
+	for flag in row.counts 'sizes'
+		sizes.push(try countFlag(flags, name: flag.name, fallback: flag.fallback))
+	end 'sizes'
+	let go = try findGo()
+	let tree = try BenchTree.of(flags)
+	for build in row.maxonBuilds 'builds'
+		_ = try tree.buildMaxon(build.source, name: build.program, stop: stop)
+	end 'builds'
+	match go 'built'
+		some(command) then _ = try tree.buildGo(command, package: row.goPackage, name: row.goProgram, stop: stop)
+		none then break
+	end 'built'
+	try runPairedLanes("maxon", lanes: row.maxonLanes, tree: tree, sizes: sizes, stop: stop)
+	var skipped = Skipped.create()
+	match go 'compared'
+		some(_) then try runPairedLanes("go", lanes: row.goLanes, tree: tree, sizes: sizes, stop: stop)
+		none then skipped.add("{noGo()}: the Go lanes of {bench.rawValue} were not run")
+	end 'compared'
+	skipped.printLast()
+	return exitDone
+end 'pairedCommand'

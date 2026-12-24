@@ -3,11 +3,26 @@
 The micro-benchmarks of the code generator are `tests/bench/` ([`benchrun maxon`](../docs/benchmarks.md#measuring-the-code-generator)). This directory holds the benchmarks that
 need a peer process or the system's limits.
 
+`idle`, `timers`, `http`, `rps`, `slice` and `push` are verbs of `benchrun` (`tools/benchrun/`), run from the repository's
+root once the compiler is built (`./tools/gate.sh build`, `.\tools\gate.ps1 build`; on Windows the output is
+`bin\benchrun.exe`):
+
+```sh
+./maxon-bin/.maxon/maxon build tools/benchrun --output=bin/benchrun
+bin/benchrun push
+```
+
+Each builds its programs into `bin/`, the Maxon ones with `--compiler=<file>` (by default `maxon-bin/.maxon/maxon`), and
+takes its sizes as flags, which `bin/benchrun help` lists. A lane that fails fails the run, and whatever ends the run ends
+its servers. Go is the one `MAXON_GO` names, else the `go` of the `PATH`, else `~/.local/go/bin/go`
+(`C:\Program Files\Go\bin\go.exe` on Windows). Without it `push`, `slice`, `http` and `timers` run maxon's lanes and say
+last what was left out; `rps` and `idle`, where Go does the measuring, fail.
+
 ## idle: idle connections
 
 What an idle connection costs a maxon server whose connections are each a service armed with a posted message
-(`stdlib/net/net/TcpClient.maxon`), against Go's goroutine per connection (out/dev/step3-readiness-design.md §6, choice 12 (a):
-the scaled lanes, with no root).
+(`stdlib/net/net/TcpClient.maxon`), against Go's goroutine per connection, at a scale that
+needs no root.
 
 - `bench/idle/server.maxon` listens on 127.0.0.1, takes a control connection, then accepts N connections, each into its own
   `Conn` service, which arms `client.notifyReadable(self.handle.post(Conn.Message.readable))` and on a wake reads what came,
@@ -17,10 +32,11 @@ the scaled lanes, with no root).
   macOS, `RssAnon` on Linux), its OS threads, the accept rate, its user and system CPU over an idle period with keepalive on
   (both servers probe after 15 s, every 15 s), and the round trip of a 1-byte echo on a random sample of the connections
   while the rest stay idle. `peer goserver` is the Go baseline with the same protocol.
-- `bench/idle/run.sh` builds both and runs the maxon server and then the Go one; `N`, `WAKE`, `IDLE` and `PORT` set the
-  lane (16000 connections fits macOS's 16384 ephemeral ports on 127.0.0.1). It needs no root and changes no limit: the
-  maxon runtime and Go each raise their soft open-file limit to the hard one. The peer ends each server before it
-  resets its own connections, so no port is left in TIME_WAIT for the next run.
+- `benchrun idle` builds both and runs the maxon server and then the Go one; `--n`, `--wake`, `--idle` and `--port` set
+  the lane (16000 connections fits macOS's 16384 ephemeral ports on 127.0.0.1), and `--server` and `--peer` give built
+  programs in place of building them. It needs no root and changes no limit: the maxon runtime and Go each raise their soft
+  open-file limit to the hard one. The peer ends each server before it resets its own connections, so no port is left in
+  TIME_WAIT for the next run.
 
 The proposed acceptance is a user-space cost of at most 512 bytes a connection and no green thread while idle. A green
 thread would show as its stack in the memory per connection: at least the page it has touched, 16 KiB on macOS arm64
@@ -37,18 +53,11 @@ a wake that crosses to another, halted vCPU costs about 10 µs each way, so a ru
 settle on different vCPUs measures p50 about 25 µs, and one where they share a vCPU about 7 µs, for either server: pinned
 to different CPUs, maxon 25.3-25.9 µs and Go 28.4-30 µs; pinned to one, maxon 6.7-7.0 µs and Go 8.2-11 µs. The
 server's own path from the epoll return to its send is 1.0-1.6 µs. Unpinned, Go's pair has always settled on one vCPU and
-maxon's in about a third of the runs, so for a comparison pin the whole run: `taskset -c 2 bench/idle/run.sh`.
+maxon's in about a third of the runs, so for a comparison pin the whole run: `taskset -c 2 bin/benchrun idle`.
 
 ### On Windows
 
-`run.sh` needs a shell (Git Bash has one), and its binaries need `.exe`, so the lane is run by hand:
-
-```bash
-maxon-bin/.maxon/maxon build bench/idle/server.maxon --output=bin/idle-server.exe
-go -C bench build -o ../bin/idle-peer.exe ./idle/peer
-bin/idle-peer.exe run -n 16000 -port 47001 -wake 10000 -idle 30s -label maxon -- bin/idle-server.exe
-bin/idle-peer.exe run -n 16000 -port 47002 -wake 10000 -idle 30s -label go -- bin/idle-peer.exe goserver
-```
+`benchrun idle` runs the lane there as elsewhere, without the line of the open-file limits.
 
 The peer measures the server by its working set (`rss`) and its private bytes (`footprint`), its user and kernel CPU, its threads,
 and the system's nonpaged pool (the kernel's memory for each connection's sockets and for the requests of its readiness, which
@@ -70,8 +79,7 @@ Go's none, and a wake's round trip is p50 67 µs, p99 101 µs for maxon and p50 
 ## timers: service timers
 
 What a service timer (`stdlib/services/Timer.maxon`) costs on the timers' heaps, a 4-ary heap of 16-byte slots for each
-processor under the processor's timers' lock (`runtime/timers.maxon`), against Go's `time.AfterFunc`, `Reset` and `Stop` on its per-P heaps
-(out/dev/timers-design.md §5, "Measurement plan").
+processor under the processor's timers' lock (`runtime/timers.maxon`), against Go's `time.AfterFunc`, `Reset` and `Stop` on its per-P heaps.
 
 - `bench/timers/timers.maxon run <count> <workers> <stormMs> <churnServices> <churnTimers> <churnMs>` runs five lanes on
   `workers` services, every timer posting to the service that armed it, or in xcancel to the one it is handed to:
@@ -97,17 +105,16 @@ processor under the processor's timers' lock (`runtime/timers.maxon`), against G
   `Reset` and `Stop`, a churn's callback calling `Reset(1ms)` on its own timer; `idlechild` is the idle side; and `idle`
   drives either, reading the program's memory (`ps -o rss` and `footprint`) before and after its arms and its user and
   system CPU over an idle period after them.
-- `bench/timers/run.sh` builds both and runs each processor count of `PROCS` (`MAXON_MAX_PROCS` and `GOMAXPROCS`, one worker
-  a processor) at each count of `COUNTS`, the churn once a processor count, then the idle lanes; `STORM_MS`, `CHURN_SERVICES`,
-  `CHURN_TIMERS`, `CHURN_MS`, `IDLE_N` and `IDLE` set the rest. The whole lane takes about a minute.
-- On Windows the lanes are run by hand, as idle's are (`run.sh` needs a shell and its binaries `.exe`): build
-  `bin/timers.exe` and `bin/timers-gobench.exe`, then `timers.exe run ...` and `timers-gobench.exe run ...` under
-  `MAXON_MAX_PROCS` and `GOMAXPROCS`, and `timers-gobench.exe idle -n N -idle 5s -label maxon -- bin/timers.exe idle`.
-  The baseline reads the server through `bench/procstat`, which bench/idle's peer shares: the working set and private
-  bytes, CPU and threads on Windows, as `ps`, `footprint` and `/proc` give them elsewhere.
+- `benchrun timers` builds both and runs each processor count of `--procs` (`MAXON_MAX_PROCS` and `GOMAXPROCS`, one worker
+  a processor) at each count of `--counts`, the churn once a processor count, then the idle lanes; `--storm-ms`,
+  `--churn-services`, `--churn-timers`, `--churn-ms`, `--idle-n` and `--idle` set the rest, and `--timers` and `--gobench`
+  give built programs in place of building them. The whole lane takes about a minute.
+- `idle` reads the program through `bench/procstat`, which bench/idle's peer shares: the working set and private bytes,
+  CPU and threads on Windows, as `ps`, `footprint` and `/proc` give them elsewhere. `footprintPerTimer` is `none` where
+  there is no footprint, as on Linux.
 
-Measured on an Apple M3 (arm64 macOS, 4 performance and 4 efficiency cores, 24 GB), one run of `bench/timers/run.sh` with
-its defaults, with the per-processor heaps; ns are the wall time of the whole set over its count, so they fall as the
+Measured on an Apple M3 (arm64 macOS, 4 performance and 4 efficiency cores, 24 GB), one run of the whole lane at its default
+sizes, with the per-processor heaps; ns are the wall time of the whole set over its count, so they fall as the
 processors share the work and rise where they contend:
 
 | lane | procs 1 | procs 2 | procs 4 | procs 8 |
@@ -154,7 +161,7 @@ an ordinary message after 200 ms returns in 2 ms at n = 16384 and never at n = 2
 
 What the library's server parser (stdlib/net/http, `requestHead.maxon`) costs to read a request, what its HTTP codec converted
 from the old library's (`helpers/http/httpHelpers.maxon`) costs to write a response, and what a connection of the server costs a
-request when many come in one write, against the old compiler on its codec and Go's net/http.
+request when many come in one write, against Go's net/http.
 
 - `bench/http/codec.maxon <rounds>` runs four lanes, each `rounds` times, and prints `result <lane> <ns a request>`:
   - **parse-get**: a GET with a dozen headers, parsed in place from its bytes by `parseRequestHead` (method, version, framing,
@@ -166,17 +173,14 @@ request when many come in one write, against the old compiler on its codec and G
 - `bench/http/pipeline.maxon <rounds> <requests>...` serves on the loopback and, for each count, sends that many small GETs in
   one write on one kept connection and reads their answers, `rounds` times, printing `result pipeline-<requests> <ns a
   request>`; `gobench pipeline <rounds> <requests>...` is the same against net/http's server.
-- `bench/http/maxon/codec.maxon` is the codec program in the old dialect, over the old compiler's own library and its parser, built by
-  the old compiler (set `MAXON` to its executable); `run.sh` copies it to a directory of its own under `TMPDIR` and builds it
-  there, so nothing runs inside the old compiler's tree. The `.maxonignore` of `bench/http/maxon/` leaves its programs out of the
-  gate's layout and compile steps and of every source walk.
 - `bench/http/gobench` (Go, `go build` only) is the baseline: `http.ReadRequest` on a `bufio.Reader` over the request's bytes,
   the POST's body read by `io.ReadAll`, and `http.Response.Write` into a buffer.
-- `bench/http/run.sh` builds the three and runs each; `ROUNDS` sets the requests a codec lane times (100000 by default) and
-  `PIPELINE_ROUNDS` the rounds of the pipelining lanes (200).
+- `benchrun http` builds them and runs each; `--rounds` sets the requests a codec lane times (100000 by default) and
+  `--pipeline-rounds` the rounds of the pipelining lanes (200).
 
-Measured on an Apple M3 (arm64 macOS), the old compiler `maxon dev (e1209d7b3 2026-11-17)`, ns a request, the median of three
-interleaved runs, the codec with `ROUNDS=50000`:
+Measured on an Apple M3 (arm64 macOS), ns a request, the median of three interleaved runs, the codec with 50000 rounds.
+The old-maxon column is measured with the old compiler `maxon dev (e1209d7b3 2026-11-17)` on the same four codec lanes
+written in its dialect, over its own library and parser:
 
 | lane | maxon | old-maxon | Go |
 |---|---|---|---|
@@ -208,14 +212,13 @@ read takes at most 16 KiB, which bounded it).
 
 ### Requests a second
 
-What the library's server answers a second over kept connections, against Go's net/http and the old library's HttpServer: every
+What the library's server answers a second over kept connections, against Go's net/http: every
 request a `GET /` and every answer a 200 of `text/plain; charset=utf-8` with the 13 bytes `Hello, world!`.
 
 - `bench/http/hello.maxon <port>` is the maxon server: a handler that answers `exchange.respondWith(StatusCode.ok,
   body: "Hello, world!", contentType: HttpFieldValue.plainText)`, served by `server.serve(freeze(Hello.create()))` with the
   default `ServerConfig`. `gobench serve <port>` is net/http's `http.Server` with a handler that sets the content type and
-  writes the body. Both add a `Date` field, maxon's since the Date commit below. `bench/http/maxon/hello.maxon` is the old server, built by `MAXON` as
-  `run.sh` builds its codec program.
+  writes the body. Both add a `Date` field, maxon's since the Date commit below.
 - `gobench load` (bench/http/gobench/load.go) is the load generator: it holds `-c` connections, each sending a request and
   reading its answer before it sends the next (no pipelining), runs a warmup (1 s), then counts for `-d` (5 s) the answers
   that end in the window, and prints the answers a second and the p50 and p99 of each answer's latency, from its request's
@@ -225,18 +228,18 @@ request a `GET /` and every answer a 200 of `text/plain; charset=utf-8` with the
   `-chunked` each request is a `POST /` of a 1 KiB body in four chunks of 256 bytes (`Transfer-Encoding: chunked`) on a kept
   connection; Go's handler reads the body whole (`io.Copy` to `io.Discard`, which a GET's empty body costs nothing), as
   maxon's server reads it before it calls its handler.
-- The old server answers one request a connection and closes it (its `HttpServer.maxon`: "One connection carries one
-  request", every answer carries `Connection: close`), so it has no kept-connection lane; the `-close` lanes compare all
-  three on a connection a request, where the kernel's connect and close dominate.
-- `bench/http/rps.sh` builds the servers and the load generator, and runs `ROUNDS` (3) interleaved rounds, each starting each
-  server and loading it at 1, 8, 64 and 256 kept connections (`CONNS`), then with `-chunked` at the same counts
-  (`CHUNKED_CONNS`), and then at 1, 8 and 64 with `-close` (`CLOSE_CONNS`);
-  it ends with each lane's medians. Every server is given `WORKERS` (4) processors, `MAXON_MAX_PROCS=4` for maxon and
-  old-maxon and `GOMAXPROCS=4` for Go, and the load generator `CLIENT_PROCS` (4, `GOMAXPROCS`), so the two halves share the M3's
+- `benchrun rps` builds both servers and the load generator, and runs `--rounds` (3) interleaved rounds, each starting each
+  server and loading it at 1, 8, 64 and 256 kept connections (`--conns`), then with `-chunked` at the same counts
+  (`--chunked-conns`), and then at 1, 8 and 64 with `-close` (`--close-conns`), for `--duration` after `--warmup`; it ends
+  with each lane's medians. Every server is given `--workers` (4) processors, `MAXON_MAX_PROCS=4` for maxon and
+  `GOMAXPROCS=4` for Go, and the load generator `--client-procs` (4, `GOMAXPROCS`), so the two halves share the M3's
   eight cores (4 performance, 4 efficiency) half and half.
 
-Measured on an Apple M3 (arm64 macOS), the old compiler `maxon dev (e1209d7b3 2026-11-17)`, the median of three interleaved
-rounds of 5 s each; requests a second, latency in µs, and the server's CPU in µs an answer (user + system):
+Measured on an Apple M3 (arm64 macOS), the median of three interleaved rounds of 5 s each; requests a second, latency in µs,
+and the server's CPU in µs an answer (user + system). The old-maxon columns are measured with the old library's HttpServer
+built by the old compiler `maxon dev (e1209d7b3 2026-11-17)`, a server that answers one request a connection and closes it
+(its `HttpServer.maxon`: "One connection carries one request", every answer carries `Connection: close`), so they are of a
+connection a request alone, where the kernel's connect and close dominate:
 
 | kept connections | maxon req/s | p50 | p99 | CPU µs | Go req/s | p50 | p99 | CPU µs |
 |---|---|---|---|---|---|---|---|---|
@@ -339,8 +342,8 @@ kept connection, six interleaved rounds of 5 s on macOS, user µs an answer is 1
 (1.60) after; five in the Linux container put both at 1.19-1.30 in the rounds the kernel placed well (the lane there is
 bimodal by where the two threads land). The String's 29 bytes were about 0.04 µs (above), inside the spread.
 
-The chunked-POST lane (`-chunked`: a 1 KiB body in four chunks of 256 bytes, on kept connections), from a full `rps.sh` run
-at the Date commit and the lane's, the median of three interleaved rounds of 5 s; requests a second, latency in µs, and the
+The chunked-POST lane (`-chunked`: a 1 KiB body in four chunks of 256 bytes, on kept connections), from a full run of the
+requests-a-second lanes at the Date commit and the lane's, the median of three interleaved rounds of 5 s; requests a second, latency in µs, and the
 server's CPU in µs an answer (user + system), with the GET lanes of the same run:
 
 | kept connections | maxon chunked req/s | p50 | p99 | CPU µs | Go chunked req/s | p50 | p99 | CPU µs | maxon GET | Go GET |
@@ -362,8 +365,8 @@ two runs of 1000 and 2000 answers on one connection each): 40 an answer, then 38
 the next request (released once the connection is idle past IdleBufferGraceMs, 1 s), 31 with the answer written into a buffer
 the Wire keeps and sent from it alone, 29 with a whole request answered at once, its head never held, and 27 with the head
 deadline armed only where the head is not whole. tests/run/a-kept-answer-allocates-only-the-boxes-the-compiler-has-yet-to-place
-holds 27 and names each box left, all the compiler's or the runtime's to place. `rps.sh` before and after, the medians of three
-interleaved rounds of 5 s, requests a second / user µs an answer:
+holds 27 and names each box left, all the compiler's or the runtime's to place. The requests-a-second lanes before and after, the medians of
+three interleaved rounds of 5 s, requests a second / user µs an answer:
 
 | kept connections | before | after |
 |---|---|---|
@@ -449,9 +452,9 @@ byte, against Go's `make` and `copy` of the same.
 - `bench/slice/slice.maxon <rounds>` copies out the whole of a 64 KiB `ByteArray`, and of an `Array with Count` of 8192
   elements (64 KiB of words), `rounds` times each, and prints `result <lane> <ns a round> <ps a byte>`.
 - `bench/slice/gobench` (Go, `go build` only) makes a new slice of the length and copies the array into it.
-- `bench/slice/run.sh` builds both and runs each; `ROUNDS` sets the rounds (20000 by default).
+- `benchrun slice` builds both and runs each; `--rounds` sets the rounds (20000 by default).
 
-Measured on an Apple M3 (arm64 macOS), `ROUNDS=20000`, the median of three runs:
+Measured on an Apple M3 (arm64 macOS), 20000 rounds, the median of three runs:
 
 | lane | maxon | Go |
 |---|---|---|
@@ -468,9 +471,9 @@ What a push costs an element, the array cleared and filled again into its capaci
 - `bench/push/push.maxon <rounds>` pushes 4096 elements into a `ByteArray` and into an `Array with Count`, `rounds` times each,
   and prints `result <lane> <ns a round> <ps an element>`.
 - `bench/push/gobench` (Go, `go build` only) cuts a slice to length 0 and appends the same elements into the capacity it keeps.
-- `bench/push/run.sh` builds both and runs each; `ROUNDS` sets the rounds (20000 by default).
+- `benchrun push` builds both and runs each; `--rounds` sets the rounds (20000 by default).
 
-Measured on an Apple M3 (arm64 macOS), `ROUNDS=20000`, three runs:
+Measured on an Apple M3 (arm64 macOS), 20000 rounds, three runs:
 
 | lane | before | now | Go |
 |---|---|---|---|
@@ -632,8 +635,7 @@ Where the time goes (`sample` of a build that wrote its debug info, symbolized w
   stream alone 1,240 MB/s at 16 KiB, Poly1305 3,790 MB/s (64-bit limbs with `mulHigh`), so a seal is three quarters ChaCha20.
   A quarter round's rotations by 12 and 7 are two masked shifts of the 64-bit lanes here; the shifts of 32-bit lanes
   (`__Raw.vectorShiftLanes32Left`/`Right`, which the seed does not know yet) make them one each way, which measured 1,460 MB/s
-  for the key stream, 992 MB/s for the seal and 653 MB/s for the TLS 1.2 loopback, once the seed is renewed. The TLS 1.3 row also differs in suite: Go uses the AES instructions, which we have (AES-GCM
-  above runs at 8 GB/s) but do not prefer, since the default suites list ChaCha20 first.
+  for the key stream, 992 MB/s for the seal and 653 MB/s for the TLS 1.2 loopback, once the seed is renewed.
 - A handshake: the curves, the CPU's samples being X25519's field squaring (`feSquareTimes`, 42%) and P-256's inversion and
   Montgomery loads (`MontgomeryModulus.power`, `loadMontgomery`, `nistLimbsFromBytes`, 35%): four X25519 operations and an
   ECDSA sign and verify, portable limb arithmetic against Go's assembly. The rest of the process waits on the other side.

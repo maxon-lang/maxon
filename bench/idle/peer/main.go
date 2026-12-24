@@ -23,8 +23,8 @@ import (
 	"math/rand/v2"
 	"maxon/bench/crypto/go/tlscert"
 	"maxon/bench/procstat"
-	"net/http"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"runtime"
@@ -43,7 +43,7 @@ const maxUnaccepted = 120
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: peer run [flags] -- <server> [args...] | peer goserver <port> <connections>")
+		fmt.Fprintln(os.Stderr, "usage: peer run [flags] -- <server> [args...] | peer goserver <port> <connections> | peer http [flags] -- <server> [args...] | peer gohttp <port> <connections> [tls]")
 		os.Exit(2)
 	}
 	switch os.Args[1] {

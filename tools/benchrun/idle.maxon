@@ -1,0 +1,66 @@
+// `idle`: what an idle connection costs a maxon server and Go's, each measured by the Go peer (bench/idle/peer).
+
+let idleFlagsOwn = ["n", "wake", "idle", "port", "server", "peer"]
+
+let defaultConnections = 16000 as Count
+
+let defaultWake = 10000 as Count
+
+let defaultIdlePort = 47001 as Count
+
+let defaultIdlePeriod = "60s"
+
+// The highest port of the first server: the second takes the one above it.
+let highestFirstPort = 65534 as Count
+
+function idleUsage() returns StringArray
+	return ["  benchrun idle [--n={defaultConnections}] [--wake={defaultWake}] [--idle={defaultIdlePeriod}] [--port={defaultIdlePort}] [--server=<file>] [--peer=<file>]", "      {benchTreeUsage}", "      The memory, CPU and wake latency of --n idle connections of the maxon server and then of Go's, on --port and the", "      port above it. --server and --peer give built programs in place of building them."]
+end 'idleUsage'
+
+// openFileLimits says the soft and hard limits on open files that the server and the peer start with. It asks a shell:
+// benchrun's own soft limit is raised to the hard one, and on Linux a child is given back the one benchrun started with.
+function openFileLimits() throws Failure
+	#if not os(Windows)
+		let answer = (try outputOf("sh", args: ["-c", "ulimit -Sn; ulimit -Hn"])).split("\n")
+		if answer.count() != 2 then throw fail("sh gave no soft and hard open-file limit")
+		print("soft open-file limit {answer.get(0)}, hard {answer.get(1)}\n")
+	#endif
+end 'openFileLimits'
+
+function idleCommand(flags Flags, stop Stop) returns ExitCode throws Failure
+	var own = benchTreeFlags.clone()
+	own.append(idleFlagsOwn.clone())
+	try requireLine(flags, own: own)
+	let connections = try countFlag(flags, name: "n", fallback: defaultConnections)
+	let wake = try countFlag(flags, name: "wake", fallback: defaultWake)
+	let port = try countFlag(flags, name: "port", fallback: defaultIdlePort)
+	if port > highestFirstPort then throw fail("--port is at most {highestFirstPort}: Go's server takes the port above it")
+	let period = flags.value("idle", fallback: defaultIdlePeriod)
+	let givenServer = try prebuilt(flags, name: "server")
+	let givenPeer = try prebuilt(flags, name: "peer")
+	var go = ""
+	if not givenPeer.isSome() then go = try requireGo("the peer (bench/idle/peer) does the measuring")
+	let tree = try BenchTree.of(flags)
+	let server = match givenServer 'server'
+		some(path) gives path.clone()
+		none gives try tree.buildMaxon("bench/idle/server.maxon", name: "idle-server", stop: stop)
+	end 'server'
+	let peer = match givenPeer 'peer'
+		some(path) gives path.clone()
+		none gives try tree.buildGo(go, package: "./idle/peer", name: "idle-peer", stop: stop)
+	end 'peer'
+	try openFileLimits()
+	let sizes = ["-n", "{connections}", "-wake", "{wake}", "-idle", period]
+	try idleLane(peer, sizes: sizes, port: port, label: "maxon", command: [server], stop: stop)
+	try idleLane(peer, sizes: sizes, port: port + 1, label: "go", command: [peer.clone(), "goserver"], stop: stop)
+	return exitDone
+end 'idleCommand'
+
+// idleLane has the peer start the server of the command, measure it and end it.
+function idleLane(peer String, sizes StringArray, port Count, label String, consumes command StringArray, stop Stop) throws Failure
+	var args = ["run"]
+	args.append(sizes.clone())
+	args.append(["-port", "{port}", "-label", label.clone(), "--"])
+	args.append(command)
+	_ = try runLane(peer, args: args, env: EnvMap.create(), stop: stop)
+end 'idleLane'

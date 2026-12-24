@@ -179,17 +179,26 @@ func load(args []string) {
 			latencies[i] = mine
 		})
 	}
+	// measure reads the server's CPU. A lane that cannot read it has no figures, so it ends as a failure.
+	measure := func() procstat.Sample {
+		s, err := procstat.Measure(*pid)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s conns=%d: cannot read the server's CPU: %v\n", *label, *conns, err)
+			os.Exit(1)
+		}
+		return s
+	}
 	time.Sleep(*warmup)
 	var before, after procstat.Sample
 	if *pid != 0 {
-		before, _ = procstat.Measure(*pid)
+		before = measure()
 	}
 	at := time.Since(start).Nanoseconds()
 	until.Store(at + duration.Nanoseconds())
 	from.Store(at)
 	time.Sleep(*duration)
 	if *pid != 0 {
-		after, _ = procstat.Measure(*pid)
+		after = measure()
 	}
 	stop.Store(true)
 	group.Wait()

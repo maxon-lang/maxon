@@ -5,7 +5,8 @@ The comparison covers the fifteen programs of `tests/bench/` ([COMPILER.md](COMP
 scrambling) and prints the same checksum. Both print the time of each phase of the work as a `<phase> ns <nanoseconds>`
 line, and the time of the whole program last as `work ns <nanoseconds>`; the Go programs share `tests/bench/go/phase` for
 that. `tools/benchrun/`, a Maxon program, builds both for a target, runs them, and writes the comparison as Markdown
-tables. The same tool measures the size and speed of the code maxon generates on its own.
+tables. The same tool measures the size and speed of the code maxon generates on its own, and runs the benchmarks of
+`bench/`, which need a peer process or the system's limits ([bench/README.md](../bench/README.md)).
 
 ## Running it
 
@@ -25,10 +26,15 @@ On Linux and macOS:
 
 The gate's `check` builds both.
 
+`--compiler=<path>` names the compiler that builds the benchmarks, by default `maxon-bin/.maxon/maxon`. The native
+runner of a batch is always built by the compiler of the checkout at `--root`, so a compiler older than benchrun's own
+source can be measured. Build the checkout's compiler first: a command that builds a batch fails without it.
+
 ### Measuring the code generator
 
 `benchrun maxon` needs no Go installation. It defaults to the host target, seven rounds and
-`bench-maxon-<target>.txt`. Use `--compiler=<path>` to select the compiler and `--results=<file>` to keep separate runs.
+`bench-maxon-<target>.txt`. Use `--compiler=<path>` to select the compiler under measurement and `--results=<file>` to
+keep separate runs.
 
 ```powershell
 .\bin\benchrun.exe maxon
@@ -46,7 +52,8 @@ between the slowest and fastest rounds. Code size uses the same measurement as `
 
 ### Comparing with Go
 
-`benchrun run` and `benchrun build` need Go on the build machine's `PATH`. Both accept the same
+`benchrun run` and `benchrun build` need Go on the build machine: the one `MAXON_GO` names, else the `go` of the `PATH`,
+else `~/.local/go/bin/go` (`C:\Program Files\Go\bin\go.exe` on Windows). Both accept the same
 `--program=<name>` selection as `benchrun maxon`. Give the filename in `tests/bench/` without its extension.
 
 ```powershell

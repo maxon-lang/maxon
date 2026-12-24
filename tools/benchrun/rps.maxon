@@ -1,0 +1,272 @@
+// `rps`: the requests a second of the library's HttpServer and of Go's net/http, each driven by the Go load generator over
+// the loopback, in interleaved rounds.
+
+// listeningWithin is how long a server has to name its port.
+let listeningWithin = 5000 as DurationMs
+
+let listeningPrefix = "listening "
+
+let highestPort = 65535 as Count
+
+let errorsFigure = "errors"
+
+let resultWord = "result"
+
+// The words of a result line that name its lane, after the first.
+let laneWords = 2 as Count
+
+let percentSuffix = "%"
+
+let rpsFlagsOwn = ["rounds", "workers", "client-procs", "conns", "chunked-conns", "close-conns", "duration", "warmup"]
+
+let defaultRpsRounds = 3 as Count
+
+let defaultWorkers = 4 as Count
+
+let defaultClientProcs = 4 as Count
+
+let defaultKeptConns = "1,8,64,256"
+
+let defaultCloseConns = "1,8,64"
+
+let defaultDuration = "5s"
+
+let defaultWarmup = "1s"
+
+function rpsUsage() returns StringArray
+	return ["  benchrun rps [--rounds={defaultRpsRounds}] [--workers={defaultWorkers}] [--client-procs={defaultClientProcs}] [--conns={defaultKeptConns}]", "      [--chunked-conns={defaultKeptConns}] [--close-conns={defaultCloseConns}] [--duration={defaultDuration}] [--warmup={defaultWarmup}]", "      {benchTreeUsage}", "      Requests a second of the library's server and of Go's, each given --workers processors and loaded at each count of", "      connections by the Go load generator on --client-procs: kept, chunked POSTs, one a request. Ends with the medians."]
+end 'rpsUsage'
+
+// RpsPlan is what each server is loaded with.
+type RpsPlan
+	var kept as FlagCounts
+	var chunked as FlagCounts
+	var closing as FlagCounts
+	var duration as String
+	var warmup as String
+	var clientProcs as Count
+
+	static function of(flags Flags) returns Self throws Failure
+		let kept = try countsFlag(flags, name: "conns", fallback: defaultKeptConns)
+		let chunked = try countsFlag(flags, name: "chunked-conns", fallback: defaultKeptConns)
+		let closing = try countsFlag(flags, name: "close-conns", fallback: defaultCloseConns)
+		let clientProcs = try countFlag(flags, name: "client-procs", fallback: defaultClientProcs)
+		return Self{kept: kept, chunked: chunked, closing: closing, duration: flags.value("duration", fallback: defaultDuration), warmup: flags.value("warmup", fallback: defaultWarmup), clientProcs: clientProcs}
+	end 'of'
+end 'RpsPlan'
+
+// RpsServer is a server of the lanes: its lanes' label, and how it is started.
+type RpsServer
+	var label as String
+	var program as String
+	var arguments as StringArray
+	var environment as EnvMap
+
+	static function make(label String, program String, consumes arguments StringArray, consumes environment EnvMap) returns Self
+		return Self{label: label.clone(), program: program.clone(), arguments: arguments, environment: environment}
+	end 'make'
+end 'RpsServer'
+
+typealias RpsServers = Array with RpsServer
+
+typealias Figures = Array with StringArray
+
+// LaneFigures are a lane's figures over the rounds: each figure's name, and at its place every value printed for it.
+type LaneFigures
+	var lane as String
+	var names as StringArray
+	var values as Figures
+
+	static function named(lane String) returns Self
+		return Self{lane: lane.clone(), names: StringArray.create(0), values: Figures.create(0)}
+	end 'named'
+
+	function add(mutates self, name String, value String)
+		for (at, known) in names.enumerated() 'names'
+			if known != name then continue 'names'
+			var printed = (try values.get(at as Count) otherwise panic("LaneFigures: no values of {name}")).clone()
+			printed.push(value.clone())
+			try values.set(at as Count, value: printed) otherwise panic("LaneFigures: no values of {name}")
+			return
+		end 'names'
+		names.push(name.clone())
+		values.push([value.clone()])
+	end 'add'
+
+	// medianLine is the lane's median of each figure, but for its errors, of which every round's count is told.
+	function medianLine() returns String throws Failure
+		var line = "median {lane}"
+		for (at, name) in names.enumerated() 'names'
+			let printed = try values.get(at as Count) otherwise panic("LaneFigures: no values of {name}")
+			let told = printed.joined(separator: ",") if name == errorsFigure else try medianOf(printed)
+			line = "{line} {name}={told}"
+		end 'names'
+		return line
+	end 'medianLine'
+end 'LaneFigures'
+
+// numberOf is the number of a figure, which may be a percentage.
+function numberOf(printed String) returns FullRangeFloat throws Failure
+	var digits = printed.clone()
+	if digits.endsWith(percentSuffix) then digits = try printed.cutSuffix(percentSuffix).clone() otherwise panic("numberOf: {printed} does not end with its suffix")
+	return try FullRangeFloat.fromString(digits) otherwise throw fail("a result's figure is no number: {printed:q}")
+end 'numberOf'
+
+// medianOf is the lower median of the figures, as it was printed.
+function medianOf(printed StringArray) returns String throws Failure
+	var numbers = Samples.create(0)
+	for figure in printed 'figures'
+		numbers.push(try numberOf(figure))
+	end 'figures'
+	let middle = lowerMedian(numbers)
+	for (at, number) in numbers.enumerated() 'numbers'
+		if number == middle then return (try printed.get(at as Count) otherwise panic("medianOf: no figure {at}")).clone()
+	end 'numbers'
+	panic("medianOf: the median is one of the figures")
+end 'medianOf'
+
+typealias Lanes = Array with LaneFigures
+
+// Medians gathers the load generator's result lines by lane, the lanes and their figures in the order first printed.
+type Medians
+	var lanes as Lanes
+
+	static function create() returns Self
+		return Self{lanes: Lanes.create(0)}
+	end 'create'
+
+	// add takes a load's output, which is one result line: `result <label> conns=<c> <name>=<value>...`.
+	function add(mutates self, output String) throws Failure
+		let words = output.trim().split(" ")
+		if words.count() <= laneWords + 1 or words.get(0) != resultWord then throw fail("the load generator printed no result line: {output:q}")
+		let label = words.get(1)
+		let connections = try words.get(2) otherwise panic("Medians: no count of connections")
+		let key = "{label} {connections}"
+		var at = lanes.count()
+		for (i, known) in lanes.enumerated() 'find'
+			if known.lane == key then at = i as Count
+		end 'find'
+		if at == lanes.count() then lanes.push(LaneFigures.named(key))
+		var lane = (try lanes.get(at) otherwise panic("Medians: no lane {key}")).clone()
+		for i in laneWords + 1 upto words.count() 'figures'
+			let word = words.get(i)
+			let eq = indexOfByte(word, byte: equalsByte)
+			if eq >= word.byteLength() then throw fail("the load generator printed no result line: {output:q}")
+			lane.add(word.sliceBytes(0, endPos: eq).clone(), value: word.sliceBytes(eq + 1, endPos: word.byteLength()).clone())
+		end 'figures'
+		try lanes.set(at, value: lane) otherwise panic("Medians: no lane {key}")
+	end 'add'
+
+	function lines() returns StringArray throws Failure
+		var told = StringArray.create(0)
+		for lane in lanes 'lanes'
+			told.push(try lane.medianLine())
+		end 'lanes'
+		return told
+	end 'lines'
+end 'Medians'
+
+function portIn(line String) returns Option with Count
+	let rest = try line.cutPrefix(listeningPrefix).clone() otherwise return Option.none
+	let port = try Count.fromString(rest.trim()) otherwise return Option.none
+	if port == 0 or port > highestPort then return Option.none
+	return Option.some(port)
+end 'portIn'
+
+// listeningPort reads what a server prints as it arrives until it names its port. A server that has not by `within` is ended,
+// with whatever else holds the run end, so that the read returns.
+function listeningPort(mutates server StreamingSubprocess, label String, stop Stop, within DurationMs) returns Count throws Failure
+	var output = try server.takeStdout() otherwise (e) 'unread'
+		throw fail("the {label} server's output cannot be read: {e.displayReason()}")
+	end 'unread'
+	let deadline = stop.endingAfter(within)
+	var said = StringArray.create(0)
+	var port = Option.none as Option with Count
+	while not port.isSome() 'lines'
+		let read = try output.readLine() otherwise break 'lines'
+		match read 'read'
+			line(text) then said.push(text.clone())
+			ended then break 'lines'
+		end 'read'
+		port = portIn(said.last())
+	end 'lines'
+	deadline.cancel()
+	try stop.requireNone()
+	match port 'named'
+		some(number) then return number
+		none then throw fail("the {label} server printed no `listening <port>` line within {within} ms; it wrote {said.joined(separator: "\n"):q}")
+	end 'named'
+end 'listeningPort'
+
+// loadServer runs the load generator's lanes against a server that listens, and takes each result.
+function loadServer(generator String, label String, port Count, pid Pid, plan RpsPlan, mutates medians Medians, stop Stop) throws Failure
+	try loadCounts(generator, label: label, mode: "", counts: plan.kept, port: port, pid: pid, plan: plan, medians: medians, stop: stop)
+	try loadCounts(generator, label: "{label}-chunked", mode: "-chunked", counts: plan.chunked, port: port, pid: pid, plan: plan, medians: medians, stop: stop)
+	try loadCounts(generator, label: "{label}-close", mode: "-close", counts: plan.closing, port: port, pid: pid, plan: plan, medians: medians, stop: stop)
+end 'loadServer'
+
+// loadCounts runs one kind of lane, the load generator's flag `mode` ("" for kept connections), at each count.
+function loadCounts(generator String, label String, mode String, counts FlagCounts, port Count, pid Pid, plan RpsPlan, mutates medians Medians, stop Stop) throws Failure
+	for connections in counts 'counts'
+		var args = ["load"]
+		if mode != "" then args.push(mode.clone())
+		args.append(["-addr", "127.0.0.1:{port}", "-c", "{connections}", "-d", plan.duration.clone(), "-warmup", plan.warmup.clone(), "-pid", "{pid}", "-label", label.clone()])
+		let output = try runLane(generator, args: args, env: oneVariable("GOMAXPROCS", value: "{plan.clientProcs}"), stop: stop, collected: true)
+		print(output)
+		try medians.add(output)
+	end 'counts'
+end 'loadCounts'
+
+function driveServer(mutates child StreamingSubprocess, label String, generator String, plan RpsPlan, mutates medians Medians, stop Stop, within DurationMs) throws Failure
+	try child.setRunEnd(Option.some(stop.runEnd())) otherwise (e) 'unbound'
+		throw fail("the {label} server cannot be ended by a signal: {e.displayReason()}")
+	end 'unbound'
+	let port = try listeningPort(child, label: label, stop: stop, within: within)
+	let pid = try child.processId() otherwise panic("benchrun: a server that listens has no process id")
+	try loadServer(generator, label: label, port: port, pid: pid, plan: plan, medians: medians, stop: stop)
+	match child.pollExit() 'server'
+		running then return
+		ended(status) then throw fail("the {label} server ended during its lanes: {status.description()}")
+		reapedElsewhere then throw fail("the {label} server ended during its lanes")
+	end 'server'
+end 'driveServer'
+
+// loadRound starts a server, loads it, and ends it, however the lanes went.
+function loadRound(server RpsServer, generator String, plan RpsPlan, mutates medians Medians, stop Stop, within DurationMs = listeningWithin) throws Failure
+	try stop.requireNone()
+	var child = try StreamingSubprocess.spawnTraceable(Executable.name(server.program.clone()), arguments: server.arguments.clone(), workingDirectory: WorkingDirectory.inherit, environment: Environment.inheritUpdating(server.environment.clone()), traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.pipe, standardError: StreamingErrorOutput.inherit, endsTreeAtExit: true) otherwise (e) 'unstarted'
+		throw fail("{server.program}: {e.displayReason()}")
+	end 'unstarted'
+	try driveServer(child, label: server.label, generator: generator, plan: plan, medians: medians, stop: stop, within: within) otherwise (e) 'failed'
+		_ = child.endTree()
+		child.release()
+		throw e
+	end 'failed'
+	_ = child.endTree()
+	child.release()
+end 'loadRound'
+
+function rpsCommand(flags Flags, stop Stop) returns ExitCode throws Failure
+	var own = benchTreeFlags.clone()
+	own.append(rpsFlagsOwn.clone())
+	try requireLine(flags, own: own)
+	let rounds = try countFlag(flags, name: "rounds", fallback: defaultRpsRounds)
+	let workers = try countFlag(flags, name: "workers", fallback: defaultWorkers)
+	let plan = try RpsPlan.of(flags)
+	let go = try requireGo("the load generator (bench/http/gobench) does the measuring")
+	let tree = try BenchTree.of(flags)
+	let hello = try tree.buildMaxon("bench/http/hello.maxon", name: "http-hello", stop: stop)
+	let gobench = try tree.buildGo(go, package: "./http/gobench", name: "http-gobench", stop: stop)
+	let servers = [RpsServer.make("maxon", program: hello, arguments: ["0"], environment: oneVariable("MAXON_MAX_PROCS", value: "{workers}")), RpsServer.make("go", program: gobench, arguments: ["serve", "0"], environment: oneVariable("GOMAXPROCS", value: "{workers}"))]
+	var medians = Medians.create()
+	for _ in 0 upto rounds 'rounds'
+		for server in servers 'servers'
+			try loadRound(server, generator: gobench, plan: plan, medians: medians, stop: stop)
+		end 'servers'
+	end 'rounds'
+	print("== medians of {rounds} rounds, {workers} server processors, {plan.clientProcs} client processors\n")
+	for line in try medians.lines() 'medians'
+		print("{line}\n")
+	end 'medians'
+	return exitDone
+end 'rpsCommand'
