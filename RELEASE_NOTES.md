@@ -72,11 +72,13 @@ release's version as its heading when the release is cut.
   a static one too: with `let db = Database.create()`, whose body is `return Self{n: 7}`, `try db.n as ExitCode otherwise 1`
   is `E3944`.
   Fix: remove the `try` and its handler, or run `maxon fix`; index inside the array.
-- A conditional or a `match` that joins an integer range and a float, or a float range and a number outside it,
-  keeps the bounds of both, so a `try` around a cast of it to a type that holds them is `E3944`, as the cast cannot fail.
-  With `let joined = a if first else b`, where `a` is an `int(0 to 10)` and `b` a `float(0.0 to 1.0)`,
-  `try joined as Wide otherwise 0.0` into a `float(-1000.0 to 1000.0)` is one. 0.7.0 compiled it.
-  Fix: remove the `try` and its handler, or run `maxon fix`.
+- A conditional or a `match` of float constants, or one that joins an integer range and a float or a float range and a
+  number outside it, has the range that all of them span, so a `try` around a cast of it to a type that holds them is
+  `E3944`, as the cast cannot fail, and a value pattern outside the range is `E3005`. With
+  `let ratio = 0.25 if first else 0.75`, `try ratio as Unit otherwise 0.0` into a `float(0.0 to 1.0)` is one, and so is
+  `try joined as Wide otherwise 0.0` into a `float(-1000.0 to 1000.0)` where `let joined = a if first else b`, `a` is an
+  `int(0 to 10)` and `b` a `float(0.0 to 1.0)`. 0.7.0 compiled them.
+  Fix: remove the `try` and its handler, or run `maxon fix`; remove the pattern that nothing matches.
 - A value keeps the brand its header writes in places that dropped it, so a value of one typealias of a generic instance is
   `E3005` where another of the instance is wanted (with `typealias Ys = Array with Count` beside `Xs`): what an `await` gives
   of a message's reply or of an `async` call, held in a local, a tuple, a collection, a field or a payload too; a name bound
@@ -567,6 +569,15 @@ release's version as its heading when the release is cut.
   `later(Quiet.of(), b: told())`. The payloads of a message and of a case made by `fromName` were `E3005` with the
   literal first or last: `Either.fromName("both", first: ("a", 1), second: stock())`. A call that a literal array of
   bare numbers alone fixes, `firstOf([1, 2])` over a `firstOf(a Array with T)`, was `E3179`.
+- A generic call joins what all the arguments of one type parameter give at once, so these compile in every order of the
+  arguments. Function values join at what each of them takes (`function(int(0 to 10))`, `function(int(5 to 20))` and
+  `function(int(6 to 8))` at the last), an enum goes into an alias that holds its numbers (`both(Level.low, b: amount())`),
+  two literals whose numbers need different 64-bit words take the word that holds them
+  (`both([(true, 1)], b: [(false, u64.max)])`), and a conditional or a `match` of float literals, or one whose arm reads a
+  `let` of bare numbers, goes where its values do (`takePrice(3.5 if c else 1.0)`, `both(p if c else [500], b: [600])`).
+  A frozen value given to a `let` parameter beside an owned one, or beside a literal, is lent as the owned type, whichever
+  parameter takes which: over a `peek(a T, b T)` with `let f = freeze(Held.make(4))`, `peek(f, b: held)` was `E3005`
+  where `peek(held, b: f)` compiled, and `peek(frozenNumbers, b: [2])` was `E3005` in either order.
 - So does a generic call, a case of a generic union or a message given as the argument, where only literals fixed its type:
   `later(Option.some(5), b: opt())` over an `opt()` that returns an `Option with Amount`,
   `later(Box.create(5), b: wordBox())` and `take(same(Option.some(5)))` were `E3005` in either order.

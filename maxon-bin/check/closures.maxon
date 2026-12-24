@@ -76,14 +76,29 @@ function callsAlike(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.T
 	return true
 end 'callsAlike'
 
-// joinedCalls is the one of the function types a and b that values of both are called as, whatever their parameters' types and
-// results, or noType: the brand where one has it, as joinFunctions gives it.
-function joinedCalls(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns ast.TypeID
-	if brandsApart(p, ms: ms, a: a, b: b) then return ast.noType
-	if callsAlike(p, ms: ms, src: b, dst: a) and (ast.funcIsBrand(ms.types, reads: p.types, t: a) or not callsAlike(p, ms: ms, src: a, dst: b)) 'first'
-		return a
-	end 'first'
-	return b if callsAlike(p, ms: ms, src: a, dst: b) else ast.noType
+// joinedCalls is the one of the function types that values of each of types are called as, whatever their parameters' types and
+// results, or noType: the brand where one has it, as joinFunctions gives it, and one that writes what it captured where one
+// does.
+function joinedCalls(p ast.Project, ms ast.ModuleState, types ast.TypeIDList) returns ast.TypeID
+	var branded = ast.noType
+	var mutating = ast.noType
+	for t in types 'kinds'
+		if ast.funcIsBrand(ms.types, reads: p.types, t: t) 'brand'
+			if branded != ast.noType and brandsApart(p, ms: ms, a: branded, b: t) then return ast.noType
+			branded = t
+		end 'brand'
+		if ast.funcMutatesCaptures(ms.types, reads: p.types, t: t) then mutating = t
+	end 'kinds'
+	var called = table.itemAt(types, at: 0)
+	if branded != ast.noType and (mutating == ast.noType or ast.funcMutatesCaptures(ms.types, reads: p.types, t: branded)) 'branded'
+		called = branded
+	end 'branded' else if mutating != ast.noType 'writes'
+		called = mutating
+	end 'writes'
+	for t in types 'alike'
+		if not callsAlike(p, ms: ms, src: t, dst: called) then return ast.noType
+	end 'alike'
+	return called
 end 'joinedCalls'
 
 // sameShape is whether two function types differ at most by their own brands.
@@ -210,11 +225,12 @@ end 'checkClosure'
 
 // joinsParams is whether parameters of types and convs, as many as shape takes, are those of a closure whose type joins it.
 function joinsParams(p ast.Project, mutates ms ast.ModuleState, shape ast.TypeID, types ast.TypeIDList, convs ast.ConventionList, mutates targetReads ast.TargetReads) returns bool
-	var met = JoinedPairs.create(0)
+	var met = MetJoins.create(0)
 	for i in 0 upto types.count() 'params'
 		let conv = try convs.get(i) otherwise panic("convs: index out of range")
 		if ast.funcParamConv(ms.types, reads: p.types, t: shape, index: i) != conv then return false
-		if joinPart(p, ms: ms, a: types.get(i), b: ast.funcParamType(ms.types, reads: p.types, t: shape, index: i), isTaken: true, over: Joining.fixed if ast.isByAddress(conv) else Joining.values, met: met, targetReads: targetReads) == ast.noType then return false
+		let wanted = ast.funcParamType(ms.types, reads: p.types, t: shape, index: i)
+		if joinPosition(p, ms: ms, types: ast.TypeIDList from [types.get(i), wanted], preferred: wanted, isTaken: true, over: Joining.fixed if ast.isByAddress(conv) else Joining.values, met: met, targetReads: targetReads) == ast.noType then return false
 	end 'params'
 	return true
 end 'joinsParams'

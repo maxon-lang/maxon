@@ -739,7 +739,7 @@ end 'take'
 function main() returns ExitCode
 	let flag = 3 > 2
 	let r = 0.25 if flag else 0.75
-	print("{take(try r as Unit otherwise panic("out of range"))}\n")
+	print("{take(r)}\n")
 	return 0
 end 'main'
 ```
@@ -748,6 +748,23 @@ end 'main'
 ```
 ```stdout
 0.25
+```
+
+<!-- test: error.a-try-over-a-float-merge-of-literals-that-an-alias-holds-covers-nothing -->
+The range of a merge of float literals is known, so a cast of it to an alias that holds it cannot fail.
+```maxon
+typealias Unit = float(0.0 to 1.0)
+
+function main() returns ExitCode
+	let flag = 3 > 2
+	let r = 0.25 if flag else 0.75
+	let u = try r as Unit otherwise panic("out of range")
+	print("{u}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3944: <fragment>:7:10: 'r as Unit' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
 ```
 
 <!-- test: a-float-quotient-by-an-interval-holding-zero-is-unknown -->
@@ -1093,7 +1110,7 @@ typealias Ratio = float(0.0 to 1.0)
 function main() returns ExitCode
 	var half = 0.5 as FullRangeFloat
 	half = 0.25
-	let either = (0.5 if half > 0.0 else 0.25) as Ratio
+	let either = (0.5 if half > 0.0 else 1.25) as Ratio
 	let held = half as Ratio
 	print("{either} {held}\n")
 	return 0

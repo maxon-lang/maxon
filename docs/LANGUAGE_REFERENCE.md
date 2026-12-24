@@ -2166,8 +2166,14 @@ A call infers `T` from its arguments, whichever is written first:
 
 - Arguments of one alias give that alias. An argument with no alias (a literal, arithmetic over literals)
   adopts the other arguments' alias. Two different aliases give their nearest common ancestor under
-  [`implements`](#subtypes-with-implements), and two with none are **E3180**. A value and an interface it implements give the
+  [`implements`](#subtypes-with-implements), and two with none are **E3180**. All the arguments are joined at once: a value
+  and an interface it implements give the interface, an enum beside an alias that holds its numbers gives the alias, and
+  function values give a function type that takes what each of them takes. An interface value goes into no other
   interface.
+- A [frozen value](#frozen-values) given to a `let` parameter declared `T` is lent as `T`, so beside an owned value, or
+  a literal, the call gives the owned type. Beside an owned value, a `consumes` or `mutates` parameter refuses a frozen
+  one (**E3197**), and a frozen value inside an argument, as an element of a tuple or of an array, is refused
+  (**E3005**). Arguments that are all frozen give the frozen type.
 - A tuple, array or map literal adopts what the other arguments declare part by part, as a number does:
   `exchange(best, value: ("a", 1))` over a `best` of `(String, Score)` puts a `(String, Score)` there. Where no argument
   declares a type, the literals take the one that the result needs where it goes, and else what they have by themselves.

@@ -40,105 +40,126 @@ enum Joining
 	fixed
 end 'Joining'
 
-// Joined is a pair of types and what they join at, noType where they do not.
-type Joined
-	var a as ast.TypeID
-	var b as ast.TypeID
-	var over as Joining
-	var at as ast.TypeID
-
-	static function make(a ast.TypeID, b ast.TypeID, over Joining, at ast.TypeID) returns Self
-		return Self{a: a, b: b, over: over, at: at}
-	end 'make'
-end 'Joined'
-
-typealias JoinedPairs = Array with Joined
-
 // joinOpen is the type that a and b join at where they are of one shape and differ only in the type arguments that a message
 // union in one of them leaves open, each taken from the other, and in the ranges that functions in them take and give, or
-// noType. It walks both argument by argument to any depth, so that what several types join at does not depend on their order. Two function
-// types are of one shape where their values are called alike (joinedCalls), and their arguments are their parameters' types and
-// their result's.
+// noType.
 function joinOpen(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates targetReads ast.TargetReads) returns ast.TypeID
 	if a == b then return a
 	if not holdsMessages(p, ms: ms, t: a) or not holdsMessages(p, ms: ms, t: b) then return ast.noType
-	var met = JoinedPairs.create(0)
-	return joinShapes(p, ms: ms, a: a, b: b, over: Joining.values, met: met, targetReads: targetReads)
+	return joinShaped(p, ms: ms, parts: ast.TypeIDList from [a, b], over: Joining.values, targetReads: targetReads)
 end 'joinOpen'
 
-// joinShapes is joinOpen of a part of each type, over what they are the types of. met holds the pairs joined already: a type that
-// names a part twice at each level would be walked twice as often at each.
-function joinShapes(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, over Joining, mutates met JoinedPairs, mutates targetReads ast.TargetReads) returns ast.TypeID
-	if a == b then return a
-	if not isOneShape(p, ms: ms, a: a, b: b) then return ast.noType
-	for pair in met 'met'
-		if pair.a == a and pair.b == b and pair.over == over then return pair.at
+// joinShaped is joinShapes of whole types, nothing of which is joined yet.
+function joinShaped(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, over Joining, mutates targetReads ast.TargetReads) returns ast.TypeID
+	var met = MetJoins.create(0)
+	return joinShapes(p, ms: ms, parts: parts, over: over, met: met, targetReads: targetReads)
+end 'joinShaped'
+
+// joinShapes is joinOpen of a part of each of several types at once, over what they are the types of, or noType where they are
+// not of one shape. It walks them argument by argument to any depth, all the types that stand at one place at once, so that
+// what they join at does not depend on their order. Two function types are of one shape where their values are called alike
+// (joinedCalls), and their arguments are their parameters' types and their result's. met holds the lists joined already: a
+// type that names a part twice at each level would be walked twice as often at each.
+function joinShapes(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, over Joining, mutates met MetJoins, mutates targetReads ast.TargetReads) returns ast.TypeID
+	let given = eachOnce(parts)
+	let first = table.itemAt(given, at: 0)
+	if given.count() == 1 then return first
+	for part in given 'shapes'
+		if part != first and not isOneShape(p, ms: ms, a: first, b: part) then return ast.noType
+	end 'shapes'
+	for made in met 'met'
+		if made.over == over and made.parts.equals(given) then return made.at
 	end 'met'
 	var at as ast.TypeID
-	if isFunction(p, ms: ms, t: a) 'function'
-		at = joinCalls(p, ms: ms, a: a, b: b, over: over, met: met, targetReads: targetReads)
+	if isFunction(p, ms: ms, t: first) 'function'
+		at = joinCalls(p, ms: ms, parts: given, over: over, met: met, targetReads: targetReads)
 	end 'function' else 'other'
-		at = joinArgs(p, ms: ms, a: a, b: b, over: over, met: met, targetReads: targetReads)
+		at = joinArgs(p, ms: ms, parts: given, over: over, met: met, targetReads: targetReads)
 	end 'other'
-	met.push(Joined.make(a, b: b, over: over, at: at))
+	met.push(MetJoin.make(given.clone(), over: over, at: at))
 	return at
 end 'joinShapes'
 
-// joinArgs is joinShapes of two instances of one generic declaration. Only a message union, and an open form (openForm), names the
+// joinArgs is joinShapes of instances of one generic declaration. Only a message union, and an open form (openForm), names the
 // erased type.
-function joinArgs(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, over Joining, mutates met JoinedPairs, mutates targetReads ast.TargetReads) returns ast.TypeID
-	let within = Joining.fixed if isMessages(p, ms: ms, t: a) else over
+function joinArgs(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, over Joining, mutates met MetJoins, mutates targetReads ast.TargetReads) returns ast.TypeID
+	let first = table.itemAt(parts, at: 0)
+	let within = Joining.fixed if isMessages(p, ms: ms, t: first) else over
 	var args = ast.TypeIDList.create(0)
-	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: a).typeArgs.count() 'args'
-		let x = ast.typeArgAt(ms.types, reads: p.types, t: a, index: i)
-		let y = ast.typeArgAt(ms.types, reads: p.types, t: b, index: i)
-		var arg as ast.TypeID
-		if x == p.builtins.erasedTy 'open'
-			arg = y
-		end 'open' else if y == p.builtins.erasedTy 'otherOpen'
-			arg = x
-		end 'otherOpen' else 'both'
-			arg = joinShapes(p, ms: ms, a: x, b: y, over: within, met: met, targetReads: targetReads)
-		end 'both'
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: first).typeArgs.count() 'args'
+		var column = ast.TypeIDList.create(0)
+		for part in parts 'column'
+			let arg = ast.typeArgAt(ms.types, reads: p.types, t: part, index: i)
+			if arg != p.builtins.erasedTy then column.push(arg)
+		end 'column'
+		var arg = p.builtins.erasedTy
+		if not column.isEmpty() then arg = joinShapes(p, ms: ms, parts: column, over: within, met: met, targetReads: targetReads)
 		if arg == ast.noType then return ast.noType
 		args.push(arg)
 	end 'args'
-	return ast.instantiateType(ms.types, reads: p.types, origin: ast.originOf(ms.types, reads: p.types, t: a), args: args)
+	return ast.instantiateType(ms.types, reads: p.types, origin: ast.originOf(ms.types, reads: p.types, t: first), args: args)
 end 'joinArgs'
 
-// joinCalls is joinShapes of two function types. One may give the narrower parameter and the other the instance: each parameter
-// and the result is joined by itself.
-function joinCalls(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, over Joining, mutates met JoinedPairs, mutates targetReads ast.TargetReads) returns ast.TypeID
-	let called = joinedCalls(p, ms: ms, a: a, b: b)
+// joinCalls is joinShapes of function types. One may give a narrower parameter and another the instance: each parameter and
+// the result is joined by itself.
+function joinCalls(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, over Joining, mutates met MetJoins, mutates targetReads ast.TargetReads) returns ast.TypeID
+	let called = joinedCalls(p, ms: ms, types: parts)
+	if called == ast.noType then return ast.noType
 	var params = ast.TypeIDList.create(0)
 	var convs = ast.ConventionList.create(0)
 	var isCalled = true
-	for i in 0 upto ast.funcParamCount(ms.types, reads: p.types, t: a) 'params'
-		let conv = ast.funcParamConv(ms.types, reads: p.types, t: a, index: i)
-		let param = joinPart(p, ms: ms, a: ast.funcParamType(ms.types, reads: p.types, t: a, index: i), b: ast.funcParamType(ms.types, reads: p.types, t: b, index: i), isTaken: true, over: Joining.fixed if ast.isByAddress(conv) else over, met: met, targetReads: targetReads)
+	for i in 0 upto ast.funcParamCount(ms.types, reads: p.types, t: called) 'params'
+		let conv = ast.funcParamConv(ms.types, reads: p.types, t: called, index: i)
+		var taken = ast.TypeIDList.create(0)
+		for part in parts 'taken'
+			taken.push(ast.funcParamType(ms.types, reads: p.types, t: part, index: i))
+		end 'taken'
+		let wanted = ast.funcParamType(ms.types, reads: p.types, t: called, index: i)
+		let param = joinPosition(p, ms: ms, types: taken, preferred: wanted, isTaken: true, over: Joining.fixed if ast.isByAddress(conv) else over, met: met, targetReads: targetReads)
 		if param == ast.noType then return ast.noType
-		isCalled = isCalled and ast.sameType(ms.types, reads: p.types, a: param, b: ast.funcParamType(ms.types, reads: p.types, t: called, index: i))
+		isCalled = isCalled and ast.sameType(ms.types, reads: p.types, a: param, b: wanted)
 		params.push(param)
 		convs.push(conv)
 	end 'params'
-	let result = joinPart(p, ms: ms, a: ast.funcResult(ms.types, reads: p.types, t: a), b: ast.funcResult(ms.types, reads: p.types, t: b), isTaken: false, over: over, met: met, targetReads: targetReads)
+	var given = ast.TypeIDList.create(0)
+	for part in parts 'given'
+		given.push(ast.funcResult(ms.types, reads: p.types, t: part))
+	end 'given'
+	let wanted = ast.funcResult(ms.types, reads: p.types, t: called)
+	let result = joinPosition(p, ms: ms, types: given, preferred: wanted, isTaken: false, over: over, met: met, targetReads: targetReads)
 	if result == ast.noType then return ast.noType
 	// A brand is of its own parameters and result alone.
-	if isCalled and ast.sameType(ms.types, reads: p.types, a: result, b: ast.funcResult(ms.types, reads: p.types, t: called)) then return called
+	if isCalled and ast.sameType(ms.types, reads: p.types, a: result, b: wanted) then return called
 	return ast.internFuncType(ms.types, reads: p.types, params: params, shape: ast.FuncShape.make(convs, mutatesCaptures: ast.funcMutatesCaptures(ms.types, reads: p.types, t: called)), result: result)
 end 'joinCalls'
 
-// joinPart is what the join of two function types takes, or gives, where those take, or give, a and b, or noType: what a and b
-// join at, or the one of them that is taken whose every value the other takes too, or that is given and holds every value of
-// the other. What is passed by address is joined over a fixed part.
-function joinPart(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, isTaken bool, over Joining, mutates met JoinedPairs, mutates targetReads ast.TargetReads) returns ast.TypeID
-	if ast.sameType(ms.types, reads: p.types, a: a, b: b) then return a
-	let joined = joinShapes(p, ms: ms, a: a, b: b, over: Joining.fixed if isTaken else over, met: met, targetReads: targetReads)
-	if joined != ast.noType or over == Joining.fixed or a == p.builtins.voidTy or b == p.builtins.voidTy then return joined
-	if positionFits(p, ms: ms, src: a, dst: b, targetReads: targetReads) then return a if isTaken else b
-	if positionFits(p, ms: ms, src: b, dst: a, targetReads: targetReads) then return b if isTaken else a
-	return ast.noType
-end 'joinPart'
+// joinPosition is what the join of function types takes, or gives, at one of their positions, where each of them takes, or
+// gives, the one of types: what those join at, or the one of them that is taken whose every value each of them takes, or
+// that is given and holds every value of each, preferred where it is one such and else the first by name; or noType. What is
+// passed by address is joined over a fixed part.
+function joinPosition(p ast.Project, mutates ms ast.ModuleState, types ast.TypeIDList, preferred ast.TypeID, isTaken bool, over Joining, mutates met MetJoins, mutates targetReads ast.TargetReads) returns ast.TypeID
+	let first = table.itemAt(types, at: 0)
+	var isSame = true
+	for t in types 'same'
+		isSame = isSame and ast.sameType(ms.types, reads: p.types, a: t, b: first)
+	end 'same'
+	if isSame then return first
+	let joined = joinShapes(p, ms: ms, parts: types, over: Joining.fixed if isTaken else over, met: met, targetReads: targetReads)
+	if joined != ast.noType or over == Joining.fixed or types.contains(p.builtins.voidTy) then return joined
+	var fitting = ast.TypeIDList.create(0)
+	for candidate in types 'candidates'
+		var fits = true
+		for other in types 'others'
+			let src = candidate if isTaken else other
+			fits = fits and positionFits(p, ms: ms, src: src, dst: other if isTaken else candidate, targetReads: targetReads)
+		end 'others'
+		if fits then fitting.push(candidate)
+	end 'candidates'
+	if fitting.isEmpty() then return ast.noType
+	if fitting.contains(preferred) then return preferred
+	fitting.sortBy(function(a ast.TypeID, b ast.TypeID) gives nameOfType(p, ms: ms, t: a).compare(nameOfType(p, ms: ms, t: b)))
+	return table.itemAt(fitting, at: 0)
+end 'joinPosition'
 
 // isOneShape is whether a and b are instances of one generic declaration, or function types that are called alike, which join
 // argument by argument.
@@ -146,7 +167,7 @@ function isOneShape(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeI
 	if a == ast.noType or b == ast.noType then return false
 	let count = ast.typeEntry(ms.types, reads: p.types, t: a).typeArgs.count()
 	if count == 0 or count != ast.typeEntry(ms.types, reads: p.types, t: b).typeArgs.count() then return false
-	if isFunction(p, ms: ms, t: a) then return isFunction(p, ms: ms, t: b) and joinedCalls(p, ms: ms, a: a, b: b) != ast.noType
+	if isFunction(p, ms: ms, t: a) then return isFunction(p, ms: ms, t: b) and joinedCalls(p, ms: ms, types: ast.TypeIDList from [a, b]) != ast.noType
 	return ast.originOf(ms.types, reads: p.types, t: a) == ast.originOf(ms.types, reads: p.types, t: b)
 end 'isOneShape'
 
@@ -272,22 +293,23 @@ function hasOneType(kind ast.NodeKind) returns bool
 end 'hasOneType'
 
 // isWrittenForItsPlace is whether e writes a value whose type its place says: a tuple, array, map or byte string literal,
-// or a conditional or a match each of whose values is one of those or a number.
-function isWrittenForItsPlace(t ast.Tree, e ast.NodeID) returns bool
+// or a conditional or a match each of whose values is one of those, a number, or a let of a literal of bare numbers. A name
+// is such a let only once it is read, so before that a branch that reads one is none.
+function isWrittenForItsPlace(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
 	var pending = ast.NodeIDList.create(0)
 	pending.push(e)
 	var branched = false
 	while not pending.isEmpty() 'values'
-		let value = ast.through(t, e: pending.pop())
-		let k = t.kindOf(value)
+		let value = ast.through(ms.tree(), e: pending.pop())
+		let k = ms.tree().kindOf(value)
 		if k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr 'branches'
 			branched = true
-			pending.append(ast.branchValues(t, e: value))
+			pending.append(ast.branchValues(ms.tree(), e: value))
 			continue 'values'
 		end 'branches'
 		if k == ast.NodeKind.tupleExpr or k == ast.NodeKind.collectionLitExpr or k == ast.NodeKind.byteStrLit then continue 'values'
-		// A number alone goes into any place that holds it, so it is read once.
-		if not branched or not isWrittenNumber(t, e: value) then return false
+		// A number or a let alone goes into any place that holds it, so it is read once.
+		if not branched or not isWrittenNumber(ms.tree(), e: value) and constantLiteral(c, p: p, ms: ms, node: value) == 0 then return false
 	end 'values'
 	return true
 end 'isWrittenForItsPlace'
@@ -308,10 +330,10 @@ end 'noteLiteral'
 
 // isOfBareLiteral is whether want is a type of bare numbers that a literal among parts has by itself: no place states it, so
 // a literal that has no type alone is not read for it, which would tell of a range that nothing written names.
-function isOfBareLiteral(p ast.Project, ms ast.ModuleState, parts JoinedParts, want ast.TypeID) returns bool
+function isOfBareLiteral(c Checker, p ast.Project, ms ast.ModuleState, parts JoinedParts, want ast.TypeID) returns bool
 	if not holdsBareNumbers(p, ms: ms, t: want) then return false
 	for part in parts 'literals'
-		if part.ty == want and isWrittenForItsPlace(ms.tree(), e: part.node) then return true
+		if part.ty == want and isWrittenForItsPlace(c, p: p, ms: ms, e: part.node) then return true
 	end 'literals'
 	return false
 end 'isOfBareLiteral'
@@ -612,7 +634,7 @@ function refusesArgumentsApart(mutates c Checker, p ast.Project, mutates ms ast.
 			var join = GivenJoin.new()
 			var types = partsGiven(p, ms: ms, param: param, declared: table.itemAt(specs, at: i).ty, arg: form)
 			if table.itemAt(before, at: index) != ast.noType then types.insert(0, value: table.itemAt(before, at: index))
-			table.setItemAt(before, at: index, value: joinWritten(p, ms: ms, parts: types, over: Joining.values, join: join, targetReads: c.reads))
+			table.setItemAt(before, at: index, value: joinWritten(p, ms: ms, parts: types, over: Joining.values, outer: Goings.create(0), join: join, targetReads: c.reads))
 		end 'params'
 	end 'given'
 	return false
@@ -681,7 +703,7 @@ end 'hintOf'
 // that is open where the parameter of specs it goes to is not, and each literal that is no value of that parameter's type,
 // and reads the literals that had no type alone, and is whether each has a type.
 function closeArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates parts JoinedParts, specs ast.ParamSpecList, mutates errs diag.ErrorList) returns bool
-	var waiting = openPayload(specs.count())
+	var waiting = ast.NodeIDList.create(specs.count())
 	var stated = specs.clone()
 	for i in 0 upto parts.count() 'each'
 		let slot = parts.get(i).slot
@@ -689,7 +711,7 @@ function closeArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		parts.get(i).stands = JoinStand.argument(call)
 		if not parts.get(i).literal or not parts.get(i).waits.isSome() then continue 'each'
 		table.setItemAt(waiting, at: slot, value: parts.get(i).node)
-		if isOfBareLiteral(p, ms: ms, parts: parts, want: parts.get(i).want) then (try stated.get(slot) otherwise panic("closeArguments: no parameter for a literal")).ty = ast.noType
+		if isOfBareLiteral(c, p: p, ms: ms, parts: parts, want: parts.get(i).want) then (try stated.get(slot) otherwise panic("closeArguments: no parameter for a literal")).ty = ast.noType
 	end 'each'
 	if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: stated, ordered: waiting, parts: parts, errs: errs) then return false
 	return rereadParts(c, p: p, ms: ms, parts: parts, isJoin: false, errs: errs)

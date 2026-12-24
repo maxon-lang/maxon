@@ -174,8 +174,9 @@ proves the first not negative where the operation runs, by the conditions that g
 `let first = column - top if column > top else 0` is accepted, as maxon accepts it. The branches of a conditional or a `match` with no type to
 take give their alias when both are of it, or one is and holds the other, and otherwise a range that holds both. Where
 one is a float, that range is a float range that holds what each may give, an integer range among them
-(`check.spanningFloat`), so the value goes to any float alias that holds them all with no cast; two constants give
-`FullRangeFloat`, and a `var`, a collection or a type argument that starts from such a value takes any float. A
+(`check.spanningFloat`), constants among them, so the value goes to any float alias that holds them all with no cast
+(`3.5 if c else 1.0` is a `float(1.0 to 3.5)`, and a `try` around a cast of it to an alias that holds it is `E3944`); a
+`var`, a collection or a type argument that starts from such a value takes any float. A
 `try` is that of the call when its fallback is a literal, as in maxon, where a literal outside the alias of the call's
 result is `E3005` (`try score() otherwise 101` of an `int(0 to 100)`); any other fallback of an integer joins with the
 result as a conditional's branch does.
@@ -1580,11 +1581,20 @@ end 'wrap'
 
   A type parameter takes its type in this order, which the order of the arguments never changes:
 
-  1. **From the arguments with a declared type**: every argument but a literal and a call that only literals fixed (4). Where several name one parameter, two numbers
-     give the nearest alias that both implement, and `E3180` where they share none; a value and an interface give the
-     interface; a float that no alias names and one of an alias give `FullRangeFloat`, or the alias where it holds both; a
-     sized fixed array and a runtime-sized one of its element give the runtime-sized one. Any other two types do not join: the
-     first parameter's stands, and the other argument is refused where it goes.
+  1. **From the arguments with a declared type**: every argument but a literal and a call that only literals fixed (4). Where several name one parameter, all of them
+     are joined at once. Numbers give the nearest alias that all implement, and `E3180` where they share none; a float that
+     no alias names and one of an alias give `FullRangeFloat`, or the alias where it holds both. Function values called alike
+     give, at each parameter, the type that each of them takes, and for the result the type that holds what each gives
+     (`function(int(0 to 10))`, `function(int(5 to 20))` and `function(int(6 to 8))` give `function(int(6 to 8))`). Any
+     others give the one among them that all the others go into: an interface beside a conformer, a runtime-sized fixed array
+     beside a sized one of its element, an owner's handle beside its owner, an alias beside an enum whose numbers it
+     holds, a case written as the argument by its own number, and `T` beside a `frozen with T` where each argument that
+     gives the frozen value is the whole argument of a `let` parameter, which is lent it, a literal beside such a value
+     being read as `T`. A frozen value that a parameter consumes or changes, or that is a part of an argument, does not go
+     into `T`, and arguments that are all frozen give `frozen with T`. Where there is none the arguments do not join: the
+     first interface among them stands, or else the first, a `T` standing in place of a `frozen with T`, and an argument
+     that does not go into it is refused where it goes. An interface value goes into no other interface, so two
+     interfaces never join.
   2. **From the bounds.** A type parameter that a bound binds an associated type to (`where T implements Base with X`) is fixed
      by the conformances the call's module sees of the argument's type, when they give one binding that agrees with the
      arguments already fixed; where two modules give it two, the bound leaves `X` open, and where the result goes, or an
@@ -1592,8 +1602,8 @@ end 'wrap'
   3. **From where the result goes**, for a parameter that only literals name: `take(later(("food", 12), b: ("coal", 3)))` over a
      `take(s Stock)` gives `T` = `Stock`, and each literal is built as one, as in `take(("food", 12))`. A literal that the place
      converts, into the box of an interface, keeps its own type, and the result is converted.
-  4. **From the literals**: a tuple, an array, a map or a byte string, a conditional or a match that gives one of these or a
-     number, and a `let` of a literal of bare numbers. So are the payload of a message and of a case made by its name
+  4. **From the literals**: a tuple, an array, a map or a byte string, a conditional or a match each of whose values is one
+     of these, a number or a `let` of a literal of bare numbers, and such a `let` itself. So are the payload of a message and of a case made by its name
      (`Either.fromName("both", first: ("a", 1), second: stock())`). They join part by part, all that stand at one part at
      once: the declared types first, and then the numbers are fitted to what those join at. A part that a declaration gives, a variable or a
      cast in the literal, joins the others as arguments do, and a part that none gives is open, and takes the type that another
@@ -1614,7 +1624,8 @@ end 'wrap'
   own type, the bytes of a byte string `Byte`, floats `FullRangeFloat`, and integers the range they span, so
   `earlier(("a", 1), b: ("b", 300))` gives `(String, int(1 to 300))`. Inside another literal integers have the whole word where
   every argument nests them so, and beside one that does not the range that all of them span: `[[1], [2]]` as an array of
-  what `[3, 4]` is gives an array of `int(1 to 4)`, in either order. An
+  what `[3, 4]` is gives an array of `int(1 to 4)`, in either order. The word is the one that holds what is written there:
+  `both([(true, 1)], b: [(false, 18446744073709551615)])` gives an array of `(bool, int(0 to u64.max))`. An
   integer in a literal beside a float or a byte is read as one. Numbers of no common word (`-1` beside `u64.max`), an integer
   argument beside a float one, and bare numbers beside an argument that names the parameter only in what a function takes or
   gives, a closure, fix nothing.
