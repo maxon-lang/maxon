@@ -1484,6 +1484,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 09:53:16 | c84c28f5 | A clause of another declaration on a function that is no message is misplaced again, not unknown | 422650 | 8291 | 8251 | 8199 | 19844708 | 1639.4 | 1731.3 | eric-pc x64-windows | C2 +11.7% since 3148dadd, Cached +33.4% since cf5def37, Lint +9.7% since f6d02133 | 5685 | 95446 | 1.9 | 1.3 | 1.3 | 19804 | — | 200626082628 (index 94.688582, a8badea3) |
 | 2026-12-24 09:59:27 | b9b26562 | The optimizer passes over what selection does between an address and its access | 422585 | 8185 | 8312 | 8081 | 19841380 | 1625.2 | 1712.2 | eric-pc x64-windows | C2 +10.1% since 3148dadd, Cached +32.9% since cf5def37, Lint +9.3% since f6d02133 | 5662 | 95446 | 0.9 | 2.0 | 1.1 | 19737 | — | 199640767101 (index 94.212405, c84c28f5) |
 | 2026-12-24 10:14:01 | 4e03e423 | A test that asks its own slice to stop does not suspend its own thread on Windows | 422585 | 8113 | 8147 | 8119 | 19841380 | 1622.8 | 1713.7 | eric-pc x64-windows | C2 +10.6% since 3148dadd, Cached +33.9% since cf5def37, Lint +9.4% since f6d02133 | 5706 | 95446 | 1.9 | 0.8 | 0.1 | 19745 | — | 199560223170 (index 94.177931, b9b26562) |
+| 2026-12-24 10:25:46 | 81b8c284 | A command that changes a source writes it only where it is still the text its edits were made from | 423246 | 8222 | 8151 | 8134 | 19863076 | 1625.1 | 1714.1 | eric-pc x64-windows | C2 +10.7% since 3148dadd, Cached +32.7% since cf5def37, Lint +12.3% since f6d02133 | 5661 | 95446 | 0.8 | 0.8 | 1.1 | 20303 | — | 199746527234 (index 94.175894, 4e03e423) |
 
 ## Accepted rises
 
@@ -2127,6 +2128,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 09:53:16 | c84c28f5 | eric-pc x64-windows | 6 | 78452998 | 11108.7 | 13656 | 1091.7 | 1.999 | 2.50 | 1.90 | — | 54664515 | 2.000 |
 | 2026-12-24 09:59:27 | b9b26562 | eric-pc x64-windows | 6 | 76912594 | 11046.6 | 13343 | 1095.6 | 1.999 | 2.05 | 1.82 | — | 53539717 | 2.000 |
 | 2026-12-24 10:14:01 | 4e03e423 | eric-pc x64-windows | 6 | 76912594 | 11046.6 | 13328 | 1092.8 | 1.999 | 2.05 | 1.77 | — | 53539717 | 2.000 |
+| 2026-12-24 10:25:46 | 81b8c284 | eric-pc x64-windows | 6 | 76912601 | 11046.6 | 13296 | 1091.3 | 1.999 | 2.11 | 1.83 | — | 53548897 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
