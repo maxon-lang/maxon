@@ -1414,6 +1414,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 01:07:30 | bf4b8151 | lint --fix deletes a statement only where it does nothing, at every type argument | 410861 | 7198 | 8477 | 8335 | 19142372 | 1624.7 | 1706.4 | eric-pc x64-windows | C2 +16.7% since 6bdddc27, Cached +38.0% since cf5def37, Lint +16.0% since f6d02133 | 5724 | 93413 | 1.2 | 0.3 | 0.4 | 20385 | — | 206678814587 (index 100.130066, 93c825b0) |
 | 2026-12-24 01:14:15 | 0d6da259 | Let the Windows runtime resume a worker the debugger steps | 410895 | 7146 | 8352 | 8301 | 19144164 | 1623.2 | 1706.5 | eric-pc x64-windows | C2 +16.2% since 6bdddc27, Cached +37.3% since cf5def37, Lint +13.7% since f6d02133 | 5696 | 93427 | 1.0 | 0.8 | 0.3 | 19978 | — | 206660146406 (index 100.085352, bf4b8151) |
 | 2026-12-24 01:28:07 | 6db5ef30 | Set aside spill candidates until their next read before a call | 410908 | 7132 | 8538 | 8209 | 19144100 | 1626.5 | 1708.6 | eric-pc x64-windows | C2 +14.9% since 6bdddc27, Cached +37.2% since cf5def37, Lint +15.5% since f6d02133 | 5692 | 93427 | 2.2 | 0.5 | 0.2 | 20303 | — | 206852674941 (index 100.116360, 0d6da259) |
+| 2026-12-24 01:56:56 | 60ab4400 | A request to stop that lands in the runtime is taken as the runtime returns to the program | 411879 | 7215 | 8443 | 8214 | 19179620 | 1630.7 | 1711.3 | eric-pc x64-windows | C2 +14.7% since 6bdddc27, Cached +37.9% since cf5def37, Lint +16.0% since f6d02133 | 5736 | 93699 | 0.5 | 0.6 | 0.1 | 20440 | — | 207253132334 (index 100.063561, per 1000 lines) |
 
 ## Accepted rises
 
@@ -1987,6 +1988,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 01:07:30 | bf4b8151 | eric-pc x64-windows | 6 | 88590491 | 11478.6 | 14140 | 1217.4 | 2.020 | 2.20 | 1.83 | — | 64478511 | 2.025 |
 | 2026-12-24 01:14:15 | 0d6da259 | eric-pc x64-windows | 6 | 88593590 | 11478.7 | 13625 | 1212.1 | 2.020 | 1.97 | 1.78 | — | 64478511 | 2.025 |
 | 2026-12-24 01:28:07 | 6db5ef30 | eric-pc x64-windows | 6 | 88593589 | 11478.7 | 14421 | 1212.4 | 2.020 | 1.85 | 1.79 | — | 64478511 | 2.025 |
+| 2026-12-24 01:56:56 | 60ab4400 | eric-pc x64-windows | 6 | 88777140 | 11479.8 | 14093 | 1218.2 | 2.020 | 2.02 | 1.81 | — | 64478527 | 2.025 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
